@@ -20,6 +20,7 @@ export async function sendCodeEmail(env: AuthEnv, email: CodeEmail) {
 		throw new Error("Resend connection failed");
 	});
 	if (!response.ok) {
+		// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
 		const failure = (await response.json().catch(() => ({}))) as {
 			name?: unknown;
 			message?: unknown;

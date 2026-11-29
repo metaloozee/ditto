@@ -366,6 +366,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async #sendIncluded(accountId: string, body: string, signal?: AbortSignal): Promise<Response> {
+		// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
 		const request = JSON.parse(body) as Record<string, unknown>;
 		const send = this.env.AI && createAiBindingFetch(this.env.AI);
 		for (
@@ -710,6 +711,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const chatgpt = await this.ctx.storage.get<StoredChatGPT>(connectionKey("chatgpt"));
 		if (!chatgpt) return null;
 		const scope = `${accountId}:chatgpt`;
+		// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
 		const signIn = JSON.parse(
 			await open(this.env.CREDENTIALS_ENCRYPTION_KEY, chatgpt.signIn, scope),
 		) as SignIn;

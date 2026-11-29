@@ -340,37 +340,7 @@ function isServerBuilder(context, node, seen = new Set()) {
   );
 }
 
-const REFUSALS = new Set([
-  "CallExpression",
-  "NewExpression",
-  "TaggedTemplateExpression",
-  "ThrowStatement",
-  "IfStatement",
-  "ConditionalExpression",
-  "SwitchStatement",
-]);
-
-/** Whether the code under `node` could refuse a value: it calls, branches, throws or inspects. */
-function canRefuse(context, node) {
-  if (!node) return false;
-  if (
-    REFUSALS.has(node.type) ||
-    (node.type === "UnaryExpression" && node.operator === "typeof") ||
-    (node.type === "BinaryExpression" && ["in", "instanceof"].includes(node.operator))
-  )
-    return true;
-  return (context.sourceCode.visitorKeys[node.type] ?? []).some((key) =>
-    [node[key]].flat().some((child) => canRefuse(context, child)),
-  );
-}
-
-/** A function that hands its argument on, whole or in parts, without a way to refuse it. */
-function passesThrough(context, fn) {
-  if (!fn?.params?.length || canRefuse(context, fn.body)) return false;
-  return context.sourceCode
-    .getDeclaredVariables(fn)
-    .some((variable) => variable.references.length > 0);
-}
+const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"]);
 
 const validateServerInput = {
   create(context) {
@@ -383,15 +353,110 @@ const validateServerInput = {
         )
           return;
         if (
-          !passesThrough(context, resolveLocal(context, node.arguments[0])) ||
+          !FUNCTIONS.has(resolveLocal(context, node.arguments[0])?.type) ||
           !isServerBuilder(context, member.object)
         )
           return;
         context.report({
           node: node.arguments[0],
           message:
-            "Validate the incoming value with a schema or runtime check. A parameter annotation disappears at runtime.",
+            "Pass a schema, such as z.object({ botId: z.string().min(1) }). A function validator returns the type its annotation claims, whether or not it checked every field.",
         });
+      },
+    };
+  },
+};
+
+const noDoubleCast = {
+  create(context) {
+    function check(node) {
+      let inner = node.expression;
+      while (inner.type === "ParenthesizedExpression") inner = inner.expression;
+      if (inner.type !== "TSAsExpression" && inner.type !== "TSTypeAssertion") return;
+      if (!["TSUnknownKeyword", "TSAnyKeyword"].includes(inner.typeAnnotation.type)) return;
+      context.report({
+        node,
+        message:
+          "Give the value its real type, or check it at runtime and narrow it. A cast through unknown silences the compiler exactly where the two types disagree.",
+      });
+    }
+    return { TSAsExpression: check, TSTypeAssertion: check };
+  },
+};
+
+function isJsonRead(node) {
+  const { callee } = node;
+  if (callee.type !== "MemberExpression" || callee.computed) return false;
+  if (callee.property.name === "json") return node.arguments.length === 0;
+  return callee.object.name === "JSON" && callee.property.name === "parse";
+}
+
+/** What a read's value leaves as: past its `await`, its `.catch()` and its `??` fallback. */
+function carried(node) {
+  for (;;) {
+    const { parent } = node;
+    if (
+      ["AwaitExpression", "ParenthesizedExpression", "ChainExpression"].includes(parent.type) ||
+      (parent.type === "LogicalExpression" && parent.left === node)
+    )
+      node = parent;
+    else if (
+      parent.type === "MemberExpression" &&
+      parent.object === node &&
+      parent.property.name === "catch" &&
+      parent.parent.callee === parent
+    )
+      node = parent.parent;
+    else return node;
+  }
+}
+
+const isUnknown = (annotation) => annotation?.typeAnnotation.type === "TSUnknownKeyword";
+
+const decodeJson = {
+  create(context) {
+    return {
+      CallExpression(node) {
+        if (!isJsonRead(node)) return;
+        const value = carried(node);
+        const { parent } = value;
+        const decoded =
+          parent.type === "ExpressionStatement" ||
+          (parent.type === "VariableDeclarator" && isUnknown(parent.id.typeAnnotation)) ||
+          (parent.type === "AssignmentExpression" &&
+            parent.right === value &&
+            parent.left.type === "Identifier" &&
+            isUnknown(definition(context, parent.left)?.name.typeAnnotation)) ||
+          (["CallExpression", "NewExpression"].includes(parent.type) &&
+            parent.arguments.includes(value)) ||
+          (parent.type === "TSAsExpression" && parent.typeAnnotation.type === "TSUnknownKeyword");
+        if (decoded && !node.typeArguments) return;
+        context.report({
+          node,
+          message:
+            "Keep the parsed value unknown (const body: unknown = await response.json()), then decode it with a schema or narrow it with runtime checks. A cast or an annotation accepts whatever was sent.",
+        });
+      },
+    };
+  },
+};
+
+const nameTransitions = {
+  create(context) {
+    function check(node, text) {
+      if (!/(?<![\w-])transition-all(?![\w-])/.test(text)) return;
+      context.report({
+        node,
+        message:
+          "Name the properties that change, such as transition-[color,background-color,box-shadow]. `all` also animates layout changes. See Motion in DESIGN.md.",
+      });
+    }
+    return {
+      Literal(node) {
+        if (typeof node.value === "string") check(node, node.value);
+      },
+      TemplateElement(node) {
+        check(node, node.value.raw);
       },
     };
   },
@@ -421,5 +486,8 @@ export default {
     "own-tool-lookup": ownToolLookup,
     "validate-server-input": validateServerInput,
     "require-project": requireProject,
+    "no-double-cast": noDoubleCast,
+    "decode-json": decodeJson,
+    "name-transitions": nameTransitions,
   },
 };

@@ -191,21 +191,19 @@ const serverFn = (validator: string) =>
 			.validator(${validator})
 			.handler(async ({ data }) => data);
 	`);
-const unvalidated = /A parameter annotation disappears at runtime/;
+const unvalidated = /Pass a schema/;
 
 tester.run("validate-server-input", plugin.rules["validate-server-input"], {
 	valid: [
 		{ name: "a schema", ...serverFn("z.object({ botId: z.string().min(1) })") },
 		{
-			name: "a function that checks at runtime",
-			...serverFn(`(data: unknown) => {
-				if (typeof data !== "string" || data === "") throw new Error("Send a bot ID");
-				return data;
-			}`),
-		},
-		{
-			name: "a function that parses with a schema",
-			...serverFn("(data: unknown) => z.string().parse(data)"),
+			name: "a schema held in a constant",
+			...product(`
+				import { createServerFn } from "@tanstack/react-start";
+				import { z } from "zod";
+				const input = z.object({ botId: z.string().min(1) });
+				export const read = createServerFn().validator(input).handler(async ({ data }) => data);
+			`),
 		},
 		{
 			name: "a validator of something other than a server function",
@@ -213,6 +211,19 @@ tester.run("validate-server-input", plugin.rules["validate-server-input"], {
 		},
 	],
 	invalid: [
+		{
+			name: "a function that checks one field and returns the rest as annotated",
+			...serverFn(`(data: { botId: string; limit: number }) => {
+				if (typeof data.botId !== "string") throw new Error("Send a bot ID");
+				return data;
+			}`),
+			errors: [{ message: unvalidated }],
+		},
+		{
+			name: "a function that parses with a schema, which the schema alone replaces",
+			...serverFn("(data: unknown) => z.string().parse(data)"),
+			errors: [{ message: unvalidated }],
+		},
 		{
 			name: "an identity function",
 			...serverFn("(data: { botId: string }) => data"),
@@ -240,6 +251,142 @@ tester.run("validate-server-input", plugin.rules["validate-server-input"], {
 				export const write = base.inputValidator(passthrough).handler(async () => null);
 			`),
 			errors: [{ message: unvalidated }],
+		},
+	],
+});
+
+const doubleCast = /A cast through unknown silences the compiler/;
+
+tester.run("no-double-cast", plugin.rules["no-double-cast"], {
+	valid: [
+		product("export const label = (value: string | number) => value as string;"),
+		product("export const hidden = (value: string) => value as unknown;"),
+		product(`export const names = ["a", "b"] as const;`),
+	],
+	invalid: [
+		{
+			...product("export const env = (value: string) => value as unknown as Cloudflare.Env;"),
+			errors: [{ message: doubleCast }],
+		},
+		{
+			name: "through any",
+			...product("export const env = (value: string) => (value as any) as Cloudflare.Env;"),
+			errors: [{ message: doubleCast }],
+		},
+		{
+			name: "in angle brackets",
+			...product("export const env = (value: string) => <Cloudflare.Env>(<unknown>value);"),
+			errors: [{ message: doubleCast }],
+		},
+	],
+});
+
+const read = (use: string) =>
+	product(`
+		import { z } from "zod";
+		interface View { name: string }
+		const view = z.object({ name: z.string() });
+		export async function load(response: Response, text: string) { ${use} }
+	`);
+const undecoded = /Keep the parsed value unknown/;
+
+tester.run("decode-json", plugin.rules["decode-json"], {
+	valid: [
+		{
+			name: "a body kept unknown, then narrowed",
+			...read(`
+				const body: unknown = await response.json().catch(() => null);
+				return typeof body === "string" ? body : null;
+			`),
+		},
+		{
+			name: "a body handed straight to a schema",
+			...read("return view.safeParse(await response.json()).data ?? null;"),
+		},
+		{ name: "text handed straight to a schema", ...read("return view.parse(JSON.parse(text));") },
+		{
+			name: "text assigned to a variable declared unknown",
+			...read(`
+				let parsed: unknown;
+				try { parsed = JSON.parse(text); } catch { return null; }
+				return view.parse(parsed);
+			`),
+		},
+		{ name: "an answer the caller builds", ...read("return Response.json({ name: text });") },
+	],
+	invalid: [
+		{
+			name: "a body cast to its type",
+			...read("return (await response.json()) as View;"),
+			errors: [{ message: undecoded }],
+		},
+		{
+			name: "a body annotated with its type, which any allows",
+			...read("const body: View = await response.json(); return body;"),
+			errors: [{ message: undecoded }],
+		},
+		{
+			name: "a body left as any",
+			...read("const body = await response.json(); return body.name;"),
+			errors: [{ message: undecoded }],
+		},
+		{
+			name: "a body destructured behind a fallback",
+			...read(`
+				const { name } = ((await response.json().catch(() => null)) ?? {}) as { name?: unknown };
+				return name;
+			`),
+			errors: [{ message: undecoded }],
+		},
+		{
+			name: "an optional response",
+			...product(`
+				interface View { name: string }
+				export const load = async (response?: Response) =>
+					(await response?.json().catch(() => null)) as View | null;
+			`),
+			errors: [{ message: undecoded }],
+		},
+		{
+			name: "an event parsed from a stream",
+			...read("return JSON.parse(text) as View;"),
+			errors: [{ message: undecoded }],
+		},
+		{
+			name: "a body typed by a type argument",
+			...read("return view.parse(await response.json<View>());"),
+			errors: [{ message: undecoded }],
+		},
+	],
+});
+
+const component = (className: string) => ({
+	code: `export const Chip = () => <span className=${className} />;`,
+	filename: "apps/web/src/fixture.tsx",
+});
+const unnamed = /Name the properties that change/;
+
+tester.run("name-transitions", plugin.rules["name-transitions"], {
+	valid: [
+		component(`"transition-[color,box-shadow] duration-150"`),
+		component(`"transition-colors hover:transition-opacity"`),
+	],
+	invalid: [
+		{ ...component(`"rounded-full transition-all"`), errors: [{ message: unnamed }] },
+		{
+			name: "behind a variant",
+			...component(`"after:transition-all"`),
+			errors: [{ message: unnamed }],
+		},
+		{
+			name: "in a template",
+			...component("{`transition-all ${String(1)}`}"),
+			errors: [{ message: unnamed }],
+		},
+		{
+			name: "in a class list built in code",
+			...product(`export const chip = ["border", "transition-all ease-linear"].join(" ");`),
+			errors: [{ message: unnamed }],
 		},
 	],
 });

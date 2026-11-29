@@ -77,8 +77,11 @@ describe("the check commands", { concurrent: true, timeout: 240_000 }, () => {
 			`const TOOL_ROUNDS = 8;
 const HANDLERS: Record<string, () => string> = {};
 const registry = { handlers: HANDLERS };
-export const dispatch = (name: string) => registry.handlers[name]?.();`,
+export const dispatch = (name: string) => registry.handlers[name]?.();
+export const rounds = TOOL_ROUNDS as unknown as string;
+export const saved = JSON.parse("{}") as { tools: string[] };`,
 		);
+		await copy.write("apps/web/src/lib/chip.ts", `export const chip = "border transition-all";\n`);
 		await copy.edit(
 			"apps/web/src/lib/bot-model.ts",
 			".validator(z.object({ workspaceId: z.string().min(1), botId: z.string().min(1) }))",
@@ -97,6 +100,12 @@ export const dispatch = (name: string) => registry.handlers[name]?.();`,
 			/ditto\(validate-server-input\)[^[]*\[apps\/web\/src\/lib\/bot-model\.ts:/,
 		);
 		expect(output).toMatch(/ditto\(require-project\)[^[]*\[orphan\.ts:/);
+		expect(output).toMatch(/ditto\(no-double-cast\)[^[]*\[apps\/web\/src\/bot\.ts:/);
+		expect(output).toMatch(/ditto\(decode-json\)[^[]*\[apps\/web\/src\/bot\.ts:/);
+		// This message has a bracket of its own, so the file is the next one any rule names.
+		expect(output).toMatch(
+			/ditto\(name-transitions\)(?:(?!ditto\()[^])*?\[apps\/web\/src\/lib\/chip\.ts:/,
+		);
 	});
 
 	it("passes a new TypeScript file once a compiler project includes it", async (context) => {

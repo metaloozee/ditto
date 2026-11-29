@@ -330,6 +330,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 			if (route === "POST /computer/stop") return Response.json(await this.#stop());
 			if (route === "POST /computer/reach") {
+				// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
 				const { host } = ((await request.json().catch(() => null)) ?? {}) as { host?: unknown };
 				const name = exactHost(host);
 				if (name === null) {
@@ -353,6 +354,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/synthetic") {
 				if (this.#container.running) return Response.json({ error: "Running" }, { status: 409 });
+				// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
 				const { isolation, unreachable = 0 } = (await request.json()) as {
 					isolation: IsolationReport;
 					unreachable?: number;

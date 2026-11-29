@@ -81,7 +81,7 @@ it("never shows the previous mark when sign-out returns to sign-in in the same t
 
 	await page.evaluate(() => {
 		const seen = new Set<string>();
-		(window as unknown as { seen: Set<string> }).seen = seen;
+		Object.assign(window, { seen });
 		const record = () =>
 			document.querySelectorAll("button").forEach((button) => {
 				if (button.textContent?.includes("Last used")) seen.add(button.textContent);
@@ -91,7 +91,9 @@ it("never shows the previous mark when sign-out returns to sign-in in the same t
 	await signOut(page);
 	await page.getByRole("button", { name: "Continue with email" }).waitFor();
 
-	const seen = await page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen]);
+	const seen = await page.evaluate(() => [
+		...(window as typeof window & { seen: Set<string> }).seen,
+	]);
 	expect(seen).toEqual(["Continue with emailLast used"]);
 	await expect(marked(context, page)).resolves.toEqual(only("Continue with email"));
 });

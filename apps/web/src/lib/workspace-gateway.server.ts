@@ -101,6 +101,7 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		return Response.json(await admitted.workspace.members());
 	}
 	if (hook === "members" && method === "POST") {
+		// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
 		await admitted.workspace.addSpecialist((await request.json()) as Member);
 		return new Response(null, { status: 204 });
 	}
@@ -111,6 +112,7 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		if (method === "DELETE") {
 			await db.delete(workspaceBot).where(eq(workspaceBot.workspaceId, workspaceId));
 		} else {
+			// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
 			const bot = (await request.json()) as Member;
 			await db.insert(workspaceBot).values({ workspaceId, botId: bot.id, name: bot.name });
 		}
@@ -162,6 +164,7 @@ export function withCookies(answer: Response, refreshed: Headers): Response {
 /** Calls a Durable Object's `GET /` and checks it answers as the class it should be. */
 async function answersAs(stub: { fetch(request: Request): Promise<Response> }, className: string) {
 	const response = await stub.fetch(new Request("http://object/"));
+	// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
 	const answer = (await response.json()) as { object?: unknown };
 	return answer.object === className;
 }

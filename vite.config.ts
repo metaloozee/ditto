@@ -62,14 +62,19 @@ export default defineConfig({
 							"error",
 							[...new Set(projects.flatMap(({ tsconfig }) => ownedBy(tsconfig)))],
 						],
+						"ditto/no-double-cast": "error",
 					},
 				},
+				// Baseline: the trials are about to be deleted, so their one double cast stays.
+				{ files: ["feasibility/**"], rules: { "ditto/no-double-cast": "off" } },
 				{
 					files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
 					rules: {
 						"ditto/guard-test-rpc": "error",
 						"ditto/own-tool-lookup": "error",
 						"ditto/validate-server-input": "error",
+						"ditto/decode-json": "error",
+						"ditto/name-transitions": "error",
 					},
 				},
 			];
