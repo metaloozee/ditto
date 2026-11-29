@@ -1,4 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { relative, resolve, sep } from "node:path";
+
 import { defineConfig } from "vite-plus";
+import type { OxlintOverride } from "vite-plus/lint";
 
 const ignorePatterns = [
 	"**/routeTree.gen.ts",
@@ -37,6 +41,30 @@ const feasibilityTests = {
 	},
 };
 
+function compilerFiles(): string[] {
+	const root = import.meta.dirname;
+	const tsc = resolve(root, "apps/web/node_modules/typescript/bin/tsc");
+	const files = new Set<string>();
+	for (const project of [
+		"tsconfig.json",
+		"apps/web/tsconfig.app.json",
+		"apps/web/tsconfig.worker.json",
+		"feasibility/tsconfig.json",
+	]) {
+		const output = execFileSync(process.execPath, [tsc, "-p", project, "--listFilesOnly"], {
+			cwd: root,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "inherit"],
+			maxBuffer: 16 * 1024 * 1024,
+		});
+		for (const absolute of output.trimEnd().split(/\r?\n/)) {
+			const file = relative(root, absolute).split(sep).join("/");
+			if (!file.startsWith("../") && !file.split("/").includes("node_modules")) files.add(file);
+		}
+	}
+	return [...files];
+}
+
 export default defineConfig({
 	fmt: {
 		ignorePatterns: [...ignorePatterns, "skills-lock.json", "pnpm-lock.yaml"],
@@ -50,16 +78,22 @@ export default defineConfig({
 			{ name: "ditto", specifier: "./scripts/ditto-lint.mjs" },
 		],
 		rules: { "vite-plus/prefer-vite-plus-imports": "error" },
-		overrides: [
-			{
-				files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
-				rules: {
-					"ditto/guard-test-rpc": "error",
-					"ditto/own-tool-lookup": "error",
-					"ditto/validate-server-input": "error",
+		get overrides(): OxlintOverride[] {
+			return [
+				{
+					files: ["**/*.{ts,tsx,mts,cts}"],
+					rules: { "ditto/require-project": ["error", compilerFiles()] },
 				},
-			},
-		],
+				{
+					files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+					rules: {
+						"ditto/guard-test-rpc": "error",
+						"ditto/own-tool-lookup": "error",
+						"ditto/validate-server-input": "error",
+					},
+				},
+			];
+		},
 		options: { typeAware: true, typeCheck: true },
 	},
 	test: {

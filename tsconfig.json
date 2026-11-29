@@ -1,5 +1,5 @@
 {
-  "include": ["alchemy.run.ts", "vite.config.ts"],
+  "include": ["alchemy.run.ts", "vite.config.ts", "scripts/**/*.ts"],
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",

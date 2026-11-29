@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseSync } from "vite-plus";
@@ -230,11 +230,29 @@ const validateServerInput = {
   },
 };
 
+const requireProject = {
+  meta: { schema: [{ type: "array", items: { type: "string" } }] },
+  create(context) {
+    const file = relative(root, context.physicalFilename).split(sep).join("/");
+    if (context.options[0].includes(file)) return {};
+    return {
+      Program(node) {
+        context.report({
+          node,
+          message:
+            "This TypeScript file belongs to no compiler project. Include it in the tsconfig for its runtime.",
+        });
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "ditto" },
   rules: {
     "guard-test-rpc": guardTestRpc,
     "own-tool-lookup": ownToolLookup,
     "validate-server-input": validateServerInput,
+    "require-project": requireProject,
   },
 };
