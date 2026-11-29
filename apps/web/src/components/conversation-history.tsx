@@ -1,0 +1,225 @@
+import { useMessageScrollerScrollable } from "@shadcn/react/message-scroller";
+import { LinearDots } from "loading-dev";
+import * as React from "react";
+
+import { Button } from "#/components/ui/button.tsx";
+import {
+	Conversation,
+	ConversationBubble,
+	ConversationContent,
+} from "#/components/ui/conversation.tsx";
+import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
+import { Skeleton } from "#/components/ui/skeleton.tsx";
+import { GREETINGS } from "#/components/workspace.tsx";
+
+/** One stored exchange: the owner's message and the bot's reply, as bubbles. */
+export interface HistoryExchange {
+	id: string;
+	message: string;
+	replies: readonly string[];
+	/** The day it was sent, as the reader says it: "Today", "Yesterday", "Friday". */
+	day: string;
+	/** The time it was sent, formatted for the reader. */
+	time: string;
+}
+
+/**
+ * A bot's lifetime conversation as one unbroken thread. It opens on the newest exchanges;
+ * scrolling to the top loads the page before, and the reader stays where they were. A day
+ * label marks the first exchange of each day. The greeting sits at the very start, once
+ * nothing earlier is left.
+ */
+export function ConversationHistory({
+	exchanges,
+	hasEarlier,
+	loadingEarlier,
+	onLoadEarlier,
+	highlight,
+	children,
+}: {
+	/** Oldest first. */
+	exchanges: readonly HistoryExchange[];
+	hasEarlier: boolean;
+	/** An earlier page is on its way: placeholders sit above the oldest exchange. */
+	loadingEarlier: boolean;
+	/** Asked for once each time the owner reaches the top while earlier exchanges remain. */
+	onLoadEarlier: () => void;
+	/** An exchange to ring for a moment, such as one opened from search. */
+	highlight?: string;
+	/** The newest end: a live exchange, an interruption, queued messages. */
+	children?: React.ReactNode;
+}) {
+	const { start } = useMessageScrollerScrollable();
+	const scrolled = useOwnerScrolled();
+	const reached = scrolled && !start && hasEarlier;
+	const asked = React.useRef(false);
+	React.useEffect(() => {
+		if (!reached) {
+			asked.current = false;
+			return;
+		}
+		if (asked.current) return;
+		asked.current = true;
+		onLoadEarlier();
+	}, [reached, onLoadEarlier]);
+
+	return (
+		<>
+			{!hasEarlier && <Greeting />}
+			{exchanges.map((exchange, index) => {
+				const before = exchanges[index - 1];
+				return (
+					<ExchangeItem
+						key={exchange.id}
+						exchange={exchange}
+						highlighted={exchange.id === highlight}
+						lead={index === 0 && loadingEarlier && <LoadingEarlier />}
+						marker={(!before || before.day !== exchange.day) && `${exchange.day}, ${exchange.time}`}
+					/>
+				);
+			})}
+			{children}
+		</>
+	);
+}
+
+/**
+ * Only the owner's own scrolling should reach the top: on mount the scroller sits at the top
+ * for a moment before it settles on the newest end.
+ */
+function useOwnerScrolled() {
+	const [scrolled, setScrolled] = React.useState(false);
+	React.useEffect(() => {
+		if (scrolled) return;
+		const mark = () => setScrolled(true);
+		const keys = (event: KeyboardEvent) => {
+			if (/^(ArrowUp|PageUp|Home)$/.test(event.key)) mark();
+		};
+		window.addEventListener("wheel", mark, { passive: true });
+		window.addEventListener("touchmove", mark, { passive: true });
+		window.addEventListener("keydown", keys);
+		return () => {
+			window.removeEventListener("wheel", mark);
+			window.removeEventListener("touchmove", mark);
+			window.removeEventListener("keydown", keys);
+		};
+	}, [scrolled]);
+	return scrolled;
+}
+
+/**
+ * One exchange as one scroller item. The day label and the earlier-messages placeholder ride
+ * inside it, so a page loading above never removes the item the scroller holds the reader to.
+ */
+export function ExchangeItem({
+	exchange,
+	marker,
+	lead,
+	highlighted = false,
+	children,
+}: {
+	exchange: Pick<HistoryExchange, "id" | "message" | "replies">;
+	/** Rings the exchange, then fades, so the eye lands on it after a jump. */
+	highlighted?: boolean;
+	marker?: React.ReactNode;
+	lead?: React.ReactNode;
+	/** After the replies, inside the same conversation: a caption, a card, queued messages. */
+	children?: React.ReactNode;
+}) {
+	return (
+		<MessageScrollerItem messageId={exchange.id} scrollAnchor>
+			{lead}
+			{marker && (
+				<p className="pt-2 pb-4 text-center text-caption text-muted-foreground tabular-nums">
+					{marker}
+				</p>
+			)}
+			<Conversation
+				data-highlighted={highlighted || undefined}
+				// Focusable while ringed, so a jump from search can hand focus to it.
+				tabIndex={highlighted ? -1 : undefined}
+				className="-m-2 rounded-3xl p-2 outline-2 -outline-offset-2 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-ring/60 data-highlighted:duration-150"
+			>
+				<ConversationBubble variant="sent">
+					<ConversationContent>{exchange.message}</ConversationContent>
+				</ConversationBubble>
+				{exchange.replies.map((text) => (
+					<ConversationBubble key={text}>
+						<ConversationContent className="whitespace-pre-line">{text}</ConversationContent>
+					</ConversationBubble>
+				))}
+				{children}
+			</Conversation>
+		</MessageScrollerItem>
+	);
+}
+
+/** Ditto's first words: the start of every lifetime conversation. */
+function Greeting() {
+	return (
+		<MessageScrollerItem messageId="greeting">
+			<Conversation>
+				{GREETINGS.map((text) => (
+					<ConversationBubble key={text}>
+						<ConversationContent>{text}</ConversationContent>
+					</ConversationBubble>
+				))}
+			</Conversation>
+		</MessageScrollerItem>
+	);
+}
+
+/** Bubble-shaped placeholders in the final shape, while an earlier page loads. */
+function LoadingEarlier() {
+	return (
+		<div aria-busy className="flex flex-col gap-1 pb-4">
+			<span className="sr-only" role="status">
+				Loading earlier messages
+			</span>
+			<Skeleton className="h-10 w-2/5 self-end rounded-2xl" />
+			<Skeleton className="h-16 w-3/5 rounded-2xl" />
+		</div>
+	);
+}
+
+/**
+ * Where this page's view of a streaming reply stands. The bot keeps writing either way; only
+ * the page stops seeing it.
+ */
+export type ReplyLink = "live" | "reconnecting" | "offline";
+
+/**
+ * The caption under a reply whose browser connection dropped. A polite live region, so a
+ * screen reader hears the change without losing its place. Reconnecting fills in everything
+ * written meanwhile at once, then the reply streams on.
+ */
+export function ReplyConnection({
+	link,
+	name,
+	onRetry,
+}: {
+	link: ReplyLink;
+	name: string;
+	onRetry: () => void;
+}) {
+	return (
+		<span
+			role="status"
+			className="flex min-h-5 flex-wrap items-center gap-x-2 ps-1 text-caption text-pretty text-muted-foreground"
+		>
+			{link === "reconnecting" ? (
+				<>
+					<LinearDots size={14} color="currentColor" />
+					Reconnecting. {name} is still writing.
+				</>
+			) : link === "offline" ? (
+				<>
+					<span>You’re offline. {name} keeps writing, and the rest appears when you’re back.</span>
+					<Button variant="link" size="xs" className="h-auto px-0" onClick={onRetry}>
+						Try now
+					</Button>
+				</>
+			) : null}
+		</span>
+	);
+}
