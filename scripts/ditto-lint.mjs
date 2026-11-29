@@ -157,10 +157,84 @@ const ownToolLookup = {
   },
 };
 
+function resolveLocal(context, node, seen = new Set()) {
+  if (node?.type !== "Identifier" || seen.has(node)) return node;
+  seen.add(node);
+  const decl = definition(context, node)?.node;
+  if (decl?.type === "VariableDeclarator") return resolveLocal(context, decl.init, seen);
+  return decl ?? node;
+}
+
+function isServerBuilder(context, node, seen = new Set()) {
+  const call = resolveLocal(context, node);
+  if (call?.type !== "CallExpression" || seen.has(call)) return false;
+  seen.add(call);
+  const callee = call.callee;
+  if (callee.type === "MemberExpression") {
+    const ns = resolveLocal(context, callee.object);
+    if (ns?.type === "ImportNamespaceSpecifier") {
+      return (
+        ns.parent.source.value === "@tanstack/react-start" &&
+        callee.property.name === "createServerFn"
+      );
+    }
+    return isServerBuilder(context, callee.object, seen);
+  }
+  const specifier = resolveLocal(context, callee);
+  return (
+    specifier?.type === "ImportSpecifier" &&
+    specifier.imported.name === "createServerFn" &&
+    specifier.parent.source.value === "@tanstack/react-start"
+  );
+}
+
+function isIdentity(fn) {
+  if (!fn?.params || fn.params[0]?.type !== "Identifier") return false;
+  let result = fn.body;
+  if (result?.type === "BlockStatement") {
+    if (result.body.length !== 1 || result.body[0].type !== "ReturnStatement") return false;
+    result = result.body[0].argument;
+  }
+  while (
+    result?.type === "TSAsExpression" ||
+    result?.type === "TSNonNullExpression" ||
+    result?.type === "TSTypeAssertion" ||
+    result?.type === "TSSatisfiesExpression"
+  )
+    result = result.expression;
+  return result?.type === "Identifier" && result.name === fn.params[0].name;
+}
+
+const validateServerInput = {
+  create(context) {
+    return {
+      CallExpression(node) {
+        const member = node.callee;
+        if (
+          member.type !== "MemberExpression" ||
+          !["validator", "inputValidator"].includes(member.property.name ?? member.property.value)
+        )
+          return;
+        if (
+          !isIdentity(resolveLocal(context, node.arguments[0])) ||
+          !isServerBuilder(context, member.object)
+        )
+          return;
+        context.report({
+          node: node.arguments[0],
+          message:
+            "Validate the incoming value with a schema or runtime check. A parameter annotation disappears at runtime.",
+        });
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "ditto" },
   rules: {
     "guard-test-rpc": guardTestRpc,
     "own-tool-lookup": ownToolLookup,
+    "validate-server-input": validateServerInput,
   },
 };

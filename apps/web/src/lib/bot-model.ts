@@ -1,13 +1,14 @@
 import { notFound, redirect } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeaders } from "@tanstack/react-start/server";
+import { z } from "zod";
 
 import { refusal } from "#/lib/model-access-api.ts";
 import type { Pair } from "#/lib/model-access.ts";
 
 /** The pair a bot of the owner's workspace uses in place of the default, read on the server. */
 export const getBotOverride = createServerFn({ method: "GET" })
-	.validator((data: { workspaceId: string; botId: string }) => data)
+	.validator(z.object({ workspaceId: z.string().min(1), botId: z.string().min(1) }))
 	.handler(async ({ data }): Promise<Pair | null> => {
 		const { admit } = await import("./workspace-gateway.server.ts");
 		const { memberBot } = await import("./bot-gateway.server.ts");

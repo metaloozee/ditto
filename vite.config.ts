@@ -56,6 +56,7 @@ export default defineConfig({
 				rules: {
 					"ditto/guard-test-rpc": "error",
 					"ditto/own-tool-lookup": "error",
+					"ditto/validate-server-input": "error",
 				},
 			},
 		],
