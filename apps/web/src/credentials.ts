@@ -2,7 +2,6 @@ import { createAiBindingFetch } from "@earendil-works/pi-ai/api/cloudflare-ai-bi
 import { OPENCODE_MODELS as PI_OPENCODE_MODELS } from "@earendil-works/pi-ai/providers/opencode.models";
 import { DurableObject } from "cloudflare:workers";
 
-import type { Bot } from "./bot.ts";
 import type {
 	ConnectRefusal,
 	CredentialsRpc,
@@ -779,13 +778,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		await this.ctx.storage.put("test:evictAfterRotation", true);
 	}
 
-	/**
-	 * A bot's Bot object. Workers types keep only `fetch` on a stub whose shape lacks their
-	 * brand, so the RPC surface is restored here.
-	 */
-	#bot(botId: string): DurableObjectStub<Bot> {
-		const namespace = this.env.BOT as unknown as DurableObjectNamespace<Bot>;
-		return namespace.getByName(botId);
+	#bot(botId: string) {
+		return this.env.BOT.getByName(botId);
 	}
 
 	async stored(): Promise<Record<string, unknown>> {

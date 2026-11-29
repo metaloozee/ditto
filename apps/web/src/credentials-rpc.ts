@@ -1,5 +1,7 @@
 // The Credentials object's RPC surface, kept free of Worker imports like `workspace-rpc.ts`.
 
+import type { Rpc } from "@cloudflare/workers-types";
+
 import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
 
 /**
@@ -44,7 +46,7 @@ export type Grant =
 	/** The pair's source has a fault, so the turn waits for it instead of calling. */
 	| { refused: "interrupted"; pair: Pair; fault: Fault };
 
-export interface CredentialsRpc {
+export interface CredentialsRpc extends Rpc.DurableObjectBranded {
 	view(): Promise<ModelAccessView>;
 	/** Checks `key` with OpenCode on `model`, then stores it encrypted for `accountId`. */
 	connectOpenCode(

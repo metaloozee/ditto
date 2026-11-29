@@ -1,5 +1,7 @@
 // The Bot object's RPC surface, kept free of Worker imports like `workspace-rpc.ts`.
 
+import type { Rpc } from "@cloudflare/workers-types";
+
 import type { Fault } from "./credentials-rpc.ts";
 import type { Pair } from "./lib/model-access.ts";
 
@@ -48,7 +50,7 @@ export type TurnRefusal = "no-model" | "busy";
  */
 export type ResumeAnswer = "resumed" | "refused" | "unknown";
 
-export interface BotRpc {
+export interface BotRpc extends Rpc.DurableObjectBranded {
 	/**
 	 * Starts a turn on the bot's override, or else `accountId`'s default pair, and answers its
 	 * SSE stream of `TurnEvent`s.

@@ -22,8 +22,7 @@ import type {
 	TurnRefusal,
 	TurnStatus,
 } from "./bot-rpc.ts";
-import type { CredentialsRpc, Fault, Grant } from "./credentials-rpc.ts";
-import type { Credentials } from "./credentials.ts";
+import type { Fault, Grant } from "./credentials-rpc.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
@@ -251,13 +250,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.ctx.id.name ?? this.ctx.id.toString();
 	}
 
-	/**
-	 * The account's Credentials object. Workers types keep only `fetch` on a stub whose shape
-	 * lacks their brand, so the RPC surface is restored here.
-	 */
-	#credentials(accountId: string): CredentialsRpc {
-		const namespace = this.env.CREDENTIALS as unknown as DurableObjectNamespace<Credentials>;
-		return namespace.getByName(accountId);
+	#credentials(accountId: string) {
+		return this.env.CREDENTIALS.getByName(accountId);
 	}
 
 	/**
