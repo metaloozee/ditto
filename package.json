@@ -13,7 +13,7 @@
     "chatgpt:import": "node scripts/chatgpt-import.ts",
     "build": "vp run @ditto/web#build",
     "preview": "vp run @ditto/web#preview",
-    "typecheck": "vp run @ditto/web#typecheck",
+    "typecheck": "node scripts/typecheck.ts",
     "format": "vp fmt",
     "lint": "vp lint && vp run typecheck",
     "check": "vp check && vp run typecheck",

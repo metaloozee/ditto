@@ -7,9 +7,7 @@
   },
   "scripts": {
     "build": "vp build",
-    "preview": "vp preview",
-    "typecheck": "tsc --noEmit -p tsconfig.app.json && vp run typecheck:worker",
-    "typecheck:worker": "tsc --noEmit -p tsconfig.worker.json || (echo 'Worker type-check failed. For binding or asset errors, update the Worker environment or asset declaration.' && exit 1)"
+    "preview": "vp preview"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

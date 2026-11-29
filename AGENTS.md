@@ -8,8 +8,8 @@ Before any UI change in `apps/web` (a component, route, style, token, or copy), 
 
 The full suite (`vp test run`) takes about 10 minutes, most of it the `auth` browser tests. Scope each run to the change:
 
-- **A ticket**: `vp check`, plus the test files it adds or changes: `pnpm exec vp test run --project <project> <file>`. The projects are in `vite.config.ts`.
-- **A whole project**, when the change reaches code its tests share: `auth` for sign-in, sessions, account linking and the Better Auth configuration; `workspace` for the workspace gateway and its Durable Objects; `feasibility` for `feasibility/`. A change to `apps/web/tests/auth/setup.ts` runs `auth` and `workspace`, which share its test stage.
+- **A ticket**: `pnpm exec vp run check`, plus the test files it adds or changes: `pnpm exec vp test run --project <project> <file>`. The projects are in `vite.config.ts`.
+- **A whole project**, when the change reaches code its tests share: `auth` for sign-in, sessions, account linking and the Better Auth configuration; `workspace` for the workspace gateway and its Durable Objects; `models` for model access, the Credentials and Bot objects and turns; `feasibility` for `feasibility/`; `checks` for the lint rules in `scripts/ditto-lint.mjs`, the lint and test configuration in `vite.config.ts`, a `tsconfig`, or the check scripts. A change to `apps/web/tests/auth/setup.ts` runs `auth`, `workspace` and `models`, which share its test stage.
 - **The full suite** (`vp run verify`): once per spec, before its last ticket merges.
 
 When writing a spec or ticket, name the test files that verify it.

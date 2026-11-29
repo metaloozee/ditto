@@ -40,9 +40,13 @@ The workspace installs Vite+ locally. Prefix `vp` commands with `pnpm exec` when
 pnpm exec vp run verify
 ```
 
-Verification runs `vp check` (Oxfmt, Oxlint, and type checks), `vp test run` (Vitest), and the web app’s `vp build`. Use `vp fmt` to format, `vp lint` for lint diagnostics, and `vp run preview` to serve the built app. The pre-commit hook runs `vp staged` on staged JavaScript and TypeScript files.
+Verification runs `vp run check`, `vp test run` (Vitest), and the web app’s `vp build`. CI runs the same command.
 
-The full suite takes about 10 minutes. While working on one change, run only the tests it touches, for example `pnpm exec vp test run --project workspace apps/web/tests/workspace/open.test.ts`. The projects are `web`, `auth`, `workspace` and `feasibility`; `AGENTS.md` says when each one is needed.
+While working on one change, run `pnpm exec vp run check`. It runs `vp check` (Oxfmt, then Oxlint with its type-aware pass) and then `vp run typecheck`, which compiles every project listed in `scripts/typecheck.ts`: the root scripts, the app, the Worker and `feasibility/`. Bare `vp check` skips that compile, so it can pass on code the Worker compiler rejects. Lint refuses a TypeScript file that none of those projects includes; add it to the `tsconfig` for its runtime.
+
+Use `vp fmt` to format, `vp run lint` for lint and type diagnostics without the format check, and `vp run preview` to serve the built app. The pre-commit hook runs `vp staged` on staged JavaScript and TypeScript files.
+
+The full suite takes about 10 minutes. While working on one change, run only the tests it touches, for example `pnpm exec vp test run --project workspace apps/web/tests/workspace/open.test.ts`. The projects are `web`, `checks`, `auth`, `workspace`, `models` and `feasibility`; `AGENTS.md` says when each one is needed. CI runs `web` and `checks`; the others need Docker and a browser, so they stay local.
 
 ## Cloudflare infrastructure
 
