@@ -142,6 +142,37 @@ describe("a bot's pair", () => {
 		});
 	});
 
+	it("is not read for a malformed request to the home page's server function", async () => {
+		const { page, context, botId } = await owner();
+		await open(page, "/settings");
+		// Home reads the override through its server function once the owner navigates there.
+		const reading = page.waitForRequest((request) =>
+			decodeURIComponent(request.url()).includes(botId),
+		);
+		await page.getByRole("link", { name: "Ditto", exact: true }).click();
+		const read = await reading;
+		const answer = async (url: string) =>
+			(await context.request.get(url, { headers: read.headers() })).text();
+		// The page's own request answers when sent again, so each refusal is about its input.
+		await expect(answer(read.url())).resolves.toContain('"result"');
+
+		const sent = encodeURIComponent(JSON.stringify({ t: 1, s: botId }));
+		expect(read.url()).toContain(sent);
+		const as = (value: object) =>
+			read.url().replace(sent, encodeURIComponent(JSON.stringify(value)));
+		const malformed = [
+			{ url: as({ t: 1, s: "" }), refusal: "too_small" },
+			{ url: as({ t: 0, s: 7 }), refusal: "expected string, received number" },
+			{ url: read.url().split("?")[0]!, refusal: "expected object, received undefined" },
+		];
+		for (const { url, refusal } of malformed) {
+			const body = await answer(url);
+			expect(body).toContain("$TSR/Error");
+			expect(body).toContain(refusal);
+			expect(body).not.toContain('"result"');
+		}
+	});
+
 	it("cannot be read or changed from another account", async () => {
 		const alice = await owner();
 		const bob = await owner();

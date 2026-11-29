@@ -1,35 +1,125 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseSync } from "vite-plus";
 
-// The RPC types and the lint rule read the same method declarations.
 const root = fileURLToPath(new URL("../", import.meta.url));
-const contract = resolve(root, "apps/web/src/lib/test-stage.ts");
-const { program } = parseSync(contract, readFileSync(contract, "utf8"));
-const testMethods = new Map();
-for (const { declaration } of program.body) {
-  if (declaration?.type !== "TSInterfaceDeclaration" || !declaration.id.name.endsWith("TestRpc"))
-    continue;
-  const rpc = declaration.id.name.replace(/TestRpc$/, "Rpc");
-  testMethods.set(
-    rpc,
-    new Set(declaration.body.body.map((method) => method.key.name ?? method.key.value)),
-  );
+const src = resolve(root, "apps/web/src");
+const guardFile = resolve(src, "lib/test-stage.ts");
+
+// The methods the platform itself calls on a class that extends one of its bases.
+const durableObject = ["fetch", "alarm", "webSocketMessage", "webSocketClose", "webSocketError"];
+const lifecycle = {
+  "cloudflare:workers": { DurableObject: durableObject },
+  "@cloudflare/containers": {
+    Container: [...durableObject, "onStart", "onStop", "onError", "onActivityExpired"],
+  },
+};
+
+/** A module's top-level interfaces, and where each imported name comes from. */
+function tables(program, file) {
+  const interfaces = new Map();
+  const imports = new Map();
+  for (const statement of program.body) {
+    const declared = statement.declaration ?? statement;
+    if (declared.type === "TSInterfaceDeclaration") interfaces.set(declared.id.name, declared);
+    if (statement.type !== "ImportDeclaration") continue;
+    const from = statement.source.value;
+    const target = from.startsWith("#/")
+      ? resolve(src, from.slice(2))
+      : from.startsWith(".") && resolve(dirname(file), from);
+    for (const specifier of statement.specifiers) {
+      if (target && specifier.type === "ImportSpecifier")
+        imports.set(specifier.local.name, { file: target, name: specifier.imported.name });
+    }
+  }
+  return { file, interfaces, imports };
+}
+
+const loaded = new Map();
+function load(file) {
+  const modified = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  if (modified === undefined) return;
+  if (loaded.get(file)?.modified !== modified) {
+    const { program } = parseSync(file, readFileSync(file, "utf8"));
+    loaded.set(file, { modified, module: tables(program, file) });
+  }
+  return loaded.get(file).module;
+}
+
+/**
+ * The methods of the interface `name` and of those it extends, read from the same
+ * declarations the RPC types use. A `*TestRpc` interface makes its methods `test`.
+ */
+function contract(module, name, methods = new Map(), seen = new Set()) {
+  const visit = `${module.file}#${name}`;
+  if (seen.has(visit)) return methods;
+  seen.add(visit);
+  const declared = module.interfaces.get(name);
+  if (!declared) {
+    const from = module.imports.get(name);
+    const target = from && load(from.file);
+    return target ? contract(target, from.name, methods, seen) : methods;
+  }
+  const kind = name.endsWith("TestRpc") ? "test" : "product";
+  for (const { key } of declared.body.body) {
+    const method = key?.name ?? key?.value;
+    if (method !== undefined && methods.get(method) !== "test") methods.set(method, kind);
+  }
+  for (const { expression } of declared.extends) {
+    if (expression.type === "Identifier") contract(module, expression.name, methods, seen);
+  }
+  return methods;
 }
 
 const guardTestRpc = {
   create(context) {
-    function checkMethod(node) {
-      const cls = node.parent.parent;
-      const method = node.key.name ?? node.key.value;
-      const declared = cls.implements.some(({ expression }) => {
-        const imported = definition(context, expression)?.node.imported?.name;
-        return testMethods.get(imported ?? expression.name)?.has(method);
+    const module = tables(context.sourceCode.ast, context.physicalFilename);
+    const classes = [];
+
+    function enter(node) {
+      const methods = new Map();
+      for (const { expression } of node.implements ?? []) {
+        if (expression.type === "Identifier") contract(module, expression.name, methods);
+      }
+      const base =
+        node.superClass?.type === "Identifier" && definition(context, node.superClass)?.node;
+      classes.push({
+        methods,
+        callbacks:
+          base?.type === "ImportSpecifier" &&
+          lifecycle[base.parent.source.value]?.[base.imported.name],
+        scheduled: new Set(),
+        unclassified: [],
       });
-      if (!declared && !testMethods.get(cls.id?.name + "Rpc")?.has(method)) return;
-      const first = node.value?.body?.body?.[0];
+    }
+
+    function exit() {
+      const { scheduled, unclassified } = classes.pop();
+      for (const key of unclassified) {
+        if (scheduled.has(key.name ?? key.value)) continue;
+        context.report({
+          node: key,
+          message:
+            "Declare this method in the class's Rpc interface, or in its TestRpc interface with the testStageOnly(this.env) guard, or make it #private. It belongs to no RPC contract, and every RPC caller can reach a public method.",
+        });
+      }
+    }
+
+    function checkMember(node) {
+      const cls = classes.at(-1);
+      if (node.static || node.computed || node.key.type === "PrivateIdentifier") return;
+      if (node.kind === "constructor" || !node.value?.body) return;
+      const kind = cls.methods.get(node.key.name ?? node.key.value);
+      if (kind === "test") return checkGuard(node);
+      // Only prototype members travel over RPC, so a field needs no contract.
+      if (kind || !cls.callbacks || node.type === "PropertyDefinition") return;
+      if (!cls.callbacks.includes(node.key.name)) cls.unclassified.push(node.key);
+    }
+
+    function checkGuard(node) {
+      const first = node.value.body.body?.[0];
       const call = first?.type === "ExpressionStatement" && first.expression;
       const env = call?.arguments?.[0];
       if (
@@ -47,7 +137,27 @@ const guardTestRpc = {
           "Call testStageOnly(this.env) first. An RPC caller can reach this method independently of the HTTP route.",
       });
     }
-    return { MethodDefinition: checkMethod, PropertyDefinition: checkMethod };
+
+    return {
+      ClassDeclaration: enter,
+      ClassExpression: enter,
+      "ClassDeclaration:exit": exit,
+      "ClassExpression:exit": exit,
+      MethodDefinition: checkMember,
+      PropertyDefinition: checkMember,
+      // The platform calls a method the class schedules by name, as it calls a lifecycle method.
+      CallExpression(node) {
+        const { callee } = node;
+        const name = node.arguments[1];
+        if (
+          callee.type === "MemberExpression" &&
+          callee.object.type === "ThisExpression" &&
+          callee.property.name === "schedule" &&
+          name?.type === "Literal"
+        )
+          classes.at(-1)?.scheduled.add(name.value);
+      },
+    };
   },
 };
 
@@ -64,30 +174,75 @@ function isTestGuard(context, callee) {
   if (spec?.type !== "ImportSpecifier" || spec.imported.name !== "testStageOnly") return false;
   const from = spec.parent.source.value;
   return (
-    from === "#/lib/test-stage.ts" || resolve(dirname(context.physicalFilename), from) === contract
+    from === "#/lib/test-stage.ts" || resolve(dirname(context.physicalFilename), from) === guardFile
   );
 }
 
+/** A type with its local aliases followed, down to an interface's body. */
 function localType(context, type, seen = new Set()) {
   if (type?.type !== "TSTypeReference" || seen.has(type)) return type;
   const decl = definition(context, type.typeName)?.node;
+  if (decl?.type === "TSInterfaceDeclaration") return decl.body;
   if (decl?.type !== "TSTypeAliasDeclaration") return type;
   seen.add(type);
   return localType(context, decl.typeAnnotation, seen);
 }
 
+/**
+ * What this file says an expression is: its type annotation, or the object literal or
+ * class body it names.
+ */
+function shape(context, node, seen = new Set()) {
+  if (!node || seen.has(node)) return;
+  seen.add(node);
+  switch (node.type) {
+    case "ObjectExpression":
+      return node;
+    case "TSNonNullExpression":
+    case "ParenthesizedExpression":
+      return shape(context, node.expression, seen);
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+      return node.typeAnnotation.typeName?.name === "const"
+        ? shape(context, node.expression, seen)
+        : node.typeAnnotation;
+    case "ThisExpression": {
+      let parent = node.parent;
+      while (parent && parent.type !== "ClassBody") parent = parent.parent;
+      return parent;
+    }
+    case "Identifier": {
+      const declared = definition(context, node);
+      const annotation = declared?.name.typeAnnotation?.typeAnnotation;
+      if (annotation || !declared || declared.node.id !== declared.name) return annotation;
+      return shape(context, declared.node.init, seen);
+    }
+    case "MemberExpression": {
+      if (node.computed && node.property.type !== "Literal") return;
+      const owner = localType(context, shape(context, node.object, seen));
+      const member = (owner?.properties ?? owner?.members ?? owner?.body)?.find?.(
+        ({ key, computed }) =>
+          key &&
+          !computed &&
+          (key.type === "PrivateIdentifier") === (node.property.type === "PrivateIdentifier") &&
+          (key.name ?? key.value) === (node.property.name ?? node.property.value),
+      );
+      return member?.typeAnnotation?.typeAnnotation ?? shape(context, member?.value, seen);
+    }
+  }
+}
+
 function isHandlerTable(context, annotation) {
   const type = localType(context, annotation);
-  if (!type) return false;
-  if (type.type === "TSTypeLiteral") {
-    return type.members.some(
+  if (type?.type === "TSTypeLiteral" || type?.type === "TSInterfaceBody") {
+    return (type.members ?? type.body).some(
       (member) =>
         member.type === "TSIndexSignature" &&
         member.parameters[0]?.typeAnnotation?.typeAnnotation.type === "TSStringKeyword" &&
         localType(context, member.typeAnnotation.typeAnnotation)?.type === "TSFunctionType",
     );
   }
-  if (type.type !== "TSTypeReference") return false;
+  if (type?.type !== "TSTypeReference") return false;
   const [key, value] = type.typeArguments?.params ?? [];
   return (
     type.typeName.name === "Record" &&
@@ -135,18 +290,15 @@ const ownToolLookup = {
   create(context) {
     return {
       MemberExpression(node) {
-        if (!node.computed || node.object.type !== "Identifier" || node.property.type === "Literal")
-          return;
-        const declared = definition(context, node.object);
+        if (!node.computed || node.property.type === "Literal") return;
         if (
           node.parent.type === "AssignmentExpression" &&
           node.parent.left === node &&
           node.parent.operator === "="
         )
           return;
-        const type =
-          declared?.name.typeAnnotation?.typeAnnotation ?? declared?.node.init?.typeAnnotation;
-        if (!isHandlerTable(context, type) || hasOwnGuard(context.sourceCode, node)) return;
+        if (!isHandlerTable(context, shape(context, node.object))) return;
+        if (hasOwnGuard(context.sourceCode, node)) return;
         context.report({
           node,
           message:
@@ -188,21 +340,36 @@ function isServerBuilder(context, node, seen = new Set()) {
   );
 }
 
-function isIdentity(fn) {
-  if (!fn?.params || fn.params[0]?.type !== "Identifier") return false;
-  let result = fn.body;
-  if (result?.type === "BlockStatement") {
-    if (result.body.length !== 1 || result.body[0].type !== "ReturnStatement") return false;
-    result = result.body[0].argument;
-  }
-  while (
-    result?.type === "TSAsExpression" ||
-    result?.type === "TSNonNullExpression" ||
-    result?.type === "TSTypeAssertion" ||
-    result?.type === "TSSatisfiesExpression"
+const REFUSALS = new Set([
+  "CallExpression",
+  "NewExpression",
+  "TaggedTemplateExpression",
+  "ThrowStatement",
+  "IfStatement",
+  "ConditionalExpression",
+  "SwitchStatement",
+]);
+
+/** Whether the code under `node` could refuse a value: it calls, branches, throws or inspects. */
+function canRefuse(context, node) {
+  if (!node) return false;
+  if (
+    REFUSALS.has(node.type) ||
+    (node.type === "UnaryExpression" && node.operator === "typeof") ||
+    (node.type === "BinaryExpression" && ["in", "instanceof"].includes(node.operator))
   )
-    result = result.expression;
-  return result?.type === "Identifier" && result.name === fn.params[0].name;
+    return true;
+  return (context.sourceCode.visitorKeys[node.type] ?? []).some((key) =>
+    [node[key]].flat().some((child) => canRefuse(context, child)),
+  );
+}
+
+/** A function that hands its argument on, whole or in parts, without a way to refuse it. */
+function passesThrough(context, fn) {
+  if (!fn?.params?.length || canRefuse(context, fn.body)) return false;
+  return context.sourceCode
+    .getDeclaredVariables(fn)
+    .some((variable) => variable.references.length > 0);
 }
 
 const validateServerInput = {
@@ -216,7 +383,7 @@ const validateServerInput = {
         )
           return;
         if (
-          !isIdentity(resolveLocal(context, node.arguments[0])) ||
+          !passesThrough(context, resolveLocal(context, node.arguments[0])) ||
           !isServerBuilder(context, member.object)
         )
           return;

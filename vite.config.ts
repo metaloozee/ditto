@@ -1,8 +1,7 @@
-import { execFileSync } from "node:child_process";
-import { relative, resolve, sep } from "node:path";
-
 import { defineConfig } from "vite-plus";
 import type { OxlintOverride } from "vite-plus/lint";
+
+import { ownedBy, projects } from "./scripts/typecheck.ts";
 
 const ignorePatterns = [
 	"**/routeTree.gen.ts",
@@ -41,30 +40,6 @@ const feasibilityTests = {
 	},
 };
 
-function compilerFiles(): string[] {
-	const root = import.meta.dirname;
-	const tsc = resolve(root, "apps/web/node_modules/typescript/bin/tsc");
-	const files = new Set<string>();
-	for (const project of [
-		"tsconfig.json",
-		"apps/web/tsconfig.app.json",
-		"apps/web/tsconfig.worker.json",
-		"feasibility/tsconfig.json",
-	]) {
-		const output = execFileSync(process.execPath, [tsc, "-p", project, "--listFilesOnly"], {
-			cwd: root,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "inherit"],
-			maxBuffer: 16 * 1024 * 1024,
-		});
-		for (const absolute of output.trimEnd().split(/\r?\n/)) {
-			const file = relative(root, absolute).split(sep).join("/");
-			if (!file.startsWith("../") && !file.split("/").includes("node_modules")) files.add(file);
-		}
-	}
-	return [...files];
-}
-
 export default defineConfig({
 	fmt: {
 		ignorePatterns: [...ignorePatterns, "skills-lock.json", "pnpm-lock.yaml"],
@@ -82,7 +57,12 @@ export default defineConfig({
 			return [
 				{
 					files: ["**/*.{ts,tsx,mts,cts}"],
-					rules: { "ditto/require-project": ["error", compilerFiles()] },
+					rules: {
+						"ditto/require-project": [
+							"error",
+							[...new Set(projects.flatMap(({ tsconfig }) => ownedBy(tsconfig)))],
+						],
+					},
 				},
 				{
 					files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
@@ -99,6 +79,8 @@ export default defineConfig({
 	test: {
 		projects: [
 			{ test: { name: "web", include: ["apps/web/tests/*.test.ts"] } },
+			// Each fixture runs the whole check, so these wait for the timed browser tests to end.
+			{ test: { name: "checks", include: ["scripts/*.test.ts"], sequence: { groupOrder: 3 } } },
 			// Browser tests stay local: CI minutes are scarce.
 			...(process.env.CI
 				? []
