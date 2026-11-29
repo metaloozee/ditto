@@ -1,4 +1,34 @@
+import type { Deployment } from "../credentials-rpc.ts";
+import type { Member } from "../workspace-rpc.ts";
+
 /** Refuses a test-only call anywhere but the test stage, the same way every time. */
-export function testStageOnly(env: { TEST_HOOKS?: string }): void {
-	if (env.TEST_HOOKS !== "on") throw new Error("Test stage only");
+export function testStageOnly(env: { TEST_HOOKS?: string }, message = "Test stage only"): void {
+	if (env.TEST_HOOKS !== "on") throw new Error(message);
+}
+
+export interface WorkspaceTestRpc {
+	/** Test stage only, until specialist creation exists: adds a bot to membership. */
+	addSpecialist(member: Member): Promise<void>;
+	evict(): void;
+}
+
+export interface BotTestRpc {
+	/** Test stage only: everything the object stores, exactly as stored. */
+	stored(): Promise<Record<string, unknown>>;
+	/** Test stage only: drops the live instance, as an eviction would. */
+	evict(): void;
+}
+
+export interface CredentialsTestRpc {
+	/** Test stage only: answers this account as if the stage were configured as `deployment`. */
+	deployAs(deployment: Deployment): Promise<void>;
+	/**
+	 * Test stage only: the next ChatGPT rotation saves its replacement, then drops the live
+	 * instance before answering anyone, as an eviction at that moment would.
+	 */
+	evictAfterRotation(): Promise<void>;
+	/** Test stage only: everything the object stores, exactly as stored. */
+	stored(): Promise<Record<string, unknown>>;
+	/** Test stage only: offers this account the included model, or not, whatever the stage says. */
+	offerIncluded(offered: boolean): Promise<void>;
 }

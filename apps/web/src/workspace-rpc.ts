@@ -1,6 +1,8 @@
 // The Workspace object's RPC surface, kept free of Worker imports so the browser-side
 // program can type its binding without loading the class.
 
+import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
+
 export interface ChiefOfStaff {
 	id: string;
 	name: "Ditto";
@@ -83,11 +85,8 @@ export interface OpenFaults {
 	failProjection?: boolean;
 }
 
-export interface WorkspaceRpc {
+export interface WorkspaceRpc extends WorkspaceTestRpc {
 	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
 	members(): Promise<Member[]>;
-	/** Test stage only, until specialist creation exists: adds a bot to membership. */
-	addSpecialist(member: Member): Promise<void>;
 	reconcileBotList(): Promise<void>;
-	evict(): void;
 }

@@ -45,8 +45,19 @@ export default defineConfig({
 	},
 	lint: {
 		ignorePatterns,
-		jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
+		jsPlugins: [
+			{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" },
+			{ name: "ditto", specifier: "./scripts/ditto-lint.mjs" },
+		],
 		rules: { "vite-plus/prefer-vite-plus-imports": "error" },
+		overrides: [
+			{
+				files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+				rules: {
+					"ditto/guard-test-rpc": "error",
+				},
+			},
+		],
 		options: { typeAware: true, typeCheck: true },
 	},
 	test: {

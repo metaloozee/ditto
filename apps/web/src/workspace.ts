@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 
 import { workspaceBot } from "./db/workspace-schema.ts";
 import type { AuthEnv } from "./lib/auth.ts";
+import { testStageOnly } from "./lib/test-stage.ts";
 import type {
 	ChiefOfStaff,
 	ComputerPolicy,
@@ -250,7 +251,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async addSpecialist(member: Member): Promise<void> {
-		if (this.env.TEST_HOOKS !== "on") throw new Error("Specialists can't be created yet");
+		testStageOnly(this.env, "Specialists can't be created yet");
 		const specialists = (await this.ctx.storage.get<Member[]>("specialists")) ?? [];
 		await this.ctx.storage.put("specialists", [...specialists, member]);
 		await this.reconcileBotList();
@@ -288,6 +289,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	evict(): void {
+		testStageOnly(this.env);
 		this.ctx.abort("evicted by the test stage");
 	}
 

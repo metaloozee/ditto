@@ -3,6 +3,7 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
 import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
+import type { CredentialsTestRpc } from "./lib/test-stage.ts";
 
 /**
  * What an account's model access looks like to its owner. Never carries a key. A limit's
@@ -46,7 +47,7 @@ export type Grant =
 	/** The pair's source has a fault, so the turn waits for it instead of calling. */
 	| { refused: "interrupted"; pair: Pair; fault: Fault };
 
-export interface CredentialsRpc extends Rpc.DurableObjectBranded {
+export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTestRpc {
 	view(): Promise<ModelAccessView>;
 	/** Checks `key` with OpenCode on `model`, then stores it encrypted for `accountId`. */
 	connectOpenCode(
@@ -65,8 +66,6 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded {
 	): Promise<"imported" | "malformed" | "not-offered">;
 	/** Whether this deployment offers the ChatGPT plan, from its recorded gates alone. */
 	offersChatGPT(): Promise<boolean>;
-	/** Test stage only: answers this account as if the stage were configured as `deployment`. */
-	deployAs(deployment: Deployment): Promise<void>;
 	/** False when the pair names no connection of this account, or a model it doesn't offer. */
 	chooseDefault(pair: Pair): Promise<boolean>;
 	/**
@@ -107,13 +106,4 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded {
 	 * that state answers without a probe. Null when the account has no such connection.
 	 */
 	check(accountId: string, connectionId: string): Promise<ConnectionState | null>;
-	/**
-	 * Test stage only: the next ChatGPT rotation saves its replacement, then drops the live
-	 * instance before answering anyone, as an eviction at that moment would.
-	 */
-	evictAfterRotation(): Promise<void>;
-	/** Test stage only: everything the object stores, exactly as stored. */
-	stored(): Promise<Record<string, unknown>>;
-	/** Test stage only: offers this account the included model, or not, whatever the stage says. */
-	offerIncluded(offered: boolean): Promise<void>;
 }

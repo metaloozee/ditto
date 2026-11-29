@@ -4,6 +4,7 @@ import type { Rpc } from "@cloudflare/workers-types";
 
 import type { Fault } from "./credentials-rpc.ts";
 import type { Pair } from "./lib/model-access.ts";
+import type { BotTestRpc } from "./lib/test-stage.ts";
 
 /** `interrupted`: the connection failed mid-turn, and the turn waits to resume on its pair. */
 export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
@@ -50,7 +51,7 @@ export type TurnRefusal = "no-model" | "busy";
  */
 export type ResumeAnswer = "resumed" | "refused" | "unknown";
 
-export interface BotRpc extends Rpc.DurableObjectBranded {
+export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	/**
 	 * Starts a turn on the bot's override, or else `accountId`'s default pair, and answers its
 	 * SSE stream of `TurnEvent`s.
@@ -85,8 +86,4 @@ export interface BotRpc extends Rpc.DurableObjectBranded {
 	 * the pair names no connection of `accountId`, or a model it doesn't offer.
 	 */
 	chooseOverride(accountId: string, pair: Pair | null): Promise<boolean>;
-	/** Test stage only: everything the object stores, exactly as stored. */
-	stored(): Promise<Record<string, unknown>>;
-	/** Test stage only: drops the live instance, as an eviction would. */
-	evict(): void;
 }
