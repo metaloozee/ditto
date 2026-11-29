@@ -48,9 +48,7 @@ const TOOLS: Tool[] = [
 ];
 
 /** What each tool does, run by the Bot itself. */
-const RUN: Record<string, () => string> = {
-	current_time: () => new Date().toISOString(),
-};
+const RUN = new Map([["current_time", () => new Date().toISOString()]]);
 
 /** The most model replies one turn may take, so a model that keeps calling tools still ends. */
 const TOOL_ROUNDS = 8;
@@ -58,7 +56,7 @@ const TOOL_ROUNDS = 8;
 /** The result of one tool call in a reply, for the model's next round. */
 function toolResult(block: AssistantMessage["content"][number]): ToolResultMessage[] {
 	if (block.type !== "toolCall") return [];
-	const run = RUN[block.name];
+	const run = RUN.get(block.name);
 	return [
 		{
 			role: "toolResult",

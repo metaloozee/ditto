@@ -55,6 +55,7 @@ export default defineConfig({
 				files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
 				rules: {
 					"ditto/guard-test-rpc": "error",
+					"ditto/own-tool-lookup": "error",
 				},
 			},
 		],
