@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeaders } from "@tanstack/react-start/server";
+import * as z from "zod/mini";
 
 import type { ModelAccessView } from "#/credentials-rpc.ts";
 import type { ModelAccess, Pair } from "#/lib/model-access.ts";
@@ -25,12 +26,34 @@ export const getChatGPTOffered = createServerFn({ method: "GET" }).handler(
 
 const UNREACHABLE = "Ditto couldn’t be reached. Check your connection and try again.";
 
+/** A refusal's body, as every gateway route sends it. */
+export const refusalSchema = z.object({ error: z.string() });
+
+export const pairSchema: z.ZodMiniType<Pair> = z.object({
+	connectionId: z.string(),
+	model: z.string(),
+});
+
+const viewSchema: z.ZodMiniType<ModelAccessView> = z.object({
+	connections: z.array(
+		z.object({
+			id: z.string(),
+			provider: z.enum(["opencode", "chatgpt"]),
+			state: z.enum(["Connected", "Refreshing", "Throttled", "Unavailable", "ReconnectNeeded"]),
+			resetsAt: z.optional(z.string()),
+			models: z.array(z.string()),
+		}),
+	),
+	defaultPair: z.nullable(pairSchema),
+	included: z.optional(z.string()),
+});
+
 /** Why a model-access request didn’t go through, or nothing once it did. */
 export async function refusal(response: Response | null): Promise<string | undefined> {
 	if (!response) return UNREACHABLE;
 	if (response.ok) return undefined;
-	const { error } = (await response.json().catch(() => ({}))) as { error?: unknown };
-	return typeof error === "string" ? error : UNREACHABLE;
+	const refused = refusalSchema.safeParse(await response.json().catch(() => null));
+	return refused.data?.error ?? UNREACHABLE;
 }
 
 /** Connects an OpenCode key on `model`. Answers why it wasn't stored, or nothing once it is. */
@@ -71,10 +94,14 @@ export function accessOf(view: ModelAccessView): ModelAccess {
 	};
 }
 
-/** Reads the account's model access again, for a page that follows it without reloading. */
+/**
+ * Reads the account's model access again, for a page that follows it without reloading.
+ * Null when unreachable, or when the answer isn't a view.
+ */
 export async function readModelAccess(): Promise<ModelAccessView | null> {
 	const response = await fetch("/api/models", { cache: "no-store" }).catch(() => null);
-	return response?.ok ? ((await response.json()) as ModelAccessView) : null;
+	if (!response?.ok) return null;
+	return viewSchema.safeParse(await response.json().catch(() => null)).data ?? null;
 }
 
 /** Probes the connection once. Settles once Ditto has its new state; reread it to see it. */

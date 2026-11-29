@@ -1,5 +1,6 @@
 import { useHydrated, useLocation, type HistoryState } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import * as z from "zod/mini";
 
 import {
 	codeResentToast,
@@ -33,48 +34,58 @@ export type CodeFailure = { code?: string; attemptsLeft?: number; retryAfter?: n
 
 export type CodeResult<T> = { ok: true; data: T } | { ok: false; error: CodeFailure };
 
-async function post<T>(path: string, body: unknown): Promise<CodeResult<T>> {
+// Each field is read by itself, so one the page can't read doesn't hide the other.
+const refusal = z.object({
+	code: z.catch(z.optional(z.string()), undefined),
+	attemptsLeft: z.catch(z.optional(z.number()), undefined),
+});
+
+/** Posts to an email-code route. A success that isn't `answer` counts as no answer at all. */
+async function post<T>(
+	path: string,
+	body: unknown,
+	answer: z.ZodMiniType<T>,
+): Promise<CodeResult<T>> {
 	const response = await fetch(`/api/auth${path}`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify(body),
 	}).catch(() => undefined);
 	if (!response) return { ok: false, error: {} };
-	const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-	if (response.ok) return { ok: true, data: json as T };
+	const json: unknown = await response.json().catch(() => null);
+	if (response.ok) {
+		const read = answer.safeParse(json);
+		return read.success ? { ok: true, data: read.data } : { ok: false, error: {} };
+	}
 	const retryAfter = Number(response.headers.get("x-retry-after"));
 	return {
 		ok: false,
-		error: {
-			code: typeof json.code === "string" ? json.code : undefined,
-			attemptsLeft: typeof json.attemptsLeft === "number" ? json.attemptsLeft : undefined,
-			retryAfter: retryAfter > 0 ? retryAfter : undefined,
-		},
+		error: { ...refusal.safeParse(json).data, retryAfter: retryAfter > 0 ? retryAfter : undefined },
 	};
 }
 
 /** Where a verified code leads. */
 export type CodeOutcome = "signed-in" | "account-exists" | "wrong-method";
 
+const resendWait = z.object({ resendIn: z.number() });
+
 export const sendSignUpCode = (email: string) =>
-	post<{ resendIn: number }>("/email-code/sign-up/send", { email });
+	post("/email-code/sign-up/send", { email }, resendWait);
 
 export const verifySignUpCode = ({ firstName, lastName, email }: SignUpDetails, code: string) =>
-	post<{ outcome: CodeOutcome }>("/email-code/sign-up/verify", {
-		firstName,
-		lastName,
-		email,
-		code,
-	});
+	post(
+		"/email-code/sign-up/verify",
+		{ firstName, lastName, email, code },
+		z.object({ outcome: z.enum(["signed-in", "account-exists", "wrong-method"]) }),
+	);
 
-export const sendLinkEmailCode = () =>
-	post<{ resendIn: number }>("/email-code/link-email/send", {});
+export const sendLinkEmailCode = () => post("/email-code/link-email/send", {}, resendWait);
 
 export const cancelLinkEmailCode = () =>
-	post<{ cancelled: true }>("/email-code/link-email/cancel", {});
+	post("/email-code/link-email/cancel", {}, z.object({ cancelled: z.literal(true) }));
 
 export const verifyLinkEmailCode = (code: string) =>
-	post<{ outcome: "linked" }>("/email-code/link-email/verify", { code });
+	post("/email-code/link-email/verify", { code }, z.object({ outcome: z.literal("linked") }));
 
 export async function sendSignInCode(email: string): Promise<CodeResult<{ resendIn: number }>> {
 	let resendIn = 0;
