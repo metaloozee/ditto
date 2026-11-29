@@ -405,6 +405,7 @@ Local edits to generated files:
 - `input.tsx`, `textarea.tsx`, and `select.tsx` use the `field` utility instead of `border-input` and the gray tint.
 - `card.tsx` is rewritten as the shell-and-panel card, with a new `CardPanel` export. Never let the CLI overwrite it.
 - `sidebar.tsx` opens in 260ms and closes in 180ms on `ease-out-strong` instead of linear 200ms, menu buttons and actions get `cursor-pointer`, and `Sidebar` takes `peeking`, which shows a collapsed sidebar at full width over the page while its gap stays collapsed.
+- `switch.tsx`, `tabs.tsx`, `badge.tsx` and the rail in `sidebar.tsx` name the properties they transition instead of shadcn's `transition-all`, and the rail eases out instead of linearly. Lint refuses `transition-all` (`ditto/name-transitions`).
 - `resizable.tsx` replaces shadcn's grip with a small pill that grows and brightens on hover and drag, and widens the hit area to 12px.
 
 ## Do's and Don'ts
