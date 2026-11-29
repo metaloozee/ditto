@@ -9,7 +9,12 @@ import {
 	QueuedBubble,
 	type ComposerMode,
 } from "#/components/model-access.tsx";
-import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
+import {
+	Conversation,
+	ConversationBubble,
+	ConversationContent,
+} from "#/components/ui/conversation.tsx";
+import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { WorkspaceFailed, WorkspacePending, WorkspaceView } from "#/components/workspace.tsx";
 import { useSignOut } from "#/lib/auth-client.ts";
@@ -279,35 +284,44 @@ function ExchangeBubbles({
 	onResume: (pair: Pair) => void;
 	onCheck: (connectionId: string) => Promise<void>;
 }) {
-	if (exchange.status === "queued") return <QueuedBubble>{exchange.message}</QueuedBubble>;
+	if (exchange.status === "queued")
+		return (
+			<MessageScrollerItem messageId={exchange.key} scrollAnchor>
+				<Conversation>
+					<QueuedBubble>{exchange.message}</QueuedBubble>
+				</Conversation>
+			</MessageScrollerItem>
+		);
 	const ended = ENDED[exchange.status];
 	return (
-		<>
-			<ConversationBubble variant="sent">
-				<ConversationContent>{exchange.message}</ConversationContent>
-			</ConversationBubble>
-			{(exchange.reply || ended) && (
-				<ConversationBubble aria-busy={exchange.status === "running"}>
-					{exchange.reply && <ConversationContent>{exchange.reply}</ConversationContent>}
-					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
+		<MessageScrollerItem messageId={exchange.key} scrollAnchor>
+			<Conversation>
+				<ConversationBubble variant="sent">
+					<ConversationContent>{exchange.message}</ConversationContent>
 				</ConversationBubble>
-			)}
-			{exchange.interruption && exchange.pair && (
-				<InterruptionCard
-					access={access}
-					// Carried on once it runs again, on its own pair or the one it was resumed on.
-					interruption={
-						exchange.status === "interrupted"
-							? waitingOn(access, exchange.pair, exchange.interruption)
-							: "Settled"
-					}
-					turnPair={exchange.pair}
-					defaultPair={botPair}
-					onResume={onResume}
-					onCheck={() => onCheck(exchange.pair?.connectionId ?? "")}
-				/>
-			)}
-		</>
+				{(exchange.reply || ended) && (
+					<ConversationBubble aria-busy={exchange.status === "running"}>
+						{exchange.reply && <ConversationContent>{exchange.reply}</ConversationContent>}
+						{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
+					</ConversationBubble>
+				)}
+				{exchange.interruption && exchange.pair && (
+					<InterruptionCard
+						access={access}
+						// Carried on once it runs again, on its own pair or the one it was resumed on.
+						interruption={
+							exchange.status === "interrupted"
+								? waitingOn(access, exchange.pair, exchange.interruption)
+								: "Settled"
+						}
+						turnPair={exchange.pair}
+						defaultPair={botPair}
+						onResume={onResume}
+						onCheck={() => onCheck(exchange.pair?.connectionId ?? "")}
+					/>
+				)}
+			</Conversation>
+		</MessageScrollerItem>
 	);
 }
 

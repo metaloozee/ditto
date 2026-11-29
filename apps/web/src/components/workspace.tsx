@@ -43,6 +43,14 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
 import { Kbd } from "#/components/ui/kbd.tsx";
+import {
+	MessageScroller,
+	MessageScrollerButton,
+	MessageScrollerContent,
+	MessageScrollerItem,
+	MessageScrollerProvider,
+	MessageScrollerViewport,
+} from "#/components/ui/message-scroller.tsx";
 import { ProgressiveBlur } from "#/components/ui/progressive-blur.tsx";
 import {
 	ResizableHandle,
@@ -393,52 +401,81 @@ function ConversationPane({
 	onStop?: () => void;
 }) {
 	return (
-		<section
-			aria-label={`Conversation with ${name}`}
-			className="relative flex h-full min-w-0 flex-1 flex-col"
+		// A sent turn rises to the top of the view with no peek of the turn before, so the
+		// reply streams into clear space. The view follows a reply that outgrows it until the
+		// owner scrolls away.
+		<MessageScrollerProvider
+			autoScroll
+			defaultScrollPosition="last-anchor"
+			scrollPreviousItemPeek={0}
 		>
-			{/* Messages scroll the full height, under the floating header and composer. */}
-			<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-52 pb-32 [scrollbar-gutter:stable]">
-				<Conversation aria-label="Messages" className="mx-auto w-full max-w-2xl">
-					{messages ??
-						GREETINGS.map((text, index) => (
-							<ConversationBubble
-								key={text}
-								className="message-in"
-								style={{ "--enter-delay": `${GREETING_DELAYS_MS[index]}ms` } as React.CSSProperties}
-							>
-								<ConversationContent>{text}</ConversationContent>
-							</ConversationBubble>
-						))}
-				</Conversation>
-			</div>
-			<ProgressiveBlur side="top" className="h-56" />
-			<SidebarTrigger className="absolute start-3 top-3 z-10 md:hidden" />
-			<header className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center px-4 pt-8 *:pointer-events-auto">
-				<DittoStage className="bot-in size-24" />
-				<Tooltip>
-					<TooltipTrigger
-						render={
-							<Button
-								variant="secondary"
-								size="sm"
-								className="bot-name-in relative -mt-3.5 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
-								aria-expanded={panelOpen}
-								aria-controls={PANEL_ID}
-								onClick={() => onPanelOpenChange(!panelOpen)}
-							/>
-						}
-					>
-						{name}
-					</TooltipTrigger>
-					<TooltipContent side="bottom">
-						{panelOpen ? "Hide computer" : "Show computer"}
-					</TooltipContent>
-				</Tooltip>
-				<p className="bot-name-in mt-2 text-caption text-muted-foreground">Chief of Staff</p>
-			</header>
-			<Composer name={name} mode={composer} onSend={onSend} onStop={onStop} />
-		</section>
+			<section
+				aria-label={`Conversation with ${name}`}
+				className="relative flex h-full min-w-0 flex-1 flex-col"
+			>
+				{/* Messages scroll the full height, under the floating header and composer. */}
+				<MessageScroller>
+					<MessageScrollerViewport className="px-4">
+						<MessageScrollerContent className="mx-auto w-full max-w-2xl pt-52 pb-32">
+							{messages ?? (
+								<MessageScrollerItem messageId="greeting">
+									<Conversation>
+										{GREETINGS.map((text, index) => (
+											<ConversationBubble
+												key={text}
+												className="message-in"
+												style={
+													{
+														"--enter-delay": `${GREETING_DELAYS_MS[index]}ms`,
+													} as React.CSSProperties
+												}
+											>
+												<ConversationContent>{text}</ConversationContent>
+											</ConversationBubble>
+										))}
+									</Conversation>
+								</MessageScrollerItem>
+							)}
+						</MessageScrollerContent>
+					</MessageScrollerViewport>
+				</MessageScroller>
+				<ProgressiveBlur side="top" className="h-56" />
+				<SidebarTrigger className="absolute start-3 top-3 z-10 md:hidden" />
+				<header className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center px-4 pt-8 *:pointer-events-auto">
+					<DittoStage className="bot-in size-24" />
+					<Tooltip>
+						<TooltipTrigger
+							render={
+								<Button
+									variant="secondary"
+									size="sm"
+									className="bot-name-in relative -mt-3.5 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
+									aria-expanded={panelOpen}
+									aria-controls={PANEL_ID}
+									onClick={() => onPanelOpenChange(!panelOpen)}
+								/>
+							}
+						>
+							{name}
+						</TooltipTrigger>
+						<TooltipContent side="bottom">
+							{panelOpen ? "Hide computer" : "Show computer"}
+						</TooltipContent>
+					</Tooltip>
+				</header>
+				<Composer
+					name={name}
+					mode={composer}
+					onSend={onSend}
+					onStop={onStop}
+					jump={
+						<div className="absolute inset-x-0 -top-2 flex justify-center">
+							<MessageScrollerButton className="pointer-events-auto" />
+						</div>
+					}
+				/>
+			</section>
+		</MessageScrollerProvider>
 	);
 }
 
@@ -447,11 +484,14 @@ function Composer({
 	mode,
 	onSend,
 	onStop,
+	jump,
 }: {
 	name: string;
 	mode: ComposerMode;
 	onSend?: (message: string) => void;
 	onStop?: () => void;
+	/** Sits just above the field. */
+	jump?: React.ReactNode;
 }) {
 	const off = mode === "soon" || mode === "no-model";
 	return (
@@ -468,6 +508,7 @@ function Composer({
 			}}
 		>
 			<ProgressiveBlur side="bottom" className="h-full" />
+			{jump}
 			<div className="pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-3xl bg-popover p-1.5 shadow-lg ring-1 ring-foreground/10 transition-shadow focus-within:ring-ring/60">
 				<Button
 					type="button"

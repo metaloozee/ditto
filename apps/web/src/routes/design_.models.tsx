@@ -11,7 +11,12 @@ import {
 	ModelAccessSection,
 	QueuedBubble,
 } from "#/components/model-access.tsx";
-import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
+import {
+	Conversation,
+	ConversationBubble,
+	ConversationContent,
+} from "#/components/ui/conversation.tsx";
+import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { WorkspaceView } from "#/components/workspace.tsx";
 import {
 	canMessage,
@@ -315,42 +320,44 @@ function WorkspacePrototype({ state }: { state: State }) {
 				/>
 			}
 			messages={
-				<>
-					<ConversationBubble variant="sent">
-						<ConversationContent>
-							Draft the weekly update from this week’s notes.
-						</ConversationContent>
-					</ConversationBubble>
-					{state === "no-model" ? (
-						<ConversationBubble>
+				<MessageScrollerItem messageId="draft" scrollAnchor>
+					<Conversation>
+						<ConversationBubble variant="sent">
 							<ConversationContent>
-								Hi, I’m Ditto. Connect a model in Settings and I’ll get started.
+								Draft the weekly update from this week’s notes.
 							</ConversationContent>
 						</ConversationBubble>
-					) : (
-						<ConversationBubble>
-							<ConversationContent>
-								{state === "running"
-									? "Reading the notes now. Three files so far."
-									: "I got through the first two sections, then the model stopped answering."}
-							</ConversationContent>
-						</ConversationBubble>
-					)}
-					{interruption && (
-						<InterruptionCard
-							access={access}
-							interruption={interruption}
-							turnPair={PAIR_A}
-							defaultPair={defaultPair}
-							settledPair={resumed ?? PAIR_B}
-							onResume={setResumed}
-							onCheck={() => wait(1200)}
-						/>
-					)}
-					{interruption && interruption !== "Settled" && (
-						<QueuedBubble>Also add the hiring numbers.</QueuedBubble>
-					)}
-				</>
+						{state === "no-model" ? (
+							<ConversationBubble>
+								<ConversationContent>
+									Hi, I’m Ditto. Connect a model in Settings and I’ll get started.
+								</ConversationContent>
+							</ConversationBubble>
+						) : (
+							<ConversationBubble>
+								<ConversationContent>
+									{state === "running"
+										? "Reading the notes now. Three files so far."
+										: "I got through the first two sections, then the model stopped answering."}
+								</ConversationContent>
+							</ConversationBubble>
+						)}
+						{interruption && (
+							<InterruptionCard
+								access={access}
+								interruption={interruption}
+								turnPair={PAIR_A}
+								defaultPair={defaultPair}
+								settledPair={resumed ?? PAIR_B}
+								onResume={setResumed}
+								onCheck={() => wait(1200)}
+							/>
+						)}
+						{interruption && interruption !== "Settled" && (
+							<QueuedBubble>Also add the hiring numbers.</QueuedBubble>
+						)}
+					</Conversation>
+				</MessageScrollerItem>
 			}
 		/>
 	);

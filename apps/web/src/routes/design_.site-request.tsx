@@ -4,7 +4,12 @@ import { useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
 import { SITE_SETS, SiteRequest } from "#/components/site-request.tsx";
-import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
+import {
+	Conversation,
+	ConversationBubble,
+	ConversationContent,
+} from "#/components/ui/conversation.tsx";
+import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { WorkspaceView } from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
 
@@ -47,27 +52,31 @@ function SiteRequestDesigns() {
 				onPanelOpenChange={setPanelOpen}
 				onSignOut={noop}
 				messages={
-					<>
-						<ConversationBubble>
-							<ConversationContent>
-								Morning. Anything you want me to look at first?
-							</ConversationContent>
-						</ConversationBubble>
-						<ConversationBubble variant="sent">
-							<ConversationContent>Summarise today’s Hacker News front page.</ConversationContent>
-						</ConversationBubble>
-						<ConversationBubble>
-							<ConversationContent>On it. Opening it on our computer.</ConversationContent>
-						</ConversationBubble>
-						<SiteRequest
-							host="news.ycombinator.com"
-							task="Summarise today’s Hacker News front page"
-							initialChoice={
-								state === "set" || state === "list" || state === "all" ? state : undefined
-							}
-							initialDecision={state === "allowed" ? { kind: "set", set: SITE_SETS[0] } : undefined}
-						/>
-					</>
+					<MessageScrollerItem messageId="site-request">
+						<Conversation>
+							<ConversationBubble>
+								<ConversationContent>
+									Morning. Anything you want me to look at first?
+								</ConversationContent>
+							</ConversationBubble>
+							<ConversationBubble variant="sent">
+								<ConversationContent>Summarise today’s Hacker News front page.</ConversationContent>
+							</ConversationBubble>
+							<ConversationBubble>
+								<ConversationContent>On it. Opening it on our computer.</ConversationContent>
+							</ConversationBubble>
+							<SiteRequest
+								host="news.ycombinator.com"
+								task="Summarise today’s Hacker News front page"
+								initialChoice={
+									state === "set" || state === "list" || state === "all" ? state : undefined
+								}
+								initialDecision={
+									state === "allowed" ? { kind: "set", set: SITE_SETS[0] } : undefined
+								}
+							/>
+						</Conversation>
+					</MessageScrollerItem>
 				}
 			/>
 		</>
