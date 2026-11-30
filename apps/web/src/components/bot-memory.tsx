@@ -55,6 +55,10 @@ export interface MemoryProps {
 
 const currentText = (fact: RememberedFact) => fact.versions.at(-1)?.text ?? "";
 
+/** "Today, 10:02 AM" read mid-sentence: the relative day drops its capital, the time keeps its. */
+const midSentence = (when: string) =>
+	when.replace(/^(Today|Yesterday)\b/, (day) => day.toLowerCase());
+
 /* ------------------------------------------------------------------------------------------ */
 /* Shared pieces.                                                                              */
 
@@ -93,7 +97,10 @@ function Caption({
 	const latest = fact.versions.at(-1);
 	const source = fact.source;
 	return (
-		<p role="status" className="text-caption text-pretty text-muted-foreground tabular-nums">
+		<p
+			role="status"
+			className="text-caption text-pretty wrap-break-word text-muted-foreground tabular-nums"
+		>
 			{recent ? (
 				<>
 					{recent.kind !== "forgotten" && (
@@ -117,7 +124,7 @@ function Caption({
 			) : latest && latest.how !== "saved" ? (
 				<>
 					{latest.how === "edited" ? "Edited by you" : "Restored by you"} ·{" "}
-					{latest.when.toLowerCase()}
+					{midSentence(latest.when)}
 				</>
 			) : (
 				<>
@@ -145,7 +152,10 @@ function Versions({
 					const current = index === fact.versions.length - 1;
 					return (
 						<li key={index} className="flex flex-col gap-1">
-							<p className={cn("text-pretty", !current && "text-muted-foreground")}>
+							<p
+								dir="auto"
+								className={cn("text-pretty wrap-break-word", !current && "text-muted-foreground")}
+							>
 								{version.text}
 							</p>
 							<span className="flex flex-wrap items-center gap-x-2 text-caption text-muted-foreground tabular-nums">
@@ -199,6 +209,7 @@ function Editor({
 		>
 			<Textarea
 				aria-label="What it remembers"
+				dir="auto"
 				value={text}
 				autoFocus
 				onChange={(event) => setText(event.target.value)}
@@ -338,8 +349,9 @@ function FactRow({
 						<div className="flex items-start gap-3">
 							<div className="flex min-w-0 flex-1 flex-col gap-1">
 								<p
+									dir="auto"
 									className={cn(
-										"text-pretty",
+										"text-pretty wrap-break-word",
 										fact.forgotten &&
 											"text-muted-foreground line-through decoration-muted-foreground/60",
 									)}
