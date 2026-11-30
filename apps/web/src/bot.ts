@@ -1,27 +1,20 @@
-import {
-	type AssistantMessage,
-	type Context,
-	createModels,
-	InMemoryCredentialStore,
-	type Tool,
-	type ToolResultMessage,
-} from "@earendil-works/pi-ai";
-import { CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
-import { cloudflareWorkersAIProvider } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
+import { Lifecycle } from "agents/lifecycle";
 import { DurableObject } from "cloudflare:workers";
 
 import type {
 	BotRpc,
+	History,
+	LoggedMessage,
 	Pending,
 	Queued,
 	ResumeAnswer,
+	TranscriptMessage,
 	Turn,
 	TurnEvent,
 	TurnRefusal,
 	TurnStatus,
 } from "./bot-rpc.ts";
+import { Conversation, type Earlier, MessageLog, type Transport } from "./conversation.ts";
 import type { Fault, Grant } from "./credentials-rpc.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
@@ -34,49 +27,34 @@ type Ended = Exclude<TurnStatus, "running">;
 
 const encoder = new TextEncoder();
 
-/**
- * The tools a bot's model may call, as the model sees them. Offered on the included model
- * only so far: on the ChatGPT plan, Pi sends their declarations as a second `developer` item,
- * which no recorded run of the plan-usage flow has carried.
- */
-const TOOLS: Tool[] = [
-	{
-		name: "current_time",
-		description: "Returns the current date and time in UTC, as ISO 8601. Takes no arguments.",
-		parameters: { type: "object", properties: {}, additionalProperties: false },
-	},
-];
-
-/** What each tool does, run by the Bot itself. */
-const RUN = new Map([["current_time", () => new Date().toISOString()]]);
-
-/** The most model replies one turn may take, so a model that keeps calling tools still ends. */
-const TOOL_ROUNDS = 8;
-
-/** The result of one tool call in a reply, for the model's next round. */
-function toolResult(block: AssistantMessage["content"][number]): ToolResultMessage[] {
-	if (block.type !== "toolCall") return [];
-	const run = RUN.get(block.name);
-	return [
-		{
-			role: "toolResult",
-			toolCallId: block.id,
-			toolName: block.name,
-			content: [{ type: "text", text: run ? run() : `No tool is named ${block.name}` }],
-			isError: !run,
-			timestamp: Date.now(),
-		},
-	];
-}
-/** The bot's instructions, sent with every turn until bots carry their own. */
-const INSTRUCTIONS = "You are Ditto, the owner's Chief of Staff. Reply plainly and briefly.";
-
 /** The most turns one `pending` call reads, within storage's limit on one `get`. */
 const PENDING_LIMIT = 100;
 
+/** How many of the owner's messages one page of history holds. */
+const HISTORY_PAGE = 20;
+
+/** The owner's message that turn `id` answers, as Ditto's log keeps it. */
+const asked = (id: string, text: string, at: string): LoggedMessage => ({
+	id,
+	turnId: id,
+	speaker: "owner",
+	text,
+	at,
+});
+
+/** The bot's reply in `turn`, once nothing more will be added to it, as Ditto's log keeps it. */
+const answered = (turn: Turn): LoggedMessage => ({
+	id: `${turn.id}:reply`,
+	turnId: turn.id,
+	speaker: "bot",
+	text: turn.reply,
+	at: turn.endedAt ?? turn.startedAt,
+});
+
 /**
- * One per bot, running its turns through the pinned Pi runtime. Holds no credential: each turn
- * asks the account's Credentials object for the one its call needs, and drops it afterwards.
+ * One per bot, holding its one lifetime conversation and running its turns through Pi. Holds no
+ * credential: each turn asks the account's Credentials object for the one its call needs, and
+ * drops it afterwards.
  *
  * A turn its connection interrupts stays stored as `unfinished`, with its pair and the reply so
  * far, and messages sent meanwhile wait in `queue`. Once Credentials sees the connection answer
@@ -84,6 +62,10 @@ const PENDING_LIMIT = 100;
  * owner's Resume (`resumeOn`) moves it to another pair first.
  */
 export class Bot extends DurableObject<AuthEnv> implements BotRpc {
+	readonly #conversation = new Conversation();
+	readonly #log: MessageLog;
+	/** Settles once what an earlier version stored is carried forward. */
+	#opened: Promise<void> | null = null;
 	#running: { id: string; controller: AbortController } | null = null;
 	/** Set while the bot resumes its unfinished turn and runs its queue. */
 	#draining = false;
@@ -92,7 +74,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	/** The turn an owner's Resume is moving to a new pair, while it runs there. */
 	#resuming: string | null = null;
 
-	override fetch(): Response {
+	constructor(ctx: DurableObjectState, env: AuthEnv) {
+		super(ctx, env);
+		this.#log = new MessageLog(ctx.storage.sql);
+		// Pi's wake: a turn an eviction cut off is settled once the object runs again.
+		Lifecycle.install(this).use(this.#conversation.harness);
+	}
+
+	onRequest(): Response {
 		return Response.json({ object: "Bot" });
 	}
 
@@ -102,6 +91,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	> {
+		await this.#open();
 		// Storage reads hold other calls back, so a second send can't slip in before the claim.
 		const waiting = this.#draining || (await this.#waiting());
 		if (!waiting && this.#running) return { refused: "busy" };
@@ -126,6 +116,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			startedAt: new Date().toISOString(),
 		};
 		await this.ctx.storage.put(`turn:${turn.id}`, turn);
+		this.#log.append(asked(turn.id, message, turn.startedAt));
 
 		const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
 		const writer = writable.getWriter();
@@ -205,6 +196,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		};
 	}
 
+	async history(before: number | null): Promise<History> {
+		await this.#open();
+		const { turnIds, earlier } = this.#log.turns(before, HISTORY_PAGE);
+		const stored = await this.ctx.storage.get<Turn>(turnIds.map((id) => `turn:${id}`));
+		return { turns: turnIds.flatMap((id) => stored.get(`turn:${id}`) ?? []), earlier };
+	}
+
 	stop(): boolean {
 		if (!this.#running) return false;
 		this.#running.controller.abort();
@@ -243,6 +241,22 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.ctx.abort("evicted by the test stage");
 	}
 
+	async writeStored(records: Record<string, unknown>): Promise<void> {
+		testStageOnly(this.env);
+		await this.ctx.storage.put(records);
+	}
+
+	async upgrade(): Promise<void> {
+		testStageOnly(this.env);
+		await this.#upgrade(true);
+	}
+
+	async conversation(): Promise<{ log: LoggedMessage[]; transcript: TranscriptMessage[] }> {
+		testStageOnly(this.env);
+		await this.#open();
+		return { log: this.#log.all(), transcript: await this.#conversation.transcript() };
+	}
+
 	/** This bot's ID: the name its object was reached by. */
 	get #botId(): string {
 		return this.ctx.id.name ?? this.ctx.id.toString();
@@ -252,68 +266,52 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.env.CREDENTIALS.getByName(accountId);
 	}
 
-	/**
-	 * Pi set up for the granted pair, holding only what the grant gave it. `seen.fault` takes
-	 * the fault a call met outside the provider's answer.
-	 */
-	async #model(accountId: string, grant: Granted, seen: { fault: Fault | null }) {
-		const credentials = new InMemoryCredentialStore();
-		const models = createModels({
-			credentials,
-			// No ambient env or files: the call uses only the credential it was granted.
-			authContext: { env: async () => undefined, fileExists: async () => false },
+	/** Carries an earlier version's records forward once per instance, again after a failure. */
+	#open(): Promise<void> {
+		this.#opened ??= this.#upgrade(false).catch((error: unknown) => {
+			this.#opened = null;
+			throw error;
 		});
-		if ("included" in grant) {
-			// Pi wants a Cloudflare key and account before it sends. Neither is sent: each request
-			// goes to the account's Credentials object, which adds what the gateway needs.
-			await credentials.modify("cloudflare-workers-ai", async () => ({
-				type: "api_key",
-				key: CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
-				env: { CLOUDFLARE_ACCOUNT_ID: "binding" },
-			}));
-			models.setProvider(cloudflareWorkersAIProvider());
-			const model = models.getModel("cloudflare-workers-ai", grant.included);
-			if (!model) throw new Error(`Pi has no Workers AI model ${grant.included}`);
-			const through = this.#credentials(accountId);
-			const fetch: typeof globalThis.fetch = async (_url, init) =>
-				through.included(typeof init?.body === "string" ? init.body : "");
-			return { models, model, fetch };
-		}
-		// A ChatGPT plan pair runs on Pi's `openai` provider against the plan-usage Responses
-		// endpoint, never the Codex backend. Its grant is the access token alone, which Pi sends
-		// as a bearer token exactly as it would an OAuth credential's.
-		const chatgpt = grant.pair.connectionId === "chatgpt";
-		const provider = chatgpt ? "openai" : "opencode";
-		await credentials.modify(provider, async () => grant.credential);
-		models.setProvider(chatgpt ? openaiProvider() : opencodeProvider());
-		const catalogued = models.getModel(provider, grant.pair.model);
-		if (!catalogued) throw new Error(`Pi has no ${provider} model ${grant.pair.model}`);
-		// Pi drops the fields the plan-usage flow rejects only for api.openai.com itself, so that
-		// base URL stays as catalogued and the test stage reroutes through `fetch` instead.
-		if (chatgpt) {
-			const upstream = openaiFetch(this.env.OAUTH_UPSTREAM);
-			let key = grant.credential.key;
-			// A token OpenAI refuses before it expires gets one rotation and one more try.
-			const fetch: typeof globalThis.fetch = async (input, init) => {
-				const request = new Request(input, init);
-				const response = await upstream(request.clone());
-				if (response.status !== 401) return response;
-				const replaced = await this.#credentials(accountId).replaceAccess(accountId, key);
-				if (!replaced) return response;
-				if ("fault" in replaced) {
-					seen.fault = replaced.fault;
-					return response;
-				}
-				await response.body?.cancel();
-				key = replaced.key;
-				const headers = new Headers(request.headers);
-				headers.set("authorization", `Bearer ${key}`);
-				return upstream(new Request(request, { headers }));
+		return this.#opened;
+	}
+
+	/**
+	 * Carries forward what the Bot stored before it kept a conversation: each turn's message and
+	 * reply into Ditto's log, then the queue in order, and the earlier exchanges into Pi's new
+	 * transcript. Each step writes nothing it wrote before, so a retry adds no second copy.
+	 * `again` repeats the log's step even once the log holds messages.
+	 */
+	async #upgrade(again: boolean): Promise<void> {
+		// What the earlier version stored. Its unfinished turn is still being answered: it reaches
+		// the log and Pi when it ends, with its reply so far. Every other reply is final.
+		const legacy = async () => {
+			const stored = await this.ctx.storage.list<Turn>({ prefix: "turn:" });
+			const [unfinished, queue] = await Promise.all([
+				this.ctx.storage.get<string>("unfinished"),
+				this.ctx.storage.get<Queued[]>("queue"),
+			]);
+			return {
+				turns: [...stored.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt)),
+				final: (turn: Turn) => turn.id !== unfinished,
+				queue: queue ?? [],
 			};
-			return { models, model: catalogued, fetch };
+		};
+		if (again || this.#log.empty()) {
+			const { turns, final, queue } = await legacy();
+			this.ctx.storage.transactionSync(() =>
+				this.#log.append(
+					...turns.flatMap((turn) => [
+						asked(turn.id, turn.message, turn.startedAt),
+						...(final(turn) && turn.reply ? [answered(turn)] : []),
+					]),
+					...queue.map((queued) => asked(queued.id, queued.message, queued.queuedAt)),
+				),
+			);
 		}
-		const model = { ...catalogued, baseUrl: this.env.OPENCODE_BASE_URL ?? catalogued.baseUrl };
-		return { models, model, fetch: undefined };
+		await this.#conversation.open(async (): Promise<Earlier[]> => {
+			const { turns, final } = await legacy();
+			return turns.filter(final);
+		});
 	}
 
 	/**
@@ -343,6 +341,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const queued: Queued = { id: crypto.randomUUID(), message, queuedAt: new Date().toISOString() };
 		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 		await this.ctx.storage.put("queue", [...queue, queued]);
+		this.#log.append(asked(queued.id, message, queued.queuedAt));
 		void this.recover(accountId);
 		return { queued: queued.id };
 	}
@@ -352,6 +351,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * the pair the bot uses now, in order. Stops at the first turn its connection interrupts.
 	 */
 	async #drain(accountId: string): Promise<void> {
+		await this.#open();
 		const credentials = this.#credentials(accountId);
 		for (;;) {
 			const unfinishedId = await this.ctx.storage.get<string>("unfinished");
@@ -370,9 +370,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					if (!(await credentials.recordFault(accountId, this.#botId, grant.pair))) continue;
 					return;
 				}
-				// Its connection is gone: the turn stays interrupted and no longer holds the queue.
+				// Its connection is gone: the turn stays interrupted and no longer holds the queue, and
+				// its reply so far is all it will say.
 				if (unfinished) {
 					await this.ctx.storage.delete("unfinished");
+					if (unfinished.reply) this.#log.append(answered(unfinished));
 					continue;
 				}
 				// Without a model, the queue waits.
@@ -412,6 +414,65 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
+	 * Where the granted pair's requests go, holding only what the grant gave. `seen.fault` takes
+	 * the fault a call met outside the provider's answer.
+	 */
+	#transport(accountId: string, grant: Granted, seen: { fault: Fault | null }): Transport {
+		if ("included" in grant) {
+			// Each request goes to the account's Credentials object, which adds what the gateway needs.
+			const through = this.#credentials(accountId);
+			return {
+				provider: "cloudflare-workers-ai",
+				model: grant.included,
+				fetch: async (_url, init) =>
+					through.included(typeof init?.body === "string" ? init.body : ""),
+				tools: true,
+			};
+		}
+		// A ChatGPT plan pair runs on Pi's `openai` provider against the plan-usage Responses
+		// endpoint, never the Codex backend. Its grant is the access token alone, which Pi sends
+		// as a bearer token exactly as it would an OAuth credential's.
+		if (grant.pair.connectionId === "chatgpt") {
+			const upstream = openaiFetch(this.env.OAUTH_UPSTREAM);
+			let key = grant.credential.key;
+			// A token OpenAI refuses before it expires gets one rotation and one more try.
+			const fetch: typeof globalThis.fetch = async (input, init) => {
+				const request = new Request(input, init);
+				const response = await upstream(request.clone());
+				if (response.status !== 401) return response;
+				const replaced = await this.#credentials(accountId).replaceAccess(accountId, key);
+				if (!replaced) return response;
+				if ("fault" in replaced) {
+					seen.fault = replaced.fault;
+					return response;
+				}
+				await response.body?.cancel();
+				key = replaced.key;
+				const headers = new Headers(request.headers);
+				headers.set("authorization", `Bearer ${key}`);
+				return upstream(new Request(request, { headers }));
+			};
+			// Pi drops the fields the plan-usage flow rejects only for api.openai.com itself, so that
+			// base URL stays as catalogued and the test stage reroutes through `fetch` instead.
+			return {
+				provider: "openai",
+				model: grant.pair.model,
+				credential: grant.credential,
+				fetch,
+				tools: false,
+			};
+		}
+		return {
+			provider: "opencode",
+			model: grant.pair.model,
+			credential: grant.credential,
+			fetch: (input, init) => fetch(input, init),
+			baseUrl: this.env.OPENCODE_BASE_URL,
+			tools: false,
+		};
+	}
+
+	/**
 	 * Runs `turn` on its granted pair, continuing from the reply so far when it resumes. Saves
 	 * the reply as it streams, so an interruption or an eviction keeps it.
 	 */
@@ -430,18 +491,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			answer: null,
 			fault: null,
 		};
-		// Where requests go: the network, or the account's Credentials object for the included model.
-		let send: typeof fetch = fetch;
-		const observed = async (input: RequestInfo | URL, init?: RequestInit) => {
-			try {
-				const response = await send(input, init);
-				seen.answer = response;
-				return response;
-			} catch (error) {
-				if (!signal.aborted) seen.answer = "unreachable";
-				throw error;
-			}
-		};
 		// A limit or an outage holds the turn for its source; the included model has no connection
 		// for the owner to reconnect, so anything else just fails its turn.
 		const faultFrom = (error?: string) => {
@@ -449,68 +498,39 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return "included" in grant && found?.state === "ReconnectNeeded" ? null : found;
 		};
 		try {
-			const route = await this.#model(accountId, grant, seen);
-			const { models, model } = route;
-			send = route.fetch ?? fetch;
-			const now = Date.now();
-			const context: Context = {
-				systemPrompt: INSTRUCTIONS,
-				messages: [
-					{ role: "user", content: turn.message, timestamp: now },
-					// A resumed turn continues from what it already said.
-					...(turn.reply
-						? [
-								{
-									role: "assistant" as const,
-									content: [{ type: "text" as const, text: turn.reply }],
-									api: model.api,
-									provider: model.provider,
-									model: model.id,
-									usage: {
-										input: 0,
-										output: 0,
-										cacheRead: 0,
-										cacheWrite: 0,
-										totalTokens: 0,
-										cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-									},
-									stopReason: "stop" as const,
-									timestamp: now,
-								},
-							]
-						: []),
-				],
-				...("included" in grant ? { tools: TOOLS } : {}),
-			};
-			// Each round streams one reply; one that calls tools gets their results and goes again.
-			let reply: AssistantMessage;
-			for (let round = 1; ; round++) {
-				const events = models.stream(model, context, {
-					signal,
-					fetch: observed,
-					// One request per attempt: Credentials backs off with its probes, not Pi.
-					maxRetries: 0,
-				});
-				for await (const event of events) {
-					if (event.type !== "text_delta") continue;
-					turn.reply += event.delta;
-					void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
-					emit({ type: "delta", text: event.delta });
+			const transport = this.#transport(accountId, grant, seen);
+			// Where requests go, watched for the provider's answer.
+			const observed: typeof fetch = async (input, init) => {
+				try {
+					const response = await transport.fetch(input, init);
+					seen.answer = response;
+					return response;
+				} catch (error) {
+					if (!signal.aborted) seen.answer = "unreachable";
+					throw error;
 				}
-				reply = await events.result();
-				if (reply.stopReason !== "toolUse" || round === TOOL_ROUNDS) break;
-				context.messages.push(reply, ...reply.content.flatMap(toolResult));
-			}
-			const errored = reply.stopReason === "error" || reply.stopReason === "aborted";
-			if (errored && !signal.aborted) fault = faultFrom(reply.errorMessage);
-			status = signal.aborted
-				? "stopped"
-				: fault
-					? "interrupted"
-					: errored
-						? "failed"
-						: "completed";
-			if (status === "failed") console.error("A turn failed:", reply.errorMessage);
+			};
+			const outcome = await this.#conversation.run(
+				{ id: turn.id, message: turn.message, reply: turn.reply },
+				{ ...transport, fetch: observed },
+				signal,
+				(text) => {
+					turn.reply += text;
+					void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
+					emit({ type: "delta", text });
+				},
+			);
+			const failed = outcome.ended === "failed" ? outcome.error : null;
+			if (failed !== null && !signal.aborted) fault = faultFrom(failed);
+			status =
+				signal.aborted || outcome.ended === "stopped"
+					? "stopped"
+					: fault
+						? "interrupted"
+						: failed !== null
+							? "failed"
+							: "completed";
+			if (status === "failed") console.error("A turn failed:", failed);
 		} catch (error) {
 			if (!signal.aborted) fault = faultFrom(String(error));
 			status = signal.aborted ? "stopped" : fault ? "interrupted" : "failed";
@@ -524,6 +544,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			await this.#credentials(accountId).recordFault(accountId, this.#botId, turn.pair, fault);
 		} else {
 			await this.ctx.storage.delete("unfinished");
+			if (turn.reply) this.#log.append(answered(turn));
 		}
 		emit({ type: "end", status });
 		return status;

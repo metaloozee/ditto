@@ -36,6 +36,31 @@ export interface Pending {
 	queue: Queued[];
 }
 
+/**
+ * A page of the bot's lifetime conversation: its turns, oldest first. `earlier` is where the
+ * page before starts, or null once this page starts the conversation. Messages still queued
+ * have no turn yet, so they are in `Pending`, not here.
+ */
+export interface History {
+	turns: Turn[];
+	earlier: number | null;
+}
+
+/** One message in Ditto's log of a conversation, under an ID that never changes. */
+export interface LoggedMessage {
+	id: string;
+	turnId: string;
+	speaker: "owner" | "bot";
+	text: string;
+	at: string;
+}
+
+/** One message of the conversation as the model sees it, as its text. */
+export interface TranscriptMessage {
+	role: "user" | "assistant";
+	text: string;
+}
+
 /** One `data:` line of a turn's SSE stream. */
 export type TurnEvent =
 	| { type: "start"; turnId: string; pair: Pair }
@@ -77,6 +102,8 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	resumeOn(accountId: string, turnId: string, pair: Pair): Promise<ResumeAnswer>;
 	/** The turns named by `ids`, the unfinished turn and the queue. */
 	pending(ids: string[]): Promise<Pending>;
+	/** The page of the conversation before position `before`, or its newest page. */
+	history(before: number | null): Promise<History>;
 	/** Stops the running turn and aborts its upstream request. False when none runs. */
 	stop(): boolean;
 	/** The pair this bot uses in place of the account default, or null when it inherits it. */

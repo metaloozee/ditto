@@ -1,0 +1,467 @@
+// A bot's lifetime conversation, as its Bot object keeps it: Pi's transcript, run through the
+// Agents SDK's Pi harness, and Ditto's own append-only log of what the owner and the bot said.
+
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import {
+	type AssistantMessage,
+	type Credential,
+	createModels,
+	InMemoryCredentialStore,
+	type Message,
+	type Provider,
+} from "@earendil-works/pi-ai";
+import { CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
+import { cloudflareWorkersAIProvider } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
+import {
+	AssistantEntry,
+	type ConversationInit,
+	createRegistry,
+	type EntryRecord,
+	GenerationTask,
+	Harness,
+	hook,
+	type ToolRegistration,
+	UserEntry,
+} from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
+
+import type { LoggedMessage, TranscriptMessage } from "./bot-rpc.ts";
+
+/** The Pi providers a turn can run on: the ChatGPT plan, OpenCode and the included model. */
+export type ProviderId = "openai" | "opencode" | "cloudflare-workers-ai";
+
+/**
+ * How one turn's requests go out: the provider and model of its pair, the credential its grant
+ * gave, and the fetch every request of the turn takes.
+ */
+export interface Transport {
+	provider: ProviderId;
+	model: string;
+	/** For the ChatGPT plan and OpenCode; the included model's requests carry none. */
+	credential?: Credential;
+	fetch: typeof globalThis.fetch;
+	/** Where the model is reached instead of its catalogued base URL. */
+	baseUrl?: string;
+	/** Whether the model is offered the bot's tools. */
+	tools: boolean;
+}
+
+/** How a run ended, as Pi settled it. */
+export type Outcome =
+	| { ended: "answered" }
+	| { ended: "stopped" }
+	| { ended: "failed"; error: string };
+
+/** One earlier exchange, written into a new transcript before Pi ran any turn of the bot. */
+export interface Earlier {
+	message: string;
+	reply: string;
+}
+
+/** The bot's instructions, sent with every turn until bots carry their own. */
+const INSTRUCTIONS = "You are Ditto, the owner's Chief of Staff. Reply plainly and briefly.";
+
+/** The most tool rounds one turn may take, so a model that keeps calling tools still ends. */
+const TOOL_ROUNDS = 8;
+
+const NO_USAGE: AssistantMessage["usage"] = {
+	input: 0,
+	output: 0,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: 0,
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+/**
+ * The tools a bot's model may call. Offered on the included model only so far: on the ChatGPT
+ * plan, Pi sends their declarations as a second `developer` item, which no recorded run of the
+ * plan-usage flow has carried.
+ */
+const currentTime: ToolRegistration = {
+	name: "current_time",
+	description: "Returns the current date and time in UTC, as ISO 8601. Takes no arguments.",
+	parameters: obj({}),
+	replay: "safe",
+	execute: async () => ({ output: [{ type: "text", text: new Date().toISOString() }] }),
+};
+const TOOLS = { name: "ditto.tools", tools: [currentTime] };
+
+/** The text of an assistant message, across its text parts. */
+const textOf = (message: Pick<AssistantMessage, "content">) =>
+	message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+
+/** What the model said in `entries` after entry `after`, across its rounds. */
+function said(entries: readonly EntryRecord[], after: number): string {
+	return entries
+		.filter((entry) => entry.id > after && AssistantEntry.is(entry))
+		.flatMap((entry) => entry.model ?? [])
+		.flatMap((message) => (message.role === "assistant" ? [textOf(message)] : []))
+		.join("");
+}
+
+/** Why the last assistant message in `entries` failed, in the provider's words. */
+function lastError(entries: readonly EntryRecord[]): string {
+	const failed = entries
+		.flatMap((entry) => entry.model ?? [])
+		.filter(
+			(message): message is AssistantMessage =>
+				message.role === "assistant" && message.stopReason === "error",
+		)
+		.at(-1);
+	return failed?.errorMessage ?? "";
+}
+
+/** What a request made while no turn runs gets: nothing leaves without a turn's grant. */
+const refused: typeof globalThis.fetch = async () => {
+	throw new Error("No turn is running");
+};
+
+/**
+ * A provider that sends each request through the running turn's transport: its fetch, and its
+ * base URL when it names one. Pi resolves models against these at each request.
+ */
+function routed(base: Provider, transport: () => Transport | null): Provider {
+	const through = <O extends { fetch?: typeof globalThis.fetch }>(options: O | undefined) => ({
+		...options,
+		fetch: transport()?.fetch ?? refused,
+	});
+	const moved = <M extends { baseUrl: string }>(model: M): M => {
+		const baseUrl = transport()?.baseUrl;
+		return baseUrl ? { ...model, baseUrl } : model;
+	};
+	return new Proxy(base, {
+		get(target, property) {
+			if (property === "stream") {
+				return (...[model, context, options]: Parameters<Provider["stream"]>) =>
+					target.stream(moved(model), context, through(options));
+			}
+			if (property === "streamSimple") {
+				return (...[model, context, options]: Parameters<Provider["streamSimple"]>) =>
+					target.streamSimple(moved(model), context, through(options));
+			}
+			const value: unknown = Reflect.get(target, property, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
+}
+
+/**
+ * Pi, hosted in the Bot object by the Agents SDK's `PiHarness`, holding the bot's one lifetime
+ * conversation as its root session. Ditto runs one turn at a time through it and keeps its
+ * own queue, interruptions and grants: Pi never retries, compacts or queues on its own.
+ */
+export class Conversation {
+	readonly harness: PiHarness;
+	readonly #credentials = new InMemoryCredentialStore();
+	readonly #registry = createRegistry();
+	readonly #models = createModels({
+		credentials: this.#credentials,
+		// No ambient env or files: a request uses only the credential its turn was granted.
+		authContext: { env: async () => undefined, fileExists: async () => false },
+	});
+	/** How the running turn's requests go out; null while no turn runs. */
+	#transport: Transport | null = null;
+	/** The reply so far of an interrupted turn this run carries on, sent back as the model's. */
+	#carryOn: { reply: string; api: AssistantMessage["api"] } | null = null;
+
+	constructor() {
+		this.#registry.install({
+			name: "ditto",
+			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }],
+			hooks: [
+				hook(GenerationTask, {
+					beforeRequest: ({ messages }) => this.#carryingOn(messages),
+				}),
+			],
+		});
+		const models = this.#models;
+		const transport = () => this.#transport;
+		models.setProvider(routed(openaiProvider(), transport));
+		models.setProvider(routed(opencodeProvider(), transport));
+		models.setProvider(routed(cloudflareWorkersAIProvider(), transport));
+		this.harness = new PiHarness({
+			harness: async ({ storage, context, onWake }) => {
+				// Pi wants a Cloudflare key and account before it sends. Neither is sent: each request
+				// goes to the account's Credentials object, which adds what the gateway needs.
+				await this.#credentials.modify("cloudflare-workers-ai", async () => ({
+					type: "api_key",
+					key: CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
+					env: { CLOUDFLARE_ACCOUNT_ID: "binding" },
+				}));
+				return Harness.open(
+					storage,
+					{
+						models,
+						registry: this.#registry,
+						onWake,
+						// Credentials backs off with its probes and Ditto queues behind a fault, so Pi
+						// neither retries nor compacts in the background on a credential it no longer has.
+						settings: { retry: { enabled: false }, compaction: { enabled: false } },
+					},
+					context,
+				);
+			},
+			defaults: { maxTurns: TOOL_ROUNDS },
+		});
+	}
+
+	/**
+	 * Creates the root session, writing `earlier` into it first, unless it exists already: then
+	 * nothing is written, so opening twice adds nothing. `earlier` is only read when it is written.
+	 */
+	async open(earlier: () => Promise<Earlier[]>): Promise<void> {
+		const sessions = await this.harness.sessions.list();
+		if (sessions.some((session) => session.id === ROOT_SESSION)) return;
+		const exchanges = await earlier();
+		await this.harness.root({ init: seed(exchanges) });
+	}
+
+	/**
+	 * Runs `turn` through `transport` and calls `onText` with each piece of the reply as Pi
+	 * commits it. A turn interrupted before it answered carries on from `turn.reply`.
+	 * Settles once Pi settles the turn's operation; aborting `signal` stops it.
+	 */
+	async run(
+		turn: { id: string; message: string; reply: string },
+		transport: Transport,
+		signal: AbortSignal,
+		onText: (text: string) => void,
+	): Promise<Outcome> {
+		const session = this.harness.session();
+		this.#transport = transport;
+		if (transport.credential) {
+			const credential = transport.credential;
+			await this.#credentials.modify(transport.provider, async () => credential);
+		}
+		if (transport.tools) this.#registry.install(TOOLS);
+		else this.#registry.uninstall(TOOLS);
+		const watch = await session.watch();
+		const start = watch.value.entries.at(-1)?.id ?? watch.value.before ?? 0;
+		let shown = "";
+		const show = (text: string) => {
+			if (!text.startsWith(shown) || text === shown) return;
+			onText(text.slice(shown.length));
+			shown = text;
+		};
+		watch.start(async (call) => {
+			if (call.kind !== "value") return;
+			const live = call.value.docs["pi.live"] as { generation?: { message?: AssistantMessage } };
+			const partial = live.generation?.message;
+			show(said(call.value.entries, start) + (partial ? textOf(partial) : ""));
+		});
+		const stop = () => void session.abort().catch(() => {});
+		signal.addEventListener("abort", stop, { once: true });
+		try {
+			await session.setModel({ provider: transport.provider, id: transport.model });
+			// Set before the run starts: a turn stored before Pi held the conversation is new to Pi,
+			// yet carries on from its reply so far too.
+			const model = this.#models.getModel(transport.provider, transport.model);
+			const carryOn = turn.reply && model ? { reply: turn.reply, api: model.api } : null;
+			this.#carryOn = carryOn;
+			// The same operation twice is one submission: a turn Pi already has is carried on.
+			const submitted = await session.submit(turn.message, {
+				operationId: turn.id,
+				whenBusy: "reject",
+			});
+			const operation = submitted.accepted
+				? submitted.operationId
+				: (await session.continue({ operationId: crypto.randomUUID() })).operationId;
+			if (signal.aborted) stop();
+			const settled = await session.wait(operation);
+			const entries = await session.messages();
+			show(said(entries, start));
+			if (settled.status === "done") {
+				if (carryOn) await this.#keepWhole(entries, start, carryOn.reply);
+				return { ended: "answered" };
+			}
+			if (signal.aborted || settled.reason === "aborted") return { ended: "stopped" };
+			// A turn that used up its tool rounds, or found nothing left to answer, still ended.
+			if (settled.reason === "turn_limit" || settled.reason === "nothing_to_answer") {
+				return { ended: "answered" };
+			}
+			return { ended: "failed", error: lastError(entries) || (settled.reason ?? "") };
+		} finally {
+			signal.removeEventListener("abort", stop);
+			await watch.stop();
+			this.#carryOn = null;
+			this.#transport = null;
+			if (transport.credential) {
+				await this.#credentials.modify(transport.provider, async () => undefined);
+			}
+		}
+	}
+
+	/**
+	 * Has the model see a carried-on turn's answer whole from now on: Pi kept only what was said
+	 * after the interruption, and leaves the failed attempt holding the start out of its context.
+	 */
+	async #keepWhole(entries: readonly EntryRecord[], after: number, start: string): Promise<void> {
+		const answer = entries.filter((entry) => entry.id > after && AssistantEntry.is(entry)).at(-1);
+		const message = answer?.model?.find(
+			(each): each is AssistantMessage => each.role === "assistant",
+		);
+		if (!answer || !message) return;
+		const whole = {
+			...message,
+			content: [{ type: "text" as const, text: start }, ...message.content],
+		};
+		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
+		await root.submit(
+			{
+				type: "write",
+				entry: {
+					kind: "ditto.carried-on",
+					edits: [{ target: answer.id, action: "replace", messages: [whole] }],
+				},
+			},
+			BACKGROUND_CONTEXT,
+		);
+	}
+
+	/** The transcript as the model sees it next, as each message's text. */
+	async transcript(): Promise<TranscriptMessage[]> {
+		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
+		const { messages } = await root.context(BACKGROUND_CONTEXT);
+		return messages.flatMap((message): TranscriptMessage[] => {
+			if (message.role === "assistant") return [{ role: "assistant", text: textOf(message) }];
+			if (message.role !== "user") return [];
+			const { content } = message;
+			const text =
+				typeof content === "string"
+					? content
+					: content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+			return [{ role: "user", text }];
+		});
+	}
+
+	/**
+	 * The request's messages with the interrupted reply so far sent back as the model's own, so
+	 * it carries on from there. Pi leaves a failed reply out of the model's context.
+	 */
+	#carryingOn(messages: readonly Message[]) {
+		const carry = this.#carryOn;
+		if (!carry || messages.at(-1)?.role !== "user") return undefined;
+		const transport = this.#transport;
+		const reply: AssistantMessage = {
+			role: "assistant",
+			content: [{ type: "text", text: carry.reply }],
+			api: carry.api,
+			provider: transport?.provider ?? "",
+			model: transport?.model ?? "",
+			usage: NO_USAGE,
+			stopReason: "stop",
+			timestamp: Date.now(),
+		};
+		return { messages: [...messages, reply] };
+	}
+}
+
+/** Writes `exchanges` as Pi's own entries: the owner's message, then the reply it got. */
+function seed(exchanges: Earlier[]): ConversationInit {
+	return async (tx, conversationId) => {
+		for (const { message, reply } of exchanges) {
+			const timestamp = Date.now();
+			await tx.appendEntry(UserEntry, conversationId, {
+				model: [{ role: "user", content: message, timestamp }],
+			});
+			if (!reply) continue;
+			const answer: AssistantMessage = {
+				role: "assistant",
+				content: [{ type: "text", text: reply }],
+				// Written before the bot kept which model said it.
+				api: "openai-completions",
+				provider: "ditto",
+				model: "earlier",
+				usage: NO_USAGE,
+				stopReason: "stop",
+				timestamp,
+			};
+			await tx.appendEntry(AssistantEntry, conversationId, { model: [answer] });
+		}
+	};
+}
+
+/**
+ * Ditto's append-only record of the bot's conversation, beside Pi's: each message the owner
+ * sent, in the order the bot took them, and each reply once its turn ended. Nothing in it
+ * changes once written, and a message written twice is kept once.
+ */
+export class MessageLog {
+	readonly #sql: SqlStorage;
+
+	constructor(sql: SqlStorage) {
+		this.#sql = sql;
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS ditto_messages (
+				seq INTEGER PRIMARY KEY AUTOINCREMENT,
+				id TEXT NOT NULL UNIQUE,
+				turn_id TEXT NOT NULL,
+				speaker TEXT NOT NULL,
+				text TEXT NOT NULL,
+				at TEXT NOT NULL
+			)`,
+		);
+	}
+
+	empty(): boolean {
+		return this.#sql.exec("SELECT 1 FROM ditto_messages LIMIT 1").toArray().length === 0;
+	}
+
+	/** Appends each message the log doesn't hold yet, in order. */
+	append(...messages: LoggedMessage[]): void {
+		for (const { id, turnId, speaker, text, at } of messages) {
+			this.#sql.exec(
+				"INSERT OR IGNORE INTO ditto_messages (id, turn_id, speaker, text, at) VALUES (?, ?, ?, ?, ?)",
+				id,
+				turnId,
+				speaker,
+				text,
+				at,
+			);
+		}
+	}
+
+	/**
+	 * The turns of up to `limit` owner messages before position `before`, or the newest, oldest
+	 * first, with the position to read the page before from: null once nothing is earlier.
+	 */
+	turns(before: number | null, limit: number): { turnIds: string[]; earlier: number | null } {
+		const rows = this.#sql
+			.exec<{ seq: number; turn_id: string }>(
+				`SELECT seq, turn_id FROM ditto_messages
+				WHERE speaker = 'owner' AND seq < ? ORDER BY seq DESC LIMIT ?`,
+				before ?? Number.MAX_SAFE_INTEGER,
+				limit + 1,
+			)
+			.toArray();
+		const page = rows.slice(0, limit).reverse();
+		return {
+			turnIds: page.map((row) => row.turn_id),
+			earlier: rows.length > limit ? (page[0]?.seq ?? null) : null,
+		};
+	}
+
+	/** Every message, in order. */
+	all(): LoggedMessage[] {
+		return this.#sql
+			.exec<{
+				id: string;
+				turn_id: string;
+				speaker: LoggedMessage["speaker"];
+				text: string;
+				at: string;
+			}>("SELECT id, turn_id, speaker, text, at FROM ditto_messages ORDER BY seq")
+			.toArray()
+			.map((row) => ({
+				id: row.id,
+				turnId: row.turn_id,
+				speaker: row.speaker,
+				text: row.text,
+				at: row.at,
+			}));
+	}
+}

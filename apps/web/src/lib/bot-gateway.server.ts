@@ -34,7 +34,8 @@ export async function memberBot(admitted: Admitted, botId: string) {
 
 /**
  * Answers `/bots/<botId>/…` under an admitted workspace: a turn (`POST /turns`, an SSE stream)
- * or a queued message (202), what still waits (`GET /turns`), Resume on a new pair
+ * or a queued message (202), what still waits (`GET /turns`), a page of the conversation
+ * (`GET /history`), Resume on a new pair
  * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`) and the bot's own pair (`GET` and
  * `PUT /model`). Reaches the bot only once the workspace's membership names it, and gives it
  * the account from the session. Leaves other paths alone.
@@ -77,6 +78,16 @@ export async function botRoute(
 		const ids = new URL(request.url).searchParams.get("ids")?.split(",").filter(Boolean) ?? [];
 		const pending: Awaited<ReturnType<BotRpc["pending"]>> = await bot.pending(ids);
 		return Response.json(pending, { headers: { "cache-control": "no-store" } });
+	}
+	if (path === "/history" && method === "GET") {
+		// `?before=<position>`: the page before it; without one, the newest page.
+		const before = new URL(request.url).searchParams.get("before");
+		const position = before === null ? null : Number(before);
+		if (position !== null && !Number.isSafeInteger(position)) {
+			return Response.json({ error: "Malformed request" }, { status: 400 });
+		}
+		const history: Awaited<ReturnType<BotRpc["history"]>> = await bot.history(position);
+		return Response.json(history, { headers: { "cache-control": "no-store" } });
 	}
 	const resuming = RESUME.exec(path ?? "");
 	if (resuming && method === "POST") {
@@ -121,6 +132,21 @@ export async function botRoute(
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/stored" && method === "GET") {
 		return Response.json(await bot.stored());
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/stored" && method === "PUT") {
+		const sent: unknown = await request.json().catch(() => null);
+		if (typeof sent !== "object" || sent === null || Array.isArray(sent)) {
+			return Response.json({ error: "Malformed request" }, { status: 400 });
+		}
+		await bot.writeStored(Object.fromEntries(Object.entries(sent)));
+		return new Response(null, { status: 204 });
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/upgrade" && method === "POST") {
+		await bot.upgrade();
+		return new Response(null, { status: 204 });
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/conversation" && method === "GET") {
+		return Response.json(await bot.conversation());
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/evict" && method === "POST") {
 		// The abort rejects the call that caused it.

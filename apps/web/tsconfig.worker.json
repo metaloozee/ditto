@@ -4,7 +4,8 @@
     "src/worker.ts",
     "src/workspace.ts",
     "src/credentials.ts",
-    "src/bot.ts"
+    "src/bot.ts",
+    "src/conversation.ts"
   ],
   "compilerOptions": {
     "target": "ES2022",

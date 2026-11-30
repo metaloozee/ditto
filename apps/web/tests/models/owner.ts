@@ -78,6 +78,25 @@ export async function post(
 	return { status: response.status(), body: await response.text() };
 }
 
+/** The reply a turn's SSE stream carried: its deltas, joined. */
+export function streamedReply(body: string): string {
+	return body
+		.split("\n\n")
+		.flatMap((event) => {
+			if (!event.startsWith("data: ")) return [];
+			const sent: unknown = JSON.parse(event.slice("data: ".length));
+			return typeof sent === "object" &&
+				sent !== null &&
+				"type" in sent &&
+				sent.type === "delta" &&
+				"text" in sent &&
+				typeof sent.text === "string"
+				? [sent.text]
+				: [];
+		})
+		.join("");
+}
+
 /** Everything the bot's object stores, exactly as stored. */
 export async function botStored(context: BrowserContext, workspaceId: string, botId: string) {
 	const response = await context.request.get(`${botPath(workspaceId, botId)}/__test/stored`);

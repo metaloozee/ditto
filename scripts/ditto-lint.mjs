@@ -8,8 +8,16 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const src = resolve(root, "apps/web/src");
 const guardFile = resolve(src, "lib/test-stage.ts");
 
-// The methods the platform itself calls on a class that extends one of its bases.
-const durableObject = ["fetch", "alarm", "webSocketMessage", "webSocketClose", "webSocketError"];
+// The methods the platform itself calls on a class that extends one of its bases. `onRequest`
+// is what `agents/lifecycle` calls for a request no capability takes, once it owns `fetch`.
+const durableObject = [
+  "fetch",
+  "alarm",
+  "webSocketMessage",
+  "webSocketClose",
+  "webSocketError",
+  "onRequest",
+];
 const lifecycle = {
   "cloudflare:workers": { DurableObject: durableObject },
   "@cloudflare/containers": {

@@ -1,3 +1,4 @@
+import type { LoggedMessage, TranscriptMessage } from "../bot-rpc.ts";
 import type { Deployment } from "../credentials-rpc.ts";
 import type { Member } from "../workspace-rpc.ts";
 
@@ -17,6 +18,12 @@ export interface BotTestRpc {
 	stored(): Promise<Record<string, unknown>>;
 	/** Test stage only: drops the live instance, as an eviction would. */
 	evict(): void;
+	/** Test stage only: stores `records` as they are, as an earlier version of the Bot would have. */
+	writeStored(records: Record<string, unknown>): Promise<void>;
+	/** Test stage only: carries stored records forward again, as a retried upgrade would. */
+	upgrade(): Promise<void>;
+	/** Test stage only: Ditto's log of the conversation, and Pi's transcript as the model sees it. */
+	conversation(): Promise<{ log: LoggedMessage[]; transcript: TranscriptMessage[] }>;
 }
 
 export interface CredentialsTestRpc {

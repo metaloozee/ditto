@@ -23,6 +23,7 @@ import {
 	post,
 	PROBE,
 	send,
+	streamedReply,
 } from "./owner.ts";
 
 const markerOf = (key: string) => key.slice("sk-oc-MARKER-".length);
@@ -112,7 +113,7 @@ describe("each API Pi catalogues an OpenCode model under", () => {
 		await replyToNextOpenCodeTurn({ deltas: ["Here is ", "the update."] });
 
 		const turn = await post(context, workspaceId, botId, "Draft the update.");
-		expect(turn.body).toContain('"text":"the update."');
+		expect(streamedReply(turn.body)).toBe("Here is the update.");
 		expect(turn.body).toContain('"status":"completed"');
 
 		await startOpenCodeOutage(key);
