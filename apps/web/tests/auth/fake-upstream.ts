@@ -40,15 +40,19 @@ const OPENCODE_APIS: Record<string, OpenCodeApi> = {
 	"/opencode.ai/inference/openai/v1/chat/completions": "chat-completions",
 };
 
+/** One message of a request's conversation: who said it and its text. */
+export type Said = { role: string; text: string };
+
 /**
- * A request OpenCode received: the endpoint, the key and model it named, and what it asked,
- * the last thing the user said in it.
+ * A request OpenCode received: the endpoint, the key and model it named, what it asked, the
+ * last thing the user said in it, and the whole conversation it carried.
  */
 export type OpenCodeRequest = {
 	api: OpenCodeApi;
 	key: string | null;
 	model: unknown;
 	asked: string | null;
+	said: Said[];
 };
 
 /**
@@ -86,6 +90,24 @@ function askedText(input: unknown): string | null {
 	return (last as { text?: unknown }[])
 		.map((part) => (typeof part.text === "string" ? part.text : ""))
 		.join("");
+}
+
+/** Each message of Responses `input` or chat `messages` that has a role, with its text. */
+function saidIn(input: unknown): Said[] {
+	if (!Array.isArray(input)) return [];
+	return (input as { role?: unknown; content?: unknown }[]).flatMap((item) => {
+		if (typeof item.role !== "string") return [];
+		const { content } = item;
+		const text =
+			typeof content === "string"
+				? content
+				: Array.isArray(content)
+					? (content as { text?: unknown }[])
+							.map((part) => (typeof part.text === "string" ? part.text : ""))
+							.join("")
+					: "";
+		return [{ role: item.role, text }];
+	});
 }
 
 /**
@@ -376,7 +398,8 @@ export async function startFakeUpstream() {
 				messages?: unknown;
 			};
 			const chat = api === "chat-completions";
-			openCodeRequests.push({ api, key, model, asked: askedText(chat ? messages : input) });
+			const sent = chat ? messages : input;
+			openCodeRequests.push({ api, key, model, asked: askedText(sent), said: saidIn(sent) });
 			// A queued fault first, then the key's own; a key OpenCode never issued is refused.
 			const fault =
 				openCodeFaults.shift() ??

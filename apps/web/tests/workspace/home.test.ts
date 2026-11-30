@@ -2,6 +2,12 @@ import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { appUrl, continueWithGitHub, gitHubUser, newVisitor, open } from "../auth/visitor.ts";
+import {
+	openCodeConversations,
+	openCodeRequests,
+	replyToNextOpenCodeTurn,
+} from "../models/opencode.ts";
+import { connectKey, messages, owner, send } from "../models/owner.ts";
 
 /** What the owner sees of their workspace: Ditto's name, its greeting and the computer's state. */
 async function seenWorkspace(page: Page) {
@@ -70,6 +76,50 @@ describe("the signed-in home", () => {
 		await expect(
 			page.getByRole("button", { name: "Ditto", exact: true }).getAttribute("aria-expanded"),
 		).resolves.toBe("true");
+	});
+
+	it("shows a returning owner their conversation in order, and continues it, with the computer stopped", async () => {
+		const { page, context, workspaceId } = await owner();
+		const key = await connectKey(context);
+		await open(page, "/");
+		const said = [
+			["The billing ticket is PLAT-482.", "Noted: PLAT-482."],
+			["When does it ship?", "Monday, as planned."],
+		] as const;
+		for (const [message, reply] of said) {
+			await replyToNextOpenCodeTurn({ deltas: [reply] });
+			await send(page, message);
+			await messages(page).getByText(reply).waitFor();
+			await page.getByRole("button", { name: "Send" }).waitFor();
+		}
+		const asked = (await openCodeRequests(key)).length;
+
+		// A fresh visit shows the greeting, then each message and reply in order.
+		await open(page, "/");
+		await messages(page).getByText("Monday, as planned.").waitFor();
+		const text = await messages(page).innerText();
+		const order = ["Hi, I’m Ditto, your Chief of Staff.", ...said.flat()].map((each) =>
+			text.indexOf(each),
+		);
+		expect(order.every((index) => index >= 0)).toBe(true);
+		expect(order).toEqual([...order].sort((a, b) => a - b));
+		// Opening it started neither a model call nor the computer.
+		await expect(openCodeRequests(key)).resolves.toHaveLength(asked);
+		const state = await context.request.get(`/api/workspaces/${workspaceId}`);
+		await expect(state.json()).resolves.toMatchObject({ running: false });
+
+		// The next turn carries the earlier exchanges to the model.
+		await replyToNextOpenCodeTurn({ deltas: ["PLAT-482 ships Monday."] });
+		await send(page, "Write its status line.");
+		await messages(page).getByText("PLAT-482 ships Monday.").waitFor();
+		const sent = (await openCodeConversations(key)).at(-1) ?? [];
+		expect(sent.filter((each) => each.role === "user" || each.role === "assistant")).toEqual([
+			{ role: "user", text: "The billing ticket is PLAT-482." },
+			{ role: "assistant", text: "Noted: PLAT-482." },
+			{ role: "user", text: "When does it ship?" },
+			{ role: "assistant", text: "Monday, as planned." },
+			{ role: "user", text: "Write its status line." },
+		]);
 	});
 
 	it("sends a visitor without a session to sign in", async () => {

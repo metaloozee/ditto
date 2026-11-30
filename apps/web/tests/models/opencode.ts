@@ -7,6 +7,7 @@ import type {
 	OpenCodeFault,
 	OpenCodeReply,
 	OpenCodeRequest,
+	Said,
 } from "../auth/fake-upstream.ts";
 
 const control = (path: string, init?: RequestInit) =>
@@ -69,6 +70,14 @@ export async function openCodeAsked(key?: string): Promise<(string | null)[]> {
 	return (await requests())
 		.filter((request) => key === undefined || request.key === key)
 		.map(({ asked }) => asked);
+}
+
+/**
+ * The conversation each request naming `key` carried, in order, as who said what. The
+ * instructions and the probes' words are left in, as sent.
+ */
+export async function openCodeConversations(key: string): Promise<Said[][]> {
+	return (await requests()).filter((request) => request.key === key).map(({ said }) => said);
 }
 
 /** Makes every request naming `key` answer `fault`, until `clearOpenCodeFault`. */
