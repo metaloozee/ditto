@@ -172,6 +172,7 @@ export function ConversationFind({
 					aria-label={`Find in ${name}’s messages and memory`}
 					placeholder="Find in messages and memory"
 					enterKeyHint="search"
+					dir="auto"
 					autoCapitalize="none"
 					autoCorrect="off"
 					spellCheck={false}
@@ -198,7 +199,10 @@ export function ConversationFind({
 				>
 					{status === "failed" ? (
 						<span className="flex items-center gap-1.5">
-							<span className="text-destructive">Find didn’t finish</span>
+							<span className="text-destructive">
+								<span className="@max-[28rem]/find:sr-only">Find </span>
+								<span className="@max-[28rem]/find:capitalize">didn’t</span> finish
+							</span>
 							<Button variant="link" size="xs" className="h-auto px-0" onClick={onRetry}>
 								Try again
 							</Button>
@@ -233,26 +237,31 @@ export function ConversationFind({
 						<span className="@max-[28rem]/find:sr-only"> in memory</span>
 					</Button>
 				)}
-				<Button
-					variant="ghost"
-					size="icon-sm"
-					className="rounded-full"
-					aria-label="Older match"
-					disabled={stops.length < 2}
-					onClick={() => step(1)}
-				>
-					<HugeiconsIcon icon={ArrowUp01Icon} />
-				</Button>
-				<Button
-					variant="ghost"
-					size="icon-sm"
-					className="rounded-full"
-					aria-label="Newer match"
-					disabled={stops.length < 2}
-					onClick={() => step(-1)}
-				>
-					<HugeiconsIcon icon={ArrowDown01Icon} />
-				</Button>
+				{/* A failed find has nothing to step through; its room goes to the error and the field. */}
+				{status !== "failed" && (
+					<>
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							className="rounded-full"
+							aria-label="Older match"
+							disabled={stops.length < 2}
+							onClick={() => step(1)}
+						>
+							<HugeiconsIcon icon={ArrowUp01Icon} />
+						</Button>
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							className="rounded-full"
+							aria-label="Newer match"
+							disabled={stops.length < 2}
+							onClick={() => step(-1)}
+						>
+							<HugeiconsIcon icon={ArrowDown01Icon} />
+						</Button>
+					</>
+				)}
 				<Button
 					variant="ghost"
 					size="icon-sm"
@@ -264,7 +273,7 @@ export function ConversationFind({
 				</Button>
 			</search>
 			{memoryOpen && memories.length > 0 && (
-				<div className="message-in pointer-events-auto flex w-full max-w-2xl flex-col gap-1 rounded-2xl bg-popover p-1.5 shadow-lg ring-1 ring-foreground/10">
+				<div className="message-in pointer-events-auto flex max-h-[50dvh] w-full max-w-2xl flex-col gap-1 overflow-y-auto overscroll-contain rounded-2xl bg-popover p-1.5 shadow-lg ring-1 ring-foreground/10">
 					{memories.map((result) =>
 						result.kind === "memory" ? (
 							<MemoryMatch
@@ -307,13 +316,13 @@ function MemoryMatch({
 				/>
 			</span>
 			<div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
-				<span className="text-caption font-medium text-muted-foreground">
+				<span className="text-caption font-medium wrap-break-word text-muted-foreground">
 					{scope === "team" ? "Shared profile" : `${name}’s memory`} ·{" "}
 					{source.kind === "site"
 						? `read on ${source.host}${fact.unverified ? ", unverified" : ""}`
 						: `from your message${source.via ? ` to ${source.via}` : ""}, ${source.when}`}
 				</span>
-				<p className="text-pretty text-muted-foreground">
+				<p dir="auto" className="text-pretty wrap-break-word text-muted-foreground">
 					<Matched text={fact.versions.at(-1)?.text ?? ""} query={query} />
 				</p>
 			</div>
