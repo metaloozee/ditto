@@ -67,7 +67,9 @@ export function IdleBotsSection({
 						/>
 					</label>
 					{on && lastTidied && (
-						<p className="text-caption text-muted-foreground tabular-nums">{lastTidied}</p>
+						<p className="text-caption wrap-break-word text-muted-foreground tabular-nums">
+							{lastTidied}
+						</p>
 					)}
 				</CardPanel>
 			</Card>

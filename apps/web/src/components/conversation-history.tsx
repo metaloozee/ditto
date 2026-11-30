@@ -203,19 +203,27 @@ export function ReplyConnection({
 	onRetry: () => void;
 }) {
 	return (
+		// Inline flow, not flex, so a wrapped line keeps the dots, the words and Try now together.
 		<span
 			role="status"
-			className="flex min-h-5 flex-wrap items-center gap-x-2 ps-1 text-caption text-pretty text-muted-foreground"
+			className="block min-h-5 ps-1 text-caption text-pretty wrap-break-word text-muted-foreground"
 		>
 			{link === "reconnecting" ? (
 				<>
-					<LinearDots size={14} color="currentColor" />
+					<span className="me-2 inline-block align-middle">
+						<LinearDots size={14} color="currentColor" />
+					</span>
 					Reconnecting. {name} is still writing.
 				</>
 			) : link === "offline" ? (
 				<>
-					<span>You’re offline. {name} keeps writing, and the rest appears when you’re back.</span>
-					<Button variant="link" size="xs" className="h-auto px-0" onClick={onRetry}>
+					You’re offline. {name} keeps writing, and the rest appears when you’re back.{" "}
+					<Button
+						variant="link"
+						size="xs"
+						className="ms-1 h-auto px-0 align-baseline"
+						onClick={onRetry}
+					>
 						Try now
 					</Button>
 				</>

@@ -1,5 +1,6 @@
 import { SquareLock02Icon, Tick02Icon, UserGroupIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { cn } from "cn";
 import { Ring } from "loading-dev";
 
 import { Morph } from "#/components/site-request.tsx";
@@ -13,13 +14,19 @@ import { ConversationBubble } from "#/components/ui/conversation.tsx";
  */
 export function MemoryReceipt({ name, onView }: { name: string; onView: () => void }) {
 	return (
-		<span className="flex flex-wrap items-center gap-x-1.5 ps-1 text-caption text-muted-foreground">
-			<HugeiconsIcon icon={SquareLock02Icon} className="size-3.5" />
-			Saved to {name}’s memory · only {name} uses it
-			<Button variant="link" size="xs" className="h-auto px-0" onClick={onView}>
+		// Inline flow, not flex, so a wrapped line keeps the lock, the words and View together.
+		<p className="ps-1 text-caption text-pretty wrap-break-word text-muted-foreground">
+			<HugeiconsIcon icon={SquareLock02Icon} className="me-1.5 inline size-3.5 align-[-0.15em]" />
+			Saved to {name}’s memory · only {name} uses it{" "}
+			<Button
+				variant="link"
+				size="xs"
+				className="ms-0.5 h-auto px-0 align-baseline"
+				onClick={onView}
+			>
 				View
 			</Button>
-		</span>
+		</p>
 	);
 }
 
@@ -53,14 +60,14 @@ export function ShareCard({
 				<CardPanel className="gap-0 px-4 py-0">
 					<Morph id={state}>
 						<div className="flex flex-col gap-3 py-4">
-							<div className="flex items-center justify-between gap-3">
-								<span className="flex items-center gap-2 font-medium">
+							<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+								<span className="flex items-center gap-2 font-medium whitespace-nowrap">
 									<HugeiconsIcon icon={UserGroupIcon} className="size-4 text-muted-foreground" />
 									Shared profile
 								</span>
 								<span
 									role="status"
-									className="flex items-center gap-1.5 text-caption text-muted-foreground"
+									className="flex items-center gap-1.5 text-caption whitespace-nowrap text-muted-foreground"
 								>
 									{state === "pending" ? (
 										<>
@@ -78,11 +85,15 @@ export function ShareCard({
 								</span>
 							</div>
 							<p
-								className={state === "undone" ? "text-pretty text-muted-foreground" : "text-pretty"}
+								dir="auto"
+								className={cn(
+									"text-pretty wrap-break-word",
+									state === "undone" && "text-muted-foreground",
+								)}
 							>
 								{preference}
 							</p>
-							<p className="text-caption text-pretty text-muted-foreground">
+							<p className="text-caption text-pretty wrap-break-word text-muted-foreground">
 								{state === "pending"
 									? `${from} passed this to Ditto, who keeps the preferences every bot shares.`
 									: state === "shared"
