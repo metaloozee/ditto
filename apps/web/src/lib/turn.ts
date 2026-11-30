@@ -1,6 +1,6 @@
 import * as z from "zod/mini";
 
-import type { Pending, TurnEvent, TurnStatus } from "#/bot-rpc.ts";
+import type { History, Pending, Turn, TurnEvent, TurnStatus } from "#/bot-rpc.ts";
 
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
 import type { Pair } from "./model-access.ts";
@@ -19,21 +19,26 @@ const knownEvent = z.object({ type: z.enum(["start", "delta", "end"]) });
 
 const queuedSchema = z.object({ queued: z.string() });
 
+const turnSchema: z.ZodMiniType<Turn> = z.object({
+	id: z.string(),
+	pair: pairSchema,
+	message: z.string(),
+	reply: z.string(),
+	status: z.enum(["running", ...ENDED]),
+	interruption: z.optional(z.enum(["Throttled", "Unavailable", "ReconnectNeeded"])),
+	startedAt: z.string(),
+	endedAt: z.optional(z.string()),
+});
+
 const pendingSchema: z.ZodMiniType<Pending> = z.object({
-	turns: z.array(
-		z.object({
-			id: z.string(),
-			pair: pairSchema,
-			message: z.string(),
-			reply: z.string(),
-			status: z.enum(["running", ...ENDED]),
-			interruption: z.optional(z.enum(["Throttled", "Unavailable", "ReconnectNeeded"])),
-			startedAt: z.string(),
-			endedAt: z.optional(z.string()),
-		}),
-	),
+	turns: z.array(turnSchema),
 	unfinished: z.nullable(z.string()),
 	queue: z.array(z.object({ id: z.string(), message: z.string(), queuedAt: z.string() })),
+});
+
+const historySchema: z.ZodMiniType<History> = z.object({
+	turns: z.array(turnSchema),
+	earlier: z.nullable(z.number()),
 });
 
 /**
@@ -110,6 +115,23 @@ export async function resumeTurn(
 	if (response?.ok) return undefined;
 	const refused = refusalSchema.safeParse(await response?.json().catch(() => null));
 	return refused.data?.error ?? "Ditto couldn’t be reached";
+}
+
+/**
+ * The page of the bot's conversation before position `before`, or its newest page. Null when
+ * unreachable, or when the answer isn't one.
+ */
+export async function historyTurns(
+	workspaceId: string,
+	botId: string,
+	before?: number,
+): Promise<History | null> {
+	const query = before === undefined ? "" : `?before=${before}`;
+	const response = await fetch(`${botPath(workspaceId, botId)}/history${query}`, {
+		cache: "no-store",
+	}).catch(() => null);
+	if (!response?.ok) return null;
+	return historySchema.safeParse(await response.json().catch(() => null)).data ?? null;
 }
 
 /**

@@ -21,6 +21,32 @@ export interface HistoryExchange {
 	day: string;
 	/** The time it was sent, formatted for the reader. */
 	time: string;
+	/** After the replies: a reply still streaming, its caption, an interruption card. */
+	after?: React.ReactNode;
+}
+
+/**
+ * When something was sent, as the reader says it: the day ("Today", "Yesterday", a weekday
+ * this past week, else the date) and the time, in the reader's own locale.
+ */
+export function sentAt(at: string, now = new Date()): Pick<HistoryExchange, "day" | "time"> {
+	const date = new Date(at);
+	const midnight = (each: Date) =>
+		new Date(each.getFullYear(), each.getMonth(), each.getDate()).getTime();
+	const days = Math.round((midnight(now) - midnight(date)) / 86_400_000);
+	const day =
+		days === 0
+			? "Today"
+			: days === 1
+				? "Yesterday"
+				: days > 1 && days < 7
+					? date.toLocaleDateString(undefined, { weekday: "long" })
+					: date.toLocaleDateString(undefined, {
+							month: "short",
+							day: "numeric",
+							...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+						});
+	return { day, time: date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) };
 }
 
 /**
@@ -75,7 +101,9 @@ export function ConversationHistory({
 						highlighted={exchange.id === highlight}
 						lead={index === 0 && loadingEarlier && <LoadingEarlier />}
 						marker={(!before || before.day !== exchange.day) && `${exchange.day}, ${exchange.time}`}
-					/>
+					>
+						{exchange.after}
+					</ExchangeItem>
 				);
 			})}
 			{children}

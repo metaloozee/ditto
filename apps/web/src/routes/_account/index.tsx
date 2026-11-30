@@ -1,7 +1,8 @@
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import type { Pending, Turn, TurnStatus } from "#/bot-rpc.ts";
+import type { Pending, Queued, Turn, TurnStatus } from "#/bot-rpc.ts";
+import { ConversationHistory, sentAt } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import {
 	BotSettings,
@@ -26,7 +27,7 @@ import {
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
-import { pendingTurns, resumeTurn, sendTurn, stopTurn } from "#/lib/turn.ts";
+import { historyTurns, pendingTurns, resumeTurn, sendTurn, stopTurn } from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
 
 type HomeSearch = { panel?: "computer" };
@@ -52,8 +53,9 @@ export const Route = createFileRoute("/_account/")({
 const FOLLOW_MS = 1000;
 
 /**
- * One exchange this visit: the owner's message and the reply as far as it has streamed. `live`
- * while this page streams it; an interrupted turn and the queue are followed by reading them.
+ * One exchange of the conversation: the owner's message and the reply as far as it has
+ * streamed. `live` while this page streams it; an interrupted turn and the queue are followed
+ * by reading them.
  */
 interface Exchange {
 	key: string;
@@ -62,6 +64,8 @@ interface Exchange {
 	message: string;
 	reply: string;
 	status: TurnStatus | "refused" | "queued";
+	/** When the owner sent it. */
+	at: string;
 	live?: boolean;
 	pair?: Turn["pair"];
 	interruption?: Turn["interruption"];
@@ -85,9 +89,26 @@ const fromTurn = (turn: Turn): Exchange => ({
 	message: turn.message,
 	reply: turn.reply,
 	status: turn.status,
+	at: turn.startedAt,
 	pair: turn.pair,
 	interruption: turn.interruption,
 });
+
+/** A message waiting in the bot's queue. */
+const fromQueued = (queued: Queued): Exchange => ({
+	key: queued.id,
+	id: queued.id,
+	message: queued.message,
+	reply: "",
+	status: "queued",
+	at: queued.queuedAt,
+});
+
+/** `loaded` ahead of the exchanges already shown, leaving out any shown already. */
+const prepend = (loaded: Exchange[], shown: Exchange[]) => [
+	...loaded.filter((each) => !shown.some((other) => other.id === each.id)),
+	...shown,
+];
 
 /** Brings each followed exchange up to what the bot stored. */
 function follow(exchanges: Exchange[], pending: Pending): Exchange[] {
@@ -114,6 +135,10 @@ function Home() {
 	const signOut = useSignOut();
 	const [view, setView] = useState(loaded);
 	const [exchanges, setExchanges] = useState<Exchange[]>([]);
+	// Where the page before the oldest shown starts: null once the start is shown, undefined
+	// until the newest page has loaded.
+	const [earlier, setEarlier] = useState<number | null>();
+	const [loadingEarlier, setLoadingEarlier] = useState(false);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [override, setOverride] = useState(savedOverride ?? undefined);
 	const { workspaceId } = workspace;
@@ -149,24 +174,38 @@ function Home() {
 			all.map((exchange) => (exchange.key === key ? change(exchange) : exchange)),
 		);
 
-	// Work left waiting from an earlier visit: the unfinished turn and the queue.
+	// The conversation so far: its newest page, then what still waits, the unfinished turn and
+	// the queue. Reading it starts no model call.
 	useEffect(() => {
-		void pendingTurns(workspaceId, botId, []).then((pending) => {
-			if (!pending) return;
-			const unfinished = pending.turns.find((turn) => turn.id === pending.unfinished);
-			const waiting = [
-				...(unfinished ? [fromTurn(unfinished)] : []),
-				...pending.queue.map((queued): Exchange => ({
-					key: queued.id,
-					id: queued.id,
-					message: queued.message,
-					reply: "",
-					status: "queued",
-				})),
-			];
-			if (waiting.length) setExchanges((all) => (all.length ? all : waiting));
-		});
+		let active = true;
+		void Promise.all([historyTurns(workspaceId, botId), pendingTurns(workspaceId, botId, [])]).then(
+			([history, pending]) => {
+				if (!active) return;
+				const turns = history?.turns ?? [];
+				const unfinished = pending?.turns.find((turn) => turn.id === pending.unfinished);
+				const loaded = [
+					...turns,
+					...(unfinished && !turns.some((turn) => turn.id === unfinished.id) ? [unfinished] : []),
+				].map(fromTurn);
+				setExchanges((all) => prepend([...loaded, ...(pending?.queue ?? []).map(fromQueued)], all));
+				setEarlier(history?.earlier ?? null);
+			},
+		);
+		return () => {
+			active = false;
+		};
 	}, [workspaceId, botId]);
+
+	const loadEarlier = useCallback(() => {
+		if (earlier === null || earlier === undefined || loadingEarlier) return;
+		setLoadingEarlier(true);
+		void historyTurns(workspaceId, botId, earlier).then((page) => {
+			setLoadingEarlier(false);
+			if (!page) return;
+			setExchanges((all) => prepend(page.turns.map(fromTurn), all));
+			setEarlier(page.earlier);
+		});
+	}, [earlier, loadingEarlier, workspaceId, botId]);
 
 	const following = exchanges.filter(waits).flatMap((exchange) => exchange.id ?? []);
 	const followed = following.join(",");
@@ -197,7 +236,8 @@ function Home() {
 
 	const send = async (message: string) => {
 		const key = crypto.randomUUID();
-		setExchanges((all) => [...all, { key, message, reply: "", status: "running", live: true }]);
+		const at = new Date().toISOString();
+		setExchanges((all) => [...all, { key, message, reply: "", status: "running", at, live: true }]);
 		const status = await sendTurn(
 			workspaceId,
 			botId,
@@ -249,28 +289,50 @@ function Home() {
 				/>
 			}
 			messages={
-				exchanges.length > 0
-					? exchanges.map((exchange) => (
-							<ExchangeBubbles
-								key={exchange.key}
-								exchange={exchange}
-								access={access}
-								botPair={override ?? view.defaultPair ?? undefined}
-								onResume={(pair) => void resume(exchange, pair)}
-								onCheck={async (connectionId) => {
-									await checkConnection(connectionId);
-									const latest = await readModelAccess();
-									if (latest) setView(latest);
-								}}
-							/>
-						))
-					: undefined
+				<ConversationHistory
+					exchanges={exchanges
+						.filter((exchange) => exchange.status !== "queued")
+						.map((exchange) => ({
+							id: exchange.key,
+							message: exchange.message,
+							// The reply rides in `after`, with its caption and card, as it streams.
+							replies: [],
+							...sentAt(exchange.at),
+							after: (
+								<ExchangeAfter
+									exchange={exchange}
+									access={access}
+									botPair={override ?? view.defaultPair ?? undefined}
+									onResume={(pair) => void resume(exchange, pair)}
+									onCheck={async (connectionId) => {
+										await checkConnection(connectionId);
+										const latest = await readModelAccess();
+										if (latest) setView(latest);
+									}}
+								/>
+							),
+						}))}
+					hasEarlier={earlier !== null && earlier !== undefined}
+					loadingEarlier={loadingEarlier}
+					onLoadEarlier={loadEarlier}
+				>
+					{exchanges
+						.filter((exchange) => exchange.status === "queued")
+						.map((exchange) => (
+							<MessageScrollerItem key={exchange.key} messageId={exchange.key} scrollAnchor>
+								<Conversation>
+									<QueuedBubble>{exchange.message}</QueuedBubble>
+								</Conversation>
+							</MessageScrollerItem>
+						))}
+				</ConversationHistory>
 			}
 		/>
 	);
 }
 
-function ExchangeBubbles({
+/** What follows the owner's message in an exchange: the reply, how it ended, its interruption. */
+function ExchangeAfter({
 	exchange,
 	access,
 	botPair,
@@ -284,44 +346,35 @@ function ExchangeBubbles({
 	onResume: (pair: Pair) => void;
 	onCheck: (connectionId: string) => Promise<void>;
 }) {
-	if (exchange.status === "queued")
-		return (
-			<MessageScrollerItem messageId={exchange.key} scrollAnchor>
-				<Conversation>
-					<QueuedBubble>{exchange.message}</QueuedBubble>
-				</Conversation>
-			</MessageScrollerItem>
-		);
 	const ended = ENDED[exchange.status];
 	return (
-		<MessageScrollerItem messageId={exchange.key} scrollAnchor>
-			<Conversation>
-				<ConversationBubble variant="sent">
-					<ConversationContent>{exchange.message}</ConversationContent>
+		<>
+			{(exchange.reply || ended) && (
+				<ConversationBubble aria-busy={exchange.status === "running"}>
+					{exchange.reply && (
+						<ConversationContent className="whitespace-pre-line">
+							{exchange.reply}
+						</ConversationContent>
+					)}
+					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
 				</ConversationBubble>
-				{(exchange.reply || ended) && (
-					<ConversationBubble aria-busy={exchange.status === "running"}>
-						{exchange.reply && <ConversationContent>{exchange.reply}</ConversationContent>}
-						{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
-					</ConversationBubble>
-				)}
-				{exchange.interruption && exchange.pair && (
-					<InterruptionCard
-						access={access}
-						// Carried on once it runs again, on its own pair or the one it was resumed on.
-						interruption={
-							exchange.status === "interrupted"
-								? waitingOn(access, exchange.pair, exchange.interruption)
-								: "Settled"
-						}
-						turnPair={exchange.pair}
-						defaultPair={botPair}
-						onResume={onResume}
-						onCheck={() => onCheck(exchange.pair?.connectionId ?? "")}
-					/>
-				)}
-			</Conversation>
-		</MessageScrollerItem>
+			)}
+			{exchange.interruption && exchange.pair && (
+				<InterruptionCard
+					access={access}
+					// Carried on once it runs again, on its own pair or the one it was resumed on.
+					interruption={
+						exchange.status === "interrupted"
+							? waitingOn(access, exchange.pair, exchange.interruption)
+							: "Settled"
+					}
+					turnPair={exchange.pair}
+					defaultPair={botPair}
+					onResume={onResume}
+					onCheck={() => onCheck(exchange.pair?.connectionId ?? "")}
+				/>
+			)}
+		</>
 	);
 }
 
