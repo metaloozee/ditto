@@ -225,11 +225,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		};
 	}
 
-	async history(before: number | null): Promise<History> {
+	async history(before: number | null, reach?: number): Promise<History> {
 		await this.#open();
-		const { turnIds, earlier } = this.#log.turns(before, HISTORY_PAGE);
-		const stored = await this.ctx.storage.get<Turn>(turnIds.map((id) => `turn:${id}`));
-		return { turns: turnIds.flatMap((id) => stored.get(`turn:${id}`) ?? []), earlier };
+		const { turnIds, earlier } = this.#log.turns(before, HISTORY_PAGE, reach);
+		const turns: Turn[] = [];
+		// Reaching far back reads more turns than storage gives in one `get`.
+		for (let at = 0; at < turnIds.length; at += PENDING_LIMIT) {
+			const ids = turnIds.slice(at, at + PENDING_LIMIT);
+			const stored = await this.ctx.storage.get<Turn>(ids.map((id) => `turn:${id}`));
+			turns.push(...ids.flatMap((id) => stored.get(`turn:${id}`) ?? []));
+		}
+		return { turns, earlier };
 	}
 
 	async search(query: string): Promise<Found> {

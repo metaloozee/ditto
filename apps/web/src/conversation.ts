@@ -580,21 +580,38 @@ export class MessageLog {
 
 	/**
 	 * The turns of up to `limit` owner messages before position `before`, or the newest, oldest
-	 * first, with the position to read the page before from: null once nothing is earlier.
+	 * first, with the position to read the page before from: null once nothing is earlier. With
+	 * `reach`, the page holds at least every owner message from position `reach` on.
 	 */
-	turns(before: number | null, limit: number): { turnIds: string[]; earlier: number | null } {
+	turns(
+		before: number | null,
+		limit: number,
+		reach?: number,
+	): { turnIds: string[]; earlier: number | null } {
+		const end = before ?? Number.MAX_SAFE_INTEGER;
+		const reached =
+			reach === undefined
+				? 0
+				: (this.#sql
+						.exec<{ count: number }>(
+							"SELECT count(*) AS count FROM ditto_messages WHERE speaker = 'owner' AND seq >= ? AND seq < ?",
+							reach,
+							end,
+						)
+						.one().count ?? 0);
+		const size = Math.max(limit, reached);
 		const rows = this.#sql
 			.exec<{ seq: number; turn_id: string }>(
 				`SELECT seq, turn_id FROM ditto_messages
 				WHERE speaker = 'owner' AND seq < ? ORDER BY seq DESC LIMIT ?`,
-				before ?? Number.MAX_SAFE_INTEGER,
-				limit + 1,
+				end,
+				size + 1,
 			)
 			.toArray();
-		const page = rows.slice(0, limit).reverse();
+		const page = rows.slice(0, size).reverse();
 		return {
 			turnIds: page.map((row) => row.turn_id),
-			earlier: rows.length > limit ? (page[0]?.seq ?? null) : null,
+			earlier: rows.length > size ? (page[0]?.seq ?? null) : null,
 		};
 	}
 

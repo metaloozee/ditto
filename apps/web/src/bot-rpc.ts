@@ -113,8 +113,11 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	resumeOn(accountId: string, turnId: string, pair: Pair): Promise<ResumeAnswer>;
 	/** The turns named by `ids`, the unfinished turn and the queue. */
 	pending(ids: string[]): Promise<Pending>;
-	/** The page of the conversation before position `before`, or its newest page. */
-	history(before: number | null): Promise<History>;
+	/**
+	 * The page of the conversation before position `before`, or its newest page. With `reach`,
+	 * the page goes back at least to position `reach`, such as a search match's.
+	 */
+	history(before: number | null, reach?: number): Promise<History>;
 	/** The messages of the bot's own conversation, as first written, that hold `query`. */
 	search(query: string): Promise<Found>;
 	/** Stops the running turn and aborts its upstream request. False when none runs. */

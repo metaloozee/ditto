@@ -83,13 +83,20 @@ export async function botRoute(
 		return Response.json(pending, { headers: { "cache-control": "no-store" } });
 	}
 	if (path === "/history" && method === "GET") {
-		// `?before=<position>`: the page before it; without one, the newest page.
-		const before = new URL(request.url).searchParams.get("before");
-		const position = before === null ? null : Number(before);
-		if (position !== null && !Number.isSafeInteger(position)) {
+		// `?before=<position>`: the page before it; without one, the newest page. `&reach=<position>`:
+		// back to that position at least.
+		const params = new URL(request.url).searchParams;
+		const [position = null, reach = null] = ["before", "reach"].map((name) => {
+			const sent = params.get(name);
+			return sent === null ? null : Number(sent);
+		});
+		if ([position, reach].some((each) => each !== null && !Number.isSafeInteger(each))) {
 			return Response.json({ error: "Malformed request" }, { status: 400 });
 		}
-		const history: Awaited<ReturnType<BotRpc["history"]>> = await bot.history(position);
+		const history: Awaited<ReturnType<BotRpc["history"]>> = await bot.history(
+			position,
+			reach ?? undefined,
+		);
 		return Response.json(history, { headers: { "cache-control": "no-store" } });
 	}
 	if (path === "/search" && method === "GET") {
