@@ -38,7 +38,7 @@ import {
 import { obj, str } from "@earendil-works/pi-schema";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 
-import type { LoggedMessage, TranscriptMessage } from "./bot-rpc.ts";
+import type { FoundMessage, LoggedMessage, TranscriptMessage } from "./bot-rpc.ts";
 
 /** The Pi providers a turn can run on: the ChatGPT plan, OpenCode and the included model. */
 export type ProviderId = "openai" | "opencode" | "cloudflare-workers-ai";
@@ -722,6 +722,24 @@ export class MessageLog {
 				at TEXT NOT NULL
 			)`,
 		);
+		// A full-text index over the log by trigrams, so a task ID, a URL or a phrase matches
+		// as written. The log only grows, so each insert is indexed as it lands.
+		const indexed = sql
+			.exec("SELECT 1 FROM sqlite_master WHERE name = 'ditto_messages_text'")
+			.toArray().length;
+		sql.exec(
+			`CREATE VIRTUAL TABLE IF NOT EXISTS ditto_messages_text USING fts5(
+				text, content = 'ditto_messages', content_rowid = 'seq', tokenize = 'trigram'
+			)`,
+		);
+		sql.exec(
+			`CREATE TRIGGER IF NOT EXISTS ditto_messages_indexed AFTER INSERT ON ditto_messages BEGIN
+				INSERT INTO ditto_messages_text (rowid, text) VALUES (new.seq, new.text);
+			END`,
+		);
+		// A log written before the index existed is indexed whole, once.
+		if (!indexed)
+			sql.exec("INSERT INTO ditto_messages_text (ditto_messages_text) VALUES ('rebuild')");
 	}
 
 	empty(): boolean {
@@ -744,41 +762,161 @@ export class MessageLog {
 
 	/**
 	 * The turns of up to `limit` owner messages before position `before`, or the newest, oldest
-	 * first, with the position to read the page before from: null once nothing is earlier.
+	 * first, with the position to read the page before from: null once nothing is earlier. With
+	 * `reach`, the page holds at least every owner message from position `reach` on.
 	 */
-	turns(before: number | null, limit: number): { turnIds: string[]; earlier: number | null } {
+	turns(
+		before: number | null,
+		limit: number,
+		reach?: number,
+	): { turnIds: string[]; earlier: number | null } {
+		const end = before ?? Number.MAX_SAFE_INTEGER;
+		const reached =
+			reach === undefined
+				? 0
+				: (this.#sql
+						.exec<{ count: number }>(
+							"SELECT count(*) AS count FROM ditto_messages WHERE speaker = 'owner' AND seq >= ? AND seq < ?",
+							reach,
+							end,
+						)
+						.one().count ?? 0);
+		const size = Math.max(limit, reached);
 		const rows = this.#sql
 			.exec<{ seq: number; turn_id: string }>(
 				`SELECT seq, turn_id FROM ditto_messages
 				WHERE speaker = 'owner' AND seq < ? ORDER BY seq DESC LIMIT ?`,
-				before ?? Number.MAX_SAFE_INTEGER,
-				limit + 1,
+				end,
+				size + 1,
 			)
 			.toArray();
-		const page = rows.slice(0, limit).reverse();
+		const page = rows.slice(0, size).reverse();
 		return {
 			turnIds: page.map((row) => row.turn_id),
-			earlier: rows.length > limit ? (page[0]?.seq ?? null) : null,
+			earlier: rows.length > size ? (page[0]?.seq ?? null) : null,
 		};
 	}
 
 	/** Every message, in order. */
 	all(): LoggedMessage[] {
 		return this.#sql
-			.exec<{
-				id: string;
-				turn_id: string;
-				speaker: LoggedMessage["speaker"];
-				text: string;
-				at: string;
-			}>("SELECT id, turn_id, speaker, text, at FROM ditto_messages ORDER BY seq")
+			.exec<LogRow>("SELECT id, turn_id, speaker, text, at FROM ditto_messages ORDER BY seq")
 			.toArray()
-			.map((row) => ({
-				id: row.id,
-				turnId: row.turn_id,
-				speaker: row.speaker,
-				text: row.text,
-				at: row.at,
-			}));
+			.map(logged);
+	}
+
+	/**
+	 * Up to `limit` messages whose text holds `query` as written, ignoring case, newest first.
+	 * Quote marks around the whole query only mark it as a phrase.
+	 */
+	search(query: string, limit: number): FoundMessage[] {
+		const needle = query.trim().replace(/^["“”](.+)["“”]$/u, "$1");
+		if (!needle) return [];
+		const found = `SELECT m.id, m.turn_id, m.speaker, m.text, m.at,
+				coalesce((SELECT o.seq FROM ditto_messages o WHERE o.id = m.turn_id), m.seq) AS position
+			FROM ditto_messages m`;
+		// The index holds trigrams, so a shorter needle is looked for in every message instead.
+		const rows =
+			Array.from(needle).length >= 3
+				? this.#sql.exec<LogRow & { position: number }>(
+						`${found} JOIN ditto_messages_text t ON t.rowid = m.seq
+						WHERE ditto_messages_text MATCH ? ORDER BY m.seq DESC LIMIT ?`,
+						`"${needle.replaceAll('"', '""')}"`,
+						limit,
+					)
+				: this.#sql.exec<LogRow & { position: number }>(
+						`${found} WHERE instr(lower(m.text), lower(?)) > 0 ORDER BY m.seq DESC LIMIT ?`,
+						needle,
+						limit,
+					);
+		return rows.toArray().map((row) => ({ ...logged(row), position: row.position }));
+	}
+
+	/** Every message of turns `turnIds`, in order. */
+	exchanges(turnIds: readonly string[]): LoggedMessage[] {
+		return this.#sql
+			.exec<LogRow>(
+				`SELECT id, turn_id, speaker, text, at FROM ditto_messages
+				WHERE turn_id IN (SELECT value FROM json_each(?)) ORDER BY seq`,
+				JSON.stringify(turnIds),
+			)
+			.toArray()
+			.map(logged);
 	}
 }
+
+/** The most messages one history search by the model reads, and the most of each it quotes. */
+const RECALL_LIMIT = 10;
+const EXCERPT = 1000;
+
+/** Up to `EXCERPT` characters of `text`, around where `needle` first appears in it. */
+function excerpt(text: string, needle: string): string {
+	if (text.length <= EXCERPT) return text;
+	const at = Math.max(0, text.toLowerCase().indexOf(needle.toLowerCase()));
+	const start = Math.max(0, Math.min(at - EXCERPT / 2, text.length - EXCERPT));
+	const end = start + EXCERPT;
+	return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+}
+
+/**
+ * What the history search tool tells the model: each earlier exchange whose messages hold
+ * `query`, newest first, as first written. The running turn's own exchange isn't earlier.
+ */
+function recalled(log: MessageLog, query: string, running: string | null): string {
+	const needle = query.trim();
+	const found = log.search(needle, RECALL_LIMIT);
+	const turnIds = [...new Set(found.map((message) => message.turnId))].filter(
+		(id) => id !== running,
+	);
+	if (!turnIds.length) return `Nothing earlier in this conversation mentions "${needle}".`;
+	const messages = log.exchanges(turnIds);
+	const exchanges = turnIds.map((id) => {
+		const said = messages.filter((message) => message.turnId === id);
+		return [
+			said[0]?.at ?? "",
+			...said.map(
+				(message) =>
+					`${message.speaker === "owner" ? "Owner" : "You"}: ${excerpt(message.text, needle)}`,
+			),
+		].join("\n");
+	});
+	return [`Earlier exchanges that mention "${needle}", newest first:`, ...exchanges].join("\n\n");
+}
+
+/**
+ * The model's history search over `log`, beside `current_time` and `open_page`. It reads Ditto's
+ * log, not Pi's transcript, so what the model's context no longer holds is still found.
+ */
+export function historySearchTool(
+	log: () => MessageLog,
+	turnId: () => string | undefined,
+): ToolRegistration {
+	const parameters = obj({ query: str() });
+	const tool: ToolRegistration<typeof parameters> = {
+		name: "history_search",
+		description:
+			"Searches this conversation's earlier messages, as the owner and you first wrote them, for text such as a task ID, a URL or a phrase, ignoring case. Answers each matching exchange, newest first, with when it started. Use it when the owner refers to something said before that you don't have in front of you.",
+		parameters,
+		replay: "safe",
+		execute: async ({ query }) => ({
+			output: [{ type: "text", text: recalled(log(), query, turnId() ?? null) }],
+		}),
+	};
+	return tool;
+}
+
+type LogRow = {
+	id: string;
+	turn_id: string;
+	speaker: LoggedMessage["speaker"];
+	text: string;
+	at: string;
+};
+
+const logged = (row: LogRow): LoggedMessage => ({
+	id: row.id,
+	turnId: row.turn_id,
+	speaker: row.speaker,
+	text: row.text,
+	at: row.at,
+});

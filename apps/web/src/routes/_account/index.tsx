@@ -1,9 +1,23 @@
 import { useMessageScroller } from "@shadcn/react/message-scroller";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { ConversationEvent, History, Pending, Queued, Turn, TurnStatus } from "#/bot-rpc.ts";
+import type {
+	ConversationEvent,
+	FoundMessage,
+	History,
+	Pending,
+	Queued,
+	Turn,
+	TurnStatus,
+} from "#/bot-rpc.ts";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
+import {
+	ConversationFind,
+	type FindResult,
+	type FindStatus,
+	UNDER_BAR,
+} from "#/components/conversation-find.tsx";
 import {
 	ConversationHistory,
 	ReplyConnection,
@@ -38,7 +52,7 @@ import {
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
-import { historyTurns, resumeTurn, startTurn, stopTurn } from "#/lib/turn.ts";
+import { historyTurns, resumeTurn, searchHistory, startTurn, stopTurn } from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
 
 type HomeSearch = { panel?: "computer" };
@@ -64,6 +78,12 @@ export const Route = createFileRoute("/_account/")({
 
 /** How often the page reads model access while an interrupted turn or the queue waits. */
 const FOLLOW_MS = 1000;
+
+/** How long find waits for the owner to stop typing before it searches. */
+const FIND_DELAY_MS = 250;
+
+/** How long an exchange opened from find stays ringed. */
+const RING_MS = 1800;
 
 /**
  * One exchange of the conversation: the owner's message and the reply as far as it has
@@ -176,6 +196,53 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 	}
 }
 
+/** The bot's messages that hold `query`, searched once the owner stops typing. */
+function useFound(workspaceId: string, botId: string, query: string) {
+	const [attempt, setAttempt] = useState(0);
+	const [found, setFound] = useState<{ status: FindStatus; messages: FoundMessage[] }>({
+		status: "idle",
+		messages: [],
+	});
+	useEffect(() => {
+		const needle = query.trim();
+		if (!needle) {
+			setFound({ status: "idle", messages: [] });
+			return;
+		}
+		setFound((current) => ({ ...current, status: "loading" }));
+		const controller = new AbortController();
+		const timer = setTimeout(() => {
+			void searchHistory(workspaceId, botId, needle, controller.signal).then((answer) => {
+				if (controller.signal.aborted) return;
+				setFound(
+					answer
+						? { status: "done", messages: answer.messages }
+						: { status: "failed", messages: [] },
+				);
+			});
+		}, FIND_DELAY_MS);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	}, [workspaceId, botId, query, attempt]);
+	const retry = useCallback(() => setAttempt((count) => count + 1), []);
+	return { ...found, retry };
+}
+
+/** Scrolls the transcript to the exchange find last opened, once it is rendered, under the bar. */
+function FindJumper({ stop }: { stop?: { key: string; at: number } }) {
+	const { scrollToMessage } = useMessageScroller();
+	useEffect(() => {
+		if (!stop) return;
+		const frame = requestAnimationFrame(() =>
+			scrollToMessage(stop.key, { align: "start", behavior: "smooth", scrollMargin: UNDER_BAR }),
+		);
+		return () => cancelAnimationFrame(frame);
+	}, [stop, scrollToMessage]);
+	return null;
+}
+
 function Home() {
 	const { account } = Route.useRouteContext();
 	const { workspace, access: loaded, bot, sidebarPinned } = Route.useLoaderData();
@@ -271,6 +338,55 @@ function Home() {
 		const timer = window.setTimeout(() => setJump(undefined), 1800);
 		return () => window.clearTimeout(timer);
 	}, [jumped]);
+
+	const [query, setQuery] = useState("");
+	const found = useFound(workspaceId, botId, query);
+	const results = useMemo(
+		() =>
+			found.messages.map((message): FindResult => ({
+				kind: "message",
+				key: message.id,
+				exchange: message.turnId,
+				text: message.text,
+			})),
+		[found.messages],
+	);
+	// The exchange find last opened, rung for a moment, and when it was opened.
+	const [rung, setRung] = useState<string>();
+	const [stop, setStop] = useState<{ key: string; at: number }>();
+	const fade = useRef<number>(undefined);
+	useEffect(() => () => window.clearTimeout(fade.current), []);
+	// What `reveal` reads, so it stays one function while the conversation changes.
+	const seen = useRef({ exchanges, earlier, messages: found.messages });
+	useLayoutEffect(() => {
+		seen.current = { exchanges, earlier, messages: found.messages };
+	});
+	// Rings the exchange of turn `turnId`, loading history down to it first if it isn't shown.
+	const reveal = useCallback(
+		(turnId: string) => {
+			const ring = (key: string) => {
+				setRung(key);
+				setStop({ key, at: Date.now() });
+				window.clearTimeout(fade.current);
+				fade.current = window.setTimeout(() => setRung(undefined), RING_MS);
+			};
+			const { exchanges: loaded, earlier: before, messages } = seen.current;
+			// A reply this page streamed keeps the key it started under.
+			const exchange = loaded.find((each) => each.id === turnId || each.key === turnId);
+			if (exchange) return ring(exchange.key);
+			const position = messages.find((message) => message.turnId === turnId)?.position;
+			if (position === undefined || before === null) return;
+			setLoadingEarlier(true);
+			void historyTurns(workspaceId, botId, before, position).then((page) => {
+				setLoadingEarlier(false);
+				if (!page) return;
+				setExchanges((all) => prepend(page.turns.map(fromTurn), all));
+				setEarlier(page.earlier);
+				ring(turnId);
+			});
+		},
+		[workspaceId, botId],
+	);
 
 	// The exchanges as last rendered, for the socket to name the ones it follows when it rejoins.
 	const shown = useRef(exchanges);
@@ -392,6 +508,22 @@ function Home() {
 				</>
 			}
 			panelActions={<MemoryButton name={name} onClick={() => setMemoryOpen(true)} />}
+			overlay={
+				exchanges.length > 0 && (
+					<>
+						<FindJumper stop={stop} />
+						<ConversationFind
+							name={name}
+							query={query}
+							onQueryChange={setQuery}
+							status={found.status}
+							results={results}
+							onRetry={found.retry}
+							onReveal={reveal}
+						/>
+					</>
+				)
+			}
 			messages={
 				<ConversationHistory
 					exchanges={exchanges
@@ -425,7 +557,7 @@ function Home() {
 					hasEarlier={earlier !== null}
 					loadingEarlier={loadingEarlier}
 					onLoadEarlier={loadEarlier}
-					highlight={jumped?.key}
+					highlight={jumped?.key ?? rung}
 				>
 					<Jumper to={jumped?.key} />
 					{exchanges

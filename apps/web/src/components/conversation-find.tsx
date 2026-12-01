@@ -24,7 +24,7 @@ export type FindResult =
 export type FindStatus = "idle" | "loading" | "done" | "failed";
 
 /** Where a match comes to rest: just under the bar, which floats over the transcript. */
-const UNDER_BAR = 48;
+export const UNDER_BAR = 48;
 
 /**
  * Find in a bot's conversation and memory, like find in page. A bar under the header steps

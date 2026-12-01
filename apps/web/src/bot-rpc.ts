@@ -55,6 +55,17 @@ export interface LoggedMessage {
 	at: string;
 }
 
+/** A message a search of the log found, with where its exchange starts. */
+export interface FoundMessage extends LoggedMessage {
+	/** The log position of the owner's message that opens its exchange. */
+	position: number;
+}
+
+/** What a search of the bot's conversation found, newest first. */
+export interface Found {
+	messages: FoundMessage[];
+}
+
 /** One message of the conversation as the model sees it, as its text. */
 export interface TranscriptMessage {
 	role: "user" | "assistant";
@@ -199,8 +210,13 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	resumeOn(accountId: string, turnId: string, pair: Pair): Promise<ResumeAnswer>;
 	/** The turns named by `ids`, the unfinished turn and the queue. */
 	pending(ids: string[]): Promise<Pending>;
-	/** The page of the conversation before position `before`, or its newest page. */
-	history(before: number | null): Promise<History>;
+	/**
+	 * The page of the conversation before position `before`, or its newest page. With `reach`,
+	 * the page goes back at least to position `reach`, such as a search match's.
+	 */
+	history(before: number | null, reach?: number): Promise<History>;
+	/** The messages of the bot's own conversation, as first written, that hold `query`. */
+	search(query: string): Promise<Found>;
 	/** Stops the running turn and aborts its upstream request. False when none runs. */
 	stop(): boolean;
 	/** The pair this bot uses in place of the account default, or null when it inherits it. */

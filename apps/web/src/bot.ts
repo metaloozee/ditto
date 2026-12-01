@@ -10,6 +10,7 @@ import type {
 	FactChange,
 	FactEdit,
 	FactSource,
+	Found,
 	History,
 	LoggedMessage,
 	MemoryMatch,
@@ -22,7 +23,13 @@ import type {
 	TurnStatus,
 	Untrusted,
 } from "./bot-rpc.ts";
-import { Conversation, type Earlier, MessageLog, type Transport } from "./conversation.ts";
+import {
+	Conversation,
+	type Earlier,
+	historySearchTool,
+	MessageLog,
+	type Transport,
+} from "./conversation.ts";
 import { CoreMemory, memorySection, rememberTool } from "./core-memory.ts";
 import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
@@ -51,6 +58,9 @@ const PENDING_LIMIT = 100;
 
 /** How many of the owner's messages one page of history holds. */
 const HISTORY_PAGE = 20;
+
+/** The most matches one search of the conversation answers the owner. */
+const FOUND_LIMIT = 100;
 
 /** The tag on every page's conversation socket. */
 const SOCKET = "conversation";
@@ -120,6 +130,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		{ openPage: (turnId, url) => this.#openPage(turnId, url) },
 		{
 			tools: [
+				historySearchTool(
+					() => this.#log,
+					() => this.#running?.id,
+				),
 				rememberTool(
 					() => this.#memory,
 					() => this.#source(),
@@ -302,11 +316,22 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		};
 	}
 
-	async history(before: number | null): Promise<History> {
+	async history(before: number | null, reach?: number): Promise<History> {
 		await this.#open();
-		const { turnIds, earlier } = this.#log.turns(before, HISTORY_PAGE);
-		const stored = await this.ctx.storage.get<Turn>(turnIds.map((id) => `turn:${id}`));
-		return { turns: turnIds.flatMap((id) => stored.get(`turn:${id}`) ?? []), earlier };
+		const { turnIds, earlier } = this.#log.turns(before, HISTORY_PAGE, reach);
+		const turns: Turn[] = [];
+		// Reaching far back reads more turns than storage gives in one `get`.
+		for (let at = 0; at < turnIds.length; at += PENDING_LIMIT) {
+			const ids = turnIds.slice(at, at + PENDING_LIMIT);
+			const stored = await this.ctx.storage.get<Turn>(ids.map((id) => `turn:${id}`));
+			turns.push(...ids.flatMap((id) => stored.get(`turn:${id}`) ?? []));
+		}
+		return { turns, earlier };
+	}
+
+	async search(query: string): Promise<Found> {
+		await this.#open();
+		return { messages: this.#log.search(query, FOUND_LIMIT) };
 	}
 
 	stop(): boolean {
