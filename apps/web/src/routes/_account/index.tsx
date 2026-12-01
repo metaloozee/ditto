@@ -1,8 +1,16 @@
 import { useMessageScroller } from "@shadcn/react/message-scroller";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
-import type { ConversationEvent, History, Pending, Queued, Turn, TurnStatus } from "#/bot-rpc.ts";
+import type {
+	ConversationEvent,
+	History,
+	Pending,
+	Queued,
+	Turn,
+	TurnSiteRequest,
+	TurnStatus,
+} from "#/bot-rpc.ts";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
 	ConversationHistory,
@@ -18,6 +26,7 @@ import {
 	QueuedBubble,
 	type ComposerMode,
 } from "#/components/model-access.tsx";
+import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
 import {
 	Conversation,
 	ConversationBubble,
@@ -38,8 +47,15 @@ import {
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
+import {
+	changeSiteRequest,
+	getSiteRequests,
+	readPastedList,
+	requestKey,
+} from "#/lib/site-requests.ts";
 import { historyTurns, resumeTurn, startTurn, stopTurn } from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
+import type { BlockedSite, SiteAnswer } from "#/workspace-rpc.ts";
 
 type HomeSearch = { panel?: "computer" };
 
@@ -80,6 +96,7 @@ interface Exchange {
 	at: string;
 	pair?: Turn["pair"];
 	interruption?: Turn["interruption"];
+	siteRequests?: Turn["siteRequests"];
 }
 
 const ENDED: Partial<Record<Exchange["status"], string>> = {
@@ -93,7 +110,8 @@ const waits = (exchange: Exchange) =>
 	exchange.status === "interrupted" || exchange.status === "queued";
 
 /** An exchange that may still change, so a page rejoining the socket asks after it. */
-const unsettled = (exchange: Exchange) => exchange.status === "running" || waits(exchange);
+const unsettled = (exchange: Exchange) =>
+	exchange.status === "running" || exchange.status === "paused" || waits(exchange);
 
 /** An exchange as the bot stored it. */
 const fromTurn = (turn: Turn): Exchange => ({
@@ -105,6 +123,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	at: turn.startedAt,
 	pair: turn.pair,
 	interruption: turn.interruption,
+	siteRequests: turn.siteRequests,
 });
 
 /** A message waiting in the bot's queue. */
@@ -173,6 +192,9 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 				.sort((a, b) => a.at.localeCompare(b.at));
 			return [...shown, ...added];
 		}
+		// A site request is the workspace's, kept beside the exchanges.
+		case "site":
+			return exchanges;
 	}
 }
 
@@ -279,11 +301,24 @@ function Home() {
 	}, [exchanges]);
 	const [link, setLink] = useState<ReplyLink>("live");
 	const socket = useRef<ReturnType<typeof followConversation> | null>(null);
+	// The workspace's site requests by key, read whenever the page joins its bot's socket and
+	// updated by the socket from then on, whichever device answers them.
+	const [siteRequests, setSiteRequests] = useState<Record<string, BlockedSite>>({});
+	const keepSiteRequest = useCallback((request: BlockedSite) => {
+		setSiteRequests((all) => ({ ...all, [requestKey(request)]: request }));
+	}, []);
 	useEffect(() => {
 		let joined = false;
 		const followed = followConversation(workspaceId, botId, {
 			following: () => shown.current.filter(unsettled).flatMap((exchange) => exchange.id ?? []),
 			onEvent: (event) => {
+				if (event.type === "site") keepSiteRequest(event.request);
+				if (event.type === "sync") {
+					void getSiteRequests(workspaceId).then((requests) => {
+						if (requests)
+							setSiteRequests(Object.fromEntries(requests.map((each) => [requestKey(each), each])));
+					});
+				}
 				setExchanges((all) => apply(all, event));
 				// A turn that ended, or one that may have ended while the page was away, may have
 				// saved something to memory or shared it. The first join is what the page opened with.
@@ -298,7 +333,31 @@ function Home() {
 		});
 		socket.current = followed;
 		return () => followed.close();
-	}, [workspaceId, botId, refreshMemory, refreshShared]);
+	}, [workspaceId, botId, refreshMemory, refreshShared, keepSiteRequest]);
+
+	const changeRequest = async (request: BlockedSite, change: SiteAnswer | "undo") => {
+		const changed = await changeSiteRequest(workspaceId, request, change);
+		if (typeof changed === "string") return changed;
+		keepSiteRequest(changed);
+		return undefined;
+	};
+
+	/** The card of site request `asked`, which `exchange`'s turn raised, once its state is read. */
+	const siteRequestCard = (exchange: Exchange, asked: TurnSiteRequest) => {
+		const request =
+			exchange.id && siteRequests[requestKey({ task: exchange.id, host: asked.host })];
+		if (!request) return null;
+		return (
+			<SiteRequest
+				request={request}
+				task={exchange.message}
+				sets={SITE_SET_CHOICES}
+				onAnswer={(answer) => changeRequest(request, answer)}
+				onUndo={() => changeRequest(request, "undo")}
+				onReadList={(text) => readPastedList(workspaceId, request, text)}
+			/>
+		);
+	};
 
 	// While a turn waits on its connection, its card follows that connection's state.
 	const waiting = exchanges.some(waits);
@@ -405,6 +464,7 @@ function Home() {
 							after: (
 								<ExchangeAfter
 									exchange={exchange}
+									siteRequest={(asked) => siteRequestCard(exchange, asked)}
 									name={name}
 									onViewMemory={
 										exchange.id && saved.has(exchange.id) ? () => setMemoryOpen(true) : undefined
@@ -445,10 +505,13 @@ function Home() {
 
 /**
  * What follows the owner's message in an exchange: the reply, how it ended, its interruption.
- * A running reply this page lost the socket to says so under it.
+ * Each site request the turn raised sits in the reply where it was asked, so what the bot said
+ * after the owner answered follows its card. A running reply this page lost the socket to says
+ * so under it.
  */
 function ExchangeAfter({
 	exchange,
+	siteRequest,
 	name,
 	onViewMemory,
 	access,
@@ -459,6 +522,8 @@ function ExchangeAfter({
 	onCheck,
 }: {
 	exchange: Exchange;
+	/** The card of a site request the turn raised. */
+	siteRequest: (asked: TurnSiteRequest) => React.ReactNode;
 	/** The bot's name, for the receipt of what the turn saved and a lost reply's caption. */
 	name: string;
 	/** Opens the bot's memory; given only when the turn saved something to it. */
@@ -473,14 +538,31 @@ function ExchangeAfter({
 }) {
 	const ended = ENDED[exchange.status];
 	const cut = exchange.status === "running" && link !== "live";
+	const asked = [...(exchange.siteRequests ?? [])].sort((a, b) => a.at - b.at);
+	// The reply up to each request, then the rest after the last.
+	const pieces = asked.map((each, index) => ({
+		asked: each,
+		text: exchange.reply.slice(asked[index - 1]?.at ?? 0, each.at),
+	}));
+	const rest = exchange.reply.slice(asked.at(-1)?.at ?? 0);
 	return (
 		<>
-			{(exchange.reply || ended || cut) && (
+			{pieces.map((piece) => (
+				<Fragment key={piece.asked.host}>
+					{piece.text && (
+						<ConversationBubble>
+							<ConversationContent className="whitespace-pre-line">
+								{piece.text}
+							</ConversationContent>
+						</ConversationBubble>
+					)}
+					{siteRequest(piece.asked)}
+				</Fragment>
+			))}
+			{(rest || ended || cut) && (
 				<ConversationBubble aria-busy={exchange.status === "running"}>
-					{exchange.reply && (
-						<ConversationContent className="whitespace-pre-line">
-							{exchange.reply}
-						</ConversationContent>
+					{rest && (
+						<ConversationContent className="whitespace-pre-line">{rest}</ConversationContent>
 					)}
 					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
 					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}

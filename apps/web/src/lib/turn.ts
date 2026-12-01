@@ -8,7 +8,7 @@ import type { Pair } from "./model-access.ts";
 const botPath = (workspaceId: string, botId: string) =>
 	`/api/workspaces/${workspaceId}/bots/${botId}`;
 
-const ENDED = ["completed", "stopped", "failed", "interrupted"] as const;
+const ENDED = ["completed", "stopped", "failed", "interrupted", "paused"] as const;
 
 const eventSchema: z.ZodMiniType<TurnEvent> = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("start"), turnId: z.string(), pair: pairSchema }),
@@ -31,6 +31,9 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	reply: z.string(),
 	status: z.enum(["running", ...ENDED]),
 	interruption: z.optional(z.enum(["Throttled", "Unavailable", "ReconnectNeeded"])),
+	siteRequests: z.optional(
+		z.array(z.object({ host: z.string(), url: z.string(), at: z.number() })),
+	),
 	startedAt: z.string(),
 	endedAt: z.optional(z.string()),
 });
