@@ -5,6 +5,7 @@ import { drizzle } from "drizzle-orm/d1";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
+import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { testStageOnly } from "./lib/test-stage.ts";
 import type {
 	ChiefOfStaff,
@@ -345,6 +346,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				await this.ctx.storage.put("hosts", hosts);
 				return Response.json({ hosts });
 			}
+			if (route === "GET /site-sets") return Response.json(await this.#siteSets());
+			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
+			if (setId && (request.method === "PUT" || request.method === "DELETE")) {
+				const chosen = (await this.#chosenSets()).filter((id) => id !== setId);
+				if (request.method === "PUT") {
+					if (!SITE_SETS.some(({ id }) => id === setId)) {
+						return Response.json({ error: "No such site set" }, { status: 404 });
+					}
+					chosen.push(setId);
+				}
+				await this.ctx.storage.put("siteSets", chosen);
+				return Response.json(await this.#siteSets());
+			}
 			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/synthetic") {
 				if (this.#container.running) return Response.json({ error: "Running" }, { status: 409 });
 				// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
@@ -390,6 +404,25 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return (await this.ctx.storage.get<string[]>("hosts")) ?? [];
 	}
 
+	/** The IDs of the site sets the owner chose. Only the IDs are kept, so a set's edit reaches them. */
+	async #chosenSets(): Promise<string[]> {
+		return (await this.ctx.storage.get<string[]>("siteSets")) ?? [];
+	}
+
+	async #siteSets() {
+		const chosen = await this.#chosenSets();
+		return { sets: SITE_SETS.map((set) => ({ ...set, chosen: chosen.includes(set.id) })) };
+	}
+
+	/**
+	 * What the computer enforces: the approved list plus the chosen sets' hosts as the server
+	 * defines them now. Sets don't count toward the list's cap.
+	 */
+	async #enforcedHosts(): Promise<string[]> {
+		const chosen = siteSetHosts(await this.#chosenSets());
+		return [...new Set([...(await this.#hosts()), ...chosen])];
+	}
+
 	/** Reads only the object's own state, so polling it neither starts nor keeps the instance. */
 	async #status(): Promise<ComputerStatus> {
 		const privateSessions = await this.#privateSessions();
@@ -429,7 +462,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return refused("unchecked", "The computer's isolation is not checked yet for this start.");
 		}
 		if (isolation.problem) return { available: false, ...isolation.problem };
-		if (!sameHosts(policy.hosts, await this.#hosts())) {
+		if (!sameHosts(policy.hosts, await this.#enforcedHosts())) {
 			return refused(
 				"list-changed",
 				"The approved list changed after the computer started. Restart it to enforce the new list.",
@@ -453,7 +486,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!Number.isFinite(lifetime) || lifetime <= 0) {
 			throw new Error("COMPUTER_LIFETIME_SECONDS must be a positive number");
 		}
-		const policy: ComputerPolicy = { workspaceId, hosts: await this.#hosts() };
+		const policy: ComputerPolicy = { workspaceId, hosts: await this.#enforcedHosts() };
 		this.#starting = (async () => {
 			await this.ctx.storage.delete("isolation");
 			await this.ctx.storage.put("instancePolicy", policy);
