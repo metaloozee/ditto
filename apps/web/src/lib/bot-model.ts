@@ -9,15 +9,21 @@ import type { Pair } from "#/lib/model-access.ts";
 
 /**
  * A bot of the owner's workspace as a page opens on it, read on the server: the pair it uses in
- * place of the default, the newest page of its conversation, what still waits, and what it
- * remembers.
+ * place of the default, the newest page of its conversation, what still waits, what it
+ * remembers, and the workspace's shared profile it follows too.
  */
 export const getBot = createServerFn({ method: "GET" })
 	.validator(z.object({ workspaceId: z.string().min(1), botId: z.string().min(1) }))
 	.handler(
 		async ({
 			data,
-		}): Promise<{ override: Pair | null; history: History; pending: Pending; memory: Fact[] }> => {
+		}): Promise<{
+			override: Pair | null;
+			history: History;
+			pending: Pending;
+			memory: Fact[];
+			shared: Fact[];
+		}> => {
 			const { env } = await import("cloudflare:workers");
 			const { admit } = await import("./workspace-gateway.server.ts");
 			const { memberBot } = await import("./bot-gateway.server.ts");
@@ -31,9 +37,20 @@ export const getBot = createServerFn({ method: "GET" })
 			if (env.TEST_HOOKS === "on" && getCookie("test-fail-history")) {
 				throw new Error("The test stage failed this read");
 			}
-			const [override, history, pending, memory]: [Pair | null, History, Pending, Fact[]] =
-				await Promise.all([bot.override(), bot.history(null), bot.pending([]), bot.memory()]);
-			return { override, history, pending, memory };
+			const [override, history, pending, memory, shared]: [
+				Pair | null,
+				History,
+				Pending,
+				Fact[],
+				Fact[],
+			] = await Promise.all([
+				bot.override(),
+				bot.history(null),
+				bot.pending([]),
+				bot.memory(),
+				admitted.workspace.sharedProfile(),
+			]);
+			return { override, history, pending, memory, shared };
 		},
 	);
 

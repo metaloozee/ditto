@@ -24,6 +24,7 @@ import { WorkspaceFailed, WorkspacePending, WorkspaceView } from "#/components/w
 import { useBotMemory } from "#/hooks/use-bot-memory.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
+import { botMemoryPath, sharedProfilePath } from "#/lib/memory-api.ts";
 import {
 	accessOf,
 	checkConnection,
@@ -157,16 +158,24 @@ function Home() {
 	const access = accessOf(view);
 
 	const [memoryOpen, setMemoryOpen] = useState(false);
+	const exchangeOf = (turnId: string) =>
+		exchanges.find((each) => each.id === turnId)?.key ?? turnId;
 	const {
 		memory,
 		facts,
 		refresh: refreshMemory,
 	} = useBotMemory({
-		workspaceId,
-		botId,
+		path: botMemoryPath(workspaceId, botId),
 		name,
 		initial: bot.memory,
-		exchangeOf: (turnId) => exchanges.find((each) => each.id === turnId)?.key ?? turnId,
+		exchangeOf,
+	});
+	// Ditto keeps the shared profile, so it is listed in Ditto's sheet, with its own Undo.
+	const { memory: shared, refresh: refreshShared } = useBotMemory({
+		path: sharedProfilePath(workspaceId),
+		name,
+		initial: bot.shared,
+		exchangeOf,
 	});
 	// The turns that saved something, which say so under their reply.
 	const saved = new Set(facts.filter((fact) => !fact.forgotten).map((fact) => fact.source.turnId));
@@ -270,6 +279,7 @@ function Home() {
 		);
 		update(key, (exchange) => ({ ...exchange, status, live: false }));
 		refreshMemory();
+		refreshShared();
 	};
 
 	const resume = async (exchange: Exchange, pair: Pair) => {
@@ -316,6 +326,7 @@ function Home() {
 						name={name}
 						face={<DittoMark still />}
 						memory={memory}
+						shared={shared}
 						onShowSource={showMessage}
 						open={memoryOpen}
 						onOpenChange={setMemoryOpen}

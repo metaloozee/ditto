@@ -6,6 +6,7 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Fact, FactChange } from "../../src/bot-rpc.ts";
+import { open } from "../auth/visitor.ts";
 import { addSpecialist, botPath, owner, post, streamedReply } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
 
@@ -226,6 +227,35 @@ describe("the shared profile", () => {
 		const system = await nextTurnSystem(context, accountId, workspaceId, researcher);
 		expect(system).not.toContain("ops@example.com");
 		expect(system).not.toContain("150 words");
+	});
+
+	it("shows the owner the shared profile in Ditto's memory, and corrects it for every bot", async () => {
+		const { page, context, workspaceId, ditto, writer } = await team();
+		await shareFromWriter(context, workspaceId, writer);
+
+		await open(page, "/?panel=computer");
+		await page.getByRole("button", { name: "Ditto’s memory" }).click();
+		const sheet = page.getByRole("dialog", { name: "Ditto’s memory" });
+		await sheet.getByText(UNDER_150).waitFor();
+		// It names the bot the owner said it to.
+		await sheet.getByText(/^From your message to Writer/).waitFor();
+
+		await sheet.getByRole("button", { name: "Memory actions" }).click();
+		await page.getByRole("menuitem", { name: "Edit" }).click();
+		await sheet.getByRole("textbox", { name: "What it remembers" }).fill(UNDER_100);
+		await sheet.getByRole("button", { name: "Save" }).click();
+		await sheet.getByText("Saved · every bot uses this from your next message").waitFor();
+		await expect
+			.poll(async () => (await profile(context, workspaceId))[0]?.versions.at(-1)?.text)
+			.toBe(UNDER_100);
+		// The correction went to the team's profile, not to Ditto's own memory.
+		expect(await memory(context, workspaceId, ditto)).toEqual([]);
+
+		await sheet.getByRole("button", { name: "Undo" }).click();
+		await sheet.getByText(UNDER_150).waitFor();
+		await expect
+			.poll(async () => (await profile(context, workspaceId))[0]?.versions.at(-1)?.text)
+			.toBe(UNDER_150);
 	});
 
 	it("keeps the shared profile when the workspace reopens", async () => {
