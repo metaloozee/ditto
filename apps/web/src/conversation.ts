@@ -18,6 +18,7 @@ import {
 	AssistantEntry,
 	type ContextEdit,
 	type ConversationInit,
+	type EntryDraft,
 	createRegistry,
 	type EntryRecord,
 	GenerationTask,
@@ -64,6 +65,9 @@ export interface Earlier {
 
 /** The bot's instructions, sent with every turn until bots carry their own. */
 const INSTRUCTIONS = "You are Ditto, the owner's Chief of Staff. Reply plainly and briefly.";
+
+/** The longest settling a turn an eviction cut off waits for Pi to end it. */
+const CUT_OFF_WAIT_MS = 10_000;
 
 /** The most tool rounds one turn may take, so a model that keeps calling tools still ends. */
 const TOOL_ROUNDS = 8;
@@ -349,8 +353,9 @@ export class Conversation {
 	/**
 	 * Has the model see the last turn's reply so far, as the owner did, when it was stopped,
 	 * failed, cut off or dropped while interrupted: Pi leaves such an attempt out of its context.
+	 * Whether there was any to keep.
 	 */
-	async #keepLastReplySoFar(entries: readonly EntryRecord[]): Promise<void> {
+	async #keepLastReplySoFar(entries: readonly EntryRecord[]): Promise<boolean> {
 		const edits = leftOut(entries).flatMap(({ id, message }): ContextEdit[] => {
 			const text = textOf(message);
 			if (!text) return [];
@@ -363,12 +368,37 @@ export class Conversation {
 			return [{ target: id, action: "replace", messages: [kept] }];
 		});
 		if (edits.length) await this.#edit("ditto.reply-so-far", edits);
+		return edits.length > 0;
+	}
+
+	/**
+	 * Keeps the reply so far of operation `operationId`, which an eviction cut off, in the
+	 * model's context once Pi has ended it: Pi's own partial if it kept one, else `reply`, what
+	 * the owner saw. Pi doesn't always keep it: what it streams is saved as progress, which an
+	 * eviction can lose.
+	 */
+	async keepCutOff(operationId: string, reply: string): Promise<void> {
+		const session = this.harness.session();
+		// Pi's wake would end the cut-off work too, but only once its alarm runs.
+		(await this.harness.pi()).resume();
+		const ended = await session
+			.wait(operationId, AbortSignal.timeout(CUT_OFF_WAIT_MS))
+			.catch(() => null);
+		// Not ended yet: the next turn keeps Pi's partial, if any. Never sent: nothing to answer.
+		if (!ended || ended.reason === "not_found") return;
+		if ((await this.#keepLastReplySoFar(await session.messages())) || !reply) return;
+		await this.#write({ kind: "ditto.reply-so-far", model: [answerOf(reply)] });
 	}
 
 	/** Writes `edits` to the model's context as one entry of `kind`. */
-	async #edit(kind: string, edits: ContextEdit[]): Promise<void> {
+	#edit(kind: string, edits: ContextEdit[]): Promise<void> {
+		return this.#write({ kind, edits });
+	}
+
+	/** Appends `entry` to the conversation outside any turn. */
+	async #write(entry: EntryDraft): Promise<void> {
 		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
-		await root.submit({ type: "write", entry: { kind, edits } }, BACKGROUND_CONTEXT);
+		await root.submit({ type: "write", entry }, BACKGROUND_CONTEXT);
 	}
 
 	/** The providers whose credential this conversation holds in memory now. */
@@ -436,21 +466,22 @@ function seed(exchanges: Earlier[]): ConversationInit {
 				model: [{ role: "user", content: message, timestamp }],
 			});
 			if (!reply) continue;
-			const answer: AssistantMessage = {
-				role: "assistant",
-				content: [{ type: "text", text: reply }],
-				// Written before the bot kept which model said it.
-				api: "openai-completions",
-				provider: "ditto",
-				model: "earlier",
-				usage: NO_USAGE,
-				stopReason: "stop",
-				timestamp,
-			};
-			await tx.appendEntry(AssistantEntry, conversationId, { model: [answer] });
+			await tx.appendEntry(AssistantEntry, conversationId, { model: [answerOf(reply, timestamp)] });
 		}
 	};
 }
+
+/** `text` as the model's reply, for one Pi never kept: which model said it isn't known. */
+const answerOf = (text: string, timestamp = Date.now()): AssistantMessage => ({
+	role: "assistant",
+	content: [{ type: "text", text }],
+	api: "openai-completions",
+	provider: "ditto",
+	model: "earlier",
+	usage: NO_USAGE,
+	stopReason: "stop",
+	timestamp,
+});
 
 /**
  * Ditto's append-only record of the bot's conversation, beside Pi's: each message the owner

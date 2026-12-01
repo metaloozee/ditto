@@ -319,6 +319,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				const ended: Turn = { ...turn, status: "failed", endedAt: new Date().toISOString() };
 				await this.ctx.storage.put(`turn:${id}`, ended);
 				if (ended.reply) this.#log.append(answered(ended));
+				// Only what the model sees next is at stake, so it never holds the bot shut.
+				await this.#conversation.keepCutOff(id, ended.reply).catch((error: unknown) => {
+					console.error("A cut-off reply wasn't kept for the model:", error);
+				});
 			}
 			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", id);
 		}
