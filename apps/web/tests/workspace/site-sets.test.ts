@@ -1,6 +1,7 @@
 // Site sets are defined once in the Worker and chosen by reference, so the computer's list is
-// the approved sites plus the chosen sets' hosts as they are defined at each start. The
-// instance is synthetic (test stage only), so the policy it starts under can be read back.
+// the approved sites plus the chosen sets' hosts as they are defined now; a choice reaches a
+// running computer at once. The instance is synthetic (test stage only), so the policy it is sent
+// can be read back.
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -102,7 +103,7 @@ describe("site sets", () => {
 		);
 		// The workspace keeps the set's name, not a copy of its hosts.
 		const stored = await context.request.get(at(workspaceId, "/hosts"));
-		await expect(stored.json()).resolves.toEqual({ hosts: approved });
+		await expect(stored.json()).resolves.toEqual({ hosts: approved, everySite: false });
 
 		const enforced = [...approved, ...hostsOf(google)];
 		try {
@@ -143,16 +144,25 @@ describe("site sets", () => {
 		);
 	});
 
-	it("chosen under a running computer leave private sessions unavailable until it enforces them", async () => {
+	it("reach a running computer when chosen or removed, which confirms them before private sessions resume", async () => {
 		const { context, workspaceId } = await owner();
+		const status = async () =>
+			(await (await context.request.get(at(workspaceId, "/computer"))).json()) as ComputerStatus;
 		try {
 			await start(context, workspaceId, []);
 			const [reading] = await siteSets(context, workspaceId);
 			await choose(context, workspaceId, reading!.id);
 
-			const status = await context.request.get(at(workspaceId, "/computer"));
-			await expect(status.json()).resolves.toMatchObject({
-				privateSessions: { available: false, reason: "list-changed" },
+			const chosen = await status();
+			expect(chosen.policy?.hosts).toHaveLength(hostsOf(reading).length);
+			expect(chosen.policy?.hosts).toEqual(expect.arrayContaining(hostsOf(reading)));
+			expect(chosen.privateSessions).toEqual({ available: true });
+
+			const removed = await context.request.delete(at(workspaceId, `/site-sets/${reading!.id}`));
+			expect(removed.status(), await removed.text()).toBe(200);
+			await expect(status()).resolves.toMatchObject({
+				policy: { hosts: [] },
+				privateSessions: { available: true },
 			});
 		} finally {
 			await stop(context, workspaceId);

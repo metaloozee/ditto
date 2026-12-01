@@ -71,7 +71,7 @@ curl -s -X POST -H "cookie: $A_COOKIE" "$APP/api/workspaces/$A/computer/start"
 curl -s -X POST -H "cookie: $B_COOKIE" "$APP/api/workspaces/$B/computer/start"
 ```
 
-Each answer must show `"isolation": {"policy": true, "fence": true, ...}` and `"privateSessions": {"available": true}`. If either reports `fence-absent`, record that, skip to step 9, and see [If the fence is absent](#if-the-fence-is-absent).
+Each answer must show `"isolation": {"policy": true, "fence": true, ...}` and `"privateSessions": {"available": true}`. If either reports `fence-absent`, record that, skip to step 10, and see [If the fence is absent](#if-the-fence-is-absent).
 
 ## 7. Cross-check the sites
 
@@ -87,7 +87,53 @@ reach "$B_COOKIE" "$B" example.com   # decision deny
 reach "$B_COOKIE" "$A" example.com   # 404: B cannot use A's computer
 ```
 
-## 8. Check a file is served only to its owner
+## 8. Change A's sites while its computer runs (#48)
+
+A change must reach the running computer without a restart, so note A's `deadline` from step 6 first: a restart would schedule a new one. After each change, read A's status:
+
+```sh
+sites() { curl -s -X PUT -H "cookie: $A_COOKIE" -H 'content-type: application/json' \
+  -d "$2" "$APP/api/workspaces/$A/$1"; echo; }
+computer() { curl -s -H "cookie: $A_COOKIE" "$APP/api/workspaces/$A/computer"; echo; }
+```
+
+Read the filter's `decision` below, not `status`, which is the site's own answer: example.org and example.net can answer `reach` with a 403 from Cloudflare.
+
+1. Add a site. The status must show the same `deadline`, `policy.hosts` with `example.org`, and `isolation` with `policy: true`, `fence: true` and a `checkedAt` later than the start's. `privateSessions` must be `{"available": true}`.
+
+   ```sh
+   sites hosts '{"hosts":["example.com","example.org"]}'
+   computer
+   reach "$A_COOKIE" "$A" example.org   # decision allow
+   ```
+
+2. Remove it. The status must again show `policy: true`, `fence: true` and a newer `checkedAt`.
+
+   ```sh
+   sites hosts '{"hosts":["example.com"]}'
+   computer
+   reach "$A_COOKIE" "$A" example.org   # decision deny
+   ```
+
+3. Allow every site. The status must show `policy.everySite: true`, and `privateSessions` with `"available": true` and `"reason": "every-site"`.
+
+   ```sh
+   sites every-site '{"everySite":true}'
+   computer
+   reach "$A_COOKIE" "$A" example.net   # decision allow
+   ```
+
+4. Go back to the list. The status must show `policy.everySite: false` and `privateSessions` `{"available": true}` with no reason, and only with `fence: true` and a `checkedAt` later than step 3's.
+
+   ```sh
+   sites every-site '{"everySite":false}'
+   computer
+   reach "$A_COOKIE" "$A" example.net   # decision deny
+   ```
+
+5. Nothing inside the computer can change its sites. The filter takes a new policy only on port 8083, and the fence that `fence: true` reports also refuses every local connection to that port, the browser user's and a bot's included. The browser user cannot write the list file either. `feasibility/containers-image.test.ts` checks both under local Docker with `NET_ADMIN`. A deployed stage serves no route into the computer, so record `fence: true` from steps 1 to 4 as the evidence that the same rule applied.
+
+## 9. Check a file is served only to its owner
 
 Files live in the stage's R2 bucket at `<workspaceId>/<kind>/<name>`. Sign Wrangler in to the same account first (`pnpm dlx wrangler login`, or set `CLOUDFLARE_API_TOKEN`). If the login reaches more than one account, Wrangler refuses to guess: set `CLOUDFLARE_ACCOUNT_ID` to the account Alchemy deployed to (`pnpm exec alchemy profile show`). The bucket's name is `bucketName` in `.alchemy/state/ditto/fence-check/files.json`. Then seed one file for A:
 
@@ -101,7 +147,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "cookie: $B_COOKIE" \
   "$APP/api/workspaces/$A/files/published/fence-check.txt"   # 404
 ```
 
-## 9. Stop and tear down
+## 10. Stop and tear down
 
 ```sh
 curl -s -X POST -H "cookie: $A_COOKIE" "$APP/api/workspaces/$A/computer/stop"
@@ -119,7 +165,7 @@ pnpm dlx wrangler containers images delete "ditto-workspace-fence-check-<suffix>
 
 Then confirm nothing billable is left from the stage: no `ditto-app-fence-check` Worker, and no container application, image, D1 database, R2 bucket or Durable Object namespace from the stage. `wrangler containers list`, `wrangler d1 list` and `wrangler r2 bucket list` show each. Delete the two OAuth apps if they were made for this run.
 
-## 10. Record the outcome
+## 11. Record the outcome
 
 Comment on #47 with one entry in the [evidence format](evidence.md). Include the date, the stage, the package versions from `package.json` (`alchemy`, `@alchemy.run/cloudflare`, `@cloudflare/containers`) and the Wrangler version, and each step's observed answer with workspace IDs and cookies redacted.
 
