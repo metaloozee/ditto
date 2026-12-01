@@ -327,11 +327,11 @@ export class Conversation {
 
 	/**
 	 * Has the model see a carried-on turn's answer whole from now on: Pi kept only what was said
-	 * after the interruption. The attempts Pi left out stay out: their words are in the whole
-	 * answer now.
+	 * after the interruption, so the start goes ahead of its first round. The attempts Pi left
+	 * out stay out: their words are in the whole answer now.
 	 */
 	async #keepWhole(entries: readonly EntryRecord[], after: number, start: string): Promise<void> {
-		const answer = entries.filter((entry) => entry.id > after && AssistantEntry.is(entry)).at(-1);
+		const answer = entries.find((entry) => entry.id > after && AssistantEntry.is(entry));
 		const message = answer?.model?.find(
 			(each): each is AssistantMessage => each.role === "assistant",
 		);
@@ -404,12 +404,14 @@ export class Conversation {
 	}
 
 	/**
-	 * The request's messages with the interrupted reply so far sent back as the model's own, so
-	 * it carries on from there. Pi leaves a failed reply out of the model's context.
+	 * The request's messages with the interrupted reply so far sent back as the model's own,
+	 * right after the owner's message, so every round carries on from there. Pi leaves a failed
+	 * reply out of the model's context.
 	 */
 	#carryingOn(messages: readonly Message[]) {
 		const carry = this.#carryOn;
-		if (!carry || messages.at(-1)?.role !== "user") return undefined;
+		const asked = lastIndex(messages, (message) => message.role === "user");
+		if (!carry || asked < 0) return undefined;
 		const transport = this.#transport;
 		const reply: AssistantMessage = {
 			role: "assistant",
@@ -421,7 +423,7 @@ export class Conversation {
 			stopReason: "stop",
 			timestamp: Date.now(),
 		};
-		return { messages: [...messages, reply] };
+		return { messages: [...messages.slice(0, asked + 1), reply, ...messages.slice(asked + 1)] };
 	}
 }
 

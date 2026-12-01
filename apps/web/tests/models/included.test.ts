@@ -1,14 +1,27 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { Turn } from "../../src/bot-rpc.ts";
+import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { failNextOpenCodeRequest, openCodeKey, openCodeRequests } from "./opencode.ts";
-import { composer, messages, modelAccess, owner, post, send } from "./owner.ts";
+import {
+	addSpecialist,
+	botConversation,
+	composer,
+	messages,
+	modelAccess,
+	owner,
+	post,
+	send,
+	writeBotStored,
+} from "./owner.ts";
 import {
 	failNextWorkersAiRequest,
 	INCLUDED_PAIR,
 	offerIncluded,
 	useIncluded,
+	workersAiConversations,
 	workersAiRequests,
 } from "./workers-ai.ts";
 
@@ -255,4 +268,57 @@ describe("a limit or an outage on the included model", () => {
 			expect(models).toEqual(models.map(() => DEEPSEEK));
 		},
 	);
+
+	it("carries on the turn's reply so far through its tool round, and keeps it in order", async () => {
+		const { context, accountId, workspaceId } = await owner();
+		await useIncluded(context);
+		const botId = await addSpecialist(context, workspaceId);
+		const interrupted: Turn = {
+			id: "t-1",
+			pair: INCLUDED_PAIR,
+			message: "What time is it?",
+			reply: "Let me check.",
+			status: "interrupted",
+			interruption: "Unavailable",
+			startedAt: "2026-11-20T10:00:00.000Z",
+			endedAt: "2026-11-20T10:01:00.000Z",
+		};
+		await writeBotStored(context, workspaceId, botId, {
+			"turn:t-1": interrupted,
+			unfinished: "t-1",
+		});
+
+		// What the owner sends waits behind it, so the turn carries on first.
+		const sent = await post(context, workspaceId, botId, "Thanks.");
+		expect(sent.status).toBe(202);
+		await expect
+			.poll(() => turns(context, workspaceId, botId), { timeout: 15_000 })
+			.toEqual([
+				expect.objectContaining({ status: "completed" }),
+				expect.objectContaining({ status: "completed" }),
+			]);
+
+		// Both of its rounds carry its reply so far, right after the owner's message.
+		const [first, second] = await workersAiConversations(accountId);
+		const exchanged = (said: Said[] = []) =>
+			said.filter((each) => each.role !== "system").map(({ role, text }) => ({ role, text }));
+		expect(exchanged(first)).toEqual([
+			{ role: "user", text: "What time is it?" },
+			{ role: "assistant", text: "Let me check." },
+		]);
+		expect(exchanged(second)).toEqual([
+			{ role: "user", text: "What time is it?" },
+			{ role: "assistant", text: "Let me check." },
+			{ role: "assistant", text: "" },
+			{ role: "tool", text: expect.stringMatching(ISO_TIME) },
+		]);
+		// From then on the model sees it where it was said: before the tool round.
+		const { transcript } = await botConversation(context, workspaceId, botId);
+		expect(transcript.slice(0, 4)).toEqual([
+			{ role: "user", text: "What time is it?" },
+			{ role: "assistant", text: "Let me check." },
+			{ role: "assistant", text: expect.stringMatching(ISO_TIME) },
+			{ role: "user", text: "Thanks." },
+		]);
+	}, 30_000);
 });
