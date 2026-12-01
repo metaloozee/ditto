@@ -91,8 +91,11 @@ const NO_USAGE: AssistantMessage["usage"] = {
 
 /** What a turn may do on the workspace's shared computer, for the bot that holds the turn. */
 export interface Computer {
-	/** Loads `url` on the shared computer for turn `turnId`, and says how it went, for the model. */
-	openPage(turnId: string, url: string): Promise<string>;
+	/**
+	 * Loads `url` on the shared computer for turn `turnId`, and says how it went, for the model.
+	 * `pause` when the load raised a site request, which ends the run until the owner answers.
+	 */
+	openPage(turnId: string, url: string): Promise<{ text: string; pause: boolean }>;
 }
 
 const currentTime: ToolRegistration = {
@@ -284,6 +287,47 @@ function routed(base: Provider, transport: () => Transport | null): Provider {
 	});
 }
 
+/** What Pi wants before it sends to Workers AI: the gateway adds the real key and account. */
+const WORKERS_AI_SENTINEL: Credential = {
+	type: "api_key",
+	key: CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
+	env: { CLOUDFLARE_ACCOUNT_ID: "binding" },
+};
+
+/** Pi's models, with every request going out through `transport()`. */
+function routedModels(credentials: InMemoryCredentialStore, transport: () => Transport | null) {
+	const models = createModels({
+		credentials,
+		// No ambient env or files: a request uses only the credential its turn was granted.
+		authContext: { env: async () => undefined, fileExists: async () => false },
+	});
+	models.setProvider(routed(openaiProvider(), transport));
+	models.setProvider(routed(opencodeProvider(), transport));
+	models.setProvider(routed(cloudflareWorkersAIProvider(), transport));
+	return models;
+}
+
+/**
+ * One request outside the conversation, through `transport`: `instructions` and the owner's
+ * `text`, answered with the model's text. Throws when the model didn't answer.
+ */
+export async function ask(transport: Transport, instructions: string, text: string) {
+	const credentials = new InMemoryCredentialStore();
+	const models = routedModels(credentials, () => transport);
+	const credential = transport.credential ?? WORKERS_AI_SENTINEL;
+	await credentials.modify(transport.provider, async () => credential);
+	const model = models.getModel(transport.provider, transport.model);
+	if (!model) throw new Error(`No model ${transport.model} at ${transport.provider}`);
+	const answer = await models.completeSimple(model, {
+		systemPrompt: instructions,
+		messages: [{ role: "user", content: text, timestamp: Date.now() }],
+	});
+	if (answer.stopReason === "error" || answer.stopReason === "aborted") {
+		throw new Error(answer.errorMessage || "The model didn't answer");
+	}
+	return textOf(answer);
+}
+
 /**
  * Pi, hosted in the Bot object by the Agents SDK's `PiHarness`, holding the bot's one lifetime
  * conversation as its root session. Ditto runs one turn at a time through it and keeps its
@@ -294,11 +338,7 @@ export class Conversation {
 	readonly harness: PiHarness;
 	readonly #credentials = new InMemoryCredentialStore();
 	readonly #registry = createRegistry();
-	readonly #models = createModels({
-		credentials: this.#credentials,
-		// No ambient env or files: a request uses only the credential its turn was granted.
-		authContext: { env: async () => undefined, fileExists: async () => false },
-	});
+	readonly #models = routedModels(this.#credentials, () => this.#transport);
 	/** How the running turn's requests go out; null while no turn runs. */
 	#transport: Transport | null = null;
 	/** The reply so far of an interrupted turn this run carries on, sent back as the model's. */
@@ -338,8 +378,10 @@ export class Conversation {
 			replay: "safe",
 			execute: async ({ url }) => {
 				const turnId = this.#turnId;
-				const text = turnId ? await computer.openPage(turnId, url) : "No turn is running.";
-				return { output: [{ type: "text", text }] };
+				if (!turnId) return { output: [{ type: "text", text: "No turn is running." }] };
+				const { text, pause } = await computer.openPage(turnId, url);
+				// A blocked page ends the run with no further request: the turn waits for the owner.
+				return { output: [{ type: "text", text }], control: { terminate: pause } };
 			},
 		};
 		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage, ...tools] };
@@ -358,19 +400,11 @@ export class Conversation {
 			],
 		});
 		const models = this.#models;
-		const transport = () => this.#transport;
-		models.setProvider(routed(openaiProvider(), transport));
-		models.setProvider(routed(opencodeProvider(), transport));
-		models.setProvider(routed(cloudflareWorkersAIProvider(), transport));
 		this.harness = new PiHarness({
 			harness: async ({ storage, context, onWake }) => {
 				// Pi wants a Cloudflare key and account before it sends. Neither is sent: each request
 				// goes to the account's Credentials object, which adds what the gateway needs.
-				await this.#credentials.modify("cloudflare-workers-ai", async () => ({
-					type: "api_key",
-					key: CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
-					env: { CLOUDFLARE_ACCOUNT_ID: "binding" },
-				}));
+				await this.#credentials.modify("cloudflare-workers-ai", async () => WORKERS_AI_SENTINEL);
 				return Harness.open(
 					storage,
 					{
@@ -406,11 +440,12 @@ export class Conversation {
 
 	/**
 	 * Runs `turn` through `transport` and calls `onText` with each piece of the reply as Pi
-	 * commits it. A turn interrupted before it answered carries on from `turn.reply`.
+	 * commits it. A turn interrupted before it answered carries on from `turn.reply`. A paused
+	 * turn carries on as its own `operation`, with `message` saying what the owner answered.
 	 * Settles once Pi settles the turn's operation; aborting `signal` stops it.
 	 */
 	async run(
-		turn: { id: string; message: string; reply: string },
+		turn: { id: string; message: string; reply: string; operation?: string },
 		transport: Transport,
 		signal: AbortSignal,
 		onText: (text: string) => void,
@@ -452,7 +487,7 @@ export class Conversation {
 			this.#carryOn = carryOn;
 			// The same operation twice is one submission: a turn Pi already has is carried on.
 			const submitted = await session.submit(turn.message, {
-				operationId: turn.id,
+				operationId: turn.operation ?? turn.id,
 				whenBusy: "reject",
 			});
 			const operation = submitted.accepted

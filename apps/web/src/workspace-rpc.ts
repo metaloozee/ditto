@@ -104,9 +104,28 @@ export type ComputerStatus =
 export type BlockedKind = "navigation" | "subresource";
 
 /**
+ * How the owner answered a site request (ADR-0014): the blocked site, a site set by ID (with the
+ * blocked site when the set lacks it), a list they confirmed, every site, or Not now.
+ */
+export type SiteAnswer =
+	| { kind: "site" }
+	| { kind: "set"; set: string }
+	| { kind: "list"; hosts: string[] }
+	| { kind: "all" }
+	| { kind: "not-now" };
+
+/** What one answer added to the approved sites, which its Undo takes away again. */
+export interface SitesAdded {
+	hosts: string[];
+	sets: string[];
+	everySite: boolean;
+}
+
+/**
  * A site the filter refused during a task (a bot turn), kept once per host per task (#49). The
  * host is the filter's own, never a name a bot or page supplied. Only a navigation interrupts
- * the task; a subresource is recorded and the task carries on.
+ * the task, as a site request the owner answers (#51); a subresource is recorded and the task
+ * carries on. A declined request keeps the host from asking again in the same task.
  */
 export interface BlockedSite {
 	/** The bot turn the refusal happened in. */
@@ -116,10 +135,20 @@ export interface BlockedSite {
 	host: string;
 	/** A navigation once any refusal of the host in this task was a page load. */
 	kind: BlockedKind;
-	status: "pending";
+	/** Waiting for the owner, allowed by their answer, or declined with Not now. */
+	status: "pending" | "allowed" | "declined";
+	/** The owner's answer and what it added, while it stands. */
+	answer?: SiteAnswer;
+	added?: SitesAdded;
 	/** When the filter first and last refused the host in this task. */
 	firstAt: string;
 	lastAt: string;
+}
+
+/** The pasted list as the bot read it: exact hosts, and what it couldn't read as a site. */
+export interface ReadSiteList {
+	hosts: string[];
+	unread: string[];
 }
 
 /** How a bot's page load on the shared computer went. */

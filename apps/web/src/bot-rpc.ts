@@ -5,9 +5,24 @@ import type { Rpc } from "@cloudflare/workers-types";
 import type { Fault } from "./credentials-rpc.ts";
 import type { Pair } from "./lib/model-access.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
+import type { BlockedSite, ReadSiteList } from "./workspace-rpc.ts";
 
-/** `interrupted`: the connection failed mid-turn, and the turn waits to resume on its pair. */
-export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
+/**
+ * `interrupted`: the connection failed mid-turn, and the turn waits to resume on its pair.
+ * `paused`: the shared computer was blocked from a site, and the turn waits for the owner's
+ * answer to its site request.
+ */
+export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted" | "paused";
+
+/**
+ * A site request a turn raised: the host the filter blocked, the page the bot was loading, which
+ * an answer loads again, and where in the reply the request was made.
+ */
+export interface TurnSiteRequest {
+	host: string;
+	url: string;
+	at: number;
+}
 
 /** A turn as the Bot records it: one message in, one reply out, on the pair it started with. */
 export interface Turn {
@@ -18,6 +33,8 @@ export interface Turn {
 	status: TurnStatus;
 	/** Why an interrupted turn stopped. Kept once it resumes, so its card can settle. */
 	interruption?: Fault["state"];
+	/** The site requests it raised, in order. The Workspace keeps each one's state. */
+	siteRequests?: TurnSiteRequest[];
 	startedAt: string;
 	endedAt?: string;
 }
@@ -155,13 +172,15 @@ export type TurnEvent =
  * gets `sync`: the conversation's newest page, the turns it asked after, the unfinished turn
  * and the queue. Then each change as it happens: a turn as it now stands, more of a reply from
  * position `at`, a message queued. `key` is what the sending page called the message before it
- * had an ID. A page skips a type it doesn't know, so other kinds of event can join the stream.
+ * had an ID. A site request as the Workspace now keeps it, once it is answered or undone on any
+ * device. A page skips a type it doesn't know, so other kinds of event can join the stream.
  */
 export type ConversationEvent =
 	| ({ type: "sync" } & Pending)
 	| { type: "turn"; turn: Turn; key?: string }
 	| { type: "delta"; turnId: string; at: number; text: string }
-	| { type: "queued"; queued: Queued; key?: string };
+	| { type: "queued"; queued: Queued; key?: string }
+	| { type: "site"; request: BlockedSite };
 
 /** Why a turn didn't start: no usable model for the account, or a turn already running. */
 export type TurnRefusal = "no-model" | "busy";
@@ -223,6 +242,17 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	undoFactChange(id: string): Fact[] | null;
 	/** The facts in use and the memory files that hold `query` as written, ignoring case. */
 	searchMemory(query: string): MemoryMatch[];
+	/**
+	 * The Workspace's word that site request `request`, raised in one of this bot's turns,
+	 * changed. Open pages see it. Once answered, the paused turn carries on, on `accountId`'s
+	 * grant: after an allow it loads the page again first.
+	 */
+	siteRequestChanged(accountId: string, request: BlockedSite): Promise<void>;
+	/**
+	 * Reads the owner's pasted `text` into exact sites with one call to the bot's model. Nothing
+	 * is allowed by it: the owner confirms the sites first. Answers why it couldn't.
+	 */
+	readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }>;
 }
 
 /** What the owner does to one fact. */

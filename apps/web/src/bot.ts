@@ -22,7 +22,7 @@ import type {
 	TurnStatus,
 	Untrusted,
 } from "./bot-rpc.ts";
-import { Conversation, type Earlier, MessageLog, type Transport } from "./conversation.ts";
+import { ask, Conversation, type Earlier, MessageLog, type Transport } from "./conversation.ts";
 import { CoreMemory, memorySection, rememberTool } from "./core-memory.ts";
 import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
@@ -30,6 +30,8 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
+import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
+import { SITE_SETS } from "./lib/site-sets.ts";
 import { type KeptConversation, testScreenshot, testStageOnly } from "./lib/test-stage.ts";
 import {
 	excerpt,
@@ -39,7 +41,7 @@ import {
 	writeFileTool,
 } from "./memory-files.ts";
 import { sharedProfileSection, shareTool } from "./shared-profile.ts";
-import type { OpenedPage } from "./workspace-rpc.ts";
+import type { BlockedSite, OpenedPage, ReadSiteList } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
 type Ended = Exclude<TurnStatus, "running">;
@@ -85,20 +87,49 @@ const NOT_OPENED: Record<Extract<OpenedPage, { refused: unknown }>["refused"], s
 /** How a page load on the shared computer went, as the open_page tool tells the model. */
 function describeOpened(opened: OpenedPage): string {
 	if ("refused" in opened) return NOT_OPENED[opened.refused];
-	if (opened.blocked.length > 0) {
-		const hosts = opened.blocked.map((site) => site.host).join(", ");
-		return `The page did not load: the shared computer blocked ${hosts}, which the owner has not allowed. A request to allow it is waiting for the owner.`;
+	const hosts = (status: BlockedSite["status"]) =>
+		opened.blocked
+			.filter((site) => site.status === status)
+			.map((site) => site.host)
+			.join(", ");
+	const waiting = hosts("pending");
+	if (waiting) {
+		return `The page did not load: the shared computer blocked ${waiting}, which the owner has not allowed. A request to allow it is waiting for the owner, and this task waits for their answer.`;
 	}
+	const declined = hosts("declined");
+	if (declined) {
+		return `The page did not load: the shared computer blocked ${declined}, which the owner chose not to allow for this task.`;
+	}
+	const blocked = hosts("allowed");
+	if (blocked) return `The page did not load: the shared computer blocked ${blocked}.`;
 	if (opened.error) return `The page did not load: ${opened.error}`;
 	return `The page loaded on the shared computer (HTTP ${opened.status ?? "status unknown"}).`;
 }
 
-/** The bot's reply in `turn`, once nothing more will be added to it, as Ditto's log keeps it. */
-const answered = (turn: Turn): LoggedMessage => ({
-	id: `${turn.id}:reply`,
+/** What the owner allowed in answer to the request for `host`, as the model is told. */
+function allowedBy({ host, answer }: BlockedSite): string {
+	if (answer?.kind === "all") return `every site, ${host} included`;
+	if (answer?.kind === "set") {
+		const name = SITE_SETS.find((set) => set.id === answer.set)?.name ?? answer.set;
+		return `${host} with the site set ${name}`;
+	}
+	if (answer?.kind === "list") return `${host} with a list of ${answer.hosts.length} sites`;
+	return host;
+}
+
+/** What the model is told when the owner answered Not now to the request for `host`. */
+const notNow = (host: string) =>
+	`The owner chose Not now for ${host}, so the shared computer still can't reach it. Carry on with the task without it if you can, or stop; either way, say which.`;
+
+/**
+ * The bot's reply in `turn` from position `from`, once nothing more will be added to it, as
+ * Ditto's log keeps it. A paused turn's reply is logged up to its pause, then from there on.
+ */
+const answered = (turn: Turn, from = 0): LoggedMessage => ({
+	id: from ? `${turn.id}:reply:${from}` : `${turn.id}:reply`,
 	turnId: turn.id,
 	speaker: "bot",
-	text: turn.reply,
+	text: turn.reply.slice(from),
 	at: turn.endedAt ?? turn.startedAt,
 });
 
@@ -164,6 +195,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#resuming: string | null = null;
 	/** Counts what the open pages were sent, so a page joining can tell it read a moving target. */
 	#changes = 0;
+	/** The site requests the page loads of turn `turnId` raised, which pause it once its run ends. */
+	#raised: { turnId: string; requests: { host: string; url: string }[] } | null = null;
+	/** Answered site requests whose turns carry on once the bot is free. */
+	#answers: { accountId: string; request: BlockedSite }[] = [];
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
 		super(ctx, env);
@@ -236,6 +271,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const recovering = this.#recoverAfter;
 			this.#recoverAfter = null;
 			if (recovering) void this.recover(recovering);
+			else this.#nextAnswer();
 		});
 		return { stream: readable };
 	}
@@ -253,6 +289,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			} while (this.#recoverAfter);
 		} finally {
 			this.#draining = false;
+			this.#nextAnswer();
 		}
 	}
 
@@ -272,6 +309,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			this.#draining = false;
 			this.#resuming = null;
 			if (this.#recoverAfter) this.ctx.waitUntil(this.recover(accountId));
+			else this.#nextAnswer();
 		};
 		try {
 			const grant = await this.#grant(accountId, pair);
@@ -362,6 +400,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return searchMemory(this.#memory, this.#files, query, MEMORY_FOUND_LIMIT).map((match) =>
 			match.kind === "file" ? { ...match, text: excerpt(match.text, query.trim()) } : match,
 		);
+	}
+
+	async siteRequestChanged(accountId: string, request: BlockedSite): Promise<void> {
+		this.#broadcast({ type: "site", request });
+		if (request.status !== "pending") this.ctx.waitUntil(this.#carryOn(accountId, request));
+	}
+
+	async readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }> {
+		const override = (await this.ctx.storage.get<Pair>("override")) ?? null;
+		const grant = await this.#grant(accountId, override);
+		if ("refused" in grant) return { refused: "Ditto has no model to read the list with now." };
+		try {
+			const transport = this.#transport(accountId, grant, { fault: null });
+			const read = readSiteList(await ask(transport, READ_SITE_LIST, text));
+			return read ?? { refused: "Ditto couldn’t read that as sites. Try one site per line." };
+		} catch (error) {
+			console.error("A pasted list wasn't read:", error);
+			return { refused: "Ditto couldn’t read the list. Try again." };
+		}
 	}
 
 	async stored(): Promise<Record<string, unknown>> {
@@ -513,17 +570,103 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#shared.preferences;
 	}
 
-	/** Asks this bot's workspace to load `url` on its shared computer for turn `turnId` (#49). */
-	async #openPage(turnId: string, url: string): Promise<string> {
+	/**
+	 * Asks this bot's workspace to load `url` on its shared computer for turn `turnId` (#49). A
+	 * page load the filter refused raises a site request for each host still waiting for the
+	 * owner, which pauses the turn (#51).
+	 */
+	async #openPage(turnId: string, url: string): Promise<{ text: string; pause: boolean }> {
 		try {
 			const workspace = await this.#workspace();
-			if (!workspace) return NOT_OPENED["not-a-member"];
+			if (!workspace) return { text: NOT_OPENED["not-a-member"], pause: false };
 			const opened = await workspace.openPage(this.#botId, turnId, url);
+			if ("refused" in opened) return { text: describeOpened(opened), pause: false };
 			// The computer went to the page, so what the turn saves from now on may come from it.
-			if (!("refused" in opened)) this.#read(turnId, { kind: "site", host: pageOf(url) });
-			return describeOpened(opened);
+			this.#read(turnId, { kind: "site", host: pageOf(url) });
+			const waiting = opened.blocked.filter((site) => site.status === "pending");
+			if (waiting.length > 0) {
+				if (this.#raised?.turnId !== turnId) this.#raised = { turnId, requests: [] };
+				this.#raised.requests.push(...waiting.map(({ host }) => ({ host, url })));
+				// Open pages learn the request before the paused turn places its card.
+				for (const request of waiting) this.#broadcast({ type: "site", request });
+			}
+			return { text: describeOpened(opened), pause: waiting.length > 0 };
 		} catch (error) {
-			return `The page could not be opened: ${error instanceof Error ? error.message : String(error)}`;
+			const why = error instanceof Error ? error.message : String(error);
+			return { text: `The page could not be opened: ${why}`, pause: false };
+		}
+	}
+
+	/**
+	 * Moves the site requests `turn`'s page loads raised onto it, where its card is placed: at the
+	 * end of its reply so far. Whether there were any.
+	 */
+	#takeRaised(turn: Turn): boolean {
+		const raised = this.#raised;
+		if (raised?.turnId !== turn.id || raised.requests.length === 0) return false;
+		this.#raised = null;
+		const at = turn.reply.length;
+		// One card per host: a host asked about again moves its card to where it was asked last.
+		const byHost = new Map((turn.siteRequests ?? []).map((request) => [request.host, request]));
+		for (const { host, url } of raised.requests) {
+			byHost.delete(host);
+			byHost.set(host, { host, url, at });
+		}
+		turn.siteRequests = [...byHost.values()];
+		return true;
+	}
+
+	/** Carries on the turn of the next answered site request, once the bot is free. */
+	#nextAnswer(): void {
+		if (this.#running || this.#draining) return;
+		const next = this.#answers.shift();
+		if (next) this.ctx.waitUntil(this.#carryOn(next.accountId, next.request));
+	}
+
+	/**
+	 * Carries on the turn that raised `request` now that the owner answered it, on the turn's own
+	 * pair. After an allow it loads the page again, and tells the model how that went; after Not
+	 * now, that the site stays blocked. A load blocked again pauses the turn again at once.
+	 * While another turn runs, it waits for it.
+	 */
+	async #carryOn(accountId: string, request: BlockedSite): Promise<void> {
+		await this.#open();
+		const turn = await this.ctx.storage.get<Turn>(`turn:${request.task}`);
+		const asked = turn?.siteRequests?.find((each) => each.host === request.host);
+		if (!turn || !asked) return;
+		const grant = await this.#grant(accountId, turn.pair);
+		// Checked after the last wait, so nothing can start beside it.
+		if (this.#running || this.#draining) {
+			this.#answers.push({ accountId, request });
+			return;
+		}
+		if ("refused" in grant) {
+			console.error(`A paused turn can't carry on: ${grant.refused}`);
+			return;
+		}
+		const running = { id: turn.id, controller: new AbortController() };
+		this.#running = running;
+		try {
+			const { endedAt: _, ...rest } = turn;
+			const resumed: Turn = { ...rest, status: "running" };
+			await this.#begin(resumed);
+			let note = notNow(request.host);
+			if (request.status === "allowed") {
+				const reopened = await this.#openPage(turn.id, asked.url);
+				if (reopened.pause) {
+					this.#takeRaised(resumed);
+					Object.assign(resumed, { status: "paused", endedAt: new Date().toISOString() });
+					await this.ctx.storage.put(`turn:${resumed.id}`, resumed);
+					this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
+					this.#broadcast({ type: "turn", turn: resumed });
+					return;
+				}
+				note = `The owner allowed ${allowedBy(request)}, and the page was opened again. ${reopened.text} Carry on with the task.`;
+			}
+			await this.#run(accountId, resumed, grant, running.controller.signal, () => {}, note);
+		} finally {
+			if (this.#running === running) this.#running = null;
+			this.#nextAnswer();
 		}
 	}
 
@@ -783,8 +926,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Runs `turn` on its granted pair, continuing from the reply so far when it resumes. Saves
-	 * the reply as it streams, so an interruption or an eviction keeps it.
+	 * Runs `turn` on its granted pair, continuing from the reply so far when it resumes, or after
+	 * its pause with `note`, what the owner answered. Saves the reply as it streams, so an
+	 * interruption or an eviction keeps it. A page load that raised a site request ends it paused.
 	 */
 	async #run(
 		accountId: string,
@@ -792,7 +936,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		grant: Granted,
 		signal: AbortSignal,
 		emit: (event: TurnEvent) => void,
+		note?: string,
 	): Promise<Ended> {
+		// What this run adds to the reply goes to Ditto's log on its own.
+		const from = note === undefined ? 0 : turn.reply.length;
 		let status: Ended;
 		let fault: Fault | null = null;
 		// The provider's last answer, which says whether a failed call met a limit, an outage or
@@ -821,7 +968,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				}
 			};
 			const outcome = await this.#conversation.run(
-				{ id: turn.id, message: turn.message, reply: turn.reply },
+				note === undefined
+					? { id: turn.id, message: turn.message, reply: turn.reply }
+					: { id: turn.id, message: note, reply: "", operation: crypto.randomUUID() },
 				{ ...transport, fetch: observed },
 				signal,
 				(text) => {
@@ -849,6 +998,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (status === "failed") console.error("A turn failed:", error);
 		}
 		if (fault) turn.interruption = fault.state;
+		// The request's card shows whatever way the run ended; only a turn that ended on it waits.
+		if (this.#takeRaised(turn) && status === "completed") status = "paused";
 		Object.assign(turn, { status, endedAt: new Date().toISOString() });
 		await this.ctx.storage.put(`turn:${turn.id}`, turn);
 		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
@@ -857,7 +1008,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			await this.#credentials(accountId).recordFault(accountId, this.#botId, turn.pair, fault);
 		} else {
 			await this.ctx.storage.delete("unfinished");
-			if (turn.reply) this.#log.append(answered(turn));
+			if (turn.reply.length > from) this.#log.append(answered(turn, from));
 		}
 		emit({ type: "end", status });
 		this.#broadcast({ type: "turn", turn });

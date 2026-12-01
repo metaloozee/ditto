@@ -24,6 +24,9 @@ import type {
 	PrivateSessions,
 	PrivateSessionsRefusal,
 	PrivateSessionsRefused,
+	ReadSiteList,
+	SiteAnswer,
+	SitesAdded,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
 
@@ -196,24 +199,26 @@ export class PrivateSessionsUnavailable extends Error {
  * Test stage only: an instance with no container, whose control port answers `/isolation` with
  * `report` (404 when null), so tests choose isolation states local Docker cannot produce. A new
  * policy rewrites the report's sites, as the filter would, unless `ignoresPolicy`, and answers
- * with the report. Its filter refuses `blocks` on every page load, as the real one numbers its
- * refusals from one at each start. Its first `unreachable` asks, on either port, fail as a
- * dropped connection would.
+ * with the report. Its filter refuses `blocks` on every page load, except the sites it was sent,
+ * and numbers its refusals from one at each start, as the real one does. Its first `unreachable`
+ * asks, on either port, fail as a dropped connection would.
  */
 class SyntheticInstance implements Instance {
 	running = false;
 	#started = crypto.randomUUID();
 	#refusals: Refusal[] = [];
+	#sites: Sites = { hosts: [], everySite: false };
 	constructor(
 		public report: IsolationReport,
 		public unreachable = 0,
 		public ignoresPolicy = false,
 		public blocks: Pick<Refusal, "host" | "kind">[] = [],
 	) {}
-	async start(): Promise<void> {
+	async start({ hosts, everySite }: ComputerPolicy): Promise<void> {
 		this.running = true;
 		this.#started = crypto.randomUUID();
 		this.#refusals = [];
+		this.#sites = { hosts, everySite };
 	}
 	async destroy(): Promise<void> {
 		this.running = false;
@@ -223,12 +228,12 @@ class SyntheticInstance implements Instance {
 		const reached = /^\/reach\?host=(.+)$/.exec(path)?.[1];
 		if (reached !== undefined) {
 			const at = new Date().toISOString();
-			for (const block of this.blocks) {
+			const { hosts, everySite } = this.#sites;
+			const blocks = this.blocks.filter((block) => !everySite && !hosts.includes(block.host));
+			for (const block of blocks) {
 				this.#refusals.push({ ...block, seq: this.#refusals.length + 1, at });
 			}
-			const refused = this.blocks.some(
-				(block) => block.host === reached && block.kind === "navigation",
-			);
+			const refused = blocks.some((block) => block.host === reached && block.kind === "navigation");
 			return Response.json({
 				host: reached,
 				status: refused ? 403 : 200,
@@ -249,6 +254,7 @@ class SyntheticInstance implements Instance {
 	async policy({ hosts, everySite }: ComputerPolicy): Promise<Response> {
 		this.#reach();
 		if (this.report === null) return new Response(null, { status: 404 });
+		if (!this.ignoresPolicy) this.#sites = { hosts, everySite };
 		if (!this.ignoresPolicy && this.report.status === 200) {
 			try {
 				const report: unknown = JSON.parse(this.report.body);
@@ -288,6 +294,43 @@ function parseHosts(body: unknown): string[] | string {
 	}
 	return [...normalized];
 }
+
+/** The owner's answer to a site request from a request body, or why it was refused. */
+function parseAnswer(body: unknown): SiteAnswer | string {
+	const sent = (body ?? {}) as Record<string, unknown>;
+	const { kind } = sent;
+	if (kind === "site" || kind === "all" || kind === "not-now") return { kind };
+	if (kind === "set") {
+		const { set } = sent;
+		return typeof set === "string" && SITE_SETS.some(({ id }) => id === set)
+			? { kind, set }
+			: "No such site set";
+	}
+	if (kind === "list") {
+		const hosts = parseHosts(sent);
+		if (typeof hosts === "string") return hosts;
+		return hosts.length > 0 ? { kind, hosts } : "Send at least one site";
+	}
+	return "Send { kind: site | set | list | all | not-now }";
+}
+
+/** The longest pasted list the bot reads, in characters. */
+const PASTED_LIMIT = 4_000;
+
+/** What an answer to the request for `host` asks the approved sites to hold. */
+function askedBy(host: string, answer: SiteAnswer | undefined): SitesAdded {
+	const asked: SitesAdded = { hosts: [], sets: [], everySite: false };
+	if (answer?.kind === "site") asked.hosts.push(host);
+	if (answer?.kind === "list") asked.hosts.push(...answer.hosts);
+	if (answer?.kind === "all") asked.everySite = true;
+	if (answer?.kind === "set") {
+		asked.sets.push(answer.set);
+		if (!siteSetHosts([answer.set]).includes(host)) asked.hosts.push(host);
+	}
+	return asked;
+}
+
+const SITE_REQUEST = /^\/site-requests\/([a-z0-9-]+)\/([a-z0-9.-]+)(\/undo|\/read-list)?$/;
 
 /**
  * One per workspace, owning who may open it, its bot membership (the permanent Chief of Staff
@@ -562,6 +605,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (route === "GET /blocked-sites") {
 				const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
 				return Response.json({ sites: [...sites.values()] });
+			}
+			if (route === "GET /site-requests") {
+				return Response.json({ requests: await this.#siteRequests() });
+			}
+			const siteRequest = SITE_REQUEST.exec(url.pathname);
+			if (siteRequest && request.method === "POST") {
+				const [, task = "", host = "", action] = siteRequest;
+				const body: unknown = await request.json().catch(() => null);
+				if (action === "/undo") return await this.#undoAnswer(task, host);
+				if (action === "/read-list") return await this.#readList(task, host, body);
+				return await this.#answer(task, host, body);
 			}
 			if (route === "GET /site-sets") return Response.json(await this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
@@ -866,6 +920,159 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		for (const [key, site] of touched) await this.ctx.storage.put(key, site);
 		return [...touched.values()];
+	}
+
+	/** The site requests: every page load the filter refused in a task, whatever its answer. */
+	async #siteRequests(): Promise<BlockedSite[]> {
+		const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
+		return [...sites.values()].filter((site) => site.kind === "navigation");
+	}
+
+	/** The site request for `host` in task `task`, under its storage key, if there is one. */
+	async #siteRequest(task: string, host: string) {
+		const key = `blocked:${task}:${host}`;
+		const request = await this.ctx.storage.get<BlockedSite>(key);
+		return request?.kind === "navigation" ? { key, request } : null;
+	}
+
+	/**
+	 * The owner's answer to the request for `host` in task `task` (ADR-0014). It adds what the
+	 * answer asks for to the approved sites, records what it added for Undo, sends the sites to a
+	 * running computer and tells the bot, whose paused task carries on. Not now adds nothing.
+	 */
+	async #answer(task: string, host: string, body: unknown): Promise<Response> {
+		const found = await this.#siteRequest(task, host);
+		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
+		if (found.request.status !== "pending") {
+			return Response.json({ error: "This request is answered already" }, { status: 409 });
+		}
+		const answer = parseAnswer(body);
+		if (typeof answer === "string") return Response.json({ error: answer }, { status: 400 });
+
+		const { hosts, everySite } = await this.#sites();
+		const chosen = await this.#chosenSets();
+		const asked = askedBy(host, answer);
+		const added: SitesAdded = {
+			hosts: asked.hosts.filter((each) => !hosts.includes(each)),
+			sets: asked.sets.filter((each) => !chosen.includes(each)),
+			everySite: asked.everySite && !everySite,
+		};
+		if (hosts.length + added.hosts.length > MAX_HOSTS) {
+			return Response.json({ error: `At most ${MAX_HOSTS} hosts` }, { status: 400 });
+		}
+		const answered: BlockedSite = {
+			...found.request,
+			status: answer.kind === "not-now" ? "declined" : "allowed",
+			answer,
+			added,
+		};
+		// One write with no wait before it, so a second answer from another device finds this one.
+		await this.ctx.storage.put({
+			hosts: [...hosts, ...added.hosts],
+			siteSets: [...chosen, ...added.sets],
+			everySite: everySite || added.everySite,
+			[found.key]: answered,
+		});
+		await this.#sendSites();
+		await this.#tellBot(answered);
+		return Response.json(answered);
+	}
+
+	/**
+	 * Takes back what the answer to the request for `host` in task `task` added, and nothing a
+	 * later answer still stands on: a site another standing answer asked for stays, as that
+	 * answer's own, so its Undo takes it away. The request waits for the owner again.
+	 */
+	async #undoAnswer(task: string, host: string): Promise<Response> {
+		const found = await this.#siteRequest(task, host);
+		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
+		const { request } = found;
+		if (request.status === "pending") {
+			return Response.json({ error: "There is no answer to undo" }, { status: 409 });
+		}
+		const added = request.added ?? { hosts: [], sets: [], everySite: false };
+		const standing = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
+		standing.delete(found.key);
+		const changed: Record<string, unknown> = {};
+		// A later answer that asked for what this one added keeps it, as if it had added it.
+		const keep = (asks: (asked: SitesAdded) => boolean, take: (into: SitesAdded) => void) => {
+			for (const [key, other] of standing) {
+				if (other.status !== "allowed" || !asks(askedBy(other.host, other.answer))) continue;
+				const into = other.added ?? { hosts: [], sets: [], everySite: false };
+				take(into);
+				changed[key] = { ...other, added: into };
+				standing.set(key, changed[key] as BlockedSite);
+				return true;
+			}
+			return false;
+		};
+		const removedHosts = added.hosts.filter(
+			(each) =>
+				!keep(
+					(asked) => asked.hosts.includes(each),
+					(into) => into.hosts.push(each),
+				),
+		);
+		const removedSets = added.sets.filter(
+			(each) =>
+				!keep(
+					(asked) => asked.sets.includes(each),
+					(into) => into.sets.push(each),
+				),
+		);
+		const everySiteOff =
+			added.everySite &&
+			!keep(
+				(asked) => asked.everySite,
+				(into) => {
+					into.everySite = true;
+				},
+			);
+		const { hosts, everySite } = await this.#sites();
+		const chosen = await this.#chosenSets();
+		const { answer: _, added: __, ...asked } = request;
+		const waiting: BlockedSite = { ...asked, status: "pending" };
+		await this.ctx.storage.put({
+			...changed,
+			hosts: hosts.filter((each) => !removedHosts.includes(each)),
+			siteSets: chosen.filter((each) => !removedSets.includes(each)),
+			everySite: everySite && !everySiteOff,
+			[found.key]: waiting,
+		});
+		await this.#sendSites();
+		await this.#tellBot(waiting);
+		return Response.json(waiting);
+	}
+
+	/** Has the bot whose task raised the request read the owner's pasted `text` into sites. */
+	async #readList(task: string, host: string, body: unknown): Promise<Response> {
+		const found = await this.#siteRequest(task, host);
+		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
+		const text = (body as { text?: unknown } | null)?.text;
+		if (typeof text !== "string" || !text.trim() || text.length > PASTED_LIMIT) {
+			return Response.json({ error: "Send { text } with the sites" }, { status: 400 });
+		}
+		const owner = await this.ctx.storage.get<string>("owner");
+		if (!owner) return Response.json({ error: "No owner" }, { status: 409 });
+		const read: ReadSiteList | { refused: string } = await this.env.BOT.getByName(
+			found.request.bot,
+		).readSiteList(owner, text.trim());
+		if ("refused" in read) return Response.json({ error: read.refused }, { status: 409 });
+		return Response.json(read);
+	}
+
+	/**
+	 * Tells the bot whose task raised `request` that it changed, for every open page and its
+	 * paused task. A bot that can't be reached finds the answer kept here.
+	 */
+	async #tellBot(request: BlockedSite): Promise<void> {
+		const owner = await this.ctx.storage.get<string>("owner");
+		if (!owner) return;
+		try {
+			await this.env.BOT.getByName(request.bot).siteRequestChanged(owner, request);
+		} catch (error) {
+			console.error("The bot wasn't told about its site request:", error);
+		}
 	}
 
 	async #forgetInstance(): Promise<void> {
