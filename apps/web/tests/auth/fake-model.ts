@@ -24,9 +24,15 @@ export type SaidCall = { id: string; name: string; arguments: unknown };
 
 /**
  * One message of a request's conversation: who said it and its text, the tool calls an
- * assistant message made, and the call a `tool` message answers.
+ * assistant message made, the call a `tool` message answers, and how many images it carried.
  */
-export type Said = { role: string; text: string; calls?: SaidCall[]; answers?: string };
+export type Said = {
+	role: string;
+	text: string;
+	calls?: SaidCall[];
+	answers?: string;
+	images?: number;
+};
 
 /** The tokens a reply reports when its script names none. */
 export type Usage = { input: number; output: number };
@@ -42,6 +48,14 @@ const textOf = (content: unknown) =>
 					.map((part) => (typeof part.text === "string" ? part.text : ""))
 					.join("")
 			: "";
+
+/** How many images `content` carries, in either wire format. */
+const imagesIn = (content: unknown) =>
+	Array.isArray(content)
+		? (content as { type?: unknown }[]).filter(
+				(part) => part.type === "image_url" || part.type === "input_image",
+			).length
+		: 0;
 
 const parsed = (args: unknown) => {
 	if (typeof args !== "string") return args;
@@ -89,6 +103,8 @@ export function saidIn(input: unknown): Said[] {
 		}
 		if (typeof item.role !== "string") continue;
 		const message: Said = { role: item.role, text: textOf(item.content) };
+		const images = imagesIn(item.content);
+		if (images) message.images = images;
 		if (item.tool_calls?.length) {
 			message.calls = item.tool_calls.map((call) => ({
 				id: String(call.id),

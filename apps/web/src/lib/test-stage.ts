@@ -1,3 +1,6 @@
+import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+
 import type { LoggedMessage, TranscriptMessage, Untrusted } from "../bot-rpc.ts";
 import type { Deployment } from "../credentials-rpc.ts";
 import type { Member } from "../workspace-rpc.ts";
@@ -6,6 +9,27 @@ import type { Member } from "../workspace-rpc.ts";
 export function testStageOnly(env: { TEST_HOOKS?: string }, message = "Test stage only"): void {
 	if (env.TEST_HOOKS !== "on") throw new Error(message);
 }
+
+/** A 1×1 PNG. */
+const PIXEL =
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+/**
+ * Test stage only: a tool whose result carries a screenshot, as the desktop tools of a later
+ * spec will. Nothing else puts an image in a conversation yet.
+ */
+export const testScreenshot: ToolRegistration = {
+	name: "test_screenshot",
+	description: "Test stage only: returns a screenshot of the shared computer. Takes no arguments.",
+	parameters: obj({}),
+	replay: "safe",
+	execute: async () => ({
+		output: [
+			{ type: "text", text: "The shared computer's screen." },
+			{ type: "image", data: PIXEL, mimeType: "image/png" },
+		],
+	}),
+};
 
 export interface WorkspaceTestRpc {
 	/** Test stage only, until specialist creation exists: adds a bot to membership. */
@@ -34,13 +58,15 @@ export interface BotTestRpc {
 }
 
 /**
- * Ditto's log of a bot's conversation, Pi's transcript as the model sees it, and the tokens the
- * provider reported for each model reply in that transcript, in order.
+ * Ditto's log of a bot's conversation, Pi's transcript as the model sees it, the tokens the
+ * provider reported for each model reply in that transcript, in order, and how many images Pi
+ * keeps across every entry, the summarized ones included.
  */
 export interface KeptConversation {
 	log: LoggedMessage[];
 	transcript: TranscriptMessage[];
 	usage: { input: number; output: number }[];
+	images: number;
 }
 
 export interface CredentialsTestRpc {

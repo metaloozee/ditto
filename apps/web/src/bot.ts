@@ -29,7 +29,7 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
-import { type KeptConversation, testStageOnly } from "./lib/test-stage.ts";
+import { type KeptConversation, testScreenshot, testStageOnly } from "./lib/test-stage.ts";
 import {
 	excerpt,
 	MemoryFiles,
@@ -121,6 +121,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					(query, limit) => searchMemory(this.#memory, this.#files, query, limit),
 					(source) => this.#read(this.#running?.id, source),
 				),
+				// Test stage only, since nothing else puts an image in a conversation yet.
+				...(this.env.TEST_HOOKS === "on" ? [testScreenshot] : []),
 			],
 			sections: [memorySection(() => this.#memory)],
 		},
@@ -356,6 +358,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			log: this.#log.all(),
 			transcript: await this.#conversation.transcript(),
 			usage: await this.#conversation.usage(),
+			images: await this.#conversation.images(),
 		};
 	}
 
