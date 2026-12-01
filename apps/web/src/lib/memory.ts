@@ -6,7 +6,8 @@ export interface MemoryVersion {
 	text: string;
 	/** When it was made, formatted for the reader. */
 	when: string;
-	how: "saved" | "edited" | "restored";
+	/** `tidied`: merged by the bot's idle tidy-up. */
+	how: "saved" | "edited" | "restored" | "tidied";
 }
 
 /** Where a fact came from. */

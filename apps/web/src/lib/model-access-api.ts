@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeaders } from "@tanstack/react-start/server";
 import * as z from "zod/mini";
 
-import type { ModelAccessView } from "#/credentials-rpc.ts";
+import type { IdleBotsView, ModelAccessView } from "#/credentials-rpc.ts";
 import type { ModelAccess, Pair } from "#/lib/model-access.ts";
 
 /** The signed-in account's model access, read on the server so Settings renders it at once. */
@@ -13,6 +13,25 @@ export const getModelAccess = createServerFn({ method: "GET" }).handler(
 		return view;
 	},
 );
+
+/** Whether the signed-in owner lets idle bots tidy their memory, and the latest tidy-up. */
+export const getIdleBots = createServerFn({ method: "GET" }).handler(
+	async (): Promise<IdleBotsView> => {
+		const { idleBotsView, signedInCredentials } = await import("./model-access-gateway.server.ts");
+		const credentials = await signedInCredentials(getRequestHeaders());
+		return idleBotsView(await credentials.idleBots());
+	},
+);
+
+/** Lets idle bots tidy their memory, or not. Answers why it didn't change, or nothing once it did. */
+export async function letIdleBotsTidy(on: boolean) {
+	const response = await fetch("/api/models/idle", {
+		method: "PUT",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ on }),
+	}).catch(() => null);
+	return refusal(response);
+}
 
 /** Whether this deployment offers the signed-in owner the ChatGPT plan. */
 export const getChatGPTOffered = createServerFn({ method: "GET" }).handler(

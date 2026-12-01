@@ -37,7 +37,7 @@ const factSchema: z.ZodMiniType<Fact> = z.object({
 	versions: z.array(
 		z.object({
 			text: z.string(),
-			how: z.enum(["saved", "edited", "restored"]),
+			how: z.enum(["saved", "edited", "restored", "tidied"]),
 			at: z.string(),
 		}),
 	),
