@@ -15,7 +15,8 @@ interface PrivateSessions {
 
 interface ComputerStatus {
 	computer: "stopped" | "running";
-	isolation?: { policy: boolean; fence: boolean } | null;
+	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
+	isolation?: { checkedAt: string; policy: boolean; fence: boolean } | null;
 	privateSessions: PrivateSessions;
 }
 
@@ -38,18 +39,46 @@ function fenced(workspace: string, hosts: string[] = []): IsolationReport {
 	};
 }
 
-/** `unreachable`: how many asks for the report fail as a dropped connection would, first. */
+/** The report of an instance whose fence did not apply. */
+function unfenced(workspace: string, hosts: string[] = []): IsolationReport {
+	return { status: 200, body: JSON.stringify({ workspace, isolation: "none", hosts }) };
+}
+
+/**
+ * `unreachable`: how many asks for the report fail as a dropped connection would, first.
+ * `ignoresPolicy`: the instance's filter answers a new policy without applying it.
+ */
 async function synthetic(
 	context: BrowserContext,
 	workspaceId: string,
 	isolation: IsolationReport,
 	unreachable = 0,
+	ignoresPolicy = false,
 ) {
 	const response = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
-		data: { isolation, unreachable },
+		data: { isolation, unreachable, ignoresPolicy },
 	});
 	expect(response.status(), await response.text()).toBe(204);
 }
+
+async function replaceHosts(context: BrowserContext, workspaceId: string, hosts: string[]) {
+	const response = await context.request.put(at(workspaceId, "/hosts"), { data: { hosts } });
+	expect(response.status(), await response.text()).toBe(200);
+}
+
+async function everySite(context: BrowserContext, workspaceId: string, on: boolean) {
+	const response = await context.request.put(at(workspaceId, "/every-site"), {
+		data: { everySite: on },
+	});
+	expect(response.status(), await response.text()).toBe(200);
+	return (await response.json()) as { hosts: string[]; everySite: boolean };
+}
+
+/** The private-session gate's answer: 204 when it passes, 409 when it refuses. */
+const passGate = (context: BrowserContext, workspaceId: string) =>
+	context.request
+		.post(at(workspaceId, "/__test/computer/private-session"))
+		.then((response) => response.status());
 
 async function start(context: BrowserContext, workspaceId: string) {
 	const response = await context.request.post(at(workspaceId, "/computer/start"));
@@ -199,21 +228,118 @@ describe("private sessions on the shared computer", () => {
 		}
 	});
 
-	it("become unavailable when the list changes under a running instance", async () => {
+	it("stay available after a list change once the running instance confirms the new list behind the fence", async () => {
+		const { context, workspaceId } = await owner();
+		await synthetic(context, workspaceId, fenced(workspaceId));
+		try {
+			const started = await start(context, workspaceId);
+			await replaceHosts(context, workspaceId, ["example.com"]);
+
+			const changed = await status(context, workspaceId);
+			expect(changed).toMatchObject({
+				policy: { workspaceId, hosts: ["example.com"], everySite: false },
+				isolation: { policy: true, fence: true },
+				privateSessions: { available: true },
+			});
+			// The instance was asked again, not trusted from its start.
+			expect(Date.parse(changed.isolation?.checkedAt ?? "")).toBeGreaterThan(
+				Date.parse(started.isolation?.checkedAt ?? ""),
+			);
+			await expect(passGate(context, workspaceId)).resolves.toBe(204);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	// What the running instance does when the change reaches it.
+	const unconfirmed: [
+		string,
+		(workspaceId: string) => [IsolationReport, number, boolean],
+		string,
+	][] = [
+		["the instance answers without applying it", (id) => [fenced(id), 0, true], "policy-mismatch"],
+		["the re-check finds the fence gone", (id) => [unfenced(id), 0, false], "fence-absent"],
+		["the instance never answers", (id) => [fenced(id), 100, false], "report-missing"],
+	];
+	for (const [when, after, reason] of unconfirmed) {
+		it(`become unavailable after a list change when ${when}`, async () => {
+			const { context, workspaceId } = await owner();
+			await synthetic(context, workspaceId, fenced(workspaceId));
+			try {
+				await start(context, workspaceId);
+				await synthetic(context, workspaceId, ...after(workspaceId));
+				await replaceHosts(context, workspaceId, ["example.com"]);
+
+				await expect(status(context, workspaceId)).resolves.toMatchObject({
+					privateSessions: { available: false, reason },
+				});
+				await expect(passGate(context, workspaceId)).resolves.toBe(409);
+			} finally {
+				await stop(context, workspaceId);
+			}
+		});
+	}
+
+	it("stay available with every site allowed, and the status says so", async () => {
 		const { context, workspaceId } = await owner();
 		await synthetic(context, workspaceId, fenced(workspaceId));
 		try {
 			await start(context, workspaceId);
-			const replaced = await context.request.put(at(workspaceId, "/hosts"), {
-				data: { hosts: ["example.com"] },
+			await replaceHosts(context, workspaceId, ["example.com"]);
+			await expect(everySite(context, workspaceId, true)).resolves.toEqual({
+				hosts: ["example.com"],
+				everySite: true,
 			});
-			expect(replaced.status()).toBe(200);
 
-			await expect(status(context, workspaceId)).resolves.toMatchObject({
-				privateSessions: { available: false, reason: "list-changed" },
+			const allowed = await status(context, workspaceId);
+			expect(allowed).toMatchObject({
+				policy: { hosts: ["example.com"], everySite: true },
+				isolation: { policy: true, fence: true },
+				privateSessions: { available: true, reason: "every-site" },
 			});
+			expect(allowed.privateSessions.detail).toEqual(expect.any(String));
+			await expect(passGate(context, workspaceId)).resolves.toBe(204);
+			await expect(
+				context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
+			).resolves.toEqual({ hosts: ["example.com"], everySite: true });
 		} finally {
 			await stop(context, workspaceId);
 		}
+	});
+
+	it("restrict again on leaving every site only once the fence is verified again", async () => {
+		const { context, workspaceId } = await owner();
+		await synthetic(context, workspaceId, fenced(workspaceId));
+		try {
+			await start(context, workspaceId);
+			await everySite(context, workspaceId, true);
+
+			await synthetic(context, workspaceId, unfenced(workspaceId));
+			await everySite(context, workspaceId, false);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				policy: { everySite: false },
+				privateSessions: { available: false, reason: "fence-absent" },
+			});
+			await expect(passGate(context, workspaceId)).resolves.toBe(409);
+
+			await synthetic(context, workspaceId, fenced(workspaceId));
+			await replaceHosts(context, workspaceId, ["example.com"]);
+			const restricted = await status(context, workspaceId);
+			expect(restricted.privateSessions).toEqual({ available: true });
+			await expect(passGate(context, workspaceId)).resolves.toBe(204);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("refuse an every-site change that isn't a boolean", async () => {
+		const { context, workspaceId } = await owner();
+		for (const data of [{}, { everySite: "yes" }, { everySite: 1 }]) {
+			const refused = await context.request.put(at(workspaceId, "/every-site"), { data });
+			expect(refused.status(), JSON.stringify(data)).toBe(400);
+		}
+		await expect(
+			context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
+		).resolves.toEqual({ hosts: [], everySite: false });
 	});
 });

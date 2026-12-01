@@ -3,7 +3,7 @@
 GET  /ready           200 once Chrome's DevTools answers through the gate (not while it is locked)
 GET  /decisions       the filter's JSON lines, with the workspace on each
 GET  /isolation       whether the network fence applied, the workspace, and the hosts the filter
-                      approves now
+                      approves now, or that it allows every site
 GET  /memory          the instance's memory use, in MiB
 GET  /bypass          whether this (browser) user can resolve DNS or connect out without the filter
 GET  /samples         memory, pressure and desktop processes, sampled every 3 s (#37)
@@ -104,8 +104,10 @@ def isolation() -> dict | None:
         lines = (DESTINATIONS / f"{report['workspace']}.txt").read_text().splitlines()
     except FileNotFoundError:
         lines = []
-    # Parsed as egress_filter.approved_hosts does.
-    report["hosts"] = sorted({line.split("#")[0].strip().lower() for line in lines} - {""})
+    # Parsed as egress_filter.approved_hosts does; a `*` line allows every host.
+    approved = {line.split("#")[0].strip().lower() for line in lines} - {""}
+    report["hosts"] = sorted(approved - {"*"})
+    report["everySite"] = "*" in approved
     return report
 
 

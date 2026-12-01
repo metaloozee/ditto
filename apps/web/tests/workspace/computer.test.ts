@@ -11,8 +11,9 @@ import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../aut
 
 interface ComputerStatus {
 	computer: "stopped" | "running";
-	policy?: { workspaceId: string; hosts: string[] } | null;
+	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
 	deadline?: string | null;
+	isolation?: { checkedAt: string; policy: boolean; fence: boolean } | null;
 }
 
 interface Decision {
@@ -141,13 +142,13 @@ describe("the shared computer", () => {
 		const { context, workspaceId } = await owner();
 		await expect(
 			context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
-		).resolves.toEqual({ hosts: [] });
+		).resolves.toEqual({ hosts: [], everySite: false });
 
 		try {
 			const started = await start(context, workspaceId, {
 				"x-ditto-workspace-id": "ws-forged-by-the-client",
 			});
-			expect(started.policy).toEqual({ workspaceId, hosts: [] });
+			expect(started.policy).toEqual({ workspaceId, hosts: [], everySite: false });
 
 			const isolation = (await (await control(context, workspaceId, "/isolation")).json()) as {
 				workspace: string;
@@ -174,7 +175,7 @@ describe("the shared computer", () => {
 
 		try {
 			const started = await start(context, workspaceId);
-			expect(started.policy).toEqual({ workspaceId, hosts: ["example.com"] });
+			expect(started.policy).toEqual({ workspaceId, hosts: ["example.com"], everySite: false });
 			// The image reports this workspace and its list, but local Docker leaves it unfenced.
 			expect(started).toMatchObject({
 				isolation: { policy: true, fence: false },
@@ -194,7 +195,7 @@ describe("the shared computer", () => {
 		expect((await control(context, workspaceId, "/isolation")).status()).toBe(409);
 		await expect(
 			context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
-		).resolves.toEqual({ hosts: ["example.com"] });
+		).resolves.toEqual({ hosts: ["example.com"], everySite: false });
 		const reopened = await context.request.post("/api/workspaces/open");
 		await expect(reopened.json()).resolves.toMatchObject({ chiefOfStaff, computer: "stopped" });
 	}, 240_000);
@@ -215,7 +216,79 @@ describe("the shared computer", () => {
 			});
 			await expect(
 				context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
-			).resolves.toEqual({ hosts: ["example.com"] });
+			).resolves.toEqual({ hosts: ["example.com"], everySite: false });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	// example.com is the host reached: example.org and example.net answer this client with a 403.
+	it("reaches an added site and is denied a removed one without a restart", async () => {
+		const { context, workspaceId } = await owner();
+		await replaceHosts(context, workspaceId, ["example.org"]);
+		try {
+			const started = await start(context, workspaceId);
+			await expect(reach(context, workspaceId, "example.com")).resolves.toMatchObject({
+				body: { decision: "deny" },
+			});
+
+			await replaceHosts(context, workspaceId, ["example.org", "example.com"]);
+			const added = await status(context, workspaceId);
+			// The same instance, re-checked: its deadline stands and its filter confirmed the list.
+			expect(added).toMatchObject({
+				deadline: started.deadline,
+				policy: { hosts: ["example.org", "example.com"], everySite: false },
+				isolation: { policy: true, fence: false },
+			});
+			expect(Date.parse(added.isolation?.checkedAt ?? "")).toBeGreaterThan(
+				Date.parse(started.isolation?.checkedAt ?? ""),
+			);
+			await expect(reach(context, workspaceId, "example.com")).resolves.toMatchObject({
+				body: { decision: "allow", status: 200 },
+			});
+
+			await replaceHosts(context, workspaceId, ["example.org"]);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				deadline: started.deadline,
+				policy: { hosts: ["example.org"] },
+				isolation: { policy: true },
+			});
+			await expect(reach(context, workspaceId, "example.com")).resolves.toMatchObject({
+				body: { decision: "deny" },
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("reaches any site while every site is allowed, and only the list once it comes back", async () => {
+		const { context, workspaceId } = await owner();
+		await replaceHosts(context, workspaceId, ["example.org"]);
+		const everySite = async (on: boolean) => {
+			const response = await context.request.put(at(workspaceId, "/every-site"), {
+				data: { everySite: on },
+			});
+			expect(response.status(), await response.text()).toBe(200);
+		};
+		try {
+			await start(context, workspaceId);
+			await everySite(true);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				policy: { hosts: ["example.org"], everySite: true },
+				isolation: { policy: true },
+			});
+			await expect(reach(context, workspaceId, "example.com")).resolves.toMatchObject({
+				body: { decision: "allow", status: 200 },
+			});
+
+			await everySite(false);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				policy: { everySite: false },
+				isolation: { policy: true },
+			});
+			await expect(reach(context, workspaceId, "example.com")).resolves.toMatchObject({
+				body: { decision: "deny" },
+			});
 		} finally {
 			await stop(context, workspaceId);
 		}
@@ -287,6 +360,9 @@ describe("the shared computer", () => {
 			bob.context.request.put(at(alice.workspaceId, "/hosts"), {
 				data: { hosts: ["example.com"] },
 			}),
+			bob.context.request.put(at(alice.workspaceId, "/every-site"), {
+				data: { everySite: true },
+			}),
 			bob.context.request.post(at(alice.workspaceId, "/computer/reach"), {
 				data: { host: "example.com" },
 			}),
@@ -299,6 +375,6 @@ describe("the shared computer", () => {
 		});
 		await expect(
 			alice.context.request.get(at(alice.workspaceId, "/hosts")).then((r) => r.json()),
-		).resolves.toEqual({ hosts: [] });
+		).resolves.toEqual({ hosts: [], everySite: false });
 	});
 });
