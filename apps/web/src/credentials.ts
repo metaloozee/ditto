@@ -8,7 +8,9 @@ import type {
 	Deployment,
 	Fault,
 	Grant,
+	IdleBots,
 	ModelAccessView,
+	Tidy,
 } from "./credentials-rpc.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import {
@@ -141,6 +143,11 @@ interface StoredFault extends Fault {
 	probeAt: number;
 	bots: string[];
 }
+
+/** Set while the owner lets idle bots tidy their memory: off is the default. */
+const IDLE_ON = "idle:on";
+/** The account's latest idle tidy-up. */
+const IDLE_LAST = "idle:last";
 
 const connectionKey = (connectionId: string) => `connection:${connectionId}`;
 const faultKey = (connectionId: string) => `fault:${connectionId}`;
@@ -278,6 +285,28 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			defaultPair: shown ? defaultPair : null,
 			...(included ? { included: included.name } : {}),
 		};
+	}
+
+	async idleBots(): Promise<IdleBots> {
+		const stored = await this.ctx.storage.get<unknown>([IDLE_ON, IDLE_LAST]);
+		const last = stored.get(IDLE_LAST) as Tidy | undefined;
+		return { on: stored.get(IDLE_ON) === true, ...(last ? { last } : {}) };
+	}
+
+	async letIdleBotsTidy(on: boolean): Promise<void> {
+		// Off is the default, so nothing is stored for it.
+		if (on) await this.ctx.storage.put(IDLE_ON, true);
+		else await this.ctx.storage.delete(IDLE_ON);
+	}
+
+	async idleGrant(accountId: string, pair: Pair | null): Promise<Grant | { refused: "off" }> {
+		// Read here, at the call, so switching off reaches every bot's next idle run at once.
+		if ((await this.ctx.storage.get(IDLE_ON)) !== true) return { refused: "off" };
+		return this.#resolveGrant(accountId, pair);
+	}
+
+	async tidied(tidy: Tidy): Promise<void> {
+		await this.ctx.storage.put(IDLE_LAST, tidy);
 	}
 
 	async offersChatGPT(): Promise<boolean> {

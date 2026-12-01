@@ -364,13 +364,7 @@ export class Conversation {
 		models.setProvider(routed(cloudflareWorkersAIProvider(), transport));
 		this.harness = new PiHarness({
 			harness: async ({ storage, context, onWake }) => {
-				// Pi wants a Cloudflare key and account before it sends. Neither is sent: each request
-				// goes to the account's Credentials object, which adds what the gateway needs.
-				await this.#credentials.modify("cloudflare-workers-ai", async () => ({
-					type: "api_key",
-					key: CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
-					env: { CLOUDFLARE_ACCOUNT_ID: "binding" },
-				}));
+				await this.#gatewayStandIn();
 				return Harness.open(
 					storage,
 					{
@@ -478,6 +472,56 @@ export class Conversation {
 			this.#carryOn = null;
 			this.#transport = null;
 			this.#turnId = null;
+			if (transport.credential) await this.#credentials.delete(transport.provider);
+		}
+	}
+
+	/**
+	 * Pi wants a Cloudflare key and account before it sends to the included model. Neither is
+	 * sent: each request goes to the account's Credentials object, which adds what the gateway
+	 * needs.
+	 */
+	#gatewayStandIn(): Promise<unknown> {
+		return this.#credentials.modify("cloudflare-workers-ai", async () => ({
+			type: "api_key",
+			key: CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
+			env: { CLOUDFLARE_ACCOUNT_ID: "binding" },
+		}));
+	}
+
+	/**
+	 * Sends `prompt` under `system` to `transport`'s model as one request outside the
+	 * conversation, no tools offered, and answers the text of its reply. Never while a turn runs:
+	 * both would take the one transport. Throws when the request fails.
+	 */
+	async ask(
+		transport: Transport,
+		{ system, prompt }: { system: string; prompt: string },
+		signal: AbortSignal,
+	): Promise<string> {
+		if (this.#transport) throw new Error("A turn is running");
+		const model = this.#models.getModel(transport.provider, transport.model);
+		if (!model) throw new Error(`No model ${transport.model} on ${transport.provider}`);
+		this.#transport = transport;
+		try {
+			if (transport.credential) {
+				const credential = transport.credential;
+				await this.#credentials.modify(transport.provider, async () => credential);
+			} else await this.#gatewayStandIn();
+			const answer = await this.#models.completeSimple(
+				model,
+				{
+					systemPrompt: system,
+					messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+				},
+				{ signal },
+			);
+			if (answer.stopReason === "error" || answer.stopReason === "aborted") {
+				throw new Error(answer.errorMessage || answer.stopReason);
+			}
+			return textOf(answer);
+		} finally {
+			this.#transport = null;
 			if (transport.credential) await this.#credentials.delete(transport.provider);
 		}
 	}
