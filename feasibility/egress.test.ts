@@ -24,7 +24,13 @@ async function load(url: string, ...flags: string[]) {
 	return stdout;
 }
 
-type Decision = { workspace: string; host: string; decision: "allow" | "deny" };
+type Decision = {
+	workspace: string;
+	host: string;
+	decision: "allow" | "deny";
+	method?: string;
+	kind?: "navigation" | "subresource";
+};
 
 async function filterLog(): Promise<Decision[]> {
 	const { stdout } = await compose("logs", "--no-log-prefix", "filter");
@@ -61,6 +67,57 @@ it("refuses an unapproved destination and logs the refusal with the workspace", 
 	);
 }, 120_000);
 
+it("answers an unapproved page itself, without contacting it, and logs a navigation", async () => {
+	// The host doesn't resolve, so only the filter can have answered.
+	expect(await load("https://nowhere.ditto-egress.test/")).toContain(
+		`Blocked by the ${workspace} egress filter`,
+	);
+
+	expect(await filterLog()).toContainEqual(
+		expect.objectContaining({
+			host: "nowhere.ditto-egress.test",
+			decision: "deny",
+			method: "GET",
+			kind: "navigation",
+		}),
+	);
+}, 120_000);
+
+it("logs a page's refused request as a subresource, not a navigation", async () => {
+	await load(`data:text/html,<img src="https://example.net/pixel.png">`);
+
+	const log = await filterLog();
+	expect(log).toContainEqual(
+		expect.objectContaining({ host: "example.net", decision: "deny", kind: "subresource" }),
+	);
+	expect(log).not.toContainEqual(
+		expect.objectContaining({ host: "example.net", kind: "navigation" }),
+	);
+}, 120_000);
+
+it("refuses every request in an unapproved tunnel, whatever host the request names", async () => {
+	// A Host header naming an approved site must not send the request on to the tunnel's host.
+	const { stdout } = await compose(
+		"exec",
+		"-T",
+		"filter",
+		"python3",
+		"-c",
+		`import socket, ssl
+s = socket.create_connection(("127.0.0.1", 8080), timeout=10)
+s.sendall(b"CONNECT example.net:443 HTTP/1.1\\r\\nHost: example.net:443\\r\\n\\r\\n")
+print(s.recv(4096).split(b"\\r\\n")[0].decode())
+t = ssl.create_default_context(cafile="/ca-public/ca.pem").wrap_socket(s, server_hostname="example.net")
+t.sendall(b"GET /spoofed HTTP/1.1\\r\\nHost: example.com\\r\\nConnection: close\\r\\n\\r\\n")
+print(t.recv(4096).split(b"\\r\\n")[0].decode())`,
+	);
+
+	expect(stdout.trim().split("\n").at(-1)).toMatch(/^HTTP\/1\.1 403/);
+	expect(await filterLog()).toContainEqual(
+		expect.objectContaining({ host: "example.net", decision: "deny", method: "GET" }),
+	);
+}, 120_000);
+
 it("gives Chrome no route around the filter", async () => {
 	expect(await load("https://example.com/", "--no-proxy-server")).not.toContain("Example Domain");
 }, 120_000);
@@ -83,6 +140,14 @@ it("logs a request's path without its query, which can carry login codes", async
 		expect.objectContaining({ host: "example.com", port: 443, path: "/callback", method: "GET" }),
 	);
 }, 120_000);
+
+it("logs a refusal as a navigation only for the pages loaded, never Chromium's own requests", async () => {
+	const navigations = (await filterLog())
+		.filter((entry) => entry.decision === "deny" && entry.kind === "navigation")
+		.map((entry) => entry.host);
+
+	expect(new Set(navigations)).toEqual(new Set(["example.org", "nowhere.ditto-egress.test"]));
+});
 
 it("logs the workspace identity on every request", async () => {
 	const log = await filterLog();
