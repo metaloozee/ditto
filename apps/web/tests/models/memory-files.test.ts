@@ -6,7 +6,8 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Fact, History, MemoryMatch } from "../../src/bot-rpc.ts";
-import { addSpecialist, botPath, evictBot, owner, post, streamedReply } from "./owner.ts";
+import { open } from "../auth/visitor.ts";
+import { addSpecialist, botPath, evictBot, messages, owner, post, streamedReply } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
 
 const GATE = "The Lisbon office gate code is 4417; deliveries go to the side door.";
@@ -316,5 +317,32 @@ describe("a bot's memory files", () => {
 		expect(await nextTurnMemory(context, accountId, workspaceId, writer)).not.toContain(
 			"DE00 1234",
 		);
+	});
+
+	it("shows the owner an unverified fact with its source, and confirms it on It's right", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		await useIncluded(context);
+		await keepFrom(context, workspaceId, botId, {
+			name: "Standup email",
+			text: "Standups move to 9:30 from Monday.",
+			source: { kind: "email", from: "team@acme.example" },
+		});
+		await replyToNextWorkersAiTurn({ calls: [searchMemory("standup")] });
+		await replyToNextWorkersAiTurn({ calls: [remember("Standups are at 9:30.")] });
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
+
+		await open(page, "/");
+		await page.getByRole("textbox", { name: "Message Ditto" }).fill("When are standups?");
+		await page.getByRole("button", { name: "Send" }).click();
+		await messages(page).getByText("Saved to Ditto’s memory").waitFor();
+		await messages(page).getByRole("button", { name: "View" }).click();
+
+		const sheet = page.getByRole("dialog", { name: "Ditto’s memory" });
+		await sheet.getByText("Unverified · in an email from team@acme.example").waitFor();
+		await sheet.getByRole("button", { name: "It’s right" }).click();
+		await sheet.getByText("Confirmed · Ditto treats it as true from your next message").waitFor();
+		await expect
+			.poll(async () => (await memory(context, workspaceId, botId))[0]?.unverified)
+			.toBe(false);
 	});
 });

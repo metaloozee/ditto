@@ -85,7 +85,7 @@ export function useBotMemory({
 			recent: recent && { id: recent.factId, kind: recent.kind },
 			edit: (id, text) => change(id, { edit: text }),
 			restore: (id, index) => change(id, { restore: index }),
-			confirm: () => {},
+			confirm: (id) => change(id, { confirm: true }),
 			forget: (id) => change(id, { forget: true }),
 			undo: () => {
 				if (!recent) return;

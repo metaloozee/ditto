@@ -72,7 +72,9 @@ export async function changeFact(
 						method: "POST",
 						body: JSON.stringify({ version: edit.restore }),
 					})
-				: fetch(path, { method: "DELETE" })
+				: "confirm" in edit
+					? fetch(`${path}/confirm`, { method: "POST" })
+					: fetch(path, { method: "DELETE" })
 	).catch(() => null);
 	if (!response?.ok) return null;
 	return changedSchema.safeParse(await response.json().catch(() => null)).data ?? null;
