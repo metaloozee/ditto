@@ -209,7 +209,7 @@ export class Conversation {
 	#turnId: string | null = null;
 	readonly #tools: { name: string; tools: ToolRegistration[] };
 
-	constructor(computer: Computer) {
+	constructor(computer: Computer, log: MessageLog) {
 		// The only desktop tool (#49): it loads a page and reports what the computer's filter refused.
 		const parameters = obj({ url: str() });
 		const openPage: ToolRegistration<typeof parameters> = {
@@ -224,7 +224,19 @@ export class Conversation {
 				return { output: [{ type: "text", text }] };
 			},
 		};
-		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage] };
+		// Searches Ditto's log, not Pi's transcript, so what compaction drops is still found.
+		const searched = obj({ query: str() });
+		const historySearch: ToolRegistration<typeof searched> = {
+			name: "history_search",
+			description:
+				"Searches this conversation's earlier messages, as the owner and you first wrote them, for text such as a task ID, a URL or a phrase, ignoring case. Answers each matching exchange, newest first, with when it started. Use it when the owner refers to something said before that you don't have in front of you.",
+			parameters: searched,
+			replay: "safe",
+			execute: async ({ query }) => ({
+				output: [{ type: "text", text: recalled(log, query, this.#turnId) }],
+			}),
+		};
+		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage, historySearch] };
 		this.#registry.install({
 			name: "ditto",
 			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }],
@@ -620,6 +632,56 @@ export class MessageLog {
 					);
 		return rows.toArray().map((row) => ({ ...logged(row), position: row.position }));
 	}
+
+	/** Every message of turns `turnIds`, in order. */
+	exchanges(turnIds: readonly string[]): LoggedMessage[] {
+		return this.#sql
+			.exec<LogRow>(
+				`SELECT id, turn_id, speaker, text, at FROM ditto_messages
+				WHERE turn_id IN (SELECT value FROM json_each(?)) ORDER BY seq`,
+				JSON.stringify(turnIds),
+			)
+			.toArray()
+			.map(logged);
+	}
+}
+
+/** The most messages one history search by the model reads, and the most of each it quotes. */
+const RECALL_LIMIT = 10;
+const EXCERPT = 1000;
+
+/** Up to `EXCERPT` characters of `text`, around where `needle` first appears in it. */
+function excerpt(text: string, needle: string): string {
+	if (text.length <= EXCERPT) return text;
+	const at = Math.max(0, text.toLowerCase().indexOf(needle.toLowerCase()));
+	const start = Math.max(0, Math.min(at - EXCERPT / 2, text.length - EXCERPT));
+	const end = start + EXCERPT;
+	return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+}
+
+/**
+ * What the history search tool tells the model: each earlier exchange whose messages hold
+ * `query`, newest first, as first written. The running turn's own exchange isn't earlier.
+ */
+function recalled(log: MessageLog, query: string, running: string | null): string {
+	const needle = query.trim();
+	const found = log.search(needle, RECALL_LIMIT);
+	const turnIds = [...new Set(found.map((message) => message.turnId))].filter(
+		(id) => id !== running,
+	);
+	if (!turnIds.length) return `Nothing earlier in this conversation mentions "${needle}".`;
+	const messages = log.exchanges(turnIds);
+	const exchanges = turnIds.map((id) => {
+		const said = messages.filter((message) => message.turnId === id);
+		return [
+			said[0]?.at ?? "",
+			...said.map(
+				(message) =>
+					`${message.speaker === "owner" ? "Owner" : "You"}: ${excerpt(message.text, needle)}`,
+			),
+		].join("\n");
+	});
+	return [`Earlier exchanges that mention "${needle}", newest first:`, ...exchanges].join("\n\n");
 }
 
 type LogRow = {

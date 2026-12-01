@@ -86,10 +86,11 @@ const answered = (turn: Turn): LoggedMessage => ({
  * owner's Resume (`resumeOn`) moves it to another pair first.
  */
 export class Bot extends DurableObject<AuthEnv> implements BotRpc {
-	readonly #conversation = new Conversation({
-		openPage: (turnId, url) => this.#openPage(turnId, url),
-	});
-	readonly #log: MessageLog;
+	readonly #log = new MessageLog(this.ctx.storage.sql);
+	readonly #conversation = new Conversation(
+		{ openPage: (turnId, url) => this.#openPage(turnId, url) },
+		this.#log,
+	);
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
 	#running: { id: string; controller: AbortController } | null = null;
@@ -102,7 +103,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
 		super(ctx, env);
-		this.#log = new MessageLog(ctx.storage.sql);
 		// The turn running now, by ID: one a new instance finds here was cut off.
 		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ditto_live_turns (turn_id TEXT PRIMARY KEY)");
 		// Pi's wake: a turn an eviction cut off is settled once the object runs again.

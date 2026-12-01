@@ -4,8 +4,21 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
-import { botPath, owner, writeBotStored } from "./owner.ts";
-import { INCLUDED_PAIR } from "./workers-ai.ts";
+import {
+	addSpecialist,
+	botConversation,
+	botPath,
+	owner,
+	post,
+	streamedReply,
+	writeBotStored,
+} from "./owner.ts";
+import {
+	INCLUDED_PAIR,
+	replyToNextWorkersAiTurn,
+	useIncluded,
+	workersAiConversations,
+} from "./workers-ai.ts";
 
 /**
  * Stores `exchanges` as turns an earlier version of the bot kept, a minute apart, and carries
@@ -85,5 +98,87 @@ describe("history search", () => {
 			},
 		]);
 		await expect(search(context, workspaceId, botId, "invoice")).resolves.toEqual([]);
+	});
+
+	it("lets the bot recover a reference its context no longer holds with its history search tool", async () => {
+		const { context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		// The model's transcript starts before the exchange reaches the log, as after compaction.
+		expect((await context.request.get(`${botPath(workspaceId, botId)}/history`)).status()).toBe(
+			200,
+		);
+		await seed(context, workspaceId, botId, [
+			["The billing ticket is PLAT-482.", "Noted: PLAT-482."],
+			["Lunch is at noon.", "Got it."],
+		]);
+		await expect(botConversation(context, workspaceId, botId)).resolves.toMatchObject({
+			transcript: [],
+		});
+		const before = (await workersAiConversations(accountId)).length;
+
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "history_search", arguments: { query: "PLAT-482" }, id: "call_find" }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["It was PLAT-482."] });
+		const turn = await post(context, workspaceId, botId, "Which ticket was the billing one?");
+
+		expect(streamedReply(turn.body)).toBe("It was PLAT-482.");
+		const [asked = [], answered = []] = (await workersAiConversations(accountId)).slice(before);
+		expect(asked.map((said) => said.text).join("\n")).not.toContain("PLAT-482");
+		expect(answered.filter((said) => said.role === "tool")).toEqual([
+			{
+				role: "tool",
+				answers: "call_find",
+				text: [
+					'Earlier exchanges that mention "PLAT-482", newest first:',
+					"",
+					"2026-11-02T09:00:00.000Z",
+					"Owner: The billing ticket is PLAT-482.",
+					"You: Noted: PLAT-482.",
+				].join("\n"),
+			},
+		]);
+	});
+
+	it("keeps search within the admitted bot, for the owner and for its tool", async () => {
+		const { context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		await seed(context, workspaceId, botId, [["Lunch is at noon.", "Got it."]]);
+		const researcher = await addSpecialist(context, workspaceId);
+		const [filed] = await seed(context, workspaceId, researcher, [
+			["Researcher's ticket is PLAT-482.", "Filed."],
+		]);
+		const other = await owner();
+		await seed(other.context, other.workspaceId, other.botId, [["Mine is PLAT-482.", "Noted."]]);
+
+		await expect(search(context, workspaceId, botId, "PLAT-482")).resolves.toEqual([]);
+		await expect(search(context, workspaceId, researcher, "PLAT-482")).resolves.toEqual([
+			{ turnId: filed, speaker: "owner", text: "Researcher's ticket is PLAT-482." },
+		]);
+		// Another account's bot is out of reach, through its workspace or through this one.
+		for (const path of [
+			botPath(other.workspaceId, other.botId),
+			botPath(workspaceId, other.botId),
+		]) {
+			const foreign = await context.request.get(`${path}/search?q=PLAT-482`);
+			expect(foreign.status()).toBe(404);
+		}
+
+		const before = (await workersAiConversations(accountId)).length;
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "history_search", arguments: { query: "PLAT-482" }, id: "call_find" }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["I have no ticket on record."] });
+		const turn = await post(context, workspaceId, botId, "Which ticket did we file?");
+
+		expect(streamedReply(turn.body)).toBe("I have no ticket on record.");
+		const [, answered = []] = (await workersAiConversations(accountId)).slice(before);
+		expect(answered.filter((said) => said.role === "tool")).toEqual([
+			{
+				role: "tool",
+				answers: "call_find",
+				text: 'Nothing earlier in this conversation mentions "PLAT-482".',
+			},
+		]);
 	});
 });
