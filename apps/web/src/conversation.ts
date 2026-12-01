@@ -6,9 +6,11 @@ import {
 	type AssistantMessage,
 	type Credential,
 	createModels,
+	type ImageContent,
 	InMemoryCredentialStore,
 	type Message,
 	type Provider,
+	type TextContent,
 } from "@earendil-works/pi-ai";
 import { CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
 import { cloudflareWorkersAIProvider } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai";
@@ -16,14 +18,19 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
 import {
 	AssistantEntry,
+	CompactionEntry,
 	type ContextEdit,
 	type ConversationInit,
+	type Cursor,
 	type EntryDraft,
+	type EntryId,
+	type EntryQuery,
 	createRegistry,
 	type EntryRecord,
 	GenerationTask,
 	Harness,
 	hook,
+	type Page,
 	type ToolRegistration,
 	UserEntry,
 } from "@earendil-works/pi-durable";
@@ -153,6 +160,100 @@ function lastError(entries: readonly EntryRecord[]): string {
 	return failed?.errorMessage ?? "";
 }
 
+/** What the model gets in place of a screenshot from an earlier turn. */
+const SCREENSHOT_LEFT_OUT: TextContent = {
+	type: "text",
+	text: "(A screenshot from an earlier turn, left out to save room.)",
+};
+
+const withoutImages = (parts: readonly (TextContent | ImageContent)[]) =>
+	parts.map((part) => (part.type === "image" ? SCREENSHOT_LEFT_OUT : part));
+
+/**
+ * `messages` with the screenshots of earlier turns left out, each as a note: they are large, and
+ * the turn they were taken for is over. The running turn, from its owner's message on, keeps its
+ * own. Pi's entries keep every one.
+ */
+function withoutEarlierScreenshots(messages: readonly Message[]): readonly Message[] {
+	const asked = lastIndex(messages, (message) => message.role === "user");
+	return messages.map((message, index) => {
+		if (index >= asked) return message;
+		if (message.role === "toolResult")
+			return { ...message, content: withoutImages(message.content) };
+		if (message.role === "user" && typeof message.content !== "string") {
+			return { ...message, content: withoutImages(message.content) };
+		}
+		return message;
+	});
+}
+
+/**
+ * What a summary can't be trusted to keep word for word: links, task and issue keys such as
+ * PLAT-482, UUIDs, and issue numbers such as #73.
+ */
+const REFERENCE =
+	/https?:\/\/[^\s<>"'`]+|\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b|\b[A-Z][A-Z0-9]{1,9}-\d+\b|(?<![\w&#])#\d+\b/g;
+
+/** The most references a summary carries, the newest. */
+const REFERENCES_KEPT = 100;
+
+/** How many entries one page of a scan reads. */
+const SCAN_PAGE = 100;
+
+/** Every word of `message` the model saw: its text, and the arguments of its tool calls. */
+function wordsOf(message: Message): string {
+	if (typeof message.content === "string") return message.content;
+	return message.content
+		.map((part) => {
+			if (part.type === "text") return part.text;
+			if (part.type === "toolCall") return JSON.stringify(part.arguments);
+			return "";
+		})
+		.join("\n");
+}
+
+/** One page of a conversation's raw history at a time, as Pi's `entries()` reads it. */
+type EntryPages = (
+	query: Omit<EntryQuery, "conversationId">,
+	cursor: Cursor | undefined,
+) => Promise<Page<EntryRecord, Cursor>>;
+
+/** Each entry `query` selects, page by page. */
+async function* scan(pages: EntryPages, query: Omit<EntryQuery, "conversationId">) {
+	let cursor: Cursor | undefined;
+	do {
+		const page = await pages(query, cursor);
+		yield* page.items;
+		cursor = page.next;
+	} while (cursor);
+}
+
+/**
+ * The exact references in the entries before `head`, the first entry a summary kept: what the
+ * model said and was told there, edits included. The newest `REFERENCES_KEPT`, oldest first.
+ */
+async function referencesBefore(pages: EntryPages, head: EntryId): Promise<string[]> {
+	const found = new Set<string>();
+	for await (const entry of scan(pages, { maxEntryId: head, order: "descending" })) {
+		if (entry.id === head) continue;
+		const messages = [
+			...(entry.model ?? []),
+			...(entry.edits ?? []).flatMap((edit) => edit.messages ?? []),
+		];
+		const matched = messages.flatMap((message) => wordsOf(message).match(REFERENCE) ?? []);
+		// Newest first within the entry too, so the cap drops the oldest.
+		for (const reference of matched.reverse()) {
+			found.add(reference.startsWith("http") ? reference.replace(/[.,;:!?)\]}]+$/, "") : reference);
+		}
+		if (found.size >= REFERENCES_KEPT) break;
+	}
+	return [...found].slice(0, REFERENCES_KEPT).reverse();
+}
+
+/** The text of a user message. */
+const userText = (message: Message | undefined) =>
+	message?.role === "user" ? wordsOf(message) : undefined;
+
 /** What a request made while no turn runs gets: nothing leaves without a turn's grant. */
 const refused: typeof globalThis.fetch = async () => {
 	throw new Error("No turn is running");
@@ -190,7 +291,8 @@ function routed(base: Provider, transport: () => Transport | null): Provider {
 /**
  * Pi, hosted in the Bot object by the Agents SDK's `PiHarness`, holding the bot's one lifetime
  * conversation as its root session. Ditto runs one turn at a time through it and keeps its
- * own queue, interruptions and grants: Pi never retries, compacts or queues on its own.
+ * own queue, interruptions and grants: Pi never retries or queues on its own, and compacts only
+ * within a turn.
  */
 export class Conversation {
 	readonly harness: PiHarness;
@@ -208,8 +310,17 @@ export class Conversation {
 	/** The running turn's ID; null while no turn runs. */
 	#turnId: string | null = null;
 	readonly #tools: { name: string; tools: ToolRegistration[] };
+	/**
+	 * What this instance has read of the conversation: up to which entry, and the newest summary
+	 * there, with the exact references in what it summarized.
+	 */
+	#read: {
+		upTo: EntryId;
+		summary: { text: string; references: string[] } | null;
+	} | null = null;
 
-	constructor(computer: Computer) {
+	/** `testTools` are offered beside the bot's own, on the test stage only. */
+	constructor(computer: Computer, testTools: ToolRegistration[] = []) {
 		// The only desktop tool (#49): it loads a page and reports what the computer's filter refused.
 		const parameters = obj({ url: str() });
 		const openPage: ToolRegistration<typeof parameters> = {
@@ -224,13 +335,18 @@ export class Conversation {
 				return { output: [{ type: "text", text }] };
 			},
 		};
-		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage] };
+		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage, ...testTools] };
 		this.#registry.install({
 			name: "ditto",
 			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }],
 			hooks: [
 				hook(GenerationTask, {
-					beforeRequest: ({ messages }) => this.#carryingOn(messages),
+					beforeRequest: async ({ messages }, api, context) => {
+						const pages: EntryPages = (query, cursor) =>
+							api.entries(query, SCAN_PAGE, cursor, context);
+						const sent = withoutEarlierScreenshots(this.#carryingOn(messages));
+						return { messages: await this.#withReferences(sent, pages) };
+					},
 				}),
 			],
 		});
@@ -255,8 +371,13 @@ export class Conversation {
 						registry: this.#registry,
 						onWake,
 						// Credentials backs off with its probes and Ditto queues behind a fault, so Pi
-						// neither retries nor compacts in the background on a credential it no longer has.
-						settings: { retry: { enabled: false }, compaction: { enabled: false } },
+						// never retries. It compacts only within a turn, on the turn's grant, once a
+						// request would pass what the turn's model leaves for an answer: never in the
+						// background, where no turn's credential is held.
+						settings: {
+							retry: { enabled: false },
+							compaction: { enabled: true, backgroundTokens: 0 },
+						},
 					},
 					context,
 				);
@@ -463,10 +584,10 @@ export class Conversation {
 	 * right after the owner's message, so every round carries on from there. Pi leaves a failed
 	 * reply out of the model's context.
 	 */
-	#carryingOn(messages: readonly Message[]) {
+	#carryingOn(messages: readonly Message[]): readonly Message[] {
 		const carry = this.#carryOn;
 		const asked = lastIndex(messages, (message) => message.role === "user");
-		if (!carry || asked < 0) return undefined;
+		if (!carry || asked < 0) return messages;
 		const transport = this.#transport;
 		const reply: AssistantMessage = {
 			role: "assistant",
@@ -478,7 +599,73 @@ export class Conversation {
 			stopReason: "stop",
 			timestamp: Date.now(),
 		};
-		return { messages: [...messages.slice(0, asked + 1), reply, ...messages.slice(asked + 1)] };
+		return [...messages.slice(0, asked + 1), reply, ...messages.slice(asked + 1)];
+	}
+
+	/**
+	 * `messages` with the exact references of what a summary heading them replaced, listed after
+	 * it: the summary is the model's own words, and a task ID or a link must survive it as written.
+	 */
+	async #withReferences(messages: readonly Message[], pages: EntryPages) {
+		const summary = await this.#newestSummary(pages);
+		// The summary heads the conversation, after the instructions.
+		const at = messages.findIndex((message) => message.role !== "system");
+		const first = messages[at];
+		if (!summary?.references.length || first?.role !== "user") return messages;
+		if (userText(first) !== summary.text) return messages;
+		const listed: TextContent = {
+			type: "text",
+			text: `\n\nExact references from the conversation this summarizes, as written there:\n${summary.references.map((reference) => `- ${reference}`).join("\n")}`,
+		};
+		const content =
+			typeof first.content === "string"
+				? [{ type: "text" as const, text: first.content }]
+				: first.content;
+		const listing: Message = { ...first, content: [...content, listed] };
+		return [...messages.slice(0, at), listing, ...messages.slice(at + 1)];
+	}
+
+	/**
+	 * The newest summary in the conversation, with the references in what it replaced. Reads only
+	 * the entries this instance has not read yet: entries are only ever appended.
+	 */
+	async #newestSummary(pages: EntryPages) {
+		const read = this.#read;
+		let newest: EntryId | undefined;
+		let found: EntryRecord | undefined;
+		const query = read ? { minEntryId: read.upTo } : {};
+		for await (const entry of scan(pages, { ...query, order: "descending" })) {
+			newest ??= entry.id;
+			if (entry.id === read?.upTo) break;
+			if (CompactionEntry.is(entry)) {
+				found = entry;
+				break;
+			}
+		}
+		let summary = read?.summary ?? null;
+		if (found?.head !== undefined) {
+			summary = {
+				text: userText(found.model?.[0]) ?? "",
+				references: await referencesBefore(pages, found.head),
+			};
+		}
+		if (newest !== undefined) this.#read = { upTo: newest, summary };
+		return summary;
+	}
+
+	/** Test stage only: how many images the conversation keeps, in every entry it holds. */
+	async images(): Promise<number> {
+		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
+		const pages: EntryPages = (query, cursor) =>
+			root.entries(query, SCAN_PAGE, cursor, BACKGROUND_CONTEXT);
+		let count = 0;
+		for await (const entry of scan(pages, { order: "ascending" })) {
+			for (const message of entry.model ?? []) {
+				if (typeof message.content === "string") continue;
+				count += message.content.filter((part) => part.type === "image").length;
+			}
+		}
+		return count;
 	}
 }
 

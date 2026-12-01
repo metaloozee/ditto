@@ -22,7 +22,7 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
-import { type KeptConversation, testStageOnly } from "./lib/test-stage.ts";
+import { type KeptConversation, testScreenshot, testStageOnly } from "./lib/test-stage.ts";
 import type { OpenedPage } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
@@ -82,9 +82,10 @@ const answered = (turn: Turn): LoggedMessage => ({
  * owner's Resume (`resumeOn`) moves it to another pair first.
  */
 export class Bot extends DurableObject<AuthEnv> implements BotRpc {
-	readonly #conversation = new Conversation({
-		openPage: (turnId, url) => this.#openPage(turnId, url),
-	});
+	readonly #conversation = new Conversation(
+		{ openPage: (turnId, url) => this.#openPage(turnId, url) },
+		this.env.TEST_HOOKS === "on" ? [testScreenshot] : [],
+	);
 	readonly #log: MessageLog;
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
@@ -283,6 +284,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			log: this.#log.all(),
 			transcript: await this.#conversation.transcript(),
 			usage: await this.#conversation.usage(),
+			images: await this.#conversation.images(),
 		};
 	}
 
