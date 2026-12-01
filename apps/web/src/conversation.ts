@@ -24,6 +24,7 @@ import {
 	GenerationTask,
 	Harness,
 	hook,
+	type PromptSection,
 	type ToolRegistration,
 	UserEntry,
 } from "@earendil-works/pi-durable";
@@ -81,11 +82,6 @@ const NO_USAGE: AssistantMessage["usage"] = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-/**
- * The tools a bot's model may call. Offered on the included model only so far: on the ChatGPT
- * plan, Pi sends their declarations as a second `developer` item, which no recorded run of the
- * plan-usage flow has carried.
- */
 const currentTime: ToolRegistration = {
 	name: "current_time",
 	description: "Returns the current date and time in UTC, as ISO 8601. Takes no arguments.",
@@ -93,7 +89,6 @@ const currentTime: ToolRegistration = {
 	replay: "safe",
 	execute: async () => ({ output: [{ type: "text", text: new Date().toISOString() }] }),
 };
-const TOOLS = { name: "ditto.tools", tools: [currentTime] };
 
 /** The text of an assistant message, across its text parts. */
 const textOf = (message: Pick<AssistantMessage, "content">) =>
@@ -200,11 +195,25 @@ export class Conversation {
 	#transport: Transport | null = null;
 	/** The reply so far of an interrupted turn this run carries on, sent back as the model's. */
 	#carryOn: { reply: string; api: AssistantMessage["api"] } | null = null;
+	/**
+	 * The tools a bot's model may call, the bot's own after `current_time`. Offered on the
+	 * included model only so far: on the ChatGPT plan, Pi sends their declarations as a second
+	 * `developer` item, which no recorded run of the plan-usage flow has carried.
+	 */
+	readonly #tools: { name: string; tools: ToolRegistration[] };
 
-	constructor() {
+	/**
+	 * `tools` are the bot's own, offered after `current_time`; `sections` follow the instructions
+	 * in the system prompt, rendered before each request.
+	 */
+	constructor({
+		tools = [],
+		sections = [],
+	}: { tools?: ToolRegistration[]; sections?: PromptSection[] } = {}) {
+		this.#tools = { name: "ditto.tools", tools: [currentTime, ...tools] };
 		this.#registry.install({
 			name: "ditto",
-			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }],
+			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }, ...sections],
 			hooks: [
 				hook(GenerationTask, {
 					beforeRequest: ({ messages }) => this.#carryingOn(messages),
@@ -275,8 +284,8 @@ export class Conversation {
 				const credential = transport.credential;
 				await this.#credentials.modify(transport.provider, async () => credential);
 			}
-			if (transport.tools) this.#registry.install(TOOLS);
-			else this.#registry.uninstall(TOOLS);
+			if (transport.tools) this.#registry.install(this.#tools);
+			else this.#registry.uninstall(this.#tools);
 			watch = await session.watch();
 			const start = watch.value.entries.at(-1)?.id ?? watch.value.before ?? 0;
 			let shown = "";

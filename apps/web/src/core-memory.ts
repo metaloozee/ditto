@@ -1,0 +1,279 @@
+// A bot's core memory, as its Bot object keeps it in SQLite: each fact with its source, its scope
+// and every version it has had, and the owner's last change so it can be undone. Every fact in
+// use goes to the model with each request, so the memory is bounded.
+
+import { defineTool, type PromptSection, type ToolRegistration } from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
+
+import {
+	type Fact,
+	FACT_LENGTH,
+	FACT_LIMIT,
+	type FactChange,
+	type FactSource,
+	type FactVersion,
+} from "./bot-rpc.ts";
+
+type FactRow = {
+	id: string;
+	scope: Fact["scope"];
+	source_kind: FactSource["kind"];
+	source_turn: string;
+	source_at: string;
+	unverified: number;
+	forgotten: number;
+};
+
+type VersionRow = { fact_id: string; text: string; how: FactVersion["how"]; at: string };
+
+/** The owner's last change, and what its fact was before it, which Undo puts back. */
+type ChangeRow = {
+	id: string;
+	fact_id: string;
+	kind: FactChange["kind"];
+	versions: number;
+	forgotten: number;
+};
+
+/** Why a fact can't be `text`, or undefined when it can. */
+export function refusedText(text: string): string | undefined {
+	if (!text.trim()) return "There is nothing to remember.";
+	if (text.trim().length > FACT_LENGTH) return `A fact may hold at most ${FACT_LENGTH} characters.`;
+	return undefined;
+}
+
+export class CoreMemory {
+	readonly #sql: SqlStorage;
+
+	constructor(sql: SqlStorage) {
+		this.#sql = sql;
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS ditto_facts (
+				id TEXT PRIMARY KEY,
+				scope TEXT NOT NULL,
+				source_kind TEXT NOT NULL,
+				source_turn TEXT NOT NULL,
+				source_at TEXT NOT NULL,
+				unverified INTEGER NOT NULL DEFAULT 0,
+				forgotten INTEGER NOT NULL DEFAULT 0
+			)`,
+		);
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS ditto_fact_versions (
+				fact_id TEXT NOT NULL,
+				n INTEGER NOT NULL,
+				text TEXT NOT NULL,
+				how TEXT NOT NULL,
+				at TEXT NOT NULL,
+				PRIMARY KEY (fact_id, n)
+			)`,
+		);
+		// At most one row: the owner's latest change, until it is undone or another replaces it.
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS ditto_fact_last_change (
+				id TEXT PRIMARY KEY,
+				fact_id TEXT NOT NULL,
+				kind TEXT NOT NULL,
+				versions INTEGER NOT NULL,
+				forgotten INTEGER NOT NULL
+			)`,
+		);
+	}
+
+	/** Every fact, oldest first, with a forgotten one only while its forgetting can be undone. */
+	facts(): Fact[] {
+		const versions = new Map<string, FactVersion[]>();
+		for (const row of this.#sql
+			.exec<VersionRow>(
+				"SELECT fact_id, text, how, at FROM ditto_fact_versions ORDER BY fact_id, n",
+			)
+			.toArray()) {
+			const kept = versions.get(row.fact_id) ?? [];
+			kept.push({ text: row.text, how: row.how, at: row.at });
+			versions.set(row.fact_id, kept);
+		}
+		return this.#sql
+			.exec<FactRow>("SELECT * FROM ditto_facts ORDER BY rowid")
+			.toArray()
+			.map((row) => ({
+				id: row.id,
+				scope: row.scope,
+				source: { kind: row.source_kind, turnId: row.source_turn, at: row.source_at },
+				unverified: row.unverified === 1,
+				forgotten: row.forgotten === 1,
+				versions: versions.get(row.id) ?? [],
+			}));
+	}
+
+	/** What the bot uses now: the newest version of each fact neither forgotten nor unverified. */
+	current(): string[] {
+		return this.facts()
+			.filter((fact) => !fact.forgotten && !fact.unverified)
+			.flatMap((fact) => fact.versions.at(-1)?.text ?? []);
+	}
+
+	/**
+	 * Saves `text` as a new fact the owner gave in turn `turnId`. Answers why not when it is
+	 * empty or too long, or the memory is full.
+	 */
+	save(text: string, turnId: string): { saved: string } | { refused: string } {
+		const refused = refusedText(text);
+		if (refused) return { refused };
+		if (this.#count() >= FACT_LIMIT) {
+			return { refused: `Memory already holds ${FACT_LIMIT} facts, the most it keeps.` };
+		}
+		const id = crypto.randomUUID();
+		const at = new Date().toISOString();
+		this.#sql.exec(
+			`INSERT INTO ditto_facts (id, scope, source_kind, source_turn, source_at)
+			VALUES (?, 'bot', 'message', ?, ?)`,
+			id,
+			turnId,
+			at,
+		);
+		this.#addVersion(id, 0, text.trim(), "saved", at);
+		return { saved: id };
+	}
+
+	/** The owner's new wording for fact `id`, as its newest version. Undefined: no such fact. */
+	edit(id: string, text: string): FactChange | undefined {
+		const fact = this.#inUse(id);
+		if (!fact || refusedText(text)) return undefined;
+		return this.#change(fact, "edited", () =>
+			this.#addVersion(id, fact.versions.length, text.trim(), "edited"),
+		);
+	}
+
+	/** Brings version `index` of fact `id` back as its newest. Undefined: no such fact or version. */
+	restore(id: string, index: number): FactChange | undefined {
+		const fact = this.#inUse(id);
+		const version = fact?.versions[index];
+		if (!fact || !version) return undefined;
+		return this.#change(fact, "restored", () =>
+			this.#addVersion(id, fact.versions.length, version.text, "restored"),
+		);
+	}
+
+	/** Stops using fact `id`, which stays until the owner can no longer undo that. */
+	forget(id: string): FactChange | undefined {
+		const fact = this.#inUse(id);
+		if (!fact) return undefined;
+		return this.#change(fact, "forgotten", () =>
+			this.#sql.exec("UPDATE ditto_facts SET forgotten = 1 WHERE id = ?", id),
+		);
+	}
+
+	/** Puts back what the owner's change `id` changed, if it is still the latest. */
+	undo(id: string): boolean {
+		const last = this.#lastChange();
+		if (last?.id !== id) return false;
+		this.#sql.exec(
+			"DELETE FROM ditto_fact_versions WHERE fact_id = ? AND n >= ?",
+			last.fact_id,
+			last.versions,
+		);
+		this.#sql.exec(
+			"UPDATE ditto_facts SET forgotten = ? WHERE id = ?",
+			last.forgotten,
+			last.fact_id,
+		);
+		this.#sql.exec("DELETE FROM ditto_fact_last_change");
+		return true;
+	}
+
+	/**
+	 * Makes `apply`, the owner's change to `fact`, the one Undo reverses. The change it replaces
+	 * can no longer be undone, so a fact that change forgot is gone for good.
+	 */
+	#change(fact: Fact, kind: FactChange["kind"], apply: () => void): FactChange {
+		const change: FactChange = { id: crypto.randomUUID(), factId: fact.id, kind };
+		const before = this.#lastChange();
+		if (before?.kind === "forgotten") {
+			this.#sql.exec("DELETE FROM ditto_fact_versions WHERE fact_id = ?", before.fact_id);
+			this.#sql.exec("DELETE FROM ditto_facts WHERE id = ? AND forgotten = 1", before.fact_id);
+		}
+		this.#sql.exec("DELETE FROM ditto_fact_last_change");
+		this.#sql.exec(
+			"INSERT INTO ditto_fact_last_change (id, fact_id, kind, versions, forgotten) VALUES (?, ?, ?, ?, ?)",
+			change.id,
+			fact.id,
+			kind,
+			fact.versions.length,
+			fact.forgotten ? 1 : 0,
+		);
+		apply();
+		return change;
+	}
+
+	#lastChange(): ChangeRow | undefined {
+		return this.#sql.exec<ChangeRow>("SELECT * FROM ditto_fact_last_change").toArray()[0];
+	}
+
+	/** Fact `id`, unless there is none or the owner forgot it. */
+	#inUse(id: string): Fact | undefined {
+		return this.facts().find((fact) => fact.id === id && !fact.forgotten);
+	}
+
+	#addVersion(
+		id: string,
+		n: number,
+		text: string,
+		how: FactVersion["how"],
+		at = new Date().toISOString(),
+	): void {
+		this.#sql.exec(
+			"INSERT INTO ditto_fact_versions (fact_id, n, text, how, at) VALUES (?, ?, ?, ?, ?)",
+			id,
+			n,
+			text,
+			how,
+			at,
+		);
+	}
+
+	/** How many facts the bot uses now. */
+	#count(): number {
+		return this.#sql
+			.exec<{ count: number }>("SELECT COUNT(*) AS count FROM ditto_facts WHERE forgotten = 0")
+			.one().count;
+	}
+}
+
+/**
+ * The model's way to save to `memory` during a turn. The fact's source is the turn the bot is
+ * running, `turnId()`, never anything the model says.
+ */
+export function rememberTool(
+	memory: () => CoreMemory,
+	turnId: () => string | undefined,
+): ToolRegistration {
+	return defineTool({
+		name: "remember",
+		description: `Keeps one thing the owner asked you to remember, such as a preference or a deadline, in your own memory: only you use it, from the next message on. Write it as one short sentence that stands on its own, at most ${FACT_LENGTH} characters.`,
+		parameters: obj({ text: str() }),
+		execute: async (args) => {
+			const turn = turnId();
+			const saved = turn
+				? memory().save(args.text, turn)
+				: { refused: "Nothing can be saved outside the owner's turn." };
+			return "refused" in saved
+				? { output: [{ type: "text", text: saved.refused }], isError: true }
+				: { output: [{ type: "text", text: "Saved." }] };
+		},
+	});
+}
+
+/** What the bot remembers, in the system prompt of every request; nothing while it remembers nothing. */
+export function memorySection(memory: () => CoreMemory): PromptSection {
+	return {
+		key: "memory",
+		render: () => {
+			const current = memory().current();
+			if (!current.length) return undefined;
+			return [
+				"What you remember for the owner, from what they told you. Follow it in every answer.",
+				...current.map((text) => `- ${text}`),
+			].join("\n");
+		},
+	};
+}

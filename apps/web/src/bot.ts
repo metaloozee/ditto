@@ -3,6 +3,9 @@ import { DurableObject } from "cloudflare:workers";
 
 import type {
 	BotRpc,
+	Fact,
+	FactChange,
+	FactEdit,
 	History,
 	LoggedMessage,
 	Pending,
@@ -14,6 +17,7 @@ import type {
 	TurnStatus,
 } from "./bot-rpc.ts";
 import { Conversation, type Earlier, MessageLog, type Transport } from "./conversation.ts";
+import { CoreMemory, memorySection, rememberTool } from "./core-memory.ts";
 import type { Fault, Grant } from "./credentials-rpc.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
@@ -61,8 +65,17 @@ const answered = (turn: Turn): LoggedMessage => ({
  * owner's Resume (`resumeOn`) moves it to another pair first.
  */
 export class Bot extends DurableObject<AuthEnv> implements BotRpc {
-	readonly #conversation = new Conversation();
+	readonly #conversation = new Conversation({
+		tools: [
+			rememberTool(
+				() => this.#memory,
+				() => this.#running?.id,
+			),
+		],
+		sections: [memorySection(() => this.#memory)],
+	});
 	readonly #log: MessageLog;
+	readonly #memory: CoreMemory;
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
 	#running: { id: string; controller: AbortController } | null = null;
@@ -76,6 +89,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
 		super(ctx, env);
 		this.#log = new MessageLog(ctx.storage.sql);
+		this.#memory = new CoreMemory(ctx.storage.sql);
 		// The turn running now, by ID: one a new instance finds here was cut off.
 		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ditto_live_turns (turn_id TEXT PRIMARY KEY)");
 		// Pi's wake: a turn an eviction cut off is settled once the object runs again.
@@ -231,6 +245,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.ctx.storage.put("override", { connectionId: pair.connectionId, model: pair.model });
 		this.ctx.waitUntil(this.recover(accountId));
 		return true;
+	}
+
+	memory(): Fact[] {
+		return this.#memory.facts();
+	}
+
+	changeFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null {
+		const memory = this.#memory;
+		const made =
+			"edit" in change
+				? memory.edit(id, change.edit)
+				: "restore" in change
+					? memory.restore(id, change.restore)
+					: memory.forget(id);
+		return made ? { change: made, facts: memory.facts() } : null;
+	}
+
+	undoFactChange(id: string): Fact[] | null {
+		return this.#memory.undo(id) ? this.#memory.facts() : null;
 	}
 
 	async stored(): Promise<Record<string, unknown>> {

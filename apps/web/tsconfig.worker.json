@@ -5,7 +5,8 @@
     "src/workspace.ts",
     "src/credentials.ts",
     "src/bot.ts",
-    "src/conversation.ts"
+    "src/conversation.ts",
+    "src/core-memory.ts"
   ],
   "compilerOptions": {
     "target": "ES2022",
