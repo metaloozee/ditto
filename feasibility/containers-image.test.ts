@@ -67,6 +67,14 @@ async function start(name: string, ...flags: string[]) {
 const push = (policy: string, body: unknown) =>
 	fetch(`${policy}/policy`, { method: "PUT", body: JSON.stringify(body) });
 
+type Blocked = {
+	started: string;
+	blocked: { seq: number; host: string; kind: "navigation" | "subresource"; at: string }[];
+};
+/** The filter's refused hosts on its policy port, as the Workspace object reads them. */
+const blocked = async (policy: string, query = "after=0") =>
+	(await (await fetch(`${policy}/blocked?${query}`)).json()) as Blocked;
+
 type Sample = {
 	at: number;
 	memory: { currentMib: number };
@@ -123,10 +131,56 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 	}, 60_000);
 
 	it("refuses an unapproved destination and logs the deny with the workspace", async () => {
-		await expect(tab.goto("https://example.org/")).rejects.toThrow(/ERR_TUNNEL_CONNECTION_FAILED/);
+		await tab.goto("https://example.org/");
+		expect(await tab.evaluate<string>("document.body.innerText")).toContain(
+			`Blocked by the ${workspace} egress filter`,
+		);
 		expect(await decisions(control)).toContainEqual(
 			expect.objectContaining({ workspace, host: "example.org", decision: "deny" }),
 		);
+	}, 60_000);
+
+	it("reports refused page loads and a page's refused requests on its policy port, each with its kind (#49)", async () => {
+		const before = await blocked(policy);
+		const after = `started=${before.started}&after=${Math.max(0, ...before.blocked.map((each) => each.seq))}`;
+
+		await tab.goto("https://example.com/");
+		await tab.evaluate(`new Promise((resolve) => {
+			const image = new Image();
+			image.onload = image.onerror = () => resolve(true);
+			image.src = "https://example.net/pixel.png";
+		})`);
+		await tab.goto("https://example.org/");
+		// The Workspace object loads a page through the control port.
+		const reached = await fetch(`${control}/reach?host=www.example.org`, { method: "POST" });
+		expect(await reached.json()).toMatchObject({ decision: "deny" });
+
+		const since = await blocked(policy, after);
+		expect(since.started).toBe(before.started);
+		expect(since.blocked).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					host: "example.net",
+					kind: "subresource",
+					at: expect.any(String),
+				}),
+				expect.objectContaining({ host: "example.org", kind: "navigation" }),
+				expect.objectContaining({ host: "www.example.org", kind: "navigation" }),
+			]),
+		);
+		// Chromium's own requests and the page's image are never navigations.
+		expect(
+			since.blocked.filter((each) => each.kind === "navigation").map((each) => each.host),
+		).toEqual(expect.arrayContaining(["example.org", "www.example.org"]));
+		expect(since.blocked.filter((each) => each.kind === "navigation")).toHaveLength(2);
+		// Records from before the cursor stay out.
+		expect(since.blocked.every((each) => before.blocked.every((old) => old.seq < each.seq))).toBe(
+			true,
+		);
+
+		// A cursor from another start of the filter reads from the beginning.
+		const restarted = await blocked(policy, "started=an-earlier-start&after=100000");
+		expect(restarted.blocked.length).toBeGreaterThanOrEqual(since.blocked.length);
 	}, 60_000);
 
 	it("reports that the browser user has a route around the filter", async () => {

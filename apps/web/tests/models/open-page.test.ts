@@ -1,0 +1,206 @@
+// A bot turn opens a page on the shared computer through the open_page tool, and the Workspace
+// object records each site the filter refused, one per host per turn (#49). The computer is the
+// synthetic instance, whose filter refuses the hosts each test scripts; the real filter's side is
+// in feasibility/egress.test.ts and feasibility/containers-image.test.ts.
+import type { BrowserContext } from "playwright";
+import { describe, expect, it } from "vite-plus/test";
+
+import type { BlockedSite } from "../../src/workspace-rpc.ts";
+import { owner, post, streamedReply } from "./owner.ts";
+import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
+
+type Block = { host: string; kind: "navigation" | "subresource" };
+
+const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId}${path}`;
+
+/** Replaces the computer with a synthetic one whose filter refuses `blocks` on each page load. */
+async function computer(context: BrowserContext, workspaceId: string, blocks: Block[]) {
+	const isolation = {
+		status: 200,
+		body: JSON.stringify({ workspace: workspaceId, isolation: "filter-user-only", hosts: [] }),
+	};
+	const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+		data: { isolation, blocks },
+	});
+	expect(scripted.status(), await scripted.text()).toBe(204);
+}
+
+async function start(context: BrowserContext, workspaceId: string) {
+	const started = await context.request.post(at(workspaceId, "/computer/start"));
+	expect(started.status(), await started.text()).toBe(200);
+}
+
+async function stop(context: BrowserContext, workspaceId: string) {
+	expect((await context.request.post(at(workspaceId, "/computer/stop"))).status()).toBe(200);
+}
+
+async function blockedSites(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.get(at(workspaceId, "/blocked-sites"));
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as { sites: BlockedSite[] }).sites;
+}
+
+/** Runs one turn whose model opens each of `urls` in turn, then answers. Returns the turn's ID. */
+async function openPages(
+	context: BrowserContext,
+	workspaceId: string,
+	botId: string,
+	...urls: string[]
+) {
+	for (const [index, url] of urls.entries()) {
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "open_page", arguments: { url }, id: `call_open_${index}` }],
+		});
+	}
+	await replyToNextWorkersAiTurn({ deltas: ["Done."] });
+	const turn = await post(context, workspaceId, botId, "Open the page.");
+	expect(streamedReply(turn.body)).toBe("Done.");
+	const turnId = /"turnId":"([^"]+)"/.exec(turn.body)?.[1];
+	if (!turnId) throw new Error(`The turn did not start: ${turn.body}`);
+	return turnId;
+}
+
+/** What the open_page tool answered the model, in the turn's last request. */
+async function toolResults(accountId: string) {
+	const last = (await workersAiConversations(accountId)).at(-1) ?? [];
+	return last.filter((said) => said.role === "tool").map((said) => said.text);
+}
+
+/** A signed-in owner on the included model, whose computer runs and refuses `blocks`. */
+async function setUp(blocks: Block[]) {
+	const signedIn = await owner();
+	await useIncluded(signedIn.context);
+	await computer(signedIn.context, signedIn.workspaceId, blocks);
+	await start(signedIn.context, signedIn.workspaceId);
+	return signedIn;
+}
+
+describe("a bot opening a page on the shared computer", () => {
+	it("records a refused page load as one pending site request for its turn, and tells the model", async () => {
+		const { context, workspaceId, botId, accountId } = await setUp([
+			{ host: "example.org", kind: "navigation" },
+		]);
+		try {
+			const turnId = await openPages(context, workspaceId, botId, "https://example.org/inbox");
+
+			expect(await blockedSites(context, workspaceId)).toEqual([
+				{
+					task: turnId,
+					bot: botId,
+					host: "example.org",
+					kind: "navigation",
+					status: "pending",
+					firstAt: expect.any(String),
+					lastAt: expect.any(String),
+				},
+			]);
+			const [answer] = await toolResults(accountId);
+			expect(answer).toMatch(/blocked/i);
+			expect(answer).toContain("example.org");
+			expect(answer).toMatch(/waiting for the owner/i);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("keeps one record per refused host in a turn, and starts again in the next turn", async () => {
+		const { context, workspaceId, botId } = await setUp([
+			{ host: "example.org", kind: "navigation" },
+		]);
+		try {
+			const first = await openPages(
+				context,
+				workspaceId,
+				botId,
+				"https://example.org/",
+				"https://example.org/again",
+			);
+			const second = await openPages(context, workspaceId, botId, "https://example.org/");
+
+			const sites = await blockedSites(context, workspaceId);
+			expect(sites.map(({ task, host }) => ({ task, host }))).toEqual(
+				expect.arrayContaining([
+					{ task: first, host: "example.org" },
+					{ task: second, host: "example.org" },
+				]),
+			);
+			expect(sites).toHaveLength(2);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("records the host the filter refused, not the one the bot asked for", async () => {
+		// A sign-in redirect: the page the bot named loads, and sends Chrome to another host.
+		const { context, workspaceId, botId, accountId } = await setUp([
+			{ host: "accounts.example.com", kind: "navigation" },
+		]);
+		try {
+			await openPages(context, workspaceId, botId, "https://mail.example.com/");
+
+			const sites = await blockedSites(context, workspaceId);
+			expect(sites.map((site) => site.host)).toEqual(["accounts.example.com"]);
+			expect((await toolResults(accountId)).join("")).toContain("accounts.example.com");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("records a refused subresource without reporting the page blocked", async () => {
+		const { context, workspaceId, botId, accountId } = await setUp([
+			{ host: "fonts.example.net", kind: "subresource" },
+		]);
+		try {
+			await openPages(context, workspaceId, botId, "https://example.com/");
+
+			expect(await blockedSites(context, workspaceId)).toEqual([
+				expect.objectContaining({ host: "fonts.example.net", kind: "subresource" }),
+			]);
+			const [answer] = await toolResults(accountId);
+			expect(answer).not.toMatch(/blocked/i);
+			expect(answer).toMatch(/loaded/i);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("keeps its records through the object's eviction and the computer's restart", async () => {
+		const { context, workspaceId, botId } = await setUp([
+			{ host: "example.org", kind: "navigation" },
+		]);
+		try {
+			const before = await openPages(context, workspaceId, botId, "https://example.org/");
+			const kept = await blockedSites(context, workspaceId);
+
+			const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
+			expect(evicted.status()).toBe(204);
+			expect(await blockedSites(context, workspaceId)).toEqual(kept);
+
+			// A new instance's filter counts its records from the start again.
+			await computer(context, workspaceId, [{ host: "example.net", kind: "navigation" }]);
+			await start(context, workspaceId);
+			const after = await openPages(context, workspaceId, botId, "https://example.net/");
+
+			expect(await blockedSites(context, workspaceId)).toEqual(
+				expect.arrayContaining([
+					...kept,
+					expect.objectContaining({ task: after, host: "example.net" }),
+				]),
+			);
+			expect(kept).toEqual([expect.objectContaining({ task: before, host: "example.org" })]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("tells the model the computer is stopped, and records nothing", async () => {
+		const signedIn = await owner();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		await useIncluded(context);
+
+		await openPages(context, workspaceId, botId, "https://example.org/");
+
+		expect(await blockedSites(context, workspaceId)).toEqual([]);
+		expect((await toolResults(accountId)).join("")).toMatch(/stopped/i);
+	});
+});

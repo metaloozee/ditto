@@ -40,13 +40,13 @@ async function turns(context: BrowserContext, workspaceId: string, botId: string
 
 const ISO_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
-/** The fake model asks for the tool it is offered, then answers with its result: two requests. */
+/** The fake model asks for the first tool it is offered, then answers with its result: two requests. */
 const toolTurn = (model: string, accountId: string) =>
 	[model, model].map((each) => ({
 		model: each,
 		metadata: { dittoAccount: accountId },
 		authorization: false,
-		tools: ["current_time", "remember"],
+		tools: ["current_time", "open_page", "remember"],
 	}));
 
 describe("the included model", () => {

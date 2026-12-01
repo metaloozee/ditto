@@ -234,8 +234,19 @@ def reach_host(host: str) -> tuple[int, dict]:
         urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=FILTER_CA)),
     )
     result: dict = {"host": host}
+    # Marked as a page load, as Chrome marks one, so the filter reports a refusal as a navigation.
+    # Redirects keep the marks.
+    page_load = urllib.request.Request(
+        f"https://{host}/",
+        headers={
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+        },
+    )
     try:
-        with opener.open(f"https://{host}/", timeout=20) as response:
+        with opener.open(page_load, timeout=20) as response:
             result["status"] = response.status
     except urllib.error.HTTPError as error:
         result["status"] = error.code
