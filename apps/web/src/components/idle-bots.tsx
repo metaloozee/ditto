@@ -1,7 +1,30 @@
 import * as React from "react";
 
+import { sentAt } from "#/components/conversation-history.tsx";
 import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
+
+const facts = (count: number) => `${count} ${count === 1 ? "fact" : "facts"}`;
+
+/**
+ * The latest idle tidy-up as the owner would say it: "Ditto last tidied today, 3:10 AM · merged
+ * 2 facts".
+ */
+export function lastTidiedOf(
+	last: { bot: string; at: string; merged: number; dropped: number },
+	now = new Date(),
+): string {
+	const { day, time } = sentAt(last.at, now);
+	const when = `${day.replace(/^(Today|Yesterday)$/, (word) => word.toLowerCase())}, ${time}`;
+	const changes = [
+		...(last.merged ? [`merged ${facts(last.merged)}`] : []),
+		...(last.dropped ? [`dropped ${facts(last.dropped)}`] : []),
+	];
+	return [
+		`${last.bot} last tidied ${when}`,
+		...(changes.length ? changes : ["nothing to change"]),
+	].join(" · ");
+}
 
 /**
  * Settings, under Model access: whether a bot may start a model turn of its own, while the

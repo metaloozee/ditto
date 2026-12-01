@@ -114,8 +114,8 @@ export type MemoryMatch = { source: FactSource; unverified: boolean } & (
 /** One version of a fact: who made it and how, and when. */
 export interface FactVersion {
 	text: string;
-	/** `saved` by the bot; `edited` or `restored` by the owner. */
-	how: "saved" | "edited" | "restored";
+	/** `saved` by the bot; `edited` or `restored` by the owner; `tidied` by an idle tidy-up. */
+	how: "saved" | "edited" | "restored" | "tidied";
 	at: string;
 }
 
