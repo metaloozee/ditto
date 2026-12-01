@@ -2,11 +2,13 @@ import { Container } from "@cloudflare/containers";
 import { and, eq, notInArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
+import type { Fact, FactChange, FactEdit, FactSource } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { testStageOnly } from "./lib/test-stage.ts";
+import { SharedProfile } from "./shared-profile.ts";
 import type {
 	BlockedKind,
 	BlockedSite,
@@ -289,7 +291,7 @@ function parseHosts(body: unknown): string[] | string {
 
 /**
  * One per workspace, owning who may open it, its bot membership (the permanent Chief of Staff
- * so far) and its shared computer.
+ * so far), the shared profile every bot follows and its shared computer.
  */
 export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #container: Instance;
@@ -305,9 +307,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#ended = 0;
 	/** Page loads for bots run one at a time. */
 	#browsing: Promise<unknown> = Promise.resolve();
+	/** What the owner asked every bot to follow, kept by Ditto (ADR-0006). */
+	readonly #profile: SharedProfile;
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
+		this.#profile = new SharedProfile(ctx.storage.sql);
 		// The library's own idle timer: only use of the instance renews it, never a status read.
 		this.sleepAfter = Number(env.COMPUTER_IDLE_SECONDS ?? IDLE_SECONDS);
 		const container = () => {
@@ -438,6 +443,38 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					}),
 			),
 		]);
+	}
+
+	sharedProfile(): Fact[] {
+		return this.#profile.facts();
+	}
+
+	sharedPreferences(): string[] {
+		return this.#profile.memory.current();
+	}
+
+	async share(
+		bot: string,
+		fact: { text: string; source: FactSource },
+		turnId: string,
+	): Promise<{ shared: string } | { refused: string }> {
+		const member = (await this.members()).find((each) => each.id === bot);
+		if (!member) return { refused: "This bot is not a member of the workspace." };
+		const added = this.#profile.add(fact.text, fact.source, {
+			by: { id: member.id, name: member.name },
+			turnId,
+			at: new Date().toISOString(),
+		});
+		return "saved" in added ? { shared: added.saved } : added;
+	}
+
+	changeSharedFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null {
+		const made = this.#profile.memory.apply(id, change);
+		return made ? { change: made, facts: this.#profile.facts() } : null;
+	}
+
+	undoSharedChange(id: string): Fact[] | null {
+		return this.#profile.memory.undo(id) ? this.#profile.facts() : null;
 	}
 
 	async openPage(bot: string, task: string, url: string): Promise<OpenedPage> {

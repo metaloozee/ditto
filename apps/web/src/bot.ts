@@ -27,6 +27,7 @@ import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
 import { type KeptConversation, testStageOnly } from "./lib/test-stage.ts";
+import { sharedProfileSection, shareTool } from "./shared-profile.ts";
 import type { OpenedPage } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
@@ -94,10 +95,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					() => this.#memory,
 					() => this.#running?.id,
 				),
+				shareTool(
+					() => this.#memory,
+					() => this.#running?.id,
+					(fact, turnId) => this.#share(fact, turnId),
+				),
 			],
-			sections: [memorySection(() => this.#memory)],
+			sections: [
+				memorySection(() => this.#memory),
+				sharedProfileSection(() => this.#sharedPreferences()),
+			],
 		},
 	);
+	/** The shared profile as the running turn read it, so its rounds don't read it again. */
+	#shared: { turnId: string | undefined; preferences: Promise<string[]> } | null = null;
 	readonly #log: MessageLog;
 	readonly #memory: CoreMemory;
 	/** Settles once what an earlier version stored is carried forward. */
@@ -335,17 +346,60 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Asks this bot's workspace to load `url` on its shared computer for turn `turnId` (#49). The
-	 * D1 projection names the workspace; its object checks the membership itself.
+	 * This bot's workspace, as the D1 projection names it, or null when none does. Its object
+	 * checks the membership itself.
 	 */
+	async #workspace() {
+		const [membership] = await drizzle(this.env.DB)
+			.select({ workspaceId: workspaceBot.workspaceId })
+			.from(workspaceBot)
+			.where(eq(workspaceBot.botId, this.#botId));
+		return membership ? this.env.WORKSPACE.getByName(membership.workspaceId) : null;
+	}
+
+	/**
+	 * Passes `fact`, the owner's own, to Ditto for the workspace's shared profile, as the owner
+	 * asked in turn `turnId`. Answers why not.
+	 */
+	async #share(fact: Fact, turnId: string): Promise<string | undefined> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return "This bot belongs to no workspace, so it has no team to share with.";
+			const text = fact.versions.at(-1)?.text ?? "";
+			const shared = await workspace.share(this.#botId, { text, source: fact.source }, turnId);
+			return "refused" in shared ? shared.refused : undefined;
+		} catch (error) {
+			return `Ditto couldn't be reached: ${error instanceof Error ? error.message : String(error)}`;
+		}
+	}
+
+	/**
+	 * What every bot of the workspace follows, read once per turn. A profile that can't be read
+	 * leaves the turn without it rather than failing it.
+	 */
+	#sharedPreferences(): Promise<string[]> {
+		const turnId = this.#running?.id;
+		if (!this.#shared || this.#shared.turnId !== turnId) {
+			const read = async () => {
+				const workspace = await this.#workspace();
+				return workspace ? await workspace.sharedPreferences() : [];
+			};
+			this.#shared = {
+				turnId,
+				preferences: read().catch((error: unknown) => {
+					console.error("The shared profile wasn't read:", error);
+					return [];
+				}),
+			};
+		}
+		return this.#shared.preferences;
+	}
+
+	/** Asks this bot's workspace to load `url` on its shared computer for turn `turnId` (#49). */
 	async #openPage(turnId: string, url: string): Promise<string> {
 		try {
-			const [membership] = await drizzle(this.env.DB)
-				.select({ workspaceId: workspaceBot.workspaceId })
-				.from(workspaceBot)
-				.where(eq(workspaceBot.botId, this.#botId));
-			if (!membership) return NOT_OPENED["not-a-member"];
-			const workspace = this.env.WORKSPACE.getByName(membership.workspaceId);
+			const workspace = await this.#workspace();
+			if (!workspace) return NOT_OPENED["not-a-member"];
 			return describeOpened(await workspace.openPage(this.#botId, turnId, url));
 		} catch (error) {
 			return `The page could not be opened: ${error instanceof Error ? error.message : String(error)}`;

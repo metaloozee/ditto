@@ -10,6 +10,7 @@ import {
 	FACT_LENGTH,
 	FACT_LIMIT,
 	type FactChange,
+	type FactEdit,
 	type FactSource,
 	type FactVersion,
 } from "./bot-rpc.ts";
@@ -44,9 +45,12 @@ export function refusedText(text: string): string | undefined {
 
 export class CoreMemory {
 	readonly #sql: SqlStorage;
+	/** Who the facts kept here are for. */
+	readonly #scope: Fact["scope"];
 
-	constructor(sql: SqlStorage) {
+	constructor(sql: SqlStorage, scope: Fact["scope"] = "bot") {
 		this.#sql = sql;
+		this.#scope = scope;
 		sql.exec(
 			`CREATE TABLE IF NOT EXISTS ditto_facts (
 				id TEXT PRIMARY KEY,
@@ -179,6 +183,44 @@ export class CoreMemory {
 		);
 		this.#sql.exec("DELETE FROM ditto_fact_last_change");
 		return true;
+	}
+
+	/**
+	 * Keeps `text`, first given as `source` elsewhere, as a new fact for this memory's scope.
+	 * Answers why not when it is empty or too long, or the memory is full.
+	 */
+	keep(text: string, source: FactSource): { saved: string } | { refused: string } {
+		const refused = refusedText(text);
+		if (refused) return { refused };
+		if (this.#count() >= FACT_LIMIT) {
+			return { refused: `Memory already holds ${FACT_LIMIT} facts, the most it keeps.` };
+		}
+		const id = crypto.randomUUID();
+		this.#sql.exec(
+			`INSERT INTO ditto_facts (id, scope, source_kind, source_turn, source_at)
+			VALUES (?, ?, ?, ?, ?)`,
+			id,
+			this.#scope,
+			source.kind,
+			source.turnId,
+			source.at,
+		);
+		this.#addVersion(id, 0, text.trim(), "saved");
+		return { saved: id };
+	}
+
+	/** The owner's change `edit` to fact `id`. Undefined: no such fact in use, or no such version. */
+	apply(id: string, edit: FactEdit): FactChange | undefined {
+		if ("edit" in edit) return this.edit(id, edit.edit);
+		if ("restore" in edit) return this.restore(id, edit.restore);
+		return this.forget(id);
+	}
+
+	/** Drops fact `id` with every version, as when it moves to another memory. */
+	remove(id: string): void {
+		if (this.#lastChange()?.fact_id === id) this.#sql.exec("DELETE FROM ditto_fact_last_change");
+		this.#sql.exec("DELETE FROM ditto_fact_versions WHERE fact_id = ?", id);
+		this.#sql.exec("DELETE FROM ditto_facts WHERE id = ?", id);
 	}
 
 	/**

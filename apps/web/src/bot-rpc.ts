@@ -83,13 +83,27 @@ export interface FactVersion {
 }
 
 /**
+ * How a fact reached the shared profile: bot `by`, which the owner said it to, passed it to Ditto
+ * when the owner asked for it to apply to every bot, in turn `turnId`.
+ */
+export interface FactShare {
+	by: { id: string; name: string };
+	turnId: string;
+	at: string;
+}
+
+/**
  * Something a bot remembers, with every version it has had, oldest first: the last is what the
- * bot uses. `scope` is who it is for: `bot`, only the bot that keeps it.
+ * bot uses. `scope` is who it is for: `bot`, only the bot that keeps it; `team`, every bot of the
+ * workspace, from its shared profile.
  */
 export interface Fact {
 	id: string;
-	scope: "bot";
+	scope: "bot" | "team";
+	/** Where it was first given, in the conversation of `shared.by` when it is shared. */
 	source: FactSource;
+	/** For the shared profile: who passed it on, on the owner's word. */
+	shared?: FactShare;
 	/** Not the owner's word, so the bot doesn't use it until the owner confirms it. */
 	unverified: boolean;
 	/** Forgotten by the owner, and kept only while the owner can still undo that. */
