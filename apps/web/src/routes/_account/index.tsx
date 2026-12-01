@@ -1,9 +1,12 @@
+import { useMessageScroller } from "@shadcn/react/message-scroller";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 
 import type { History, Pending, Queued, Turn, TurnStatus } from "#/bot-rpc.ts";
+import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import { ConversationHistory, sentAt } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
+import { MemoryReceipt } from "#/components/memory-share.tsx";
 import {
 	BotSettings,
 	InterruptionCard,
@@ -18,6 +21,7 @@ import {
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { WorkspaceFailed, WorkspacePending, WorkspaceView } from "#/components/workspace.tsx";
+import { useBotMemory } from "#/hooks/use-bot-memory.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import {
@@ -149,7 +153,30 @@ function Home() {
 	const [override, setOverride] = useState(bot.override ?? undefined);
 	const { workspaceId } = workspace;
 	const botId = workspace.chiefOfStaff.id;
+	const name = workspace.chiefOfStaff.name;
 	const access = accessOf(view);
+
+	const [memoryOpen, setMemoryOpen] = useState(false);
+	const {
+		memory,
+		facts,
+		refresh: refreshMemory,
+	} = useBotMemory({
+		workspaceId,
+		botId,
+		name,
+		initial: bot.memory,
+		exchangeOf: (turnId) => exchanges.find((each) => each.id === turnId)?.key ?? turnId,
+	});
+	// The turns that saved something, which say so under their reply.
+	const saved = new Set(facts.filter((fact) => !fact.forgotten).map((fact) => fact.source.turnId));
+	// The exchange a fact came from, opened from memory: rung for a moment once it has loaded.
+	const [jump, setJump] = useState<{ key: string }>();
+	const jumped = jump && exchanges.some((each) => each.key === jump.key) ? jump : undefined;
+	const showMessage = (key: string) => {
+		setMemoryOpen(false);
+		setJump({ key });
+	};
 
 	const changeOverride = async (pair: Pair | undefined) => {
 		const before = override;
@@ -191,6 +218,18 @@ function Home() {
 		});
 	}, [earlier, loadingEarlier, workspaceId, botId]);
 
+	// An exchange opened from memory that isn't shown yet: earlier pages load until it is.
+	useEffect(() => {
+		if (!jump || jumped) return;
+		if (earlier === null) setJump(undefined);
+		else loadEarlier();
+	}, [jump, jumped, earlier, loadEarlier]);
+	useEffect(() => {
+		if (!jumped) return;
+		const timer = window.setTimeout(() => setJump(undefined), 1800);
+		return () => window.clearTimeout(timer);
+	}, [jumped]);
+
 	const following = exchanges.filter(waits).flatMap((exchange) => exchange.id ?? []);
 	const followed = following.join(",");
 	useEffect(() => {
@@ -230,6 +269,7 @@ function Home() {
 			(id) => update(key, (exchange) => ({ ...exchange, id })),
 		);
 		update(key, (exchange) => ({ ...exchange, status, live: false }));
+		refreshMemory();
 	};
 
 	const resume = async (exchange: Exchange, pair: Pair) => {
@@ -260,18 +300,29 @@ function Home() {
 			onStop={() => void stopTurn(workspaceId, botId)}
 			onOpenBotSettings={() => setSettingsOpen(true)}
 			botSettings={
-				<BotSettings
-					name={workspace.chiefOfStaff.name}
-					role="Chief of Staff"
-					face={<DittoMark still />}
-					access={access}
-					defaultPair={view.defaultPair ?? undefined}
-					override={override}
-					onOverrideChange={(pair) => void changeOverride(pair)}
-					open={settingsOpen}
-					onOpenChange={setSettingsOpen}
-				/>
+				<>
+					<BotSettings
+						name={name}
+						role="Chief of Staff"
+						face={<DittoMark still />}
+						access={access}
+						defaultPair={view.defaultPair ?? undefined}
+						override={override}
+						onOverrideChange={(pair) => void changeOverride(pair)}
+						open={settingsOpen}
+						onOpenChange={setSettingsOpen}
+					/>
+					<BotMemorySheet
+						name={name}
+						face={<DittoMark still />}
+						memory={memory}
+						onShowSource={showMessage}
+						open={memoryOpen}
+						onOpenChange={setMemoryOpen}
+					/>
+				</>
 			}
+			panelActions={<MemoryButton name={name} onClick={() => setMemoryOpen(true)} />}
 			messages={
 				<ConversationHistory
 					exchanges={exchanges
@@ -285,6 +336,10 @@ function Home() {
 							after: (
 								<ExchangeAfter
 									exchange={exchange}
+									name={name}
+									onViewMemory={
+										exchange.id && saved.has(exchange.id) ? () => setMemoryOpen(true) : undefined
+									}
 									access={access}
 									botPair={override ?? view.defaultPair ?? undefined}
 									onResume={(pair) => void resume(exchange, pair)}
@@ -299,7 +354,9 @@ function Home() {
 					hasEarlier={earlier !== null}
 					loadingEarlier={loadingEarlier}
 					onLoadEarlier={loadEarlier}
+					highlight={jumped?.key}
 				>
+					<Jumper to={jumped?.key} />
 					{exchanges
 						.filter((exchange) => exchange.status === "queued")
 						.map((exchange) => (
@@ -318,12 +375,18 @@ function Home() {
 /** What follows the owner's message in an exchange: the reply, how it ended, its interruption. */
 function ExchangeAfter({
 	exchange,
+	name,
+	onViewMemory,
 	access,
 	botPair,
 	onResume,
 	onCheck,
 }: {
 	exchange: Exchange;
+	/** The bot's name, for the receipt of what the turn saved. */
+	name: string;
+	/** Opens the bot's memory; given only when the turn saved something to it. */
+	onViewMemory?: () => void;
 	access: ModelAccess;
 	/** The pair the bot would start a turn on now: its override, else the default. */
 	botPair: Pair | undefined;
@@ -342,6 +405,9 @@ function ExchangeAfter({
 					)}
 					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
 				</ConversationBubble>
+			)}
+			{onViewMemory && exchange.status !== "running" && (
+				<MemoryReceipt name={name} onView={onViewMemory} />
 			)}
 			{exchange.interruption && exchange.pair && (
 				<InterruptionCard
@@ -375,6 +441,19 @@ function waitingOn(
 	return state === "Throttled" || state === "Unavailable" || state === "ReconnectNeeded"
 		? state
 		: stoppedBy;
+}
+
+/** Scrolls the conversation to the exchange `to`, once it is shown. */
+function Jumper({ to }: { to?: string }) {
+	const { scrollToMessage } = useMessageScroller();
+	useEffect(() => {
+		if (!to) return;
+		const frame = requestAnimationFrame(() =>
+			scrollToMessage(to, { align: "center", behavior: "smooth" }),
+		);
+		return () => cancelAnimationFrame(frame);
+	}, [to, scrollToMessage]);
+	return null;
 }
 
 function Failed() {

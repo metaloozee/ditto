@@ -31,6 +31,7 @@ import {
 	Harness,
 	hook,
 	type Page,
+	type PromptSection,
 	type ToolRegistration,
 	UserEntry,
 } from "@earendil-works/pi-durable";
@@ -94,11 +95,6 @@ export interface Computer {
 	openPage(turnId: string, url: string): Promise<string>;
 }
 
-/**
- * The tools a bot's model may call. Offered on the included model only so far: on the ChatGPT
- * plan, Pi sends their declarations as a second `developer` item, which no recorded run of the
- * plan-usage flow has carried.
- */
 const currentTime: ToolRegistration = {
 	name: "current_time",
 	description: "Returns the current date and time in UTC, as ISO 8601. Takes no arguments.",
@@ -309,6 +305,11 @@ export class Conversation {
 	#carryOn: { reply: string; api: AssistantMessage["api"] } | null = null;
 	/** The running turn's ID; null while no turn runs. */
 	#turnId: string | null = null;
+	/**
+	 * The tools a bot's model may call. Offered on the included model only so far: on the
+	 * ChatGPT plan, Pi sends their declarations as a second `developer` item, which no recorded
+	 * run of the plan-usage flow has carried.
+	 */
 	readonly #tools: { name: string; tools: ToolRegistration[] };
 	/**
 	 * What this instance has read of the conversation: up to which entry, and the newest summary
@@ -319,8 +320,14 @@ export class Conversation {
 		summary: { text: string; references: string[] } | null;
 	} | null = null;
 
-	/** `testTools` are offered beside the bot's own, on the test stage only. */
-	constructor(computer: Computer, testTools: ToolRegistration[] = []) {
+	/**
+	 * `tools` are the bot's own, offered after `current_time` and `open_page`; `sections` follow
+	 * the instructions in the system prompt, rendered before each request.
+	 */
+	constructor(
+		computer: Computer,
+		{ tools = [], sections = [] }: { tools?: ToolRegistration[]; sections?: PromptSection[] } = {},
+	) {
 		// The only desktop tool (#49): it loads a page and reports what the computer's filter refused.
 		const parameters = obj({ url: str() });
 		const openPage: ToolRegistration<typeof parameters> = {
@@ -335,10 +342,10 @@ export class Conversation {
 				return { output: [{ type: "text", text }] };
 			},
 		};
-		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage, ...testTools] };
+		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage, ...tools] };
 		this.#registry.install({
 			name: "ditto",
-			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }],
+			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }, ...sections],
 			hooks: [
 				hook(GenerationTask, {
 					beforeRequest: async ({ messages }, api, context) => {
