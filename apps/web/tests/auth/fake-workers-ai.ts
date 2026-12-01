@@ -3,6 +3,8 @@
 // each request here as `/workers-binding.ai/<path>`.
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { chatEvents, Held, type ModelReply, type Said, saidIn, stream } from "./fake-model.ts";
+
 /** The test stage's AI Gateway, as `AI_GATEWAY_ID` names it. */
 const ROUTE = "/workers-binding.ai/ai-gateway/gateways/test-gateway/workers-ai/v1/chat/completions";
 
@@ -15,6 +17,8 @@ export type WorkersAiRequest = {
 	authorization: boolean;
 	/** The tools it offered the model. */
 	tools: string[];
+	/** The conversation it carried. */
+	said: Said[];
 };
 
 /** What Workers AI answers the next request naming `model` (or any model) with. */
@@ -22,17 +26,7 @@ export type WorkersAiFault = { model?: string; status: number; body?: unknown };
 
 type ChatMessage = { role: string; content?: unknown };
 
-function chunks(delta: Record<string, unknown>, finish: string) {
-	const events = [
-		{ id: "chatcmpl-fake", choices: [{ index: 0, delta }] },
-		{
-			id: "chatcmpl-fake",
-			choices: [{ index: 0, delta: {}, finish_reason: finish }],
-			usage: { prompt_tokens: 40, completion_tokens: 6, total_tokens: 46 },
-		},
-	];
-	return `${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")}data: [DONE]\n\n`;
-}
+const USAGE = { input: 40, output: 6 };
 
 async function text(req: IncomingMessage) {
 	const parts: Buffer[] = [];
@@ -40,13 +34,24 @@ async function text(req: IncomingMessage) {
 	return Buffer.concat(parts).toString();
 }
 
+/** Unscripted, a model offered a tool calls the first one, then answers with what it returned. */
+function unscripted(messages: ChatMessage[], tools: string[]): ModelReply {
+	const toolResult = messages.find((message) => message.role === "tool");
+	if (toolResult) return { deltas: [String(toolResult.content)] };
+	if (tools[0]) return { calls: [{ name: tools[0], id: "call_fake" }] };
+	return { deltas: ["pong"] };
+}
+
 /**
- * Serves Workers AI and its controls (`/__workers-ai/`). A model offered a tool calls the
- * first one, then answers with what it returned; otherwise it answers "pong".
+ * Serves Workers AI and its controls (`/__workers-ai/`): each request gets the next scripted
+ * reply, or the unscripted one.
  */
 export function fakeWorkersAi() {
 	const requests: WorkersAiRequest[] = [];
 	const faults: WorkersAiFault[] = [];
+	const replies: ModelReply[] = [];
+	// Held replies by the account they are billed to, each finishing when released.
+	const held = new Held();
 
 	/** Answers the request if it is one of Workers AI's; false otherwise. */
 	return async function serve(
@@ -62,6 +67,14 @@ export function fakeWorkersAi() {
 		if (req.method === "POST" && url.pathname === "/__workers-ai/fail-next") {
 			faults.push(JSON.parse(await text(req)) as WorkersAiFault);
 			return json(204, null);
+		}
+		if (req.method === "POST" && url.pathname === "/__workers-ai/reply-next") {
+			replies.push(JSON.parse(await text(req)) as ModelReply);
+			return json(204, null);
+		}
+		if (req.method === "POST" && url.pathname === "/__workers-ai/release") {
+			const { account } = JSON.parse(await text(req)) as { account: string };
+			return json(held.release(account) ? 204 : 404, null);
 		}
 		if (url.pathname === "/__workers-ai/requests") return json(200, requests);
 		if (url.pathname.startsWith("/workers-binding.ai/")) {
@@ -84,6 +97,7 @@ export function fakeWorkersAi() {
 				metadata,
 				authorization: req.headers.authorization !== undefined,
 				tools,
+				said: saidIn(body.messages),
 			});
 			const fault = faults.findIndex(
 				(each) => each.model === undefined || each.model === body.model,
@@ -92,28 +106,11 @@ export function fakeWorkersAi() {
 				const [{ status, body: answer }] = faults.splice(fault, 1) as [WorkersAiFault];
 				return json(status, answer ?? { errors: [{ message: "Simulated" }] });
 			}
-			const toolResult = body.messages.find((message) => message.role === "tool");
-			const stream =
-				toolResult !== undefined
-					? chunks({ role: "assistant", content: String(toolResult.content) }, "stop")
-					: tools[0]
-						? chunks(
-								{
-									role: "assistant",
-									tool_calls: [
-										{
-											index: 0,
-											id: "call_fake",
-											type: "function",
-											function: { name: tools[0], arguments: "{}" },
-										},
-									],
-								},
-								"tool_calls",
-							)
-						: chunks({ role: "assistant", content: "pong" }, "stop");
-			res.writeHead(200, { "content-type": "text/event-stream" });
-			res.end(stream);
+			const reply = replies.shift() ?? unscripted(body.messages, tools);
+			const finish = stream(res, chatEvents(body.model, reply, USAGE));
+			const account = (metadata as { dittoAccount?: unknown } | null)?.dittoAccount;
+			if (reply.hold && typeof account === "string") held.add(account, finish);
+			else finish();
 			return true;
 		}
 		return false;
