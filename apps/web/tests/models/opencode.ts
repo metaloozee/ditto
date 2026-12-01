@@ -80,6 +80,11 @@ export async function openCodeConversations(key: string): Promise<Said[][]> {
 	return (await requests()).filter((request) => request.key === key).map(({ said }) => said);
 }
 
+/** The tools each request naming `key` offered the model, in order. */
+export async function openCodeTools(key: string): Promise<string[][]> {
+	return (await requests()).filter((request) => request.key === key).map(({ tools }) => tools);
+}
+
 /** Makes every request naming `key` answer `fault`, until `clearOpenCodeFault`. */
 async function faultOpenCode(key: string, fault: OpenCodeFault): Promise<void> {
 	const response = await control("fault", {
