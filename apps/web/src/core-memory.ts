@@ -3,7 +3,7 @@
 // use goes to the model with each request, so the memory is bounded.
 
 import { defineTool, type PromptSection, type ToolRegistration } from "@earendil-works/pi-durable";
-import { obj, str } from "@earendil-works/pi-schema";
+import { obj, opt, str } from "@earendil-works/pi-schema";
 
 import {
 	type Fact,
@@ -188,6 +188,33 @@ export class CoreMemory {
 		return { saved: id };
 	}
 
+	/**
+	 * Gives the fact in use that reads `replaces` the owner's corrected words `text`, as its newest
+	 * version: its earlier words stay among its versions. Answers why not when no fact the bot uses
+	 * reads that, or `source` is not the owner's message.
+	 */
+	correct(
+		replaces: string,
+		text: string,
+		source: FactSource,
+	): { corrected: string } | { refused: string } {
+		const refused = refusedText(text);
+		if (refused) return { refused };
+		if (source.kind !== "message") {
+			return { refused: "Only the owner's own words can change what you remember." };
+		}
+		const wording = replaces.trim().toLowerCase();
+		const fact = this.facts().find(
+			(each) =>
+				!each.forgotten && !each.unverified && each.versions.at(-1)?.text.toLowerCase() === wording,
+		);
+		if (!fact) return { refused: `You remember nothing that reads "${replaces.trim()}".` };
+		// An owner's change from before would take this correction with it if undone.
+		this.#sql.exec("DELETE FROM ditto_fact_last_change WHERE fact_id = ?", fact.id);
+		this.#addVersion(fact.id, fact.versions.length, text.trim(), "saved", source.at);
+		return { corrected: fact.id };
+	}
+
 	/** Takes unverified fact `id` as true, the owner's word. Undefined: no such fact to confirm. */
 	confirm(id: string): FactChange | undefined {
 		const fact = this.#inUse(id);
@@ -352,13 +379,15 @@ export function rememberTool(
 ): ToolRegistration {
 	return defineTool({
 		name: "remember",
-		description: `Keeps one thing the owner asked you to remember, such as a preference or a deadline, in your own memory: only you use it, from the next message on. Write it as one short sentence that stands on its own, at most ${FACT_LENGTH} characters.`,
-		parameters: obj({ text: str() }),
+		description: `Keeps one thing the owner asked you to remember, such as a preference or a deadline, in your own memory: only you use it, from the next message on. Write it as one short sentence that stands on its own, at most ${FACT_LENGTH} characters. When the owner corrects something you remember, put its words as you remember them in \`replaces\`: the correction takes their place.`,
+		parameters: obj({ text: str(), replaces: opt(str()) }),
 		execute: async (args) => {
 			const from = source();
-			const saved = from
-				? memory().save(args.text, from)
-				: { refused: "Nothing can be saved outside the owner's turn." };
+			const saved = !from
+				? { refused: "Nothing can be saved outside the owner's turn." }
+				: args.replaces === undefined
+					? memory().save(args.text, from)
+					: memory().correct(args.replaces, args.text, from);
 			return "refused" in saved
 				? { output: [{ type: "text", text: saved.refused }], isError: true }
 				: { output: [{ type: "text", text: "Saved." }] };
