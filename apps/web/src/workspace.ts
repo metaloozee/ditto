@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 
 import { workspaceBot } from "./db/workspace-schema.ts";
 import type { AuthEnv } from "./lib/auth.ts";
+import { exactHost } from "./lib/hosts.ts";
 import { testStageOnly } from "./lib/test-stage.ts";
 import type {
 	ChiefOfStaff,
@@ -27,8 +28,6 @@ const IDLE_SECONDS = 5 * 60;
 const MAX_HOSTS = 200;
 const ISOLATION_ATTEMPTS = 3;
 const ISOLATION_RETRY_MS = 1_000;
-const HOST =
-	/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 
 /**
  * The shared computer's instance as the Workspace object drives it. Everything the object does
@@ -139,12 +138,6 @@ class SyntheticInstance implements Instance {
 		if (path !== "/isolation" || this.report === null) return new Response(null, { status: 404 });
 		return new Response(this.report.body, { status: this.report.status });
 	}
-}
-
-/** `value` as a normalized exact host name, or null if it isn't one. */
-function exactHost(value: unknown): string | null {
-	const name = typeof value === "string" ? value.trim().toLowerCase() : "";
-	return HOST.test(name) ? name : null;
 }
 
 /** The approved hosts from a request body, normalized, or why they were refused. */
