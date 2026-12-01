@@ -5,7 +5,8 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Fact, FactChange, History } from "../../src/bot-rpc.ts";
-import { addSpecialist, botPath, evictBot, owner, post, streamedReply } from "./owner.ts";
+import { open } from "../auth/visitor.ts";
+import { addSpecialist, botPath, evictBot, messages, owner, post, streamedReply } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
 
 const UNDER_150 = "The owner wants updates under 150 words.";
@@ -271,5 +272,37 @@ describe("a bot's private memory", () => {
 		).toBe(404);
 		expect((await other.context.request.delete(`${path}/${fact?.id}`)).status()).toBe(404);
 		expect((await memory(context, workspaceId, writer))[0]?.versions).toHaveLength(1);
+	});
+
+	it("shows the owner what Ditto saved, and lets them edit and undo it", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		await useIncluded(context);
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "remember", arguments: { text: UNDER_150 } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
+
+		await open(page, "/");
+		await page.getByRole("textbox", { name: "Message Ditto" }).fill("Keep updates short.");
+		await page.getByRole("button", { name: "Send" }).click();
+		await messages(page).getByText("Saved to Ditto’s memory").waitFor();
+
+		await messages(page).getByRole("button", { name: "View" }).click();
+		const sheet = page.getByRole("dialog", { name: "Ditto’s memory" });
+		await sheet.getByText(UNDER_150).waitFor();
+		await sheet.getByRole("button", { name: "Memory actions" }).click();
+		await page.getByRole("menuitem", { name: "Edit" }).click();
+		await sheet.getByRole("textbox", { name: "What it remembers" }).fill(UNDER_100);
+		await sheet.getByRole("button", { name: "Save" }).click();
+		await sheet.getByText("Saved · Ditto uses this from your next message").waitFor();
+		await expect
+			.poll(async () => (await memory(context, workspaceId, botId))[0]?.versions.at(-1)?.text)
+			.toBe(UNDER_100);
+
+		await sheet.getByRole("button", { name: "Undo" }).click();
+		await sheet.getByText(UNDER_150).waitFor();
+		await expect
+			.poll(async () => (await memory(context, workspaceId, botId))[0]?.versions.at(-1)?.text)
+			.toBe(UNDER_150);
 	});
 });
