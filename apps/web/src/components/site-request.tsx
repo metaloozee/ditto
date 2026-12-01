@@ -19,66 +19,12 @@ import {
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 
+/** A site set as the card shows it. The server defines the sets (`lib/site-sets.ts`). */
 export interface SiteSet {
 	id: string;
 	name: string;
 	hosts: string[];
 }
-
-export const SITE_SETS: SiteSet[] = [
-	{
-		id: "reading",
-		name: "Reading & news",
-		hosts: [
-			"news.ycombinator.com",
-			"www.reddit.com",
-			"old.reddit.com",
-			"www.bbc.co.uk",
-			"www.theguardian.com",
-			"www.nytimes.com",
-			"www.ft.com",
-			"arstechnica.com",
-			"www.theverge.com",
-			"techcrunch.com",
-			"en.wikipedia.org",
-			"upload.wikimedia.org",
-			"medium.com",
-			"substack.com",
-		],
-	},
-	{
-		id: "google",
-		name: "Google Workspace",
-		hosts: [
-			"accounts.google.com",
-			"mail.google.com",
-			"calendar.google.com",
-			"docs.google.com",
-			"drive.google.com",
-			"ssl.gstatic.com",
-			"www.gstatic.com",
-			"fonts.gstatic.com",
-			"lh3.googleusercontent.com",
-		],
-	},
-	{
-		id: "dev",
-		name: "Developer docs",
-		hosts: [
-			"github.com",
-			"api.github.com",
-			"raw.githubusercontent.com",
-			"developer.mozilla.org",
-			"developers.cloudflare.com",
-			"docs.python.org",
-			"nodejs.org",
-			"www.npmjs.com",
-			"stackoverflow.com",
-			"pypi.org",
-			"docs.rs",
-		],
-	},
-];
 
 /** What a few everyday names mean as hosts. The real parse is the bot's; the owner confirms it. */
 const KNOWN_NAMES: Record<string, { hosts: string[]; note?: string }> = {
@@ -143,11 +89,13 @@ type Decision =
 export function SiteRequest({
 	host,
 	task,
+	sets,
 	initialChoice,
 	initialDecision,
 }: {
 	host: string;
 	task: string;
+	sets: SiteSet[];
 	initialChoice?: Choice;
 	initialDecision?: Decision;
 }) {
@@ -165,6 +113,7 @@ export function SiteRequest({
 			<ChoiceStep
 				choice={choice}
 				host={host}
+				sets={sets}
 				narrow={narrow}
 				inDrawer={inDrawer}
 				onBack={back}
@@ -351,6 +300,7 @@ const CHOICE_TITLES: Record<Choice, string> = {
 function ChoiceStep({
 	choice,
 	host,
+	sets,
 	narrow,
 	inDrawer,
 	onBack,
@@ -358,6 +308,7 @@ function ChoiceStep({
 }: {
 	choice: Choice;
 	host: string;
+	sets: SiteSet[];
 	narrow: boolean;
 	inDrawer: boolean;
 	onBack: () => void;
@@ -369,7 +320,7 @@ function ChoiceStep({
 		<h3 className="text-sm font-semibold">{CHOICE_TITLES[choice]}</h3>
 	);
 	const props = { host, narrow, inDrawer, title, onBack, onDecide };
-	if (choice === "set") return <SetChoice {...props} />;
+	if (choice === "set") return <SetChoice {...props} sets={sets} />;
 	if (choice === "list") return <ListChoice {...props} />;
 	return <AllChoice {...props} />;
 }
@@ -412,10 +363,10 @@ function ChoiceStepFrame({
 	);
 }
 
-function SetChoice({ onDecide, ...frame }: ChoiceProps) {
+function SetChoice({ onDecide, sets, ...frame }: ChoiceProps & { sets: SiteSet[] }) {
 	const { host } = frame;
 	const [picked, setPicked] = useState<SiteSet | null>(
-		SITE_SETS.find((set) => set.hosts.includes(host)) ?? null,
+		sets.find((set) => set.hosts.includes(host)) ?? null,
 	);
 	const [viewing, setViewing] = useState<string | null>(null);
 	const total = picked ? picked.hosts.length + (picked.hosts.includes(host) ? 0 : 1) : 0;
@@ -430,7 +381,7 @@ function SetChoice({ onDecide, ...frame }: ChoiceProps) {
 		>
 			<fieldset className="-mx-2 flex flex-col gap-1">
 				<legend className="sr-only">Sets</legend>
-				{SITE_SETS.map((set) => (
+				{sets.map((set) => (
 					<div key={set.id} className="flex flex-col rounded-lg has-checked:bg-muted">
 						<div className="flex items-center gap-3 px-2 py-2">
 							<label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
