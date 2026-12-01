@@ -10,6 +10,8 @@ const RESUME = /^\/turns\/([a-z0-9-]+)\/resume$/;
 
 /** The most an owner's message may hold, so one request can't fill the turn record. */
 const MESSAGE_LIMIT = 32_000;
+/** The most of a page's own name for a message the bot repeats back to open pages. */
+const KEY_LIMIT = 64;
 
 const REFUSED = {
 	"no-model": { status: 409, error: "Connect a model in Settings first" },
@@ -33,7 +35,8 @@ export async function memberBot(admitted: Admitted, botId: string) {
 }
 
 /**
- * Answers `/bots/<botId>/…` under an admitted workspace: a turn (`POST /turns`, an SSE stream)
+ * Answers `/bots/<botId>/…` under an admitted workspace: the conversation socket (an upgrade
+ * on `/socket`), a turn (`POST /turns`, an SSE stream)
  * or a queued message (202), what still waits (`GET /turns`), a page of the conversation
  * (`GET /history`), Resume on a new pair
  * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`) and the bot's own pair (`GET` and
@@ -59,9 +62,15 @@ export async function botRoute(
 		if (typeof message !== "string" || !message.trim() || message.length > MESSAGE_LIMIT) {
 			return Response.json({ error: "Malformed request" }, { status: 400 });
 		}
+		// What the sending page calls the message until it has an ID.
+		const key =
+			typeof sent === "object" && sent !== null && "key" in sent && typeof sent.key === "string"
+				? sent.key.slice(0, KEY_LIMIT)
+				: undefined;
 		const started: Awaited<ReturnType<BotRpc["send"]>> = await bot.send(
 			admitted.accountId,
 			message.trim(),
+			key,
 		);
 		if ("refused" in started) {
 			const { status, error } = REFUSED[started.refused];
@@ -72,6 +81,13 @@ export async function botRoute(
 		return new Response(started.stream, {
 			headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
 		});
+	}
+	if (path === "/socket" && method === "GET") {
+		if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+			return Response.json({ error: "Expected a WebSocket upgrade" }, { status: 426 });
+		}
+		// Only what the bot reads, the turns the page follows (`?ids=`): the session stays here.
+		return bot.fetch(new Request(request.url, { headers: { upgrade: "websocket" } }));
 	}
 	if (path === "/turns" && method === "GET") {
 		// `?ids=a,b`: the turns this page shows, besides the unfinished turn and the queue.

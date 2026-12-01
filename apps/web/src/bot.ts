@@ -3,6 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 
 import type {
 	BotRpc,
+	ConversationEvent,
 	History,
 	LoggedMessage,
 	Pending,
@@ -32,6 +33,12 @@ const PENDING_LIMIT = 100;
 /** How many of the owner's messages one page of history holds. */
 const HISTORY_PAGE = 20;
 
+/** The tag on every page's conversation socket. */
+const SOCKET = "conversation";
+
+/** How often a joining page's first frame is read again while the conversation changes. */
+const SYNC_TRIES = 5;
+
 /** The owner's message that turn `id` answers, as Ditto's log keeps it. */
 const asked = (id: string, text: string, at: string): LoggedMessage => ({
 	id,
@@ -59,6 +66,9 @@ const answered = (turn: Turn): LoggedMessage => ({
  * far, and messages sent meanwhile wait in `queue`. Once Credentials sees the connection answer
  * again, `recover` resumes that turn on its own pair and then runs the queue in order. Only the
  * owner's Resume (`resumeOn`) moves it to another pair first.
+ *
+ * Each open page holds a conversation socket. It is sent where things stand when it joins,
+ * then every turn, reply piece and queued message as it happens, whoever sent it.
  */
 export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #conversation = new Conversation();
@@ -72,14 +82,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#recoverAfter: string | null = null;
 	/** The turn an owner's Resume is moving to a new pair, while it runs there. */
 	#resuming: string | null = null;
+	/** Counts what the open pages were sent, so a page joining can tell it read a moving target. */
+	#changes = 0;
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
 		super(ctx, env);
 		this.#log = new MessageLog(ctx.storage.sql);
 		// The turn running now, by ID: one a new instance finds here was cut off.
 		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ditto_live_turns (turn_id TEXT PRIMARY KEY)");
+		const ours = (socket: WebSocket) => ctx.getTags(socket).includes(SOCKET);
 		// Pi's wake: a turn an eviction cut off is settled once the object runs again.
-		Lifecycle.install(this).use(this.#conversation.harness);
+		Lifecycle.install(this)
+			.use(this.#conversation.harness)
+			// The gateway admits a page's socket; the page only listens on it.
+			.use({
+				onWebSocketUpgrade: ({ request }) => this.#join(request),
+				onWebSocketMessage: ours,
+				onWebSocketClose: ours,
+				onWebSocketError: ours,
+			});
 	}
 
 	onRequest(): Response {
@@ -89,6 +110,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async send(
 		accountId: string,
 		message: string,
+		key?: string,
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	> {
@@ -106,7 +128,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (running) this.#running = null;
 			// No model could ever run it, so it is refused even behind waiting work.
 			if ("refused" in grant && grant.refused === "no-model") return { refused: "no-model" };
-			return this.#enqueue(accountId, message);
+			return this.#enqueue(accountId, message, key);
 		}
 		const turn: Turn = {
 			id: running.id,
@@ -116,7 +138,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			status: "running",
 			startedAt: new Date().toISOString(),
 		};
-		await this.#begin(turn);
+		await this.#begin(turn, {}, key);
 		this.#log.append(asked(turn.id, message, turn.startedAt));
 
 		const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -278,6 +300,41 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
+	 * Accepts a page's conversation socket and sends it where things stand: the newest page, the
+	 * turns named by `?ids=`, the unfinished turn and the queue. Read again while anything
+	 * changed during the read, then accepted at once, so the page misses no change.
+	 */
+	async #join(request: Request): Promise<Response> {
+		const ids = new URL(request.url).searchParams.get("ids")?.split(",").filter(Boolean) ?? [];
+		let tries = 0;
+		let seen: number;
+		let synced: ConversationEvent;
+		do {
+			seen = this.#changes;
+			const [page, pending] = await Promise.all([this.history(null), this.pending(ids)]);
+			const more = pending.turns.filter((turn) => !page.turns.some((each) => each.id === turn.id));
+			synced = { type: "sync", ...pending, turns: [...page.turns, ...more] };
+		} while (seen !== this.#changes && ++tries < SYNC_TRIES);
+		const { 0: client, 1: server } = new WebSocketPair();
+		this.ctx.acceptWebSocket(server, [SOCKET]);
+		server.send(JSON.stringify(synced));
+		return new Response(null, { status: 101, webSocket: client });
+	}
+
+	/** Sends `event` to every open page. */
+	#broadcast(event: ConversationEvent): void {
+		this.#changes += 1;
+		const frame = JSON.stringify(event);
+		for (const socket of this.ctx.getWebSockets(SOCKET)) {
+			try {
+				socket.send(frame);
+			} catch {
+				// Closing: its page rejoins and is sent where things stand.
+			}
+		}
+	}
+
+	/**
 	 * Carries an earlier version's records forward and settles the turn an eviction cut off, once
 	 * per instance before it runs any turn, again after a failure.
 	 */
@@ -291,13 +348,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#opened;
 	}
 
-	/** Stores `turn` as running, with `also`, and notes it as the live turn in the same write. */
-	async #begin(turn: Turn, also: Record<string, unknown> = {}): Promise<void> {
+	/**
+	 * Stores `turn` as running, with `also`, and notes it as the live turn in the same write.
+	 * Open pages see it start, the sender's under `key`.
+	 */
+	async #begin(turn: Turn, also: Record<string, unknown> = {}, key?: string): Promise<void> {
 		this.ctx.storage.sql.exec(
 			"INSERT OR IGNORE INTO ditto_live_turns (turn_id) VALUES (?)",
 			turn.id,
 		);
 		await this.ctx.storage.put({ [`turn:${turn.id}`]: turn, ...also });
+		this.#broadcast({ type: "turn", turn, key });
 	}
 
 	/**
@@ -314,10 +375,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		for (const { turn_id: id } of live) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
 			if (turn?.status === "running" && id === unfinished) {
-				await this.ctx.storage.put(`turn:${id}`, { ...turn, status: "interrupted" });
+				const waiting: Turn = { ...turn, status: "interrupted" };
+				await this.ctx.storage.put(`turn:${id}`, waiting);
+				this.#broadcast({ type: "turn", turn: waiting });
 			} else if (turn?.status === "running") {
 				const ended: Turn = { ...turn, status: "failed", endedAt: new Date().toISOString() };
 				await this.ctx.storage.put(`turn:${id}`, ended);
+				this.#broadcast({ type: "turn", turn: ended });
 				if (ended.reply) this.#log.append(answered(ended));
 				// Only what the model sees next is at stake, so it never holds the bot shut.
 				await this.#conversation.keepCutOff(id, ended.reply).catch((error: unknown) => {
@@ -390,11 +454,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * Queues `message` behind the waiting work, then tries to recover: that registers the bot
 	 * with Credentials while the connection still has a fault, and runs the work once it has none.
 	 */
-	async #enqueue(accountId: string, message: string): Promise<{ queued: string }> {
+	async #enqueue(accountId: string, message: string, key?: string): Promise<{ queued: string }> {
 		const queued: Queued = { id: crypto.randomUUID(), message, queuedAt: new Date().toISOString() };
 		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 		await this.ctx.storage.put("queue", [...queue, queued]);
 		this.#log.append(asked(queued.id, message, queued.queuedAt));
+		this.#broadcast({ type: "queued", queued, key });
 		void this.recover(accountId);
 		return { queued: queued.id };
 	}
@@ -567,9 +632,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				{ ...transport, fetch: observed },
 				signal,
 				(text) => {
+					const at = turn.reply.length;
 					turn.reply += text;
 					void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
 					emit({ type: "delta", text });
+					this.#broadcast({ type: "delta", turnId: turn.id, at, text });
 				},
 			);
 			const failed = outcome.ended === "failed" ? outcome.error : null;
@@ -600,6 +667,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (turn.reply) this.#log.append(answered(turn));
 		}
 		emit({ type: "end", status });
+		this.#broadcast({ type: "turn", turn });
 		return status;
 	}
 }
