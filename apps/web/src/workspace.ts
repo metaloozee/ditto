@@ -8,12 +8,15 @@ import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { testStageOnly } from "./lib/test-stage.ts";
 import type {
+	BlockedKind,
+	BlockedSite,
 	ChiefOfStaff,
 	ComputerPolicy,
 	ComputerStatus,
 	IsolationCheck,
 	IsolationReport,
 	Member,
+	OpenedPage,
 	OpenFaults,
 	OpenedWorkspace,
 	PrivateSessions,
@@ -48,6 +51,56 @@ export interface Instance {
 	control(path: string, init?: RequestInit): Promise<Response>;
 	/** Sends the running instance's filter a new policy; it answers with what it now enforces. */
 	policy(policy: ComputerPolicy): Promise<Response>;
+	/**
+	 * The running instance's filter's refusals after cursor `after` of its start `started`, as
+	 * `Refusals`; from its first when `started` names another start. Doesn't count as use.
+	 */
+	blocked(started: string | null, after: number): Promise<Response>;
+}
+
+/** One host the filter refused, as it reports it: numbered within its start, latest first seen. */
+interface Refusal {
+	seq: number;
+	host: string;
+	kind: BlockedKind;
+	at: string;
+}
+
+interface Refusals {
+	started: string;
+	blocked: Refusal[];
+}
+
+/** How far the object has read the filter's refusals: up to `seq` of start `started`. */
+interface RefusalCursor {
+	started: string;
+	seq: number;
+}
+
+const isKind = (kind: unknown): kind is BlockedKind =>
+	kind === "navigation" || kind === "subresource";
+
+/** The filter's report of its refusals, or null when the answer isn't one. */
+function readRefusals(answer: unknown): Refusals | null {
+	if (typeof answer !== "object" || answer === null) return null;
+	const { started, blocked } = answer as Record<string, unknown>;
+	if (typeof started !== "string" || !Array.isArray(blocked)) return null;
+	const refusals: Refusal[] = [];
+	for (const each of blocked) {
+		if (typeof each !== "object" || each === null) return null;
+		const { seq, host, kind, at } = each as Record<string, unknown>;
+		if (typeof seq !== "number" || typeof host !== "string" || !isKind(kind)) return null;
+		if (typeof at !== "string") return null;
+		refusals.push({ seq, host, kind, at });
+	}
+	return { started, blocked: refusals };
+}
+
+/** The exact host of an http or https URL, or null. */
+function pageHost(url: string): string | null {
+	if (!URL.canParse(url)) return null;
+	const { protocol, hostname } = new URL(url);
+	return protocol === "https:" || protocol === "http:" ? exactHost(hostname) : null;
 }
 
 /** The approved sites as the owner set them, which a policy carries to the filter. */
@@ -141,25 +194,55 @@ export class PrivateSessionsUnavailable extends Error {
  * Test stage only: an instance with no container, whose control port answers `/isolation` with
  * `report` (404 when null), so tests choose isolation states local Docker cannot produce. A new
  * policy rewrites the report's sites, as the filter would, unless `ignoresPolicy`, and answers
- * with the report. Its first `unreachable` asks, on either port, fail as a dropped connection would.
+ * with the report. Its filter refuses `blocks` on every page load, as the real one numbers its
+ * refusals from one at each start. Its first `unreachable` asks, on either port, fail as a
+ * dropped connection would.
  */
 class SyntheticInstance implements Instance {
 	running = false;
+	#started = crypto.randomUUID();
+	#refusals: Refusal[] = [];
 	constructor(
 		public report: IsolationReport,
 		public unreachable = 0,
 		public ignoresPolicy = false,
+		public blocks: Pick<Refusal, "host" | "kind">[] = [],
 	) {}
 	async start(): Promise<void> {
 		this.running = true;
+		this.#started = crypto.randomUUID();
+		this.#refusals = [];
 	}
 	async destroy(): Promise<void> {
 		this.running = false;
 	}
 	async control(path: string): Promise<Response> {
 		this.#reach();
+		const reached = /^\/reach\?host=(.+)$/.exec(path)?.[1];
+		if (reached !== undefined) {
+			const at = new Date().toISOString();
+			for (const block of this.blocks) {
+				this.#refusals.push({ ...block, seq: this.#refusals.length + 1, at });
+			}
+			const refused = this.blocks.some(
+				(block) => block.host === reached && block.kind === "navigation",
+			);
+			return Response.json({
+				host: reached,
+				status: refused ? 403 : 200,
+				decision: refused ? "deny" : "allow",
+			});
+		}
 		if (path !== "/isolation" || this.report === null) return new Response(null, { status: 404 });
 		return new Response(this.report.body, { status: this.report.status });
+	}
+	async blocked(started: string | null, after: number): Promise<Response> {
+		this.#reach();
+		const from = started === this.#started ? after : 0;
+		return Response.json({
+			started: this.#started,
+			blocked: this.#refusals.filter((refusal) => refusal.seq > from),
+		});
 	}
 	async policy({ hosts, everySite }: ComputerPolicy): Promise<Response> {
 		this.#reach();
@@ -220,6 +303,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#sending: Promise<void> = Promise.resolve();
 	/** Counts ended instances, so an answer that outlives its instance is never recorded. */
 	#ended = 0;
+	/** Page loads for bots run one at a time. */
+	#browsing: Promise<unknown> = Promise.resolve();
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
@@ -259,6 +344,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 						headers: { "content-type": "application/json" },
 						body: JSON.stringify({ workspace: workspaceId, hosts, everySite }),
 					}),
+			blocked: (started, after) => {
+				const cursor = new URLSearchParams({ after: String(after) });
+				if (started) cursor.set("started", started);
+				return container()
+					.getTcpPort(POLICY_PORT)
+					.fetch(`http://instance/blocked?${cursor.toString()}`);
+			},
 		};
 	}
 
@@ -348,6 +440,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		]);
 	}
 
+	async openPage(bot: string, task: string, url: string): Promise<OpenedPage> {
+		const host = pageHost(url);
+		if (host === null) return { refused: "not-a-page" };
+		if (!(await this.members()).some((member) => member.id === bot)) {
+			return { refused: "not-a-member" };
+		}
+		// One load at a time, so each refusal belongs to the task whose load it happened in.
+		const opened = this.#browsing.then(() => this.#openPage(bot, task, host));
+		this.#browsing = opened.catch(() => {});
+		return opened;
+	}
+
 	evict(): void {
 		testStageOnly(this.env);
 		this.ctx.abort("evicted by the test stage");
@@ -418,6 +522,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				await this.#sendSites();
 				return Response.json(await this.#sites());
 			}
+			if (route === "GET /blocked-sites") {
+				const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
+				return Response.json({ sites: [...sites.values()] });
+			}
 			if (route === "GET /site-sets") return Response.json(await this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
 			if (setId && (request.method === "PUT" || request.method === "DELETE")) {
@@ -439,12 +547,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					isolation: IsolationReport;
 					unreachable?: number;
 					ignoresPolicy?: boolean;
+					blocks?: Pick<Refusal, "host" | "kind">[];
 				};
-				const { isolation, unreachable = 0, ignoresPolicy = false } = answers;
+				const { isolation, unreachable = 0, ignoresPolicy = false, blocks = [] } = answers;
 				// Only its answers change, so a running synthetic instance keeps running.
 				if (this.#synthetic) {
-					Object.assign(this.#synthetic, { report: isolation, unreachable, ignoresPolicy });
-				} else this.#synthetic = new SyntheticInstance(isolation, unreachable, ignoresPolicy);
+					Object.assign(this.#synthetic, { report: isolation, unreachable, ignoresPolicy, blocks });
+				} else {
+					this.#synthetic = new SyntheticInstance(isolation, unreachable, ignoresPolicy, blocks);
+				}
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/private-session") {
@@ -647,6 +758,77 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (attempt < ISOLATION_ATTEMPTS) await scheduler.wait(ISOLATION_RETRY_MS);
 		}
 		return checkIsolation(policy, null);
+	}
+
+	/**
+	 * Loads `host` on the running computer as a page, through the same path as the owner's reach,
+	 * and records what the filter refused meanwhile against `task`. What it refused before the
+	 * load, Chromium's own traffic included, belongs to no task and is skipped.
+	 */
+	async #openPage(bot: string, task: string, host: string): Promise<OpenedPage> {
+		// A request to a stopped container would start it.
+		if (!this.#instance.running) return { refused: "stopped" };
+		await this.#refusalsSince();
+		let status: number | undefined;
+		let error: string | undefined;
+		try {
+			// Only a host goes in; the instance loads https://<host>/ and never writes its list.
+			const response = await this.#instance.control(`/reach?host=${host}`, { method: "POST" });
+			const answer: unknown = await response.json().catch(() => null);
+			const reached = (answer ?? {}) as Record<string, unknown>;
+			if (typeof reached.status === "number") status = reached.status;
+			const why = reached.error ?? reached.requestError;
+			if (typeof why === "string") error = why;
+			else if (!response.ok) error = `The computer answered ${response.status}`;
+		} catch (failed) {
+			error = failed instanceof Error ? failed.message : String(failed);
+		}
+		const sites = await this.#keepBlocked(bot, task, await this.#refusalsSince());
+		const blocked = sites.filter((site) => site.kind === "navigation");
+		return {
+			host,
+			blocked,
+			...(status === undefined ? {} : { status }),
+			...(error ? { error } : {}),
+		};
+	}
+
+	/**
+	 * The filter's refusals since the last read, moving the cursor past them. A new instance's
+	 * filter numbers from one again, so a cursor of another start reads all of its refusals.
+	 */
+	async #refusalsSince(): Promise<Refusal[]> {
+		const cursor = await this.ctx.storage.get<RefusalCursor>("refusalCursor");
+		const response = await this.#instance.blocked(cursor?.started ?? null, cursor?.seq ?? 0);
+		const answer: unknown = await response.json().catch(() => null);
+		const refusals = readRefusals(answer);
+		if (!response.ok || refusals === null) {
+			throw new Error(`The computer's filter did not report what it refused (${response.status})`);
+		}
+		const read = cursor?.started === refusals.started ? cursor.seq : 0;
+		const seq = Math.max(read, ...refusals.blocked.map((refusal) => refusal.seq));
+		await this.ctx.storage.put<RefusalCursor>("refusalCursor", { started: refusals.started, seq });
+		return refusals.blocked;
+	}
+
+	/**
+	 * Keeps one record per refused host per task: a repeat only moves its last refusal, and makes
+	 * it a navigation if this one was. Answers the records it touched.
+	 */
+	async #keepBlocked(bot: string, task: string, refusals: Refusal[]): Promise<BlockedSite[]> {
+		const touched = new Map<string, BlockedSite>();
+		for (const { host, kind, at } of refusals) {
+			const key = `blocked:${task}:${host}`;
+			const kept = touched.get(key) ?? (await this.ctx.storage.get<BlockedSite>(key));
+			touched.set(
+				key,
+				kept
+					? { ...kept, kind: kept.kind === "navigation" ? kept.kind : kind, lastAt: at }
+					: { task, bot, host, kind, status: "pending", firstAt: at, lastAt: at },
+			);
+		}
+		for (const [key, site] of touched) await this.ctx.storage.put(key, site);
+		return [...touched.values()];
 	}
 
 	async #forgetInstance(): Promise<void> {

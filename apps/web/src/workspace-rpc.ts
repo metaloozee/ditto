@@ -96,6 +96,43 @@ export type ComputerStatus =
 			privateSessions: PrivateSessions;
 	  };
 
+/**
+ * What a refused request was, as the filter classified it: a page load, or anything else, such
+ * as a page's image or font or Chromium's own traffic.
+ */
+export type BlockedKind = "navigation" | "subresource";
+
+/**
+ * A site the filter refused during a task (a bot turn), kept once per host per task (#49). The
+ * host is the filter's own, never a name a bot or page supplied. Only a navigation interrupts
+ * the task; a subresource is recorded and the task carries on.
+ */
+export interface BlockedSite {
+	/** The bot turn the refusal happened in. */
+	task: string;
+	/** The bot whose turn it was. */
+	bot: string;
+	host: string;
+	/** A navigation once any refusal of the host in this task was a page load. */
+	kind: BlockedKind;
+	status: "pending";
+	/** When the filter first and last refused the host in this task. */
+	firstAt: string;
+	lastAt: string;
+}
+
+/** How a bot's page load on the shared computer went. */
+export type OpenedPage =
+	| { refused: "stopped" | "not-a-page" | "not-a-member" }
+	| {
+			host: string;
+			/** The page loads the filter refused on the way, each kept as a pending record. */
+			blocked: BlockedSite[];
+			/** The site's status code once the page arrived, or why it didn't. */
+			status?: number;
+			error?: string;
+	  };
+
 export interface Member {
 	id: string;
 	name: string;
@@ -110,4 +147,9 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
 	members(): Promise<Member[]>;
 	reconcileBotList(): Promise<void>;
+	/**
+	 * Loads `url`'s site on the running shared computer for member `bot`'s turn `task`, and
+	 * records each host the filter refused meanwhile against that task. Never starts the computer.
+	 */
+	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
 }
