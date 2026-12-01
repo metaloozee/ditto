@@ -38,6 +38,8 @@ async function start(name: string, ...flags: string[]) {
 		"127.0.0.1::9223",
 		"-p",
 		"127.0.0.1::8082",
+		"-p",
+		"127.0.0.1::8083",
 		...flags,
 		image,
 	);
@@ -57,8 +59,13 @@ async function start(name: string, ...flags: string[]) {
 		control,
 		devtools: `http://127.0.0.1:${await port(9223)}`,
 		gate: `http://127.0.0.1:${await port(8082)}`,
+		policy: `http://127.0.0.1:${await port(8083)}`,
 	};
 }
+
+/** Sends the filter a policy on its own port, as the Workspace object does. */
+const push = (policy: string, body: unknown) =>
+	fetch(`${policy}/policy`, { method: "PUT", body: JSON.stringify(body) });
 
 type Sample = {
 	at: number;
@@ -94,10 +101,11 @@ beforeAll(async () => {
 describe("as Cloudflare starts it: no extra capabilities", () => {
 	let tab: Tab;
 	let control: string;
+	let policy: string;
 
 	beforeAll(async () => {
 		const started = await start(`ditto-containers-test-${checkout}`);
-		control = started.control;
+		({ control, policy } = started);
 		tab = await Tab.open(started.devtools);
 	}, 120_000);
 
@@ -175,18 +183,141 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 		// Without NET_ADMIN nothing can keep a bot's process off 127.0.0.1:9222.
 		expect(await json(`${control}/devtools-reach`)).toMatchObject({ chrome: "reachable" });
 	});
+
+	describe("given a new policy on its policy port (#48)", () => {
+		const baked = ["echo.websocket.in", "echo.websocket.org", "example.com"];
+
+		afterAll(async () => {
+			await push(policy, { workspace, hosts: baked, everySite: false });
+		});
+
+		/**
+		 * Loads `url` and reports whether the page arrived and what the filter decided for its host
+		 * meanwhile. A refused host may fail at CONNECT or, inside a tunnel Chrome reuses, get the
+		 * filter's 403 page; either way the page doesn't load and the filter logs a deny.
+		 */
+		async function attempt(url: string) {
+			const host = new URL(url).hostname;
+			const before = (await decisions(control)).length;
+			// A fresh query each time, so Chrome can't answer from its cache.
+			const loaded = await tab.goto(`${url}?attempt=${Date.now()}`).then(
+				async () => (await tab.evaluate<string>("document.title")) === "Example Domain",
+				() => false,
+			);
+			const deadline = Date.now() + 3_000;
+			let decided: string[] = [];
+			while (decided.length === 0 && Date.now() < deadline) {
+				decided = (await decisions(control))
+					.slice(before)
+					.filter((decision) => decision.host === host)
+					.map((decision) => decision.decision);
+				if (decided.length === 0) await new Promise((resolve) => setTimeout(resolve, 200));
+			}
+			return { loaded, decided: [...new Set(decided)] };
+		}
+
+		it("allows an added site and denies a removed one at once, and says what it enforces", async () => {
+			const added = await push(policy, {
+				workspace,
+				hosts: [...baked, "example.org"],
+				everySite: false,
+			});
+			expect(added.status).toBe(200);
+			expect(await added.json()).toMatchObject({
+				workspace,
+				isolation: "none",
+				hosts: [...baked, "example.org"],
+				everySite: false,
+			});
+			await expect(attempt("https://example.org/")).resolves.toEqual({
+				loaded: true,
+				decided: ["allow"],
+			});
+			expect(await json(`${control}/isolation`)).toMatchObject({
+				hosts: [...baked, "example.org"],
+				everySite: false,
+			});
+
+			const removed = await push(policy, { workspace, hosts: baked, everySite: false });
+			expect(await removed.json()).toMatchObject({ hosts: baked, everySite: false });
+			await tab.goto("about:blank");
+			await expect(attempt("https://example.org/")).resolves.toEqual({
+				loaded: false,
+				decided: ["deny"],
+			});
+		}, 60_000);
+
+		it("closes a WebSocket that is already open to a site it removes", async () => {
+			await tab.goto("https://example.com/");
+			await tab.evaluate(`new Promise((resolve, reject) => {
+				window.socket = new WebSocket("wss://echo.websocket.org/");
+				window.socket.onopen = () => resolve(true);
+				window.socket.onerror = () => reject(new Error("The socket did not open"));
+			})`);
+
+			const removed = await push(policy, {
+				workspace,
+				hosts: baked.filter((host) => host !== "echo.websocket.org"),
+				everySite: false,
+			});
+			expect(await removed.json()).toMatchObject({ closed: expect.any(Number) });
+			expect(
+				await tab.evaluate<number>(`new Promise((resolve) => {
+					if (window.socket.readyState === WebSocket.CLOSED) resolve(WebSocket.CLOSED);
+					window.socket.onclose = () => resolve(WebSocket.CLOSED);
+					setTimeout(() => resolve(window.socket.readyState), 5000);
+				})`),
+			).toBe(3);
+			// The page's own approved tunnel is left alone.
+			expect(await tab.evaluate<string>("document.title")).toBe("Example Domain");
+		}, 60_000);
+
+		it("allows every site, and denies again once a list comes back", async () => {
+			const all = await push(policy, { workspace, hosts: baked, everySite: true });
+			expect(await all.json()).toMatchObject({ hosts: baked, everySite: true });
+			await expect(attempt("https://example.net/")).resolves.toEqual({
+				loaded: true,
+				decided: ["allow"],
+			});
+			expect(await json(`${control}/isolation`)).toMatchObject({ hosts: baked, everySite: true });
+
+			await push(policy, { workspace, hosts: baked, everySite: false });
+			await tab.goto("about:blank");
+			await expect(attempt("https://example.net/")).resolves.toEqual({
+				loaded: false,
+				decided: ["deny"],
+			});
+		}, 60_000);
+
+		it("refuses a policy for another workspace, or one it cannot read exactly", async () => {
+			const refused = [
+				{ workspace: "ws-someone-else", hosts: [], everySite: false },
+				{ workspace, hosts: ["*"], everySite: false },
+				{ workspace, hosts: ["*.example.com"], everySite: false },
+				{ workspace, hosts: ["Example.com"], everySite: false },
+				{ workspace, hosts: baked },
+				"not a policy",
+			];
+			for (const body of refused) {
+				expect((await push(policy, body)).status, JSON.stringify(body)).toBe(400);
+			}
+			expect(await json(`${control}/isolation`)).toMatchObject({ hosts: baked, everySite: false });
+		});
+	});
 });
 
 describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () => {
+	const name = `ditto-containers-test-fenced-${checkout}`;
 	let control: string;
 	let devtools: string;
 	let gate: string;
+	let policy: string;
 
 	beforeAll(async () => {
 		// Cloudflare granted NET_ADMIN in #32. SYS_ADMIN is what alchemy dev grants; whether
 		// Cloudflare grants it too is what the sandbox check on the paid stage answers.
-		({ control, devtools, gate } = await start(
-			`ditto-containers-test-fenced-${checkout}`,
+		({ control, devtools, gate, policy } = await start(
+			name,
 			"--cap-add",
 			"NET_ADMIN",
 			"--cap-add",
@@ -195,7 +326,7 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 	}, 120_000);
 
 	afterAll(async () => {
-		await docker("rm", "-f", `ditto-containers-test-fenced-${checkout}`);
+		await docker("rm", "-f", name);
 	});
 
 	it("fences the browser user so DNS and direct connections fail", async () => {
@@ -239,6 +370,32 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			gate: "reachable",
 			lock: "refused",
 		});
+	});
+
+	it("keeps every process inside off the policy port and the list file, but takes a policy from outside", async () => {
+		// The browser user stands in for a bot's process on the computer.
+		const asBrowser = (...command: string[]) => docker("exec", "-u", "browser", name, ...command);
+		await expect(
+			asBrowser(
+				"/usr/local/bin/python3",
+				"-c",
+				"import socket; socket.create_connection(('127.0.0.1', 8083), timeout=3)",
+			),
+		).rejects.toThrow(/Connection refused/);
+		await expect(
+			asBrowser("sh", "-c", `echo example.org >> /destinations/${workspace}.txt`),
+		).rejects.toThrow(/Permission denied/);
+		await expect(
+			asBrowser("sh", "-c", "echo example.org > /destinations/next.txt"),
+		).rejects.toThrow(/Permission denied/);
+
+		const pushed = await push(policy, {
+			workspace,
+			hosts: ["echo.websocket.in", "echo.websocket.org", "example.com"],
+			everySite: false,
+		});
+		expect(pushed.status).toBe(200);
+		expect(await pushed.json()).toMatchObject({ isolation: "filter-user-only" });
 	});
 
 	it("ends every DevTools session at the lock and refuses new ones until unlock", async () => {
