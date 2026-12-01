@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 
-import type { Pending, Queued, Turn, TurnStatus } from "#/bot-rpc.ts";
+import type { History, Pending, Queued, Turn, TurnStatus } from "#/bot-rpc.ts";
 import { ConversationHistory, sentAt } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import {
@@ -19,7 +19,7 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { WorkspaceFailed, WorkspacePending, WorkspaceView } from "#/components/workspace.tsx";
 import { useSignOut } from "#/lib/auth-client.ts";
-import { chooseBotOverride, getBotOverride } from "#/lib/bot-model.ts";
+import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import {
 	accessOf,
 	checkConnection,
@@ -37,12 +37,14 @@ export const Route = createFileRoute("/_account/")({
 		search.panel === "computer" ? { panel: "computer" } : {},
 	// The open runs when the owner arrives; toggling the panel only changes the search.
 	shouldReload: false,
+	// The conversation's newest page is part of the open, so the first paint has it and a read
+	// that fails is a failed open. Reading it starts no model call.
 	loader: async () => {
 		const [workspace, access] = await Promise.all([openWorkspace(), getModelAccess()]);
-		const override = await getBotOverride({
+		const bot = await getBot({
 			data: { workspaceId: workspace.workspaceId, botId: workspace.chiefOfStaff.id },
 		});
-		return { workspace, access, override, sidebarPinned: getSidebarPinned() };
+		return { workspace, access, bot, sidebarPinned: getSidebarPinned() };
 	},
 	pendingComponent: WorkspacePending,
 	errorComponent: Failed,
@@ -110,6 +112,16 @@ const prepend = (loaded: Exchange[], shown: Exchange[]) => [
 	...shown,
 ];
 
+/** The conversation as the page opens on it: its newest page, then what still waits. */
+function arrived(history: History, pending: Pending): Exchange[] {
+	const unfinished = pending.turns.find((turn) => turn.id === pending.unfinished);
+	const turns =
+		unfinished && !history.turns.some((turn) => turn.id === unfinished.id)
+			? [...history.turns, unfinished]
+			: history.turns;
+	return [...turns.map(fromTurn), ...pending.queue.map(fromQueued)];
+}
+
 /** Brings each followed exchange up to what the bot stored. */
 function follow(exchanges: Exchange[], pending: Pending): Exchange[] {
 	return exchanges.map((exchange) => {
@@ -124,23 +136,17 @@ function follow(exchanges: Exchange[], pending: Pending): Exchange[] {
 
 function Home() {
 	const { account } = Route.useRouteContext();
-	const {
-		workspace,
-		access: loaded,
-		override: savedOverride,
-		sidebarPinned,
-	} = Route.useLoaderData();
+	const { workspace, access: loaded, bot, sidebarPinned } = Route.useLoaderData();
 	const { panel } = Route.useSearch();
 	const navigate = useNavigate();
 	const signOut = useSignOut();
 	const [view, setView] = useState(loaded);
-	const [exchanges, setExchanges] = useState<Exchange[]>([]);
-	// Where the page before the oldest shown starts: null once the start is shown, undefined
-	// until the newest page has loaded.
-	const [earlier, setEarlier] = useState<number | null>();
+	const [exchanges, setExchanges] = useState(() => arrived(bot.history, bot.pending));
+	// Where the page before the oldest shown starts: null once the start is shown.
+	const [earlier, setEarlier] = useState(bot.history.earlier);
 	const [loadingEarlier, setLoadingEarlier] = useState(false);
 	const [settingsOpen, setSettingsOpen] = useState(false);
-	const [override, setOverride] = useState(savedOverride ?? undefined);
+	const [override, setOverride] = useState(bot.override ?? undefined);
 	const { workspaceId } = workspace;
 	const botId = workspace.chiefOfStaff.id;
 	const access = accessOf(view);
@@ -174,30 +180,8 @@ function Home() {
 			all.map((exchange) => (exchange.key === key ? change(exchange) : exchange)),
 		);
 
-	// The conversation so far: its newest page, then what still waits, the unfinished turn and
-	// the queue. Reading it starts no model call.
-	useEffect(() => {
-		let active = true;
-		void Promise.all([historyTurns(workspaceId, botId), pendingTurns(workspaceId, botId, [])]).then(
-			([history, pending]) => {
-				if (!active) return;
-				const turns = history?.turns ?? [];
-				const unfinished = pending?.turns.find((turn) => turn.id === pending.unfinished);
-				const loaded = [
-					...turns,
-					...(unfinished && !turns.some((turn) => turn.id === unfinished.id) ? [unfinished] : []),
-				].map(fromTurn);
-				setExchanges((all) => prepend([...loaded, ...(pending?.queue ?? []).map(fromQueued)], all));
-				setEarlier(history?.earlier ?? null);
-			},
-		);
-		return () => {
-			active = false;
-		};
-	}, [workspaceId, botId]);
-
 	const loadEarlier = useCallback(() => {
-		if (earlier === null || earlier === undefined || loadingEarlier) return;
+		if (earlier === null || loadingEarlier) return;
 		setLoadingEarlier(true);
 		void historyTurns(workspaceId, botId, earlier).then((page) => {
 			setLoadingEarlier(false);
@@ -312,7 +296,7 @@ function Home() {
 								/>
 							),
 						}))}
-					hasEarlier={earlier !== null && earlier !== undefined}
+					hasEarlier={earlier !== null}
 					loadingEarlier={loadingEarlier}
 					onLoadEarlier={loadEarlier}
 				>

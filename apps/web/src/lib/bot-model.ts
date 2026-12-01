@@ -1,27 +1,41 @@
 import { notFound, redirect } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
-import { getRequestHeaders } from "@tanstack/react-start/server";
+import { getCookie, getRequestHeaders } from "@tanstack/react-start/server";
 import { z } from "zod";
 
+import type { History, Pending } from "#/bot-rpc.ts";
 import { refusal } from "#/lib/model-access-api.ts";
 import type { Pair } from "#/lib/model-access.ts";
 
-/** The pair a bot of the owner's workspace uses in place of the default, read on the server. */
-export const getBotOverride = createServerFn({ method: "GET" })
+/**
+ * A bot of the owner's workspace as a page opens on it, read on the server: the pair it uses in
+ * place of the default, the newest page of its conversation, and what still waits.
+ */
+export const getBot = createServerFn({ method: "GET" })
 	.validator(z.object({ workspaceId: z.string().min(1), botId: z.string().min(1) }))
-	.handler(async ({ data }): Promise<Pair | null> => {
-		const { admit } = await import("./workspace-gateway.server.ts");
-		const { memberBot } = await import("./bot-gateway.server.ts");
-		const admitted = await admit(getRequestHeaders(), data.workspaceId);
-		if (admitted instanceof Response) {
-			if (admitted.status === 401) throw redirect({ to: "/sign-in" });
-			throw notFound();
-		}
-		const bot = await memberBot(admitted, data.botId);
-		if (!bot) throw notFound();
-		const override: Pair | null = await bot.override();
-		return override;
-	});
+	.handler(
+		async ({ data }): Promise<{ override: Pair | null; history: History; pending: Pending }> => {
+			const { env } = await import("cloudflare:workers");
+			const { admit } = await import("./workspace-gateway.server.ts");
+			const { memberBot } = await import("./bot-gateway.server.ts");
+			const admitted = await admit(getRequestHeaders(), data.workspaceId);
+			if (admitted instanceof Response) {
+				if (admitted.status === 401) throw redirect({ to: "/sign-in" });
+				throw notFound();
+			}
+			const bot = await memberBot(admitted, data.botId);
+			if (!bot) throw notFound();
+			if (env.TEST_HOOKS === "on" && getCookie("test-fail-history")) {
+				throw new Error("The test stage failed this read");
+			}
+			const [override, history, pending]: [Pair | null, History, Pending] = await Promise.all([
+				bot.override(),
+				bot.history(null),
+				bot.pending([]),
+			]);
+			return { override, history, pending };
+		},
+	);
 
 /** Gives the bot its own pair, or `null` to inherit the default. Answers why it couldn't. */
 export async function chooseBotOverride(

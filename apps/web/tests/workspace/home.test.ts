@@ -7,11 +7,13 @@ import {
 	openCodeRequests,
 	replyToNextOpenCodeTurn,
 } from "../models/opencode.ts";
-import { connectKey, messages, owner, send } from "../models/owner.ts";
+import { connectKey, evictBot, messages, owner, send, writeBotStored } from "../models/owner.ts";
+
+const GREETING = "Hi, I’m Ditto, your Chief of Staff.";
 
 /** What the owner sees of their workspace: Ditto's name, its greeting and the computer's state. */
 async function seenWorkspace(page: Page) {
-	await page.getByText("Hi, I’m Ditto, your Chief of Staff.").waitFor();
+	await page.getByText(GREETING).waitFor();
 	const name = page.getByRole("button", { name: "Ditto", exact: true });
 	await name.click();
 	const panel = page.getByRole("complementary", { name: "Computer" });
@@ -120,6 +122,60 @@ describe("the signed-in home", () => {
 			{ role: "assistant", text: "Monday, as planned." },
 			{ role: "user", text: "Write its status line." },
 		]);
+	});
+
+	it("opens a long conversation on its newest exchanges, without the greeting or a later read", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		const at = (minute: number) => `2026-11-20T10:${String(minute).padStart(2, "0")}:00.000Z`;
+		await writeBotStored(
+			context,
+			workspaceId,
+			botId,
+			Object.fromEntries(
+				Array.from({ length: 25 }, (_, index) => {
+					const id = `t-${index + 1}`;
+					return [
+						`turn:${id}`,
+						{
+							id,
+							pair: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
+							message: `Message ${id}`,
+							reply: `Reply ${id}`,
+							status: "completed",
+							startedAt: at(index),
+							endedAt: at(index + 1),
+						},
+					];
+				}),
+			),
+		);
+		// A new instance carries the stored turns forward when it opens.
+		await evictBot(context, workspaceId, botId);
+		// Only the page's own reads of the conversation fail.
+		await page.route("**/history*", (route) => route.abort());
+
+		await open(page, "/");
+		await messages(page).getByText("Reply t-25").waitFor();
+		await expect(messages(page).getByText(GREETING).count()).resolves.toBe(0);
+	});
+
+	it("shows a conversation that fails to load as a failed open, with a retry that recovers it", async () => {
+		const { page, context } = await owner();
+		await connectKey(context);
+		await open(page, "/");
+		await replyToNextOpenCodeTurn({ deltas: ["Noted: PLAT-482."] });
+		await send(page, "The billing ticket is PLAT-482.");
+		await messages(page).getByText("Noted: PLAT-482.").waitFor();
+		await context.addCookies([{ name: "test-fail-history", value: "1", url: appUrl }]);
+
+		await open(page, "/");
+		const failure = page.getByRole("alert").filter({ hasText: "We couldn’t open your workspace" });
+		await failure.waitFor();
+		await expect(page.getByText(GREETING).count()).resolves.toBe(0);
+
+		await context.clearCookies({ name: "test-fail-history" });
+		await page.getByRole("button", { name: "Try again" }).click();
+		await messages(page).getByText("Noted: PLAT-482.").waitFor();
 	});
 
 	it("sends a visitor without a session to sign in", async () => {
