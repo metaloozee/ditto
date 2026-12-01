@@ -18,8 +18,28 @@ export type MemorySource =
 			/** The bot the owner said it to, when that isn't the bot listing it. */
 			via?: string;
 	  }
-	/** Read while working, not the owner's word: unverified until the owner confirms it. */
-	| { kind: "site"; host: string; when: string };
+	/**
+	 * Not the owner's word, so unverified until the owner confirms it: read on a site while
+	 * working, in an email, or from another bot.
+	 */
+	| { kind: "site"; host: string; when: string }
+	| { kind: "email"; from: string; when: string }
+	| { kind: "bot"; bot: string; when: string };
+
+/** A source that isn't the owner's word. */
+export type UntrustedSource = Exclude<MemorySource, { kind: "message" }>;
+
+/** Where `source` came from, mid-sentence: "read on posthog.com/pricing", "from Researcher". */
+export function cameFrom(source: UntrustedSource): string {
+	switch (source.kind) {
+		case "site":
+			return `read on ${source.host}`;
+		case "email":
+			return `in an email from ${source.from}`;
+		case "bot":
+			return `from ${source.bot}`;
+	}
+}
 
 /** Something a bot keeps in its private memory, with every version it has had. */
 export interface RememberedFact {

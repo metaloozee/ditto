@@ -14,7 +14,7 @@ import * as React from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { Kbd } from "#/components/ui/kbd.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
-import type { MemoryScope, RememberedFact } from "#/lib/memory.ts";
+import { cameFrom, type MemoryScope, type RememberedFact } from "#/lib/memory.ts";
 
 /** A match: a message in the conversation, or something the bot remembers. */
 export type FindResult =
@@ -318,8 +318,8 @@ function MemoryMatch({
 			<div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
 				<span className="text-caption font-medium wrap-break-word text-muted-foreground">
 					{scope === "team" ? "Shared profile" : `${name}’s memory`} ·{" "}
-					{source.kind === "site"
-						? `read on ${source.host}${fact.unverified ? ", unverified" : ""}`
+					{source.kind !== "message"
+						? `${cameFrom(source)}${fact.unverified ? ", unverified" : ""}`
 						: `from your message${source.via ? ` to ${source.via}` : ""}, ${source.when}`}
 				</span>
 				<p dir="auto" className="text-pretty wrap-break-word text-muted-foreground">

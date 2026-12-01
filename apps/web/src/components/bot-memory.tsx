@@ -24,7 +24,7 @@ import {
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
-import type { MemoryChange, MemoryScope, RememberedFact } from "#/lib/memory.ts";
+import type { MemoryChange, MemoryScope, RememberedFact, UntrustedSource } from "#/lib/memory.ts";
 
 /** A bot's private memory and what the owner can do to it. Every change applies next message. */
 export interface BotMemory {
@@ -80,6 +80,34 @@ function next(kind: MemoryChange["kind"], name: string, scope: MemoryScope) {
 }
 
 /**
+ * Where a fact the owner didn't say came from, mid-sentence or, with `start`, starting one. A
+ * site's address and an email's sender are set in mono, as typed.
+ */
+function Origin({ source, start = false }: { source: UntrustedSource; start?: boolean }) {
+	const mono = (text: string) => <span className="font-mono text-[0.75rem]">{text}</span>;
+	switch (source.kind) {
+		case "site":
+			return (
+				<>
+					{start ? "Read" : "read"} on {mono(source.host)}
+				</>
+			);
+		case "email":
+			return (
+				<>
+					{start ? "In" : "in"} an email from {mono(source.from)}
+				</>
+			);
+		case "bot":
+			return (
+				<>
+					{start ? "From" : "from"} {source.bot}
+				</>
+			);
+	}
+}
+
+/**
  * The row's one line under the fact. It says where the fact came from, or, right after the
  * owner changes it, what the change does and when. A polite live region, so the change is heard.
  */
@@ -111,15 +139,14 @@ function Caption({
 					)}
 					{next(recent.kind, name, scope)}
 				</>
-			) : fact.unverified && source.kind === "site" ? (
+			) : fact.unverified && source.kind !== "message" ? (
 				<>
 					<HugeiconsIcon icon={Alert02Icon} className="me-1 inline size-3.5 align-[-0.15em]" />
-					Unverified · read on <span className="font-mono text-[0.75rem]">{source.host}</span>, not
-					used until you confirm it
+					Unverified · <Origin source={source} />, not used until you confirm it
 				</>
-			) : source.kind === "site" ? (
+			) : source.kind !== "message" ? (
 				<>
-					Read on <span className="font-mono text-[0.75rem]">{source.host}</span> · {source.when}
+					<Origin source={source} start /> · {source.when}
 				</>
 			) : latest && latest.how !== "saved" ? (
 				<>

@@ -8,8 +8,10 @@ import type {
 	Fact,
 	FactChange,
 	FactEdit,
+	FactSource,
 	History,
 	LoggedMessage,
+	MemoryMatch,
 	Pending,
 	Queued,
 	ResumeAnswer,
@@ -17,6 +19,7 @@ import type {
 	TurnEvent,
 	TurnRefusal,
 	TurnStatus,
+	Untrusted,
 } from "./bot-rpc.ts";
 import { Conversation, type Earlier, MessageLog, type Transport } from "./conversation.ts";
 import { CoreMemory, memorySection, rememberTool } from "./core-memory.ts";
@@ -27,6 +30,13 @@ import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
 import { type KeptConversation, testStageOnly } from "./lib/test-stage.ts";
+import {
+	excerpt,
+	MemoryFiles,
+	memorySearchTool,
+	searchMemory,
+	writeFileTool,
+} from "./memory-files.ts";
 import type { OpenedPage } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
@@ -39,6 +49,15 @@ const PENDING_LIMIT = 100;
 
 /** How many of the owner's messages one page of history holds. */
 const HISTORY_PAGE = 20;
+
+/** The most memory files one search of the bot's memory answers the owner. */
+const MEMORY_FOUND_LIMIT = 50;
+
+/** The page `url` names, as a fact read there says it: its host and path. */
+function pageOf(url: string): string {
+	const { hostname, pathname } = new URL(url);
+	return `${hostname}${pathname.replace(/\/+$/, "")}`;
+}
 
 /** The owner's message that turn `id` answers, as Ditto's log keeps it. */
 const asked = (id: string, text: string, at: string): LoggedMessage => ({
@@ -92,7 +111,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			tools: [
 				rememberTool(
 					() => this.#memory,
-					() => this.#running?.id,
+					() => this.#source(),
+				),
+				writeFileTool(
+					() => this.#files,
+					() => this.#source(),
+				),
+				memorySearchTool(
+					(query, limit) => searchMemory(this.#memory, this.#files, query, limit),
+					(source) => this.#read(this.#running?.id, source),
 				),
 			],
 			sections: [memorySection(() => this.#memory)],
@@ -100,6 +127,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	);
 	readonly #log: MessageLog;
 	readonly #memory: CoreMemory;
+	readonly #files: MemoryFiles;
+	/** The first thing a turn took in that isn't the owner's word, which what it saves keeps. */
+	#untrusted: { turnId: string; source: Untrusted } | null = null;
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
 	#running: { id: string; controller: AbortController } | null = null;
@@ -114,6 +144,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		super(ctx, env);
 		this.#log = new MessageLog(ctx.storage.sql);
 		this.#memory = new CoreMemory(ctx.storage.sql);
+		this.#files = new MemoryFiles(ctx.storage.sql);
 		// The turn running now, by ID: one a new instance finds here was cut off.
 		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ditto_live_turns (turn_id TEXT PRIMARY KEY)");
 		// Pi's wake: a turn an eviction cut off is settled once the object runs again.
@@ -282,12 +313,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				? memory.edit(id, change.edit)
 				: "restore" in change
 					? memory.restore(id, change.restore)
-					: memory.forget(id);
+					: "confirm" in change
+						? memory.confirm(id)
+						: memory.forget(id);
 		return made ? { change: made, facts: memory.facts() } : null;
 	}
 
 	undoFactChange(id: string): Fact[] | null {
 		return this.#memory.undo(id) ? this.#memory.facts() : null;
+	}
+
+	searchMemory(query: string): MemoryMatch[] {
+		return searchMemory(this.#memory, this.#files, query, MEMORY_FOUND_LIMIT).map((match) =>
+			match.kind === "file" ? { ...match, text: excerpt(match.text, query.trim()) } : match,
+		);
 	}
 
 	async stored(): Promise<Record<string, unknown>> {
@@ -325,6 +364,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#conversation.heldCredentials();
 	}
 
+	keepMemoryFile(name: string, text: string, source: Untrusted): boolean {
+		testStageOnly(this.env);
+		return "written" in this.#files.write(name, text, { ...source, at: new Date().toISOString() });
+	}
+
+	/** Where what the running turn saves comes from: the owner's message, unless it read otherwise. */
+	#source(): FactSource | undefined {
+		const turnId = this.#running?.id;
+		if (!turnId) return undefined;
+		const at = new Date().toISOString();
+		const read = this.#untrusted?.turnId === turnId ? this.#untrusted.source : undefined;
+		return read ? { ...read, turnId, at } : { kind: "message", turnId, at };
+	}
+
+	/** Notes that turn `turnId` took in `source`, unless it took in something untrusted already. */
+	#read(turnId: string | undefined, source: Untrusted): void {
+		if (turnId && this.#untrusted?.turnId !== turnId) this.#untrusted = { turnId, source };
+	}
+
 	/** This bot's ID: the name its object was reached by. */
 	get #botId(): string {
 		return this.ctx.id.name ?? this.ctx.id.toString();
@@ -346,7 +404,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				.where(eq(workspaceBot.botId, this.#botId));
 			if (!membership) return NOT_OPENED["not-a-member"];
 			const workspace = this.env.WORKSPACE.getByName(membership.workspaceId);
-			return describeOpened(await workspace.openPage(this.#botId, turnId, url));
+			const opened = await workspace.openPage(this.#botId, turnId, url);
+			// The computer went to the page, so what the turn saves from now on may come from it.
+			if (!("refused" in opened)) this.#read(turnId, { kind: "site", host: pageOf(url) });
+			return describeOpened(opened);
 		} catch (error) {
 			return `The page could not be opened: ${error instanceof Error ? error.message : String(error)}`;
 		}

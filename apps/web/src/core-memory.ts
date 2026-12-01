@@ -14,15 +14,52 @@ import {
 	type FactVersion,
 } from "./bot-rpc.ts";
 
-type FactRow = {
-	id: string;
-	scope: Fact["scope"];
+/** A source as its table keeps it: no turn is "", and `source_ref` names the untrusted one. */
+export type SourceColumns = {
 	source_kind: FactSource["kind"];
 	source_turn: string;
+	source_ref: string;
 	source_at: string;
+};
+
+type FactRow = SourceColumns & {
+	id: string;
+	scope: Fact["scope"];
 	unverified: number;
 	forgotten: number;
 };
+
+export function sourceOf(row: SourceColumns): FactSource {
+	const turn = row.source_turn ? { turnId: row.source_turn } : {};
+	const at = row.source_at;
+	switch (row.source_kind) {
+		case "site":
+			return { kind: "site", host: row.source_ref, ...turn, at };
+		case "email":
+			return { kind: "email", from: row.source_ref, ...turn, at };
+		case "bot":
+			return { kind: "bot", bot: row.source_ref, ...turn, at };
+		case "message":
+			return { kind: "message", turnId: row.source_turn, at };
+	}
+}
+
+/** `source` as the values of its columns: kind, turn, ref and when. */
+export function sourceValues(source: FactSource): [string, string, string, string] {
+	const ref =
+		source.kind === "site"
+			? source.host
+			: source.kind === "email"
+				? source.from
+				: source.kind === "bot"
+					? source.bot
+					: "";
+	return [source.kind, source.turnId ?? "", ref, source.at];
+}
+
+/** Whether `text` holds `needle` as written, ignoring case. */
+export const holds = (text: string, needle: string) =>
+	text.toLowerCase().includes(needle.toLowerCase());
 
 type VersionRow = { fact_id: string; text: string; how: FactVersion["how"]; at: string };
 
@@ -53,11 +90,17 @@ export class CoreMemory {
 				scope TEXT NOT NULL,
 				source_kind TEXT NOT NULL,
 				source_turn TEXT NOT NULL,
+				source_ref TEXT NOT NULL DEFAULT '',
 				source_at TEXT NOT NULL,
 				unverified INTEGER NOT NULL DEFAULT 0,
 				forgotten INTEGER NOT NULL DEFAULT 0
 			)`,
 		);
+		// Facts kept before an untrusted source could be named came from the owner's messages.
+		const columns = sql.exec<{ name: string }>("PRAGMA table_info(ditto_facts)").toArray();
+		if (!columns.some((column) => column.name === "source_ref")) {
+			sql.exec("ALTER TABLE ditto_facts ADD COLUMN source_ref TEXT NOT NULL DEFAULT ''");
+		}
 		sql.exec(
 			`CREATE TABLE IF NOT EXISTS ditto_fact_versions (
 				fact_id TEXT NOT NULL,
@@ -98,7 +141,7 @@ export class CoreMemory {
 			.map((row) => ({
 				id: row.id,
 				scope: row.scope,
-				source: { kind: row.source_kind, turnId: row.source_turn, at: row.source_at },
+				source: sourceOf(row),
 				unverified: row.unverified === 1,
 				forgotten: row.forgotten === 1,
 				versions: versions.get(row.id) ?? [],
@@ -112,27 +155,42 @@ export class CoreMemory {
 			.flatMap((fact) => fact.versions.at(-1)?.text ?? []);
 	}
 
+	/** The facts not forgotten whose newest version holds `needle` as written, ignoring case. */
+	matching(needle: string): Fact[] {
+		return this.facts().filter(
+			(fact) => !fact.forgotten && holds(fact.versions.at(-1)?.text ?? "", needle),
+		);
+	}
+
 	/**
-	 * Saves `text` as a new fact the owner gave in turn `turnId`. Answers why not when it is
-	 * empty or too long, or the memory is full.
+	 * Saves `text` as a new fact from `source`: unverified unless it is the owner's message.
+	 * Answers why not when it is empty or too long, or the memory is full.
 	 */
-	save(text: string, turnId: string): { saved: string } | { refused: string } {
+	save(text: string, source: FactSource): { saved: string } | { refused: string } {
 		const refused = refusedText(text);
 		if (refused) return { refused };
 		if (this.#count() >= FACT_LIMIT) {
 			return { refused: `Memory already holds ${FACT_LIMIT} facts, the most it keeps.` };
 		}
 		const id = crypto.randomUUID();
-		const at = new Date().toISOString();
 		this.#sql.exec(
-			`INSERT INTO ditto_facts (id, scope, source_kind, source_turn, source_at)
-			VALUES (?, 'bot', 'message', ?, ?)`,
+			`INSERT INTO ditto_facts (id, scope, source_kind, source_turn, source_ref, source_at, unverified)
+			VALUES (?, 'bot', ?, ?, ?, ?, ?)`,
 			id,
-			turnId,
-			at,
+			...sourceValues(source),
+			source.kind === "message" ? 0 : 1,
 		);
-		this.#addVersion(id, 0, text.trim(), "saved", at);
+		this.#addVersion(id, 0, text.trim(), "saved", source.at);
 		return { saved: id };
+	}
+
+	/** Takes unverified fact `id` as true, the owner's word. Undefined: no such fact to confirm. */
+	confirm(id: string): FactChange | undefined {
+		const fact = this.#inUse(id);
+		if (!fact?.unverified) return undefined;
+		return this.#change(fact, "confirmed", () =>
+			this.#sql.exec("UPDATE ditto_facts SET unverified = 0 WHERE id = ?", id),
+		);
 	}
 
 	/** The owner's new wording for fact `id`, as its newest version. Undefined: no such fact. */
@@ -177,6 +235,9 @@ export class CoreMemory {
 			last.forgotten,
 			last.fact_id,
 		);
+		if (last.kind === "confirmed") {
+			this.#sql.exec("UPDATE ditto_facts SET unverified = 1 WHERE id = ?", last.fact_id);
+		}
 		this.#sql.exec("DELETE FROM ditto_fact_last_change");
 		return true;
 	}
@@ -240,21 +301,21 @@ export class CoreMemory {
 }
 
 /**
- * The model's way to save to `memory` during a turn. The fact's source is the turn the bot is
- * running, `turnId()`, never anything the model says.
+ * The model's way to save to `memory` during a turn. The fact's source is what the bot knows
+ * the running turn took in, `source()`, never anything the model says.
  */
 export function rememberTool(
 	memory: () => CoreMemory,
-	turnId: () => string | undefined,
+	source: () => FactSource | undefined,
 ): ToolRegistration {
 	return defineTool({
 		name: "remember",
 		description: `Keeps one thing the owner asked you to remember, such as a preference or a deadline, in your own memory: only you use it, from the next message on. Write it as one short sentence that stands on its own, at most ${FACT_LENGTH} characters.`,
 		parameters: obj({ text: str() }),
 		execute: async (args) => {
-			const turn = turnId();
-			const saved = turn
-				? memory().save(args.text, turn)
+			const from = source();
+			const saved = from
+				? memory().save(args.text, from)
 				: { refused: "Nothing can be saved outside the owner's turn." };
 			return "refused" in saved
 				? { output: [{ type: "text", text: saved.refused }], isError: true }

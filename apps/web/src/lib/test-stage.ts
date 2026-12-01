@@ -1,4 +1,4 @@
-import type { LoggedMessage, TranscriptMessage } from "../bot-rpc.ts";
+import type { LoggedMessage, TranscriptMessage, Untrusted } from "../bot-rpc.ts";
 import type { Deployment } from "../credentials-rpc.ts";
 import type { Member } from "../workspace-rpc.ts";
 
@@ -26,6 +26,11 @@ export interface BotTestRpc {
 	conversation(): Promise<KeptConversation>;
 	/** Test stage only: the providers the object holds a credential for in memory now. */
 	heldCredentials(): Promise<string[]>;
+	/**
+	 * Test stage only, until mail and bot-to-bot messages reach a bot: keeps a memory file it
+	 * took in from `source`, as that would. False when the file can't be kept.
+	 */
+	keepMemoryFile(name: string, text: string, source: Untrusted): boolean;
 }
 
 /**
