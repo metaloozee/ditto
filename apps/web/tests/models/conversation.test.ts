@@ -143,6 +143,31 @@ describe("a bot's lifetime conversation", () => {
 		expect(oldest.turns.map((turn) => turn.id)).toEqual(ids.slice(0, 5));
 		expect(oldest.earlier).toBeNull();
 	});
+
+	it("sends a stopped reply so far to the model with the next turn", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const key = await connectKey(context);
+		await replyToNextOpenCodeTurn({ deltas: ["Starting the bud"], hold: true });
+
+		const streaming = post(context, workspaceId, botId, "Now the budget.");
+		await expect
+			.poll(async () => (await history(context, workspaceId, botId)).turns[0]?.reply, {
+				timeout: 10_000,
+			})
+			.toBe("Starting the bud");
+		const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`);
+		expect(stopped.status()).toBe(204);
+		expect((await streaming).body).toContain('"status":"stopped"');
+
+		await replyToNextOpenCodeTurn({ deltas: ["Two weeks."] });
+		const next = await post(context, workspaceId, botId, "And the timeline.");
+		expect(next.body).toContain('"status":"completed"');
+		expect(exchanged((await openCodeConversations(key)).at(-1))).toEqual([
+			{ role: "user", text: "Now the budget." },
+			{ role: "assistant", text: "Starting the bud" },
+			{ role: "user", text: "And the timeline." },
+		]);
+	});
 });
 
 describe("a conversation stored before the bot kept one", () => {

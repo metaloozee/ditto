@@ -16,6 +16,7 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
 import {
 	AssistantEntry,
+	type ContextEdit,
 	type ConversationInit,
 	createRegistry,
 	type EntryRecord,
@@ -101,6 +102,34 @@ function said(entries: readonly EntryRecord[], after: number): string {
 		.flatMap((entry) => entry.model ?? [])
 		.flatMap((message) => (message.role === "assistant" ? [textOf(message)] : []))
 		.join("");
+}
+
+/** Where the last of `items` that `matches` is, or -1. */
+function lastIndex<T>(items: readonly T[], matches: (item: T) => boolean): number {
+	for (let index = items.length - 1; index >= 0; index--) {
+		const item = items[index];
+		if (item !== undefined && matches(item)) return index;
+	}
+	return -1;
+}
+
+/** How an attempt Pi leaves out of the model's context ended. */
+const LEFT_OUT = new Set<AssistantMessage["stopReason"]>(["aborted", "error"]);
+
+/**
+ * The last turn's attempts in `entries` that Pi leaves out of the model's context, stopped or
+ * failed, and that nothing has edited since.
+ */
+function leftOut(entries: readonly EntryRecord[]) {
+	const edited = new Set(entries.flatMap((entry) => entry.edits ?? []).map((edit) => edit.target));
+	const asked = lastIndex(entries, (entry) => UserEntry.is(entry));
+	return entries.slice(asked + 1).flatMap((entry) => {
+		if (!AssistantEntry.is(entry) || edited.has(entry.id)) return [];
+		const message = entry.model?.find(
+			(each): each is AssistantMessage => each.role === "assistant",
+		);
+		return message && LEFT_OUT.has(message.stopReason) ? [{ id: entry.id, message }] : [];
+	});
 }
 
 /** Why the last assistant message in `entries` failed, in the provider's words. */
@@ -232,6 +261,8 @@ export class Conversation {
 		onText: (text: string) => void,
 	): Promise<Outcome> {
 		const session = this.harness.session();
+		// A new turn: what the last one said before it ended early is the model's from now on.
+		if (!turn.reply) await this.#keepLastReplySoFar(await session.messages());
 		const stop = () => void session.abort().catch(() => {});
 		let watch: Awaited<ReturnType<typeof session.watch>> | undefined;
 		try {
@@ -296,7 +327,8 @@ export class Conversation {
 
 	/**
 	 * Has the model see a carried-on turn's answer whole from now on: Pi kept only what was said
-	 * after the interruption, and leaves the failed attempt holding the start out of its context.
+	 * after the interruption. The attempts Pi left out stay out: their words are in the whole
+	 * answer now.
 	 */
 	async #keepWhole(entries: readonly EntryRecord[], after: number, start: string): Promise<void> {
 		const answer = entries.filter((entry) => entry.id > after && AssistantEntry.is(entry)).at(-1);
@@ -308,17 +340,35 @@ export class Conversation {
 			...message,
 			content: [{ type: "text" as const, text: start }, ...message.content],
 		};
+		await this.#edit("ditto.carried-on", [
+			{ target: answer.id, action: "replace", messages: [whole] },
+			...leftOut(entries).map(({ id }): ContextEdit => ({ target: id, action: "omit" })),
+		]);
+	}
+
+	/**
+	 * Has the model see the last turn's reply so far, as the owner did, when it was stopped,
+	 * failed, cut off or dropped while interrupted: Pi leaves such an attempt out of its context.
+	 */
+	async #keepLastReplySoFar(entries: readonly EntryRecord[]): Promise<void> {
+		const edits = leftOut(entries).flatMap(({ id, message }): ContextEdit[] => {
+			const text = textOf(message);
+			if (!text) return [];
+			const { errorMessage: _, ...answered } = message;
+			const kept: AssistantMessage = {
+				...answered,
+				content: [{ type: "text", text }],
+				stopReason: "stop",
+			};
+			return [{ target: id, action: "replace", messages: [kept] }];
+		});
+		if (edits.length) await this.#edit("ditto.reply-so-far", edits);
+	}
+
+	/** Writes `edits` to the model's context as one entry of `kind`. */
+	async #edit(kind: string, edits: ContextEdit[]): Promise<void> {
 		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
-		await root.submit(
-			{
-				type: "write",
-				entry: {
-					kind: "ditto.carried-on",
-					edits: [{ target: answer.id, action: "replace", messages: [whole] }],
-				},
-			},
-			BACKGROUND_CONTEXT,
-		);
+		await root.submit({ type: "write", entry: { kind, edits } }, BACKGROUND_CONTEXT);
 	}
 
 	/** The providers whose credential this conversation holds in memory now. */
