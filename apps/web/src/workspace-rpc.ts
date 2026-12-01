@@ -170,4 +170,11 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	changeSharedFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null;
 	/** Reverses the owner's change `id` to the shared profile while it is the latest. */
 	undoSharedChange(id: string): Fact[] | null;
+	/**
+	 * The owner's Undo on a share: gives shared fact `id` back to the bot that passed it on, as
+	 * that bot's own, and takes it out of the profile. Answers the profile as it is then and the
+	 * bot's own fact it went back to, or why the bot couldn't take it. Null when the profile has
+	 * no such fact in use.
+	 */
+	unshare(id: string): Promise<{ facts: Fact[]; returned: string } | { refused: string } | null>;
 }

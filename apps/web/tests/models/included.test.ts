@@ -53,6 +53,7 @@ const toolTurn = (model: string, accountId: string) =>
 			"write_memory_file",
 			"memory_search",
 			"share_with_team",
+			"used_shared_preference",
 			"test_screenshot",
 		],
 	}));

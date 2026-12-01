@@ -38,7 +38,7 @@ import {
 	searchMemory,
 	writeFileTool,
 } from "./memory-files.ts";
-import { sharedProfileSection, shareTool } from "./shared-profile.ts";
+import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import type { OpenedPage } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
@@ -135,7 +135,23 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				shareTool(
 					() => this.#memory,
 					() => this.#running?.id,
-					(fact, turnId) => this.#share(fact, turnId),
+					async (fact, turnId) => {
+						const shared = await this.#share(fact, turnId);
+						return "refused" in shared ? shared.refused : undefined;
+					},
+				),
+				followedTool(
+					() => this.#sharedPreferences(),
+					async (followed) => {
+						const turnId = this.#running?.id;
+						if (!turnId) return false;
+						return this.#annotate(turnId, (turn) => ({
+							followed: [
+								...(turn.followed ?? []).filter((each) => each.text !== followed.text),
+								followed,
+							],
+						}));
+					},
 				),
 				// Test stage only, since nothing else puts an image in a conversation yet.
 				...(this.env.TEST_HOOKS === "on" ? [testScreenshot] : []),
@@ -156,6 +172,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
 	#running: { id: string; controller: AbortController } | null = null;
+	/** The record of the turn running now, which its tools note things on as it runs. */
+	#turn: Turn | null = null;
 	/** Set while the bot resumes its unfinished turn and runs its queue. */
 	#draining = false;
 	/** A recovery that arrived while a live turn ran, started once it ends. */
@@ -364,6 +382,33 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		);
 	}
 
+	async shareFact(
+		id: string,
+		turnId: string,
+	): Promise<{ shared: string } | { refused: string } | null> {
+		await this.#open();
+		const fact = this.#memory.facts().find((each) => each.id === id && !each.forgotten);
+		const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+		if (!fact || fact.unverified || !turn) return null;
+		const shared = await this.#share(fact, turnId);
+		if ("refused" in shared) return shared;
+		this.#memory.remove(fact.id);
+		return shared;
+	}
+
+	async takeBack(
+		fact: { text: string; source: FactSource },
+		turnId: string,
+	): Promise<{ kept: string } | { refused: string }> {
+		await this.#open();
+		const kept = this.#memory.keep(fact.text, fact.source);
+		if ("refused" in kept) return kept;
+		await this.#annotate(turnId, (turn) =>
+			turn.shared ? { shared: { ...turn.shared, returned: kept.saved } } : {},
+		);
+		return { kept: kept.saved };
+	}
+
 	async stored(): Promise<Record<string, unknown>> {
 		testStageOnly(this.env);
 		return Object.fromEntries(await this.ctx.storage.list());
@@ -477,18 +522,41 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	/**
 	 * Passes `fact`, the owner's own, to Ditto for the workspace's shared profile, as the owner
-	 * asked in turn `turnId`. Answers why not.
+	 * asked in turn `turnId`, and notes it on that turn for its card. Answers the shared fact's ID
+	 * in the profile, or why not.
 	 */
-	async #share(fact: Fact, turnId: string): Promise<string | undefined> {
+	async #share(fact: Fact, turnId: string): Promise<{ shared: string } | { refused: string }> {
 		try {
 			const workspace = await this.#workspace();
-			if (!workspace) return "This bot belongs to no workspace, so it has no team to share with.";
+			if (!workspace) {
+				return { refused: "This bot belongs to no workspace, so it has no team to share with." };
+			}
 			const text = fact.versions.at(-1)?.text ?? "";
 			const shared = await workspace.share(this.#botId, { text, source: fact.source }, turnId);
-			return "refused" in shared ? shared.refused : undefined;
+			if ("refused" in shared) return shared;
+			await this.#annotate(turnId, () => ({ shared: { factId: shared.shared, text } }));
+			return shared;
 		} catch (error) {
-			return `Ditto couldn't be reached: ${error instanceof Error ? error.message : String(error)}`;
+			const why = error instanceof Error ? error.message : String(error);
+			return { refused: `Ditto couldn't be reached: ${why}` };
 		}
+	}
+
+	/**
+	 * Notes `note(turn)` on turn `turnId`'s record, the running turn's as it runs, and shows open
+	 * pages the turn as it now stands. False when the bot has no such turn.
+	 */
+	async #annotate(
+		turnId: string,
+		note: (turn: Turn) => Pick<Turn, "shared" | "followed">,
+	): Promise<boolean> {
+		const turn =
+			this.#turn?.id === turnId ? this.#turn : await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+		if (!turn) return false;
+		Object.assign(turn, note(turn));
+		await this.ctx.storage.put(`turn:${turnId}`, turn);
+		this.#broadcast({ type: "turn", turn: { ...turn } });
+		return true;
 	}
 
 	/**
@@ -807,6 +875,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const found = seen.fault ?? faultOf(seen.answer, error);
 			return "included" in grant && found?.state === "ReconnectNeeded" ? null : found;
 		};
+		this.#turn = turn;
 		try {
 			const transport = this.#transport(accountId, grant, seen);
 			// Where requests go, watched for the provider's answer.
@@ -850,6 +919,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if (fault) turn.interruption = fault.state;
 		Object.assign(turn, { status, endedAt: new Date().toISOString() });
+		if (this.#turn === turn) this.#turn = null;
 		await this.ctx.storage.put(`turn:${turn.id}`, turn);
 		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
 		if (fault) {

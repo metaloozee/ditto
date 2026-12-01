@@ -15,6 +15,7 @@ import type { Admitted } from "./workspace-gateway.server.ts";
 const BOT = /^\/bots\/([a-z0-9-]+)(\/.*)$/;
 const RESUME = /^\/turns\/([a-z0-9-]+)\/resume$/;
 const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
+const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
 
 /** The most an owner's message may hold, so one request can't fill the turn record. */
 const MESSAGE_LIMIT = 32_000;
@@ -94,7 +95,8 @@ export async function memberBot(admitted: Admitted, botId: string) {
  * (`GET /history`), Resume on a new pair
  * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`), the bot's own pair (`GET` and
  * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`,
- * `POST /memory/undo`, and a search of its facts and files, `GET /memory/search?q=`). Reaches the
+ * `POST /memory/undo`, a search of its facts and files, `GET /memory/search?q=`, and the owner's
+ * Share again on a turn's card, `POST /memory/<factId>/share`). Reaches the
  * bot only once the workspace's membership names it, and gives it
  * the account from the session. Leaves other paths alone.
  */
@@ -219,6 +221,21 @@ export async function botRoute(
 		if (!query || query.length > QUERY_LIMIT) return malformed();
 		const matches: MemoryMatch[] = await bot.searchMemory(query);
 		return Response.json({ matches }, { headers: { "cache-control": "no-store" } });
+	}
+	const sharing = SHARE.exec(path ?? "");
+	if (sharing && method === "POST") {
+		const sent: unknown = await request.json().catch(() => null);
+		const turnId =
+			typeof sent === "object" && sent !== null && "turnId" in sent ? sent.turnId : null;
+		if (typeof turnId !== "string" || !turnId) return malformed();
+		const shared: Awaited<ReturnType<BotRpc["shareFact"]>> = await bot.shareFact(
+			sharing[1] ?? "",
+			turnId,
+		);
+		if (!shared) return Response.json({ error: "No such fact or turn" }, { status: 404 });
+		return "refused" in shared
+			? Response.json({ error: shared.refused }, { status: 409 })
+			: Response.json(shared);
 	}
 	const fact = FACT.exec(path ?? "");
 	if (fact) {

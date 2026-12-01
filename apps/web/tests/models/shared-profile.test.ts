@@ -5,7 +5,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { Fact, FactChange } from "../../src/bot-rpc.ts";
+import type { Fact, FactChange, History } from "../../src/bot-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { addSpecialist, botPath, owner, post, streamedReply } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
@@ -50,6 +50,17 @@ async function turnCalling(
 
 const remember = (text: string) => ({ name: "remember", arguments: { text } });
 const share = (text: string) => ({ name: "share_with_team", arguments: { text } });
+const used = (text: string, how: string) => ({
+	name: "used_shared_preference",
+	arguments: { text, how },
+});
+
+/** Turn `turnId` of `botId` as its conversation's newest page holds it. */
+async function turn(context: BrowserContext, workspaceId: string, botId: string, turnId: string) {
+	const response = await context.request.get(`${botPath(workspaceId, botId)}/history`);
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as History).turns.find((each) => each.id === turnId);
+}
 
 /**
  * A plain turn on `botId`, and what it gave the model: every system message of its request,
@@ -271,5 +282,120 @@ describe("the shared profile", () => {
 			[UNDER_150],
 		);
 		expect(await nextTurnSystem(context, accountId, workspaceId, researcher)).toContain(UNDER_150);
+	});
+
+	it("lets the owner undo a share: the preference goes back to Writer and no other bot gets it", async () => {
+		const { context, accountId, workspaceId, writer, researcher } = await team();
+		const { told, asked } = await shareFromWriter(context, workspaceId, writer);
+		const [fact] = await profile(context, workspaceId);
+		// The turn that shared it says so, for its card.
+		expect((await turn(context, workspaceId, writer, asked))?.shared).toEqual({
+			factId: fact?.id,
+			text: UNDER_150,
+		});
+
+		const undone = await context.request.post(`${profilePath(workspaceId)}/${fact?.id}/unshare`);
+		expect(undone.status()).toBe(200);
+		expect(((await undone.json()) as { facts: Fact[] }).facts).toEqual([]);
+		expect(await profile(context, workspaceId)).toEqual([]);
+		// Back in Writer's own memory, from the owner's message to Writer as before.
+		const [back] = await memory(context, workspaceId, writer);
+		expect(back).toMatchObject({
+			scope: "bot",
+			source: { kind: "message", turnId: told },
+			versions: [{ text: UNDER_150, how: "saved" }],
+		});
+		expect((await turn(context, workspaceId, writer, asked))?.shared).toEqual({
+			factId: fact?.id,
+			text: UNDER_150,
+			returned: back?.id,
+		});
+		expect(await nextTurnSystem(context, accountId, workspaceId, researcher)).not.toContain(
+			"150 words",
+		);
+		// Writer keeps using it as its own.
+		expect(await nextTurnSystem(context, accountId, workspaceId, writer)).toContain(UNDER_150);
+		// It can't be undone twice.
+		const again = await context.request.post(`${profilePath(workspaceId)}/${fact?.id}/unshare`);
+		expect(again.status()).toBe(404);
+
+		// Share again, from the same card: it moves back to the profile for every bot.
+		const shared = await context.request.post(
+			`${botPath(workspaceId, writer)}/memory/${back?.id}/share`,
+			{ data: { turnId: asked } },
+		);
+		expect(shared.status()).toBe(200);
+		const [reshared] = await profile(context, workspaceId);
+		expect(reshared).toMatchObject({
+			source: { kind: "message", turnId: told },
+			shared: { by: { id: writer, name: "Writer" }, turnId: asked },
+			versions: [{ text: UNDER_150 }],
+		});
+		expect(await memory(context, workspaceId, writer)).toEqual([]);
+		expect((await turn(context, workspaceId, writer, asked))?.shared).toEqual({
+			factId: reshared?.id,
+			text: UNDER_150,
+		});
+		expect(await nextTurnSystem(context, accountId, workspaceId, researcher)).toContain(UNDER_150);
+		// Only a fact the bot keeps, on one of its own turns.
+		const missing = `${botPath(workspaceId, writer)}/memory/no-such-fact/share`;
+		expect((await context.request.post(missing, { data: { turnId: asked } })).status()).toBe(404);
+	});
+
+	it("captions a reply only when it followed a preference the turn was given", async () => {
+		const { context, accountId, workspaceId, writer, researcher } = await team();
+		await shareFromWriter(context, workspaceId, writer);
+
+		const followed = await turnCalling(
+			context,
+			workspaceId,
+			researcher,
+			"Summarise the three analytics vendor reviews.",
+			[used(UNDER_150, "Kept under 150 words")],
+			"Here’s the summary.",
+		);
+		expect((await turn(context, workspaceId, researcher, followed))?.followed).toEqual([
+			{ text: UNDER_150, how: "Kept under 150 words" },
+		]);
+
+		// A reply that didn't say it followed one has no caption.
+		const plain = await turnCalling(context, workspaceId, researcher, "Thanks.", [], "Any time.");
+		expect((await turn(context, workspaceId, researcher, plain))?.followed).toBeUndefined();
+
+		// Naming a preference the profile doesn't hold is refused, and leaves no caption.
+		const invented = await turnCalling(context, workspaceId, researcher, "Again, please.", [
+			used("The owner wants every reply in French.", "Wrote it in French"),
+		]);
+		expect((await toolAnswers(accountId)).at(-1)).toContain("not in the shared profile");
+		expect((await turn(context, workspaceId, researcher, invented))?.followed).toBeUndefined();
+	});
+
+	it("keeps another account out of the team: its bots, their turns and the undo", async () => {
+		const first = await team();
+		await shareFromWriter(first.context, first.workspaceId, first.writer);
+		const [fact] = await profile(first.context, first.workspaceId);
+
+		const other = await owner();
+		const writerPath = botPath(first.workspaceId, first.writer);
+		for (const path of [`${writerPath}/history`, `${writerPath}/memory`]) {
+			expect((await other.context.request.get(path)).status()).toBe(404);
+		}
+		expect(
+			(
+				await other.context.request.post(`${profilePath(first.workspaceId)}/${fact?.id}/unshare`)
+			).status(),
+		).toBe(404);
+		// Its own workspace has no such bot or shared fact to reach either.
+		expect(
+			(
+				await other.context.request.get(`${botPath(other.workspaceId, first.writer)}/history`)
+			).status(),
+		).toBe(404);
+		expect(
+			(
+				await other.context.request.post(`${profilePath(other.workspaceId)}/${fact?.id}/unshare`)
+			).status(),
+		).toBe(404);
+		expect(await profile(first.context, first.workspaceId)).toEqual([fact]);
 	});
 });

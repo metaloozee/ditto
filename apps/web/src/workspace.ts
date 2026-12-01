@@ -309,6 +309,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#browsing: Promise<unknown> = Promise.resolve();
 	/** What the owner asked every bot to follow, kept by Ditto (ADR-0006). */
 	readonly #profile: SharedProfile;
+	/** Shared facts on their way back to the bot that passed them on. */
+	readonly #unsharing = new Set<string>();
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
@@ -475,6 +477,31 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	undoSharedChange(id: string): Fact[] | null {
 		return this.#profile.memory.undo(id) ? this.#profile.facts() : null;
+	}
+
+	async unshare(
+		id: string,
+	): Promise<{ facts: Fact[]; returned: string } | { refused: string } | null> {
+		const fact = this.#profile.facts().find((each) => each.id === id && !each.forgotten);
+		if (!fact?.shared || this.#unsharing.has(id)) return null;
+		const { by, turnId } = fact.shared;
+		// One at a time, so a second Undo can't hand the bot a second copy.
+		this.#unsharing.add(id);
+		try {
+			if (!(await this.members()).some((member) => member.id === by.id)) {
+				return { refused: `${by.name} is no longer on the team, so it can't take this back.` };
+			}
+			const text = fact.versions.at(-1)?.text ?? "";
+			const back = await this.env.BOT.getByName(by.id).takeBack(
+				{ text, source: fact.source },
+				turnId,
+			);
+			if ("refused" in back) return back;
+			this.#profile.remove(id);
+			return { facts: this.#profile.facts(), returned: back.kept };
+		} finally {
+			this.#unsharing.delete(id);
+		}
 	}
 
 	async openPage(bot: string, task: string, url: string): Promise<OpenedPage> {

@@ -20,6 +20,29 @@ export interface Turn {
 	interruption?: Fault["state"];
 	startedAt: string;
 	endedAt?: string;
+	/** The preference this turn passed to Ditto for the shared profile, as the owner asked in it. */
+	shared?: TurnShare;
+	/**
+	 * The shared preferences the reply followed, each in its profile wording: the model said so
+	 * through a tool during the turn, naming one the turn was given.
+	 */
+	followed?: Followed[];
+}
+
+/**
+ * A preference turn passed on: `text` as it went, kept as fact `factId` of the shared profile.
+ * `returned` is the bot's own fact it went back to once the owner undid the share.
+ */
+export interface TurnShare {
+	factId: string;
+	text: string;
+	returned?: string;
+}
+
+/** A shared preference a reply followed, and what the reply did about it, in a few words. */
+export interface Followed {
+	text: string;
+	how: string;
 }
 
 /** An owner's message waiting behind an interrupted turn. Its turn takes the same ID. */
@@ -223,6 +246,20 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	undoFactChange(id: string): Fact[] | null;
 	/** The facts in use and the memory files that hold `query` as written, ignoring case. */
 	searchMemory(query: string): MemoryMatch[];
+	/**
+	 * The owner's Share again: passes fact `id`, the owner's own, to Ditto for the shared profile,
+	 * on the card of turn `turnId` that shared it before. Null when the bot has no such fact in
+	 * use, or no such turn.
+	 */
+	shareFact(id: string, turnId: string): Promise<{ shared: string } | { refused: string } | null>;
+	/**
+	 * Keeps `fact` again as the bot's own, once the owner undid its share from turn `turnId`, and
+	 * marks that turn's card. Only the workspace calls it, as it takes the fact out of the profile.
+	 */
+	takeBack(
+		fact: { text: string; source: FactSource },
+		turnId: string,
+	): Promise<{ kept: string } | { refused: string }>;
 }
 
 /** What the owner does to one fact. */
