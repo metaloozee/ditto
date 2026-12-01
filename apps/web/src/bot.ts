@@ -1,5 +1,7 @@
 import { Lifecycle } from "agents/lifecycle";
 import { DurableObject } from "cloudflare:workers";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
 
 import type {
 	BotRpc,
@@ -16,11 +18,13 @@ import type {
 } from "./bot-rpc.ts";
 import { Conversation, type Earlier, MessageLog, type Transport } from "./conversation.ts";
 import type { Fault, Grant } from "./credentials-rpc.ts";
+import { workspaceBot } from "./db/workspace-schema.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
 import { type KeptConversation, testStageOnly } from "./lib/test-stage.ts";
+import type { OpenedPage } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
 type Ended = Exclude<TurnStatus, "running">;
@@ -48,6 +52,23 @@ const asked = (id: string, text: string, at: string): LoggedMessage => ({
 	at,
 });
 
+const NOT_OPENED: Record<Extract<OpenedPage, { refused: unknown }>["refused"], string> = {
+	stopped: "The shared computer is stopped, so no page was opened. The owner can start it.",
+	"not-a-page": "That is not an http or https URL of a site, so no page was opened.",
+	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
+};
+
+/** How a page load on the shared computer went, as the open_page tool tells the model. */
+function describeOpened(opened: OpenedPage): string {
+	if ("refused" in opened) return NOT_OPENED[opened.refused];
+	if (opened.blocked.length > 0) {
+		const hosts = opened.blocked.map((site) => site.host).join(", ");
+		return `The page did not load: the shared computer blocked ${hosts}, which the owner has not allowed. A request to allow it is waiting for the owner.`;
+	}
+	if (opened.error) return `The page did not load: ${opened.error}`;
+	return `The page loaded on the shared computer (HTTP ${opened.status ?? "status unknown"}).`;
+}
+
 /** The bot's reply in `turn`, once nothing more will be added to it, as Ditto's log keeps it. */
 const answered = (turn: Turn): LoggedMessage => ({
 	id: `${turn.id}:reply`,
@@ -71,7 +92,9 @@ const answered = (turn: Turn): LoggedMessage => ({
  * then every turn, reply piece and queued message as it happens, whoever sent it.
  */
 export class Bot extends DurableObject<AuthEnv> implements BotRpc {
-	readonly #conversation = new Conversation();
+	readonly #conversation = new Conversation({
+		openPage: (turnId, url) => this.#openPage(turnId, url),
+	});
 	readonly #log: MessageLog;
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
@@ -331,6 +354,24 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			} catch {
 				// Closing: its page rejoins and is sent where things stand.
 			}
+		}
+	}
+
+	/**
+	 * Asks this bot's workspace to load `url` on its shared computer for turn `turnId` (#49). The
+	 * D1 projection names the workspace; its object checks the membership itself.
+	 */
+	async #openPage(turnId: string, url: string): Promise<string> {
+		try {
+			const [membership] = await drizzle(this.env.DB)
+				.select({ workspaceId: workspaceBot.workspaceId })
+				.from(workspaceBot)
+				.where(eq(workspaceBot.botId, this.#botId));
+			if (!membership) return NOT_OPENED["not-a-member"];
+			const workspace = this.env.WORKSPACE.getByName(membership.workspaceId);
+			return describeOpened(await workspace.openPage(this.#botId, turnId, url));
+		} catch (error) {
+			return `The page could not be opened: ${error instanceof Error ? error.message : String(error)}`;
 		}
 	}
 

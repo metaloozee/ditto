@@ -8,6 +8,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { COMPUTER_IDLE_SECONDS, COMPUTER_LIFETIME_SECONDS } from "../auth/setup.ts";
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { post, streamedReply } from "../models/owner.ts";
+import { replyToNextWorkersAiTurn, useIncluded } from "../models/workers-ai.ts";
 
 interface ComputerStatus {
 	computer: "stopped" | "running";
@@ -289,6 +291,43 @@ describe("the shared computer", () => {
 			await expect(reach(context, workspaceId, "example.com")).resolves.toMatchObject({
 				body: { decision: "deny" },
 			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("records the host its filter refused when a bot opens a page, and only page loads as navigations (#49)", async () => {
+		const { context, workspaceId, chiefOfStaff } = await owner();
+		const botId = (chiefOfStaff as { id: string }).id;
+		await useIncluded(context);
+		await replaceHosts(context, workspaceId, ["example.com"]);
+		try {
+			await start(context, workspaceId);
+			for (const url of ["https://example.org/", "https://example.com/"]) {
+				await replyToNextWorkersAiTurn({ calls: [{ name: "open_page", arguments: { url } }] });
+			}
+			await replyToNextWorkersAiTurn({ deltas: ["Done."] });
+			const turn = await post(context, workspaceId, botId, "Open both pages.");
+			expect(streamedReply(turn.body)).toBe("Done.");
+			const turnId = /"turnId":"([^"]+)"/.exec(turn.body)?.[1];
+
+			const response = await context.request.get(at(workspaceId, "/blocked-sites"));
+			const { sites } = (await response.json()) as {
+				sites: { task: string; host: string; kind: string }[];
+			};
+			// Chromium's own traffic may be refused meanwhile, but never as a page load.
+			expect(sites.filter((site) => site.kind === "navigation")).toEqual([
+				{
+					task: turnId,
+					bot: botId,
+					host: "example.org",
+					kind: "navigation",
+					status: "pending",
+					firstAt: expect.any(String),
+					lastAt: expect.any(String),
+				},
+			]);
+			expect(sites.map((site) => site.host)).not.toContain("example.com");
 		} finally {
 			await stop(context, workspaceId);
 		}

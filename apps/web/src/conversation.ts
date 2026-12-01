@@ -27,7 +27,7 @@ import {
 	type ToolRegistration,
 	UserEntry,
 } from "@earendil-works/pi-durable";
-import { obj } from "@earendil-works/pi-schema";
+import { obj, str } from "@earendil-works/pi-schema";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 
 import type { LoggedMessage, TranscriptMessage } from "./bot-rpc.ts";
@@ -81,6 +81,12 @@ const NO_USAGE: AssistantMessage["usage"] = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
+/** What a turn may do on the workspace's shared computer, for the bot that holds the turn. */
+export interface Computer {
+	/** Loads `url` on the shared computer for turn `turnId`, and says how it went, for the model. */
+	openPage(turnId: string, url: string): Promise<string>;
+}
+
 /**
  * The tools a bot's model may call. Offered on the included model only so far: on the ChatGPT
  * plan, Pi sends their declarations as a second `developer` item, which no recorded run of the
@@ -93,7 +99,6 @@ const currentTime: ToolRegistration = {
 	replay: "safe",
 	execute: async () => ({ output: [{ type: "text", text: new Date().toISOString() }] }),
 };
-const TOOLS = { name: "ditto.tools", tools: [currentTime] };
 
 /** The text of an assistant message, across its text parts. */
 const textOf = (message: Pick<AssistantMessage, "content">) =>
@@ -200,8 +205,26 @@ export class Conversation {
 	#transport: Transport | null = null;
 	/** The reply so far of an interrupted turn this run carries on, sent back as the model's. */
 	#carryOn: { reply: string; api: AssistantMessage["api"] } | null = null;
+	/** The running turn's ID; null while no turn runs. */
+	#turnId: string | null = null;
+	readonly #tools: { name: string; tools: ToolRegistration[] };
 
-	constructor() {
+	constructor(computer: Computer) {
+		// The only desktop tool (#49): it loads a page and reports what the computer's filter refused.
+		const parameters = obj({ url: str() });
+		const openPage: ToolRegistration<typeof parameters> = {
+			name: "open_page",
+			description:
+				"Opens a web page on the workspace's shared computer and says whether it loaded, or which sites its filter blocked. Takes the page's http or https URL.",
+			parameters,
+			replay: "safe",
+			execute: async ({ url }) => {
+				const turnId = this.#turnId;
+				const text = turnId ? await computer.openPage(turnId, url) : "No turn is running.";
+				return { output: [{ type: "text", text }] };
+			},
+		};
+		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage] };
 		this.#registry.install({
 			name: "ditto",
 			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }],
@@ -271,12 +294,13 @@ export class Conversation {
 		let watch: Awaited<ReturnType<typeof session.watch>> | undefined;
 		try {
 			this.#transport = transport;
+			this.#turnId = turn.id;
 			if (transport.credential) {
 				const credential = transport.credential;
 				await this.#credentials.modify(transport.provider, async () => credential);
 			}
-			if (transport.tools) this.#registry.install(TOOLS);
-			else this.#registry.uninstall(TOOLS);
+			if (transport.tools) this.#registry.install(this.#tools);
+			else this.#registry.uninstall(this.#tools);
 			watch = await session.watch();
 			const start = watch.value.entries.at(-1)?.id ?? watch.value.before ?? 0;
 			let shown = "";
@@ -325,6 +349,7 @@ export class Conversation {
 			await watch?.stop();
 			this.#carryOn = null;
 			this.#transport = null;
+			this.#turnId = null;
 			if (transport.credential) await this.#credentials.delete(transport.provider);
 		}
 	}
