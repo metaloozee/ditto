@@ -590,6 +590,40 @@ The checks local tests cannot make, run as built on the disposable stage `m67` (
 - **Removed:** Worker `ditto-app-m67` with its Bot, Credentials and Workspace Durable Objects, which held the owner's encrypted OpenCode key and ChatGPT sign-in; Container `ditto-workspace-m67-y4wnwliovn75ozqi`; the auth D1 database; the files R2 bucket; the AI Gateway with its logs. Afterwards the stage URL answered 404, and `wrangler` listed no m67 D1 database, R2 bucket or container.
 - **Left over:** the AI Gateway `ditto-gateway-m67-jz7y7duriadtyq6j`, orphaned by a failed redeploy on 2026-11-26. It holds request logs, not credentials, and is deleted in the dashboard. The ChatGPT session stays valid at OpenAI until it expires or the owner revokes it.
 
+#### Conversation payload on Workers Paid (#79)
+
+#67 sent "Reply with pong." on each route. #79 asks whether each route accepts what a conversation really sends: the bot's instructions and memory, tool declarations, a tool call with arguments, its result followed by another call, a long streamed reply, a compaction summary, and turns from different grants in flight at once. Tools are offered on the included model only (`current_time`, `open_page`, `history_search`, `remember`, `write_memory_file`, `memory_search`, `share_with_team`). Another route is offered them only once a deployed run shows it accepts them.
+
+##### Against the simulators
+
+###### 2026-12-01 · conversation payload on every route, test stage · pass
+
+- **Route:** each route through the workspace gateway, the Bot object and the account's Credentials object on the test stage, against `apps/web/tests/auth/fake-upstream.ts` and `fake-workers-ai.ts`: `apps/web/tests/models/turn.test.ts` ("what a turn sends on each route", "overlapping turns with distinct grants"), `compaction.test.ts` ("compacts on the ChatGPT plan…") and `history-search.test.ts`.
+- **Observed, included model:** the instructions went first as a `system` message; every request offered the seven tools; the model's `history_search` call with `{ "query": "PLAT-482" }` came back with its result before the next request, which called `current_time`; a 240-piece reply of about 17,000 characters streamed whole.
+- **Observed, OpenCode:** `deepseek-v4.1-flash` on chat completions sent the instructions as a `system` message, `gpt-6-luna` on Responses as a `developer` item. Neither offered a tool. The long reply streamed whole and went back as the assistant's message, word for word, on the next turn.
+- **Observed, ChatGPT plan:** the instructions went as a `developer` item, with no `tools` field and none of the fields the flow refuses. The long reply streamed whole and went back on the next turn. A fact saved on the included model in mid-conversation reached the next ChatGPT request as a later `developer` item, never a `system` one. A compaction on `gpt-5.5` sent its summary request and the next request with no `system` item, so the simulator's plan-usage admission let both through.
+- **Observed, overlapping grants:** four turns held mid-reply at once: Alice's Ditto on her OpenCode key with `glm-5.3` (chat completions), Alice's Researcher on the same key with `gpt-6-luna` (Responses), Bob's Ditto on the included model, Carol's Ditto on her ChatGPT plan with `gpt-5.5`. Each request named its own account's key, gateway account or token, and its own bot's pair, and carried only its own owner's words. No key or token reached any turn's stream.
+- **Not shown by this:** whether the real providers accept these payloads. The simulators accept what their admission rules allow, nothing more.
+
+##### Deployed
+
+###### 2026-12-01 · disposable Workers Paid stage for #79 · blocked
+
+- **Expected:** one disposable stage, built from `feat/conversation-memory`, with `INCLUDED_MODEL=on`, the owner signed in, their OpenCode key connected and their ChatGPT plan imported; the checks below on each route; then teardown.
+- **Observed:** not deployed. Every turn needs a signed-in owner, and the stage's sign-in needs the owner: the repo's `.env` serves `http://localhost:1337`, so no OAuth app has a callback on a new `workers.dev` origin, and an email code goes to the owner's inbox. The OpenCode key is entered in Settings, and `pnpm chatgpt:import` signs in to ChatGPT in the owner's browser. No credential exists outside those steps. Nothing was created on Cloudflare.
+- **Gate:** the repo still has no open-source license, so a stage whose `OPEN_SOURCE_LICENSE` is empty does not offer the ChatGPT plan. #67 recorded a value for its disposable stage; the owner decides whether #79's stage does the same.
+
+**To run it** with the owner, from a checkout of `feat/conversation-memory`:
+
+1. Write `.env.<stage>` outside git, with a new stage name. Set `BETTER_AUTH_URL` to the stage's `https://ditto-app-<stage>.<subdomain>.workers.dev`, fresh `BETTER_AUTH_SECRET`, `COOKIE_ENCRYPTION_KEY` and `CREDENTIALS_ENCRYPTION_KEY`, and `INCLUDED_MODEL=on`. The owner points a GitHub OAuth app's callback at `<BETTER_AUTH_URL>/api/auth/callback/github`, and decides `OPEN_SOURCE_LICENSE`.
+2. `pnpm exec alchemy deploy --stage <stage> --env-file .env.<stage> --profile ditto`, then `pnpm exec wrangler tail ditto-app-<stage> --format json` for each invocation's CPU and wall time.
+3. The owner signs in, connects the OpenCode key in Settings, and runs `DITTO_COOKIE='<session cookie>' pnpm chatgpt:import <stage URL>`. The shared computer stays stopped.
+4. On each route (OpenCode `deepseek-v4.1-flash` and `gpt-6-luna`, the ChatGPT plan on `gpt-5.6-luna`, the included model): a turn that asks for a reply of several thousand words; on the included model, a turn that makes the bot search its history for a reference and then read the time (a call with arguments, then another call). Record the pair, whether the provider answered 200, the reply's length, and the Bot's CPU.
+5. ChatGPT open items: a turn after the bot has saved a fact (the memory section as a later `developer` item); a turn after `history_search` ran on the included model (function call items in the input with no tools declared); compaction, which needs a context near `gpt-5.6-luna`'s 272,000 tokens, so several long pasted messages.
+6. Tools on OpenCode and the ChatGPT plan: deploy once more from a scratch commit that sets `tools: true` in `Bot.#transport` for that route, never merged, and repeat the included model's tool turn on it. A 200 with the call made is the evidence an advertisement needs; a refusal, such as `subscription_sharing_unsupported_capability`, is recorded as one.
+7. Overlapping grants: two signed-in accounts, or two bots on different pairs, sending at once. The Bot's tail shows each invocation, and AI Gateway's log names the account on each included-model request.
+8. `pnpm exec alchemy destroy --stage <stage> --env-file .env.<stage> --profile ditto --yes`, delete `.env.<stage>`, check the stage URL answers 404 and no D1 database, R2 bucket, container or AI Gateway of the stage is left, and record the teardown here.
+
 ## Desktop provider
 
 **Decision (2026-11-23): the browser stays on the shared computer, the Cloudflare Container below.** ADR-0012 proposed moving it to Cloudflare Browser Run and is rejected. In #36, Google refused the sign-in in Browser Run's browser where the Container passed it, Chrome under guardrails negotiated only HTTP/1.1, and Browser Run adds a second provider for no capability the Container lacks. ADR-0012's reason remains open: a Container's disk is discarded whenever the instance stops, and Cloudflare stops idle instances after 3 to 5 minutes, so the browser loses every login on restart. #37 keeps the logins with an encrypted cookie save and restore owned by the Workspace Durable Object, and settles the instance size, idle stops, Chrome's sandbox and DevTools access during take-over. See [Browser Run trial (#36)](#browser-run-trial-36). ADR-0013 (2026-11-23) settles the provider: the shared computer stays on Cloudflare Containers, owned through `@cloudflare/containers`, with one screen per bot. E2B Desktop, the Sandbox SDK and cloudflare/computer were considered and rejected, and Fly.io Machines is the fallback.
@@ -1682,6 +1716,7 @@ Every trial under #16 has run. The commands stay in each trial's section for rep
 | #36 | Browser Run as the workspace browser            | rejected (ADR-0012); torn down                                                                                                                        | browser provider                                         |
 | #37 | Browser health on the shared computer           | every criterion has an entry; Google's restored login lasted hours, not a day                                                                         | logins across stops, size, idle, sandbox, DevTools, view |
 | #67 | Model access on a deployed stage                | OpenCode, included model and hosted Responses passed; ChatGPT refresh after 24h passed by inference, but the turn hit the plan-usage limit; torn down | model access as built                                    |
+| #79 | Conversation payload on a deployed stage        | passed against the simulators; deployed run blocked on the owner's sign-in and connections, nothing deployed                                          | which routes are offered tools; long-reply CPU           |
 
 No trial is blocked by the free tier: the owner moved to Workers Paid, and #31, #32, #34, #35 and #37 ran on it.
 
@@ -1693,6 +1728,7 @@ No trial is blocked by the free tier: the owner moved to Workers Paid, and #31, 
 - **The protected-site workflow** (a Turnstile-protected site, such as the Cloudflare dashboard) on Cloudflare, with a test account.
 - **Screen capacity under real work,** before any capacity commitment.
 - **Turn CPU with real-length replies** in the Bot Durable Object.
+- **The conversation payload on each live route (#79):** tools beyond the included model, the memory section as a later `developer` item and compaction on the ChatGPT plan, and overlapping grants. The procedure is under [Conversation payload on Workers Paid (#79)](#conversation-payload-on-workers-paid-79).
 - **First-start image pull time** on Cloudflare.
 - **The `enableInternet: false` intercept filter,** built and run through the allow, deny, WebSocket and HTTP/2 checks. Only needed if Cloudflare withdraws `NET_ADMIN`.
 - **Debian packages pinned by snapshot,** and the suites rerun.
