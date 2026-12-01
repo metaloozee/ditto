@@ -3,7 +3,7 @@ import { cn } from "cn";
 import { useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
-import { SITE_SETS, SiteRequest } from "#/components/site-request.tsx";
+import { type SiteSet, SiteRequest } from "#/components/site-request.tsx";
 import {
 	Conversation,
 	ConversationBubble,
@@ -11,6 +11,7 @@ import {
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { WorkspaceView } from "#/components/workspace.tsx";
+import { SITE_SETS } from "#/lib/site-sets.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 
 const STATES = ["waiting", "set", "list", "all", "allowed"] as const;
@@ -22,6 +23,12 @@ const workspace: Workspace = {
 	computer: "running",
 };
 const noop = () => {};
+// The real sets, as the server serves them, so the prototype shows their true sizes.
+const sets: SiteSet[] = SITE_SETS.map(({ id, name, hosts }) => ({
+	id,
+	name,
+	hosts: hosts.map(({ host }) => host),
+}));
 
 export const Route = createFileRoute("/design_/site-request")({
 	head: () => ({ meta: [{ title: "Site request prototype · Ditto" }] }),
@@ -68,12 +75,11 @@ function SiteRequestDesigns() {
 							<SiteRequest
 								host="news.ycombinator.com"
 								task="Summarise today’s Hacker News front page"
+								sets={sets}
 								initialChoice={
 									state === "set" || state === "list" || state === "all" ? state : undefined
 								}
-								initialDecision={
-									state === "allowed" ? { kind: "set", set: SITE_SETS[0] } : undefined
-								}
+								initialDecision={state === "allowed" ? { kind: "set", set: sets[0] } : undefined}
 							/>
 						</Conversation>
 					</MessageScrollerItem>

@@ -19,7 +19,10 @@ export type OpenedWorkspace =
 /** What the shared computer's filter is told to enforce. */
 export interface ComputerPolicy {
 	workspaceId: string;
-	/** The approved exact hosts; every other host is denied unless `everySite` is on. */
+	/**
+	 * The approved exact hosts and the chosen site sets' hosts; every other host is denied unless
+	 * `everySite` is on.
+	 */
 	hosts: string[];
 	/** The owner allowed every site (ADR-0014). `hosts` stays, so a list can come back. */
 	everySite: boolean;
