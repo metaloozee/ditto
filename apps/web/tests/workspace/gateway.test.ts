@@ -28,8 +28,11 @@ async function owner(user = gitHubUser()) {
 	await continueWithGitHub(visitor.page, user);
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
-	const { workspaceId } = (await opened.json()) as { workspaceId: string };
-	return { ...visitor, user, workspaceId };
+	const { workspaceId, chiefOfStaff } = (await opened.json()) as {
+		workspaceId: string;
+		chiefOfStaff: { id: string };
+	};
+	return { ...visitor, user, workspaceId, botId: chiefOfStaff.id };
 }
 
 const workspacePath = (workspaceId: string) => `/api/workspaces/${workspaceId}`;
@@ -48,12 +51,17 @@ async function reached(context: BrowserContext, workspaceId: string) {
 }
 
 /**
- * Sends a raw WebSocket upgrade with exactly these cookies and origin, and reports the
- * status the Worker answered: 101 when it was forwarded and accepted.
+ * Sends a raw WebSocket upgrade to the workspace, or to `path` under it, with exactly these
+ * cookies and origin, and reports the status the Worker answered: 101 when it was forwarded
+ * and accepted.
  */
 async function upgrade(
 	workspaceId: string,
-	{ context, origin = appUrl }: { context?: BrowserContext; origin?: string },
+	{
+		context,
+		origin = appUrl,
+		path = "",
+	}: { context?: BrowserContext; origin?: string; path?: string },
 ) {
 	const cookies = context ? await context.cookies(appUrl) : [];
 	const headers: Record<string, string> = {
@@ -65,7 +73,7 @@ async function upgrade(
 	};
 	if (cookies.length) headers.cookie = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
 	return new Promise<{ status: number; body: string }>((resolve, reject) => {
-		const req = httpRequest(new URL(workspacePath(workspaceId), appUrl), { headers });
+		const req = httpRequest(new URL(workspacePath(workspaceId) + path, appUrl), { headers });
 		req.on("upgrade", (_response, socket) => {
 			socket.destroy();
 			resolve({ status: 101, body: "" });
@@ -216,5 +224,34 @@ describe("the workspace gateway", () => {
 		await expect(reached(alice.context, alice.workspaceId)).resolves.toMatchObject({
 			requests: before.requests + 2,
 		});
+	});
+
+	it("opens a bot's conversation socket only for its owner, from the app's origin", async () => {
+		const alice = await owner();
+		keepSignedIn(alice.context);
+		const bob = await owner();
+		keepSignedIn(bob.context);
+		const socket = `/bots/${alice.botId}/socket`;
+
+		await expect(
+			upgrade(alice.workspaceId, { context: alice.context, path: socket }),
+		).resolves.toMatchObject({ status: 101 });
+		// Another account, through Alice's workspace or its own.
+		await expect(
+			upgrade(alice.workspaceId, { context: bob.context, path: socket }),
+		).resolves.toMatchObject({ status: 404 });
+		await expect(
+			upgrade(bob.workspaceId, { context: bob.context, path: socket }),
+		).resolves.toMatchObject({ status: 404 });
+		await expect(upgrade(alice.workspaceId, { path: socket })).resolves.toMatchObject({
+			status: 401,
+		});
+		await expect(
+			upgrade(alice.workspaceId, {
+				context: alice.context,
+				origin: "https://evil.example",
+				path: socket,
+			}),
+		).resolves.toMatchObject({ status: 403 });
 	});
 });
