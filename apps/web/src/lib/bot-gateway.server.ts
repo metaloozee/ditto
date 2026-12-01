@@ -249,6 +249,14 @@ export async function botRoute(
 		const kept: boolean = await bot.keepMemoryFile(file.name, file.text, source);
 		return kept ? new Response(null, { status: 204 }) : malformed();
 	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/idle" && method === "GET") {
+		const due: number | null = await bot.idleDue();
+		return Response.json({ due });
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/idle" && method === "POST") {
+		const made: boolean = await bot.makeIdleDue();
+		return new Response(null, { status: made ? 204 : 409 });
+	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/evict" && method === "POST") {
 		// The abort rejects the call that caused it.
 		await bot.evict().catch(() => undefined);
