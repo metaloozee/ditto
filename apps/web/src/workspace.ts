@@ -22,6 +22,11 @@ import type {
 
 /** The image's control port: readiness, the filter's decisions and the fence's result. */
 const CONTROL_PORT = 8081;
+/**
+ * The filter's own port for a new policy. The image's fence refuses every local connection to it,
+ * so only this object, from outside, can change the approved sites (ADR-0014).
+ */
+const POLICY_PORT = 8083;
 const READY_TIMEOUT_MS = 180_000;
 const IDLE_SECONDS = 5 * 60;
 const MAX_HOSTS = 200;
@@ -41,7 +46,12 @@ export interface Instance {
 	destroy(): Promise<void>;
 	/** A request to the running instance's control port, which counts as use. */
 	control(path: string, init?: RequestInit): Promise<Response>;
+	/** Sends the running instance's filter a new policy; it answers with what it now enforces. */
+	policy(policy: ComputerPolicy): Promise<Response>;
 }
+
+/** The approved sites as the owner set them, which a policy carries to the filter. */
+type Sites = Pick<ComputerPolicy, "hosts" | "everySite">;
 
 /** What the image reports at `/isolation` once its fence applied: only the filter has a route out. */
 const FENCED = "filter-user-only";
@@ -52,12 +62,23 @@ const STOPPED: PrivateSessions = {
 	detail: "The computer is stopped. Start it to check its isolation.",
 };
 
+const EVERY_SITE_DETAIL =
+	"Every site is allowed, so any page the computer opens can act on your signed-in accounts.";
+
 const sameHosts = (a: string[], b: string[]) =>
 	new Set(a).size === new Set(b).size && a.every((host) => b.includes(host));
 
+/** Policies stored before every site existed have no `everySite`, which means a list. */
+const sameSites = (a: Sites, b: Sites) =>
+	sameHosts(a.hosts, b.hosts) && (a.everySite === true) === (b.everySite === true);
+
+const describeSites = ({ hosts, everySite }: Sites) =>
+	everySite ? `every site (keeping ${JSON.stringify(hosts)})` : JSON.stringify(hosts);
+
 /**
- * Judges the instance's answer at `/isolation` (null if none came) against the policy it was
- * started with. Anything short of this workspace's ID, the same list and the fence fails.
+ * Judges the instance's answer (null if none came), at `/isolation` or to a new policy, against
+ * the policy it was last sent. Anything short of this workspace's ID, the same sites and the
+ * fence fails.
  */
 function checkIsolation(policy: ComputerPolicy, answer: IsolationReport): IsolationCheck {
 	const checkedAt = new Date().toISOString();
@@ -79,7 +100,7 @@ function checkIsolation(policy: ComputerPolicy, answer: IsolationReport): Isolat
 	} catch {
 		return failed("report-unreadable", "The isolation report is not JSON.");
 	}
-	const { workspace, isolation, hosts } = (report ?? {}) as Record<string, unknown>;
+	const { workspace, isolation, hosts, everySite } = (report ?? {}) as Record<string, unknown>;
 	if (
 		typeof workspace !== "string" ||
 		typeof isolation !== "string" ||
@@ -88,14 +109,16 @@ function checkIsolation(policy: ComputerPolicy, answer: IsolationReport): Isolat
 	) {
 		return failed("report-unreadable", "The isolation report lacks its workspace, fence or hosts.");
 	}
-	const policyHolds = workspace === policy.workspaceId && sameHosts(hosts, policy.hosts);
+	// Only an explicit true allows every site, so a report without it is a list.
+	const enforced: Sites = { hosts, everySite: everySite === true };
+	const policyHolds = workspace === policy.workspaceId && sameSites(enforced, policy);
 	const fence = isolation === FENCED;
 	const problem: IsolationCheck["problem"] = !policyHolds
 		? {
 				reason: "policy-mismatch",
 				detail:
 					workspace === policy.workspaceId
-						? `The computer enforces ${JSON.stringify(hosts)}, not the ${JSON.stringify(policy.hosts)} it was started with.`
+						? `The computer enforces ${describeSites(enforced)}, not the ${describeSites(policy)} it was sent.`
 						: `The computer runs as workspace ${JSON.stringify(workspace)}, not this one.`,
 			}
 		: !fence
@@ -116,14 +139,16 @@ export class PrivateSessionsUnavailable extends Error {
 
 /**
  * Test stage only: an instance with no container, whose control port answers `/isolation` with
- * `report` (404 when null), so tests choose isolation states local Docker cannot produce. Its
- * first `unreachable` asks fail as a dropped connection would.
+ * `report` (404 when null), so tests choose isolation states local Docker cannot produce. A new
+ * policy rewrites the report's sites, as the filter would, unless `ignoresPolicy`, and answers
+ * with the report. Its first `unreachable` asks, on either port, fail as a dropped connection would.
  */
 class SyntheticInstance implements Instance {
 	running = false;
 	constructor(
 		public report: IsolationReport,
 		public unreachable = 0,
+		public ignoresPolicy = false,
 	) {}
 	async start(): Promise<void> {
 		this.running = true;
@@ -132,12 +157,30 @@ class SyntheticInstance implements Instance {
 		this.running = false;
 	}
 	async control(path: string): Promise<Response> {
-		if (this.unreachable > 0) {
-			this.unreachable--;
-			throw new Error("The synthetic control port dropped the connection");
-		}
+		this.#reach();
 		if (path !== "/isolation" || this.report === null) return new Response(null, { status: 404 });
 		return new Response(this.report.body, { status: this.report.status });
+	}
+	async policy({ hosts, everySite }: ComputerPolicy): Promise<Response> {
+		this.#reach();
+		if (this.report === null) return new Response(null, { status: 404 });
+		if (!this.ignoresPolicy && this.report.status === 200) {
+			try {
+				const report: unknown = JSON.parse(this.report.body);
+				if (report !== null && typeof report === "object") {
+					this.report = { ...this.report, body: JSON.stringify({ ...report, hosts, everySite }) };
+				}
+			} catch {
+				// An unreadable report stays as it is, as a broken filter's would.
+			}
+		}
+		return new Response(this.report.body, { status: this.report.status });
+	}
+	#reach(): void {
+		if (this.unreachable > 0) {
+			this.unreachable--;
+			throw new Error("The synthetic instance dropped the connection");
+		}
 	}
 }
 
@@ -145,6 +188,12 @@ class SyntheticInstance implements Instance {
 function exactHost(value: unknown): string | null {
 	const name = typeof value === "string" ? value.trim().toLowerCase() : "";
 	return HOST.test(name) ? name : null;
+}
+
+/** Whether a request body turns every site on or off, or why it was refused. */
+function parseEverySite(body: unknown): boolean | string {
+	const everySite = (body as { everySite?: unknown } | null)?.everySite;
+	return typeof everySite === "boolean" ? everySite : "Send { everySite: boolean }";
 }
 
 /** The approved hosts from a request body, normalized, or why they were refused. */
@@ -173,6 +222,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#starting: Promise<void> | undefined;
 	/** Requests answered since the object woke, so tests can see that refusals never arrive. */
 	#requests = 0;
+	/** Site changes reach the instance one at a time, so the last one stored is the last sent. */
+	#sending: Promise<void> = Promise.resolve();
+	/** Counts ended instances, so an answer that outlives its instance is never recorded. */
+	#ended = 0;
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
@@ -186,11 +239,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			get running() {
 				return container().running;
 			},
-			start: ({ workspaceId, hosts }) =>
+			start: ({ workspaceId, hosts, everySite }) =>
 				this.startAndWaitForPorts({
-					// The instance learns its workspace and list only from these variables.
+					// The instance learns its workspace and sites at start only from these variables.
 					startOptions: {
-						envVars: { WORKSPACE_ID: workspaceId, APPROVED_HOSTS: hosts.join(",") },
+						envVars: {
+							WORKSPACE_ID: workspaceId,
+							APPROVED_HOSTS: hosts.join(","),
+							...(everySite ? { EVERY_SITE: "on" } : {}),
+						},
 						enableInternet: true,
 					},
 					ports: [CONTROL_PORT],
@@ -199,6 +256,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			destroy: () => this.destroy(),
 			control: (path, init) =>
 				this.containerFetch(new Request(`http://instance${path}`, init), CONTROL_PORT),
+			// The raw port neither starts a stopped container nor counts as use.
+			policy: ({ workspaceId, hosts, everySite }) =>
+				container()
+					.getTcpPort(POLICY_PORT)
+					.fetch("http://instance/policy", {
+						method: "PUT",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ workspace: workspaceId, hosts, everySite }),
+					}),
 		};
 	}
 
@@ -341,27 +407,36 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// Only a host to try goes in; the instance reads its list and never writes it.
 				return await this.#instance.control(`/reach?host=${name}`, { method: "POST" });
 			}
-			if (route === "GET /hosts") return Response.json({ hosts: await this.#hosts() });
+			if (route === "GET /hosts") return Response.json(await this.#sites());
 			if (route === "PUT /hosts") {
 				const hosts = parseHosts(await request.json().catch(() => null));
 				if (typeof hosts === "string") return Response.json({ error: hosts }, { status: 400 });
-				// A running instance keeps the list it started with until its next start, and private
-				// sessions report `list-changed` meanwhile. The filter re-reads its list file, but only
-				// root writes that file, at start: the control port runs as the browser user, beside
-				// Chrome and the bots, so letting it rewrite the list would let them widen their own.
 				await this.ctx.storage.put("hosts", hosts);
-				return Response.json({ hosts });
+				await this.#sendSites();
+				return Response.json(await this.#sites());
+			}
+			if (route === "PUT /every-site") {
+				const everySite = parseEverySite(await request.json().catch(() => null));
+				if (typeof everySite === "string") {
+					return Response.json({ error: everySite }, { status: 400 });
+				}
+				await this.ctx.storage.put("everySite", everySite);
+				await this.#sendSites();
+				return Response.json(await this.#sites());
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/synthetic") {
 				if (this.#container.running) return Response.json({ error: "Running" }, { status: 409 });
 				// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
-				const { isolation, unreachable = 0 } = (await request.json()) as {
+				const answers = (await request.json()) as {
 					isolation: IsolationReport;
 					unreachable?: number;
+					ignoresPolicy?: boolean;
 				};
-				// Only the report changes, so a running synthetic instance keeps running.
-				if (this.#synthetic) Object.assign(this.#synthetic, { report: isolation, unreachable });
-				else this.#synthetic = new SyntheticInstance(isolation, unreachable);
+				const { isolation, unreachable = 0, ignoresPolicy = false } = answers;
+				// Only its answers change, so a running synthetic instance keeps running.
+				if (this.#synthetic) {
+					Object.assign(this.#synthetic, { report: isolation, unreachable, ignoresPolicy });
+				} else this.#synthetic = new SyntheticInstance(isolation, unreachable, ignoresPolicy);
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/private-session") {
@@ -392,9 +467,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 	}
 
-	/** The approved exact-host list, which starts empty, so a new workspace denies every host. */
-	async #hosts(): Promise<string[]> {
-		return (await this.ctx.storage.get<string[]>("hosts")) ?? [];
+	/**
+	 * The approved exact-host list, which starts empty, so a new workspace denies every host, and
+	 * whether the owner allowed every site instead.
+	 */
+	async #sites(): Promise<Sites> {
+		return {
+			hosts: (await this.ctx.storage.get<string[]>("hosts")) ?? [],
+			everySite: (await this.ctx.storage.get<boolean>("everySite")) ?? false,
+		};
 	}
 
 	/** Reads only the object's own state, so polling it neither starts nor keeps the instance. */
@@ -414,8 +495,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/**
 	 * The gate for private sessions. Restoring a private cookie or exposing a signed-in computer
 	 * (#20) must call this first and go no further if it throws. It passes only while an instance
-	 * runs whose start recorded this workspace's policy behind the fence (ADR-0004), and whose
-	 * list is still the approved one.
+	 * runs that confirmed this workspace's current sites behind the fence (ADR-0004), at its start
+	 * or after the last change. With every site allowed it still passes (ADR-0014).
 	 */
 	async #privateSessionGate(): Promise<void> {
 		const sessions = await this.#privateSessions();
@@ -436,17 +517,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return refused("unchecked", "The computer's isolation is not checked yet for this start.");
 		}
 		if (isolation.problem) return { available: false, ...isolation.problem };
-		if (!sameHosts(policy.hosts, await this.#hosts())) {
+		if (!sameSites(policy, await this.#sites())) {
 			return refused(
 				"list-changed",
-				"The approved list changed after the computer started. Restart it to enforce the new list.",
+				"The approved sites changed, and the computer has not confirmed them yet.",
 			);
+		}
+		if (policy.everySite) {
+			return { available: true, reason: "every-site", detail: EVERY_SITE_DETAIL };
 		}
 		return { available: true };
 	}
 
 	/**
-	 * Starts the shared computer under the server-resolved workspace ID and the current list, or
+	 * Starts the shared computer under the server-resolved workspace ID and the current sites, or
 	 * reuses the running one.
 	 */
 	async #start(workspaceId: string): Promise<ComputerStatus & { reused: boolean }> {
@@ -460,7 +544,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!Number.isFinite(lifetime) || lifetime <= 0) {
 			throw new Error("COMPUTER_LIFETIME_SECONDS must be a positive number");
 		}
-		const policy: ComputerPolicy = { workspaceId, hosts: await this.#hosts() };
+		const policy: ComputerPolicy = { workspaceId, ...(await this.#sites()) };
 		this.#starting = (async () => {
 			await this.ctx.storage.delete("isolation");
 			await this.ctx.storage.put("instancePolicy", policy);
@@ -470,7 +554,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				await this.#instance.start(policy);
 				// Idle time counts from when the instance is ready.
 				this.renewActivityTimeout();
-				await this.ctx.storage.put("isolation", await this.#checkIsolation(policy));
+				const isolation = await this.#verify(policy, () => this.#instance.control("/isolation"));
+				await this.ctx.storage.put("isolation", isolation);
 			} catch (error) {
 				await this.#stop();
 				throw error;
@@ -492,15 +577,41 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/**
-	 * Asks the instance, right after its start, what it enforces. A request that fails outright
-	 * is asked again a few times before the report counts as missing, so one dropped connection
-	 * doesn't refuse private sessions for the instance's whole life. Any answer, even an error
-	 * status, is judged as it is. Runs inside the start, while the gate still says `unchecked`.
+	 * Sends a running instance the stored sites without a restart (ADR-0014), then records the
+	 * filter's answer as the instance's isolation check, judged like the start's. Until it is
+	 * recorded the gate says `list-changed`, and an answer that doesn't confirm the sites behind
+	 * the fence, or none, refuses private sessions. So leaving every site restricts again only
+	 * once the fence is verified again. A stopped computer gets the sites at its next start.
 	 */
-	async #checkIsolation(policy: ComputerPolicy): Promise<IsolationCheck> {
+	async #sendSites(): Promise<void> {
+		const sent = this.#sending.then(async () => {
+			// A start in flight took the sites stored before this change.
+			await this.#starting?.catch(() => {});
+			const started = await this.ctx.storage.get<ComputerPolicy>("instancePolicy");
+			if (!this.#instance.running || !started) return;
+			const ended = this.#ended;
+			const policy: ComputerPolicy = {
+				workspaceId: started.workspaceId,
+				...(await this.#sites()),
+			};
+			const isolation = await this.#verify(policy, () => this.#instance.policy(policy));
+			if (ended !== this.#ended) return;
+			await this.ctx.storage.put({ instancePolicy: policy, isolation });
+		});
+		this.#sending = sent.catch(() => {});
+		await sent;
+	}
+
+	/**
+	 * Asks the instance what it enforces, after its start or a new policy. A request that fails
+	 * outright is asked again a few times before the report counts as missing, so one dropped
+	 * connection doesn't refuse private sessions for the instance's whole life. Any answer, even
+	 * an error status, is judged as it is.
+	 */
+	async #verify(policy: ComputerPolicy, ask: () => Promise<Response>): Promise<IsolationCheck> {
 		for (let attempt = 1; attempt <= ISOLATION_ATTEMPTS; attempt++) {
 			try {
-				const response = await this.#instance.control("/isolation");
+				const response = await ask();
 				return checkIsolation(policy, { status: response.status, body: await response.text() });
 			} catch (error) {
 				console.error(`The isolation report did not arrive (attempt ${attempt})`, error);
@@ -511,6 +622,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async #forgetInstance(): Promise<void> {
+		this.#ended++;
 		this.deleteSchedules("lifetimeEnded");
 		// A pass belongs to one instance, so it never carries over to the next.
 		await this.ctx.storage.delete(["instancePolicy", "isolation"]);
