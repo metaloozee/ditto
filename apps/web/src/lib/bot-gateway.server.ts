@@ -1,12 +1,13 @@
 import { env } from "cloudflare:workers";
 
-import type { BotRpc } from "../bot-rpc.ts";
+import { type BotRpc, type Fact, FACT_LENGTH, type FactEdit } from "../bot-rpc.ts";
 import type { Member } from "../workspace-rpc.ts";
 import type { Pair } from "./model-access.ts";
 import type { Admitted } from "./workspace-gateway.server.ts";
 
 const BOT = /^\/bots\/([a-z0-9-]+)(\/.*)$/;
 const RESUME = /^\/turns\/([a-z0-9-]+)\/resume$/;
+const FACT = /^\/memory\/([a-z0-9-]+)(\/restore)?$/;
 
 /** The most an owner's message may hold, so one request can't fill the turn record. */
 const MESSAGE_LIMIT = 32_000;
@@ -30,6 +31,37 @@ function completePair(sent: unknown): Pair | undefined {
 	return connectionId && model ? { connectionId, model } : undefined;
 }
 
+const malformed = () => Response.json({ error: "Malformed request" }, { status: 400 });
+
+/**
+ * The owner's change a request to `/memory/<factId>[action]` makes: new wording (`PUT`), an
+ * older version back (`POST …/restore`), or forgetting it (`DELETE`). Null when its body isn't
+ * one; undefined when the route is none of these.
+ */
+async function factEdit(
+	request: Request,
+	method: string,
+	action: string | undefined,
+): Promise<FactEdit | null | undefined> {
+	if (!action && method === "DELETE") return { forget: true };
+	if (!action && method === "PUT") {
+		const sent: unknown = await request.json().catch(() => null);
+		const text = typeof sent === "object" && sent !== null && "text" in sent ? sent.text : null;
+		return typeof text === "string" && text.trim() && text.trim().length <= FACT_LENGTH
+			? { edit: text }
+			: null;
+	}
+	if (action === "/restore" && method === "POST") {
+		const sent: unknown = await request.json().catch(() => null);
+		const version =
+			typeof sent === "object" && sent !== null && "version" in sent ? sent.version : null;
+		return typeof version === "number" && Number.isSafeInteger(version) && version >= 0
+			? { restore: version }
+			: null;
+	}
+	return undefined;
+}
+
 export async function memberBot(admitted: Admitted, botId: string) {
 	const members: Member[] = await admitted.workspace.members();
 	return members.some((member) => member.id === botId) ? env.BOT.getByName(botId) : null;
@@ -39,8 +71,9 @@ export async function memberBot(admitted: Admitted, botId: string) {
  * Answers `/bots/<botId>/…` under an admitted workspace: a turn (`POST /turns`, an SSE stream)
  * or a queued message (202), what still waits (`GET /turns`), a page of the conversation
  * (`GET /history`), a search of its messages (`GET /search?q=`), Resume on a new pair
- * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`) and the bot's own pair (`GET` and
- * `PUT /model`). Reaches the bot only once the workspace's membership names it, and gives it
+ * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`), the bot's own pair (`GET` and
+ * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`, and
+ * `POST /memory/undo`). Reaches the bot only once the workspace's membership names it, and gives it
  * the account from the session. Leaves other paths alone.
  */
 export async function botRoute(
@@ -147,6 +180,32 @@ export async function botRoute(
 		return chosen
 			? new Response(null, { status: 204 })
 			: Response.json({ error: "No such connection or model" }, { status: 404 });
+	}
+	if (path === "/memory" && method === "GET") {
+		const facts: Fact[] = await bot.memory();
+		return Response.json({ facts }, { headers: { "cache-control": "no-store" } });
+	}
+	if (path === "/memory/undo" && method === "POST") {
+		const sent: unknown = await request.json().catch(() => null);
+		const id = typeof sent === "object" && sent !== null && "change" in sent ? sent.change : null;
+		if (typeof id !== "string") return malformed();
+		const facts: Fact[] | null = await bot.undoFactChange(id);
+		return facts
+			? Response.json({ facts })
+			: Response.json({ error: "That change can no longer be undone" }, { status: 409 });
+	}
+	const fact = FACT.exec(path ?? "");
+	if (fact) {
+		const edit = await factEdit(request, method, fact[2]);
+		if (edit === undefined) return Response.json({ error: "No such route" }, { status: 404 });
+		if (edit === null) return malformed();
+		const changed: Awaited<ReturnType<BotRpc["changeFact"]>> = await bot.changeFact(
+			fact[1] ?? "",
+			edit,
+		);
+		return changed
+			? Response.json(changed)
+			: Response.json({ error: "No such fact" }, { status: 404 });
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/stored" && method === "GET") {
 		return Response.json(await bot.stored());

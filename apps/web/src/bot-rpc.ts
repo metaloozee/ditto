@@ -72,6 +72,49 @@ export interface TranscriptMessage {
 	text: string;
 }
 
+/** The most facts a bot uses at once: every one goes to the model with each request. */
+export const FACT_LIMIT = 40;
+
+/** The longest one fact may be, in characters. */
+export const FACT_LENGTH = 400;
+
+/** Where a fact came from: what the owner said in turn `turnId`, at `at`. */
+export interface FactSource {
+	kind: "message";
+	turnId: string;
+	at: string;
+}
+
+/** One version of a fact: who made it and how, and when. */
+export interface FactVersion {
+	text: string;
+	/** `saved` by the bot; `edited` or `restored` by the owner. */
+	how: "saved" | "edited" | "restored";
+	at: string;
+}
+
+/**
+ * Something a bot remembers, with every version it has had, oldest first: the last is what the
+ * bot uses. `scope` is who it is for: `bot`, only the bot that keeps it.
+ */
+export interface Fact {
+	id: string;
+	scope: "bot";
+	source: FactSource;
+	/** Not the owner's word, so the bot doesn't use it until the owner confirms it. */
+	unverified: boolean;
+	/** Forgotten by the owner, and kept only while the owner can still undo that. */
+	forgotten: boolean;
+	versions: FactVersion[];
+}
+
+/** A change the owner made to fact `factId`, which `id` names for Undo. */
+export interface FactChange {
+	id: string;
+	factId: string;
+	kind: "edited" | "restored" | "forgotten";
+}
+
 /** One `data:` line of a turn's SSE stream. */
 export type TurnEvent =
 	| { type: "start"; turnId: string; pair: Pair }
@@ -129,4 +172,17 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * the pair names no connection of `accountId`, or a model it doesn't offer.
 	 */
 	chooseOverride(accountId: string, pair: Pair | null): Promise<boolean>;
+	/** Everything the bot remembers, oldest first, forgotten facts the owner can still undo too. */
+	memory(): Fact[];
+	/**
+	 * The owner's change to fact `id`: new wording (`edit`, at most `FACT_LENGTH` characters),
+	 * an older version back (`restore`), or `forget`. Applies from the bot's next request. Null
+	 * when the bot has no such fact in use, or no such version.
+	 */
+	changeFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null;
+	/** Reverses the owner's change `id` while it is still the latest. Null when it isn't. */
+	undoFactChange(id: string): Fact[] | null;
 }
+
+/** What the owner does to one fact. */
+export type FactEdit = { edit: string } | { restore: number } | { forget: true };

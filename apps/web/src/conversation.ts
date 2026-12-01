@@ -24,6 +24,7 @@ import {
 	GenerationTask,
 	Harness,
 	hook,
+	type PromptSection,
 	type ToolRegistration,
 	UserEntry,
 } from "@earendil-works/pi-durable";
@@ -87,11 +88,6 @@ export interface Computer {
 	openPage(turnId: string, url: string): Promise<string>;
 }
 
-/**
- * The tools a bot's model may call. Offered on the included model only so far: on the ChatGPT
- * plan, Pi sends their declarations as a second `developer` item, which no recorded run of the
- * plan-usage flow has carried.
- */
 const currentTime: ToolRegistration = {
 	name: "current_time",
 	description: "Returns the current date and time in UTC, as ISO 8601. Takes no arguments.",
@@ -207,9 +203,21 @@ export class Conversation {
 	#carryOn: { reply: string; api: AssistantMessage["api"] } | null = null;
 	/** The running turn's ID; null while no turn runs. */
 	#turnId: string | null = null;
+	/**
+	 * The tools a bot's model may call. Offered on the included model only so far: on the
+	 * ChatGPT plan, Pi sends their declarations as a second `developer` item, which no recorded
+	 * run of the plan-usage flow has carried.
+	 */
 	readonly #tools: { name: string; tools: ToolRegistration[] };
 
-	constructor(computer: Computer, log: MessageLog) {
+	/**
+	 * `tools` are the bot's own, offered after `current_time` and `open_page`; `sections` follow
+	 * the instructions in the system prompt, rendered before each request.
+	 */
+	constructor(
+		computer: Computer,
+		{ tools = [], sections = [] }: { tools?: ToolRegistration[]; sections?: PromptSection[] } = {},
+	) {
 		// The only desktop tool (#49): it loads a page and reports what the computer's filter refused.
 		const parameters = obj({ url: str() });
 		const openPage: ToolRegistration<typeof parameters> = {
@@ -224,22 +232,10 @@ export class Conversation {
 				return { output: [{ type: "text", text }] };
 			},
 		};
-		// Searches Ditto's log, not Pi's transcript, so what compaction drops is still found.
-		const searched = obj({ query: str() });
-		const historySearch: ToolRegistration<typeof searched> = {
-			name: "history_search",
-			description:
-				"Searches this conversation's earlier messages, as the owner and you first wrote them, for text such as a task ID, a URL or a phrase, ignoring case. Answers each matching exchange, newest first, with when it started. Use it when the owner refers to something said before that you don't have in front of you.",
-			parameters: searched,
-			replay: "safe",
-			execute: async ({ query }) => ({
-				output: [{ type: "text", text: recalled(log, query, this.#turnId) }],
-			}),
-		};
-		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage, historySearch] };
+		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage, ...tools] };
 		this.#registry.install({
 			name: "ditto",
-			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }],
+			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }, ...sections],
 			hooks: [
 				hook(GenerationTask, {
 					beforeRequest: ({ messages }) => this.#carryingOn(messages),
@@ -699,6 +695,28 @@ function recalled(log: MessageLog, query: string, running: string | null): strin
 		].join("\n");
 	});
 	return [`Earlier exchanges that mention "${needle}", newest first:`, ...exchanges].join("\n\n");
+}
+
+/**
+ * The model's history search over `log`, beside `current_time` and `open_page`. It reads Ditto's
+ * log, not Pi's transcript, so what the model's context no longer holds is still found.
+ */
+export function historySearchTool(
+	log: () => MessageLog,
+	turnId: () => string | undefined,
+): ToolRegistration {
+	const parameters = obj({ query: str() });
+	const tool: ToolRegistration<typeof parameters> = {
+		name: "history_search",
+		description:
+			"Searches this conversation's earlier messages, as the owner and you first wrote them, for text such as a task ID, a URL or a phrase, ignoring case. Answers each matching exchange, newest first, with when it started. Use it when the owner refers to something said before that you don't have in front of you.",
+		parameters,
+		replay: "safe",
+		execute: async ({ query }) => ({
+			output: [{ type: "text", text: recalled(log(), query, turnId() ?? null) }],
+		}),
+	};
+	return tool;
 }
 
 type LogRow = {

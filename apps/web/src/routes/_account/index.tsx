@@ -3,6 +3,7 @@ import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { FoundMessage, History, Pending, Queued, Turn, TurnStatus } from "#/bot-rpc.ts";
+import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
 	ConversationFind,
 	type FindResult,
@@ -11,6 +12,7 @@ import {
 } from "#/components/conversation-find.tsx";
 import { ConversationHistory, sentAt } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
+import { MemoryReceipt } from "#/components/memory-share.tsx";
 import {
 	BotSettings,
 	InterruptionCard,
@@ -25,6 +27,7 @@ import {
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { WorkspaceFailed, WorkspacePending, WorkspaceView } from "#/components/workspace.tsx";
+import { useBotMemory } from "#/hooks/use-bot-memory.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import {
@@ -188,16 +191,16 @@ function useFound(workspaceId: string, botId: string, query: string) {
 	return { ...found, retry };
 }
 
-/** Scrolls the transcript to the exchange find last opened, once it is rendered. */
-function Jumper({ jump }: { jump?: { key: string; at: number } }) {
+/** Scrolls the transcript to the exchange find last opened, once it is rendered, under the bar. */
+function FindJumper({ stop }: { stop?: { key: string; at: number } }) {
 	const { scrollToMessage } = useMessageScroller();
 	useEffect(() => {
-		if (!jump) return;
+		if (!stop) return;
 		const frame = requestAnimationFrame(() =>
-			scrollToMessage(jump.key, { align: "start", behavior: "smooth", scrollMargin: UNDER_BAR }),
+			scrollToMessage(stop.key, { align: "start", behavior: "smooth", scrollMargin: UNDER_BAR }),
 		);
 		return () => cancelAnimationFrame(frame);
-	}, [jump, scrollToMessage]);
+	}, [stop, scrollToMessage]);
 	return null;
 }
 
@@ -216,7 +219,30 @@ function Home() {
 	const [override, setOverride] = useState(bot.override ?? undefined);
 	const { workspaceId } = workspace;
 	const botId = workspace.chiefOfStaff.id;
+	const name = workspace.chiefOfStaff.name;
 	const access = accessOf(view);
+
+	const [memoryOpen, setMemoryOpen] = useState(false);
+	const {
+		memory,
+		facts,
+		refresh: refreshMemory,
+	} = useBotMemory({
+		workspaceId,
+		botId,
+		name,
+		initial: bot.memory,
+		exchangeOf: (turnId) => exchanges.find((each) => each.id === turnId)?.key ?? turnId,
+	});
+	// The turns that saved something, which say so under their reply.
+	const saved = new Set(facts.filter((fact) => !fact.forgotten).map((fact) => fact.source.turnId));
+	// The exchange a fact came from, opened from memory: rung for a moment once it has loaded.
+	const [jump, setJump] = useState<{ key: string }>();
+	const jumped = jump && exchanges.some((each) => each.key === jump.key) ? jump : undefined;
+	const showMessage = (key: string) => {
+		setMemoryOpen(false);
+		setJump({ key });
+	};
 
 	const changeOverride = async (pair: Pair | undefined) => {
 		const before = override;
@@ -258,6 +284,18 @@ function Home() {
 		});
 	}, [earlier, loadingEarlier, workspaceId, botId]);
 
+	// An exchange opened from memory that isn't shown yet: earlier pages load until it is.
+	useEffect(() => {
+		if (!jump || jumped) return;
+		if (earlier === null) setJump(undefined);
+		else loadEarlier();
+	}, [jump, jumped, earlier, loadEarlier]);
+	useEffect(() => {
+		if (!jumped) return;
+		const timer = window.setTimeout(() => setJump(undefined), 1800);
+		return () => window.clearTimeout(timer);
+	}, [jumped]);
+
 	const [query, setQuery] = useState("");
 	const found = useFound(workspaceId, botId, query);
 	const results = useMemo(
@@ -270,8 +308,9 @@ function Home() {
 			})),
 		[found.messages],
 	);
-	const [highlight, setHighlight] = useState<string>();
-	const [jump, setJump] = useState<{ key: string; at: number }>();
+	// The exchange find last opened, rung for a moment, and when it was opened.
+	const [rung, setRung] = useState<string>();
+	const [stop, setStop] = useState<{ key: string; at: number }>();
 	const fade = useRef<number>(undefined);
 	useEffect(() => () => window.clearTimeout(fade.current), []);
 	// What `reveal` reads, so it stays one function while the conversation changes.
@@ -283,10 +322,10 @@ function Home() {
 	const reveal = useCallback(
 		(turnId: string) => {
 			const ring = (key: string) => {
-				setHighlight(key);
-				setJump({ key, at: Date.now() });
+				setRung(key);
+				setStop({ key, at: Date.now() });
 				window.clearTimeout(fade.current);
-				fade.current = window.setTimeout(() => setHighlight(undefined), RING_MS);
+				fade.current = window.setTimeout(() => setRung(undefined), RING_MS);
 			};
 			const { exchanges: shown, earlier: before, messages } = seen.current;
 			// A reply this page streamed keeps the key it started under.
@@ -345,6 +384,7 @@ function Home() {
 			(id) => update(key, (exchange) => ({ ...exchange, id })),
 		);
 		update(key, (exchange) => ({ ...exchange, status, live: false }));
+		refreshMemory();
 	};
 
 	const resume = async (exchange: Exchange, pair: Pair) => {
@@ -375,24 +415,35 @@ function Home() {
 			onStop={() => void stopTurn(workspaceId, botId)}
 			onOpenBotSettings={() => setSettingsOpen(true)}
 			botSettings={
-				<BotSettings
-					name={workspace.chiefOfStaff.name}
-					role="Chief of Staff"
-					face={<DittoMark still />}
-					access={access}
-					defaultPair={view.defaultPair ?? undefined}
-					override={override}
-					onOverrideChange={(pair) => void changeOverride(pair)}
-					open={settingsOpen}
-					onOpenChange={setSettingsOpen}
-				/>
+				<>
+					<BotSettings
+						name={name}
+						role="Chief of Staff"
+						face={<DittoMark still />}
+						access={access}
+						defaultPair={view.defaultPair ?? undefined}
+						override={override}
+						onOverrideChange={(pair) => void changeOverride(pair)}
+						open={settingsOpen}
+						onOpenChange={setSettingsOpen}
+					/>
+					<BotMemorySheet
+						name={name}
+						face={<DittoMark still />}
+						memory={memory}
+						onShowSource={showMessage}
+						open={memoryOpen}
+						onOpenChange={setMemoryOpen}
+					/>
+				</>
 			}
+			panelActions={<MemoryButton name={name} onClick={() => setMemoryOpen(true)} />}
 			overlay={
 				exchanges.length > 0 && (
 					<>
-						<Jumper jump={jump} />
+						<FindJumper stop={stop} />
 						<ConversationFind
-							name={workspace.chiefOfStaff.name}
+							name={name}
 							query={query}
 							onQueryChange={setQuery}
 							status={found.status}
@@ -405,7 +456,6 @@ function Home() {
 			}
 			messages={
 				<ConversationHistory
-					highlight={highlight}
 					exchanges={exchanges
 						.filter((exchange) => exchange.status !== "queued")
 						.map((exchange) => ({
@@ -417,6 +467,10 @@ function Home() {
 							after: (
 								<ExchangeAfter
 									exchange={exchange}
+									name={name}
+									onViewMemory={
+										exchange.id && saved.has(exchange.id) ? () => setMemoryOpen(true) : undefined
+									}
 									access={access}
 									botPair={override ?? view.defaultPair ?? undefined}
 									onResume={(pair) => void resume(exchange, pair)}
@@ -431,7 +485,9 @@ function Home() {
 					hasEarlier={earlier !== null}
 					loadingEarlier={loadingEarlier}
 					onLoadEarlier={loadEarlier}
+					highlight={jumped?.key ?? rung}
 				>
+					<Jumper to={jumped?.key} />
 					{exchanges
 						.filter((exchange) => exchange.status === "queued")
 						.map((exchange) => (
@@ -450,12 +506,18 @@ function Home() {
 /** What follows the owner's message in an exchange: the reply, how it ended, its interruption. */
 function ExchangeAfter({
 	exchange,
+	name,
+	onViewMemory,
 	access,
 	botPair,
 	onResume,
 	onCheck,
 }: {
 	exchange: Exchange;
+	/** The bot's name, for the receipt of what the turn saved. */
+	name: string;
+	/** Opens the bot's memory; given only when the turn saved something to it. */
+	onViewMemory?: () => void;
 	access: ModelAccess;
 	/** The pair the bot would start a turn on now: its override, else the default. */
 	botPair: Pair | undefined;
@@ -474,6 +536,9 @@ function ExchangeAfter({
 					)}
 					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
 				</ConversationBubble>
+			)}
+			{onViewMemory && exchange.status !== "running" && (
+				<MemoryReceipt name={name} onView={onViewMemory} />
 			)}
 			{exchange.interruption && exchange.pair && (
 				<InterruptionCard
@@ -507,6 +572,19 @@ function waitingOn(
 	return state === "Throttled" || state === "Unavailable" || state === "ReconnectNeeded"
 		? state
 		: stoppedBy;
+}
+
+/** Scrolls the conversation to the exchange `to`, once it is shown. */
+function Jumper({ to }: { to?: string }) {
+	const { scrollToMessage } = useMessageScroller();
+	useEffect(() => {
+		if (!to) return;
+		const frame = requestAnimationFrame(() =>
+			scrollToMessage(to, { align: "center", behavior: "smooth" }),
+		);
+		return () => cancelAnimationFrame(frame);
+	}, [to, scrollToMessage]);
+	return null;
 }
 
 function Failed() {

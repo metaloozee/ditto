@@ -144,11 +144,15 @@ export async function send(page: Page, text: string) {
 	await page.getByRole("button", { name: "Send" }).click();
 }
 
-/** Adds a bot to the workspace's membership, standing in for specialist creation. */
-export async function addSpecialist(context: BrowserContext, workspaceId: string) {
+/** Adds a bot named `name` to the workspace's membership, standing in for specialist creation. */
+export async function addSpecialist(
+	context: BrowserContext,
+	workspaceId: string,
+	name = "Researcher",
+) {
 	const id = `bot-${crypto.randomUUID()}`;
 	const added = await context.request.post(`/api/workspaces/${workspaceId}/__test/members`, {
-		data: { id, name: "Researcher" },
+		data: { id, name },
 	});
 	expect(added.status()).toBe(204);
 	return id;
