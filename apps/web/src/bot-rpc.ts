@@ -121,6 +121,19 @@ export type TurnEvent =
 	| { type: "delta"; text: string }
 	| { type: "end"; status: Exclude<TurnStatus, "running"> };
 
+/**
+ * One frame of a bot's conversation socket, which every open page holds. On joining, a page
+ * gets `sync`: the conversation's newest page, the turns it asked after, the unfinished turn
+ * and the queue. Then each change as it happens: a turn as it now stands, more of a reply from
+ * position `at`, a message queued. `key` is what the sending page called the message before it
+ * had an ID. A page skips a type it doesn't know, so other kinds of event can join the stream.
+ */
+export type ConversationEvent =
+	| ({ type: "sync" } & Pending)
+	| { type: "turn"; turn: Turn; key?: string }
+	| { type: "delta"; turnId: string; at: number; text: string }
+	| { type: "queued"; queued: Queued; key?: string };
+
 /** Why a turn didn't start: no usable model for the account, or a turn already running. */
 export type TurnRefusal = "no-model" | "busy";
 
@@ -133,7 +146,7 @@ export type ResumeAnswer = "resumed" | "refused" | "unknown";
 export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	/**
 	 * Starts a turn on the bot's override, or else `accountId`'s default pair, and answers its
-	 * SSE stream of `TurnEvent`s.
+	 * SSE stream of `TurnEvent`s. Open pages see it on the conversation socket, under `key`.
 	 * Refuses before any upstream call when the bot's pair names no usable connection, even
 	 * behind waiting work. Otherwise queues the message while a turn waits on its connection, or
 	 * its connection has a fault.
@@ -141,6 +154,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	send(
 		accountId: string,
 		message: string,
+		key?: string,
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	>;

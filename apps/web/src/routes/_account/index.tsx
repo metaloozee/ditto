@@ -2,7 +2,15 @@ import { useMessageScroller } from "@shadcn/react/message-scroller";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { FoundMessage, History, Pending, Queued, Turn, TurnStatus } from "#/bot-rpc.ts";
+import type {
+	ConversationEvent,
+	FoundMessage,
+	History,
+	Pending,
+	Queued,
+	Turn,
+	TurnStatus,
+} from "#/bot-rpc.ts";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
 	ConversationFind,
@@ -10,7 +18,12 @@ import {
 	type FindStatus,
 	UNDER_BAR,
 } from "#/components/conversation-find.tsx";
-import { ConversationHistory, sentAt } from "#/components/conversation-history.tsx";
+import {
+	ConversationHistory,
+	ReplyConnection,
+	sentAt,
+	type ReplyLink,
+} from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { MemoryReceipt } from "#/components/memory-share.tsx";
 import {
@@ -30,6 +43,7 @@ import { WorkspaceFailed, WorkspacePending, WorkspaceView } from "#/components/w
 import { useBotMemory } from "#/hooks/use-bot-memory.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
+import { followConversation } from "#/lib/conversation-socket.ts";
 import {
 	accessOf,
 	checkConnection,
@@ -37,14 +51,7 @@ import {
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
-import {
-	historyTurns,
-	pendingTurns,
-	resumeTurn,
-	searchHistory,
-	sendTurn,
-	stopTurn,
-} from "#/lib/turn.ts";
+import { historyTurns, resumeTurn, searchHistory, startTurn, stopTurn } from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
 
 type HomeSearch = { panel?: "computer" };
@@ -68,7 +75,7 @@ export const Route = createFileRoute("/_account/")({
 	component: Home,
 });
 
-/** How often the page reads an interrupted turn and the queue while they wait. */
+/** How often the page reads model access while an interrupted turn or the queue waits. */
 const FOLLOW_MS = 1000;
 
 /** How long find waits for the owner to stop typing before it searches. */
@@ -79,8 +86,7 @@ const RING_MS = 1800;
 
 /**
  * One exchange of the conversation: the owner's message and the reply as far as it has
- * streamed. `live` while this page streams it; an interrupted turn and the queue are followed
- * by reading them.
+ * streamed. The bot's conversation socket keeps every exchange up to date.
  */
 interface Exchange {
 	key: string;
@@ -91,7 +97,6 @@ interface Exchange {
 	status: TurnStatus | "refused" | "queued";
 	/** When the owner sent it. */
 	at: string;
-	live?: boolean;
 	pair?: Turn["pair"];
 	interruption?: Turn["interruption"];
 }
@@ -102,10 +107,12 @@ const ENDED: Partial<Record<Exchange["status"], string>> = {
 	refused: "Not sent",
 };
 
+/** An exchange that waits on its connection, whose card follows that connection's state. */
 const waits = (exchange: Exchange) =>
-	exchange.status === "interrupted" ||
-	exchange.status === "queued" ||
-	(exchange.status === "running" && !exchange.live);
+	exchange.status === "interrupted" || exchange.status === "queued";
+
+/** An exchange that may still change, so a page rejoining the socket asks after it. */
+const unsettled = (exchange: Exchange) => exchange.status === "running" || waits(exchange);
 
 /** An exchange as the bot stored it. */
 const fromTurn = (turn: Turn): Exchange => ({
@@ -145,16 +152,47 @@ function arrived(history: History, pending: Pending): Exchange[] {
 	return [...turns.map(fromTurn), ...pending.queue.map(fromQueued)];
 }
 
-/** Brings each followed exchange up to what the bot stored. */
-function follow(exchanges: Exchange[], pending: Pending): Exchange[] {
-	return exchanges.map((exchange) => {
-		if (!exchange.id || exchange.live) return exchange;
-		const turn = pending.turns.find((each) => each.id === exchange.id);
-		if (turn) return { ...fromTurn(turn), key: exchange.key };
-		return pending.queue.some((queued) => queued.id === exchange.id)
-			? { ...exchange, status: "queued" }
-			: exchange;
-	});
+/**
+ * `exchange` where it is shown, found by its ID or by the sending page's `key`, keeping its
+ * place and its key; else after the rest.
+ */
+function place(exchanges: Exchange[], exchange: Exchange, key?: string): Exchange[] {
+	const index = exchanges.findIndex(
+		(each) => each.id === exchange.id || (key !== undefined && each.key === key),
+	);
+	if (index === -1) return [...exchanges, exchange];
+	return exchanges.map((each, at) => (at === index ? { ...exchange, key: each.key } : each));
+}
+
+/** The conversation with one frame of the bot's socket applied. */
+function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
+	switch (event.type) {
+		case "turn":
+			return place(exchanges, fromTurn(event.turn), event.key);
+		case "queued":
+			return place(exchanges, fromQueued(event.queued), event.key);
+		case "delta":
+			return exchanges.map((exchange) =>
+				// A piece already shown, or one past a gap, changes nothing.
+				exchange.id !== event.turnId ||
+				event.at > exchange.reply.length ||
+				event.at + event.text.length <= exchange.reply.length
+					? exchange
+					: { ...exchange, reply: exchange.reply.slice(0, event.at) + event.text },
+			);
+		case "sync": {
+			// Everything shown takes what the bot stored; what this page never saw goes last.
+			const stored = [...event.turns.map(fromTurn), ...event.queue.map(fromQueued)];
+			const shown = exchanges.map((exchange) => {
+				const found = stored.find((each) => each.id === exchange.id);
+				return found ? { ...found, key: exchange.key } : exchange;
+			});
+			const added = stored
+				.filter((each) => !exchanges.some((exchange) => exchange.id === each.id))
+				.sort((a, b) => a.at.localeCompare(b.at));
+			return [...shown, ...added];
+		}
+	}
 }
 
 /** The bot's messages that hold `query`, searched once the owner stops typing. */
@@ -268,10 +306,6 @@ function Home() {
 			(canMessage(access) && Boolean(override ?? view.defaultPair)) || queueing
 			? "ready"
 			: "no-model";
-	const update = (key: string, change: (exchange: Exchange) => Exchange) =>
-		setExchanges((all) =>
-			all.map((exchange) => (exchange.key === key ? change(exchange) : exchange)),
-		);
 
 	const loadEarlier = useCallback(() => {
 		if (earlier === null || loadingEarlier) return;
@@ -327,9 +361,9 @@ function Home() {
 				window.clearTimeout(fade.current);
 				fade.current = window.setTimeout(() => setRung(undefined), RING_MS);
 			};
-			const { exchanges: shown, earlier: before, messages } = seen.current;
+			const { exchanges: loaded, earlier: before, messages } = seen.current;
 			// A reply this page streamed keeps the key it started under.
-			const exchange = shown.find((each) => each.id === turnId || each.key === turnId);
+			const exchange = loaded.find((each) => each.id === turnId || each.key === turnId);
 			if (exchange) return ring(exchange.key);
 			const position = messages.find((message) => message.turnId === turnId)?.position;
 			if (position === undefined || before === null) return;
@@ -345,24 +379,39 @@ function Home() {
 		[workspaceId, botId],
 	);
 
-	const following = exchanges.filter(waits).flatMap((exchange) => exchange.id ?? []);
-	const followed = following.join(",");
+	// The exchanges as last rendered, for the socket to name the ones it follows when it rejoins.
+	const shown = useRef(exchanges);
 	useEffect(() => {
-		if (!followed) return;
-		const ids = followed.split(",");
+		shown.current = exchanges;
+	}, [exchanges]);
+	const [link, setLink] = useState<ReplyLink>("live");
+	const socket = useRef<ReturnType<typeof followConversation> | null>(null);
+	useEffect(() => {
+		let joined = false;
+		const followed = followConversation(workspaceId, botId, {
+			following: () => shown.current.filter(unsettled).flatMap((exchange) => exchange.id ?? []),
+			onEvent: (event) => {
+				setExchanges((all) => apply(all, event));
+				// A turn that ended, or one that may have ended while the page was away, may have
+				// saved something to memory. The first join is what the page opened with.
+				const ended = event.type === "turn" && event.turn.status !== "running";
+				if (ended || (event.type === "sync" && joined)) refreshMemory();
+				if (event.type === "sync") joined = true;
+			},
+			onLink: setLink,
+		});
+		socket.current = followed;
+		return () => followed.close();
+	}, [workspaceId, botId, refreshMemory]);
+
+	// While a turn waits on its connection, its card follows that connection's state.
+	const waiting = exchanges.some(waits);
+	useEffect(() => {
+		if (!waiting) return;
 		let active = true;
-		let reading = false;
 		const read = async () => {
-			if (reading) return;
-			reading = true;
-			const [pending, latest] = await Promise.all([
-				pendingTurns(workspaceId, botId, ids),
-				readModelAccess(),
-			]);
-			reading = false;
-			if (!active) return;
-			if (pending) setExchanges((all) => follow(all, pending));
-			if (latest) setView(latest);
+			const latest = await readModelAccess();
+			if (active && latest) setView(latest);
 		};
 		void read();
 		const timer = setInterval(() => void read(), FOLLOW_MS);
@@ -370,21 +419,29 @@ function Home() {
 			active = false;
 			clearInterval(timer);
 		};
-	}, [followed, workspaceId, botId]);
+	}, [waiting]);
 
 	const send = async (message: string) => {
 		const key = crypto.randomUUID();
 		const at = new Date().toISOString();
-		setExchanges((all) => [...all, { key, message, reply: "", status: "running", at, live: true }]);
-		const status = await sendTurn(
-			workspaceId,
-			botId,
-			message,
-			(text) => update(key, (exchange) => ({ ...exchange, reply: exchange.reply + text })),
-			(id) => update(key, (exchange) => ({ ...exchange, id })),
-		);
-		update(key, (exchange) => ({ ...exchange, status, live: false }));
-		refreshMemory();
+		setExchanges((all) => [...all, { key, message, reply: "", status: "running", at }]);
+		const started = await startTurn(workspaceId, botId, message, key);
+		setExchanges((all) => {
+			// The socket may have shown the turn already, and it knows best.
+			if (all.some((exchange) => exchange.key === key && exchange.id)) return all;
+			const id = started?.id;
+			// A socket that rejoined meanwhile shows it under its ID alone.
+			if (id && all.some((exchange) => exchange.id === id)) {
+				return all.filter((exchange) => exchange.key !== key);
+			}
+			return all.map((exchange) =>
+				exchange.key !== key
+					? exchange
+					: !started
+						? { ...exchange, status: "refused" }
+						: { ...exchange, id, status: started.queued ? "queued" : exchange.status },
+			);
+		});
 	};
 
 	const resume = async (exchange: Exchange, pair: Pair) => {
@@ -473,6 +530,8 @@ function Home() {
 									}
 									access={access}
 									botPair={override ?? view.defaultPair ?? undefined}
+									link={link}
+									onRetry={() => socket.current?.retry()}
 									onResume={(pair) => void resume(exchange, pair)}
 									onCheck={async (connectionId) => {
 										await checkConnection(connectionId);
@@ -503,31 +562,39 @@ function Home() {
 	);
 }
 
-/** What follows the owner's message in an exchange: the reply, how it ended, its interruption. */
+/**
+ * What follows the owner's message in an exchange: the reply, how it ended, its interruption.
+ * A running reply this page lost the socket to says so under it.
+ */
 function ExchangeAfter({
 	exchange,
 	name,
 	onViewMemory,
 	access,
 	botPair,
+	link,
+	onRetry,
 	onResume,
 	onCheck,
 }: {
 	exchange: Exchange;
-	/** The bot's name, for the receipt of what the turn saved. */
+	/** The bot's name, for the receipt of what the turn saved and a lost reply's caption. */
 	name: string;
 	/** Opens the bot's memory; given only when the turn saved something to it. */
 	onViewMemory?: () => void;
 	access: ModelAccess;
 	/** The pair the bot would start a turn on now: its override, else the default. */
 	botPair: Pair | undefined;
+	link: ReplyLink;
+	onRetry: () => void;
 	onResume: (pair: Pair) => void;
 	onCheck: (connectionId: string) => Promise<void>;
 }) {
 	const ended = ENDED[exchange.status];
+	const cut = exchange.status === "running" && link !== "live";
 	return (
 		<>
-			{(exchange.reply || ended) && (
+			{(exchange.reply || ended || cut) && (
 				<ConversationBubble aria-busy={exchange.status === "running"}>
 					{exchange.reply && (
 						<ConversationContent className="whitespace-pre-line">
@@ -535,6 +602,7 @@ function ExchangeAfter({
 						</ConversationContent>
 					)}
 					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
+					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
 				</ConversationBubble>
 			)}
 			{onViewMemory && exchange.status !== "running" && (
