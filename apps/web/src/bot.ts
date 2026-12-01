@@ -257,6 +257,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return { log: this.#log.all(), transcript: await this.#conversation.transcript() };
 	}
 
+	heldCredentials(): Promise<string[]> {
+		testStageOnly(this.env);
+		return this.#conversation.heldCredentials();
+	}
+
 	/** This bot's ID: the name its object was reached by. */
 	get #botId(): string {
 		return this.ctx.id.name ?? this.ctx.id.toString();

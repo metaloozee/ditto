@@ -24,6 +24,8 @@ export interface BotTestRpc {
 	upgrade(): Promise<void>;
 	/** Test stage only: Ditto's log of the conversation, and Pi's transcript as the model sees it. */
 	conversation(): Promise<{ log: LoggedMessage[]; transcript: TranscriptMessage[] }>;
+	/** Test stage only: the providers the object holds a credential for in memory now. */
+	heldCredentials(): Promise<string[]>;
 }
 
 export interface CredentialsTestRpc {

@@ -232,30 +232,31 @@ export class Conversation {
 		onText: (text: string) => void,
 	): Promise<Outcome> {
 		const session = this.harness.session();
-		this.#transport = transport;
-		if (transport.credential) {
-			const credential = transport.credential;
-			await this.#credentials.modify(transport.provider, async () => credential);
-		}
-		if (transport.tools) this.#registry.install(TOOLS);
-		else this.#registry.uninstall(TOOLS);
-		const watch = await session.watch();
-		const start = watch.value.entries.at(-1)?.id ?? watch.value.before ?? 0;
-		let shown = "";
-		const show = (text: string) => {
-			if (!text.startsWith(shown) || text === shown) return;
-			onText(text.slice(shown.length));
-			shown = text;
-		};
-		watch.start(async (call) => {
-			if (call.kind !== "value") return;
-			const live = call.value.docs["pi.live"] as { generation?: { message?: AssistantMessage } };
-			const partial = live.generation?.message;
-			show(said(call.value.entries, start) + (partial ? textOf(partial) : ""));
-		});
 		const stop = () => void session.abort().catch(() => {});
-		signal.addEventListener("abort", stop, { once: true });
+		let watch: Awaited<ReturnType<typeof session.watch>> | undefined;
 		try {
+			this.#transport = transport;
+			if (transport.credential) {
+				const credential = transport.credential;
+				await this.#credentials.modify(transport.provider, async () => credential);
+			}
+			if (transport.tools) this.#registry.install(TOOLS);
+			else this.#registry.uninstall(TOOLS);
+			watch = await session.watch();
+			const start = watch.value.entries.at(-1)?.id ?? watch.value.before ?? 0;
+			let shown = "";
+			const show = (text: string) => {
+				if (!text.startsWith(shown) || text === shown) return;
+				onText(text.slice(shown.length));
+				shown = text;
+			};
+			watch.start(async (call) => {
+				if (call.kind !== "value") return;
+				const live = call.value.docs["pi.live"] as { generation?: { message?: AssistantMessage } };
+				const partial = live.generation?.message;
+				show(said(call.value.entries, start) + (partial ? textOf(partial) : ""));
+			});
+			signal.addEventListener("abort", stop, { once: true });
 			await session.setModel({ provider: transport.provider, id: transport.model });
 			// Set before the run starts: a turn stored before Pi held the conversation is new to Pi,
 			// yet carries on from its reply so far too.
@@ -286,12 +287,10 @@ export class Conversation {
 			return { ended: "failed", error: lastError(entries) || (settled.reason ?? "") };
 		} finally {
 			signal.removeEventListener("abort", stop);
-			await watch.stop();
+			await watch?.stop();
 			this.#carryOn = null;
 			this.#transport = null;
-			if (transport.credential) {
-				await this.#credentials.modify(transport.provider, async () => undefined);
-			}
+			if (transport.credential) await this.#credentials.delete(transport.provider);
 		}
 	}
 
@@ -320,6 +319,11 @@ export class Conversation {
 			},
 			BACKGROUND_CONTEXT,
 		);
+	}
+
+	/** The providers whose credential this conversation holds in memory now. */
+	async heldCredentials(): Promise<string[]> {
+		return (await this.#credentials.list()).map((held) => held.providerId);
 	}
 
 	/** The transcript as the model sees it next, as each message's text. */
