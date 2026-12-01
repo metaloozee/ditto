@@ -1,15 +1,25 @@
 // The browser's side of a bot's memory: reading it, and the owner's changes to it.
 import * as z from "zod/mini";
 
-import type { Fact, FactChange, FactEdit } from "#/bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, FactSource } from "#/bot-rpc.ts";
 
 const memoryPath = (workspaceId: string, botId: string) =>
 	`/api/workspaces/${workspaceId}/bots/${botId}/memory`;
 
+/** Where something untrusted came from: when, and the turn that read it, if one did. */
+const read = { turnId: z.optional(z.string()), at: z.string() };
+
+const sourceSchema: z.ZodMiniType<FactSource> = z.union([
+	z.object({ kind: z.literal("message"), turnId: z.string(), at: z.string() }),
+	z.object({ kind: z.literal("site"), host: z.string(), ...read }),
+	z.object({ kind: z.literal("email"), from: z.string(), ...read }),
+	z.object({ kind: z.literal("bot"), bot: z.string(), ...read }),
+]);
+
 const factSchema: z.ZodMiniType<Fact> = z.object({
 	id: z.string(),
 	scope: z.literal("bot"),
-	source: z.object({ kind: z.literal("message"), turnId: z.string(), at: z.string() }),
+	source: sourceSchema,
 	unverified: z.boolean(),
 	forgotten: z.boolean(),
 	versions: z.array(
@@ -27,7 +37,7 @@ const changedSchema: z.ZodMiniType<{ change: FactChange; facts: Fact[] }> = z.ob
 	change: z.object({
 		id: z.string(),
 		factId: z.string(),
-		kind: z.enum(["edited", "restored", "forgotten"]),
+		kind: z.enum(["edited", "restored", "confirmed", "forgotten"]),
 	}),
 	facts: z.array(factSchema),
 });
@@ -62,7 +72,9 @@ export async function changeFact(
 						method: "POST",
 						body: JSON.stringify({ version: edit.restore }),
 					})
-				: fetch(path, { method: "DELETE" })
+				: "confirm" in edit
+					? fetch(`${path}/confirm`, { method: "POST" })
+					: fetch(path, { method: "DELETE" })
 	).catch(() => null);
 	if (!response?.ok) return null;
 	return changedSchema.safeParse(await response.json().catch(() => null)).data ?? null;

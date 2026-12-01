@@ -10,7 +10,8 @@
     "src/credentials.ts",
     "src/bot.ts",
     "src/conversation.ts",
-    "src/core-memory.ts"
+    "src/core-memory.ts",
+    "src/memory-files.ts"
   ],
   "compilerOptions": {
     "target": "ES2022",

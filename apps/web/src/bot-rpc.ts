@@ -67,12 +67,38 @@ export const FACT_LIMIT = 40;
 /** The longest one fact may be, in characters. */
 export const FACT_LENGTH = 400;
 
-/** Where a fact came from: what the owner said in turn `turnId`, at `at`. */
-export interface FactSource {
-	kind: "message";
-	turnId: string;
-	at: string;
-}
+/** Where something the bot took in came from when it isn't the owner's word: a page, an email or another bot. */
+export type Untrusted =
+	| { kind: "site"; host: string }
+	| { kind: "email"; from: string }
+	| { kind: "bot"; bot: string };
+
+/**
+ * Where a fact or a memory file came from, at `at`: what the owner said in turn `turnId`, or
+ * something untrusted, which names the turn that read it when one did.
+ */
+export type FactSource = (
+	| { kind: "message"; turnId: string }
+	| (Untrusted & { turnId?: string })
+) & { at: string };
+
+/** The longest one memory file may be, in characters. */
+export const FILE_LENGTH = 8_000;
+
+/** The longest a memory file's name may be, in characters. */
+export const FILE_NAME_LENGTH = 100;
+
+/** The most memory files one bot keeps. */
+export const FILE_LIMIT = 200;
+
+/**
+ * Something a search of the bot's memory found: a fact, with its current text, or a memory
+ * file, with the text around the match. Unverified: not the owner's word.
+ */
+export type MemoryMatch = { source: FactSource; unverified: boolean } & (
+	| { kind: "fact"; id: string; text: string }
+	| { kind: "file"; name: string; text: string; updatedAt: string }
+);
 
 /** One version of a fact: who made it and how, and when. */
 export interface FactVersion {
@@ -101,7 +127,7 @@ export interface Fact {
 export interface FactChange {
 	id: string;
 	factId: string;
-	kind: "edited" | "restored" | "forgotten";
+	kind: "edited" | "restored" | "confirmed" | "forgotten";
 }
 
 /** One `data:` line of a turn's SSE stream. */
@@ -174,13 +200,20 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	memory(): Fact[];
 	/**
 	 * The owner's change to fact `id`: new wording (`edit`, at most `FACT_LENGTH` characters),
-	 * an older version back (`restore`), or `forget`. Applies from the bot's next request. Null
-	 * when the bot has no such fact in use, or no such version.
+	 * an older version back (`restore`), `confirm` an unverified one, or `forget`. Applies from
+	 * the bot's next request. Null when the bot has no such fact in use, or no such version, or
+	 * nothing to confirm.
 	 */
 	changeFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null;
 	/** Reverses the owner's change `id` while it is still the latest. Null when it isn't. */
 	undoFactChange(id: string): Fact[] | null;
+	/** The facts in use and the memory files that hold `query` as written, ignoring case. */
+	searchMemory(query: string): MemoryMatch[];
 }
 
 /** What the owner does to one fact. */
-export type FactEdit = { edit: string } | { restore: number } | { forget: true };
+export type FactEdit =
+	| { edit: string }
+	| { restore: number }
+	| { confirm: true }
+	| { forget: true };

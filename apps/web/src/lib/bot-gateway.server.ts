@@ -1,18 +1,28 @@
 import { env } from "cloudflare:workers";
 
-import { type BotRpc, type Fact, FACT_LENGTH, type FactEdit } from "../bot-rpc.ts";
+import {
+	type BotRpc,
+	type Fact,
+	FACT_LENGTH,
+	type FactEdit,
+	type MemoryMatch,
+	type Untrusted,
+} from "../bot-rpc.ts";
 import type { Member } from "../workspace-rpc.ts";
 import type { Pair } from "./model-access.ts";
 import type { Admitted } from "./workspace-gateway.server.ts";
 
 const BOT = /^\/bots\/([a-z0-9-]+)(\/.*)$/;
 const RESUME = /^\/turns\/([a-z0-9-]+)\/resume$/;
-const FACT = /^\/memory\/([a-z0-9-]+)(\/restore)?$/;
+const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 
 /** The most an owner's message may hold, so one request can't fill the turn record. */
 const MESSAGE_LIMIT = 32_000;
 /** The most of a page's own name for a message the bot repeats back to open pages. */
 const KEY_LIMIT = 64;
+
+/** The longest search of a bot's memory: a reference or a phrase, not a message. */
+const QUERY_LIMIT = 500;
 
 const REFUSED = {
 	"no-model": { status: 409, error: "Connect a model in Settings first" },
@@ -32,10 +42,20 @@ function completePair(sent: unknown): Pair | undefined {
 
 const malformed = () => Response.json({ error: "Malformed request" }, { status: 400 });
 
+/** `sent` as an untrusted source when it names one completely. */
+function untrusted(sent: unknown): Untrusted | undefined {
+	if (typeof sent !== "object" || sent === null) return undefined;
+	const { kind, host, from, bot } = sent as Record<string, unknown>;
+	if (kind === "site" && typeof host === "string" && host) return { kind, host };
+	if (kind === "email" && typeof from === "string" && from) return { kind, from };
+	if (kind === "bot" && typeof bot === "string" && bot) return { kind, bot };
+	return undefined;
+}
+
 /**
  * The owner's change a request to `/memory/<factId>[action]` makes: new wording (`PUT`), an
- * older version back (`POST …/restore`), or forgetting it (`DELETE`). Null when its body isn't
- * one; undefined when the route is none of these.
+ * older version back (`POST …/restore`), taking it as true (`POST …/confirm`), or forgetting it
+ * (`DELETE`). Null when its body isn't one; undefined when the route is none of these.
  */
 async function factEdit(
 	request: Request,
@@ -43,6 +63,7 @@ async function factEdit(
 	action: string | undefined,
 ): Promise<FactEdit | null | undefined> {
 	if (!action && method === "DELETE") return { forget: true };
+	if (action === "/confirm" && method === "POST") return { confirm: true };
 	if (!action && method === "PUT") {
 		const sent: unknown = await request.json().catch(() => null);
 		const text = typeof sent === "object" && sent !== null && "text" in sent ? sent.text : null;
@@ -72,8 +93,9 @@ export async function memberBot(admitted: Admitted, botId: string) {
  * or a queued message (202), what still waits (`GET /turns`), a page of the conversation
  * (`GET /history`), Resume on a new pair
  * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`), the bot's own pair (`GET` and
- * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`, and
- * `POST /memory/undo`). Reaches the bot only once the workspace's membership names it, and gives it
+ * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`,
+ * `POST /memory/undo`, and a search of its facts and files, `GET /memory/search?q=`). Reaches the
+ * bot only once the workspace's membership names it, and gives it
  * the account from the session. Leaves other paths alone.
  */
 export async function botRoute(
@@ -192,6 +214,12 @@ export async function botRoute(
 			? Response.json({ facts })
 			: Response.json({ error: "That change can no longer be undone" }, { status: 409 });
 	}
+	if (path === "/memory/search" && method === "GET") {
+		const query = new URL(request.url).searchParams.get("q")?.trim() ?? "";
+		if (!query || query.length > QUERY_LIMIT) return malformed();
+		const matches: MemoryMatch[] = await bot.searchMemory(query);
+		return Response.json({ matches }, { headers: { "cache-control": "no-store" } });
+	}
 	const fact = FACT.exec(path ?? "");
 	if (fact) {
 		const edit = await factEdit(request, method, fact[2]);
@@ -226,6 +254,16 @@ export async function botRoute(
 	if (env.TEST_HOOKS === "on" && path === "/__test/credentials" && method === "GET") {
 		const held: string[] = await bot.heldCredentials();
 		return Response.json(held);
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/memory-files" && method === "POST") {
+		const sent: unknown = await request.json().catch(() => null);
+		const file = typeof sent === "object" && sent !== null ? (sent as Record<string, unknown>) : {};
+		const source = untrusted(file.source);
+		if (typeof file.name !== "string" || typeof file.text !== "string" || !source) {
+			return malformed();
+		}
+		const kept: boolean = await bot.keepMemoryFile(file.name, file.text, source);
+		return kept ? new Response(null, { status: 204 }) : malformed();
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/evict" && method === "POST") {
 		// The abort rejects the call that caused it.

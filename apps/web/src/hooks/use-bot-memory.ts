@@ -1,17 +1,32 @@
 import { useCallback, useState } from "react";
 
-import type { Fact, FactChange, FactEdit } from "#/bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, FactSource } from "#/bot-rpc.ts";
 import type { BotMemory } from "#/components/bot-memory.tsx";
 import { sentAt } from "#/components/conversation-history.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { changeFact, readMemory, undoFactChange } from "#/lib/memory-api.ts";
-import type { RememberedFact } from "#/lib/memory.ts";
+import type { MemorySource, RememberedFact } from "#/lib/memory.ts";
 
 /** When something happened, as the sheet says it: "Today, 10:02 AM". */
 const when = (at: string) => {
 	const { day, time } = sentAt(at);
 	return `${day}, ${time}`;
 };
+
+/** Where a fact came from, as the sheet says it: the owner's message by its exchange. */
+function sourceShown(source: FactSource, exchangeOf: (turnId: string) => string): MemorySource {
+	const at = when(source.at);
+	switch (source.kind) {
+		case "message":
+			return { kind: "message", exchange: exchangeOf(source.turnId), when: at };
+		case "site":
+			return { kind: "site", host: source.host, when: at };
+		case "email":
+			return { kind: "email", from: source.from, when: at };
+		case "bot":
+			return { kind: "bot", bot: source.bot, when: at };
+	}
+}
 
 /** A fact as the sheet shows it, its source named by the exchange `exchangeOf` its turn. */
 const shown = (fact: Fact, exchangeOf: (turnId: string) => string): RememberedFact => ({
@@ -21,7 +36,7 @@ const shown = (fact: Fact, exchangeOf: (turnId: string) => string): RememberedFa
 		how: version.how,
 		when: when(version.at),
 	})),
-	source: { kind: "message", exchange: exchangeOf(fact.source.turnId), when: when(fact.source.at) },
+	source: sourceShown(fact.source, exchangeOf),
 	unverified: fact.unverified,
 	forgotten: fact.forgotten,
 });
@@ -70,8 +85,7 @@ export function useBotMemory({
 			recent: recent && { id: recent.factId, kind: recent.kind },
 			edit: (id, text) => change(id, { edit: text }),
 			restore: (id, index) => change(id, { restore: index }),
-			// Nothing the bot keeps is unverified yet: only the owner's own words are saved.
-			confirm: () => {},
+			confirm: (id) => change(id, { confirm: true }),
 			forget: (id) => change(id, { forget: true }),
 			undo: () => {
 				if (!recent) return;
