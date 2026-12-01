@@ -11,6 +11,9 @@ const RESUME = /^\/turns\/([a-z0-9-]+)\/resume$/;
 /** The most an owner's message may hold, so one request can't fill the turn record. */
 const MESSAGE_LIMIT = 32_000;
 
+/** The longest search of a conversation: a reference or a phrase, not a message. */
+const QUERY_LIMIT = 500;
+
 const REFUSED = {
 	"no-model": { status: 409, error: "Connect a model in Settings first" },
 	busy: { status: 409, error: "A turn is already running" },
@@ -35,7 +38,7 @@ export async function memberBot(admitted: Admitted, botId: string) {
 /**
  * Answers `/bots/<botId>/…` under an admitted workspace: a turn (`POST /turns`, an SSE stream)
  * or a queued message (202), what still waits (`GET /turns`), a page of the conversation
- * (`GET /history`), Resume on a new pair
+ * (`GET /history`), a search of its messages (`GET /search?q=`), Resume on a new pair
  * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`) and the bot's own pair (`GET` and
  * `PUT /model`). Reaches the bot only once the workspace's membership names it, and gives it
  * the account from the session. Leaves other paths alone.
@@ -88,6 +91,14 @@ export async function botRoute(
 		}
 		const history: Awaited<ReturnType<BotRpc["history"]>> = await bot.history(position);
 		return Response.json(history, { headers: { "cache-control": "no-store" } });
+	}
+	if (path === "/search" && method === "GET") {
+		const query = new URL(request.url).searchParams.get("q")?.trim() ?? "";
+		if (!query || query.length > QUERY_LIMIT) {
+			return Response.json({ error: "Malformed request" }, { status: 400 });
+		}
+		const found: Awaited<ReturnType<BotRpc["search"]>> = await bot.search(query);
+		return Response.json(found, { headers: { "cache-control": "no-store" } });
 	}
 	const resuming = RESUME.exec(path ?? "");
 	if (resuming && method === "POST") {

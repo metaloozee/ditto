@@ -5,6 +5,7 @@ import { drizzle } from "drizzle-orm/d1";
 
 import type {
 	BotRpc,
+	Found,
 	History,
 	LoggedMessage,
 	Pending,
@@ -35,6 +36,9 @@ const PENDING_LIMIT = 100;
 
 /** How many of the owner's messages one page of history holds. */
 const HISTORY_PAGE = 20;
+
+/** The most matches one search of the conversation answers the owner. */
+const FOUND_LIMIT = 100;
 
 /** The owner's message that turn `id` answers, as Ditto's log keeps it. */
 const asked = (id: string, text: string, at: string): LoggedMessage => ({
@@ -226,6 +230,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const { turnIds, earlier } = this.#log.turns(before, HISTORY_PAGE);
 		const stored = await this.ctx.storage.get<Turn>(turnIds.map((id) => `turn:${id}`));
 		return { turns: turnIds.flatMap((id) => stored.get(`turn:${id}`) ?? []), earlier };
+	}
+
+	async search(query: string): Promise<Found> {
+		await this.#open();
+		return { messages: this.#log.search(query, FOUND_LIMIT) };
 	}
 
 	stop(): boolean {

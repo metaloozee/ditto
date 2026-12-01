@@ -30,7 +30,7 @@ import {
 import { obj, str } from "@earendil-works/pi-schema";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 
-import type { LoggedMessage, TranscriptMessage } from "./bot-rpc.ts";
+import type { FoundMessage, LoggedMessage, TranscriptMessage } from "./bot-rpc.ts";
 
 /** The Pi providers a turn can run on: the ChatGPT plan, OpenCode and the included model. */
 export type ProviderId = "openai" | "opencode" | "cloudflare-workers-ai";
@@ -528,6 +528,24 @@ export class MessageLog {
 				at TEXT NOT NULL
 			)`,
 		);
+		// A full-text index over the log by trigrams, so a task ID, a URL or a phrase matches
+		// as written. The log only grows, so each insert is indexed as it lands.
+		const indexed = sql
+			.exec("SELECT 1 FROM sqlite_master WHERE name = 'ditto_messages_text'")
+			.toArray().length;
+		sql.exec(
+			`CREATE VIRTUAL TABLE IF NOT EXISTS ditto_messages_text USING fts5(
+				text, content = 'ditto_messages', content_rowid = 'seq', tokenize = 'trigram'
+			)`,
+		);
+		sql.exec(
+			`CREATE TRIGGER IF NOT EXISTS ditto_messages_indexed AFTER INSERT ON ditto_messages BEGIN
+				INSERT INTO ditto_messages_text (rowid, text) VALUES (new.seq, new.text);
+			END`,
+		);
+		// A log written before the index existed is indexed whole, once.
+		if (!indexed)
+			sql.exec("INSERT INTO ditto_messages_text (ditto_messages_text) VALUES ('rebuild')");
 	}
 
 	empty(): boolean {
@@ -571,20 +589,51 @@ export class MessageLog {
 	/** Every message, in order. */
 	all(): LoggedMessage[] {
 		return this.#sql
-			.exec<{
-				id: string;
-				turn_id: string;
-				speaker: LoggedMessage["speaker"];
-				text: string;
-				at: string;
-			}>("SELECT id, turn_id, speaker, text, at FROM ditto_messages ORDER BY seq")
+			.exec<LogRow>("SELECT id, turn_id, speaker, text, at FROM ditto_messages ORDER BY seq")
 			.toArray()
-			.map((row) => ({
-				id: row.id,
-				turnId: row.turn_id,
-				speaker: row.speaker,
-				text: row.text,
-				at: row.at,
-			}));
+			.map(logged);
+	}
+
+	/**
+	 * Up to `limit` messages whose text holds `query` as written, ignoring case, newest first.
+	 * Quote marks around the whole query only mark it as a phrase.
+	 */
+	search(query: string, limit: number): FoundMessage[] {
+		const needle = query.trim().replace(/^["“”](.+)["“”]$/u, "$1");
+		if (!needle) return [];
+		const found = `SELECT m.id, m.turn_id, m.speaker, m.text, m.at,
+				coalesce((SELECT o.seq FROM ditto_messages o WHERE o.id = m.turn_id), m.seq) AS position
+			FROM ditto_messages m`;
+		// The index holds trigrams, so a shorter needle is looked for in every message instead.
+		const rows =
+			Array.from(needle).length >= 3
+				? this.#sql.exec<LogRow & { position: number }>(
+						`${found} JOIN ditto_messages_text t ON t.rowid = m.seq
+						WHERE ditto_messages_text MATCH ? ORDER BY m.seq DESC LIMIT ?`,
+						`"${needle.replaceAll('"', '""')}"`,
+						limit,
+					)
+				: this.#sql.exec<LogRow & { position: number }>(
+						`${found} WHERE instr(lower(m.text), lower(?)) > 0 ORDER BY m.seq DESC LIMIT ?`,
+						needle,
+						limit,
+					);
+		return rows.toArray().map((row) => ({ ...logged(row), position: row.position }));
 	}
 }
+
+type LogRow = {
+	id: string;
+	turn_id: string;
+	speaker: LoggedMessage["speaker"];
+	text: string;
+	at: string;
+};
+
+const logged = (row: LogRow): LoggedMessage => ({
+	id: row.id,
+	turnId: row.turn_id,
+	speaker: row.speaker,
+	text: row.text,
+	at: row.at,
+});
