@@ -9,6 +9,7 @@ import {
 	openCodeAsked,
 	openCodeRequests,
 	openCodeTurnHungUp,
+	releaseOpenCodeTurn,
 	replyToNextOpenCodeTurn,
 	startOpenCodeOutage,
 } from "./opencode.ts";
@@ -77,6 +78,26 @@ describe("a turn on the default pair", () => {
 		);
 		expect(atRest).not.toContain(markerOf(key));
 		expect(await readFile(inject("stageLog"), "utf8")).not.toContain(markerOf(key));
+	});
+
+	it("holds the key in memory only while its turn runs", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const key = await connectKey(context);
+		const held = async () => {
+			const response = await context.request.get(
+				`${botPath(workspaceId, botId)}/__test/credentials`,
+			);
+			expect(response.status()).toBe(200);
+			return (await response.json()) as string[];
+		};
+		await replyToNextOpenCodeTurn({ deltas: ["Working on it."], hold: true });
+
+		const streaming = post(context, workspaceId, botId, "Draft the weekly update.");
+		await expect.poll(held).toContain("opencode");
+		await releaseOpenCodeTurn(key);
+		expect((await streaming).body).toContain('"status":"completed"');
+
+		await expect(held()).resolves.not.toContain("opencode");
 	});
 
 	it("uses each account's own key", async () => {

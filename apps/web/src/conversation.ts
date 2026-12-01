@@ -16,7 +16,9 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
 import {
 	AssistantEntry,
+	type ContextEdit,
 	type ConversationInit,
+	type EntryDraft,
 	createRegistry,
 	type EntryRecord,
 	GenerationTask,
@@ -64,6 +66,9 @@ export interface Earlier {
 /** The bot's instructions, sent with every turn until bots carry their own. */
 const INSTRUCTIONS = "You are Ditto, the owner's Chief of Staff. Reply plainly and briefly.";
 
+/** The longest settling a turn an eviction cut off waits for Pi to end it. */
+const CUT_OFF_WAIT_MS = 10_000;
+
 /** The most tool rounds one turn may take, so a model that keeps calling tools still ends. */
 const TOOL_ROUNDS = 8;
 
@@ -106,6 +111,34 @@ function said(entries: readonly EntryRecord[], after: number): string {
 		.flatMap((entry) => entry.model ?? [])
 		.flatMap((message) => (message.role === "assistant" ? [textOf(message)] : []))
 		.join("");
+}
+
+/** Where the last of `items` that `matches` is, or -1. */
+function lastIndex<T>(items: readonly T[], matches: (item: T) => boolean): number {
+	for (let index = items.length - 1; index >= 0; index--) {
+		const item = items[index];
+		if (item !== undefined && matches(item)) return index;
+	}
+	return -1;
+}
+
+/** How an attempt Pi leaves out of the model's context ended. */
+const LEFT_OUT = new Set<AssistantMessage["stopReason"]>(["aborted", "error"]);
+
+/**
+ * The last turn's attempts in `entries` that Pi leaves out of the model's context, stopped or
+ * failed, and that nothing has edited since.
+ */
+function leftOut(entries: readonly EntryRecord[]) {
+	const edited = new Set(entries.flatMap((entry) => entry.edits ?? []).map((edit) => edit.target));
+	const asked = lastIndex(entries, (entry) => UserEntry.is(entry));
+	return entries.slice(asked + 1).flatMap((entry) => {
+		if (!AssistantEntry.is(entry) || edited.has(entry.id)) return [];
+		const message = entry.model?.find(
+			(each): each is AssistantMessage => each.role === "assistant",
+		);
+		return message && LEFT_OUT.has(message.stopReason) ? [{ id: entry.id, message }] : [];
+	});
 }
 
 /** Why the last assistant message in `entries` failed, in the provider's words. */
@@ -255,31 +288,34 @@ export class Conversation {
 		onText: (text: string) => void,
 	): Promise<Outcome> {
 		const session = this.harness.session();
-		this.#transport = transport;
-		this.#turnId = turn.id;
-		if (transport.credential) {
-			const credential = transport.credential;
-			await this.#credentials.modify(transport.provider, async () => credential);
-		}
-		if (transport.tools) this.#registry.install(this.#tools);
-		else this.#registry.uninstall(this.#tools);
-		const watch = await session.watch();
-		const start = watch.value.entries.at(-1)?.id ?? watch.value.before ?? 0;
-		let shown = "";
-		const show = (text: string) => {
-			if (!text.startsWith(shown) || text === shown) return;
-			onText(text.slice(shown.length));
-			shown = text;
-		};
-		watch.start(async (call) => {
-			if (call.kind !== "value") return;
-			const live = call.value.docs["pi.live"] as { generation?: { message?: AssistantMessage } };
-			const partial = live.generation?.message;
-			show(said(call.value.entries, start) + (partial ? textOf(partial) : ""));
-		});
+		// A new turn: what the last one said before it ended early is the model's from now on.
+		if (!turn.reply) await this.#keepLastReplySoFar(await session.messages());
 		const stop = () => void session.abort().catch(() => {});
-		signal.addEventListener("abort", stop, { once: true });
+		let watch: Awaited<ReturnType<typeof session.watch>> | undefined;
 		try {
+			this.#transport = transport;
+			this.#turnId = turn.id;
+			if (transport.credential) {
+				const credential = transport.credential;
+				await this.#credentials.modify(transport.provider, async () => credential);
+			}
+			if (transport.tools) this.#registry.install(this.#tools);
+			else this.#registry.uninstall(this.#tools);
+			watch = await session.watch();
+			const start = watch.value.entries.at(-1)?.id ?? watch.value.before ?? 0;
+			let shown = "";
+			const show = (text: string) => {
+				if (!text.startsWith(shown) || text === shown) return;
+				onText(text.slice(shown.length));
+				shown = text;
+			};
+			watch.start(async (call) => {
+				if (call.kind !== "value") return;
+				const live = call.value.docs["pi.live"] as { generation?: { message?: AssistantMessage } };
+				const partial = live.generation?.message;
+				show(said(call.value.entries, start) + (partial ? textOf(partial) : ""));
+			});
+			signal.addEventListener("abort", stop, { once: true });
 			await session.setModel({ provider: transport.provider, id: transport.model });
 			// Set before the run starts: a turn stored before Pi held the conversation is new to Pi,
 			// yet carries on from its reply so far too.
@@ -310,22 +346,21 @@ export class Conversation {
 			return { ended: "failed", error: lastError(entries) || (settled.reason ?? "") };
 		} finally {
 			signal.removeEventListener("abort", stop);
-			await watch.stop();
+			await watch?.stop();
 			this.#carryOn = null;
 			this.#transport = null;
 			this.#turnId = null;
-			if (transport.credential) {
-				await this.#credentials.modify(transport.provider, async () => undefined);
-			}
+			if (transport.credential) await this.#credentials.delete(transport.provider);
 		}
 	}
 
 	/**
 	 * Has the model see a carried-on turn's answer whole from now on: Pi kept only what was said
-	 * after the interruption, and leaves the failed attempt holding the start out of its context.
+	 * after the interruption, so the start goes ahead of its first round. The attempts Pi left
+	 * out stay out: their words are in the whole answer now.
 	 */
 	async #keepWhole(entries: readonly EntryRecord[], after: number, start: string): Promise<void> {
-		const answer = entries.filter((entry) => entry.id > after && AssistantEntry.is(entry)).at(-1);
+		const answer = entries.find((entry) => entry.id > after && AssistantEntry.is(entry));
 		const message = answer?.model?.find(
 			(each): each is AssistantMessage => each.role === "assistant",
 		);
@@ -334,17 +369,66 @@ export class Conversation {
 			...message,
 			content: [{ type: "text" as const, text: start }, ...message.content],
 		};
+		await this.#edit("ditto.carried-on", [
+			{ target: answer.id, action: "replace", messages: [whole] },
+			...leftOut(entries).map(({ id }): ContextEdit => ({ target: id, action: "omit" })),
+		]);
+	}
+
+	/**
+	 * Has the model see the last turn's reply so far, as the owner did, when it was stopped,
+	 * failed, cut off or dropped while interrupted: Pi leaves such an attempt out of its context.
+	 * Whether there was any to keep.
+	 */
+	async #keepLastReplySoFar(entries: readonly EntryRecord[]): Promise<boolean> {
+		const edits = leftOut(entries).flatMap(({ id, message }): ContextEdit[] => {
+			const text = textOf(message);
+			if (!text) return [];
+			const { errorMessage: _, ...answered } = message;
+			const kept: AssistantMessage = {
+				...answered,
+				content: [{ type: "text", text }],
+				stopReason: "stop",
+			};
+			return [{ target: id, action: "replace", messages: [kept] }];
+		});
+		if (edits.length) await this.#edit("ditto.reply-so-far", edits);
+		return edits.length > 0;
+	}
+
+	/**
+	 * Keeps the reply so far of operation `operationId`, which an eviction cut off, in the
+	 * model's context once Pi has ended it: Pi's own partial if it kept one, else `reply`, what
+	 * the owner saw. Pi doesn't always keep it: what it streams is saved as progress, which an
+	 * eviction can lose.
+	 */
+	async keepCutOff(operationId: string, reply: string): Promise<void> {
+		const session = this.harness.session();
+		// Pi's wake would end the cut-off work too, but only once its alarm runs.
+		(await this.harness.pi()).resume();
+		const ended = await session
+			.wait(operationId, AbortSignal.timeout(CUT_OFF_WAIT_MS))
+			.catch(() => null);
+		// Not ended yet: the next turn keeps Pi's partial, if any. Never sent: nothing to answer.
+		if (!ended || ended.reason === "not_found") return;
+		if ((await this.#keepLastReplySoFar(await session.messages())) || !reply) return;
+		await this.#write({ kind: "ditto.reply-so-far", model: [answerOf(reply)] });
+	}
+
+	/** Writes `edits` to the model's context as one entry of `kind`. */
+	#edit(kind: string, edits: ContextEdit[]): Promise<void> {
+		return this.#write({ kind, edits });
+	}
+
+	/** Appends `entry` to the conversation outside any turn. */
+	async #write(entry: EntryDraft): Promise<void> {
 		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
-		await root.submit(
-			{
-				type: "write",
-				entry: {
-					kind: "ditto.carried-on",
-					edits: [{ target: answer.id, action: "replace", messages: [whole] }],
-				},
-			},
-			BACKGROUND_CONTEXT,
-		);
+		await root.submit({ type: "write", entry }, BACKGROUND_CONTEXT);
+	}
+
+	/** The providers whose credential this conversation holds in memory now. */
+	async heldCredentials(): Promise<string[]> {
+		return (await this.#credentials.list()).map((held) => held.providerId);
 	}
 
 	/** The transcript as the model sees it next, as each message's text. */
@@ -375,12 +459,14 @@ export class Conversation {
 	}
 
 	/**
-	 * The request's messages with the interrupted reply so far sent back as the model's own, so
-	 * it carries on from there. Pi leaves a failed reply out of the model's context.
+	 * The request's messages with the interrupted reply so far sent back as the model's own,
+	 * right after the owner's message, so every round carries on from there. Pi leaves a failed
+	 * reply out of the model's context.
 	 */
 	#carryingOn(messages: readonly Message[]) {
 		const carry = this.#carryOn;
-		if (!carry || messages.at(-1)?.role !== "user") return undefined;
+		const asked = lastIndex(messages, (message) => message.role === "user");
+		if (!carry || asked < 0) return undefined;
 		const transport = this.#transport;
 		const reply: AssistantMessage = {
 			role: "assistant",
@@ -392,7 +478,7 @@ export class Conversation {
 			stopReason: "stop",
 			timestamp: Date.now(),
 		};
-		return { messages: [...messages, reply] };
+		return { messages: [...messages.slice(0, asked + 1), reply, ...messages.slice(asked + 1)] };
 	}
 }
 
@@ -405,21 +491,22 @@ function seed(exchanges: Earlier[]): ConversationInit {
 				model: [{ role: "user", content: message, timestamp }],
 			});
 			if (!reply) continue;
-			const answer: AssistantMessage = {
-				role: "assistant",
-				content: [{ type: "text", text: reply }],
-				// Written before the bot kept which model said it.
-				api: "openai-completions",
-				provider: "ditto",
-				model: "earlier",
-				usage: NO_USAGE,
-				stopReason: "stop",
-				timestamp,
-			};
-			await tx.appendEntry(AssistantEntry, conversationId, { model: [answer] });
+			await tx.appendEntry(AssistantEntry, conversationId, { model: [answerOf(reply, timestamp)] });
 		}
 	};
 }
+
+/** `text` as the model's reply, for one Pi never kept: which model said it isn't known. */
+const answerOf = (text: string, timestamp = Date.now()): AssistantMessage => ({
+	role: "assistant",
+	content: [{ type: "text", text }],
+	api: "openai-completions",
+	provider: "ditto",
+	model: "earlier",
+	usage: NO_USAGE,
+	stopReason: "stop",
+	timestamp,
+});
 
 /**
  * Ditto's append-only record of the bot's conversation, beside Pi's: each message the owner

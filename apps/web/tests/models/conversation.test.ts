@@ -1,10 +1,29 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { History, LoggedMessage, Pending, Turn } from "../../src/bot-rpc.ts";
+import type { History, Pending, Turn } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
-import { openCodeAsked, openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
-import { addSpecialist, botPath, connectKey, owner, post, PROBE, streamedReply } from "./owner.ts";
+import { open } from "../auth/visitor.ts";
+import {
+	clearOpenCodeFault,
+	openCodeAsked,
+	openCodeConversations,
+	replyToNextOpenCodeTurn,
+} from "./opencode.ts";
+import {
+	addSpecialist,
+	botConversation as kept,
+	botPath,
+	connectKey,
+	evictBot,
+	messages,
+	owner,
+	post,
+	PROBE,
+	send,
+	streamedReply,
+	writeBotStored as writeStored,
+} from "./owner.ts";
 
 const OPENCODE: Pair = { connectionId: "opencode", model: "deepseek-v4.1-flash" };
 
@@ -19,16 +38,6 @@ async function history(
 	const response = await context.request.get(`${botPath(workspaceId, botId)}/history${query}`);
 	expect(response.status()).toBe(200);
 	return (await response.json()) as History;
-}
-
-/** Ditto's log of the conversation, and Pi's transcript as the model sees it. */
-async function kept(context: BrowserContext, workspaceId: string, botId: string) {
-	const response = await context.request.get(`${botPath(workspaceId, botId)}/__test/conversation`);
-	expect(response.status()).toBe(200);
-	return (await response.json()) as {
-		log: LoggedMessage[];
-		transcript: { role: string; text: string }[];
-	};
 }
 
 /** The unfinished turn and the queue, as the page reads them. */
@@ -59,18 +68,6 @@ const stored = (id: string, minute: number, fields: Partial<Turn>): Turn => ({
 	endedAt: at(minute + 1),
 	...fields,
 });
-
-async function writeStored(
-	context: BrowserContext,
-	workspaceId: string,
-	botId: string,
-	records: Record<string, unknown>,
-) {
-	const written = await context.request.put(`${botPath(workspaceId, botId)}/__test/stored`, {
-		data: records,
-	});
-	expect(written.status()).toBe(204);
-}
 
 describe("a bot's lifetime conversation", () => {
 	it("sends the earlier exchanges to the model with the next turn", async () => {
@@ -143,6 +140,115 @@ describe("a bot's lifetime conversation", () => {
 		expect(oldest.turns.map((turn) => turn.id)).toEqual(ids.slice(0, 5));
 		expect(oldest.earlier).toBeNull();
 	});
+
+	it("sends a stopped reply so far to the model with the next turn", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const key = await connectKey(context);
+		await replyToNextOpenCodeTurn({ deltas: ["Starting the bud"], hold: true });
+
+		const streaming = post(context, workspaceId, botId, "Now the budget.");
+		await expect
+			.poll(async () => (await history(context, workspaceId, botId)).turns[0]?.reply, {
+				timeout: 10_000,
+			})
+			.toBe("Starting the bud");
+		const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`);
+		expect(stopped.status()).toBe(204);
+		expect((await streaming).body).toContain('"status":"stopped"');
+
+		await replyToNextOpenCodeTurn({ deltas: ["Two weeks."] });
+		const next = await post(context, workspaceId, botId, "And the timeline.");
+		expect(next.body).toContain('"status":"completed"');
+		expect(exchanged((await openCodeConversations(key)).at(-1))).toEqual([
+			{ role: "user", text: "Now the budget." },
+			{ role: "assistant", text: "Starting the bud" },
+			{ role: "user", text: "And the timeline." },
+		]);
+	});
+});
+
+describe("a turn an eviction cuts off", () => {
+	it("ends with its reply so far, which the model sees, and the owner can send again", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		const key = await connectKey(context);
+		await replyToNextOpenCodeTurn({ deltas: ["Reading the notes now."], hold: true });
+
+		// Its stream breaks with the eviction.
+		void post(context, workspaceId, botId, "Read the notes.").catch(() => null);
+		await expect
+			.poll(async () => (await history(context, workspaceId, botId)).turns[0]?.reply, {
+				timeout: 10_000,
+			})
+			.toBe("Reading the notes now.");
+		await evictBot(context, workspaceId, botId);
+
+		const [cut] = (await history(context, workspaceId, botId)).turns;
+		expect(cut).toMatchObject({
+			message: "Read the notes.",
+			reply: "Reading the notes now.",
+			status: "failed",
+			endedAt: expect.any(String),
+		});
+		const { log } = await kept(context, workspaceId, botId);
+		expect(log.map(({ id, speaker, text }) => ({ id, speaker, text }))).toEqual([
+			{ id: cut?.id, speaker: "owner", text: "Read the notes." },
+			{ id: `${cut?.id}:reply`, speaker: "bot", text: "Reading the notes now." },
+		]);
+
+		await open(page, "/");
+		await messages(page).getByText("Reading the notes now.").waitFor();
+		await replyToNextOpenCodeTurn({ deltas: ["Carrying on."] });
+		await send(page, "Carry on from there.");
+		await messages(page).getByText("Carrying on.").waitFor();
+		expect(exchanged((await openCodeConversations(key)).at(-1))).toEqual([
+			{ role: "user", text: "Read the notes." },
+			{ role: "assistant", text: "Reading the notes now." },
+			{ role: "user", text: "Carry on from there." },
+		]);
+	}, 60_000);
+
+	it("leaves a turn it cut off while carrying on to carry on again", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		const key = await connectKey(context);
+		await replyToNextOpenCodeTurn({ deltas: ["Half done."], limited: true });
+		const interrupted = await post(context, workspaceId, botId, "Write the brief.");
+		expect(interrupted.body).toContain('"status":"interrupted"');
+
+		// The limit lifts and the turn carries on, until the eviction cuts it off.
+		await replyToNextOpenCodeTurn({ deltas: [" Still going."], hold: true });
+		await clearOpenCodeFault(key);
+		await expect
+			.poll(async () => (await history(context, workspaceId, botId)).turns[0]?.reply, {
+				timeout: 20_000,
+			})
+			.toBe("Half done. Still going.");
+		await evictBot(context, workspaceId, botId);
+
+		const [cut] = (await history(context, workspaceId, botId)).turns;
+		expect(cut).toMatchObject({ reply: "Half done. Still going.", status: "interrupted" });
+		await expect(pending(context, workspaceId, botId)).resolves.toMatchObject({
+			unfinished: cut?.id,
+		});
+
+		// What the owner sends next waits behind it, and it carries on first.
+		await open(page, "/");
+		await messages(page).getByText("Half done. Still going.").waitFor();
+		await replyToNextOpenCodeTurn({ deltas: [" Done."] });
+		await replyToNextOpenCodeTurn({ deltas: ["Nothing else."] });
+		await send(page, "Anything else?");
+		await messages(page).getByText("Nothing else.").waitFor({ timeout: 20_000 });
+		const after = await history(context, workspaceId, botId);
+		expect(after.turns.map(({ message, reply, status }) => ({ message, reply, status }))).toEqual([
+			{ message: "Write the brief.", reply: "Half done. Still going. Done.", status: "completed" },
+			{ message: "Anything else?", reply: "Nothing else.", status: "completed" },
+		]);
+		await expect(turnsAsked(key)).resolves.toEqual([
+			"Write the brief.",
+			"Write the brief.",
+			"Write the brief.",
+			"Anything else?",
+		]);
+	}, 90_000);
 });
 
 describe("a conversation stored before the bot kept one", () => {

@@ -148,6 +148,10 @@ export async function botRoute(
 	if (env.TEST_HOOKS === "on" && path === "/__test/conversation" && method === "GET") {
 		return Response.json(await bot.conversation());
 	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/credentials" && method === "GET") {
+		const held: string[] = await bot.heldCredentials();
+		return Response.json(held);
+	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/evict" && method === "POST") {
 		// The abort rejects the call that caused it.
 		await bot.evict().catch(() => undefined);

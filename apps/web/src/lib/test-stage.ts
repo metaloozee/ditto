@@ -24,6 +24,8 @@ export interface BotTestRpc {
 	upgrade(): Promise<void>;
 	/** Test stage only: what the bot keeps of its conversation. */
 	conversation(): Promise<KeptConversation>;
+	/** Test stage only: the providers the object holds a credential for in memory now. */
+	heldCredentials(): Promise<string[]>;
 }
 
 /**
