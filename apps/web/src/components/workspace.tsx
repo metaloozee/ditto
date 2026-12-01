@@ -136,6 +136,21 @@ export interface TeamBot {
 	face: React.ReactNode;
 }
 
+/**
+ * A specialist's face until specialist faces are designed: its initial on a raised tile. A
+ * stand-in only, so the team has faces to tell apart.
+ */
+export function MonogramFace({ letter }: { letter: string }) {
+	return (
+		<span
+			aria-hidden
+			className="grid aspect-square place-items-center rounded-[30%] bg-linear-to-b from-muted to-card font-semibold text-muted-foreground ring-1 ring-foreground/10 [container-type:inline-size] *:text-[45cqi]"
+		>
+			<span>{letter}</span>
+		</span>
+	);
+}
+
 export function WorkspaceView({
 	account,
 	workspace,
@@ -272,7 +287,12 @@ function WorkspaceSidebar({
 	onSelectBot?: (id: string | undefined) => void;
 	onSignOut: () => void;
 }) {
-	const { open: pinned, isMobile } = useSidebar();
+	const { open: pinned, isMobile, setOpenMobile } = useSidebar();
+	// On a phone the sidebar is a sheet over the conversation, so choosing a bot closes it.
+	const select = (id: string | undefined) => {
+		onSelectBot?.(id);
+		setOpenMobile(false);
+	};
 	const [peek, setPeek] = React.useState(false);
 	const timer = React.useRef<number>(undefined);
 	const peekAfter = (next: boolean, ms: number) => {
@@ -302,7 +322,7 @@ function WorkspaceSidebar({
 							onClick={(event) => {
 								if (!onSelectBot) return;
 								event.preventDefault();
-								onSelectBot(undefined);
+								select(undefined);
 							}}
 							tooltip={`${name} · Chief of Staff`}
 							className={cn(FACE_ROW, "group-has-data-[sidebar=menu-action]/menu-item:pe-14")}
@@ -329,7 +349,7 @@ function WorkspaceSidebar({
 									isActive={bot.id === activeBot}
 									tooltip={`${bot.name} · ${bot.role}`}
 									className={FACE_ROW}
-									onClick={() => onSelectBot?.(bot.id)}
+									onClick={() => select(bot.id)}
 								>
 									<span className="size-10 shrink-0 *:size-full!">{bot.face}</span>
 									<span className="grid min-w-0 flex-1 leading-tight">

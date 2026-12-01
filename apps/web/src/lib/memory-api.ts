@@ -89,6 +89,45 @@ export async function changeFact(
 	return changedSchema.safeParse(await response.json().catch(() => null)).data ?? null;
 }
 
+const unsharedSchema = z.object({ facts: z.array(factSchema), returned: z.string() });
+
+/**
+ * Undoes the share of fact `factId`: the bot that passed it on keeps it again, and the shared
+ * profile no longer holds it. Answers the profile now and the bot's own fact it went back to,
+ * or null when it didn't go through.
+ */
+export async function unshareFact(
+	workspaceId: string,
+	factId: string,
+): Promise<{ facts: Fact[]; returned: string } | null> {
+	const response = await fetch(`${sharedProfilePath(workspaceId)}/${factId}/unshare`, {
+		method: "POST",
+	}).catch(() => null);
+	if (!response?.ok) return null;
+	return unsharedSchema.safeParse(await response.json().catch(() => null)).data ?? null;
+}
+
+const sharedSchema = z.object({ shared: z.string() });
+
+/**
+ * Shares bot `botId`'s fact `factId` again, from the card of turn `turnId`. Answers its fact in
+ * the shared profile, or null when it didn't go through.
+ */
+export async function shareFact(
+	workspaceId: string,
+	botId: string,
+	factId: string,
+	turnId: string,
+): Promise<string | null> {
+	const response = await fetch(`${botMemoryPath(workspaceId, botId)}/${factId}/share`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ turnId }),
+	}).catch(() => null);
+	if (!response?.ok) return null;
+	return sharedSchema.safeParse(await response.json().catch(() => null)).data?.shared ?? null;
+}
+
 /** Reverses the owner's change `changeId` to the memory at `path`. Answers the facts now, or null. */
 export async function undoFactChange(path: string, changeId: string): Promise<Fact[] | null> {
 	const response = await fetch(`${path}/undo`, {

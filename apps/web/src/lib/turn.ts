@@ -33,6 +33,10 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	interruption: z.optional(z.enum(["Throttled", "Unavailable", "ReconnectNeeded"])),
 	startedAt: z.string(),
 	endedAt: z.optional(z.string()),
+	shared: z.optional(
+		z.object({ factId: z.string(), text: z.string(), returned: z.optional(z.string()) }),
+	),
+	followed: z.optional(z.array(z.object({ text: z.string(), how: z.string() }))),
 });
 
 const historySchema: z.ZodMiniType<History> = z.object({

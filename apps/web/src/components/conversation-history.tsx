@@ -61,10 +61,13 @@ export function ConversationHistory({
 	loadingEarlier,
 	onLoadEarlier,
 	highlight,
+	greeting = true,
 	children,
 }: {
 	/** Oldest first. */
 	exchanges: readonly HistoryExchange[];
+	/** Ditto's greeting at the start; a specialist has none of its own yet. */
+	greeting?: boolean;
 	hasEarlier: boolean;
 	/** An earlier page is on its way: placeholders sit above the oldest exchange. */
 	loadingEarlier: boolean;
@@ -91,7 +94,7 @@ export function ConversationHistory({
 
 	return (
 		<>
-			{!hasEarlier && <Greeting />}
+			{!hasEarlier && greeting && <Greeting />}
 			{exchanges.map((exchange, index) => {
 				const before = exchanges[index - 1];
 				return (
