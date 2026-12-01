@@ -30,6 +30,7 @@ import { useBotMemory } from "#/hooks/use-bot-memory.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
+import { botMemoryPath, sharedProfilePath } from "#/lib/memory-api.ts";
 import {
 	accessOf,
 	checkConnection,
@@ -194,16 +195,24 @@ function Home() {
 	const access = accessOf(view);
 
 	const [memoryOpen, setMemoryOpen] = useState(false);
+	const exchangeOf = (turnId: string) =>
+		exchanges.find((each) => each.id === turnId)?.key ?? turnId;
 	const {
 		memory,
 		facts,
 		refresh: refreshMemory,
 	} = useBotMemory({
-		workspaceId,
-		botId,
+		path: botMemoryPath(workspaceId, botId),
 		name,
 		initial: bot.memory,
-		exchangeOf: (turnId) => exchanges.find((each) => each.id === turnId)?.key ?? turnId,
+		exchangeOf,
+	});
+	// Ditto keeps the shared profile, so it is listed in Ditto's sheet, with its own Undo.
+	const { memory: shared, refresh: refreshShared } = useBotMemory({
+		path: sharedProfilePath(workspaceId),
+		name,
+		initial: bot.shared,
+		exchangeOf,
 	});
 	// The turns that saved something, which say so under their reply.
 	const saved = new Set(facts.filter((fact) => !fact.forgotten).map((fact) => fact.source.turnId));
@@ -277,16 +286,19 @@ function Home() {
 			onEvent: (event) => {
 				setExchanges((all) => apply(all, event));
 				// A turn that ended, or one that may have ended while the page was away, may have
-				// saved something to memory. The first join is what the page opened with.
+				// saved something to memory or shared it. The first join is what the page opened with.
 				const ended = event.type === "turn" && event.turn.status !== "running";
-				if (ended || (event.type === "sync" && joined)) refreshMemory();
+				if (ended || (event.type === "sync" && joined)) {
+					refreshMemory();
+					refreshShared();
+				}
 				if (event.type === "sync") joined = true;
 			},
 			onLink: setLink,
 		});
 		socket.current = followed;
 		return () => followed.close();
-	}, [workspaceId, botId, refreshMemory]);
+	}, [workspaceId, botId, refreshMemory, refreshShared]);
 
 	// While a turn waits on its connection, its card follows that connection's state.
 	const waiting = exchanges.some(waits);
@@ -372,6 +384,7 @@ function Home() {
 						name={name}
 						face={<DittoMark still />}
 						memory={memory}
+						shared={shared}
 						onShowSource={showMessage}
 						open={memoryOpen}
 						onOpenChange={setMemoryOpen}

@@ -4,8 +4,15 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { Fact } from "../../src/bot-rpc.ts";
 import type { IsolationReport } from "../../src/workspace-rpc.ts";
 import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { addSpecialist, owner as modelOwner, post, streamedReply } from "../models/owner.ts";
+import {
+	replyToNextWorkersAiTurn,
+	useIncluded,
+	workersAiConversations,
+} from "../models/workers-ai.ts";
 
 interface PrivateSessions {
 	available: boolean;
@@ -341,5 +348,74 @@ describe("private sessions on the shared computer", () => {
 		await expect(
 			context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
 		).resolves.toEqual({ hosts: [], everySite: false });
+	});
+});
+
+// The shared profile belongs to the Workspace object, reached only through its owner's session.
+describe("the shared profile's workspace", () => {
+	const UNDER_150 = "The owner wants updates under 150 words.";
+
+	/** An owner on the included model whose Writer has shared UNDER_150 with the team. */
+	async function sharedByWriter() {
+		const signedIn = await modelOwner();
+		await useIncluded(signedIn.context);
+		const writer = await addSpecialist(signedIn.context, signedIn.workspaceId, "Writer");
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "remember", arguments: { text: UNDER_150 } }],
+		});
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "share_with_team", arguments: { text: UNDER_150 } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Done."] });
+		const turn = await post(
+			signedIn.context,
+			signedIn.workspaceId,
+			writer,
+			"Keep updates under 150 words, and make that the rule for every bot.",
+		);
+		expect(streamedReply(turn.body)).toBe("Done.");
+		return signedIn;
+	}
+
+	const profileOf = async (context: BrowserContext, workspaceId: string) => {
+		const response = await context.request.get(at(workspaceId, "/profile"));
+		return { status: response.status(), body: (await response.json()) as { facts?: Fact[] } };
+	};
+
+	it("is its owner's alone: another account can't read or change it, and its bots never get it", async () => {
+		const first = await sharedByWriter();
+		const { body } = await profileOf(first.context, first.workspaceId);
+		const fact = body.facts?.[0];
+		expect(fact?.versions.at(-1)?.text).toBe(UNDER_150);
+
+		const other = await modelOwner();
+		await useIncluded(other.context);
+		const path = at(first.workspaceId, `/profile/${fact?.id}`);
+		expect((await profileOf(other.context, first.workspaceId)).status).toBe(404);
+		expect((await other.context.request.put(path, { data: { text: "Mine now." } })).status()).toBe(
+			404,
+		);
+		expect((await other.context.request.delete(path)).status()).toBe(404);
+		expect(
+			(
+				await other.context.request.post(at(first.workspaceId, "/profile/undo"), {
+					data: { change: "any" },
+				})
+			).status(),
+		).toBe(404);
+
+		// The other workspace keeps a profile of its own, which starts empty, and its bots answer
+		// without the first owner's preference.
+		expect(await profileOf(other.context, other.workspaceId)).toEqual({
+			status: 200,
+			body: { facts: [] },
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Done."] });
+		await post(other.context, other.workspaceId, other.botId, "Draft today's update.");
+		const said = (await workersAiConversations(other.accountId)).at(-1) ?? [];
+		expect(said.some((each) => each.text.includes("150 words"))).toBe(false);
+
+		// The first owner's profile is as they left it.
+		expect((await profileOf(first.context, first.workspaceId)).body.facts).toEqual([fact]);
 	});
 });

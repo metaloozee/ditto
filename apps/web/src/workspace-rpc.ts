@@ -1,6 +1,7 @@
 // The Workspace object's RPC surface, kept free of Worker imports so the browser-side
 // program can type its binding without loading the class.
 
+import type { Fact, FactChange, FactEdit, FactSource } from "./bot-rpc.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
 export interface ChiefOfStaff {
@@ -152,4 +153,21 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * records each host the filter refused meanwhile against that task. Never starts the computer.
 	 */
 	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
+	/** The shared profile every bot follows, oldest first, forgotten facts the owner can still undo too. */
+	sharedProfile(): Fact[];
+	/** What every bot follows now: the newest wording of each shared fact in use. */
+	sharedPreferences(): string[];
+	/**
+	 * Adds member `bot`'s fact, `text` as the owner first gave it at `source`, to the shared
+	 * profile, because the owner asked for it in `bot`'s turn `turnId`. Answers why not.
+	 */
+	share(
+		bot: string,
+		fact: { text: string; source: FactSource },
+		turnId: string,
+	): Promise<{ shared: string } | { refused: string }>;
+	/** The owner's change to shared fact `id`, as `BotRpc.changeFact` makes one to a bot's own. */
+	changeSharedFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null;
+	/** Reverses the owner's change `id` to the shared profile while it is the latest. */
+	undoSharedChange(id: string): Fact[] | null;
 }

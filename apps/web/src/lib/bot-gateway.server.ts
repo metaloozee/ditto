@@ -40,7 +40,7 @@ function completePair(sent: unknown): Pair | undefined {
 	return connectionId && model ? { connectionId, model } : undefined;
 }
 
-const malformed = () => Response.json({ error: "Malformed request" }, { status: 400 });
+export const malformed = () => Response.json({ error: "Malformed request" }, { status: 400 });
 
 /** `sent` as an untrusted source when it names one completely. */
 function untrusted(sent: unknown): Untrusted | undefined {
@@ -53,11 +53,11 @@ function untrusted(sent: unknown): Untrusted | undefined {
 }
 
 /**
- * The owner's change a request to `/memory/<factId>[action]` makes: new wording (`PUT`), an
+ * The owner's change a request to `…/<factId>[action]` of a memory makes: new wording (`PUT`), an
  * older version back (`POST …/restore`), taking it as true (`POST …/confirm`), or forgetting it
  * (`DELETE`). Null when its body isn't one; undefined when the route is none of these.
  */
-async function factEdit(
+export async function factEdit(
 	request: Request,
 	method: string,
 	action: string | undefined,
