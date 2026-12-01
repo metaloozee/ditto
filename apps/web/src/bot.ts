@@ -1,4 +1,4 @@
-import { Lifecycle } from "agents/lifecycle";
+import { Lifecycle, type LifecycleJobContext, type LifecycleJobOutcome } from "agents/lifecycle";
 import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
@@ -10,6 +10,7 @@ import type {
 	FactChange,
 	FactEdit,
 	FactSource,
+	Found,
 	History,
 	LoggedMessage,
 	MemoryMatch,
@@ -22,8 +23,14 @@ import type {
 	TurnStatus,
 	Untrusted,
 } from "./bot-rpc.ts";
-import { Conversation, type Earlier, MessageLog, type Transport } from "./conversation.ts";
-import { CoreMemory, memorySection, rememberTool } from "./core-memory.ts";
+import {
+	Conversation,
+	type Earlier,
+	historySearchTool,
+	MessageLog,
+	type Transport,
+} from "./conversation.ts";
+import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
 import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import type { AuthEnv } from "./lib/auth.ts";
@@ -52,6 +59,9 @@ const PENDING_LIMIT = 100;
 /** How many of the owner's messages one page of history holds. */
 const HISTORY_PAGE = 20;
 
+/** The most matches one search of the conversation answers the owner. */
+const FOUND_LIMIT = 100;
+
 /** The tag on every page's conversation socket. */
 const SOCKET = "conversation";
 
@@ -60,6 +70,15 @@ const SYNC_TRIES = 5;
 
 /** The most memory files one search of the bot's memory answers the owner. */
 const MEMORY_FOUND_LIMIT = 50;
+
+/** The job, and its function, that tidies the bot's memory once it has been idle long enough. */
+const IDLE_TIDY = "idle-tidy";
+
+/** How long a bot goes without a turn before it may tidy its memory: an hour. */
+const IDLE_AFTER_MS = 60 * 60_000;
+
+/** The longest an idle tidy-up waits for its model's answer. */
+const TIDY_TIMEOUT_MS = 60_000;
 
 /** The page `url` names, as a fact read there says it: its host and path. */
 function pageOf(url: string): string {
@@ -120,6 +139,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		{ openPage: (turnId, url) => this.#openPage(turnId, url) },
 		{
 			tools: [
+				historySearchTool(
+					() => this.#log,
+					() => this.#running?.id,
+				),
 				rememberTool(
 					() => this.#memory,
 					() => this.#source(),
@@ -182,6 +205,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#resuming: string | null = null;
 	/** Counts what the open pages were sent, so a page joining can tell it read a moving target. */
 	#changes = 0;
+	/** The idle tidy-up running now, which a turn stops before it starts. */
+	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
+	/** Owns the object's alarm and sockets: Pi's wake, the idle tidy-up and the open pages. */
+	readonly #lifecycle: Lifecycle<AuthEnv>;
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
 		super(ctx, env);
@@ -192,7 +219,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ditto_live_turns (turn_id TEXT PRIMARY KEY)");
 		const ours = (socket: WebSocket) => ctx.getTags(socket).includes(SOCKET);
 		// Pi's wake: a turn an eviction cut off is settled once the object runs again.
-		Lifecycle.install(this)
+		this.#lifecycle = Lifecycle.install(this)
 			.use(this.#conversation.harness)
 			// The gateway admits a page's socket; the page only listens on it.
 			.use({
@@ -201,6 +228,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				onWebSocketClose: ours,
 				onWebSocketError: ours,
 			});
+	}
+
+	/** Runs the bot's own due jobs: its idle tidy-up. */
+	async onJob({ job }: LifecycleJobContext): Promise<LifecycleJobOutcome> {
+		if (job.fn !== IDLE_TIDY) return undefined;
+		const { payload } = job;
+		const accountId =
+			typeof payload === "object" && payload !== null && "accountId" in payload
+				? payload.accountId
+				: undefined;
+		if (typeof accountId !== "string") return undefined;
+		return this.#tidy(accountId);
 	}
 
 	onRequest(): Response {
@@ -220,7 +259,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!waiting && this.#running) return { refused: "busy" };
 		// Claimed before the first call out, so a second send can't start beside this one.
 		const running = waiting ? null : { id: crypto.randomUUID(), controller: new AbortController() };
-		if (running) this.#running = running;
+		if (running) {
+			this.#running = running;
+			// The owner is back: an idle tidy-up gives way to their turn.
+			await this.#yieldTidy();
+		}
 		// The pair is resolved once, here: a change to it from now on reaches only the next turn.
 		const override = (await this.ctx.storage.get<Pair>("override")) ?? null;
 		const grant = await this.#grant(accountId, override);
@@ -320,11 +363,22 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		};
 	}
 
-	async history(before: number | null): Promise<History> {
+	async history(before: number | null, reach?: number): Promise<History> {
 		await this.#open();
-		const { turnIds, earlier } = this.#log.turns(before, HISTORY_PAGE);
-		const stored = await this.ctx.storage.get<Turn>(turnIds.map((id) => `turn:${id}`));
-		return { turns: turnIds.flatMap((id) => stored.get(`turn:${id}`) ?? []), earlier };
+		const { turnIds, earlier } = this.#log.turns(before, HISTORY_PAGE, reach);
+		const turns: Turn[] = [];
+		// Reaching far back reads more turns than storage gives in one `get`.
+		for (let at = 0; at < turnIds.length; at += PENDING_LIMIT) {
+			const ids = turnIds.slice(at, at + PENDING_LIMIT);
+			const stored = await this.ctx.storage.get<Turn>(ids.map((id) => `turn:${id}`));
+			turns.push(...ids.flatMap((id) => stored.get(`turn:${id}`) ?? []));
+		}
+		return { turns, earlier };
+	}
+
+	async search(query: string): Promise<Found> {
+		await this.#open();
+		return { messages: this.#log.search(query, FOUND_LIMIT) };
 	}
 
 	stop(): boolean {
@@ -443,6 +497,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	heldCredentials(): Promise<string[]> {
 		testStageOnly(this.env);
 		return this.#conversation.heldCredentials();
+	}
+
+	idleDue(): number | null {
+		testStageOnly(this.env);
+		return this.#lifecycle.jobs.get(IDLE_TIDY)?.time ?? null;
+	}
+
+	makeIdleDue(): Promise<boolean> {
+		testStageOnly(this.env);
+		return this.#lifecycle.jobs.reschedule(IDLE_TIDY, Date.now());
 	}
 
 	keepMemoryFile(name: string, text: string, source: Untrusted): boolean {
@@ -783,6 +847,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const running = { id: turn.id, controller: new AbortController() };
 			this.#running = running;
 			try {
+				await this.#yieldTidy();
 				const status = await this.#run(accountId, turn, grant, running.controller.signal, () => {});
 				if (status === "interrupted") return;
 			} finally {
@@ -931,6 +996,88 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		emit({ type: "end", status });
 		this.#broadcast({ type: "turn", turn });
+		await this.#idleFromNow(accountId);
 		return status;
+	}
+
+	/**
+	 * Makes the bot's idle tidy-up due an hour from now, on `accountId`'s connections, in place
+	 * of any due before. Whether it may call a model is the owner's choice, read once it is due.
+	 */
+	async #idleFromNow(accountId: string): Promise<void> {
+		await this.#lifecycle.jobs
+			.push({
+				id: IDLE_TIDY,
+				fn: IDLE_TIDY,
+				time: Date.now() + IDLE_AFTER_MS,
+				payload: { accountId },
+			})
+			.catch((error: unknown) => console.error("The idle tidy-up wasn't scheduled:", error));
+	}
+
+	/** Stops the idle tidy-up, if one runs, and waits until it has let go of the conversation. */
+	async #yieldTidy(): Promise<void> {
+		const tidying = this.#tidying;
+		if (!tidying) return;
+		tidying.controller.abort();
+		await tidying.done;
+	}
+
+	/**
+	 * Tidies the bot's memory once it has been idle for an hour, in one request on its own pair,
+	 * if the owner lets idle bots do that: merges duplicates and drops stale facts, keeping each
+	 * fact's source, audience and versions. Anything less than a whole, valid answer changes
+	 * nothing. A turn that starts meanwhile stops it.
+	 */
+	async #tidy(accountId: string): Promise<LifecycleJobOutcome> {
+		const busy = () => Boolean(this.#running || this.#draining || this.#tidying);
+		// Not idle: a turn runs or waits. Its end makes the tidy-up due an hour later again.
+		if (busy() || (await this.#waiting()) || busy()) {
+			return { rescheduleAt: Date.now() + IDLE_AFTER_MS };
+		}
+		const facts = this.#memory.inUse();
+		if (facts.length === 0) return undefined;
+		const controller = new AbortController();
+		let release = () => {};
+		const done = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		this.#tidying = { controller, done };
+		try {
+			const override = (await this.ctx.storage.get<Pair>("override")) ?? null;
+			const grant = await this.#credentials(accountId).idleGrant(accountId, override);
+			// Off, or the pair can't take a call now: nothing is sent until the next idle hour.
+			if ("refused" in grant || controller.signal.aborted) return undefined;
+			const answer = await this.#conversation.ask(
+				this.#transport(accountId, grant, { fault: null }),
+				tidyRequest(facts, new Date().toISOString().slice(0, 10)),
+				AbortSignal.any([controller.signal, AbortSignal.timeout(TIDY_TIMEOUT_MS)]),
+			);
+			const plan = tidyPlan(answer, facts);
+			if (!plan) {
+				console.error("An idle tidy-up's answer wasn't one:", answer.slice(0, 500));
+				return undefined;
+			}
+			// The owner changed the memory while the model read it: what it answered is out of date.
+			if (
+				controller.signal.aborted ||
+				JSON.stringify(this.#memory.inUse()) !== JSON.stringify(facts)
+			) {
+				return undefined;
+			}
+			const tidied = this.ctx.storage.transactionSync(() => this.#memory.tidy(plan));
+			await this.#credentials(accountId).tidied({
+				botId: this.#botId,
+				at: new Date().toISOString(),
+				...tidied,
+			});
+			return undefined;
+		} catch (error) {
+			if (!controller.signal.aborted) console.error("An idle tidy-up failed:", error);
+			return undefined;
+		} finally {
+			this.#tidying = null;
+			release();
+		}
 	}
 }

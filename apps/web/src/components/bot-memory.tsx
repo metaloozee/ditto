@@ -152,8 +152,12 @@ function Caption({
 				</>
 			) : latest && latest.how !== "saved" ? (
 				<>
-					{latest.how === "edited" ? "Edited by you" : "Restored by you"} ·{" "}
-					{midSentence(latest.when)}
+					{latest.how === "edited"
+						? "Edited by you"
+						: latest.how === "restored"
+							? "Restored by you"
+							: `Tidied by ${name} while idle`}{" "}
+					· {midSentence(latest.when)}
 				</>
 			) : (
 				<>
@@ -194,7 +198,9 @@ function Versions({
 										? "Saved"
 										: version.how === "edited"
 											? "Edited"
-											: "Restored"}{" "}
+											: version.how === "restored"
+												? "Restored"
+												: "Tidied"}{" "}
 								· {version.when}
 								{!current && (
 									<Button
