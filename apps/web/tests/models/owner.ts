@@ -3,6 +3,7 @@
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
 import { expect } from "vite-plus/test";
 
+import type { LoggedMessage } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
 import type { GitHubIdentity } from "../auth/fake-upstream.ts";
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
@@ -102,6 +103,35 @@ export async function botStored(context: BrowserContext, workspaceId: string, bo
 	const response = await context.request.get(`${botPath(workspaceId, botId)}/__test/stored`);
 	expect(response.status()).toBe(200);
 	return (await response.json()) as Record<string, unknown>;
+}
+
+/** Stores `records` in the bot's object as they are, as an earlier version of the Bot would have. */
+export async function writeBotStored(
+	context: BrowserContext,
+	workspaceId: string,
+	botId: string,
+	records: Record<string, unknown>,
+) {
+	const written = await context.request.put(`${botPath(workspaceId, botId)}/__test/stored`, {
+		data: records,
+	});
+	expect(written.status()).toBe(204);
+}
+
+/** Ditto's log of the bot's conversation, and Pi's transcript as the model sees it. */
+export async function botConversation(context: BrowserContext, workspaceId: string, botId: string) {
+	const response = await context.request.get(`${botPath(workspaceId, botId)}/__test/conversation`);
+	expect(response.status()).toBe(200);
+	return (await response.json()) as {
+		log: LoggedMessage[];
+		transcript: { role: string; text: string }[];
+	};
+}
+
+/** Drops the bot's live instance, as an eviction would. */
+export async function evictBot(context: BrowserContext, workspaceId: string, botId: string) {
+	const evicted = await context.request.post(`${botPath(workspaceId, botId)}/__test/evict`);
+	expect(evicted.status()).toBe(204);
 }
 
 export const modelAccess = (page: Page) => page.getByRole("region", { name: "Model access" });

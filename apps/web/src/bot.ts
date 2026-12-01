@@ -77,6 +77,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
 		super(ctx, env);
 		this.#log = new MessageLog(ctx.storage.sql);
+		// The turn running now, by ID: one a new instance finds here was cut off.
+		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ditto_live_turns (turn_id TEXT PRIMARY KEY)");
 		// Pi's wake: a turn an eviction cut off is settled once the object runs again.
 		Lifecycle.install(this).use(this.#conversation.harness);
 	}
@@ -115,7 +117,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			status: "running",
 			startedAt: new Date().toISOString(),
 		};
-		await this.ctx.storage.put(`turn:${turn.id}`, turn);
+		await this.#begin(turn);
 		this.#log.append(asked(turn.id, message, turn.startedAt));
 
 		const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -185,6 +187,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async pending(ids: string[]): Promise<Pending> {
+		await this.#open();
 		const names = ids.slice(0, PENDING_LIMIT).map((id) => `turn:${id}`);
 		const unfinished = (await this.ctx.storage.get<string>("unfinished")) ?? null;
 		if (unfinished && !names.includes(`turn:${unfinished}`)) names.push(`turn:${unfinished}`);
@@ -271,13 +274,51 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.env.CREDENTIALS.getByName(accountId);
 	}
 
-	/** Carries an earlier version's records forward once per instance, again after a failure. */
+	/**
+	 * Carries an earlier version's records forward and settles the turn an eviction cut off, once
+	 * per instance before it runs any turn, again after a failure.
+	 */
 	#open(): Promise<void> {
-		this.#opened ??= this.#upgrade(false).catch((error: unknown) => {
-			this.#opened = null;
-			throw error;
-		});
+		this.#opened ??= this.#upgrade(false)
+			.then(() => this.#settle())
+			.catch((error: unknown) => {
+				this.#opened = null;
+				throw error;
+			});
 		return this.#opened;
+	}
+
+	/** Stores `turn` as running, with `also`, and notes it as the live turn in the same write. */
+	async #begin(turn: Turn, also: Record<string, unknown> = {}): Promise<void> {
+		this.ctx.storage.sql.exec(
+			"INSERT OR IGNORE INTO ditto_live_turns (turn_id) VALUES (?)",
+			turn.id,
+		);
+		await this.ctx.storage.put({ [`turn:${turn.id}`]: turn, ...also });
+	}
+
+	/**
+	 * Ends the turn a cut-off instance left running: no turn runs in this one yet. The reply so
+	 * far is all it says, unless it was carrying on the unfinished turn: that one waits to carry
+	 * on again, behind whatever the owner sends next.
+	 */
+	async #settle(): Promise<void> {
+		const live = this.ctx.storage.sql
+			.exec<{ turn_id: string }>("SELECT turn_id FROM ditto_live_turns")
+			.toArray();
+		if (live.length === 0) return;
+		const unfinished = await this.ctx.storage.get<string>("unfinished");
+		for (const { turn_id: id } of live) {
+			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
+			if (turn?.status === "running" && id === unfinished) {
+				await this.ctx.storage.put(`turn:${id}`, { ...turn, status: "interrupted" });
+			} else if (turn?.status === "running") {
+				const ended: Turn = { ...turn, status: "failed", endedAt: new Date().toISOString() };
+				await this.ctx.storage.put(`turn:${id}`, ended);
+				if (ended.reply) this.#log.append(answered(ended));
+			}
+			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", id);
+		}
 	}
 
 	/**
@@ -388,7 +429,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			let turn: Turn;
 			if (unfinished) {
 				turn = { ...unfinished, status: "running" };
-				await this.ctx.storage.put(`turn:${turn.id}`, turn);
+				await this.#begin(turn);
 			} else if (next) {
 				turn = {
 					id: next.id,
@@ -400,8 +441,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				};
 				// Read again: a message may have been queued while the grant was out.
 				const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
-				await this.ctx.storage.put({
-					[`turn:${turn.id}`]: turn,
+				await this.#begin(turn, {
 					unfinished: turn.id,
 					queue: queue.filter((queued) => queued.id !== next.id),
 				});
@@ -544,6 +584,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (fault) turn.interruption = fault.state;
 		Object.assign(turn, { status, endedAt: new Date().toISOString() });
 		await this.ctx.storage.put(`turn:${turn.id}`, turn);
+		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
 		if (fault) {
 			await this.ctx.storage.put("unfinished", turn.id);
 			await this.#credentials(accountId).recordFault(accountId, this.#botId, turn.pair, fault);
