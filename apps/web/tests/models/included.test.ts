@@ -46,7 +46,7 @@ const toolTurn = (model: string, accountId: string) =>
 		model: each,
 		metadata: { dittoAccount: accountId },
 		authorization: false,
-		tools: ["current_time", "open_page", "remember", "test_screenshot"],
+		tools: ["current_time", "open_page", "remember", "share_with_team", "test_screenshot"],
 	}));
 
 describe("the included model", () => {
