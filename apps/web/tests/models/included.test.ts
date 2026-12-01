@@ -4,27 +4,15 @@ import { describe, expect, it } from "vite-plus/test";
 import { open } from "../auth/visitor.ts";
 import { failNextOpenCodeRequest, openCodeKey, openCodeRequests } from "./opencode.ts";
 import { composer, messages, modelAccess, owner, post, send } from "./owner.ts";
-import { failNextWorkersAiRequest, workersAiRequests } from "./workers-ai.ts";
+import {
+	failNextWorkersAiRequest,
+	INCLUDED_PAIR,
+	offerIncluded,
+	useIncluded,
+	workersAiRequests,
+} from "./workers-ai.ts";
 
 const DEEPSEEK = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
-
-/**
- * Whether this account is offered the included model. Stage configuration decides it; the test
- * stage leaves it off and lets each test account turn it on, so other tests keep their stage.
- */
-async function offerIncluded(context: BrowserContext, offered: boolean) {
-	const response = await context.request.put("/api/models/__test/included", { data: { offered } });
-	expect(response.status()).toBe(204);
-}
-
-const INCLUDED_PAIR = { connectionId: "included", model: "DeepSeek V4.1 Flash" };
-
-/** Offers this account the included model and makes it the default pair. */
-async function useIncluded(context: BrowserContext) {
-	await offerIncluded(context, true);
-	const chosen = await context.request.put("/api/models/default", { data: INCLUDED_PAIR });
-	expect(chosen.status()).toBe(204);
-}
 
 /** The bot's turn records, as stored. */
 async function turns(context: BrowserContext, workspaceId: string, botId: string) {

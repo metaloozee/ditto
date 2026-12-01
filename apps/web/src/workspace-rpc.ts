@@ -19,7 +19,7 @@ export type OpenedWorkspace =
 /** What the shared computer's instance was started with. */
 export interface ComputerPolicy {
 	workspaceId: string;
-	/** The approved exact hosts; every other host is denied. */
+	/** The approved exact hosts and the chosen site sets' hosts; every other host is denied. */
 	hosts: string[];
 }
 

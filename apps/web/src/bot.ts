@@ -8,7 +8,6 @@ import type {
 	Pending,
 	Queued,
 	ResumeAnswer,
-	TranscriptMessage,
 	Turn,
 	TurnEvent,
 	TurnRefusal,
@@ -20,7 +19,7 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
-import { testStageOnly } from "./lib/test-stage.ts";
+import { type KeptConversation, testStageOnly } from "./lib/test-stage.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
 type Ended = Exclude<TurnStatus, "running">;
@@ -254,10 +253,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.#upgrade(true);
 	}
 
-	async conversation(): Promise<{ log: LoggedMessage[]; transcript: TranscriptMessage[] }> {
+	async conversation(): Promise<KeptConversation> {
 		testStageOnly(this.env);
 		await this.#open();
-		return { log: this.#log.all(), transcript: await this.#conversation.transcript() };
+		return {
+			log: this.#log.all(),
+			transcript: await this.#conversation.transcript(),
+			usage: await this.#conversation.usage(),
+		};
 	}
 
 	heldCredentials(): Promise<string[]> {

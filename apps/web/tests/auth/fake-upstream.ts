@@ -2,6 +2,17 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 
+import {
+	chatChunk,
+	chatEvents,
+	Held,
+	type ModelReply,
+	responsesEvents,
+	type Said,
+	saidIn,
+	sseEvent,
+	stream as streamReply,
+} from "./fake-model.ts";
 import { fakeWorkersAi } from "./fake-workers-ai.ts";
 
 /** What simulated GitHub reports for the next person who authorizes Ditto. */
@@ -40,9 +51,6 @@ const OPENCODE_APIS: Record<string, OpenCodeApi> = {
 	"/opencode.ai/inference/openai/v1/chat/completions": "chat-completions",
 };
 
-/** One message of a request's conversation: who said it and its text. */
-export type Said = { role: string; text: string };
-
 /**
  * A request OpenCode received: the endpoint, the key and model it named, what it asked, the
  * last thing the user said in it, and the whole conversation it carried.
@@ -70,13 +78,11 @@ const OPENCODE_ERRORS: Record<number, unknown> = {
 };
 
 /**
- * How OpenCode streams its reply to the next turn: these text deltas in order, then the
- * completed response. A held reply sends the deltas and then waits, until the caller hangs up
- * or the test releases it.
+ * How OpenCode streams its reply to the next turn, as `ModelReply` scripts it.
  * A limited reply sends the deltas, then fails on a rate limit, and limits its key from then on.
  * Held and limited, it fails only when released, so several turns can be mid-reply at the limit.
  */
-export type OpenCodeReply = { deltas: string[]; hold?: boolean; limited?: boolean };
+export type OpenCodeReply = ModelReply & { limited?: boolean };
 
 /** What a request asked, from Responses `input` or chat `messages`: the user's last words. */
 function askedText(input: unknown): string | null {
@@ -92,27 +98,10 @@ function askedText(input: unknown): string | null {
 		.join("");
 }
 
-/** Each message of Responses `input` or chat `messages` that has a role, with its text. */
-function saidIn(input: unknown): Said[] {
-	if (!Array.isArray(input)) return [];
-	return (input as { role?: unknown; content?: unknown }[]).flatMap((item) => {
-		if (typeof item.role !== "string") return [];
-		const { content } = item;
-		const text =
-			typeof content === "string"
-				? content
-				: Array.isArray(content)
-					? (content as { text?: unknown }[])
-							.map((part) => (typeof part.text === "string" ? part.text : ""))
-							.join("")
-					: "";
-		return [{ role: item.role, text }];
-	});
-}
-
 /**
  * A request that reached simulated api.openai.com: its path, the bearer token, the model, the
- * top-level body fields and the roles of its input items, as the plan-usage flow checks them.
+ * top-level body fields and the roles of its input items, as the plan-usage flow checks them,
+ * and the conversation it carried.
  */
 export type ChatGPTRequest = {
 	path: string;
@@ -120,7 +109,11 @@ export type ChatGPTRequest = {
 	model: unknown;
 	fields: string[];
 	roles: string[];
+	said: Said[];
 };
+
+/** What simulated OpenAI reports for a reply whose script names no usage. */
+const CHATGPT_USAGE = { input: 5, output: 1 };
 
 /** A Sign in with ChatGPT token pair simulated OpenAI issued. */
 export type ChatGPTTokens = { access: string; refresh: string };
@@ -161,82 +154,11 @@ function siwcRefusal(sent: Record<string, unknown>, roles: string[]) {
 	};
 }
 
-const sseEvent = (event: { type: string } & Record<string, unknown>) =>
-	`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
-
-/** The Responses stream events that carry `deltas` as one assistant message. */
-function replyEvents(id: string, model: unknown, deltas: string[]) {
-	const text = deltas.join("");
-	return {
-		head: [
-			sseEvent({ type: "response.created", response: { id, model, status: "in_progress" } }),
-			sseEvent({
-				type: "response.output_item.added",
-				output_index: 0,
-				item: { type: "message", id: `msg_${id}`, role: "assistant", content: [] },
-			}),
-			...deltas.map((delta) =>
-				sseEvent({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta }),
-			),
-		],
-		tail: [
-			sseEvent({
-				type: "response.output_item.done",
-				output_index: 0,
-				item: {
-					type: "message",
-					id: `msg_${id}`,
-					role: "assistant",
-					status: "completed",
-					content: [{ type: "output_text", text, annotations: [] }],
-				},
-			}),
-			sseEvent({
-				type: "response.completed",
-				response: {
-					id,
-					model,
-					status: "completed",
-					usage: { input_tokens: 5, output_tokens: deltas.length, total_tokens: 5 + deltas.length },
-				},
-			}),
-		],
-	};
-}
-
-const chatChunk = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
-
-/** The chat completion chunks that carry `deltas` as one assistant message. */
-function chatEvents(id: string, model: unknown, deltas: string[]) {
-	const chunk = (delta: Record<string, unknown>, finish: string | null = null) =>
-		chatChunk({
-			id,
-			object: "chat.completion.chunk",
-			model,
-			choices: [{ index: 0, delta, finish_reason: finish }],
-		});
-	return {
-		head: [
-			chunk({ role: "assistant", content: "" }),
-			...deltas.map((delta) => chunk({ content: delta })),
-		],
-		tail: [
-			chunk({}, "stop"),
-			chatChunk({
-				id,
-				object: "chat.completion.chunk",
-				model,
-				choices: [],
-				usage: {
-					prompt_tokens: 5,
-					completion_tokens: deltas.length,
-					total_tokens: 5 + deltas.length,
-				},
-			}),
-			"data: [DONE]\n\n",
-		],
-	};
-}
+/** What OpenCode reports for a reply whose script names no usage: 5 tokens in, one per delta out. */
+const openCodeUsage = (reply: ModelReply) => ({
+	input: 5,
+	output: (reply.deltas?.length ?? 0) + (reply.resume?.length ?? 0),
+});
 
 /** An unsigned ID token: Better Auth's Google code flow only decodes it. */
 const idToken = (claims: GoogleIdentity, audience: string) => {
@@ -275,10 +197,13 @@ export async function startFakeUpstream() {
 	// Keys whose streamed turn the caller hung up on before it completed.
 	const openCodeHungUp: string[] = [];
 	// Held turns by key, each finishing its stream when released.
-	const openCodeHeld = new Map<string, (() => void)[]>();
+	const openCodeHeld = new Held();
 	const workersAi = fakeWorkersAi();
 	const chatgptTokens: ChatGPTTokens[] = [];
 	const chatgptRequests: ChatGPTRequest[] = [];
+	const chatgptReplies: ModelReply[] = [];
+	// Held replies by access token, each finishing its stream when released.
+	const chatgptHeld = new Held();
 	const chatgptRefreshes: ChatGPTRefresh[] = [];
 	const chatgptRefreshPlans: ChatGPTRefreshPlan[] = [];
 	const chatgptHeldRefreshes: (() => void)[] = [];
@@ -383,10 +308,7 @@ export async function startFakeUpstream() {
 		}
 		if (req.method === "POST" && url.pathname === "/__opencode/release") {
 			const { key } = JSON.parse(await body(req)) as { key: string };
-			const held = openCodeHeld.get(key) ?? [];
-			openCodeHeld.delete(key);
-			for (const finish of held) finish();
-			return json(held.length ? 204 : 404, null);
+			return json(openCodeHeld.release(key) ? 204 : 404, null);
 		}
 		const api = OPENCODE_APIS[url.pathname];
 		if (req.method === "POST" && api) {
@@ -415,16 +337,11 @@ export async function startFakeUpstream() {
 			}
 			if (stream === true) {
 				const reply = openCodeReplies.shift() ?? { deltas: ["pong"] };
-				const { head, tail } = (chat ? chatEvents : replyEvents)(
-					`resp_${randomUUID()}`,
-					model,
-					reply.deltas,
-				);
-				res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+				const events = (chat ? chatEvents : responsesEvents)(model, reply, openCodeUsage(reply));
 				res.on("close", () => {
 					if (!res.writableEnded) openCodeHungUp.push(key);
 				});
-				for (const event of head) res.write(event);
+				const send = streamReply(res, events);
 				const finish = reply.limited
 					? () => {
 							openCodeKeyFaults.set(key, { status: 429 });
@@ -438,8 +355,8 @@ export async function startFakeUpstream() {
 								}),
 							);
 						}
-					: () => res.end(tail.join(""));
-				if (reply.hold) openCodeHeld.set(key, [...(openCodeHeld.get(key) ?? []), finish]);
+					: send;
+				if (reply.hold) openCodeHeld.add(key, finish);
 				else finish();
 				return;
 			}
@@ -476,6 +393,14 @@ export async function startFakeUpstream() {
 			return json(204, null);
 		}
 		if (url.pathname === "/__chatgpt/requests") return json(200, chatgptRequests);
+		if (req.method === "POST" && url.pathname === "/__chatgpt/reply-next") {
+			chatgptReplies.push(JSON.parse(await body(req)) as ModelReply);
+			return json(204, null);
+		}
+		if (req.method === "POST" && url.pathname === "/__chatgpt/release") {
+			const { token } = JSON.parse(await body(req)) as { token: string };
+			return json(chatgptHeld.release(token) ? 204 : 404, null);
+		}
 		if (url.pathname === "/__chatgpt/refreshes") return json(200, chatgptRefreshes);
 		if (req.method === "POST" && url.pathname === "/__chatgpt/refresh-next") {
 			chatgptRefreshPlans.push(JSON.parse(await body(req)) as ChatGPTRefreshPlan);
@@ -565,6 +490,7 @@ export async function startFakeUpstream() {
 				model: sent.model,
 				fields: Object.keys(sent),
 				roles,
+				said: saidIn(sent.input),
 			});
 			if (req.method !== "POST" || url.pathname !== "/api.openai.com/v1/responses") {
 				return json(404, { error: { message: "Not the plan-usage endpoint" } });
@@ -574,9 +500,11 @@ export async function startFakeUpstream() {
 			}
 			const refused = siwcRefusal(sent, roles);
 			if (refused) return json(400, refused);
-			const { head, tail } = replyEvents(`resp_${randomUUID()}`, sent.model, ["pong"]);
-			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-			return res.end([...head, ...tail].join(""));
+			const reply = chatgptReplies.shift() ?? { deltas: ["pong"] };
+			const finish = streamReply(res, responsesEvents(sent.model, reply, CHATGPT_USAGE));
+			if (reply.hold && token) chatgptHeld.add(token, finish);
+			else finish();
+			return;
 		}
 
 		if (url.pathname === "/github.com/login/oauth/authorize") {

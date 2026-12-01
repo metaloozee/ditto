@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 
 import { inject } from "vite-plus/test";
 
+import type { Said } from "../auth/fake-model.ts";
 import type {
 	OpenCodeApi,
 	OpenCodeFault,
 	OpenCodeReply,
 	OpenCodeRequest,
-	Said,
 } from "../auth/fake-upstream.ts";
 
 const control = (path: string, init?: RequestInit) =>

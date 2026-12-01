@@ -22,10 +22,20 @@ export interface BotTestRpc {
 	writeStored(records: Record<string, unknown>): Promise<void>;
 	/** Test stage only: carries stored records forward again, as a retried upgrade would. */
 	upgrade(): Promise<void>;
-	/** Test stage only: Ditto's log of the conversation, and Pi's transcript as the model sees it. */
-	conversation(): Promise<{ log: LoggedMessage[]; transcript: TranscriptMessage[] }>;
+	/** Test stage only: what the bot keeps of its conversation. */
+	conversation(): Promise<KeptConversation>;
 	/** Test stage only: the providers the object holds a credential for in memory now. */
 	heldCredentials(): Promise<string[]>;
+}
+
+/**
+ * Ditto's log of a bot's conversation, Pi's transcript as the model sees it, and the tokens the
+ * provider reported for each model reply in that transcript, in order.
+ */
+export interface KeptConversation {
+	log: LoggedMessage[];
+	transcript: TranscriptMessage[];
+	usage: { input: number; output: number }[];
 }
 
 export interface CredentialsTestRpc {

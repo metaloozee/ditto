@@ -392,6 +392,17 @@ export class Conversation {
 		});
 	}
 
+	/** The tokens the provider reported for each model reply the model sees next, in order. */
+	async usage(): Promise<{ input: number; output: number }[]> {
+		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
+		const { messages } = await root.context(BACKGROUND_CONTEXT);
+		return messages.flatMap((message) =>
+			message.role === "assistant"
+				? [{ input: message.usage.input, output: message.usage.output }]
+				: [],
+		);
+	}
+
 	/**
 	 * The request's messages with the interrupted reply so far sent back as the model's own, so
 	 * it carries on from there. Pi leaves a failed reply out of the model's context.
