@@ -5,7 +5,8 @@ import { expect } from "vite-plus/test";
 
 import type { BlockedSite } from "../../src/workspace-rpc.ts";
 
-export type Block = { host: string; kind: "navigation" | "subresource" };
+/** A refusal the filter makes: from a bot's page load unless `screen` names Chrome's display. */
+export type Block = { host: string; kind: "navigation" | "subresource"; screen?: number | "load" };
 
 export const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId}${path}`;
 

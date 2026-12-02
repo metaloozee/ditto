@@ -41,7 +41,8 @@ const OFFLINE_AFTER_MS = 6000;
 
 /**
  * Holds the page's socket to the bot's conversation and joins again whenever it drops, with
- * the IDs `following` names each time, so the bot sends back everything written meanwhile.
+ * the IDs `following` names each time and the newest exchange the page shows (`after`), so the
+ * bot sends back everything written meanwhile.
  * `onEvent` gets each frame the page knows; `onLink` says where the page's view stands. `retry`
  * joins again now, as Try now does.
  */
@@ -50,10 +51,12 @@ export function followConversation(
 	botId: string,
 	{
 		following,
+		after,
 		onEvent,
 		onLink,
 	}: {
 		following: () => string[];
+		after: () => string | undefined;
 		onEvent: (event: ConversationEvent) => void;
 		onLink: (link: ReplyLink) => void;
 	},
@@ -70,6 +73,8 @@ export function followConversation(
 		url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 		const ids = following();
 		if (ids.length) url.searchParams.set("ids", ids.join(","));
+		const newest = after();
+		if (newest) url.searchParams.set("after", newest);
 		const current = new WebSocket(url);
 		socket = current;
 		current.addEventListener("message", ({ data }) => {

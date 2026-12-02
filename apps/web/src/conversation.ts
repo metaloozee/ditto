@@ -38,7 +38,12 @@ import {
 import { obj, str } from "@earendil-works/pi-schema";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 
-import type { FoundMessage, LoggedMessage, TranscriptMessage } from "./bot-rpc.ts";
+import {
+	type FoundMessage,
+	type LoggedMessage,
+	searched,
+	type TranscriptMessage,
+} from "./bot-rpc.ts";
 
 /** The Pi providers a turn can run on: the ChatGPT plan, OpenCode and the included model. */
 export type ProviderId = "openai" | "opencode" | "cloudflare-workers-ai";
@@ -847,6 +852,16 @@ export class MessageLog {
 		};
 	}
 
+	/** Where owner message `id` sits in the log, if it is there. */
+	positionOf(id: string): number | undefined {
+		return this.#sql
+			.exec<{ seq: number }>(
+				"SELECT seq FROM ditto_messages WHERE id = ? AND speaker = 'owner'",
+				id,
+			)
+			.toArray()[0]?.seq;
+	}
+
 	/** Every message, in order. */
 	all(): LoggedMessage[] {
 		return this.#sql
@@ -860,7 +875,7 @@ export class MessageLog {
 	 * Quote marks around the whole query only mark it as a phrase.
 	 */
 	search(query: string, limit: number): FoundMessage[] {
-		const needle = query.trim().replace(/^["“”](.+)["“”]$/u, "$1");
+		const needle = searched(query);
 		if (!needle) return [];
 		const found = `SELECT m.id, m.turn_id, m.speaker, m.text, m.at,
 				coalesce((SELECT o.seq FROM ditto_messages o WHERE o.id = m.turn_id), m.seq) AS position
@@ -879,7 +894,40 @@ export class MessageLog {
 						needle,
 						limit,
 					);
-		return rows.toArray().map((row) => ({ ...logged(row), position: row.position }));
+		const matched = rows.toArray().map((row) => ({ ...logged(row), position: row.position }));
+		const whole = this.#splitReplies(needle).filter(
+			(reply) => !matched.some((each) => each.turnId === reply.turnId && each.speaker === "bot"),
+		);
+		if (!whole.length) return matched;
+		// Newest exchange first, as the matches above already are among themselves.
+		return [...matched, ...whole].sort((a, b) => b.position - a.position).slice(0, limit);
+	}
+
+	/**
+	 * Each reply a site request's pause logged in pieces, joined in order under its first piece,
+	 * whose whole text holds `needle`: so a phrase across the pause is found as the owner reads it.
+	 */
+	#splitReplies(needle: string): FoundMessage[] {
+		return this.#sql
+			.exec<LogRow & { position: number }>(
+				// With one min() in the select, SQLite takes the bare columns (id, at) from the row
+				// that holds it: the reply's first piece. `first` is there for that alone.
+				`SELECT id, turn_id, speaker, text, at, position FROM (
+					SELECT id, turn_id, speaker, group_concat(text, '') AS text, at, min(seq) AS first,
+						coalesce((SELECT o.seq FROM ditto_messages o WHERE o.id = p.turn_id), min(seq)) AS position
+					FROM (
+						SELECT * FROM ditto_messages
+						WHERE speaker = 'bot'
+							AND turn_id IN (SELECT turn_id FROM ditto_messages WHERE id GLOB '*:reply:*')
+						ORDER BY seq
+					) p
+					GROUP BY turn_id
+				)
+				WHERE instr(lower(text), lower(?)) > 0`,
+				needle,
+			)
+			.toArray()
+			.map((row) => ({ ...logged(row), position: row.position }));
 	}
 
 	/** Every message of turns `turnIds`, in order. */

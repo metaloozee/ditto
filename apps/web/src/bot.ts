@@ -14,12 +14,14 @@ import type {
 	History,
 	LoggedMessage,
 	MemoryMatch,
+	MovedFact,
 	Pending,
 	Queued,
 	ResumeAnswer,
 	Turn,
 	TurnEvent,
 	TurnRefusal,
+	TurnSiteRequest,
 	TurnStatus,
 	Untrusted,
 } from "./bot-rpc.ts";
@@ -82,6 +84,37 @@ const IDLE_AFTER_MS = 60 * 60_000;
 /** The longest an idle tidy-up waits for its model's answer. */
 const TIDY_TIMEOUT_MS = 60_000;
 
+/** The job function that carries on a paused turn once the owner answered its site request. */
+const CARRY_ON = "carry-on";
+
+/** How long an answer waits before it looks again while another turn holds the bot. */
+const CARRY_ON_BUSY_MS = 5_000;
+
+/**
+ * How long an answer waits when something else must make it run: its pair's connection is
+ * limited, or an interrupted turn goes first. A recovered connection, or the end of the bot's
+ * next turn, tries it sooner.
+ */
+const CARRY_ON_FALLBACK_MS = 60 * 60_000;
+
+/** An owner's answer that a paused turn waits on, as its carry-on job keeps it. */
+interface CarryOn {
+	accountId: string;
+	request: BlockedSite;
+}
+
+function isCarryOn(payload: unknown): payload is CarryOn {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { accountId, request } = payload as Partial<Record<keyof CarryOn, unknown>>;
+	return (
+		typeof accountId === "string" &&
+		typeof request === "object" &&
+		request !== null &&
+		typeof (request as Partial<BlockedSite>).task === "string" &&
+		typeof (request as Partial<BlockedSite>).host === "string"
+	);
+}
+
 /** The page `url` names, as a fact read there says it: its host and path. */
 function pageOf(url: string): string {
 	const { hostname, pathname } = new URL(url);
@@ -89,7 +122,7 @@ function pageOf(url: string): string {
 }
 
 /** The owner's message that turn `id` answers, as Ditto's log keeps it. */
-const asked = (id: string, text: string, at: string): LoggedMessage => ({
+const ownerMessage = (id: string, text: string, at: string): LoggedMessage => ({
 	id,
 	turnId: id,
 	speaker: "owner",
@@ -119,8 +152,9 @@ function describeOpened(opened: OpenedPage): string {
 	if (declined) {
 		return `The page did not load: the shared computer blocked ${declined}, which the owner chose not to allow for this task.`;
 	}
-	const blocked = hosts("allowed");
-	if (blocked) return `The page did not load: the shared computer blocked ${blocked}.`;
+	// Allowed, yet refused: what the owner allowed hadn't reached the filter, or didn't cover it.
+	const stillBlocked = hosts("allowed");
+	if (stillBlocked) return `The page did not load: the shared computer blocked ${stillBlocked}.`;
 	if (opened.error) return `The page did not load: ${opened.error}`;
 	return `The page loaded on the shared computer (HTTP ${opened.status ?? "status unknown"}).`;
 }
@@ -144,7 +178,7 @@ const notNow = (host: string) =>
  * The bot's reply in `turn` from position `from`, once nothing more will be added to it, as
  * Ditto's log keeps it. A paused turn's reply is logged up to its pause, then from there on.
  */
-const answered = (turn: Turn, from = 0): LoggedMessage => ({
+const botReply = (turn: Turn, from = 0): LoggedMessage => ({
 	id: from ? `${turn.id}:reply:${from}` : `${turn.id}:reply`,
 	turnId: turn.id,
 	speaker: "bot",
@@ -188,7 +222,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				),
 				shareTool(
 					() => this.#memory,
-					() => this.#running?.id,
+					() => this.#source(),
 					async (fact, turnId) => {
 						const shared = await this.#share(fact, turnId);
 						return "refused" in shared ? shared.refused : undefined;
@@ -221,8 +255,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #log: MessageLog;
 	readonly #memory: CoreMemory;
 	readonly #files: MemoryFiles;
-	/** The first thing a turn took in that isn't the owner's word, which what it saves keeps. */
-	#untrusted: { turnId: string; source: Untrusted } | null = null;
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
 	#running: { id: string; controller: AbortController } | null = null;
@@ -238,8 +270,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#changes = 0;
 	/** The site requests the page loads of turn `turnId` raised, which pause it once its run ends. */
 	#raised: { turnId: string; requests: { host: string; url: string }[] } | null = null;
-	/** Answered site requests whose turns carry on once the bot is free. */
-	#answers: { accountId: string; request: BlockedSite }[] = [];
 	/** The idle tidy-up running now, which a turn stops before it starts. */
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
 	/** Owns the object's alarm and sockets: Pi's wake, the idle tidy-up and the open pages. */
@@ -265,10 +295,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			});
 	}
 
-	/** Runs the bot's own due jobs: its idle tidy-up. */
+	/** Runs the bot's own due jobs: its idle tidy-up, and carrying on a paused turn. */
 	async onJob({ job }: LifecycleJobContext): Promise<LifecycleJobOutcome> {
-		if (job.fn !== IDLE_TIDY) return undefined;
 		const { payload } = job;
+		if (job.fn === CARRY_ON) return isCarryOn(payload) ? this.#carryOn(payload) : undefined;
+		if (job.fn !== IDLE_TIDY) return undefined;
 		const accountId =
 			typeof payload === "object" && payload !== null && "accountId" in payload
 				? payload.accountId
@@ -317,7 +348,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			startedAt: new Date().toISOString(),
 		};
 		await this.#begin(turn, {}, key);
-		this.#log.append(asked(turn.id, message, turn.startedAt));
+		this.#log.append(ownerMessage(turn.id, message, turn.startedAt));
 
 		const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
 		const writer = writable.getWriter();
@@ -332,7 +363,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const recovering = this.#recoverAfter;
 			this.#recoverAfter = null;
 			if (recovering) void this.recover(recovering);
-			else this.#nextAnswer();
+			else this.#carryOnSoon();
 		});
 		return { stream: readable };
 	}
@@ -350,7 +381,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			} while (this.#recoverAfter);
 		} finally {
 			this.#draining = false;
-			this.#nextAnswer();
+			this.#carryOnSoon();
 		}
 	}
 
@@ -370,7 +401,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			this.#draining = false;
 			this.#resuming = null;
 			if (this.#recoverAfter) this.ctx.waitUntil(this.recover(accountId));
-			else this.#nextAnswer();
+			else this.#carryOnSoon();
 		};
 		try {
 			const grant = await this.#grant(accountId, pair);
@@ -476,7 +507,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async siteRequestChanged(accountId: string, request: BlockedSite): Promise<void> {
 		this.#broadcast({ type: "site", request });
-		if (request.status !== "pending") this.ctx.waitUntil(this.#carryOn(accountId, request));
+		// Kept as a job, so the answer outlives an eviction; Undo takes it back before it runs.
+		const id = `${CARRY_ON}:${request.task}:${request.host}`;
+		if (request.status === "pending") await this.#lifecycle.jobs.cancel(id);
+		else {
+			const payload: CarryOn = { accountId, request };
+			await this.#lifecycle.jobs.push({ id, fn: CARRY_ON, time: Date.now(), payload });
+		}
 	}
 
 	async readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }> {
@@ -506,19 +543,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.#open();
 		const fact = this.#memory.facts().find((each) => each.id === id && !each.forgotten);
 		const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
-		if (!fact || fact.unverified || !turn) return null;
+		// Only the fact an undone share from this turn gave back: its card offers Share again.
+		if (!fact || fact.unverified || turn?.shared?.returned !== id) return null;
 		const shared = await this.#share(fact, turnId);
 		if ("refused" in shared) return shared;
 		this.#memory.remove(fact.id);
 		return shared;
 	}
 
-	async takeBack(
-		fact: { text: string; source: FactSource },
-		turnId: string,
-	): Promise<{ kept: string } | { refused: string }> {
+	async takeBack(fact: MovedFact, turnId: string): Promise<{ kept: string } | { refused: string }> {
 		await this.#open();
-		const kept = this.#memory.keep(fact.text, fact.source);
+		const kept = this.#memory.keep(fact);
 		if ("refused" in kept) return kept;
 		await this.#annotate(turnId, (turn) =>
 			turn.shared ? { shared: { ...turn.shared, returned: kept.saved } } : {},
@@ -572,6 +607,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#lifecycle.jobs.reschedule(IDLE_TIDY, Date.now());
 	}
 
+	carryOnsWaiting(): number {
+		testStageOnly(this.env);
+		return this.#lifecycle.jobs.list().filter((job) => job.fn === CARRY_ON).length;
+	}
+
 	keepMemoryFile(name: string, text: string, source: Untrusted): boolean {
 		testStageOnly(this.env);
 		return "written" in this.#files.write(name, text, { ...source, at: new Date().toISOString() });
@@ -582,13 +622,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const turnId = this.#running?.id;
 		if (!turnId) return undefined;
 		const at = new Date().toISOString();
-		const read = this.#untrusted?.turnId === turnId ? this.#untrusted.source : undefined;
+		const read = this.#turn?.id === turnId ? this.#turn.read : undefined;
 		return read ? { ...read, turnId, at } : { kind: "message", turnId, at };
 	}
 
-	/** Notes that turn `turnId` took in `source`, unless it took in something untrusted already. */
+	/**
+	 * Notes on turn `turnId`'s record that it took in `source`, unless it took in something
+	 * untrusted already. The record keeps it, so a turn carried on after a pause still has it.
+	 */
 	#read(turnId: string | undefined, source: Untrusted): void {
-		if (turnId && this.#untrusted?.turnId !== turnId) this.#untrusted = { turnId, source };
+		if (turnId && this.#turn?.id === turnId && !this.#turn.read) this.#turn.read = source;
 	}
 
 	/** This bot's ID: the name its object was reached by. */
@@ -601,18 +644,23 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Accepts a page's conversation socket and sends it where things stand: the newest page, the
-	 * turns named by `?ids=`, the unfinished turn and the queue. Read again while anything
-	 * changed during the read, then accepted at once, so the page misses no change.
+	 * Accepts a page's conversation socket and sends it where things stand: the newest page,
+	 * reaching back to the exchange `?after=` names, the newest the page shows, so a page that
+	 * was away misses none; the turns named by `?ids=`; the unfinished turn and the queue. Read
+	 * again while anything changed during the read, then accepted at once, so the page misses no
+	 * change.
 	 */
 	async #join(request: Request): Promise<Response> {
-		const ids = new URL(request.url).searchParams.get("ids")?.split(",").filter(Boolean) ?? [];
+		const params = new URL(request.url).searchParams;
+		const ids = params.get("ids")?.split(",").filter(Boolean) ?? [];
+		const after = params.get("after");
 		let tries = 0;
 		let seen: number;
 		let synced: ConversationEvent;
 		do {
 			seen = this.#changes;
-			const [page, pending] = await Promise.all([this.history(null), this.pending(ids)]);
+			const reach = after ? this.#log.positionOf(after) : undefined;
+			const [page, pending] = await Promise.all([this.history(null, reach), this.pending(ids)]);
 			const more = pending.turns.filter((turn) => !page.turns.some((each) => each.id === turn.id));
 			synced = { type: "sync", ...pending, turns: [...page.turns, ...more] };
 		} while (seen !== this.#changes && ++tries < SYNC_TRIES);
@@ -659,7 +707,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				return { refused: "This bot belongs to no workspace, so it has no team to share with." };
 			}
 			const text = fact.versions.at(-1)?.text ?? "";
-			const shared = await workspace.share(this.#botId, { text, source: fact.source }, turnId);
+			const moved = { source: fact.source, versions: fact.versions };
+			const shared = await workspace.share(this.#botId, moved, turnId);
 			if ("refused" in shared) return shared;
 			await this.#annotate(turnId, () => ({ shared: { factId: shared.shared, text } }));
 			return shared;
@@ -754,42 +803,89 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return true;
 	}
 
-	/** Carries on the turn of the next answered site request, once the bot is free. */
-	#nextAnswer(): void {
+	/** Makes every answer that waited for the bot to be free due now, once it is free. */
+	#carryOnSoon(): void {
 		if (this.#running || this.#draining) return;
-		const next = this.#answers.shift();
-		if (next) this.ctx.waitUntil(this.#carryOn(next.accountId, next.request));
+		const jobs = this.#lifecycle.jobs;
+		const now = Date.now();
+		for (const job of jobs.list()) {
+			if (job.fn !== CARRY_ON || job.time <= now) continue;
+			this.ctx.waitUntil(
+				jobs.reschedule(job.id, now).catch((error: unknown) => {
+					console.error("An answered site request wasn't made due:", error);
+				}),
+			);
+		}
 	}
 
 	/**
 	 * Carries on the turn that raised `request` now that the owner answered it, on the turn's own
-	 * pair. After an allow it loads the page again, and tells the model how that went; after Not
-	 * now, that the site stays blocked. A load blocked again pauses the turn again at once.
-	 * While another turn runs, it waits for it.
+	 * pair. Only a turn still paused carries on: one that already ran on or ended is never run
+	 * again, whatever the owner answers later. While another turn runs, or the pair is refused a
+	 * grant, the answer waits for the bot to be free or the connection to answer.
 	 */
-	async #carryOn(accountId: string, request: BlockedSite): Promise<void> {
+	async #carryOn({ accountId, request }: CarryOn): Promise<LifecycleJobOutcome> {
 		await this.#open();
-		const turn = await this.ctx.storage.get<Turn>(`turn:${request.task}`);
-		const asked = turn?.siteRequests?.find((each) => each.host === request.host);
-		if (!turn || !asked) return;
-		const grant = await this.#grant(accountId, turn.pair);
-		// Checked after the last wait, so nothing can start beside it.
-		if (this.#running || this.#draining) {
-			this.#answers.push({ accountId, request });
-			return;
+		const busy = () => Boolean(this.#running || this.#draining);
+		const paused = async () => {
+			const turn = await this.ctx.storage.get<Turn>(`turn:${request.task}`);
+			const asked = turn?.siteRequests?.find((each) => each.host === request.host);
+			return turn?.status === "paused" && asked ? { turn, asked } : null;
+		};
+		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		// An interrupted turn goes first: its recovery makes this due again once it has run.
+		if (await this.ctx.storage.get<string>("unfinished")) {
+			return { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS };
+		}
+		const before = await paused();
+		if (!before) return undefined;
+		const grant = await this.#grant(accountId, before.turn.pair);
+		// Read again after the last wait, so nothing can start beside it or run it twice.
+		const found = busy() ? null : await paused();
+		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		if (!found) return undefined;
+		// Its pair has no model any more: the reply so far is all it says, as for an interrupted
+		// turn whose connection is gone.
+		if ("refused" in grant && grant.refused === "no-model") {
+			await this.#fail(found.turn);
+			return undefined;
 		}
 		if ("refused" in grant) {
-			console.error(`A paused turn can't carry on: ${grant.refused}`);
-			return;
+			// Credentials wakes the bot once the connection answers, which makes this due again.
+			const recorded = await this.#credentials(accountId).recordFault(
+				accountId,
+				this.#botId,
+				grant.pair,
+			);
+			return recorded ? { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS } : "yield";
 		}
-		const running = { id: turn.id, controller: new AbortController() };
+		const running = { id: found.turn.id, controller: new AbortController() };
 		this.#running = running;
+		// A turn runs far longer than a job should hold the alarm: the job ends once it is claimed.
+		this.ctx.waitUntil(this.#carryOnRun(accountId, request, found, grant, running));
+		return undefined;
+	}
+
+	/**
+	 * Runs the paused turn on after the owner's answer to `request`. After an allow it loads the
+	 * page again, and tells the model how that went; after Not now, that the site stays blocked.
+	 * A load blocked again pauses the turn again at once.
+	 */
+	async #carryOnRun(
+		accountId: string,
+		request: BlockedSite,
+		{ turn, asked }: { turn: Turn; asked: TurnSiteRequest },
+		grant: Granted,
+		running: { id: string; controller: AbortController },
+	): Promise<void> {
 		try {
 			// The owner answered: an idle tidy-up gives way, as it does to their message.
 			await this.#yieldTidy();
 			const { endedAt: _, ...rest } = turn;
 			const resumed: Turn = { ...rest, status: "running" };
 			await this.#begin(resumed);
+			// Its record from here: what loading the page again takes in is noted on it.
+			this.#turn = resumed;
 			let note = notNow(request.host);
 			if (request.status === "allowed") {
 				const reopened = await this.#openPage(turn.id, asked.url);
@@ -799,15 +895,27 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					await this.ctx.storage.put(`turn:${resumed.id}`, resumed);
 					this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
 					this.#broadcast({ type: "turn", turn: resumed });
+					this.#turn = null;
 					return;
 				}
 				note = `The owner allowed ${allowedBy(request)}, and the page was opened again. ${reopened.text} Carry on with the task.`;
 			}
 			await this.#run(accountId, resumed, grant, running.controller.signal, () => {}, note);
+		} catch (error) {
+			console.error("A paused turn didn't carry on:", error);
 		} finally {
+			if (this.#turn?.id === turn.id) this.#turn = null;
 			if (this.#running === running) this.#running = null;
-			this.#nextAnswer();
+			this.#carryOnSoon();
 		}
+	}
+
+	/** Ends `turn` as failed, with its reply so far, for every open page. */
+	async #fail(turn: Turn): Promise<Turn> {
+		const ended: Turn = { ...turn, status: "failed", endedAt: new Date().toISOString() };
+		await this.ctx.storage.put(`turn:${ended.id}`, ended);
+		this.#broadcast({ type: "turn", turn: ended });
+		return ended;
 	}
 
 	/**
@@ -855,10 +963,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				await this.ctx.storage.put(`turn:${id}`, waiting);
 				this.#broadcast({ type: "turn", turn: waiting });
 			} else if (turn?.status === "running") {
-				const ended: Turn = { ...turn, status: "failed", endedAt: new Date().toISOString() };
-				await this.ctx.storage.put(`turn:${id}`, ended);
-				this.#broadcast({ type: "turn", turn: ended });
-				if (ended.reply) this.#log.append(answered(ended));
+				const ended = await this.#fail(turn);
+				if (ended.reply.length > (ended.logged ?? 0)) {
+					this.#log.append(botReply(ended, ended.logged ?? 0));
+				}
 				// Only what the model sees next is at stake, so it never holds the bot shut.
 				await this.#conversation.keepCutOff(id, ended.reply).catch((error: unknown) => {
 					console.error("A cut-off reply wasn't kept for the model:", error);
@@ -894,10 +1002,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			this.ctx.storage.transactionSync(() =>
 				this.#log.append(
 					...turns.flatMap((turn) => [
-						asked(turn.id, turn.message, turn.startedAt),
-						...(final(turn) && turn.reply ? [answered(turn)] : []),
+						ownerMessage(turn.id, turn.message, turn.startedAt),
+						...(final(turn) && turn.reply ? [botReply(turn)] : []),
 					]),
-					...queue.map((queued) => asked(queued.id, queued.message, queued.queuedAt)),
+					...queue.map((queued) => ownerMessage(queued.id, queued.message, queued.queuedAt)),
 				),
 			);
 		}
@@ -934,7 +1042,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const queued: Queued = { id: crypto.randomUUID(), message, queuedAt: new Date().toISOString() };
 		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 		await this.ctx.storage.put("queue", [...queue, queued]);
-		this.#log.append(asked(queued.id, message, queued.queuedAt));
+		this.#log.append(ownerMessage(queued.id, message, queued.queuedAt));
 		this.#broadcast({ type: "queued", queued, key });
 		void this.recover(accountId);
 		return { queued: queued.id };
@@ -968,7 +1076,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				// its reply so far is all it will say.
 				if (unfinished) {
 					await this.ctx.storage.delete("unfinished");
-					if (unfinished.reply) this.#log.append(answered(unfinished));
+					if (unfinished.reply.length > (unfinished.logged ?? 0)) {
+						this.#log.append(botReply(unfinished, unfinished.logged ?? 0));
+					}
 					continue;
 				}
 				// Without a model, the queue waits.
@@ -1080,7 +1190,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		note?: string,
 	): Promise<Ended> {
 		// What this run adds to the reply goes to Ditto's log on its own.
-		const from = note === undefined ? 0 : turn.reply.length;
+		const from = turn.logged ?? (note === undefined ? 0 : turn.reply.length);
 		let status: Ended;
 		let fault: Fault | null = null;
 		// The provider's last answer, which says whether a failed call met a limit, an outage or
@@ -1144,14 +1254,21 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
 		Object.assign(turn, { status, endedAt: new Date().toISOString() });
 		if (this.#turn === turn) this.#turn = null;
+		// An interrupted turn logs nothing yet: what it says reaches the log once it ends.
+		if (!fault && turn.reply.length > from) {
+			this.#log.append(botReply(turn, from));
+			turn.logged = turn.reply.length;
+		}
 		await this.ctx.storage.put(`turn:${turn.id}`, turn);
 		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
 		if (fault) {
 			await this.ctx.storage.put("unfinished", turn.id);
 			await this.#credentials(accountId).recordFault(accountId, this.#botId, turn.pair, fault);
 		} else {
-			await this.ctx.storage.delete("unfinished");
-			if (turn.reply.length > from) this.#log.append(answered(turn, from));
+			// Only its own mark: a turn carried on after a pause never drops another's.
+			if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
+				await this.ctx.storage.delete("unfinished");
+			}
 		}
 		emit({ type: "end", status });
 		this.#broadcast({ type: "turn", turn });

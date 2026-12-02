@@ -9,6 +9,7 @@ import {
 	addSpecialist,
 	botConversation,
 	botPath,
+	connectKey,
 	messages,
 	owner,
 	post,
@@ -152,6 +153,67 @@ describe("history search", () => {
 			.toBe("Find in Ditto’s messages and memory");
 		await expect.poll(() => inView(page.locator(`[data-message-id="${was}"]`))).toBe(true);
 		expect(await inView(exchange)).toBe(false);
+	});
+
+	it("stays on the match the owner stepped to while the conversation moves on", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		await connectKey(context);
+		await seed(context, workspaceId, botId, [
+			["The billing ticket is PLAT-482.", "Noted."],
+			...Array.from({ length: 24 }, (_, index) => [`Note ${index}.`, `Noted ${index}.`] as const),
+			["Is PLAT-482 still open?", "Yes."],
+		]);
+		await open(page, "/");
+		await messages(page).getByText("Is PLAT-482 still open?").waitFor();
+
+		const findIn = "Find in Ditto’s messages and memory";
+		await page.getByRole("button", { name: findIn }).click();
+		const field = page.getByRole("textbox", { name: findIn });
+		const status = page.getByRole("search").getByRole("status");
+		await field.fill("PLAT-482");
+		await expect.poll(() => status.innerText()).toBe("1 of 2");
+		// Older: the first one, which loads earlier history to show it.
+		await field.press("Enter");
+		await expect.poll(() => status.innerText()).toBe("2 of 2");
+		await page.getByText("The billing ticket is PLAT-482.").waitFor();
+
+		// A reply arriving from another device re-renders the page; find stays where it was.
+		expect((await post(context, workspaceId, botId, "Another note.")).status).toBe(200);
+		await messages(page).getByText("Another note.").waitFor();
+		await expect.poll(() => status.innerText()).toBe("2 of 2");
+	});
+
+	it("opens the message a remembered fact came from, from find's memory chip, however far back", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		await useIncluded(context);
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "remember", arguments: { text: "Prefers British spelling." } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Will do."] });
+		const told = await post(context, workspaceId, botId, "Use UK spelling in everything.");
+		expect(streamedReply(told.body)).toBe("Will do.");
+		const source = /"turnId":"([^"]+)"/.exec(told.body)?.[1] ?? "";
+		// Newer exchanges push it off the page the conversation opens on.
+		await seed(
+			context,
+			workspaceId,
+			botId,
+			Array.from({ length: 24 }, (_, index) => [`Note ${index}.`, `Noted ${index}.`] as const),
+		);
+		await open(page, "/");
+		await messages(page).getByText("Noted 23.").waitFor();
+		expect(await messages(page).innerText()).not.toContain("UK spelling");
+
+		// The fact's words aren't the message's, so find has no message to step to.
+		const findIn = "Find in Ditto’s messages and memory";
+		await page.getByRole("button", { name: findIn }).click();
+		await page.getByRole("textbox", { name: findIn }).fill("British");
+		await page.getByRole("button", { name: "1 in memory" }).click();
+		await page.getByRole("button", { name: "Show the message" }).click();
+
+		const exchange = page.locator(`[data-message-id="${source}"]`);
+		await exchange.locator("[data-highlighted]").waitFor();
+		expect(await exchange.innerText()).toContain("Use UK spelling in everything.");
 	});
 
 	it("lets the bot recover a reference its context no longer holds with its history search tool", async () => {

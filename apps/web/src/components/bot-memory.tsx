@@ -11,6 +11,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
 import * as React from "react";
 
+import { FACT_LENGTH } from "#/bot-rpc.ts";
 import { Morph } from "#/components/site-request.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
@@ -244,6 +245,7 @@ function Editor({
 		>
 			<Textarea
 				aria-label="What it remembers"
+				maxLength={FACT_LENGTH}
 				dir="auto"
 				value={text}
 				autoFocus

@@ -119,6 +119,12 @@ async function stoppedWithin(context: BrowserContext, workspaceId: string, secon
 	throw new Error(`Still running after ${seconds} s`);
 }
 
+/**
+ * A reach the filter let through: an allow, and whatever the live site answered, since its own
+ * status (a 502 when it is down) isn't the filter's.
+ */
+const LET_THROUGH = { decision: "allow", status: expect.any(Number) };
+
 describe("the shared computer", () => {
 	it("stays stopped on open, runs on an explicit start, and reuses the instance on a second start", async () => {
 		const { context, workspaceId, computer } = await owner();
@@ -210,7 +216,7 @@ describe("the shared computer", () => {
 
 			await expect(reach(context, workspaceId, "example.com")).resolves.toMatchObject({
 				status: 200,
-				body: { host: "example.com", decision: "allow", status: 200 },
+				body: { host: "example.com", ...LET_THROUGH },
 			});
 			await expect(reach(context, workspaceId, "example.org")).resolves.toMatchObject({
 				status: 200,
@@ -246,7 +252,7 @@ describe("the shared computer", () => {
 				Date.parse(started.isolation?.checkedAt ?? ""),
 			);
 			await expect(reach(context, workspaceId, "example.com")).resolves.toMatchObject({
-				body: { decision: "allow", status: 200 },
+				body: LET_THROUGH,
 			});
 
 			await replaceHosts(context, workspaceId, ["example.org"]);
@@ -280,7 +286,7 @@ describe("the shared computer", () => {
 				isolation: { policy: true },
 			});
 			await expect(reach(context, workspaceId, "example.com")).resolves.toMatchObject({
-				body: { decision: "allow", status: 200 },
+				body: LET_THROUGH,
 			});
 
 			await everySite(false);
@@ -315,13 +321,14 @@ describe("the shared computer", () => {
 			const { sites } = (await response.json()) as {
 				sites: { task: string; host: string; kind: string }[];
 			};
-			// Chromium's own traffic may be refused meanwhile, but never as a page load.
+			// Chromium's own traffic may be refused meanwhile, but it is the screen's, not the load's.
 			expect(sites.filter((site) => site.kind === "navigation")).toEqual([
 				{
 					task: turnId,
 					bot: botId,
 					host: "example.org",
 					kind: "navigation",
+					screen: "load",
 					status: "pending",
 					firstAt: expect.any(String),
 					lastAt: expect.any(String),

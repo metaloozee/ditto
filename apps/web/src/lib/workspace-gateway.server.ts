@@ -98,6 +98,14 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		await admitted.workspace.evict().catch(() => undefined);
 		return new Response(null, { status: 204 });
 	}
+	if (hook === "tell-fails" && method === "PUT") {
+		const sent: unknown = await request.json().catch(() => null);
+		const count = typeof sent === "object" && sent !== null && "count" in sent ? sent.count : null;
+		if (typeof count !== "number")
+			return Response.json({ error: "Send { count }" }, { status: 400 });
+		await admitted.workspace.failTellingBots(count);
+		return new Response(null, { status: 204 });
+	}
 	if (hook === "members" && method === "GET") {
 		return Response.json(await admitted.workspace.members());
 	}

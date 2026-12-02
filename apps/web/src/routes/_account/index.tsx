@@ -24,6 +24,7 @@ import type {
 	TurnSiteRequest,
 	TurnStatus,
 } from "#/bot-rpc.ts";
+import { searched } from "#/bot-rpc.ts";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
 	ConversationFind,
@@ -537,16 +538,12 @@ function Home() {
 	const [finding, setFinding] = useState<{ bot: string; query: string }>();
 	const query = finding?.bot === botId ? finding.query : "";
 	const found = useFound(workspaceId, botId, query);
-	const needle = query.trim().toLowerCase();
+	// Matched as the bot's search matches it.
+	const needle = searched(query).toLowerCase();
 	const viewedExchange = (turnId: string) =>
 		exchanges.find((each) => each.id === turnId)?.key ?? turnId;
 	const results: FindResult[] = [
-		...found.messages.map((message): FindResult => ({
-			kind: "message",
-			key: message.id,
-			exchange: message.turnId,
-			text: message.text,
-		})),
+		...found.messages.map((message): FindResult => ({ kind: "message", exchange: message.turnId })),
 		...found.memory.map((match): FindResult => ({
 			kind: "memory",
 			key: match.kind === "fact" ? match.id : `file:${match.name}`,
@@ -594,8 +591,10 @@ function Home() {
 			// A reply this page streamed keeps the key it started under.
 			const exchange = loaded.find((each) => each.id === turnId || each.key === turnId);
 			if (exchange) return ring(exchange.key);
+			if (before === null) return;
 			const position = messages.find((message) => message.turnId === turnId)?.position;
-			if (position === undefined || before === null) return;
+			// Not among find's matches, as a fact's source may not be: earlier pages load until it shows.
+			if (position === undefined) return setJump({ bot: id, key: turnId });
 			setLoadingEarlier(id);
 			void historyTurns(workspaceId, id, before, position).then((page) => {
 				setLoadingEarlier((now) => (now === id ? undefined : now));
@@ -642,6 +641,7 @@ function Home() {
 		const id = botId;
 		const followed = followConversation(workspaceId, id, {
 			following: () => shown.current.filter(unsettled).flatMap((exchange) => exchange.id ?? []),
+			after: () => shown.current.flatMap((exchange) => exchange.id ?? []).at(-1),
 			onEvent: (event) => {
 				if (event.type === "site") keepSiteRequests(event.request);
 				if (event.type === "sync") {

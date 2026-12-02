@@ -35,6 +35,8 @@ export interface WorkspaceTestRpc {
 	/** Test stage only, until specialist creation exists: adds a bot to membership. */
 	addSpecialist(member: Member): Promise<void>;
 	evict(): void;
+	/** Test stage only: the next `count` tries to tell a bot about its site request fail. */
+	failTellingBots(count: number): void;
 }
 
 export interface BotTestRpc {
@@ -59,6 +61,8 @@ export interface BotTestRpc {
 	idleDue(): number | null;
 	/** Test stage only: makes the idle tidy-up due now, as if the hour had passed. False: none waits. */
 	makeIdleDue(): Promise<boolean>;
+	/** Test stage only: how many answered site requests wait for their turn to carry on. */
+	carryOnsWaiting(): number;
 }
 
 /**

@@ -247,22 +247,12 @@ function findAll(query: string): FindResult[] {
 	const needle = query.trim().toLowerCase();
 	const messages: FindResult[] = [];
 	for (const exchange of [...HISTORY].reverse()) {
-		[...exchange.replies].reverse().forEach((text, index) => {
+		for (const text of [...exchange.replies].reverse()) {
 			if (text.toLowerCase().includes(needle))
-				messages.push({
-					kind: "message",
-					key: `${exchange.id}-r${index}`,
-					exchange: exchange.id,
-					text,
-				});
-		});
+				messages.push({ kind: "message", exchange: exchange.id });
+		}
 		if (exchange.message.toLowerCase().includes(needle))
-			messages.push({
-				kind: "message",
-				key: `${exchange.id}-m`,
-				exchange: exchange.id,
-				text: exchange.message,
-			});
+			messages.push({ kind: "message", exchange: exchange.id });
 	}
 	const text = (fact: RememberedFact) => fact.versions.at(-1)?.text.toLowerCase() ?? "";
 	const memory = [

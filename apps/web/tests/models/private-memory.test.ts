@@ -304,5 +304,18 @@ describe("a bot's private memory", () => {
 		await expect
 			.poll(async () => (await memory(context, workspaceId, botId))[0]?.versions.at(-1)?.text)
 			.toBe(UNDER_150);
+
+		// The field takes no more than a fact holds, so a long edit is never refused on Save.
+		await sheet.getByRole("button", { name: "Memory actions" }).click();
+		await page.getByRole("menuitem", { name: "Edit" }).click();
+		const field = sheet.getByRole("textbox", { name: "What it remembers" });
+		await field.fill("");
+		await field.pressSequentially("x".repeat(450), { delay: 0 });
+		await expect(field.inputValue()).resolves.toHaveLength(400);
+		await sheet.getByRole("button", { name: "Save" }).click();
+		await sheet.getByText("Saved · Ditto uses this from your next message").waitFor();
+		await expect
+			.poll(async () => (await memory(context, workspaceId, botId))[0]?.versions.at(-1)?.text)
+			.toBe("x".repeat(400));
 	});
 });

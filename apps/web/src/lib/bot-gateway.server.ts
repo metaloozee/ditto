@@ -311,6 +311,10 @@ export async function botRoute(
 		const made: boolean = await bot.makeIdleDue();
 		return new Response(null, { status: made ? 204 : 409 });
 	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/carry-ons" && method === "GET") {
+		const waiting: number = await bot.carryOnsWaiting();
+		return Response.json({ waiting });
+	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/evict" && method === "POST") {
 		// The abort rejects the call that caused it.
 		await bot.evict().catch(() => undefined);

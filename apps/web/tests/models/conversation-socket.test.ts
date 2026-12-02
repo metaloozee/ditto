@@ -20,6 +20,7 @@ import {
 	evictBot,
 	messages,
 	owner,
+	post,
 	PROBE,
 	send,
 	writeBotStored,
@@ -112,6 +113,27 @@ describe("a page that loses its connection mid-reply", () => {
 		await expect(messages(page).getByText(RECONNECTING).count()).resolves.toBe(0);
 		await expect(turnsAsked(key)).resolves.toEqual(["Draft the weekly update."]);
 	}, 60_000);
+
+	it("brings back every exchange written while it was away, not only the newest page", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		await connectKey(context);
+		const link = await cuttable(page);
+		await open(page, "/");
+		await send(page, "Start the log.");
+		await page.getByRole("button", { name: "Send" }).waitFor();
+		await link.cut();
+
+		// More exchanges than one page holds, all from another device.
+		for (let at = 0; at < 21; at++) {
+			expect((await post(context, workspaceId, botId, `Note ${at}.`)).status).toBe(200);
+		}
+		link.restore();
+		await messages(page).getByText("Note 20.", { exact: true }).waitFor({ timeout: 20_000 });
+		await expect(messages(page).getByText("Note 0.", { exact: true }).count()).resolves.toBe(1);
+		await expect(messages(page).getByText("Start the log.", { exact: true }).count()).resolves.toBe(
+			1,
+		);
+	}, 90_000);
 
 	it("keeps the reader where they scrolled to when it comes back", async () => {
 		const { page, context, workspaceId, botId } = await owner();

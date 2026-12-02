@@ -18,7 +18,7 @@ import { cameFrom, type MemoryScope, type RememberedFact } from "#/lib/memory.ts
 
 /** A match: a message in the conversation, or something the bot remembers. */
 export type FindResult =
-	| { kind: "message"; key: string; exchange: string; text: string }
+	| { kind: "message"; exchange: string }
 	| { kind: "memory"; key: string; fact: RememberedFact; scope: MemoryScope };
 
 export type FindStatus = "idle" | "loading" | "done" | "failed";
@@ -118,7 +118,9 @@ export function ConversationFind({
 		return () => window.removeEventListener("keydown", onKey);
 	}, [show]);
 
-	React.useEffect(() => setIndex(0), [results]);
+	// Back to the newest only when the matches change, not each time the page renders them.
+	const matched = stops.map((each) => (each.kind === "message" ? each.exchange : "")).join(" ");
+	React.useEffect(() => setIndex(0), [matched]);
 	// Only a new match moves the transcript.
 	const target = open && status === "done" && current?.kind === "message" ? current.exchange : null;
 	React.useEffect(() => {

@@ -5,12 +5,30 @@
 import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { Turn } from "../../src/bot-rpc.ts";
+import type { Fact, Turn } from "../../src/bot-rpc.ts";
 import type { BlockedSite } from "../../src/workspace-rpc.ts";
 import { gitHubUser, open } from "../auth/visitor.ts";
 import { at, type Block, computer, start, stop } from "./computer.ts";
-import { botStored, messages, owner, PHONE, post, send } from "./owner.ts";
-import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
+import { failNextOpenCodeRequest } from "./opencode.ts";
+import {
+	botStored,
+	chooseDefault,
+	connectKey,
+	evictBot,
+	messages,
+	owner,
+	PHONE,
+	post,
+	send,
+} from "./owner.ts";
+import {
+	offerIncluded,
+	releaseWorkersAiTurn,
+	replyToNextWorkersAiTurn,
+	useIncluded,
+	workersAiConversations,
+	workersAiRequests,
+} from "./workers-ai.ts";
 
 const HOST = "news.ycombinator.com";
 const TASK = "Summarise today’s Hacker News front page";
@@ -102,6 +120,13 @@ async function sites({ context, workspaceId }: Owner) {
 	return (await response.json()) as { hosts: string[]; everySite: boolean };
 }
 
+/** How many answered requests wait in the bot for their turn to carry on. */
+async function carryOnsWaiting({ context, workspaceId, botId }: Owner) {
+	const response = await context.request.get(at(workspaceId, `/bots/${botId}/__test/carry-ons`));
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as { waiting: number }).waiting;
+}
+
 const card = (page: Page, host = HOST) =>
 	page.getByRole("region", { name: `Site request for ${host}` });
 
@@ -154,6 +179,14 @@ describe("a site request in the conversation", () => {
 			expect(await sites(signedIn)).toEqual({ hosts: [HOST], everySite: false });
 			const turn = await settledTurn(signedIn, TASK, "completed");
 			expect(turn.reply).toBe("On it.Here are today’s top stories.");
+			// The reply is logged in two pieces around the pause; a phrase across them is found once.
+			const searched = await context.request.get(
+				at(workspaceId, `/bots/${signedIn.botId}/search?q=${encodeURIComponent("it.Here are")}`),
+			);
+			expect(searched.status()).toBe(200);
+			expect(((await searched.json()) as { messages: { turnId: string }[] }).messages).toEqual([
+				expect.objectContaining({ turnId: turn.id, speaker: "bot", text: turn.reply }),
+			]);
 			const told = (await lastAsked(accountId)).at(-1) ?? "";
 			expect(told).toContain(`allowed ${HOST}`);
 			expect(told).toMatch(/loaded/);
@@ -280,7 +313,7 @@ describe("a site request in the conversation", () => {
 
 	it("undoes an answer's own change to the approved sites, keeping what a later answer asked for", async () => {
 		const signedIn = await setUp();
-		const { context, workspaceId } = signedIn;
+		const { context, workspaceId, accountId } = signedIn;
 		try {
 			const before = await context.request.put(at(workspaceId, "/hosts"), {
 				data: { hosts: ["www.reddit.com"] },
@@ -311,14 +344,162 @@ describe("a site request in the conversation", () => {
 			expect((await undo(signedIn, second, "example.net")).status).toBe(200);
 			expect(await sites(signedIn)).toEqual({ hosts: ["www.reddit.com"], everySite: false });
 
-			await replyToNextWorkersAiTurn({ deltas: ["Again."] });
+			// Answered again once its task has finished, the sites change but the task never reruns.
+			const calls = (await workersAiRequests(accountId)).length;
 			expect((await answer(signedIn, first, HOST, { kind: "all" })).status).toBe(200);
 			expect((await sites(signedIn)).everySite).toBe(true);
-			await poll(
-				async () => (await settledTurn(signedIn, "Read Hacker News.", "completed")).reply,
-			).toBe("On it.Reading.Again.");
+			// The bot takes the answer and drops it, the task being over.
+			await poll(() => carryOnsWaiting(signedIn)).toBe(0);
+			expect((await settledTurn(signedIn, "Read Hacker News.", "completed")).reply).toBe(
+				"On it.Reading.",
+			);
+			expect(await workersAiRequests(accountId)).toHaveLength(calls);
 			expect((await undo(signedIn, first, HOST)).status).toBe(200);
 			expect(await sites(signedIn)).toEqual({ hosts: ["www.reddit.com"], everySite: false });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("carries a paused turn on after an eviction cut off the turn its answer waited behind", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const other = "Draft the weekly update.";
+		try {
+			const paused = await blocked(signedIn, "Read Hacker News.");
+			await replyToNextWorkersAiTurn({ deltas: ["Drafting."], hold: true });
+			// Its stream breaks with the eviction.
+			void post(context, workspaceId, botId, other).catch(() => null);
+			await poll(
+				async () => (await storedTurns(signedIn)).find((turn) => turn.message === other)?.reply,
+			).toBe("Drafting.");
+
+			// The owner answers while the bot is busy, and the bot is evicted before it is free.
+			expect((await answer(signedIn, paused, HOST, { kind: "not-now" })).status).toBe(200);
+			await evictBot(context, workspaceId, botId);
+			await releaseWorkersAiTurn(accountId);
+
+			await settledTurn(signedIn, other, "failed");
+			await settledTurn(signedIn, "Read Hacker News.", "completed");
+			expect((await lastAsked(accountId)).join("\n")).toContain("Not now");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("ends a paused turn with its reply so far once answered, when its pair has no model any more", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		try {
+			const paused = await blocked(signedIn, "Read Hacker News.");
+			const calls = (await workersAiRequests(accountId)).length;
+			// No model for the turn's pair: it can't carry on, so it stops where it was.
+			await offerIncluded(context, false);
+			expect((await answer(signedIn, paused, HOST, { kind: "not-now" })).status).toBe(200);
+
+			const ended = await settledTurn(signedIn, "Read Hacker News.", "failed");
+			expect(ended.reply).toBe(paused.reply);
+			expect(await workersAiRequests(accountId)).toHaveLength(calls);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("still carries the task on when the bot can't be told about the answer at first", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		try {
+			const paused = await blocked(signedIn, "Read Hacker News.");
+			// The answer is kept, but the first try to tell the bot about it fails.
+			const failing = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+				data: { count: 1 },
+			});
+			expect(failing.status()).toBe(204);
+			await replyToNextWorkersAiTurn({ deltas: ["Here are today’s top stories."] });
+			expect((await answer(signedIn, paused, HOST, { kind: "site" })).status).toBe(200);
+
+			const done = await settledTurn(signedIn, "Read Hacker News.", "completed");
+			expect(done.reply).toBe("On it.Here are today’s top stories.");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("carries a paused turn on behind an interrupted one, without losing the interrupted one", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const other = "Draft the weekly update.";
+		try {
+			const paused = await blocked(signedIn, "Read Hacker News.");
+			// The next turn runs on OpenCode, which is down for its first request.
+			const key = await connectKey(context);
+			await chooseDefault(context, { connectionId: "opencode", model: "deepseek-v4.1-flash" });
+			await failNextOpenCodeRequest(key, { status: 503 });
+			const interrupted = await post(context, workspaceId, botId, other);
+			expect(interrupted.body).toContain('"status":"interrupted"');
+
+			expect((await answer(signedIn, paused, HOST, { kind: "not-now" })).status).toBe(200);
+			// Both finish: the interrupted turn once OpenCode answers, and the paused one too.
+			await expect
+				.poll(async () => (await storedTurns(signedIn)).find((turn) => turn.message === other), {
+					timeout: 30_000,
+				})
+				.toMatchObject({ status: "completed", interruption: "Unavailable" });
+			await settledTurn(signedIn, "Read Hacker News.", "completed");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("keeps the blocked page as the source of what the turn saves once it carries on, even after an eviction", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		try {
+			const paused = await blocked(signedIn, "Read Hacker News.");
+			await evictBot(context, workspaceId, botId);
+			await replyToNextWorkersAiTurn({
+				calls: [{ name: "remember", arguments: { text: "The owner reads Hacker News daily." } }],
+			});
+			await replyToNextWorkersAiTurn({ deltas: ["Noted, without the site."] });
+			expect((await answer(signedIn, paused, HOST, { kind: "not-now" })).status).toBe(200);
+			await settledTurn(signedIn, "Read Hacker News.", "completed");
+
+			const read = await context.request.get(at(workspaceId, `/bots/${botId}/memory`));
+			expect(read.status()).toBe(200);
+			expect(((await read.json()) as { facts: Fact[] }).facts).toEqual([
+				expect.objectContaining({
+					unverified: true,
+					source: expect.objectContaining({ kind: "site", turnId: paused.id }),
+				}),
+			]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("brings the restriction back when the owner picks a set while every site is allowed, and Undo allows every site again", async () => {
+		const signedIn = await setUp([
+			{ host: HOST, kind: "navigation" },
+			{ host: "example.org", kind: "navigation" },
+		]);
+		const { context, workspaceId } = signedIn;
+		try {
+			const first = await blocked(signedIn, "Read Hacker News.");
+			const second = await blocked(signedIn, "Open example.org.", "https://example.org/");
+			expect((await answer(signedIn, first, HOST, { kind: "all" })).status).toBe(200);
+			expect((await sites(signedIn)).everySite).toBe(true);
+
+			const reading = { kind: "set", set: "reading" };
+			expect((await answer(signedIn, second, "example.org", reading)).status).toBe(200);
+			expect(await sites(signedIn)).toEqual({ hosts: ["example.org"], everySite: false });
+			expect((await undo(signedIn, second, "example.org")).status).toBe(200);
+			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: true });
+
+			// Answered with the set again, then both answers undone: nothing allows every site.
+			expect((await answer(signedIn, second, "example.org", reading)).status).toBe(200);
+			expect((await undo(signedIn, first, HOST)).status).toBe(200);
+			expect((await undo(signedIn, second, "example.org")).status).toBe(200);
+			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
 		} finally {
 			await stop(context, workspaceId);
 		}

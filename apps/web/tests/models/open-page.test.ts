@@ -99,6 +99,7 @@ describe("a bot opening a page on the shared computer", () => {
 					bot: botId,
 					host: "example.org",
 					kind: "navigation",
+					screen: "load",
 					status: "pending",
 					firstAt: expect.any(String),
 					lastAt: expect.any(String),
@@ -111,6 +112,43 @@ describe("a bot opening a page on the shared computer", () => {
 			expect(answer).toMatch(/blocked/i);
 			expect(answer).toContain("example.org");
 			expect(answer).toMatch(/waiting for the owner/i);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("loads the whole page the bot asked for, path and query included, over https", async () => {
+		const { context, workspaceId, botId } = await setUp([]);
+		try {
+			await openPages(context, workspaceId, botId, [
+				"https://example.com/pricing?plan=team",
+				"http://example.org/docs",
+			]);
+			const loads = await context.request.get(at(workspaceId, "/__test/computer/control/loads"));
+			expect(loads.status()).toBe(200);
+			expect(await loads.json()).toEqual([
+				"https://example.com/pricing?plan=team",
+				"https://example.org/docs",
+			]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("records only what the bot's own page load was refused, not what a screen was refused meanwhile", async () => {
+		const { context, workspaceId, botId } = await setUp([
+			{ host: "example.org", kind: "navigation" },
+			// Someone browsing the main screen while the bot's page loads.
+			{ host: "mail.example.net", kind: "navigation", screen: 0 },
+		]);
+		try {
+			const turnId = await openPages(context, workspaceId, botId, ["https://example.org/"], {
+				pauses: true,
+			});
+			await turnEnds(context, workspaceId, botId, turnId, "paused");
+			expect(await blockedSites(context, workspaceId)).toEqual([
+				expect.objectContaining({ task: turnId, host: "example.org", screen: "load" }),
+			]);
 		} finally {
 			await stop(context, workspaceId);
 		}

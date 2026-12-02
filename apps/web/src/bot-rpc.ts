@@ -35,6 +35,13 @@ export interface Turn {
 	interruption?: Fault["state"];
 	/** The site requests it raised, in order. The Workspace keeps each one's state. */
 	siteRequests?: TurnSiteRequest[];
+	/**
+	 * The first thing it took in that isn't the owner's word. What it saves from then on keeps
+	 * that source, and it can share nothing, even once it carries on after a pause.
+	 */
+	read?: Untrusted;
+	/** How much of the reply Ditto's log holds already: a turn that paused logged it so far. */
+	logged?: number;
 	startedAt: string;
 	endedAt?: string;
 	/** The preference this turn passed to Ditto for the shared profile, as the owner asked in it. */
@@ -112,6 +119,9 @@ export interface TranscriptMessage {
 	text: string;
 }
 
+/** What a search looks for in `query`: quote marks around the whole of it only mark a phrase. */
+export const searched = (query: string) => query.trim().replace(/^["“”](.+)["“”]$/u, "$1");
+
 /** The most facts a bot uses at once: every one goes to the model with each request. */
 export const FACT_LIMIT = 40;
 
@@ -123,6 +133,20 @@ export type Untrusted =
 	| { kind: "site"; host: string }
 	| { kind: "email"; from: string }
 	| { kind: "bot"; bot: string };
+
+/** What names where `source` came from: a site's host, an email's sender or a bot; none for the owner. */
+export function refOf(source: Untrusted | { kind: "message" }): string {
+	switch (source.kind) {
+		case "site":
+			return source.host;
+		case "email":
+			return source.from;
+		case "bot":
+			return source.bot;
+		case "message":
+			return "";
+	}
+}
 
 /**
  * Where a fact or a memory file came from, at `at`: what the owner said in turn `turnId`, or
@@ -187,6 +211,9 @@ export interface Fact {
 	forgotten: boolean;
 	versions: FactVersion[];
 }
+
+/** A fact as it moves between a bot's memory and the shared profile: where it came from, and every version. */
+export type MovedFact = Pick<Fact, "source" | "versions">;
 
 /** A change the owner made to fact `factId`, which `id` names for Undo. */
 export interface FactChange {
@@ -302,10 +329,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * Keeps `fact` again as the bot's own, once the owner undid its share from turn `turnId`, and
 	 * marks that turn's card. Only the workspace calls it, as it takes the fact out of the profile.
 	 */
-	takeBack(
-		fact: { text: string; source: FactSource },
-		turnId: string,
-	): Promise<{ kept: string } | { refused: string }>;
+	takeBack(fact: MovedFact, turnId: string): Promise<{ kept: string } | { refused: string }>;
 }
 
 /** What the owner does to one fact. */

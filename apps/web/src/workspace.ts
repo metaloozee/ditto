@@ -2,7 +2,7 @@ import { Container } from "@cloudflare/containers";
 import { and, eq, notInArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
-import type { Fact, FactChange, FactEdit, FactSource } from "./bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
@@ -12,6 +12,7 @@ import { SharedProfile } from "./shared-profile.ts";
 import type {
 	BlockedKind,
 	BlockedSite,
+	BlockedSource,
 	ChiefOfStaff,
 	ComputerPolicy,
 	ComputerStatus,
@@ -69,6 +70,7 @@ interface Refusal {
 	host: string;
 	kind: BlockedKind;
 	at: string;
+	screen: BlockedSource;
 }
 
 interface Refusals {
@@ -93,19 +95,24 @@ function readRefusals(answer: unknown): Refusals | null {
 	const refusals: Refusal[] = [];
 	for (const each of blocked) {
 		if (typeof each !== "object" || each === null) return null;
-		const { seq, host, kind, at } = each as Record<string, unknown>;
+		const { seq, host, kind, at, screen } = each as Record<string, unknown>;
 		if (typeof seq !== "number" || typeof host !== "string" || !isKind(kind)) return null;
 		if (typeof at !== "string") return null;
-		refusals.push({ seq, host, kind, at });
+		// A filter that names no source predates sources: its refusals came from Chrome.
+		const source = screen === "load" || typeof screen === "number" ? screen : 0;
+		refusals.push({ seq, host, kind, at, screen: source });
 	}
 	return { started, blocked: refusals };
 }
 
-/** The exact host of an http or https URL, or null. */
-function pageHost(url: string): string | null {
+/** The page an http or https URL names, on its exact host, loaded over https; or null. */
+function pageToLoad(url: string): { host: string; url: string } | null {
 	if (!URL.canParse(url)) return null;
-	const { protocol, hostname } = new URL(url);
-	return protocol === "https:" || protocol === "http:" ? exactHost(hostname) : null;
+	const page = new URL(url);
+	const host = exactHost(page.hostname);
+	if ((page.protocol !== "https:" && page.protocol !== "http:") || host === null) return null;
+	// Loaded over https, as Chrome upgrades a page; credentials and a fragment never go.
+	return { host, url: `https://${host}${page.pathname}${page.search}` };
 }
 
 /** The approved sites as the owner set them, which a policy carries to the filter. */
@@ -208,11 +215,13 @@ class SyntheticInstance implements Instance {
 	#started = crypto.randomUUID();
 	#refusals: Refusal[] = [];
 	#sites: Sites = { hosts: [], everySite: false };
+	/** Every page a load asked for, in order, which `/loads` answers. */
+	#loads: string[] = [];
 	constructor(
 		public report: IsolationReport,
 		public unreachable = 0,
 		public ignoresPolicy = false,
-		public blocks: Pick<Refusal, "host" | "kind">[] = [],
+		public blocks: (Pick<Refusal, "host" | "kind"> & { screen?: BlockedSource })[] = [],
 	) {}
 	async start({ hosts, everySite }: ComputerPolicy): Promise<void> {
 		this.running = true;
@@ -225,15 +234,25 @@ class SyntheticInstance implements Instance {
 	}
 	async control(path: string): Promise<Response> {
 		this.#reach();
-		const reached = /^\/reach\?host=(.+)$/.exec(path)?.[1];
-		if (reached !== undefined) {
+		if (path === "/loads") return Response.json(this.#loads);
+		const asked = new URL(path, "http://instance");
+		const page = asked.searchParams.get("url");
+		const reached = page ? new URL(page).hostname : (asked.searchParams.get("host") ?? undefined);
+		if (asked.pathname === "/reach" && reached !== undefined) {
+			this.#loads.push(page ?? `https://${reached}/`);
 			const at = new Date().toISOString();
 			const { hosts, everySite } = this.#sites;
 			const blocks = this.blocks.filter((block) => !everySite && !hosts.includes(block.host));
-			for (const block of blocks) {
-				this.#refusals.push({ ...block, seq: this.#refusals.length + 1, at });
+			// Each block is refused as it is scripted to be: during the load, from its source.
+			for (const { screen = "load", ...block } of blocks) {
+				this.#refusals.push({ ...block, screen, seq: this.#refusals.length + 1, at });
 			}
-			const refused = blocks.some((block) => block.host === reached && block.kind === "navigation");
+			const refused = blocks.some(
+				(block) =>
+					block.host === reached &&
+					block.kind === "navigation" &&
+					(block.screen ?? "load") === "load",
+			);
 			return Response.json({
 				host: reached,
 				status: refused ? 403 : 200,
@@ -330,6 +349,30 @@ function askedBy(host: string, answer: SiteAnswer | undefined): SitesAdded {
 	return asked;
 }
 
+/**
+ * Whether undoing an answer that ended every site (`restricted`, the answers that had allowed
+ * it) allows every site again: when the owner had allowed it, or one of those still stands.
+ */
+function allowedAgain(restricted: string[] | undefined, standing: Map<string, BlockedSite>) {
+	if (!restricted) return false;
+	return (
+		restricted.length === 0 ||
+		restricted.some((key) => {
+			const other = standing.get(key);
+			return other?.status === "allowed" && askedBy(other.host, other.answer).everySite;
+		})
+	);
+}
+
+/** Where the outbox keeps a site-request change its bot hasn't been told yet. */
+const tellKey = ({ task, host }: Pick<BlockedSite, "task" | "host">) => `tell:${task}:${host}`;
+
+/** How long a bot that couldn't be told about its site request waits to be told again. */
+const TELL_AGAIN_MS = 30_000;
+
+/** The same wait on the test stage, so a test sees the bot told again. */
+const TELL_AGAIN_TEST_MS = 2_000;
+
 const SITE_REQUEST = /^\/site-requests\/([a-z0-9-]+)\/([a-z0-9.-]+)(\/undo|\/read-list)?$/;
 
 /**
@@ -340,6 +383,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #container: Instance;
 	/** Test stage only: replaces the container once a test supplies an isolation report. */
 	#synthetic: SyntheticInstance | undefined;
+	/** Test stage only: how many more times telling a bot about its site request fails. */
+	#tellFails = 0;
 	/** The start in flight, so a racing start waits for it instead of starting again. */
 	#starting: Promise<void> | undefined;
 	/** Requests answered since the object woke, so tests can see that refusals never arrive. */
@@ -500,12 +545,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async share(
 		bot: string,
-		fact: { text: string; source: FactSource },
+		fact: MovedFact,
 		turnId: string,
 	): Promise<{ shared: string } | { refused: string }> {
 		const member = (await this.members()).find((each) => each.id === bot);
 		if (!member) return { refused: "This bot is not a member of the workspace." };
-		const added = this.#profile.add(fact.text, fact.source, {
+		const added = this.#profile.add(fact, {
 			by: { id: member.id, name: member.name },
 			turnId,
 			at: new Date().toISOString(),
@@ -534,9 +579,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!(await this.members()).some((member) => member.id === by.id)) {
 				return { refused: `${by.name} is no longer on the team, so it can't take this back.` };
 			}
-			const text = fact.versions.at(-1)?.text ?? "";
 			const back = await this.env.BOT.getByName(by.id).takeBack(
-				{ text, source: fact.source },
+				{ source: fact.source, versions: fact.versions },
 				turnId,
 			);
 			if ("refused" in back) return back;
@@ -548,13 +592,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async openPage(bot: string, task: string, url: string): Promise<OpenedPage> {
-		const host = pageHost(url);
-		if (host === null) return { refused: "not-a-page" };
+		const page = pageToLoad(url);
+		if (page === null) return { refused: "not-a-page" };
 		if (!(await this.members()).some((member) => member.id === bot)) {
 			return { refused: "not-a-member" };
 		}
 		// One load at a time, so each refusal belongs to the task whose load it happened in.
-		const opened = this.#browsing.then(() => this.#openPage(bot, task, host));
+		const opened = this.#browsing.then(() => this.#openPage(bot, task, page));
 		this.#browsing = opened.catch(() => {});
 		return opened;
 	}
@@ -562,6 +606,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	evict(): void {
 		testStageOnly(this.env);
 		this.ctx.abort("evicted by the test stage");
+	}
+
+	failTellingBots(count: number): void {
+		testStageOnly(this.env);
+		this.#tellFails = count;
 	}
 
 	/** The lifetime deadline, scheduled through the library at start. Public so it can fire. */
@@ -880,15 +929,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * and records what the filter refused meanwhile against `task`. What it refused before the
 	 * load, Chromium's own traffic included, belongs to no task and is skipped.
 	 */
-	async #openPage(bot: string, task: string, host: string): Promise<OpenedPage> {
+	async #openPage(
+		bot: string,
+		task: string,
+		{ host, url }: { host: string; url: string },
+	): Promise<OpenedPage> {
 		// A request to a stopped container would start it.
 		if (!this.#instance.running) return { refused: "stopped" };
 		await this.#refusalsSince();
 		let status: number | undefined;
 		let error: string | undefined;
 		try {
-			// Only a host goes in; the instance loads https://<host>/ and never writes its list.
-			const response = await this.#instance.control(`/reach?host=${host}`, { method: "POST" });
+			// The instance loads the page and never writes its list.
+			const reach = `/reach?url=${encodeURIComponent(url)}`;
+			const response = await this.#instance.control(reach, { method: "POST" });
 			const answer: unknown = await response.json().catch(() => null);
 			const reached = (answer ?? {}) as Record<string, unknown>;
 			if (typeof reached.status === "number") status = reached.status;
@@ -927,19 +981,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/**
-	 * Keeps one record per refused host per task: a repeat only moves its last refusal, and makes
-	 * it a navigation if this one was. Answers the records it touched.
+	 * Keeps one record per host the task's own page load was refused: a repeat only moves its
+	 * last refusal, and makes it a navigation if this one was. What a screen was refused meanwhile
+	 * belongs to no task. Answers the records it touched.
 	 */
 	async #keepBlocked(bot: string, task: string, refusals: Refusal[]): Promise<BlockedSite[]> {
 		const touched = new Map<string, BlockedSite>();
-		for (const { host, kind, at } of refusals) {
+		for (const { host, kind, at, screen } of refusals) {
+			if (screen !== "load") continue;
 			const key = `blocked:${task}:${host}`;
 			const kept = touched.get(key) ?? (await this.ctx.storage.get<BlockedSite>(key));
 			touched.set(
 				key,
 				kept
 					? { ...kept, kind: kept.kind === "navigation" ? kept.kind : kind, lastAt: at }
-					: { task, bot, host, kind, status: "pending", firstAt: at, lastAt: at },
+					: { task, bot, host, kind, screen, status: "pending", firstAt: at, lastAt: at },
 			);
 		}
 		for (const [key, site] of touched) await this.ctx.storage.put(key, site);
@@ -975,10 +1031,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { hosts, everySite } = await this.#sites();
 		const chosen = await this.#chosenSets();
 		const asked = askedBy(host, answer);
+		// Choosing a set or a list while every site is allowed brings the restriction back
+		// (ADR-0014); the computer takes it once its fence is verified again (#48).
+		const restricts = everySite && (answer.kind === "set" || answer.kind === "list");
+		const restricted = restricts
+			? [...(await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" }))].flatMap(
+					([key, other]) =>
+						other.status === "allowed" && askedBy(other.host, other.answer).everySite ? [key] : [],
+				)
+			: undefined;
 		const added: SitesAdded = {
 			hosts: asked.hosts.filter((each) => !hosts.includes(each)),
 			sets: asked.sets.filter((each) => !chosen.includes(each)),
 			everySite: asked.everySite && !everySite,
+			...(restricted ? { restricted } : {}),
 		};
 		if (hosts.length + added.hosts.length > MAX_HOSTS) {
 			return Response.json({ error: `At most ${MAX_HOSTS} hosts` }, { status: 400 });
@@ -990,11 +1056,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			added,
 		};
 		// One write with no wait before it, so a second answer from another device finds this one.
+		// The outbox entry in it tells the bot, again later if it can't be reached now.
 		await this.ctx.storage.put({
 			hosts: [...hosts, ...added.hosts],
 			siteSets: [...chosen, ...added.sets],
-			everySite: everySite || added.everySite,
+			everySite: !restricts && (everySite || added.everySite),
 			[found.key]: answered,
+			[tellKey(answered)]: answered,
 		});
 		await this.#sendSites();
 		await this.#tellBot(answered);
@@ -1059,8 +1127,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			...changed,
 			hosts: hosts.filter((each) => !removedHosts.includes(each)),
 			siteSets: chosen.filter((each) => !removedSets.includes(each)),
-			everySite: everySite && !everySiteOff,
+			everySite: (everySite && !everySiteOff) || allowedAgain(added.restricted, standing),
 			[found.key]: waiting,
+			[tellKey(waiting)]: waiting,
 		});
 		await this.#sendSites();
 		await this.#tellBot(waiting);
@@ -1086,16 +1155,51 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/**
 	 * Tells the bot whose task raised `request` that it changed, for every open page and its
-	 * paused task. A bot that can't be reached finds the answer kept here.
+	 * paused task, which the bot keeps as a job until the task carries on. A retry from the
+	 * outbox is scheduled first, which finds it empty once the bot was told.
 	 */
 	async #tellBot(request: BlockedSite): Promise<void> {
+		// Scheduled first, so a reset before the bot answers still leaves it to be told.
+		if ((await this.listSchedules("tellBotsAgain")).length === 0) await this.#tellAgainLater();
+		await this.#told(request);
+	}
+
+	/** Tells each bot the site-request changes it missed. Public so its schedule can fire. */
+	async tellBotsAgain(): Promise<void> {
+		const queued = await this.ctx.storage.list<BlockedSite>({ prefix: "tell:" });
+		let missed = false;
+		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
+		if (missed) await this.#tellAgainLater();
+	}
+
+	#tellAgainLater(): Promise<unknown> {
+		const wait = this.env.TEST_HOOKS === "on" ? TELL_AGAIN_TEST_MS : TELL_AGAIN_MS;
+		return this.schedule(new Date(Date.now() + wait), "tellBotsAgain");
+	}
+
+	/**
+	 * Tells `request`'s bot that it changed, and takes it out of the outbox unless a later change
+	 * to it waits there. Telling a bot twice changes nothing. False when the bot couldn't be
+	 * reached; a workspace with no owner has no one to tell for, so its entry just goes.
+	 */
+	async #told(request: BlockedSite): Promise<boolean> {
 		const owner = await this.ctx.storage.get<string>("owner");
-		if (!owner) return;
-		try {
-			await this.env.BOT.getByName(request.bot).siteRequestChanged(owner, request);
-		} catch (error) {
-			console.error("The bot wasn't told about its site request:", error);
+		if (owner) {
+			try {
+				if (this.#tellFails > 0) {
+					this.#tellFails--;
+					throw new Error("The test stage made the bot unreachable");
+				}
+				await this.env.BOT.getByName(request.bot).siteRequestChanged(owner, request);
+			} catch (error) {
+				console.error("The bot wasn't told about its site request:", error);
+				return false;
+			}
 		}
+		const key = tellKey(request);
+		const queued = await this.ctx.storage.get<BlockedSite>(key);
+		if (JSON.stringify(queued) === JSON.stringify(request)) await this.ctx.storage.delete(key);
+		return true;
 	}
 
 	async #forgetInstance(): Promise<void> {

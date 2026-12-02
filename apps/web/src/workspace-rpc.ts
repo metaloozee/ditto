@@ -1,7 +1,7 @@
 // The Workspace object's RPC surface, kept free of Worker imports so the browser-side
 // program can type its binding without loading the class.
 
-import type { Fact, FactChange, FactEdit, FactSource } from "./bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
 export interface ChiefOfStaff {
@@ -103,6 +103,9 @@ export type ComputerStatus =
  */
 export type BlockedKind = "navigation" | "subresource";
 
+/** Where a refusal came from: a bot's own page load, or Chrome on that display of the computer. */
+export type BlockedSource = "load" | number;
+
 /**
  * How the owner answered a site request (ADR-0014): the blocked site, a site set by ID (with the
  * blocked site when the set lacks it), a list they confirmed, every site, or Not now.
@@ -119,6 +122,13 @@ export interface SitesAdded {
 	hosts: string[];
 	sets: string[];
 	everySite: boolean;
+	/**
+	 * Every site was allowed, and this answer, a set or a list, brought the restriction back
+	 * (ADR-0014): the storage keys of the standing answers that had allowed it, none when the
+	 * owner had. Its Undo allows every site again only while one of those still stands, or
+	 * when the owner had allowed it.
+	 */
+	restricted?: string[];
 }
 
 /**
@@ -135,6 +145,11 @@ export interface BlockedSite {
 	host: string;
 	/** A navigation once any refusal of the host in this task was a page load. */
 	kind: BlockedKind;
+	/**
+	 * Where the filter refused it: always the bot's own page load, since a refusal from Chrome on
+	 * a screen belongs to no task. Absent from records kept before sources.
+	 */
+	screen?: BlockedSource;
 	/** Waiting for the owner, allowed by their answer, or declined with Not now. */
 	status: "pending" | "allowed" | "declined";
 	/** The owner's answer and what it added, while it stands. */
@@ -197,7 +212,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 */
 	share(
 		bot: string,
-		fact: { text: string; source: FactSource },
+		fact: MovedFact,
 		turnId: string,
 	): Promise<{ shared: string } | { refused: string }>;
 	/** The owner's change to shared fact `id`, as `BotRpc.changeFact` makes one to a bot's own. */

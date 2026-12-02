@@ -14,6 +14,8 @@ import {
 	type FactEdit,
 	type FactSource,
 	type FactVersion,
+	type MovedFact,
+	refOf,
 } from "./bot-rpc.ts";
 
 /** A source as its table keeps it: no turn is "", and `source_ref` names the untrusted one. */
@@ -35,7 +37,7 @@ type FactRow = SourceColumns & {
  * What an idle tidy-up does to the facts in use: each group in `merge` becomes its first fact,
  * with `text` as its newest version, and the facts in `drop` are no longer used.
  */
-export interface TidyPlan {
+interface TidyPlan {
 	merge: { ids: string[]; text: string }[];
 	drop: string[];
 }
@@ -66,15 +68,7 @@ export function sourceOf(row: SourceColumns): FactSource {
 
 /** `source` as the values of its columns: kind, turn, ref and when. */
 export function sourceValues(source: FactSource): [string, string, string, string] {
-	const ref =
-		source.kind === "site"
-			? source.host
-			: source.kind === "email"
-				? source.from
-				: source.kind === "bot"
-					? source.bot
-					: "";
-	return [source.kind, source.turnId ?? "", ref, source.at];
+	return [source.kind, source.turnId ?? "", refOf(source), source.at];
 }
 
 /** Whether `text` holds `needle` as written, ignoring case. */
@@ -93,7 +87,7 @@ type ChangeRow = {
 };
 
 /** Why a fact can't be `text`, or undefined when it can. */
-export function refusedText(text: string): string | undefined {
+function refusedText(text: string): string | undefined {
 	if (!text.trim()) return "There is nothing to remember.";
 	if (text.trim().length > FACT_LENGTH) return `A fact may hold at most ${FACT_LENGTH} characters.`;
 	return undefined;
@@ -302,26 +296,25 @@ export class CoreMemory {
 	}
 
 	/**
-	 * Keeps `text`, first given as `source` elsewhere, as a new fact for this memory's scope.
-	 * Answers why not when it is empty or too long, or the memory is full.
+	 * Keeps `fact`, which moved here from another memory, as a new fact for this memory's scope,
+	 * with its source and every version it had. Answers why not when its wording is empty or too
+	 * long, or the memory is full.
 	 */
-	keep(text: string, source: FactSource): { saved: string } | { refused: string } {
-		const refused = refusedText(text);
+	keep({ source, versions }: MovedFact): { saved: string } | { refused: string } {
+		const refused = refusedText(versions.at(-1)?.text ?? "");
 		if (refused) return { refused };
 		if (this.#count() >= FACT_LIMIT) {
 			return { refused: `Memory already holds ${FACT_LIMIT} facts, the most it keeps.` };
 		}
 		const id = crypto.randomUUID();
 		this.#sql.exec(
-			`INSERT INTO ditto_facts (id, scope, source_kind, source_turn, source_at)
-			VALUES (?, ?, ?, ?, ?)`,
+			`INSERT INTO ditto_facts (id, scope, source_kind, source_turn, source_ref, source_at)
+			VALUES (?, ?, ?, ?, ?, ?)`,
 			id,
 			this.#scope,
-			source.kind,
-			source.turnId,
-			source.at,
+			...sourceValues(source),
 		);
-		this.#addVersion(id, 0, text.trim(), "saved");
+		versions.forEach(({ text, how, at }, n) => this.#addVersion(id, n, text, how, at));
 		return { saved: id };
 	}
 

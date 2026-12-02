@@ -575,7 +575,10 @@ const CHIP =
 const CHIP_PRESS =
 	"transition-[scale,background-color] duration-150 ease-out active:scale-[0.96] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent";
 
-/** The sites an answer allowed, as the card lists them: the blocked host first. */
+/**
+ * The sites an answer allowed, as the card lists them: a list or set in its own order, with the
+ * blocked host in front when the set leaves it out.
+ */
 function allowedHosts(host: string, answer: SiteAnswer | undefined, sets: SiteSet[]): string[] {
 	if (answer?.kind === "list") return answer.hosts;
 	if (answer?.kind === "set") {
