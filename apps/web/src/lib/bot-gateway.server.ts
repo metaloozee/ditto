@@ -8,7 +8,7 @@ import {
 	type MemoryMatch,
 	type Untrusted,
 } from "../bot-rpc.ts";
-import type { Member } from "../workspace-rpc.ts";
+import type { BlockedSite, Member } from "../workspace-rpc.ts";
 import type { Pair } from "./model-access.ts";
 import type { Admitted } from "./workspace-gateway.server.ts";
 
@@ -90,7 +90,8 @@ export async function memberBot(admitted: Admitted, botId: string) {
 /**
  * Answers `/bots/<botId>/…` under an admitted workspace: the conversation socket (an upgrade
  * on `/socket`), a turn (`POST /turns`, an SSE stream)
- * or a queued message (202), what still waits (`GET /turns`), a page of the conversation
+ * or a queued message (202), what still waits (`GET /turns`), the site requests its turns
+ * raised (`GET /site-requests`), a page of the conversation
  * (`GET /history`), Resume on a new pair
  * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`), the bot's own pair (`GET` and
  * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`,
@@ -149,6 +150,11 @@ export async function botRoute(
 		const ids = new URL(request.url).searchParams.get("ids")?.split(",").filter(Boolean) ?? [];
 		const pending: Awaited<ReturnType<BotRpc["pending"]>> = await bot.pending(ids);
 		return Response.json(pending, { headers: { "cache-control": "no-store" } });
+	}
+	if (path === "/site-requests" && method === "GET") {
+		// The workspace keeps them; the bot's page shows the ones its turns raised.
+		const requests: BlockedSite[] = await admitted.workspace.siteRequests(botId);
+		return Response.json({ requests }, { headers: { "cache-control": "no-store" } });
 	}
 	if (path === "/history" && method === "GET") {
 		// `?before=<position>`: the page before it; without one, the newest page.

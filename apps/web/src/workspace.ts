@@ -606,9 +606,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
 				return Response.json({ sites: [...sites.values()] });
 			}
-			if (route === "GET /site-requests") {
-				return Response.json({ requests: await this.#siteRequests() });
-			}
 			const siteRequest = SITE_REQUEST.exec(url.pathname);
 			if (siteRequest && request.method === "POST") {
 				const [, task = "", host = "", action] = siteRequest;
@@ -922,10 +919,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return [...touched.values()];
 	}
 
-	/** The site requests: every page load the filter refused in a task, whatever its answer. */
-	async #siteRequests(): Promise<BlockedSite[]> {
+	async siteRequests(bot: string): Promise<BlockedSite[]> {
 		const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
-		return [...sites.values()].filter((site) => site.kind === "navigation");
+		return [...sites.values()].filter((site) => site.kind === "navigation" && site.bot === bot);
 	}
 
 	/** The site request for `host` in task `task`, under its storage key, if there is one. */

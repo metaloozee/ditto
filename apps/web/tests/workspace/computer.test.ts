@@ -303,12 +303,12 @@ describe("the shared computer", () => {
 		await replaceHosts(context, workspaceId, ["example.com"]);
 		try {
 			await start(context, workspaceId);
-			for (const url of ["https://example.org/", "https://example.com/"]) {
+			// The allowed page loads; the refused one pauses the turn for the owner (#51).
+			for (const url of ["https://example.com/", "https://example.org/"]) {
 				await replyToNextWorkersAiTurn({ calls: [{ name: "open_page", arguments: { url } }] });
 			}
-			await replyToNextWorkersAiTurn({ deltas: ["Done."] });
 			const turn = await post(context, workspaceId, botId, "Open both pages.");
-			expect(streamedReply(turn.body)).toBe("Done.");
+			expect(streamedReply(turn.body)).toBe("");
 			const turnId = /"turnId":"([^"]+)"/.exec(turn.body)?.[1];
 
 			const response = await context.request.get(at(workspaceId, "/blocked-sites"));

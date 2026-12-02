@@ -182,6 +182,11 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * records each host the filter refused meanwhile against that task. Never starts the computer.
 	 */
 	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
+	/**
+	 * The site requests member `bot`'s turns raised: every page load the filter refused in a
+	 * task, whatever its answer.
+	 */
+	siteRequests(bot: string): Promise<BlockedSite[]>;
 	/** The shared profile every bot follows, oldest first, forgotten facts the owner can still undo too. */
 	sharedProfile(): Fact[];
 	/** What every bot follows now: the newest wording of each shared fact in use. */

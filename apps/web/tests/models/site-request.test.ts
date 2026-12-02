@@ -89,9 +89,9 @@ async function undo({ context, workspaceId }: Owner, turn: Turn, host: string) {
 	return { status: response.status(), body: await response.text() };
 }
 
-/** The site requests the workspace keeps. */
-async function siteRequests({ context, workspaceId }: Owner) {
-	const response = await context.request.get(at(workspaceId, "/site-requests"));
+/** The site requests the workspace keeps for the owner's Chief of Staff. */
+async function siteRequests({ context, workspaceId, botId }: Owner) {
+	const response = await context.request.get(at(workspaceId, `/bots/${botId}/site-requests`));
 	expect(response.status()).toBe(200);
 	return ((await response.json()) as { requests: BlockedSite[] }).requests;
 }

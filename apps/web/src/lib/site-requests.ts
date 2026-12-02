@@ -46,9 +46,12 @@ async function refused(response: Response | null) {
 	return answer.data?.error ?? "Ditto couldn’t be reached";
 }
 
-/** The workspace's site requests, or null when they couldn't be read. */
-export async function getSiteRequests(workspaceId: string): Promise<BlockedSite[] | null> {
-	const response = await fetch(`/api/workspaces/${workspaceId}/site-requests`, {
+/** The site requests bot `botId`'s turns raised, or null when they couldn't be read. */
+export async function getSiteRequests(
+	workspaceId: string,
+	botId: string,
+): Promise<BlockedSite[] | null> {
+	const response = await fetch(`/api/workspaces/${workspaceId}/bots/${botId}/site-requests`, {
 		cache: "no-store",
 	}).catch(() => null);
 	if (!response?.ok) return null;

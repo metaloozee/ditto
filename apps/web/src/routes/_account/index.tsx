@@ -314,7 +314,7 @@ function Home() {
 			onEvent: (event) => {
 				if (event.type === "site") keepSiteRequest(event.request);
 				if (event.type === "sync") {
-					void getSiteRequests(workspaceId).then((requests) => {
+					void getSiteRequests(workspaceId, botId).then((requests) => {
 						if (requests)
 							setSiteRequests(Object.fromEntries(requests.map((each) => [requestKey(each), each])));
 					});
