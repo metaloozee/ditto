@@ -198,7 +198,8 @@ export async function startFakeUpstream() {
 	const emails: SentEmail[] = [];
 	let failNextEmail = false;
 	const openCodeKeys = new Set<string>();
-	const openCodeFaults: OpenCodeFault[] = [];
+	// Faults queued for the next request that names each key.
+	const openCodeFaults: ({ key: string } & OpenCodeFault)[] = [];
 	// Keys whose every request meets a fault: a limit, an outage or a revoked key.
 	const openCodeKeyFaults = new Map<string, OpenCodeFault>();
 	const openCodeRequests: OpenCodeRequest[] = [];
@@ -297,7 +298,7 @@ export async function startFakeUpstream() {
 			return json(204, null);
 		}
 		if (req.method === "POST" && url.pathname === "/__opencode/fail-next") {
-			openCodeFaults.push(JSON.parse(await body(req)) as OpenCodeFault);
+			openCodeFaults.push(JSON.parse(await body(req)) as { key: string } & OpenCodeFault);
 			return json(204, null);
 		}
 		if (req.method === "POST" && url.pathname === "/__opencode/reply-next") {
@@ -339,9 +340,11 @@ export async function startFakeUpstream() {
 				said: saidIn(sent),
 				tools: toolNames(tools),
 			});
-			// A queued fault first, then the key's own; a key OpenCode never issued is refused.
+			// A fault queued for the key first, then the key's own; a key OpenCode never issued is
+			// refused. Queued by key, so a test running beside another can't take its fault.
+			const queued = openCodeFaults.findIndex((each) => each.key === key);
 			const fault =
-				openCodeFaults.shift() ??
+				(queued === -1 ? undefined : openCodeFaults.splice(queued, 1)[0]) ??
 				(key && openCodeKeys.has(key) ? openCodeKeyFaults.get(key) : { status: 401 });
 			if (fault || !key) {
 				const { status, body: answer, retryAfter } = fault ?? { status: 401 };

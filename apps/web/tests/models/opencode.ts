@@ -24,9 +24,12 @@ export async function openCodeKey(): Promise<string> {
 	return key;
 }
 
-/** Makes simulated OpenCode answer its next request with `fault`. */
-export async function failNextOpenCodeRequest(fault: OpenCodeFault): Promise<void> {
-	const response = await control("fail-next", { method: "POST", body: JSON.stringify(fault) });
+/** Makes simulated OpenCode answer its next request that names `key` with `fault`. */
+export async function failNextOpenCodeRequest(key: string, fault: OpenCodeFault): Promise<void> {
+	const response = await control("fail-next", {
+		method: "POST",
+		body: JSON.stringify({ ...fault, key }),
+	});
 	if (!response.ok) throw new Error(`Queuing an OpenCode fault failed: ${response.status}`);
 }
 

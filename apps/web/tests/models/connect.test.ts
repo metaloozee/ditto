@@ -90,8 +90,9 @@ describe("connecting an OpenCode API key", () => {
 
 	it("stores nothing while OpenCode is down, and doesn't call the key rejected", async () => {
 		const { context } = await owner();
-		await failNextOpenCodeRequest({ status: 503 });
-		const response = await connect(context, await openCodeKey(), "deepseek-v4.1-flash");
+		const key = await openCodeKey();
+		await failNextOpenCodeRequest(key, { status: 503 });
+		const response = await connect(context, key, "deepseek-v4.1-flash");
 		expect(response.status()).toBe(502);
 		await expect(response.json()).resolves.toEqual({
 			error: "OpenCode isn’t responding. Try again in a moment.",

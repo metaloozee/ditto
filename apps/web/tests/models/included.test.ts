@@ -209,7 +209,7 @@ describe("a failure on one source", () => {
 		});
 
 		// The key is the default: a refusal fails the turn, and the included model isn't asked.
-		await failNextOpenCodeRequest({ status: 400 });
+		await failNextOpenCodeRequest(key, { status: 400 });
 		const onKey = await post(context, workspaceId, botId, "Draft the weekly update.");
 		expect(onKey.body).toContain('"status":"failed"');
 		await expect(workersAiRequests(accountId)).resolves.toEqual([]);
