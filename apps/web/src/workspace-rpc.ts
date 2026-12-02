@@ -129,6 +129,8 @@ export interface SitesAdded {
 	 * when the owner had allowed it.
 	 */
 	restricted?: string[];
+	/** Orders set and list answers even when the sites were already restricted. */
+	restrictionRevision?: number;
 }
 
 /**

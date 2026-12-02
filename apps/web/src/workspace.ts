@@ -349,12 +349,11 @@ function askedBy(host: string, answer: SiteAnswer | undefined): SitesAdded {
 	return asked;
 }
 
-/**
- * Whether undoing an answer that ended every site (`restricted`, the answers that had allowed
- * it) allows every site again: when the owner had allowed it, or one of those still stands.
- */
-function allowedAgain(restricted: string[] | undefined, standing: Map<string, BlockedSite>) {
-	if (!restricted) return false;
+const isRestriction = (answer: SiteAnswer | undefined) =>
+	answer?.kind === "set" || answer?.kind === "list";
+
+/** Whether the grant that preceded a restriction still stands. */
+function allowedAgain(restricted: string[], standing: Map<string, BlockedSite>) {
 	return (
 		restricted.length === 0 ||
 		restricted.some((key) => {
@@ -362,6 +361,19 @@ function allowedAgain(restricted: string[] | undefined, standing: Map<string, Bl
 			return other?.status === "allowed" && askedBy(other.host, other.answer).everySite;
 		})
 	);
+}
+
+/** Finds the first standing restriction that an Undo must keep in effect. */
+function nextRestriction(standing: Map<string, BlockedSite>, revision: number) {
+	let next: { key: string; request: BlockedSite; revision: number } | undefined;
+	for (const [key, request] of standing) {
+		if (request.status !== "allowed" || !isRestriction(request.answer)) continue;
+		const order = request.added?.restrictionRevision ?? 0;
+		// If two legacy answers have unknown order, leave the remaining restriction in effect.
+		if (order < revision || (next && order >= next.revision)) continue;
+		next = { key, request, revision: order };
+	}
+	return next;
 }
 
 /** Where the outbox keeps a site-request change its bot hasn't been told yet. */
@@ -674,7 +686,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (typeof everySite === "string") {
 					return Response.json({ error: everySite }, { status: 400 });
 				}
-				await this.ctx.storage.put("everySite", everySite);
+				const revision = (this.ctx.storage.kv.get<number>("siteChoiceRevision") ?? 0) + 1;
+				await this.ctx.storage.put({
+					everySite,
+					siteChoiceRevision: revision,
+					siteSettingsRevision: revision,
+				});
 				await this.#sendSites();
 				return Response.json(await this.#sites());
 			}
@@ -1033,18 +1050,25 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const asked = askedBy(host, answer);
 		// Choosing a set or a list while every site is allowed brings the restriction back
 		// (ADR-0014); the computer takes it once its fence is verified again (#48).
-		const restricts = everySite && (answer.kind === "set" || answer.kind === "list");
-		const restricted = restricts
-			? [...(await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" }))].flatMap(
-					([key, other]) =>
-						other.status === "allowed" && askedBy(other.host, other.answer).everySite ? [key] : [],
-				)
+		const restricts = isRestriction(answer);
+		const restricted =
+			restricts && everySite
+				? [...(await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" }))].flatMap(
+						([key, other]) =>
+							other.status === "allowed" && askedBy(other.host, other.answer).everySite
+								? [key]
+								: [],
+					)
+				: undefined;
+		const restrictionRevision = restricts
+			? (this.ctx.storage.kv.get<number>("siteChoiceRevision") ?? 0) + 1
 			: undefined;
 		const added: SitesAdded = {
 			hosts: asked.hosts.filter((each) => !hosts.includes(each)),
 			sets: asked.sets.filter((each) => !chosen.includes(each)),
 			everySite: asked.everySite && !everySite,
 			...(restricted ? { restricted } : {}),
+			...(restrictionRevision === undefined ? {} : { restrictionRevision }),
 		};
 		if (hosts.length + added.hosts.length > MAX_HOSTS) {
 			return Response.json({ error: `At most ${MAX_HOSTS} hosts` }, { status: 400 });
@@ -1061,6 +1085,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			hosts: [...hosts, ...added.hosts],
 			siteSets: [...chosen, ...added.sets],
 			everySite: !restricts && (everySite || added.everySite),
+			...(restrictionRevision === undefined ? {} : { siteChoiceRevision: restrictionRevision }),
 			[found.key]: answered,
 			[tellKey(answered)]: answered,
 		});
@@ -1121,13 +1146,33 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			);
 		const { hosts, everySite } = await this.#sites();
 		const chosen = await this.#chosenSets();
+		const settingsRevision = this.ctx.storage.kv.get<number>("siteSettingsRevision") ?? 0;
+		const { restricted, restrictionRevision = 0 } = added;
+		const restores =
+			restricted !== undefined &&
+			restrictionRevision >= settingsRevision &&
+			allowedAgain(restricted, standing);
+		const next = restores ? nextRestriction(standing, restrictionRevision) : undefined;
+		// Pass restoration along to the first later restriction still standing, so its own Undo
+		// can restore the grant. An answer that restricted a different grant keeps its own.
+		if (
+			next &&
+			next.revision > restrictionRevision &&
+			next.request.added &&
+			next.request.added.restricted === undefined
+		) {
+			changed[next.key] = {
+				...next.request,
+				added: { ...next.request.added, restricted },
+			};
+		}
 		const { answer: _, added: __, ...asked } = request;
 		const waiting: BlockedSite = { ...asked, status: "pending" };
 		await this.ctx.storage.put({
 			...changed,
 			hosts: hosts.filter((each) => !removedHosts.includes(each)),
 			siteSets: chosen.filter((each) => !removedSets.includes(each)),
-			everySite: (everySite && !everySiteOff) || allowedAgain(added.restricted, standing),
+			everySite: (everySite && !everySiteOff) || (restores && !next),
 			[found.key]: waiting,
 			[tellKey(waiting)]: waiting,
 		});

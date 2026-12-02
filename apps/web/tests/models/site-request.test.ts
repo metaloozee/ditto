@@ -505,6 +505,51 @@ describe("a site request in the conversation", () => {
 		}
 	});
 
+	it.each(["a later list answer", "a later settings choice"])(
+		"keeps sites restricted when Undo follows %s",
+		async (later) => {
+			const allHost = "all.example";
+			const setHost = "set.example";
+			const listHost = "list.example";
+			const signedIn = await setUp(
+				[allHost, setHost, listHost].map((host) => ({ host, kind: "navigation" })),
+			);
+			const { context, workspaceId } = signedIn;
+			try {
+				const all = await blocked(signedIn, "Open the first site.", `https://${allHost}/`);
+				const set = await blocked(signedIn, "Open the second site.", `https://${setHost}/`);
+				const list = await blocked(signedIn, "Open the third site.", `https://${listHost}/`);
+				expect((await answer(signedIn, all, allHost, { kind: "all" })).status).toBe(200);
+				expect((await answer(signedIn, set, setHost, { kind: "set", set: "reading" })).status).toBe(
+					200,
+				);
+
+				if (later === "a later list answer") {
+					expect(
+						(await answer(signedIn, list, listHost, { kind: "list", hosts: [listHost] })).status,
+					).toBe(200);
+				} else {
+					const saved = await context.request.put(at(workspaceId, "/every-site"), {
+						data: { everySite: false },
+					});
+					expect(saved.status()).toBe(200);
+				}
+
+				expect((await undo(signedIn, set, setHost)).status).toBe(200);
+				expect(await sites(signedIn)).toEqual({
+					hosts: later === "a later list answer" ? [listHost] : [],
+					everySite: false,
+				});
+				if (later === "a later list answer") {
+					expect((await undo(signedIn, list, listHost)).status).toBe(200);
+					expect(await sites(signedIn)).toEqual({ hosts: [], everySite: true });
+				}
+			} finally {
+				await stop(context, workspaceId);
+			}
+		},
+	);
+
 	it("updates the card on every open device without a reload, whichever answers", async () => {
 		const user = gitHubUser();
 		const signedIn = await setUp(undefined, { user });
