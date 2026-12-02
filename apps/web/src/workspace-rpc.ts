@@ -123,10 +123,8 @@ export interface SitesAdded {
 	sets: string[];
 	everySite: boolean;
 	/**
-	 * Every site was allowed, and this answer, a set or a list, brought the restriction back
-	 * (ADR-0014): the storage keys of the standing answers that had allowed it, none when the
-	 * owner had. Its Undo allows every site again only while one of those still stands, or
-	 * when the owner had allowed it.
+	 * The earlier grant this set or list answer keeps for Undo (ADR-0014). The keys name the
+	 * All answers that had allowed every site, or the list is empty for an explicit setting.
 	 */
 	restricted?: string[];
 	/** Orders set and list answers even when the sites were already restricted. */

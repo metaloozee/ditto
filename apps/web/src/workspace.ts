@@ -212,11 +212,13 @@ export class PrivateSessionsUnavailable extends Error {
  */
 class SyntheticInstance implements Instance {
 	running = false;
+	holdsPolicy = false;
 	#started = crypto.randomUUID();
 	#refusals: Refusal[] = [];
 	#sites: Sites = { hosts: [], everySite: false };
 	/** Every page a load asked for, in order, which `/loads` answers. */
 	#loads: string[] = [];
+	#releasePolicyAck: (() => void) | undefined;
 	constructor(
 		public report: IsolationReport,
 		public unreachable = 0,
@@ -231,10 +233,16 @@ class SyntheticInstance implements Instance {
 	}
 	async destroy(): Promise<void> {
 		this.running = false;
+		this.#releasePolicyAck?.();
 	}
-	async control(path: string): Promise<Response> {
+	async control(path: string, init?: RequestInit): Promise<Response> {
 		this.#reach();
 		if (path === "/loads") return Response.json(this.#loads);
+		if (path === "/policy-ack") {
+			if (init?.method === "DELETE") this.holdsPolicy = false;
+			if (init?.method === "POST" || init?.method === "DELETE") this.#releasePolicyAck?.();
+			return Response.json(this.#releasePolicyAck !== undefined);
+		}
 		const asked = new URL(path, "http://instance");
 		const page = asked.searchParams.get("url");
 		const reached = page ? new URL(page).hostname : (asked.searchParams.get("host") ?? undefined);
@@ -284,7 +292,14 @@ class SyntheticInstance implements Instance {
 				// An unreadable report stays as it is, as a broken filter's would.
 			}
 		}
-		return new Response(this.report.body, { status: this.report.status });
+		const response = new Response(this.report.body, { status: this.report.status });
+		if (this.holdsPolicy) {
+			await new Promise<void>((resolve) => {
+				this.#releasePolicyAck = resolve;
+			});
+			this.#releasePolicyAck = undefined;
+		}
+		return response;
 	}
 	#reach(): void {
 		if (this.unreachable > 0) {
@@ -673,27 +688,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// Only a host to try goes in; the instance reads its list and never writes it.
 				return await this.#instance.control(`/reach?host=${name}`, { method: "POST" });
 			}
-			if (route === "GET /hosts") return Response.json(await this.#sites());
+			if (route === "GET /hosts") return Response.json(this.#sites());
 			if (route === "PUT /hosts") {
 				const hosts = parseHosts(await request.json().catch(() => null));
 				if (typeof hosts === "string") return Response.json({ error: hosts }, { status: 400 });
-				await this.ctx.storage.put("hosts", hosts);
-				await this.#sendSites();
-				return Response.json(await this.#sites());
+				await this.#saveSites({ hosts });
+				return Response.json(this.#sites());
 			}
 			if (route === "PUT /every-site") {
 				const everySite = parseEverySite(await request.json().catch(() => null));
 				if (typeof everySite === "string") {
 					return Response.json({ error: everySite }, { status: 400 });
 				}
-				const revision = (this.ctx.storage.kv.get<number>("siteChoiceRevision") ?? 0) + 1;
-				await this.ctx.storage.put({
-					everySite,
-					siteChoiceRevision: revision,
-					siteSettingsRevision: revision,
-				});
-				await this.#sendSites();
-				return Response.json(await this.#sites());
+				const revision = this.#siteRevision() + 1;
+				await this.#saveSites({ everySite, siteSettingsRevision: revision }, revision);
+				return Response.json(this.#sites());
 			}
 			if (route === "GET /blocked-sites") {
 				const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
@@ -707,19 +716,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (action === "/read-list") return await this.#readList(task, host, body);
 				return await this.#answer(task, host, body);
 			}
-			if (route === "GET /site-sets") return Response.json(await this.#siteSets());
+			if (route === "GET /site-sets") return Response.json(this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
 			if (setId && (request.method === "PUT" || request.method === "DELETE")) {
-				const chosen = (await this.#chosenSets()).filter((id) => id !== setId);
+				const chosen = this.#chosenSets().filter((id) => id !== setId);
 				if (request.method === "PUT") {
 					if (!SITE_SETS.some(({ id }) => id === setId)) {
 						return Response.json({ error: "No such site set" }, { status: 404 });
 					}
 					chosen.push(setId);
 				}
-				await this.ctx.storage.put("siteSets", chosen);
-				await this.#sendSites();
-				return Response.json(await this.#siteSets());
+				await this.#saveSites({ siteSets: chosen });
+				return Response.json(this.#siteSets());
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/synthetic") {
 				if (this.#container.running) return Response.json({ error: "Running" }, { status: 409 });
@@ -729,20 +737,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					unreachable?: number;
 					ignoresPolicy?: boolean;
 					blocks?: Pick<Refusal, "host" | "kind">[];
+					holdsPolicy?: boolean;
 				};
-				const { isolation, unreachable = 0, ignoresPolicy = false, blocks = [] } = answers;
+				const {
+					isolation,
+					unreachable = 0,
+					ignoresPolicy = false,
+					blocks = [],
+					holdsPolicy = false,
+				} = answers;
 				// Only its answers change, so a running synthetic instance keeps running.
 				if (this.#synthetic) {
 					Object.assign(this.#synthetic, { report: isolation, unreachable, ignoresPolicy, blocks });
 				} else {
 					this.#synthetic = new SyntheticInstance(isolation, unreachable, ignoresPolicy, blocks);
 				}
+				this.#synthetic.holdsPolicy = holdsPolicy;
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/private-session") {
 				// Stands in for #20's cookie restore: does nothing but pass the gate.
 				try {
-					await this.#privateSessionGate();
+					this.#privateSessionGate();
 				} catch (error) {
 					if (!(error instanceof PrivateSessionsUnavailable)) throw error;
 					return Response.json(error.refusal, { status: 409 });
@@ -771,20 +787,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * The approved exact-host list, which starts empty, so a new workspace denies every host, and
 	 * whether the owner allowed every site instead.
 	 */
-	async #sites(): Promise<Sites> {
+	#sites(): Sites {
 		return {
-			hosts: (await this.ctx.storage.get<string[]>("hosts")) ?? [],
-			everySite: (await this.ctx.storage.get<boolean>("everySite")) ?? false,
+			hosts: this.ctx.storage.kv.get<string[]>("hosts") ?? [],
+			everySite: this.ctx.storage.kv.get<boolean>("everySite") ?? false,
 		};
 	}
 
 	/** The IDs of the site sets the owner chose. Only the IDs are kept, so a set's edit reaches them. */
-	async #chosenSets(): Promise<string[]> {
-		return (await this.ctx.storage.get<string[]>("siteSets")) ?? [];
+	#chosenSets(): string[] {
+		return this.ctx.storage.kv.get<string[]>("siteSets") ?? [];
 	}
 
-	async #siteSets() {
-		const chosen = await this.#chosenSets();
+	#siteSets() {
+		const chosen = this.#chosenSets();
 		return { sets: SITE_SETS.map((set) => ({ ...set, chosen: chosen.includes(set.id) })) };
 	}
 
@@ -792,22 +808,34 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * What the computer enforces: the approved list plus the chosen sets' hosts as the server
 	 * defines them now, or every site. Sets don't count toward the list's cap.
 	 */
-	async #enforced(): Promise<Sites> {
-		const { hosts, everySite } = await this.#sites();
-		const chosen = siteSetHosts(await this.#chosenSets());
+	#enforced(): Sites {
+		const { hosts, everySite } = this.#sites();
+		const chosen = siteSetHosts(this.#chosenSets());
 		return { hosts: [...new Set([...hosts, ...chosen])], everySite };
+	}
+
+	#siteRevision(): number {
+		return this.ctx.storage.kv.get<number>("siteChoiceRevision") ?? 0;
+	}
+
+	/** The saved policy and its revision advance together, even if filter delivery is interrupted. */
+	async #saveSites(entries: Record<string, unknown>, revision = this.#siteRevision() + 1) {
+		await this.ctx.storage.put({ ...entries, siteChoiceRevision: revision });
+		await this.#sendSites();
 	}
 
 	/** Reads only the object's own state, so polling it neither starts nor keeps the instance. */
 	async #status(): Promise<ComputerStatus> {
-		const privateSessions = await this.#privateSessions();
+		const privateSessions = this.#privateSessions();
 		if (!this.#instance.running) return { computer: "stopped", privateSessions };
+		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy") ?? null;
+		const isolation = this.ctx.storage.kv.get<IsolationCheck>("isolation") ?? null;
 		const [deadline] = await this.listSchedules("lifetimeEnded");
 		return {
 			computer: "running",
-			policy: (await this.ctx.storage.get<ComputerPolicy>("instancePolicy")) ?? null,
+			policy,
 			deadline: deadline ? new Date(deadline.time * 1000).toISOString() : null,
-			isolation: (await this.ctx.storage.get<IsolationCheck>("isolation")) ?? null,
+			isolation,
 			privateSessions,
 		};
 	}
@@ -818,31 +846,32 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * runs that confirmed this workspace's current sites behind the fence (ADR-0004), at its start
 	 * or after the last change. With every site allowed it still passes (ADR-0014).
 	 */
-	async #privateSessionGate(): Promise<void> {
-		const sessions = await this.#privateSessions();
+	#privateSessionGate(): void {
+		const sessions = this.#privateSessions();
 		if (!sessions.available) throw new PrivateSessionsUnavailable(sessions);
 	}
 
 	/** Whether the gate would pass, and why not. Reads only the object's own state. */
-	async #privateSessions(): Promise<PrivateSessions> {
+	#privateSessions(): PrivateSessions {
 		const refused = (reason: PrivateSessionsRefusal, detail: string): PrivateSessionsRefused => ({
 			available: false,
 			reason,
 			detail,
 		});
 		if (!this.#instance.running) return STOPPED;
-		const isolation = await this.ctx.storage.get<IsolationCheck>("isolation");
-		const policy = await this.ctx.storage.get<ComputerPolicy>("instancePolicy");
+		const isolation = this.ctx.storage.kv.get<IsolationCheck>("isolation");
+		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy");
 		if (this.#starting || !isolation || !policy) {
 			return refused("unchecked", "The computer's isolation is not checked yet for this start.");
 		}
-		if (isolation.problem) return { available: false, ...isolation.problem };
-		if (!sameSites(policy, await this.#enforced())) {
+		const checkedRevision = this.ctx.storage.kv.get<number>("checkedSiteChoiceRevision") ?? 0;
+		if (checkedRevision !== this.#siteRevision() || !sameSites(policy, this.#enforced())) {
 			return refused(
 				"list-changed",
 				"The approved sites changed, and the computer has not confirmed them yet.",
 			);
 		}
+		if (isolation.problem) return { available: false, ...isolation.problem };
 		if (policy.everySite) {
 			return { available: true, reason: "every-site", detail: EVERY_SITE_DETAIL };
 		}
@@ -864,9 +893,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!Number.isFinite(lifetime) || lifetime <= 0) {
 			throw new Error("COMPUTER_LIFETIME_SECONDS must be a positive number");
 		}
-		const policy: ComputerPolicy = { workspaceId, ...(await this.#enforced()) };
+		const revision = this.#siteRevision();
+		const policy: ComputerPolicy = { workspaceId, ...this.#enforced() };
 		this.#starting = (async () => {
-			await this.ctx.storage.delete("isolation");
+			await this.ctx.storage.delete(["isolation", "checkedSiteChoiceRevision"]);
 			await this.ctx.storage.put("instancePolicy", policy);
 			this.deleteSchedules("lifetimeEnded");
 			await this.schedule(new Date(Date.now() + lifetime * 1000), "lifetimeEnded");
@@ -874,8 +904,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				await this.#instance.start(policy);
 				// Idle time counts from when the instance is ready.
 				this.renewActivityTimeout();
-				const isolation = await this.#verify(policy, () => this.#instance.control("/isolation"));
-				await this.ctx.storage.put("isolation", isolation);
+				await this.#checkPolicy(policy, revision, () => this.#instance.control("/isolation"));
 			} catch (error) {
 				await this.#stop();
 				throw error;
@@ -907,38 +936,45 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const sent = this.#sending.then(async () => {
 			// A start in flight took the sites stored before this change.
 			await this.#starting?.catch(() => {});
-			const started = await this.ctx.storage.get<ComputerPolicy>("instancePolicy");
+			const started = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy");
 			if (!this.#instance.running || !started) return;
-			const ended = this.#ended;
+			const revision = this.#siteRevision();
 			const policy: ComputerPolicy = {
 				workspaceId: started.workspaceId,
-				...(await this.#enforced()),
+				...this.#enforced(),
 			};
-			const isolation = await this.#verify(policy, () => this.#instance.policy(policy));
-			if (ended !== this.#ended) return;
-			await this.ctx.storage.put({ instancePolicy: policy, isolation });
+			await this.#checkPolicy(policy, revision, () => this.#instance.policy(policy));
 		});
 		this.#sending = sent.catch(() => {});
 		await sent;
 	}
 
 	/**
-	 * Asks the instance what it enforces, after its start or a new policy. A request that fails
-	 * outright is asked again a few times before the report counts as missing, so one dropped
-	 * connection doesn't refuse private sessions for the instance's whole life. Any answer, even
-	 * an error status, is judged as it is.
+	 * Checks the filter again after a dropped connection, and records the result only for the
+	 * current instance and saved policy. An answer, including an error status, ends the retries.
 	 */
-	async #verify(policy: ComputerPolicy, ask: () => Promise<Response>): Promise<IsolationCheck> {
+	async #checkPolicy(policy: ComputerPolicy, revision: number, ask: () => Promise<Response>) {
+		const ended = this.#ended;
+		const current = () =>
+			this.#instance.running && ended === this.#ended && revision === this.#siteRevision();
+		let report: IsolationReport = null;
 		for (let attempt = 1; attempt <= ISOLATION_ATTEMPTS; attempt++) {
+			if (!current()) return;
 			try {
 				const response = await ask();
-				return checkIsolation(policy, { status: response.status, body: await response.text() });
+				report = { status: response.status, body: await response.text() };
+				break;
 			} catch (error) {
 				console.error(`The isolation report did not arrive (attempt ${attempt})`, error);
 			}
 			if (attempt < ISOLATION_ATTEMPTS) await scheduler.wait(ISOLATION_RETRY_MS);
 		}
-		return checkIsolation(policy, null);
+		if (!current()) return;
+		await this.ctx.storage.put({
+			instancePolicy: policy,
+			isolation: checkIsolation(policy, report),
+			checkedSiteChoiceRevision: revision,
+		});
 	}
 
 	/**
@@ -1045,8 +1081,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const answer = parseAnswer(body);
 		if (typeof answer === "string") return Response.json({ error: answer }, { status: 400 });
 
-		const { hosts, everySite } = await this.#sites();
-		const chosen = await this.#chosenSets();
+		const { hosts, everySite } = this.#sites();
+		const chosen = this.#chosenSets();
 		const asked = askedBy(host, answer);
 		// Choosing a set or a list while every site is allowed brings the restriction back
 		// (ADR-0014); the computer takes it once its fence is verified again (#48).
@@ -1060,15 +1096,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 								: [],
 					)
 				: undefined;
-		const restrictionRevision = restricts
-			? (this.ctx.storage.kv.get<number>("siteChoiceRevision") ?? 0) + 1
-			: undefined;
+		const revision = this.#siteRevision() + 1;
 		const added: SitesAdded = {
 			hosts: asked.hosts.filter((each) => !hosts.includes(each)),
 			sets: asked.sets.filter((each) => !chosen.includes(each)),
 			everySite: asked.everySite && !everySite,
 			...(restricted ? { restricted } : {}),
-			...(restrictionRevision === undefined ? {} : { restrictionRevision }),
+			...(restricts ? { restrictionRevision: revision } : {}),
 		};
 		if (hosts.length + added.hosts.length > MAX_HOSTS) {
 			return Response.json({ error: `At most ${MAX_HOSTS} hosts` }, { status: 400 });
@@ -1081,15 +1115,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		};
 		// One write with no wait before it, so a second answer from another device finds this one.
 		// The outbox entry in it tells the bot, again later if it can't be reached now.
-		await this.ctx.storage.put({
-			hosts: [...hosts, ...added.hosts],
-			siteSets: [...chosen, ...added.sets],
-			everySite: !restricts && (everySite || added.everySite),
-			...(restrictionRevision === undefined ? {} : { siteChoiceRevision: restrictionRevision }),
-			[found.key]: answered,
-			[tellKey(answered)]: answered,
-		});
-		await this.#sendSites();
+		await this.#saveSites(
+			{
+				hosts: [...hosts, ...added.hosts],
+				siteSets: [...chosen, ...added.sets],
+				everySite: !restricts && (everySite || added.everySite),
+				[found.key]: answered,
+				[tellKey(answered)]: answered,
+			},
+			revision,
+		);
 		await this.#tellBot(answered);
 		return Response.json(answered);
 	}
@@ -1144,8 +1179,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					into.everySite = true;
 				},
 			);
-		const { hosts, everySite } = await this.#sites();
-		const chosen = await this.#chosenSets();
+		const { hosts, everySite } = this.#sites();
+		const chosen = this.#chosenSets();
 		const settingsRevision = this.ctx.storage.kv.get<number>("siteSettingsRevision") ?? 0;
 		const { restricted, restrictionRevision = 0 } = added;
 		const restores =
@@ -1168,7 +1203,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const { answer: _, added: __, ...asked } = request;
 		const waiting: BlockedSite = { ...asked, status: "pending" };
-		await this.ctx.storage.put({
+		await this.#saveSites({
 			...changed,
 			hosts: hosts.filter((each) => !removedHosts.includes(each)),
 			siteSets: chosen.filter((each) => !removedSets.includes(each)),
@@ -1176,7 +1211,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			[found.key]: waiting,
 			[tellKey(waiting)]: waiting,
 		});
-		await this.#sendSites();
 		await this.#tellBot(waiting);
 		return Response.json(waiting);
 	}
@@ -1251,6 +1285,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#ended++;
 		this.deleteSchedules("lifetimeEnded");
 		// A pass belongs to one instance, so it never carries over to the next.
-		await this.ctx.storage.delete(["instancePolicy", "isolation"]);
+		await this.ctx.storage.delete(["instancePolicy", "isolation", "checkedSiteChoiceRevision"]);
 	}
 }

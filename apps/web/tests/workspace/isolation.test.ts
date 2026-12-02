@@ -54,6 +54,7 @@ function unfenced(workspace: string, hosts: string[] = []): IsolationReport {
 /**
  * `unreachable`: how many asks for the report fail as a dropped connection would, first.
  * `ignoresPolicy`: the instance's filter answers a new policy without applying it.
+ * `holdsPolicy`: the instance's filter waits before acknowledging each new policy.
  */
 async function synthetic(
 	context: BrowserContext,
@@ -61,9 +62,10 @@ async function synthetic(
 	isolation: IsolationReport,
 	unreachable = 0,
 	ignoresPolicy = false,
+	holdsPolicy = false,
 ) {
 	const response = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
-		data: { isolation, unreachable, ignoresPolicy },
+		data: { isolation, unreachable, ignoresPolicy, holdsPolicy },
 	});
 	expect(response.status(), await response.text()).toBe(204);
 }
@@ -254,6 +256,46 @@ describe("private sessions on the shared computer", () => {
 			);
 			await expect(passGate(context, workspaceId)).resolves.toBe(204);
 		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("stay gated until the filter confirms the latest saved policy, even when it matches the start", async () => {
+		const { context, workspaceId } = await owner();
+		await synthetic(context, workspaceId, fenced(workspaceId), 0, false, true);
+		const ack = at(workspaceId, "/__test/computer/control/policy-ack");
+		const waitForAck = () =>
+			expect.poll(async () => (await context.request.get(ack)).json()).toBe(true);
+		const updates: Promise<void>[] = [];
+		try {
+			await start(context, workspaceId);
+			await expect(passGate(context, workspaceId)).resolves.toBe(204);
+			const first = replaceHosts(context, workspaceId, ["pending.example"]);
+			updates.push(first);
+			await waitForAck();
+			const latest = replaceHosts(context, workspaceId, []);
+			updates.push(latest);
+			await expect
+				.poll(async () => (await context.request.get(at(workspaceId, "/hosts"))).json())
+				.toEqual({ hosts: [], everySite: false });
+
+			const beforeFirstAck = await passGate(context, workspaceId);
+			await context.request.post(ack);
+			await first;
+			await waitForAck();
+			const beforeLatestAck = await status(context, workspaceId);
+			await context.request.post(ack);
+			await latest;
+
+			expect(beforeFirstAck).toBe(409);
+			expect(beforeLatestAck).toMatchObject({
+				policy: { hosts: [] },
+				privateSessions: { available: false, reason: "list-changed" },
+			});
+			await expect(passGate(context, workspaceId)).resolves.toBe(204);
+		} finally {
+			await context.request.delete(ack);
+			await Promise.allSettled(updates);
 			await stop(context, workspaceId);
 		}
 	});
