@@ -36,7 +36,12 @@ const compose = (...args: string[]) =>
 		{ env, maxBuffer: 64 * 1024 * 1024 },
 	);
 
-type Decision = { workspace: string; host: string; decision: "allow" | "deny" };
+type Decision = {
+	workspace: string;
+	host: string;
+	decision: "allow" | "deny";
+	kind?: "navigation" | "subresource";
+};
 
 async function filterLog(): Promise<Decision[]> {
 	const { stdout } = await compose("logs", "--no-log-prefix", "filter");
@@ -96,9 +101,22 @@ describe("desktop egress", () => {
 	});
 
 	it("refuses an unapproved destination", async () => {
-		await expect(tab.goto("https://example.org/")).rejects.toThrow(/ERR_TUNNEL_CONNECTION_FAILED/);
-		expect(await filterLog()).toContainEqual(
-			expect.objectContaining({ workspace, host: "example.org", decision: "deny" }),
+		// The filter holds the tunnel and answers the page load itself with its 403 (#49).
+		await tab.goto("https://example.org/");
+		expect(await tab.evaluate<string>("document.body.innerText")).toContain(
+			`Blocked by the ${workspace} egress filter`,
+		);
+		const log = await filterLog();
+		expect(log).toContainEqual(
+			expect.objectContaining({
+				workspace,
+				host: "example.org",
+				decision: "deny",
+				kind: "navigation",
+			}),
+		);
+		expect(log).not.toContainEqual(
+			expect.objectContaining({ host: "example.org", decision: "allow" }),
 		);
 	}, 60_000);
 
