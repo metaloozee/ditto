@@ -258,6 +258,7 @@ Inter Variable for the interface, JetBrains Mono Variable for code, paths, branc
 - Headings use `text-wrap: balance`; paragraphs use `text-wrap: pretty`.
 - Text inputs render at 16px below the `md` breakpoint so iOS Safari does not zoom, and at 14px above it.
 - Font smoothing is set once on the root (`antialiased`).
+- Hosts and email senders set in mono drop to 12px (`font-mono text-[0.75rem]`) so their x-height matches the Inter around them: inline in a line of text, in the site request card's host chips, and in a set's host list. It's the one size off the scale, and only for these.
 
 ## Layout
 
@@ -298,6 +299,7 @@ Depth comes from surface lightness and hairlines, not shadows.
 - Buttons use 10px (`rounded-lg`), icon buttons too. Badges and switches are pills, and so is the conversation's floating chrome: the bot's name pill, the composer (24px) and its round attach and send buttons.
 - Base radius 10px. Inputs, selects, tabs, and menus use 10px (`rounded-lg`).
 - Card panels use 10px. The card shell uses 16px: the panel radius plus the shell's 6px inset, so the corners stay concentric.
+- Bot faces scale with their slot (40px in the rail, 96px on the stage), so their corners are a share of their size, 30% (`rounded-[30%]`), not a step of the scale; their skeletons match. A monogram stand-in's letter is 45% of its face (`text-[45cqi]` in a size container).
 - Dialogs use 14px (`rounded-xl`).
 - Tooltips and sidebar items use 8px. Checkboxes use 4px.
 - Badges and switches are fully rounded.
