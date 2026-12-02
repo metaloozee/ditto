@@ -7,8 +7,14 @@ import { describe, expect, it } from "vite-plus/test";
 import type { History } from "../../src/bot-rpc.ts";
 import type { KeptConversation } from "../../src/lib/test-stage.ts";
 import type { ModelReply, Said } from "../auth/fake-model.ts";
+import {
+	chatgptConversations,
+	chatgptCredential,
+	chatgptRequests,
+	replyToNextChatGPTTurn,
+} from "./chatgpt.ts";
 import { openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
-import { botPath, connectKey, owner, post, streamedReply } from "./owner.ts";
+import { botPath, chooseDefault, connectKey, owner, post, streamedReply } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
 
 /**
@@ -49,6 +55,21 @@ async function included(signedIn: SignedIn): Promise<Route> {
 		reply: replyToNextWorkersAiTurn,
 		sent: () => workersAiConversations(signedIn.accountId),
 	};
+}
+
+/** The owner's ChatGPT plan on `model`, and the token its requests carry. */
+async function chatgpt(signedIn: SignedIn, model: string) {
+	const credential = await chatgptCredential();
+	const imported = await signedIn.context.request.post("/api/models/chatgpt", {
+		data: { credential },
+	});
+	expect(imported.status()).toBe(204);
+	await chooseDefault(signedIn.context, { connectionId: "chatgpt", model });
+	const route: Route = {
+		reply: replyToNextChatGPTTurn,
+		sent: () => chatgptConversations(credential.access),
+	};
+	return { route, token: credential.access };
 }
 
 async function history(context: BrowserContext, workspaceId: string, botId: string) {
@@ -122,6 +143,25 @@ describe("a turn near the model's context limit", () => {
 		const workspace = await context.request.get(`/api/workspaces/${workspaceId}`);
 		await expect(workspace.json()).resolves.toMatchObject({ running: false });
 		expect(await route.sent()).toHaveLength(6);
+	});
+
+	it("compacts on the ChatGPT plan with requests its plan-usage flow admits", async () => {
+		const signedIn = await owner();
+		const { route, token } = await chatgpt(signedIn, "gpt-5.5");
+		// 265,000 tokens is past what gpt-5.5's 272,000 leave for an answer.
+		await longConversation(signedIn, route, 265_000);
+
+		await route.reply({ deltas: [SUMMARY] });
+		await route.reply({ deltas: ["Next: the April invoices."] });
+		await exchange(signedIn, "What's next?", "Next: the April invoices.");
+
+		const [summarized, asked] = (await chatgptRequests(token)).slice(4);
+		expect(carried(summarized?.said)).toContain(FIRST);
+		expect(carried(asked?.said)).toContain(SUMMARY);
+		expect(carried(asked?.said)).not.toContain(FIRST);
+		for (const request of [summarized, asked]) {
+			expect(request?.roles).not.toContain("system");
+		}
 	});
 
 	it("continues with the exact task ID and link the summary left out", async () => {
