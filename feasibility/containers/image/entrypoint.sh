@@ -62,11 +62,19 @@ if devtools_fence 2>/dev/null; then devtools=gate-only; else devtools=any-local-
 printf '{"workspace": "%s", "isolation": "%s", "devtools": "%s"}\n' "$WORKSPACE_ID" "$isolation" "$devtools" |
 	tee "$state/isolation.json"
 
+# One port per source, so the filter knows where each request came from: 8080 the main Chrome,
+# 8090 a bot's page load, 8100+N Chrome on extra display N (control.py opens at most 8).
+filter_ports() {
+	for port in 8080 8090 8101 8102 8103 8104 8105 8106 8107 8108; do
+		printf ' --mode regular@127.0.0.1:%s' "$port"
+	done
+}
+
 # Each decision goes to stdout, which Cloudflare keeps as the container's log, and to a file the
 # owner's commands read through the Worker.
 setpriv --reuid=mitmproxy --regid=mitmproxy --init-groups \
 	env HOME=/home/mitmproxy WORKSPACE_ID="$WORKSPACE_ID" POLICY_PORT=8083 PYTHONUNBUFFERED=1 \
-	mitmdump --quiet --listen-host 127.0.0.1 --listen-port 8080 -s /filter/egress_filter.py |
+	mitmdump --quiet $(filter_ports) -s /filter/egress_filter.py |
 	tee -a "$state/decisions.jsonl" &
 
 while [ ! -f /ca-public/ca.pem ]; do sleep 0.1; done

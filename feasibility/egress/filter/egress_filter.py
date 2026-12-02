@@ -42,6 +42,21 @@ HOST = re.compile(
     r"^(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\Z"
 )
 MAX_BODY = 1 << 20
+# Where a request came from, by the port it reached the filter on: a bot's page load at
+# LOAD_PORT, Chrome on display N at SCREEN_PORTS + N, and anything else (the main Chrome, on
+# display 0, and every caller that knows one port) at the usual 8080.
+LOAD_PORT = 8090
+SCREEN_PORTS = 8100
+
+
+def source_of(flow: http.HTTPFlow) -> int | str:
+    """`load` for a bot's page load, else the display of the Chrome that asked."""
+    port = (flow.client_conn.sockname or (None, None))[1]
+    if port == LOAD_PORT:
+        return "load"
+    if isinstance(port, int) and port > SCREEN_PORTS:
+        return port - SCREEN_PORTS
+    return 0
 
 
 def approved_hosts() -> set[str]:
@@ -160,21 +175,24 @@ class EgressFilter:
             await asyncio.start_server(self.serve_policy, "0.0.0.0", int(POLICY_PORT))
 
     def allowed(self, flow: http.HTTPFlow, host: str, kind: str | None = None, **fields) -> bool:
-        if not decide(host, kind, **fields):
+        screen = source_of(flow)
+        if not decide(host, kind, screen=screen, **fields):
             if kind:
-                self.block(host.lower(), kind)
+                self.block(host.lower(), kind, screen)
             return False
         self.reached.setdefault(flow.client_conn.id, set()).add(host.lower())
         return True
 
-    def block(self, host: str, kind: str) -> None:
-        """Records a refusal for the Workspace object; a repeat only renumbers the host's record."""
+    def block(self, host: str, kind: str, screen: int | str) -> None:
+        """Records a refusal for the Workspace object, with where it came from; a repeat from the
+        same source only renumbers the host's record."""
         self.seq += 1
-        self.blocked.pop((host, kind), None)
-        self.blocked[(host, kind)] = {
+        self.blocked.pop((host, kind, screen), None)
+        self.blocked[(host, kind, screen)] = {
             "seq": self.seq,
             "host": host,
             "kind": kind,
+            "screen": screen,
             "at": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         }
         if len(self.blocked) > MAX_BLOCKED:

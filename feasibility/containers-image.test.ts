@@ -22,29 +22,48 @@ const workspace = "ws-cloud-trial";
 const docker = (...args: string[]) =>
 	run("docker", args, { maxBuffer: 64 * 1024 * 1024 }).then(({ stdout }) => stdout.trim());
 
+/**
+ * The ports above 1024 on the Fetch standard's bad-port list, which Node's fetch refuses before
+ * it connects. Docker may publish a container port on any of them.
+ */
+const BAD_PORTS = new Set([
+	1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
+	6679, 6697, 10080,
+]);
+
 /** Starts the image with ports on loopback only and returns its control and DevTools URLs. */
 async function start(name: string, ...flags: string[]) {
-	await docker("rm", "-f", name).catch(() => {});
-	await docker(
-		"run",
-		"-d",
-		"--name",
-		name,
-		"-e",
-		`WORKSPACE_ID=${workspace}`,
-		"-p",
-		"127.0.0.1::8081",
-		"-p",
-		"127.0.0.1::9223",
-		"-p",
-		"127.0.0.1::8082",
-		"-p",
-		"127.0.0.1::8083",
-		...flags,
-		image,
-	);
-	const port = async (inner: number) =>
-		(await docker("port", name, String(inner))).split("\n")[0]?.split(":").at(-1);
+	const inner = [8081, 9223, 8082, 8083];
+	let ports = new Map<number, string>();
+	// Docker picks each host port; one fetch would refuse means starting again on others.
+	for (let attempt = 0; ; attempt++) {
+		await docker("rm", "-f", name).catch(() => {});
+		await docker(
+			"run",
+			"-d",
+			"--name",
+			name,
+			"-e",
+			`WORKSPACE_ID=${workspace}`,
+			...inner.flatMap((port) => ["-p", `127.0.0.1::${port}`]),
+			...flags,
+			image,
+		);
+		ports = new Map(
+			await Promise.all(
+				inner.map(
+					async (port) =>
+						[
+							port,
+							(await docker("port", name, String(port))).split("\n")[0]?.split(":").at(-1) ?? "",
+						] as const,
+				),
+			),
+		);
+		if (![...ports.values()].some((port) => BAD_PORTS.has(Number(port)))) break;
+		if (attempt === 4) throw new Error(`${name} kept getting ports fetch refuses`);
+	}
+	const port = async (inner: number) => ports.get(inner);
 	const control = `http://127.0.0.1:${await port(8081)}`;
 	const deadline = Date.now() + 60_000;
 	while (
@@ -69,7 +88,13 @@ const push = (policy: string, body: unknown) =>
 
 type Blocked = {
 	started: string;
-	blocked: { seq: number; host: string; kind: "navigation" | "subresource"; at: string }[];
+	blocked: {
+		seq: number;
+		host: string;
+		kind: "navigation" | "subresource";
+		at: string;
+		screen: number | "load";
+	}[];
 };
 /** The filter's refused hosts on its policy port, as the Workspace object reads them. */
 const blocked = async (policy: string, query = "after=0") =>
@@ -84,7 +109,13 @@ type Sample = {
 };
 const json = async (url: string, init?: RequestInit) => (await fetch(url, init)).json();
 
-type Decision = { workspace: string; host: string; decision: "allow" | "deny"; method?: string };
+type Decision = {
+	workspace: string;
+	host: string;
+	decision: "allow" | "deny";
+	method?: string;
+	path?: string;
+};
 const decisions = async (control: string) =>
 	(await (await fetch(`${control}/decisions`)).text())
 		.split("\n")
@@ -138,6 +169,62 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 		expect(await decisions(control)).toContainEqual(
 			expect.objectContaining({ workspace, host: "example.org", decision: "deny" }),
 		);
+	}, 60_000);
+
+	it("loads the whole page a bot asks for, path and query included, logging only its path (#49)", async () => {
+		const page = "https://example.com/some/page?code=secret";
+		const reached = await fetch(`${control}/reach?url=${encodeURIComponent(page)}`, {
+			method: "POST",
+		});
+		expect(await reached.json()).toMatchObject({ host: "example.com", decision: "allow" });
+		const logged = (await decisions(control)).filter(
+			(each) => each.host === "example.com" && each.method === "GET",
+		);
+		expect(logged.at(-1)).toMatchObject({ path: "/some/page" });
+		expect(JSON.stringify(logged)).not.toContain("secret");
+
+		// Only a page on an exact host goes: no other scheme, no credentials, no port.
+		for (const refused of [
+			"http://example.com/",
+			"https://user:pass@example.com/",
+			"https://example.com:8443/",
+			"https://*.example.com/",
+		]) {
+			const answer = await fetch(`${control}/reach?url=${encodeURIComponent(refused)}`, {
+				method: "POST",
+			});
+			expect(answer.status, refused).toBe(400);
+		}
+	}, 60_000);
+
+	it("says where each refusal came from: a bot's page load, or Chrome on its screen (#49)", async () => {
+		const before = await blocked(policy);
+		const after = `started=${before.started}&after=${Math.max(0, ...before.blocked.map((each) => each.seq))}`;
+
+		const asked = await fetch(
+			`${control}/reach?url=${encodeURIComponent("https://example.org/inbox")}`,
+			{
+				method: "POST",
+			},
+		);
+		expect(await asked.json()).toMatchObject({ decision: "deny" });
+		await tab.goto("https://example.net/");
+		// The same host refused from both is two records, one per source.
+		await fetch(`${control}/reach?url=${encodeURIComponent("https://example.net/")}`, {
+			method: "POST",
+		});
+
+		const navigations = (await blocked(policy, after)).blocked.filter(
+			(each) => each.kind === "navigation",
+		);
+		expect(navigations.map(({ host, screen }) => ({ host, screen }))).toEqual(
+			expect.arrayContaining([
+				{ host: "example.org", screen: "load" },
+				{ host: "example.net", screen: 0 },
+				{ host: "example.net", screen: "load" },
+			]),
+		);
+		expect(navigations).toHaveLength(3);
 	}, 60_000);
 
 	it("reports refused page loads and a page's refused requests on its policy port, each with its kind (#49)", async () => {
@@ -218,9 +305,11 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 		expect(last?.oomKills).toBe(0);
 	}, 30_000);
 
-	it("opens another screen with its own Chrome on its own display", async () => {
+	it("opens another screen with its own Chrome on its own display, whose refusals name it", async () => {
+		const before = await blocked(policy);
+		const after = `started=${before.started}&after=${Math.max(0, ...before.blocked.map((each) => each.seq))}`;
 		const opened = await fetch(
-			`${control}/screens?url=${encodeURIComponent("https://example.com/")}`,
+			`${control}/screens?url=${encodeURIComponent("https://www.example.net/")}`,
 			{
 				method: "POST",
 			},
@@ -231,6 +320,11 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 		expect(await json(`${control}/screens`)).toEqual([
 			expect.objectContaining({ display: 1, alive: true }),
 		]);
+		await expect
+			.poll(async () => (await blocked(policy, after)).blocked)
+			.toContainEqual(
+				expect.objectContaining({ host: "www.example.net", kind: "navigation", screen: 1 }),
+			);
 	}, 30_000);
 
 	it("says when any local process can reach Chrome's DevTools port", async () => {
