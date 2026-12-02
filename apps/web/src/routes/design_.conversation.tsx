@@ -19,16 +19,20 @@ import {
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { IdleBotsSection } from "#/components/idle-bots.tsx";
-import { MemoryReceipt, ShareCard, type ShareState } from "#/components/memory-share.tsx";
+import {
+	MemoryReceipt,
+	ProfileCaption,
+	ShareCard,
+	type ShareState,
+} from "#/components/memory-share.tsx";
 import {
 	BotSettings,
 	InterruptionCard,
 	ModelAccessSection,
 	QueuedBubble,
 } from "#/components/model-access.tsx";
-import { Button } from "#/components/ui/button.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
-import { type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
+import { MonogramFace, type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
 import type { MemoryChange, RememberedFact } from "#/lib/memory.ts";
 import type { ModelAccess, Pair } from "#/lib/model-access.ts";
 import type { Workspace } from "#/lib/workspace.ts";
@@ -743,21 +747,6 @@ const TEAM_FACTS: readonly RememberedFact[] = [
 	},
 ];
 
-/**
- * A specialist's face until specialist faces are designed: its initial on a raised tile. A
- * stand-in only, so the shared-profile flow has a Writer and a Researcher to happen between.
- */
-function MonogramFace({ letter }: { letter: string }) {
-	return (
-		<span
-			aria-hidden
-			className="grid aspect-square place-items-center rounded-[30%] bg-linear-to-b from-muted to-card font-semibold text-muted-foreground ring-1 ring-foreground/10 [container-type:inline-size] *:text-[45cqi]"
-		>
-			<span>{letter}</span>
-		</span>
-	);
-}
-
 const TEAM: readonly TeamBot[] = [
 	{ id: "writer", name: "Writer", role: "Drafts and edits", face: <MonogramFace letter="W" /> },
 	{
@@ -878,12 +867,7 @@ function SharePrototype({ state }: { state: State }) {
 			}}
 		>
 			<ConversationBubble>
-				<span className="flex flex-wrap items-center gap-x-1.5 ps-1 text-caption text-muted-foreground">
-					Kept under 150 words, from your shared profile
-					<Button variant="link" size="xs" className="h-auto px-0" onClick={viewProfile}>
-						View
-					</Button>
-				</span>
+				<ProfileCaption how="Kept under 150 words" onView={viewProfile} />
 			</ConversationBubble>
 		</ExchangeItem>
 	);

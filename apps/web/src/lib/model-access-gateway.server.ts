@@ -1,7 +1,10 @@
 import { redirect } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
 
-import type { ConnectRefusal, CredentialsRpc } from "../credentials-rpc.ts";
+import type { ConnectRefusal, CredentialsRpc, IdleBots, IdleBotsView } from "../credentials-rpc.ts";
+import { workspaceBot } from "../db/workspace-schema.ts";
 import { auth } from "./auth.server.ts";
 import { withCookies } from "./workspace-gateway.server.ts";
 
@@ -23,10 +26,33 @@ async function body(request: Request): Promise<Record<string, unknown> | null> {
 	return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
 }
 
+/** The idle-bots setting as the owner reads it: the latest tidy-up names its bot. */
+export async function idleBotsView({ on, last }: IdleBots): Promise<IdleBotsView> {
+	if (!last) return { on };
+	const [named] = await drizzle(env.DB)
+		.select({ name: workspaceBot.name })
+		.from(workspaceBot)
+		.where(eq(workspaceBot.botId, last.botId))
+		.limit(1);
+	const { botId: _, ...tidy } = last;
+	return { on, last: { bot: named?.name ?? "A bot", ...tidy } };
+}
+
 async function route(request: Request, accountId: string, rest: string): Promise<Response> {
 	const { method } = request;
 	const credentials = env.CREDENTIALS.getByName(accountId);
 	if (rest === "/" && method === "GET") return Response.json(await credentials.view());
+	if (rest === "/idle" && method === "GET") {
+		return Response.json(await idleBotsView(await credentials.idleBots()), {
+			headers: { "cache-control": "no-store" },
+		});
+	}
+	if (rest === "/idle" && method === "PUT") {
+		const sent = await body(request);
+		if (typeof sent?.on !== "boolean") return badRequest();
+		await credentials.letIdleBotsTidy(sent.on);
+		return new Response(null, { status: 204 });
+	}
 	if (rest === "/opencode" && method === "POST") {
 		const sent = await body(request);
 		const key = typeof sent?.key === "string" ? sent.key.trim() : "";

@@ -53,7 +53,7 @@ const OPENCODE_APIS: Record<string, OpenCodeApi> = {
 
 /**
  * A request OpenCode received: the endpoint, the key and model it named, what it asked, the
- * last thing the user said in it, and the whole conversation it carried.
+ * last thing the user said in it, the whole conversation it carried and the tools it offered.
  */
 export type OpenCodeRequest = {
 	api: OpenCodeApi;
@@ -61,7 +61,16 @@ export type OpenCodeRequest = {
 	model: unknown;
 	asked: string | null;
 	said: Said[];
+	tools: string[];
 };
+
+/** The names of the tools a request offered, from Responses or chat tool declarations. */
+const toolNames = (tools: unknown) =>
+	Array.isArray(tools)
+		? (tools as { name?: unknown; function?: { name?: unknown } }[]).map((tool) =>
+				String(tool.name ?? tool.function?.name),
+			)
+		: [];
 
 /**
  * What OpenCode answers a request with instead of serving it: once, for the next
@@ -313,15 +322,23 @@ export async function startFakeUpstream() {
 		const api = OPENCODE_APIS[url.pathname];
 		if (req.method === "POST" && api) {
 			const key = req.headers.authorization?.replace(/^Bearer /i, "") ?? null;
-			const { model, stream, input, messages } = JSON.parse(await body(req)) as {
+			const { model, stream, input, messages, tools } = JSON.parse(await body(req)) as {
 				model?: unknown;
 				stream?: unknown;
 				input?: unknown;
 				messages?: unknown;
+				tools?: unknown;
 			};
 			const chat = api === "chat-completions";
 			const sent = chat ? messages : input;
-			openCodeRequests.push({ api, key, model, asked: askedText(sent), said: saidIn(sent) });
+			openCodeRequests.push({
+				api,
+				key,
+				model,
+				asked: askedText(sent),
+				said: saidIn(sent),
+				tools: toolNames(tools),
+			});
 			// A queued fault first, then the key's own; a key OpenCode never issued is refused.
 			const fault =
 				openCodeFaults.shift() ??

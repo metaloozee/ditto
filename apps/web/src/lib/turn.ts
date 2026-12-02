@@ -1,6 +1,6 @@
 import * as z from "zod/mini";
 
-import type { History, Queued, Turn, TurnEvent } from "#/bot-rpc.ts";
+import type { Found, History, Queued, Turn, TurnEvent } from "#/bot-rpc.ts";
 
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
 import type { Pair } from "./model-access.ts";
@@ -36,11 +36,28 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	),
 	startedAt: z.string(),
 	endedAt: z.optional(z.string()),
+	shared: z.optional(
+		z.object({ factId: z.string(), text: z.string(), returned: z.optional(z.string()) }),
+	),
+	followed: z.optional(z.array(z.object({ text: z.string(), how: z.string() }))),
 });
 
 const historySchema: z.ZodMiniType<History> = z.object({
 	turns: z.array(turnSchema),
 	earlier: z.nullable(z.number()),
+});
+
+const foundSchema: z.ZodMiniType<Found> = z.object({
+	messages: z.array(
+		z.object({
+			id: z.string(),
+			turnId: z.string(),
+			speaker: z.enum(["owner", "bot"]),
+			text: z.string(),
+			at: z.string(),
+			position: z.number(),
+		}),
+	),
 });
 
 /**
@@ -114,18 +131,40 @@ export async function resumeTurn(
 }
 
 /**
- * The page of the bot's conversation before position `before`, or its newest page. Null when
- * unreachable, or when the answer isn't one.
+ * The page of the bot's conversation before position `before`, or its newest page, reaching
+ * back at least to position `reach`. Null when unreachable, or when the answer isn't one.
  */
 export async function historyTurns(
 	workspaceId: string,
 	botId: string,
 	before?: number,
+	reach?: number,
 ): Promise<History | null> {
-	const query = before === undefined ? "" : `?before=${before}`;
+	const params = new URLSearchParams();
+	if (before !== undefined) params.set("before", String(before));
+	if (reach !== undefined) params.set("reach", String(reach));
+	const query = params.size ? `?${params}` : "";
 	const response = await fetch(`${botPath(workspaceId, botId)}/history${query}`, {
 		cache: "no-store",
 	}).catch(() => null);
 	if (!response?.ok) return null;
 	return historySchema.safeParse(await response.json().catch(() => null)).data ?? null;
+}
+
+/**
+ * The messages of the bot's conversation that hold `query`, newest first. Null when
+ * unreachable, or when the answer isn't one; aborting `signal` gives up on it.
+ */
+export async function searchHistory(
+	workspaceId: string,
+	botId: string,
+	query: string,
+	signal?: AbortSignal,
+): Promise<Found | null> {
+	const response = await fetch(
+		`${botPath(workspaceId, botId)}/search?q=${encodeURIComponent(query)}`,
+		{ cache: "no-store", signal },
+	).catch(() => null);
+	if (!response?.ok) return null;
+	return foundSchema.safeParse(await response.json().catch(() => null)).data ?? null;
 }

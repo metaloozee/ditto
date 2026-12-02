@@ -198,11 +198,14 @@ async function bindings(admitted: Admitted) {
 }
 
 const PROFILE_FACT = /^\/profile\/([a-z0-9-]+)(\/restore)?$/;
+const UNSHARE = /^\/profile\/([a-z0-9-]+)\/unshare$/;
 
 /**
  * Answers the owner's side of the shared profile, as a bot's own memory is answered: the profile
- * (`GET /profile`), a fact's change under `/profile/<factId>`, and `POST /profile/undo`. Nothing
- * here adds to it: only a bot passing on the owner's own words does. Leaves other paths alone.
+ * (`GET /profile`), a fact's change under `/profile/<factId>`, and `POST /profile/undo`, plus
+ * Undo on a share, which gives a fact back to the bot that passed it on
+ * (`POST /profile/<factId>/unshare`). Nothing here adds to it: only a bot passing on the owner's
+ * own words does. Leaves other paths alone.
  */
 async function profileRoute(
 	request: Request,
@@ -222,6 +225,15 @@ async function profileRoute(
 		return facts
 			? Response.json({ facts })
 			: Response.json({ error: "That change can no longer be undone" }, { status: 409 });
+	}
+	const unsharing = UNSHARE.exec(rest);
+	if (unsharing && method === "POST") {
+		const unshared: { facts: Fact[]; returned: string } | { refused: string } | null =
+			await admitted.workspace.unshare(unsharing[1] ?? "");
+		if (!unshared) return Response.json({ error: "No such shared fact" }, { status: 404 });
+		return "refused" in unshared
+			? Response.json({ error: unshared.refused }, { status: 409 })
+			: Response.json(unshared);
 	}
 	const fact = PROFILE_FACT.exec(rest);
 	if (!fact) return undefined;

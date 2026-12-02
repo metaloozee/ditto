@@ -37,6 +37,29 @@ export interface Turn {
 	siteRequests?: TurnSiteRequest[];
 	startedAt: string;
 	endedAt?: string;
+	/** The preference this turn passed to Ditto for the shared profile, as the owner asked in it. */
+	shared?: TurnShare;
+	/**
+	 * The shared preferences the reply followed, each in its profile wording: the model said so
+	 * through a tool during the turn, naming one the turn was given.
+	 */
+	followed?: Followed[];
+}
+
+/**
+ * A preference turn passed on: `text` as it went, kept as fact `factId` of the shared profile.
+ * `returned` is the bot's own fact it went back to once the owner undid the share.
+ */
+export interface TurnShare {
+	factId: string;
+	text: string;
+	returned?: string;
+}
+
+/** A shared preference a reply followed, and what the reply did about it, in a few words. */
+export interface Followed {
+	text: string;
+	how: string;
 }
 
 /** An owner's message waiting behind an interrupted turn. Its turn takes the same ID. */
@@ -70,6 +93,17 @@ export interface LoggedMessage {
 	speaker: "owner" | "bot";
 	text: string;
 	at: string;
+}
+
+/** A message a search of the log found, with where its exchange starts. */
+export interface FoundMessage extends LoggedMessage {
+	/** The log position of the owner's message that opens its exchange. */
+	position: number;
+}
+
+/** What a search of the bot's conversation found, newest first. */
+export interface Found {
+	messages: FoundMessage[];
 }
 
 /** One message of the conversation as the model sees it, as its text. */
@@ -120,8 +154,8 @@ export type MemoryMatch = { source: FactSource; unverified: boolean } & (
 /** One version of a fact: who made it and how, and when. */
 export interface FactVersion {
 	text: string;
-	/** `saved` by the bot; `edited` or `restored` by the owner. */
-	how: "saved" | "edited" | "restored";
+	/** `saved` by the bot; `edited` or `restored` by the owner; `tidied` by an idle tidy-up. */
+	how: "saved" | "edited" | "restored" | "tidied";
 	at: string;
 }
 
@@ -218,8 +252,13 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	resumeOn(accountId: string, turnId: string, pair: Pair): Promise<ResumeAnswer>;
 	/** The turns named by `ids`, the unfinished turn and the queue. */
 	pending(ids: string[]): Promise<Pending>;
-	/** The page of the conversation before position `before`, or its newest page. */
-	history(before: number | null): Promise<History>;
+	/**
+	 * The page of the conversation before position `before`, or its newest page. With `reach`,
+	 * the page goes back at least to position `reach`, such as a search match's.
+	 */
+	history(before: number | null, reach?: number): Promise<History>;
+	/** The messages of the bot's own conversation, as first written, that hold `query`. */
+	search(query: string): Promise<Found>;
 	/** Stops the running turn and aborts its upstream request. False when none runs. */
 	stop(): boolean;
 	/** The pair this bot uses in place of the account default, or null when it inherits it. */
@@ -253,6 +292,20 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * is allowed by it: the owner confirms the sites first. Answers why it couldn't.
 	 */
 	readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }>;
+	/**
+	 * The owner's Share again: passes fact `id`, the owner's own, to Ditto for the shared profile,
+	 * on the card of turn `turnId` that shared it before. Null when the bot has no such fact in
+	 * use, or no such turn.
+	 */
+	shareFact(id: string, turnId: string): Promise<{ shared: string } | { refused: string } | null>;
+	/**
+	 * Keeps `fact` again as the bot's own, once the owner undid its share from turn `turnId`, and
+	 * marks that turn's card. Only the workspace calls it, as it takes the fact out of the profile.
+	 */
+	takeBack(
+		fact: { text: string; source: FactSource },
+		turnId: string,
+	): Promise<{ kept: string } | { refused: string }>;
 }
 
 /** What the owner does to one fact. */

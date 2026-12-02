@@ -30,6 +30,27 @@ export function MemoryReceipt({ name, onView }: { name: string; onView: () => vo
 	);
 }
 
+/**
+ * Under a reply that followed a shared preference: what the reply did about it, that it came
+ * from the shared profile, and a way to see it there. One quiet caption line, like the receipt.
+ */
+export function ProfileCaption({ how, onView }: { how: string; onView: () => void }) {
+	return (
+		<p className="ps-1 text-caption text-pretty wrap-break-word text-muted-foreground">
+			<HugeiconsIcon icon={UserGroupIcon} className="me-1.5 inline size-3.5 align-[-0.15em]" />
+			{how}, from your shared profile{" "}
+			<Button
+				variant="link"
+				size="xs"
+				className="ms-0.5 h-auto px-0 align-baseline"
+				onClick={onView}
+			>
+				View
+			</Button>
+		</p>
+	);
+}
+
 export type ShareState = "pending" | "shared" | "undone";
 
 /**

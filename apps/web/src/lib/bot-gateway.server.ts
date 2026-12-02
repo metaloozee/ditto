@@ -15,13 +15,14 @@ import type { Admitted } from "./workspace-gateway.server.ts";
 const BOT = /^\/bots\/([a-z0-9-]+)(\/.*)$/;
 const RESUME = /^\/turns\/([a-z0-9-]+)\/resume$/;
 const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
+const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
 
 /** The most an owner's message may hold, so one request can't fill the turn record. */
 const MESSAGE_LIMIT = 32_000;
 /** The most of a page's own name for a message the bot repeats back to open pages. */
 const KEY_LIMIT = 64;
 
-/** The longest search of a bot's memory: a reference or a phrase, not a message. */
+/** The longest search of a conversation or a bot's memory: a reference or a phrase, not a message. */
 const QUERY_LIMIT = 500;
 
 const REFUSED = {
@@ -92,10 +93,11 @@ export async function memberBot(admitted: Admitted, botId: string) {
  * on `/socket`), a turn (`POST /turns`, an SSE stream)
  * or a queued message (202), what still waits (`GET /turns`), the site requests its turns
  * raised (`GET /site-requests`), a page of the conversation
- * (`GET /history`), Resume on a new pair
+ * (`GET /history`), a search of its messages (`GET /search?q=`), Resume on a new pair
  * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`), the bot's own pair (`GET` and
  * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`,
- * `POST /memory/undo`, and a search of its facts and files, `GET /memory/search?q=`). Reaches the
+ * `POST /memory/undo`, a search of its facts and files, `GET /memory/search?q=`, and the owner's
+ * Share again on a turn's card, `POST /memory/<factId>/share`). Reaches the
  * bot only once the workspace's membership names it, and gives it
  * the account from the session. Leaves other paths alone.
  */
@@ -157,14 +159,29 @@ export async function botRoute(
 		return Response.json({ requests }, { headers: { "cache-control": "no-store" } });
 	}
 	if (path === "/history" && method === "GET") {
-		// `?before=<position>`: the page before it; without one, the newest page.
-		const before = new URL(request.url).searchParams.get("before");
-		const position = before === null ? null : Number(before);
-		if (position !== null && !Number.isSafeInteger(position)) {
+		// `?before=<position>`: the page before it; without one, the newest page. `&reach=<position>`:
+		// back to that position at least.
+		const params = new URL(request.url).searchParams;
+		const [position = null, reach = null] = ["before", "reach"].map((name) => {
+			const sent = params.get(name);
+			return sent === null ? null : Number(sent);
+		});
+		if ([position, reach].some((each) => each !== null && !Number.isSafeInteger(each))) {
 			return Response.json({ error: "Malformed request" }, { status: 400 });
 		}
-		const history: Awaited<ReturnType<BotRpc["history"]>> = await bot.history(position);
+		const history: Awaited<ReturnType<BotRpc["history"]>> = await bot.history(
+			position,
+			reach ?? undefined,
+		);
 		return Response.json(history, { headers: { "cache-control": "no-store" } });
+	}
+	if (path === "/search" && method === "GET") {
+		const query = new URL(request.url).searchParams.get("q")?.trim() ?? "";
+		if (!query || query.length > QUERY_LIMIT) {
+			return Response.json({ error: "Malformed request" }, { status: 400 });
+		}
+		const found: Awaited<ReturnType<BotRpc["search"]>> = await bot.search(query);
+		return Response.json(found, { headers: { "cache-control": "no-store" } });
 	}
 	const resuming = RESUME.exec(path ?? "");
 	if (resuming && method === "POST") {
@@ -226,6 +243,21 @@ export async function botRoute(
 		const matches: MemoryMatch[] = await bot.searchMemory(query);
 		return Response.json({ matches }, { headers: { "cache-control": "no-store" } });
 	}
+	const sharing = SHARE.exec(path ?? "");
+	if (sharing && method === "POST") {
+		const sent: unknown = await request.json().catch(() => null);
+		const turnId =
+			typeof sent === "object" && sent !== null && "turnId" in sent ? sent.turnId : null;
+		if (typeof turnId !== "string" || !turnId) return malformed();
+		const shared: Awaited<ReturnType<BotRpc["shareFact"]>> = await bot.shareFact(
+			sharing[1] ?? "",
+			turnId,
+		);
+		if (!shared) return Response.json({ error: "No such fact or turn" }, { status: 404 });
+		return "refused" in shared
+			? Response.json({ error: shared.refused }, { status: 409 })
+			: Response.json(shared);
+	}
 	const fact = FACT.exec(path ?? "");
 	if (fact) {
 		const edit = await factEdit(request, method, fact[2]);
@@ -270,6 +302,14 @@ export async function botRoute(
 		}
 		const kept: boolean = await bot.keepMemoryFile(file.name, file.text, source);
 		return kept ? new Response(null, { status: 204 }) : malformed();
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/idle" && method === "GET") {
+		const due: number | null = await bot.idleDue();
+		return Response.json({ due });
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/idle" && method === "POST") {
+		const made: boolean = await bot.makeIdleDue();
+		return new Response(null, { status: made ? 204 : 409 });
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/evict" && method === "POST") {
 		// The abort rejects the call that caused it.

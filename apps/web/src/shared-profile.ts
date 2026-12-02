@@ -6,7 +6,7 @@
 import { defineTool, type PromptSection, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 
-import type { Fact, FactShare, FactSource } from "./bot-rpc.ts";
+import type { Fact, FactShare, FactSource, Followed } from "./bot-rpc.ts";
 import { CoreMemory } from "./core-memory.ts";
 
 type ShareRow = { fact_id: string; by_id: string; by_name: string; turn_id: string; at: string };
@@ -66,10 +66,60 @@ export class SharedProfile {
 		}
 		return kept;
 	}
+
+	/** Takes fact `id` out of the profile, with who passed it on, as when the owner undoes a share. */
+	remove(id: string): void {
+		this.memory.remove(id);
+		this.#sql.exec("DELETE FROM ditto_fact_shares WHERE fact_id = ?", id);
+	}
 }
 
 /** `text` as two wordings of one fact compare: case and spacing aside. */
 const plain = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** The longest note on what a reply did about a shared preference, in characters. */
+const HOW_LENGTH = 80;
+
+/**
+ * The model's way to say its reply followed one of the shared preferences, during the owner's
+ * turn: it names the preference by its words and says in a few words what it did. Only one the
+ * turn was given counts, as `preferences()` read it for this turn; `note` keeps it on the turn
+ * in the profile's own wording, and the owner sees a caption under the reply. Nothing the model
+ * writes in its reply counts.
+ */
+export function followedTool(
+	preferences: () => Promise<string[]>,
+	note: (followed: Followed) => Promise<boolean>,
+): ToolRegistration {
+	const refused = (text: string) => ({ output: [{ type: "text" as const, text }], isError: true });
+	return defineTool({
+		name: "used_shared_preference",
+		description:
+			"Tells the owner that your reply follows one of the preferences in the shared profile you were given, so they see it under your reply. Call it only for a preference listed in the shared profile, naming it by its exact words, and only when your reply really follows it. In `how`, say in a few words what you did, starting with a verb in the past tense, for example: Kept under 150 words.",
+		parameters: obj({ text: str(), how: str() }),
+		execute: async (args) => {
+			const given = (await preferences()).find((text) => plain(text) === plain(args.text));
+			if (!given) {
+				return refused(
+					"That is not in the shared profile you were given, so nothing was noted. Name a preference by its exact words.",
+				);
+			}
+			const how = args.how
+				.trim()
+				.replace(/\s+/g, " ")
+				.replace(/[.,;:]+$/, "");
+			if (!how || how.length > HOW_LENGTH) {
+				return refused(`Say what you did in at most ${HOW_LENGTH} characters.`);
+			}
+			if (!(await note({ text: given, how }))) {
+				return refused("Nothing can be noted outside the owner's turn.");
+			}
+			return {
+				output: [{ type: "text", text: "Noted. The owner sees it under your reply." }],
+			};
+		},
+	});
+}
 
 const NOT_REMEMBERED =
 	"Only something you remember from the owner's own words can be shared, and only when the owner asks for it to apply to every bot. Remember it first if the owner said it just now.";

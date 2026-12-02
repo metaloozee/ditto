@@ -55,6 +55,10 @@ export interface BotTestRpc {
 	 * took in from `source`, as that would. False when the file can't be kept.
 	 */
 	keepMemoryFile(name: string, text: string, source: Untrusted): boolean;
+	/** Test stage only: when the bot's idle tidy-up is due, in epoch milliseconds, or null. */
+	idleDue(): number | null;
+	/** Test stage only: makes the idle tidy-up due now, as if the hour had passed. False: none waits. */
+	makeIdleDue(): Promise<boolean>;
 }
 
 /**

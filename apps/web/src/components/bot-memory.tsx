@@ -51,6 +51,8 @@ export interface MemoryProps {
 	editing?: string;
 	/** Opens this fact's versions, to show that state. */
 	versions?: string;
+	/** The fact the sheet opens at, such as one a card's View names: scrolled to and ringed. */
+	at?: string;
 }
 
 const currentText = (fact: RememberedFact) => fact.versions.at(-1)?.text ?? "";
@@ -150,8 +152,12 @@ function Caption({
 				</>
 			) : latest && latest.how !== "saved" ? (
 				<>
-					{latest.how === "edited" ? "Edited by you" : "Restored by you"} ·{" "}
-					{midSentence(latest.when)}
+					{latest.how === "edited"
+						? "Edited by you"
+						: latest.how === "restored"
+							? "Restored by you"
+							: `Tidied by ${name} while idle`}{" "}
+					· {midSentence(latest.when)}
 				</>
 			) : (
 				<>
@@ -192,7 +198,9 @@ function Versions({
 										? "Saved"
 										: version.how === "edited"
 											? "Edited"
-											: "Restored"}{" "}
+											: version.how === "restored"
+												? "Restored"
+												: "Tidied"}{" "}
 								· {version.when}
 								{!current && (
 									<Button
@@ -328,6 +336,7 @@ function FactRow({
 	onShowSource,
 	defaultEditing = false,
 	defaultVersions = false,
+	ringed = false,
 }: {
 	fact: RememberedFact;
 	memory: BotMemory;
@@ -336,9 +345,19 @@ function FactRow({
 	onShowSource: (exchange: string) => void;
 	defaultEditing?: boolean;
 	defaultVersions?: boolean;
+	/** The sheet opened at this fact: it scrolls into view and rings for a moment, as a jump does. */
+	ringed?: boolean;
 }) {
 	const [editing, setEditing] = React.useState(defaultEditing);
 	const [versions, setVersions] = React.useState(defaultVersions);
+	const row = React.useRef<HTMLLIElement>(null);
+	const [ring, setRing] = React.useState(ringed);
+	React.useEffect(() => {
+		if (!ringed) return;
+		row.current?.scrollIntoView({ block: "nearest" });
+		const timer = window.setTimeout(() => setRing(false), 1800);
+		return () => window.clearTimeout(timer);
+	}, [ringed]);
 	const recent = memory.recent?.id === fact.id ? memory.recent : undefined;
 	const menu = React.useRef<HTMLButtonElement>(null);
 	const undo = React.useRef<HTMLButtonElement>(null);
@@ -356,7 +375,11 @@ function FactRow({
 	}, [recent]);
 	if (fact.forgotten && !recent) return null;
 	return (
-		<li className="py-3">
+		<li
+			ref={row}
+			data-highlighted={ring || undefined}
+			className="rounded-lg py-3 outline-2 outline-offset-4 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-ring/60 data-highlighted:duration-150"
+		>
 			<Morph id={editing ? "edit" : "view"}>
 				{editing ? (
 					<Editor
@@ -471,6 +494,7 @@ export function MemoryFacts({ className, ...props }: MemoryProps & { className?:
 					onShowSource={props.onShowSource}
 					defaultEditing={props.editing === fact.id}
 					defaultVersions={props.versions === fact.id}
+					ringed={props.at === fact.id}
 				/>
 			))}
 		</ul>

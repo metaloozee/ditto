@@ -1,10 +1,10 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 
-import type { Fact, FactChange, FactEdit, FactSource } from "#/bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, FactSource, MemoryMatch } from "#/bot-rpc.ts";
 import type { BotMemory } from "#/components/bot-memory.tsx";
 import { sentAt } from "#/components/conversation-history.tsx";
 import { toast } from "#/components/ui/toast.tsx";
-import { changeFact, readMemory, undoFactChange } from "#/lib/memory-api.ts";
+import { changeFact, undoFactChange } from "#/lib/memory-api.ts";
 import type { MemorySource, RememberedFact } from "#/lib/memory.ts";
 
 /** When something happened, as the sheet says it: "Today, 10:02 AM". */
@@ -44,7 +44,7 @@ function sourceShown(
  * A fact as `name`'s sheet shows it, its source named by the exchange `exchangeOf` its turn, and
  * by the bot the owner said it to when a shared fact came from another bot.
  */
-const shown = (
+export const shown = (
 	fact: Fact,
 	name: string,
 	exchangeOf: (turnId: string) => string,
@@ -64,23 +64,47 @@ const shown = (
 };
 
 /**
- * The memory at `path`, a bot's own or the shared profile, starting from `initial`, as bot
- * `name`'s sheet uses it: each change goes to it at once, and the owner's latest one can be
- * undone. `refresh` reads it again, after a turn that may have changed it. `facts` are as kept.
+ * What a search of a bot's memory found, as find shows a fact: its text (a file's, around the
+ * match) and where it came from.
+ */
+export const found = (
+	match: MemoryMatch,
+	exchangeOf: (turnId: string) => string,
+): RememberedFact => ({
+	id: match.kind === "fact" ? match.id : `file:${match.name}`,
+	versions: [
+		{
+			text: match.text,
+			how: "saved",
+			when: when(match.kind === "file" ? match.updatedAt : match.source.at),
+		},
+	],
+	source: sourceShown(match.source, exchangeOf, undefined),
+	unverified: match.unverified,
+	forgotten: false,
+});
+
+/**
+ * The memory at `path`, a bot's own or the shared profile, as bot `name`'s sheet uses it: each
+ * change goes to it at once, the facts as kept then reach `onFacts`, and the owner's latest
+ * change can be undone. The page holds `facts`, so it can read the memory again after a turn.
  */
 export function useBotMemory({
 	path,
 	name,
-	initial,
+	facts,
+	onFacts,
 	exchangeOf,
 }: {
 	path: string;
 	name: string;
-	initial: Fact[];
+	facts: Fact[];
+	onFacts: (facts: Fact[]) => void;
 	exchangeOf: (turnId: string) => string;
-}): { memory: BotMemory; facts: Fact[]; refresh: () => void } {
-	const [facts, setFacts] = useState(initial);
-	const [recent, setRecent] = useState<FactChange>();
+}): BotMemory {
+	// The owner's latest change, to this memory only: another bot's sheet starts without one.
+	const [latest, setLatest] = useState<{ path: string; change: FactChange }>();
+	const recent = latest?.path === path ? latest.change : undefined;
 	const failed = () =>
 		toast({
 			id: "notice-memory",
@@ -91,30 +115,23 @@ export function useBotMemory({
 	const change = (id: string, edit: FactEdit) =>
 		void changeFact(path, id, edit).then((changed) => {
 			if (!changed) return failed();
-			setFacts(changed.facts);
-			setRecent(changed.change);
+			onFacts(changed.facts);
+			setLatest({ path, change: changed.change });
 		});
-	const refresh = useCallback(() => {
-		void readMemory(path).then((read) => read && setFacts(read));
-	}, [path]);
 	return {
-		facts,
-		refresh,
-		memory: {
-			facts: facts.map((fact) => shown(fact, name, exchangeOf)),
-			recent: recent && { id: recent.factId, kind: recent.kind },
-			edit: (id, text) => change(id, { edit: text }),
-			restore: (id, index) => change(id, { restore: index }),
-			confirm: (id) => change(id, { confirm: true }),
-			forget: (id) => change(id, { forget: true }),
-			undo: () => {
-				if (!recent) return;
-				void undoFactChange(path, recent.id).then((undone) => {
-					if (!undone) return failed();
-					setFacts(undone);
-					setRecent(undefined);
-				});
-			},
+		facts: facts.map((fact) => shown(fact, name, exchangeOf)),
+		recent: recent && { id: recent.factId, kind: recent.kind },
+		edit: (id, text) => change(id, { edit: text }),
+		restore: (id, index) => change(id, { restore: index }),
+		confirm: (id) => change(id, { confirm: true }),
+		forget: (id) => change(id, { forget: true }),
+		undo: () => {
+			if (!recent) return;
+			void undoFactChange(path, recent.id).then((undone) => {
+				if (!undone) return failed();
+				onFacts(undone);
+				setLatest(undefined);
+			});
 		},
 	};
 }

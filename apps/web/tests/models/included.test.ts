@@ -49,10 +49,12 @@ const toolTurn = (model: string, accountId: string) =>
 		tools: [
 			"current_time",
 			"open_page",
+			"history_search",
 			"remember",
 			"write_memory_file",
 			"memory_search",
 			"share_with_team",
+			"used_shared_preference",
 			"test_screenshot",
 		],
 	}));

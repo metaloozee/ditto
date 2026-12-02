@@ -3,7 +3,8 @@
 // use goes to the model with each request, so the memory is bounded.
 
 import { defineTool, type PromptSection, type ToolRegistration } from "@earendil-works/pi-durable";
-import { obj, str } from "@earendil-works/pi-schema";
+import { obj, opt, str } from "@earendil-works/pi-schema";
+import * as z from "zod/mini";
 
 import {
 	type Fact,
@@ -29,6 +30,24 @@ type FactRow = SourceColumns & {
 	unverified: number;
 	forgotten: number;
 };
+
+/**
+ * What an idle tidy-up does to the facts in use: each group in `merge` becomes its first fact,
+ * with `text` as its newest version, and the facts in `drop` are no longer used.
+ */
+export interface TidyPlan {
+	merge: { ids: string[]; text: string }[];
+	drop: string[];
+}
+
+/** What an idle tidy-up changed: how many facts it merged, and how many it dropped. */
+export interface Tidied {
+	merged: number;
+	dropped: number;
+}
+
+/** A dropped fact's mark in `tidied_away`; a merged one names the fact it went into. */
+const DROPPED = "dropped";
 
 export function sourceOf(row: SourceColumns): FactSource {
 	const turn = row.source_turn ? { turnId: row.source_turn } : {};
@@ -97,13 +116,18 @@ export class CoreMemory {
 				source_ref TEXT NOT NULL DEFAULT '',
 				source_at TEXT NOT NULL,
 				unverified INTEGER NOT NULL DEFAULT 0,
-				forgotten INTEGER NOT NULL DEFAULT 0
+				forgotten INTEGER NOT NULL DEFAULT 0,
+				tidied_away TEXT NOT NULL DEFAULT ''
 			)`,
 		);
-		// Facts kept before an untrusted source could be named came from the owner's messages.
+		// Facts kept before an untrusted source could be named came from the owner's messages,
+		// and none kept before idle tidy-ups was tidied away.
 		const columns = sql.exec<{ name: string }>("PRAGMA table_info(ditto_facts)").toArray();
 		if (!columns.some((column) => column.name === "source_ref")) {
 			sql.exec("ALTER TABLE ditto_facts ADD COLUMN source_ref TEXT NOT NULL DEFAULT ''");
+		}
+		if (!columns.some((column) => column.name === "tidied_away")) {
+			sql.exec("ALTER TABLE ditto_facts ADD COLUMN tidied_away TEXT NOT NULL DEFAULT ''");
 		}
 		sql.exec(
 			`CREATE TABLE IF NOT EXISTS ditto_fact_versions (
@@ -127,7 +151,11 @@ export class CoreMemory {
 		);
 	}
 
-	/** Every fact, oldest first, with a forgotten one only while its forgetting can be undone. */
+	/**
+	 * Every fact, oldest first, with a forgotten one only while its forgetting can be undone. A
+	 * fact an idle tidy-up merged or dropped stays stored, with its source and versions, but is
+	 * none of these.
+	 */
 	facts(): Fact[] {
 		const versions = new Map<string, FactVersion[]>();
 		for (const row of this.#sql
@@ -140,7 +168,7 @@ export class CoreMemory {
 			versions.set(row.fact_id, kept);
 		}
 		return this.#sql
-			.exec<FactRow>("SELECT * FROM ditto_facts ORDER BY rowid")
+			.exec<FactRow>("SELECT * FROM ditto_facts WHERE tidied_away = '' ORDER BY rowid")
 			.toArray()
 			.map((row) => ({
 				id: row.id,
@@ -152,11 +180,14 @@ export class CoreMemory {
 			}));
 	}
 
-	/** What the bot uses now: the newest version of each fact neither forgotten nor unverified. */
+	/** The facts the bot uses now, oldest first: neither forgotten nor unverified. */
+	inUse(): Fact[] {
+		return this.facts().filter((fact) => !fact.forgotten && !fact.unverified);
+	}
+
+	/** What the bot uses now: the newest version of each fact in use. */
 	current(): string[] {
-		return this.facts()
-			.filter((fact) => !fact.forgotten && !fact.unverified)
-			.flatMap((fact) => fact.versions.at(-1)?.text ?? []);
+		return this.inUse().flatMap((fact) => fact.versions.at(-1)?.text ?? []);
 	}
 
 	/** The facts not forgotten whose newest version holds `needle` as written, ignoring case. */
@@ -186,6 +217,30 @@ export class CoreMemory {
 		);
 		this.#addVersion(id, 0, text.trim(), "saved", source.at);
 		return { saved: id };
+	}
+
+	/**
+	 * Gives the fact in use that reads `replaces` the owner's corrected words `text`, as its newest
+	 * version: its earlier words stay among its versions. Answers why not when no fact the bot uses
+	 * reads that, or `source` is not the owner's message.
+	 */
+	correct(
+		replaces: string,
+		text: string,
+		source: FactSource,
+	): { corrected: string } | { refused: string } {
+		const refused = refusedText(text);
+		if (refused) return { refused };
+		if (source.kind !== "message") {
+			return { refused: "Only the owner's own words can change what you remember." };
+		}
+		const wording = replaces.trim().toLowerCase();
+		const fact = this.inUse().find((each) => each.versions.at(-1)?.text.toLowerCase() === wording);
+		if (!fact) return { refused: `You remember nothing that reads "${replaces.trim()}".` };
+		// An owner's change from before would take this correction with it if undone.
+		this.#sql.exec("DELETE FROM ditto_fact_last_change WHERE fact_id = ?", fact.id);
+		this.#addVersion(fact.id, fact.versions.length, text.trim(), "saved", source.at);
+		return { corrected: fact.id };
 	}
 
 	/** Takes unverified fact `id` as true, the owner's word. Undefined: no such fact to confirm. */
@@ -274,6 +329,7 @@ export class CoreMemory {
 	apply(id: string, edit: FactEdit): FactChange | undefined {
 		if ("edit" in edit) return this.edit(id, edit.edit);
 		if ("restore" in edit) return this.restore(id, edit.restore);
+		if ("confirm" in edit) return this.confirm(id);
 		return this.forget(id);
 	}
 
@@ -285,17 +341,48 @@ export class CoreMemory {
 	}
 
 	/**
-	 * Makes `apply`, the owner's change to `fact`, the one Undo reverses. The change it replaces
-	 * can no longer be undone, so a fact that change forgot is gone for good.
+	 * Applies an idle tidy-up's `plan` to the facts in use, as of `at`. Each merged group keeps
+	 * its first fact, its source, audience and versions, with the merged wording as its newest
+	 * version; the rest of the group, and each dropped fact, stay stored but out of use. The
+	 * owner's last change can no longer be undone, as after any later change.
 	 */
-	#change(fact: Fact, kind: FactChange["kind"], apply: () => void): FactChange {
-		const change: FactChange = { id: crypto.randomUUID(), factId: fact.id, kind };
+	tidy(plan: TidyPlan, at = new Date().toISOString()): Tidied {
+		const inUse = new Map(this.inUse().map((fact) => [fact.id, fact]));
+		this.#endUndo();
+		let merged = 0;
+		for (const { ids, text } of plan.merge) {
+			const [kept, ...others] = ids;
+			const fact = kept === undefined ? undefined : inUse.get(kept);
+			if (!fact) continue;
+			this.#addVersion(fact.id, fact.versions.length, text.trim(), "tidied", at);
+			for (const id of others) {
+				this.#sql.exec("UPDATE ditto_facts SET tidied_away = ? WHERE id = ?", fact.id, id);
+			}
+			merged += ids.length;
+		}
+		for (const id of plan.drop) {
+			this.#sql.exec("UPDATE ditto_facts SET tidied_away = ? WHERE id = ?", DROPPED, id);
+		}
+		return { merged, dropped: plan.drop.length };
+	}
+
+	/** Ends the owner's last change's Undo: a fact that change forgot is gone for good. */
+	#endUndo(): void {
 		const before = this.#lastChange();
 		if (before?.kind === "forgotten") {
 			this.#sql.exec("DELETE FROM ditto_fact_versions WHERE fact_id = ?", before.fact_id);
 			this.#sql.exec("DELETE FROM ditto_facts WHERE id = ? AND forgotten = 1", before.fact_id);
 		}
 		this.#sql.exec("DELETE FROM ditto_fact_last_change");
+	}
+
+	/**
+	 * Makes `apply`, the owner's change to `fact`, the one Undo reverses. The change it replaces
+	 * can no longer be undone.
+	 */
+	#change(fact: Fact, kind: FactChange["kind"], apply: () => void): FactChange {
+		const change: FactChange = { id: crypto.randomUUID(), factId: fact.id, kind };
+		this.#endUndo();
 		this.#sql.exec(
 			"INSERT INTO ditto_fact_last_change (id, fact_id, kind, versions, forgotten) VALUES (?, ?, ?, ?, ?)",
 			change.id,
@@ -337,7 +424,9 @@ export class CoreMemory {
 	/** How many facts the bot uses now. */
 	#count(): number {
 		return this.#sql
-			.exec<{ count: number }>("SELECT COUNT(*) AS count FROM ditto_facts WHERE forgotten = 0")
+			.exec<{ count: number }>(
+				"SELECT COUNT(*) AS count FROM ditto_facts WHERE forgotten = 0 AND tidied_away = ''",
+			)
 			.one().count;
 	}
 }
@@ -352,18 +441,85 @@ export function rememberTool(
 ): ToolRegistration {
 	return defineTool({
 		name: "remember",
-		description: `Keeps one thing the owner asked you to remember, such as a preference or a deadline, in your own memory: only you use it, from the next message on. Write it as one short sentence that stands on its own, at most ${FACT_LENGTH} characters.`,
-		parameters: obj({ text: str() }),
+		description: `Keeps one thing the owner asked you to remember, such as a preference or a deadline, in your own memory: only you use it, from the next message on. Write it as one short sentence that stands on its own, at most ${FACT_LENGTH} characters. When the owner corrects something you remember, put its words as you remember them in \`replaces\`: the correction takes their place.`,
+		parameters: obj({ text: str(), replaces: opt(str()) }),
 		execute: async (args) => {
 			const from = source();
-			const saved = from
-				? memory().save(args.text, from)
-				: { refused: "Nothing can be saved outside the owner's turn." };
+			const saved = !from
+				? { refused: "Nothing can be saved outside the owner's turn." }
+				: args.replaces === undefined
+					? memory().save(args.text, from)
+					: memory().correct(args.replaces, args.text, from);
 			return "refused" in saved
 				? { output: [{ type: "text", text: saved.refused }], isError: true }
 				: { output: [{ type: "text", text: "Saved." }] };
 		},
 	});
+}
+
+/** How an idle tidy-up's model asks to change the facts, by their numbers in the request. */
+const tidyAnswer = z.object({
+	merge: z.optional(z.array(z.object({ facts: z.array(z.number()), text: z.string() }))),
+	drop: z.optional(z.array(z.number())),
+});
+
+/**
+ * The request an idle tidy-up sends about `facts`, the ones in use, oldest first, numbered from
+ * 1, on `today`.
+ */
+export function tidyRequest(facts: Fact[], today: string): { system: string; prompt: string } {
+	return {
+		system: [
+			"You tidy a bot's memory while its owner is away. You get the facts it keeps for the owner, numbered, with the day each was saved.",
+			"Merge facts that say the same thing, or that belong in one sentence, into one sentence that keeps everything they say. Drop a fact only when a later one contradicts it, or when it is plainly over, such as a deadline that has passed. Change nothing else; when in doubt, leave a fact as it is.",
+			'Answer with JSON only, in this shape: {"merge":[{"facts":[1,2],"text":"One sentence."}],"drop":[3]}. Answer {"merge":[],"drop":[]} when nothing needs tidying.',
+		].join("\n\n"),
+		prompt: [
+			`Today is ${today}.`,
+			...facts.map(
+				(fact, index) =>
+					`${index + 1}. (saved ${fact.source.at.slice(0, 10)}) ${fact.versions.at(-1)?.text ?? ""}`,
+			),
+		].join("\n"),
+	};
+}
+
+/**
+ * The tidy-up the model's `answer` asks for, of `facts` as `tidyRequest` numbered them. Null
+ * unless every change in it can be made: each number names a fact once at most, a merge joins
+ * at least two facts for the same audience into wording a fact may hold. Each group keeps its
+ * oldest fact.
+ */
+export function tidyPlan(answer: string, facts: Fact[]): TidyPlan | null {
+	const json = answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1);
+	let sent: unknown;
+	try {
+		sent = JSON.parse(json);
+	} catch {
+		return null;
+	}
+	const read = tidyAnswer.safeParse(sent);
+	if (!read.success) return null;
+	const named = new Set<number>();
+	const factOf = (number: number) => {
+		const fact = Number.isInteger(number) && !named.has(number) ? facts[number - 1] : undefined;
+		named.add(number);
+		return fact;
+	};
+	const plan: TidyPlan = { merge: [], drop: [] };
+	for (const group of read.data.merge ?? []) {
+		const joined = [...group.facts].sort((a, b) => a - b).map(factOf);
+		const scope = joined[0]?.scope;
+		if (joined.length < 2 || refusedText(group.text)) return null;
+		if (joined.some((fact) => !fact || fact.scope !== scope)) return null;
+		plan.merge.push({ ids: joined.flatMap((fact) => fact?.id ?? []), text: group.text });
+	}
+	for (const number of read.data.drop ?? []) {
+		const fact = factOf(number);
+		if (!fact) return null;
+		plan.drop.push(fact.id);
+	}
+	return plan;
 }
 
 /** What the bot remembers, in the system prompt of every request; nothing while it remembers nothing. */
