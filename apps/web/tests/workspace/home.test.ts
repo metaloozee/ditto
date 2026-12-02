@@ -372,6 +372,17 @@ describe("the signed-in home", () => {
 				.count(),
 		).resolves.toBe(1);
 
+		// Find in Researcher's conversation lists the shared preference behind its memory chip, and
+		// its message opens in Writer's conversation.
+		const findIn = "Find in Researcher’s messages and memory";
+		await page.getByRole("button", { name: findIn }).click();
+		await page.getByRole("textbox", { name: findIn }).fill("150 words");
+		await page.getByRole("button", { name: "1 in memory" }).click();
+		await page.getByText(/^Shared profile · from your message to Writer/).waitFor();
+		await page.getByRole("button", { name: "Show the message" }).click();
+		await page.getByRole("region", { name: "Conversation with Writer" }).waitFor();
+		await page.locator("[data-highlighted]").getByText(told).waitFor();
+
 		// Show the message on the shared fact opens Writer's original exchange, rung.
 		await switchTo(page, "Ditto");
 		await page.getByRole("button", { name: "Ditto’s memory" }).click();

@@ -8,6 +8,7 @@ import type {
 	Followed,
 	FoundMessage,
 	History,
+	MemoryMatch,
 	Pending,
 	Queued,
 	Turn,
@@ -56,13 +57,14 @@ import {
 	WorkspacePending,
 	WorkspaceView,
 } from "#/components/workspace.tsx";
-import { useBotMemory } from "#/hooks/use-bot-memory.ts";
+import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/use-bot-memory.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
 import {
 	botMemoryPath,
 	readMemory,
+	searchMemory,
 	shareFact,
 	sharedProfilePath,
 	unshareFact,
@@ -256,26 +258,37 @@ interface Card {
 	onShareAgain?: () => void;
 }
 
-/** The bot's messages that hold `query`, searched once the owner stops typing. */
+/**
+ * The bot's messages and its own memory that hold `query`, searched once the owner stops
+ * typing. Only the messages decide whether find failed; memory it can't read just isn't listed.
+ */
 function useFound(workspaceId: string, botId: string, query: string) {
 	const [attempt, setAttempt] = useState(0);
-	const [found, setFound] = useState<{ status: FindStatus; messages: FoundMessage[] }>({
-		status: "idle",
-		messages: [],
-	});
+	const [found, setFound] = useState<{
+		status: FindStatus;
+		messages: FoundMessage[];
+		memory: MemoryMatch[];
+	}>({ status: "idle", messages: [], memory: [] });
 	useEffect(() => {
 		const needle = query.trim();
 		if (!needle) {
-			setFound({ status: "idle", messages: [] });
+			setFound({ status: "idle", messages: [], memory: [] });
 			return;
 		}
 		setFound((current) => ({ ...current, status: "loading" }));
 		const controller = new AbortController();
 		const timer = setTimeout(() => {
 			const { signal } = controller;
-			void searchHistory(workspaceId, botId, needle, signal).then((answer) => {
+			void Promise.all([
+				searchHistory(workspaceId, botId, needle, signal),
+				searchMemory(botMemoryPath(workspaceId, botId), needle, signal),
+			]).then(([answer, memory]) => {
 				if (signal.aborted) return;
-				setFound({ status: answer ? "done" : "failed", messages: answer?.messages ?? [] });
+				setFound({
+					status: answer ? "done" : "failed",
+					messages: answer?.messages ?? [],
+					memory: memory ?? [],
+				});
 			});
 		}, FIND_DELAY_MS);
 		return () => {
@@ -501,12 +514,33 @@ function Home() {
 	const [finding, setFinding] = useState<{ bot: string; query: string }>();
 	const query = finding?.bot === botId ? finding.query : "";
 	const found = useFound(workspaceId, botId, query);
-	const results: FindResult[] = found.messages.map((message): FindResult => ({
-		kind: "message",
-		key: message.id,
-		exchange: message.turnId,
-		text: message.text,
-	}));
+	const needle = query.trim().toLowerCase();
+	const viewedExchange = (turnId: string) =>
+		exchanges.find((each) => each.id === turnId)?.key ?? turnId;
+	const results: FindResult[] = [
+		...found.messages.map((message): FindResult => ({
+			kind: "message",
+			key: message.id,
+			exchange: message.turnId,
+			text: message.text,
+		})),
+		...found.memory.map((match): FindResult => ({
+			kind: "memory",
+			key: match.kind === "fact" ? match.id : `file:${match.name}`,
+			fact: foundFact(match, viewedExchange),
+			scope: "bot",
+		})),
+		...(needle && found.status !== "loading"
+			? sharedFacts
+					.filter((fact) => !fact.forgotten && wording(fact).toLowerCase().includes(needle))
+					.map((fact): FindResult => ({
+						kind: "memory",
+						key: `shared:${fact.id}`,
+						fact: shownFact(fact, name, viewedExchange),
+						scope: "team",
+					}))
+			: []),
+	];
 	// The exchange find last opened, rung for a moment, and when it was opened.
 	const [rung, setRung] = useState<string>();
 	const [stop, setStop] = useState<{ key: string; at: number }>();

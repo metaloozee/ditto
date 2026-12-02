@@ -2,7 +2,7 @@
 // the owner's changes to it.
 import * as z from "zod/mini";
 
-import type { Fact, FactChange, FactEdit, FactSource } from "#/bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, FactSource, MemoryMatch } from "#/bot-rpc.ts";
 
 /** Where bot `botId`'s own memory is read and changed. */
 export const botMemoryPath = (workspaceId: string, botId: string) =>
@@ -87,6 +87,43 @@ export async function changeFact(
 	).catch(() => null);
 	if (!response?.ok) return null;
 	return changedSchema.safeParse(await response.json().catch(() => null)).data ?? null;
+}
+
+const matchSchema: z.ZodMiniType<MemoryMatch> = z.union([
+	z.object({
+		kind: z.literal("fact"),
+		id: z.string(),
+		text: z.string(),
+		source: sourceSchema,
+		unverified: z.boolean(),
+	}),
+	z.object({
+		kind: z.literal("file"),
+		name: z.string(),
+		text: z.string(),
+		updatedAt: z.string(),
+		source: sourceSchema,
+		unverified: z.boolean(),
+	}),
+]);
+
+const matchesSchema = z.object({ matches: z.array(matchSchema) });
+
+/**
+ * The facts in use and memory files of the memory at `path` that hold `query`. Null when
+ * unreachable, or when the answer isn't one; aborting `signal` gives up on it.
+ */
+export async function searchMemory(
+	path: string,
+	query: string,
+	signal?: AbortSignal,
+): Promise<MemoryMatch[] | null> {
+	const response = await fetch(`${path}/search?q=${encodeURIComponent(query)}`, {
+		cache: "no-store",
+		signal,
+	}).catch(() => null);
+	if (!response?.ok) return null;
+	return matchesSchema.safeParse(await response.json().catch(() => null)).data?.matches ?? null;
 }
 
 const unsharedSchema = z.object({ facts: z.array(factSchema), returned: z.string() });

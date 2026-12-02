@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import type { Fact, FactChange, FactEdit, FactSource } from "#/bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, FactSource, MemoryMatch } from "#/bot-rpc.ts";
 import type { BotMemory } from "#/components/bot-memory.tsx";
 import { sentAt } from "#/components/conversation-history.tsx";
 import { toast } from "#/components/ui/toast.tsx";
@@ -44,7 +44,7 @@ function sourceShown(
  * A fact as `name`'s sheet shows it, its source named by the exchange `exchangeOf` its turn, and
  * by the bot the owner said it to when a shared fact came from another bot.
  */
-const shown = (
+export const shown = (
 	fact: Fact,
 	name: string,
 	exchangeOf: (turnId: string) => string,
@@ -62,6 +62,27 @@ const shown = (
 		forgotten: fact.forgotten,
 	};
 };
+
+/**
+ * What a search of a bot's memory found, as find shows a fact: its text (a file's, around the
+ * match) and where it came from.
+ */
+export const found = (
+	match: MemoryMatch,
+	exchangeOf: (turnId: string) => string,
+): RememberedFact => ({
+	id: match.kind === "fact" ? match.id : `file:${match.name}`,
+	versions: [
+		{
+			text: match.text,
+			how: "saved",
+			when: when(match.kind === "file" ? match.updatedAt : match.source.at),
+		},
+	],
+	source: sourceShown(match.source, exchangeOf, undefined),
+	unverified: match.unverified,
+	forgotten: false,
+});
 
 /**
  * The memory at `path`, a bot's own or the shared profile, as bot `name`'s sheet uses it: each
