@@ -23,21 +23,17 @@ function sourceShown(
 	via: string | undefined,
 ): MemorySource {
 	const at = when(source.at);
-	switch (source.kind) {
-		case "message":
-			return {
-				kind: "message",
-				exchange: exchangeOf(source.turnId),
-				when: at,
-				...(via ? { via } : {}),
-			};
-		case "site":
-			return { kind: "site", host: source.host, when: at };
-		case "email":
-			return { kind: "email", from: source.from, when: at };
-		case "bot":
-			return { kind: "bot", bot: source.bot, when: at };
+	if (source.kind === "message") {
+		return {
+			kind: "message",
+			exchange: exchangeOf(source.turnId),
+			when: at,
+			...(via ? { via } : {}),
+		};
 	}
+	// Something untrusted keeps its kind and reference as stored.
+	const { turnId: _, at: __, ...untrusted } = source;
+	return { ...untrusted, when: at };
 }
 
 /**

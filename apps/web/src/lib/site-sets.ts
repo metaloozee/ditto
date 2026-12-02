@@ -4,7 +4,7 @@
 // Worker's next deploy, with no image rebuild. None is verified signed in yet: see
 // docs/feasibility/site-sets.md before changing a host.
 
-export interface SiteSetHost {
+interface SiteSetHost {
 	host: string;
 	/** Why the set needs it. "(expected)" marks a host not yet seen in use. */
 	reason: string;

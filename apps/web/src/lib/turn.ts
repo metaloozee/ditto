@@ -2,6 +2,7 @@ import * as z from "zod/mini";
 
 import type { Found, History, Queued, Turn, TurnEvent } from "#/bot-rpc.ts";
 
+import { fetchParsed } from "./fetch-parsed.ts";
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
 import type { Pair } from "./model-access.ts";
 
@@ -144,11 +145,11 @@ export async function historyTurns(
 	if (before !== undefined) params.set("before", String(before));
 	if (reach !== undefined) params.set("reach", String(reach));
 	const query = params.size ? `?${params}` : "";
-	const response = await fetch(`${botPath(workspaceId, botId)}/history${query}`, {
-		cache: "no-store",
-	}).catch(() => null);
-	if (!response?.ok) return null;
-	return historySchema.safeParse(await response.json().catch(() => null)).data ?? null;
+	return fetchParsed(
+		`${botPath(workspaceId, botId)}/history${query}`,
+		{ cache: "no-store" },
+		historySchema,
+	);
 }
 
 /**
@@ -161,10 +162,9 @@ export async function searchHistory(
 	query: string,
 	signal?: AbortSignal,
 ): Promise<Found | null> {
-	const response = await fetch(
+	return fetchParsed(
 		`${botPath(workspaceId, botId)}/search?q=${encodeURIComponent(query)}`,
 		{ cache: "no-store", signal },
-	).catch(() => null);
-	if (!response?.ok) return null;
-	return foundSchema.safeParse(await response.json().catch(() => null)).data ?? null;
+		foundSchema,
+	);
 }

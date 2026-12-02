@@ -4,6 +4,8 @@ import * as z from "zod/mini";
 
 import type { Fact, FactChange, FactEdit, FactSource, MemoryMatch } from "#/bot-rpc.ts";
 
+import { fetchParsed } from "./fetch-parsed.ts";
+
 /** Where bot `botId`'s own memory is read and changed. */
 export const botMemoryPath = (workspaceId: string, botId: string) =>
 	`/api/workspaces/${workspaceId}/bots/${botId}/memory`;
@@ -56,9 +58,7 @@ const changedSchema: z.ZodMiniType<{ change: FactChange; facts: Fact[] }> = z.ob
 
 /** The memory at `path`. Null when unreachable, or when the answer isn't that. */
 export async function readMemory(path: string): Promise<Fact[] | null> {
-	const response = await fetch(path, { cache: "no-store" }).catch(() => null);
-	if (!response?.ok) return null;
-	return factsSchema.safeParse(await response.json().catch(() => null)).data?.facts ?? null;
+	return (await fetchParsed(path, { cache: "no-store" }, factsSchema))?.facts ?? null;
 }
 
 /**
@@ -72,21 +72,18 @@ export async function changeFact(
 ): Promise<{ change: FactChange; facts: Fact[] } | null> {
 	const fact = `${path}/${factId}`;
 	const json = { headers: { "content-type": "application/json" } };
-	const response = await (
+	const [url, init]: [string, RequestInit] =
 		"edit" in edit
-			? fetch(fact, { ...json, method: "PUT", body: JSON.stringify({ text: edit.edit }) })
+			? [fact, { ...json, method: "PUT", body: JSON.stringify({ text: edit.edit }) }]
 			: "restore" in edit
-				? fetch(`${fact}/restore`, {
-						...json,
-						method: "POST",
-						body: JSON.stringify({ version: edit.restore }),
-					})
+				? [
+						`${fact}/restore`,
+						{ ...json, method: "POST", body: JSON.stringify({ version: edit.restore }) },
+					]
 				: "confirm" in edit
-					? fetch(`${fact}/confirm`, { method: "POST" })
-					: fetch(fact, { method: "DELETE" })
-	).catch(() => null);
-	if (!response?.ok) return null;
-	return changedSchema.safeParse(await response.json().catch(() => null)).data ?? null;
+					? [`${fact}/confirm`, { method: "POST" }]
+					: [fact, { method: "DELETE" }];
+	return fetchParsed(url, init, changedSchema);
 }
 
 const matchSchema: z.ZodMiniType<MemoryMatch> = z.union([
@@ -118,12 +115,8 @@ export async function searchMemory(
 	query: string,
 	signal?: AbortSignal,
 ): Promise<MemoryMatch[] | null> {
-	const response = await fetch(`${path}/search?q=${encodeURIComponent(query)}`, {
-		cache: "no-store",
-		signal,
-	}).catch(() => null);
-	if (!response?.ok) return null;
-	return matchesSchema.safeParse(await response.json().catch(() => null)).data?.matches ?? null;
+	const url = `${path}/search?q=${encodeURIComponent(query)}`;
+	return (await fetchParsed(url, { cache: "no-store", signal }, matchesSchema))?.matches ?? null;
 }
 
 const unsharedSchema = z.object({ facts: z.array(factSchema), returned: z.string() });
@@ -137,11 +130,8 @@ export async function unshareFact(
 	workspaceId: string,
 	factId: string,
 ): Promise<{ facts: Fact[]; returned: string } | null> {
-	const response = await fetch(`${sharedProfilePath(workspaceId)}/${factId}/unshare`, {
-		method: "POST",
-	}).catch(() => null);
-	if (!response?.ok) return null;
-	return unsharedSchema.safeParse(await response.json().catch(() => null)).data ?? null;
+	const url = `${sharedProfilePath(workspaceId)}/${factId}/unshare`;
+	return fetchParsed(url, { method: "POST" }, unsharedSchema);
 }
 
 const sharedSchema = z.object({ shared: z.string() });
@@ -156,22 +146,28 @@ export async function shareFact(
 	factId: string,
 	turnId: string,
 ): Promise<string | null> {
-	const response = await fetch(`${botMemoryPath(workspaceId, botId)}/${factId}/share`, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ turnId }),
-	}).catch(() => null);
-	if (!response?.ok) return null;
-	return sharedSchema.safeParse(await response.json().catch(() => null)).data?.shared ?? null;
+	const shared = await fetchParsed(
+		`${botMemoryPath(workspaceId, botId)}/${factId}/share`,
+		{
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ turnId }),
+		},
+		sharedSchema,
+	);
+	return shared?.shared ?? null;
 }
 
 /** Reverses the owner's change `changeId` to the memory at `path`. Answers the facts now, or null. */
 export async function undoFactChange(path: string, changeId: string): Promise<Fact[] | null> {
-	const response = await fetch(`${path}/undo`, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ change: changeId }),
-	}).catch(() => null);
-	if (!response?.ok) return null;
-	return factsSchema.safeParse(await response.json().catch(() => null)).data?.facts ?? null;
+	const undone = await fetchParsed(
+		`${path}/undo`,
+		{
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ change: changeId }),
+		},
+		factsSchema,
+	);
+	return undone?.facts ?? null;
 }

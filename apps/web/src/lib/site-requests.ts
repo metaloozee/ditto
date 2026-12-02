@@ -4,6 +4,7 @@ import * as z from "zod/mini";
 
 import type { BlockedSite, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
 
+import { fetchParsed } from "./fetch-parsed.ts";
 import { refusalSchema } from "./model-access-api.ts";
 
 const answerSchema: z.ZodMiniType<SiteAnswer> = z.discriminatedUnion("kind", [
@@ -51,11 +52,8 @@ export async function getSiteRequests(
 	workspaceId: string,
 	botId: string,
 ): Promise<BlockedSite[] | null> {
-	const response = await fetch(`/api/workspaces/${workspaceId}/bots/${botId}/site-requests`, {
-		cache: "no-store",
-	}).catch(() => null);
-	if (!response?.ok) return null;
-	return listSchema.safeParse(await response.json().catch(() => null)).data?.requests ?? null;
+	const url = `/api/workspaces/${workspaceId}/bots/${botId}/site-requests`;
+	return (await fetchParsed(url, { cache: "no-store" }, listSchema))?.requests ?? null;
 }
 
 /** Answers `request`, or undoes its answer: the request as it now stands, or why not. */

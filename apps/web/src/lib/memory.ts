@@ -1,13 +1,15 @@
+import type { Fact, FactChange, FactVersion } from "#/bot-rpc.ts";
+
 /** Whose memory a fact is in: one bot's own, or the shared profile every bot reads. */
-export type MemoryScope = "bot" | "team";
+export type MemoryScope = Fact["scope"];
 
 /** One version of a remembered fact. */
-export interface MemoryVersion {
+interface MemoryVersion {
 	text: string;
 	/** When it was made, formatted for the reader. */
 	when: string;
 	/** `tidied`: merged by the bot's idle tidy-up. */
-	how: "saved" | "edited" | "restored" | "tidied";
+	how: FactVersion["how"];
 }
 
 /** Where a fact came from. */
@@ -55,5 +57,5 @@ export interface RememberedFact {
 /** A change the owner just made to one fact. */
 export interface MemoryChange {
 	id: string;
-	kind: "edited" | "restored" | "confirmed" | "forgotten";
+	kind: FactChange["kind"];
 }

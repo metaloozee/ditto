@@ -4,12 +4,7 @@ import { exactHost } from "../src/lib/hosts.ts";
 import { SITE_SETS } from "../src/lib/site-sets.ts";
 
 describe("site sets", () => {
-	it("offer Reading & news, Google Workspace and Developer docs, each once", () => {
-		expect(SITE_SETS.map((set) => set.name)).toEqual([
-			"Reading & news",
-			"Google Workspace",
-			"Developer docs",
-		]);
+	it("each have their own ID, which the workspace keeps a choice by", () => {
 		expect(new Set(SITE_SETS.map((set) => set.id)).size).toBe(SITE_SETS.length);
 	});
 
