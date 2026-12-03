@@ -155,6 +155,42 @@ describe("history search", () => {
 		expect(await inView(exchange)).toBe(false);
 	});
 
+	it("moves nothing once find closes before an older match's history has loaded", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		const [ticket = ""] = await seed(context, workspaceId, botId, [
+			["The billing ticket is PLAT-482.", "Noted: PLAT-482."],
+			...Array.from({ length: 24 }, (_, index) => [`Note ${index}.`, `Noted ${index}.`] as const),
+		]);
+		await open(page, "/");
+		await messages(page).getByText("Noted 23.").waitFor();
+		// A slow connection: the earlier page find asks for lands only once the owner has left.
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let asked = false;
+		await page.route("**/history?*", async (route) => {
+			asked = true;
+			await held;
+			await route.continue();
+		});
+
+		const findIn = "Find in Ditto’s messages and memory";
+		await page.getByRole("button", { name: findIn }).click();
+		const field = page.getByRole("textbox", { name: findIn });
+		await field.fill("PLAT-482");
+		await expect.poll(() => asked).toBe(true);
+		await field.press("Escape");
+		release();
+
+		const exchange = page.locator(`[data-message-id="${ticket}"]`);
+		await exchange.waitFor({ state: "attached" });
+		// Long enough for a ring and a smooth scroll to have started.
+		await page.waitForTimeout(1_000);
+		expect(await exchange.locator("[data-highlighted]").count()).toBe(0);
+		expect(await inView(exchange)).toBe(false);
+	});
+
 	it("stays on the match the owner stepped to while the conversation moves on", async () => {
 		const { page, context, workspaceId, botId } = await owner();
 		await connectKey(context);

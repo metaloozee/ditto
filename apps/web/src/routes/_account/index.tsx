@@ -606,17 +606,25 @@ function Home() {
 		seen.current = { botId, exchanges, earlier, messages: found.messages, sharedFrom };
 	});
 	// Counts what find asked for, so history that lands after the owner moved on or closed the bar
-	// moves nothing.
+	// moves nothing. A jump find started, which loads page by page, is dropped the same way.
 	const revealed = useRef(0);
+	const findJump = useRef<{ bot: string; key: string }>(undefined);
 	const dropReveal = useCallback(() => {
 		revealed.current += 1;
+		const started = findJump.current;
+		findJump.current = undefined;
+		if (started) setJump((now) => (now === started ? undefined : now));
 	}, []);
 	// Rings the exchange of turn `turnId`, loading history down to it first if it isn't shown. A
 	// shared fact the owner gave another bot opens that bot's conversation there.
 	const reveal = useCallback(
 		(turnId: string) => {
-			revealed.current += 1;
+			dropReveal();
 			const asked = revealed.current;
+			const jumpTo = (to: { bot: string; key: string }) => {
+				findJump.current = to;
+				setJump(to);
+			};
 			const ring = (key: string) => {
 				setRung(key);
 				setStop({ key, at: Date.now() });
@@ -627,7 +635,7 @@ function Home() {
 			const from = seen.current.sharedFrom(turnId);
 			if (from && from !== id) {
 				setActiveBot(from === ditto.id ? undefined : from);
-				setJump({ bot: from, key: turnId });
+				jumpTo({ bot: from, key: turnId });
 				return;
 			}
 			// A reply this page streamed keeps the key it started under.
@@ -636,7 +644,7 @@ function Home() {
 			if (before === null) return;
 			const position = messages.find((message) => message.turnId === turnId)?.position;
 			// Not among find's matches, as a fact's source may not be: earlier pages load until it shows.
-			if (position === undefined) return setJump({ bot: id, key: turnId });
+			if (position === undefined) return jumpTo({ bot: id, key: turnId });
 			setLoadingEarlier(id);
 			void historyTurns(workspaceId, id, before, position).then((page) => {
 				setLoadingEarlier((now) => (now === id ? undefined : now));
@@ -648,7 +656,7 @@ function Home() {
 				if (revealed.current === asked) ring(turnId);
 			});
 		},
-		[workspaceId, ditto.id, change],
+		[workspaceId, ditto.id, change, dropReveal],
 	);
 
 	// Shares the page waits to see land in the shared profile, by the turn that shared.
