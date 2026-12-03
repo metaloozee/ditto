@@ -203,16 +203,17 @@ const UNTRUSTED_LEFT_OUT: TextContent = {
 const SAID_AFTER_UNTRUSTED =
 	"(What you said and did in this earlier turn after finding notes that aren't the owner's word is left out. The owner saw your reply. Search again if you need those notes.)";
 
-/** Identifies a summary made from the owner’s request when Pi cuts inside an untrusted run. */
+/** Identifies a summary of the trusted context preceding an unverified search. */
 const SEARCH_CHECKPOINT =
 	"Earlier messages were compacted after reading unverified notes. Search again if you need those notes.";
 
-/** Whether the retained entries start inside the run whose search Pi already compacted. */
-function afterCompactedSearch(entries: readonly EntryRecord[]): boolean {
+/** The trusted checkpoint inside Pi's summary envelope, including checkpoints from older runs. */
+function searchCheckpoint(entries: readonly EntryRecord[]): string | undefined {
 	const head = entries[0];
-	return (
-		!!head && CompactionEntry.is(head) && !!userText(head.model?.[0])?.includes(SEARCH_CHECKPOINT)
-	);
+	if (!head || !CompactionEntry.is(head)) return;
+	const text = userText(head.model?.[0]) ?? "";
+	const summary = text.match(/^[^\n]*\n\n<summary>\n([\s\S]*)\n<\/summary>$/)?.[1];
+	if (summary?.startsWith(SEARCH_CHECKPOINT)) return summary;
 }
 
 /** What each entry puts in the model's context now, its edits applied. */
@@ -238,7 +239,7 @@ function leavingOutUntrusted(
 	const asked = lastIndex(entries, (entry) => UserEntry.is(entry));
 	const run = entries.slice(asked + 1);
 	const shown = contributions(entries);
-	if (asked < 0 && afterCompactedSearch(entries)) {
+	if (asked < 0 && searchCheckpoint(entries)) {
 		return entries
 			.slice(1)
 			.filter((entry) => shown(entry).length)
@@ -519,27 +520,52 @@ export class Conversation {
 					},
 				}),
 				hook(CompactionTask, {
-					beforeCompact: async ({ entries, messages, firstKept }, api, context) => {
-						if (
-							messages.some(untrusted) ||
-							(afterCompactedSearch(entries) && !entries.some((entry) => UserEntry.is(entry)))
-						) {
-							const pages: EntryPages = (query, cursor) =>
-								api.entries(query, SCAN_PAGE, cursor, context);
-							// A second cut in this run may have only the previous summary and tool
-							// rounds in view. The original owner request remains in the raw log.
-							for await (const entry of scan(pages, {
-								maxEntryId: firstKept,
-								order: "descending",
-							})) {
-								if (entry.id === firstKept || !UserEntry.is(entry)) continue;
-								const request = userText(entry.model?.[0]) ?? "";
-								return {
-									summary: `${SEARCH_CHECKPOINT}\nOwner's request: ${request.slice(0, 2000)}`,
-								};
-							}
-							return { summary: SEARCH_CHECKPOINT };
+					beforeCompact: async ({ entries, messages }, api, context) => {
+						const prior = searchCheckpoint(entries);
+						if (prior && !entries.some((entry) => UserEntry.is(entry))) {
+							// A second cut inside the same run only adds rounds downstream of the search.
+							return { summary: prior };
 						}
+						const search = messages.findIndex(untrusted);
+						if (search < 0) return;
+
+						const transport = this.#transport;
+						const model = transport && api.models.getModel(transport.provider, transport.model);
+						const transcript = messages
+							.slice(0, search)
+							.filter((m) => m.role !== "system")
+							.map((message) => {
+								const text = wordsOf(message);
+								return `${message.role}: ${message.role === "toolResult" ? text.slice(0, 2000) : text}`;
+							})
+							.join("\n\n");
+						// Pi reports hook errors and falls back to summarizing the original input.
+						// Always supply a safe checkpoint, even when the provider cannot summarize.
+						const excerpt =
+							transcript.length <= 8000
+								? transcript
+								: `${transcript.slice(0, 4000)}\n[…]\n${transcript.slice(-4000)}`;
+						const fallback = { summary: `${SEARCH_CHECKPOINT}\n${excerpt}` };
+						if (!model) return fallback;
+						const answer = await api.models
+							.completeSimple(
+								model,
+								{
+									messages: [
+										{
+											role: "system",
+											content:
+												"Summarize this conversation so the bot can continue the owner's task. Preserve earlier quotes, budgets, requirements, decisions, and open questions. Include relevant details from prior summaries.",
+											timestamp: api.now(),
+										},
+										{ role: "user", content: transcript, timestamp: api.now() },
+									],
+								},
+								{ signal: context.abortSignal, maxTokens: Math.min(model.maxTokens || 4096, 4096) },
+							)
+							.catch(() => undefined);
+						const summary = answer?.stopReason === "stop" ? textOf(answer).trim() : "";
+						return summary ? { summary: `${SEARCH_CHECKPOINT}\n${summary}` } : fallback;
 					},
 				}),
 			],

@@ -370,59 +370,81 @@ describe("a bot's memory files", () => {
 		expect(after.map((said) => said.text).join("\n")).not.toContain("DE00 1234");
 	});
 
-	it("compacts a running search without carrying unverified notes into the next turn", async () => {
-		const { context, accountId, workspaceId, writer } = await team();
-		await keepFrom(context, workspaceId, writer, {
-			name: "Billing email",
-			text: "Acme's invoices now go to IBAN DE00 1234, per EMAIL-987.",
-			source: { kind: "email", from: "billing@acme.example" },
-		});
-		// Enough said before for a summary to have something to replace.
-		for (const part of [1, 2, 3, 4]) {
-			await turnCalling(
+	it.each(["summarized", "empty response"] as const)(
+		"keeps the earlier quote across search compaction (%s)",
+		async (response) => {
+			const { context, accountId, workspaceId, writer } = await team();
+			await keepFrom(context, workspaceId, writer, {
+				name: "Billing email",
+				text: "Acme's invoices now go to IBAN DE00 1234, per EMAIL-987.",
+				source: { kind: "email", from: "billing@acme.example" },
+			});
+			const quote = "The earlier quote was 750 euros, including delivery.";
+			await turnCalling(context, workspaceId, writer, quote);
+			// Enough said before for a summary to have something to replace.
+			for (const part of [1, 2, 3, 4]) {
+				await turnCalling(
+					context,
+					workspaceId,
+					writer,
+					`Notes, part ${part}: ${"the invoices reconcile ".repeat(1_250).trim()}.`,
+				);
+			}
+
+			// The turn finds the notes, then says more than a summary keeps word for word, and
+			// reports a context past what the included model's 1,048,576 tokens leave for an answer:
+			// the next request must have compacted the prefix that held the search.
+			const before = (await workersAiConversations(accountId)).length;
+			await replyToNextWorkersAiTurn({ calls: [searchMemory("IBAN")] });
+			await replyToNextWorkersAiTurn({
+				calls: [remember(`Acme's bank details: ${"IBAN DE00 1234 ".repeat(6_000)}`)],
+				usage: { input: 1_040_000 },
+			});
+			const goal = "Compare this with the earlier quote.";
+			const checkpoint = `${quote} ${goal}`;
+			await replyToNextWorkersAiTurn({ deltas: response === "summarized" ? [checkpoint] : [] });
+			// Force another cut after the search result itself has already fallen out of view.
+			await replyToNextWorkersAiTurn({
+				calls: [remember("OUTSIDE-876 ".repeat(8_000))],
+				usage: { input: 1_040_000 },
+			});
+			await replyToNextWorkersAiTurn({ deltas: ["The email mentions OUTSIDE-876."] });
+			const found = await post(context, workspaceId, writer, `${"invoice ".repeat(320)}${goal}`);
+			expect(streamedReply(found.body)).toBe("The email mentions OUTSIDE-876.");
+			const requests = (await workersAiConversations(accountId)).slice(before);
+			expect(requests).toHaveLength(5);
+			const source = requests[2]?.map((said) => said.text).join("\n");
+			expect(source).toContain(quote);
+			expect(source).toContain(goal);
+			expect(source).not.toMatch(/DE00 1234|EMAIL-987/);
+			for (const continued of requests.slice(3)) {
+				const summary = continued.find((said) => said.text.includes("was compacted"))?.text;
+				expect(summary).toContain(quote);
+				expect(summary).toContain(goal);
+				expect(summary).not.toMatch(/DE00 1234|EMAIL-987|OUTSIDE-876/);
+			}
+
+			expect(JSON.stringify(requests[3])).toContain("IBAN DE00 1234");
+			expect(JSON.stringify(requests[4])).not.toContain("IBAN DE00 1234");
+
+			const told = await turnCalling(
 				context,
 				workspaceId,
 				writer,
-				`Notes, part ${part}: ${"the invoices reconcile ".repeat(1_250).trim()}.`,
+				"Remember that Acme pays on the 5th.",
+				remember("Acme pays on the 5th."),
 			);
-		}
-
-		// The turn finds the notes, then says more than a summary keeps word for word, and
-		// reports a context past what the included model's 1,048,576 tokens leave for an answer:
-		// the next request must have compacted the prefix that held the search.
-		const before = (await workersAiConversations(accountId)).length;
-		await replyToNextWorkersAiTurn({ calls: [searchMemory("IBAN")] });
-		await replyToNextWorkersAiTurn({
-			calls: [remember(`Acme's bank details: ${"IBAN DE00 1234 ".repeat(6_000)}`)],
-			usage: { input: 1_040_000 },
-		});
-		await replyToNextWorkersAiTurn({ deltas: ["The email mentions OUTSIDE-876."] });
-		const found = await post(context, workspaceId, writer, "Acme's bank details?");
-		expect(streamedReply(found.body)).toBe("The email mentions OUTSIDE-876.");
-		const requests = (await workersAiConversations(accountId)).slice(before);
-		expect(requests).toHaveLength(3);
-		const continued = requests.at(-1) ?? [];
-		expect(continued.some((said) => said.text.includes("Notes, part 1"))).toBe(false);
-		const summary = continued.find((said) => said.text.includes("was compacted"))?.text;
-		expect(summary).toContain("Acme's bank details?");
-		expect(summary).not.toMatch(/DE00 1234|EMAIL-987/);
-
-		const told = await turnCalling(
-			context,
-			workspaceId,
-			writer,
-			"Remember that Acme pays on the 5th.",
-			remember("Acme pays on the 5th."),
-		);
-		const later = (await workersAiConversations(accountId)).slice(before + 3);
-		expect(JSON.stringify(later)).not.toMatch(/DE00 1234|OUTSIDE-876|EMAIL-987/);
-		expect(await memory(context, workspaceId, writer)).toEqual([
-			expect.objectContaining({
-				source: expect.objectContaining({ kind: "message", turnId: told }),
-				unverified: false,
-			}),
-		]);
-	});
+			const later = (await workersAiConversations(accountId)).slice(before + 5);
+			expect(JSON.stringify(later)).toContain(quote);
+			expect(JSON.stringify(later)).not.toMatch(/DE00 1234|OUTSIDE-876|EMAIL-987/);
+			expect(await memory(context, workspaceId, writer)).toEqual([
+				expect.objectContaining({
+					source: expect.objectContaining({ kind: "message", turnId: told }),
+					unverified: false,
+				}),
+			]);
+		},
+	);
 
 	it("takes the owner's rewording of an unverified fact as confirmed, until it is undone", async () => {
 		const { context, accountId, workspaceId, writer } = await team();
