@@ -176,18 +176,22 @@ const withoutImages = (parts: readonly (TextContent | ImageContent)[]) =>
 /**
  * `messages` with the screenshots of earlier turns left out, each as a note: they are large, and
  * the turn they were taken for is over. The running turn, from its owner's message on, keeps its
- * own. Pi's entries keep every one.
+ * own. Pi's entries keep every one. Each earlier message then goes through `earlier`.
  */
-function withoutEarlierScreenshots(messages: readonly Message[]): readonly Message[] {
+function asEarlier(
+	messages: readonly Message[],
+	earlier: (message: Message) => Message,
+): readonly Message[] {
 	const asked = lastIndex(messages, (message) => message.role === "user");
 	return messages.map((message, index) => {
 		if (index >= asked) return message;
-		if (message.role === "toolResult")
-			return { ...message, content: withoutImages(message.content) };
-		if (message.role === "user" && typeof message.content !== "string") {
-			return { ...message, content: withoutImages(message.content) };
+		if (message.role === "toolResult") {
+			return earlier({ ...message, content: withoutImages(message.content) });
 		}
-		return message;
+		if (message.role === "user" && typeof message.content !== "string") {
+			return earlier({ ...message, content: withoutImages(message.content) });
+		}
+		return earlier(message);
 	});
 }
 
@@ -232,6 +236,24 @@ async function* scan(pages: EntryPages, query: Omit<EntryQuery, "conversationId"
 	} while (cursor);
 }
 
+const OPENS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+
+/**
+ * `link` without the punctuation a sentence puts after it. A closing bracket goes only when the
+ * link opened none for it, so `…/Function_(mathematics)` keeps its own.
+ */
+export function trimLink(link: string): string {
+	let kept = link;
+	for (;;) {
+		const last = kept.at(-1);
+		if (last === undefined) return kept;
+		const opens = OPENS[last];
+		const unmatched = opens !== undefined && kept.split(last).length > kept.split(opens).length;
+		if (!".,;:!?".includes(last) && !unmatched) return kept;
+		kept = kept.slice(0, -1);
+	}
+}
+
 /**
  * The exact references in the entries before `head`, the first entry a summary kept: what the
  * model said and was told there, edits included. The newest `REFERENCES_KEPT`, oldest first.
@@ -247,7 +269,7 @@ async function referencesBefore(pages: EntryPages, head: EntryId): Promise<strin
 		const matched = messages.flatMap((message) => wordsOf(message).match(REFERENCE) ?? []);
 		// Newest first within the entry too, so the cap drops the oldest.
 		for (const reference of matched.reverse()) {
-			found.add(reference.startsWith("http") ? reference.replace(/[.,;:!?)\]}]+$/, "") : reference);
+			found.add(reference.startsWith("http") ? trimLink(reference) : reference);
 		}
 		if (found.size >= REFERENCES_KEPT) break;
 	}
@@ -330,11 +352,20 @@ export class Conversation {
 
 	/**
 	 * `tools` are the bot's own, offered after `current_time` and `open_page`; `sections` follow
-	 * the instructions in the system prompt, rendered before each request.
+	 * the instructions in the system prompt, rendered before each request. `earlier` is how each
+	 * message of an earlier turn is sent from then on.
 	 */
 	constructor(
 		computer: Computer,
-		{ tools = [], sections = [] }: { tools?: ToolRegistration[]; sections?: PromptSection[] } = {},
+		{
+			tools = [],
+			sections = [],
+			earlier = (message) => message,
+		}: {
+			tools?: ToolRegistration[];
+			sections?: PromptSection[];
+			earlier?: (message: Message) => Message;
+		} = {},
 	) {
 		// The only desktop tool (#49): it loads a page and reports what the computer's filter refused.
 		const parameters = obj({ url: str() });
@@ -361,7 +392,7 @@ export class Conversation {
 					beforeRequest: async ({ messages }, api, context) => {
 						const pages: EntryPages = (query, cursor) =>
 							api.entries(query, SCAN_PAGE, cursor, context);
-						const sent = withoutEarlierScreenshots(this.#carryingOn(messages));
+						const sent = asEarlier(this.#carryingOn(messages), earlier);
 						return { messages: await this.#withReferences(sent, pages) };
 					},
 				}),
@@ -795,6 +826,66 @@ export class MessageLog {
 		// A log written before the index existed is indexed whole, once.
 		if (!indexed)
 			sql.exec("INSERT INTO ditto_messages_text (ditto_messages_text) VALUES ('rebuild')");
+		// Each reply a site request's pause logged in pieces, joined in order under its first
+		// piece and indexed the same way, so a phrase across the pause is found as the owner reads
+		// it. Rejoined as each later piece lands.
+		const joined = sql
+			.exec("SELECT 1 FROM sqlite_master WHERE name = 'ditto_joined_replies'")
+			.toArray().length;
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS ditto_joined_replies (
+				turn_id TEXT PRIMARY KEY,
+				id TEXT NOT NULL,
+				text TEXT NOT NULL,
+				at TEXT NOT NULL,
+				first INTEGER NOT NULL
+			)`,
+		);
+		sql.exec(
+			`CREATE VIRTUAL TABLE IF NOT EXISTS ditto_joined_replies_text USING fts5(
+				text, content = 'ditto_joined_replies', tokenize = 'trigram'
+			)`,
+		);
+		sql.exec(
+			`CREATE TRIGGER IF NOT EXISTS ditto_joined_replies_added AFTER INSERT ON ditto_joined_replies BEGIN
+				INSERT INTO ditto_joined_replies_text (rowid, text) VALUES (new.rowid, new.text);
+			END`,
+		);
+		sql.exec(
+			`CREATE TRIGGER IF NOT EXISTS ditto_joined_replies_rejoined AFTER UPDATE ON ditto_joined_replies BEGIN
+				INSERT INTO ditto_joined_replies_text (ditto_joined_replies_text, rowid, text)
+					VALUES ('delete', old.rowid, old.text);
+				INSERT INTO ditto_joined_replies_text (rowid, text) VALUES (new.rowid, new.text);
+			END`,
+		);
+		// A log written before replies were joined is joined once.
+		if (!joined) {
+			const split = sql
+				.exec<{ turn_id: string }>(
+					"SELECT DISTINCT turn_id FROM ditto_messages WHERE speaker = 'bot' AND id GLOB '*:reply:*'",
+				)
+				.toArray();
+			for (const { turn_id } of split) this.#join(turn_id);
+		}
+	}
+
+	/** Joins the pieces of turn `turnId`'s reply, in order, under its first piece. */
+	#join(turnId: string): void {
+		this.#sql.exec(
+			`INSERT INTO ditto_joined_replies (turn_id, id, text, at, first)
+			SELECT ?1, first.id, (
+					SELECT group_concat(text, '') FROM (
+						SELECT text FROM ditto_messages WHERE turn_id = ?1 AND speaker = 'bot' ORDER BY seq
+					)
+				), first.at, first.seq
+			FROM (
+				SELECT id, at, seq FROM ditto_messages
+				WHERE turn_id = ?1 AND speaker = 'bot' ORDER BY seq LIMIT 1
+			) first
+			WHERE true
+			ON CONFLICT (turn_id) DO UPDATE SET text = excluded.text`,
+			turnId,
+		);
 	}
 
 	empty(): boolean {
@@ -812,6 +903,8 @@ export class MessageLog {
 				text,
 				at,
 			);
+			// A reply's later piece: its reply, joined again.
+			if (speaker === "bot" && id.includes(":reply:")) this.#join(turnId);
 		}
 	}
 
@@ -877,57 +970,51 @@ export class MessageLog {
 	search(query: string, limit: number): FoundMessage[] {
 		const needle = searched(query);
 		if (!needle) return [];
-		const found = `SELECT m.id, m.turn_id, m.speaker, m.text, m.at,
-				coalesce((SELECT o.seq FROM ditto_messages o WHERE o.id = m.turn_id), m.seq) AS position
+		const position = (seq: string) =>
+			`coalesce((SELECT o.seq FROM ditto_messages o WHERE o.id = m.turn_id), ${seq}) AS position`;
+		const pieces = `SELECT m.id, m.turn_id, m.speaker, m.text, m.at, ${position("m.seq")}
 			FROM ditto_messages m`;
-		// The index holds trigrams, so a shorter needle is looked for in every message instead.
-		const rows =
-			Array.from(needle).length >= 3
-				? this.#sql.exec<LogRow & { position: number }>(
-						`${found} JOIN ditto_messages_text t ON t.rowid = m.seq
-						WHERE ditto_messages_text MATCH ? ORDER BY m.seq DESC LIMIT ?`,
-						`"${needle.replaceAll('"', '""')}"`,
-						limit,
-					)
-				: this.#sql.exec<LogRow & { position: number }>(
-						`${found} WHERE instr(lower(m.text), lower(?)) > 0 ORDER BY m.seq DESC LIMIT ?`,
-						needle,
-						limit,
-					);
-		const matched = rows.toArray().map((row) => ({ ...logged(row), position: row.position }));
-		const whole = this.#splitReplies(needle).filter(
+		const replies = `SELECT m.id, m.turn_id, 'bot' AS speaker, m.text, m.at, ${position("m.first")}
+			FROM ditto_joined_replies m`;
+		// The indexes hold trigrams, so a shorter needle is looked for in every message instead.
+		const phrase = `"${needle.replaceAll('"', '""')}"`;
+		const short = Array.from(needle).length < 3;
+		const read = (sql: string, ...values: (string | number)[]) =>
+			this.#sql
+				.exec<LogRow & { position: number }>(sql, ...values)
+				.toArray()
+				.map((row) => ({ ...logged(row), position: row.position }));
+		const matched = short
+			? read(
+					`${pieces} WHERE instr(lower(m.text), lower(?)) > 0 ORDER BY m.seq DESC LIMIT ?`,
+					needle,
+					limit,
+				)
+			: read(
+					`${pieces} JOIN ditto_messages_text t ON t.rowid = m.seq
+					WHERE ditto_messages_text MATCH ? ORDER BY m.seq DESC LIMIT ?`,
+					phrase,
+					limit,
+				);
+		const joined = short
+			? read(
+					`${replies} WHERE instr(lower(m.text), lower(?)) > 0 ORDER BY m.first DESC LIMIT ?`,
+					needle,
+					limit,
+				)
+			: read(
+					`${replies} JOIN ditto_joined_replies_text t ON t.rowid = m.rowid
+					WHERE ditto_joined_replies_text MATCH ? ORDER BY m.first DESC LIMIT ?`,
+					phrase,
+					limit,
+				);
+		// A joined reply stands for its pieces: a phrase across the pause is in it alone.
+		const whole = joined.filter(
 			(reply) => !matched.some((each) => each.turnId === reply.turnId && each.speaker === "bot"),
 		);
 		if (!whole.length) return matched;
 		// Newest exchange first, as the matches above already are among themselves.
 		return [...matched, ...whole].sort((a, b) => b.position - a.position).slice(0, limit);
-	}
-
-	/**
-	 * Each reply a site request's pause logged in pieces, joined in order under its first piece,
-	 * whose whole text holds `needle`: so a phrase across the pause is found as the owner reads it.
-	 */
-	#splitReplies(needle: string): FoundMessage[] {
-		return this.#sql
-			.exec<LogRow & { position: number }>(
-				// With one min() in the select, SQLite takes the bare columns (id, at) from the row
-				// that holds it: the reply's first piece. `first` is there for that alone.
-				`SELECT id, turn_id, speaker, text, at, position FROM (
-					SELECT id, turn_id, speaker, group_concat(text, '') AS text, at, min(seq) AS first,
-						coalesce((SELECT o.seq FROM ditto_messages o WHERE o.id = p.turn_id), min(seq)) AS position
-					FROM (
-						SELECT * FROM ditto_messages
-						WHERE speaker = 'bot'
-							AND turn_id IN (SELECT turn_id FROM ditto_messages WHERE id GLOB '*:reply:*')
-						ORDER BY seq
-					) p
-					GROUP BY turn_id
-				)
-				WHERE instr(lower(text), lower(?)) > 0`,
-				needle,
-			)
-			.toArray()
-			.map((row) => ({ ...logged(row), position: row.position }));
 	}
 
 	/** Every message of turns `turnIds`, in order. */
@@ -961,7 +1048,8 @@ function excerpt(text: string, needle: string): string {
  * `query`, newest first, as first written. The running turn's own exchange isn't earlier.
  */
 function recalled(log: MessageLog, query: string, running: string | null): string {
-	const needle = query.trim();
+	// Matched and quoted alike: quote marks around the whole query only mark it as a phrase.
+	const needle = searched(query);
 	const found = log.search(needle, RECALL_LIMIT);
 	const turnIds = [...new Set(found.map((message) => message.turnId))].filter(
 		(id) => id !== running,
@@ -970,12 +1058,13 @@ function recalled(log: MessageLog, query: string, running: string | null): strin
 	const messages = log.exchanges(turnIds);
 	const exchanges = turnIds.map((id) => {
 		const said = messages.filter((message) => message.turnId === id);
+		// A reply a pause logged in pieces is quoted whole, so a match across the pause shows.
+		const reply = said.filter((message) => message.speaker === "bot").map((each) => each.text);
+		const owner = said.filter((message) => message.speaker === "owner");
 		return [
 			said[0]?.at ?? "",
-			...said.map(
-				(message) =>
-					`${message.speaker === "owner" ? "Owner" : "You"}: ${excerpt(message.text, needle)}`,
-			),
+			...owner.map((message) => `Owner: ${excerpt(message.text, needle)}`),
+			...(reply.length ? [`You: ${excerpt(reply.join(""), needle)}`] : []),
 		].join("\n");
 	});
 	return [`Earlier exchanges that mention "${needle}", newest first:`, ...exchanges].join("\n\n");

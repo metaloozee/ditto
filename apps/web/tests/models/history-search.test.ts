@@ -256,6 +256,24 @@ describe("history search", () => {
 		]);
 	});
 
+	it("quotes the matching detail of a long message to its history search tool, quoted query or not", async () => {
+		const { context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		const long = `${"Office notes. ".repeat(100)}The Lisbon gate code is 4417.`;
+		await seed(context, workspaceId, botId, [[long, "Noted."]]);
+
+		for (const query of ['"gate code"', "gate code"]) {
+			await replyToNextWorkersAiTurn({
+				calls: [{ name: "history_search", arguments: { query }, id: "call_find" }],
+			});
+			await replyToNextWorkersAiTurn({ deltas: ["It's 4417."] });
+			await post(context, workspaceId, botId, "What's the gate code?");
+			const answered = (await workersAiConversations(accountId)).at(-1) ?? [];
+			const [found] = answered.filter((said) => said.role === "tool");
+			expect(found?.text).toContain("gate code is 4417");
+		}
+	});
+
 	it("keeps search within the admitted bot, for the owner and for its tool", async () => {
 		const { context, workspaceId, botId, accountId } = await owner();
 		await useIncluded(context);
