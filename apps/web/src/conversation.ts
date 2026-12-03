@@ -808,6 +808,10 @@ export class MessageLog {
 				at TEXT NOT NULL
 			)`,
 		);
+		// Rejoining a paused reply reads only its own turn's pieces, not the lifetime log.
+		sql.exec(
+			"CREATE INDEX IF NOT EXISTS ditto_messages_by_turn ON ditto_messages (turn_id, speaker, seq)",
+		);
 		// A full-text index over the log by trigrams, so a task ID, a URL or a phrase matches
 		// as written. The log only grows, so each insert is indexed as it lands.
 		const indexed = sql
