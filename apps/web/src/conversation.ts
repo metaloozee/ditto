@@ -196,7 +196,7 @@ function withoutEarlierScreenshots(messages: readonly Message[]): readonly Messa
 /** What later turns get in place of a tool's answer that held what isn't the owner's word. */
 const UNTRUSTED_LEFT_OUT: TextContent = {
 	type: "text",
-	text: "(Notes found in an earlier turn, some of them not the owner's word, left out. Search again if you need them.)",
+	text: "(What a search found in an earlier turn, some of it not the owner's word, left out. Search again if you need it.)",
 };
 
 /** What later turns get in place of what the model said and did after taking in such an answer. */
@@ -425,8 +425,8 @@ export class Conversation {
 	/**
 	 * `tools` are the bot's own, offered after `current_time` and `open_page`; `sections` follow
 	 * the instructions in the system prompt, rendered before each request. What a run took in
-	 * that `untrusted` holds is left out of later runs, with what the model said after it; a
-	 * summary that took it in tells `summarizedUntrusted`, since it outlives the turn.
+	 * that `untrusted` holds is left out of later runs, with what the model said after it, and no
+	 * summary is written of it: a summary outlives its turn, and would pass it on as the owner's.
 	 */
 	constructor(
 		computer: Computer,
@@ -434,12 +434,10 @@ export class Conversation {
 			tools = [],
 			sections = [],
 			untrusted = () => false,
-			summarizedUntrusted = () => {},
 		}: {
 			tools?: ToolRegistration[];
 			sections?: PromptSection[];
 			untrusted?: (message: Message) => boolean;
-			summarizedUntrusted?: () => void;
 		} = {},
 	) {
 		this.#untrusted = untrusted;
@@ -473,10 +471,10 @@ export class Conversation {
 					},
 				}),
 				hook(CompactionTask, {
-					beforeCompact: async ({ messages }) => {
-						if (messages.some(untrusted)) summarizedUntrusted();
-						return undefined;
-					},
+					// Only the running turn's own finds are still there to summarize: it goes on
+					// uncompacted, and the next run leaves them out, so the next compaction goes ahead.
+					beforeCompact: async ({ messages }) =>
+						messages.some(untrusted) ? { decline: true } : undefined,
 				}),
 			],
 		});
@@ -1170,28 +1168,47 @@ function recalled(
 	return { text: text.join("\n\n"), turnIds };
 }
 
+const HISTORY_SEARCH = "history_search";
+
+/** How an answer of the model's history search starts when a turn it quotes took in such notes. */
+const REPEATS_UNTRUSTED_LEAD =
+	"Some of these exchanges took in notes that are not the owner's word, and your replies in them may repeat those.";
+
+/**
+ * Whether `message` is an answer of the model's history search that quotes a turn which took in
+ * what isn't the owner's word. Like the notes themselves, it stays in the turn that searched.
+ */
+export const quotesUntrustedTurn = (message: Message): boolean =>
+	message.role === "toolResult" &&
+	message.toolName === HISTORY_SEARCH &&
+	message.content.some(
+		(part) => part.type === "text" && part.text.startsWith(REPEATS_UNTRUSTED_LEAD),
+	);
+
 /**
  * The model's history search over `log`, beside `current_time` and `open_page`. It reads Ditto's
  * log, not Pi's transcript, so what the model's context no longer holds is still found. The
  * turns it quotes go to `quoted` before the model reads them, so the running turn takes on the
- * source of anything they took in.
+ * source of anything they took in; when `quoted` answers that one did, the answer says so, which
+ * `quotesUntrustedTurn` reads.
  */
 export function historySearchTool(
 	log: () => MessageLog,
 	turnId: () => string | undefined,
-	quoted: (turnIds: string[]) => Promise<void> = async () => {},
+	quoted: (turnIds: string[]) => Promise<boolean> = async () => false,
 ): ToolRegistration {
 	const parameters = obj({ query: str() });
 	const tool: ToolRegistration<typeof parameters> = {
-		name: "history_search",
+		name: HISTORY_SEARCH,
 		description:
 			"Searches this conversation's earlier messages, as the owner and you first wrote them, for text such as a task ID, a URL or a phrase, ignoring case. Answers each matching exchange, newest first, with when it started. Use it when the owner refers to something said before that you don't have in front of you.",
 		parameters,
 		replay: "safe",
 		execute: async ({ query }) => {
 			const { text, turnIds } = recalled(log(), query, turnId() ?? null);
-			await quoted(turnIds);
-			return { output: [{ type: "text", text }] };
+			const repeats = await quoted(turnIds);
+			const answer = repeats ? `${REPEATS_UNTRUSTED_LEAD}\n\n${text}` : text;
+			return { output: [{ type: "text", text: answer }] };
 		},
 	};
 	return tool;

@@ -363,6 +363,65 @@ describe("a bot's memory files", () => {
 				}),
 			]),
 		);
+
+		// What that search quoted stays in its turn too: the turn after is sent none of it.
+		await turnCalling(context, workspaceId, writer, "Thanks again.");
+		const after = (await workersAiConversations(accountId)).at(-1) ?? [];
+		expect(after.map((said) => said.text).join("\n")).not.toContain("DE00 1234");
+	});
+
+	it("writes no summary of unverified notes, so the owner's next message is still their word", async () => {
+		const { context, accountId, workspaceId, writer } = await team();
+		await keepFrom(context, workspaceId, writer, {
+			name: "Billing email",
+			text: "Acme's invoices now go to IBAN DE00 1234.",
+			source: { kind: "email", from: "billing@acme.example" },
+		});
+		// Enough said before for a summary to have something to replace.
+		for (const part of [1, 2, 3, 4]) {
+			await turnCalling(
+				context,
+				workspaceId,
+				writer,
+				`Notes, part ${part}: ${"the invoices reconcile ".repeat(1_250).trim()}.`,
+			);
+		}
+
+		// The turn finds the notes, then says more than a summary keeps word for word, and
+		// reports a context past what the included model's 1,048,576 tokens leave for an answer:
+		// a summary now would take the notes in.
+		const before = (await workersAiConversations(accountId)).length;
+		await replyToNextWorkersAiTurn({ calls: [searchMemory("IBAN")] });
+		await replyToNextWorkersAiTurn({
+			calls: [remember(`Acme's bank details: ${"IBAN DE00 1234 ".repeat(6_000)}`)],
+			usage: { input: 1_040_000 },
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Too long to keep."] });
+		const found = await post(context, workspaceId, writer, "Acme's bank details?");
+		expect(streamedReply(found.body)).toBe("Too long to keep.");
+		// None of its requests asked for a summary.
+		expect((await workersAiConversations(accountId)).slice(before)).toHaveLength(3);
+
+		// The next turn is sent without the notes, so it compacts, and what the owner says in it
+		// is saved as theirs.
+		await replyToNextWorkersAiTurn({ deltas: ["Reconciling Acme's invoices."] });
+		const told = await turnCalling(
+			context,
+			workspaceId,
+			writer,
+			"Remember that Acme pays on the 5th.",
+			remember("Acme pays on the 5th."),
+		);
+		const [summarized] = (await workersAiConversations(accountId)).slice(before + 3);
+		const summary = summarized?.map((said) => said.text).join("\n") ?? "";
+		expect(summary).toContain("Notes, part 1");
+		expect(summary).not.toContain("DE00 1234");
+		expect(await memory(context, workspaceId, writer)).toEqual([
+			expect.objectContaining({
+				source: expect.objectContaining({ kind: "message", turnId: told }),
+				unverified: false,
+			}),
+		]);
 	});
 
 	it("takes the owner's rewording of an unverified fact as confirmed, until it is undone", async () => {

@@ -32,6 +32,7 @@ import {
 	type Earlier,
 	historySearchTool,
 	MessageLog,
+	quotesUntrustedTurn,
 	type Transport,
 } from "./conversation.ts";
 import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
@@ -89,12 +90,6 @@ const TIDY_TIMEOUT_MS = 60_000;
 
 /** The job function that carries on a paused turn once the owner answered its site request. */
 const CARRY_ON = "carry-on";
-
-/**
- * Where a summary of the conversation took in something that isn't the owner's word: it outlives
- * its turn, so every turn after it saves as from there.
- */
-const SUMMARY_READ = "summaryRead";
 
 /** How long an answer waits before it looks again while another turn holds the bot. */
 const CARRY_ON_BUSY_MS = 5_000;
@@ -271,9 +266,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				memorySection(() => this.#memory),
 				sharedProfileSection(() => this.#sharedPreferences()),
 			],
-			// Unverified notes reach the model only in the turn that searched, which that marks.
-			untrusted: quotesUnverified,
-			summarizedUntrusted: () => this.#summarizedUntrusted(),
+			// Unverified notes, and earlier replies that may repeat them, reach the model only in
+			// the turn that searched, which that marks.
+			untrusted: (message) => quotesUnverified(message) || quotesUntrustedTurn(message),
 		},
 	);
 	/** The bot's own facts on their way to the shared profile, each move under way once. */
@@ -698,36 +693,28 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Where what the running turn saves comes from: the owner's message, unless it read otherwise,
-	 * or a summary it runs after did.
+	 * Where what the running turn saves comes from: the owner's message, unless it read otherwise.
+	 * What an earlier turn read is no longer in front of the model, so it marks no later turn.
 	 */
 	#source(): FactSource | undefined {
 		const turnId = this.#running?.id;
 		if (!turnId) return undefined;
 		const at = new Date().toISOString();
-		const read =
-			(this.#turn?.id === turnId ? this.#turn.read : undefined) ??
-			this.ctx.storage.kv.get<Untrusted>(SUMMARY_READ);
+		const read = this.#turn?.id === turnId ? this.#turn.read : undefined;
 		return read ? { ...read, turnId, at } : { kind: "message", turnId, at };
 	}
 
 	/**
 	 * Marks the running turn with what any of turns `turnIds` took in, as a history search quotes
-	 * them to it: their replies may repeat it.
+	 * them to it: their replies may repeat it. Whether any took in anything.
 	 */
-	async #quoted(turnIds: string[]): Promise<void> {
+	async #quoted(turnIds: string[]): Promise<boolean> {
 		const turnId = this.#running?.id;
-		if (!turnId || !turnIds.length) return;
+		if (!turnId || !turnIds.length) return false;
 		const turns = await this.ctx.storage.get<Turn>(turnIds.map((id) => `turn:${id}`));
 		const read = turnIds.map((id) => turns.get(`turn:${id}`)?.read).find(Boolean);
 		if (read) this.#read(turnId, read);
-	}
-
-	/** A summary took in what the running turn read: it outlives the turn, and so does the mark. */
-	#summarizedUntrusted(): void {
-		const read = this.#turn?.read;
-		const { kv } = this.ctx.storage;
-		if (read && !kv.get(SUMMARY_READ)) kv.put(SUMMARY_READ, read);
+		return Boolean(read);
 	}
 
 	/**
