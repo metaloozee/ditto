@@ -23,6 +23,14 @@ export const queuedSchema: z.ZodMiniType<Queued> = z.object({
 	id: z.string(),
 	message: z.string(),
 	queuedAt: z.string(),
+	key: z.optional(z.string()),
+});
+
+const shareSchema = z.object({
+	factId: z.string(),
+	text: z.string(),
+	from: z.optional(z.string()),
+	returned: z.optional(z.string()),
 });
 
 export const turnSchema: z.ZodMiniType<Turn> = z.object({
@@ -37,9 +45,9 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	),
 	startedAt: z.string(),
 	endedAt: z.optional(z.string()),
-	shared: z.optional(
-		z.object({ factId: z.string(), text: z.string(), returned: z.optional(z.string()) }),
-	),
+	key: z.optional(z.string()),
+	shares: z.optional(z.array(shareSchema)),
+	shared: z.optional(shareSchema),
 	followed: z.optional(z.array(z.object({ text: z.string(), how: z.string() }))),
 });
 

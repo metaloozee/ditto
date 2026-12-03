@@ -42,6 +42,7 @@ export function ConversationFind({
 	results,
 	onRetry,
 	onReveal,
+	onClose,
 	defaultOpen = false,
 	defaultMemoryOpen = false,
 }: {
@@ -54,6 +55,8 @@ export function ConversationFind({
 	onRetry: () => void;
 	/** Loads the exchange if needed and rings it; the bar scrolls to it. */
 	onReveal: (exchange: string) => void;
+	/** The bar closed: an exchange still loading for it should no longer move the reader. */
+	onClose?: () => void;
 	defaultOpen?: boolean;
 	defaultMemoryOpen?: boolean;
 }) {
@@ -98,6 +101,7 @@ export function ConversationFind({
 		requestAnimationFrame(() => field.current?.select());
 	}, [open, currentAnchorId]);
 	const close = () => {
+		onClose?.();
 		setOpen(false);
 		setMemoryOpen(false);
 		if (from.current) scrollToMessage(from.current, { align: "start", behavior: "smooth" });

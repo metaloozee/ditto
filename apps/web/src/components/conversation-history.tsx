@@ -60,6 +60,8 @@ export function ConversationHistory({
 	hasEarlier,
 	loadingEarlier,
 	onLoadEarlier,
+	earlierFailed = false,
+	onRetryEarlier,
 	highlight,
 	greeting = true,
 	children,
@@ -73,6 +75,9 @@ export function ConversationHistory({
 	loadingEarlier: boolean;
 	/** Asked for once each time the owner reaches the top while earlier exchanges remain. */
 	onLoadEarlier: () => void;
+	/** The earlier page didn't load: a line above the oldest exchange says so, with Try again. */
+	earlierFailed?: boolean;
+	onRetryEarlier?: () => void;
 	/** An exchange to ring for a moment, such as one opened from search. */
 	highlight?: string;
 	/** The newest end: a live exchange, an interruption, queued messages. */
@@ -102,7 +107,14 @@ export function ConversationHistory({
 						key={exchange.id}
 						exchange={exchange}
 						highlighted={exchange.id === highlight}
-						lead={index === 0 && loadingEarlier && <LoadingEarlier />}
+						lead={
+							index === 0 &&
+							(loadingEarlier ? (
+								<LoadingEarlier />
+							) : (
+								earlierFailed && <EarlierFailed onRetry={onRetryEarlier} />
+							))
+						}
 						marker={(!before || before.day !== exchange.day) && `${exchange.day}, ${exchange.time}`}
 					>
 						{exchange.after}
@@ -116,7 +128,8 @@ export function ConversationHistory({
 
 /**
  * Only the owner's own scrolling should reach the top: on mount the scroller sits at the top
- * for a moment before it settles on the newest end.
+ * for a moment before it settles on the newest end. A wheel, a touch, a key, or a scroll while
+ * the pointer is pressed, as dragging or clicking a scrollbar does, is the owner's.
  */
 function useOwnerScrolled() {
 	const [scrolled, setScrolled] = React.useState(false);
@@ -126,13 +139,33 @@ function useOwnerScrolled() {
 		const keys = (event: KeyboardEvent) => {
 			if (/^(ArrowUp|PageUp|Home)$/.test(event.key)) mark();
 		};
+		let pressed = false;
+		const press = () => {
+			pressed = true;
+		};
+		const release = () => {
+			pressed = false;
+		};
+		const scroll = () => {
+			if (pressed) mark();
+		};
 		window.addEventListener("wheel", mark, { passive: true });
 		window.addEventListener("touchmove", mark, { passive: true });
 		window.addEventListener("keydown", keys);
+		// Caught on the way down, before a scrollbar's own handler scrolls.
+		window.addEventListener("pointerdown", press, { capture: true, passive: true });
+		window.addEventListener("pointerup", release, { passive: true });
+		window.addEventListener("pointercancel", release, { passive: true });
+		// Scroll events don't bubble, so the scroller's are caught on their way down.
+		document.addEventListener("scroll", scroll, { capture: true, passive: true });
 		return () => {
 			window.removeEventListener("wheel", mark);
 			window.removeEventListener("touchmove", mark);
 			window.removeEventListener("keydown", keys);
+			window.removeEventListener("pointerdown", press, { capture: true });
+			window.removeEventListener("pointerup", release);
+			window.removeEventListener("pointercancel", release);
+			document.removeEventListener("scroll", scroll, { capture: true });
 		};
 	}, [scrolled]);
 	return scrolled;
@@ -210,6 +243,18 @@ function LoadingEarlier() {
 			<Skeleton className="h-10 w-2/5 self-end rounded-2xl" />
 			<Skeleton className="h-16 w-3/5 rounded-2xl" />
 		</div>
+	);
+}
+
+/** Where an earlier page that didn't load would be, and a way to ask for it again. */
+function EarlierFailed({ onRetry }: { onRetry?: () => void }) {
+	return (
+		<p role="alert" className="pb-4 text-center text-caption text-pretty text-muted-foreground">
+			Earlier messages didn’t load.{" "}
+			<Button variant="link" size="xs" className="h-auto px-0 align-baseline" onClick={onRetry}>
+				Try again
+			</Button>
+		</p>
 	);
 }
 

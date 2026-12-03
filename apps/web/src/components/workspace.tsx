@@ -114,7 +114,7 @@ function useDocked() {
 		() => true,
 	);
 }
-const DOCKED = "(min-width: 64rem)";
+export const DOCKED = "(min-width: 64rem)";
 
 /** Up to two initials, from the first and last words, split by grapheme so emoji stay whole. */
 function initials(name: string): string {
@@ -590,7 +590,7 @@ function Composer({
 	/** Sits just above the field. */
 	jump?: React.ReactNode;
 }) {
-	const off = mode === "soon" || mode === "no-model";
+	const off = mode === "soon" || mode === "opening" || mode === "no-model";
 	return (
 		<form
 			className="pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
