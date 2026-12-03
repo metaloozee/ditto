@@ -117,12 +117,13 @@ describe("a bot opening a page on the shared computer", () => {
 		}
 	});
 
-	it("loads the whole page the bot asked for, path and query included, over https", async () => {
-		const { context, workspaceId, botId } = await setUp([]);
+	it("loads the whole page the bot asked for, path and query included, over https, and never another port's page", async () => {
+		const { context, workspaceId, botId, accountId } = await setUp([]);
 		try {
 			await openPages(context, workspaceId, botId, [
 				"https://example.com/pricing?plan=team",
 				"http://example.org/docs",
+				"https://example.net:8443/inbox",
 			]);
 			const loads = await context.request.get(at(workspaceId, "/__test/computer/control/loads"));
 			expect(loads.status()).toBe(200);
@@ -130,6 +131,11 @@ describe("a bot opening a page on the shared computer", () => {
 				"https://example.com/pricing?plan=team",
 				"https://example.org/docs",
 			]);
+			const answers = await toolResults(accountId);
+			expect(answers.at(-1)).toMatch(/no page was opened/);
+			// What a load shows is that the site answered, not that the browser shows the page.
+			expect(answers[0]).toMatch(/HTTP \d+/);
+			expect(answers[0]).toMatch(/not open in the computer's browser/);
 		} finally {
 			await stop(context, workspaceId);
 		}

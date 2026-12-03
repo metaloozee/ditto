@@ -448,7 +448,7 @@ export class Conversation {
 		const openPage: ToolRegistration<typeof parameters> = {
 			name: "open_page",
 			description:
-				"Opens a web page on the workspace's shared computer and says whether it loaded, or which sites its filter blocked. Takes the page's http or https URL.",
+				"Loads a web page through the workspace's shared computer and its site filter, following redirects, and says whether it loaded with the site's HTTP status, or which sites the filter blocked. It does not open the page in the computer's browser or show you its content. Takes the page's http or https URL, without a port.",
 			parameters,
 			replay: "safe",
 			execute: async ({ url }) => {

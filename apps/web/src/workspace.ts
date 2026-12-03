@@ -118,12 +118,17 @@ function readRefusals(answer: unknown): Refusals | null {
 	return { started, blocked: refusals };
 }
 
-/** The page an http or https URL names, on its exact host, loaded over https; or null. */
+/**
+ * The page an http or https URL names, on its exact host, loaded over https; or null. A URL that
+ * names a port is null too: the filter matches hosts only, and loading the default port's page
+ * instead would answer for another page.
+ */
 function pageToLoad(url: string): { host: string; url: string } | null {
 	if (!URL.canParse(url)) return null;
 	const page = new URL(url);
 	const host = exactHost(page.hostname);
 	if ((page.protocol !== "https:" && page.protocol !== "http:") || host === null) return null;
+	if (page.port !== "") return null;
 	// Loaded over https, as Chrome upgrades a page; credentials and a fragment never go.
 	return { host, url: `https://${host}${page.pathname}${page.search}` };
 }

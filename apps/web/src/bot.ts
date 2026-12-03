@@ -141,7 +141,8 @@ const ownerMessage = (id: string, text: string, at: string): LoggedMessage => ({
 
 const NOT_OPENED: Record<Extract<OpenedPage, { refused: unknown }>["refused"], string> = {
 	stopped: "The shared computer is stopped, so no page was opened. The owner can start it.",
-	"not-a-page": "That is not an http or https URL of a site, so no page was opened.",
+	"not-a-page":
+		"That is not an http or https URL of a site on its usual port, so no page was opened.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
 };
 
@@ -165,7 +166,7 @@ function describeOpened(opened: OpenedPage): string {
 	const stillBlocked = hosts("allowed");
 	if (stillBlocked) return `The page did not load: the shared computer blocked ${stillBlocked}.`;
 	if (opened.error) return `The page did not load: ${opened.error}`;
-	return `The page loaded on the shared computer (HTTP ${opened.status ?? "status unknown"}).`;
+	return `The page loaded through the shared computer's filter: the site answered HTTP ${opened.status ?? "with no status"}. This only shows the site can be reached: the page is not open in the computer's browser.`;
 }
 
 /** What the owner allowed in answer to the request for `host`, as the model is told. */
