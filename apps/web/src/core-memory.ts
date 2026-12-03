@@ -77,13 +77,17 @@ export const holds = (text: string, needle: string) =>
 
 type VersionRow = { fact_id: string; text: string; how: FactVersion["how"]; at: string };
 
-/** The owner's last change, and what its fact was before it, which Undo puts back. */
+/**
+ * The owner's last change, and what its fact was before it, which Undo puts back. `unverified`
+ * is -1 on a change kept before it was recorded.
+ */
 type ChangeRow = {
 	id: string;
 	fact_id: string;
 	kind: FactChange["kind"];
 	versions: number;
 	forgotten: number;
+	unverified: number;
 };
 
 /** Why a fact can't be `text`, or undefined when it can. */
@@ -140,9 +144,18 @@ export class CoreMemory {
 				fact_id TEXT NOT NULL,
 				kind TEXT NOT NULL,
 				versions INTEGER NOT NULL,
-				forgotten INTEGER NOT NULL
+				forgotten INTEGER NOT NULL,
+				unverified INTEGER NOT NULL DEFAULT -1
 			)`,
 		);
+		const changeColumns = sql
+			.exec<{ name: string }>("PRAGMA table_info(ditto_fact_last_change)")
+			.toArray();
+		if (!changeColumns.some((column) => column.name === "unverified")) {
+			sql.exec(
+				"ALTER TABLE ditto_fact_last_change ADD COLUMN unverified INTEGER NOT NULL DEFAULT -1",
+			);
+		}
 	}
 
 	/**
@@ -154,7 +167,9 @@ export class CoreMemory {
 		const versions = new Map<string, FactVersion[]>();
 		for (const row of this.#sql
 			.exec<VersionRow>(
-				"SELECT fact_id, text, how, at FROM ditto_fact_versions ORDER BY fact_id, n",
+				`SELECT v.fact_id, v.text, v.how, v.at FROM ditto_fact_versions v
+				JOIN ditto_facts f ON f.id = v.fact_id
+				WHERE f.tidied_away = '' ORDER BY v.fact_id, v.n`,
 			)
 			.toArray()) {
 			const kept = versions.get(row.fact_id) ?? [];
@@ -181,7 +196,16 @@ export class CoreMemory {
 
 	/** What the bot uses now: the newest version of each fact in use. */
 	current(): string[] {
-		return this.inUse().flatMap((fact) => fact.versions.at(-1)?.text ?? []);
+		return this.#sql
+			.exec<{ text: string }>(
+				`SELECT v.text FROM ditto_facts f
+				JOIN ditto_fact_versions v ON v.fact_id = f.id
+					AND v.n = (SELECT max(n) FROM ditto_fact_versions WHERE fact_id = f.id)
+				WHERE f.tidied_away = '' AND f.forgotten = 0 AND f.unverified = 0
+				ORDER BY f.rowid`,
+			)
+			.toArray()
+			.map((row) => row.text);
 	}
 
 	/** The facts not forgotten whose newest version holds `needle` as written, ignoring case. */
@@ -214,9 +238,10 @@ export class CoreMemory {
 	}
 
 	/**
-	 * Gives the fact in use that reads `replaces` the owner's corrected words `text`, as its newest
-	 * version: its earlier words stay among its versions. Answers why not when no fact the bot uses
-	 * reads that, or `source` is not the owner's message.
+	 * Gives every fact in use that reads `replaces` the owner's corrected words `text`, as its
+	 * newest version: their earlier words stay among their versions, and none still reads
+	 * `replaces`. Answers why not when no fact the bot uses reads that, or `source` is not the
+	 * owner's message.
 	 */
 	correct(
 		replaces: string,
@@ -229,12 +254,17 @@ export class CoreMemory {
 			return { refused: "Only the owner's own words can change what you remember." };
 		}
 		const wording = replaces.trim().toLowerCase();
-		const fact = this.inUse().find((each) => each.versions.at(-1)?.text.toLowerCase() === wording);
-		if (!fact) return { refused: `You remember nothing that reads "${replaces.trim()}".` };
-		// An owner's change from before would take this correction with it if undone.
-		this.#sql.exec("DELETE FROM ditto_fact_last_change WHERE fact_id = ?", fact.id);
-		this.#addVersion(fact.id, fact.versions.length, text.trim(), "saved", source.at);
-		return { corrected: fact.id };
+		const facts = this.inUse().filter(
+			(each) => each.versions.at(-1)?.text.toLowerCase() === wording,
+		);
+		const [first] = facts;
+		if (!first) return { refused: `You remember nothing that reads "${replaces.trim()}".` };
+		for (const fact of facts) {
+			// An owner's change from before would take this correction with it if undone.
+			this.#sql.exec("DELETE FROM ditto_fact_last_change WHERE fact_id = ?", fact.id);
+			this.#addVersion(fact.id, fact.versions.length, text.trim(), "saved", source.at);
+		}
+		return { corrected: first.id };
 	}
 
 	/** Takes unverified fact `id` as true, the owner's word. Undefined: no such fact to confirm. */
@@ -246,13 +276,18 @@ export class CoreMemory {
 		);
 	}
 
-	/** The owner's new wording for fact `id`, as its newest version. Undefined: no such fact. */
+	/**
+	 * The owner's new wording for fact `id`, as its newest version. The words are the owner's
+	 * own, so an unverified fact is confirmed with them; Undo makes it unverified again.
+	 * Undefined: no such fact.
+	 */
 	edit(id: string, text: string): FactChange | undefined {
 		const fact = this.#inUse(id);
 		if (!fact || refusedText(text)) return undefined;
-		return this.#change(fact, "edited", () =>
-			this.#addVersion(id, fact.versions.length, text.trim(), "edited"),
-		);
+		return this.#change(fact, "edited", () => {
+			this.#addVersion(id, fact.versions.length, text.trim(), "edited");
+			if (fact.unverified) this.#sql.exec("UPDATE ditto_facts SET unverified = 0 WHERE id = ?", id);
+		});
 	}
 
 	/** Brings version `index` of fact `id` back as its newest. Undefined: no such fact or version. */
@@ -288,11 +323,24 @@ export class CoreMemory {
 			last.forgotten,
 			last.fact_id,
 		);
-		if (last.kind === "confirmed") {
-			this.#sql.exec("UPDATE ditto_facts SET unverified = 1 WHERE id = ?", last.fact_id);
+		// A change kept before it recorded this only ever confirmed by being a confirmation.
+		const unverified =
+			last.unverified === -1 ? (last.kind === "confirmed" ? 1 : -1) : last.unverified;
+		if (unverified !== -1) {
+			this.#sql.exec(
+				"UPDATE ditto_facts SET unverified = ? WHERE id = ?",
+				unverified,
+				last.fact_id,
+			);
 		}
 		this.#sql.exec("DELETE FROM ditto_fact_last_change");
 		return true;
+	}
+
+	/** The fact the owner's change `id` changed, while that change is still the latest. */
+	changedBy(id: string): string | undefined {
+		const last = this.#lastChange();
+		return last?.id === id ? last.fact_id : undefined;
 	}
 
 	/**
@@ -340,6 +388,8 @@ export class CoreMemory {
 	 * owner's last change can no longer be undone, as after any later change.
 	 */
 	tidy(plan: TidyPlan, at = new Date().toISOString()): Tidied {
+		// Nothing to change, so the owner's last change can still be undone.
+		if (plan.merge.length === 0 && plan.drop.length === 0) return { merged: 0, dropped: 0 };
 		const inUse = new Map(this.inUse().map((fact) => [fact.id, fact]));
 		this.#endUndo();
 		let merged = 0;
@@ -377,12 +427,14 @@ export class CoreMemory {
 		const change: FactChange = { id: crypto.randomUUID(), factId: fact.id, kind };
 		this.#endUndo();
 		this.#sql.exec(
-			"INSERT INTO ditto_fact_last_change (id, fact_id, kind, versions, forgotten) VALUES (?, ?, ?, ?, ?)",
+			`INSERT INTO ditto_fact_last_change (id, fact_id, kind, versions, forgotten, unverified)
+			VALUES (?, ?, ?, ?, ?, ?)`,
 			change.id,
 			fact.id,
 			kind,
 			fact.versions.length,
 			fact.forgotten ? 1 : 0,
+			fact.unverified ? 1 : 0,
 		);
 		apply();
 		return change;
@@ -414,11 +466,15 @@ export class CoreMemory {
 		);
 	}
 
-	/** How many facts the bot uses now. */
+	/**
+	 * How many facts take a place in memory: those not forgotten, and one the owner forgot while
+	 * Undo can still bring it back, so bringing it back never passes the limit.
+	 */
 	#count(): number {
 		return this.#sql
 			.exec<{ count: number }>(
-				"SELECT COUNT(*) AS count FROM ditto_facts WHERE forgotten = 0 AND tidied_away = ''",
+				`SELECT COUNT(*) AS count FROM ditto_facts WHERE tidied_away = '' AND (forgotten = 0
+					OR id IN (SELECT fact_id FROM ditto_fact_last_change WHERE kind = 'forgotten'))`,
 			)
 			.one().count;
 	}

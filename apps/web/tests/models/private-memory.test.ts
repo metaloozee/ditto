@@ -247,6 +247,47 @@ describe("a bot's private memory", () => {
 		expect(tooLong.status).toBe(400);
 	});
 
+	it("corrects every copy of a repeated fact, so the old wording reaches the model no more", async () => {
+		const { context, accountId, workspaceId, writer } = await team();
+		await tellToRemember(context, workspaceId, writer, "Short updates, please.", UNDER_150);
+		await tellToRemember(context, workspaceId, writer, "Again: short updates.", UNDER_150);
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "remember", arguments: { text: UNDER_100, replaces: UNDER_150 } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
+		await post(context, workspaceId, writer, "Actually, under 100 words.");
+
+		const facts = await memory(context, workspaceId, writer);
+		expect(facts.map((fact) => fact.versions.at(-1)?.text)).toEqual([UNDER_100, UNDER_100]);
+		const next = (await nextTurnMemory(context, accountId, workspaceId, writer)).memory;
+		expect(next).toContain(UNDER_100);
+		expect(next).not.toContain(UNDER_150);
+	});
+
+	it("keeps room for a forgotten fact while Undo can bring it back", async () => {
+		const { context, workspaceId, writer } = await team();
+		await replyToNextWorkersAiTurn({
+			calls: Array.from({ length: 40 }, (_, index) => ({
+				name: "remember",
+				arguments: { text: `Fact number ${index + 1}.` },
+			})),
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
+		await post(context, workspaceId, writer, "Remember all of these.");
+		const [first] = await memory(context, workspaceId, writer);
+		const forgotten = await change(context, workspaceId, writer, { forget: first?.id ?? "" });
+		expect(forgotten.status).toBe(200);
+
+		// The forgotten fact still holds its place, so the memory is full.
+		await tellToRemember(context, workspaceId, writer, "One more.", "Fact number 41.");
+		const after = await memory(context, workspaceId, writer);
+		expect(after.some((fact) => fact.versions.at(-1)?.text === "Fact number 41.")).toBe(false);
+
+		const back = await undo(context, workspaceId, writer, forgotten.change?.id ?? "");
+		expect(back.status).toBe(200);
+		expect(back.facts?.filter((fact) => !fact.forgotten)).toHaveLength(40);
+	});
+
 	it("keeps Writer's preference from Researcher and from another account", async () => {
 		const { context, accountId, workspaceId, writer, researcher } = await team();
 		await tellToRemember(
