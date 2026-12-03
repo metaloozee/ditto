@@ -203,6 +203,18 @@ const UNTRUSTED_LEFT_OUT: TextContent = {
 const SAID_AFTER_UNTRUSTED =
 	"(What you said and did in this earlier turn after finding notes that aren't the owner's word is left out. The owner saw your reply. Search again if you need those notes.)";
 
+/** Identifies a summary made from the owner’s request when Pi cuts inside an untrusted run. */
+const SEARCH_CHECKPOINT =
+	"Earlier messages were compacted after reading unverified notes. Search again if you need those notes.";
+
+/** Whether the retained entries start inside the run whose search Pi already compacted. */
+function afterCompactedSearch(entries: readonly EntryRecord[]): boolean {
+	const head = entries[0];
+	return (
+		!!head && CompactionEntry.is(head) && !!userText(head.model?.[0])?.includes(SEARCH_CHECKPOINT)
+	);
+}
+
 /** What each entry puts in the model's context now, its edits applied. */
 function contributions(entries: readonly EntryRecord[]): (entry: EntryRecord) => Message[] {
 	const edits = new Map(entries.flatMap((entry) => entry.edits ?? []).map((e) => [e.target, e]));
@@ -226,6 +238,15 @@ function leavingOutUntrusted(
 	const asked = lastIndex(entries, (entry) => UserEntry.is(entry));
 	const run = entries.slice(asked + 1);
 	const shown = contributions(entries);
+	if (asked < 0 && afterCompactedSearch(entries)) {
+		return entries
+			.slice(1)
+			.filter((entry) => shown(entry).length)
+			.map((entry) => ({
+				target: entry.id,
+				action: "omit",
+			}));
+	}
 	const at = run.findIndex((entry) => shown(entry).some(untrusted));
 	const first = run[at];
 	if (!first) return [];
@@ -325,23 +346,50 @@ export function trimLink(link: string): string {
 
 /**
  * The exact references in the entries before `head`, the first entry a summary kept: what the
- * model said and was told there, edits included. The newest `REFERENCES_KEPT`, oldest first.
+ * model said and was told before taking in untrusted notes in each turn. The newest
+ * `REFERENCES_KEPT`, oldest first.
  */
-async function referencesBefore(pages: EntryPages, head: EntryId): Promise<string[]> {
+async function referencesBefore(
+	pages: EntryPages,
+	head: EntryId,
+	untrusted: (message: Message) => boolean,
+): Promise<string[]> {
 	const found = new Set<string>();
+	const turn = new Set<string>();
+	const edits = new Map<EntryId, ContextEdit>();
+	const keepTurn = () => {
+		for (const reference of turn) found.add(reference);
+		turn.clear();
+	};
 	for await (const entry of scan(pages, { maxEntryId: head, order: "descending" })) {
-		if (entry.id === head) continue;
-		const messages = [
-			...(entry.model ?? []),
-			...(entry.edits ?? []).flatMap((edit) => edit.messages ?? []),
-		];
-		const matched = messages.flatMap((message) => wordsOf(message).match(REFERENCE) ?? []);
-		// Newest first within the entry too, so the cap drops the oldest.
-		for (const reference of matched.reverse()) {
-			found.add(reference.startsWith("http") ? trimLink(reference) : reference);
+		if (entry.id === head || CompactionEntry.is(entry)) continue;
+		for (const edit of entry.edits ?? []) {
+			if (!edits.has(edit.target)) edits.set(edit.target, edit);
 		}
+		const edit = edits.get(entry.id);
+		edits.delete(entry.id);
+		// Scan back to the owner before keeping a turn's references. A search invalidates
+		// everything seen after it, including calls and replies that repeat what it found.
+		if (entry.model?.some(untrusted)) {
+			turn.clear();
+			continue;
+		}
+		const shown = edit ? (edit.messages ?? []) : (entry.model ?? []);
+		for (const message of [...shown].reverse()) {
+			if (untrusted(message)) {
+				turn.clear();
+				continue;
+			}
+			for (const reference of (wordsOf(message).match(REFERENCE) ?? []).reverse()) {
+				if (turn.size < REFERENCES_KEPT) {
+					turn.add(reference.startsWith("http") ? trimLink(reference) : reference);
+				}
+			}
+		}
+		if (UserEntry.is(entry)) keepTurn();
 		if (found.size >= REFERENCES_KEPT) break;
 	}
+	keepTurn();
 	return [...found].slice(0, REFERENCES_KEPT).reverse();
 }
 
@@ -471,10 +519,28 @@ export class Conversation {
 					},
 				}),
 				hook(CompactionTask, {
-					// Only the running turn's own finds are still there to summarize: it goes on
-					// uncompacted, and the next run leaves them out, so the next compaction goes ahead.
-					beforeCompact: async ({ messages }) =>
-						messages.some(untrusted) ? { decline: true } : undefined,
+					beforeCompact: async ({ entries, messages, firstKept }, api, context) => {
+						if (
+							messages.some(untrusted) ||
+							(afterCompactedSearch(entries) && !entries.some((entry) => UserEntry.is(entry)))
+						) {
+							const pages: EntryPages = (query, cursor) =>
+								api.entries(query, SCAN_PAGE, cursor, context);
+							// A second cut in this run may have only the previous summary and tool
+							// rounds in view. The original owner request remains in the raw log.
+							for await (const entry of scan(pages, {
+								maxEntryId: firstKept,
+								order: "descending",
+							})) {
+								if (entry.id === firstKept || !UserEntry.is(entry)) continue;
+								const request = userText(entry.model?.[0]) ?? "";
+								return {
+									summary: `${SEARCH_CHECKPOINT}\nOwner's request: ${request.slice(0, 2000)}`,
+								};
+							}
+							return { summary: SEARCH_CHECKPOINT };
+						}
+					},
 				}),
 			],
 		});
@@ -825,7 +891,7 @@ export class Conversation {
 		if (found?.head !== undefined) {
 			summary = {
 				text: userText(found.model?.[0]) ?? "",
-				references: await referencesBefore(pages, found.head),
+				references: await referencesBefore(pages, found.head, this.#untrusted),
 			};
 		}
 		if (newest !== undefined) this.#read = { upTo: newest, summary };

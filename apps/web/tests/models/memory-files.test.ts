@@ -370,11 +370,11 @@ describe("a bot's memory files", () => {
 		expect(after.map((said) => said.text).join("\n")).not.toContain("DE00 1234");
 	});
 
-	it("writes no summary of unverified notes, so the owner's next message is still their word", async () => {
+	it("compacts a running search without carrying unverified notes into the next turn", async () => {
 		const { context, accountId, workspaceId, writer } = await team();
 		await keepFrom(context, workspaceId, writer, {
 			name: "Billing email",
-			text: "Acme's invoices now go to IBAN DE00 1234.",
+			text: "Acme's invoices now go to IBAN DE00 1234, per EMAIL-987.",
 			source: { kind: "email", from: "billing@acme.example" },
 		});
 		// Enough said before for a summary to have something to replace.
@@ -389,22 +389,24 @@ describe("a bot's memory files", () => {
 
 		// The turn finds the notes, then says more than a summary keeps word for word, and
 		// reports a context past what the included model's 1,048,576 tokens leave for an answer:
-		// a summary now would take the notes in.
+		// the next request must have compacted the prefix that held the search.
 		const before = (await workersAiConversations(accountId)).length;
 		await replyToNextWorkersAiTurn({ calls: [searchMemory("IBAN")] });
 		await replyToNextWorkersAiTurn({
 			calls: [remember(`Acme's bank details: ${"IBAN DE00 1234 ".repeat(6_000)}`)],
 			usage: { input: 1_040_000 },
 		});
-		await replyToNextWorkersAiTurn({ deltas: ["Too long to keep."] });
+		await replyToNextWorkersAiTurn({ deltas: ["The email mentions OUTSIDE-876."] });
 		const found = await post(context, workspaceId, writer, "Acme's bank details?");
-		expect(streamedReply(found.body)).toBe("Too long to keep.");
-		// None of its requests asked for a summary.
-		expect((await workersAiConversations(accountId)).slice(before)).toHaveLength(3);
+		expect(streamedReply(found.body)).toBe("The email mentions OUTSIDE-876.");
+		const requests = (await workersAiConversations(accountId)).slice(before);
+		expect(requests).toHaveLength(3);
+		const continued = requests.at(-1) ?? [];
+		expect(continued.some((said) => said.text.includes("Notes, part 1"))).toBe(false);
+		const summary = continued.find((said) => said.text.includes("was compacted"))?.text;
+		expect(summary).toContain("Acme's bank details?");
+		expect(summary).not.toMatch(/DE00 1234|EMAIL-987/);
 
-		// The next turn is sent without the notes, so it compacts, and what the owner says in it
-		// is saved as theirs.
-		await replyToNextWorkersAiTurn({ deltas: ["Reconciling Acme's invoices."] });
 		const told = await turnCalling(
 			context,
 			workspaceId,
@@ -412,10 +414,8 @@ describe("a bot's memory files", () => {
 			"Remember that Acme pays on the 5th.",
 			remember("Acme pays on the 5th."),
 		);
-		const [summarized] = (await workersAiConversations(accountId)).slice(before + 3);
-		const summary = summarized?.map((said) => said.text).join("\n") ?? "";
-		expect(summary).toContain("Notes, part 1");
-		expect(summary).not.toContain("DE00 1234");
+		const later = (await workersAiConversations(accountId)).slice(before + 3);
+		expect(JSON.stringify(later)).not.toMatch(/DE00 1234|OUTSIDE-876|EMAIL-987/);
 		expect(await memory(context, workspaceId, writer)).toEqual([
 			expect.objectContaining({
 				source: expect.objectContaining({ kind: "message", turnId: told }),
