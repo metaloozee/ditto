@@ -319,6 +319,61 @@ describe("a bot's memory files", () => {
 		);
 	});
 
+	it("leaves unverified notes an earlier turn found out of later requests, so a later save can't pass them off as the owner's", async () => {
+		const { context, accountId, workspaceId, writer } = await team();
+		await keepFrom(context, workspaceId, writer, {
+			name: "Billing email",
+			text: "Acme's invoices now go to IBAN DE00 1234.",
+			source: { kind: "email", from: "billing@acme.example" },
+		});
+		await turnCalling(context, workspaceId, writer, "Acme's bank details?", searchMemory("IBAN"));
+		expect((await toolAnswers(accountId))[0]).toContain("DE00 1234");
+
+		// The next turn is sent without them: only a search of its own, which marks it, brings
+		// them back.
+		await turnCalling(context, workspaceId, writer, "Thanks.");
+		const sent = (await workersAiConversations(accountId)).at(-1) ?? [];
+		expect(sent.map((said) => said.text).join("\n")).not.toContain("DE00 1234");
+		expect(sent.some((said) => said.role === "tool" && said.text.includes("left out"))).toBe(true);
+	});
+
+	it("takes the owner's rewording of an unverified fact as confirmed, until it is undone", async () => {
+		const { context, accountId, workspaceId, writer } = await team();
+		await keepFrom(context, workspaceId, writer, {
+			name: "Standup email",
+			text: "Standups move to 9:30 from Monday.",
+			source: { kind: "email", from: "team@acme.example" },
+		});
+		await turnCalling(
+			context,
+			workspaceId,
+			writer,
+			"When are standups?",
+			searchMemory("standup"),
+			remember("Standups are at 9:30."),
+		);
+		const [fact] = await memory(context, workspaceId, writer);
+		expect(fact?.unverified).toBe(true);
+
+		const path = `${botPath(workspaceId, writer)}/memory`;
+		const edited = await context.request.put(`${path}/${fact?.id}`, {
+			data: { text: "Standups are at 9:45." },
+		});
+		expect(edited.status()).toBe(200);
+		const { change, facts } = (await edited.json()) as {
+			change: { id: string };
+			facts: Fact[];
+		};
+		expect(facts[0]?.unverified).toBe(false);
+		expect(await nextTurnMemory(context, accountId, workspaceId, writer)).toContain("9:45");
+
+		const undone = await context.request.post(`${path}/undo`, { data: { change: change.id } });
+		const back = ((await undone.json()) as { facts: Fact[] }).facts[0];
+		expect(back).toMatchObject({ unverified: true });
+		expect(back?.versions.at(-1)?.text).toBe("Standups are at 9:30.");
+		expect(await nextTurnMemory(context, accountId, workspaceId, writer)).not.toContain("Standups");
+	});
+
 	it("shows the owner an unverified fact with its source, and confirms it on It's right", async () => {
 		const { page, context, workspaceId, botId } = await owner();
 		await useIncluded(context);

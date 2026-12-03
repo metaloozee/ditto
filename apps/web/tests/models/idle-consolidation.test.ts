@@ -137,6 +137,42 @@ describe("idle memory consolidation", () => {
 		expect(await memory(remembering)).toEqual(facts);
 	});
 
+	it("wakes a bot that went idle while off once the owner switches it on", async () => {
+		const remembering = await rememberingOwner();
+		await makeIdleRunDue(remembering);
+		await idleRunDone(remembering);
+
+		await letIdleBotsTidy(remembering.context, true);
+		const due = await idleDue(remembering);
+		expect(due).toBeGreaterThan(Date.now() + HOUR - 60_000);
+	});
+
+	it("keeps the owner's Undo when a tidy-up finds nothing to change", async () => {
+		const remembering = await rememberingOwner();
+		const { context, workspaceId, botId } = remembering;
+		await letIdleBotsTidy(context, true);
+		const [, , report] = await memory(remembering);
+		const forgot = await context.request.delete(
+			`${botPath(workspaceId, botId)}/memory/${report?.id}`,
+		);
+		expect(forgot.status()).toBe(200);
+		const { change } = (await forgot.json()) as { change: { id: string } };
+
+		await replyToNextOpenCodeTurn({ deltas: [JSON.stringify({ merge: [], drop: [] })] });
+		await makeIdleRunDue(remembering);
+		await idleRunDone(remembering);
+
+		const undone = await context.request.post(`${botPath(workspaceId, botId)}/memory/undo`, {
+			data: { change: change.id },
+		});
+		expect(undone.status()).toBe(200);
+		expect((await memory(remembering)).map((fact) => fact.forgotten)).toEqual([
+			false,
+			false,
+			false,
+		]);
+	});
+
 	it("once on, tidies on the owner's connection and keeps each fact's source, audience and revisions", async () => {
 		const remembering = await rememberingOwner();
 		const { context, key } = remembering;

@@ -335,10 +335,9 @@ describe("the shared profile", () => {
 		const { told, asked } = await shareFromWriter(context, workspaceId, writer);
 		const [fact] = await profile(context, workspaceId);
 		// The turn that shared it says so, for its card.
-		expect((await turn(context, workspaceId, writer, asked))?.shared).toEqual({
-			factId: fact?.id,
-			text: UNDER_150,
-		});
+		expect((await turn(context, workspaceId, writer, asked))?.shares).toEqual([
+			{ factId: fact?.id, text: UNDER_150, from: expect.any(String) },
+		]);
 
 		const undone = await context.request.post(`${profilePath(workspaceId)}/${fact?.id}/unshare`);
 		expect(undone.status()).toBe(200);
@@ -353,11 +352,9 @@ describe("the shared profile", () => {
 		});
 		// Every version comes back as it was kept, not as a new save.
 		expect(back?.versions).toEqual(fact?.versions);
-		expect((await turn(context, workspaceId, writer, asked))?.shared).toEqual({
-			factId: fact?.id,
-			text: UNDER_150,
-			returned: back?.id,
-		});
+		expect((await turn(context, workspaceId, writer, asked))?.shares).toEqual([
+			{ factId: fact?.id, text: UNDER_150, from: expect.any(String), returned: back?.id },
+		]);
 		expect(await nextTurnSystem(context, accountId, workspaceId, researcher)).not.toContain(
 			"150 words",
 		);
@@ -367,12 +364,17 @@ describe("the shared profile", () => {
 		const again = await context.request.post(`${profilePath(workspaceId)}/${fact?.id}/unshare`);
 		expect(again.status()).toBe(404);
 
-		// Share again, from the same card: it moves back to the profile for every bot.
-		const shared = await context.request.post(
-			`${botPath(workspaceId, writer)}/memory/${back?.id}/share`,
-			{ data: { turnId: asked } },
-		);
+		// Share again, from the same card on two pages at once: it moves back to the profile for
+		// every bot, once.
+		const shareAgain = () =>
+			context.request.post(`${botPath(workspaceId, writer)}/memory/${back?.id}/share`, {
+				data: { turnId: asked },
+			});
+		const [shared, twice] = await Promise.all([shareAgain(), shareAgain()]);
 		expect(shared.status()).toBe(200);
+		expect(twice.status()).toBe(200);
+		expect(await twice.json()).toEqual(await shared.json());
+		expect(await profile(context, workspaceId)).toHaveLength(1);
 		const [reshared] = await profile(context, workspaceId);
 		expect(reshared).toMatchObject({
 			source: { kind: "message", turnId: told },
@@ -380,10 +382,11 @@ describe("the shared profile", () => {
 			versions: [{ text: UNDER_150 }],
 		});
 		expect(await memory(context, workspaceId, writer)).toEqual([]);
-		expect((await turn(context, workspaceId, writer, asked))?.shared).toEqual({
-			factId: reshared?.id,
-			text: UNDER_150,
-		});
+		expect((await turn(context, workspaceId, writer, asked))?.shares).toEqual([
+			{ factId: reshared?.id, text: UNDER_150, from: back?.id },
+		]);
+		// Asked again once it moved, it answers the same shared fact.
+		expect(await (await shareAgain()).json()).toEqual(await shared.json());
 		expect(await nextTurnSystem(context, accountId, workspaceId, researcher)).toContain(UNDER_150);
 		// Only a fact the bot keeps, on one of its own turns.
 		const missing = `${botPath(workspaceId, writer)}/memory/no-such-fact/share`;

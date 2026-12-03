@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
 import type { ConnectRefusal, CredentialsRpc, IdleBots, IdleBotsView } from "../credentials-rpc.ts";
-import { workspaceBot } from "../db/workspace-schema.ts";
+import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
 import { auth } from "./auth.server.ts";
 import { withCookies } from "./workspace-gateway.server.ts";
 
@@ -38,6 +38,26 @@ export async function idleBotsView({ on, last }: IdleBots): Promise<IdleBotsView
 	return { on, last: { bot: named?.name ?? "A bot", ...tidy } };
 }
 
+/**
+ * Makes each of `accountId`'s bots due to tidy an hour from now, since a bot that was idle while
+ * the setting was off has nothing else to wake it. One that can't be reached tidies after its
+ * next turn instead.
+ */
+async function idleSoon(accountId: string): Promise<void> {
+	const db = drizzle(env.DB);
+	const bots = await db
+		.select({ botId: workspaceBot.botId })
+		.from(workspaceBot)
+		.innerJoin(personalWorkspace, eq(personalWorkspace.workspaceId, workspaceBot.workspaceId))
+		.where(eq(personalWorkspace.userId, accountId));
+	const woken = await Promise.allSettled(
+		bots.map(({ botId }) => env.BOT.getByName(botId).idleSoon(accountId)),
+	);
+	for (const each of woken) {
+		if (each.status === "rejected") console.error("An idle bot wasn't woken:", each.reason);
+	}
+}
+
 async function route(request: Request, accountId: string, rest: string): Promise<Response> {
 	const { method } = request;
 	const credentials = env.CREDENTIALS.getByName(accountId);
@@ -51,6 +71,7 @@ async function route(request: Request, accountId: string, rest: string): Promise
 		const sent = await body(request);
 		if (typeof sent?.on !== "boolean") return badRequest();
 		await credentials.letIdleBotsTidy(sent.on);
+		if (sent.on) await idleSoon(accountId);
 		return new Response(null, { status: 204 });
 	}
 	if (rest === "/opencode" && method === "POST") {

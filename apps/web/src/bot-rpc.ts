@@ -44,7 +44,11 @@ export interface Turn {
 	logged?: number;
 	startedAt: string;
 	endedAt?: string;
-	/** The preference this turn passed to Ditto for the shared profile, as the owner asked in it. */
+	/** What the sending page called its message before it had an ID, so a page that missed its start still finds it. */
+	key?: string;
+	/** The preferences this turn passed to Ditto for the shared profile, as the owner asked in it, in order. */
+	shares?: TurnShare[];
+	/** The one preference a turn passed on, as turns kept it before they kept `shares`. */
 	shared?: TurnShare;
 	/**
 	 * The shared preferences the reply followed, each in its profile wording: the model said so
@@ -54,14 +58,20 @@ export interface Turn {
 }
 
 /**
- * A preference turn passed on: `text` as it went, kept as fact `factId` of the shared profile.
- * `returned` is the bot's own fact it went back to once the owner undid the share.
+ * A preference turn passed on: `text` as it went, kept as fact `factId` of the shared profile,
+ * moved from the bot's own fact `from`. `returned` is the bot's own fact it went back to once the
+ * owner undid the share.
  */
 export interface TurnShare {
 	factId: string;
 	text: string;
+	from?: string;
 	returned?: string;
 }
+
+/** The preferences turn `turn` passed on, whether it kept them as `shares` or as `shared`. */
+export const sharesOf = (turn: Pick<Turn, "shares" | "shared">): TurnShare[] =>
+	turn.shares ?? (turn.shared ? [turn.shared] : []);
 
 /** A shared preference a reply followed, and what the reply did about it, in a few words. */
 export interface Followed {
@@ -74,6 +84,8 @@ export interface Queued {
 	id: string;
 	message: string;
 	queuedAt: string;
+	/** What the sending page called it before it had an ID. */
+	key?: string;
 }
 
 /** The turns a page asked after, with what still waits: the unfinished turn and the queue. */
@@ -230,14 +242,15 @@ export type TurnEvent =
 
 /**
  * One frame of a bot's conversation socket, which every open page holds. On joining, a page
- * gets `sync`: the conversation's newest page, the turns it asked after, the unfinished turn
- * and the queue. Then each change as it happens: a turn as it now stands, more of a reply from
- * position `at`, a message queued. `key` is what the sending page called the message before it
- * had an ID. A site request as the Workspace now keeps it, once it is answered or undone on any
- * device. A page skips a type it doesn't know, so other kinds of event can join the stream.
+ * gets `sync`: the conversation's newest page, the turns it asked after, the unfinished turn,
+ * the queue and the site requests the bot's turns raised. Then each change as it happens: a turn
+ * as it now stands, more of a reply from position `at`, a message queued. `key` is what the
+ * sending page called the message before it had an ID. A site request as the Workspace now keeps
+ * it, once it is answered or undone on any device. A page skips a type it doesn't know, so other
+ * kinds of event can join the stream.
  */
 export type ConversationEvent =
-	| ({ type: "sync" } & Pending)
+	| ({ type: "sync"; siteRequests?: BlockedSite[] } & Pending)
 	| { type: "turn"; turn: Turn; key?: string }
 	| { type: "delta"; turnId: string; at: number; text: string }
 	| { type: "queued"; queued: Queued; key?: string }
@@ -300,11 +313,15 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	/**
 	 * The owner's change to fact `id`: new wording (`edit`, at most `FACT_LENGTH` characters),
 	 * an older version back (`restore`), `confirm` an unverified one, or `forget`. Applies from
-	 * the bot's next request. Null when the bot has no such fact in use, or no such version, or
-	 * nothing to confirm.
+	 * the bot's next request. Editing an unverified fact confirms it with the owner's words. Null
+	 * when the bot has no such fact in use, or no such version, or nothing to confirm, or the fact
+	 * is on its way to the shared profile.
 	 */
 	changeFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null;
-	/** Reverses the owner's change `id` while it is still the latest. Null when it isn't. */
+	/**
+	 * Reverses the owner's change `id` while it is still the latest, and its fact isn't on its way
+	 * to the shared profile. Null when it can't.
+	 */
 	undoFactChange(id: string): Fact[] | null;
 	/** The facts in use and the memory files that hold `query` as written, ignoring case. */
 	searchMemory(query: string): MemoryMatch[];
@@ -321,15 +338,26 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }>;
 	/**
 	 * The owner's Share again: passes fact `id`, the owner's own, to Ditto for the shared profile,
-	 * on the card of turn `turnId` that shared it before. Null when the bot has no such fact in
-	 * use, or no such turn.
+	 * on the card of turn `turnId` that shared it before. Asked again, from any page, it answers
+	 * the same shared fact. Null when the bot has no such fact in use, or no such turn.
 	 */
 	shareFact(id: string, turnId: string): Promise<{ shared: string } | { refused: string } | null>;
 	/**
-	 * Keeps `fact` again as the bot's own, once the owner undid its share from turn `turnId`, and
-	 * marks that turn's card. Only the workspace calls it, as it takes the fact out of the profile.
+	 * Keeps `fact`, shared fact `sharedId`, again as the bot's own, once the owner undid its share
+	 * from turn `turnId`, and marks that turn's card. Only the workspace calls it, as it takes the
+	 * fact out of the profile. Called again for the same shared fact, it answers the fact it kept
+	 * the first time.
 	 */
-	takeBack(fact: MovedFact, turnId: string): Promise<{ kept: string } | { refused: string }>;
+	takeBack(
+		sharedId: string,
+		fact: MovedFact,
+		turnId: string,
+	): Promise<{ kept: string } | { refused: string }>;
+	/**
+	 * The owner let idle bots tidy their memory on `accountId`'s connections: the bot's tidy-up is
+	 * made due an hour from now, unless one is due already.
+	 */
+	idleSoon(accountId: string): Promise<void>;
 }
 
 /** What the owner does to one fact. */

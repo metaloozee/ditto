@@ -207,17 +207,25 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	/** What every bot follows now: the newest wording of each shared fact in use. */
 	sharedPreferences(): string[];
 	/**
-	 * Adds member `bot`'s fact, `text` as the owner first gave it at `source`, to the shared
-	 * profile, because the owner asked for it in `bot`'s turn `turnId`. Answers why not.
+	 * Adds member `bot`'s fact `origin`, `fact` with its source and versions, to the shared
+	 * profile, because the owner asked for it in `bot`'s turn `turnId`. The same fact passed on
+	 * again answers the shared fact it became the first time. Answers why not.
 	 */
 	share(
 		bot: string,
 		fact: MovedFact,
 		turnId: string,
+		origin: string,
 	): Promise<{ shared: string } | { refused: string }>;
-	/** The owner's change to shared fact `id`, as `BotRpc.changeFact` makes one to a bot's own. */
+	/**
+	 * The owner's change to shared fact `id`, as `BotRpc.changeFact` makes one to a bot's own.
+	 * Null too while the fact is on its way back to its bot.
+	 */
 	changeSharedFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null;
-	/** Reverses the owner's change `id` to the shared profile while it is the latest. */
+	/**
+	 * Reverses the owner's change `id` to the shared profile while it is the latest, and its fact
+	 * isn't on its way back to its bot.
+	 */
 	undoSharedChange(id: string): Fact[] | null;
 	/**
 	 * The owner's Undo on a share: gives shared fact `id` back to the bot that passed it on, as

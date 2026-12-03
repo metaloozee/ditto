@@ -190,6 +190,7 @@ describe("a site request in the conversation", () => {
 			const told = (await lastAsked(accountId)).at(-1) ?? "";
 			expect(told).toContain(`allowed ${HOST}`);
 			expect(told).toMatch(/loaded/);
+			expect(told).toContain(TASK);
 		} finally {
 			await stop(context, workspaceId);
 		}
@@ -302,6 +303,8 @@ describe("a site request in the conversation", () => {
 			const told = (await lastAsked(accountId)).at(-1) ?? "";
 			expect(told).toContain("Not now");
 			expect(told).toMatch(/say which/);
+			// It names the task it answers, as another paused on the same site would be named.
+			expect(told).toContain(TASK);
 			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
 			expect(await siteRequests(signedIn)).toEqual([
 				expect.objectContaining({ host: HOST, status: "declined" }),

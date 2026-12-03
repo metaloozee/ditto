@@ -84,6 +84,19 @@ interface RefusalCursor {
 	seq: number;
 }
 
+/** A bot's page load whose refusals aren't all kept yet: whose they are. */
+interface Loading {
+	bot: string;
+	task: string;
+}
+
+/** Where the page load under way is kept until its refusals are. */
+const LOADING = "loading";
+
+/** How many times a page load's refusals are read before the load fails, and the wait between. */
+const REFUSALS_TRIES = 3;
+const REFUSALS_RETRY_MS = 300;
+
 const isKind = (kind: unknown): kind is BlockedKind =>
 	kind === "navigation" || kind === "subresource";
 
@@ -574,23 +587,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		bot: string,
 		fact: MovedFact,
 		turnId: string,
+		origin: string,
 	): Promise<{ shared: string } | { refused: string }> {
 		const member = (await this.members()).find((each) => each.id === bot);
 		if (!member) return { refused: "This bot is not a member of the workspace." };
-		const added = this.#profile.add(fact, {
-			by: { id: member.id, name: member.name },
-			turnId,
-			at: new Date().toISOString(),
-		});
+		const added = this.#profile.add(
+			fact,
+			{ by: { id: member.id, name: member.name }, turnId, at: new Date().toISOString() },
+			origin,
+		);
 		return "saved" in added ? { shared: added.saved } : added;
 	}
 
 	changeSharedFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null {
+		// A fact on its way back to its bot keeps the wording the bot was given.
+		if (this.#unsharing.has(id)) return null;
 		const made = this.#profile.memory.apply(id, change);
 		return made ? { change: made, facts: this.#profile.facts() } : null;
 	}
 
 	undoSharedChange(id: string): Fact[] | null {
+		const fact = this.#profile.memory.changedBy(id);
+		if (fact === undefined || this.#unsharing.has(fact)) return null;
 		return this.#profile.memory.undo(id) ? this.#profile.facts() : null;
 	}
 
@@ -606,7 +624,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!(await this.members()).some((member) => member.id === by.id)) {
 				return { refused: `${by.name} is no longer on the team, so it can't take this back.` };
 			}
+			// Under the shared fact's own ID, so a retry after a lost answer gets the same fact back.
 			const back = await this.env.BOT.getByName(by.id).takeBack(
+				id,
 				{ source: fact.source, versions: fact.versions },
 				turnId,
 			);
@@ -989,7 +1009,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	): Promise<OpenedPage> {
 		// A request to a stopped container would start it.
 		if (!this.#instance.running) return { refused: "stopped" };
-		await this.#refusalsSince();
+		// What was refused before this load belongs to no task, unless an earlier load's
+		// refusals were never read: they are that load's.
+		await this.#keepRefusals();
+		this.ctx.storage.kv.put<Loading>(LOADING, { bot, task });
 		let status: number | undefined;
 		let error: string | undefined;
 		try {
@@ -1005,7 +1028,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} catch (failed) {
 			error = failed instanceof Error ? failed.message : String(failed);
 		}
-		const sites = await this.#keepBlocked(bot, task, await this.#refusalsSince());
+		const sites = await this.#keepRefusals(REFUSALS_TRIES);
 		const blocked = sites.filter((site) => site.kind === "navigation");
 		return {
 			host,
@@ -1016,11 +1039,41 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/**
-	 * The filter's refusals since the last read, moving the cursor past them. A new instance's
-	 * filter numbers from one again, so a cursor of another start reads all of its refusals.
+	 * Reads the filter's refusals since the cursor, trying up to `tries` times, and keeps those of
+	 * the page load under way against its task, in the same write that moves the cursor past them
+	 * and ends the load. Until that write, the load keeps its task and its unread refusals, so a
+	 * read that fails loses none: the next one keeps them. Answers the records it touched.
 	 */
-	async #refusalsSince(): Promise<Refusal[]> {
-		const cursor = await this.ctx.storage.get<RefusalCursor>("refusalCursor");
+	async #keepRefusals(tries = 1): Promise<BlockedSite[]> {
+		let read: { refusals: Refusal[]; cursor: RefusalCursor };
+		for (let attempt = 1; ; attempt++) {
+			try {
+				read = await this.#refusalsSince();
+				break;
+			} catch (error) {
+				if (attempt >= tries) throw error;
+				await new Promise((resolve) => setTimeout(resolve, REFUSALS_RETRY_MS));
+			}
+		}
+		const { kv } = this.ctx.storage;
+		const loading = kv.get<Loading>(LOADING);
+		const touched: Map<string, BlockedSite> = loading
+			? this.#blockedRecords(loading, read.refusals)
+			: new Map();
+		this.ctx.storage.transactionSync(() => {
+			for (const [key, site] of touched) kv.put(key, site);
+			kv.put<RefusalCursor>("refusalCursor", read.cursor);
+			kv.delete(LOADING);
+		});
+		return [...touched.values()];
+	}
+
+	/**
+	 * The filter's refusals since the cursor, with the cursor past them. A new instance's filter
+	 * numbers from one again, so a cursor of another start reads all of its refusals.
+	 */
+	async #refusalsSince(): Promise<{ refusals: Refusal[]; cursor: RefusalCursor }> {
+		const cursor = this.ctx.storage.kv.get<RefusalCursor>("refusalCursor");
 		const response = await this.#instance.blocked(cursor?.started ?? null, cursor?.seq ?? 0);
 		const answer: unknown = await response.json().catch(() => null);
 		const refusals = readRefusals(answer);
@@ -1029,21 +1082,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const read = cursor?.started === refusals.started ? cursor.seq : 0;
 		const seq = Math.max(read, ...refusals.blocked.map((refusal) => refusal.seq));
-		await this.ctx.storage.put<RefusalCursor>("refusalCursor", { started: refusals.started, seq });
-		return refusals.blocked;
+		return { refusals: refusals.blocked, cursor: { started: refusals.started, seq } };
 	}
 
 	/**
-	 * Keeps one record per host the task's own page load was refused: a repeat only moves its
-	 * last refusal, and makes it a navigation if this one was. What a screen was refused meanwhile
-	 * belongs to no task. Answers the records it touched.
+	 * One record per host `load`'s own page load was refused: a repeat only moves its last
+	 * refusal, and makes it a navigation if this one was. What a screen was refused meanwhile
+	 * belongs to no task.
 	 */
-	async #keepBlocked(bot: string, task: string, refusals: Refusal[]): Promise<BlockedSite[]> {
+	#blockedRecords({ bot, task }: Loading, refusals: Refusal[]): Map<string, BlockedSite> {
 		const touched = new Map<string, BlockedSite>();
 		for (const { host, kind, at, screen } of refusals) {
 			if (screen !== "load") continue;
 			const key = `blocked:${task}:${host}`;
-			const kept = touched.get(key) ?? (await this.ctx.storage.get<BlockedSite>(key));
+			const kept = touched.get(key) ?? this.ctx.storage.kv.get<BlockedSite>(key);
 			touched.set(
 				key,
 				kept
@@ -1051,8 +1103,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					: { task, bot, host, kind, screen, status: "pending", firstAt: at, lastAt: at },
 			);
 		}
-		for (const [key, site] of touched) await this.ctx.storage.put(key, site);
-		return [...touched.values()];
+		return touched;
 	}
 
 	async siteRequests(bot: string): Promise<BlockedSite[]> {

@@ -26,9 +26,15 @@ export class SharedProfile {
 				by_id TEXT NOT NULL,
 				by_name TEXT NOT NULL,
 				turn_id TEXT NOT NULL,
-				at TEXT NOT NULL
+				at TEXT NOT NULL,
+				origin TEXT NOT NULL DEFAULT ''
 			)`,
 		);
+		// The bot's own fact each one moved from, so passing it on again adds no second copy.
+		const columns = sql.exec<{ name: string }>("PRAGMA table_info(ditto_fact_shares)").toArray();
+		if (!columns.some((column) => column.name === "origin")) {
+			sql.exec("ALTER TABLE ditto_fact_shares ADD COLUMN origin TEXT NOT NULL DEFAULT ''");
+		}
 	}
 
 	/** Every fact in the profile, oldest first, with who passed it on. */
@@ -49,19 +55,30 @@ export class SharedProfile {
 	}
 
 	/**
-	 * Adds `fact`, with its source and every version, as `share` passed it on. Answers why not
-	 * when it is empty or too long, or the profile is full.
+	 * Adds `fact`, with its source and every version, as `share` passed it on from the bot's own
+	 * fact `origin`. Passed on again, it answers the fact it added the first time, while the
+	 * profile still has it. Answers why not when it is empty or too long, or the profile is full.
 	 */
-	add(fact: MovedFact, share: FactShare): { saved: string } | { refused: string } {
+	add(fact: MovedFact, share: FactShare, origin: string): { saved: string } | { refused: string } {
+		const [added] = this.#sql
+			.exec<{ fact_id: string }>(
+				`SELECT s.fact_id FROM ditto_fact_shares s JOIN ditto_facts f ON f.id = s.fact_id
+				WHERE s.origin = ? AND s.by_id = ? AND f.forgotten = 0 AND f.tidied_away = ''`,
+				origin,
+				share.by.id,
+			)
+			.toArray();
+		if (added) return { saved: added.fact_id };
 		const kept = this.memory.keep(fact);
 		if ("saved" in kept) {
 			this.#sql.exec(
-				"INSERT INTO ditto_fact_shares (fact_id, by_id, by_name, turn_id, at) VALUES (?, ?, ?, ?, ?)",
+				"INSERT INTO ditto_fact_shares (fact_id, by_id, by_name, turn_id, at, origin) VALUES (?, ?, ?, ?, ?, ?)",
 				kept.saved,
 				share.by.id,
 				share.by.name,
 				share.turnId,
 				share.at,
+				origin,
 			);
 		}
 		return kept;
@@ -131,8 +148,8 @@ const NOT_REMEMBERED =
  * The model's way to pass one of its own facts to Ditto for the shared profile, during the
  * owner's turn that `source()` names, and only while that turn has read nothing but the owner's
  * own words. Only a fact the bot keeps from the owner's word goes, as it is kept:
- * the model names it by its words and supplies nothing else. `pass` hands it on and answers why
- * not; once passed, the fact leaves the bot's own memory.
+ * the model names it by its words and supplies nothing else. `pass` hands it on, taking it out of
+ * the bot's own memory once passed, and answers why not.
  */
 export function shareTool(
 	memory: () => CoreMemory,
@@ -162,7 +179,6 @@ export function shareTool(
 			if (!fact) return refused(NOT_REMEMBERED);
 			const why = await pass(fact, turn);
 			if (why) return refused(why);
-			memory().remove(fact.id);
 			return {
 				output: [
 					{
