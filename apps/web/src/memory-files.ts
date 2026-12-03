@@ -2,7 +2,7 @@
 // notes by name, each with its source, indexed for full-text search. Unlike core memory they
 // never go to the model on their own; it finds them by searching.
 
-import type { Message, TextContent } from "@earendil-works/pi-ai";
+import type { Message } from "@earendil-works/pi-ai";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 
@@ -203,29 +203,20 @@ const MEMORY_SEARCH = "memory_search";
 /** How an answer of the model's memory search that quoted anything unverified starts. */
 const UNVERIFIED_LEAD = "Some of these notes are unverified: they are not the owner's word.";
 
-/** What a later turn's requests carry in place of such an answer. */
-const UNVERIFIED_LEFT_OUT: TextContent = {
-	type: "text",
-	text: "(Notes found in your memory in an earlier turn, some of them unverified, left out. Search again if you need them.)",
-};
-
 /**
- * `message` as a later turn sends it: an answer of the model's memory search that quoted
- * anything unverified is left out, so only a search in the running turn, which marks the turn
- * with its source, puts such notes in front of the model.
+ * Whether `message` is an answer of the model's memory search that quoted anything unverified.
+ * Only a search in the running turn, which marks the turn with its source, may put such notes in
+ * front of the model: later turns get neither the answer nor what the model said after it.
  */
-export function withoutEarlierUnverified(message: Message): Message {
-	if (message.role !== "toolResult" || message.toolName !== MEMORY_SEARCH) return message;
-	const quoted = message.content.some(
-		(part) => part.type === "text" && part.text.startsWith(UNVERIFIED_LEAD),
-	);
-	return quoted ? { ...message, content: [UNVERIFIED_LEFT_OUT] } : message;
-}
+export const quotesUnverified = (message: Message): boolean =>
+	message.role === "toolResult" &&
+	message.toolName === MEMORY_SEARCH &&
+	message.content.some((part) => part.type === "text" && part.text.startsWith(UNVERIFIED_LEAD));
 
 /**
  * The model's way to search the bot's memory during a turn. Whatever it finds that isn't the
  * owner's word goes to `read`, so what the turn saves afterwards keeps that source. Later turns
- * don't see what it found then (`withoutEarlierUnverified`).
+ * don't see what it found then (`quotesUnverified`).
  */
 export function memorySearchTool(
 	search: (query: string, limit: number) => MemoryMatch[],

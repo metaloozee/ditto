@@ -19,6 +19,7 @@ import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
 import {
 	AssistantEntry,
 	CompactionEntry,
+	CompactionTask,
 	type ContextEdit,
 	type ConversationInit,
 	type Cursor,
@@ -176,22 +177,90 @@ const withoutImages = (parts: readonly (TextContent | ImageContent)[]) =>
 /**
  * `messages` with the screenshots of earlier turns left out, each as a note: they are large, and
  * the turn they were taken for is over. The running turn, from its owner's message on, keeps its
- * own. Pi's entries keep every one. Each earlier message then goes through `earlier`.
+ * own. Pi's entries keep every one.
  */
-function asEarlier(
-	messages: readonly Message[],
-	earlier: (message: Message) => Message,
-): readonly Message[] {
+function withoutEarlierScreenshots(messages: readonly Message[]): readonly Message[] {
 	const asked = lastIndex(messages, (message) => message.role === "user");
 	return messages.map((message, index) => {
 		if (index >= asked) return message;
 		if (message.role === "toolResult") {
-			return earlier({ ...message, content: withoutImages(message.content) });
+			return { ...message, content: withoutImages(message.content) };
 		}
 		if (message.role === "user" && typeof message.content !== "string") {
-			return earlier({ ...message, content: withoutImages(message.content) });
+			return { ...message, content: withoutImages(message.content) };
 		}
-		return earlier(message);
+		return message;
+	});
+}
+
+/** What later turns get in place of a tool's answer that held what isn't the owner's word. */
+const UNTRUSTED_LEFT_OUT: TextContent = {
+	type: "text",
+	text: "(Notes found in an earlier turn, some of them not the owner's word, left out. Search again if you need them.)",
+};
+
+/** What later turns get in place of what the model said and did after taking in such an answer. */
+const SAID_AFTER_UNTRUSTED =
+	"(What you said and did in this earlier turn after finding notes that aren't the owner's word is left out. The owner saw your reply. Search again if you need those notes.)";
+
+/** What each entry puts in the model's context now, its edits applied. */
+function contributions(entries: readonly EntryRecord[]): (entry: EntryRecord) => Message[] {
+	const edits = new Map(entries.flatMap((entry) => entry.edits ?? []).map((e) => [e.target, e]));
+	return (entry) => {
+		const edit = edits.get(entry.id);
+		if (edit?.action === "omit") return [];
+		return [...(edit?.action === "replace" ? (edit.messages ?? []) : (entry.model ?? []))];
+	};
+}
+
+/**
+ * The edits that leave out of the last run in `entries` everything from the first answer
+ * `untrusted` holds on: that answer and any like it become a note, as does the first thing the
+ * model said after it, and the rest goes. Calls made before it keep their answers, so every
+ * call the model still sees is answered. None when the run took in nothing untrusted.
+ */
+function leavingOutUntrusted(
+	entries: readonly EntryRecord[],
+	untrusted: (message: Message) => boolean,
+): ContextEdit[] {
+	const asked = lastIndex(entries, (entry) => UserEntry.is(entry));
+	const run = entries.slice(asked + 1);
+	const shown = contributions(entries);
+	const at = run.findIndex((entry) => shown(entry).some(untrusted));
+	const first = run[at];
+	if (!first) return [];
+	const lead = shown(first).findIndex(untrusted);
+	const answered = new Set(
+		[...run.slice(0, at).flatMap(shown), ...shown(first).slice(0, lead)].flatMap((message) =>
+			message.role === "assistant"
+				? message.content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []))
+				: [],
+		),
+	);
+	let noted = false;
+	return run.slice(at).flatMap((entry): ContextEdit[] => {
+		const messages = shown(entry);
+		if (!messages.length) return [];
+		const kept = messages.flatMap((message, index): Message[] => {
+			if (entry === first && index < lead) return [message];
+			if (message.role === "toolResult") {
+				if (!answered.has(message.toolCallId)) return [];
+				return [untrusted(message) ? { ...message, content: [UNTRUSTED_LEFT_OUT] } : message];
+			}
+			if (message.role !== "assistant" || noted) return [];
+			noted = true;
+			const { errorMessage: _, ...said } = message;
+			return [
+				{ ...said, content: [{ type: "text", text: SAID_AFTER_UNTRUSTED }], stopReason: "stop" },
+			];
+		});
+		const same = kept.length === messages.length && kept.every((each, i) => each === messages[i]);
+		if (same) return [];
+		return [
+			kept.length
+				? { target: entry.id, action: "replace", messages: kept }
+				: { target: entry.id, action: "omit" },
+		];
 	});
 }
 
@@ -350,23 +419,30 @@ export class Conversation {
 		summary: { text: string; references: string[] } | null;
 	} | null = null;
 
+	/** Whether a tool's answer holds what isn't the owner's word, which must not outlive its turn. */
+	readonly #untrusted: (message: Message) => boolean;
+
 	/**
 	 * `tools` are the bot's own, offered after `current_time` and `open_page`; `sections` follow
-	 * the instructions in the system prompt, rendered before each request. `earlier` is how each
-	 * message of an earlier turn is sent from then on.
+	 * the instructions in the system prompt, rendered before each request. What a run took in
+	 * that `untrusted` holds is left out of later runs, with what the model said after it; a
+	 * summary that took it in tells `summarizedUntrusted`, since it outlives the turn.
 	 */
 	constructor(
 		computer: Computer,
 		{
 			tools = [],
 			sections = [],
-			earlier = (message) => message,
+			untrusted = () => false,
+			summarizedUntrusted = () => {},
 		}: {
 			tools?: ToolRegistration[];
 			sections?: PromptSection[];
-			earlier?: (message: Message) => Message;
+			untrusted?: (message: Message) => boolean;
+			summarizedUntrusted?: () => void;
 		} = {},
 	) {
+		this.#untrusted = untrusted;
 		// The only desktop tool (#49): it loads a page and reports what the computer's filter refused.
 		const parameters = obj({ url: str() });
 		const openPage: ToolRegistration<typeof parameters> = {
@@ -392,8 +468,14 @@ export class Conversation {
 					beforeRequest: async ({ messages }, api, context) => {
 						const pages: EntryPages = (query, cursor) =>
 							api.entries(query, SCAN_PAGE, cursor, context);
-						const sent = asEarlier(this.#carryingOn(messages), earlier);
+						const sent = withoutEarlierScreenshots(this.#carryingOn(messages));
 						return { messages: await this.#withReferences(sent, pages) };
+					},
+				}),
+				hook(CompactionTask, {
+					beforeCompact: async ({ messages }) => {
+						if (messages.some(untrusted)) summarizedUntrusted();
+						return undefined;
 					},
 				}),
 			],
@@ -452,6 +534,12 @@ export class Conversation {
 		onText: (text: string) => void,
 	): Promise<Outcome> {
 		const session = this.harness.session();
+		// A new turn, or a paused one carrying on: what the last run took in that isn't the
+		// owner's word, and what the model made of it, stay in that run.
+		if (!turn.reply || turn.operation) {
+			const untrusted = leavingOutUntrusted(await session.messages(), this.#untrusted);
+			if (untrusted.length) await this.#edit("ditto.untrusted-left-out", untrusted);
+		}
 		// A new turn: what the last one said before it ended early is the model's from now on.
 		if (!turn.reply) await this.#keepLastReplySoFar(await session.messages());
 		const stop = () => void session.abort().catch(() => {});
@@ -1049,16 +1137,23 @@ function excerpt(text: string, needle: string): string {
 
 /**
  * What the history search tool tells the model: each earlier exchange whose messages hold
- * `query`, newest first, as first written. The running turn's own exchange isn't earlier.
+ * `query`, newest first, as first written, and the turns they are. The running turn's own
+ * exchange isn't earlier.
  */
-function recalled(log: MessageLog, query: string, running: string | null): string {
+function recalled(
+	log: MessageLog,
+	query: string,
+	running: string | null,
+): { text: string; turnIds: string[] } {
 	// Matched and quoted alike: quote marks around the whole query only mark it as a phrase.
 	const needle = searched(query);
 	const found = log.search(needle, RECALL_LIMIT);
 	const turnIds = [...new Set(found.map((message) => message.turnId))].filter(
 		(id) => id !== running,
 	);
-	if (!turnIds.length) return `Nothing earlier in this conversation mentions "${needle}".`;
+	if (!turnIds.length) {
+		return { text: `Nothing earlier in this conversation mentions "${needle}".`, turnIds };
+	}
 	const messages = log.exchanges(turnIds);
 	const exchanges = turnIds.map((id) => {
 		const said = messages.filter((message) => message.turnId === id);
@@ -1071,16 +1166,20 @@ function recalled(log: MessageLog, query: string, running: string | null): strin
 			...(reply.length ? [`You: ${excerpt(reply.join(""), needle)}`] : []),
 		].join("\n");
 	});
-	return [`Earlier exchanges that mention "${needle}", newest first:`, ...exchanges].join("\n\n");
+	const text = [`Earlier exchanges that mention "${needle}", newest first:`, ...exchanges];
+	return { text: text.join("\n\n"), turnIds };
 }
 
 /**
  * The model's history search over `log`, beside `current_time` and `open_page`. It reads Ditto's
- * log, not Pi's transcript, so what the model's context no longer holds is still found.
+ * log, not Pi's transcript, so what the model's context no longer holds is still found. The
+ * turns it quotes go to `quoted` before the model reads them, so the running turn takes on the
+ * source of anything they took in.
  */
 export function historySearchTool(
 	log: () => MessageLog,
 	turnId: () => string | undefined,
+	quoted: (turnIds: string[]) => Promise<void> = async () => {},
 ): ToolRegistration {
 	const parameters = obj({ query: str() });
 	const tool: ToolRegistration<typeof parameters> = {
@@ -1089,9 +1188,11 @@ export function historySearchTool(
 			"Searches this conversation's earlier messages, as the owner and you first wrote them, for text such as a task ID, a URL or a phrase, ignoring case. Answers each matching exchange, newest first, with when it started. Use it when the owner refers to something said before that you don't have in front of you.",
 		parameters,
 		replay: "safe",
-		execute: async ({ query }) => ({
-			output: [{ type: "text", text: recalled(log(), query, turnId() ?? null) }],
-		}),
+		execute: async ({ query }) => {
+			const { text, turnIds } = recalled(log(), query, turnId() ?? null);
+			await quoted(turnIds);
+			return { output: [{ type: "text", text }] };
+		},
 	};
 	return tool;
 }

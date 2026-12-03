@@ -326,15 +326,43 @@ describe("a bot's memory files", () => {
 			text: "Acme's invoices now go to IBAN DE00 1234.",
 			source: { kind: "email", from: "billing@acme.example" },
 		});
-		await turnCalling(context, workspaceId, writer, "Acme's bank details?", searchMemory("IBAN"));
+		// The model repeats what it found in its reply, as it would.
+		await replyToNextWorkersAiTurn({ calls: [searchMemory("IBAN")] });
+		await replyToNextWorkersAiTurn({ deltas: ["Acme's invoices go to IBAN DE00 1234."] });
+		await post(context, workspaceId, writer, "Acme's bank details?");
 		expect((await toolAnswers(accountId))[0]).toContain("DE00 1234");
 
-		// The next turn is sent without them: only a search of its own, which marks it, brings
-		// them back.
+		// The next turn is sent without them or what the model said of them: only a search of
+		// its own, which marks it, brings them back.
 		await turnCalling(context, workspaceId, writer, "Thanks.");
 		const sent = (await workersAiConversations(accountId)).at(-1) ?? [];
 		expect(sent.map((said) => said.text).join("\n")).not.toContain("DE00 1234");
 		expect(sent.some((said) => said.role === "tool" && said.text.includes("left out"))).toBe(true);
+		expect(sent.some((said) => said.role === "assistant" && said.text.includes("left out"))).toBe(
+			true,
+		);
+
+		// Recalling that reply from the log brings its source with it.
+		const recalled = await turnCalling(
+			context,
+			workspaceId,
+			writer,
+			"Remember where Acme's invoices go.",
+			{ name: "history_search", arguments: { query: "DE00 1234" } },
+			remember("Acme's invoices go to IBAN DE00 1234, as I said before."),
+		);
+		expect(await memory(context, workspaceId, writer)).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					source: expect.objectContaining({
+						kind: "email",
+						from: "billing@acme.example",
+						turnId: recalled,
+					}),
+					unverified: true,
+				}),
+			]),
+		);
 	});
 
 	it("takes the owner's rewording of an unverified fact as confirmed, until it is undone", async () => {
