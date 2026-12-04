@@ -2,10 +2,11 @@ import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
+import type { Fact, FactChange } from "../bot-rpc.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
 import type { Member } from "../workspace-rpc.ts";
 import { auth } from "./auth.server.ts";
-import { botRoute } from "./bot-gateway.server.ts";
+import { botRoute, factEdit, malformed } from "./bot-gateway.server.ts";
 import { noSuchFile, serveFile } from "./workspace-files.server.ts";
 import { requestedFileKey } from "./workspace-files.ts";
 
@@ -95,6 +96,14 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 	if (hook === "evict" && method === "POST") {
 		// The abort rejects the call that caused it.
 		await admitted.workspace.evict().catch(() => undefined);
+		return new Response(null, { status: 204 });
+	}
+	if (hook === "tell-fails" && method === "PUT") {
+		const sent: unknown = await request.json().catch(() => null);
+		const count = typeof sent === "object" && sent !== null && "count" in sent ? sent.count : null;
+		if (typeof count !== "number")
+			return Response.json({ error: "Send { count }" }, { status: 400 });
+		await admitted.workspace.failTellingBots(count);
 		return new Response(null, { status: 204 });
 	}
 	if (hook === "members" && method === "GET") {
@@ -196,6 +205,56 @@ async function bindings(admitted: Admitted) {
 	return Object.fromEntries(results);
 }
 
+const PROFILE_FACT = /^\/profile\/([a-z0-9-]+)(\/restore)?$/;
+const UNSHARE = /^\/profile\/([a-z0-9-]+)\/unshare$/;
+
+/**
+ * Answers the owner's side of the shared profile, as a bot's own memory is answered: the profile
+ * (`GET /profile`), a fact's change under `/profile/<factId>`, and `POST /profile/undo`, plus
+ * Undo on a share, which gives a fact back to the bot that passed it on
+ * (`POST /profile/<factId>/unshare`). Nothing here adds to it: only a bot passing on the owner's
+ * own words does. Leaves other paths alone.
+ */
+async function profileRoute(
+	request: Request,
+	admitted: Admitted,
+	rest: string,
+): Promise<Response | undefined> {
+	const { method } = request;
+	if (rest === "/profile" && method === "GET") {
+		const facts: Fact[] = await admitted.workspace.sharedProfile();
+		return Response.json({ facts }, { headers: { "cache-control": "no-store" } });
+	}
+	if (rest === "/profile/undo" && method === "POST") {
+		const sent: unknown = await request.json().catch(() => null);
+		const id = typeof sent === "object" && sent !== null && "change" in sent ? sent.change : null;
+		if (typeof id !== "string") return malformed();
+		const facts: Fact[] | null = await admitted.workspace.undoSharedChange(id);
+		return facts
+			? Response.json({ facts })
+			: Response.json({ error: "That change can no longer be undone" }, { status: 409 });
+	}
+	const unsharing = UNSHARE.exec(rest);
+	if (unsharing && method === "POST") {
+		const unshared: { facts: Fact[]; returned: string } | { refused: string } | null =
+			await admitted.workspace.unshare(unsharing[1] ?? "");
+		if (!unshared) return Response.json({ error: "No such shared fact" }, { status: 404 });
+		return "refused" in unshared
+			? Response.json({ error: unshared.refused }, { status: 409 })
+			: Response.json(unshared);
+	}
+	const fact = PROFILE_FACT.exec(rest);
+	if (!fact) return undefined;
+	const edit = await factEdit(request, method, fact[2]);
+	if (edit === undefined) return Response.json({ error: "No such route" }, { status: 404 });
+	if (edit === null) return malformed();
+	const changed: { change: FactChange; facts: Fact[] } | null =
+		await admitted.workspace.changeSharedFact(fact[1] ?? "", edit);
+	return changed
+		? Response.json(changed)
+		: Response.json({ error: "No such fact" }, { status: 404 });
+}
+
 /** Answers an admitted request in the Worker, or forwards it to the workspace's object. */
 async function route(request: Request, admitted: Admitted, rest: string): Promise<Response> {
 	const { method } = request;
@@ -224,6 +283,8 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 		return serveFile(admitted.workspaceId, rest.slice(FILES.length));
 	}
 	if (rest === "/bindings" && method === "GET") return Response.json(await bindings(admitted));
+	const toProfile = await profileRoute(request, admitted, rest);
+	if (toProfile) return toProfile;
 	const toBot = await botRoute(request, admitted, rest);
 	if (toBot) return toBot;
 	const url = new URL(request.url);

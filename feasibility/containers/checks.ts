@@ -17,6 +17,7 @@ export type Decision = {
 	workspace: string;
 	host: string;
 	decision: "allow" | "deny";
+	kind?: "navigation" | "subresource";
 	method?: string;
 	port?: number;
 	path?: string;
@@ -53,7 +54,15 @@ const decisionLine = (d: Decision) =>
 	json(
 		Object.fromEntries(
 			Object.entries(d).filter(([key]) =>
-				["workspace", "host", "decision", "method", "http_version", "upstream_alpn"].includes(key),
+				[
+					"workspace",
+					"host",
+					"decision",
+					"kind",
+					"method",
+					"http_version",
+					"upstream_alpn",
+				].includes(key),
 			),
 		),
 	);
@@ -88,21 +97,27 @@ export async function runChecks(
 
 		log("Loading an unapproved destination…");
 		before = (await instance.decisions()).length;
-		const refusal = await tab
-			.goto("https://example.org/")
-			.then(() => "the page loaded")
-			.catch((error: Error) => error.message.replace(/^Navigation failed: /, ""));
-		const denied = (await since(before)).find((d) => d.host === "example.org");
+		// The filter holds the tunnel and answers the page load itself with its 403 (#49).
+		const refusal = await tab.goto("https://example.org/").then(
+			async () => (await tab.evaluate<string>("document.body.innerText")).trim(),
+			(error: Error) => error.message,
+		);
+		const unapproved = (await since(before)).filter((d) => d.host === "example.org");
+		const denied = unapproved.find((d) => d.decision === "deny" && d.kind === "navigation");
 		checks.push({
 			title: "Chrome is refused an unapproved destination",
 			outcome:
-				refusal.includes("ERR_TUNNEL_CONNECTION_FAILED") && denied?.decision === "deny"
+				refusal === `Blocked by the ${CHECK_WORKSPACE} egress filter` &&
+				denied?.workspace === CHECK_WORKSPACE &&
+				unapproved.every((d) => d.decision === "deny")
 					? "pass"
 					: "fail",
 			route: "the same Chromium loads `https://example.org/`, which is not on the list",
-			expected: "the filter refuses the tunnel and logs the deny with the workspace",
-			observed: `navigation: \`${refusal}\`. Filter logged ${denied ? decisionLine(denied) : "nothing for `example.org`"}.`,
-			compare: "#27 local: pass, `net::ERR_TUNNEL_CONNECTION_FAILED`, deny logged",
+			expected:
+				"the filter answers the page load itself with its 403, without contacting the host, and logs only denies, the page load's as a navigation with the workspace",
+			observed: `page: \`${refusal}\`. Filter logged ${denied ? decisionLine(denied) : "no navigation deny for `example.org`"}, ${unapproved.length} decisions for \`example.org\` in all, ${unapproved.filter((d) => d.decision === "allow").length} allows.`,
+			compare:
+				"#27 local: pass, `net::ERR_TUNNEL_CONNECTION_FAILED`, deny logged. Since #49 the filter holds the tunnel and answers each request with its 403",
 		});
 
 		log("Probing for a route around the filter…");

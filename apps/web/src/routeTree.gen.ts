@@ -16,6 +16,7 @@ import { Route as SignUpRouteImport } from './routes/sign-up'
 import { Route as AccountIndexRouteImport } from './routes/_account/index'
 import { Route as AccountSettingsRouteImport } from './routes/_account/settings'
 import { Route as DesignAuthRouteImport } from './routes/design_.auth'
+import { Route as DesignConversationRouteImport } from './routes/design_.conversation'
 import { Route as DesignModelsRouteImport } from './routes/design_.models'
 import { Route as DesignSiteRequestRouteImport } from './routes/design_.site-request'
 import { Route as DesignWorkspaceRouteImport } from './routes/design_.workspace'
@@ -56,6 +57,11 @@ const DesignAuthRoute = DesignAuthRouteImport.update({
   path: '/design/auth',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DesignConversationRoute = DesignConversationRouteImport.update({
+  id: '/design_/conversation',
+  path: '/design/conversation',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DesignModelsRoute = DesignModelsRouteImport.update({
   id: '/design_/models',
   path: '/design/models',
@@ -90,6 +96,7 @@ export interface FileRoutesByFullPath {
   '/sign-up': typeof SignUpRoute
   '/settings': typeof AccountSettingsRoute
   '/design/auth': typeof DesignAuthRoute
+  '/design/conversation': typeof DesignConversationRoute
   '/design/models': typeof DesignModelsRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/workspace': typeof DesignWorkspaceRoute
@@ -102,6 +109,7 @@ export interface FileRoutesByTo {
   '/sign-up': typeof SignUpRoute
   '/settings': typeof AccountSettingsRoute
   '/design/auth': typeof DesignAuthRoute
+  '/design/conversation': typeof DesignConversationRoute
   '/design/models': typeof DesignModelsRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/workspace': typeof DesignWorkspaceRoute
@@ -117,6 +125,7 @@ export interface FileRoutesById {
   '/sign-up': typeof SignUpRoute
   '/_account/settings': typeof AccountSettingsRoute
   '/design_/auth': typeof DesignAuthRoute
+  '/design_/conversation': typeof DesignConversationRoute
   '/design_/models': typeof DesignModelsRoute
   '/design_/site-request': typeof DesignSiteRequestRoute
   '/design_/workspace': typeof DesignWorkspaceRoute
@@ -133,6 +142,7 @@ export interface FileRouteTypes {
     | '/sign-up'
     | '/settings'
     | '/design/auth'
+    | '/design/conversation'
     | '/design/models'
     | '/design/site-request'
     | '/design/workspace'
@@ -145,6 +155,7 @@ export interface FileRouteTypes {
     | '/sign-up'
     | '/settings'
     | '/design/auth'
+    | '/design/conversation'
     | '/design/models'
     | '/design/site-request'
     | '/design/workspace'
@@ -159,6 +170,7 @@ export interface FileRouteTypes {
     | '/sign-up'
     | '/_account/settings'
     | '/design_/auth'
+    | '/design_/conversation'
     | '/design_/models'
     | '/design_/site-request'
     | '/design_/workspace'
@@ -173,6 +185,7 @@ export interface RootRouteChildren {
   SignInRoute: typeof SignInRoute
   SignUpRoute: typeof SignUpRoute
   DesignAuthRoute: typeof DesignAuthRoute
+  DesignConversationRoute: typeof DesignConversationRoute
   DesignModelsRoute: typeof DesignModelsRoute
   DesignSiteRequestRoute: typeof DesignSiteRequestRoute
   DesignWorkspaceRoute: typeof DesignWorkspaceRoute
@@ -228,6 +241,13 @@ declare module '@tanstack/react-router' {
       path: '/design/auth'
       fullPath: '/design/auth'
       preLoaderRoute: typeof DesignAuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/design_/conversation': {
+      id: '/design_/conversation'
+      path: '/design/conversation'
+      fullPath: '/design/conversation'
+      preLoaderRoute: typeof DesignConversationRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/design_/models': {
@@ -289,6 +309,7 @@ const rootRouteChildren: RootRouteChildren = {
   SignInRoute: SignInRoute,
   SignUpRoute: SignUpRoute,
   DesignAuthRoute: DesignAuthRoute,
+  DesignConversationRoute: DesignConversationRoute,
   DesignModelsRoute: DesignModelsRoute,
   DesignSiteRequestRoute: DesignSiteRequestRoute,
   DesignWorkspaceRoute: DesignWorkspaceRoute,

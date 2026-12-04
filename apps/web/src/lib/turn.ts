@@ -1,73 +1,105 @@
 import * as z from "zod/mini";
 
-import type { Pending, TurnEvent, TurnStatus } from "#/bot-rpc.ts";
+import type { Found, History, Queued, Turn, TurnEvent } from "#/bot-rpc.ts";
 
+import { fetchParsed } from "./fetch-parsed.ts";
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
 import type { Pair } from "./model-access.ts";
 
 const botPath = (workspaceId: string, botId: string) =>
 	`/api/workspaces/${workspaceId}/bots/${botId}`;
 
-const ENDED = ["completed", "stopped", "failed", "interrupted"] as const;
+const ENDED = ["completed", "stopped", "failed", "interrupted", "paused"] as const;
 
 const eventSchema: z.ZodMiniType<TurnEvent> = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("start"), turnId: z.string(), pair: pairSchema }),
 	z.object({ type: z.literal("delta"), text: z.string() }),
 	z.object({ type: z.literal("end"), status: z.enum(ENDED) }),
 ]);
-const knownEvent = z.object({ type: z.enum(["start", "delta", "end"]) });
 
-const queuedSchema = z.object({ queued: z.string() });
+const queuedAnswer = z.object({ queued: z.string() });
 
-const pendingSchema: z.ZodMiniType<Pending> = z.object({
-	turns: z.array(
+export const queuedSchema: z.ZodMiniType<Queued> = z.object({
+	id: z.string(),
+	message: z.string(),
+	queuedAt: z.string(),
+	key: z.optional(z.string()),
+});
+
+const shareSchema = z.object({
+	factId: z.string(),
+	text: z.string(),
+	from: z.optional(z.string()),
+	returned: z.optional(z.string()),
+});
+
+export const turnSchema: z.ZodMiniType<Turn> = z.object({
+	id: z.string(),
+	pair: pairSchema,
+	message: z.string(),
+	reply: z.string(),
+	status: z.enum(["running", ...ENDED]),
+	interruption: z.optional(z.enum(["Throttled", "Unavailable", "ReconnectNeeded"])),
+	siteRequests: z.optional(
+		z.array(z.object({ host: z.string(), url: z.string(), at: z.number() })),
+	),
+	startedAt: z.string(),
+	endedAt: z.optional(z.string()),
+	key: z.optional(z.string()),
+	shares: z.optional(z.array(shareSchema)),
+	shared: z.optional(shareSchema),
+	followed: z.optional(z.array(z.object({ text: z.string(), how: z.string() }))),
+});
+
+const historySchema: z.ZodMiniType<History> = z.object({
+	turns: z.array(turnSchema),
+	earlier: z.nullable(z.number()),
+});
+
+const foundSchema: z.ZodMiniType<Found> = z.object({
+	messages: z.array(
 		z.object({
 			id: z.string(),
-			pair: pairSchema,
-			message: z.string(),
-			reply: z.string(),
-			status: z.enum(["running", ...ENDED]),
-			interruption: z.optional(z.enum(["Throttled", "Unavailable", "ReconnectNeeded"])),
-			startedAt: z.string(),
-			endedAt: z.optional(z.string()),
+			turnId: z.string(),
+			speaker: z.enum(["owner", "bot"]),
+			text: z.string(),
+			at: z.string(),
+			position: z.number(),
 		}),
 	),
-	unfinished: z.nullable(z.string()),
-	queue: z.array(z.object({ id: z.string(), message: z.string(), queuedAt: z.string() })),
 });
 
 /**
- * Sends `message` to the bot and calls `onDelta` with each piece of the reply as it streams
- * in. Settles with how the turn ended: "refused" when it never started, "queued" when it
- * waits behind an interrupted turn. `onStart` gets the turn's ID, which a queued message's
- * turn takes too.
+ * Sends `message` to the bot, which open pages see under `key` until it has an ID. Settles once
+ * the bot took it, with its turn's ID (a queued message's turn takes the same one), and whether
+ * it waits behind an interrupted turn; null when it was never sent. The reply reaches the page
+ * through the conversation socket, not this request.
  */
-export async function sendTurn(
+export async function startTurn(
 	workspaceId: string,
 	botId: string,
 	message: string,
-	onDelta: (text: string) => void,
-	onStart?: (turnId: string) => void,
-): Promise<Exclude<TurnStatus, "running"> | "refused" | "queued"> {
+	key: string,
+): Promise<{ id?: string; queued: boolean } | null> {
 	const response = await fetch(`${botPath(workspaceId, botId)}/turns`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ message }),
+		body: JSON.stringify({ message, key }),
 	}).catch(() => null);
 	if (response?.status === 202) {
 		// The bot took the message, so it is queued even when its ID can't be read.
-		const sent = queuedSchema.safeParse(await response.json().catch(() => null));
-		if (sent.success) onStart?.(sent.data.queued);
-		return "queued";
+		const sent = queuedAnswer.safeParse(await response.json().catch(() => null));
+		return { id: sent.data?.queued, queued: true };
 	}
-	if (!response?.ok || !response.body) return "refused";
+	if (!response?.ok || !response.body) return null;
 
+	// The turn's ID leads its stream; the rest is left to the socket.
 	const lines = response.body.pipeThrough(new TextDecoderStream()).getReader();
 	let buffered = "";
 	try {
 		for (;;) {
 			const { done, value } = await lines.read();
-			if (done) return "failed";
+			if (done) return { queued: false };
 			buffered += value;
 			const events = buffered.split("\n\n");
 			buffered = events.pop() ?? "";
@@ -75,18 +107,13 @@ export async function sendTurn(
 				if (!raw.startsWith("data: ")) continue;
 				const sent: unknown = JSON.parse(raw.slice("data: ".length));
 				const event = eventSchema.safeParse(sent).data;
-				if (!event) {
-					// A type this page doesn't know is skipped; a known one it can't read ends the turn.
-					if (knownEvent.safeParse(sent).success) return "failed";
-					continue;
-				}
-				if (event.type === "start") onStart?.(event.turnId);
-				if (event.type === "delta") onDelta(event.text);
-				if (event.type === "end") return event.status;
+				if (event?.type === "start") return { id: event.turnId, queued: false };
 			}
 		}
 	} catch {
-		return "failed";
+		return { queued: false };
+	} finally {
+		void lines.cancel().catch(() => {});
 	}
 }
 
@@ -113,18 +140,39 @@ export async function resumeTurn(
 }
 
 /**
- * The turns named by `ids`, with the bot's unfinished turn and queue. Null when unreachable,
- * or when the answer isn't one.
+ * The page of the bot's conversation before position `before`, or its newest page, reaching
+ * back at least to position `reach`. Null when unreachable, or when the answer isn't one.
  */
-export async function pendingTurns(
+export async function historyTurns(
 	workspaceId: string,
 	botId: string,
-	ids: string[],
-): Promise<Pending | null> {
-	const query = ids.length ? `?ids=${ids.join(",")}` : "";
-	const response = await fetch(`${botPath(workspaceId, botId)}/turns${query}`, {
-		cache: "no-store",
-	}).catch(() => null);
-	if (!response?.ok) return null;
-	return pendingSchema.safeParse(await response.json().catch(() => null)).data ?? null;
+	before?: number,
+	reach?: number,
+): Promise<History | null> {
+	const params = new URLSearchParams();
+	if (before !== undefined) params.set("before", String(before));
+	if (reach !== undefined) params.set("reach", String(reach));
+	const query = params.size ? `?${params}` : "";
+	return fetchParsed(
+		`${botPath(workspaceId, botId)}/history${query}`,
+		{ cache: "no-store" },
+		historySchema,
+	);
+}
+
+/**
+ * The messages of the bot's conversation that hold `query`, newest first. Null when
+ * unreachable, or when the answer isn't one; aborting `signal` gives up on it.
+ */
+export async function searchHistory(
+	workspaceId: string,
+	botId: string,
+	query: string,
+	signal?: AbortSignal,
+): Promise<Found | null> {
+	return fetchParsed(
+		`${botPath(workspaceId, botId)}/search?q=${encodeURIComponent(query)}`,
+		{ cache: "no-store", signal },
+		foundSchema,
+	);
 }

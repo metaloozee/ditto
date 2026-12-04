@@ -1,24 +1,86 @@
+import { useMessageScroller, useMessageScrollerVisibility } from "@shadcn/react/message-scroller";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import {
+	Fragment,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 
-import type { Pending, Turn, TurnStatus } from "#/bot-rpc.ts";
+import type {
+	ConversationEvent,
+	Fact,
+	Followed,
+	FoundMessage,
+	History,
+	MemoryMatch,
+	Pending,
+	Queued,
+	Turn,
+	TurnShare,
+	TurnSiteRequest,
+	TurnStatus,
+} from "#/bot-rpc.ts";
+import { searched, sharesOf } from "#/bot-rpc.ts";
+import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
+import {
+	ConversationFind,
+	type FindResult,
+	type FindStatus,
+	UNDER_BAR,
+} from "#/components/conversation-find.tsx";
+import {
+	ConversationHistory,
+	ReplyConnection,
+	sentAt,
+	type ReplyLink,
+} from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
+import {
+	MemoryReceipt,
+	ProfileCaption,
+	ShareCard,
+	type ShareState,
+} from "#/components/memory-share.tsx";
 import {
 	BotSettings,
 	InterruptionCard,
 	QueuedBubble,
 	type ComposerMode,
 } from "#/components/model-access.tsx";
+import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
+import { Button } from "#/components/ui/button.tsx";
 import {
 	Conversation,
 	ConversationBubble,
 	ConversationContent,
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
+import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { toast } from "#/components/ui/toast.tsx";
-import { WorkspaceFailed, WorkspacePending, WorkspaceView } from "#/components/workspace.tsx";
+import {
+	DOCKED,
+	MonogramFace,
+	type TeamBot,
+	WorkspaceFailed,
+	WorkspacePending,
+	WorkspaceView,
+} from "#/components/workspace.tsx";
+import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/use-bot-memory.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
-import { chooseBotOverride, getBotOverride } from "#/lib/bot-model.ts";
+import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
+import { followConversation } from "#/lib/conversation-socket.ts";
+import {
+	botMemoryPath,
+	readMemory,
+	searchMemory,
+	shareFact,
+	sharedProfilePath,
+	unshareFact,
+} from "#/lib/memory-api.ts";
 import {
 	accessOf,
 	checkConnection,
@@ -26,8 +88,10 @@ import {
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
-import { pendingTurns, resumeTurn, sendTurn, stopTurn } from "#/lib/turn.ts";
+import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
+import { historyTurns, resumeTurn, searchHistory, startTurn, stopTurn } from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
+import type { BlockedSite, SiteAnswer } from "#/workspace-rpc.ts";
 
 type HomeSearch = { panel?: "computer" };
 
@@ -36,35 +100,63 @@ export const Route = createFileRoute("/_account/")({
 		search.panel === "computer" ? { panel: "computer" } : {},
 	// The open runs when the owner arrives; toggling the panel only changes the search.
 	shouldReload: false,
+	// The conversation's newest page is part of the open, so the first paint has it and a read
+	// that fails is a failed open. Reading it starts no model call.
 	loader: async () => {
 		const [workspace, access] = await Promise.all([openWorkspace(), getModelAccess()]);
-		const override = await getBotOverride({
+		const bot = await getBot({
 			data: { workspaceId: workspace.workspaceId, botId: workspace.chiefOfStaff.id },
 		});
-		return { workspace, access, override, sidebarPinned: getSidebarPinned() };
+		return { workspace, access, bot, sidebarPinned: getSidebarPinned() };
 	},
 	pendingComponent: WorkspacePending,
 	errorComponent: Failed,
 	component: Home,
 });
 
-/** How often the page reads an interrupted turn and the queue while they wait. */
+/** How often the page reads model access while an interrupted turn or the queue waits. */
 const FOLLOW_MS = 1000;
 
+/** How long find waits for the owner to stop typing before it searches. */
+const FIND_DELAY_MS = 250;
+
+/** How long an exchange opened from find stays ringed. */
+const RING_MS = 1800;
+
 /**
- * One exchange this visit: the owner's message and the reply as far as it has streamed. `live`
- * while this page streams it; an interrupted turn and the queue are followed by reading them.
+ * One exchange of the conversation: the owner's message and the reply as far as it has
+ * streamed. The bot's conversation socket keeps every exchange up to date.
  */
 interface Exchange {
 	key: string;
 	/** The bot's turn ID, once it answered with one. */
 	id?: string;
+	/** The key the sending page gave it, as the bot keeps it, so that page finds it by it. */
+	sent?: string;
 	message: string;
 	reply: string;
 	status: TurnStatus | "refused" | "queued";
-	live?: boolean;
+	/** When the owner sent it. */
+	at: string;
 	pair?: Turn["pair"];
 	interruption?: Turn["interruption"];
+	shares: TurnShare[];
+	followed?: Followed[];
+	siteRequests?: Turn["siteRequests"];
+}
+
+/** A bot as the page opens on it, read on the server. */
+type OpenedBot = Awaited<ReturnType<typeof getBot>>;
+
+/** One bot's conversation as this page holds it, kept while the owner looks at another bot. */
+interface Session {
+	exchanges: Exchange[];
+	/** Where the page before the oldest shown starts: null once the start is shown. */
+	earlier: number | null;
+	/** The pair the bot uses in place of the default. */
+	override: Pair | undefined;
+	/** What the bot remembers for itself. */
+	memory: Fact[];
 }
 
 const ENDED: Partial<Record<Exchange["status"], string>> = {
@@ -73,63 +165,350 @@ const ENDED: Partial<Record<Exchange["status"], string>> = {
 	refused: "Not sent",
 };
 
+/** An exchange that waits on its connection, whose card follows that connection's state. */
 const waits = (exchange: Exchange) =>
-	exchange.status === "interrupted" ||
-	exchange.status === "queued" ||
-	(exchange.status === "running" && !exchange.live);
+	exchange.status === "interrupted" || exchange.status === "queued";
+
+/** An exchange that may still change, so a page rejoining the socket asks after it. */
+const unsettled = (exchange: Exchange) =>
+	exchange.status === "running" || exchange.status === "paused" || waits(exchange);
 
 /** An exchange as the bot stored it. */
 const fromTurn = (turn: Turn): Exchange => ({
 	key: turn.id,
 	id: turn.id,
+	sent: turn.key,
 	message: turn.message,
 	reply: turn.reply,
 	status: turn.status,
+	at: turn.startedAt,
 	pair: turn.pair,
 	interruption: turn.interruption,
+	shares: sharesOf(turn),
+	followed: turn.followed,
+	siteRequests: turn.siteRequests,
 });
 
-/** Brings each followed exchange up to what the bot stored. */
-function follow(exchanges: Exchange[], pending: Pending): Exchange[] {
-	return exchanges.map((exchange) => {
-		if (!exchange.id || exchange.live) return exchange;
-		const turn = pending.turns.find((each) => each.id === exchange.id);
-		if (turn) return { ...fromTurn(turn), key: exchange.key };
-		return pending.queue.some((queued) => queued.id === exchange.id)
-			? { ...exchange, status: "queued" }
-			: exchange;
-	});
+/** A message waiting in the bot's queue. */
+const fromQueued = (queued: Queued): Exchange => ({
+	key: queued.id,
+	id: queued.id,
+	sent: queued.key,
+	message: queued.message,
+	reply: "",
+	status: "queued",
+	at: queued.queuedAt,
+	shares: [],
+});
+
+/**
+ * Whether `stored`, as the bot keeps it, is `shown`: by its ID, or by the key the sending page
+ * gave it, so that page finds its message even when it never learned its ID.
+ */
+const isShown = (shown: Exchange, stored: Exchange) =>
+	(stored.id !== undefined && shown.id === stored.id) ||
+	(stored.sent !== undefined && shown.key === stored.sent);
+
+/** `loaded` ahead of the exchanges already shown, leaving out any shown already. */
+const prepend = (loaded: Exchange[], shown: Exchange[]) => [
+	...loaded.filter((each) => !shown.some((other) => other.id === each.id)),
+	...shown,
+];
+
+/** The conversation as the page opens on it: its newest page, then what still waits. */
+function arrived(history: History, pending: Pending): Exchange[] {
+	const unfinished = pending.turns.find((turn) => turn.id === pending.unfinished);
+	const turns =
+		unfinished && !history.turns.some((turn) => turn.id === unfinished.id)
+			? [...history.turns, unfinished]
+			: history.turns;
+	return [...turns.map(fromTurn), ...pending.queue.map(fromQueued)];
 }
+
+/** A bot's conversation as the page opens on it. */
+const opened = (bot: OpenedBot): Session => ({
+	exchanges: arrived(bot.history, bot.pending),
+	earlier: bot.history.earlier,
+	override: bot.override ?? undefined,
+	memory: bot.memory,
+});
+
+/**
+ * `exchange` where it is shown, found by its ID or by the sending page's `key`, keeping its
+ * place and its key; else after the rest.
+ */
+function place(exchanges: Exchange[], exchange: Exchange, key?: string): Exchange[] {
+	const index = exchanges.findIndex(
+		(each) => isShown(each, exchange) || (key !== undefined && each.key === key),
+	);
+	if (index === -1) return [...exchanges, exchange];
+	return exchanges.map((each, at) => (at === index ? { ...exchange, key: each.key } : each));
+}
+
+/** The conversation with one frame of the bot's socket applied. */
+function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
+	switch (event.type) {
+		case "turn":
+			return place(exchanges, fromTurn(event.turn), event.key);
+		case "queued":
+			return place(exchanges, fromQueued(event.queued), event.key);
+		case "delta":
+			return exchanges.map((exchange) =>
+				// A piece already shown, or one past a gap, changes nothing.
+				exchange.id !== event.turnId ||
+				event.at > exchange.reply.length ||
+				event.at + event.text.length <= exchange.reply.length
+					? exchange
+					: { ...exchange, reply: exchange.reply.slice(0, event.at) + event.text },
+			);
+		case "sync": {
+			// Everything shown takes what the bot stored; what this page never saw goes last.
+			const stored = [...event.turns.map(fromTurn), ...event.queue.map(fromQueued)];
+			const shown = exchanges.map((exchange) => {
+				const found = stored.find((each) => isShown(exchange, each));
+				return found ? { ...found, key: exchange.key } : exchange;
+			});
+			const added = stored
+				.filter((each) => !exchanges.some((exchange) => isShown(exchange, each)))
+				.sort((a, b) => a.at.localeCompare(b.at));
+			return [...shown, ...added];
+		}
+		// A site request is the workspace's, kept beside the exchanges.
+		case "site":
+			return exchanges;
+	}
+}
+
+/** What a fact says now. */
+const wording = (fact: Fact) => fact.versions.at(-1)?.text ?? "";
+
+/** A share card as it stands, with what its buttons do in that state. */
+interface Card {
+	state: ShareState;
+	preference: string;
+	onView?: () => void;
+	onUndo?: () => Promise<void>;
+	onShareAgain?: () => void;
+}
+
+/**
+ * The bot's messages and its own memory that hold `query`, searched once the owner stops
+ * typing. Only the messages decide whether find failed; memory it can't read just isn't listed.
+ */
+function useFound(workspaceId: string, botId: string, query: string) {
+	const [attempt, setAttempt] = useState(0);
+	const [found, setFound] = useState<{
+		status: FindStatus;
+		messages: FoundMessage[];
+		memory: MemoryMatch[];
+	}>({ status: "idle", messages: [], memory: [] });
+	useEffect(() => {
+		const needle = query.trim();
+		if (!needle) {
+			setFound({ status: "idle", messages: [], memory: [] });
+			return;
+		}
+		setFound((current) => ({ ...current, status: "loading" }));
+		const controller = new AbortController();
+		const timer = setTimeout(() => {
+			const { signal } = controller;
+			void Promise.all([
+				searchHistory(workspaceId, botId, needle, signal),
+				searchMemory(botMemoryPath(workspaceId, botId), needle, signal),
+			]).then(([answer, memory]) => {
+				if (signal.aborted) return;
+				setFound({
+					status: answer ? "done" : "failed",
+					messages: answer?.messages ?? [],
+					memory: memory ?? [],
+				});
+			});
+		}, FIND_DELAY_MS);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	}, [workspaceId, botId, query, attempt]);
+	const retry = useCallback(() => setAttempt((count) => count + 1), []);
+	return { ...found, retry };
+}
+
+/** Scrolls the transcript to the exchange find last opened, once it is rendered, under the bar. */
+function FindJumper({ stop }: { stop?: { key: string; at: number } }) {
+	const { scrollToMessage } = useMessageScroller();
+	useEffect(() => {
+		if (!stop) return;
+		const frame = requestAnimationFrame(() =>
+			scrollToMessage(stop.key, { align: "start", behavior: "smooth", scrollMargin: UNDER_BAR }),
+		);
+		return () => cancelAnimationFrame(frame);
+	}, [stop, scrollToMessage]);
+	return null;
+}
+
+/** A specialist's initial, for its stand-in face. */
+const initial = (name: string) => Array.from(name.trim())[0]?.toUpperCase() ?? "?";
 
 function Home() {
 	const { account } = Route.useRouteContext();
-	const {
-		workspace,
-		access: loaded,
-		override: savedOverride,
-		sidebarPinned,
-	} = Route.useLoaderData();
+	const { workspace, access: loaded, bot: first, sidebarPinned } = Route.useLoaderData();
 	const { panel } = Route.useSearch();
 	const navigate = useNavigate();
 	const signOut = useSignOut();
+	const { workspaceId, chiefOfStaff: ditto } = workspace;
 	const [view, setView] = useState(loaded);
-	const [exchanges, setExchanges] = useState<Exchange[]>([]);
-	const [settingsOpen, setSettingsOpen] = useState(false);
-	const [override, setOverride] = useState(savedOverride ?? undefined);
-	const { workspaceId } = workspace;
-	const botId = workspace.chiefOfStaff.id;
 	const access = accessOf(view);
 
+	// Every bot of the workspace: Ditto, then the specialists, each with its own conversation.
+	const [team, setTeam] = useState(first.team);
+	const bots: TeamBot[] = team
+		.filter((member) => member.id !== ditto.id)
+		.map((member) => ({
+			id: member.id,
+			name: member.name,
+			role: "Specialist",
+			face: <MonogramFace letter={initial(member.name)} />,
+		}));
+	const faceOf = (id: string) => bots.find((bot) => bot.id === id)?.face ?? <DittoMark still />;
+	const nameOf = (id: string) => team.find((member) => member.id === id)?.name ?? ditto.name;
+	// A specialist's ID, or none for Ditto.
+	const [activeBot, setActiveBot] = useState<string>();
+	const specialist = bots.find((bot) => bot.id === activeBot);
+	const botId = specialist?.id ?? ditto.id;
+	const name = specialist?.name ?? ditto.name;
+
+	const [sessions, setSessions] = useState<Record<string, Session>>(() => ({
+		[ditto.id]: opened(first),
+	}));
+	const session = sessions[botId];
+	const exchanges = session?.exchanges ?? [];
+	const earlier = session?.earlier ?? null;
+	const override = session?.override;
+	const change = useCallback(
+		(id: string, edit: (session: Session) => Partial<Session>) =>
+			setSessions((all) => {
+				const was = all[id];
+				return was ? { ...all, [id]: { ...was, ...edit(was) } } : all;
+			}),
+		[],
+	);
+	const changeExchanges = useCallback(
+		(id: string, edit: (exchanges: Exchange[]) => Exchange[]) =>
+			change(id, (was) => ({ exchanges: edit(was.exchanges) })),
+		[change],
+	);
+
+	const [settingsOpen, setSettingsOpen] = useState<string>();
+	// Ditto keeps the shared profile, so it is listed in Ditto's sheet, with its own Undo.
+	const [sharedFacts, setSharedFacts] = useState(first.shared);
+
+	// Another bot's conversation opens the first time the owner switches to it.
+	const [failedOpen, setFailedOpen] = useState<string>();
+	const opening = useRef(new Set<string>());
+	// The bots whose memory the page has just read with their conversation, so the socket's first
+	// join needn't read it again. Back from another bot, it is read again.
+	const fresh = useRef(new Set([ditto.id]));
+	const ready = Boolean(session);
+	useEffect(() => {
+		if (ready || failedOpen === botId || opening.current.has(botId)) return;
+		opening.current.add(botId);
+		const id = botId;
+		void getBot({ data: { workspaceId, botId: id } }).then(
+			(bot) => {
+				opening.current.delete(id);
+				fresh.current.add(id);
+				setSessions((all) => (all[id] ? all : { ...all, [id]: opened(bot) }));
+				setSharedFacts(bot.shared);
+				setTeam(bot.team);
+			},
+			() => {
+				opening.current.delete(id);
+				setFailedOpen(id);
+			},
+		);
+	}, [ready, failedOpen, botId, workspaceId]);
+
+	const refreshShared = useCallback(
+		() =>
+			readMemory(sharedProfilePath(workspaceId)).then((read) => {
+				if (read) setSharedFacts(read);
+			}),
+		[workspaceId],
+	);
+	const refreshMemory = useCallback(
+		(id: string) =>
+			readMemory(botMemoryPath(workspaceId, id)).then((read) => {
+				if (read) change(id, () => ({ memory: read }));
+			}),
+		[workspaceId, change],
+	);
+
+	// One memory sheet at a time: the bot in view's, or Ditto's from a share card or caption,
+	// opened at the fact it names. It keeps its bot while it closes.
+	const [sheet, setSheet] = useState<{ bot: string; at?: string; open: boolean }>({
+		bot: ditto.id,
+		open: false,
+	});
+	const sheetSession = sessions[sheet.bot];
+	const exchangeOf = (turnId: string) =>
+		sheetSession?.exchanges.find((each) => each.id === turnId)?.key ?? turnId;
+	const memory = useBotMemory({
+		path: botMemoryPath(workspaceId, sheet.bot),
+		name: nameOf(sheet.bot),
+		facts: sheetSession?.memory ?? [],
+		onFacts: (facts) => change(sheet.bot, () => ({ memory: facts })),
+		exchangeOf,
+	});
+	const shared = useBotMemory({
+		path: sharedProfilePath(workspaceId),
+		name: ditto.name,
+		facts: sharedFacts,
+		onFacts: setSharedFacts,
+		exchangeOf,
+	});
+	const openSheet = (bot: string, at?: string) => setSheet({ bot, at, open: true });
+	// The turns that saved something, which say so under their reply.
+	const saved = new Set(
+		(session?.memory ?? []).filter((fact) => !fact.forgotten).map((fact) => fact.source.turnId),
+	);
+
+	// Where the owner was reading each conversation, by the first exchange in view.
+	const places = useRef(new Map<string, string>());
+	const select = (id: string | undefined) => setActiveBot(id === ditto.id ? undefined : id);
+
+	// The exchange a fact came from, opened from memory: rung for a moment once it has loaded,
+	// in the conversation of the bot the owner said it to.
+	const [jump, setJump] = useState<{ bot: string; key: string }>();
+	const jumped =
+		jump?.bot === botId
+			? exchanges.find((each) => each.key === jump.key || each.id === jump.key)?.key
+			: undefined;
+	// The bot a shared fact from exchange `exchange` came from, which the owner said it to.
+	const sharedFrom = (exchange: string) =>
+		sharedFacts.find((fact) => fact.source.kind === "message" && fact.source.turnId === exchange)
+			?.shared?.by.id;
+	const showMessage = (exchange: string) => {
+		const bot = sharedFrom(exchange) ?? sheet.bot;
+		setSheet((was) => ({ ...was, open: false }));
+		// On a narrow screen the computer is a drawer over the conversation, which would hide it.
+		if (panel === "computer" && !matchMedia(DOCKED).matches) {
+			void navigate({ to: "/", search: {}, replace: true });
+		}
+		select(bot);
+		setJump({ bot, key: exchange });
+	};
+
 	const changeOverride = async (pair: Pair | undefined) => {
+		const id = botId;
 		const before = override;
-		setOverride(pair);
-		const refused = await chooseBotOverride(workspaceId, botId, pair ?? null);
+		change(id, () => ({ override: pair }));
+		const refused = await chooseBotOverride(workspaceId, id, pair ?? null);
 		if (!refused) return;
-		setOverride(before);
+		change(id, () => ({ override: before }));
 		toast({
 			id: "notice-bot-model",
 			state: "error",
-			message: "Ditto’s model didn’t change",
+			message: `${nameOf(id)}’s model didn’t change`,
 			description: refused,
 		});
 	};
@@ -138,54 +517,251 @@ function Home() {
 	// While a connection is limited, what the owner sends waits in the bot's queue.
 	const queueing =
 		exchanges.some(waits) || access.connections.some((each) => each.state === "Throttled");
-	const composer: ComposerMode = running
-		? "running"
-		: // Turns run on the bot's own pair or the default, so without either nothing can send.
-			(canMessage(access) && Boolean(override ?? view.defaultPair)) || queueing
-			? "ready"
-			: "no-model";
-	const update = (key: string, change: (exchange: Exchange) => Exchange) =>
-		setExchanges((all) =>
-			all.map((exchange) => (exchange.key === key ? change(exchange) : exchange)),
+	const composer: ComposerMode = !session
+		? // Nothing can be sent until the bot's conversation is open: it would show nowhere.
+			"opening"
+		: running
+			? "running"
+			: // Turns run on the bot's own pair or the default, so without either nothing can send.
+				(canMessage(access) && Boolean(override ?? view.defaultPair)) || queueing
+				? "ready"
+				: "no-model";
+
+	const [loadingEarlier, setLoadingEarlier] = useState<string>();
+	// The bot whose earlier page didn't load: nothing loads it again until the owner asks.
+	const [earlierFailed, setEarlierFailed] = useState<string>();
+	const loadEarlier = useCallback(
+		(again = false) => {
+			if (earlier === null || loadingEarlier === botId || (earlierFailed === botId && !again)) {
+				return;
+			}
+			setEarlierFailed(undefined);
+			const id = botId;
+			setLoadingEarlier(id);
+			void historyTurns(workspaceId, id, earlier).then((page) => {
+				setLoadingEarlier((now) => (now === id ? undefined : now));
+				if (!page) {
+					setEarlierFailed(id);
+					return;
+				}
+				change(id, (was) => ({
+					exchanges: prepend(page.turns.map(fromTurn), was.exchanges),
+					earlier: page.earlier,
+				}));
+			});
+		},
+		[earlier, loadingEarlier, earlierFailed, workspaceId, botId, change],
+	);
+
+	// An exchange opened from memory that isn't shown yet: earlier pages load until it is, or
+	// until one doesn't, which waits for the owner's Try again.
+	useEffect(() => {
+		if (!jump || jump.bot !== botId || !ready || jumped) return;
+		if (earlier === null) setJump(undefined);
+		else loadEarlier();
+	}, [jump, botId, ready, jumped, earlier, loadEarlier]);
+	const onLoadEarlier = useCallback(() => loadEarlier(), [loadEarlier]);
+	const retryEarlier = useCallback(() => loadEarlier(true), [loadEarlier]);
+	useEffect(() => {
+		if (!jumped) return;
+		const timer = window.setTimeout(() => setJump(undefined), 1800);
+		return () => window.clearTimeout(timer);
+	}, [jumped]);
+
+	// Find, in the conversation in view: its messages, its own memory, and the shared profile.
+	const [finding, setFinding] = useState<{ bot: string; query: string }>();
+	const query = finding?.bot === botId ? finding.query : "";
+	const found = useFound(workspaceId, botId, query);
+	// Matched as the bot's search matches it.
+	const needle = searched(query).toLowerCase();
+	const viewedExchange = (turnId: string) =>
+		exchanges.find((each) => each.id === turnId)?.key ?? turnId;
+	const results: FindResult[] = [
+		...found.messages.map((message): FindResult => ({ kind: "message", exchange: message.turnId })),
+		...found.memory.map((match): FindResult => ({
+			kind: "memory",
+			key: match.kind === "fact" ? match.id : `file:${match.name}`,
+			fact: foundFact(match, viewedExchange),
+			scope: "bot",
+		})),
+		...(needle && found.status !== "loading"
+			? sharedFacts
+					.filter((fact) => !fact.forgotten && wording(fact).toLowerCase().includes(needle))
+					.map((fact): FindResult => ({
+						kind: "memory",
+						key: `shared:${fact.id}`,
+						fact: shownFact(fact, name, viewedExchange),
+						scope: "team",
+					}))
+			: []),
+	];
+	// The exchange find last opened, rung for a moment, and when it was opened.
+	const [rung, setRung] = useState<string>();
+	const [stop, setStop] = useState<{ key: string; at: number }>();
+	const fade = useRef<number>(undefined);
+	useEffect(() => () => window.clearTimeout(fade.current), []);
+	// What `reveal` reads, so it stays one function while the conversation changes.
+	const seen = useRef({ botId, exchanges, earlier, messages: found.messages, sharedFrom });
+	useLayoutEffect(() => {
+		seen.current = { botId, exchanges, earlier, messages: found.messages, sharedFrom };
+	});
+	// Counts what find asked for, so history that lands after the owner moved on or closed the bar
+	// moves nothing. A jump find started, which loads page by page, is dropped the same way.
+	const revealed = useRef(0);
+	const findJump = useRef<{ bot: string; key: string }>(undefined);
+	const dropReveal = useCallback(() => {
+		revealed.current += 1;
+		const started = findJump.current;
+		findJump.current = undefined;
+		if (started) setJump((now) => (now === started ? undefined : now));
+	}, []);
+	// Rings the exchange of turn `turnId`, loading history down to it first if it isn't shown. A
+	// shared fact the owner gave another bot opens that bot's conversation there.
+	const reveal = useCallback(
+		(turnId: string) => {
+			dropReveal();
+			const asked = revealed.current;
+			const jumpTo = (to: { bot: string; key: string }) => {
+				findJump.current = to;
+				setJump(to);
+			};
+			const ring = (key: string) => {
+				setRung(key);
+				setStop({ key, at: Date.now() });
+				window.clearTimeout(fade.current);
+				fade.current = window.setTimeout(() => setRung(undefined), RING_MS);
+			};
+			const { botId: id, exchanges: loaded, earlier: before, messages } = seen.current;
+			const from = seen.current.sharedFrom(turnId);
+			if (from && from !== id) {
+				setActiveBot(from === ditto.id ? undefined : from);
+				jumpTo({ bot: from, key: turnId });
+				return;
+			}
+			// A reply this page streamed keeps the key it started under.
+			const exchange = loaded.find((each) => each.id === turnId || each.key === turnId);
+			if (exchange) return ring(exchange.key);
+			if (before === null) return;
+			const position = messages.find((message) => message.turnId === turnId)?.position;
+			// Not among find's matches, as a fact's source may not be: earlier pages load until it shows.
+			if (position === undefined) return jumpTo({ bot: id, key: turnId });
+			setLoadingEarlier(id);
+			void historyTurns(workspaceId, id, before, position).then((page) => {
+				setLoadingEarlier((now) => (now === id ? undefined : now));
+				if (!page) return;
+				change(id, (was) => ({
+					exchanges: prepend(page.turns.map(fromTurn), was.exchanges),
+					earlier: page.earlier,
+				}));
+				if (revealed.current === asked) ring(turnId);
+			});
+		},
+		[workspaceId, ditto.id, change, dropReveal],
+	);
+
+	// Shares the page waits to see land in the shared profile, by the turn that shared.
+	const [sharing, setSharing] = useState<ReadonlySet<string>>(new Set());
+	const waitFor = useCallback((turnId: string, settled: Promise<unknown>) => {
+		setSharing((all) => new Set([...all, turnId]));
+		void settled.finally(() =>
+			setSharing((all) => new Set([...all].filter((each) => each !== turnId))),
 		);
+	}, []);
 
-	// Work left waiting from an earlier visit: the unfinished turn and the queue.
+	// The exchanges as last rendered, for the socket to name the ones it follows when it rejoins.
+	const shown = useRef(exchanges);
 	useEffect(() => {
-		void pendingTurns(workspaceId, botId, []).then((pending) => {
-			if (!pending) return;
-			const unfinished = pending.turns.find((turn) => turn.id === pending.unfinished);
-			const waiting = [
-				...(unfinished ? [fromTurn(unfinished)] : []),
-				...pending.queue.map((queued): Exchange => ({
-					key: queued.id,
-					id: queued.id,
-					message: queued.message,
-					reply: "",
-					status: "queued",
-				})),
-			];
-			if (waiting.length) setExchanges((all) => (all.length ? all : waiting));
+		shown.current = exchanges;
+	}, [exchanges]);
+	const [linked, setLinked] = useState<{ bot: string; link: ReplyLink }>();
+	const link = linked?.bot === botId ? linked.link : "live";
+	const socket = useRef<ReturnType<typeof followConversation> | null>(null);
+	// The workspace's site requests by key, across bots: sent with each join of a bot's socket,
+	// in order with its other frames, and updated by it from then on, whichever device answers.
+	const [siteRequests, setSiteRequests] = useState<Record<string, BlockedSite>>({});
+	const keepSiteRequests = useCallback((...requests: BlockedSite[]) => {
+		setSiteRequests((all) => ({
+			...all,
+			...Object.fromEntries(requests.map((request) => [requestKey(request), request])),
+		}));
+	}, []);
+	useEffect(() => {
+		if (!ready) return;
+		const id = botId;
+		const followed = followConversation(workspaceId, id, {
+			following: () => shown.current.filter(unsettled).flatMap((exchange) => exchange.id ?? []),
+			after: () => shown.current.flatMap((exchange) => exchange.id ?? []).at(-1),
+			onEvent: (event) => {
+				if (event.type === "site") keepSiteRequests(event.request);
+				if (event.type === "sync" && event.siteRequests) keepSiteRequests(...event.siteRequests);
+				changeExchanges(id, (all) => apply(all, event));
+				// A turn that ended, or one that may have ended while the page was away or looked at
+				// another bot, may have saved something to memory or shared it. Only a join right
+				// after the page read the bot's memory with its conversation needn't read it again.
+				const ended = event.type === "turn" && event.turn.status !== "running";
+				const rejoined = event.type === "sync" && !fresh.current.delete(id);
+				if (ended || rejoined) {
+					void refreshMemory(id);
+					void refreshShared();
+				} else if (event.type === "turn" && sharesOf(event.turn).length) {
+					// Shared as the turn runs: its card waits for Ditto's profile to have it.
+					waitFor(event.turn.id, Promise.all([refreshShared(), refreshMemory(id)]));
+				}
+			},
+			onLink: (link) => setLinked({ bot: id, link }),
 		});
-	}, [workspaceId, botId]);
+		socket.current = followed;
+		return () => {
+			followed.close();
+			// Closed before its first join: the next one reads the memory again.
+			fresh.current.delete(id);
+		};
+	}, [
+		ready,
+		workspaceId,
+		botId,
+		changeExchanges,
+		refreshMemory,
+		refreshShared,
+		waitFor,
+		keepSiteRequests,
+	]);
 
-	const following = exchanges.filter(waits).flatMap((exchange) => exchange.id ?? []);
-	const followed = following.join(",");
+	const changeRequest = async (request: BlockedSite, made: SiteAnswer | "undo") => {
+		const changed = await changeSiteRequest(workspaceId, request, made);
+		if (typeof changed === "string") return changed;
+		keepSiteRequests(changed);
+		return undefined;
+	};
+
+	/**
+	 * The card of site request `asked`, which `exchange`'s turn raised, once its state is read. Each
+	 * bot's page shows the requests its own turns raised.
+	 */
+	const siteRequestCard = (exchange: Exchange, asked: TurnSiteRequest) => {
+		const request =
+			exchange.id && siteRequests[requestKey({ task: exchange.id, host: asked.host })];
+		if (!request) return null;
+		return (
+			<SiteRequest
+				request={request}
+				task={exchange.message}
+				sets={SITE_SET_CHOICES}
+				onAnswer={(answer) => changeRequest(request, answer)}
+				onUndo={() => changeRequest(request, "undo")}
+				onReadList={(text) => readPastedList(workspaceId, request, text)}
+			/>
+		);
+	};
+
+	// While a turn waits on its connection, its card follows that connection's state.
+	const waiting = exchanges.some(waits);
 	useEffect(() => {
-		if (!followed) return;
-		const ids = followed.split(",");
+		if (!waiting) return;
 		let active = true;
-		let reading = false;
 		const read = async () => {
-			if (reading) return;
-			reading = true;
-			const [pending, latest] = await Promise.all([
-				pendingTurns(workspaceId, botId, ids),
-				readModelAccess(),
-			]);
-			reading = false;
-			if (!active) return;
-			if (pending) setExchanges((all) => follow(all, pending));
-			if (latest) setView(latest);
+			const latest = await readModelAccess();
+			if (active && latest) setView(latest);
 		};
 		void read();
 		const timer = setInterval(() => void read(), FOLLOW_MS);
@@ -193,19 +769,33 @@ function Home() {
 			active = false;
 			clearInterval(timer);
 		};
-	}, [followed, workspaceId, botId]);
+	}, [waiting]);
 
 	const send = async (message: string) => {
+		const id = botId;
 		const key = crypto.randomUUID();
-		setExchanges((all) => [...all, { key, message, reply: "", status: "running", live: true }]);
-		const status = await sendTurn(
-			workspaceId,
-			botId,
-			message,
-			(text) => update(key, (exchange) => ({ ...exchange, reply: exchange.reply + text })),
-			(id) => update(key, (exchange) => ({ ...exchange, id })),
-		);
-		update(key, (exchange) => ({ ...exchange, status, live: false }));
+		const at = new Date().toISOString();
+		changeExchanges(id, (all) => [
+			...all,
+			{ key, message, reply: "", status: "running", at, shares: [] },
+		]);
+		const started = await startTurn(workspaceId, id, message, key);
+		changeExchanges(id, (all) => {
+			// The socket may have shown the turn already, and it knows best.
+			if (all.some((exchange) => exchange.key === key && exchange.id)) return all;
+			const turnId = started?.id;
+			// A socket that rejoined meanwhile shows it under its ID alone.
+			if (turnId && all.some((exchange) => exchange.id === turnId)) {
+				return all.filter((exchange) => exchange.key !== key);
+			}
+			return all.map((exchange) =>
+				exchange.key !== key
+					? exchange
+					: !started
+						? { ...exchange, status: "refused" }
+						: { ...exchange, id: turnId, status: started.queued ? "queued" : exchange.status },
+			);
+		});
 	};
 
 	const resume = async (exchange: Exchange, pair: Pair) => {
@@ -220,6 +810,166 @@ function Home() {
 		});
 	};
 
+	const shareFailed = (message: string) =>
+		toast({
+			id: "notice-share",
+			state: "error",
+			message,
+			description: "Ditto couldn’t be reached. Check your connection and try again.",
+		});
+
+	/**
+	 * The card of preference `share` a turn shared, as things stand: in the shared profile, back
+	 * in the bot's own memory, or on its way. Undefined once the preference is in neither.
+	 */
+	const cardOf = (exchange: Exchange, share: TurnShare): Card | undefined => {
+		const turnId = exchange.id;
+		if (!turnId) return undefined;
+		const id = botId;
+		if (sharing.has(turnId)) return { state: "pending", preference: share.text };
+		const inProfile = sharedFacts.find((fact) => fact.id === share.factId && !fact.forgotten);
+		if (inProfile) {
+			return {
+				state: "shared",
+				preference: wording(inProfile),
+				onView: () => openSheet(ditto.id, inProfile.id),
+				onUndo: async () => {
+					const undone = await unshareFact(workspaceId, inProfile.id);
+					if (!undone) return shareFailed("The preference wasn’t taken back");
+					// The bot's memory first, so the card goes straight to Share again.
+					await refreshMemory(id);
+					setSharedFacts(undone.facts);
+					changeShare(id, turnId, share.factId, (was) => ({ ...was, returned: undone.returned }));
+				},
+			};
+		}
+		const back = session?.memory.find((fact) => fact.id === share.returned && !fact.forgotten);
+		if (back) {
+			return {
+				state: "undone",
+				preference: wording(back),
+				onShareAgain: () => {
+					const again = shareFact(workspaceId, id, back.id, turnId).then(async (factId) => {
+						if (!factId) return shareFailed("The preference wasn’t shared");
+						await Promise.all([refreshShared(), refreshMemory(id)]);
+						changeShare(id, turnId, share.factId, () => ({
+							factId,
+							text: wording(back),
+							from: back.id,
+						}));
+					});
+					waitFor(turnId, again);
+				},
+			};
+		}
+		return undefined;
+	};
+
+	/** Changes share `factId` of turn `turnId` in bot `id`'s conversation as `edit` says. */
+	const changeShare = (
+		id: string,
+		turnId: string,
+		factId: string,
+		edit: (share: TurnShare) => TurnShare,
+	) =>
+		changeExchanges(id, (all) =>
+			all.map((each) =>
+				each.id === turnId
+					? {
+							...each,
+							shares: each.shares.map((share) => (share.factId === factId ? edit(share) : share)),
+						}
+					: each,
+			),
+		);
+
+	/** The shared fact a reply followed, by its wording, for the caption's View. */
+	const followedFact = (followed: Followed) =>
+		sharedFacts.find((fact) => !fact.forgotten && wording(fact) === followed.text)?.id;
+
+	let messages: ReactNode;
+	if (session) {
+		messages = (
+			<ConversationHistory
+				greeting={botId === ditto.id}
+				exchanges={exchanges
+					.filter((exchange) => exchange.status !== "queued")
+					.map((exchange) => {
+						const cards = exchange.shares.flatMap((share) => {
+							const card = cardOf(exchange, share);
+							return card ? [{ card, key: share.factId }] : [];
+						});
+						return {
+							id: exchange.key,
+							message: exchange.message,
+							// The reply rides in `after`, with its caption and card, as it streams.
+							replies: [],
+							...sentAt(exchange.at),
+							after: (
+								<ExchangeAfter
+									exchange={exchange}
+									siteRequest={(asked) => siteRequestCard(exchange, asked)}
+									name={name}
+									onViewMemory={
+										exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
+									}
+									share={cards.map(({ card, key }) => (
+										<ShareCard
+											key={key}
+											state={card.state}
+											preference={card.preference}
+											from={name}
+											onView={card.onView ?? (() => openSheet(ditto.id))}
+											onUndo={() => void card.onUndo?.()}
+											onShareAgain={() => card.onShareAgain?.()}
+										/>
+									))}
+									onViewProfile={(followed) => openSheet(ditto.id, followedFact(followed))}
+									access={access}
+									botPair={override ?? view.defaultPair ?? undefined}
+									link={link}
+									onRetry={() => socket.current?.retry()}
+									onResume={(pair) => void resume(exchange, pair)}
+									onCheck={async (connectionId) => {
+										await checkConnection(connectionId);
+										const latest = await readModelAccess();
+										if (latest) setView(latest);
+									}}
+								/>
+							),
+						};
+					})}
+				hasEarlier={earlier !== null}
+				loadingEarlier={loadingEarlier === botId}
+				onLoadEarlier={onLoadEarlier}
+				earlierFailed={earlierFailed === botId}
+				onRetryEarlier={retryEarlier}
+				highlight={jumped ?? rung}
+			>
+				<Jumper to={jumped} />
+				<ReadingPlace
+					bot={botId}
+					newest={exchanges.at(-1)?.key}
+					places={places.current}
+					restore={!jump}
+				/>
+				{exchanges
+					.filter((exchange) => exchange.status === "queued")
+					.map((exchange) => (
+						<MessageScrollerItem key={exchange.key} messageId={exchange.key} scrollAnchor>
+							<Conversation>
+								<QueuedBubble>{exchange.message}</QueuedBubble>
+							</Conversation>
+						</MessageScrollerItem>
+					))}
+			</ConversationHistory>
+		);
+	} else {
+		messages = (
+			<Opening name={name} failed={failedOpen === botId} onRetry={() => setFailedOpen(undefined)} />
+		);
+	}
+
 	return (
 		<WorkspaceView
 			account={account}
@@ -231,96 +981,190 @@ function Home() {
 				void navigate({ to: "/", search: open ? { panel: "computer" } : {}, replace: true })
 			}
 			onSignOut={() => void signOut()}
+			bots={bots}
+			activeBot={specialist?.id}
+			onSelectBot={select}
 			composer={composer}
 			onSend={(message) => void send(message)}
 			onStop={() => void stopTurn(workspaceId, botId)}
-			onOpenBotSettings={() => setSettingsOpen(true)}
+			onOpenBotSettings={() => setSettingsOpen(botId)}
 			botSettings={
-				<BotSettings
-					name={workspace.chiefOfStaff.name}
-					role="Chief of Staff"
-					face={<DittoMark still />}
-					access={access}
-					defaultPair={view.defaultPair ?? undefined}
-					override={override}
-					onOverrideChange={(pair) => void changeOverride(pair)}
-					open={settingsOpen}
-					onOpenChange={setSettingsOpen}
-				/>
+				<>
+					<BotSettings
+						name={name}
+						role={specialist ? specialist.role : "Chief of Staff"}
+						face={faceOf(botId)}
+						access={access}
+						defaultPair={view.defaultPair ?? undefined}
+						override={override}
+						onOverrideChange={(pair) => void changeOverride(pair)}
+						open={settingsOpen === botId}
+						onOpenChange={(open) => setSettingsOpen(open ? botId : undefined)}
+					/>
+					<BotMemorySheet
+						name={nameOf(sheet.bot)}
+						face={faceOf(sheet.bot)}
+						memory={memory}
+						shared={sheet.bot === ditto.id ? shared : undefined}
+						at={sheet.at}
+						onShowSource={showMessage}
+						open={sheet.open}
+						onOpenChange={(open) => setSheet((was) => ({ ...was, open }))}
+					/>
+				</>
 			}
-			messages={
-				exchanges.length > 0
-					? exchanges.map((exchange) => (
-							<ExchangeBubbles
-								key={exchange.key}
-								exchange={exchange}
-								access={access}
-								botPair={override ?? view.defaultPair ?? undefined}
-								onResume={(pair) => void resume(exchange, pair)}
-								onCheck={async (connectionId) => {
-									await checkConnection(connectionId);
-									const latest = await readModelAccess();
-									if (latest) setView(latest);
-								}}
-							/>
-						))
-					: undefined
+			panelActions={<MemoryButton name={name} onClick={() => openSheet(botId)} />}
+			overlay={
+				exchanges.length > 0 && (
+					<>
+						<FindJumper stop={stop} />
+						<ConversationFind
+							name={name}
+							query={query}
+							onQueryChange={(text) => setFinding({ bot: botId, query: text })}
+							status={found.status}
+							results={results}
+							onRetry={found.retry}
+							onReveal={reveal}
+							onClose={dropReveal}
+						/>
+					</>
+				)
 			}
+			messages={messages}
 		/>
 	);
 }
 
-function ExchangeBubbles({
+/**
+ * What follows the owner's message in an exchange: the reply, how it ended, its interruption.
+ * Each site request the turn raised sits in the reply where it was asked, so what the bot said
+ * after the owner answered follows its card. A running reply this page lost the socket to says
+ * so under it.
+ */
+function ExchangeAfter({
 	exchange,
+	siteRequest,
+	name,
+	onViewMemory,
+	share,
+	onViewProfile,
 	access,
 	botPair,
+	link,
+	onRetry,
 	onResume,
 	onCheck,
 }: {
 	exchange: Exchange;
+	/** The card of a site request the turn raised. */
+	siteRequest: (asked: TurnSiteRequest) => ReactNode;
+	/** The bot's name, for the receipt of what the turn saved and a lost reply's caption. */
+	name: string;
+	/** Opens the bot's memory; given only when the turn saved something to it. */
+	onViewMemory?: () => void;
+	/** The card of a preference the turn shared with the team. */
+	share?: ReactNode;
+	/** Opens Ditto's memory at a shared preference the reply followed. */
+	onViewProfile: (followed: Followed) => void;
 	access: ModelAccess;
 	/** The pair the bot would start a turn on now: its override, else the default. */
 	botPair: Pair | undefined;
+	link: ReplyLink;
+	onRetry: () => void;
 	onResume: (pair: Pair) => void;
 	onCheck: (connectionId: string) => Promise<void>;
 }) {
-	if (exchange.status === "queued")
-		return (
-			<MessageScrollerItem messageId={exchange.key} scrollAnchor>
-				<Conversation>
-					<QueuedBubble>{exchange.message}</QueuedBubble>
-				</Conversation>
-			</MessageScrollerItem>
-		);
 	const ended = ENDED[exchange.status];
+	const cut = exchange.status === "running" && link !== "live";
+	const done = exchange.status !== "running";
+	const asked = [...(exchange.siteRequests ?? [])].sort((a, b) => a.at - b.at);
+	// The reply up to each request, then the rest after the last.
+	const pieces = asked.map((each, index) => ({
+		asked: each,
+		text: exchange.reply.slice(asked[index - 1]?.at ?? 0, each.at),
+	}));
+	const rest = exchange.reply.slice(asked.at(-1)?.at ?? 0);
 	return (
-		<MessageScrollerItem messageId={exchange.key} scrollAnchor>
-			<Conversation>
-				<ConversationBubble variant="sent">
-					<ConversationContent>{exchange.message}</ConversationContent>
+		<>
+			{pieces.map((piece) => (
+				<Fragment key={piece.asked.host}>
+					{piece.text && (
+						<ConversationBubble>
+							<ConversationContent className="whitespace-pre-line">
+								{piece.text}
+							</ConversationContent>
+						</ConversationBubble>
+					)}
+					{siteRequest(piece.asked)}
+				</Fragment>
+			))}
+			{(rest || ended || cut) && (
+				<ConversationBubble aria-busy={exchange.status === "running"}>
+					{rest && (
+						<ConversationContent className="whitespace-pre-line">{rest}</ConversationContent>
+					)}
+					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
+					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
 				</ConversationBubble>
-				{(exchange.reply || ended) && (
-					<ConversationBubble aria-busy={exchange.status === "running"}>
-						{exchange.reply && <ConversationContent>{exchange.reply}</ConversationContent>}
-						{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
-					</ConversationBubble>
-				)}
-				{exchange.interruption && exchange.pair && (
-					<InterruptionCard
-						access={access}
-						// Carried on once it runs again, on its own pair or the one it was resumed on.
-						interruption={
-							exchange.status === "interrupted"
-								? waitingOn(access, exchange.pair, exchange.interruption)
-								: "Settled"
-						}
-						turnPair={exchange.pair}
-						defaultPair={botPair}
-						onResume={onResume}
-						onCheck={() => onCheck(exchange.pair?.connectionId ?? "")}
+			)}
+			{onViewMemory && done && <MemoryReceipt name={name} onView={onViewMemory} />}
+			{done &&
+				exchange.followed?.map((followed) => (
+					<ProfileCaption
+						key={followed.text}
+						how={followed.how}
+						onView={() => onViewProfile(followed)}
 					/>
-				)}
-			</Conversation>
+				))}
+			{share}
+			{exchange.interruption && exchange.pair && (
+				<InterruptionCard
+					access={access}
+					// Carried on once it runs again, on its own pair or the one it was resumed on.
+					interruption={
+						exchange.status === "interrupted"
+							? waitingOn(access, exchange.pair, exchange.interruption)
+							: "Settled"
+					}
+					turnPair={exchange.pair}
+					defaultPair={botPair}
+					onResume={onResume}
+					onCheck={() => onCheck(exchange.pair?.connectionId ?? "")}
+				/>
+			)}
+		</>
+	);
+}
+
+/** A bot's conversation on its way, the first time the owner opens it, or why it didn't open. */
+function Opening({
+	name,
+	failed,
+	onRetry,
+}: {
+	name: string;
+	failed: boolean;
+	onRetry: () => void;
+}) {
+	return (
+		<MessageScrollerItem messageId="opening">
+			{failed ? (
+				<p role="alert" className="text-center text-caption text-pretty text-muted-foreground">
+					{name}’s conversation didn’t open.{" "}
+					<Button variant="link" size="xs" className="h-auto px-0 align-baseline" onClick={onRetry}>
+						Try again
+					</Button>
+				</p>
+			) : (
+				<div aria-busy className="flex flex-col gap-1">
+					<span className="sr-only" role="status">
+						Opening {name}’s conversation
+					</span>
+					<Skeleton className="h-10 w-2/5 self-end rounded-2xl" />
+					<Skeleton className="h-16 w-3/5 rounded-2xl" />
+				</div>
+			)}
 		</MessageScrollerItem>
 	);
 }
@@ -338,6 +1182,59 @@ function waitingOn(
 	return state === "Throttled" || state === "Unavailable" || state === "ReconnectNeeded"
 		? state
 		: stoppedBy;
+}
+
+/** Scrolls the conversation to the exchange `to`, once it is shown. */
+function Jumper({ to }: { to?: string }) {
+	const { scrollToMessage } = useMessageScroller();
+	useEffect(() => {
+		if (!to) return;
+		const frame = requestAnimationFrame(() =>
+			scrollToMessage(to, { align: "center", behavior: "smooth" }),
+		);
+		return () => cancelAnimationFrame(frame);
+	}, [to, scrollToMessage]);
+	return null;
+}
+
+/**
+ * Keeps where the owner was reading bot `bot`'s conversation in `places`, by the first exchange
+ * in view while the newest one, `newest`, is out of view, and returns there when they come back
+ * to it (`restore`, unless something else is opening it at an exchange).
+ */
+function ReadingPlace({
+	bot,
+	newest,
+	places,
+	restore,
+}: {
+	bot: string;
+	newest: string | undefined;
+	places: Map<string, string>;
+	restore: boolean;
+}) {
+	const { scrollToMessage } = useMessageScroller();
+	const { visibleMessageIds } = useMessageScrollerVisibility();
+	// Read from what is in view: the scroller may still count itself as following the end.
+	const away = newest !== undefined && !visibleMessageIds.includes(newest);
+	// Where the owner left this conversation, until the scroller has been taken back there.
+	const arrival = useRef(restore ? places.get(bot) : undefined);
+	useEffect(() => {
+		const to = arrival.current;
+		if (!to) return;
+		const frame = requestAnimationFrame(() => {
+			scrollToMessage(to, { align: "start", behavior: "instant" });
+			arrival.current = undefined;
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [scrollToMessage]);
+	const first = visibleMessageIds[0];
+	useEffect(() => {
+		if (arrival.current) return;
+		if (away && first) places.set(bot, first);
+		else places.delete(bot);
+	}, [bot, places, first, away]);
+	return null;
 }
 
 function Failed() {

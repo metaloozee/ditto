@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { inject } from "vite-plus/test";
 
+import type { ModelReply, Said } from "../auth/fake-model.ts";
 import type {
 	ChatGPTRefresh,
 	ChatGPTRefreshPlan,
@@ -96,4 +97,21 @@ export async function rejectAccessToken(access: string): Promise<void> {
 export async function chatgptRequests(token?: string): Promise<ChatGPTRequest[]> {
 	const all = (await (await control("requests")).json()) as ChatGPTRequest[];
 	return token === undefined ? all : all.filter((request) => request.token === token);
+}
+
+/** The conversation each request carrying `token` sent, in order, as who said what. */
+export async function chatgptConversations(token: string): Promise<Said[][]> {
+	return (await chatgptRequests(token)).map(({ said }) => said);
+}
+
+/** Makes simulated OpenAI stream `reply` to its next plan-usage request, instead of "pong". */
+export async function replyToNextChatGPTTurn(reply: ModelReply): Promise<void> {
+	const response = await control("reply-next", { method: "POST", body: JSON.stringify(reply) });
+	if (!response.ok) throw new Error(`Queuing a ChatGPT reply failed: ${response.status}`);
+}
+
+/** Finishes every held reply to a request that carried `token`. */
+export async function releaseChatGPTTurn(token: string): Promise<void> {
+	const response = await control("release", { method: "POST", body: JSON.stringify({ token }) });
+	if (!response.ok) throw new Error(`Releasing a ChatGPT turn failed: ${response.status}`);
 }

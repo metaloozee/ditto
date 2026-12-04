@@ -73,12 +73,12 @@ describe("the check commands", { concurrent: true, timeout: 240_000 }, () => {
 		);
 		await copy.edit(
 			"apps/web/src/bot.ts",
-			"const TOOL_ROUNDS = 8;",
-			`const TOOL_ROUNDS = 8;
+			"const HISTORY_PAGE = 20;",
+			`const HISTORY_PAGE = 20;
 const HANDLERS: Record<string, () => string> = {};
 const registry = { handlers: HANDLERS };
 export const dispatch = (name: string) => registry.handlers[name]?.();
-export const rounds = TOOL_ROUNDS as unknown as string;
+export const page = HISTORY_PAGE as unknown as string;
 export const saved = JSON.parse("{}") as { tools: string[] };`,
 		);
 		await copy.write("apps/web/src/lib/chip.ts", `export const chip = "border transition-all";\n`);

@@ -1,20 +1,34 @@
 import { readFile } from "node:fs/promises";
 
+import type { BrowserContext } from "playwright";
 import { describe, expect, inject, it } from "vite-plus/test";
 
+import type { Pair } from "../../src/lib/model-access.ts";
+import type { Said } from "../auth/fake-model.ts";
 import { newVisitor, open } from "../auth/visitor.ts";
+import {
+	chatgptCredential,
+	chatgptRequests,
+	releaseChatGPTTurn,
+	replyToNextChatGPTTurn,
+} from "./chatgpt.ts";
 import {
 	clearOpenCodeFault,
 	openCodeApis,
 	openCodeAsked,
+	openCodeConversations,
 	openCodeRequests,
+	openCodeTools,
 	openCodeTurnHungUp,
+	releaseOpenCodeTurn,
 	replyToNextOpenCodeTurn,
 	startOpenCodeOutage,
 } from "./opencode.ts";
 import {
+	addSpecialist,
 	botPath,
 	botStored,
+	chooseDefault,
 	composer,
 	connectKey,
 	messages,
@@ -23,9 +37,52 @@ import {
 	post,
 	PROBE,
 	send,
+	streamedReply,
 } from "./owner.ts";
+import {
+	INCLUDED_PAIR,
+	offerIncluded,
+	releaseWorkersAiTurn,
+	replyToNextWorkersAiTurn,
+	useIncluded,
+	workersAiConversations,
+	workersAiRequests,
+} from "./workers-ai.ts";
 
 const markerOf = (key: string) => key.slice("sk-oc-MARKER-".length);
+
+/** How every bot's instructions begin. */
+const INSTRUCTIONS = /^You are Ditto, the owner's Chief of Staff\./;
+
+/** A reply that streams in 240 pieces, about 17,000 characters. */
+const LONG_REPLY = Array.from(
+	{ length: 240 },
+	(_, index) => `Line ${index + 1} of the reconciliation plan, checked against the March ledger.\n`,
+);
+
+/** The tools a bot offers the model on the included model. */
+const BOT_TOOLS = [
+	"current_time",
+	"open_page",
+	"history_search",
+	"remember",
+	"write_memory_file",
+	"memory_search",
+	"share_with_team",
+];
+
+/** Who said what in a request, without tool calls or images. */
+const spoken = (said: Said[] = []) => said.map(({ role, text }) => ({ role, text }));
+
+const UNDER_150 = "The owner wants updates under 150 words.";
+
+/** Puts the bot on `pair` from its next turn, whatever the account's default. */
+async function switchPair(context: BrowserContext, workspaceId: string, botId: string, pair: Pair) {
+	const switched = await context.request.put(`${botPath(workspaceId, botId)}/model`, {
+		data: { override: pair },
+	});
+	expect(switched.status()).toBe(204);
+}
 
 describe("a turn on the default pair", () => {
 	it("streams the reply in, from one upstream request carrying the account's key", async () => {
@@ -78,6 +135,26 @@ describe("a turn on the default pair", () => {
 		expect(await readFile(inject("stageLog"), "utf8")).not.toContain(markerOf(key));
 	});
 
+	it("holds the key in memory only while its turn runs", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const key = await connectKey(context);
+		const held = async () => {
+			const response = await context.request.get(
+				`${botPath(workspaceId, botId)}/__test/credentials`,
+			);
+			expect(response.status()).toBe(200);
+			return (await response.json()) as string[];
+		};
+		await replyToNextOpenCodeTurn({ deltas: ["Working on it."], hold: true });
+
+		const streaming = post(context, workspaceId, botId, "Draft the weekly update.");
+		await expect.poll(held).toContain("opencode");
+		await releaseOpenCodeTurn(key);
+		expect((await streaming).body).toContain('"status":"completed"');
+
+		await expect(held()).resolves.not.toContain("opencode");
+	});
+
 	it("uses each account's own key", async () => {
 		const alice = await owner();
 		const bob = await owner();
@@ -112,7 +189,7 @@ describe("each API Pi catalogues an OpenCode model under", () => {
 		await replyToNextOpenCodeTurn({ deltas: ["Here is ", "the update."] });
 
 		const turn = await post(context, workspaceId, botId, "Draft the update.");
-		expect(turn.body).toContain('"text":"the update."');
+		expect(streamedReply(turn.body)).toBe("Here is the update.");
 		expect(turn.body).toContain('"status":"completed"');
 
 		await startOpenCodeOutage(key);
@@ -129,6 +206,238 @@ describe("each API Pi catalogues an OpenCode model under", () => {
 		expect(apis).toEqual(apis.map(() => api));
 		const requests = await openCodeRequests(key);
 		expect(requests).toEqual(requests.map(() => ({ key, model })));
+	});
+});
+
+describe("what a turn sends on each route", () => {
+	it("on the included model: the instructions, the bot's tools, a call with arguments, its result then another call, and a long reply", async () => {
+		const { context, accountId, workspaceId, botId } = await owner();
+		await useIncluded(context);
+		const before = (await workersAiRequests(accountId)).length;
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "history_search", arguments: { query: "PLAT-482" }, id: "call_find" }],
+		});
+		await replyToNextWorkersAiTurn({ calls: [{ name: "current_time", id: "call_time" }] });
+		await replyToNextWorkersAiTurn({ deltas: LONG_REPLY });
+
+		const turn = await post(context, workspaceId, botId, "Where are we on PLAT-482?");
+		expect(turn.body).toContain('"status":"completed"');
+		expect(streamedReply(turn.body)).toBe(LONG_REPLY.join(""));
+
+		const requests = (await workersAiRequests(accountId)).slice(before);
+		expect(requests).toHaveLength(3);
+		for (const request of requests)
+			expect(request.tools).toEqual(expect.arrayContaining(BOT_TOOLS));
+		const [first = [], second = [], third = []] = (await workersAiConversations(accountId)).slice(
+			before,
+		);
+		expect(spoken(first)).toEqual([
+			{ role: "system", text: expect.stringMatching(INSTRUCTIONS) },
+			{ role: "user", text: "Where are we on PLAT-482?" },
+		]);
+		// The call went out with its arguments, and its result came back before the next call.
+		expect(second.flatMap((said) => said.calls ?? [])).toEqual([
+			{ id: "call_find", name: "history_search", arguments: { query: "PLAT-482" } },
+		]);
+		expect(second.at(-1)).toMatchObject({ role: "tool", answers: "call_find" });
+		expect(third.flatMap((said) => said.calls ?? []).map((call) => call.id)).toEqual([
+			"call_find",
+			"call_time",
+		]);
+		expect(third.filter((said) => said.role === "tool").map((said) => said.answers)).toEqual([
+			"call_find",
+			"call_time",
+		]);
+	});
+
+	it.each([
+		["deepseek-v4.1-flash", "chat-completions", "system"],
+		["gpt-6-luna", "responses", "developer"],
+	])(
+		"on OpenCode %s over %s: the instructions as a %s message, no tools, and a long reply kept whole",
+		async (model, api, role) => {
+			const { context, workspaceId, botId } = await owner();
+			const key = await connectKey(context, model);
+			const before = (await openCodeConversations(key)).length;
+			await replyToNextOpenCodeTurn({ deltas: LONG_REPLY });
+
+			const long = await post(context, workspaceId, botId, "Draft the reconciliation plan.");
+			expect(long.body).toContain('"status":"completed"');
+			expect(streamedReply(long.body)).toBe(LONG_REPLY.join(""));
+			const next = await post(context, workspaceId, botId, "Shorten it.");
+			expect(streamedReply(next.body)).toBe("pong");
+
+			const [, asked] = (await openCodeConversations(key)).slice(before);
+			expect(spoken(asked)).toEqual([
+				{ role, text: expect.stringMatching(INSTRUCTIONS) },
+				{ role: "user", text: "Draft the reconciliation plan." },
+				{ role: "assistant", text: LONG_REPLY.join("") },
+				{ role: "user", text: "Shorten it." },
+			]);
+			expect((await openCodeTools(key)).slice(before)).toEqual([[], []]);
+			expect((await openCodeApis(key)).slice(before)).toEqual([api, api]);
+		},
+	);
+
+	it("on the ChatGPT plan: the instructions as a developer item, no tools, none of the refused fields, and a long reply kept whole", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const credential = await chatgptCredential();
+		const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
+		expect(imported.status()).toBe(204);
+		await replyToNextChatGPTTurn({ deltas: LONG_REPLY });
+
+		const long = await post(context, workspaceId, botId, "Draft the reconciliation plan.");
+		expect(long.body).toContain('"status":"completed"');
+		expect(streamedReply(long.body)).toBe(LONG_REPLY.join(""));
+		const next = await post(context, workspaceId, botId, "Shorten it.");
+		expect(streamedReply(next.body)).toBe("pong");
+
+		const requests = await chatgptRequests(credential.access);
+		expect(requests).toHaveLength(2);
+		expect(spoken(requests[1]?.said)).toEqual([
+			{ role: "developer", text: expect.stringMatching(INSTRUCTIONS) },
+			{ role: "user", text: "Draft the reconciliation plan." },
+			{ role: "assistant", text: LONG_REPLY.join("") },
+			{ role: "user", text: "Shorten it." },
+		]);
+		for (const { fields } of requests) {
+			for (const refused of [
+				"tools",
+				"temperature",
+				"max_output_tokens",
+				"previous_response_id",
+				"prompt",
+			]) {
+				expect(fields).not.toContain(refused);
+			}
+		}
+	});
+
+	it("on the ChatGPT plan: memory saved mid-conversation goes out as a later developer item, never a system one", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const credential = await chatgptCredential();
+		const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
+		expect(imported.status()).toBe(204);
+		await offerIncluded(context, true);
+		expect(streamedReply((await post(context, workspaceId, botId, "Good morning.")).body)).toBe(
+			"pong",
+		);
+
+		// Saving is a tool call, which the bot makes on the included model.
+		await switchPair(context, workspaceId, botId, INCLUDED_PAIR);
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "remember", arguments: { text: UNDER_150 } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
+		const saved = await post(context, workspaceId, botId, "Keep my updates under 150 words.");
+		expect(streamedReply(saved.body)).toBe("Noted.");
+
+		await switchPair(context, workspaceId, botId, {
+			connectionId: "chatgpt",
+			model: "gpt-5.6-luna",
+		});
+		const after = await post(context, workspaceId, botId, "Draft today's update.");
+		expect(after.body).toContain('"status":"completed"');
+
+		const asked = (await chatgptRequests(credential.access)).at(-1);
+		expect(asked?.roles).not.toContain("system");
+		expect(asked?.said[0]).toMatchObject({
+			role: "developer",
+			text: expect.stringMatching(INSTRUCTIONS),
+		});
+		const memory = asked?.said.findIndex(
+			(said) => said.role === "developer" && said.text.includes(UNDER_150),
+		);
+		expect(memory).toBeGreaterThan(0);
+	});
+});
+
+describe("overlapping turns with distinct grants", () => {
+	it("sends each request with its own account's credential, on its own bot's pair", async () => {
+		const alice = await owner();
+		const bob = await owner();
+		const carol = await owner();
+		const aliceKey = await connectKey(alice.context, "glm-5.3");
+		const researcher = await addSpecialist(alice.context, alice.workspaceId);
+		await switchPair(alice.context, alice.workspaceId, researcher, {
+			connectionId: "opencode",
+			model: "gpt-6-luna",
+		});
+		await useIncluded(bob.context);
+		const credential = await chatgptCredential();
+		const imported = await carol.context.request.post("/api/models/chatgpt", {
+			data: { credential },
+		});
+		expect(imported.status()).toBe(204);
+		await chooseDefault(carol.context, { connectionId: "chatgpt", model: "gpt-5.5" });
+		const checked = (await openCodeRequests(aliceKey)).length;
+
+		// Each turn is held mid-reply before the next one starts, so all four are in flight at once.
+		await replyToNextOpenCodeTurn({ deltas: ["Ditto, for Alice."], hold: true });
+		const fromDitto = post(alice.context, alice.workspaceId, alice.botId, "Ditto, from Alice");
+		await expect.poll(async () => (await openCodeRequests(aliceKey)).length).toBe(checked + 1);
+		await replyToNextOpenCodeTurn({ deltas: ["Researcher, for Alice."], hold: true });
+		const fromResearcher = post(
+			alice.context,
+			alice.workspaceId,
+			researcher,
+			"Researcher, from Alice",
+		);
+		await expect.poll(async () => (await openCodeRequests(aliceKey)).length).toBe(checked + 2);
+		await replyToNextWorkersAiTurn({ deltas: ["Ditto, for Bob."], hold: true });
+		const fromBob = post(bob.context, bob.workspaceId, bob.botId, "Ditto, from Bob");
+		await expect.poll(async () => (await workersAiRequests(bob.accountId)).length).toBe(1);
+		await replyToNextChatGPTTurn({ deltas: ["Ditto, for Carol."], hold: true });
+		const fromCarol = post(carol.context, carol.workspaceId, carol.botId, "Ditto, from Carol");
+		await expect.poll(async () => (await chatgptRequests(credential.access)).length).toBe(1);
+
+		await releaseChatGPTTurn(credential.access);
+		await releaseWorkersAiTurn(bob.accountId);
+		await releaseOpenCodeTurn(aliceKey);
+		const turns = await Promise.all([fromDitto, fromResearcher, fromBob, fromCarol]);
+		expect(turns.map((turn) => streamedReply(turn.body))).toEqual([
+			"Ditto, for Alice.",
+			"Researcher, for Alice.",
+			"Ditto, for Bob.",
+			"Ditto, for Carol.",
+		]);
+
+		// Alice's key carried both of her bots' turns, each on its own pair and endpoint.
+		expect((await openCodeRequests(aliceKey)).slice(checked)).toEqual([
+			{ key: aliceKey, model: "glm-5.3" },
+			{ key: aliceKey, model: "gpt-6-luna" },
+		]);
+		expect((await openCodeApis(aliceKey)).slice(checked)).toEqual([
+			"chat-completions",
+			"responses",
+		]);
+		expect((await openCodeAsked(aliceKey)).slice(checked)).toEqual([
+			"Ditto, from Alice",
+			"Researcher, from Alice",
+		]);
+		// Bob's turn was billed to Bob alone, with no key of anyone's.
+		expect(await workersAiRequests(bob.accountId)).toEqual([
+			expect.objectContaining({ metadata: { dittoAccount: bob.accountId }, authorization: false }),
+		]);
+		expect(spoken((await workersAiConversations(bob.accountId))[0]).at(-1)).toEqual({
+			role: "user",
+			text: "Ditto, from Bob",
+		});
+		await expect(workersAiRequests(alice.accountId)).resolves.toEqual([]);
+		await expect(workersAiRequests(carol.accountId)).resolves.toEqual([]);
+		// Carol's token carried her turn alone, on her pair.
+		const [carols] = await chatgptRequests(credential.access);
+		expect(carols?.model).toBe("gpt-5.5");
+		expect(spoken(carols?.said).at(-1)).toEqual({ role: "user", text: "Ditto, from Carol" });
+		const elsewhere = await openCodeAsked();
+		expect(elsewhere).not.toContain("Ditto, from Bob");
+		expect(elsewhere).not.toContain("Ditto, from Carol");
+
+		// No credential reached what the owners were sent.
+		for (const { body } of turns) {
+			expect(body).not.toContain(markerOf(aliceKey));
+			expect(body).not.toContain(credential.access.slice("at-MARKER-".length));
+		}
 	});
 });
 

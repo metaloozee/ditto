@@ -574,6 +574,13 @@ function DesignSystem() {
 					>
 						Model access prototype
 					</Link>
+					<Link
+						to="/design/conversation"
+						search={{ state: "returning" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						Conversation history prototype
+					</Link>
 				</Section>
 
 				<Separator />

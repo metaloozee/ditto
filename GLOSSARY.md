@@ -97,6 +97,26 @@ _Avoid_: Desktop, session
 The owner watching a screen while the bot keeps working. Watching never gives the owner control; take-over does.
 _Avoid_: Stream, Live View link
 
+**Memory**
+
+What one bot keeps for the owner across its whole conversation and uses in every turn: a bounded set of facts that only that bot uses. The owner can read it, edit it and undo a change.
+_Avoid_: Notes, context
+
+**Fact**
+
+One thing a bot remembers, such as a preference or a deadline, with where it came from and every version it has had. The newest version is the one the bot uses.
+_Avoid_: Memory item, entry
+
+**Memory file**
+
+A longer note one bot keeps under a name, such as the details of a vendor or a place, outside its bounded memory. The bot finds it only by searching, and writing the name again replaces it.
+_Avoid_: Document, attachment
+
+**Unverified**
+
+Said of a fact or memory file that came from a site, an email or another bot rather than the owner's own message. It keeps that source, and a bot never treats it as the owner's word: an unverified fact is not used until the owner confirms it.
+_Avoid_: Unconfirmed, external
+
 **Shared profile**
 
 The preferences and facts the owner explicitly shares for use by the whole team. Ditto maintains the profile on the owner’s behalf.

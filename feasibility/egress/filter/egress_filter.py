@@ -1,21 +1,62 @@
 """Workspace egress filter: allow a request only if its host is on the workspace's list.
 
-The list is /destinations/<WORKSPACE_ID>.txt, one host per line, `#` comments.
-It is read on every decision, so editing it takes effect without a restart.
+The list is /destinations/<WORKSPACE_ID>.txt, one host per line, `#` comments. A `*` line allows
+every host. It is read on every decision, so editing it takes effect without a restart.
 Each decision is one JSON line on stdout. HTTP/2 requests go through `request` like
 HTTP/1.1; a WebSocket is decided again when its upgrade completes.
+
+An unapproved host is never contacted. Its tunnel is held rather than refused, and each request
+in it gets the filter's 403 with its kind: a `navigation` (a page load) or a `subresource`
+(#49). Only a request can say which, so a refused tunnel alone carries no kind.
+
+With POLICY_PORT set, the filter also takes its policy on that port (#48), and reports the hosts
+it refused there (#49): only the Workspace object reaches it, because the image's fence refuses
+every local connection to it.
 """
 
+import asyncio
 import json
 import os
+import re
 import shutil
+import time
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from mitmproxy import ctx, http
+from mitmproxy import connection, ctx, http, tls
 from mitmproxy.certs import CertStore
 
+# Each start of the filter numbers its refusals from one again; a reader's cursor names the start.
+STARTED = uuid.uuid4().hex
+# The most refused hosts kept for the Workspace object, the oldest dropped first.
+MAX_BLOCKED = 1000
 WORKSPACE = os.environ["WORKSPACE_ID"]
 DESTINATIONS = Path("/destinations") / f"{WORKSPACE}.txt"
+ISOLATION = Path("/run/egress/isolation.json")
+POLICY_PORT = os.environ.get("POLICY_PORT")
+EVERY_SITE = "*"
+# The Workspace object's exact-host rule.
+HOST = re.compile(
+    r"^(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\Z"
+)
+MAX_BODY = 1 << 20
+# Where a request came from, by the port it reached the filter on: a bot's page load at
+# LOAD_PORT, Chrome on display N at SCREEN_PORTS + N, and anything else (the main Chrome, on
+# display 0, and every caller that knows one port) at the usual 8080.
+LOAD_PORT = 8090
+SCREEN_PORTS = 8100
+
+
+def source_of(flow: http.HTTPFlow) -> int | str:
+    """`load` for a bot's page load, else the display of the Chrome that asked."""
+    port = (flow.client_conn.sockname or (None, None))[1]
+    if port == LOAD_PORT:
+        return "load"
+    if isinstance(port, int) and port > SCREEN_PORTS:
+        return port - SCREEN_PORTS
+    return 0
 
 
 def approved_hosts() -> set[str]:
@@ -26,11 +67,36 @@ def approved_hosts() -> set[str]:
     return {line.split("#")[0].strip().lower() for line in lines} - {""}
 
 
-def decide(host: str, **fields) -> bool:
-    allowed = host.lower() in approved_hosts()
+def is_allowed(host: str, approved: set[str]) -> bool:
+    return EVERY_SITE in approved or host.lower() in approved
+
+
+def decide(host: str, kind: str | None = None, **fields) -> bool:
+    """Logs the decision for `host`, with the request's kind when it is refused."""
+    allowed = is_allowed(host, approved_hosts())
     entry = {"workspace": WORKSPACE, "host": host, "decision": "allow" if allowed else "deny"}
+    if kind and not allowed:
+        entry["kind"] = kind
     print(json.dumps(entry | fields), flush=True)
     return allowed
+
+
+def kind_of(flow: http.HTTPFlow) -> str:
+    """`navigation` when Chrome marks the request as a top-level page load. Anything else is a
+    `subresource`, Chromium's own requests too, since they carry no such mark."""
+    headers = flow.request.headers
+    page_load = (
+        headers.get("sec-fetch-mode") == "navigate" and headers.get("sec-fetch-dest") == "document"
+    )
+    return "navigation" if page_load else "subresource"
+
+
+def held(flow: http.HTTPFlow) -> http.Response:
+    """The answer to a CONNECT the filter takes itself, as mitmproxy answers one it forwards."""
+    now = time.time()
+    return http.Response(
+        flow.request.data.http_version, 200, b"Connection established", http.Headers(), b"", None, now, now
+    )
 
 
 def path_only(flow: http.HTTPFlow) -> str:
@@ -44,25 +110,114 @@ def refuse(flow: http.HTTPFlow) -> None:
     )
 
 
+def report() -> dict:
+    """The entrypoint's fence result with what the filter enforces now."""
+    approved = approved_hosts()
+    return json.loads(ISOLATION.read_text()) | {
+        "hosts": sorted(approved - {EVERY_SITE}),
+        "everySite": EVERY_SITE in approved,
+    }
+
+
+def parse_policy(body: bytes) -> tuple[list[str], bool] | str:
+    """The hosts and every-site flag of a policy for this workspace, or why it was refused."""
+    try:
+        policy = json.loads(body)
+    except ValueError:
+        return "the policy is not JSON"
+    if not isinstance(policy, dict) or policy.get("workspace") != WORKSPACE:
+        return "the policy is for another workspace"
+    hosts, every_site = policy.get("hosts"), policy.get("everySite")
+    if not isinstance(every_site, bool) or not isinstance(hosts, list):
+        return "send {workspace, hosts: string[], everySite: boolean}"
+    if not all(isinstance(host, str) and HOST.match(host) for host in hosts):
+        return "every host must be an exact host name"
+    return sorted(set(hosts)), every_site
+
+
+def write_policy(hosts: list[str], every_site: bool) -> None:
+    lines = hosts + ([EVERY_SITE] if every_site else [])
+    staged = DESTINATIONS.with_suffix(".next")
+    staged.write_text("".join(f"{line}\n" for line in lines))
+    # Atomic, so the control port's report never reads half a list.
+    os.replace(staged, DESTINATIONS)
+
+
+class HeldTunnels:
+    """Keeps a held tunnel's host uncontacted during the TLS handshake. mitmproxy's own TLS addon
+    would connect to it first to copy its certificate, and runs after the script's hooks, so the
+    filter adds this addon behind it."""
+
+    def tls_clienthello(self, data: tls.ClientHelloData) -> None:
+        address = data.context.server.address
+        if address and not is_allowed(address[0], approved_hosts()):
+            data.establish_server_tls_first = False
+
+
 class EgressFilter:
-    def running(self) -> None:
+    def __init__(self) -> None:
+        # The hosts each client connection was allowed to reach, so a removed host's open tunnels
+        # and WebSockets can be closed, not only refused from the next request.
+        self.reached: dict[str, set[str]] = {}
+        # The latest refusal of each host and kind, in the order they were numbered.
+        self.blocked: dict[tuple[str, str], dict] = {}
+        self.seq = 0
+
+    async def running(self) -> None:
         # Publish only the CA certificate; the key stays in the filter's private volume.
         # from_store creates the CA on first start and loads it after; mitmproxy may not have yet.
         confdir = Path(ctx.options.confdir).expanduser()
         CertStore.from_store(confdir, "mitmproxy", 2048)
         shutil.copyfile(confdir / "mitmproxy-ca-cert.pem", "/ca-public/ca.pem.tmp")
         os.replace("/ca-public/ca.pem.tmp", "/ca-public/ca.pem")
+        ctx.master.addons.add(HeldTunnels())
+        if POLICY_PORT:
+            await asyncio.start_server(self.serve_policy, "0.0.0.0", int(POLICY_PORT))
+
+    def allowed(self, flow: http.HTTPFlow, host: str, kind: str | None = None, **fields) -> bool:
+        screen = source_of(flow)
+        if not decide(host, kind, screen=screen, **fields):
+            if kind:
+                self.block(host.lower(), kind, screen)
+            return False
+        self.reached.setdefault(flow.client_conn.id, set()).add(host.lower())
+        return True
+
+    def block(self, host: str, kind: str, screen: int | str) -> None:
+        """Records a refusal for the Workspace object, with where it came from; a repeat from the
+        same source only renumbers the host's record."""
+        self.seq += 1
+        self.blocked.pop((host, kind, screen), None)
+        self.blocked[(host, kind, screen)] = {
+            "seq": self.seq,
+            "host": host,
+            "kind": kind,
+            "screen": screen,
+            "at": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        }
+        if len(self.blocked) > MAX_BLOCKED:
+            del self.blocked[next(iter(self.blocked))]
+
+    def client_disconnected(self, client: connection.Client) -> None:
+        self.reached.pop(client.id, None)
 
     def http_connect(self, flow: http.HTTPFlow) -> None:
-        # Refuse the tunnel before any TLS, so an unapproved host is never contacted.
-        if not decide(flow.request.host, method="CONNECT", port=flow.request.port):
-            refuse(flow)
+        # Hold an unapproved host's tunnel without contacting it, so its requests can be refused
+        # each with its kind.
+        if not self.allowed(flow, flow.request.host, method="CONNECT", port=flow.request.port):
+            flow.response = held(flow)
 
     def request(self, flow: http.HTTPFlow) -> None:
-        # Every request inside an approved tunnel is checked again by its own host.
+        # Every request is checked again by its own host, and by where it would go: in a held
+        # tunnel its Host header may name an approved site, yet it would go to the tunnel's host.
         # http_version is Chrome to filter; upstream_alpn is filter to origin.
-        if not decide(
-            flow.request.pretty_host,
+        host = flow.request.pretty_host
+        if not is_allowed(flow.request.host, approved_hosts()):
+            host = flow.request.host
+        if not self.allowed(
+            flow,
+            host,
+            kind_of(flow),
             method=flow.request.method,
             port=flow.request.port,
             path=path_only(flow),
@@ -73,13 +228,94 @@ class EgressFilter:
 
     def websocket_start(self, flow: http.HTTPFlow) -> None:
         # The upgrade request already passed `request`; decide again once it is a WebSocket.
-        if not decide(
+        if not self.allowed(
+            flow,
             flow.request.pretty_host,
+            kind_of(flow),
             method="WEBSOCKET",
             port=flow.request.port,
             path=path_only(flow),
         ):
             flow.kill()
+
+    def close_unapproved(self) -> int:
+        """Closes every client connection that reached a host the list no longer allows: an open
+        tunnel or WebSocket is decided once, so refusing new requests alone would leave it up.
+        Uses mitmproxy 12.3.1's connection handlers, which the image pins."""
+        approved = approved_hosts()
+        closed = 0
+        for handler in list(ctx.master.addons.get("proxyserver").connections.values()):
+            reached = self.reached.get(handler.client.id, set())
+            if all(is_allowed(host, approved) for host in reached):
+                continue
+            io = handler.transports.get(handler.client)
+            if io and io.handler:
+                io.handler.cancel("the approved sites changed")
+                closed += 1
+        return closed
+
+    async def serve_policy(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        """PUT /policy {workspace, hosts, everySite} replaces the policy and answers with what the
+        filter enforces now; GET /policy answers with it unchanged. GET /blocked?started=&after=
+        answers the hosts refused since that cursor (#49). One request per connection."""
+        try:
+            method, target, _ = (await reader.readline()).decode("latin-1").split(" ", 2)
+            length = 0
+            while (line := await reader.readline()) not in (b"\r\n", b"\n", b""):
+                name, _, value = line.decode("latin-1").partition(":")
+                if name.strip().lower() == "content-length":
+                    length = int(value)
+            if length > MAX_BODY:
+                raise ValueError("too large")
+            body = await reader.readexactly(length)
+        except (ValueError, asyncio.IncompleteReadError):
+            status, answer = 400, {"error": "unreadable request"}
+        else:
+            status, answer = self.policy(method, target, body)
+        data = json.dumps(answer).encode()
+        writer.write(
+            f"HTTP/1.1 {status} {'OK' if status == 200 else 'Error'}\r\n"
+            f"content-type: application/json\r\ncontent-length: {len(data)}\r\n"
+            "connection: close\r\n\r\n".encode()
+            + data
+        )
+        try:
+            await writer.drain()
+        except ConnectionError:
+            pass
+        writer.close()
+
+    def blocked_since(self, query: dict[str, list[str]]) -> dict:
+        """The refused hosts numbered after `after` in this start, each with its kind and when it
+        was last refused. A cursor from another start reads from the beginning."""
+        try:
+            after = int(query.get("after", ["0"])[0])
+        except ValueError:
+            after = 0
+        if query.get("started", [STARTED])[0] != STARTED:
+            after = 0
+        return {
+            "started": STARTED,
+            "blocked": [record for record in self.blocked.values() if record["seq"] > after],
+        }
+
+    def policy(self, method: str, target: str, body: bytes) -> tuple[int, dict]:
+        url = urlsplit(target)
+        if url.path == "/blocked" and method == "GET":
+            return 200, self.blocked_since(parse_qs(url.query))
+        if target != "/policy":
+            return 404, {"error": "not found"}
+        if method == "GET":
+            return 200, report()
+        if method != "PUT":
+            return 405, {"error": "use GET or PUT"}
+        policy = parse_policy(body)
+        if isinstance(policy, str):
+            return 400, {"error": policy}
+        write_policy(*policy)
+        return 200, report() | {"closed": self.close_unapproved()}
 
 
 addons = [EgressFilter()]

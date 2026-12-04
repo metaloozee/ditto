@@ -5,9 +5,24 @@ import type { Rpc } from "@cloudflare/workers-types";
 import type { Fault } from "./credentials-rpc.ts";
 import type { Pair } from "./lib/model-access.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
+import type { BlockedSite, ReadSiteList } from "./workspace-rpc.ts";
 
-/** `interrupted`: the connection failed mid-turn, and the turn waits to resume on its pair. */
-export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
+/**
+ * `interrupted`: the connection failed mid-turn, and the turn waits to resume on its pair.
+ * `paused`: the shared computer was blocked from a site, and the turn waits for the owner's
+ * answer to its site request.
+ */
+export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted" | "paused";
+
+/**
+ * A site request a turn raised: the host the filter blocked, the page the bot was loading, which
+ * an answer loads again, and where in the reply the request was made.
+ */
+export interface TurnSiteRequest {
+	host: string;
+	url: string;
+	at: number;
+}
 
 /** A turn as the Bot records it: one message in, one reply out, on the pair it started with. */
 export interface Turn {
@@ -18,8 +33,50 @@ export interface Turn {
 	status: TurnStatus;
 	/** Why an interrupted turn stopped. Kept once it resumes, so its card can settle. */
 	interruption?: Fault["state"];
+	/** The site requests it raised, in order. The Workspace keeps each one's state. */
+	siteRequests?: TurnSiteRequest[];
+	/**
+	 * The first thing it took in that isn't the owner's word. What it saves from then on keeps
+	 * that source, and it can share nothing, even once it carries on after a pause.
+	 */
+	read?: Untrusted;
+	/** How much of the reply Ditto's log holds already: a turn that paused logged it so far. */
+	logged?: number;
 	startedAt: string;
 	endedAt?: string;
+	/** What the sending page called its message before it had an ID, so a page that missed its start still finds it. */
+	key?: string;
+	/** The preferences this turn passed to Ditto for the shared profile, as the owner asked in it, in order. */
+	shares?: TurnShare[];
+	/** The one preference a turn passed on, as turns kept it before they kept `shares`. */
+	shared?: TurnShare;
+	/**
+	 * The shared preferences the reply followed, each in its profile wording: the model said so
+	 * through a tool during the turn, naming one the turn was given.
+	 */
+	followed?: Followed[];
+}
+
+/**
+ * A preference turn passed on: `text` as it went, kept as fact `factId` of the shared profile,
+ * moved from the bot's own fact `from`. `returned` is the bot's own fact it went back to once the
+ * owner undid the share.
+ */
+export interface TurnShare {
+	factId: string;
+	text: string;
+	from?: string;
+	returned?: string;
+}
+
+/** The preferences turn `turn` passed on, whether it kept them as `shares` or as `shared`. */
+export const sharesOf = (turn: Pick<Turn, "shares" | "shared">): TurnShare[] =>
+	turn.shares ?? (turn.shared ? [turn.shared] : []);
+
+/** A shared preference a reply followed, and what the reply did about it, in a few words. */
+export interface Followed {
+	text: string;
+	how: string;
 }
 
 /** An owner's message waiting behind an interrupted turn. Its turn takes the same ID. */
@@ -27,6 +84,8 @@ export interface Queued {
 	id: string;
 	message: string;
 	queuedAt: string;
+	/** What the sending page called it before it had an ID. */
+	key?: string;
 }
 
 /** The turns a page asked after, with what still waits: the unfinished turn and the queue. */
@@ -36,11 +95,166 @@ export interface Pending {
 	queue: Queued[];
 }
 
+/**
+ * A page of the bot's lifetime conversation: its turns, oldest first. `earlier` is where the
+ * page before starts, or null once this page starts the conversation. Messages still queued
+ * have no turn yet, so they are in `Pending`, not here.
+ */
+export interface History {
+	turns: Turn[];
+	earlier: number | null;
+}
+
+/** One message in Ditto's log of a conversation, under an ID that never changes. */
+export interface LoggedMessage {
+	id: string;
+	turnId: string;
+	speaker: "owner" | "bot";
+	text: string;
+	at: string;
+}
+
+/** A message a search of the log found, with where its exchange starts. */
+export interface FoundMessage extends LoggedMessage {
+	/** The log position of the owner's message that opens its exchange. */
+	position: number;
+}
+
+/** What a search of the bot's conversation found, newest first. */
+export interface Found {
+	messages: FoundMessage[];
+}
+
+/** One message of the conversation as the model sees it, as its text. */
+export interface TranscriptMessage {
+	role: "user" | "assistant";
+	text: string;
+}
+
+/** What a search looks for in `query`: quote marks around the whole of it only mark a phrase. */
+export const searched = (query: string) => query.trim().replace(/^["“”](.+)["“”]$/u, "$1");
+
+/** The most facts a bot uses at once: every one goes to the model with each request. */
+export const FACT_LIMIT = 40;
+
+/** The longest one fact may be, in characters. */
+export const FACT_LENGTH = 400;
+
+/** Where something the bot took in came from when it isn't the owner's word: a page, an email or another bot. */
+export type Untrusted =
+	| { kind: "site"; host: string }
+	| { kind: "email"; from: string }
+	| { kind: "bot"; bot: string };
+
+/** What names where `source` came from: a site's host, an email's sender or a bot; none for the owner. */
+export function refOf(source: Untrusted | { kind: "message" }): string {
+	switch (source.kind) {
+		case "site":
+			return source.host;
+		case "email":
+			return source.from;
+		case "bot":
+			return source.bot;
+		case "message":
+			return "";
+	}
+}
+
+/**
+ * Where a fact or a memory file came from, at `at`: what the owner said in turn `turnId`, or
+ * something untrusted, which names the turn that read it when one did.
+ */
+export type FactSource = (
+	| { kind: "message"; turnId: string }
+	| (Untrusted & { turnId?: string })
+) & { at: string };
+
+/** The longest one memory file may be, in characters. */
+export const FILE_LENGTH = 8_000;
+
+/** The longest a memory file's name may be, in characters. */
+export const FILE_NAME_LENGTH = 100;
+
+/** The most memory files one bot keeps. */
+export const FILE_LIMIT = 200;
+
+/**
+ * Something a search of the bot's memory found: a fact, with its current text, or a memory
+ * file, with the text around the match. Unverified: not the owner's word.
+ */
+export type MemoryMatch = { source: FactSource; unverified: boolean } & (
+	| { kind: "fact"; id: string; text: string }
+	| { kind: "file"; name: string; text: string; updatedAt: string }
+);
+
+/** One version of a fact: who made it and how, and when. */
+export interface FactVersion {
+	text: string;
+	/** `saved` by the bot; `edited` or `restored` by the owner; `tidied` by an idle tidy-up. */
+	how: "saved" | "edited" | "restored" | "tidied";
+	at: string;
+}
+
+/**
+ * How a fact reached the shared profile: bot `by`, which the owner said it to, passed it to Ditto
+ * when the owner asked for it to apply to every bot, in turn `turnId`.
+ */
+export interface FactShare {
+	by: { id: string; name: string };
+	turnId: string;
+	at: string;
+}
+
+/**
+ * Something a bot remembers, with every version it has had, oldest first: the last is what the
+ * bot uses. `scope` is who it is for: `bot`, only the bot that keeps it; `team`, every bot of the
+ * workspace, from its shared profile.
+ */
+export interface Fact {
+	id: string;
+	scope: "bot" | "team";
+	/** Where it was first given, in the conversation of `shared.by` when it is shared. */
+	source: FactSource;
+	/** For the shared profile: who passed it on, on the owner's word. */
+	shared?: FactShare;
+	/** Not the owner's word, so the bot doesn't use it until the owner confirms it. */
+	unverified: boolean;
+	/** Forgotten by the owner, and kept only while the owner can still undo that. */
+	forgotten: boolean;
+	versions: FactVersion[];
+}
+
+/** A fact as it moves between a bot's memory and the shared profile: where it came from, and every version. */
+export type MovedFact = Pick<Fact, "source" | "versions">;
+
+/** A change the owner made to fact `factId`, which `id` names for Undo. */
+export interface FactChange {
+	id: string;
+	factId: string;
+	kind: "edited" | "restored" | "confirmed" | "forgotten";
+}
+
 /** One `data:` line of a turn's SSE stream. */
 export type TurnEvent =
 	| { type: "start"; turnId: string; pair: Pair }
 	| { type: "delta"; text: string }
 	| { type: "end"; status: Exclude<TurnStatus, "running"> };
+
+/**
+ * One frame of a bot's conversation socket, which every open page holds. On joining, a page
+ * gets `sync`: the conversation's newest page, the turns it asked after, the unfinished turn,
+ * the queue and the site requests the bot's turns raised. Then each change as it happens: a turn
+ * as it now stands, more of a reply from position `at`, a message queued. `key` is what the
+ * sending page called the message before it had an ID. A site request as the Workspace now keeps
+ * it, once it is answered or undone on any device. A page skips a type it doesn't know, so other
+ * kinds of event can join the stream.
+ */
+export type ConversationEvent =
+	| ({ type: "sync"; siteRequests?: BlockedSite[] } & Pending)
+	| { type: "turn"; turn: Turn; key?: string }
+	| { type: "delta"; turnId: string; at: number; text: string }
+	| { type: "queued"; queued: Queued; key?: string }
+	| { type: "site"; request: BlockedSite };
 
 /** Why a turn didn't start: no usable model for the account, or a turn already running. */
 export type TurnRefusal = "no-model" | "busy";
@@ -54,7 +268,7 @@ export type ResumeAnswer = "resumed" | "refused" | "unknown";
 export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	/**
 	 * Starts a turn on the bot's override, or else `accountId`'s default pair, and answers its
-	 * SSE stream of `TurnEvent`s.
+	 * SSE stream of `TurnEvent`s. Open pages see it on the conversation socket, under `key`.
 	 * Refuses before any upstream call when the bot's pair names no usable connection, even
 	 * behind waiting work. Otherwise queues the message while a turn waits on its connection, or
 	 * its connection has a fault.
@@ -62,6 +276,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	send(
 		accountId: string,
 		message: string,
+		key?: string,
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	>;
@@ -77,6 +292,13 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	resumeOn(accountId: string, turnId: string, pair: Pair): Promise<ResumeAnswer>;
 	/** The turns named by `ids`, the unfinished turn and the queue. */
 	pending(ids: string[]): Promise<Pending>;
+	/**
+	 * The page of the conversation before position `before`, or its newest page. With `reach`,
+	 * the page goes back at least to position `reach`, such as a search match's.
+	 */
+	history(before: number | null, reach?: number): Promise<History>;
+	/** The messages of the bot's own conversation, as first written, that hold `query`. */
+	search(query: string): Promise<Found>;
 	/** Stops the running turn and aborts its upstream request. False when none runs. */
 	stop(): boolean;
 	/** The pair this bot uses in place of the account default, or null when it inherits it. */
@@ -86,4 +308,61 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * the pair names no connection of `accountId`, or a model it doesn't offer.
 	 */
 	chooseOverride(accountId: string, pair: Pair | null): Promise<boolean>;
+	/** Everything the bot remembers, oldest first, forgotten facts the owner can still undo too. */
+	memory(): Fact[];
+	/**
+	 * The owner's change to fact `id`: new wording (`edit`, at most `FACT_LENGTH` characters),
+	 * an older version back (`restore`), `confirm` an unverified one, or `forget`. Applies from
+	 * the bot's next request. Editing an unverified fact confirms it with the owner's words. Null
+	 * when the bot has no such fact in use, or no such version, or nothing to confirm, or the fact
+	 * is on its way to the shared profile.
+	 */
+	changeFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null;
+	/**
+	 * Reverses the owner's change `id` while it is still the latest, and its fact isn't on its way
+	 * to the shared profile. Null when it can't.
+	 */
+	undoFactChange(id: string): Fact[] | null;
+	/** The facts in use and the memory files that hold `query` as written, ignoring case. */
+	searchMemory(query: string): MemoryMatch[];
+	/**
+	 * The Workspace's word that site request `request`, raised in one of this bot's turns,
+	 * changed. Open pages see it. Once answered, the paused turn carries on, on `accountId`'s
+	 * grant: after an allow it loads the page again first.
+	 */
+	siteRequestChanged(accountId: string, request: BlockedSite): Promise<void>;
+	/**
+	 * Reads the owner's pasted `text` into exact sites with one call to the bot's model. Nothing
+	 * is allowed by it: the owner confirms the sites first. Answers why it couldn't.
+	 */
+	readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }>;
+	/**
+	 * The owner's Share again: passes fact `id`, the owner's own, to Ditto for the shared profile,
+	 * on the card of turn `turnId` that shared it before. Asked again, from any page, it answers
+	 * the same shared fact. Null when the bot has no such fact in use, or no such turn.
+	 */
+	shareFact(id: string, turnId: string): Promise<{ shared: string } | { refused: string } | null>;
+	/**
+	 * Keeps `fact`, shared fact `sharedId`, again as the bot's own, once the owner undid its share
+	 * from turn `turnId`, and marks that turn's card. Only the workspace calls it, as it takes the
+	 * fact out of the profile. Called again for the same shared fact, it answers the fact it kept
+	 * the first time.
+	 */
+	takeBack(
+		sharedId: string,
+		fact: MovedFact,
+		turnId: string,
+	): Promise<{ kept: string } | { refused: string }>;
+	/**
+	 * The owner let idle bots tidy their memory on `accountId`'s connections: the bot's tidy-up is
+	 * made due an hour from now, unless one is due already.
+	 */
+	idleSoon(accountId: string): Promise<void>;
 }
+
+/** What the owner does to one fact. */
+export type FactEdit =
+	| { edit: string }
+	| { restore: number }
+	| { confirm: true }
+	| { forget: true };

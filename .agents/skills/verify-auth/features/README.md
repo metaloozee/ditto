@@ -29,7 +29,7 @@ This map is the maintained source for what Ditto's authentication does, from the
 | [Email sign-in and codes](./email-sign-in.md): returning email users, private acknowledgements, code lifecycle | `signin-email`, `signin-unknown`, `code-wrong`, `code-resend`, `code-expired` |
 | [GitHub and Google](./oauth.md): OAuth registration, return, cancellation, unlinked methods | `github-signup`, `github-private-email`, `github-no-name`, `github-cancel`, `google-signup`, `oauth-other-method` |
 | [Linking in Settings](./linking.md): add a method by proving it while signed in | `link-google`, `link-github`, `link-email`, `link-rejected` |
-| [Sessions](./session.md): protected routes, refresh, sign-out, devices, idle expiry | `protected-routes`, `session-lifecycle`, `session-expiry` |
+| [Sessions](./session.md): protected routes, refresh, sign-out, devices, account switching, idle expiry | `protected-routes`, `session-lifecycle`, `session-switch-account`, `session-expiry` |
 
 ## Not covered here
 

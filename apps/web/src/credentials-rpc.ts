@@ -47,8 +47,41 @@ export type Grant =
 	/** The pair's source has a fault, so the turn waits for it instead of calling. */
 	| { refused: "interrupted"; pair: Pair; fault: Fault };
 
+/** An idle tidy-up of bot `botId`'s memory: when it ended, and how many facts it merged and dropped. */
+export interface Tidy {
+	botId: string;
+	at: string;
+	merged: number;
+	dropped: number;
+}
+
+/**
+ * Whether the account's idle bots may start a model call of their own to tidy their memory,
+ * and the latest one that did.
+ */
+export interface IdleBots {
+	on: boolean;
+	last?: Tidy;
+}
+
+/** `IdleBots` as the owner reads it: the latest tidy-up names its bot instead of its ID. */
+export interface IdleBotsView {
+	on: boolean;
+	last?: Omit<Tidy, "botId"> & { bot: string };
+}
+
 export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTestRpc {
 	view(): Promise<ModelAccessView>;
+	idleBots(): Promise<IdleBots>;
+	/** Lets the account's idle bots tidy their memory, or stops them from their next idle run. */
+	letIdleBotsTidy(on: boolean): Promise<void>;
+	/**
+	 * The credential for an idle bot's one tidy-up call on `pair`, as `grant` would give it, or
+	 * `off` while the owner hasn't let idle bots tidy. Never waits for a connection to recover.
+	 */
+	idleGrant(accountId: string, pair: Pair | null): Promise<Grant | { refused: "off" }>;
+	/** Records `tidy` as the account's latest idle tidy-up. */
+	tidied(tidy: Tidy): Promise<void>;
 	/** Checks `key` with OpenCode on `model`, then stores it encrypted for `accountId`. */
 	connectOpenCode(
 		accountId: string,

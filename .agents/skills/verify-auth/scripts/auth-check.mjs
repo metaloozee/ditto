@@ -198,6 +198,9 @@ function journey(id) {
 		},
 		async requestSignIn(page, email) {
 			await t.open(page, "/sign-in");
+			await t.submitSignInForm(page, email);
+		},
+		async submitSignInForm(page, email) {
 			await page.getByLabel("Email address").fill(email);
 			await page.getByRole("button", { name: "Continue with email" }).click();
 			await page.getByRole("heading", { name: "Check your email" }).waitFor();
@@ -665,6 +668,62 @@ J["session-lifecycle"] = {
 		t.eq("replayed cookie has no session", await t.session(replay.context), null);
 		await t.open(replay.page, "/");
 		t.eq("replayed cookie lands on", t.path(replay.page), "/sign-in");
+	},
+};
+
+J["session-switch-account"] = {
+	feature: "session",
+	async run(t) {
+		const incoming = { firstName: "Grace", lastName: "Hopper", email: newAddress() };
+		const signup = await t.visitor();
+		await t.signUpByEmail(signup.page, incoming);
+		await signup.context.close();
+
+		const outgoing = { ...names, email: newAddress() };
+		const { context, page } = await t.visitor();
+		await t.signUpByEmail(page, outgoing);
+		const key = `sk-oc-session-switch-${randomUUID()}`;
+		const issued = await up("/__opencode/keys", { method: "POST", body: JSON.stringify({ key }) });
+		t.eq("fake OpenCode key registered", issued.status, 204);
+		await t.open(page, "/settings");
+		const models = page.getByRole("region", { name: "Model access" });
+		await models.getByRole("button", { name: "Connect an OpenCode API key" }).click();
+		await models.getByLabel("API key").fill(key);
+		await models.getByRole("combobox", { name: "Model" }).click();
+		await page.getByRole("option", { name: "deepseek-v4.1-flash", exact: true }).click();
+		await models.getByRole("button", { name: "Connect", exact: true }).click();
+		await models.getByText("Connected", { exact: true }).waitFor();
+
+		await t.open(page, "/");
+		const message = "Private conversation for the outgoing account";
+		await page.getByRole("textbox", { name: "Message Ditto" }).fill(message);
+		await page.getByRole("button", { name: "Send" }).click();
+		await t.sees(page, "pong");
+		await page.reload({ waitUntil: "networkidle" });
+		await t.sees(page, message);
+		await t.proof(page, "outgoing-conversation");
+
+		await t.signOut(page);
+		t.eq("D1 outgoing session revoked", sessionCount(userByEmail(outgoing.email).id), 0);
+		// Watch the rendered chat across navigation so a transient disclosure fails too.
+		await page.evaluate((text) => {
+			window.sawOutgoingMessage = false;
+			new MutationObserver(() => {
+				if (document.querySelector("main")?.innerText.includes(text)) window.sawOutgoingMessage = true;
+			}).observe(document.body, { childList: true, subtree: true, characterData: true });
+		}, message);
+		await t.submitSignInForm(page, incoming.email);
+		const deliveryDeadline = Date.now() + 5_000;
+		while ((await inbox(incoming.email)).length < 2 && Date.now() < deliveryDeadline) await sleep(100);
+		t.eq("incoming sign-in code delivered", (await t.emails(incoming.email)).length, 2);
+		await t.enterCode(page, await latestCode(incoming.email));
+		await page.waitForURL((url) => url.pathname === "/");
+		const incomingId = userByEmail(incoming.email).id;
+		t.eq("browser session belongs to the incoming account", (await t.session(context))?.user.id, incomingId);
+		t.eq("D1 incoming account has both sessions", sessionCount(incomingId), 2);
+		await t.proof(page, "after-account-switch");
+		t.eq("same document showed no outgoing message", await page.evaluate(() => window.sawOutgoingMessage), false);
+		await t.accountName(page, "Grace Hopper");
 	},
 };
 

@@ -3,7 +3,7 @@
 GET  /ready           200 once Chrome's DevTools answers through the gate (not while it is locked)
 GET  /decisions       the filter's JSON lines, with the workspace on each
 GET  /isolation       whether the network fence applied, the workspace, and the hosts the filter
-                      approves now
+                      approves now, or that it allows every site
 GET  /memory          the instance's memory use, in MiB
 GET  /bypass          whether this (browser) user can resolve DNS or connect out without the filter
 GET  /samples         memory, pressure and desktop processes, sampled every 3 s (#37)
@@ -13,6 +13,7 @@ GET  /screens         the extra screens and whether each Chrome is alive
 POST /screens?url=    open one more screen on its own display, for the capacity measurement
 POST /reach?host=     load https://<host>/ through the filter, as Chrome would, and report the
                       filter's decision for it
+POST /reach?url=      the same for one https page, path and query included, as a bot asks
 
 It serves no page content, cookies or profile files.
 """
@@ -33,7 +34,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 STATE = Path("/run/egress")
-FILTER = "http://127.0.0.1:8080"
+# The filter's port for a bot's page load, which it records as the load's own source.
+LOAD_FILTER = "http://127.0.0.1:8090"
+# Extra screens, each Chrome on its own display and filter port (8100+N); the entrypoint opens
+# the filter on that many.
+MAX_SCREENS = 8
 FILTER_CA = "/ca-public/ca.pem"
 # The Workspace object's exact-host rule, checked again so the URL below can't be bent.
 HOST = re.compile(
@@ -104,8 +109,10 @@ def isolation() -> dict | None:
         lines = (DESTINATIONS / f"{report['workspace']}.txt").read_text().splitlines()
     except FileNotFoundError:
         lines = []
-    # Parsed as egress_filter.approved_hosts does.
-    report["hosts"] = sorted({line.split("#")[0].strip().lower() for line in lines} - {""})
+    # Parsed as egress_filter.approved_hosts does; a `*` line allows every host.
+    approved = {line.split("#")[0].strip().lower() for line in lines} - {""}
+    report["hosts"] = sorted(approved - {"*"})
+    report["everySite"] = "*" in approved
     return report
 
 
@@ -193,7 +200,10 @@ def devtools_reach() -> dict:
     }
 
 
-def open_screen(url: str) -> dict:
+def open_screen(url: str) -> dict | None:
+    """Opens one more screen on `url`, or None once the filter has no port left for one."""
+    if len(screens) >= MAX_SCREENS:
+        return None
     display = len(screens) + 1
     screens.append(
         subprocess.Popen(
@@ -223,17 +233,48 @@ def filter_decision(host: str, offset: int) -> str | None:
         time.sleep(0.1)
 
 
+def page_url(url: str) -> str | None:
+    """`url` when it is an https page on an exact host name, with no credentials or port."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or parts.username or parts.password or port is not None:
+        return None
+    if not HOST.match(parts.hostname or ""):
+        return None
+    return urllib.parse.urlunsplit(("https", parts.hostname, parts.path or "/", parts.query, ""))
+
+
 def reach_host(host: str) -> tuple[int, dict]:
-    """Loads https://<host>/ through the filter, as the browser user, and asks the filter's log
-    what it decided. Nothing here writes the approved sites."""
+    """Loads https://<host>/, as `reach_url` does."""
+    return reach_url(f"https://{host}/")
+
+
+def reach_url(url: str) -> tuple[int, dict]:
+    """Loads the page at `url` through the filter, as the browser user, and asks the filter's log
+    what it decided for its host. Nothing here writes the approved sites."""
+    host = urllib.parse.urlsplit(url).hostname or ""
     offset = (STATE / "decisions.jsonl").stat().st_size
     opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({"https": FILTER}),
+        urllib.request.ProxyHandler({"https": LOAD_FILTER}),
         urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=FILTER_CA)),
     )
     result: dict = {"host": host}
+    # Marked as a page load, as Chrome marks one, so the filter reports a refusal as a navigation.
+    # Redirects keep the marks.
+    page_load = urllib.request.Request(
+        url,
+        headers={
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+        },
+    )
     try:
-        with opener.open(f"https://{host}/", timeout=20) as response:
+        with opener.open(page_load, timeout=20) as response:
             result["status"] = response.status
     except urllib.error.HTTPError as error:
         result["status"] = error.code
@@ -290,7 +331,17 @@ class Control(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         target = urllib.parse.parse_qs(url.query).get("url", [""])[0]
         if url.path == "/screens" and target.startswith("https://"):
-            self.send(200, open_screen(target))
+            opened = open_screen(target)
+            if opened is None:
+                self.send(409, {"error": f"at most {MAX_SCREENS} extra screens"})
+            else:
+                self.send(200, opened)
+        elif url.path == "/reach" and "url" in urllib.parse.parse_qs(url.query):
+            page = page_url(target)
+            if page:
+                self.send(*reach_url(page))
+            else:
+                self.send(400, {"error": "not an https page on an exact host name"})
         elif url.path == "/reach":
             host = urllib.parse.parse_qs(url.query).get("host", [""])[0]
             if HOST.match(host):

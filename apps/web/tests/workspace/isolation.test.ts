@@ -4,8 +4,15 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { Fact } from "../../src/bot-rpc.ts";
 import type { IsolationReport } from "../../src/workspace-rpc.ts";
 import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { addSpecialist, owner as modelOwner, post, streamedReply } from "../models/owner.ts";
+import {
+	replyToNextWorkersAiTurn,
+	useIncluded,
+	workersAiConversations,
+} from "../models/workers-ai.ts";
 
 interface PrivateSessions {
 	available: boolean;
@@ -15,7 +22,8 @@ interface PrivateSessions {
 
 interface ComputerStatus {
 	computer: "stopped" | "running";
-	isolation?: { policy: boolean; fence: boolean } | null;
+	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
+	isolation?: { checkedAt: string; policy: boolean; fence: boolean } | null;
 	privateSessions: PrivateSessions;
 }
 
@@ -38,18 +46,48 @@ function fenced(workspace: string, hosts: string[] = []): IsolationReport {
 	};
 }
 
-/** `unreachable`: how many asks for the report fail as a dropped connection would, first. */
+/** The report of an instance whose fence did not apply. */
+function unfenced(workspace: string, hosts: string[] = []): IsolationReport {
+	return { status: 200, body: JSON.stringify({ workspace, isolation: "none", hosts }) };
+}
+
+/**
+ * `unreachable`: how many asks for the report fail as a dropped connection would, first.
+ * `ignoresPolicy`: the instance's filter answers a new policy without applying it.
+ * `holdsPolicy`: the instance's filter waits before acknowledging each new policy.
+ */
 async function synthetic(
 	context: BrowserContext,
 	workspaceId: string,
 	isolation: IsolationReport,
 	unreachable = 0,
+	ignoresPolicy = false,
+	holdsPolicy = false,
 ) {
 	const response = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
-		data: { isolation, unreachable },
+		data: { isolation, unreachable, ignoresPolicy, holdsPolicy },
 	});
 	expect(response.status(), await response.text()).toBe(204);
 }
+
+async function replaceHosts(context: BrowserContext, workspaceId: string, hosts: string[]) {
+	const response = await context.request.put(at(workspaceId, "/hosts"), { data: { hosts } });
+	expect(response.status(), await response.text()).toBe(200);
+}
+
+async function everySite(context: BrowserContext, workspaceId: string, on: boolean) {
+	const response = await context.request.put(at(workspaceId, "/every-site"), {
+		data: { everySite: on },
+	});
+	expect(response.status(), await response.text()).toBe(200);
+	return (await response.json()) as { hosts: string[]; everySite: boolean };
+}
+
+/** The private-session gate's answer: 204 when it passes, 409 when it refuses. */
+const passGate = (context: BrowserContext, workspaceId: string) =>
+	context.request
+		.post(at(workspaceId, "/__test/computer/private-session"))
+		.then((response) => response.status());
 
 async function start(context: BrowserContext, workspaceId: string) {
 	const response = await context.request.post(at(workspaceId, "/computer/start"));
@@ -199,21 +237,227 @@ describe("private sessions on the shared computer", () => {
 		}
 	});
 
-	it("become unavailable when the list changes under a running instance", async () => {
+	it("stay available after a list change once the running instance confirms the new list behind the fence", async () => {
+		const { context, workspaceId } = await owner();
+		await synthetic(context, workspaceId, fenced(workspaceId));
+		try {
+			const started = await start(context, workspaceId);
+			await replaceHosts(context, workspaceId, ["example.com"]);
+
+			const changed = await status(context, workspaceId);
+			expect(changed).toMatchObject({
+				policy: { workspaceId, hosts: ["example.com"], everySite: false },
+				isolation: { policy: true, fence: true },
+				privateSessions: { available: true },
+			});
+			// The instance was asked again, not trusted from its start.
+			expect(Date.parse(changed.isolation?.checkedAt ?? "")).toBeGreaterThan(
+				Date.parse(started.isolation?.checkedAt ?? ""),
+			);
+			await expect(passGate(context, workspaceId)).resolves.toBe(204);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("stay gated until the filter confirms the latest saved policy, even when it matches the start", async () => {
+		const { context, workspaceId } = await owner();
+		await synthetic(context, workspaceId, fenced(workspaceId), 0, false, true);
+		const ack = at(workspaceId, "/__test/computer/control/policy-ack");
+		const waitForAck = () =>
+			expect.poll(async () => (await context.request.get(ack)).json()).toBe(true);
+		const updates: Promise<void>[] = [];
+		try {
+			await start(context, workspaceId);
+			await expect(passGate(context, workspaceId)).resolves.toBe(204);
+			const first = replaceHosts(context, workspaceId, ["pending.example"]);
+			updates.push(first);
+			await waitForAck();
+			const latest = replaceHosts(context, workspaceId, []);
+			updates.push(latest);
+			await expect
+				.poll(async () => (await context.request.get(at(workspaceId, "/hosts"))).json())
+				.toEqual({ hosts: [], everySite: false });
+
+			const beforeFirstAck = await passGate(context, workspaceId);
+			await context.request.post(ack);
+			await first;
+			await waitForAck();
+			const beforeLatestAck = await status(context, workspaceId);
+			await context.request.post(ack);
+			await latest;
+
+			expect(beforeFirstAck).toBe(409);
+			expect(beforeLatestAck).toMatchObject({
+				policy: { hosts: [] },
+				privateSessions: { available: false, reason: "list-changed" },
+			});
+			await expect(passGate(context, workspaceId)).resolves.toBe(204);
+		} finally {
+			await context.request.delete(ack);
+			await Promise.allSettled(updates);
+			await stop(context, workspaceId);
+		}
+	});
+
+	// What the running instance does when the change reaches it.
+	const unconfirmed: [
+		string,
+		(workspaceId: string) => [IsolationReport, number, boolean],
+		string,
+	][] = [
+		["the instance answers without applying it", (id) => [fenced(id), 0, true], "policy-mismatch"],
+		["the re-check finds the fence gone", (id) => [unfenced(id), 0, false], "fence-absent"],
+		["the instance never answers", (id) => [fenced(id), 100, false], "report-missing"],
+	];
+	for (const [when, after, reason] of unconfirmed) {
+		it(`become unavailable after a list change when ${when}`, async () => {
+			const { context, workspaceId } = await owner();
+			await synthetic(context, workspaceId, fenced(workspaceId));
+			try {
+				await start(context, workspaceId);
+				await synthetic(context, workspaceId, ...after(workspaceId));
+				await replaceHosts(context, workspaceId, ["example.com"]);
+
+				await expect(status(context, workspaceId)).resolves.toMatchObject({
+					privateSessions: { available: false, reason },
+				});
+				await expect(passGate(context, workspaceId)).resolves.toBe(409);
+			} finally {
+				await stop(context, workspaceId);
+			}
+		});
+	}
+
+	it("stay available with every site allowed, and the status says so", async () => {
 		const { context, workspaceId } = await owner();
 		await synthetic(context, workspaceId, fenced(workspaceId));
 		try {
 			await start(context, workspaceId);
-			const replaced = await context.request.put(at(workspaceId, "/hosts"), {
-				data: { hosts: ["example.com"] },
+			await replaceHosts(context, workspaceId, ["example.com"]);
+			await expect(everySite(context, workspaceId, true)).resolves.toEqual({
+				hosts: ["example.com"],
+				everySite: true,
 			});
-			expect(replaced.status()).toBe(200);
 
-			await expect(status(context, workspaceId)).resolves.toMatchObject({
-				privateSessions: { available: false, reason: "list-changed" },
+			const allowed = await status(context, workspaceId);
+			expect(allowed).toMatchObject({
+				policy: { hosts: ["example.com"], everySite: true },
+				isolation: { policy: true, fence: true },
+				privateSessions: { available: true, reason: "every-site" },
 			});
+			expect(allowed.privateSessions.detail).toEqual(expect.any(String));
+			await expect(passGate(context, workspaceId)).resolves.toBe(204);
+			await expect(
+				context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
+			).resolves.toEqual({ hosts: ["example.com"], everySite: true });
 		} finally {
 			await stop(context, workspaceId);
 		}
+	});
+
+	it("restrict again on leaving every site only once the fence is verified again", async () => {
+		const { context, workspaceId } = await owner();
+		await synthetic(context, workspaceId, fenced(workspaceId));
+		try {
+			await start(context, workspaceId);
+			await everySite(context, workspaceId, true);
+
+			await synthetic(context, workspaceId, unfenced(workspaceId));
+			await everySite(context, workspaceId, false);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				policy: { everySite: false },
+				privateSessions: { available: false, reason: "fence-absent" },
+			});
+			await expect(passGate(context, workspaceId)).resolves.toBe(409);
+
+			await synthetic(context, workspaceId, fenced(workspaceId));
+			await replaceHosts(context, workspaceId, ["example.com"]);
+			const restricted = await status(context, workspaceId);
+			expect(restricted.privateSessions).toEqual({ available: true });
+			await expect(passGate(context, workspaceId)).resolves.toBe(204);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("refuse an every-site change that isn't a boolean", async () => {
+		const { context, workspaceId } = await owner();
+		for (const data of [{}, { everySite: "yes" }, { everySite: 1 }]) {
+			const refused = await context.request.put(at(workspaceId, "/every-site"), { data });
+			expect(refused.status(), JSON.stringify(data)).toBe(400);
+		}
+		await expect(
+			context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
+		).resolves.toEqual({ hosts: [], everySite: false });
+	});
+});
+
+// The shared profile belongs to the Workspace object, reached only through its owner's session.
+describe("the shared profile's workspace", () => {
+	const UNDER_150 = "The owner wants updates under 150 words.";
+
+	/** An owner on the included model whose Writer has shared UNDER_150 with the team. */
+	async function sharedByWriter() {
+		const signedIn = await modelOwner();
+		await useIncluded(signedIn.context);
+		const writer = await addSpecialist(signedIn.context, signedIn.workspaceId, "Writer");
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "remember", arguments: { text: UNDER_150 } }],
+		});
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "share_with_team", arguments: { text: UNDER_150 } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Done."] });
+		const turn = await post(
+			signedIn.context,
+			signedIn.workspaceId,
+			writer,
+			"Keep updates under 150 words, and make that the rule for every bot.",
+		);
+		expect(streamedReply(turn.body)).toBe("Done.");
+		return signedIn;
+	}
+
+	const profileOf = async (context: BrowserContext, workspaceId: string) => {
+		const response = await context.request.get(at(workspaceId, "/profile"));
+		return { status: response.status(), body: (await response.json()) as { facts?: Fact[] } };
+	};
+
+	it("is its owner's alone: another account can't read or change it, and its bots never get it", async () => {
+		const first = await sharedByWriter();
+		const { body } = await profileOf(first.context, first.workspaceId);
+		const fact = body.facts?.[0];
+		expect(fact?.versions.at(-1)?.text).toBe(UNDER_150);
+
+		const other = await modelOwner();
+		await useIncluded(other.context);
+		const path = at(first.workspaceId, `/profile/${fact?.id}`);
+		expect((await profileOf(other.context, first.workspaceId)).status).toBe(404);
+		expect((await other.context.request.put(path, { data: { text: "Mine now." } })).status()).toBe(
+			404,
+		);
+		expect((await other.context.request.delete(path)).status()).toBe(404);
+		expect(
+			(
+				await other.context.request.post(at(first.workspaceId, "/profile/undo"), {
+					data: { change: "any" },
+				})
+			).status(),
+		).toBe(404);
+
+		// The other workspace keeps a profile of its own, which starts empty, and its bots answer
+		// without the first owner's preference.
+		expect(await profileOf(other.context, other.workspaceId)).toEqual({
+			status: 200,
+			body: { facts: [] },
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Done."] });
+		await post(other.context, other.workspaceId, other.botId, "Draft today's update.");
+		const said = (await workersAiConversations(other.accountId)).at(-1) ?? [];
+		expect(said.some((each) => each.text.includes("150 words"))).toBe(false);
+
+		// The first owner's profile is as they left it.
+		expect((await profileOf(first.context, first.workspaceId)).body.facts).toEqual([fact]);
 	});
 });

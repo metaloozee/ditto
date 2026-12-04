@@ -93,8 +93,8 @@ const SIDEBAR_STYLE = {
 const FACE_ROW =
 	"h-14 gap-3 rounded-xl px-2 data-active:bg-background data-active:shadow-sm data-active:hover:bg-background group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-0!";
 
-/** Ditto's first words, the same on every visit until conversation history arrives (#19). */
-const GREETINGS = [
+/** Ditto's first words: what a new conversation shows, and where a lifetime conversation starts. */
+export const GREETINGS = [
 	"Hi, I’m Ditto, your Chief of Staff.",
 	"Ask me for something, and I’ll hand it to the right bot and check the work before it comes back to you.",
 	"We share one computer. It starts when there’s work to do.",
@@ -114,7 +114,7 @@ function useDocked() {
 		() => true,
 	);
 }
-const DOCKED = "(min-width: 64rem)";
+export const DOCKED = "(min-width: 64rem)";
 
 /** Up to two initials, from the first and last words, split by grapheme so emoji stay whole. */
 function initials(name: string): string {
@@ -126,6 +126,29 @@ function initials(name: string): string {
 		word ? ([...new Intl.Segmenter().segment(word)][0]?.segment ?? "") : "";
 	const picked = words.length > 1 ? [words[0], words.at(-1)] : [words[0]];
 	return picked.map(first).join("").toUpperCase();
+}
+
+/** A specialist on the team: its face, name and role, as the sidebar and its conversation show it. */
+export interface TeamBot {
+	id: string;
+	name: string;
+	role: string;
+	face: React.ReactNode;
+}
+
+/**
+ * A specialist's face until specialist faces are designed: its initial on a raised tile. A
+ * stand-in only, so the team has faces to tell apart.
+ */
+export function MonogramFace({ letter }: { letter: string }) {
+	return (
+		<span
+			aria-hidden
+			className="grid aspect-square place-items-center rounded-[30%] bg-linear-to-b from-muted to-card font-semibold text-muted-foreground ring-1 ring-foreground/10 [container-type:inline-size] *:text-[45cqi]"
+		>
+			<span>{letter}</span>
+		</span>
+	);
 }
 
 export function WorkspaceView({
@@ -141,6 +164,11 @@ export function WorkspaceView({
 	onStop,
 	onOpenBotSettings,
 	botSettings,
+	overlay,
+	panelActions,
+	bots,
+	activeBot,
+	onSelectBot,
 }: {
 	account: Account;
 	workspace: Workspace;
@@ -158,26 +186,52 @@ export function WorkspaceView({
 	/** Shows the gear in the bot panel; the caller renders `botSettings` and opens it. */
 	onOpenBotSettings?: () => void;
 	botSettings?: React.ReactNode;
+	/** Floats over the conversation, inside its scroller, so it can move the transcript. */
+	overlay?: React.ReactNode;
+	/** Extra controls in the bot panel's top row, before the gear, such as the memory button. */
+	panelActions?: React.ReactNode;
+	/** Specialists, listed under Bots in the sidebar. */
+	bots?: readonly TeamBot[];
+	/** The specialist whose conversation is open; Ditto's when unset. */
+	activeBot?: string;
+	/** Opens a bot's conversation: a specialist's id, or undefined for Ditto. */
+	onSelectBot?: (id: string | undefined) => void;
 }) {
 	const docked = useDocked();
-	const name = workspace.chiefOfStaff.name;
+	const specialist = bots?.find((bot) => bot.id === activeBot);
+	const name = specialist?.name ?? workspace.chiefOfStaff.name;
 	const conversation = (
 		<ConversationPane
+			key={specialist?.id ?? "ditto"}
 			name={name}
+			face={specialist?.face}
 			panelOpen={panelOpen}
 			onPanelOpenChange={onPanelOpenChange}
 			messages={messages}
 			composer={composer}
 			onSend={onSend}
 			onStop={onStop}
+			overlay={overlay}
 		/>
 	);
 	const panel = (
-		<ComputerPanel name={name} computer={workspace.computer} onOpenSettings={onOpenBotSettings} />
+		<ComputerPanel
+			name={name}
+			computer={workspace.computer}
+			onOpenSettings={onOpenBotSettings}
+			actions={panelActions}
+		/>
 	);
 	return (
 		<SidebarProvider defaultOpen={sidebarPinned} style={SIDEBAR_STYLE}>
-			<WorkspaceSidebar account={account} name={name} onSignOut={onSignOut} />
+			<WorkspaceSidebar
+				account={account}
+				name={workspace.chiefOfStaff.name}
+				bots={bots}
+				activeBot={specialist?.id}
+				onSelectBot={onSelectBot}
+				onSignOut={onSignOut}
+			/>
 			<SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
 				<h1 className="sr-only">
 					{account.displayName ? `Welcome back, ${account.displayName}` : "Welcome back"}
@@ -221,13 +275,24 @@ export function WorkspaceView({
 function WorkspaceSidebar({
 	account,
 	name,
+	bots,
+	activeBot,
+	onSelectBot,
 	onSignOut,
 }: {
 	account: Account;
 	name: string;
+	bots?: readonly TeamBot[];
+	activeBot?: string;
+	onSelectBot?: (id: string | undefined) => void;
 	onSignOut: () => void;
 }) {
-	const { open: pinned, isMobile } = useSidebar();
+	const { open: pinned, isMobile, setOpenMobile } = useSidebar();
+	// On a phone the sidebar is a sheet over the conversation, so choosing a bot closes it.
+	const select = (id: string | undefined) => {
+		onSelectBot?.(id);
+		setOpenMobile(false);
+	};
 	const [peek, setPeek] = React.useState(false);
 	const timer = React.useRef<number>(undefined);
 	const peekAfter = (next: boolean, ms: number) => {
@@ -253,7 +318,12 @@ function WorkspaceSidebar({
 					<SidebarMenuItem>
 						<SidebarMenuButton
 							size="lg"
-							isActive
+							isActive={!activeBot}
+							onClick={(event) => {
+								if (!onSelectBot) return;
+								event.preventDefault();
+								select(undefined);
+							}}
 							tooltip={`${name} · Chief of Staff`}
 							className={cn(FACE_ROW, "group-has-data-[sidebar=menu-action]/menu-item:pe-14")}
 							render={<Link to="/" />}
@@ -272,6 +342,23 @@ function WorkspaceSidebar({
 				<SidebarGroup>
 					<SidebarGroupLabel>Bots</SidebarGroupLabel>
 					<SidebarMenu>
+						{bots?.map((bot) => (
+							<SidebarMenuItem key={bot.id}>
+								<SidebarMenuButton
+									size="lg"
+									isActive={bot.id === activeBot}
+									tooltip={`${bot.name} · ${bot.role}`}
+									className={FACE_ROW}
+									onClick={() => select(bot.id)}
+								>
+									<span className="size-10 shrink-0 *:size-full!">{bot.face}</span>
+									<span className="grid min-w-0 flex-1 leading-tight">
+										<span className="truncate font-medium">{bot.name}</span>
+										<span className="truncate text-caption text-muted-foreground">{bot.role}</span>
+									</span>
+								</SidebarMenuButton>
+							</SidebarMenuItem>
+						))}
 						<SidebarMenuItem>
 							<SidebarMenuButton size="lg" disabled tooltip="New bot" className={FACE_ROW}>
 								<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
@@ -385,20 +472,25 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 
 function ConversationPane({
 	name,
+	face,
 	panelOpen,
 	onPanelOpenChange,
 	messages,
 	composer,
 	onSend,
 	onStop,
+	overlay,
 }: {
 	name: string;
+	/** A specialist's face, shown at the stage's size; Ditto has its own stage. */
+	face?: React.ReactNode;
 	panelOpen: boolean;
 	onPanelOpenChange: (open: boolean) => void;
 	messages?: React.ReactNode;
 	composer: ComposerMode;
 	onSend?: (message: string) => void;
 	onStop?: () => void;
+	overlay?: React.ReactNode;
 }) {
 	return (
 		// A sent turn rises to the top of the view with no peek of the turn before, so the
@@ -415,7 +507,7 @@ function ConversationPane({
 			>
 				{/* Messages scroll the full height, under the floating header and composer. */}
 				<MessageScroller>
-					<MessageScrollerViewport className="px-4">
+					<MessageScrollerViewport preserveScrollOnPrepend className="px-4">
 						<MessageScrollerContent className="mx-auto w-full max-w-2xl pt-52 pb-32">
 							{messages ?? (
 								<MessageScrollerItem messageId="greeting">
@@ -442,7 +534,11 @@ function ConversationPane({
 				<ProgressiveBlur side="top" className="h-56" />
 				<SidebarTrigger className="absolute start-3 top-3 z-10 md:hidden" />
 				<header className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center px-4 pt-8 *:pointer-events-auto">
-					<DittoStage className="bot-in size-24" />
+					{face ? (
+						<span className="bot-in size-24 *:size-full!">{face}</span>
+					) : (
+						<DittoStage className="bot-in size-24" />
+					)}
 					<Tooltip>
 						<TooltipTrigger
 							render={
@@ -463,6 +559,7 @@ function ConversationPane({
 						</TooltipContent>
 					</Tooltip>
 				</header>
+				{overlay}
 				<Composer
 					name={name}
 					mode={composer}
@@ -493,7 +590,7 @@ function Composer({
 	/** Sits just above the field. */
 	jump?: React.ReactNode;
 }) {
-	const off = mode === "soon" || mode === "no-model";
+	const off = mode === "soon" || mode === "opening" || mode === "no-model";
 	return (
 		<form
 			className="pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
@@ -554,15 +651,17 @@ function ComputerPanel({
 	name,
 	computer,
 	onOpenSettings,
+	actions,
 }: {
 	name: string;
 	computer: Workspace["computer"];
 	onOpenSettings?: () => void;
+	actions?: React.ReactNode;
 }) {
 	const running = computer === "running";
 	return (
 		<div className="flex flex-col gap-4">
-			<div className="flex min-h-8 items-center justify-between gap-3">
+			<div className="flex min-h-8 items-center gap-1">
 				<Badge variant="secondary">
 					<span aria-hidden className="relative flex size-2">
 						{running ? (
@@ -574,6 +673,8 @@ function ComputerPanel({
 					</span>
 					{running ? "Running" : "Stopped"}
 				</Badge>
+				<span className="flex-1" />
+				{actions}
 				{onOpenSettings && (
 					<Tooltip>
 						<TooltipTrigger

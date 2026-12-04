@@ -36,10 +36,12 @@ function MessageScroller({
 	);
 }
 
+/** `preserveScrollOnPrepend` keeps the reader's place when earlier messages load above them. */
 function MessageScrollerViewport({
 	className,
+	preserveScrollOnPrepend,
 	...props
-}: React.ComponentProps<typeof ScrollArea.Viewport>) {
+}: React.ComponentProps<typeof ScrollArea.Viewport> & { preserveScrollOnPrepend?: boolean }) {
 	return (
 		<ScrollArea.Viewport
 			data-slot="message-scroller-viewport"
@@ -47,7 +49,12 @@ function MessageScrollerViewport({
 				"min-h-0 flex-1 overscroll-contain outline-none data-pending-scroll:invisible",
 				className,
 			)}
-			render={(viewport) => <MessageScrollerPrimitive.Viewport {...viewport} />}
+			render={(viewport) => (
+				<MessageScrollerPrimitive.Viewport
+					{...viewport}
+					preserveScrollOnPrepend={preserveScrollOnPrepend}
+				/>
+			)}
 			{...props}
 		/>
 	);

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { inject } from "vite-plus/test";
 
+import type { Said } from "../auth/fake-model.ts";
 import type {
 	OpenCodeApi,
 	OpenCodeFault,
@@ -23,9 +24,12 @@ export async function openCodeKey(): Promise<string> {
 	return key;
 }
 
-/** Makes simulated OpenCode answer its next request with `fault`. */
-export async function failNextOpenCodeRequest(fault: OpenCodeFault): Promise<void> {
-	const response = await control("fail-next", { method: "POST", body: JSON.stringify(fault) });
+/** Makes simulated OpenCode answer its next request that names `key` with `fault`. */
+export async function failNextOpenCodeRequest(key: string, fault: OpenCodeFault): Promise<void> {
+	const response = await control("fail-next", {
+		method: "POST",
+		body: JSON.stringify({ ...fault, key }),
+	});
 	if (!response.ok) throw new Error(`Queuing an OpenCode fault failed: ${response.status}`);
 }
 
@@ -69,6 +73,19 @@ export async function openCodeAsked(key?: string): Promise<(string | null)[]> {
 	return (await requests())
 		.filter((request) => key === undefined || request.key === key)
 		.map(({ asked }) => asked);
+}
+
+/**
+ * The conversation each request naming `key` carried, in order, as who said what. The
+ * instructions and the probes' words are left in, as sent.
+ */
+export async function openCodeConversations(key: string): Promise<Said[][]> {
+	return (await requests()).filter((request) => request.key === key).map(({ said }) => said);
+}
+
+/** The tools each request naming `key` offered the model, in order. */
+export async function openCodeTools(key: string): Promise<string[][]> {
+	return (await requests()).filter((request) => request.key === key).map(({ tools }) => tools);
 }
 
 /** Makes every request naming `key` answer `fault`, until `clearOpenCodeFault`. */

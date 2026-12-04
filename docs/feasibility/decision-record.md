@@ -590,6 +590,123 @@ The checks local tests cannot make, run as built on the disposable stage `m67` (
 - **Removed:** Worker `ditto-app-m67` with its Bot, Credentials and Workspace Durable Objects, which held the owner's encrypted OpenCode key and ChatGPT sign-in; Container `ditto-workspace-m67-y4wnwliovn75ozqi`; the auth D1 database; the files R2 bucket; the AI Gateway with its logs. Afterwards the stage URL answered 404, and `wrangler` listed no m67 D1 database, R2 bucket or container.
 - **Left over:** the AI Gateway `ditto-gateway-m67-jz7y7duriadtyq6j`, orphaned by a failed redeploy on 2026-11-26. It holds request logs, not credentials, and is deleted in the dashboard. The ChatGPT session stays valid at OpenAI until it expires or the owner revokes it.
 
+#### Conversation payload on Workers Paid (#79)
+
+#67 sent "Reply with pong." on each route. #79 asks whether each route accepts what a conversation really sends: the bot's instructions and memory, tool declarations, a tool call with arguments, its result followed by another call, a long streamed reply, a compaction summary, and turns from different grants in flight at once. Tools are offered on the included model only (`current_time`, `open_page`, `history_search`, `remember`, `write_memory_file`, `memory_search`, `share_with_team`). Another route is offered them only once a deployed run shows it accepts them.
+
+##### Against the simulators
+
+###### 2026-12-01 · conversation payload on every route, test stage · pass
+
+- **Route:** each route through the workspace gateway, the Bot object and the account's Credentials object on the test stage, against `apps/web/tests/auth/fake-upstream.ts` and `fake-workers-ai.ts`: `apps/web/tests/models/turn.test.ts` ("what a turn sends on each route", "overlapping turns with distinct grants"), `compaction.test.ts` ("compacts on the ChatGPT plan…") and `history-search.test.ts`.
+- **Observed, included model:** the instructions went first as a `system` message; every request offered the seven tools; the model's `history_search` call with `{ "query": "PLAT-482" }` came back with its result before the next request, which called `current_time`; a 240-piece reply of about 17,000 characters streamed whole.
+- **Observed, OpenCode:** `deepseek-v4.1-flash` on chat completions sent the instructions as a `system` message, `gpt-6-luna` on Responses as a `developer` item. Neither offered a tool. The long reply streamed whole and went back as the assistant's message, word for word, on the next turn.
+- **Observed, ChatGPT plan:** the instructions went as a `developer` item, with no `tools` field and none of the fields the flow refuses. The long reply streamed whole and went back on the next turn. A fact saved on the included model in mid-conversation reached the next ChatGPT request as a later `developer` item, never a `system` one. A compaction on `gpt-5.5` sent its summary request and the next request with no `system` item, so the simulator's plan-usage admission let both through.
+- **Observed, overlapping grants:** four turns held mid-reply at once: Alice's Ditto on her OpenCode key with `glm-5.3` (chat completions), Alice's Researcher on the same key with `gpt-6-luna` (Responses), Bob's Ditto on the included model, Carol's Ditto on her ChatGPT plan with `gpt-5.5`. Each request named its own account's key, gateway account or token, and its own bot's pair, and carried only its own owner's words. No key or token reached any turn's stream.
+- **Not shown by this:** whether the real providers accept these payloads. The simulators accept what their admission rules allow, nothing more.
+
+##### Deployed
+
+###### 2026-12-01 · disposable Workers Paid stage for #79 · blocked
+
+- **Expected:** one disposable stage, built from `feat/conversation-memory`, with `INCLUDED_MODEL=on`, the owner signed in, their OpenCode key connected and their ChatGPT plan imported; the checks below on each route; then teardown.
+- **Observed:** not deployed. Every turn needs a signed-in owner, and the stage's sign-in needs the owner: the repo's `.env` serves `http://localhost:1337`, so no OAuth app has a callback on a new `workers.dev` origin, and an email code goes to the owner's inbox. The OpenCode key is entered in Settings, and `pnpm chatgpt:import` signs in to ChatGPT in the owner's browser. No credential exists outside those steps. Nothing was created on Cloudflare.
+- **Gate:** the repo still has no open-source license, so a stage whose `OPEN_SOURCE_LICENSE` is empty does not offer the ChatGPT plan. #67 recorded a value for its disposable stage; the owner decides whether #79's stage does the same.
+
+**To run it** with the owner, from a checkout of `feat/conversation-memory`:
+
+1. Write `.env.<stage>` outside git, with a new stage name. Set `BETTER_AUTH_URL` to the stage's `https://ditto-app-<stage>.<subdomain>.workers.dev`, fresh `BETTER_AUTH_SECRET`, `COOKIE_ENCRYPTION_KEY` and `CREDENTIALS_ENCRYPTION_KEY`, and `INCLUDED_MODEL=on`. The owner points a GitHub OAuth app's callback at `<BETTER_AUTH_URL>/api/auth/callback/github`, and decides `OPEN_SOURCE_LICENSE`.
+2. `pnpm exec alchemy deploy --stage <stage> --env-file .env.<stage> --profile ditto`, then `pnpm exec wrangler tail ditto-app-<stage> --format json` for each invocation's CPU and wall time.
+3. The owner signs in, connects the OpenCode key in Settings, and runs `DITTO_COOKIE='<session cookie>' pnpm chatgpt:import <stage URL>`. The shared computer stays stopped.
+4. On each route (OpenCode `deepseek-v4.1-flash` and `gpt-6-luna`, the ChatGPT plan on `gpt-5.6-luna`, the included model): a turn that asks for a reply of several thousand words; on the included model, a turn that makes the bot search its history for a reference and then read the time (a call with arguments, then another call). Record the pair, whether the provider answered 200, the reply's length, and the Bot's CPU.
+5. ChatGPT open items: a turn after the bot has saved a fact (the memory section as a later `developer` item); a turn after `history_search` ran on the included model (function call items in the input with no tools declared); compaction, which needs a context near `gpt-5.6-luna`'s 272,000 tokens, so several long pasted messages.
+6. Tools on OpenCode and the ChatGPT plan: deploy once more from a scratch commit that sets `tools: true` in `Bot.#transport` for that route, never merged, and repeat the included model's tool turn on it. A 200 with the call made is the evidence an advertisement needs; a refusal, such as `subscription_sharing_unsupported_capability`, is recorded as one.
+7. Overlapping grants: two signed-in accounts, or two bots on different pairs, sending at once. The Bot's tail shows each invocation, and AI Gateway's log names the account on each included-model request.
+8. `pnpm exec alchemy destroy --stage <stage> --env-file .env.<stage> --profile ditto --yes`, delete `.env.<stage>`, check the stage URL answers 404 and no D1 database, R2 bucket, container or AI Gateway of the stage is left, and record the teardown here.
+
+###### 2026-12-03 · OpenCode and included model conversation payload (stage `m79-check`, self-deployed) · pass
+
+- **Route:** the signed-in home page, through the workspace gateway, the Bot object and the account's Credentials object, shared computer stopped. One account, one bot.
+- **Runtime:** `feat/conversation-memory` at `2b70018`; `alchemy` and `@alchemy.run/cloudflare` 2.0.0-beta.87, `@cloudflare/containers` 0.3.7.
+- **Network origin:** deployed Worker (Cloudflare network, Workers Paid).
+- **OpenCode `deepseek-v4.1-flash`, chat completions, 15:50 UTC:** a reply of 1,769 words streamed to its end marker. The page was reloaded mid-stream and finished the same reply, with one copy of the turn. A follow-up recalled a detail of it correctly.
+- **OpenCode `gpt-6-luna`, Responses:** at 15:51 UTC a reply of 2,012 words, and a follow-up that recalled its figures correctly. At 15:55 UTC a second reply of 2,308 words, run again for its CPU time.
+- **Included model, DeepSeek V4.1 Flash, 15:53 UTC:** asked to call `history_search` and then `current_time`, then write about 2,000 words. The reply opened with the reference and the time `2026-12-03T15:53:22.585Z`, and reached its end marker (2,047 words). Credentials made three `included` calls for the turn.
+- **Inferred, not observed:** the two tool rounds and `history_search`'s arguments. The reference was also in the prompt, so only the time and the three calls show tools ran. Provider status codes were not read; each reply arriving whole stands for acceptance. The AI Gateway log was not checked.
+- **CPU time (ms CPU / ms wall):** the reply runs in the Bot's alarm, not in `send`.
+
+  | Turn                       | `send`      | Alarm invocations          |
+  | -------------------------- | ----------- | -------------------------- |
+  | `deepseek-v4.1-flash` long | 74 / 3,142  | 401 / 17,296; 226 / 11,355 |
+  | `gpt-6-luna` long (15:55)  | 61 / 1,173  | 791 / 27,208               |
+  | included, with tools       | 12 / 11,065 | 517 / 29,985; 146 / 5,930  |
+
+  All within Workers Paid's 30 s CPU default. The 15:51 `gpt-6-luna` reply's alarm was missing from the tail.
+
+- **Not run:** overlapping turns with distinct grants, and tools on OpenCode (not advertised there).
+- **Also seen:** at 15:37:17 UTC a clean socket close (1001) logged `you must call 'acceptWebSocket()' before attempting to access the tags of a WebSocket` from the Bot's `webSocketClose`. The closes at 15:50:53 and 15:55:38 UTC logged no error.
+
+###### 2026-12-03 · ChatGPT plan on stage `m79-check` · blocked
+
+- **Expected:** the import is refused unless the stage records an open-source license.
+- **Observed:** the sign-in succeeded on the owner's machine and `POST /api/models/chatgpt` answered 403. The stage records no `OPEN_SOURCE_LICENSE`. Responses, memory, tool history and compaction on the plan stay unverified.
+
+###### 2026-12-03 · approved sites change on a running computer, #48 (stage `m79-check`) · pass
+
+- **Route:** the owner routes of section 8 of [two-workspace-fence.md](two-workspace-fence.md#8-change-as-sites-while-its-computer-runs-48), sent from the signed-in page, 15:56 UTC.
+- **Start:** `example.com` only; `policy: true`, `fence: true`; deadline 16:56:41 UTC.
+- **Add `example.org`:** filter decision `allow`. **Remove it:** `deny`.
+- **Every site:** `example.net` `allow`; private sessions available with reason `every-site`. **Back to the list:** `deny`.
+- **Throughout:** the deadline did not change, and each change had `policy: true`, `fence: true` and a newer `checkedAt`. The site's own answer to each `reach` was 403, as the runbook warns.
+- **After:** computer stopped; policy restored to no hosts, every site off. The stage is not torn down.
+
+###### 2026-12-03 · overlapping turns from two accounts with distinct grants (stage `m79-check`) · pass
+
+- **Route:** two accounts signed in through separate browser sessions, each sending long turns to its own bot, computers stopped.
+- **Pairs:** `<account A>` on its OpenCode key, `gpt-6-luna` (the bot's last selection). `<account B>` on the included model, DeepSeek V4.1 Flash, with no connection of its own.
+- **Overlap:** A's turn ran from 16:01:13 to about 16:01:55 UTC. B's first turn started at 16:01:16 and ran to 16:02:12.
+- **Separation:** the tail showed a different Bot object and a different Credentials object for each. Only B's Credentials made `included` calls.
+- **Replies:** A's reached its end marker. B ran three turns of 2,776, 2,574 and 2,541 words, each to its marker.
+- **Isolation:** B's history search found none of A's text (`OVERLAP-A`, `lighthouse`, `OC-79`, `PLAT-482`), and B's request for A's bot history answered 404.
+- **Not shown:** the AI Gateway log's account on B's requests was not read.
+- **CPU time (ms CPU / ms wall):**
+
+  | Turn | `send`      | Alarm invocations          |
+  | ---- | ----------- | -------------------------- |
+  | A    | 6 / 258     | 800 / 29,958; 304 / 11,463 |
+  | B1   | 15 / 17,108 | 612 / 29,957; 510 / 25,939 |
+  | B2   | 11 / 14,012 | 486 / 29,984; 350 / 18,647 |
+  | B3   | 8 / 11,883  | 507 / 29,990; 306 / 16,277 |
+
+- **Also seen:** before this run, the owner signed out and into another account, and the previous account's history stayed on screen until a reload ([#83](https://github.com/metaloozee/ditto/issues/83)).
+
+###### 2026-12-03 · stage `m79-check` torn down · pass
+
+- **Date:** 2026-12-03, 16:05 UTC
+- **Before:** the owner read the AI Gateway log. What it showed is not recorded here.
+- **Command:** `alchemy destroy --stage m79-check --env-file .env.m79-check.local --profile ditto --yes`, 5 of 5 resources deleted, then `wrangler containers images delete` for the stage's one image.
+- **Removed:** Worker `ditto-app-m79-check` with its Durable Objects, Container `ditto-workspace-m79-check-ckdio3mk5dnvetjw` and its image, the auth D1 database, the files R2 bucket and the AI Gateway with its logs.
+- **After:** the stage URL answered 404, and `wrangler` listed no m79 container, image, D1 database or R2 bucket.
+
+###### 2026-12-03 · full suite for spec #19 · pass
+
+- `vp run verify` on `2b70018`: check, then 71 test files with 662 tests, then the build. Every step passed in 2,827 s of tests.
+
+###### 2026-12-04 · repeat on Workers Paid at `2e0901f` (stage `m79-check`)
+
+Both owners registered by email on the disposable stage. Account A used Chrome and account B used a separate Firefox profile. Both shared computers stayed stopped. The browser verified the selected models, and the Worker tail recorded invocation timings.
+
+- **06:55 UTC, A on included DeepSeek V4.1 Flash.** Recovered an exact token from an earlier turn and returned a UTC timestamp. The 1,860-word reply reached its end marker after a reload at 342 characters. The turn appeared once. The tail recorded 139 ms Bot CPU over 7,339 ms wall time and a separate socket invocation of 331 ms CPU over 17,074 ms wall time.
+- **06:57 UTC, A on OpenCode `deepseek-v4.1-flash` chat completions.** Streamed 1,758 words to the end marker. A follow-up returned the exact inventory code from the reply. Bot CPU and wall times were 576 and 29,965 ms, then 45 and 1,199 ms.
+- **07:00 UTC, A on OpenCode `gpt-6-luna` Responses.** Streamed 2,328 words to the end marker. A follow-up recalled the count and tag in section 3. The tail recorded 763 ms Bot CPU over 23,154 ms wall time.
+- **07:00 UTC, B on included DeepSeek V4.1 Flash.** Streamed 1,904 words to the end marker. The reply had zero occurrences of A's test tag. The tail recorded 595 ms Bot CPU over 29,463 ms wall time.
+
+- The two turns overlapped. The browser showed B streaming at 07:00:51.845 UTC and A still streaming at 07:00:53.388 UTC. The tail recorded a Credentials `included` call for B at 07:00:39 UTC. B's request for A's history returned 404.
+- The 06:55 UTC turn asked for `history_search` and then `current_time`. Three successful `included` calls, the recovered token, and the timestamp are indirect evidence of the sequence. The trace did not show the actual tool arguments or upstream HTTP statuses.
+- The ChatGPT plan was ineligible on this stage. The Dec 3 import returned 403 and Settings omitted the route in this repeat. #79 records that outcome as a deployment refusal. The live results cover the routes offered on the stage.
+- The AI Gateway account tag was not inspected. The disposable stage remains running. [Published evidence for #79](https://github.com/metaloozee/ditto/issues/79#issuecomment-7404301871).
+- #50 catalog check: the authenticated endpoint returned Reading & news (45 exact hosts), Google Workspace (18), and Developer docs (22), with none chosen. Signed-in third-party workflows still need the [separate container run](site-sets.md#checking-a-set-signed-in).
+
 ## Desktop provider
 
 **Decision (2026-11-23): the browser stays on the shared computer, the Cloudflare Container below.** ADR-0012 proposed moving it to Cloudflare Browser Run and is rejected. In #36, Google refused the sign-in in Browser Run's browser where the Container passed it, Chrome under guardrails negotiated only HTTP/1.1, and Browser Run adds a second provider for no capability the Container lacks. ADR-0012's reason remains open: a Container's disk is discarded whenever the instance stops, and Cloudflare stops idle instances after 3 to 5 minutes, so the browser loses every login on restart. #37 keeps the logins with an encrypted cookie save and restore owned by the Workspace Durable Object, and settles the instance size, idle stops, Chrome's sandbox and DevTools access during take-over. See [Browser Run trial (#36)](#browser-run-trial-36). ADR-0013 (2026-11-23) settles the provider: the shared computer stays on Cloudflare Containers, owned through `@cloudflare/containers`, with one screen per bot. E2B Desktop, the Sandbox SDK and cloudflare/computer were considered and rejected, and Fly.io Machines is the fallback.
@@ -680,7 +797,7 @@ The #27 filter and the #29 headed desktop, running on Cloudflare Containers in t
 
 **Verified locally** (2026-11-22, Docker Engine 29.6.2 and `alchemy dev`, no Cloudflare account):
 
-- `feasibility/containers-image.test.ts`: the image under plain Docker logs `ws-cloud-trial` on every allow and deny, loads `example.com`, and refuses `example.org` with `ERR_TUNNEL_CONNECTION_FAILED`. Without `NET_ADMIN` it reports `isolation: none`, and the browser user resolves DNS and connects to `1.1.1.1:443` directly. With `--cap-add NET_ADMIN` it reports `filter-user-only`, both probes fail, and `example.com` still loads through the filter.
+- `feasibility/containers-image.test.ts`: the image under plain Docker logs `ws-cloud-trial` on every allow and deny, loads `example.com`, and refuses `example.org` with `ERR_TUNNEL_CONNECTION_FAILED`. (Since #49 the filter answers an unapproved CONNECT itself and serves its own 403 page to each request inside it, so the test now expects that page and a navigation deny instead.) Without `NET_ADMIN` it reports `isolation: none`, and the browser user resolves DNS and connects to `1.1.1.1:443` directly. With `--cap-add NET_ADMIN` it reports `filter-user-only`, both probes fail, and `example.com` still loads through the filter.
 - `feasibility/containers-gate.test.ts`: the Worker and Durable Object, with Cloudflare's container API faked. Every route refuses no key, a wrong key and the key with a suffix, and starts nothing. The start passes `WORKSPACE_ID`. Forwarded requests carry no key or `Origin`.
 - `feasibility/containers-stage.test.ts`: the stack under `alchemy dev`, with workerd running the Worker and the Durable Object, and the container in local Docker. `checks --ws-hold-ms 5000` printed seven entries. Identity, allow, deny, WebSocket and HTTP/2 passed. The fence failed as expected. The instance was ready in 2.3 s and used 344 MiB after the checks.
 - A take-over dry run of `takeover linkedin` against the same stage, handing back without signing in. The view answered on `127.0.0.1:6080` and its WebSocket upgraded through the Worker. The harness refused `ok`, accepted `hand back`, and printed an `unsupported` entry. Before the inactivity timeout was added, the idle Durable Object stopped the container within 15 seconds of the take-over.
@@ -1682,6 +1799,7 @@ Every trial under #16 has run. The commands stay in each trial's section for rep
 | #36 | Browser Run as the workspace browser            | rejected (ADR-0012); torn down                                                                                                                        | browser provider                                         |
 | #37 | Browser health on the shared computer           | every criterion has an entry; Google's restored login lasted hours, not a day                                                                         | logins across stops, size, idle, sandbox, DevTools, view |
 | #67 | Model access on a deployed stage                | OpenCode, included model and hosted Responses passed; ChatGPT refresh after 24h passed by inference, but the turn hit the plan-usage limit; torn down | model access as built                                    |
+| #79 | Conversation payload on a deployed stage        | included model and both OpenCode routes streamed long replies on Workers Paid; overlapping grants passed; ChatGPT was ineligible on the stage         | which routes are offered tools; long-reply CPU           |
 
 No trial is blocked by the free tier: the owner moved to Workers Paid, and #31, #32, #34, #35 and #37 ran on it.
 
@@ -1693,6 +1811,7 @@ No trial is blocked by the free tier: the owner moved to Workers Paid, and #31, 
 - **The protected-site workflow** (a Turnstile-protected site, such as the Cloudflare dashboard) on Cloudflare, with a test account.
 - **Screen capacity under real work,** before any capacity commitment.
 - **Turn CPU with real-length replies** in the Bot Durable Object.
+- **Routes and capabilities outside the deployed #79 checks:** tools beyond the included model remain unadvertised. ChatGPT plan payload and compaction checks require an eligible deployment. The results for the routes offered by the trial are under [Conversation payload on Workers Paid (#79)](#conversation-payload-on-workers-paid-79).
 - **First-start image pull time** on Cloudflare.
 - **The `enableInternet: false` intercept filter,** built and run through the allow, deny, WebSocket and HTTP/2 checks. Only needed if Cloudflare withdraws `NET_ADMIN`.
 - **Debian packages pinned by snapshot,** and the suites rerun.

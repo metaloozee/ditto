@@ -15,5 +15,8 @@ COPY egress/filter/egress_filter.py /filter/egress_filter.py
 COPY egress/destinations/ takeover/destinations/ containers/destinations/ /destinations/
 COPY containers/image/ /opt/workspace/
 
+# The base image exposes 8080 and 8081. The filter takes its policy from the Workspace object on 8083.
+EXPOSE 8083
+
 # Starts as root only to fence the network, then runs the filter and the browser unprivileged.
 ENTRYPOINT ["/opt/workspace/entrypoint.sh"]

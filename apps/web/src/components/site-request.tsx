@@ -1,5 +1,6 @@
-// Prototype of the in-chat prompt the bot posts when the shared computer's filter blocks a site.
-// Nothing here talks to the Workspace object yet: the choices only change local state.
+// The in-chat request the bot posts when the shared computer's filter blocks a site (ADR-0014).
+// The request is workspace state: the card shows it as the Workspace keeps it, and every answer
+// goes through the Worker.
 import { Alert02Icon, MoreHorizontalIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
@@ -17,120 +18,34 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
 import { Textarea } from "#/components/ui/textarea.tsx";
+import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { SITE_SETS } from "#/lib/site-sets.ts";
+import type { BlockedSite, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
 
+/** A site set as the card shows it. The server defines the sets (`lib/site-sets.ts`). */
 export interface SiteSet {
 	id: string;
 	name: string;
 	hosts: string[];
 }
 
-export const SITE_SETS: SiteSet[] = [
-	{
-		id: "reading",
-		name: "Reading & news",
-		hosts: [
-			"news.ycombinator.com",
-			"www.reddit.com",
-			"old.reddit.com",
-			"www.bbc.co.uk",
-			"www.theguardian.com",
-			"www.nytimes.com",
-			"www.ft.com",
-			"arstechnica.com",
-			"www.theverge.com",
-			"techcrunch.com",
-			"en.wikipedia.org",
-			"upload.wikimedia.org",
-			"medium.com",
-			"substack.com",
-		],
-	},
-	{
-		id: "google",
-		name: "Google Workspace",
-		hosts: [
-			"accounts.google.com",
-			"mail.google.com",
-			"calendar.google.com",
-			"docs.google.com",
-			"drive.google.com",
-			"ssl.gstatic.com",
-			"www.gstatic.com",
-			"fonts.gstatic.com",
-			"lh3.googleusercontent.com",
-		],
-	},
-	{
-		id: "dev",
-		name: "Developer docs",
-		hosts: [
-			"github.com",
-			"api.github.com",
-			"raw.githubusercontent.com",
-			"developer.mozilla.org",
-			"developers.cloudflare.com",
-			"docs.python.org",
-			"nodejs.org",
-			"www.npmjs.com",
-			"stackoverflow.com",
-			"pypi.org",
-			"docs.rs",
-		],
-	},
-];
+/** The sets as the server defines them, with their hosts in the order it lists them. */
+export const SITE_SET_CHOICES: SiteSet[] = SITE_SETS.map(({ id, name, hosts }) => ({
+	id,
+	name,
+	hosts: hosts.map(({ host }) => host),
+}));
 
-/** What a few everyday names mean as hosts. The real parse is the bot's; the owner confirms it. */
-const KNOWN_NAMES: Record<string, { hosts: string[]; note?: string }> = {
-	gmail: {
-		hosts: ["mail.google.com", "accounts.google.com", "ssl.gstatic.com"],
-		note: "Gmail also needs Google’s sign-in hosts, so they’re included.",
-	},
-	notion: { hosts: ["www.notion.so"] },
-	slack: { hosts: ["app.slack.com", "slack.com"] },
-	figma: { hosts: ["www.figma.com"] },
-};
-
-const HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
-
-export interface ParsedList {
-	hosts: string[];
-	notes: string[];
-	unread: string[];
-}
-
-/** Turns what the owner typed into exact hosts, so nothing is applied without being shown first. */
-export function parseSiteList(text: string): ParsedList {
-	const hosts = new Set<string>();
-	const notes: string[] = [];
-	const unread: string[] = [];
-	for (const raw of text.split(/[\s,;]+/)) {
-		const entry = raw.trim().toLowerCase();
-		if (!entry) continue;
-		const known = Object.hasOwn(KNOWN_NAMES, entry) ? KNOWN_NAMES[entry] : undefined;
-		if (known) {
-			for (const host of known.hosts) hosts.add(host);
-			if (known.note) notes.push(known.note);
-			continue;
-		}
-		let host = entry;
-		try {
-			host = new URL(entry.includes("://") ? entry : `https://${entry}`).hostname;
-		} catch {
-			// Not a URL: keep it as typed and let the host check decide.
-		}
-		if (HOST.test(host)) hosts.add(host);
-		else unread.push(raw.trim());
-	}
-	return { hosts: [...hosts], notes, unread };
-}
+/** A request as the card needs it: the blocked host, and where its answer stands. */
+export type SiteRequestState = Pick<BlockedSite, "host" | "status" | "answer">;
 
 type Choice = "set" | "list" | "all";
-type Decision =
-	| { kind: "site" }
-	| { kind: "set"; set: SiteSet }
-	| { kind: "list"; hosts: string[] }
-	| { kind: "all" };
+
+/** Makes a change to the request; resolves to why it didn't, or undefined. */
+type Change<T> = (change: T) => Promise<string | undefined>;
+
+const countSites = (count: number) => (count === 1 ? "1 site" : `${count} sites`);
 
 /*
  * Every variant of the card is one Step: a head, an optional body and an actions row.
@@ -141,60 +56,97 @@ type Decision =
  */
 
 export function SiteRequest({
-	host,
+	request,
 	task,
+	sets,
 	initialChoice,
-	initialDecision,
+	onAnswer,
+	onUndo,
+	onReadList,
 }: {
-	host: string;
+	request: SiteRequestState;
+	/** What the owner asked for, which the request is needed to finish. */
 	task: string;
+	sets: SiteSet[];
+	/** The choice open at first, for the design page. */
 	initialChoice?: Choice;
-	initialDecision?: Decision;
+	onAnswer: Change<SiteAnswer>;
+	onUndo: () => Promise<string | undefined>;
+	/** Has the bot read the owner's pasted words: the sites it read, or why it couldn't. */
+	onReadList: (text: string) => Promise<ReadSiteList | string>;
 }) {
+	const { host } = request;
 	const [choice, setChoice] = useState<Choice | null>(initialChoice ?? null);
-	const [decision, setDecision] = useState<Decision | null>(initialDecision ?? null);
+	// Which change is on its way, so its button shows it and no second one starts.
+	const [busy, setBusy] = useState<SiteAnswer["kind"] | "undo" | null>(null);
 	const narrow = useIsMobile();
+	const answered = request.status !== "pending";
 
-	const decide = (next: Decision) => {
-		setDecision(next);
+	const change = async (
+		kind: SiteAnswer["kind"] | "undo",
+		made: () => Promise<string | undefined>,
+	) => {
+		setBusy(kind);
+		const refused = await made();
+		setBusy(null);
+		if (refused) {
+			toast({
+				id: "notice-site-request",
+				state: "error",
+				message: "Nothing changed",
+				description: refused,
+			});
+			return;
+		}
 		setChoice(null);
 	};
+	const decide = (answer: SiteAnswer) => void change(answer.kind, () => onAnswer(answer));
 	const back = () => setChoice(null);
 	const choiceStep = (inDrawer: boolean) =>
 		choice && (
 			<ChoiceStep
 				choice={choice}
 				host={host}
+				sets={sets}
 				narrow={narrow}
 				inDrawer={inDrawer}
+				busy={busy}
 				onBack={back}
 				onDecide={decide}
+				onReadList={onReadList}
 			/>
 		);
 
 	// On a phone the choice opens in a sheet, so the card itself stays on the request.
-	const variant = decision ? "settled" : !narrow && choice ? choice : "waiting";
+	const variant = answered ? request.status : !narrow && choice ? choice : "waiting";
 
 	return (
 		<>
 			<ConversationBubble>
 				<ConversationContent>
-					I need <span className="font-mono text-[0.8125rem]">{host}</span> to finish “{task}”. The
-					internet is off for this computer.
+					I need <span className="font-mono text-[0.8125rem]">{host}</span> to finish “{task}”. Our
+					computer can’t reach it yet.
 				</ConversationContent>
 			</ConversationBubble>
 			{/* The prompt rides under the message as an attachment, so it reads as Ditto speaking. */}
 			<ConversationBubble className="w-full max-w-md">
-				<Card className="w-full">
+				<Card className="w-full" role="region" aria-label={`Site request for ${host}`}>
 					<CardPanel className="gap-0 py-0">
 						<Morph id={variant}>
-							{decision ? (
-								<SettledStep host={host} decision={decision} onUndo={() => setDecision(null)} />
+							{answered ? (
+								<SettledStep
+									request={request}
+									sets={sets}
+									undoing={busy === "undo"}
+									onUndo={() => void change("undo", onUndo)}
+								/>
 							) : variant === "waiting" ? (
 								<WaitingStep
 									host={host}
 									narrow={narrow}
+									busy={busy}
 									onAllowSite={() => decide({ kind: "site" })}
+									onNotNow={() => decide({ kind: "not-now" })}
 									onChoose={setChoice}
 								/>
 							) : (
@@ -205,7 +157,7 @@ export function SiteRequest({
 				</Card>
 			</ConversationBubble>
 			{narrow && (
-				<Drawer open={!decision && choice !== null} onOpenChange={(open) => !open && back()}>
+				<Drawer open={!answered && choice !== null} onOpenChange={(open) => !open && back()}>
 					<DrawerContent>{choiceStep(true)}</DrawerContent>
 				</Drawer>
 			)}
@@ -293,12 +245,16 @@ export function Actions({ narrow, children }: { narrow: boolean; children: React
 function WaitingStep({
 	host,
 	narrow,
+	busy,
 	onAllowSite,
+	onNotNow,
 	onChoose,
 }: {
 	host: string;
 	narrow: boolean;
+	busy: SiteAnswer["kind"] | "undo" | null;
 	onAllowSite: () => void;
+	onNotNow: () => void;
 	onChoose: (choice: Choice) => void;
 }) {
 	const more = (
@@ -306,7 +262,7 @@ function WaitingStep({
 			<DropdownMenuItem onClick={() => onChoose("list")}>Paste a list…</DropdownMenuItem>
 			<DropdownMenuItem onClick={() => onChoose("all")}>Allow all sites…</DropdownMenuItem>
 			<DropdownMenuSeparator />
-			<DropdownMenuItem>Not now</DropdownMenuItem>
+			<DropdownMenuItem onClick={onNotNow}>Not now</DropdownMenuItem>
 		</DropdownMenuContent>
 	);
 	return (
@@ -314,20 +270,36 @@ function WaitingStep({
 			head={<RequestHead host={host} />}
 			actions={
 				<Actions narrow={narrow}>
-					<Button onClick={onAllowSite} aria-label={`Allow ${host}`}>
+					<Button
+						onClick={onAllowSite}
+						loading={busy === "site"}
+						disabled={busy !== null}
+						aria-label={`Allow ${host}`}
+					>
 						Allow this site
 					</Button>
-					<Button variant="outline" onClick={() => onChoose("set")}>
+					<Button variant="outline" disabled={busy !== null} onClick={() => onChoose("set")}>
 						Choose a set
 					</Button>
 					<DropdownMenu>
 						{narrow ? (
-							<DropdownMenuTrigger render={<Button variant="ghost" />}>
+							<DropdownMenuTrigger
+								render={<Button variant="ghost" loading={busy === "not-now"} />}
+								disabled={busy !== null}
+							>
 								More options
 							</DropdownMenuTrigger>
 						) : (
 							<DropdownMenuTrigger
-								render={<Button variant="ghost" size="icon" className="ms-auto" />}
+								render={
+									<Button
+										variant="ghost"
+										size="icon"
+										className="ms-auto"
+										loading={busy === "not-now"}
+									/>
+								}
+								disabled={busy !== null}
 								aria-label="More options"
 							>
 								<HugeiconsIcon icon={MoreHorizontalIcon} />
@@ -347,40 +319,35 @@ const CHOICE_TITLES: Record<Choice, string> = {
 	all: "Allow all sites",
 };
 
-/** One of the three deeper choices, in the card on a wide screen or in the sheet on a phone. */
-function ChoiceStep({
-	choice,
-	host,
-	narrow,
-	inDrawer,
-	onBack,
-	onDecide,
-}: {
-	choice: Choice;
-	host: string;
-	narrow: boolean;
-	inDrawer: boolean;
-	onBack: () => void;
-	onDecide: (decision: Decision) => void;
-}) {
-	const title = inDrawer ? (
-		<DrawerTitle className="text-sm font-semibold">{CHOICE_TITLES[choice]}</DrawerTitle>
-	) : (
-		<h3 className="text-sm font-semibold">{CHOICE_TITLES[choice]}</h3>
-	);
-	const props = { host, narrow, inDrawer, title, onBack, onDecide };
-	if (choice === "set") return <SetChoice {...props} />;
-	if (choice === "list") return <ListChoice {...props} />;
-	return <AllChoice {...props} />;
-}
-
 interface ChoiceProps {
 	host: string;
 	narrow: boolean;
 	inDrawer: boolean;
+	busy: SiteAnswer["kind"] | "undo" | null;
 	title: React.ReactNode;
 	onBack: () => void;
-	onDecide: (decision: Decision) => void;
+	onDecide: (answer: SiteAnswer) => void;
+}
+
+/** One of the three deeper choices, in the card on a wide screen or in the sheet on a phone. */
+function ChoiceStep({
+	choice,
+	sets,
+	onReadList,
+	...props
+}: Omit<ChoiceProps, "title"> & {
+	choice: Choice;
+	sets: SiteSet[];
+	onReadList: (text: string) => Promise<ReadSiteList | string>;
+}) {
+	const title = props.inDrawer ? (
+		<DrawerTitle className="text-sm font-semibold">{CHOICE_TITLES[choice]}</DrawerTitle>
+	) : (
+		<h3 className="text-sm font-semibold">{CHOICE_TITLES[choice]}</h3>
+	);
+	if (choice === "set") return <SetChoice {...props} title={title} sets={sets} />;
+	if (choice === "list") return <ListChoice {...props} title={title} onReadList={onReadList} />;
+	return <AllChoice {...props} title={title} />;
 }
 
 /** The card keeps the request in view above the choice; the sheet has its own title instead. */
@@ -388,6 +355,7 @@ function ChoiceStepFrame({
 	host,
 	narrow,
 	inDrawer,
+	busy,
 	title,
 	onBack,
 	primary,
@@ -400,7 +368,7 @@ function ChoiceStepFrame({
 			actions={
 				<Actions narrow={narrow}>
 					{primary}
-					<Button variant="ghost" onClick={onBack}>
+					<Button variant="ghost" disabled={busy !== null} onClick={onBack}>
 						Back
 					</Button>
 				</Actions>
@@ -412,10 +380,10 @@ function ChoiceStepFrame({
 	);
 }
 
-function SetChoice({ onDecide, ...frame }: ChoiceProps) {
-	const { host } = frame;
+function SetChoice({ onDecide, sets, ...frame }: ChoiceProps & { sets: SiteSet[] }) {
+	const { host, busy } = frame;
 	const [picked, setPicked] = useState<SiteSet | null>(
-		SITE_SETS.find((set) => set.hosts.includes(host)) ?? null,
+		sets.find((set) => set.hosts.includes(host)) ?? null,
 	);
 	const [viewing, setViewing] = useState<string | null>(null);
 	const total = picked ? picked.hosts.length + (picked.hosts.includes(host) ? 0 : 1) : 0;
@@ -423,14 +391,18 @@ function SetChoice({ onDecide, ...frame }: ChoiceProps) {
 		<ChoiceStepFrame
 			{...frame}
 			primary={
-				<Button disabled={!picked} onClick={() => picked && onDecide({ kind: "set", set: picked })}>
-					{picked ? `Allow ${total} sites` : "Allow"}
+				<Button
+					disabled={!picked || busy !== null}
+					loading={busy === "set"}
+					onClick={() => picked && onDecide({ kind: "set", set: picked.id })}
+				>
+					{picked ? `Allow ${countSites(total)}` : "Allow"}
 				</Button>
 			}
 		>
 			<fieldset className="-mx-2 flex flex-col gap-1">
 				<legend className="sr-only">Sets</legend>
-				{SITE_SETS.map((set) => (
+				{sets.map((set) => (
 					<div key={set.id} className="flex flex-col rounded-lg has-checked:bg-muted">
 						<div className="flex items-center gap-3 px-2 py-2">
 							<label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
@@ -443,7 +415,7 @@ function SetChoice({ onDecide, ...frame }: ChoiceProps) {
 								/>
 								<span className="min-w-0 flex-1">{set.name}</span>
 								<span className="text-caption text-muted-foreground tabular-nums">
-									{set.hosts.length} sites
+									{countSites(set.hosts.length)}
 								</span>
 							</label>
 							<Button
@@ -479,28 +451,60 @@ function SetChoice({ onDecide, ...frame }: ChoiceProps) {
 	);
 }
 
-function ListChoice({ onDecide, ...frame }: ChoiceProps) {
+/**
+ * The owner's words, read by the bot into exact sites. Nothing is allowed until the owner, who
+ * can remove any, confirms them; changing the words asks for a new reading.
+ */
+function ListChoice({
+	onDecide,
+	onReadList,
+	...frame
+}: ChoiceProps & { onReadList: (text: string) => Promise<ReadSiteList | string> }) {
+	const { busy } = frame;
 	const [text, setText] = useState("");
+	const [reading, setReading] = useState<{ text: string; read: ReadSiteList } | null>(null);
+	const [readingNow, setReadingNow] = useState(false);
+	const [error, setError] = useState<string>();
 	const [removed, setRemoved] = useState<Set<string>>(new Set());
-	const parsed = parseSiteList(text);
-	const hosts = parsed.hosts.filter((host) => !removed.has(host));
+	// A reading stands only for the words it read.
+	const read = reading?.text === text ? reading.read : null;
+	const hosts = read ? read.hosts.filter((host) => !removed.has(host)) : [];
+
+	const readList = async () => {
+		setReadingNow(true);
+		setError(undefined);
+		const answer = await onReadList(text);
+		setReadingNow(false);
+		if (typeof answer === "string") {
+			setError(answer);
+			return;
+		}
+		setReading({ text, read: answer });
+		setRemoved(new Set());
+	};
+
 	return (
 		<ChoiceStepFrame
 			{...frame}
 			primary={
-				<Button disabled={hosts.length === 0} onClick={() => onDecide({ kind: "list", hosts })}>
-					{hosts.length > 0 ? `Allow ${hosts.length} sites` : "Allow"}
-				</Button>
+				read ? (
+					<Button
+						disabled={hosts.length === 0 || busy !== null}
+						loading={busy === "list"}
+						onClick={() => onDecide({ kind: "list", hosts })}
+					>
+						{hosts.length > 0 ? `Allow ${countSites(hosts.length)}` : "Allow"}
+					</Button>
+				) : (
+					<Button disabled={!text.trim()} loading={readingNow} onClick={() => void readList()}>
+						Read list
+					</Button>
+				)
 			}
 		>
 			<Textarea
 				value={text}
-				onChange={(event) => {
-					const next = event.target.value;
-					const stillTyped = new Set(parseSiteList(next).hosts);
-					setText(next);
-					setRemoved(new Set([...removed].filter((host) => stillTyped.has(host))));
-				}}
+				onChange={(event) => setText(event.target.value)}
 				placeholder="gmail, notion, https://linear.app/team"
 				aria-label="Sites to allow"
 				autoCapitalize="none"
@@ -509,11 +513,12 @@ function ListChoice({ onDecide, ...frame }: ChoiceProps) {
 				enterKeyHint="done"
 				className="min-h-20 font-mono"
 			/>
-			{text.trim() && (
+			{error && <p className="text-caption text-destructive">{error}</p>}
+			{read && (
 				<div className="flex flex-col gap-2">
 					<p className="text-caption text-muted-foreground">Ditto read this as</p>
 					{hosts.length > 0 ? (
-						<ul className="flex flex-wrap gap-1.5">
+						<ul className="flex flex-wrap gap-1.5" aria-label="Sites Ditto read">
 							{hosts.map((host) => (
 								<li key={host}>
 									<button
@@ -533,16 +538,8 @@ function ListChoice({ onDecide, ...frame }: ChoiceProps) {
 					) : (
 						<p className="text-caption">No sites yet.</p>
 					)}
-					{parsed.notes.map((note) => (
-						<p key={note} className="flex gap-1.5 text-caption text-muted-foreground">
-							<HugeiconsIcon icon={Alert02Icon} className="mt-0.5 size-3.5 shrink-0" />
-							{note}
-						</p>
-					))}
-					{parsed.unread.length > 0 && (
-						<p className="text-caption text-destructive">
-							Couldn’t read: {parsed.unread.join(", ")}
-						</p>
+					{read.unread.length > 0 && (
+						<p className="text-caption text-destructive">Couldn’t read: {read.unread.join(", ")}</p>
 					)}
 				</div>
 			)}
@@ -555,7 +552,12 @@ function AllChoice({ onDecide, ...frame }: ChoiceProps) {
 		<ChoiceStepFrame
 			{...frame}
 			primary={
-				<Button variant="destructive" onClick={() => onDecide({ kind: "all" })}>
+				<Button
+					variant="destructive"
+					disabled={frame.busy !== null}
+					loading={frame.busy === "all"}
+					onClick={() => onDecide({ kind: "all" })}
+				>
 					Allow all sites
 				</Button>
 			}
@@ -573,41 +575,47 @@ const CHIP =
 const CHIP_PRESS =
 	"transition-[scale,background-color] duration-150 ease-out active:scale-[0.96] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent";
 
-function allowedHosts(host: string, decision: Decision): string[] {
-	if (decision.kind === "site") return [host];
-	if (decision.kind === "list") return decision.hosts;
-	if (decision.kind === "set")
-		return decision.set.hosts.includes(host) ? decision.set.hosts : [host, ...decision.set.hosts];
-	return [];
+/**
+ * The sites an answer allowed, as the card lists them: a list or set in its own order, with the
+ * blocked host in front when the set leaves it out.
+ */
+function allowedHosts(host: string, answer: SiteAnswer | undefined, sets: SiteSet[]): string[] {
+	if (answer?.kind === "list") return answer.hosts;
+	if (answer?.kind === "set") {
+		const set = sets.find((each) => each.id === answer.set)?.hosts ?? [];
+		return set.includes(host) ? set : [host, ...set];
+	}
+	return answer?.kind === "site" ? [host] : [];
 }
 
-/** What the owner allowed and the way back, in the card that asked. */
+/** What the owner answered and the way back, in the card that asked. */
 function SettledStep({
-	host,
-	decision,
+	request: { host, status, answer },
+	sets,
+	undoing,
 	onUndo,
 }: {
-	host: string;
-	decision: Decision;
+	request: SiteRequestState;
+	sets: SiteSet[];
+	undoing: boolean;
 	onUndo: () => void;
 }) {
 	const [showAll, setShowAll] = useState(false);
-	const hosts = allowedHosts(host, decision);
+	const declined = status === "declined";
+	const all = answer?.kind === "all";
+	const hosts = allowedHosts(host, answer, sets);
 	const shown = showAll ? hosts : hosts.slice(0, 3);
-	const all = decision.kind === "all";
 	const title =
-		decision.kind === "site"
-			? host
-			: decision.kind === "set"
-				? decision.set.name
-				: decision.kind === "list"
-					? "Your list"
-					: "Every site";
-	const detail = all
-		? "Saved logins work everywhere"
-		: hosts.length === 1
-			? "1 site"
-			: `${hosts.length} sites`;
+		answer?.kind === "set"
+			? (sets.find((set) => set.id === answer.set)?.name ?? "A site set")
+			: answer?.kind === "list"
+				? "Your list"
+				: all
+					? "Every site"
+					: host;
+	const detail = declined
+		? "Not now · the site stays blocked"
+		: `${all ? "Saved logins work everywhere" : countSites(hosts.length)} · Ditto is carrying on`;
 	return (
 		<Step
 			head={
@@ -616,37 +624,30 @@ function SettledStep({
 						aria-hidden
 						className={cn(
 							"grid size-8 shrink-0 place-items-center rounded-full",
-							all ? "bg-destructive/15 text-destructive" : "bg-success/15 text-success",
+							all
+								? "bg-destructive/15 text-destructive"
+								: declined
+									? "bg-muted text-muted-foreground"
+									: "bg-success/15 text-success",
 						)}
 					>
-						<HugeiconsIcon icon={all ? Alert02Icon : Tick02Icon} className="size-4" />
+						<HugeiconsIcon icon={all || declined ? Alert02Icon : Tick02Icon} className="size-4" />
 					</span>
-					<div className="flex min-w-0 flex-1 flex-col gap-0.5">
+					<div className="flex min-w-0 flex-1 flex-col gap-0.5" role="status">
 						<p className="font-medium text-balance">
-							<span
-								className={cn(decision.kind === "site" && "font-mono text-[0.8125rem] break-all")}
-							>
+							<span className={cn(title === host && "font-mono text-[0.8125rem] break-all")}>
 								{title}
 							</span>{" "}
-							allowed
+							{declined ? "not allowed" : "allowed"}
 						</p>
-						<p className="text-caption text-pretty text-muted-foreground">
-							{detail} · Ditto is carrying on
-						</p>
+						<p className="text-caption text-pretty text-muted-foreground">{detail}</p>
 					</div>
-					<Button variant="outline" size="sm" onClick={onUndo}>
+					<Button variant="outline" size="sm" loading={undoing} onClick={onUndo}>
 						Undo
 					</Button>
 				</div>
 			}
-			actions={
-				// Hangs off the title's edge: the 32px icon plus the 12px gap.
-				<div className="ps-11">
-					<Button variant="link" size="xs" className="h-auto px-0">
-						Manage sites
-					</Button>
-				</div>
-			}
+			actions={null}
 		>
 			{hosts.length > 1 && (
 				<ul className="flex flex-wrap gap-1.5 ps-11" aria-label="Allowed sites">

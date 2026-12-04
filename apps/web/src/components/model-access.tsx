@@ -1234,11 +1234,15 @@ export function InterruptionCard({
 	);
 }
 
-/** What the composer can do: not yet built, no model to use, ready, or a turn running. */
-export type ComposerMode = "soon" | "no-model" | "ready" | "running";
+/**
+ * What the composer can do: not yet built, the bot's conversation not open yet (or it didn't
+ * open), no model to use, ready, or a turn running.
+ */
+export type ComposerMode = "soon" | "opening" | "no-model" | "ready" | "running";
 
 export const COMPOSER_PLACEHOLDERS: Record<ComposerMode, (name: string) => string> = {
 	soon: () => "Chat is on its way",
+	opening: (name) => `Message ${name}`,
 	"no-model": (name) => `Connect a model in Settings to message ${name}`,
 	ready: (name) => `Message ${name}`,
 	running: (name) => `Message ${name}`,

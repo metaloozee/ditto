@@ -1,6 +1,7 @@
 // The Workspace object's RPC surface, kept free of Worker imports so the browser-side
 // program can type its binding without loading the class.
 
+import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
 export interface ChiefOfStaff {
@@ -16,11 +17,16 @@ export type OpenedWorkspace =
 	  }
 	| { refused: "not the owner" };
 
-/** What the shared computer's instance was started with. */
+/** What the shared computer's filter is told to enforce. */
 export interface ComputerPolicy {
 	workspaceId: string;
-	/** The approved exact hosts; every other host is denied. */
+	/**
+	 * The approved exact hosts and the chosen site sets' hosts; every other host is denied unless
+	 * `everySite` is on.
+	 */
 	hosts: string[];
+	/** The owner allowed every site (ADR-0014). `hosts` stays, so a list can come back. */
+	everySite: boolean;
 }
 
 /** Why private sessions (restored logins, a signed-in computer) are unavailable. */
@@ -33,11 +39,11 @@ export type PrivateSessionsRefusal =
 	| "report-missing"
 	/** The instance's isolation report could not be read. */
 	| "report-unreadable"
-	/** The instance runs under another workspace ID or list than it was started with. */
+	/** The instance runs under another workspace ID or sites than it was last sent. */
 	| "policy-mismatch"
 	/** Something besides the filter has a route out. */
 	| "fence-absent"
-	/** The approved list changed after the start; the instance still enforces the old one. */
+	/** The approved sites changed, and the instance has not confirmed them yet. */
 	| "list-changed";
 
 export interface PrivateSessionsRefused {
@@ -46,15 +52,31 @@ export interface PrivateSessionsRefused {
 	detail: string;
 }
 
-export type PrivateSessions = { available: true } | PrivateSessionsRefused;
+/**
+ * Available while every site is allowed: the fence holds, but ADR-0004's restriction doesn't, so
+ * any page the computer opens can act on the owner's signed-in accounts (ADR-0014).
+ */
+export interface PrivateSessionsWithEverySite {
+	available: true;
+	reason: "every-site";
+	detail: string;
+}
 
-/** The instance's answer at `/isolation`, or null when none came. */
+export type PrivateSessions =
+	| { available: true }
+	| PrivateSessionsWithEverySite
+	| PrivateSessionsRefused;
+
+/** The instance's answer at `/isolation` or to a new policy, or null when none came. */
 export type IsolationReport = { status: number; body: string } | null;
 
-/** What the Workspace object recorded about the instance's isolation, once per start. */
+/**
+ * What the Workspace object recorded about the instance's isolation, at its start and after each
+ * change to its sites.
+ */
 export interface IsolationCheck {
 	checkedAt: string;
-	/** The instance reported this workspace's ID and the list it was started with. */
+	/** The instance reported this workspace's ID and the sites it was last sent. */
 	policy: boolean;
 	/** The instance reported that only the filter has a route out. */
 	fence: boolean;
@@ -66,13 +88,94 @@ export type ComputerStatus =
 	| { computer: "stopped"; privateSessions: PrivateSessions }
 	| {
 			computer: "running";
-			/** The policy the instance started under, which a later list change does not alter. */
+			/** The policy last sent to the instance, at its start or with a later change. */
 			policy: ComputerPolicy | null;
 			/** When the instance is destroyed regardless, as scheduled at start. */
 			deadline: string | null;
 			/** Null until the start's check is recorded. */
 			isolation: IsolationCheck | null;
 			privateSessions: PrivateSessions;
+	  };
+
+/**
+ * What a refused request was, as the filter classified it: a page load, or anything else, such
+ * as a page's image or font or Chromium's own traffic.
+ */
+export type BlockedKind = "navigation" | "subresource";
+
+/** Where a refusal came from: a bot's own page load, or Chrome on that display of the computer. */
+export type BlockedSource = "load" | number;
+
+/**
+ * How the owner answered a site request (ADR-0014): the blocked site, a site set by ID (with the
+ * blocked site when the set lacks it), a list they confirmed, every site, or Not now.
+ */
+export type SiteAnswer =
+	| { kind: "site" }
+	| { kind: "set"; set: string }
+	| { kind: "list"; hosts: string[] }
+	| { kind: "all" }
+	| { kind: "not-now" };
+
+/** What one answer added to the approved sites, which its Undo takes away again. */
+export interface SitesAdded {
+	hosts: string[];
+	sets: string[];
+	everySite: boolean;
+	/**
+	 * The earlier grant this set or list answer keeps for Undo (ADR-0014). The keys name the
+	 * All answers that had allowed every site, or the list is empty for an explicit setting.
+	 */
+	restricted?: string[];
+	/** Orders set and list answers even when the sites were already restricted. */
+	restrictionRevision?: number;
+}
+
+/**
+ * A site the filter refused during a task (a bot turn), kept once per host per task (#49). The
+ * host is the filter's own, never a name a bot or page supplied. Only a navigation interrupts
+ * the task, as a site request the owner answers (#51); a subresource is recorded and the task
+ * carries on. A declined request keeps the host from asking again in the same task.
+ */
+export interface BlockedSite {
+	/** The bot turn the refusal happened in. */
+	task: string;
+	/** The bot whose turn it was. */
+	bot: string;
+	host: string;
+	/** A navigation once any refusal of the host in this task was a page load. */
+	kind: BlockedKind;
+	/**
+	 * Where the filter refused it: always the bot's own page load, since a refusal from Chrome on
+	 * a screen belongs to no task. Absent from records kept before sources.
+	 */
+	screen?: BlockedSource;
+	/** Waiting for the owner, allowed by their answer, or declined with Not now. */
+	status: "pending" | "allowed" | "declined";
+	/** The owner's answer and what it added, while it stands. */
+	answer?: SiteAnswer;
+	added?: SitesAdded;
+	/** When the filter first and last refused the host in this task. */
+	firstAt: string;
+	lastAt: string;
+}
+
+/** The pasted list as the bot read it: exact hosts, and what it couldn't read as a site. */
+export interface ReadSiteList {
+	hosts: string[];
+	unread: string[];
+}
+
+/** How a bot's page load on the shared computer went. */
+export type OpenedPage =
+	| { refused: "stopped" | "not-a-page" | "not-a-member" }
+	| {
+			host: string;
+			/** The page loads the filter refused on the way, each kept as a pending record. */
+			blocked: BlockedSite[];
+			/** The site's status code once the page arrived, or why it didn't. */
+			status?: number;
+			error?: string;
 	  };
 
 export interface Member {
@@ -89,4 +192,46 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
 	members(): Promise<Member[]>;
 	reconcileBotList(): Promise<void>;
+	/**
+	 * Loads `url`'s site on the running shared computer for member `bot`'s turn `task`, and
+	 * records each host the filter refused meanwhile against that task. Never starts the computer.
+	 */
+	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
+	/**
+	 * The site requests member `bot`'s turns raised: every page load the filter refused in a
+	 * task, whatever its answer.
+	 */
+	siteRequests(bot: string): Promise<BlockedSite[]>;
+	/** The shared profile every bot follows, oldest first, forgotten facts the owner can still undo too. */
+	sharedProfile(): Fact[];
+	/** What every bot follows now: the newest wording of each shared fact in use. */
+	sharedPreferences(): string[];
+	/**
+	 * Adds member `bot`'s fact `origin`, `fact` with its source and versions, to the shared
+	 * profile, because the owner asked for it in `bot`'s turn `turnId`. The same fact passed on
+	 * again answers the shared fact it became the first time. Answers why not.
+	 */
+	share(
+		bot: string,
+		fact: MovedFact,
+		turnId: string,
+		origin: string,
+	): Promise<{ shared: string } | { refused: string }>;
+	/**
+	 * The owner's change to shared fact `id`, as `BotRpc.changeFact` makes one to a bot's own.
+	 * Null too while the fact is on its way back to its bot.
+	 */
+	changeSharedFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null;
+	/**
+	 * Reverses the owner's change `id` to the shared profile while it is the latest, and its fact
+	 * isn't on its way back to its bot.
+	 */
+	undoSharedChange(id: string): Fact[] | null;
+	/**
+	 * The owner's Undo on a share: gives shared fact `id` back to the bot that passed it on, as
+	 * that bot's own, and takes it out of the profile. Answers the profile as it is then and the
+	 * bot's own fact it went back to, or why the bot couldn't take it. Null when the profile has
+	 * no such fact in use.
+	 */
+	unshare(id: string): Promise<{ facts: Fact[]; returned: string } | { refused: string } | null>;
 }

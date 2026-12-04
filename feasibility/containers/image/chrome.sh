@@ -11,13 +11,15 @@ url=$3
 port=${4:-}
 state=/run/browser
 export DISPLAY=":$display"
+# The filter's port for this display, so it knows which screen asked (8100+N; the main one 8080).
+if [ "$display" = 0 ]; then proxy=8080; else proxy=$((8100 + display)); fi
 
 set -- \
 	--disable-dev-shm-usage \
 	--disable-background-networking \
 	--no-first-run \
 	--no-default-browser-check \
-	--proxy-server=http://127.0.0.1:8080 \
+	--proxy-server="http://127.0.0.1:$proxy" \
 	--user-data-dir="$profile" \
 	--window-position=0,0 \
 	--window-size=1280,800
