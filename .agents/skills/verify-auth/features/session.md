@@ -6,6 +6,7 @@
 
 - `protected-routes`: signed-out HTTP requests to each protected path get a 3xx to `/sign-in`, and the public paths return 200. A signed-out browser opening `/settings` lands on `/sign-in`.
 - `session-lifecycle`: a laptop and a phone (Pixel 7) sign in as one GitHub user, and D1 holds 2 sessions. A refresh stays on `/`. The cookie is HttpOnly, host-only `localhost` and `Lax`. `Sign out` shows `Signed out`, and D1 drops to 1 session. The phone stays on `/`. The laptop's copied cookie gives `get-session` `null` and lands on `/sign-in`.
+- `session-switch-account`: open a saved conversation, sign out, and sign in by email as another account in the same tab. The incoming workspace opens without a reload or any flash of the outgoing conversation (#83). D1 confirms the outgoing session was revoked.
 - `session-expiry`: after `SESSION_EXPIRES_IN + 2`s idle, a reload lands on `/sign-in`.
 
 ## How to get to it (user POV)
@@ -21,6 +22,7 @@ Preconditions:
 
 - **Routes.** Run `auth.sh check --only protected-routes`.
 - **Lifecycle.** Run `auth.sh check --only session-lifecycle`. Screenshots `01-signed-out.png` and `02-phone-still-in.png` are saved.
+- **Account switch.** Run `auth.sh check --only session-switch-account`. The journey connects fake OpenCode to create a saved conversation and uses the sign-in form that sign-out opens in the same document.
 - **Idle expiry.** Run `auth.sh check --only session-expiry`. It takes about 35s at the default 30s lifetime.
 
 ## Gotchas
