@@ -16,7 +16,6 @@ import {
 	Pdf01Icon,
 	SmartPhone01Icon,
 	Tick02Icon,
-	UserGroupIcon,
 	ViewOffSlashIcon,
 	WifiDisconnected01Icon,
 } from "@hugeicons/core-free-icons";
@@ -24,9 +23,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
 import { Ring } from "loading-dev";
 import * as React from "react";
-import { createPortal } from "react-dom";
 
-import { DittoMark } from "#/components/ditto-mark.tsx";
 import { Actions, Morph, Step } from "#/components/site-request.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -165,12 +162,10 @@ function Display({
 	screen,
 	onSignIn,
 	overlay,
-	large = false,
 }: {
 	screen: ScreenModel;
 	onSignIn: () => void;
 	overlay?: React.ReactNode;
-	large?: boolean;
 }) {
 	const frame = React.useRef<HTMLDivElement>(null);
 	const [scale, setScale] = React.useState(0.36);
@@ -186,8 +181,7 @@ function Display({
 	return (
 		<div
 			className={cn(
-				"bg-linear-to-b from-muted to-card p-1.5 ring-1 transition-[box-shadow] duration-200 ease-out",
-				large ? "rounded-[1.25rem]" : "rounded-2xl",
+				"bg-linear-to-b from-muted to-card p-1.5 ring-1 transition-[box-shadow] duration-200 ease-out rounded-2xl",
 				// Having control is the one state that lights the frame, with the label in the badge.
 				live ? "ring-2 ring-foreground/70" : "ring-foreground/10",
 			)}
@@ -195,8 +189,7 @@ function Display({
 			<div
 				ref={frame}
 				className={cn(
-					"relative aspect-video overflow-hidden bg-sidebar [box-shadow:var(--screen-inset)]",
-					large ? "rounded-[0.875rem]" : "rounded-xl",
+					"relative aspect-video overflow-hidden bg-sidebar [box-shadow:var(--screen-inset)] rounded-xl",
 				)}
 			>
 				{screen.control === "off" ? (
@@ -345,39 +338,30 @@ function Tiles() {
 	);
 }
 
-/** The one action each state offers, and its weight. */
-function ScreenAction({
-	screen,
-	actions,
-	size = "default",
-	watchingAs = "outline",
-}: {
-	screen: ScreenModel;
-	actions: ScreenActions;
-	size?: "sm" | "default";
-	/**
-	 * Never primary: while the bot works taking over is a choice, and when a site asks, the
-	 * request card in the conversation holds the view's one primary Take over.
-	 */
-	watchingAs?: "outline" | "secondary";
-}) {
+/**
+ * The one action each state offers, as a pill so its corners stay concentric with the bar and
+ * the card it sits in. Take over is never primary: while the bot works it's a choice, and when a
+ * site asks, the request card in the conversation holds the view's one primary Take over.
+ */
+function ScreenAction({ screen, actions }: { screen: ScreenModel; actions: ScreenActions }) {
+	const pill = { size: "sm", className: "rounded-full" } as const;
 	switch (screen.control) {
 		case "watching":
 		case "asking":
 			return (
-				<Button variant={watchingAs} size={size} onClick={actions.onTakeOver}>
+				<Button variant="secondary" {...pill} onClick={actions.onTakeOver}>
 					Take over
 				</Button>
 			);
 		case "waiting":
 			return (
-				<Button variant="ghost" size={size} onClick={actions.onCancel}>
+				<Button variant="ghost" {...pill} onClick={actions.onCancel}>
 					Cancel
 				</Button>
 			);
 		case "control":
 			return (
-				<Button size={size} onClick={actions.onHandBack}>
+				<Button {...pill} onClick={actions.onHandBack}>
 					<HugeiconsIcon icon={ArrowTurnBackwardIcon} data-icon="inline-start" />
 					Hand back
 				</Button>
@@ -385,7 +369,7 @@ function ScreenAction({
 		case "held":
 		case "elsewhere":
 			return (
-				<Button size={size} onClick={actions.onReclaim}>
+				<Button {...pill} onClick={actions.onReclaim}>
 					Take control here
 				</Button>
 			);
@@ -398,51 +382,31 @@ function ScreenAction({
 const pending = (control: Control) =>
 	control === "waiting" || control === "lost" || control === "checking";
 
-/* Variant: Docked. Status and action in a row under the screen; the screen shows only the picture. */
-export function DockedScreen({ screen, ...actions }: { screen: ScreenModel } & ScreenActions) {
-	return (
-		<>
-			<Display screen={screen} onSignIn={actions.onSignIn} />
-			{screen.control !== "off" && (
-				<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-					<p
-						role="status"
-						className="flex min-w-48 flex-1 items-start gap-2 text-caption text-pretty text-muted-foreground"
-					>
-						{pending(screen.control) && (
-							<span className="mt-0.5 shrink-0">
-								<Ring size={12} color="currentColor" />
-							</span>
-						)}
-						{sentence(screen)}
-					</p>
-					<ScreenAction screen={screen} actions={actions} size="sm" />
-				</div>
-			)}
-			<Tiles />
-		</>
-	);
-}
-
-/* Variant: On screen. A control bar floats on the display, like a video player's; blocking states
- * take the display's centre. */
-export function OverlayScreen({ screen, ...actions }: { screen: ScreenModel } & ScreenActions) {
+/**
+ * The screen in the bot panel with its controls on it, like a video player's: a pill bar along the
+ * bottom while the screen works, and a card in the centre when this page can't use it.
+ */
+export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } & ScreenActions) {
 	const blocking =
 		screen.control === "held" || screen.control === "elsewhere" || screen.control === "lost";
 	const overlay =
 		screen.control === "off" ? null : blocking ? (
 			<div className="absolute inset-0 grid place-items-center p-3">
+				{/* 12px around a pill button: the card's 22px corners stay concentric with it. */}
 				<div
 					role="status"
-					className="flex max-w-64 flex-col items-center gap-3 rounded-xl bg-popover/95 p-3 text-center shadow-md ring-1 ring-foreground/10"
+					className="flex max-w-64 flex-col items-center gap-3 rounded-[1.375rem] bg-popover/95 p-3 text-center shadow-md ring-1 ring-foreground/10"
 				>
-					<p className="text-caption text-pretty">{sentence(screen)}</p>
-					<ScreenAction screen={screen} actions={actions} size="sm" />
+					<p className="px-1 pt-1 text-caption text-pretty">{sentence(screen)}</p>
+					<ScreenAction screen={screen} actions={actions} />
 				</div>
 			</div>
 		) : (
-			<div className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-full bg-popover/95 py-1 ps-3 pe-1 shadow-md ring-1 ring-foreground/10">
-				<span role="status" className="flex min-w-0 flex-1 items-center gap-1.5 text-caption">
+			<div className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-full bg-popover/95 p-1 ps-3 shadow-md ring-1 ring-foreground/10">
+				<span
+					role="status"
+					className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 text-caption"
+				>
 					{pending(screen.control) ? (
 						<Ring size={12} color="currentColor" />
 					) : (
@@ -456,7 +420,7 @@ export function OverlayScreen({ screen, ...actions }: { screen: ScreenModel } & 
 					</span>
 					<span className="sr-only">{sentence(screen)}</span>
 				</span>
-				<ScreenAction screen={screen} actions={actions} size="sm" watchingAs="secondary" />
+				<ScreenAction screen={screen} actions={actions} />
 			</div>
 		);
 	return (
@@ -480,100 +444,9 @@ const BAR: Record<Control, string> = {
 	checking: `${BOT} is checking the screen`,
 };
 
-/* Variant: Stage. Watching stays in the panel; taking over opens the screen full size over the
- * workspace until it's handed back, so a sign-in form is big enough to use on any screen. */
-export function StageScreen({ screen, ...actions }: { screen: ScreenModel } & ScreenActions) {
-	const open = ownerHas(screen);
-	return (
-		<>
-			<Display screen={screen} onSignIn={actions.onSignIn} />
-			{screen.control !== "off" && (
-				<div className="flex flex-col gap-3">
-					<p role="status" className="text-caption text-pretty text-muted-foreground">
-						{open ? "You have the screen. It’s open full size." : sentence(screen)}
-					</p>
-					{!open && (
-						<span className="*:w-full">
-							<ScreenAction screen={screen} actions={actions} />
-						</span>
-					)}
-				</div>
-			)}
-			<Tiles />
-		</>
-	);
-}
-
-/**
- * The stage itself, rendered by the page rather than the panel, so it opens whether or not the
- * panel is: on a phone the panel is a closed drawer. It portals to the body, so it waits for one.
- */
-export function StageLayer({ screen, ...actions }: { screen: ScreenModel } & ScreenActions) {
-	const [mounted, setMounted] = React.useState(false);
-	React.useEffect(() => setMounted(true), []);
-	if (!mounted || !ownerHas(screen)) return null;
-	return createPortal(<Stage screen={screen} actions={actions} />, document.body);
-}
-
-function Stage({ screen, actions }: { screen: ScreenModel; actions: ScreenActions }) {
-	const region = React.useRef<HTMLElement>(null);
-	React.useEffect(() => region.current?.focus(), []);
-	return (
-		<section
-			ref={region}
-			tabIndex={-1}
-			aria-label={`${BOT}’s screen`}
-			className="fixed inset-0 z-50 flex flex-col gap-4 bg-sidebar px-[max(1rem,env(safe-area-inset-left))] pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] outline-none transition-[opacity,scale,filter] duration-300 ease-out-strong starting:scale-[0.98] starting:opacity-0 starting:blur-[4px] motion-reduce:starting:scale-100 motion-reduce:starting:blur-none md:px-6"
-		>
-			<header className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
-				<DittoMark still className="size-8 shrink-0 *:size-full!" />
-				<span className="font-medium">{BOT}’s screen</span>
-				<ScreenBadge screen={screen} />
-			</header>
-			<div className="grid min-h-0 flex-1 place-items-center">
-				<div className="w-full max-w-[calc((100dvh-10rem)*16/9)]">
-					<Display
-						large
-						screen={screen}
-						onSignIn={actions.onSignIn}
-						overlay={
-							screen.control === "control" ? null : (
-								<div className="absolute inset-0 grid place-items-center p-4">
-									<p
-										role="status"
-										className="flex max-w-sm items-start gap-2 rounded-xl bg-popover/95 p-3 text-caption text-pretty shadow-md ring-1 ring-foreground/10"
-									>
-										{pending(screen.control) && (
-											<span className="mt-0.5 shrink-0">
-												<Ring size={12} color="currentColor" />
-											</span>
-										)}
-										{sentence(screen)}
-									</p>
-								</div>
-							)
-						}
-					/>
-				</div>
-			</div>
-			{/* The action sits at the bottom, in thumb reach on a phone and full width there. */}
-			<footer className="flex min-h-9 flex-col gap-3 sm:flex-row sm:items-center *:data-[slot=button]:h-10 sm:*:data-[slot=button]:h-8">
-				<p className="flex-1 text-caption text-pretty text-muted-foreground">
-					{screen.control === "control"
-						? `${BOT} can’t see or use this screen until you hand it back.`
-						: null}
-				</p>
-				<ScreenAction screen={screen} actions={actions} />
-			</footer>
-		</section>
-	);
-}
-
 /* ------------------------------------------------------------------------------------------ */
 /* The sign-in request in the conversation                                                    */
 /* ------------------------------------------------------------------------------------------ */
-
-export type SignInVariant = "inline" | "step" | "facts";
 
 /** Where the request stands: asked, answered with Not now, or finished with a hand-back. */
 export type RequestStatus = "pending" | "declined" | "done";
@@ -581,14 +454,12 @@ export type RequestStatus = "pending" | "declined" | "done";
 const AUTHORITY = `Logins you make on our computer are shared. Any bot that can use its terminal can act on ${HOST} as you, until you sign out there.`;
 
 export function SignInRequest({
-	variant,
 	status,
 	screen,
 	actions,
 	onNotNow,
 	onAskAgain,
 }: {
-	variant: SignInVariant;
 	status: RequestStatus;
 	screen: ScreenModel;
 	actions: ScreenActions;
@@ -605,51 +476,23 @@ export function SignInRequest({
 		actions.onTakeOver();
 	};
 
-	const ask =
-		variant === "step" ? (
-			<Step
-				head={<RequestHead />}
-				actions={
-					<Actions narrow={narrow}>
-						<Button onClick={() => setConfirming(true)}>Take over</Button>
-						<Button variant="ghost" onClick={onNotNow}>
-							Not now
-						</Button>
-					</Actions>
-				}
-			>
-				<p className="text-pretty">Sign in on our computer, then hand it back.</p>
-			</Step>
-		) : (
-			<Step
-				head={<RequestHead />}
-				actions={
-					<Actions narrow={narrow}>
-						<Button onClick={takeOver}>Take over</Button>
-						<Button variant="ghost" onClick={onNotNow}>
-							Not now
-						</Button>
-					</Actions>
-				}
-			>
-				{variant === "inline" ? (
-					<>
-						<p className="text-pretty">{AUTHORITY}</p>
-						<p className="text-caption text-pretty text-muted-foreground">
-							While you have control, no bot can see or use the screen.
-						</p>
-					</>
-				) : (
-					<ul className="flex flex-col gap-2.5">
-						<Fact icon={UserGroupIcon}>
-							Every bot that can use the terminal can use this login as you
-						</Fact>
-						<Fact icon={ViewOffSlashIcon}>No bot sees the screen while you have control</Fact>
-						<Fact icon={ArrowTurnBackwardIcon}>{BOT} waits until you hand it back</Fact>
-					</ul>
-				)}
-			</Step>
-		);
+	// Take over first asks for confirmation, so the owner reads who shares the login before
+	// signing in: inside the card on a wide screen, in the bottom drawer on a phone.
+	const ask = (
+		<Step
+			head={<RequestHead />}
+			actions={
+				<Actions narrow={narrow}>
+					<Button onClick={() => setConfirming(true)}>Take over</Button>
+					<Button variant="ghost" onClick={onNotNow}>
+						Not now
+					</Button>
+				</Actions>
+			}
+		>
+			<p className="text-pretty">Sign in on our computer, then hand it back.</p>
+		</Step>
+	);
 
 	const confirm = (inDrawer: boolean) => (
 		<Step
@@ -717,7 +560,7 @@ export function SignInRequest({
 					</CardPanel>
 				</Card>
 			</ConversationBubble>
-			{narrow && variant === "step" && (
+			{narrow && (
 				<Drawer open={confirming && !taken} onOpenChange={(open) => !open && setConfirming(false)}>
 					<DrawerContent>{confirm(true)}</DrawerContent>
 				</Drawer>
@@ -735,15 +578,6 @@ function RequestHead() {
 				Waiting for you
 			</span>
 		</div>
-	);
-}
-
-function Fact({ icon, children }: { icon: typeof UserGroupIcon; children: React.ReactNode }) {
-	return (
-		<li className="flex items-start gap-2.5">
-			<HugeiconsIcon icon={icon} className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-			<span className="text-pretty">{children}</span>
-		</li>
 	);
 }
 

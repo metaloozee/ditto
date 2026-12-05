@@ -569,7 +569,7 @@ function DesignSystem() {
 					</Link>
 					<Link
 						to="/design/computer"
-						search={{ __screen: "docked", __signin: "inline", __file: "row", at: "watching" }}
+						search={{ __file: "row", at: "watching" }}
 						className={buttonVariants({ variant: "outline", className: "self-start" })}
 					>
 						Shared computer controls prototype

@@ -6,18 +6,14 @@ import {
 	type Control,
 	Deliverable,
 	type DeliverableVariant,
-	DockedScreen,
 	HOST,
-	OverlayScreen,
+	ComputerScreen,
 	ownerHas,
 	type RequestStatus,
 	type ScreenActions,
 	ScreenBadge,
 	type ScreenModel,
 	SignInRequest,
-	type SignInVariant,
-	StageLayer,
-	StageScreen,
 } from "#/components/take-over.tsx";
 import {
 	Conversation,
@@ -31,24 +27,6 @@ import type { Workspace } from "#/lib/workspace.ts";
 
 const GROUPS = [
 	{
-		param: "__screen",
-		heading: "Screen controls",
-		items: [
-			["docked", "Docked"],
-			["overlay", "On screen"],
-			["stage", "Stage"],
-		],
-	},
-	{
-		param: "__signin",
-		heading: "Sign-in request",
-		items: [
-			["inline", "Inline"],
-			["step", "Confirm step"],
-			["facts", "Checklist"],
-		],
-	},
-	{
 		param: "__file",
 		heading: "Deliverable",
 		items: [
@@ -59,15 +37,10 @@ const GROUPS = [
 	},
 ] as const;
 
-type ScreenVariant = (typeof GROUPS)[0]["items"][number][0];
-type Param = (typeof GROUPS)[number]["param"];
-
 const STARTS = ["watching", "asking", "control", "held", "elsewhere", "lost", "published"] as const;
 type Start = (typeof STARTS)[number];
 
 interface Search {
-	__screen: ScreenVariant;
-	__signin: SignInVariant;
 	__file: DeliverableVariant;
 	at: Start;
 }
@@ -79,9 +52,7 @@ function pick<T extends string>(options: readonly (readonly [T, string])[], valu
 export const Route = createFileRoute("/design_/computer")({
 	head: () => ({ meta: [{ title: "Shared computer controls prototype · Ditto" }] }),
 	validateSearch: (search): Search => ({
-		__screen: pick(GROUPS[0].items, search.__screen),
-		__signin: pick(GROUPS[1].items, search.__signin),
-		__file: pick(GROUPS[2].items, search.__file),
+		__file: pick(GROUPS[0].items, search.__file),
 		at: STARTS.find((start) => start === search.at) ?? "watching",
 	}),
 	component: ComputerDesigns,
@@ -140,7 +111,7 @@ function ComputerDesigns() {
 	const search = Route.useSearch();
 	const [scene, setScene] = React.useState(() => startAt(search.at));
 	const [panelOpen, setPanelOpen] = React.useState(true);
-	// Docked, the panel starts open beside the chat; on a phone it waits for Take over.
+	// Wide, the panel starts open beside the chat; on a phone it waits for Take over.
 	React.useEffect(() => {
 		if (!matchMedia(DOCKED).matches) setPanelOpen(false);
 	}, []);
@@ -181,8 +152,7 @@ function ComputerDesigns() {
 
 	const actions: ScreenActions = {
 		onTakeOver: () => {
-			// The stage opens over everything, so only the panel variants need the panel.
-			if (search.__screen !== "stage") setPanelOpen(true);
+			setPanelOpen(true);
 			set({ control: "waiting" });
 		},
 		onCancel: () =>
@@ -231,17 +201,16 @@ function ComputerDesigns() {
 		{ label: "Start over", when: true, run: () => setScene(startAt("watching")) },
 	];
 
-	const ScreenVariantView =
-		search.__screen === "docked"
-			? DockedScreen
-			: search.__screen === "overlay"
-				? OverlayScreen
-				: StageScreen;
-
 	return (
 		<>
-			<VariantPicker search={search} events={events} />
-			{search.__screen === "stage" && <StageLayer screen={screen} {...actions} />}
+			<VariantPicker
+				search={search}
+				events={events}
+				// A deliverable only shows once the file is published, so choosing one jumps there.
+				onChoose={() => {
+					if (!scene.published) setScene(startAt("published"));
+				}}
+			/>
 			<WorkspaceView
 				account={previewAccount}
 				workspace={{ ...workspace, computer: screen.control === "off" ? "stopped" : "running" }}
@@ -251,7 +220,7 @@ function ComputerDesigns() {
 				onSignOut={noop}
 				composer="ready"
 				computerStatus={<ScreenBadge screen={screen} />}
-				screen={<ScreenVariantView screen={screen} {...actions} />}
+				screen={<ComputerScreen screen={screen} {...actions} />}
 				messages={
 					<MessageScrollerItem messageId="take-over">
 						<Conversation>
@@ -270,8 +239,6 @@ function ComputerDesigns() {
 							</ConversationBubble>
 							{request !== "none" && (
 								<SignInRequest
-									key={search.__signin}
-									variant={search.__signin}
 									status={request}
 									screen={screen}
 									actions={actions}
@@ -322,22 +289,27 @@ function ComputerDesigns() {
 }
 
 /**
- * The prototype's own controls, deliberately outside the design system: one list per piece, each
- * group with its own search param so the pieces are chosen independently, then the scenario.
+ * The prototype's own controls, deliberately outside the design system: the deliverable variants,
+ * then the scenario. Choosing a variant jumps to the published file, where it shows.
  * Arrow keys step through every variant; H hides it all.
  */
 function VariantPicker({
 	search,
 	events,
+	onChoose,
 }: {
 	search: Search;
 	events: { label: string; when: boolean; run: () => void }[];
+	/** Called after a variant is chosen, so the page can show it. */
+	onChoose: () => void;
 }) {
 	const navigate = useNavigate({ from: "/design/computer" });
 	const [hidden, setHidden] = React.useState(false);
 	const [open, setOpen] = React.useState(false);
-	const choose = (param: Param, id: string) =>
-		void navigate({ search: (prev) => ({ ...prev, [param]: id }), replace: true });
+	const choose = (id: DeliverableVariant) => {
+		void navigate({ search: (prev) => ({ ...prev, __file: id }), replace: true });
+		onChoose();
+	};
 
 	const flat = GROUPS.flatMap((group) => group.items.map(([id]) => [group.param, id] as const));
 	const cursor = React.useRef(0);
@@ -361,7 +333,7 @@ function VariantPicker({
 			event.preventDefault();
 			cursor.current = (cursor.current + step + flat.length) % flat.length;
 			const [param, id] = flat[cursor.current] ?? flat[0];
-			choose(param, id);
+			choose(id);
 			document
 				.querySelector(`.variant-picker [data-variant="${param}:${id}"]`)
 				?.scrollIntoView({ block: "nearest" });
@@ -402,7 +374,7 @@ function VariantPicker({
 								aria-pressed={search[group.param] === id}
 								onClick={() => {
 									cursor.current = flat.findIndex(([p, v]) => p === group.param && v === id);
-									choose(group.param, id);
+									choose(id);
 								}}
 							>
 								{label}
