@@ -81,7 +81,9 @@ describe("site sets", () => {
 		]);
 		expect(sets.every(({ chosen }) => !chosen)).toBe(true);
 		const google = sets.find(({ name }) => name === "Google Workspace");
-		expect(hostsOf(google)).toContain("accounts.google.com");
+		expect(hostsOf(google)).toEqual(
+			expect.arrayContaining(["accounts.google.com", "accounts.google.co.in", "gds.google.com"]),
+		);
 		for (const { hosts } of sets) {
 			for (const { reason } of hosts) expect(reason).not.toBe("");
 		}

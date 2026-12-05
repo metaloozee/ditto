@@ -4,17 +4,19 @@ A site set is a named group of approved sites the owner can allow together from 
 
 ## Status
 
-| Set              | Status                              | Last checked                                    |
-| ---------------- | ----------------------------------- | ----------------------------------------------- |
-| Reading & news   | Unverified against the real service | 2026-12-01, signed out, local headless Chromium |
-| Google Workspace | Unverified against the real service | 2026-12-01, signed out, local headless Chromium |
-| Developer docs   | Unverified against the real service | 2026-12-01, signed out, local headless Chromium |
+| Set              | Status                  | Last checked                            |
+| ---------------- | ----------------------- | --------------------------------------- |
+| Reading & news   | Signed-out check only   | 2026-12-05, Cloudflare Containers trial |
+| Google Workspace | Partial signed-in check | 2026-12-05, Cloudflare Containers trial |
+| Developer docs   | Signed-out check only   | 2026-12-05, Cloudflare Containers trial |
+
+The [deployed trial entries](decision-record.md#site-sets-on-the-shared-computer-50) record the tested flows, both Google sign-in redirects, and the live policy change.
 
 A set becomes verified when the [signed-in check](#checking-a-set-signed-in) passes for it and its entry is on #50. Until then, treat its hosts as a best reading of what the services need.
 
 ## Where the sets live
 
-- `apps/web/src/lib/site-sets.ts` defines each set once: its ID, name and exact hosts, each host with the reason it is there. A reason ending "(expected)" marks a host nobody has seen in use yet.
+- `apps/web/src/lib/site-sets.ts` defines each set once: its ID, name and exact hosts, each host with the reason it is there. A reason ending "(expected)" marks a host whose stated use still needs verification.
 - `GET /api/workspaces/<id>/site-sets` serves the sets to the workspace's owner, with each host's reason and whether the workspace chose the set. `PUT` and `DELETE /api/workspaces/<id>/site-sets/<set>` choose a set and remove it.
 - The Workspace object stores only the IDs of the chosen sets. The computer enforces the approved sites plus the chosen sets' hosts, as the Worker defines them at the computer's start. Set hosts don't count toward the 200-host cap on approved sites.
 - Changing a set's hosts is an edit to that file and a Worker deploy. The container image never holds a set, so it needs no rebuild.
@@ -44,7 +46,7 @@ Pages: the Hacker News front page, an item and its sign-in; Reddit and old Reddi
 
 Pages: Google sign-in, and Gmail, Calendar, Docs, Drive and Google Account signed out. Signed out, Gmail and Docs redirect to sign-in, which loaded with the set's hosts. Calendar and Drive redirect to product pages on `workspace.google.com`, which is left out: a signed-in owner never sees them.
 
-Hosts marked "(expected)" are there for signed-in use nobody has measured: the app launcher and account menu (`ogs.google.com`, which the #29 login saw refused without breaking sign-in), Gmail attachments, Drive downloads, and the API Drive, Docs and Calendar call.
+The deployed trial added `gds.google.com` for the sign-in continuation and `accounts.google.co.in` for regional session setup. Other account regions may use different exact hosts.
 
 ### Developer docs
 

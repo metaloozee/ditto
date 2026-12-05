@@ -1484,6 +1484,58 @@ During the 06:04 UTC take-over the owner saw no sign-in page: the view showed th
 - **Command:** `pnpm feasibility:containers destroy`, `alchemy destroy --stage containers-trial` exited 0
 - **Removed:** Worker `ditto-containers-trial-workspaces`, its `Workspace` Durable Object namespace with the stored cookies, the container application and its image, and the secrets, and the local run, cookie and session keys
 
+### Site sets on the shared computer (#50)
+
+#### 2026-12-05 · Google Workspace sign-in and apps · blocked
+
+- **Route:** owner take-over and post-sign-in browser checks on `containers-trial`, with only the Google Workspace set.
+- **Date:** 2026-12-05.
+- **Network origin:** Cloudflare container.
+- **Expected:** a fresh sign-in lands on a Google page and the signed-in apps work with only the set.
+- **Observed:** the original 18-host policy passed direct DNS and TCP isolation checks. Google redirected to `gds.google.com`, which the filter denied. Gmail opened the signed-in inbox on direct navigation. Calendar rendered its week, Docs and Drive rendered their home pages, and the Docs editor opened a blank document and showed its Insert image menu. Gmail attachment download, opening a Calendar event, inserting an image, and Drive preview and download remain unverified. The filter logged permits for `ogs.google.com` and `clients6.google.com`, but the trial did not establish which actions needed them.
+- **Retries:** a new container with `gds.google.com` added allowed the same host probe that the original policy denied. On a second owner sign-in, Google reached `accounts.google.co.in` and the filter denied its regional session setup. The catalog now includes both hosts.
+- **Fallback:** repeat the owner sign-in and remaining service actions with the final 20-host set. Check the denied Calendar and Drive API subdomains against those actions before adding them.
+
+#### 2026-12-05 · Reading & news signed out · blocked
+
+- **Route:** front pages and a Wikipedia article in a fresh browser with only the 45 Reading & news hosts.
+- **Date:** 2026-12-05.
+- **Network origin:** Cloudflare container.
+- **Expected:** public pages render and the owner can sign in where they have an account.
+- **Observed:** direct DNS and TCP probes failed. Hacker News, BBC News, the Guardian, the New York Times, the Financial Times, The Verge, TechCrunch, Wikipedia, and Substack rendered public content. The filter allowed `static01.nyt.com` while loading the New York Times. Reddit returned HTTP 200 without posts. Medium returned its landing page shell. Ars Technica returned HTTP 405 while the filter denied `static.captcha.awswaf.com`.
+- **Retries:** a second check confirmed public content at The Verge and Wikipedia. Reddit and Medium still returned incomplete pages.
+- **Fallback:** check sign-in with the owner and determine whether Ars Technica requires `static.captcha.awswaf.com` in the exact host list.
+
+#### 2026-12-05 · Developer docs signed out · blocked
+
+- **Route:** a fresh browser with only the 22 Developer docs hosts.
+- **Date:** 2026-12-05.
+- **Network origin:** Cloudflare container.
+- **Expected:** public docs render and the owner can sign in where they have an account.
+- **Observed:** direct DNS and TCP probes failed. A GitHub repository, issue, and raw file rendered along with MDN, Cloudflare Workers docs, Python and Node.js docs, an npm package, and a docs.rs crate. Stack Overflow returned HTTP 403. PyPI returned HTTP 200, but the check did not confirm that the project page rendered.
+- **Retries:** a second check confirmed the Node.js and docs.rs content.
+- **Fallback:** check sign-in with the owner and check the Stack Overflow and PyPI pages in that session.
+
+#### 2026-12-05 · Change a site set on the running computer · pass
+
+- **Route:** a temporary run-key-protected route on the disposable Worker applied the Google Workspace catalog to the running Developer docs computer through the filter's policy port.
+- **Date:** 2026-12-05.
+- **Network origin:** Cloudflare container.
+- **Expected:** exact approval changes on the running computer without rebuilding its image.
+- **Observed:** the filter reported exactly 20 Google Workspace hosts. The direct DNS and TCP probes still failed. The filter allowed `gds.google.com` and `accounts.google.co.in` and denied the previously allowed `github.com`.
+- **Retries:** _none_.
+- **Fallback:** none needed.
+
+#### 2026-12-05 · Site-set trial teardown · pass
+
+- **Route:** `pnpm feasibility:containers destroy`, then deletion of the two trial image tags from the Cloudflare registry.
+- **Date:** 2026-12-05, 17:20 UTC.
+- **Network origin:** Cloudflare account holding the disposable trial.
+- **Expected:** remove the Worker, the running computers and the trial image tags.
+- **Observed:** Alchemy deleted both resources. The Worker URL returned HTTP 404. Wrangler deleted both tags and listed no matching images.
+- **Retries:** _none_.
+- **Fallback:** none needed.
+
 ## Egress policy
 
 **Choice (2026-11-24): decided.** Default deny. Each workspace has an exact-hostname destination list (`destinations/<WORKSPACE_ID>.txt`), enforced by a TLS-intercepting mitmproxy 12.3.1 filter (`egress_filter.py`) that is Chrome's only route out. The runtime passes the workspace identity. The filter reads the list on every decision, refuses an unapproved CONNECT before any upstream connection, decides again for each request inside a tunnel and for each WebSocket upgrade, and logs `{workspace, host, decision, method, port}` for each CONNECT, plus `path`, `http_version` and `upstream_alpn` for each request inside a tunnel and `path` for each WebSocket. The path is logged without its query or fragment, which can carry login and OAuth callback codes, so neither reaches the container logs. The CA is generated per stage, its key never leaves the filter, and it is discarded on teardown. The local trial (#27) supports this shape, and #28 shows WebSocket and HTTP/2 survive it. On Cloudflare (#32, #37) the runtime passes the identity, the fence holds, and allow, deny, WebSocket and HTTP/2 behave as they did locally.

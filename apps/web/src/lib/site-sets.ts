@@ -47,7 +47,7 @@ export const SITE_SETS: readonly SiteSet[] = [
 			{ host: "static.guim.co.uk", reason: "Guardian icons and app files" },
 			{ host: "profile.theguardian.com", reason: "Guardian sign-in" },
 			{ host: "www.nytimes.com", reason: "New York Times pages" },
-			{ host: "static01.nyt.com", reason: "New York Times images and assets (expected)" },
+			{ host: "static01.nyt.com", reason: "New York Times images and assets" },
 			{ host: "myaccount.nytimes.com", reason: "New York Times sign-in" },
 			{
 				host: "ct.captcha-delivery.com",
@@ -91,6 +91,11 @@ export const SITE_SETS: readonly SiteSet[] = [
 		name: "Google Workspace",
 		hosts: [
 			{ host: "accounts.google.com", reason: "Google sign-in" },
+			{
+				host: "accounts.google.co.in",
+				reason: "Google sign-in sets the session on its India domain",
+			},
+			{ host: "gds.google.com", reason: "The landing page Google redirects to after sign-in" },
 			{ host: "accounts.youtube.com", reason: "Google sign-in sets the session there too" },
 			{ host: "myaccount.google.com", reason: "Google Account settings" },
 			{ host: "www.google.com", reason: "Google sign-in (needed in the #29 login)" },
