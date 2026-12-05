@@ -23,7 +23,7 @@ import { cn } from "cn";
 import { Ring } from "loading-dev";
 import * as React from "react";
 
-import { Actions, Morph, Step } from "#/components/site-request.tsx";
+import { Actions, Morph } from "#/components/site-request.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
@@ -82,29 +82,19 @@ export const ownerHas = (screen: ScreenModel) =>
 
 const running = (control: Control) => control !== "off";
 
-/** One sentence on who has the screen and what happens next, in every state. */
-function sentence(screen: ScreenModel): string {
+/** Why this page can't use the screen, in the states that block it; the action says what's next. */
+function blocked(screen: ScreenModel): string | undefined {
 	switch (screen.control) {
-		case "off":
-			return "It’s off. It starts when a bot needs it.";
-		case "watching":
-			return `${BOT} is ${screen.doing}. You’re watching; take over to use the screen.`;
-		case "asking":
-			return `${HOST} wants you to sign in. ${BOT} is waiting for you.`;
-		case "waiting":
-			return `Pausing ${BOT}’s work on this screen. You’ll have control in a moment.`;
-		case "control":
-			return `You have control. ${BOT} can’t see or use this screen until you hand it back.`;
 		case "held":
 			return screen.held === "disconnected"
-				? `This page lost its connection, so it can’t type here. The screen is still yours and ${BOT} is waiting.`
-				: `Our computer restarted and the page may have reloaded. The screen is still yours and ${BOT} is waiting.`;
+				? "This page lost its connection"
+				: "Our computer restarted";
 		case "elsewhere":
-			return "You’re in control on another device. Taking control here ends it there.";
+			return "In control on another device";
 		case "lost":
-			return "Our computer stopped unexpectedly. Starting it again; your task is saved.";
-		case "checking":
-			return `Handed back. ${BOT} is looking at the screen before it carries on.`;
+			return "Restarting our computer";
+		default:
+			return undefined;
 	}
 }
 
@@ -192,12 +182,10 @@ function Display({
 			>
 				{screen.control === "off" ? (
 					<div className="grid size-full place-items-center bg-[radial-gradient(circle,var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] text-muted-foreground">
-						<div className="flex flex-col items-center gap-2 px-6 text-center">
-							<span className="grid size-10 place-items-center rounded-full bg-card ring-1 ring-foreground/10">
-								<HugeiconsIcon icon={ComputerIcon} className="size-5" />
-							</span>
-							<p className="text-caption text-pretty">{sentence(screen)}</p>
-						</div>
+						{/* The badge above says it's stopped; the screen only shows it's dark. */}
+						<span className="grid size-10 place-items-center rounded-full bg-card ring-1 ring-foreground/10">
+							<HugeiconsIcon icon={ComputerIcon} className="size-5" />
+						</span>
 					</div>
 				) : (
 					<>
@@ -385,8 +373,7 @@ const pending = (control: Control) =>
  * bottom while the screen works, and a card in the centre when this page can't use it.
  */
 export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } & ScreenActions) {
-	const blocking =
-		screen.control === "held" || screen.control === "elsewhere" || screen.control === "lost";
+	const blocking = blocked(screen);
 	const overlay =
 		screen.control === "off" ? null : blocking ? (
 			<div className="absolute inset-0 grid place-items-center p-3">
@@ -395,7 +382,7 @@ export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } &
 					role="status"
 					className="flex max-w-64 flex-col items-center gap-3 rounded-[1.375rem] bg-popover/95 p-3 text-center shadow-md ring-1 ring-foreground/10"
 				>
-					<p className="px-1 pt-1 text-caption text-pretty">{sentence(screen)}</p>
+					<p className="px-1 pt-1 text-caption font-medium text-pretty">{blocking}</p>
 					<ScreenAction screen={screen} actions={actions} />
 				</div>
 			</div>
@@ -413,10 +400,7 @@ export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } &
 							className="size-3.5 shrink-0 text-muted-foreground"
 						/>
 					)}
-					<span className="truncate" title={sentence(screen)}>
-						{BAR[screen.control]}
-					</span>
-					<span className="sr-only">{sentence(screen)}</span>
+					<span className="truncate">{BAR[screen.control]}</span>
 				</span>
 				<ScreenAction screen={screen} actions={actions} />
 			</div>
@@ -429,7 +413,7 @@ export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } &
 	);
 }
 
-/** The bar's short labels; the full sentence goes to screen readers and the tooltip. */
+/** What the bar says in the states that don't block the screen. */
 const BAR: Record<Control, string> = {
 	off: "",
 	watching: "Watching only",
@@ -449,8 +433,13 @@ const BAR: Record<Control, string> = {
 /** Where the request stands: asked, answered with Not now, or finished with a hand-back. */
 export type RequestStatus = "pending" | "declined" | "done";
 
-const AUTHORITY = `Logins you make on our computer are shared. Any bot that can use its terminal can act on ${HOST} as you, until you sign out there.`;
+const AUTHORITY = `Any bot that can use the terminal can act on ${HOST} as you, until you sign out there.`;
 
+/**
+ * The bot asking the owner to sign in, as one message: what it needs, then the answer under it.
+ * Take over first shows who shares the login, in the bubble on a wide screen and in the bottom
+ * drawer on a phone.
+ */
 export function SignInRequest({
 	status,
 	screen,
@@ -467,6 +456,7 @@ export function SignInRequest({
 	const narrow = useIsMobile();
 	const [confirming, setConfirming] = React.useState(false);
 	const taken = status === "pending" && screen.control !== "asking";
+	const asking = status === "pending" && !taken;
 	const id =
 		status !== "pending" ? status : taken ? screen.control : confirming ? "confirm" : "ask";
 	const takeOver = () => {
@@ -474,90 +464,60 @@ export function SignInRequest({
 		actions.onTakeOver();
 	};
 
-	// Take over first asks for confirmation, so the owner reads who shares the login before
-	// signing in: inside the card on a wide screen, in the bottom drawer on a phone.
-	const ask = (
-		<Step
-			head={<RequestHead />}
-			actions={
-				<Actions narrow={narrow}>
-					<Button onClick={() => setConfirming(true)}>Take over</Button>
-					<Button variant="ghost" onClick={onNotNow}>
-						Not now
-					</Button>
-				</Actions>
-			}
-		>
-			<p className="text-pretty">Sign in on our computer, then hand it back.</p>
-		</Step>
-	);
-
 	const confirm = (inDrawer: boolean) => (
-		<Step
-			inDrawer={inDrawer}
-			head={
-				inDrawer ? (
-					<DrawerTitle className="text-heading">Before you sign in</DrawerTitle>
-				) : (
-					<p className="text-[0.875rem] font-semibold">Before you sign in</p>
-				)
-			}
-			actions={
-				<Actions narrow={narrow}>
-					<Button onClick={takeOver}>Take over</Button>
-					<Button variant="ghost" onClick={() => setConfirming(false)}>
-						Back
-					</Button>
-				</Actions>
-			}
-		>
+		<div className="flex flex-col gap-3">
+			{inDrawer ? (
+				<DrawerTitle className="text-heading">Logins here are shared</DrawerTitle>
+			) : (
+				<p className="font-semibold">Logins here are shared</p>
+			)}
 			<p className="text-pretty">{AUTHORITY}</p>
-			<p className="text-caption text-pretty text-muted-foreground">
-				While you have control, no bot can see or use the screen.
-			</p>
-		</Step>
+			<Actions narrow={narrow}>
+				<Button onClick={takeOver}>Take over</Button>
+				<Button variant="ghost" onClick={() => setConfirming(false)}>
+					Back
+				</Button>
+			</Actions>
+		</div>
 	);
 
 	return (
 		<>
-			<ConversationBubble>
-				<ConversationContent>
-					<span className="font-mono text-[0.75rem]">{HOST}</span> wants me to sign in again. Take
-					over to sign in, then hand it back and I’ll carry on from that page.
-				</ConversationContent>
-			</ConversationBubble>
-			{/* The request is the next message from the bot, so it wears the same bubble. */}
-			<ConversationBubble className="w-full max-w-md">
+			<ConversationBubble className="max-w-md">
 				<ConversationContent
 					role="region"
 					aria-label={`Sign-in request for ${HOST}`}
-					className="w-full p-0"
+					className="p-0"
 				>
+					{/* Only the question needs the reason; once answered, the outcome stands alone. */}
+					{asking && (
+						<p className="px-4 pt-2.5">
+							<span className="font-mono text-[0.75rem]">{HOST}</span> wants me to sign in again.
+						</p>
+					)}
 					<Morph id={id}>
-						{status === "declined" ? (
-							<Settled
-								tone="muted"
-								title="Not signed in"
-								detail={`Not now · ${BOT} stopped this task`}
-								action={
+						<div className={cn("px-4", asking ? "pt-3 pb-3" : "py-2")}>
+							{status === "declined" ? (
+								<Outcome tone="muted" title="Not signed in">
 									<Button variant="outline" size="sm" onClick={onAskAgain}>
 										Sign in
 									</Button>
-								}
-							/>
-						) : status === "done" ? (
-							<Settled
-								tone="success"
-								title="Handed back"
-								detail={`${BOT} is carrying on from the page you left`}
-							/>
-						) : taken ? (
-							<Taken screen={screen} actions={actions} />
-						) : confirming && !narrow ? (
-							confirm(false)
-						) : (
-							ask
-						)}
+								</Outcome>
+							) : status === "done" ? (
+								<Outcome tone="success" title="Handed back" />
+							) : taken ? (
+								<Taken screen={screen} actions={actions} />
+							) : confirming && !narrow ? (
+								confirm(false)
+							) : (
+								<Actions narrow={narrow}>
+									<Button onClick={() => setConfirming(true)}>Take over</Button>
+									<Button variant="ghost" onClick={onNotNow}>
+										Not now
+									</Button>
+								</Actions>
+							)}
+						</div>
 					</Morph>
 				</ConversationContent>
 			</ConversationBubble>
@@ -570,115 +530,76 @@ export function SignInRequest({
 	);
 }
 
-function RequestHead() {
-	return (
-		<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-			<span className="min-w-0 font-mono text-[0.8125rem] break-all">{HOST}</span>
-			<span className="flex items-center gap-1.5 text-caption text-muted-foreground">
-				<span aria-hidden className="size-1.5 rounded-full bg-signal" />
-				Waiting for you
-			</span>
-		</div>
-	);
-}
-
-/** The card while the owner holds the screen: the same state as the panel, from the chat. */
+/** The answer while the owner holds the screen: the same state as the panel, from the chat. */
 function Taken({ screen, actions }: { screen: ScreenModel; actions: ScreenActions }) {
-	const { control } = screen;
-	if (control === "checking") {
-		return <Settled tone="success" title="Handed back" detail={`${BOT} is checking the screen`} />;
-	}
-	const title =
-		control === "control"
-			? "You have control"
-			: control === "waiting"
-				? "Getting control"
-				: control === "lost"
-					? "Our computer is restarting"
-					: control === "elsewhere"
-						? "In control on another device"
-						: "Control on hold";
-	const detail =
-		control === "control"
-			? "Sign in on the screen, then hand it back"
-			: control === "waiting"
-				? `${BOT} is pausing its work on the screen`
-				: control === "lost"
-					? `Your task is saved; ${BOT} is still waiting`
-					: control === "elsewhere"
-						? "Take control here to finish on this device"
-						: screen.held === "disconnected"
-							? `This page lost its connection; ${BOT} is waiting`
-							: `Our computer restarted; ${BOT} is waiting`;
-	return (
-		<Settled
-			tone={control === "control" ? "control" : pending(control) ? "pending" : "muted"}
-			title={title}
-			detail={detail}
-			action={
-				control === "control" ? (
-					<Button variant="outline" size="sm" onClick={actions.onHandBack}>
-						Hand back
-					</Button>
-				) : control === "waiting" ? (
+	switch (screen.control) {
+		case "checking":
+			return <Outcome tone="pending" title="Handed back" />;
+		case "waiting":
+			return (
+				<Outcome tone="pending" title="Getting control">
 					<Button variant="ghost" size="sm" onClick={actions.onCancel}>
 						Cancel
 					</Button>
-				) : control === "held" || control === "elsewhere" ? (
+				</Outcome>
+			);
+		case "control":
+			return (
+				<Outcome tone="control" title="You have control">
+					<Button variant="outline" size="sm" onClick={actions.onHandBack}>
+						Hand back
+					</Button>
+				</Outcome>
+			);
+		case "held":
+		case "elsewhere":
+			return (
+				<Outcome tone="muted" title={blocked(screen) ?? ""}>
 					<Button variant="outline" size="sm" onClick={actions.onReclaim}>
 						Take control here
 					</Button>
-				) : undefined
-			}
-		/>
-	);
+				</Outcome>
+			);
+		default:
+			return <Outcome tone="pending" title={blocked(screen) ?? ""} />;
+	}
 }
 
-function Settled({
+/** One line: a mark, what happened, and at most one action. */
+function Outcome({
 	tone,
 	title,
-	detail,
-	action,
+	children,
 }: {
 	tone: "success" | "muted" | "control" | "pending";
 	title: string;
-	detail: string;
-	action?: React.ReactNode;
+	children?: React.ReactNode;
 }) {
 	return (
-		<Step
-			head={
-				<div className="flex items-start gap-3">
-					<span
-						aria-hidden
-						className={cn(
-							"grid size-8 shrink-0 place-items-center rounded-full",
-							tone === "success" && "bg-success/15 text-success",
-							tone === "muted" && "bg-muted text-muted-foreground",
-							tone === "pending" && "bg-muted text-muted-foreground",
-							tone === "control" && "bg-primary text-primary-foreground",
-						)}
-					>
-						{tone === "pending" ? (
-							<Ring size={14} color="currentColor" />
-						) : (
-							<HugeiconsIcon
-								icon={
-									tone === "success" ? Tick02Icon : tone === "control" ? KeyboardIcon : Alert02Icon
-								}
-								className="size-4"
-							/>
-						)}
-					</span>
-					<div className="flex min-w-0 flex-1 flex-col gap-0.5" role="status">
-						<p className="font-medium text-balance">{title}</p>
-						<p className="text-caption text-pretty text-muted-foreground">{detail}</p>
-					</div>
-					{action}
-				</div>
-			}
-			actions={null}
-		/>
+		<div className="flex min-h-7 items-center gap-2.5">
+			<span
+				aria-hidden
+				className={cn(
+					"grid size-6 shrink-0 place-items-center rounded-full",
+					tone === "success" && "bg-success/15 text-success",
+					(tone === "muted" || tone === "pending") && "bg-muted text-muted-foreground",
+					tone === "control" && "bg-primary text-primary-foreground",
+				)}
+			>
+				{tone === "pending" ? (
+					<Ring size={12} color="currentColor" />
+				) : (
+					<HugeiconsIcon
+						icon={tone === "success" ? Tick02Icon : tone === "control" ? KeyboardIcon : Alert02Icon}
+						className="size-3.5"
+					/>
+				)}
+			</span>
+			<p role="status" className="min-w-0 flex-1 font-medium text-balance">
+				{title}
+			</p>
+			{children}
+		</div>
 	);
 }
 
@@ -688,23 +609,13 @@ function Settled({
 
 export interface PublishedFile {
 	name: string;
-	kind: string;
-	size: string;
 }
 
 /**
- * A file the bot published, as its next message: a bubble with the first page on top, the file
- * under it, and where it's kept, so the owner knows it opens while the computer is off.
+ * A file the bot published, as its next message: the first page on top, then the file's name
+ * and the ways to open it.
  */
-export function Deliverable({
-	file,
-	computerOff,
-	onOpen,
-}: {
-	file: PublishedFile;
-	computerOff: boolean;
-	onOpen: () => void;
-}) {
+export function Deliverable({ file, onOpen }: { file: PublishedFile; onOpen: () => void }) {
 	return (
 		<ConversationBubble className="w-full max-w-md">
 			<ConversationContent
@@ -732,15 +643,10 @@ export function Deliverable({
 						))}
 					</span>
 				</button>
-				<div className="flex items-center gap-3 px-4 pt-3">
-					<div className="grid min-w-0 flex-1">
-						<span className="truncate font-medium" title={file.name}>
-							{file.name}
-						</span>
-						<span className="text-caption text-muted-foreground tabular-nums">
-							{file.kind} · {file.size}
-						</span>
-					</div>
+				<div className="flex items-center gap-3 py-2 ps-4 pe-2">
+					<span className="min-w-0 flex-1 truncate font-medium" title={file.name}>
+						{file.name}
+					</span>
 					<Button variant="outline" size="sm" onClick={onOpen}>
 						Open
 					</Button>
@@ -749,16 +655,10 @@ export function Deliverable({
 						size="icon-sm"
 						aria-label={`Download ${file.name}`}
 						onClick={onOpen}
-						className="-me-1.5"
 					>
 						<HugeiconsIcon icon={Download04Icon} />
 					</Button>
 				</div>
-				<p className="px-4 pt-1 pb-3 text-caption text-pretty text-muted-foreground">
-					{computerOff
-						? "Saved outside our computer · opens while it’s off"
-						: "Saved outside our computer · opens even when it’s off"}
-				</p>
 			</ConversationContent>
 		</ConversationBubble>
 	);

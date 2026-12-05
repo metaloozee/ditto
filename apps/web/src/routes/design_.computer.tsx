@@ -42,7 +42,7 @@ const workspace: Workspace = {
 };
 const noop = () => {};
 
-const FILE = { name: "Acme Q3 open deals.pdf", kind: "PDF", size: "248 KB" };
+const FILE = { name: "Acme Q3 open deals.pdf" };
 
 interface Scene {
 	screen: ScreenModel;
@@ -244,7 +244,6 @@ function ComputerDesigns() {
 									</ConversationBubble>
 									<Deliverable
 										file={FILE}
-										computerOff={screen.control === "off"}
 										onOpen={() => toast({ message: `Opening ${FILE.name}` })}
 									/>
 								</>
