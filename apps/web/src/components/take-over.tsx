@@ -13,9 +13,10 @@ import {
 	Folder01Icon,
 	GitCompareIcon,
 	KeyboardIcon,
+	Login03Icon,
 	SmartPhone01Icon,
 	Tick02Icon,
-	ViewOffSlashIcon,
+	ViewIcon,
 	WifiDisconnected01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -57,8 +58,6 @@ export interface ScreenModel {
 	control: Control;
 	held: HeldBecause;
 	page: Page;
-	/** What the bot is doing, while it works. */
-	doing: string;
 	/** The owner holds control through a restart, so the stage stays open. */
 	ownerHolds: boolean;
 }
@@ -176,9 +175,7 @@ function Display({
 		>
 			<div
 				ref={frame}
-				className={cn(
-					"relative aspect-video overflow-hidden bg-sidebar [box-shadow:var(--screen-inset)] rounded-xl",
-				)}
+				className="relative aspect-video overflow-hidden rounded-xl bg-sidebar [box-shadow:var(--screen-inset)]"
 			>
 				{screen.control === "off" ? (
 					<div className="grid size-full place-items-center bg-[radial-gradient(circle,var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] text-muted-foreground">
@@ -332,8 +329,8 @@ function Tiles() {
 function ScreenAction({ screen, actions }: { screen: ScreenModel; actions: ScreenActions }) {
 	const pill = { size: "sm", className: "rounded-full" } as const;
 	switch (screen.control) {
+		// Asked, the chat holds Take over, so the owner reads who shares the login before signing in.
 		case "watching":
-		case "asking":
 			return (
 				<Button variant="secondary" {...pill} onClick={actions.onTakeOver}>
 					Take over
@@ -396,7 +393,13 @@ export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } &
 						<Ring size={12} color="currentColor" />
 					) : (
 						<HugeiconsIcon
-							icon={screen.control === "control" ? KeyboardIcon : ViewOffSlashIcon}
+							icon={
+								screen.control === "control"
+									? KeyboardIcon
+									: screen.control === "asking"
+										? Login03Icon
+										: ViewIcon
+							}
 							className="size-3.5 shrink-0 text-muted-foreground"
 						/>
 					)}
@@ -417,7 +420,7 @@ export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } &
 const BAR: Record<Control, string> = {
 	off: "",
 	watching: "Watching only",
-	asking: "Waiting for you",
+	asking: "Sign-in needed",
 	waiting: "Getting control…",
 	control: "You have control",
 	held: "",

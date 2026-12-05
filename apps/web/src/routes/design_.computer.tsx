@@ -54,7 +54,6 @@ const WATCHING: ScreenModel = {
 	control: "watching",
 	held: "disconnected",
 	page: "work",
-	doing: "reading the Q3 pipeline",
 	ownerHolds: false,
 };
 
@@ -107,6 +106,10 @@ function ComputerDesigns() {
 					return { ...scene, screen: { ...scene.screen, control: "control", ownerHolds: true } };
 				}
 				if (control === "checking") {
+					// Handed back still on the sign-in page: the owner didn't sign in, so the bot asks again.
+					if (scene.request === "pending" && scene.screen.page === "login") {
+						return { ...scene, screen: { ...scene.screen, control: "asking" } };
+					}
 					return {
 						...scene,
 						request: scene.request === "pending" ? "done" : scene.request,
@@ -216,7 +219,7 @@ function ComputerDesigns() {
 										setScene((scene) => ({
 											...scene,
 											request: "declined",
-											screen: { ...scene.screen, control: "watching", doing: "idle" },
+											screen: { ...scene.screen, control: "watching" },
 										}))
 									}
 									onAskAgain={() =>
