@@ -1,13 +1,12 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import * as React from "react";
 
 import { previewAccount } from "#/components/account.tsx";
 import {
+	ComputerScreen,
 	type Control,
 	Deliverable,
-	type DeliverableVariant,
 	HOST,
-	ComputerScreen,
 	ownerHas,
 	type RequestStatus,
 	type ScreenActions,
@@ -25,34 +24,12 @@ import { toast } from "#/components/ui/toast.tsx";
 import { DOCKED, WorkspaceView } from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
 
-const GROUPS = [
-	{
-		param: "__file",
-		heading: "Deliverable",
-		items: [
-			["row", "File row"],
-			["bubble", "In the bubble"],
-			["preview", "Preview"],
-		],
-	},
-] as const;
-
 const STARTS = ["watching", "asking", "control", "held", "elsewhere", "lost", "published"] as const;
 type Start = (typeof STARTS)[number];
 
-interface Search {
-	__file: DeliverableVariant;
-	at: Start;
-}
-
-function pick<T extends string>(options: readonly (readonly [T, string])[], value: unknown): T {
-	return (options.find(([id]) => id === value) ?? options[0])[0];
-}
-
 export const Route = createFileRoute("/design_/computer")({
 	head: () => ({ meta: [{ title: "Shared computer controls prototype · Ditto" }] }),
-	validateSearch: (search): Search => ({
-		__file: pick(GROUPS[0].items, search.__file),
+	validateSearch: (search): { at: Start } => ({
 		at: STARTS.find((start) => start === search.at) ?? "watching",
 	}),
 	component: ComputerDesigns,
@@ -203,14 +180,7 @@ function ComputerDesigns() {
 
 	return (
 		<>
-			<VariantPicker
-				search={search}
-				events={events}
-				// A deliverable only shows once the file is published, so choosing one jumps there.
-				onChoose={() => {
-					if (!scene.published) setScene(startAt("published"));
-				}}
-			/>
+			<ScenarioPanel events={events} />
 			<WorkspaceView
 				account={previewAccount}
 				workspace={{ ...workspace, computer: screen.control === "off" ? "stopped" : "running" }}
@@ -273,7 +243,6 @@ function ComputerDesigns() {
 										</ConversationContent>
 									</ConversationBubble>
 									<Deliverable
-										variant={search.__file}
 										file={FILE}
 										computerOff={screen.control === "off"}
 										onOpen={() => toast({ message: `Opening ${FILE.name}` })}
@@ -289,30 +258,16 @@ function ComputerDesigns() {
 }
 
 /**
- * The prototype's own controls, deliberately outside the design system: the deliverable variants,
- * then the scenario. Choosing a variant jumps to the published file, where it shows.
- * Arrow keys step through every variant; H hides it all.
+ * The prototype's own controls, deliberately outside the design system: the events a page can't
+ * cause itself, such as a dropped connection. H hides it.
  */
-function VariantPicker({
-	search,
+function ScenarioPanel({
 	events,
-	onChoose,
 }: {
-	search: Search;
 	events: { label: string; when: boolean; run: () => void }[];
-	/** Called after a variant is chosen, so the page can show it. */
-	onChoose: () => void;
 }) {
-	const navigate = useNavigate({ from: "/design/computer" });
 	const [hidden, setHidden] = React.useState(false);
 	const [open, setOpen] = React.useState(false);
-	const choose = (id: DeliverableVariant) => {
-		void navigate({ search: (prev) => ({ ...prev, __file: id }), replace: true });
-		onChoose();
-	};
-
-	const flat = GROUPS.flatMap((group) => group.items.map(([id]) => [group.param, id] as const));
-	const cursor = React.useRef(0);
 
 	React.useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
@@ -324,23 +279,11 @@ function VariantPicker({
 			) {
 				return;
 			}
-			if (event.key === "h" || event.key === "H") {
-				setHidden((hidden) => !hidden);
-				return;
-			}
-			const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
-			if (!step) return;
-			event.preventDefault();
-			cursor.current = (cursor.current + step + flat.length) % flat.length;
-			const [param, id] = flat[cursor.current] ?? flat[0];
-			choose(id);
-			document
-				.querySelector(`.variant-picker [data-variant="${param}:${id}"]`)
-				?.scrollIntoView({ block: "nearest" });
+			if (event.key === "h" || event.key === "H") setHidden((hidden) => !hidden);
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	});
+	}, []);
 
 	return (
 		<div className="variant-harness" hidden={hidden}>
@@ -349,41 +292,14 @@ function VariantPicker({
 				type="button"
 				className="variant-toggle"
 				aria-expanded={open}
-				aria-controls="variant-picker"
+				aria-controls="scenario-panel"
 				onClick={() => setOpen((open) => !open)}
 			>
-				Prototype
+				Scenario
 			</button>
-			<nav id="variant-picker" className="variant-picker" data-open={open} aria-label="Variants">
-				{GROUPS.map((group) => (
-					<div
-						key={group.param}
-						className="variant-picker-group"
-						role="group"
-						aria-labelledby={`variants-${group.param}`}
-					>
-						<span className="variant-picker-heading" id={`variants-${group.param}`}>
-							<Arrow />
-							{group.heading}
-						</span>
-						{group.items.map(([id, label]) => (
-							<button
-								key={id}
-								type="button"
-								data-variant={`${group.param}:${id}`}
-								aria-pressed={search[group.param] === id}
-								onClick={() => {
-									cursor.current = flat.findIndex(([p, v]) => p === group.param && v === id);
-									choose(id);
-								}}
-							>
-								{label}
-							</button>
-						))}
-					</div>
-				))}
-				<div className="variant-picker-group" role="group" aria-labelledby="variants-scenario">
-					<span className="variant-picker-heading" id="variants-scenario">
+			<nav id="scenario-panel" className="variant-picker" data-open={open} aria-label="Scenario">
+				<div className="variant-picker-group" role="group" aria-labelledby="scenario-heading">
+					<span className="variant-picker-heading" id="scenario-heading">
 						<Arrow />
 						Scenario
 					</span>

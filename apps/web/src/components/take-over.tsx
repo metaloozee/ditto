@@ -1,7 +1,7 @@
 /**
  * Prototype for #84: how the owner watches a bot's screen, takes it over, and hands it back, plus
- * the sign-in request and the published deliverable in the conversation. Each piece has variants
- * behind the picker on /design/computer; the chosen ones are promoted and the rest deleted.
+ * the sign-in request and the published deliverable in the conversation. /design/computer drives
+ * them through a scripted scenario.
  */
 import {
 	Alert02Icon,
@@ -13,7 +13,6 @@ import {
 	Folder01Icon,
 	GitCompareIcon,
 	KeyboardIcon,
-	Pdf01Icon,
 	SmartPhone01Icon,
 	Tick02Icon,
 	ViewOffSlashIcon,
@@ -27,7 +26,6 @@ import * as React from "react";
 import { Actions, Morph, Step } from "#/components/site-request.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
 import { Drawer, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
 import { ComputerBadge } from "#/components/workspace.tsx";
@@ -528,37 +526,40 @@ export function SignInRequest({
 					over to sign in, then hand it back and I’ll carry on from that page.
 				</ConversationContent>
 			</ConversationBubble>
+			{/* The request is the next message from the bot, so it wears the same bubble. */}
 			<ConversationBubble className="w-full max-w-md">
-				<Card className="w-full" role="region" aria-label={`Sign-in request for ${HOST}`}>
-					<CardPanel className="gap-0 py-0">
-						<Morph id={id}>
-							{status === "declined" ? (
-								<Settled
-									tone="muted"
-									title="Not signed in"
-									detail={`Not now · ${BOT} stopped this task`}
-									action={
-										<Button variant="outline" size="sm" onClick={onAskAgain}>
-											Sign in
-										</Button>
-									}
-								/>
-							) : status === "done" ? (
-								<Settled
-									tone="success"
-									title="Handed back"
-									detail={`${BOT} is carrying on from the page you left`}
-								/>
-							) : taken ? (
-								<Taken screen={screen} actions={actions} />
-							) : confirming && !narrow ? (
-								confirm(false)
-							) : (
-								ask
-							)}
-						</Morph>
-					</CardPanel>
-				</Card>
+				<ConversationContent
+					role="region"
+					aria-label={`Sign-in request for ${HOST}`}
+					className="w-full p-0"
+				>
+					<Morph id={id}>
+						{status === "declined" ? (
+							<Settled
+								tone="muted"
+								title="Not signed in"
+								detail={`Not now · ${BOT} stopped this task`}
+								action={
+									<Button variant="outline" size="sm" onClick={onAskAgain}>
+										Sign in
+									</Button>
+								}
+							/>
+						) : status === "done" ? (
+							<Settled
+								tone="success"
+								title="Handed back"
+								detail={`${BOT} is carrying on from the page you left`}
+							/>
+						) : taken ? (
+							<Taken screen={screen} actions={actions} />
+						) : confirming && !narrow ? (
+							confirm(false)
+						) : (
+							ask
+						)}
+					</Morph>
+				</ConversationContent>
 			</ConversationBubble>
 			{narrow && (
 				<Drawer open={confirming && !taken} onOpenChange={(open) => !open && setConfirming(false)}>
@@ -685,131 +686,80 @@ function Settled({
 /* The published deliverable                                                                  */
 /* ------------------------------------------------------------------------------------------ */
 
-export type DeliverableVariant = "row" | "bubble" | "preview";
-
 export interface PublishedFile {
 	name: string;
 	kind: string;
 	size: string;
 }
 
+/**
+ * A file the bot published, as its next message: a bubble with the first page on top, the file
+ * under it, and where it's kept, so the owner knows it opens while the computer is off.
+ */
 export function Deliverable({
-	variant,
 	file,
 	computerOff,
 	onOpen,
 }: {
-	variant: DeliverableVariant;
 	file: PublishedFile;
 	computerOff: boolean;
 	onOpen: () => void;
 }) {
-	const kept = computerOff
-		? "Saved outside our computer · opens while it’s off"
-		: "Saved outside our computer · opens even when it’s off";
-	const download = (
-		<Button variant="ghost" size="icon-sm" aria-label={`Download ${file.name}`} onClick={onOpen}>
-			<HugeiconsIcon icon={Download04Icon} />
-		</Button>
-	);
-	if (variant === "bubble") {
-		return (
-			<ConversationBubble className="max-w-sm">
+	return (
+		<ConversationBubble className="w-full max-w-md">
+			<ConversationContent
+				role="region"
+				aria-label={`Published file ${file.name}`}
+				className="flex w-full flex-col overflow-hidden p-0"
+			>
 				<button
 					type="button"
 					onClick={onOpen}
-					className="flex w-full items-center gap-3 rounded-2xl bg-bubble-received p-2.5 pe-4 text-start ring-1 ring-panel-border transition-[scale,background-color] duration-200 ease-out select-none touch-manipulation active:scale-[0.97] hover:bg-muted"
+					aria-label={`Open ${file.name}`}
+					className="flex h-36 flex-col gap-2 overflow-hidden border-b border-panel-border bg-sidebar px-6 pt-5 text-start [box-shadow:var(--screen-inset)] transition-[filter] duration-200 ease-out hover:brightness-110 touch-manipulation"
 				>
-					<FileTile />
-					<span className="grid min-w-0 flex-1">
+					<span className="h-3 w-2/5 shrink-0 rounded-full bg-muted-foreground/40" />
+					{[92, 84, 88, 60].map((width) => (
+						<span
+							key={width}
+							className="h-2 shrink-0 rounded-full bg-muted-foreground/20"
+							style={{ width: `${width}%` }}
+						/>
+					))}
+					<span className="mt-1 grid w-full grid-cols-4 gap-1.5">
+						{Array.from({ length: 8 }, (_, cell) => (
+							<span key={cell} className="h-2 rounded-full bg-muted-foreground/15" />
+						))}
+					</span>
+				</button>
+				<div className="flex items-center gap-3 px-4 pt-3">
+					<div className="grid min-w-0 flex-1">
 						<span className="truncate font-medium" title={file.name}>
 							{file.name}
 						</span>
 						<span className="text-caption text-muted-foreground tabular-nums">
 							{file.kind} · {file.size}
 						</span>
-					</span>
-				</button>
-				<p className="mt-1.5 ps-1 text-caption text-pretty text-muted-foreground">{kept}</p>
-			</ConversationBubble>
-		);
-	}
-	if (variant === "row") {
-		return (
-			<ConversationBubble className="w-full max-w-md">
-				<Card className="w-full" role="region" aria-label={`Published file ${file.name}`}>
-					<CardPanel className="flex-row items-center gap-3 p-3">
-						<FileTile />
-						<div className="grid min-w-0 flex-1">
-							<span className="truncate font-medium" title={file.name}>
-								{file.name}
-							</span>
-							<span className="text-caption text-pretty text-muted-foreground tabular-nums">
-								{file.kind} · {file.size}
-							</span>
-						</div>
-						<Button variant="outline" size="sm" onClick={onOpen}>
-							Open
-						</Button>
-						{download}
-					</CardPanel>
-				</Card>
-				<p className="mt-1.5 ps-1 text-caption text-pretty text-muted-foreground">{kept}</p>
-			</ConversationBubble>
-		);
-	}
-	return (
-		<ConversationBubble className="w-full max-w-md">
-			<Card className="w-full" role="region" aria-label={`Published file ${file.name}`}>
-				<button
-					type="button"
-					onClick={onOpen}
-					aria-label={`Open ${file.name}`}
-					className="group/preview block overflow-hidden rounded-[0.625rem] ring-1 ring-panel-border"
-				>
-					<span className="flex h-36 flex-col gap-2 overflow-hidden bg-sidebar px-6 pt-5 [box-shadow:var(--screen-inset)]">
-						<span className="h-3 w-2/5 rounded-full bg-muted-foreground/40" />
-						{[92, 84, 88, 60].map((width) => (
-							<span
-								key={width}
-								className="h-2 rounded-full bg-muted-foreground/20"
-								style={{ width: `${width}%` }}
-							/>
-						))}
-						<span className="mt-1 grid grid-cols-4 gap-1.5">
-							{Array.from({ length: 8 }, (_, cell) => (
-								<span key={cell} className="h-2 rounded-full bg-muted-foreground/15" />
-							))}
-						</span>
-					</span>
-				</button>
-				<CardPanel className="flex-row items-center gap-3 p-3">
-					<div className="grid min-w-0 flex-1">
-						<span className="truncate font-medium" title={file.name}>
-							{file.name}
-						</span>
-						<span className="text-caption text-pretty text-muted-foreground tabular-nums">
-							{file.kind} · {file.size}
-						</span>
 					</div>
 					<Button variant="outline" size="sm" onClick={onOpen}>
 						Open
 					</Button>
-					{download}
-				</CardPanel>
-			</Card>
-			<p className="mt-1.5 ps-1 text-caption text-pretty text-muted-foreground">{kept}</p>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						aria-label={`Download ${file.name}`}
+						onClick={onOpen}
+						className="-me-1.5"
+					>
+						<HugeiconsIcon icon={Download04Icon} />
+					</Button>
+				</div>
+				<p className="px-4 pt-1 pb-3 text-caption text-pretty text-muted-foreground">
+					{computerOff
+						? "Saved outside our computer · opens while it’s off"
+						: "Saved outside our computer · opens even when it’s off"}
+				</p>
+			</ConversationContent>
 		</ConversationBubble>
-	);
-}
-
-function FileTile() {
-	return (
-		<span
-			aria-hidden
-			className="grid size-10 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground ring-1 ring-foreground/10"
-		>
-			<HugeiconsIcon icon={Pdf01Icon} className="size-5" />
-		</span>
 	);
 }
