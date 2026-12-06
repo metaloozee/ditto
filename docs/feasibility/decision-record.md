@@ -1536,6 +1536,46 @@ During the 06:04 UTC take-over the owner saw no sign-in page: the view showed th
 - **Retries:** _none_.
 - **Fallback:** none needed.
 
+#### 2026-12-06 · Google Workspace fresh sign-in with 20 hosts · blocked
+
+- **Route:** owner take-over on a fresh `containers-trial` computer with only the final 20 Google Workspace hosts. Checked the services after hand-back.
+- **Date:** 2026-12-06.
+- **Network origin:** Cloudflare container.
+- **Expected:** a fresh sign-in lands on Google Account and the signed-in service actions work with only the set.
+- **Observed:** the computer had zero restored cookies, all 20 exact hosts, and failed direct DNS and TCP probes. After sign-in, `myaccount.google.com` showed the signed-in Google Account controls. Gmail showed the inbox and Calendar showed its grid. The Docs and Drive home pages loaded. The Gmail search did not yield a previously read message with an attachment that the check could open. The Calendar check found no event in the displayed grid. Docs image insertion, Drive preview and download, and the launcher and account menu results remain unverified.
+- **Retries:** the viewer session expired before the first attempt. A fresh computer and viewer connection succeeded. The filter allowed `accounts.google.co.in` during the sign-in run. The filter denied `www.google.co.in` and several Google API subdomains during service checks, but the run did not establish which actions depended on them.
+- **Fallback:** repeat the remaining actions with known test content and correlate each failure with the filter's denied hosts.
+
+#### 2026-12-06 · Site-set trial teardown · pass
+
+- **Route:** `pnpm feasibility:containers destroy`, then deletion of the trial image tag from the Cloudflare registry.
+- **Date:** 2026-12-06, 08:30 UTC.
+- **Network origin:** Cloudflare account holding the disposable trial.
+- **Expected:** remove the trial Worker, computer, stored browser cookies, and image tag.
+- **Observed:** Alchemy deleted the two resources, the Worker URL returned HTTP 404, and Wrangler deleted the trial image tag.
+- **Retries:** _none_.
+- **Fallback:** none needed.
+
+#### 2026-12-06 · One Google session opens Gmail, Calendar, Docs, and Drive · pass
+
+- **Route:** the owner signed in once on a fresh `containers-trial` computer with only the 20 Google Workspace hosts allowed. After hand-back, opened all four apps in the same browser profile.
+- **Date:** 2026-12-06, 09:05 UTC.
+- **Network origin:** Cloudflare container.
+- **Expected:** Google Account and all four apps show signed-in controls without a second sign-in.
+- **Observed:** the owner landed on `myaccount.google.com`. Gmail showed its inbox and search, Calendar showed its grid, Docs showed its home page, and Drive showed its file view. All four showed a signed-in account. The Google apps launcher expanded and showed its Drive link. The account menu, Gmail attachment download, opening a Calendar event, Docs image insertion, and Drive preview and download remain unverified.
+- **Retries:** selecting the blank Docs template did not open an editor during the check. No existing Drive image or PDF matched the preview check. The filter denied Google API subdomains during the run, but the checks did not establish that any specific denial caused an action to fail.
+- **Fallback:** use known test content to check the remaining actions against the filter's denied-host records.
+
+#### 2026-12-06 · Google Workspace file and event actions · pass
+
+- **Route:** signed-in shared Chromium on `containers-trial`. Started with the 20 Google Workspace hosts. With the owner's approval, the trial later added the observed `google.com` subdomains and `doc-10-38-docstext.googleusercontent.com` as exact entries. The expanded trial used 41 hosts.
+- **Date:** 2026-12-06.
+- **Network origin:** Cloudflare container.
+- **Expected:** open a Calendar event, insert an image in Docs, download a Gmail attachment, and preview and download a Drive file.
+- **Observed:** created, reopened, and removed a private Calendar test event under the 20-host policy. Inserted a PNG into a new Docs document under that policy. After the policy update, the signed-in browser exported the saved document and found an embedded image in the DOCX. Gmail opened the seeded self-addressed message and downloaded the 74-byte fixture through `mail-attachment.googleusercontent.com`. Drive rendered the same image and downloaded 74 bytes through `drive.usercontent.google.com`. Direct DNS and TCP probes failed on the expanded trial, and the filter denied `example.org`.
+- **Retries:** Docs export initially redirected to a generated host that the filter denied. A Gmail Compose request returned HTTP 403 from `mail.google.com`. The owner approved seeding one message to their own address through the matching account in their regular browser. Saved that attachment to Drive there, then checked both downloads in the trial. The group of extra hosts was tested together.
+- **Fallback:** retest with the adopted policy after ADR-0014 changes. The expanded trial still used exact hosts. The Google account menu remains unverified.
+
 ## Egress policy
 
 **Choice (2026-11-24): decided.** Default deny. Each workspace has an exact-hostname destination list (`destinations/<WORKSPACE_ID>.txt`), enforced by a TLS-intercepting mitmproxy 12.3.1 filter (`egress_filter.py`) that is Chrome's only route out. The runtime passes the workspace identity. The filter reads the list on every decision, refuses an unapproved CONNECT before any upstream connection, decides again for each request inside a tunnel and for each WebSocket upgrade, and logs `{workspace, host, decision, method, port}` for each CONNECT, plus `path`, `http_version` and `upstream_alpn` for each request inside a tunnel and `path` for each WebSocket. The path is logged without its query or fragment, which can carry login and OAuth callback codes, so neither reaches the container logs. The CA is generated per stage, its key never leaves the filter, and it is discarded on teardown. The local trial (#27) supports this shape, and #28 shows WebSocket and HTTP/2 survive it. On Cloudflare (#32, #37) the runtime passes the identity, the fence holds, and allow, deny, WebSocket and HTTP/2 behave as they did locally.

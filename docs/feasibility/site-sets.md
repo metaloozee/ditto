@@ -4,15 +4,15 @@ A site set is a named group of approved sites the owner can allow together from 
 
 ## Status
 
-| Set              | Status                  | Last checked                            |
-| ---------------- | ----------------------- | --------------------------------------- |
-| Reading & news   | Signed-out check only   | 2026-12-05, Cloudflare Containers trial |
-| Google Workspace | Partial signed-in check | 2026-12-05, Cloudflare Containers trial |
-| Developer docs   | Signed-out check only   | 2026-12-05, Cloudflare Containers trial |
+| Set              | Status                           | Last checked                            |
+| ---------------- | -------------------------------- | --------------------------------------- |
+| Reading & news   | Signed-out check only            | 2026-12-05, Cloudflare Containers trial |
+| Google Workspace | Main actions passed on the trial | 2026-12-06, Cloudflare Containers trial |
+| Developer docs   | Signed-out check only            | 2026-12-05, Cloudflare Containers trial |
 
-The [deployed trial entries](decision-record.md#site-sets-on-the-shared-computer-50) record the tested flows, both Google sign-in redirects, and the live policy change.
+The [deployed trial entries](decision-record.md#site-sets-on-the-shared-computer-50) record both Google sign-in redirects, the live policy change, and the content checks across the 20-host and expanded 41-host policies.
 
-A set becomes verified when the [signed-in check](#checking-a-set-signed-in) passes for it and its entry is on #50. Until then, treat its hosts as a best reading of what the services need.
+A set becomes verified when its signed-in check passes and its evidence is recorded on #92. [Signed-in checklist](#checking-a-set-signed-in) · [Verification issue](https://github.com/metaloozee/ditto/issues/92)
 
 ## Where the sets live
 
@@ -83,4 +83,4 @@ The trial's commands are in [decision-record.md](decision-record.md#cloudflare-c
 5. For each denied host, note whether a step failed or a page broke without it. Add each needed host to the set with its reason and drop "(expected)" from hosts the run used. If a needed host is generated, see [Generated host names](#generated-host-names).
 6. After the last set, `pnpm feasibility:containers destroy`, restore `ws-takeover.txt` with `git checkout`, and confirm nothing billable is left, as in [two-workspace-fence.md](two-workspace-fence.md#9-stop-and-tear-down).
 
-Record one entry per set on #50 in the [evidence format](evidence.md): the steps that worked, those that failed, the denied hosts with what was added and what was left out, and any bot check or sign-in refusal with the site's response. Update the status table above in the same change as the set's hosts.
+Record one entry per set on #92. Include the steps that worked, the failures, the denied hosts, the reasons for any host changes, and any sign-in refusal or bot check. Update the status table in the same change as the set's hosts. [Evidence format](evidence.md) · [Verification issue](https://github.com/metaloozee/ditto/issues/92)
