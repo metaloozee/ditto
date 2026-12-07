@@ -1,7 +1,7 @@
 /**
- * Prototype for #84: how the owner watches a bot's screen, takes it over, and hands it back, plus
- * the sign-in request and the published deliverable in the conversation. /design/computer drives
- * them through a scripted scenario.
+ * How the owner watches a bot's screen, takes it over, and hands it back, plus the sign-in request
+ * and the published deliverable in the conversation (#84). /design/computer drives them through a
+ * scripted scenario; `LiveScreen` is the real screen, watched live (#85).
  */
 import {
 	Alert02Icon,
@@ -142,27 +142,21 @@ export function ScreenBadge({ screen }: { screen: ScreenModel }) {
 const NATIVE = { width: 960, height: 540 };
 
 /**
- * A bot's screen in its bezel. The stand-in site takes input only while this page has control;
- * otherwise it's inert, as the server would refuse the input anyway.
+ * A bot's screen in its bezel, showing `children`. The screen takes input only while this page
+ * has control; otherwise it's inert, as the server would refuse the input anyway.
  */
 function Display({
 	screen,
-	onSignIn,
 	overlay,
+	label,
+	children,
 }: {
 	screen: ScreenModel;
-	onSignIn: () => void;
 	overlay?: React.ReactNode;
+	/** Names the screen for assistive technology, when it shows something real. */
+	label?: string;
+	children: React.ReactNode;
 }) {
-	const frame = React.useRef<HTMLDivElement>(null);
-	const [scale, setScale] = React.useState(0.36);
-	React.useLayoutEffect(() => {
-		const element = frame.current;
-		if (!element) return;
-		const observer = new ResizeObserver(() => setScale(element.clientWidth / NATIVE.width));
-		observer.observe(element);
-		return () => observer.disconnect();
-	}, []);
 	const live = screen.control === "control";
 	const dim = !live && screen.control !== "watching" && screen.control !== "checking";
 	return (
@@ -174,7 +168,8 @@ function Display({
 			)}
 		>
 			<div
-				ref={frame}
+				role={label ? "img" : undefined}
+				aria-label={label}
 				className="relative aspect-video overflow-hidden rounded-xl bg-sidebar [box-shadow:var(--screen-inset)]"
 			>
 				{screen.control === "off" ? (
@@ -185,26 +180,46 @@ function Display({
 						</span>
 					</div>
 				) : (
-					<>
-						<div
-							inert={!live}
-							aria-hidden={!live}
-							className={cn(
-								"absolute start-0 top-0 origin-top-left transition-[opacity,filter] duration-200 ease-out rtl:origin-top-right",
-								dim && "opacity-40 blur-[1px]",
-								screen.control === "lost" && "opacity-0",
-							)}
-							style={{ width: NATIVE.width, height: NATIVE.height, scale }}
-						>
-							<StandInSite page={screen.page} onSignIn={onSignIn} />
-						</div>
-						{(screen.control === "watching" || screen.control === "checking") && (
-							<BotPointer page={screen.page} />
+					<div
+						inert={!live}
+						aria-hidden={!live}
+						className={cn(
+							"absolute inset-0 transition-[opacity,filter] duration-200 ease-out",
+							dim && "opacity-40 blur-[1px]",
+							screen.control === "lost" && "opacity-0",
 						)}
-					</>
+					>
+						{children}
+					</div>
 				)}
 				{overlay}
 			</div>
+		</div>
+	);
+}
+
+/** The stand-in site at its native size, scaled down to fit the screen, as the live view is. */
+function ScaledStandIn({ screen, onSignIn }: { screen: ScreenModel; onSignIn: () => void }) {
+	const frame = React.useRef<HTMLDivElement>(null);
+	const [scale, setScale] = React.useState(0.36);
+	React.useLayoutEffect(() => {
+		const element = frame.current;
+		if (!element) return;
+		const observer = new ResizeObserver(() => setScale(element.clientWidth / NATIVE.width));
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, []);
+	return (
+		<div ref={frame} className="size-full">
+			<div
+				className="absolute start-0 top-0 origin-top-left rtl:origin-top-right"
+				style={{ width: NATIVE.width, height: NATIVE.height, scale }}
+			>
+				<StandInSite page={screen.page} onSignIn={onSignIn} />
+			</div>
+			{(screen.control === "watching" || screen.control === "checking") && (
+				<BotPointer page={screen.page} />
+			)}
 		</div>
 	);
 }
@@ -410,10 +425,140 @@ export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } &
 		);
 	return (
 		<>
-			<Display screen={screen} onSignIn={actions.onSignIn} overlay={overlay} />
+			<Display screen={screen} overlay={overlay}>
+				<ScaledStandIn screen={screen} onSignIn={actions.onSignIn} />
+			</Display>
 			<Tiles />
 		</>
 	);
+}
+
+/** How long a dropped live view waits before it connects again. */
+const RECONNECT_MS = 3_000;
+
+/**
+ * The bot's real screen in the bot panel (#85): its display, watched live and view-only while the
+ * computer runs, the stopped screen otherwise. Watching never changes the screen: the client sends
+ * no input, and the server's view drops any it is sent.
+ */
+export function LiveScreen({ workspaceId, running }: { workspaceId: string; running: boolean }) {
+	const [viewing, setViewing] = React.useState(false);
+	const screen: ScreenModel = { ...WATCHING, control: running ? "watching" : "off" };
+	return (
+		<>
+			<Display
+				screen={screen}
+				label={running ? `${BOT}’s screen, live` : undefined}
+				overlay={
+					running && (
+						<div className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-full bg-popover/95 p-1 ps-3 shadow-md ring-1 ring-foreground/10">
+							<span
+								role="status"
+								className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 text-caption"
+							>
+								{viewing ? (
+									<HugeiconsIcon
+										icon={ViewIcon}
+										className="size-3.5 shrink-0 text-muted-foreground"
+									/>
+								) : (
+									<Ring size={12} color="currentColor" />
+								)}
+								<span className="truncate">{BAR.watching}</span>
+							</span>
+						</div>
+					)
+				}
+			>
+				{running && <LiveView workspaceId={workspaceId} onViewing={setViewing} />}
+			</Display>
+			<Tiles />
+		</>
+	);
+}
+
+const WATCHING: ScreenModel = {
+	control: "watching",
+	held: "disconnected",
+	page: "work",
+	ownerHolds: false,
+};
+
+/** noVNC drawing the workspace's screen socket into this element, scaled to fit, input off. */
+function LiveView({
+	workspaceId,
+	onViewing,
+}: {
+	workspaceId: string;
+	onViewing: (viewing: boolean) => void;
+}) {
+	const target = React.useRef<HTMLDivElement>(null);
+	const [attempt, setAttempt] = React.useState(0);
+	React.useEffect(() => {
+		const element = target.current;
+		if (!element) return;
+		let rfb: { disconnect(): void } | undefined;
+		let retry: number | undefined;
+		let ended = false;
+		// Loaded on the client only: noVNC needs the DOM.
+		void import("@novnc/novnc").then(({ default: RFB }) => {
+			if (ended) return;
+			const url = new URL(`/api/workspaces/${workspaceId}/computer/screen`, location.href);
+			url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+			const client = new RFB(element, url.href);
+			client.viewOnly = true;
+			client.scaleViewport = true;
+			client.focusOnClick = false;
+			client.background = "transparent";
+			client.addEventListener("connect", () => onViewing(true));
+			client.addEventListener("disconnect", () => {
+				onViewing(false);
+				if (!ended) retry = window.setTimeout(() => setAttempt((n) => n + 1), RECONNECT_MS);
+			});
+			rfb = client;
+		});
+		return () => {
+			ended = true;
+			window.clearTimeout(retry);
+			rfb?.disconnect();
+			onViewing(false);
+		};
+	}, [workspaceId, attempt, onViewing]);
+	return <div ref={target} className="size-full" />;
+}
+
+/** How often the panel reads whether the computer runs. Reading never starts or holds it. */
+const STATUS_POLL_MS = 5_000;
+
+/** Whether the workspace's computer runs, read from its status while `watching`. */
+export function useComputerRunning(workspaceId: string, initial: boolean, watching: boolean) {
+	const [running, setRunning] = React.useState(initial);
+	React.useEffect(() => {
+		if (!watching) return;
+		let ended = false;
+		const read = async () => {
+			try {
+				const response = await fetch(`/api/workspaces/${workspaceId}/computer`);
+				if (!response.ok || ended) return;
+				const status: unknown = await response.json();
+				setRunning(
+					typeof status === "object" &&
+						status !== null &&
+						"computer" in status &&
+						status.computer === "running",
+				);
+			} catch {
+				// Kept as it was; the next read tries again.
+			}
+		};
+		void read();
+		const timer = window.setInterval(() => void read(), STATUS_POLL_MS);
+		return () => {
+			ended = true;
+			window.clearInterval(timer);
+		};
+	}, [workspaceId, watching]);
+	return running;
 }
 
 /** What the bar says in the states that don't block the screen. */

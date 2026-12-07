@@ -52,6 +52,7 @@ import {
 	type ComposerMode,
 } from "#/components/model-access.tsx";
 import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
+import { LiveScreen, useComputerRunning } from "#/components/take-over.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import {
 	Conversation,
@@ -356,6 +357,12 @@ function Home() {
 	const navigate = useNavigate();
 	const signOut = useSignOut();
 	const { workspaceId, chiefOfStaff: ditto } = workspace;
+	// Read again only while the panel shows the screen, which is when it matters.
+	const computerRunning = useComputerRunning(
+		workspaceId,
+		workspace.computer === "running",
+		panel === "computer",
+	);
 	const [view, setView] = useState(loaded);
 	const access = accessOf(view);
 
@@ -973,7 +980,8 @@ function Home() {
 	return (
 		<WorkspaceView
 			account={account}
-			workspace={workspace}
+			workspace={{ ...workspace, computer: computerRunning ? "running" : "stopped" }}
+			screen={<LiveScreen workspaceId={workspaceId} running={computerRunning} />}
 			sidebarPinned={sidebarPinned}
 			panelOpen={panel === "computer"}
 			// The panel rides in the URL so a refresh keeps it, without filling history.
