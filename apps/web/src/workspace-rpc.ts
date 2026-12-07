@@ -178,6 +178,63 @@ export type OpenedPage =
 			error?: string;
 	  };
 
+/**
+ * One of the bounded actions a bot may take on its screen (#85, ADR-0013): open an https page,
+ * click a point of the 1280×800 screen, type text, press an allowed key, scroll, or read the
+ * page's accessibility tree.
+ */
+export type ScreenAction =
+	| { kind: "navigate"; url: string }
+	| { kind: "click"; x: number; y: number }
+	| { kind: "type"; text: string }
+	| { kind: "key"; key: ScreenKey }
+	| { kind: "scroll"; direction: "up" | "down"; amount: number }
+	| { kind: "read" };
+
+/** The keys a bot may press: editing and moving, never a window manager's. */
+export const SCREEN_KEYS = [
+	"Return",
+	"Tab",
+	"Escape",
+	"BackSpace",
+	"Delete",
+	"space",
+	"Up",
+	"Down",
+	"Left",
+	"Right",
+	"Page_Up",
+	"Page_Down",
+	"Home",
+	"End",
+	"shift+Tab",
+	"ctrl+a",
+	"ctrl+c",
+	"ctrl+v",
+	"ctrl+x",
+	"ctrl+z",
+] as const;
+export type ScreenKey = (typeof SCREEN_KEYS)[number];
+
+/** The screen's size in pixels, which a click's point must fall within. */
+export const SCREEN_SIZE = { width: 1280, height: 800 };
+
+/** The most characters one `type` sends, and the most steps one `scroll` takes. */
+export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
+
+/** How a bot's action on its screen went: the page it shows after, or why it didn't run. */
+export type ActedOnScreen =
+	| { refused: "stopped" | "not-a-member" | "not-an-action"; detail?: string }
+	| {
+			url: string;
+			title: string;
+			/** For `read`: the page's accessible names, one per line. */
+			text?: string;
+			/** For `navigate`: whether the computer's filter let the page's host through. */
+			decision?: "allow" | "deny" | null;
+			error?: string;
+	  };
+
 export interface Member {
 	id: string;
 	name: string;
@@ -197,6 +254,12 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * records each host the filter refused meanwhile against that task. Never starts the computer.
 	 */
 	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
+	/**
+	 * Takes `action`, if it is one of the bounded few, for member `bot` on the running shared
+	 * computer's one screen (concurrent screens come later), which counts as use and so holds it.
+	 * Never starts the computer.
+	 */
+	act(bot: string, action: unknown): Promise<ActedOnScreen>;
 	/**
 	 * The site requests member `bot`'s turns raised: every page load the filter refused in a
 	 * task, whatever its answer.

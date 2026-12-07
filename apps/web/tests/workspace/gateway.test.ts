@@ -226,6 +226,36 @@ describe("the workspace gateway", () => {
 		});
 	});
 
+	it("admits the live view's socket only for the owner, and never starts a stopped computer for it", async () => {
+		const alice = await owner();
+		keepSignedIn(alice.context);
+		const bob = await owner();
+		const screen = "/computer/screen";
+		const before = await reached(alice.context, alice.workspaceId);
+
+		await expect(
+			upgrade(alice.workspaceId, { context: bob.context, path: screen }),
+		).resolves.toMatchObject({ status: 404 });
+		await expect(upgrade(alice.workspaceId, { path: screen })).resolves.toMatchObject({
+			status: 401,
+		});
+		await expect(
+			upgrade(alice.workspaceId, {
+				context: alice.context,
+				origin: "https://evil.example",
+				path: screen,
+			}),
+		).resolves.toMatchObject({ status: 403 });
+		// Only the owner's own upgrade reaches the object, which answers that nothing runs.
+		await expect(
+			upgrade(alice.workspaceId, { context: alice.context, path: screen }),
+		).resolves.toMatchObject({ status: 409 });
+		await expect(reached(alice.context, alice.workspaceId)).resolves.toMatchObject({
+			running: false,
+			requests: before.requests + 2,
+		});
+	});
+
 	it("opens a bot's conversation socket only for its owner, from the app's origin", async () => {
 		const alice = await owner();
 		keepSignedIn(alice.context);

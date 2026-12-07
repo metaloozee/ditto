@@ -9,6 +9,13 @@ import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { testStageOnly } from "./lib/test-stage.ts";
 import { SharedProfile } from "./shared-profile.ts";
+import {
+	type ActedOnScreen,
+	SCREEN_KEYS,
+	SCREEN_LIMITS,
+	SCREEN_SIZE,
+	type ScreenAction,
+} from "./workspace-rpc.ts";
 import type {
 	BlockedKind,
 	BlockedSite,
@@ -38,6 +45,8 @@ const CONTROL_PORT = 8081;
  * so only this object, from outside, can change the approved sites (ADR-0014).
  */
 const POLICY_PORT = 8083;
+/** The image's view-only screen: its VNC server ignores every key and pointer event sent to it. */
+const VIEW_PORT = 6081;
 const READY_TIMEOUT_MS = 180_000;
 const IDLE_SECONDS = 5 * 60;
 const MAX_HOSTS = 200;
@@ -62,6 +71,49 @@ export interface Instance {
 	 * `Refusals`; from its first when `started` names another start. Doesn't count as use.
 	 */
 	blocked(started: string | null, after: number): Promise<Response>;
+	/** The running instance's view-only screen, for the owner's `upgrade`. Doesn't count as use. */
+	view(upgrade: Request): Promise<Response>;
+}
+
+/**
+ * Relays `upgraded`'s socket to a new client socket, both ways. Unlike the library's own relay,
+ * no message renews the idle timer, so watching alone never holds the computer.
+ */
+function relay(upgraded: Response): Response {
+	const upstream = upgraded.webSocket;
+	if (!upstream) return new Response("The screen refused the upgrade", { status: 502 });
+	const { 0: client, 1: server } = new WebSocketPair();
+	upstream.accept();
+	server.accept();
+	// Either side may have closed already, and closing a closed socket throws.
+	const end = (socket: WebSocket, code: number, reason: string) => {
+		try {
+			socket.close(code, reason);
+		} catch {
+			// Closed already.
+		}
+	};
+	const pipe = (from: WebSocket, to: WebSocket) => {
+		// Sent in order: a frame waits for the one before it, whose bytes may still be read.
+		let sending = Promise.resolve();
+		from.addEventListener("message", ({ data }) => {
+			sending = sending.then(async () => {
+				try {
+					to.send(data instanceof Blob ? await data.arrayBuffer() : data);
+				} catch {
+					end(from, 1011, "The other side closed");
+				}
+			});
+		});
+		from.addEventListener("close", ({ code, reason }) => {
+			// 1005 and 1006 can't be sent in a close frame.
+			end(to, code === 1005 || code === 1006 ? 1000 : code, reason);
+		});
+		from.addEventListener("error", () => end(to, 1011, "The other side failed"));
+	};
+	pipe(upstream, server);
+	pipe(server, upstream);
+	return new Response(null, { status: 101, webSocket: client });
 }
 
 /** One host the filter refused, as it reports it: numbered within its start, latest first seen. */
@@ -288,6 +340,9 @@ class SyntheticInstance implements Instance {
 		if (path !== "/isolation" || this.report === null) return new Response(null, { status: 404 });
 		return new Response(this.report.body, { status: this.report.status });
 	}
+	async view(_upgrade: Request): Promise<Response> {
+		return Response.json({ error: "The synthetic computer has no screen" }, { status: 501 });
+	}
 	async blocked(started: string | null, after: number): Promise<Response> {
 		this.#reach();
 		const from = started === this.#started ? after : 0;
@@ -325,6 +380,72 @@ class SyntheticInstance implements Instance {
 			throw new Error("The synthetic instance dropped the connection");
 		}
 	}
+}
+
+const { typed: MAX_TYPED, scroll: MAX_SCROLL } = SCREEN_LIMITS;
+
+const isWhole = (value: unknown): value is number => Number.isInteger(value);
+
+/**
+ * `sent` when it is one of the bounded screen actions, or why not. The image checks again,
+ * so nothing outside this list reaches the display either way.
+ */
+function parseScreenAction(sent: unknown): ScreenAction | string {
+	const action = (sent ?? {}) as Record<string, unknown>;
+	switch (action.kind) {
+		case "navigate": {
+			const page = typeof action.url === "string" ? pageToLoad(action.url) : null;
+			return page ? { kind: "navigate", url: page.url } : "navigate takes an http or https page";
+		}
+		case "click": {
+			const { x, y } = action;
+			const { width, height } = SCREEN_SIZE;
+			return isWhole(x) && isWhole(y) && x >= 0 && x < width && y >= 0 && y < height
+				? { kind: "click", x, y }
+				: `click takes whole x and y on the ${width}×${height} screen`;
+		}
+		case "type": {
+			const { text } = action;
+			// Printable only: a control character would press a key the list leaves out.
+			return typeof text === "string" &&
+				text.length > 0 &&
+				text.length <= MAX_TYPED &&
+				!/\p{Cc}/u.test(text)
+				? { kind: "type", text }
+				: `type takes up to ${MAX_TYPED} printable characters`;
+		}
+		case "key": {
+			const key = SCREEN_KEYS.find((each) => each === action.key);
+			return key ? { kind: "key", key } : `key takes one of ${SCREEN_KEYS.join(", ")}`;
+		}
+		case "scroll": {
+			const { direction, amount = 3 } = action;
+			return (direction === "up" || direction === "down") &&
+				isWhole(amount) &&
+				amount >= 1 &&
+				amount <= MAX_SCROLL
+				? { kind: "scroll", direction, amount }
+				: `scroll takes up or down, and an amount from 1 to ${MAX_SCROLL}`;
+		}
+		case "read":
+			return { kind: "read" };
+		default:
+			return "No such action: send navigate, click, type, key, scroll or read";
+	}
+}
+
+/** The image's report of an action, or null when the answer isn't one. */
+function readActed(answer: unknown): Exclude<ActedOnScreen, { refused: unknown }> | null {
+	if (typeof answer !== "object" || answer === null) return null;
+	const { url, title, text, decision, error } = answer as Record<string, unknown>;
+	if (typeof url !== "string" || typeof title !== "string") return null;
+	return {
+		url,
+		title,
+		...(typeof text === "string" ? { text } : {}),
+		...(decision === "allow" || decision === "deny" || decision === null ? { decision } : {}),
+		...(typeof error === "string" ? { error } : {}),
+	};
 }
 
 /** Whether a request body turns every site on or off, or why it was refused. */
@@ -440,6 +561,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#ended = 0;
 	/** Page loads for bots run one at a time. */
 	#browsing: Promise<unknown> = Promise.resolve();
+	/** Actions on the screen run one at a time. */
+	#acting: Promise<unknown> = Promise.resolve();
 	/** What the owner asked every bot to follow, kept by Ditto (ADR-0006). */
 	readonly #profile: SharedProfile;
 	/** Shared facts on their way back to the bot that passed them on. */
@@ -491,6 +614,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					.getTcpPort(POLICY_PORT)
 					.fetch(`http://instance/blocked?${cursor.toString()}`);
 			},
+			view: async (upgrade) =>
+				relay(await container().getTcpPort(VIEW_PORT).fetch("http://instance/websockify", upgrade)),
 		};
 	}
 
@@ -655,6 +780,32 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return opened;
 	}
 
+	async act(bot: string, sent: unknown): Promise<ActedOnScreen> {
+		const action = parseScreenAction(sent);
+		if (typeof action === "string") return { refused: "not-an-action", detail: action };
+		if (!(await this.members()).some((member) => member.id === bot)) {
+			return { refused: "not-a-member" };
+		}
+		// One screen, so one action at a time; each reaches the instance after the last ended.
+		const acted = this.#acting.then(async (): Promise<ActedOnScreen> => {
+			// A request to a stopped container would start it.
+			if (!this.#instance.running) return { refused: "stopped" };
+			// Through the library, so the action renews the idle timer: work holds the computer.
+			const response = await this.#instance.control("/act", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(action),
+			});
+			const answer: unknown = await response.json().catch(() => null);
+			const reported = readActed(answer);
+			if (reported) return reported;
+			const why = (answer as { error?: unknown } | null)?.error;
+			throw new Error(typeof why === "string" ? why : `The screen answered ${response.status}`);
+		});
+		this.#acting = acted.catch(() => {});
+		return acted;
+	}
+
 	evict(): void {
 		testStageOnly(this.env);
 		this.ctx.abort("evicted by the test stage");
@@ -685,7 +836,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 */
 	override async fetch(request: Request): Promise<Response> {
 		this.#requests++;
-		if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+		const upgrading = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+		if (new URL(request.url).pathname === "/computer/screen") {
+			if (!upgrading) return Response.json({ error: "Upgrade to a WebSocket" }, { status: 426 });
+			// A request to a stopped container would start it.
+			if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
+			return this.#instance.view(request);
+		}
+		if (upgrading) {
 			const { 0: client, 1: server } = new WebSocketPair();
 			server.accept();
 			server.addEventListener("message", (event) => server.send(event.data));
