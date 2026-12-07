@@ -54,7 +54,7 @@ import {
 	writeFileTool,
 } from "./memory-files.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
-import type { BlockedSite, OpenedPage, ReadSiteList } from "./workspace-rpc.ts";
+import type { ActedOnScreen, BlockedSite, OpenedPage, ReadSiteList } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
 type Ended = Exclude<TurnStatus, "running">;
@@ -164,6 +164,26 @@ function describeOpened(opened: OpenedPage): string {
 	return `The page loaded through the shared computer's filter: the site answered HTTP ${opened.status ?? "with no status"}. This only shows the site can be reached: the page is not open in the computer's browser.`;
 }
 
+const NOT_ON_SCREEN: Record<Extract<ActedOnScreen, { refused: unknown }>["refused"], string> = {
+	stopped:
+		"The shared computer is stopped, so nothing happened on your screen. The owner can start it.",
+	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
+	"not-an-action": "That is not an action your screen takes, so nothing happened.",
+};
+
+/** How an action on the bot's screen went, as the use_screen tool tells the model. */
+function describeActed(acted: Exclude<ActedOnScreen, { refused: unknown }>): string {
+	const lines = [`The screen shows ${acted.url}${acted.title ? `, titled "${acted.title}"` : ""}.`];
+	if (acted.decision === "deny") {
+		lines.push(
+			"The shared computer's filter blocked that site, so the screen shows its refusal. Use open_page on the address to ask the owner to allow it.",
+		);
+	}
+	if (acted.error) lines.push(`The browser reported: ${acted.error}`);
+	if (acted.text !== undefined) lines.push(`The page reads:\n${acted.text}`);
+	return lines.join("\n");
+}
+
 /** What the owner allowed in answer to the request for `host`, as the model is told. */
 function allowedBy({ host, answer }: BlockedSite): string {
 	if (answer?.kind === "all") return `every site, ${host} included`;
@@ -221,7 +241,10 @@ const botReply = (turn: Turn, from = 0): LoggedMessage => ({
  */
 export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #conversation = new Conversation(
-		{ openPage: (turnId, url) => this.#openPage(turnId, url) },
+		{
+			openPage: (turnId, url) => this.#openPage(turnId, url),
+			useScreen: (turnId, action) => this.#useScreen(turnId, action),
+		},
 		{
 			tools: [
 				historySearchTool(
@@ -922,6 +945,28 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			return { text: `The page could not be opened: ${why}`, pause: false };
+		}
+	}
+
+	/**
+	 * Takes `action` on this bot's screen for turn `turnId` (#85). What a page shows is the site's
+	 * word, not the owner's, so the turn is marked as having read from it.
+	 */
+	async #useScreen(turnId: string, action: Record<string, unknown>): Promise<string> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return NOT_ON_SCREEN["not-a-member"];
+			const acted = await workspace.act(this.#botId, action);
+			if ("refused" in acted) {
+				return [NOT_ON_SCREEN[acted.refused], acted.detail].filter(Boolean).join(" ");
+			}
+			if (URL.canParse(acted.url) && /^https?:$/.test(new URL(acted.url).protocol)) {
+				this.#read(turnId, { kind: "site", host: pageOf(acted.url) });
+			}
+			return describeActed(acted);
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return `The action failed: ${why}`;
 		}
 	}
 

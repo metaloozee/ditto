@@ -36,7 +36,7 @@ import {
 	type ToolRegistration,
 	UserEntry,
 } from "@earendil-works/pi-durable";
-import { obj, str } from "@earendil-works/pi-schema";
+import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 
 import {
@@ -45,6 +45,7 @@ import {
 	searched,
 	type TranscriptMessage,
 } from "./bot-rpc.ts";
+import { SCREEN_KEYS, SCREEN_LIMITS, SCREEN_SIZE } from "./workspace-rpc.ts";
 
 /** The Pi providers a turn can run on: the ChatGPT plan, OpenCode and the included model. */
 export type ProviderId = "openai" | "opencode" | "cloudflare-workers-ai";
@@ -102,6 +103,37 @@ export interface Computer {
 	 * `pause` when the load raised a site request, which ends the run until the owner answers.
 	 */
 	openPage(turnId: string, url: string): Promise<{ text: string; pause: boolean }>;
+	/** Takes `action` on the bot's screen for turn `turnId`, and says how it went, for the model. */
+	useScreen(turnId: string, action: Record<string, unknown>): Promise<string>;
+}
+
+const screenParameters = obj({
+	action: oneOf(["navigate", "click", "type", "key", "scroll", "read"]),
+	url: opt(str()),
+	x: opt(int({ minimum: 0, maximum: SCREEN_SIZE.width - 1 })),
+	y: opt(int({ minimum: 0, maximum: SCREEN_SIZE.height - 1 })),
+	text: opt(str({ maxLength: SCREEN_LIMITS.typed })),
+	key: opt(oneOf(SCREEN_KEYS)),
+	direction: opt(oneOf(["up", "down"])),
+	amount: opt(int({ minimum: 1, maximum: SCREEN_LIMITS.scroll })),
+});
+
+/** The bot's own screen on the shared computer, which the owner can watch (#85). */
+function screenTool(computer: Computer, turnId: () => string | null) {
+	const tool: ToolRegistration<typeof screenParameters> = {
+		name: "use_screen",
+		description: `Takes one action on your own screen of the workspace's shared computer, ${SCREEN_SIZE.width}×${SCREEN_SIZE.height} pixels with a browser on it, which the owner can watch live. Actions: navigate (url: an http or https page), click (x, y in pixels), type (up to ${SCREEN_LIMITS.typed} characters into whatever has focus), key (one of ${SCREEN_KEYS.join(", ")}), scroll (direction up or down, amount 1 to ${SCREEN_LIMITS.scroll}), and read (the page's accessibility tree: its roles and names, one per line). Every action answers with the page's address and title afterwards. Read before you click, and read again after: the page may have changed.`,
+		parameters: screenParameters,
+		// Clicks and keys change the screen, so a replay must not repeat them.
+		replay: "unsafe",
+		execute: async ({ action, ...rest }) => {
+			const id = turnId();
+			if (!id) return { output: [{ type: "text", text: "No turn is running." }] };
+			const text = await computer.useScreen(id, { kind: action, ...rest });
+			return { output: [{ type: "text", text }] };
+		},
+	};
+	return tool;
 }
 
 const currentTime: ToolRegistration = {
@@ -506,7 +538,8 @@ export class Conversation {
 				return { output: [{ type: "text", text }], control: { terminate: pause } };
 			},
 		};
-		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage, ...tools] };
+		const useScreen = screenTool(computer, () => this.#turnId);
+		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage, useScreen, ...tools] };
 		this.#registry.install({
 			name: "ditto",
 			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }, ...sections],
