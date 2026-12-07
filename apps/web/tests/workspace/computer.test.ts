@@ -3,13 +3,25 @@
 // that is what these tests read. Proving the fence is left to the deployed stage (#47).
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { COMPUTER_IDLE_SECONDS, COMPUTER_LIFETIME_SECONDS } from "../auth/setup.ts";
-import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
-import { messages, post, streamedReply } from "../models/owner.ts";
-import { replyToNextWorkersAiTurn, useIncluded } from "../models/workers-ai.ts";
+import {
+	appUrl,
+	continueWithGitHub,
+	gitHubUser,
+	keepSignedIn,
+	newVisitor,
+	open,
+} from "../auth/visitor.ts";
+import { messages, owner as modelOwner, post, streamedReply } from "../models/owner.ts";
+import {
+	replyToNextWorkersAiTurn,
+	useIncluded,
+	workersAiConversations,
+} from "../models/workers-ai.ts";
+import { settledScreen, typeAddress, watchScreen } from "./screen.ts";
 
 interface ComputerStatus {
 	computer: "stopped" | "running";
@@ -86,6 +98,68 @@ async function reach(context: BrowserContext, workspaceId: string, host: unknown
 /** Test stage only: a request to the running instance's control port, which counts as use. */
 function control(context: BrowserContext, workspaceId: string, path: string, method = "GET") {
 	return context.request.fetch(at(workspaceId, `/__test/computer/control${path}`), { method });
+}
+
+/** The page the screen's browser shows now, as its DevTools report it. */
+async function onScreen(context: BrowserContext, workspaceId: string) {
+	const response = await control(context, workspaceId, "/page");
+	expect(response.status(), await response.text()).toBe(200);
+	return (await response.json()) as { url: string; title: string };
+}
+
+/** Has the bot's next model reply call `use_screen` with `action`. */
+function useScreen(action: Record<string, unknown>) {
+	return replyToNextWorkersAiTurn({ calls: [{ name: "use_screen", arguments: action }] });
+}
+
+/** What the tools answered the model, in order, in the account's last request. */
+async function toolResults(accountId: string) {
+	const last = (await workersAiConversations(accountId)).at(-1) ?? [];
+	return last.filter((said) => said.role === "tool").map((said) => said.text);
+}
+
+/**
+ * Dark pixels on the live view the bot panel draws, scaled down as the owner sees it; -1 until it
+ * draws one.
+ */
+function panelDarkPixels(page: Page) {
+	return page
+		.getByRole("img", { name: "Ditto’s screen, live" })
+		.evaluate((screen) => {
+			const canvas = screen.querySelector("canvas");
+			const context = canvas?.getContext("2d");
+			if (!canvas || !context || canvas.width === 0) return -1;
+			const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+			let dark = 0;
+			let drawn = 0;
+			for (let at = 0; at < data.length; at += 4) {
+				// Transparent pixels are canvas the stream hasn't drawn on yet.
+				if ((data[at + 3] ?? 0) === 0) continue;
+				drawn++;
+				if ((data[at] ?? 255) < 128 && (data[at + 1] ?? 255) < 128 && (data[at + 2] ?? 255) < 128) {
+					dark++;
+				}
+			}
+			return drawn === 0 ? -1 : dark;
+		})
+		.catch(() => -1);
+}
+
+/** Opens the live view from `page` and leaves it open, reading whatever the screen sends. */
+async function keepWatching(page: Page, workspaceId: string) {
+	const url = new URL(at(workspaceId, "/computer/screen"), appUrl.replace(/^http/, "ws")).href;
+	await page.evaluate(
+		(url) =>
+			new Promise((resolve, reject) => {
+				const socket = new WebSocket(url);
+				socket.addEventListener("open", resolve, { once: true });
+				socket.addEventListener("error", () => reject(new Error("upgrade refused")), {
+					once: true,
+				});
+				Object.assign(window, { liveView: socket });
+			}),
+		url,
+	);
 }
 
 /** Reads the running filter's actual decisions, in order. */
@@ -379,6 +453,126 @@ describe("the shared computer", () => {
 		}
 	}, 240_000);
 
+	it("streams the running screen to its owner, whose view drops every key and click a modified client sends", async () => {
+		const { page, context, workspaceId } = await owner();
+		await replaceHosts(context, workspaceId, ["example.com"]);
+		try {
+			await start(context, workspaceId);
+			const before = await settledScreen(page, workspaceId);
+			expect(before).toMatchObject({ width: 1280, height: 800 });
+
+			await watchScreen(page, workspaceId, [
+				{ kind: "click", x: 400, y: 300 },
+				...typeAddress("https://example.com/"),
+			]);
+			// Long enough for Chrome to have opened the page, had the input landed.
+			await sleep(3000);
+			await expect(onScreen(context, workspaceId)).resolves.toMatchObject({
+				url: "about:blank",
+			});
+			// Chrome repaints its blank page now and then, so only what's drawn on it is compared.
+			await expect(watchScreen(page, workspaceId)).resolves.toMatchObject({
+				darkInPage: before.darkInPage,
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("shows the owner a bot opening a page on its screen, and gives the bot what the page reads", async () => {
+		const { page, context, workspaceId, botId, accountId } = await modelOwner();
+		await useIncluded(context);
+		await replaceHosts(context, workspaceId, ["example.com"]);
+		try {
+			await start(context, workspaceId);
+			const before = await settledScreen(page, workspaceId);
+			await open(page, "/?panel=computer");
+			await expect.poll(() => panelDarkPixels(page)).toBeGreaterThanOrEqual(0);
+			await expect.poll(() => page.getByRole("status").getByText("Watching only").count()).toBe(1);
+			const watchedBefore = await panelDarkPixels(page);
+
+			await useScreen({ action: "navigate", url: "https://example.com/" });
+			await useScreen({ action: "read" });
+			await replyToNextWorkersAiTurn({ deltas: ["It reads Example Domain."] });
+			const turn = await post(context, workspaceId, botId, "Open example.com and read it.");
+			expect(streamedReply(turn.body)).toBe("It reads Example Domain.");
+
+			await expect(onScreen(context, workspaceId)).resolves.toEqual({
+				url: "https://example.com/",
+				title: "Example Domain",
+			});
+			const after = await watchScreen(page, workspaceId);
+			expect(after.pageArea).not.toBe(before.pageArea);
+			expect(after.darkInPage).toBeGreaterThan(before.darkInPage);
+			// The owner's open panel shows it too, without being asked to.
+			await expect.poll(() => panelDarkPixels(page)).toBeGreaterThan(watchedBefore);
+			const [opened, read] = await toolResults(accountId);
+			expect(opened).toContain("https://example.com/");
+			expect(read).toMatch(/link: Learn more/);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("closes a page outside the web that a bot reaches through the address bar, before it reads it", async () => {
+		const { context, workspaceId, botId, accountId } = await modelOwner();
+		await useIncluded(context);
+		try {
+			await start(context, workspaceId);
+			await onScreen(context, workspaceId);
+
+			// Chromium's address bar, on the toolbar under the tab strip.
+			await useScreen({ action: "click", x: 400, y: 58 });
+			await useScreen({ action: "type", text: "file:///etc/hostname" });
+			await useScreen({ action: "key", key: "Return" });
+			await useScreen({ action: "read" });
+			await replyToNextWorkersAiTurn({ deltas: ["Done."] });
+			await post(context, workspaceId, botId, "Open the file.");
+
+			const answers = await toolResults(accountId);
+			expect(answers[2]).toMatch(/outside the web/);
+			expect(answers[3]).toContain("about:blank");
+			await expect(onScreen(context, workspaceId)).resolves.toMatchObject({
+				url: "about:blank",
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("tells the bot its screen action can't run on a stopped computer, without starting it", async () => {
+		const { context, workspaceId, botId, accountId } = await modelOwner();
+		await useIncluded(context);
+
+		await useScreen({ action: "read" });
+		await replyToNextWorkersAiTurn({ deltas: ["Done."] });
+		await post(context, workspaceId, botId, "Read your screen.");
+
+		const [answer] = await toolResults(accountId);
+		expect(answer).toMatch(/stopped/i);
+		await expect(status(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
+	});
+
+	it("stays running while a bot works on its screen past the idle timeout", async () => {
+		const { context, workspaceId, botId } = await modelOwner();
+		await useIncluded(context);
+		try {
+			const started = Date.now();
+			await start(context, workspaceId);
+			// A turn about every third of the idle timeout, for longer than it.
+			while (Date.now() - started < (COMPUTER_IDLE_SECONDS + 10) * 1000) {
+				await useScreen({ action: "scroll", direction: "down" });
+				await replyToNextWorkersAiTurn({ deltas: ["Scrolled."] });
+				const turn = await post(context, workspaceId, botId, "Scroll down.");
+				expect(streamedReply(turn.body)).toBe("Scrolled.");
+				await sleep((COMPUTER_IDLE_SECONDS / 3) * 1000);
+			}
+			await expect(status(context, workspaceId)).resolves.toMatchObject({ computer: "running" });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
 	it("refuses to reach a host that isn't exact, or while the computer is stopped", async () => {
 		const { context, workspaceId } = await owner();
 		for (const host of ["*.example.com", "https://example.com/", "example.com/x", 42, undefined]) {
@@ -392,11 +586,12 @@ describe("the shared computer", () => {
 		await expect(status(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
 	});
 
-	it("stops after the idle timeout when nothing uses it", async () => {
-		const { context, workspaceId } = await owner();
+	it("stops after the idle timeout when nothing uses it, though its owner keeps watching", async () => {
+		const { page, context, workspaceId } = await owner();
 		try {
 			await start(context, workspaceId);
 			const idleSince = Date.now();
+			await keepWatching(page, workspaceId);
 
 			const stoppedAt = await stoppedWithin(context, workspaceId, COMPUTER_IDLE_SECONDS + 30);
 
