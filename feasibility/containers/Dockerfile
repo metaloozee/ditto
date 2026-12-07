@@ -5,7 +5,7 @@ FROM mitmproxy/mitmproxy:12.3.1@sha256:2711066c855659b5af8b1dbb84494ed3eff69b42e
 
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
-		chromium chromium-sandbox libnss3-tools fonts-dejavu-core xvfb x11vnc novnc python3-websockify iptables \
+		chromium chromium-sandbox libnss3-tools fonts-dejavu-core xvfb x11vnc novnc python3-websockify xdotool iptables \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& useradd --create-home browser \
 	&& useradd --no-create-home --shell /usr/sbin/nologin devtools \
@@ -15,8 +15,9 @@ COPY egress/filter/egress_filter.py /filter/egress_filter.py
 COPY egress/destinations/ takeover/destinations/ containers/destinations/ /destinations/
 COPY containers/image/ /opt/workspace/
 
-# The base image exposes 8080 and 8081. The filter takes its policy from the Workspace object on 8083.
-EXPOSE 8083
+# The base image exposes 8080 and 8081. The filter takes its policy from the Workspace object on 8083,
+# and the owner's live view reads the view-only screen on 6081 (#85).
+EXPOSE 8083 6081
 
 # Starts as root only to fence the network, then runs the filter and the browser unprivileged.
 ENTRYPOINT ["/opt/workspace/entrypoint.sh"]
