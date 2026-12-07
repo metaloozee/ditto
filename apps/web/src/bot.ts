@@ -171,7 +171,10 @@ function allowedBy({ host, answer }: BlockedSite): string {
 		const name = SITE_SETS.find((set) => set.id === answer.set)?.name ?? answer.set;
 		return `${host} with the site set ${name}`;
 	}
-	if (answer?.kind === "list") return `${host} with a list of ${answer.hosts.length} sites`;
+	if (answer?.kind === "list") {
+		const count = answer.hosts.length;
+		return `a list of ${count} ${count === 1 ? "site" : "sites"}`;
+	}
 	return host;
 }
 
@@ -1051,7 +1054,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					this.#turn = null;
 					return;
 				}
-				note = `${task}\n\nThe owner allowed ${allowedBy(request)}, and the page was opened again. ${reopened.text} Carry on with the task.`;
+				note = `${task}\n\nThe owner allowed ${allowedBy(request)}. ${reopened.text} Carry on with the task.`;
 			}
 			await this.#run(accountId, resumed, grant, running.controller.signal, () => {}, note);
 		} catch (error) {

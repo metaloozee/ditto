@@ -7,8 +7,8 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { COMPUTER_IDLE_SECONDS, COMPUTER_LIFETIME_SECONDS } from "../auth/setup.ts";
-import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
-import { post, streamedReply } from "../models/owner.ts";
+import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
+import { messages, post, streamedReply } from "../models/owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded } from "../models/workers-ai.ts";
 
 interface ComputerStatus {
@@ -22,6 +22,8 @@ interface Decision {
 	workspace: string;
 	host: string;
 	decision: "allow" | "deny";
+	method: string;
+	screen: number | "load";
 }
 
 /** A visitor signed in with GitHub who has opened their personal workspace. */
@@ -86,6 +88,16 @@ function control(context: BrowserContext, workspaceId: string, path: string, met
 	return context.request.fetch(at(workspaceId, `/__test/computer/control${path}`), { method });
 }
 
+/** Reads the running filter's actual decisions, in order. */
+async function decisions(context: BrowserContext, workspaceId: string): Promise<Decision[]> {
+	const response = await control(context, workspaceId, "/decisions");
+	expect(response.status()).toBe(200);
+	return (await response.text())
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => JSON.parse(line) as Decision);
+}
+
 /** Opens `url` on another screen of the instance and returns the filter's decision for its host. */
 async function visit(context: BrowserContext, workspaceId: string, url: string) {
 	const host = new URL(url).hostname;
@@ -98,11 +110,9 @@ async function visit(context: BrowserContext, workspaceId: string, url: string) 
 	expect(opened.status()).toBe(200);
 	const deadline = Date.now() + 60_000;
 	while (Date.now() < deadline) {
-		const decisions = (await (await control(context, workspaceId, "/decisions")).text())
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => JSON.parse(line) as Decision);
-		const decided = decisions.find((decision) => decision.host === host);
+		const decided = (await decisions(context, workspaceId)).find(
+			(decision) => decision.host === host,
+		);
 		if (decided) return decided;
 		await sleep(500);
 	}
@@ -302,15 +312,16 @@ describe("the shared computer", () => {
 		}
 	}, 240_000);
 
-	it("records the host its filter refused when a bot opens a page, and only page loads as navigations (#49)", async () => {
-		const { context, workspaceId, chiefOfStaff } = await owner();
+	it("records a blocked page load, retries when the owner allows it in chat, and blocks it again after Undo", async () => {
+		const { page, context, workspaceId, chiefOfStaff } = await owner();
+		const host = "example.org";
 		const botId = (chiefOfStaff as { id: string }).id;
 		await useIncluded(context);
 		await replaceHosts(context, workspaceId, ["example.com"]);
 		try {
-			await start(context, workspaceId);
+			const started = await start(context, workspaceId);
 			// The allowed page loads; the refused one pauses the turn for the owner (#51).
-			for (const url of ["https://example.com/", "https://example.org/"]) {
+			for (const url of ["https://example.com/", `https://${host}/`]) {
 				await replyToNextWorkersAiTurn({ calls: [{ name: "open_page", arguments: { url } }] });
 			}
 			const turn = await post(context, workspaceId, botId, "Open both pages.");
@@ -326,7 +337,7 @@ describe("the shared computer", () => {
 				{
 					task: turnId,
 					bot: botId,
-					host: "example.org",
+					host,
 					kind: "navigation",
 					screen: "load",
 					status: "pending",
@@ -335,6 +346,34 @@ describe("the shared computer", () => {
 				},
 			]);
 			expect(sites.map((site) => site.host)).not.toContain("example.com");
+
+			const hostDecisions = async () =>
+				(await decisions(context, workspaceId))
+					.filter(
+						(entry) => entry.host === host && entry.screen === "load" && entry.method === "GET",
+					)
+					.map(({ decision }) => decision);
+			expect(await hostDecisions()).toEqual(["deny"]);
+
+			await open(page, "/");
+			const card = page.getByRole("region", { name: `Site request for ${host}` });
+			await expect.poll(() => card.count()).toBe(1);
+			const resumed = "I can carry on with both pages.";
+			await replyToNextWorkersAiTurn({ deltas: [resumed] });
+			await card.getByRole("button", { name: `Allow ${host}` }).click();
+			await expect.poll(() => messages(page).textContent(), { timeout: 30_000 }).toContain(resumed);
+			expect(await card.textContent()).toContain(`${host} allowed`);
+			expect(await hostDecisions()).toEqual(["deny", "allow"]);
+
+			await card.getByRole("button", { name: "Undo" }).click();
+			await expect.poll(() => card.textContent()).toContain("Waiting for you");
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				deadline: started.deadline,
+				policy: { hosts: ["example.com"], everySite: false },
+			});
+			await expect(reach(context, workspaceId, host)).resolves.toMatchObject({
+				body: { decision: "deny" },
+			});
 		} finally {
 			await stop(context, workspaceId);
 		}
