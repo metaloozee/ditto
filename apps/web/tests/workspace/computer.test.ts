@@ -712,6 +712,47 @@ describe("the shared computer", () => {
 		}
 	}, 240_000);
 
+	it("lets its owner take over from the bot panel, type on the real screen, and hand it back", async () => {
+		const { page, context, workspaceId } = await owner();
+		await replaceHosts(context, workspaceId, ["example.com"]);
+		try {
+			await start(context, workspaceId);
+			await onScreen(context, workspaceId);
+			await open(page, "/?panel=computer");
+			const bar = page.getByRole("status");
+			await expect.poll(() => bar.getByText("Watching only").count()).toBe(1);
+			await expect.poll(() => panelDarkPixels(page)).toBeGreaterThanOrEqual(0);
+
+			await page.getByRole("button", { name: "Take over" }).click();
+			await expect
+				.poll(() => bar.getByText("You have control").count(), { timeout: 30_000 })
+				.toBe(1);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				screen: { generation: 1, holder: "owner", ready: true },
+			});
+			// The screen now takes this page's keys, through the take-over's own socket.
+			await expect.poll(() => panelDarkPixels(page)).toBeGreaterThanOrEqual(0);
+			await page.getByRole("img", { name: "Ditto’s screen, live" }).locator("canvas").click();
+			await page.keyboard.press("Control+l");
+			// As a person types: Chrome takes a moment to focus the address bar.
+			await sleep(500);
+			await page.keyboard.type("https://example.com/", { delay: 40 });
+			await page.keyboard.press("Enter");
+			await sleep(3000);
+
+			await page.getByRole("button", { name: "Hand back" }).click();
+			await expect.poll(() => bar.getByText("Watching only").count(), { timeout: 30_000 }).toBe(1);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				screen: { generation: 2, holder: "bot" },
+			});
+			await expect(onScreen(context, workspaceId)).resolves.toMatchObject({
+				url: "https://example.com/",
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
 	it("holds the computer past the idle timeout while its owner has taken it over", async () => {
 		const { context, workspaceId } = await owner();
 		try {
