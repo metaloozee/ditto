@@ -15,7 +15,8 @@ POST /reach?host=     load https://<host>/ through the filter, as Chrome would, 
                       filter's decision for it
 POST /reach?url=      the same for one https page, path and query included, as a bot asks
 GET  /page            the address and title of the page the screen's browser shows
-POST /act             one bounded action on the screen (#85), as JSON; see `act`
+POST /act             one bounded action on the screen (#85), as JSON; see `act`. 409 when it was
+                      sent under another control generation or the owner holds the screen (#86)
 
 Only /act's `read` serves page content: the accessible names a bot reads. It serves no cookies or
 profile files.
@@ -435,12 +436,35 @@ def parse_action(action) -> dict | str:
     return "no such action"
 
 
+HOLD = Path("/run/hold/hold.json")
+
+
+def held_from(sent) -> str | None:
+    """Why an action sent under `sent`'s generation must not reach the display, or None. Read from
+    root's record, which no bot can write, so a delayed action can't land after take-over."""
+    try:
+        hold = json.loads(HOLD.read_text())
+    except FileNotFoundError:
+        hold = {"generation": 0, "holder": "bot"}
+    except ValueError:
+        return "the screen's hold can't be read"
+    generation = sent.get("generation", 0) if isinstance(sent, dict) else None
+    if hold.get("holder") != "bot":
+        return "the owner has taken over the screen"
+    if generation != hold.get("generation"):
+        return "the action was sent before the owner took over the screen"
+    return None
+
+
 def act(sent) -> tuple[int, dict]:
     """Does one bounded action on the screen, then reports the page it shows. Browser actions go
     through the DevTools gate; keys, clicks and scrolls land on the display, as a person's would."""
     action = parse_action(sent)
     if isinstance(action, str):
         return 400, {"error": action}
+    held = held_from(sent)
+    if held:
+        return 409, {"error": held, "held": True}
     try:
         devtools = DevTools()
     except (OSError, ValueError) as error:

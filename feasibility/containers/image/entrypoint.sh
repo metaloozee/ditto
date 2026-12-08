@@ -28,14 +28,16 @@ install -d -m 755 -o browser -g browser /run/browser
 # without it the image says so and the browser user has a direct route out.
 # On Cloudflare the resolvers are IPv6 only, and the kernel sends IPv6 neighbour discovery with no
 # owning user, so the fence must pass those three message types or every DNS lookup times out.
-# The fence also keeps every local process off the filter's policy port, 8083 (#48): only the
-# Workspace object, from outside, may change the approved sites.
+# The fence also keeps every local process off the filter's policy port, 8083 (#48), and the hold's,
+# 8084 (#86): only the Workspace object, from outside, may change the approved sites or hand the
+# screen back.
 fence() {
 	for type in router-solicitation neighbour-solicitation neighbour-advertisement; do
 		ip6tables -w -A OUTPUT -p ipv6-icmp --icmpv6-type "$type" -j ACCEPT || return 1
 	done
 	for tables in iptables ip6tables; do
 		"$tables" -w -A OUTPUT -p tcp --dport 8083 -j REJECT &&
+			"$tables" -w -A OUTPUT -p tcp --dport 8084 -j REJECT &&
 			"$tables" -w -A OUTPUT -o lo -j ACCEPT &&
 			"$tables" -w -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT &&
 			"$tables" -w -A OUTPUT -m owner --uid-owner mitmproxy -j ACCEPT &&
@@ -78,6 +80,9 @@ setpriv --reuid=mitmproxy --regid=mitmproxy --init-groups \
 	tee -a "$state/decisions.jsonl" &
 
 while [ ! -f /ca-public/ca.pem ]; do sleep 0.1; done
+
+# Who holds the screen (#86): root's, so it can suspend the shell user's processes at take-over.
+env PYTHONUNBUFFERED=1 /usr/local/bin/python3 /opt/workspace/hold.py &
 
 setpriv --reuid=devtools --regid=devtools --init-groups \
 	env PYTHONUNBUFFERED=1 /usr/local/bin/python3 /opt/workspace/devtools_gate.py &

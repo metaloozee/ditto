@@ -9,6 +9,7 @@ RUN apt-get update \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& useradd --create-home browser \
 	&& useradd --no-create-home --shell /usr/sbin/nologin devtools \
+	&& useradd --create-home shell \
 	&& install -d -o browser -g browser /home/browser/profile
 
 COPY egress/filter/egress_filter.py /filter/egress_filter.py
@@ -16,8 +17,9 @@ COPY egress/destinations/ takeover/destinations/ containers/destinations/ /desti
 COPY containers/image/ /opt/workspace/
 
 # The base image exposes 8080 and 8081. The filter takes its policy from the Workspace object on 8083,
-# and the owner's live view reads the view-only screen on 6081 (#85).
-EXPOSE 8083 6081
+# and the owner's live view reads the view-only screen on 6081 (#85). Take-over locks the DevTools
+# gate on 8082, records who holds the screen on 8084, and gives the owner input on 6080 (#86).
+EXPOSE 8083 6081 8082 8084 6080
 
 # Starts as root only to fence the network, then runs the filter and the browser unprivileged.
 ENTRYPOINT ["/opt/workspace/entrypoint.sh"]
