@@ -138,7 +138,7 @@ export function ScreenBadge({ screen }: { screen: ScreenModel }) {
 /* The screen itself                                                                          */
 /* ------------------------------------------------------------------------------------------ */
 
-/** The size the stand-in site is drawn at; the display scales it down to fit, as a stream would. */
+/** The size the stand-in site is drawn at; the display scales it down to fit, as the live view does. */
 const NATIVE = { width: 960, height: 540 };
 
 /**
@@ -146,19 +146,19 @@ const NATIVE = { width: 960, height: 540 };
  * has control; otherwise it's inert, as the server would refuse the input anyway.
  */
 function Display({
-	screen,
+	control,
 	overlay,
 	label,
 	children,
 }: {
-	screen: ScreenModel;
+	control: Control;
 	overlay?: React.ReactNode;
 	/** Names the screen for assistive technology, when it shows something real. */
 	label?: string;
 	children: React.ReactNode;
 }) {
-	const live = screen.control === "control";
-	const dim = !live && screen.control !== "watching" && screen.control !== "checking";
+	const live = control === "control";
+	const dim = !live && control !== "watching" && control !== "checking";
 	return (
 		<div
 			className={cn(
@@ -172,7 +172,7 @@ function Display({
 				aria-label={label}
 				className="relative aspect-video overflow-hidden rounded-xl bg-sidebar [box-shadow:var(--screen-inset)]"
 			>
-				{screen.control === "off" ? (
+				{control === "off" ? (
 					<div className="grid size-full place-items-center bg-[radial-gradient(circle,var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] text-muted-foreground">
 						{/* The badge above says it's stopped; the screen only shows it's dark. */}
 						<span className="grid size-10 place-items-center rounded-full bg-card ring-1 ring-foreground/10">
@@ -186,7 +186,7 @@ function Display({
 						className={cn(
 							"absolute inset-0 transition-[opacity,filter] duration-200 ease-out",
 							dim && "opacity-40 blur-[1px]",
-							screen.control === "lost" && "opacity-0",
+							control === "lost" && "opacity-0",
 						)}
 					>
 						{children}
@@ -341,7 +341,7 @@ function Tiles() {
  * the card it sits in. Take over is never primary: while the bot works it's a choice, and when a
  * site asks, the request card in the conversation holds the view's one primary Take over.
  */
-function ScreenAction({ screen, actions }: { screen: ScreenModel; actions: ScreenActions }) {
+function ControlButton({ screen, actions }: { screen: ScreenModel; actions: ScreenActions }) {
 	const pill = { size: "sm", className: "rounded-full" } as const;
 	switch (screen.control) {
 		// Asked, the chat holds Take over, so the owner reads who shares the login before signing in.
@@ -376,6 +376,34 @@ function ScreenAction({ screen, actions }: { screen: ScreenModel; actions: Scree
 	}
 }
 
+/** The pill bar along the screen's bottom: what's happening, then at most one action. */
+function Bar({
+	pending,
+	icon,
+	text,
+	children,
+}: {
+	/** On its way somewhere: a spinner in place of the icon. */
+	pending: boolean;
+	icon: typeof ViewIcon;
+	text: string;
+	children?: React.ReactNode;
+}) {
+	return (
+		<div className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-full bg-popover/95 p-1 ps-3 shadow-md ring-1 ring-foreground/10">
+			<span role="status" className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 text-caption">
+				{pending ? (
+					<Ring size={12} color="currentColor" />
+				) : (
+					<HugeiconsIcon icon={icon} className="size-3.5 shrink-0 text-muted-foreground" />
+				)}
+				<span className="truncate">{text}</span>
+			</span>
+			{children}
+		</div>
+	);
+}
+
 /** A spinner beside the states that are on their way somewhere. */
 const pending = (control: Control) =>
 	control === "waiting" || control === "lost" || control === "checking";
@@ -395,37 +423,27 @@ export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } &
 					className="flex max-w-64 flex-col items-center gap-3 rounded-[1.375rem] bg-popover/95 p-3 text-center shadow-md ring-1 ring-foreground/10"
 				>
 					<p className="px-1 pt-1 text-caption font-medium text-pretty">{blocking}</p>
-					<ScreenAction screen={screen} actions={actions} />
+					<ControlButton screen={screen} actions={actions} />
 				</div>
 			</div>
 		) : (
-			<div className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-full bg-popover/95 p-1 ps-3 shadow-md ring-1 ring-foreground/10">
-				<span
-					role="status"
-					className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 text-caption"
-				>
-					{pending(screen.control) ? (
-						<Ring size={12} color="currentColor" />
-					) : (
-						<HugeiconsIcon
-							icon={
-								screen.control === "control"
-									? KeyboardIcon
-									: screen.control === "asking"
-										? Login03Icon
-										: ViewIcon
-							}
-							className="size-3.5 shrink-0 text-muted-foreground"
-						/>
-					)}
-					<span className="truncate">{BAR[screen.control]}</span>
-				</span>
-				<ScreenAction screen={screen} actions={actions} />
-			</div>
+			<Bar
+				pending={pending(screen.control)}
+				icon={
+					screen.control === "control"
+						? KeyboardIcon
+						: screen.control === "asking"
+							? Login03Icon
+							: ViewIcon
+				}
+				text={BAR[screen.control]}
+			>
+				<ControlButton screen={screen} actions={actions} />
+			</Bar>
 		);
 	return (
 		<>
-			<Display screen={screen} overlay={overlay}>
+			<Display control={screen.control} overlay={overlay}>
 				<ScaledStandIn screen={screen} onSignIn={actions.onSignIn} />
 			</Display>
 			<Tiles />
@@ -443,32 +461,12 @@ const RECONNECT_MS = 3_000;
  */
 export function LiveScreen({ workspaceId, running }: { workspaceId: string; running: boolean }) {
 	const [viewing, setViewing] = React.useState(false);
-	const screen: ScreenModel = { ...WATCHING, control: running ? "watching" : "off" };
 	return (
 		<>
 			<Display
-				screen={screen}
+				control={running ? "watching" : "off"}
 				label={running ? `${BOT}’s screen, live` : undefined}
-				overlay={
-					running && (
-						<div className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-full bg-popover/95 p-1 ps-3 shadow-md ring-1 ring-foreground/10">
-							<span
-								role="status"
-								className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 text-caption"
-							>
-								{viewing ? (
-									<HugeiconsIcon
-										icon={ViewIcon}
-										className="size-3.5 shrink-0 text-muted-foreground"
-									/>
-								) : (
-									<Ring size={12} color="currentColor" />
-								)}
-								<span className="truncate">{BAR.watching}</span>
-							</span>
-						</div>
-					)
-				}
+				overlay={running && <Bar pending={!viewing} icon={ViewIcon} text={BAR.watching} />}
 			>
 				{running && <LiveView workspaceId={workspaceId} onViewing={setViewing} />}
 			</Display>
@@ -476,13 +474,6 @@ export function LiveScreen({ workspaceId, running }: { workspaceId: string; runn
 		</>
 	);
 }
-
-const WATCHING: ScreenModel = {
-	control: "watching",
-	held: "disconnected",
-	page: "work",
-	ownerHolds: false,
-};
 
 /** noVNC drawing the workspace's screen socket into this element, scaled to fit, input off. */
 function LiveView({
