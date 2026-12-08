@@ -256,6 +256,103 @@ describe("the workspace gateway", () => {
 		});
 	});
 
+	it("lets the owner reclaim a take-over from another session, where only a hand-back of the reclaim returns the screen", async () => {
+		const laptop = await owner();
+		keepSignedIn(laptop.context);
+		const phone = await owner(laptop.user);
+		keepSignedIn(phone.context);
+		const bob = await owner();
+		const { workspaceId } = laptop;
+		expect(phone.workspaceId).toBe(workspaceId);
+		const post = (context: BrowserContext, path: string, data?: unknown) =>
+			context.request.post(workspacePath(workspaceId) + path, { data }).then(async (response) => ({
+				status: response.status(),
+				body: (await response.json()) as unknown,
+			}));
+		const screen = async () =>
+			(
+				(await (
+					await laptop.context.request.get(`${workspacePath(workspaceId)}/computer`)
+				).json()) as {
+					screen: unknown;
+				}
+			).screen;
+		const control = (generation: number) => `/computer/control?generation=${generation}`;
+
+		const synthetic = await laptop.context.request.put(
+			`${workspacePath(workspaceId)}/__test/computer/synthetic`,
+			{
+				data: {
+					isolation: {
+						status: 200,
+						body: JSON.stringify({
+							workspace: workspaceId,
+							isolation: "filter-user-only",
+							hosts: [],
+						}),
+					},
+				},
+			},
+		);
+		expect(synthetic.status()).toBe(204);
+		try {
+			await expect(post(laptop.context, "/computer/start")).resolves.toMatchObject({ status: 200 });
+			await expect(post(laptop.context, "/computer/take-over")).resolves.toEqual({
+				status: 200,
+				body: { generation: 1, holder: "owner", ready: true },
+			});
+			// The laptop's tab opens its socket, forwarded to a computer with no screen to give it:
+			// a socket the computer refused doesn't spend the take-over.
+			await expect(
+				upgrade(workspaceId, { context: laptop.context, path: control(1) }),
+			).resolves.toMatchObject({ status: 502 });
+			await expect(screen()).resolves.toEqual({
+				generation: 1,
+				holder: "owner",
+				ready: true,
+				input: "unopened",
+			});
+
+			// Another account can neither reclaim nor hand back.
+			await expect(post(bob.context, "/computer/take-over")).resolves.toMatchObject({
+				status: 404,
+			});
+			await expect(
+				post(bob.context, "/computer/hand-back", { generation: 1 }),
+			).resolves.toMatchObject({ status: 404 });
+			await expect(
+				upgrade(workspaceId, { context: bob.context, path: control(1) }),
+			).resolves.toMatchObject({ status: 404 });
+
+			await expect(post(phone.context, "/computer/take-over")).resolves.toEqual({
+				status: 200,
+				body: { generation: 2, holder: "owner", ready: true },
+			});
+			// The laptop's take-over is gone: no socket and no hand-back under it.
+			await expect(
+				upgrade(workspaceId, { context: laptop.context, path: control(1) }),
+			).resolves.toMatchObject({ status: 409 });
+			await expect(
+				post(laptop.context, "/computer/hand-back", { generation: 1 }),
+			).resolves.toMatchObject({ status: 409 });
+			await expect(screen()).resolves.toMatchObject({ generation: 2, holder: "owner" });
+
+			// Either of the owner's sessions hands back the reclaim, once.
+			await expect(post(laptop.context, "/computer/hand-back", { generation: 2 })).resolves.toEqual(
+				{
+					status: 200,
+					body: { generation: 3, holder: "bot", ready: true },
+				},
+			);
+			await expect(
+				post(phone.context, "/computer/hand-back", { generation: 2 }),
+			).resolves.toMatchObject({ status: 409 });
+			await expect(screen()).resolves.toEqual({ generation: 3, holder: "bot", ready: true });
+		} finally {
+			await post(laptop.context, "/computer/stop");
+		}
+	});
+
 	it("opens a bot's conversation socket only for its owner, from the app's origin", async () => {
 		const alice = await owner();
 		keepSignedIn(alice.context);

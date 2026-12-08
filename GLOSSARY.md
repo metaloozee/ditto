@@ -125,6 +125,11 @@ The preferences and facts the owner explicitly shares for use by the whole team.
 
 A transfer of screen control to the workspace owner that lasts until the owner explicitly hands it back. During take-over, the owner can complete a step such as signing in without bots observing or operating that screen.
 
+**Reclaim**
+
+The owner taking over again a take-over they already hold, from any of their devices, after the tab that had control disconnected or the computer restarted, or to move control to another device. The tab that had control loses its input for good; the bots keep waiting until a hand-back.
+_Avoid_: Resume, reconnect
+
 **Deliverable**
 
 A file a bot publishes as the output of a task. The owner can open it after the shared computer stops.

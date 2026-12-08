@@ -36,7 +36,7 @@ interface ScreenHold {
 
 interface ComputerStatus {
 	computer: "stopped" | "running";
-	screen: ScreenHold;
+	screen: ScreenHold & { input?: "unopened" | "open" | "disconnected" | "restarted" };
 	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
 	deadline?: string | null;
 	isolation?: { checkedAt: string; policy: boolean; fence: boolean } | null;
@@ -51,9 +51,9 @@ interface Decision {
 }
 
 /** A visitor signed in with GitHub who has opened their personal workspace. */
-async function owner() {
+async function owner(user = gitHubUser()) {
 	const visitor = await newVisitor();
-	await continueWithGitHub(visitor.page, gitHubUser());
+	await continueWithGitHub(visitor.page, user);
 	keepSignedIn(visitor.context);
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
@@ -62,7 +62,7 @@ async function owner() {
 		chiefOfStaff: unknown;
 		computer: string;
 	};
-	return { ...visitor, ...body };
+	return { ...visitor, ...body, user };
 }
 
 const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId}${path}`;
@@ -685,19 +685,26 @@ describe("the shared computer", () => {
 			await expect
 				.poll(async () => (await watchScreen(page, workspaceId)).pageArea, { timeout: 20_000 })
 				.not.toBe(before.pageArea);
-			// No take-over but the one held now has input.
+			// No take-over but the one held now has input, and only through its first socket.
 			await expect(takeOverInput(page, workspaceId, 0, [])).rejects.toThrow(/upgrade refused/);
+			await expect(takeOverInput(page, workspaceId, 1, [])).rejects.toThrow(/upgrade refused/);
 
-			await holdInput(page, workspaceId, 1);
-			await expect(handBack(context, workspaceId, 0)).resolves.toMatchObject({ status: 409 });
-			await expect(handBack(context, workspaceId, 1)).resolves.toEqual({
+			// Reclaimed, it has a socket again.
+			await expect(takeOver(context, workspaceId)).resolves.toEqual({
+				generation: 2,
+				holder: "owner",
+				ready: true,
+			});
+			await holdInput(page, workspaceId, 2);
+			await expect(handBack(context, workspaceId, 1)).resolves.toMatchObject({ status: 409 });
+			await expect(handBack(context, workspaceId, 2)).resolves.toEqual({
 				status: 200,
-				body: { generation: 2, holder: "bot", ready: true },
+				body: { generation: 3, holder: "bot", ready: true },
 			});
 			// The tab that had control loses its input, and can't get it back with the old take-over.
 			await expect.poll(() => inputClosed(page)).toBe(4001);
-			await expect(takeOverInput(page, workspaceId, 1, [])).rejects.toThrow(/upgrade refused/);
-			await expect(handBack(context, workspaceId, 1)).resolves.toMatchObject({ status: 409 });
+			await expect(takeOverInput(page, workspaceId, 2, [])).rejects.toThrow(/upgrade refused/);
+			await expect(handBack(context, workspaceId, 2)).resolves.toMatchObject({ status: 409 });
 
 			// The bots have the screen the owner left, and the shell runs on.
 			await expect(onScreen(context, workspaceId)).resolves.toMatchObject({
@@ -705,7 +712,7 @@ describe("the shared computer", () => {
 			});
 			await expect.poll(() => shellLooks(container)).toBeGreaterThan(looked);
 			await expect(status(context, workspaceId)).resolves.toMatchObject({
-				screen: { generation: 2, holder: "bot" },
+				screen: { generation: 3, holder: "bot" },
 			});
 		} finally {
 			await stop(context, workspaceId);
@@ -752,6 +759,243 @@ describe("the shared computer", () => {
 			await stop(context, workspaceId);
 		}
 	}, 240_000);
+
+	it("lets its owner reclaim a take-over their tab lost from another device, and refuses the old tab's input", async () => {
+		const laptop = await owner();
+		const phone = await owner(laptop.user);
+		const { workspaceId } = laptop;
+		expect(phone.workspaceId).toBe(workspaceId);
+		await replaceHosts(laptop.context, workspaceId, ["example.com"]);
+		try {
+			await start(laptop.context, workspaceId);
+			await onScreen(laptop.context, workspaceId);
+			const { generation } = await takeOver(laptop.context, workspaceId);
+
+			// Midway through the address, the laptop's tab drops its connection...
+			await takeOverInput(
+				laptop.page,
+				workspaceId,
+				generation,
+				typeAddress("https://exam").slice(0, -1),
+			);
+			// ...and its input rights go with it.
+			await expect(takeOverInput(laptop.page, workspaceId, generation, [])).rejects.toThrow(
+				/upgrade refused/,
+			);
+			await expect(status(phone.context, workspaceId)).resolves.toMatchObject({
+				screen: { generation, holder: "owner", ready: true, input: "disconnected" },
+			});
+
+			// The phone reclaims it under a new take-over, and only its socket has input.
+			const onPhone = await takeOver(phone.context, workspaceId);
+			expect(onPhone).toEqual({ generation: generation + 1, holder: "owner", ready: true });
+			await holdInput(phone.page, workspaceId, onPhone.generation);
+			await expect(status(laptop.context, workspaceId)).resolves.toMatchObject({
+				screen: { generation: onPhone.generation, holder: "owner", input: "open" },
+			});
+			await expect(takeOverInput(laptop.page, workspaceId, generation, [])).rejects.toThrow(
+				/upgrade refused/,
+			);
+			await expect(handBack(laptop.context, workspaceId, generation)).resolves.toMatchObject({
+				status: 409,
+			});
+
+			// Back on the laptop, reclaiming again closes the phone's socket in turn.
+			const onLaptop = await takeOver(laptop.context, workspaceId);
+			expect(onLaptop.generation).toBe(onPhone.generation + 1);
+			await expect.poll(() => inputClosed(phone.page)).toBe(4001);
+			await expect(takeOverInput(phone.page, workspaceId, onPhone.generation, [])).rejects.toThrow(
+				/upgrade refused/,
+			);
+			// The rest of the address lands after what the lost tab typed: the screen kept it.
+			await takeOverInput(
+				laptop.page,
+				workspaceId,
+				onLaptop.generation,
+				typeAddress("ple.com/").slice(1),
+			);
+
+			await expect(handBack(phone.context, workspaceId, onPhone.generation)).resolves.toMatchObject(
+				{
+					status: 409,
+				},
+			);
+			await expect(status(phone.context, workspaceId)).resolves.toMatchObject({
+				screen: { holder: "owner" },
+			});
+			await expect(handBack(laptop.context, workspaceId, onLaptop.generation)).resolves.toEqual({
+				status: 200,
+				body: { generation: onLaptop.generation + 1, holder: "bot", ready: true },
+			});
+			await expect(onScreen(laptop.context, workspaceId)).resolves.toMatchObject({
+				url: "https://example.com/",
+			});
+		} finally {
+			await stop(laptop.context, workspaceId);
+		}
+	}, 240_000);
+
+	it("keeps a take-over and the turn waiting on it through the Workspace's restart, until the owner reclaims it from another device and hands it back", async () => {
+		const laptop = await modelOwner();
+		const { context, page, workspaceId, botId, accountId } = laptop;
+		await useIncluded(context);
+		await replaceHosts(context, workspaceId, ["example.com"]);
+		try {
+			await start(context, workspaceId);
+			await onScreen(context, workspaceId);
+			const { generation } = await takeOver(context, workspaceId);
+			await holdInput(page, workspaceId, generation);
+			await useScreen({ action: "click", x: 400, y: 300 });
+			const paused = await post(context, workspaceId, botId, "Click the button.");
+			expect(streamedReply(paused.body)).toBe("");
+			const asked = (await workersAiConversations(accountId)).length;
+
+			const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
+			expect(evicted.status()).toBe(204);
+			// The laptop's socket ended with the object, and so did its input. Locally the instance
+			// ends with the object too, and starts again under the take-over.
+			await expect.poll(() => inputClosed(page)).not.toBeNull();
+			await expect
+				.poll(async () => (await status(context, workspaceId)).computer, { timeout: 120_000 })
+				.toBe("running");
+			const after = await status(context, workspaceId);
+			expect(after.screen).toMatchObject({ generation, holder: "owner", ready: true });
+			expect(["disconnected", "restarted"]).toContain(after.screen.input);
+			await expect(takeOverInput(page, workspaceId, generation, [])).rejects.toThrow(
+				/upgrade refused/,
+			);
+			await expect(handBack(context, workspaceId, generation - 1)).resolves.toMatchObject({
+				status: 409,
+			});
+
+			const phone = await modelOwner({ user: laptop.user });
+			const reclaimed = await takeOver(phone.context, workspaceId);
+			expect(reclaimed).toEqual({ generation: generation + 1, holder: "owner", ready: true });
+			await expect
+				.poll(
+					() =>
+						watchScreen(phone.page, workspaceId).then(
+							(frame) => frame.width,
+							() => 0,
+						),
+					{
+						timeout: 60_000,
+					},
+				)
+				.toBe(1280);
+			await takeOverInput(
+				phone.page,
+				workspaceId,
+				reclaimed.generation,
+				typeAddress("https://example.com/"),
+			);
+			await sleep(3000);
+			// Nothing but the hand-back resumes the waiting turn.
+			const requests = (await workersAiConversations(accountId)).length;
+			expect(requests).toBe(asked);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				screen: { holder: "owner" },
+			});
+
+			await useScreen({ action: "read" });
+			await replyToNextWorkersAiTurn({ deltas: ["The screen shows Example Domain."] });
+			await expect(
+				handBack(phone.context, workspaceId, reclaimed.generation),
+			).resolves.toMatchObject({
+				status: 200,
+			});
+			await expect
+				.poll(async () => (await workersAiConversations(accountId)).length, { timeout: 30_000 })
+				.toBe(requests + 2);
+			const told = (await workersAiConversations(accountId))[requests]
+				?.filter((said) => said.role === "user")
+				.at(-1)?.text;
+			expect(told).toMatch(/handed your screen back/);
+			expect(told).toContain("Click the button.");
+			expect((await toolResults(accountId)).at(-1)).toContain(
+				"The screen shows https://example.com/",
+			);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("restarts a taken-over computer at its lifetime deadline with its screen rebuilt, keeping the take-over and the waiting turn", async () => {
+		const laptop = await modelOwner();
+		const { context, page, workspaceId, botId, accountId } = laptop;
+		await useIncluded(context);
+		await replaceHosts(context, workspaceId, ["example.com"]);
+		try {
+			const started = await start(context, workspaceId);
+			await onScreen(context, workspaceId);
+			const { generation } = await takeOver(context, workspaceId);
+			await holdInput(page, workspaceId, generation);
+			await useScreen({ action: "click", x: 400, y: 300 });
+			const paused = await post(context, workspaceId, botId, "Click the button.");
+			expect(streamedReply(paused.body)).toBe("");
+			const asked = (await workersAiConversations(accountId)).length;
+
+			// A new instance, under a new deadline, in place of the one the deadline ended.
+			await expect
+				.poll(async () => (await status(context, workspaceId)).deadline ?? started.deadline, {
+					timeout: (COMPUTER_LIFETIME_SECONDS + 120) * 1000,
+					interval: 2000,
+				})
+				.not.toBe(started.deadline);
+			await expect
+				.poll(async () => (await status(context, workspaceId)).computer, { timeout: 120_000 })
+				.toBe("running");
+			await expect.poll(() => inputClosed(page)).not.toBeNull();
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				screen: { generation, holder: "owner", ready: true, input: "restarted" },
+			});
+			await expect(takeOverInput(page, workspaceId, generation, [])).rejects.toThrow(
+				/upgrade refused/,
+			);
+			// The display is back once the new instance draws it, and the bots' DevTools stays closed.
+			await expect
+				.poll(
+					() =>
+						watchScreen(page, workspaceId).then(
+							(frame) => frame.width,
+							() => 0,
+						),
+					{
+						timeout: 60_000,
+					},
+				)
+				.toBe(1280);
+			expect((await control(context, workspaceId, "/page")).status()).toBe(503);
+			expect((await workersAiConversations(accountId)).length).toBe(asked);
+
+			const phone = await modelOwner({ user: laptop.user });
+			const reclaimed = await takeOver(phone.context, workspaceId);
+			expect(reclaimed).toEqual({ generation: generation + 1, holder: "owner", ready: true });
+			await takeOverInput(
+				phone.page,
+				workspaceId,
+				reclaimed.generation,
+				typeAddress("https://example.com/"),
+			);
+			await sleep(3000);
+
+			await useScreen({ action: "read" });
+			await replyToNextWorkersAiTurn({ deltas: ["The screen shows Example Domain."] });
+			await expect(
+				handBack(phone.context, workspaceId, reclaimed.generation),
+			).resolves.toMatchObject({
+				status: 200,
+			});
+			await expect
+				.poll(async () => (await workersAiConversations(accountId)).length, { timeout: 30_000 })
+				.toBe(asked + 2);
+			expect((await toolResults(accountId)).at(-1)).toContain(
+				"The screen shows https://example.com/",
+			);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 420_000);
 
 	it("holds the computer past the idle timeout while its owner has taken it over", async () => {
 		const { context, workspaceId } = await owner();

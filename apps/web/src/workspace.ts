@@ -118,6 +118,7 @@ function relay(
 		}
 	};
 	const closeBoth = () => {
+		closers?.delete(closeBoth);
 		end(server, HANDED_BACK, "The screen changed hands");
 		end(upstream, 1000, "The screen changed hands");
 	};
@@ -156,6 +157,12 @@ const HANDED_BACK = 4001;
 
 /** The screen before any take-over: the bots hold it under the first generation. */
 const BOTS_HOLD: ScreenHold = { generation: 0, holder: "bot", ready: true };
+
+/** The take-over whose input socket opened; at most one does. `restarted` once its instance ended. */
+interface ScreenInput {
+	generation: number;
+	restarted?: true;
+}
 
 /** A bot turn whose screen action the owner's take-over refused, waiting for the hand-back. */
 interface ScreenWait {
@@ -932,19 +939,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * The owner takes over the running computer's screen under a new generation (ADR-0007). From
 	 * the moment it is stored, every bot action is refused; the one under way finishes first, then
 	 * the instance closes every bot's DevTools session and suspends every bot shell, and only then
-	 * is take-over ready for the owner's input. A take-over already held answers as it stands, and
-	 * one whose drain failed drains again.
+	 * is take-over ready for the owner's input. A take-over already held is reclaimed under the
+	 * next generation, and one whose drain failed drains again.
 	 */
 	#takeOver(): Promise<ScreenHold | null> {
 		const taken = this.#holding.then(async (): Promise<ScreenHold | null> => {
+			await this.#starting?.catch(() => {});
 			if (!this.#instance.running) return null;
 			const held = this.#hold();
-			if (held.holder === "owner" && held.ready) return held;
 			const hold: ScreenHold =
-				held.holder === "owner"
+				held.holder === "owner" && !held.ready
 					? held
 					: { generation: held.generation + 1, holder: "owner", ready: false };
 			this.ctx.storage.kv.put("screenHold", hold);
+			this.#closeInputs();
 			// Actions sent before it finish; those after it are refused, and wait for the hand-back.
 			await this.#acting;
 			await this.#instance.hold(hold);
@@ -968,7 +976,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (held.holder !== "owner" || held.generation !== generation) return null;
 			this.#handingBack = generation;
 			try {
-				for (const close of this.#inputs) close();
+				this.#closeInputs();
 				const next: ScreenHold = { generation: generation + 1, holder: "bot", ready: true };
 				// A stopped computer takes the hold at its next start.
 				if (this.#instance.running) await this.#instance.hold(next);
@@ -993,6 +1001,22 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#holding = back.catch(() => {});
 		return back;
+	}
+
+	/**
+	 * Whether a new input socket may open under `generation`: one per take-over, so a tab whose
+	 * socket closed has lost its input, and only a reclaim gives the owner input again.
+	 */
+	#opensInput(generation: number): boolean {
+		return (
+			this.#admitsInput(generation) &&
+			this.ctx.storage.kv.get<ScreenInput>("screenInput")?.generation !== generation
+		);
+	}
+
+	/** Ends every input socket of the owner's, so nothing more they send reaches the screen. */
+	#closeInputs(): void {
+		for (const close of this.#inputs) close();
 	}
 
 	/** Whether the owner's input under `generation` may reach the screen now. */
@@ -1037,6 +1061,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/** The lifetime deadline, scheduled through the library at start. Public so it can fire. */
 	async lifetimeEnded(): Promise<void> {
 		await this.#stop();
+		await this.#restartIfTakenOver();
+	}
+
+	/**
+	 * A computer the owner has taken over starts again in place of one that ended, other than by
+	 * an explicit stop, so the take-over and the turns waiting on it outlive it (ADR-0007).
+	 */
+	async #restartIfTakenOver(): Promise<void> {
+		const workspaceId = await this.ctx.storage.get<string>("workspaceId");
+		if (this.#hold().holder === "owner" && workspaceId !== undefined) {
+			await this.#start(workspaceId);
+		}
 	}
 
 	override async onActivityExpired(): Promise<void> {
@@ -1045,9 +1081,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#stop();
 	}
 
-	/** However the instance ended, nothing about it carries over to the next one. */
+	/**
+	 * However the instance ended, nothing about it carries over to the next one. The library tells
+	 * of an ended instance as late as the next start, by which time that start has set up its own,
+	 * or after a stop that forgot it already. Lost any other way, as with the object's own restart,
+	 * it starts again if the owner has taken it over.
+	 */
 	override async onStop(): Promise<void> {
+		if (this.#starting || !this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy")) return;
 		await this.#forgetInstance();
+		await this.#restartIfTakenOver();
 	}
 
 	/**
@@ -1066,16 +1109,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (new URL(request.url).pathname === "/computer/control") {
 			if (!upgrading) return Response.json({ error: "Upgrade to a WebSocket" }, { status: 426 });
 			const generation = Number(new URL(request.url).searchParams.get("generation"));
-			// Only the take-over held now, once ready: a stale or early tab gets no input.
-			if (!this.#admitsInput(generation)) {
+			// Only the take-over held now, once ready, and only its first socket: a stale, early or
+			// disconnected tab gets no input.
+			if (!this.#opensInput(generation)) {
 				return Response.json({ error: "You don't hold the screen" }, { status: 409 });
 			}
 			if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
-			return relay(
-				await this.#instance.input(request),
-				() => this.#admitsInput(generation),
-				this.#inputs,
-			);
+			// Spent before the wait, so a second socket can't open meanwhile; given back if the
+			// instance refused it, so a display still coming up doesn't cost the owner a reclaim.
+			const { kv } = this.ctx.storage;
+			kv.put<ScreenInput>("screenInput", { generation });
+			const upgraded = await this.#instance.input(request);
+			if (!upgraded.webSocket && kv.get<ScreenInput>("screenInput")?.generation === generation) {
+				kv.delete("screenInput");
+			}
+			return relay(upgraded, () => this.#admitsInput(generation), this.#inputs);
 		}
 		if (upgrading) {
 			const { 0: client, 1: server } = new WebSocketPair();
@@ -1256,11 +1304,25 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#sendSites();
 	}
 
+	/** Who holds the screen, and for the owner, where their input stands. */
+	#screen(): ComputerStatus["screen"] {
+		const hold = this.#hold();
+		if (hold.holder !== "owner") return { ...hold, holder: hold.holder };
+		const opened = this.ctx.storage.kv.get<ScreenInput>("screenInput");
+		if (opened?.generation !== hold.generation) return { ...hold, input: "unopened" };
+		if (opened.restarted) return { ...hold, input: "restarted" };
+		// Sockets live only in memory, so one the object's restart dropped counts as disconnected.
+		return { ...hold, input: this.#inputs.size > 0 ? "open" : "disconnected" };
+	}
+
 	/** Reads only the object's own state, so polling it neither starts nor keeps the instance. */
 	async #status(): Promise<ComputerStatus> {
 		const privateSessions = this.#privateSessions();
-		const screen = this.#hold();
-		if (!this.#instance.running) return { computer: "stopped", privateSessions, screen };
+		const screen = this.#screen();
+		if (!this.#instance.running) {
+			const starting = this.#starting ? { starting: true as const } : {};
+			return { computer: "stopped", privateSessions, screen, ...starting };
+		}
 		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy") ?? null;
 		const isolation = this.ctx.storage.kv.get<IsolationCheck>("isolation") ?? null;
 		const [deadline] = await this.listSchedules("lifetimeEnded");
@@ -1363,7 +1425,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #stop(): Promise<ComputerStatus> {
 		if (this.#instance.running) await this.#instance.destroy();
 		await this.#forgetInstance();
-		return { computer: "stopped", privateSessions: STOPPED, screen: this.#hold() };
+		return { computer: "stopped", privateSessions: STOPPED, screen: this.#screen() };
 	}
 
 	/**
@@ -1754,6 +1816,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async #forgetInstance(): Promise<void> {
+		// The owner's input ends with the instance: only a reclaim gives them the next one's.
+		const hold = this.#hold();
+		if (hold.holder === "owner") {
+			this.#closeInputs();
+			this.ctx.storage.kv.put<ScreenInput>("screenInput", {
+				generation: hold.generation,
+				restarted: true,
+			});
+		}
 		this.#ended++;
 		this.deleteSchedules("lifetimeEnded");
 		// A pass belongs to one instance, so it never carries over to the next.

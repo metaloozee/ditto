@@ -96,11 +96,31 @@ export interface ScreenHold {
 	ready: boolean;
 }
 
+/**
+ * Where the owner's input stands during their take-over (#87). Each take-over opens one input
+ * socket: `unopened` until it does, `open` while it is, then `disconnected` once it closed, or
+ * `restarted` once the computer under it did. Either way that tab has lost its input, and only a
+ * reclaim, a new take-over from any of the owner's devices, gives them input again.
+ */
+export const OWNER_INPUTS = ["unopened", "open", "disconnected", "restarted"] as const;
+export type OwnerInput = (typeof OWNER_INPUTS)[number];
+
+/** Who holds the screen, and for the owner, where their input stands. */
+export type ScreenStatus =
+	| (ScreenHold & { holder: "bot" })
+	| (ScreenHold & { holder: "owner"; input: OwnerInput });
+
 export type ComputerStatus =
-	| { computer: "stopped"; privateSessions: PrivateSessions; screen: ScreenHold }
+	| {
+			computer: "stopped";
+			privateSessions: PrivateSessions;
+			screen: ScreenStatus;
+			/** On its way back, as when its lifetime ended during the owner's take-over. */
+			starting?: true;
+	  }
 	| {
 			computer: "running";
-			screen: ScreenHold;
+			screen: ScreenStatus;
 			/** The policy last sent to the instance, at its start or with a later change. */
 			policy: ComputerPolicy | null;
 			/** When the instance is destroyed regardless, as scheduled at start. */
