@@ -949,7 +949,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Takes `action` on this bot's screen for turn `turnId` (#85). What a page shows is the site's
+	 * Takes `action` on its workspace's screen for turn `turnId` (#85). What a page shows is the site's
 	 * word, not the owner's, so the turn is marked as having read from it.
 	 */
 	async #useScreen(turnId: string, action: Record<string, unknown>): Promise<string> {

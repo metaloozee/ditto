@@ -62,7 +62,10 @@ export interface Instance {
 	/** Starts the instance under `policy` and resolves once its control port answers. */
 	start(policy: ComputerPolicy): Promise<void>;
 	destroy(): Promise<void>;
-	/** A request to the running instance's control port, which counts as use. */
+	/**
+	 * A request to the running instance's control port, which counts as use. 409 when stopped:
+	 * it never starts the instance.
+	 */
 	control(path: string, init?: RequestInit): Promise<Response>;
 	/** Sends the running instance's filter a new policy; it answers with what it now enforces. */
 	policy(policy: ComputerPolicy): Promise<Response>;
@@ -596,8 +599,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					cancellationOptions: { portReadyTimeoutMS: READY_TIMEOUT_MS },
 				}),
 			destroy: () => this.destroy(),
-			control: (path, init) =>
-				this.containerFetch(new Request(`http://instance${path}`, init), CONTROL_PORT),
+			// Not the library's containerFetch, which starts a container that stopped since the
+			// caller checked. Renewed at both ends, so the request's own length counts as use.
+			control: async (path, init) => {
+				if (!container().running) return Response.json({ error: "Stopped" }, { status: 409 });
+				this.renewActivityTimeout();
+				try {
+					return await container().getTcpPort(CONTROL_PORT).fetch(`http://instance${path}`, init);
+				} finally {
+					this.renewActivityTimeout();
+				}
+			},
 			// The raw port neither starts a stopped container nor counts as use.
 			policy: ({ workspaceId, hosts, everySite }) =>
 				container()
@@ -788,14 +800,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		// One screen, so one action at a time; each reaches the instance after the last ended.
 		const acted = this.#acting.then(async (): Promise<ActedOnScreen> => {
-			// A request to a stopped container would start it.
 			if (!this.#instance.running) return { refused: "stopped" };
-			// Through the library, so the action renews the idle timer: work holds the computer.
+			// Through the control port, so the action renews the idle timer: work holds the computer.
 			const response = await this.#instance.control("/act", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify(action),
 			});
+			if (response.status === 409) return { refused: "stopped" };
 			const answer: unknown = await response.json().catch(() => null);
 			const reported = readActed(answer);
 			if (reported) return reported;
@@ -866,8 +878,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (name === null) {
 					return Response.json({ error: "Send { host } as an exact host name" }, { status: 400 });
 				}
-				// A request to a stopped container would start it.
-				if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
 				// Only a host to try goes in; the instance reads its list and never writes it.
 				return await this.#instance.control(`/reach?host=${name}`, { method: "POST" });
 			}
