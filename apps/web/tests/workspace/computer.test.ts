@@ -1,7 +1,9 @@
 // The shared computer runs the feasibility image under local Docker, which withholds NET_ADMIN,
 // so the fence never applies here. The filter still decides every request Chrome makes, and
 // that is what these tests read. Proving the fence is left to the deployed stage (#47).
+import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 
 import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
@@ -14,10 +16,27 @@ import {
 	useIncluded,
 	workersAiConversations,
 } from "../models/workers-ai.ts";
-import { keepWatching, settledScreen, typeAddress, watchScreen } from "./screen.ts";
+import {
+	holdInput,
+	inputClosed,
+	keepWatching,
+	settledScreen,
+	takeOverInput,
+	typeAddress,
+	watchScreen,
+} from "./screen.ts";
+
+const run = promisify(execFile);
+
+interface ScreenHold {
+	generation: number;
+	holder: "bot" | "owner";
+	ready: boolean;
+}
 
 interface ComputerStatus {
 	computer: "stopped" | "running";
+	screen: ScreenHold;
 	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
 	deadline?: string | null;
 	isolation?: { checkedAt: string; policy: boolean; fence: boolean } | null;
@@ -174,6 +193,71 @@ async function visit(context: BrowserContext, workspaceId: string, url: string) 
 		await sleep(500);
 	}
 	throw new Error(`The filter never decided ${host}`);
+}
+
+/** The owner takes over the running computer's screen; answers once it is ready for them. */
+async function takeOver(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.post(at(workspaceId, "/computer/take-over"), {
+		timeout: 60_000,
+	});
+	expect(response.status(), await response.text()).toBe(200);
+	return (await response.json()) as ScreenHold;
+}
+
+async function handBack(context: BrowserContext, workspaceId: string, generation: number) {
+	const response = await context.request.post(at(workspaceId, "/computer/hand-back"), {
+		data: { generation },
+		timeout: 60_000,
+	});
+	return { status: response.status(), body: (await response.json()) as unknown };
+}
+
+/** The local Docker container running `workspaceId`'s computer, found by the workspace it names. */
+async function containerOf(workspaceId: string) {
+	const { stdout } = await run("docker", ["ps", "-q"]);
+	for (const id of stdout.split("\n").filter(Boolean)) {
+		const env = await run("docker", [
+			"inspect",
+			"--format",
+			"{{range .Config.Env}}{{println .}}{{end}}",
+			id,
+		]).catch(() => ({ stdout: "" }));
+		if (env.stdout.split("\n").includes(`WORKSPACE_ID=${workspaceId}`)) return id;
+	}
+	throw new Error(`No container runs ${workspaceId}`);
+}
+
+/**
+ * Starts what another bot's shell command could leave running on the computer: a process of the
+ * shell user that looks at the screen five times a second, counting each look it got.
+ */
+async function startShellWatcher(container: string) {
+	const looks =
+		"while :; do xdotool getmouselocation >/dev/null && echo >>/tmp/looks; sleep 0.2; done";
+	await run("docker", [
+		"exec",
+		"-d",
+		"-u",
+		"shell",
+		"-e",
+		"DISPLAY=:0",
+		container,
+		"sh",
+		"-c",
+		looks,
+	]);
+}
+
+/** How many times the shell user's watcher has looked at the screen. */
+async function shellLooks(container: string) {
+	const { stdout } = await run("docker", [
+		"exec",
+		container,
+		"sh",
+		"-c",
+		"cat /tmp/looks 2>/dev/null | wc -l",
+	]);
+	return Number(stdout.trim());
 }
 
 /** Polls the status, which never touches the instance, until it reports stopped. */
@@ -571,6 +655,124 @@ describe("the shared computer", () => {
 				await sleep((COMPUTER_IDLE_SECONDS / 3) * 1000);
 			}
 			await expect(status(context, workspaceId)).resolves.toMatchObject({ computer: "running" });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("gives the screen to its owner alone during take-over, and back to the bots only on hand-back", async () => {
+		const { page, context, workspaceId } = await owner();
+		await replaceHosts(context, workspaceId, ["example.com"]);
+		try {
+			await start(context, workspaceId);
+			await onScreen(context, workspaceId);
+			const before = await settledScreen(page, workspaceId);
+			const container = await containerOf(workspaceId);
+			await startShellWatcher(container);
+			await expect.poll(() => shellLooks(container)).toBeGreaterThan(2);
+
+			const taken = await takeOver(context, workspaceId);
+			expect(taken).toEqual({ generation: 1, holder: "owner", ready: true });
+			// Once ready, the other bot's shell is suspended, so it sees nothing more...
+			const looked = await shellLooks(container);
+			await sleep(1500);
+			expect(await shellLooks(container)).toBe(looked);
+			// ...and the bots' DevTools is closed to them.
+			expect((await control(context, workspaceId, "/page")).status()).toBe(503);
+
+			// The owner's own input lands on the display.
+			await takeOverInput(page, workspaceId, 1, typeAddress("https://example.com/"));
+			await expect
+				.poll(async () => (await watchScreen(page, workspaceId)).pageArea, { timeout: 20_000 })
+				.not.toBe(before.pageArea);
+			// No take-over but the one held now has input.
+			await expect(takeOverInput(page, workspaceId, 0, [])).rejects.toThrow(/upgrade refused/);
+
+			await holdInput(page, workspaceId, 1);
+			await expect(handBack(context, workspaceId, 0)).resolves.toMatchObject({ status: 409 });
+			await expect(handBack(context, workspaceId, 1)).resolves.toEqual({
+				status: 200,
+				body: { generation: 2, holder: "bot", ready: true },
+			});
+			// The tab that had control loses its input, and can't get it back with the old take-over.
+			await expect.poll(() => inputClosed(page)).toBe(4001);
+			await expect(takeOverInput(page, workspaceId, 1, [])).rejects.toThrow(/upgrade refused/);
+			await expect(handBack(context, workspaceId, 1)).resolves.toMatchObject({ status: 409 });
+
+			// The bots have the screen the owner left, and the shell runs on.
+			await expect(onScreen(context, workspaceId)).resolves.toMatchObject({
+				url: "https://example.com/",
+			});
+			await expect.poll(() => shellLooks(container)).toBeGreaterThan(looked);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				screen: { generation: 2, holder: "bot" },
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("holds the computer past the idle timeout while its owner has taken it over", async () => {
+		const { context, workspaceId } = await owner();
+		try {
+			await start(context, workspaceId);
+			await takeOver(context, workspaceId);
+			await sleep((COMPUTER_IDLE_SECONDS + 10) * 1000);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				computer: "running",
+				screen: { holder: "owner" },
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("pauses a bot's screen work during take-over, lets model-only work run, and has it read the page the owner left before acting", async () => {
+		const { page, context, workspaceId, botId, accountId } = await modelOwner();
+		await useIncluded(context);
+		await replaceHosts(context, workspaceId, ["example.com"]);
+		try {
+			await start(context, workspaceId);
+			await onScreen(context, workspaceId);
+			const { generation } = await takeOver(context, workspaceId);
+
+			await replyToNextWorkersAiTurn({ calls: [{ name: "test_screenshot", arguments: {} }] });
+			await useScreen({ action: "click", x: 400, y: 300 });
+			const paused = await post(context, workspaceId, botId, "Click the button.");
+			expect(streamedReply(paused.body)).toBe("");
+			// The run ends on the refused click, so the model last saw the screenshot's answer.
+			const [shot] = await toolResults(accountId);
+			expect(shot).toMatch(/no screenshot/i);
+			const asked = (await workersAiConversations(accountId)).at(-1) ?? [];
+			expect(asked.filter((said) => (said.images ?? 0) > 0)).toEqual([]);
+
+			// Work that needs no screen carries on meanwhile.
+			await replyToNextWorkersAiTurn({ deltas: ["Here is the plan."] });
+			const planned = await post(context, workspaceId, botId, "Plan the rest.");
+			expect(streamedReply(planned.body)).toBe("Here is the plan.");
+			// The owner leaves the screen on another page than the bot last saw.
+			await takeOverInput(page, workspaceId, generation, typeAddress("https://example.com/"));
+
+			// After hand-back the paused task carries on, and its first click is refused unread.
+			await useScreen({ action: "click", x: 400, y: 300 });
+			await useScreen({ action: "read" });
+			await replyToNextWorkersAiTurn({ deltas: ["The screen shows Example Domain."] });
+			const requests = (await workersAiConversations(accountId)).length;
+			await expect(handBack(context, workspaceId, generation)).resolves.toMatchObject({
+				status: 200,
+			});
+			await expect
+				.poll(async () => (await workersAiConversations(accountId)).length, { timeout: 30_000 })
+				.toBe(requests + 3);
+			const resumed = await workersAiConversations(accountId);
+			const told = resumed[requests]?.filter((said) => said.role === "user").at(-1)?.text;
+			expect(told).toMatch(/handed your screen back/);
+			expect(told).toContain("Click the button.");
+			const [clicked, readFirst, read] = (await toolResults(accountId)).slice(-3);
+			expect(clicked).toMatch(/taken over/i);
+			expect(readFirst).toMatch(/read the screen first/i);
+			expect(read).toContain("The screen shows https://example.com/");
+			expect(read).toMatch(/link: Learn more/);
 		} finally {
 			await stop(context, workspaceId);
 		}

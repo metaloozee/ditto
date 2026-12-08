@@ -84,10 +84,23 @@ export interface IsolationCheck {
 	problem: { reason: PrivateSessionsRefusal; detail: string } | null;
 }
 
+/**
+ * Who holds the shared computer's screen (#86, ADR-0007). Each take-over and hand-back starts a
+ * new control generation, and an action or input sent under an earlier one never reaches the
+ * display. `ready` once the owner's take-over has drained the bots' screen work, and before then
+ * the owner has no input.
+ */
+export interface ScreenHold {
+	generation: number;
+	holder: "bot" | "owner";
+	ready: boolean;
+}
+
 export type ComputerStatus =
-	| { computer: "stopped"; privateSessions: PrivateSessions }
+	| { computer: "stopped"; privateSessions: PrivateSessions; screen: ScreenHold }
 	| {
 			computer: "running";
+			screen: ScreenHold;
 			/** The policy last sent to the instance, at its start or with a later change. */
 			policy: ComputerPolicy | null;
 			/** When the instance is destroyed regardless, as scheduled at start. */
@@ -224,7 +237,14 @@ export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
 
 /** How a bot's action on its screen went: the page it shows after, or why it didn't run. */
 export type ActedOnScreen =
-	| { refused: "stopped" | "not-a-member" | "not-an-action"; detail?: string }
+	| {
+			/**
+			 * `taken-over` while the owner holds the screen, or when it changed hands after the
+			 * action was sent; `read-first` when the bot hasn't read the screen since hand-back.
+			 */
+			refused: "stopped" | "not-a-member" | "not-an-action" | "taken-over" | "read-first";
+			detail?: string;
+	  }
 	| {
 			url: string;
 			title: string;
@@ -255,11 +275,14 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 */
 	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
 	/**
-	 * Takes `action`, if it is one of the bounded few, for member `bot` on the running shared
-	 * computer's one screen (concurrent screens come later), which counts as use and so holds it.
-	 * Never starts the computer.
+	 * Takes `action`, if it is one of the bounded few, for member `bot`'s turn `task` on the running
+	 * shared computer's one screen (concurrent screens come later), which counts as use and so holds
+	 * it. Never starts the computer. Refused while the owner holds the screen, and then `task` waits
+	 * for the hand-back, which the bot is told of; after it, refused until the bot reads the screen.
 	 */
-	act(bot: string, action: unknown): Promise<ActedOnScreen>;
+	act(bot: string, task: string, action: unknown): Promise<ActedOnScreen>;
+	/** Whether the owner holds the screen, so no bot may observe it, screenshots included. */
+	screenHeld(): boolean;
 	/**
 	 * The site requests member `bot`'s turns raised: every page load the filter refused in a
 	 * task, whatever its answer.

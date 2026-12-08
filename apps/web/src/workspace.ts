@@ -15,6 +15,7 @@ import {
 	SCREEN_LIMITS,
 	SCREEN_SIZE,
 	type ScreenAction,
+	type ScreenHold,
 } from "./workspace-rpc.ts";
 import type {
 	BlockedKind,
@@ -47,6 +48,12 @@ const CONTROL_PORT = 8081;
 const POLICY_PORT = 8083;
 /** The image's view-only screen: its VNC server ignores every key and pointer event sent to it. */
 const VIEW_PORT = 6081;
+/** The image's input screen, which only the owner reaches, and only during their take-over. */
+const INPUT_PORT = 6080;
+/** The DevTools gate's lock, which ends every bot's DevTools session at take-over. */
+const GATE_PORT = 8082;
+/** Who holds the screen, as the image records it; take-over suspends bot shells through it. */
+const HOLD_PORT = 8084;
 const READY_TIMEOUT_MS = 180_000;
 const IDLE_SECONDS = 5 * 60;
 const MAX_HOSTS = 200;
@@ -76,13 +83,27 @@ export interface Instance {
 	blocked(started: string | null, after: number): Promise<Response>;
 	/** The running instance's view-only screen, for the owner's `upgrade`. Doesn't count as use. */
 	view(upgrade: Request): Promise<Response>;
+	/** The running instance's input screen, for the owner's `upgrade` during their take-over. */
+	input(upgrade: Request): Promise<Response>;
+	/**
+	 * Records who holds the running instance's screen. For the owner it locks the DevTools gate,
+	 * closing every bot's session, then suspends every bot shell process; for a bot, the reverse.
+	 * Throws unless the instance confirmed both. Doesn't count as use.
+	 */
+	hold(hold: Pick<ScreenHold, "generation" | "holder">): Promise<void>;
 }
 
 /**
  * Relays `upgraded`'s socket to a new client socket, both ways. Unlike the library's own relay,
- * no message renews the idle timer, so watching alone never holds the computer.
+ * no message renews the idle timer, so watching alone never holds the computer. A message from
+ * the client goes on only while `admits()`; the first it refuses closes both sides, so nothing
+ * sent after it reaches the screen. While it is open, `closers` holds what closes it.
  */
-function relay(upgraded: Response): Response {
+function relay(
+	upgraded: Response,
+	admits: () => boolean = () => true,
+	closers?: Set<() => void>,
+): Response {
 	const upstream = upgraded.webSocket;
 	if (!upstream) return new Response("The screen refused the upgrade", { status: 502 });
 	const { 0: client, 1: server } = new WebSocketPair();
@@ -96,10 +117,19 @@ function relay(upgraded: Response): Response {
 			// Closed already.
 		}
 	};
+	const closeBoth = () => {
+		end(server, HANDED_BACK, "The screen changed hands");
+		end(upstream, 1000, "The screen changed hands");
+	};
 	const pipe = (from: WebSocket, to: WebSocket) => {
 		// Sent in order: a frame waits for the one before it, whose bytes may still be read.
 		let sending = Promise.resolve();
 		from.addEventListener("message", ({ data }) => {
+			// Checked as it arrives, so input sent after the screen changed hands is dropped.
+			if (from === server && !admits()) {
+				closeBoth();
+				return;
+			}
 			sending = sending.then(async () => {
 				try {
 					to.send(data instanceof Blob ? await data.arrayBuffer() : data);
@@ -109,6 +139,7 @@ function relay(upgraded: Response): Response {
 			});
 		});
 		from.addEventListener("close", ({ code, reason }) => {
+			closers?.delete(closeBoth);
 			// 1005 and 1006 can't be sent in a close frame.
 			end(to, code === 1005 || code === 1006 ? 1000 : code, reason);
 		});
@@ -116,7 +147,20 @@ function relay(upgraded: Response): Response {
 	};
 	pipe(upstream, server);
 	pipe(server, upstream);
+	closers?.add(closeBoth);
 	return new Response(null, { status: 101, webSocket: client });
+}
+
+/** The close code an owner's input socket gets once the screen changed hands. */
+const HANDED_BACK = 4001;
+
+/** The screen before any take-over: the bots hold it under the first generation. */
+const BOTS_HOLD: ScreenHold = { generation: 0, holder: "bot", ready: true };
+
+/** A bot turn whose screen action the owner's take-over refused, waiting for the hand-back. */
+interface ScreenWait {
+	bot: string;
+	task: string;
 }
 
 /** One host the filter refused, as it reports it: numbered within its start, latest first seen. */
@@ -346,6 +390,12 @@ class SyntheticInstance implements Instance {
 	async view(_upgrade: Request): Promise<Response> {
 		return Response.json({ error: "The synthetic computer has no screen" }, { status: 501 });
 	}
+	async input(upgrade: Request): Promise<Response> {
+		return this.view(upgrade);
+	}
+	async hold(): Promise<void> {
+		this.#reach();
+	}
 	async blocked(started: string | null, after: number): Promise<Response> {
 		this.#reach();
 		const from = started === this.#started ? after : 0;
@@ -570,6 +620,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #profile: SharedProfile;
 	/** Shared facts on their way back to the bot that passed them on. */
 	readonly #unsharing = new Set<string>();
+	/** Take-overs and hand-backs run one at a time. */
+	#holding: Promise<unknown> = Promise.resolve();
+	/** Closes each of the owner's open input sockets. */
+	readonly #inputs = new Set<() => void>();
+	/** The generation being handed back: its input is refused while the instance takes the change. */
+	#handingBack: number | undefined;
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
@@ -628,6 +684,27 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			},
 			view: async (upgrade) =>
 				relay(await container().getTcpPort(VIEW_PORT).fetch("http://instance/websockify", upgrade)),
+			input: (upgrade) =>
+				container().getTcpPort(INPUT_PORT).fetch("http://instance/websockify", upgrade),
+			hold: async ({ generation, holder }) => {
+				const lock = () =>
+					container()
+						.getTcpPort(GATE_PORT)
+						.fetch(`http://instance/${holder === "owner" ? "lock" : "unlock"}`, { method: "POST" });
+				const record = () =>
+					container()
+						.getTcpPort(HOLD_PORT)
+						.fetch("http://instance/hold", {
+							method: "PUT",
+							headers: { "content-type": "application/json" },
+							body: JSON.stringify({ generation, holder }),
+						});
+				// The owner's take-over closes the bots' DevTools first; the hand-back opens it last.
+				for (const step of holder === "owner" ? [lock, record] : [record, lock]) {
+					const answer = await step();
+					if (!answer.ok) throw new Error(`The screen's hold answered ${answer.status}`);
+				}
+			},
 		};
 	}
 
@@ -792,30 +869,159 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return opened;
 	}
 
-	async act(bot: string, sent: unknown): Promise<ActedOnScreen> {
+	async act(bot: string, task: string, sent: unknown): Promise<ActedOnScreen> {
 		const action = parseScreenAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
 		if (!(await this.members()).some((member) => member.id === bot)) {
 			return { refused: "not-a-member" };
 		}
+		// The generation it was sent under: if the screen changes hands before it runs, it never does.
+		const sentUnder = this.#hold().generation;
 		// One screen, so one action at a time; each reaches the instance after the last ended.
 		const acted = this.#acting.then(async (): Promise<ActedOnScreen> => {
+			const hold = this.#hold();
+			if (hold.holder === "owner") {
+				// Read and written with no wait between, so a hand-back finds it and tells the bot.
+				this.ctx.storage.kv.put<ScreenWait>(`screenWait:${task}`, { bot, task });
+				return { refused: "taken-over" };
+			}
+			// Handed back since it was sent: the screen may show another page now.
+			if (hold.generation !== sentUnder) return { refused: "read-first" };
+			const read = this.ctx.storage.kv.get<Record<string, number>>("screenRead") ?? {};
+			if (hold.generation > 0 && action.kind !== "read" && read[bot] !== hold.generation) {
+				return { refused: "read-first" };
+			}
 			if (!this.#instance.running) return { refused: "stopped" };
 			// Through the control port, so the action renews the idle timer: work holds the computer.
 			const response = await this.#instance.control("/act", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify(action),
+				body: JSON.stringify({ ...action, generation: hold.generation }),
 			});
-			if (response.status === 409) return { refused: "stopped" };
 			const answer: unknown = await response.json().catch(() => null);
+			if (response.status === 409 && (answer as { held?: unknown } | null)?.held !== true) {
+				return { refused: "stopped" };
+			}
 			const reported = readActed(answer);
-			if (reported) return reported;
+			if (reported) {
+				if (action.kind === "read") {
+					const current = this.ctx.storage.kv.get<Record<string, number>>("screenRead") ?? {};
+					this.ctx.storage.kv.put("screenRead", { ...current, [bot]: hold.generation });
+				}
+				return reported;
+			}
+			// The instance's own hold refused it, though this object's didn't: they disagree, which
+			// the next start or hand-back settles.
 			const why = (answer as { error?: unknown } | null)?.error;
 			throw new Error(typeof why === "string" ? why : `The screen answered ${response.status}`);
 		});
 		this.#acting = acted.catch(() => {});
 		return acted;
+	}
+
+	screenHeld(): boolean {
+		return this.#hold().holder === "owner";
+	}
+
+	/** Who holds the screen now. */
+	#hold(): ScreenHold {
+		return this.ctx.storage.kv.get<ScreenHold>("screenHold") ?? BOTS_HOLD;
+	}
+
+	/**
+	 * The owner takes over the running computer's screen under a new generation (ADR-0007). From
+	 * the moment it is stored, every bot action is refused; the one under way finishes first, then
+	 * the instance closes every bot's DevTools session and suspends every bot shell, and only then
+	 * is take-over ready for the owner's input. A take-over already held answers as it stands, and
+	 * one whose drain failed drains again.
+	 */
+	#takeOver(): Promise<ScreenHold | null> {
+		const taken = this.#holding.then(async (): Promise<ScreenHold | null> => {
+			if (!this.#instance.running) return null;
+			const held = this.#hold();
+			if (held.holder === "owner" && held.ready) return held;
+			const hold: ScreenHold =
+				held.holder === "owner"
+					? held
+					: { generation: held.generation + 1, holder: "owner", ready: false };
+			this.ctx.storage.kv.put("screenHold", hold);
+			// Actions sent before it finish; those after it are refused, and wait for the hand-back.
+			await this.#acting;
+			await this.#instance.hold(hold);
+			const ready: ScreenHold = { ...hold, ready: true };
+			this.ctx.storage.kv.put("screenHold", ready);
+			return ready;
+		});
+		this.#holding = taken.catch(() => {});
+		return taken;
+	}
+
+	/**
+	 * The owner hands the screen of take-over `generation` back. Their input closes first, so none
+	 * sent after it lands, then the instance lets the bots' shells run again, and the bots hold the
+	 * screen under the next generation. Each bot whose turn waited is told, and must read the
+	 * screen before it acts again. Null when `generation` isn't the take-over held now.
+	 */
+	#handBack(generation: number): Promise<ScreenHold | null> {
+		const back = this.#holding.then(async (): Promise<ScreenHold | null> => {
+			const held = this.#hold();
+			if (held.holder !== "owner" || held.generation !== generation) return null;
+			this.#handingBack = generation;
+			try {
+				for (const close of this.#inputs) close();
+				const next: ScreenHold = { generation: generation + 1, holder: "bot", ready: true };
+				// A stopped computer takes the hold at its next start.
+				if (this.#instance.running) await this.#instance.hold(next);
+				const { kv } = this.ctx.storage;
+				// With no wait since the hold was read, so a refusal recorded meanwhile is told too.
+				this.ctx.storage.transactionSync(() => {
+					kv.put("screenHold", next);
+					for (const [key, wait] of kv.list<ScreenWait>({ prefix: "screenWait:" })) {
+						kv.delete(key);
+						kv.put(`handBack:${wait.task}`, wait);
+					}
+				});
+				// One the bot missed is told again later, as a site request's answer is.
+				if (!(await this.#tellHandedBack())) {
+					if ((await this.listSchedules("tellBotsAgain")).length === 0)
+						await this.#tellAgainLater();
+				}
+				return next;
+			} finally {
+				this.#handingBack = undefined;
+			}
+		});
+		this.#holding = back.catch(() => {});
+		return back;
+	}
+
+	/** Whether the owner's input under `generation` may reach the screen now. */
+	#admitsInput(generation: number): boolean {
+		const hold = this.#hold();
+		return (
+			hold.holder === "owner" &&
+			hold.ready &&
+			hold.generation === generation &&
+			this.#handingBack !== generation
+		);
+	}
+
+	/** Tells each bot whose turn waited for the hand-back. False if one couldn't be reached. */
+	async #tellHandedBack(): Promise<boolean> {
+		const owner = await this.ctx.storage.get<string>("owner");
+		let missed = false;
+		for (const [key, { bot, task }] of this.ctx.storage.kv.list<ScreenWait>({
+			prefix: "handBack:",
+		})) {
+			try {
+				if (owner) await this.env.BOT.getByName(bot).screenHandedBack(owner, task);
+				this.ctx.storage.kv.delete(key);
+			} catch (error) {
+				console.error("The bot wasn't told the screen was handed back:", error);
+				missed = true;
+			}
+		}
+		return !missed;
 	}
 
 	evict(): void {
@@ -834,6 +1040,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	override async onActivityExpired(): Promise<void> {
+		// The owner's take-over holds the computer however long they take; only its lifetime ends it.
+		if (this.#hold().holder === "owner") return;
 		await this.#stop();
 	}
 
@@ -855,6 +1063,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
 			return this.#instance.view(request);
 		}
+		if (new URL(request.url).pathname === "/computer/control") {
+			if (!upgrading) return Response.json({ error: "Upgrade to a WebSocket" }, { status: 426 });
+			const generation = Number(new URL(request.url).searchParams.get("generation"));
+			// Only the take-over held now, once ready: a stale or early tab gets no input.
+			if (!this.#admitsInput(generation)) {
+				return Response.json({ error: "You don't hold the screen" }, { status: 409 });
+			}
+			if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
+			return relay(
+				await this.#instance.input(request),
+				() => this.#admitsInput(generation),
+				this.#inputs,
+			);
+		}
 		if (upgrading) {
 			const { 0: client, 1: server } = new WebSocketPair();
 			server.accept();
@@ -871,6 +1093,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				return Response.json(await this.#start(workspaceId));
 			}
 			if (route === "POST /computer/stop") return Response.json(await this.#stop());
+			if (route === "POST /computer/take-over") {
+				const taken = await this.#takeOver();
+				return taken
+					? Response.json(taken)
+					: Response.json({ error: "The computer is stopped" }, { status: 409 });
+			}
+			if (route === "POST /computer/hand-back") {
+				const sent: unknown = await request.json().catch(() => null);
+				const generation = (sent as { generation?: unknown } | null)?.generation;
+				if (typeof generation !== "number") {
+					return Response.json({ error: "Send { generation }" }, { status: 400 });
+				}
+				const back = await this.#handBack(generation);
+				return back
+					? Response.json(back)
+					: Response.json({ error: "That take-over isn't held now" }, { status: 409 });
+			}
 			if (route === "POST /computer/reach") {
 				// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
 				const { host } = ((await request.json().catch(() => null)) ?? {}) as { host?: unknown };
@@ -1020,12 +1259,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/** Reads only the object's own state, so polling it neither starts nor keeps the instance. */
 	async #status(): Promise<ComputerStatus> {
 		const privateSessions = this.#privateSessions();
-		if (!this.#instance.running) return { computer: "stopped", privateSessions };
+		const screen = this.#hold();
+		if (!this.#instance.running) return { computer: "stopped", privateSessions, screen };
 		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy") ?? null;
 		const isolation = this.ctx.storage.kv.get<IsolationCheck>("isolation") ?? null;
 		const [deadline] = await this.listSchedules("lifetimeEnded");
 		return {
 			computer: "running",
+			screen,
 			policy,
 			deadline: deadline ? new Date(deadline.time * 1000).toISOString() : null,
 			isolation,
@@ -1097,6 +1338,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				await this.#instance.start(policy);
 				// Idle time counts from when the instance is ready.
 				this.renewActivityTimeout();
+				// A new instance holds nothing yet: it takes the hold that outlived the last one, and has
+				// no bot work to drain.
+				const hold = this.#hold();
+				if (hold.generation > 0) {
+					await this.#instance.hold(hold);
+					this.ctx.storage.kv.put("screenHold", { ...hold, ready: true });
+				}
 				await this.#checkPolicy(policy, revision, () => this.#instance.control("/isolation"));
 			} catch (error) {
 				await this.#stop();
@@ -1115,7 +1363,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #stop(): Promise<ComputerStatus> {
 		if (this.#instance.running) await this.#instance.destroy();
 		await this.#forgetInstance();
-		return { computer: "stopped", privateSessions: STOPPED };
+		return { computer: "stopped", privateSessions: STOPPED, screen: this.#hold() };
 	}
 
 	/**
@@ -1470,7 +1718,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/** Tells each bot the site-request changes it missed. Public so its schedule can fire. */
 	async tellBotsAgain(): Promise<void> {
 		const queued = await this.ctx.storage.list<BlockedSite>({ prefix: "tell:" });
-		let missed = false;
+		let missed = !(await this.#tellHandedBack());
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
 		if (missed) await this.#tellAgainLater();
 	}

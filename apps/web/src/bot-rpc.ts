@@ -35,6 +35,8 @@ export interface Turn {
 	interruption?: Fault["state"];
 	/** The site requests it raised, in order. The Workspace keeps each one's state. */
 	siteRequests?: TurnSiteRequest[];
+	/** Paused because the owner took over the screen: it carries on once they hand it back. */
+	waitsForScreen?: boolean;
 	/**
 	 * The first thing it took in that isn't the owner's word. What it saves from then on keeps
 	 * that source, and it can share nothing, even once it carries on after a pause.
@@ -331,6 +333,13 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * grant: after an allow it loads the page again first.
 	 */
 	siteRequestChanged(accountId: string, request: BlockedSite): Promise<void>;
+	/**
+	 * The Workspace's word that the owner handed the screen back, which this bot's turn `task`
+	 * waited for since the owner's take-over refused its action (#86). A turn still paused carries
+	 * on, on `accountId`'s grant, told to read the screen before it acts. Telling twice changes
+	 * nothing.
+	 */
+	screenHandedBack(accountId: string, task: string): Promise<void>;
 	/**
 	 * Reads the owner's pasted `text` into exact sites with one call to the bot's model. Nothing
 	 * is allowed by it: the owner confirms the sites first. Answers why it couldn't.

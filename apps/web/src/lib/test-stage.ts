@@ -16,20 +16,31 @@ const PIXEL =
 
 /**
  * Test stage only: a tool whose result carries a screenshot, as the desktop tools of a later
- * spec will. Nothing else puts an image in a conversation yet.
+ * spec will. Nothing else puts an image in a conversation yet. While `held()`, the owner has
+ * taken the screen over (ADR-0007), so it answers without one.
  */
-export const testScreenshot: ToolRegistration = {
-	name: "test_screenshot",
-	description: "Test stage only: returns a screenshot of the shared computer. Takes no arguments.",
-	parameters: obj({}),
-	replay: "safe",
-	execute: async () => ({
-		output: [
-			{ type: "text", text: "The shared computer's screen." },
-			{ type: "image", data: PIXEL, mimeType: "image/png" },
-		],
-	}),
-};
+export function testScreenshot(held: () => Promise<boolean>): ToolRegistration {
+	return {
+		name: "test_screenshot",
+		description:
+			"Test stage only: returns a screenshot of the shared computer. Takes no arguments.",
+		parameters: obj({}),
+		replay: "safe",
+		execute: async () => ({
+			output: (await held())
+				? [
+						{
+							type: "text",
+							text: "The owner has taken over the screen, so no screenshot was taken.",
+						},
+					]
+				: [
+						{ type: "text", text: "The shared computer's screen." },
+						{ type: "image", data: PIXEL, mimeType: "image/png" },
+					],
+		}),
+	};
+}
 
 export interface WorkspaceTestRpc {
 	/** Test stage only, until specialist creation exists: adds a bot to membership. */

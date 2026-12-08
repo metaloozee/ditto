@@ -103,8 +103,14 @@ export interface Computer {
 	 * `pause` when the load raised a site request, which ends the run until the owner answers.
 	 */
 	openPage(turnId: string, url: string): Promise<{ text: string; pause: boolean }>;
-	/** Takes `action` on the bot's screen for turn `turnId`, and says how it went, for the model. */
-	useScreen(turnId: string, action: Record<string, unknown>): Promise<string>;
+	/**
+	 * Takes `action` on the bot's screen for turn `turnId`, and says how it went, for the model.
+	 * `pause` when the owner holds the screen, which ends the run until they hand it back.
+	 */
+	useScreen(
+		turnId: string,
+		action: Record<string, unknown>,
+	): Promise<{ text: string; pause: boolean }>;
 }
 
 const screenParameters = obj({
@@ -129,8 +135,9 @@ function screenTool(computer: Computer, turnId: () => string | null) {
 		execute: async ({ action, ...rest }) => {
 			const id = turnId();
 			if (!id) return { output: [{ type: "text", text: "No turn is running." }] };
-			const text = await computer.useScreen(id, { kind: action, ...rest });
-			return { output: [{ type: "text", text }] };
+			const { text, pause } = await computer.useScreen(id, { kind: action, ...rest });
+			// The owner took the screen over: the turn waits for them to hand it back.
+			return { output: [{ type: "text", text }], control: { terminate: pause } };
 		},
 	};
 	return tool;

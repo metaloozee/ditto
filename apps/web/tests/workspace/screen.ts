@@ -14,6 +14,49 @@ export type Input =
 const screenUrl = (workspaceId: string) =>
 	new URL(`/api/workspaces/${workspaceId}/computer/screen`, appUrl.replace(/^http/, "ws")).href;
 
+/** The workspace's input socket for the owner's take-over of `generation`. */
+const inputUrl = (workspaceId: string, generation: number) =>
+	new URL(
+		`/api/workspaces/${workspaceId}/computer/control?generation=${generation}`,
+		appUrl.replace(/^http/, "ws"),
+	).href;
+
+/**
+ * Opens the owner's input socket for take-over `generation` from `page` and leaves it open; the
+ * code it closes with lands in `window.inputClosed`.
+ */
+export async function holdInput(page: Page, workspaceId: string, generation: number) {
+	await page.evaluate(
+		(url) =>
+			new Promise((resolve, reject) => {
+				const socket = new WebSocket(url);
+				socket.addEventListener("open", resolve, { once: true });
+				socket.addEventListener("error", () => reject(new Error("upgrade refused")), {
+					once: true,
+				});
+				socket.addEventListener("close", ({ code }) =>
+					Object.assign(window, { inputClosed: code }),
+				);
+			}),
+		inputUrl(workspaceId, generation),
+	);
+}
+
+/** How the input socket `holdInput` opened closed, or null while it is open. */
+export const inputClosed = (page: Page) =>
+	page.evaluate(() => (window as { inputClosed?: number }).inputClosed ?? null);
+
+/**
+ * Sends `input` through the owner's input socket for take-over `generation`, as noVNC with input
+ * on would, then reads one full frame through it.
+ */
+export const takeOverInput = (
+	page: Page,
+	workspaceId: string,
+	generation: number,
+	input: Input[],
+): Promise<Frame> => readFrame(page, inputUrl(workspaceId, generation), input);
+
 /** Opens the live view from `page` and leaves it open, reading whatever the screen sends. */
 export async function keepWatching(page: Page, workspaceId: string): Promise<void> {
 	await page.evaluate(
@@ -65,7 +108,11 @@ export async function settledScreen(page: Page, workspaceId: string): Promise<Fr
 }
 
 /** Opens the workspace's screen socket from `page`, sends `input`, then reads one full frame. */
-export function watchScreen(page: Page, workspaceId: string, input: Input[] = []): Promise<Frame> {
+export const watchScreen = (page: Page, workspaceId: string, input: Input[] = []): Promise<Frame> =>
+	readFrame(page, screenUrl(workspaceId), input);
+
+/** Opens the socket at `url` from `page`, sends `input`, then reads one full frame. */
+function readFrame(page: Page, url: string, input: Input[]): Promise<Frame> {
 	return page.evaluate(
 		async ({ url, input }) => {
 			const socket = new WebSocket(url);
@@ -192,6 +239,6 @@ export function watchScreen(page: Page, workspaceId: string, input: Input[] = []
 			}
 			return { width, height, darkInPage, pageArea: hash.toString(16) };
 		},
-		{ url: screenUrl(workspaceId), input },
+		{ url, input },
 	);
 }

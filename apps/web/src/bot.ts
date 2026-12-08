@@ -107,6 +107,18 @@ interface CarryOn {
 	request: BlockedSite;
 }
 
+/** The owner's hand-back that a turn their take-over paused waits on, as its job keeps it. */
+interface ScreenBack {
+	accountId: string;
+	task: string;
+}
+
+function isScreenBack(payload: unknown): payload is ScreenBack {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { accountId, task } = payload as Partial<Record<keyof ScreenBack, unknown>>;
+	return typeof accountId === "string" && typeof task === "string";
+}
+
 function isCarryOn(payload: unknown): payload is CarryOn {
 	if (typeof payload !== "object" || payload === null) return false;
 	const { accountId, request } = payload as Partial<Record<keyof CarryOn, unknown>>;
@@ -169,7 +181,20 @@ const NOT_ON_SCREEN: Record<Extract<ActedOnScreen, { refused: unknown }>["refuse
 		"The shared computer is stopped, so nothing happened on your screen. The owner can start it.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
 	"not-an-action": "That is not an action your screen takes, so nothing happened.",
+	"taken-over":
+		"The owner has taken over your screen, so nothing happened on it. This task waits until they hand it back.",
+	"read-first":
+		"The owner had your screen since your last look, so nothing happened. Read the screen first: it may show another page now.",
 };
+
+/** The job function that carries on a turn the owner's take-over paused, once they hand back. */
+const SCREEN_BACK = "screen-back";
+
+/** What the model is told when its turn carries on after the owner handed the screen back. */
+function handedBack({ message, startedAt }: Turn): string {
+	const quoted = message.length > TASK_QUOTED ? `${message.slice(0, TASK_QUOTED)}…` : message;
+	return `The owner handed your screen back, in the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""\nWhat you tried on the screen while they had it did not happen. The screen may show another page now: read it before anything else, then carry on with that task only.`;
+}
 
 /** How an action on the bot's screen went, as the use_screen tool tells the model. */
 function describeActed(acted: Exclude<ActedOnScreen, { refused: unknown }>): string {
@@ -286,7 +311,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					},
 				),
 				// Test stage only, since nothing else puts an image in a conversation yet.
-				...(this.env.TEST_HOOKS === "on" ? [testScreenshot] : []),
+				...(this.env.TEST_HOOKS === "on"
+					? [
+							// Unsure who holds the screen, it takes no screenshot.
+							testScreenshot(async () =>
+								this.#workspace().then(
+									async (workspace) => (await workspace?.screenHeld()) ?? false,
+									() => true,
+								),
+							),
+						]
+					: []),
 			],
 			sections: [
 				memorySection(() => this.#memory),
@@ -321,6 +356,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#changes = 0;
 	/** The site requests the page loads of turn `turnId` raised, which pause it once its run ends. */
 	#raised: { turnId: string; requests: { host: string; url: string }[] } | null = null;
+	/** The turn the owner's take-over refused a screen action in, which pauses once its run ends. */
+	#heldOff: string | null = null;
 	/** The idle tidy-up running now, which a turn stops before it starts. */
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
 	/** Owns the object's alarm and sockets: Pi's wake, the idle tidy-up and the open pages. */
@@ -350,6 +387,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async onJob({ job }: LifecycleJobContext): Promise<LifecycleJobOutcome> {
 		const { payload } = job;
 		if (job.fn === CARRY_ON) return isCarryOn(payload) ? this.#carryOn(payload) : undefined;
+		if (job.fn === SCREEN_BACK)
+			return isScreenBack(payload) ? this.#screenBack(payload) : undefined;
 		if (job.fn !== IDLE_TIDY) return undefined;
 		const accountId =
 			typeof payload === "object" && payload !== null && "accountId" in payload
@@ -579,6 +618,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const payload: CarryOn = { accountId, request };
 			await this.#lifecycle.jobs.push({ id, fn: CARRY_ON, time: Date.now(), payload });
 		}
+	}
+
+	async screenHandedBack(accountId: string, task: string): Promise<void> {
+		// Kept as a job, so the hand-back outlives an eviction; one per task, however often told.
+		const payload: ScreenBack = { accountId, task };
+		await this.#lifecycle.jobs.push({
+			id: `${SCREEN_BACK}:${task}`,
+			fn: SCREEN_BACK,
+			time: Date.now(),
+			payload,
+		});
 	}
 
 	async readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }> {
@@ -952,22 +1002,92 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * Takes `action` on its workspace's screen for turn `turnId` (#85). What a page shows is the site's
 	 * word, not the owner's, so the turn is marked as having read from it.
 	 */
-	async #useScreen(turnId: string, action: Record<string, unknown>): Promise<string> {
+	async #useScreen(
+		turnId: string,
+		action: Record<string, unknown>,
+	): Promise<{ text: string; pause: boolean }> {
 		try {
 			const workspace = await this.#workspace();
-			if (!workspace) return NOT_ON_SCREEN["not-a-member"];
-			const acted = await workspace.act(this.#botId, action);
+			if (!workspace) return { text: NOT_ON_SCREEN["not-a-member"], pause: false };
+			const acted = await workspace.act(this.#botId, turnId, action);
 			if ("refused" in acted) {
-				return [NOT_ON_SCREEN[acted.refused], acted.detail].filter(Boolean).join(" ");
+				const text = [NOT_ON_SCREEN[acted.refused], acted.detail].filter(Boolean).join(" ");
+				const pause = acted.refused === "taken-over";
+				// The Workspace keeps the turn waiting, and tells the bot once the owner hands back.
+				if (pause) this.#heldOff = turnId;
+				return { text, pause };
 			}
 			if (URL.canParse(acted.url) && /^https?:$/.test(new URL(acted.url).protocol)) {
 				this.#read(turnId, { kind: "site", host: pageOf(acted.url) });
 			}
-			return describeActed(acted);
+			return { text: describeActed(acted), pause: false };
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
-			return `The action failed: ${why}`;
+			return { text: `The action failed: ${why}`, pause: false };
 		}
+	}
+
+	/**
+	 * Carries on turn `task`, which the owner's take-over paused, now that they handed the screen
+	 * back, on the turn's own pair. Only a turn still waiting for the screen carries on. While
+	 * another turn runs, or the pair is refused a grant, it waits as a site request's answer does.
+	 */
+	async #screenBack({ accountId, task }: ScreenBack): Promise<LifecycleJobOutcome> {
+		await this.#open();
+		const busy = () => Boolean(this.#running || this.#draining || this.#reading);
+		const paused = async () => {
+			const turn = await this.ctx.storage.get<Turn>(`turn:${task}`);
+			return turn?.status === "paused" && turn.waitsForScreen ? turn : null;
+		};
+		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		if (await this.ctx.storage.get<string>("unfinished")) {
+			return { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS };
+		}
+		const before = await paused();
+		if (!before) return undefined;
+		const grant = await this.#grant(accountId, before.pair);
+		// Read again after the wait, so nothing can start beside it or run it twice.
+		const turn = busy() ? null : await paused();
+		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		if (!turn) return undefined;
+		if ("refused" in grant && grant.refused === "no-model") {
+			await this.#fail(turn);
+			return undefined;
+		}
+		if ("refused" in grant) {
+			const recorded = await this.#credentials(accountId).recordFault(
+				accountId,
+				this.#botId,
+				grant.pair,
+			);
+			return recorded ? { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS } : "yield";
+		}
+		const running = { id: turn.id, controller: new AbortController() };
+		this.#running = running;
+		this.ctx.waitUntil(
+			(async () => {
+				try {
+					await this.#yieldTidy();
+					const { endedAt: _, waitsForScreen: __, ...rest } = turn;
+					const resumed: Turn = { ...rest, status: "running" };
+					await this.#begin(resumed);
+					await this.#run(
+						accountId,
+						resumed,
+						grant,
+						running.controller.signal,
+						() => {},
+						handedBack(turn),
+					);
+				} catch (error) {
+					console.error("A turn the owner's take-over paused didn't carry on:", error);
+				} finally {
+					if (this.#running === running) this.#running = null;
+					this.#carryOnSoon();
+				}
+			})(),
+		);
+		return undefined;
 	}
 
 	/**
@@ -989,16 +1109,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return true;
 	}
 
-	/** Makes every answer that waited for the bot to be free due now, once it is free. */
+	/** Makes every answer or hand-back that waited for the bot to be free due now, once it is free. */
 	#carryOnSoon(): void {
 		if (this.#running || this.#draining || this.#reading) return;
 		const jobs = this.#lifecycle.jobs;
 		const now = Date.now();
 		for (const job of jobs.list()) {
-			if (job.fn !== CARRY_ON || job.time <= now) continue;
+			if ((job.fn !== CARRY_ON && job.fn !== SCREEN_BACK) || job.time <= now) continue;
 			this.ctx.waitUntil(
 				jobs.reschedule(job.id, now).catch((error: unknown) => {
-					console.error("An answered site request wasn't made due:", error);
+					console.error("A paused turn's carry-on wasn't made due:", error);
 				}),
 			);
 		}
@@ -1459,6 +1579,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (fault) turn.interruption = fault.state;
 		// The request's card shows whatever way the run ended; only a turn that ended on it waits.
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
+		if (this.#heldOff === turn.id) {
+			this.#heldOff = null;
+			if (status === "completed" || status === "paused") {
+				status = "paused";
+				turn.waitsForScreen = true;
+			}
+		}
 		Object.assign(turn, { status, endedAt: new Date().toISOString() });
 		if (this.#turn === turn) this.#turn = null;
 		// An interrupted turn logs nothing yet: what it says reaches the log once it ends.
