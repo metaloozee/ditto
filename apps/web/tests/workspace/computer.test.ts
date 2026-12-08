@@ -595,7 +595,7 @@ describe("the shared computer", () => {
 			await expect.poll(() => panelDarkPixels(page)).toBeGreaterThan(watchedBefore);
 			const [opened, read] = await toolResults(accountId);
 			expect(opened).toContain("https://example.com/");
-			expect(read).toMatch(/link: Learn more/);
+			expect(read).toMatch(/This domain is for use in/);
 		} finally {
 			await stop(context, workspaceId);
 		}
@@ -813,7 +813,7 @@ describe("the shared computer", () => {
 			expect(clicked).toMatch(/taken over/i);
 			expect(readFirst).toMatch(/read the screen first/i);
 			expect(read).toContain("The screen shows https://example.com/");
-			expect(read).toMatch(/link: Learn more/);
+			expect(read).toMatch(/This domain is for use in/);
 		} finally {
 			await stop(context, workspaceId);
 		}
