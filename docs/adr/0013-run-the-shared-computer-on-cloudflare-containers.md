@@ -20,7 +20,7 @@ Each workspace's shared computer is a Cloudflare Container that the workspace's 
 
 ## Consequences
 
-- Cloudflare stops an instance once its Durable Object is idle. Only Worker requests, alarms, streamed responses and WebSockets the object accepts count as activity, so a bot's DevTools or screen traffic must pass through the object, not straight through to the instance (measured 2026-11-23, #37). `@cloudflare/containers` renews activity on WebSocket messages. While nothing holds the computer, it stops.
+- Cloudflare stops an instance once its Durable Object is idle. Only Worker requests, alarms, streamed responses and WebSockets the object accepts count as activity, so a bot's DevTools or screen traffic must pass through the object, not straight through to the instance (measured 2026-11-23, #37). `@cloudflare/containers` renews activity on WebSocket messages. While nothing holds the computer, it stops. Only a bot's work holds it: the owner's live view goes through a relay that renews nothing, so a computer left open on a screen still stops when idle (#85).
 - A Container's disk is discarded when it stops, so logins survive only through the cookie save and restore (#37) or Containers' disk snapshots.
 - How many bots can work at once is bounded by how many screens fit in one instance. That number is measured in #37 and not yet committed.
 - Taking over one screen must stop every bot from observing or operating that screen. Other bots keep working on their own screens.
