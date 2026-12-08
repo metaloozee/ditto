@@ -474,7 +474,8 @@ def act(sent) -> tuple[int, dict]:
         if url != "about:blank" and not url.startswith(WEB):
             devtools.call("Page.navigate", url="about:blank")
             settle(devtools)
-            return 200, devtools.page() | {"error": "That reached a page outside the web, so it was closed"}
+            closed = f"That reached {url[:100]}, outside the web, so it was closed"
+            return 200, devtools.page() | {"error": closed}
         if kind == "read":
             result["text"] = accessible_text(devtools)
         return 200, page | result
