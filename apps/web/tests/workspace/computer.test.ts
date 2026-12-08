@@ -270,6 +270,9 @@ async function stoppedWithin(context: BrowserContext, workspaceId: string, secon
 	throw new Error(`Still running after ${seconds} s`);
 }
 
+/** How often the bot panel reads the computer's status. */
+const STATUS_POLL_SECONDS = 5;
+
 /**
  * A reach the filter let through: an allow, and whatever the live site answered, since its own
  * status (a 502 when it is down) isn't the filter's.
@@ -757,6 +760,57 @@ describe("the shared computer", () => {
 			});
 		} finally {
 			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("moves control between its owner's devices from the bot panel, and back to the bots only on hand-back", async () => {
+		const laptop = await owner();
+		const phone = await owner(laptop.user);
+		const { workspaceId } = laptop;
+		await replaceHosts(laptop.context, workspaceId, ["example.com"]);
+		try {
+			await start(laptop.context, workspaceId);
+			await onScreen(laptop.context, workspaceId);
+			await open(laptop.page, "/?panel=computer");
+			await open(phone.page, "/?panel=computer");
+			const said = (page: Page, text: string) =>
+				expect
+					.poll(() => page.getByRole("status").getByText(text).count(), { timeout: 30_000 })
+					.toBe(1);
+
+			await laptop.page.getByRole("button", { name: "Take over" }).click();
+			await said(laptop.page, "You have control");
+			await said(phone.page, "In control on another device");
+
+			await phone.page.getByRole("button", { name: "Take control here" }).click();
+			await said(phone.page, "You have control");
+			// The laptop's socket closed with the reclaim, so it can only take control back.
+			await said(laptop.page, "In control on another device");
+			await expect
+				.poll(async () => (await status(laptop.context, workspaceId)).screen)
+				.toMatchObject({ generation: 2, holder: "owner", input: "open" });
+
+			// The phone drops its connection: the take-over waits for a device to reclaim it.
+			await phone.page.reload();
+			await said(laptop.page, "This page lost its connection");
+			await said(phone.page, "This page lost its connection");
+			await expect(status(laptop.context, workspaceId)).resolves.toMatchObject({
+				screen: { generation: 2, holder: "owner", input: "disconnected" },
+			});
+			// The phone's reloaded page can't use the spent take-over either.
+			await sleep(STATUS_POLL_SECONDS * 1000);
+			await said(phone.page, "This page lost its connection");
+
+			await laptop.page.getByRole("button", { name: "Take control here" }).click();
+			await said(laptop.page, "You have control");
+			await laptop.page.getByRole("button", { name: "Hand back" }).click();
+			await said(laptop.page, "Watching only");
+			await said(phone.page, "Watching only");
+			await expect(status(laptop.context, workspaceId)).resolves.toMatchObject({
+				screen: { generation: 4, holder: "bot" },
+			});
+		} finally {
+			await stop(laptop.context, workspaceId);
 		}
 	}, 240_000);
 

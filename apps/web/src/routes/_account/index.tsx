@@ -981,7 +981,7 @@ function Home() {
 		<WorkspaceView
 			account={account}
 			workspace={{ ...workspace, computer: computer.running ? "running" : "stopped" }}
-			computerStatus={<LiveScreenBadge control={computer.control} />}
+			computerStatus={<LiveScreenBadge control={computer.control} held={computer.held} />}
 			screen={<LiveScreen workspaceId={workspaceId} {...computer} />}
 			sidebarPinned={sidebarPinned}
 			panelOpen={panel === "computer"}

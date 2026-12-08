@@ -32,7 +32,7 @@ import { Drawer, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { ComputerBadge } from "#/components/workspace.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
-import type { ScreenHold } from "#/workspace-rpc.ts";
+import { OWNER_INPUTS, type OwnerInput, type ScreenHold } from "#/workspace-rpc.ts";
 
 /**
  * Who has the screen. `waiting` is the owner asking for control while Ditto's screen work drains;
@@ -406,6 +406,22 @@ function Bar({
 	);
 }
 
+/** The card in the screen's centre when this page can't use it: why, then at most one action. */
+function Blocked({ text, children }: { text: string; children?: React.ReactNode }) {
+	return (
+		<div className="absolute inset-0 grid place-items-center p-3">
+			{/* 12px around a pill button: the card's 22px corners stay concentric with it. */}
+			<div
+				role="status"
+				className="flex max-w-64 flex-col items-center gap-3 rounded-[1.375rem] bg-popover/95 p-3 text-center shadow-md ring-1 ring-foreground/10"
+			>
+				<p className="px-1 pt-1 text-caption font-medium text-pretty">{text}</p>
+				{children}
+			</div>
+		</div>
+	);
+}
+
 /** A spinner beside the states that are on their way somewhere. */
 const pending = (control: Control) =>
 	control === "waiting" || control === "lost" || control === "checking";
@@ -418,16 +434,9 @@ export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } &
 	const blocking = blocked(screen);
 	const overlay =
 		screen.control === "off" ? null : blocking ? (
-			<div className="absolute inset-0 grid place-items-center p-3">
-				{/* 12px around a pill button: the card's 22px corners stay concentric with it. */}
-				<div
-					role="status"
-					className="flex max-w-64 flex-col items-center gap-3 rounded-[1.375rem] bg-popover/95 p-3 text-center shadow-md ring-1 ring-foreground/10"
-				>
-					<p className="px-1 pt-1 text-caption font-medium text-pretty">{blocking}</p>
-					<ControlButton screen={screen} actions={actions} />
-				</div>
-			</div>
+			<Blocked text={blocking}>
+				<ControlButton screen={screen} actions={actions} />
+			</Blocked>
 		) : (
 			<Bar
 				pending={pending(screen.control)}
@@ -456,14 +465,12 @@ export function ComputerScreen({ screen, ...actions }: { screen: ScreenModel } &
 /** How long a dropped live view waits before it connects again. */
 const RECONNECT_MS = 3_000;
 
-/** The states the real screen has so far; on hold, elsewhere and restarting come with #87. */
-export type LiveControl = Extract<Control, "off" | "watching" | "waiting" | "control" | "checking">;
+/** The states the real screen has: all but the sign-in request's, which the chat holds. */
+export type LiveControl = Exclude<Control, "asking">;
 
 /** The badge for the real screen, in the same words as the prototype's. */
-export function LiveScreenBadge({ control }: { control: LiveControl }) {
-	return (
-		<ScreenBadge screen={{ control, held: "disconnected", page: "work", ownerHolds: false }} />
-	);
+export function LiveScreenBadge({ control, held }: { control: LiveControl; held: HeldBecause }) {
+	return <ScreenBadge screen={{ control, held, page: "work", ownerHolds: control === "lost" }} />;
 }
 
 /**
@@ -476,18 +483,21 @@ export function LiveScreenBadge({ control }: { control: LiveControl }) {
 export function LiveScreen({
 	workspaceId,
 	control,
+	held,
 	generation,
 	onTakeOver,
 	onCancel,
 	onHandBack,
+	onReclaim,
 	onInputLost,
 }: {
 	workspaceId: string;
 	control: LiveControl;
+	held: HeldBecause;
 	/** The take-over this page holds, whose socket takes its input. */
 	generation: number | null;
 	onInputLost: () => void;
-} & Pick<ScreenActions, "onTakeOver" | "onCancel" | "onHandBack">) {
+} & Pick<ScreenActions, "onTakeOver" | "onCancel" | "onHandBack" | "onReclaim">) {
 	const [viewing, setViewing] = React.useState(false);
 	const running = control !== "off";
 	// Drawn through the take-over's socket until hand-back closes it, so the screen never blanks;
@@ -497,17 +507,23 @@ export function LiveScreen({
 		onTakeOver,
 		onCancel,
 		onHandBack,
-		onReclaim: () => {},
+		onReclaim,
 		onSignIn: () => {},
 	};
-	const screen: ScreenModel = { control, held: "disconnected", page: "work", ownerHolds: false };
+	const screen: ScreenModel = { control, held, page: "work", ownerHolds: control === "lost" };
+	const blocking = blocked(screen);
 	return (
 		<>
 			<Display
 				control={control}
 				label={running ? `${BOT}’s screen, live` : undefined}
 				overlay={
-					running && (
+					running &&
+					(blocking ? (
+						<Blocked text={blocking}>
+							<ControlButton screen={screen} actions={actions} />
+						</Blocked>
+					) : (
 						<Bar
 							pending={!viewing || pending(control)}
 							icon={control === "control" ? KeyboardIcon : ViewIcon}
@@ -515,10 +531,10 @@ export function LiveScreen({
 						>
 							<ControlButton screen={screen} actions={actions} />
 						</Bar>
-					)
+					))
 				}
 			>
-				{running && (
+				{running && control !== "lost" && (
 					<LiveView
 						// A new socket whenever input starts or stops: each has its own server.
 						key={input ?? "view"}
@@ -595,38 +611,55 @@ function LiveView({
 /** How often the panel reads whether the computer runs and who holds it. Reading never holds it. */
 const STATUS_POLL_MS = 5_000;
 
+/** Who holds the screen, and for the owner, where their input stands, when the status says. */
+type Hold = ScreenHold & { input?: OwnerInput };
+
 /** Who holds the screen, as the Workspace answers it, or null when the answer isn't that. */
-function readHold(answer: unknown): ScreenHold | null {
+function readHold(answer: unknown): Hold | null {
 	if (typeof answer !== "object" || answer === null) return null;
-	const { generation, holder, ready } = answer as Record<string, unknown>;
-	return typeof generation === "number" &&
-		(holder === "owner" || holder === "bot") &&
-		typeof ready === "boolean"
-		? { generation, holder, ready }
-		: null;
+	const { generation, holder, ready, input } = answer as Record<string, unknown>;
+	if (
+		typeof generation !== "number" ||
+		(holder !== "owner" && holder !== "bot") ||
+		typeof ready !== "boolean"
+	) {
+		return null;
+	}
+	return (OWNER_INPUTS as readonly unknown[]).includes(input)
+		? { generation, holder, ready, input: input as OwnerInput }
+		: { generation, holder, ready };
 }
 
 /** The computer's status as the panel reads it, or null when the answer isn't one. */
-function readStatus(answer: unknown): { running: boolean; screen: ScreenHold | null } | null {
+function readStatus(
+	answer: unknown,
+): { running: boolean; starting: boolean; screen: Hold | null } | null {
 	if (typeof answer !== "object" || answer === null || !("computer" in answer)) return null;
 	const screen = "screen" in answer ? readHold(answer.screen) : null;
-	return { running: answer.computer === "running", screen };
+	const starting = "starting" in answer && answer.starting === true;
+	return { running: answer.computer === "running", starting, screen };
 }
 
 /**
  * The real screen's state for the bot panel: whether the computer runs, read from its status
- * while `watching`, and the owner's take-over, which this page asks for and hands back. A
- * take-over the owner holds is this page's to type into (reclaiming from another device comes
- * with #87). A failed request says so and leaves things as the server has them.
+ * while `watching`, and the owner's take-over, which this page asks for, reclaims and hands back.
+ * Only the take-over this page asked for is its to type into, until its socket drops; one the
+ * owner holds otherwise is on another device, or on hold until a device reclaims it (#87). A
+ * failed request says so and leaves things as the server has them.
  */
 export function useLiveScreen(workspaceId: string, initial: boolean, watching: boolean) {
 	const [running, setRunning] = React.useState(initial);
-	const [hold, setHold] = React.useState<ScreenHold | null>(null);
+	const [starting, setStarting] = React.useState(false);
+	const [hold, setHold] = React.useState<Hold | null>(null);
+	/** The take-over this page holds input for, until its socket drops. */
+	const [mine, setMine] = React.useState<number | null>(null);
 	/** What this page is waiting on: its take-over, a Cancel of it, or its hand-back. */
 	const [asked, setAsked] = React.useState<"take-over" | "cancel" | "hand-back" | null>(null);
 	const [polls, setPolls] = React.useState(0);
 	const askedRef = React.useRef(asked);
 	askedRef.current = asked;
+	/** Counts what this page asked, so a read sent before an ask can't undo its answer. */
+	const asks = React.useRef(0);
 	const at = (path: string) => `/api/workspaces/${workspaceId}${path}`;
 
 	const read = React.useCallback(() => setPolls((n) => n + 1), []);
@@ -634,6 +667,7 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 		if (!watching) return;
 		let ended = false;
 		const poll = async () => {
+			const sent = asks.current;
 			try {
 				const response = await fetch(`/api/workspaces/${workspaceId}/computer`);
 				if (!response.ok || ended) return;
@@ -641,7 +675,8 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 				// What this page asked for settles the hold itself, so a read from before it can't undo it.
 				if (!status || ended) return;
 				setRunning(status.running);
-				if (askedRef.current === null) setHold(status.screen);
+				setStarting(status.starting);
+				if (askedRef.current === null && asks.current === sent) setHold(status.screen);
 			} catch {
 				// Kept as it was; the next read tries again.
 			}
@@ -660,7 +695,8 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ generation }),
 		});
-		// 409: that take-over isn't held any more, so the screen is the bots' already.
+		// 409: that take-over isn't held any more: the bots have the screen, or another of the
+		// owner's devices reclaimed it. The next read says which.
 		if (response.status === 409) return null;
 		const answer: unknown = await response.json().catch(() => null);
 		const back = response.ok ? readHold(answer) : null;
@@ -669,6 +705,7 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 	};
 
 	const takeOver = async () => {
+		asks.current++;
 		setAsked("take-over");
 		try {
 			const response = await fetch(at("/computer/take-over"), { method: "POST" });
@@ -676,10 +713,12 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 			const taken = response.ok ? readHold(answer) : null;
 			if (!taken) throw new Error("take-over");
 			if (askedRef.current === "cancel") {
-				setHold((await handBack(taken.generation)) ?? null);
+				const back = await handBack(taken.generation);
+				if (back) setHold(back);
 				return;
 			}
 			setHold(taken);
+			setMine(taken.generation);
 		} catch {
 			toast({
 				id: "take-over",
@@ -697,9 +736,11 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 
 	const giveBack = async () => {
 		if (hold?.holder !== "owner") return;
+		asks.current++;
 		setAsked("hand-back");
 		try {
-			setHold((await handBack(hold.generation)) ?? null);
+			const back = await handBack(hold.generation);
+			if (back) setHold(back);
 		} catch {
 			toast({
 				id: "hand-back",
@@ -713,25 +754,38 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 		}
 	};
 
+	const ours = hold?.holder === "owner" && hold.generation === mine;
 	const control: LiveControl = !running
-		? "off"
+		? starting && hold?.holder === "owner"
+			? "lost"
+			: "off"
 		: asked === "take-over" || asked === "cancel"
 			? "waiting"
 			: asked === "hand-back"
 				? "checking"
-				: hold?.holder === "owner"
-					? hold.ready
-						? "control"
-						: "waiting"
-					: "watching";
+				: hold?.holder !== "owner"
+					? "watching"
+					: ours
+						? hold.ready
+							? "control"
+							: "waiting"
+						: hold.input === "disconnected" || hold.input === "restarted"
+							? "held"
+							: "elsewhere";
 	return {
 		running,
 		control,
-		generation: hold?.holder === "owner" ? hold.generation : null,
+		held: hold?.input === "restarted" ? ("restarted" as const) : ("disconnected" as const),
+		generation: ours ? mine : null,
 		onTakeOver: () => void takeOver(),
 		onCancel: cancel,
 		onHandBack: () => void giveBack(),
-		onInputLost: read,
+		onReclaim: () => void takeOver(),
+		onInputLost: () => {
+			// Its socket is spent: only a reclaim gives this page input again.
+			setMine(null);
+			read();
+		},
 	};
 }
 
