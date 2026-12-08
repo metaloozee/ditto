@@ -7,21 +7,14 @@ import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { COMPUTER_IDLE_SECONDS, COMPUTER_LIFETIME_SECONDS } from "../auth/setup.ts";
-import {
-	appUrl,
-	continueWithGitHub,
-	gitHubUser,
-	keepSignedIn,
-	newVisitor,
-	open,
-} from "../auth/visitor.ts";
+import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
 import { messages, owner as modelOwner, post, streamedReply } from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
 	useIncluded,
 	workersAiConversations,
 } from "../models/workers-ai.ts";
-import { settledScreen, typeAddress, watchScreen } from "./screen.ts";
+import { keepWatching, settledScreen, typeAddress, watchScreen } from "./screen.ts";
 
 interface ComputerStatus {
 	computer: "stopped" | "running";
@@ -100,9 +93,16 @@ function control(context: BrowserContext, workspaceId: string, path: string, met
 	return context.request.fetch(at(workspaceId, `/__test/computer/control${path}`), { method });
 }
 
-/** The page the screen's browser shows now, as its DevTools report it. */
+/**
+ * The page the screen's browser shows now, as its DevTools report it. A computer just started may
+ * not have its browser up yet, so a 503 is asked again for up to a minute.
+ */
 async function onScreen(context: BrowserContext, workspaceId: string) {
-	const response = await control(context, workspaceId, "/page");
+	let response = await control(context, workspaceId, "/page");
+	for (const until = Date.now() + 60_000; response.status() === 503 && Date.now() < until;) {
+		await sleep(1000);
+		response = await control(context, workspaceId, "/page");
+	}
 	expect(response.status(), await response.text()).toBe(200);
 	return (await response.json()) as { url: string; title: string };
 }
@@ -143,23 +143,6 @@ function panelDarkPixels(page: Page) {
 			return drawn === 0 ? -1 : dark;
 		})
 		.catch(() => -1);
-}
-
-/** Opens the live view from `page` and leaves it open, reading whatever the screen sends. */
-async function keepWatching(page: Page, workspaceId: string) {
-	const url = new URL(at(workspaceId, "/computer/screen"), appUrl.replace(/^http/, "ws")).href;
-	await page.evaluate(
-		(url) =>
-			new Promise((resolve, reject) => {
-				const socket = new WebSocket(url);
-				socket.addEventListener("open", resolve, { once: true });
-				socket.addEventListener("error", () => reject(new Error("upgrade refused")), {
-					once: true,
-				});
-				Object.assign(window, { liveView: socket });
-			}),
-		url,
-	);
 }
 
 /** Reads the running filter's actual decisions, in order. */
@@ -479,6 +462,26 @@ describe("the shared computer", () => {
 		}
 	}, 240_000);
 
+	it("leaves a page the filter refused on the bot's screen, and tells the bot why", async () => {
+		const { context, workspaceId, botId, accountId } = await modelOwner();
+		await useIncluded(context);
+		await replaceHosts(context, workspaceId, ["example.com"]);
+		try {
+			await start(context, workspaceId);
+			await onScreen(context, workspaceId);
+			await useScreen({ action: "navigate", url: "https://example.org/" });
+			await useScreen({ action: "read" });
+			await replyToNextWorkersAiTurn({ deltas: ["It was blocked."] });
+			await post(context, workspaceId, botId, "Open example.org.");
+
+			const [navigated, read] = await toolResults(accountId);
+			expect(navigated).toMatch(/filter/i);
+			expect(read).not.toMatch(/outside the web/);
+			expect(read).toMatch(/egress filter/);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
 	it("shows the owner a bot opening a page on its screen, and gives the bot what the page reads", async () => {
 		const { page, context, workspaceId, botId, accountId } = await modelOwner();
 		await useIncluded(context);

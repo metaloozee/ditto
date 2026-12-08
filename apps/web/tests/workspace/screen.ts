@@ -10,6 +10,26 @@ export type Input =
 	/** Presses `keys` down in order, then lets them go in reverse, as a chord. */
 	{ kind: "press"; keys: number[] } | { kind: "click"; x: number; y: number };
 
+/** The workspace's screen socket, as the owner's page reaches it. */
+const screenUrl = (workspaceId: string) =>
+	new URL(`/api/workspaces/${workspaceId}/computer/screen`, appUrl.replace(/^http/, "ws")).href;
+
+/** Opens the live view from `page` and leaves it open, reading whatever the screen sends. */
+export async function keepWatching(page: Page, workspaceId: string): Promise<void> {
+	await page.evaluate(
+		(url) =>
+			new Promise((resolve, reject) => {
+				const socket = new WebSocket(url);
+				socket.addEventListener("open", resolve, { once: true });
+				socket.addEventListener("error", () => reject(new Error("upgrade refused")), {
+					once: true,
+				});
+				Object.assign(window, { liveView: socket });
+			}),
+		screenUrl(workspaceId),
+	);
+}
+
 export interface Frame {
 	width: number;
 	height: number;
@@ -46,10 +66,6 @@ export async function settledScreen(page: Page, workspaceId: string): Promise<Fr
 
 /** Opens the workspace's screen socket from `page`, sends `input`, then reads one full frame. */
 export function watchScreen(page: Page, workspaceId: string, input: Input[] = []): Promise<Frame> {
-	const url = new URL(
-		`/api/workspaces/${workspaceId}/computer/screen`,
-		appUrl.replace(/^http/, "ws"),
-	);
 	return page.evaluate(
 		async ({ url, input }) => {
 			const socket = new WebSocket(url);
@@ -176,6 +192,6 @@ export function watchScreen(page: Page, workspaceId: string, input: Input[] = []
 			}
 			return { width, height, darkInPage, pageArea: hash.toString(16) };
 		},
-		{ url: url.href, input },
+		{ url: screenUrl(workspaceId), input },
 	);
 }
