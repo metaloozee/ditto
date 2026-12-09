@@ -568,6 +568,13 @@ function DesignSystem() {
 						Site request prototype
 					</Link>
 					<Link
+						to="/design/approval-request"
+						search={{ state: "waiting" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						Approval request prototype
+					</Link>
+					<Link
 						to="/design/computer"
 						search={{ at: "watching" }}
 						className={buttonVariants({ variant: "outline", className: "self-start" })}

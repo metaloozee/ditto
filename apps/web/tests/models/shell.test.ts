@@ -1,10 +1,12 @@
 // A bot's shell command on the shared computer, reviewed before it runs (ADR-0015).
+import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { ActionApproval } from "../../src/workspace-rpc.ts";
+import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { botStored, owner, post } from "./owner.ts";
+import { botStored, messages, owner, post, send } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
 
 type Owner = Awaited<ReturnType<typeof owner>>;
@@ -163,6 +165,77 @@ describe("a bot's shell command (ADR-0015)", () => {
 			expect(all).toHaveLength(2);
 			expect(all[1]).toContain("never allow");
 			expect(await shells(signedIn)).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+});
+const card = (page: Page) => page.getByRole("region", { name: "Approval request" });
+
+/** Sends `message` from the page, whose model runs `command`, and waits for the card. */
+async function askedOnPage(signedIn: Owner, message: string, command: string) {
+	await runs(command);
+	await reviews("I'm not sure.");
+	await open(signedIn.page, "/");
+	await send(signedIn.page, message);
+	await poll(() => card(signedIn.page).count()).toBe(1);
+}
+
+describe("the approval request in the conversation (ADR-0015)", () => {
+	it("shows the exact command, and carries on once the owner allows it once", async () => {
+		const signedIn = await setUp();
+		const { page, context, workspaceId } = signedIn;
+		const message = "Clear out the old build";
+		try {
+			await askedOnPage(signedIn, message, "rm -rf build");
+			await poll(() => messages(page).textContent()).toContain(
+				`I need your OK to run a command for “${message}”`,
+			);
+			await expect(card(page).getByText("rm -rf build", { exact: true }).count()).resolves.toBe(1);
+			await poll(() => card(page).textContent()).toContain("Waiting for you");
+			await poll(() => card(page).textContent()).toContain("share its sign-ins");
+
+			await runs("rm -rf build");
+			await says("Cleared.");
+			await card(page).getByRole("button", { name: "Allow once" }).click();
+			await poll(() => card(page).textContent()).toContain("Allowed once");
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			expect(await shells(signedIn)).toEqual(["rm -rf build"]);
+			await poll(() => messages(page).textContent()).toContain("Cleared.");
+			// The card stays in the conversation where the bot asked.
+			await page.reload();
+			await poll(() => card(page).textContent()).toContain("Allowed once");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("saves a rule on Always allow, and says no on Deny", async () => {
+		const signedIn = await setUp();
+		const { page, context, workspaceId } = signedIn;
+		try {
+			await askedOnPage(signedIn, "Build it", "make release");
+			await runs("make release");
+			await says("Built.");
+			await card(page).getByRole("button", { name: "Always allow" }).click();
+			await poll(() => card(page).textContent()).toContain("Always allowed");
+			const rules = await context.request.get(at(workspaceId, "/rules"));
+			expect(await rules.json()).toMatchObject({
+				rules: expect.arrayContaining([
+					expect.objectContaining({ effect: "allow", pattern: "make release" }),
+				]),
+			});
+			await poll(async () => (await turnFor(signedIn, "Build it"))?.status).toBe("completed");
+
+			await runs("git push --force");
+			await reviews("I'm not sure.");
+			await send(page, "Push it");
+			await poll(() => card(page).count()).toBe(2);
+			await says("Understood.");
+			await card(page).last().getByRole("button", { name: "Deny" }).click();
+			await poll(() => card(page).last().textContent()).toContain("Denied");
+			await poll(async () => (await turnFor(signedIn, "Push it"))?.status).toBe("completed");
+			expect(await shells(signedIn)).toEqual(["make release"]);
 		} finally {
 			await stop(context, workspaceId);
 		}

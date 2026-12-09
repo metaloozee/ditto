@@ -20,11 +20,13 @@ import type {
 	Pending,
 	Queued,
 	Turn,
+	TurnApproval,
 	TurnShare,
 	TurnSiteRequest,
 	TurnStatus,
 } from "#/bot-rpc.ts";
 import { searched, sharesOf } from "#/bot-rpc.ts";
+import { ApprovalRequest } from "#/components/approval-request.tsx";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
 	ConversationFind,
@@ -71,6 +73,7 @@ import {
 	WorkspaceView,
 } from "#/components/workspace.tsx";
 import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/use-bot-memory.ts";
+import { answerApproval } from "#/lib/approvals.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
@@ -92,7 +95,7 @@ import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/li
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
 import { historyTurns, resumeTurn, searchHistory, startTurn, stopTurn } from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
-import type { BlockedSite, SiteAnswer } from "#/workspace-rpc.ts";
+import type { ActionApproval, BlockedSite, SiteAnswer } from "#/workspace-rpc.ts";
 
 type HomeSearch = { panel?: "computer" };
 
@@ -144,6 +147,7 @@ interface Exchange {
 	shares: TurnShare[];
 	followed?: Followed[];
 	siteRequests?: Turn["siteRequests"];
+	approvals?: Turn["approvals"];
 }
 
 /** A bot as the page opens on it, read on the server. */
@@ -188,6 +192,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	shares: sharesOf(turn),
 	followed: turn.followed,
 	siteRequests: turn.siteRequests,
+	approvals: turn.approvals,
 });
 
 /** A message waiting in the bot's queue. */
@@ -693,6 +698,11 @@ function Home() {
 			...Object.fromEntries(requests.map((request) => [requestKey(request), request])),
 		}));
 	}, []);
+	// The bot's approval requests by ID, kept as its socket sends them, as site requests are.
+	const [approvals, setApprovals] = useState<Record<string, ActionApproval>>({});
+	const keepApprovals = useCallback((...kept: ActionApproval[]) => {
+		setApprovals((all) => ({ ...all, ...Object.fromEntries(kept.map((each) => [each.id, each])) }));
+	}, []);
 	useEffect(() => {
 		if (!ready) return;
 		const id = botId;
@@ -702,6 +712,8 @@ function Home() {
 			onEvent: (event) => {
 				if (event.type === "site") keepSiteRequests(event.request);
 				if (event.type === "sync" && event.siteRequests) keepSiteRequests(...event.siteRequests);
+				if (event.type === "approval") keepApprovals(event.approval);
+				if (event.type === "sync" && event.approvals) keepApprovals(...event.approvals);
 				changeExchanges(id, (all) => apply(all, event));
 				// A turn that ended, or one that may have ended while the page was away or looked at
 				// another bot, may have saved something to memory or shared it. Only a join right
@@ -733,6 +745,7 @@ function Home() {
 		refreshShared,
 		waitFor,
 		keepSiteRequests,
+		keepApprovals,
 	]);
 
 	const changeRequest = async (request: BlockedSite, made: SiteAnswer | "undo") => {
@@ -758,6 +771,24 @@ function Home() {
 				onAnswer={(answer) => changeRequest(request, answer)}
 				onUndo={() => changeRequest(request, "undo")}
 				onReadList={(text) => readPastedList(workspaceId, request, text)}
+			/>
+		);
+	};
+
+	/** The card of approval request `asked`, which `exchange`'s turn raised, once its state is read. */
+	const approvalCard = (exchange: Exchange, asked: TurnApproval) => {
+		const approval = approvals[asked.id];
+		if (!approval) return null;
+		return (
+			<ApprovalRequest
+				approval={approval}
+				task={exchange.message}
+				onAnswer={async (decision) => {
+					const answered = await answerApproval(workspaceId, approval, decision);
+					if (typeof answered === "string") return answered;
+					keepApprovals(answered);
+					return undefined;
+				}}
 			/>
 		);
 	};
@@ -917,6 +948,7 @@ function Home() {
 								<ExchangeAfter
 									exchange={exchange}
 									siteRequest={(asked) => siteRequestCard(exchange, asked)}
+									approval={(asked) => approvalCard(exchange, asked)}
 									name={name}
 									onViewMemory={
 										exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
@@ -1055,6 +1087,7 @@ function Home() {
 function ExchangeAfter({
 	exchange,
 	siteRequest,
+	approval,
 	name,
 	onViewMemory,
 	share,
@@ -1069,6 +1102,8 @@ function ExchangeAfter({
 	exchange: Exchange;
 	/** The card of a site request the turn raised. */
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
+	/** The card of an approval request the turn raised. */
+	approval: (asked: TurnApproval) => ReactNode;
 	/** The bot's name, for the receipt of what the turn saved and a lost reply's caption. */
 	name: string;
 	/** Opens the bot's memory; given only when the turn saved something to it. */
@@ -1088,7 +1123,19 @@ function ExchangeAfter({
 	const ended = ENDED[exchange.status];
 	const cut = exchange.status === "running" && link !== "live";
 	const done = exchange.status !== "running";
-	const asked = [...(exchange.siteRequests ?? [])].sort((a, b) => a.at - b.at);
+	// Each request's card where the bot asked, site and approval requests alike.
+	const asked = [
+		...(exchange.siteRequests ?? []).map((each) => ({
+			at: each.at,
+			key: `site:${each.host}`,
+			card: () => siteRequest(each),
+		})),
+		...(exchange.approvals ?? []).map((each) => ({
+			at: each.at,
+			key: `approval:${each.id}`,
+			card: () => approval(each),
+		})),
+	].sort((a, b) => a.at - b.at);
 	// The reply up to each request, then the rest after the last.
 	const pieces = asked.map((each, index) => ({
 		asked: each,
@@ -1098,7 +1145,7 @@ function ExchangeAfter({
 	return (
 		<>
 			{pieces.map((piece) => (
-				<Fragment key={piece.asked.host}>
+				<Fragment key={piece.asked.key}>
 					{piece.text && (
 						<ConversationBubble>
 							<ConversationContent className="whitespace-pre-line">
@@ -1106,7 +1153,7 @@ function ExchangeAfter({
 							</ConversationContent>
 						</ConversationBubble>
 					)}
-					{siteRequest(piece.asked)}
+					{piece.asked.card()}
 				</Fragment>
 			))}
 			{(rest || ended || cut) && (
