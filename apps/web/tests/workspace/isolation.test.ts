@@ -380,6 +380,83 @@ describe("private sessions on the shared computer", () => {
 		}
 	});
 
+	it("stay unavailable with every site allowed when the instance can't show its users have no route out", async () => {
+		const { context, workspaceId } = await owner();
+		await synthetic(context, workspaceId, fenced(workspaceId, [], { browser: NO_ROUTE }));
+		try {
+			await start(context, workspaceId);
+			await everySite(context, workspaceId, true);
+
+			// The filter confirms every site, but its answer still lacks the shell user's probe.
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				policy: { everySite: true },
+				isolation: { policy: true, fence: true, bypass: false },
+				privateSessions: { available: false, reason: "evidence-missing" },
+			});
+			await expect(passGate(context, workspaceId)).resolves.toBe(409);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("keep a saved login out of the computer until its isolation is verified, every site allowed or not", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const login = {
+			origin: "https://accounts.example.com",
+			username: "owner@example.com",
+			password: "correct-horse-7781",
+		};
+		const saved = await context.request.put(at(workspaceId, "/logins"), { data: login });
+		expect(saved.status(), await saved.text()).toBe(200);
+		await replaceHosts(context, workspaceId, ["accounts.example.com"]);
+		const page = "https://accounts.example.com/signin";
+		const report = (bypass: unknown) => fenced(workspaceId, ["accounts.example.com"], bypass);
+		const put = (isolation: IsolationReport) =>
+			context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+				data: { isolation, page },
+			});
+		expect((await put(report({ browser: NO_ROUTE }))).status()).toBe(204);
+		const fill = (action = { kind: "fill-login", origin: login.origin }) =>
+			context.request
+				.post(at(workspaceId, "/__test/computer/action"), {
+					data: { bot: botId, task: "task-1", action },
+				})
+				.then((r) => r.json() as Promise<Record<string, unknown>>);
+		const filled = () =>
+			context.request
+				.get(at(workspaceId, "/__test/computer/control/fills"))
+				.then((r) => r.json() as Promise<unknown[]>);
+		try {
+			await start(context, workspaceId);
+			await everySite(context, workspaceId, true);
+			const asked = (await fill()) as { approval: { id: string; digest: string } };
+			const approved = await context.request.post(
+				at(workspaceId, `/approvals/${asked.approval.id}`),
+				{
+					data: { decision: "approve", digest: asked.approval.digest },
+				},
+			);
+			expect(approved.status()).toBe(200);
+
+			// Every site allowed doesn't excuse the missing probe of the shell user.
+			await expect(fill()).resolves.toMatchObject({
+				refused: "private-sessions-unavailable",
+				reason: "evidence-missing",
+			});
+			expect(await filled()).toEqual([]);
+
+			// Once a re-check finds both users fenced, the same approval fills it, once.
+			expect((await put(report(NO_BYPASS))).status()).toBe(204);
+			await everySite(context, workspaceId, false);
+			await expect(fill()).resolves.toMatchObject({
+				approval: { id: asked.approval.id, status: "used" },
+			});
+			expect(await filled()).toEqual([login]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("restrict again on leaving every site only once the fence is verified again", async () => {
 		const { context, workspaceId } = await owner();
 		await synthetic(context, workspaceId, fenced(workspaceId));

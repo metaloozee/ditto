@@ -287,6 +287,64 @@ export type ActedOnScreen =
 			error?: string;
 	  };
 
+/**
+ * An action a bot takes on the shared computer only with the owner's approval of that exact
+ * action (ADR-0009). Every bot with shell access shares the computer's signed-in sessions.
+ */
+export type GatedAction =
+	| { kind: "shell"; command: string }
+	/** Fills the owner's saved login for `origin` into the page on screen, only on that origin. */
+	| { kind: "fill-login"; origin: string };
+
+/**
+ * The owner's approval of one execution of `action` in member `bot`'s turn `task`. `digest`
+ * names that exact action, so a changed one is another request. `expired` once `expiresAt`
+ * passed while it was pending or approved and unused.
+ */
+export interface ActionApproval {
+	id: string;
+	bot: string;
+	task: string;
+	action: GatedAction;
+	digest: string;
+	status: "pending" | "approved" | "declined" | "used" | "expired";
+	askedAt: string;
+	expiresAt: string;
+	answeredAt?: string;
+	usedAt?: string;
+}
+
+/** How a gated action went: the computer's answer once it ran, or why it didn't. */
+export type GatedOutcome =
+	| { ran: { status: number; answer: unknown }; approval: ActionApproval }
+	| {
+			/**
+			 * `needs-approval` raised a request the owner must answer; `awaiting-approval` waits on
+			 * one already raised. `declined` and `expired` block the action for this task.
+			 */
+			refused: "needs-approval" | "awaiting-approval" | "declined" | "expired";
+			approval: ActionApproval;
+	  }
+	| {
+			/**
+			 * `no-login` when the owner saved none for the origin, `not-approved-site` when the
+			 * computer may not reach it, `wrong-page` when the screen shows another origin.
+			 */
+			refused:
+				| "not-an-action"
+				| "not-a-member"
+				| "stopped"
+				| "taken-over"
+				| "no-login"
+				| "not-approved-site"
+				| "wrong-page";
+			detail?: string;
+	  }
+	/** The computer refused it without taking it, so its approval stands. */
+	| { refused: "computer-refused"; status: number; approval: ActionApproval; detail?: string }
+	/** A login goes into the computer only through the private-session gate. */
+	| ({ refused: "private-sessions-unavailable" } & Omit<PrivateSessionsRefused, "available">);
+
 export interface Member {
 	id: string;
 	name: string;
@@ -313,6 +371,13 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * for the hand-back, which the bot is told of; after it, refused until the bot reads the screen.
 	 */
 	act(bot: string, task: string, action: unknown): Promise<ActedOnScreen>;
+	/**
+	 * Takes gated `action` for member `bot`'s turn `task` only under an approval of that exact
+	 * action, which it spends; otherwise asks the owner once. Never starts the computer. A refusal
+	 * before the action reaches the computer, or the computer's own refusal of it, keeps the
+	 * approval.
+	 */
+	gated(bot: string, task: string, action: unknown): Promise<GatedOutcome>;
 	/** Whether the owner holds the screen, so no bot may observe it, screenshots included. */
 	screenHeld(): boolean;
 	/**

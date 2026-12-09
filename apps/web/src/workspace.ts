@@ -6,6 +6,7 @@ import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
+import { exactOrigin, seal, type SealedLogin, unseal } from "./lib/saved-logins.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { testStageOnly } from "./lib/test-stage.ts";
 import { SharedProfile } from "./shared-profile.ts";
@@ -19,12 +20,15 @@ import {
 	type ScreenHold,
 } from "./workspace-rpc.ts";
 import type {
+	ActionApproval,
 	BlockedKind,
 	BlockedSite,
 	BlockedSource,
 	ChiefOfStaff,
 	ComputerPolicy,
 	ComputerStatus,
+	GatedAction,
+	GatedOutcome,
 	IsolationCheck,
 	IsolationReport,
 	Member,
@@ -375,6 +379,14 @@ class SyntheticInstance implements Instance {
 	#sites: Sites = { hosts: [], everySite: false };
 	/** Every page a load asked for, in order, which `/loads` answers. */
 	#loads: string[] = [];
+	/** Every shell command it was sent, in order, which `/shells` answers. */
+	#shells: string[] = [];
+	/** Every login it filled, in order, which `/fills` answers. */
+	#fills: unknown[] = [];
+	/** The page its screen shows, which a fill checks its origin against. */
+	page = "about:blank";
+	/** How many more gated actions it refuses without taking, as the image does a stale one. */
+	refusesActions = 0;
 	#releasePolicyAck: (() => void) | undefined;
 	constructor(
 		public report: IsolationReport,
@@ -395,6 +407,29 @@ class SyntheticInstance implements Instance {
 	async control(path: string, init?: RequestInit): Promise<Response> {
 		this.#reach();
 		if (path === "/loads") return Response.json(this.#loads);
+		if (path === "/shells") return Response.json(this.#shells);
+		if (path === "/fills") return Response.json(this.#fills);
+		if (path === "/page") return Response.json({ url: this.page, title: "" });
+		if (path === "/fill" && typeof init?.body === "string") {
+			const sent: unknown = JSON.parse(init.body);
+			const { origin, username, password } = (sent ?? {}) as Record<string, unknown>;
+			// The real image checks the origin in the page itself, in the same step that fills it.
+			if (new URL(this.page).origin !== origin) {
+				return Response.json({ error: "The page is on another origin" }, { status: 409 });
+			}
+			this.#fills.push({ origin, username, password });
+			return Response.json({ filled: ["password"] });
+		}
+		if ((path === "/shell" || path === "/fill") && this.refusesActions > 0) {
+			this.refusesActions--;
+			return Response.json({ error: "Sent under another generation", held: true }, { status: 409 });
+		}
+		if (path === "/shell" && typeof init?.body === "string") {
+			const sent: unknown = JSON.parse(init.body);
+			const command = (sent as { command?: unknown } | null)?.command;
+			this.#shells.push(String(command));
+			return Response.json({ exit: 0, output: "" });
+		}
 		if (path === "/policy-ack") {
 			if (init?.method === "DELETE") this.holdsPolicy = false;
 			if (init?.method === "POST" || init?.method === "DELETE") this.#releasePolicyAck?.();
@@ -631,6 +666,49 @@ const TELL_AGAIN_MS = 30_000;
 
 /** The same wait on the test stage, so a test sees the bot told again. */
 const TELL_AGAIN_TEST_MS = 2_000;
+
+/** How long a request for approval stands, and an approval stands unused once given. */
+const APPROVAL_MS = 15 * 60_000;
+/** The longest shell command a bot may ask to run. */
+const MAX_COMMAND = 2_000;
+/** The longest username or password a saved login holds. */
+const MAX_LOGIN_FIELD = 500;
+const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
+
+/** `sent` when it is a gated action, or why not. */
+function parseGatedAction(sent: unknown): GatedAction | string {
+	const action = (sent ?? {}) as Record<string, unknown>;
+	if (action.kind === "shell") {
+		const { command } = action;
+		return typeof command === "string" &&
+			command.trim().length > 0 &&
+			command.length <= MAX_COMMAND &&
+			!command.includes("\0")
+			? { kind: "shell", command }
+			: `shell takes a command of up to ${MAX_COMMAND} characters`;
+	}
+	if (action.kind === "fill-login") {
+		const origin = exactOrigin(action.origin);
+		return origin ? { kind: "fill-login", origin } : "fill-login takes one exact https origin";
+	}
+	return "No such action: send shell or fill-login";
+}
+
+/** Names `action` in `bot`'s turn `task` exactly, so any change to it names another. */
+async function digestOf(bot: string, task: string, action: GatedAction): Promise<string> {
+	// Each action is built field by field when parsed, so its JSON names it the same every time.
+	const named = new TextEncoder().encode(JSON.stringify([bot, task, action]));
+	const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", named));
+	return [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** `approval` as it stands now: unspent past its time, it has expired. */
+function asOfNow(approval: ActionApproval): ActionApproval {
+	const open = approval.status === "pending" || approval.status === "approved";
+	return open && Date.parse(approval.expiresAt) <= Date.now()
+		? { ...approval, status: "expired" }
+		: approval;
+}
 
 const SITE_REQUEST = /^\/site-requests\/([a-z0-9-]+)\/([a-z0-9.-]+)(\/undo|\/read-list)?$/;
 
@@ -961,6 +1039,220 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return acted;
 	}
 
+	async gated(bot: string, task: string, sent: unknown): Promise<GatedOutcome> {
+		const action = parseGatedAction(sent);
+		if (typeof action === "string") return { refused: "not-an-action", detail: action };
+		if (!(await this.members()).some((member) => member.id === bot)) {
+			return { refused: "not-a-member" };
+		}
+		const digest = await digestOf(bot, task, action);
+		// One at a time, so one approval runs one action; and in line with screen actions, so a
+		// take-over waits for a command under way to reach the computer before it suspends every
+		// shell.
+		const ran = this.#acting.then(async (): Promise<GatedOutcome> => {
+			// What can't run here asks the owner nothing.
+			const unrunnable = action.kind === "fill-login" ? this.#unfillable(action.origin) : null;
+			if (unrunnable) return unrunnable;
+			const latest = this.#approvalOf(bot, task, digest);
+			if (latest?.status === "declined" || latest?.status === "expired") {
+				return { refused: latest.status, approval: latest };
+			}
+			if (latest?.status === "pending") return { refused: "awaiting-approval", approval: latest };
+			if (latest?.status !== "approved") {
+				const now = Date.now();
+				const asked: ActionApproval = {
+					id: `approval-${crypto.randomUUID()}`,
+					bot,
+					task,
+					action,
+					digest,
+					status: "pending",
+					askedAt: new Date(now).toISOString(),
+					expiresAt: new Date(now + APPROVAL_MS).toISOString(),
+				};
+				this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
+				return { refused: "needs-approval", approval: asked };
+			}
+			// Refused before it reaches the computer, it keeps its approval.
+			if (!this.#instance.running) return { refused: "stopped" };
+			const hold = this.#hold();
+			if (hold.holder === "owner") return { refused: "taken-over" };
+			const sent =
+				action.kind === "fill-login"
+					? await this.#fillRequest(action.origin, hold.generation)
+					: {
+							path: "/shell",
+							body: { command: action.command, generation: hold.generation },
+						};
+			return "refused" in sent ? sent : this.#spendOn(latest, sent.path, sent.body);
+		});
+		this.#acting = ran.catch(() => {});
+		return ran;
+	}
+
+	/** Why the owner's login for `origin` can't be filled at all, or null. */
+	#unfillable(origin: string): GatedOutcome | null {
+		if (!this.ctx.storage.kv.get<SealedLogin>(`login:${origin}`)) {
+			return { refused: "no-login", detail: `You saved no login for ${origin}.` };
+		}
+		const { hosts, everySite } = this.#enforced();
+		if (!everySite && !hosts.includes(new URL(origin).hostname)) {
+			return { refused: "not-approved-site", detail: `${origin} is not an approved site.` };
+		}
+		return null;
+	}
+
+	/**
+	 * Sends the action approval `approved` covers to the computer's `path`. The approval is spent
+	 * before it goes, so one that may have reached the computer never runs again, even if this
+	 * object stops before the answer; it is given back only when the computer refused it without
+	 * acting (a 4xx), as the image does for another page's origin or a stale generation.
+	 */
+	async #spendOn(approved: ActionApproval, path: string, body: object): Promise<GatedOutcome> {
+		const { kv } = this.ctx.storage;
+		// Checked again here: a fill waited for the page and the login since the approval was read.
+		const now = asOfNow(approved);
+		if (now.status === "expired") return { refused: "expired", approval: now };
+		const used: ActionApproval = { ...approved, status: "used", usedAt: new Date().toISOString() };
+		kv.put(`approval:${used.id}`, used);
+		const response = await this.#instance.control(path, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
+		const answer: unknown = await response.json().catch(() => null);
+		if (response.status >= 400 && response.status < 500) {
+			kv.put(`approval:${approved.id}`, approved);
+			const why = (answer as { error?: unknown } | null)?.error;
+			return {
+				refused: "computer-refused",
+				status: response.status,
+				approval: approved,
+				...(typeof why === "string" ? { detail: why } : {}),
+			};
+		}
+		return { ran: { status: response.status, answer }, approval: used };
+	}
+
+	/**
+	 * What fills the owner's login for `origin` into the screen under `generation`, once it passes
+	 * the private-session gate and the screen shows that origin; or why not. The image checks the
+	 * origin again in the page as it fills, so a navigation between the two fills nothing.
+	 */
+	async #fillRequest(
+		origin: string,
+		generation: number,
+	): Promise<{ path: string; body: object } | Extract<GatedOutcome, { refused: unknown }>> {
+		const sessions = this.#privateSessions();
+		if (!sessions.available) {
+			const { reason, detail } = sessions;
+			return { refused: "private-sessions-unavailable", reason, detail };
+		}
+		const shown: unknown = await (await this.#instance.control("/page")).json().catch(() => null);
+		const url = (shown as { url?: unknown } | null)?.url;
+		if (typeof url !== "string" || !URL.canParse(url) || new URL(url).origin !== origin) {
+			return { refused: "wrong-page", detail: `The screen isn't showing ${origin}.` };
+		}
+		// #unfillable found it in this same turn of the queue, and nothing removes a login.
+		const kept = this.ctx.storage.kv.get<SealedLogin>(`login:${origin}`);
+		if (!kept) throw new Error(`The saved login for ${origin} went missing`);
+		const login = await unseal(this.#loginSecret(), await this.#workspaceId(), kept);
+		return { path: "/fill", body: { origin, ...login, generation } };
+	}
+
+	/** The deployment's secret that every saved login is sealed under. */
+	#loginSecret(): string {
+		const secret: unknown = this.env.COOKIE_ENCRYPTION_KEY;
+		if (typeof secret !== "string" || secret.length === 0) {
+			throw new Error("COOKIE_ENCRYPTION_KEY must be set to keep saved logins");
+		}
+		return secret;
+	}
+
+	async #workspaceId(): Promise<string> {
+		const workspaceId = await this.ctx.storage.get<string>("workspaceId");
+		if (workspaceId === undefined) throw new Error("The workspace was never opened");
+		return workspaceId;
+	}
+
+	/** The origins the owner saved a login for; never the login itself. */
+	#logins(): { origin: string; savedAt: string }[] {
+		return [...this.ctx.storage.kv.list<SealedLogin>({ prefix: "login:" })].map(
+			([, { origin, savedAt }]) => ({ origin, savedAt }),
+		);
+	}
+
+	/** Seals and keeps the owner's login for one exact origin, replacing any saved before. */
+	async #saveLogin(body: unknown): Promise<Response> {
+		const { origin, username, password } = (body ?? {}) as Record<string, unknown>;
+		const exact = exactOrigin(origin);
+		const fits = (value: unknown): value is string =>
+			typeof value === "string" && value.length <= MAX_LOGIN_FIELD && !/\p{Cc}/u.test(value);
+		if (exact === null || !fits(username) || !fits(password) || password.length === 0) {
+			return Response.json(
+				{ error: "Send { origin: https://host, username, password }" },
+				{ status: 400 },
+			);
+		}
+		const sealed = await seal(this.#loginSecret(), await this.#workspaceId(), exact, {
+			username,
+			password,
+		});
+		this.ctx.storage.kv.put(`login:${exact}`, sealed);
+		return Response.json({ origin: exact, savedAt: sealed.savedAt });
+	}
+
+	/** Every approval request, oldest first, as each stands now. */
+	#approvals(): ActionApproval[] {
+		const all = [...this.ctx.storage.kv.list<ActionApproval>({ prefix: "approval:" })].map(
+			([, each]) => each,
+		);
+		return all.map(asOfNow).sort((a, b) => a.askedAt.localeCompare(b.askedAt));
+	}
+
+	/** The latest request for the action `digest` names in `bot`'s turn `task`, if any. */
+	#approvalOf(bot: string, task: string, digest: string): ActionApproval | undefined {
+		return this.#approvals()
+			.filter((each) => each.bot === bot && each.task === task && each.digest === digest)
+			.at(-1);
+	}
+
+	/**
+	 * The owner's decision on approval request `id`, for the version `digest` they were shown
+	 * (ADR-0009). Only a pending request takes one, and only for that version.
+	 */
+	#decide(id: string, body: unknown): Response {
+		const { decision, digest } = (body ?? {}) as Record<string, unknown>;
+		if ((decision !== "approve" && decision !== "decline") || typeof digest !== "string") {
+			return Response.json(
+				{ error: "Send { decision: approve | decline, digest }" },
+				{ status: 400 },
+			);
+		}
+		const kept = this.ctx.storage.kv.get<ActionApproval>(`approval:${id}`);
+		if (!kept) return Response.json({ error: "No such request" }, { status: 404 });
+		const request = asOfNow(kept);
+		if (request.status !== "pending") {
+			return Response.json({ error: `This request is ${request.status}` }, { status: 409 });
+		}
+		if (digest !== request.digest) {
+			return Response.json(
+				{ error: "The action changed since you saw it; review it again" },
+				{ status: 409 },
+			);
+		}
+		const now = Date.now();
+		const answered: ActionApproval = {
+			...request,
+			status: decision === "approve" ? "approved" : "declined",
+			answeredAt: new Date(now).toISOString(),
+			// An approval stands for its own while, however long the owner took to give it.
+			...(decision === "approve" ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
+		};
+		this.ctx.storage.kv.put(`approval:${id}`, answered);
+		return Response.json(answered);
+	}
+
 	screenHeld(): boolean {
 		return this.#hold().holder === "owner";
 	}
@@ -1256,6 +1548,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (action === "/read-list") return await this.#readList(task, host, body);
 				return await this.#answer(task, host, body);
 			}
+			if (route === "GET /logins") return Response.json({ logins: this.#logins() });
+			if (route === "PUT /logins") {
+				return await this.#saveLogin(await request.json().catch(() => null));
+			}
+			if (route === "GET /approvals") return Response.json({ approvals: this.#approvals() });
+			const approval = APPROVAL.exec(url.pathname)?.[1];
+			if (approval && request.method === "POST") {
+				return this.#decide(approval, await request.json().catch(() => null));
+			}
 			if (route === "GET /site-sets") return Response.json(this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
 			if (setId && (request.method === "PUT" || request.method === "DELETE")) {
@@ -1278,6 +1579,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					ignoresPolicy?: boolean;
 					blocks?: Pick<Refusal, "host" | "kind">[];
 					holdsPolicy?: boolean;
+					page?: string;
+					refusesActions?: number;
 				};
 				const {
 					isolation,
@@ -1285,6 +1588,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					ignoresPolicy = false,
 					blocks = [],
 					holdsPolicy = false,
+					page = "about:blank",
+					refusesActions = 0,
 				} = answers;
 				// Only its answers change, so a running synthetic instance keeps running.
 				if (this.#synthetic) {
@@ -1293,6 +1598,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					this.#synthetic = new SyntheticInstance(isolation, unreachable, ignoresPolicy, blocks);
 				}
 				this.#synthetic.holdsPolicy = holdsPolicy;
+				Object.assign(this.#synthetic, { page, refusesActions });
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/private-session") {
@@ -1302,6 +1608,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				} catch (error) {
 					if (!(error instanceof PrivateSessionsUnavailable)) throw error;
 					return Response.json(error.refusal, { status: 409 });
+				}
+				return new Response(null, { status: 204 });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/action") {
+				// Stands in for a bot's turn, until a bot has a tool that takes gated actions.
+				const sent: unknown = await request.json().catch(() => null);
+				const { bot, task, action } = (sent ?? {}) as Record<string, unknown>;
+				if (typeof bot !== "string" || typeof task !== "string") {
+					return Response.json({ error: "Send { bot, task, action }" }, { status: 400 });
+				}
+				return Response.json(await this.gated(bot, task, action));
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "GET /__test/computer/stored") {
+				// Everything kept under a prefix, exactly as kept.
+				const prefix = url.searchParams.get("prefix") ?? "";
+				return Response.json(Object.fromEntries(this.ctx.storage.kv.list({ prefix })));
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-approvals") {
+				const { kv } = this.ctx.storage;
+				const now = new Date().toISOString();
+				for (const [key, each] of kv.list<ActionApproval>({ prefix: "approval:" })) {
+					kv.put(key, { ...each, expiresAt: now });
 				}
 				return new Response(null, { status: 204 });
 			}

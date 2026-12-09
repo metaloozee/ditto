@@ -152,3 +152,13 @@ _Avoid_: Preset, bundle
 
 A bot asking the owner, in the conversation, to approve a site the shared computer was blocked from reaching.
 _Avoid_: Permission prompt, popup
+
+**Approval request**
+
+A bot asking the owner to approve one exact action on the shared computer, such as a shell command or filling a saved login. An approval covers one run of the version the owner saw; a changed action needs a new approval, and a declined or expired one stays blocked for that task.
+_Avoid_: Permission, consent
+
+**Saved login**
+
+A username and password the owner keeps for one exact site, sealed outside the shared computer. A bot fills it only on that site, only with the owner's approval, and only while private sessions are available.
+_Avoid_: Credential, password vault
