@@ -166,6 +166,9 @@ class EgressFilter:
         self.reached: dict[str, set[str]] = {}
         # The latest refusal of each host and kind, in the order they were numbered.
         self.blocked: dict[tuple[str, str], dict] = {}
+        # The latest time shell traffic reached each host, numbered with the refusals, so the
+        # Workspace object can tell what a command fetched: its output is that site's words.
+        self.shell_reached: dict[str, dict] = {}
         self.seq = 0
 
     async def running(self) -> None:
@@ -186,6 +189,12 @@ class EgressFilter:
                 self.block(host.lower(), kind, screen)
             return False
         self.reached.setdefault(flow.client_conn.id, set()).add(host.lower())
+        if screen == "shell":
+            self.seq += 1
+            self.shell_reached.pop(host.lower(), None)
+            self.shell_reached[host.lower()] = {"seq": self.seq, "host": host.lower()}
+            if len(self.shell_reached) > MAX_BLOCKED:
+                del self.shell_reached[next(iter(self.shell_reached))]
         return True
 
     def block(self, host: str, kind: str, screen: int | str) -> None:
@@ -264,7 +273,8 @@ class EgressFilter:
     ) -> None:
         """PUT /policy {workspace, hosts, everySite} replaces the policy and answers with what the
         filter enforces now; GET /policy answers with it unchanged. GET /blocked?started=&after=
-        answers the hosts refused since that cursor (#49). One request per connection."""
+        answers the hosts refused since that cursor (#49), and GET /reached?started=&after= the
+        hosts shell traffic reached since it, with the latest cursor. One request per connection."""
         try:
             method, target, _ = (await reader.readline()).decode("latin-1").split(" ", 2)
             length = 0
@@ -306,10 +316,27 @@ class EgressFilter:
             "blocked": [record for record in self.blocked.values() if record["seq"] > after],
         }
 
+    def reached_since(self, query: dict[str, list[str]]) -> dict:
+        """The hosts shell traffic reached after `after` in this start, and the latest cursor. A
+        cursor from another start reads from the beginning."""
+        try:
+            after = int(query.get("after", ["0"])[0])
+        except ValueError:
+            after = 0
+        if query.get("started", [STARTED])[0] != STARTED:
+            after = 0
+        return {
+            "started": STARTED,
+            "latest": self.seq,
+            "reached": [record for record in self.shell_reached.values() if record["seq"] > after],
+        }
+
     def policy(self, method: str, target: str, body: bytes) -> tuple[int, dict]:
         url = urlsplit(target)
         if url.path == "/blocked" and method == "GET":
             return 200, self.blocked_since(parse_qs(url.query))
+        if url.path == "/reached" and method == "GET":
+            return 200, self.reached_since(parse_qs(url.query))
         if target != "/policy":
             return 404, {"error": "not found"}
         if method == "GET":

@@ -1249,12 +1249,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	/**
 	 * Marks turn `turnId` as having read the first page `job` printed, as agent-browser marks a
-	 * page's words: they are the site's, not the owner's.
+	 * page's words, or the first host its traffic reached through the filter: either way what came
+	 * back is the site's, not the owner's.
 	 */
 	#readPages(turnId: string, job: ShellJob): void {
 		const origin = /AGENT_BROWSER_PAGE_CONTENT nonce=\S+ origin=(\S+)/.exec(job.output)?.[1];
-		if (!origin || !URL.canParse(origin) || !/^https?:$/.test(new URL(origin).protocol)) return;
-		this.#read(turnId, { kind: "site", host: pageOf(origin) });
+		if (origin && URL.canParse(origin) && /^https?:$/.test(new URL(origin).protocol)) {
+			this.#read(turnId, { kind: "site", host: pageOf(origin) });
+		}
+		// Anything a command fetched is outside content too; unknown counts as read.
+		if (job.reached === null) this.#read(turnId, { kind: "site", host: "the web" });
+		const [host] = job.reached ?? [];
+		if (host) this.#read(turnId, { kind: "site", host });
 	}
 
 	/**

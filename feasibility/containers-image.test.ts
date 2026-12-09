@@ -588,6 +588,18 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			expect(refused.blocked).toContainEqual(
 				expect.objectContaining({ host: "example.org", screen: "shell" }),
 			);
+			// What it reached is recorded as the shell's, so its turn counts as having read it.
+			const reached = (await (await fetch(`${policy}/reached?after=0`)).json()) as {
+				started: string;
+				latest: number;
+				reached: { seq: number; host: string }[];
+			};
+			expect(reached.reached.map((each) => each.host)).toContain("example.com");
+			expect(reached.reached.map((each) => each.host)).not.toContain("example.org");
+			const later = await fetch(
+				`${policy}/reached?after=${reached.latest}&started=${reached.started}`,
+			);
+			await expect(later.json()).resolves.toMatchObject({ reached: [] });
 			// Around the filter, the fence refuses it.
 			await expect(
 				runCommand(shell, status("https://example.com/", "--noproxy '*' --max-time 5")),

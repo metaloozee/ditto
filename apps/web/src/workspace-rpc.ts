@@ -345,6 +345,11 @@ export interface ShellJob {
 	output: string;
 	/** Whether `output` holds only the start and end of a long output. */
 	truncated: boolean;
+	/**
+	 * The hosts shell traffic reached through the filter while the job ran: any bot's, since they
+	 * share one shell user, so never fewer than its own. Null when the filter couldn't say.
+	 */
+	reached?: string[] | null;
 }
 
 /** How a gated action went: the computer's answer once it ran, or why it didn't. */

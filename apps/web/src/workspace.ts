@@ -99,6 +99,12 @@ export interface Instance {
 	 * `Refusals`; from its first when `started` names another start. Doesn't count as use.
 	 */
 	blocked(started: string | null, after: number): Promise<Response>;
+	/**
+	 * The hosts shell traffic reached through the running instance's filter after cursor `after`
+	 * of its start `started`, as `{started, latest, reached}`; from its first when `started` names
+	 * another start. Doesn't count as use.
+	 */
+	reached(started: string | null, after: number): Promise<Response>;
 	/** The running instance's view-only screen, for the owner's `upgrade`. Doesn't count as use. */
 	view(upgrade: Request): Promise<Response>;
 	/** The running instance's input screen, for the owner's `upgrade` during their take-over. */
@@ -390,6 +396,8 @@ class SyntheticInstance implements Instance {
 	holdsPolicy = false;
 	#started = crypto.randomUUID();
 	#refusals: Refusal[] = [];
+	/** The hosts shell commands reached, numbered as the filter numbers them. */
+	#reachedHosts: { seq: number; host: string }[] = [];
 	#sites: Sites = { hosts: [], everySite: false };
 	/** Every page a load asked for, in order, which `/loads` answers. */
 	#loads: string[] = [];
@@ -414,6 +422,7 @@ class SyntheticInstance implements Instance {
 		this.running = true;
 		this.#started = crypto.randomUUID();
 		this.#refusals = [];
+		this.#reachedHosts = [];
 		this.#sites = { hosts, everySite };
 	}
 	async destroy(): Promise<void> {
@@ -485,7 +494,12 @@ class SyntheticInstance implements Instance {
 				);
 			}
 			const sent: unknown = JSON.parse(init.body);
-			this.#shells.push(String((sent as { command?: unknown } | null)?.command));
+			const command = String((sent as { command?: unknown } | null)?.command);
+			this.#shells.push(command);
+			// As the filter would see the command fetch each https host it names.
+			for (const [, host = ""] of command.matchAll(/https:\/\/([a-z0-9.-]+)/g)) {
+				this.#reachedHosts.push({ seq: this.#reachedHosts.length + 1, host });
+			}
 			const job: ShellJob = {
 				job: crypto.randomUUID().replaceAll("-", ""),
 				state: "exited",
@@ -514,6 +528,15 @@ class SyntheticInstance implements Instance {
 		return Response.json({
 			started: this.#started,
 			blocked: this.#refusals.filter((refusal) => refusal.seq > from),
+		});
+	}
+	async reached(started: string | null, after: number): Promise<Response> {
+		this.#reach();
+		const from = started === this.#started ? after : 0;
+		return Response.json({
+			started: this.#started,
+			latest: this.#reachedHosts.length,
+			reached: this.#reachedHosts.filter((each) => each.seq > from),
 		});
 	}
 	async policy({ hosts, everySite }: ComputerPolicy): Promise<Response> {
@@ -800,6 +823,14 @@ function parseRule(sent: unknown): Omit<ActionRule, "id" | "createdAt"> | string
 }
 
 /** The command runner's answer for a job, or null when it isn't one. */
+/** A shell job as this object keeps it: whose, and where the filter's shell record stood. */
+interface KeptJob {
+	bot: string;
+	cursor: { started: string; after: number } | null;
+	/** What it reached, kept once it ended. */
+	reached?: string[] | null;
+}
+
 function readJob(answer: unknown): ShellJob | null {
 	const { job, state, exit, output, truncated } = (answer ?? {}) as Record<string, unknown>;
 	const states = ["running", "exited", "killed", "timed-out"];
@@ -907,6 +938,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				return container()
 					.getTcpPort(POLICY_PORT)
 					.fetch(`http://instance/blocked?${cursor.toString()}`);
+			},
+			reached: (started, after) => {
+				const cursor = new URLSearchParams({ after: String(after) });
+				if (started) cursor.set("started", started);
+				return container()
+					.getTcpPort(POLICY_PORT)
+					.fetch(`http://instance/reached?${cursor.toString()}`);
 			},
 			view: async (upgrade) =>
 				relay(await container().getTcpPort(VIEW_PORT).fetch("http://instance/websockify", upgrade)),
@@ -1218,6 +1256,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				}),
 			);
 		}
+		// Where the filter's record of shell traffic stood before the job could make any.
+		const cursor = await this.#shellCursor();
 		const outcome = await this.#send(by, () =>
 			this.#instance.shell("/jobs", {
 				method: "POST",
@@ -1227,8 +1267,33 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		);
 		// Only the bot that started a job reads it.
 		const job = "ran" in outcome ? (outcome.ran.answer as { job?: unknown } | null)?.job : null;
-		if (typeof job === "string") this.ctx.storage.kv.put(`job:${job}`, { bot });
+		if (typeof job === "string") this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { bot, cursor });
 		return outcome;
+	}
+
+	/** Where the filter's record of shell traffic stands now; null when it can't be read. */
+	async #shellCursor(): Promise<KeptJob["cursor"]> {
+		const response = await this.#instance.reached(null, Number.MAX_SAFE_INTEGER).catch(() => null);
+		const answer: unknown = await response?.json().catch(() => null);
+		const { started, latest } = (answer ?? {}) as Record<string, unknown>;
+		return typeof started === "string" && typeof latest === "number"
+			? { started, after: latest }
+			: null;
+	}
+
+	/** The hosts shell traffic reached since `cursor`; null when the filter can't say. */
+	async #reachedSince(cursor: KeptJob["cursor"]): Promise<string[] | null> {
+		if (!cursor) return null;
+		const response = await this.#instance.reached(cursor.started, cursor.after).catch(() => null);
+		if (!response?.ok) return null;
+		const answer: unknown = await response.json().catch(() => null);
+		const { reached } = (answer ?? {}) as Record<string, unknown>;
+		if (!Array.isArray(reached)) return null;
+		const hosts = reached.flatMap((each: unknown) => {
+			const host = (each as { host?: unknown } | null)?.host;
+			return typeof host === "string" ? [host] : [];
+		});
+		return [...new Set(hosts)];
 	}
 
 	/**
@@ -1272,11 +1337,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async job(bot: string, job: string, wait = 0): Promise<ShellJob | null> {
 		if (!/^[0-9a-f]{32}$/.test(job)) return null;
-		if (this.ctx.storage.kv.get<{ bot: string }>(`job:${job}`)?.bot !== bot) return null;
+		const kept = this.ctx.storage.kv.get<KeptJob>(`job:${job}`);
+		if (kept?.bot !== bot) return null;
 		const seconds = Math.min(Math.max(wait, 0), 60);
 		const response = await this.#instance.shell(`/jobs/${job}?wait=${seconds}`);
 		if (!response.ok) return null;
-		return readJob(await response.json().catch(() => null));
+		const read = readJob(await response.json().catch(() => null));
+		if (!read) return null;
+		// Once it ended, what it reached stays as it was then.
+		const reached =
+			kept.reached !== undefined ? kept.reached : await this.#reachedSince(kept.cursor);
+		if (read.state !== "running" && kept.reached === undefined) {
+			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached });
+		}
+		return { ...read, reached };
 	}
 
 	/** Why the owner's login for `origin` can't be filled at all, or null. */

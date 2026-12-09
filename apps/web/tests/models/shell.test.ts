@@ -169,6 +169,26 @@ describe("a bot's shell command (ADR-0015)", () => {
 		}
 	});
 
+	it("marks the turn as having read a site its command reached through the filter", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const message = "What does the API say?";
+		try {
+			// The synthetic filter sees a command reach each https host it names.
+			await runs("curl -s https://api.example.com/data");
+			await reviews('{"verdict": "allow"}');
+			await says("It says hello.");
+			await post(context, workspaceId, signedIn.botId, message);
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			expect((await turnFor(signedIn, message))?.read).toMatchObject({
+				kind: "site",
+				host: "api.example.com",
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("asks no reviewer about a command the owner's rule decides", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
