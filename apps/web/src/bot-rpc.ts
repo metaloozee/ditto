@@ -5,7 +5,7 @@ import type { Rpc } from "@cloudflare/workers-types";
 import type { Fault } from "./credentials-rpc.ts";
 import type { Pair } from "./lib/model-access.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
-import type { BlockedSite, ReadSiteList } from "./workspace-rpc.ts";
+import type { ActionApproval, BlockedSite, ReadSiteList } from "./workspace-rpc.ts";
 
 /**
  * `interrupted`: the connection failed mid-turn, and the turn waits to resume on its pair.
@@ -13,6 +13,12 @@ import type { BlockedSite, ReadSiteList } from "./workspace-rpc.ts";
  * answer to its site request.
  */
 export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted" | "paused";
+
+/** An approval request a turn's action raised (ADR-0015), and where in the reply it was made. */
+export interface TurnApproval {
+	id: string;
+	at: number;
+}
 
 /**
  * A site request a turn raised: the host the filter blocked, the page the bot was loading, which
@@ -37,6 +43,10 @@ export interface Turn {
 	siteRequests?: TurnSiteRequest[];
 	/** Paused because the owner took over the screen: it carries on once they hand it back. */
 	waitsForScreen?: boolean;
+	/** Paused on this approval request (ADR-0015): it carries on once the owner answers it. */
+	waitsForApproval?: string;
+	/** The approval requests it raised, in order. The Workspace keeps each one's state. */
+	approvals?: TurnApproval[];
 	/**
 	 * The first thing it took in that isn't the owner's word. What it saves from then on keeps
 	 * that source, and it can share nothing, even once it carries on after a pause.
@@ -252,11 +262,13 @@ export type TurnEvent =
  * kinds of event can join the stream.
  */
 export type ConversationEvent =
-	| ({ type: "sync"; siteRequests?: BlockedSite[] } & Pending)
+	| ({ type: "sync"; siteRequests?: BlockedSite[]; approvals?: ActionApproval[] } & Pending)
 	| { type: "turn"; turn: Turn; key?: string }
 	| { type: "delta"; turnId: string; at: number; text: string }
 	| { type: "queued"; queued: Queued; key?: string }
-	| { type: "site"; request: BlockedSite };
+	| { type: "site"; request: BlockedSite }
+	/** One of the bot's approval requests was raised or answered (ADR-0015). */
+	| { type: "approval"; approval: ActionApproval };
 
 /** Why a turn didn't start: no usable model for the account, or a turn already running. */
 export type TurnRefusal = "no-model" | "busy";
@@ -340,6 +352,8 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * nothing.
 	 */
 	screenHandedBack(accountId: string, task: string): Promise<void>;
+	/** The owner answered `approval`, which one of the bot's tasks may be paused on. */
+	approvalAnswered(accountId: string, approval: ActionApproval): Promise<void>;
 	/**
 	 * Reads the owner's pasted `text` into exact sites with one call to the bot's model. Nothing
 	 * is allowed by it: the owner confirms the sites first. Answers why it couldn't.

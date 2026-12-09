@@ -111,6 +111,39 @@ export interface Computer {
 		turnId: string,
 		action: Record<string, unknown>,
 	): Promise<{ text: string; pause: boolean }>;
+	/**
+	 * Runs shell `command` on the shared computer for turn `turnId`, or reads back `job`, and says
+	 * how it went, for the model. `pause` when it waits for the owner's approval (ADR-0015).
+	 */
+	shell(
+		turnId: string,
+		sent: { command?: string; job?: string },
+	): Promise<{ text: string; pause: boolean }>;
+}
+
+const shellParameters = obj({
+	command: opt(str({ maxLength: 2_000 })),
+	job: opt(str({ maxLength: 64 })),
+});
+
+/** The bot's shell on the shared computer, each command reviewed before it runs (ADR-0015). */
+function shellTool(computer: Computer, turnId: () => string | null) {
+	const tool: ToolRegistration<typeof shellParameters> = {
+		name: "shell",
+		description:
+			"Runs one bash command on the workspace's shared Linux computer, as the shell user, in your own working folder, which keeps its files between commands. git, curl and python3 are there; web requests go through the owner's approved sites. Send command to run one, or job to read again a command that was still running. It answers with the command's output and exit code, after up to 30 seconds; a longer command keeps running for up to 10 minutes. Each command is reviewed first: one that looks destructive, sends the owner's data away or changes a sign-in waits for the owner's approval.",
+		parameters: shellParameters,
+		// A command changes the computer, so a replay must not repeat it.
+		replay: "unsafe",
+		execute: async (sent) => {
+			const id = turnId();
+			if (!id) return { output: [{ type: "text", text: "No turn is running." }] };
+			const { text, pause } = await computer.shell(id, sent);
+			// Waiting for the owner's approval: the turn waits for their answer.
+			return { output: [{ type: "text", text }], control: { terminate: pause } };
+		},
+	};
+	return tool;
 }
 
 const screenParameters = obj({
@@ -546,7 +579,11 @@ export class Conversation {
 			},
 		};
 		const useScreen = screenTool(computer, () => this.#turnId);
-		this.#tools = { name: "ditto.tools", tools: [currentTime, openPage, useScreen, ...tools] };
+		const shell = shellTool(computer, () => this.#turnId);
+		this.#tools = {
+			name: "ditto.tools",
+			tools: [currentTime, openPage, useScreen, shell, ...tools],
+		};
 		this.#registry.install({
 			name: "ditto",
 			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }, ...sections],
@@ -784,6 +821,33 @@ export class Conversation {
 			this.#transport = null;
 			if (transport.credential) await this.#credentials.delete(transport.provider);
 		}
+	}
+
+	/**
+	 * Sends `prompt` under `system` to the running turn's model as one request beside the turn,
+	 * no tools offered, and answers the text of its reply. Only while a turn runs, which set up
+	 * its transport. Throws when the request fails.
+	 */
+	async beside(
+		{ system, prompt }: { system: string; prompt: string },
+		signal: AbortSignal,
+	): Promise<string> {
+		const transport = this.#transport;
+		if (!transport) throw new Error("No turn is running");
+		const model = this.#models.getModel(transport.provider, transport.model);
+		if (!model) throw new Error(`No model ${transport.model} on ${transport.provider}`);
+		const answer = await this.#models.completeSimple(
+			model,
+			{
+				systemPrompt: system,
+				messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+			},
+			{ signal },
+		);
+		if (answer.stopReason === "error" || answer.stopReason === "aborted") {
+			throw new Error(answer.errorMessage || answer.stopReason);
+		}
+		return textOf(answer);
 	}
 
 	/**

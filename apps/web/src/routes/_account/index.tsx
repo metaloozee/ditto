@@ -274,8 +274,9 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 				.sort((a, b) => a.at.localeCompare(b.at));
 			return [...shown, ...added];
 		}
-		// A site request is the workspace's, kept beside the exchanges.
+		// A site request and an approval request are the workspace's, kept beside the exchanges.
 		case "site":
+		case "approval":
 			return exchanges;
 	}
 }

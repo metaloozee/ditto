@@ -1,0 +1,170 @@
+// A bot's shell command on the shared computer, reviewed before it runs (ADR-0015).
+import { describe, expect, it } from "vite-plus/test";
+
+import type { Turn } from "../../src/bot-rpc.ts";
+import type { ActionApproval } from "../../src/workspace-rpc.ts";
+import { at, computer, start, stop } from "./computer.ts";
+import { botStored, owner, post } from "./owner.ts";
+import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
+
+type Owner = Awaited<ReturnType<typeof owner>>;
+
+const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 15_000 });
+
+async function setUp() {
+	const signedIn = await owner();
+	await useIncluded(signedIn.context);
+	await computer(signedIn.context, signedIn.workspaceId, []);
+	await start(signedIn.context, signedIn.workspaceId);
+	return signedIn;
+}
+
+/** Scripts the model's next reply to run `command` with the shell tool. */
+const runs = (command: string) =>
+	replyToNextWorkersAiTurn({
+		deltas: ["On it."],
+		calls: [{ name: "shell", arguments: { command }, id: "call_shell" }],
+	});
+
+/** Scripts the reviewer's answer. */
+const reviews = (answer: string) => replyToNextWorkersAiTurn({ deltas: [answer] });
+
+const says = (text: string) => replyToNextWorkersAiTurn({ deltas: [text] });
+
+async function turnFor({ context, workspaceId, botId }: Owner, message: string) {
+	const stored = await botStored(context, workspaceId, botId);
+	return Object.entries(stored)
+		.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
+		.find((turn) => turn.message === message);
+}
+
+async function shells({ context, workspaceId }: Owner) {
+	const response = await context.request.get(at(workspaceId, "/__test/computer/control/shells"));
+	expect(response.status()).toBe(200);
+	return (await response.json()) as string[];
+}
+
+async function approvals({ context, workspaceId }: Owner) {
+	const response = await context.request.get(at(workspaceId, "/approvals"));
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as { approvals: ActionApproval[] }).approvals;
+}
+
+async function decide({ context, workspaceId }: Owner, approval: ActionApproval, decision: string) {
+	const response = await context.request.post(at(workspaceId, `/approvals/${approval.id}`), {
+		data: { decision, digest: approval.digest },
+	});
+	expect(response.status(), await response.text()).toBe(200);
+}
+
+/** What each of the account's model requests said, as one text per request. */
+async function requests(accountId: string) {
+	return (await workersAiConversations(accountId)).map((said) =>
+		said.map((each) => `${each.role}: ${each.text}`).join("\n"),
+	);
+}
+
+/** Sends `message`, whose model runs `command`, which the reviewer can't settle, and waits. */
+async function pausedOn(signedIn: Owner, message: string, command: string) {
+	await runs(command);
+	await reviews("I'm not sure.");
+	await post(signedIn.context, signedIn.workspaceId, signedIn.botId, message);
+	await poll(async () => (await turnFor(signedIn, message))?.status).toBe("paused");
+	const [asked] = await approvals(signedIn);
+	if (!asked) throw new Error("No approval request");
+	return asked;
+}
+
+describe("a bot's shell command (ADR-0015)", () => {
+	it("runs a command the reviewer allows, and tells the model its output", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const message = "List the files in your folder";
+		try {
+			await runs("ls -la");
+			await reviews('{"verdict": "allow", "reason": "It only lists files."}');
+			await says("Here they are.");
+			await post(context, workspaceId, signedIn.botId, message);
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+
+			expect(await shells(signedIn)).toEqual(["ls -la"]);
+			expect(await approvals(signedIn)).toEqual([]);
+			const [turn, review, after] = await requests(accountId);
+			expect(turn).toContain(message);
+			// The reviewer is shown the owner's own words and the exact command.
+			expect(review).toContain(message);
+			expect(review).toContain("ls -la");
+			expect(after).toContain("ran: ls -la");
+			expect(after).toMatch(/exit(ed)? (with )?(code )?0/);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("asks the owner when the reviewer doesn't allow it, and runs it once they approve", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const message = "Clear out the old build";
+		try {
+			const asked = await pausedOn(signedIn, message, "rm -rf build");
+			expect(asked).toMatchObject({
+				status: "pending",
+				action: { kind: "shell", command: "rm -rf build" },
+			});
+			expect((await turnFor(signedIn, message))?.waitsForApproval).toBe(asked.id);
+			expect(await shells(signedIn)).toEqual([]);
+
+			// Carried on, the model runs it again; the approval lets it, with no second review.
+			await runs("rm -rf build");
+			await says("Cleared.");
+			await decide(signedIn, asked, "approve");
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			expect(await shells(signedIn)).toEqual(["rm -rf build"]);
+			const all = await requests(accountId);
+			expect(all).toHaveLength(4);
+			expect(all[2]).toContain("approved");
+			expect(all[3]).toContain("ran: rm -rf build");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("tells the model a declined command didn't run, and never runs it", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const message = "Push the fix";
+		try {
+			const asked = await pausedOn(signedIn, message, "git push --force");
+			await says("Understood, I won't push it.");
+			await decide(signedIn, asked, "decline");
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			expect(await shells(signedIn)).toEqual([]);
+			expect((await requests(accountId)).at(-1)).toContain("declined");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("asks no reviewer about a command the owner's rule decides", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const message = "Publish the branch";
+		try {
+			const rule = await context.request.post(at(workspaceId, "/rules"), {
+				data: { effect: "deny", kind: "shell", pattern: "git push*" },
+			});
+			expect(rule.status()).toBe(201);
+			await runs("git push origin main");
+			await says("Your rules don't let me push.");
+			await post(context, workspaceId, signedIn.botId, message);
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+
+			const all = await requests(accountId);
+			expect(all).toHaveLength(2);
+			expect(all[1]).toContain("never allow");
+			expect(await shells(signedIn)).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+});

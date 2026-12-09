@@ -315,6 +315,8 @@ export interface ActionApproval {
 	askedAt: string;
 	expiresAt: string;
 	answeredAt?: string;
+	/** Approved with Always allow, which also kept a rule allowing the action. */
+	always?: boolean;
 	usedAt?: string;
 }
 
@@ -355,6 +357,8 @@ export type GatedOutcome =
 	  }
 	/** The owner's Never allow rule. */
 	| { refused: "denied"; rule: ActionRule }
+	/** Nothing the owner set decides it, so the reviewer must, before it is sent again. */
+	| { refused: "needs-review" }
 	| {
 			/**
 			 * `needs-approval` raised a request the owner must answer; `awaiting-approval` waits on
@@ -412,11 +416,18 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	/**
 	 * Takes gated `action` for member `bot`'s turn `task` as ADR-0015 orders: the owner's rules,
 	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what
-	 * none of these lets run asks the owner once. No verdict asks too. Never starts the computer.
+	 * none of these lets run asks the owner once. No verdict asks too; `unreviewed` refuses with
+	 * `needs-review` instead, so the reviewer is asked only when its verdict counts. Never starts
+	 * the computer.
 	 * A refusal before the action reaches the computer, or the computer's own refusal of it,
 	 * keeps the approval.
 	 */
-	gated(bot: string, task: string, action: unknown, verdict?: Verdict): Promise<GatedOutcome>;
+	gated(
+		bot: string,
+		task: string,
+		action: unknown,
+		verdict?: Verdict | "unreviewed",
+	): Promise<GatedOutcome>;
 	/**
 	 * Shell command `job` as member `bot` reads it, once it ends or `wait` seconds pass; null when
 	 * `bot` didn't start it or the computer no longer keeps it.
@@ -429,6 +440,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * task, whatever its answer.
 	 */
 	siteRequests(bot: string): Promise<BlockedSite[]>;
+	/** The approval requests member `bot`'s actions raised, whatever their answer. */
+	approvalsOf(bot: string): ActionApproval[];
 	/** The shared profile every bot follows, oldest first, forgotten facts the owner can still undo too. */
 	sharedProfile(): Fact[];
 	/** What every bot follows now: the newest wording of each shared fact in use. */

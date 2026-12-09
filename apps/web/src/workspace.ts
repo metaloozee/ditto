@@ -401,7 +401,7 @@ class SyntheticInstance implements Instance {
 	page = "about:blank";
 	/** How many more shell commands it refuses without taking, as the image does a stale one. */
 	refusesActions = 0;
-	/** Every job its runner started, each exited at once with no output. */
+	/** Every job its runner started, each exited at once, saying what it ran. */
 	#jobs = new Map<string, ShellJob>();
 	#releasePolicyAck: (() => void) | undefined;
 	constructor(
@@ -484,7 +484,7 @@ class SyntheticInstance implements Instance {
 				job: crypto.randomUUID().replaceAll("-", ""),
 				state: "exited",
 				exit: 0,
-				output: "",
+				output: `ran: ${String((sent as { command?: unknown } | null)?.command)}\n`,
 				truncated: false,
 			};
 			this.#jobs.set(job.job, job);
@@ -1136,7 +1136,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return acted;
 	}
 
-	async gated(bot: string, task: string, sent: unknown, verdict?: Verdict): Promise<GatedOutcome> {
+	async gated(
+		bot: string,
+		task: string,
+		sent: unknown,
+		verdict?: Verdict | "unreviewed",
+	): Promise<GatedOutcome> {
 		const action = parseGatedAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
 		if (!(await this.members()).some((member) => member.id === bot)) {
@@ -1162,6 +1167,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (latest?.status === "approved") return await this.#run(bot, action, { approval: latest });
 			if (rule?.effect === "allow") return await this.#run(bot, action, { rule });
 			if (!rule && verdict === "allow") return await this.#run(bot, action, {});
+			if (!rule && verdict === "unreviewed") return { refused: "needs-review" };
 			const now = Date.now();
 			const asked: ActionApproval = {
 				id: `approval-${crypto.randomUUID()}`,
@@ -1353,6 +1359,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return all.map(asOfNow).sort((a, b) => a.askedAt.localeCompare(b.askedAt));
 	}
 
+	approvalsOf(bot: string): ActionApproval[] {
+		return this.#approvals().filter((each) => each.bot === bot);
+	}
+
 	/** The owner's rules, oldest first, with the built-in one until the owner removes it. */
 	#rules(): ActionRule[] {
 		const { kv } = this.ctx.storage;
@@ -1394,7 +1404,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * The owner's decision on approval request `id`, for the version `digest` they were shown
 	 * (ADR-0009). Only a pending request takes one, and only for that version.
 	 */
-	#decide(id: string, body: unknown): Response {
+	async #decide(id: string, body: unknown): Promise<Response> {
 		const { decision, digest } = (body ?? {}) as Record<string, unknown>;
 		const answers = ["approve", "always", "decline"];
 		if (typeof decision !== "string" || !answers.includes(decision) || typeof digest !== "string") {
@@ -1432,9 +1442,29 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			answeredAt: new Date(now).toISOString(),
 			// An approval stands for its own while, however long the owner took to give it.
 			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
+			...(decision === "always" ? { always: true } : {}),
 		};
 		this.ctx.storage.kv.put(`approval:${id}`, answered);
+		// Its bot's task may be paused on it: told from the outbox, so the answer outlives a reset.
+		this.ctx.storage.kv.put(`tellApproval:${id}`, answered);
+		if ((await this.listSchedules("tellBotsAgain")).length === 0) await this.#tellAgainLater();
+		await this.#toldApproval(answered);
 		return Response.json(answered);
+	}
+
+	/** Tells `approval`'s bot the owner answered it. False when the bot couldn't be reached. */
+	async #toldApproval(approval: ActionApproval): Promise<boolean> {
+		const owner = await this.ctx.storage.get<string>("owner");
+		if (owner) {
+			try {
+				await this.env.BOT.getByName(approval.bot).approvalAnswered(owner, approval);
+			} catch (error) {
+				console.error("The bot wasn't told the owner answered its approval request:", error);
+				return false;
+			}
+		}
+		this.ctx.storage.kv.delete(`tellApproval:${approval.id}`);
+		return true;
 	}
 
 	screenHeld(): boolean {
@@ -1757,7 +1787,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 			const approval = APPROVAL.exec(url.pathname)?.[1];
 			if (approval && request.method === "POST") {
-				return this.#decide(approval, await request.json().catch(() => null));
+				return await this.#decide(approval, await request.json().catch(() => null));
 			}
 			if (route === "GET /site-sets") return Response.json(this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
@@ -2382,6 +2412,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async tellBotsAgain(): Promise<void> {
 		const queued = await this.ctx.storage.list<BlockedSite>({ prefix: "tell:" });
 		let missed = !(await this.#tellHandedBack());
+		for (const [, approval] of this.ctx.storage.kv.list<ActionApproval>({
+			prefix: "tellApproval:",
+		})) {
+			missed = !(await this.#toldApproval(approval)) || missed;
+		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
 		if (missed) await this.#tellAgainLater();
 	}
