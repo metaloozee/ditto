@@ -1,0 +1,37 @@
+---
+status: accepted
+---
+
+# Review each bot action before it runs, and ask the owner only when it matters
+
+A bot on the shared computer runs shell commands, operates its screen and fills saved logins. Asking the owner before every command makes real work, such as cloning a repository and running its tests, impossible to supervise. Ditto therefore checks every action in this order, and the first match decides:
+
+1. **Hard limits in code.** The filter, the private-session gate, take-over, a fill's origin check, and a short built-in block list. No rule or review overrides them.
+2. **The owner's rules.** Plain rules saying "ask first", "allow" or "never allow". "Ask first" wins when two rules match.
+3. **Built-in allowances.** Reading, and changing files inside the bot's own working folder, run without review.
+4. **The reviewer.** A model call judges whether the action is what the owner asked for and whether it is destructive, irreversible, sends the owner's data off the computer, or changes a sign-in or security setting. If none of these applies, the action runs. Otherwise the owner gets an approval request. A failed or unreadable review also asks the owner.
+
+Only the owner's own messages authorise an action. Text from a page, an email, a file or another bot never does, and the reviewer is told so.
+
+An approval request offers three answers:
+
+- **Allow once** runs the exact action shown once (ADR-0009).
+- **Always allow** also saves a rule the owner can read and remove.
+- **Deny** blocks that action, and the bot doesn't ask for it again until the owner's next message.
+
+The reviewer only decides when to ask the owner. It is not a security boundary. What must hold even when a review is wrong holds in code, through step 1.
+
+## Considered options
+
+- **Ask before every command** (what #88 built). Safe, but a coding task becomes dozens of approval requests.
+- **One grant per task.** Fewer requests, but the owner approves a task's shell use without seeing a single command, and a prompt injection mid-task runs freely.
+- **Run freely until saved logins are live.** The computer still holds the owner's files and the work of other bots, and an irreversible command on them deserves a question too.
+
+Claude Code's auto mode and Grok Bot's Auto Review both use this shape: a model reviews each action, the owner's rules are checked before it, and an approval request offers to allow once, always allow or deny.
+
+## Consequences
+
+- Each reviewed action costs a model call on the owner's model connection or the included model (ADR-0003, ADR-0011), and some latency. Reads and working-folder edits skip it.
+- #88's per-action approval becomes the path for an action that needs asking: Allow once is its one-time approval.
+- The owner's rules are standing permissions, which ADR-0009 already keeps separate from one-time approvals.
+- An "ask first" rule for saved-login fills ships by default, so a fill keeps asking until the owner removes it.
