@@ -31,6 +31,7 @@ import {
 	ModelAccessSection,
 	QueuedBubble,
 } from "#/components/model-access.tsx";
+import { SavedLoginsSection } from "#/components/saved-logins.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
 import { MonogramFace, type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
 import type { MemoryChange, RememberedFact } from "#/lib/memory.ts";
@@ -914,6 +915,10 @@ function SharePrototype({ state }: { state: State }) {
 
 function IdlePrototype({ state }: { state: State }) {
 	const [on, setOn] = useState(state === "idle-on");
+	const [logins, setLogins] = useState([
+		{ origin: "https://accounts.example.com", savedAt: "2026-12-09T10:00:00Z" },
+		{ origin: "https://github.com", savedAt: "2026-12-08T10:00:00Z" },
+	]);
 	return (
 		<div className="pb-40">
 			<SettingsView
@@ -943,6 +948,19 @@ function IdlePrototype({ state }: { state: State }) {
 									: undefined
 							}
 							initialTurnedOff={state === "idle-off-again"}
+						/>
+						<SavedLoginsSection
+							logins={logins}
+							onSave={async ({ origin }) => {
+								const savedAt = new Date().toISOString();
+								setLogins((all) => [
+									...all.filter((each) => each.origin !== origin),
+									{ origin, savedAt },
+								]);
+							}}
+							onRemove={(origin) =>
+								setLogins((all) => all.filter((each) => each.origin !== origin))
+							}
 						/>
 					</>
 				}

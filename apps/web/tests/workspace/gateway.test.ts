@@ -801,6 +801,22 @@ describe("saved logins (#88)", () => {
 		const path = `${workspacePath(alice.workspaceId)}/logins`;
 		expect((await bob.context.request.get(path)).status()).toBe(404);
 		expect((await bob.context.request.put(path, { data: LOGIN })).status()).toBe(404);
+		const one = `${path}/${encodeURIComponent(ACCOUNTS)}`;
+		expect((await bob.context.request.delete(one)).status()).toBe(404);
+	});
+
+	it("are removed by origin, after which nothing is filled", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await saveLogin(context, workspaceId, LOGIN);
+		const path = `${workspacePath(workspaceId)}/logins`;
+		const removed = await context.request.delete(`${path}/${encodeURIComponent(ACCOUNTS)}`);
+		expect(removed.status(), await removed.text()).toBe(204);
+		await expect((await context.request.get(path)).json()).resolves.toEqual({ logins: [] });
+		const again = await context.request.delete(`${path}/${encodeURIComponent(ACCOUNTS)}`);
+		expect(again.status()).toBe(404);
+		await expect(
+			gated(context, workspaceId, botId, "task-1", { kind: "fill-login", origin: ACCOUNTS }),
+		).resolves.toMatchObject({ refused: "no-login" });
 	});
 
 	it("fill only on their own approved origin, once per approval of that origin", async () => {

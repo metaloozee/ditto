@@ -752,6 +752,7 @@ function asOfNow(approval: ActionApproval): ActionApproval {
 /** How many rules the owner may keep. */
 const MAX_RULES = 100;
 const RULE = /^\/rules\/(rule-[a-z0-9-]+)$/;
+const LOGIN = /^\/logins\/([^/]+)$/;
 /** Ships with every workspace, so a saved-login fill asks until the owner removes it (ADR-0015). */
 const FILLS_ASK: ActionRule = {
 	id: "rule-fills-ask-first",
@@ -1782,6 +1783,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (route === "GET /logins") return Response.json({ logins: this.#logins() });
 			if (route === "PUT /logins") {
 				return await this.#saveLogin(await request.json().catch(() => null));
+			}
+			const login = LOGIN.exec(url.pathname)?.[1];
+			if (login && request.method === "DELETE") {
+				let origin: string | null = null;
+				try {
+					origin = exactOrigin(decodeURIComponent(login));
+				} catch {
+					// A malformed escape names no origin.
+				}
+				const gone = origin !== null && this.ctx.storage.kv.delete(`login:${origin}`);
+				return gone
+					? new Response(null, { status: 204 })
+					: Response.json({ error: "No login is saved for that origin" }, { status: 404 });
 			}
 			if (route === "GET /approvals") return Response.json({ approvals: this.#approvals() });
 			if (route === "GET /rules") return Response.json({ rules: this.#rules() });
