@@ -33,7 +33,7 @@ const BAD_PORTS = new Set([
 
 /** Starts the image with ports on loopback only and returns its control and DevTools URLs. */
 async function start(name: string, ...flags: string[]) {
-	const inner = [8081, 9223, 8082, 8083];
+	const inner = [8081, 9223, 8082, 8083, 8084, 8085];
 	let ports = new Map<number, string>();
 	// Docker picks each host port; one fetch would refuse means starting again on others.
 	for (let attempt = 0; ; attempt++) {
@@ -79,7 +79,35 @@ async function start(name: string, ...flags: string[]) {
 		devtools: `http://127.0.0.1:${await port(9223)}`,
 		gate: `http://127.0.0.1:${await port(8082)}`,
 		policy: `http://127.0.0.1:${await port(8083)}`,
+		hold: `http://127.0.0.1:${await port(8084)}`,
+		shell: `http://127.0.0.1:${await port(8085)}`,
 	};
+}
+
+interface Job {
+	job: string;
+	state: "running" | "exited" | "killed" | "timed-out";
+	exit: number | null;
+	output: string;
+}
+
+/**
+ * Runs `command` for `bot` on the command runner's own port, as the Workspace object does, and
+ * waits up to `wait` seconds for it to end.
+ */
+async function runCommand(
+	shell: string,
+	command: string,
+	{ bot = "bot-a", generation = 0, timeout = 30, wait = 30 } = {},
+) {
+	const started = await fetch(`${shell}/jobs`, {
+		method: "POST",
+		body: JSON.stringify({ command, bot, generation, timeout }),
+	});
+	if (started.status !== 201) return { status: started.status, job: null };
+	const { job } = (await started.json()) as Job;
+	const ended = await fetch(`${shell}/jobs/${job}?wait=${wait}`);
+	return { status: started.status, job: (await ended.json()) as Job };
 }
 
 /** Sends the filter a policy on its own port, as the Workspace object does. */
@@ -465,11 +493,13 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 	let devtools: string;
 	let gate: string;
 	let policy: string;
+	let hold: string;
+	let shell: string;
 
 	beforeAll(async () => {
 		// Cloudflare granted NET_ADMIN in #32. SYS_ADMIN is what alchemy dev grants; whether
 		// Cloudflare grants it too is what the sandbox check on the paid stage answers.
-		({ control, devtools, gate, policy } = await start(
+		({ control, devtools, gate, policy, hold, shell } = await start(
 			name,
 			"--cap-add",
 			"NET_ADMIN",
@@ -494,6 +524,128 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			direct: "failed",
 		});
 	}, 30_000);
+
+	describe("its command runner (ADR-0015)", () => {
+		it("runs a bot's commands as the shell user, in that bot's own folder", async () => {
+			await expect(runCommand(shell, "id -un; pwd; echo kept > note.txt")).resolves.toMatchObject({
+				status: 201,
+				job: { state: "exited", exit: 0, output: "shell\n/work/bot-a\n" },
+			});
+			await expect(runCommand(shell, "cat note.txt")).resolves.toMatchObject({
+				job: { exit: 0, output: "kept\n" },
+			});
+			// Another bot starts in its own folder.
+			await expect(runCommand(shell, "pwd; ls", { bot: "bot-b" })).resolves.toMatchObject({
+				job: { exit: 0, output: "/work/bot-b\n" },
+			});
+			await expect(runCommand(shell, "exit 3")).resolves.toMatchObject({
+				job: { state: "exited", exit: 3 },
+			});
+			await expect(runCommand(shell, "git --version")).resolves.toMatchObject({
+				job: { exit: 0, output: expect.stringMatching(/^git version /) },
+			});
+		}, 60_000);
+
+		it("refuses a bot name that isn't one", async () => {
+			for (const bot of ["../root", "", "bot a", "A".repeat(80)]) {
+				const refused = await fetch(`${shell}/jobs`, {
+					method: "POST",
+					body: JSON.stringify({ command: "true", bot, generation: 0 }),
+				});
+				expect(refused.status, bot).toBe(400);
+			}
+		});
+
+		it("is out of reach of every process on the computer", async () => {
+			const reach =
+				"curl -s -o /dev/null -w '%{http_code}' --noproxy '*' http://127.0.0.1:8085/jobs";
+			const tried = await runCommand(shell, `${reach} || echo refused`);
+			expect(tried.job?.output).toContain("refused");
+			// The browser user, standing in for a page or a process Chrome started.
+			const asBrowser = await docker(
+				"exec",
+				"-u",
+				"browser",
+				name,
+				"sh",
+				"-c",
+				`${reach} || echo refused`,
+			);
+			expect(asBrowser).toContain("refused");
+		}, 30_000);
+
+		it("sends a command's web traffic through the filter, and nowhere else", async () => {
+			const status = (url: string, flags = "") =>
+				`curl -s -o /dev/null -w '%{http_code}' ${flags} ${url} || echo failed`;
+			await expect(runCommand(shell, status("https://example.com/"))).resolves.toMatchObject({
+				job: { output: "200" },
+			});
+			// Not an approved site: the filter refuses it, and records it as the shell's.
+			await expect(runCommand(shell, status("https://example.org/"))).resolves.toMatchObject({
+				job: { output: "403" },
+			});
+			const refused = await blocked(policy);
+			expect(refused.blocked).toContainEqual(
+				expect.objectContaining({ host: "example.org", screen: "shell" }),
+			);
+			// Around the filter, the fence refuses it.
+			await expect(
+				runCommand(shell, status("https://example.com/", "--noproxy '*' --max-time 5")),
+			).resolves.toMatchObject({ job: { output: expect.stringContaining("failed") } });
+		}, 60_000);
+
+		it("ends a command and everything it started once its time is up", async () => {
+			const ran = await runCommand(shell, "sleep 300 & sleep 300; echo never", {
+				timeout: 1,
+				wait: 10,
+			});
+			expect(ran.job).toMatchObject({ state: "timed-out" });
+			expect(ran.job?.output).not.toContain("never");
+			const left = await docker("exec", name, "sh", "-c", "pgrep -u shell sleep || true");
+			expect(left).toBe("");
+		}, 30_000);
+
+		it("stops a running command when asked", async () => {
+			const started = await fetch(`${shell}/jobs`, {
+				method: "POST",
+				body: JSON.stringify({ command: "sleep 300", bot: "bot-a", generation: 0, timeout: 60 }),
+			});
+			const { job } = (await started.json()) as Job;
+			expect((await fetch(`${shell}/jobs/${job}`, { method: "DELETE" })).status).toBe(200);
+			const ended = (await (await fetch(`${shell}/jobs/${job}?wait=10`)).json()) as Job;
+			expect(ended.state).toBe("killed");
+		}, 30_000);
+
+		it("caps what it answers of a long output, keeping its start and end", async () => {
+			const ran = await runCommand(shell, "seq 1 200000");
+			expect(ran.job?.exit).toBe(0);
+			expect(ran.job?.output.length).toBeLessThan(40_000);
+			expect(ran.job?.output.startsWith("1\n2\n3\n")).toBe(true);
+			expect(ran.job?.output.trimEnd().endsWith("199999\n200000")).toBe(true);
+			expect(ran.job).toMatchObject({ truncated: true });
+		}, 30_000);
+
+		it("refuses commands while the owner holds the screen, and those sent before a hand-back", async () => {
+			const put = (generation: number, holder: string) =>
+				fetch(`${hold}/hold`, { method: "PUT", body: JSON.stringify({ generation, holder }) });
+			try {
+				expect((await put(1, "owner")).status).toBe(200);
+				await expect(runCommand(shell, "true", { generation: 1 })).resolves.toMatchObject({
+					status: 409,
+				});
+				expect((await put(2, "bot")).status).toBe(200);
+				await expect(runCommand(shell, "true", { generation: 0 })).resolves.toMatchObject({
+					status: 409,
+				});
+				await expect(runCommand(shell, "true", { generation: 2 })).resolves.toMatchObject({
+					status: 201,
+					job: { exit: 0 },
+				});
+			} finally {
+				await put(0, "bot");
+			}
+		}, 30_000);
+	});
 
 	it("fills a saved login only into a page on its own origin (#88)", async () => {
 		const login = { username: "owner@example.com", password: "correct-horse-7781" };

@@ -39,6 +39,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from holding import held_from
 from probe import bypass
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, Ping, Request, TextMessage
@@ -422,26 +423,6 @@ def parse_action(action) -> dict | str:
     if kind == "read":
         return {"kind": kind}
     return "no such action"
-
-
-HOLD = Path("/run/hold/hold.json")
-
-
-def held_from(sent) -> str | None:
-    """Why an action sent under `sent`'s generation must not reach the display, or None. Read from
-    root's record, which no bot can write, so a delayed action can't land after take-over."""
-    try:
-        hold = json.loads(HOLD.read_text())
-    except FileNotFoundError:
-        hold = {"generation": 0, "holder": "bot"}
-    except ValueError:
-        return "the screen's hold can't be read"
-    generation = sent.get("generation", 0) if isinstance(sent, dict) else None
-    if hold.get("holder") != "bot":
-        return "the owner has taken over the screen"
-    if generation != hold.get("generation"):
-        return "the action was sent before the owner took over the screen"
-    return None
 
 
 def act(sent) -> tuple[int, dict]:

@@ -28,9 +28,9 @@ install -d -m 755 -o browser -g browser /run/browser
 # without it the image says so and the browser user has a direct route out.
 # On Cloudflare the resolvers are IPv6 only, and the kernel sends IPv6 neighbour discovery with no
 # owning user, so the fence must pass those three message types or every DNS lookup times out.
-# The fence also keeps every local process off the filter's policy port, 8083 (#48), and the hold's,
-# 8084 (#86): only the Workspace object, from outside, may change the approved sites or hand the
-# screen back.
+# The fence also keeps every local process off the filter's policy port, 8083 (#48), the hold's,
+# 8084 (#86), and the command runner's, 8085 (ADR-0015): only the Workspace object, from outside,
+# may change the approved sites, hand the screen back or run a bot's command.
 fence() {
 	for type in router-solicitation neighbour-solicitation neighbour-advertisement; do
 		ip6tables -w -A OUTPUT -p ipv6-icmp --icmpv6-type "$type" -j ACCEPT || return 1
@@ -38,6 +38,7 @@ fence() {
 	for tables in iptables ip6tables; do
 		"$tables" -w -A OUTPUT -p tcp --dport 8083 -j REJECT &&
 			"$tables" -w -A OUTPUT -p tcp --dport 8084 -j REJECT &&
+			"$tables" -w -A OUTPUT -p tcp --dport 8085 -j REJECT &&
 			"$tables" -w -A OUTPUT -o lo -j ACCEPT &&
 			"$tables" -w -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT &&
 			"$tables" -w -A OUTPUT -m owner --uid-owner mitmproxy -j ACCEPT &&
@@ -73,9 +74,10 @@ printf '{"workspace": "%s", "isolation": "%s", "devtools": "%s", "bypass": {"bro
 	tee "$state/isolation.json"
 
 # One port per source, so the filter knows where each request came from: 8080 the main Chrome,
-# 8090 a bot's page load, 8100+N Chrome on extra display N (control.py opens at most 8).
+# 8090 a bot's page load, 8092 a bot's shell command, 8100+N Chrome on extra display N (control.py
+# opens at most 8).
 filter_ports() {
-	for port in 8080 8090 8101 8102 8103 8104 8105 8106 8107 8108; do
+	for port in 8080 8090 8092 8101 8102 8103 8104 8105 8106 8107 8108; do
 		printf ' --mode regular@127.0.0.1:%s' "$port"
 	done
 }
@@ -91,6 +93,11 @@ while [ ! -f /ca-public/ca.pem ]; do sleep 0.1; done
 
 # Who holds the screen (#86): root's, so it can suspend the shell user's processes at take-over.
 env PYTHONUNBUFFERED=1 /usr/local/bin/python3 /opt/workspace/hold.py &
+
+# Bots' shell commands (ADR-0015): root's, so it can run each as the shell user and stop all it
+# started. Each bot works in its own folder under /work.
+install -d -m 755 -o shell -g shell /work
+env PYTHONUNBUFFERED=1 /usr/local/bin/python3 /opt/workspace/shell.py &
 
 setpriv --reuid=devtools --regid=devtools --init-groups \
 	env PYTHONUNBUFFERED=1 /usr/local/bin/python3 /opt/workspace/devtools_gate.py &

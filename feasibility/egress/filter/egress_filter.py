@@ -43,17 +43,22 @@ HOST = re.compile(
 )
 MAX_BODY = 1 << 20
 # Where a request came from, by the port it reached the filter on: a bot's page load at
-# LOAD_PORT, Chrome on display N at SCREEN_PORTS + N, and anything else (the main Chrome, on
-# display 0, and every caller that knows one port) at the usual 8080.
+# LOAD_PORT, a bot's shell command at SHELL_PORT, Chrome on display N at SCREEN_PORTS + N, and
+# anything else (the main Chrome, on display 0, and every caller that knows one port) at the usual
+# 8080.
 LOAD_PORT = 8090
+SHELL_PORT = 8092
 SCREEN_PORTS = 8100
 
 
 def source_of(flow: http.HTTPFlow) -> int | str:
-    """`load` for a bot's page load, else the display of the Chrome that asked."""
+    """`load` for a bot's page load, `shell` for its shell command, else the display of the Chrome
+    that asked."""
     port = (flow.client_conn.sockname or (None, None))[1]
     if port == LOAD_PORT:
         return "load"
+    if port == SHELL_PORT:
+        return "shell"
     if isinstance(port, int) and port > SCREEN_PORTS:
         return port - SCREEN_PORTS
     return 0
