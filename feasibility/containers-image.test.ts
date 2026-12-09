@@ -723,6 +723,14 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 				}
 			).id;
 		const closeTab = (id: string) => fetch(`${devtools}/json/close/${id}`);
+		// Earlier tests' agent-browser tabs may sit on example.com too: one tab there is the case here.
+		const pages = (
+			(await json(`${devtools}/json/list`)) as { id: string; type: string; url: string }[]
+		).filter((target) => target.type === "page");
+		const onExample = pages.filter((page) => page.url.startsWith("https://example.com"));
+		for (const page of onExample.slice(onExample.length === pages.length ? 1 : 0)) {
+			await closeTab(page.id);
+		}
 		const tab = await Tab.open(devtools);
 		try {
 			await tab.goto("https://example.com/");
@@ -772,6 +780,63 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			tab.close();
 		}
 	}, 90_000);
+
+	it("refuses Chrome's cookie methods through the DevTools gate, and nothing else", async () => {
+		/** Sends one DevTools command on `url`'s WebSocket and answers Chrome's reply, or the gate's. */
+		const call = async (url: string, method: string, params: object = {}) => {
+			const socket = new WebSocket(url);
+			await new Promise((resolve, reject) => {
+				socket.addEventListener("open", resolve, { once: true });
+				socket.addEventListener("error", () => reject(new Error("DevTools refused")), {
+					once: true,
+				});
+			});
+			try {
+				const answer = new Promise<{ result?: unknown; error?: { message: string } }>((resolve) =>
+					socket.addEventListener("message", (event) => {
+						const message = JSON.parse(String(event.data)) as {
+							id?: number;
+							result?: unknown;
+							error?: { message: string };
+						};
+						if (message.id === 7) resolve(message);
+					}),
+				);
+				socket.send(JSON.stringify({ id: 7, method, params }));
+				return await answer;
+			} finally {
+				socket.close();
+			}
+		};
+		const version = (await json(`${devtools}/json/version`)) as { webSocketDebuggerUrl: string };
+		const tab = await Tab.open(devtools);
+		tab.close();
+		const [page] = (
+			(await json(`${devtools}/json/list`)) as { type: string; webSocketDebuggerUrl: string }[]
+		).filter((target) => target.type === "page");
+		// Through the gate's own address, as agent-browser and control.py reach it.
+		const local = (url: string) => url.replace(/^ws:\/\/[^/]+/, devtools.replace(/^http/, "ws"));
+		const browser = local(version.webSocketDebuggerUrl);
+		const onPage = local(page?.webSocketDebuggerUrl ?? "");
+
+		for (const [url, method] of [
+			[browser, "Storage.getCookies"],
+			[browser, "Storage.setCookies"],
+			[onPage, "Network.getAllCookies"],
+			[onPage, "Network.getCookies"],
+			[onPage, "Network.setCookie"],
+		] as const) {
+			await expect(call(url, method), method).resolves.toMatchObject({
+				error: { message: expect.stringContaining("cookies") },
+			});
+		}
+		await expect(call(onPage, "Runtime.evaluate", { expression: "1 + 1" })).resolves.toMatchObject({
+			result: { result: { value: 2 } },
+		});
+		await expect(call(browser, "Browser.getVersion")).resolves.toMatchObject({
+			result: { product: expect.any(String) },
+		});
+	}, 60_000);
 
 	it("still loads approved destinations through the filter", async () => {
 		const tab = await Tab.open(devtools);
