@@ -158,6 +158,16 @@ _Avoid_: Permission prompt, popup
 A bot asking the owner to approve one exact action on the shared computer, such as a shell command or filling a saved login. An approval covers one run of the version the owner saw; a changed action needs a new approval, and a declined or expired one stays blocked for that task.
 _Avoid_: Permission, consent
 
+**Action rule**
+
+A standing rule of the owner's that decides a kind of action before anyone reviews it: never allow it, ask first, or allow it. Never allow wins over Ask first, which wins over Allow. Answering an approval request with Always allow saves one.
+_Avoid_: Policy, permission
+
+**Action review**
+
+The check a bot's action gets before it runs when no action rule decides it: it runs at once unless it looks destructive, irreversible, sends the owner's data off the computer or changes a sign-in, and then it becomes an approval request.
+_Avoid_: Classifier, auto mode
+
 **Saved login**
 
 A username and password the owner keeps for one exact site, sealed outside the shared computer. A bot fills it only on that site, only with the owner's approval, and only while private sessions are available.

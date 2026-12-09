@@ -496,10 +496,11 @@ async function gated(
 	bot: string,
 	task: string,
 	action: unknown,
+	verdict?: "allow" | "ask",
 ): Promise<Gated> {
 	const response = await context.request.post(
 		`${workspacePath(workspaceId)}/__test/computer/action`,
-		{ data: { bot, task, action } },
+		{ data: { bot, task, action, verdict } },
 	);
 	expect(response.status(), await response.text()).toBe(200);
 	return (await response.json()) as Gated;
@@ -510,7 +511,7 @@ const decide = (
 	context: BrowserContext,
 	workspaceId: string,
 	id: string,
-	decision: "approve" | "decline",
+	decision: "approve" | "always" | "decline",
 	digest: string,
 ) =>
 	context.request.post(`${workspacePath(workspaceId)}/approvals/${id}`, {
@@ -841,6 +842,168 @@ describe("saved logins (#88)", () => {
 
 			pendingApproval(await gated(context, workspaceId, botId, "task-1", fill));
 			expect(await fills(context, workspaceId)).toHaveLength(1);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+});
+
+interface ActionRule {
+	id: string;
+	effect: "ask" | "allow" | "deny";
+	kind: "shell" | "fill-login";
+	pattern: string;
+}
+
+async function rules(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.get(`${workspacePath(workspaceId)}/rules`);
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as { rules: ActionRule[] }).rules;
+}
+
+async function addRule(context: BrowserContext, workspaceId: string, rule: Omit<ActionRule, "id">) {
+	const response = await context.request.post(`${workspacePath(workspaceId)}/rules`, {
+		data: rule,
+	});
+	expect(response.status(), await response.text()).toBe(201);
+	return (await response.json()) as ActionRule;
+}
+
+const removeRule = (context: BrowserContext, workspaceId: string, id: string) =>
+	context.request.delete(`${workspacePath(workspaceId)}/rules/${id}`);
+
+/** A shell command's job as bot `bot` reads it. */
+const readJob = (context: BrowserContext, workspaceId: string, bot: string, job: string) =>
+	context.request.get(
+		`${workspacePath(workspaceId)}/__test/computer/job?${new URLSearchParams({ bot, job })}`,
+	);
+
+const shell = (command: string) => ({ kind: "shell", command });
+
+describe("each action reviewed before it runs (ADR-0015)", () => {
+	it("runs a command the reviewer allows at once, as a job only its own bot reads", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		try {
+			const ran = await gated(context, workspaceId, botId, "task-1", shell("ls"), "allow");
+			expect(ran).toMatchObject({
+				by: "review",
+				ran: { status: 201, answer: { job: expect.any(String), state: "exited" } },
+			});
+			expect(await approvals(context, workspaceId)).toEqual([]);
+			expect(await shells(context, workspaceId)).toEqual(["ls"]);
+
+			const { job } = (ran as { ran: { answer: { job: string } } }).ran.answer;
+			const read = await readJob(context, workspaceId, botId, job);
+			expect(read.status(), await read.text()).toBe(200);
+			await expect(read.json()).resolves.toMatchObject({ job, state: "exited", exit: 0 });
+			const other = await readJob(context, workspaceId, "bot-not-its-own", job);
+			expect(other.status()).toBe(404);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+
+	it("follows the owner's rules before the reviewer: never allow, then ask first, then allow", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		try {
+			const tests = await addRule(context, workspaceId, {
+				effect: "allow",
+				kind: "shell",
+				pattern: "npm test*",
+			});
+			await expect(
+				gated(context, workspaceId, botId, "task-1", shell("npm test -- --run"), "ask"),
+			).resolves.toMatchObject({ by: "rule", ran: { status: 201 } });
+
+			// Ask first wins over a matching allow, and over the reviewer.
+			await addRule(context, workspaceId, {
+				effect: "ask",
+				kind: "shell",
+				pattern: "npm test -- --watch",
+			});
+			pendingApproval(
+				await gated(context, workspaceId, botId, "task-1", shell("npm test -- --watch"), "allow"),
+			);
+
+			// Never allow wins over everything, and asks nobody.
+			await addRule(context, workspaceId, { effect: "deny", kind: "shell", pattern: "git push*" });
+			await addRule(context, workspaceId, {
+				effect: "allow",
+				kind: "shell",
+				pattern: "git push origin main",
+			});
+			await expect(
+				gated(context, workspaceId, botId, "task-1", shell("git push origin main"), "allow"),
+			).resolves.toMatchObject({ refused: "denied" });
+
+			// A removed rule no longer allows anything.
+			expect((await removeRule(context, workspaceId, tests.id)).status()).toBe(204);
+			pendingApproval(
+				await gated(context, workspaceId, botId, "task-1", shell("npm test -- --run"), "ask"),
+			);
+			expect(await shells(context, workspaceId)).toEqual(["npm test -- --run"]);
+
+			for (const bad of [
+				{ effect: "maybe", kind: "shell", pattern: "ls" },
+				{ effect: "allow", kind: "teleport", pattern: "ls" },
+				{ effect: "allow", kind: "shell", pattern: "" },
+				{ effect: "allow", kind: "fill-login", pattern: "http://accounts.example.com" },
+			]) {
+				const refused = await context.request.post(`${workspacePath(workspaceId)}/rules`, {
+					data: bad,
+				});
+				expect(refused.status(), JSON.stringify(bad)).toBe(400);
+			}
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+
+	it("saves an Always allow answer as a rule the owner can read and remove", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		try {
+			const asked = pendingApproval(
+				await gated(context, workspaceId, botId, "task-1", shell("make build"), "ask"),
+			);
+			const always = await decide(context, workspaceId, asked.id, "always", asked.digest);
+			expect(always.status(), await always.text()).toBe(200);
+			const saved = (await rules(context, workspaceId)).find(
+				(rule) => rule.kind === "shell" && rule.pattern === "make build",
+			);
+			expect(saved).toMatchObject({ effect: "allow" });
+
+			await expect(
+				gated(context, workspaceId, botId, "task-1", shell("make build"), "ask"),
+			).resolves.toMatchObject({ by: "approval", approval: { id: asked.id, status: "used" } });
+			await expect(
+				gated(context, workspaceId, botId, "task-2", shell("make build"), "ask"),
+			).resolves.toMatchObject({ by: "rule" });
+			expect(await shells(context, workspaceId)).toEqual(["make build", "make build"]);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+
+	it("asks before every saved-login fill until the owner removes that rule", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await saveLogin(context, workspaceId, LOGIN);
+		await fencedComputer(context, workspaceId, ["accounts.example.com"], `${ACCOUNTS}/signin`);
+		const fill = { kind: "fill-login", origin: ACCOUNTS };
+		try {
+			const builtIn = (await rules(context, workspaceId)).find(
+				(rule) => rule.kind === "fill-login",
+			);
+			expect(builtIn).toMatchObject({ effect: "ask", pattern: "*" });
+			pendingApproval(await gated(context, workspaceId, botId, "task-1", fill, "allow"));
+
+			expect((await removeRule(context, workspaceId, builtIn?.id ?? "")).status()).toBe(204);
+			await expect(
+				gated(context, workspaceId, botId, "task-2", fill, "allow"),
+			).resolves.toMatchObject({ by: "review", ran: { status: 200 } });
+			expect(await fills(context, workspaceId)).toEqual([LOGIN]);
 		} finally {
 			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
 		}

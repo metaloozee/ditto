@@ -145,8 +145,11 @@ export type ComputerStatus =
  */
 export type BlockedKind = "navigation" | "subresource";
 
-/** Where a refusal came from: a bot's own page load, or Chrome on that display of the computer. */
-export type BlockedSource = "load" | number;
+/**
+ * Where a refusal came from: a bot's own page load, a bot's shell command, or Chrome on that
+ * display of the computer.
+ */
+export type BlockedSource = "load" | "shell" | number;
 
 /**
  * How the owner answered a site request (ADR-0014): the blocked site, a site set by ID (with the
@@ -288,8 +291,9 @@ export type ActedOnScreen =
 	  };
 
 /**
- * An action a bot takes on the shared computer only with the owner's approval of that exact
- * action (ADR-0009). Every bot with shell access shares the computer's signed-in sessions.
+ * An action a bot takes on the shared computer only once it is reviewed (ADR-0015): the owner's
+ * rules, then the reviewer, decide whether it runs or asks the owner to approve that exact action
+ * (ADR-0009). Every bot with shell access shares the computer's signed-in sessions.
  */
 export type GatedAction =
 	| { kind: "shell"; command: string }
@@ -314,9 +318,43 @@ export interface ActionApproval {
 	usedAt?: string;
 }
 
+/**
+ * One of the owner's standing rules for gated actions (ADR-0015). `pattern` matches a whole shell
+ * command, where `*` stands for any text and `\*` for a star; for a fill, an exact origin or `*`.
+ * Never allow wins over Ask first, which wins over Allow.
+ */
+export interface ActionRule {
+	id: string;
+	effect: "ask" | "allow" | "deny";
+	kind: GatedAction["kind"];
+	pattern: string;
+	createdAt: string;
+}
+
+/** What the reviewer made of an action: let it run, or ask the owner. */
+export type Verdict = "allow" | "ask";
+
+/** A shell command's run on the computer, as the bot that started it reads it. */
+export interface ShellJob {
+	job: string;
+	state: "running" | "exited" | "killed" | "timed-out";
+	exit: number | null;
+	output: string;
+	/** Whether `output` holds only the start and end of a long output. */
+	truncated: boolean;
+}
+
 /** How a gated action went: the computer's answer once it ran, or why it didn't. */
 export type GatedOutcome =
-	| { ran: { status: number; answer: unknown }; approval: ActionApproval }
+	| {
+			ran: { status: number; answer: unknown };
+			/** What let it run: the owner's approval, which it spent; a rule; or the reviewer. */
+			by: "approval" | "rule" | "review";
+			approval?: ActionApproval;
+			rule?: ActionRule;
+	  }
+	/** The owner's Never allow rule. */
+	| { refused: "denied"; rule: ActionRule }
 	| {
 			/**
 			 * `needs-approval` raised a request the owner must answer; `awaiting-approval` waits on
@@ -340,8 +378,8 @@ export type GatedOutcome =
 				| "wrong-page";
 			detail?: string;
 	  }
-	/** The computer refused it without taking it, so its approval stands. */
-	| { refused: "computer-refused"; status: number; approval: ActionApproval; detail?: string }
+	/** The computer refused it without taking it, so any approval it ran under stands. */
+	| { refused: "computer-refused"; status: number; approval?: ActionApproval; detail?: string }
 	/** A login goes into the computer only through the private-session gate. */
 	| ({ refused: "private-sessions-unavailable" } & Omit<PrivateSessionsRefused, "available">);
 
@@ -372,12 +410,18 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 */
 	act(bot: string, task: string, action: unknown): Promise<ActedOnScreen>;
 	/**
-	 * Takes gated `action` for member `bot`'s turn `task` only under an approval of that exact
-	 * action, which it spends; otherwise asks the owner once. Never starts the computer. A refusal
-	 * before the action reaches the computer, or the computer's own refusal of it, keeps the
-	 * approval.
+	 * Takes gated `action` for member `bot`'s turn `task` as ADR-0015 orders: the owner's rules,
+	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what
+	 * none of these lets run asks the owner once. No verdict asks too. Never starts the computer.
+	 * A refusal before the action reaches the computer, or the computer's own refusal of it,
+	 * keeps the approval.
 	 */
-	gated(bot: string, task: string, action: unknown): Promise<GatedOutcome>;
+	gated(bot: string, task: string, action: unknown, verdict?: Verdict): Promise<GatedOutcome>;
+	/**
+	 * Shell command `job` as member `bot` reads it, once it ends or `wait` seconds pass; null when
+	 * `bot` didn't start it or the computer no longer keeps it.
+	 */
+	job(bot: string, job: string, wait?: number): Promise<ShellJob | null>;
 	/** Whether the owner holds the screen, so no bot may observe it, screenshots included. */
 	screenHeld(): boolean;
 	/**

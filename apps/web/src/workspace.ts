@@ -21,6 +21,7 @@ import {
 } from "./workspace-rpc.ts";
 import type {
 	ActionApproval,
+	ActionRule,
 	BlockedKind,
 	BlockedSite,
 	BlockedSource,
@@ -39,8 +40,10 @@ import type {
 	PrivateSessionsRefusal,
 	PrivateSessionsRefused,
 	ReadSiteList,
+	ShellJob,
 	SiteAnswer,
 	SitesAdded,
+	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
 
@@ -55,6 +58,11 @@ const POLICY_PORT = 8083;
 const VIEW_PORT = 6081;
 /** The image's input screen, which only the owner reaches, and only during their take-over. */
 const INPUT_PORT = 6080;
+/**
+ * The command runner, which runs a bot's shell command as the shell user (ADR-0015). The fence
+ * keeps every local process off it, so only this object, from outside, runs one.
+ */
+const SHELL_PORT = 8085;
 /** The DevTools gate's lock, which ends every bot's DevTools session at take-over. */
 const GATE_PORT = 8082;
 /** Who holds the screen, as the image records it; take-over suspends bot shells through it. */
@@ -79,6 +87,11 @@ export interface Instance {
 	 * it never starts the instance.
 	 */
 	control(path: string, init?: RequestInit): Promise<Response>;
+	/**
+	 * A request to the running instance's command runner, which counts as use. 409 when stopped:
+	 * it never starts the instance.
+	 */
+	shell(path: string, init?: RequestInit): Promise<Response>;
 	/** Sends the running instance's filter a new policy; it answers with what it now enforces. */
 	policy(policy: ComputerPolicy): Promise<Response>;
 	/**
@@ -223,7 +236,8 @@ function readRefusals(answer: unknown): Refusals | null {
 		if (typeof seq !== "number" || typeof host !== "string" || !isKind(kind)) return null;
 		if (typeof at !== "string") return null;
 		// A filter that names no source predates sources: its refusals came from Chrome.
-		const source = screen === "load" || typeof screen === "number" ? screen : 0;
+		const source =
+			screen === "load" || screen === "shell" || typeof screen === "number" ? screen : 0;
 		refusals.push({ seq, host, kind, at, screen: source });
 	}
 	return { started, blocked: refusals };
@@ -385,8 +399,10 @@ class SyntheticInstance implements Instance {
 	#fills: unknown[] = [];
 	/** The page its screen shows, which a fill checks its origin against. */
 	page = "about:blank";
-	/** How many more gated actions it refuses without taking, as the image does a stale one. */
+	/** How many more shell commands it refuses without taking, as the image does a stale one. */
 	refusesActions = 0;
+	/** Every job its runner started, each exited at once with no output. */
+	#jobs = new Map<string, ShellJob>();
 	#releasePolicyAck: (() => void) | undefined;
 	constructor(
 		public report: IsolationReport,
@@ -420,16 +436,6 @@ class SyntheticInstance implements Instance {
 			this.#fills.push({ origin, username, password });
 			return Response.json({ filled: ["password"] });
 		}
-		if ((path === "/shell" || path === "/fill") && this.refusesActions > 0) {
-			this.refusesActions--;
-			return Response.json({ error: "Sent under another generation", held: true }, { status: 409 });
-		}
-		if (path === "/shell" && typeof init?.body === "string") {
-			const sent: unknown = JSON.parse(init.body);
-			const command = (sent as { command?: unknown } | null)?.command;
-			this.#shells.push(String(command));
-			return Response.json({ exit: 0, output: "" });
-		}
 		if (path === "/policy-ack") {
 			if (init?.method === "DELETE") this.holdsPolicy = false;
 			if (init?.method === "POST" || init?.method === "DELETE") this.#releasePolicyAck?.();
@@ -461,6 +467,31 @@ class SyntheticInstance implements Instance {
 		}
 		if (path !== "/isolation" || this.report === null) return new Response(null, { status: 404 });
 		return new Response(this.report.body, { status: this.report.status });
+	}
+	async shell(path: string, init?: RequestInit): Promise<Response> {
+		this.#reach();
+		if (path === "/jobs" && init?.method === "POST" && typeof init.body === "string") {
+			if (this.refusesActions > 0) {
+				this.refusesActions--;
+				return Response.json(
+					{ error: "Sent under another generation", held: true },
+					{ status: 409 },
+				);
+			}
+			const sent: unknown = JSON.parse(init.body);
+			this.#shells.push(String((sent as { command?: unknown } | null)?.command));
+			const job: ShellJob = {
+				job: crypto.randomUUID().replaceAll("-", ""),
+				state: "exited",
+				exit: 0,
+				output: "",
+				truncated: false,
+			};
+			this.#jobs.set(job.job, job);
+			return Response.json(job, { status: 201 });
+		}
+		const job = this.#jobs.get(/^\/jobs\/([0-9a-f]{32})/.exec(path)?.[1] ?? "");
+		return job ? Response.json(job) : Response.json({ error: "No such job" }, { status: 404 });
 	}
 	async view(_upgrade: Request): Promise<Response> {
 		return Response.json({ error: "The synthetic computer has no screen" }, { status: 501 });
@@ -710,6 +741,70 @@ function asOfNow(approval: ActionApproval): ActionApproval {
 		: approval;
 }
 
+/** How many rules the owner may keep. */
+const MAX_RULES = 100;
+const RULE = /^\/rules\/(rule-[a-z0-9-]+)$/;
+/** Ships with every workspace, so a saved-login fill asks until the owner removes it (ADR-0015). */
+const FILLS_ASK: ActionRule = {
+	id: "rule-fills-ask-first",
+	effect: "ask",
+	kind: "fill-login",
+	pattern: "*",
+	createdAt: "1970-01-01T00:00:00.000Z",
+};
+
+/** Whether `pattern` matches all of `text`: `*` stands for any text, `\\*` for a star. */
+function matches(pattern: string, text: string): boolean {
+	const parts = pattern.split(/(\\\*|\*)/).map((part) => {
+		if (part === "*") return "[\\s\\S]*";
+		if (part === "\\*") return "\\*";
+		return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	});
+	return new RegExp(`^${parts.join("")}$`).test(text);
+}
+
+/** The rule that decides `action`: Never allow over Ask first over Allow. */
+function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefined {
+	const text = action.kind === "shell" ? action.command : action.origin;
+	const matching = rules.filter((rule) => rule.kind === action.kind && matches(rule.pattern, text));
+	for (const effect of ["deny", "ask", "allow"] as const) {
+		const rule = matching.find((each) => each.effect === effect);
+		if (rule) return rule;
+	}
+	return undefined;
+}
+
+/** `sent` as a rule for the owner to keep, or why not. */
+function parseRule(sent: unknown): Omit<ActionRule, "id" | "createdAt"> | string {
+	const { effect, kind, pattern } = (sent ?? {}) as Record<string, unknown>;
+	if (effect !== "ask" && effect !== "allow" && effect !== "deny") {
+		return "effect takes ask, allow or deny";
+	}
+	if (kind !== "shell" && kind !== "fill-login") return "kind takes shell or fill-login";
+	if (typeof pattern !== "string" || pattern.trim() === "" || pattern.length > MAX_COMMAND) {
+		return `pattern takes up to ${MAX_COMMAND} characters`;
+	}
+	if (kind === "fill-login" && pattern !== "*" && exactOrigin(pattern) !== pattern) {
+		return "A fill rule takes one exact https origin, or *";
+	}
+	return { effect, kind, pattern };
+}
+
+/** The command runner's answer for a job, or null when it isn't one. */
+function readJob(answer: unknown): ShellJob | null {
+	const { job, state, exit, output, truncated } = (answer ?? {}) as Record<string, unknown>;
+	const states = ["running", "exited", "killed", "timed-out"];
+	if (typeof job !== "string" || typeof state !== "string" || !states.includes(state)) return null;
+	if (typeof output !== "string" || (exit !== null && typeof exit !== "number")) return null;
+	return {
+		job,
+		state: state as ShellJob["state"],
+		exit,
+		output,
+		truncated: truncated === true,
+	};
+}
+
 const SITE_REQUEST = /^\/site-requests\/([a-z0-9-]+)\/([a-z0-9.-]+)(\/undo|\/read-list)?$/;
 
 /**
@@ -756,6 +851,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!this.ctx.container) throw new Error("This Durable Object has no container");
 			return this.ctx.container;
 		};
+		// Not the library's containerFetch, which starts a container that stopped since the caller
+		// checked. Renewed at both ends, so the request's own length counts as use.
+		const used = async (port: number, path: string, init?: RequestInit) => {
+			if (!container().running) return Response.json({ error: "Stopped" }, { status: 409 });
+			this.renewActivityTimeout();
+			try {
+				return await container().getTcpPort(port).fetch(`http://instance${path}`, init);
+			} finally {
+				this.renewActivityTimeout();
+			}
+		};
 		this.#container = {
 			get running() {
 				return container().running;
@@ -775,17 +881,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					cancellationOptions: { portReadyTimeoutMS: READY_TIMEOUT_MS },
 				}),
 			destroy: () => this.destroy(),
-			// Not the library's containerFetch, which starts a container that stopped since the
-			// caller checked. Renewed at both ends, so the request's own length counts as use.
-			control: async (path, init) => {
-				if (!container().running) return Response.json({ error: "Stopped" }, { status: 409 });
-				this.renewActivityTimeout();
-				try {
-					return await container().getTcpPort(CONTROL_PORT).fetch(`http://instance${path}`, init);
-				} finally {
-					this.renewActivityTimeout();
-				}
-			},
+			control: (path, init) => used(CONTROL_PORT, path, init),
+			shell: (path, init) => used(SHELL_PORT, path, init),
 			// The raw port neither starts a stopped container nor counts as use.
 			policy: ({ workspaceId, hosts, everySite }) =>
 				container()
@@ -1039,7 +1136,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return acted;
 	}
 
-	async gated(bot: string, task: string, sent: unknown): Promise<GatedOutcome> {
+	async gated(bot: string, task: string, sent: unknown, verdict?: Verdict): Promise<GatedOutcome> {
 		const action = parseGatedAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
 		if (!(await this.members()).some((member) => member.id === bot)) {
@@ -1053,41 +1150,119 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			// What can't run here asks the owner nothing.
 			const unrunnable = action.kind === "fill-login" ? this.#unfillable(action.origin) : null;
 			if (unrunnable) return unrunnable;
+			// ADR-0015's order: Never allow, then the owner's own answer, then Ask first, Allow and
+			// the reviewer.
+			const rule = ruleFor(this.#rules(), action);
+			if (rule?.effect === "deny") return { refused: "denied", rule };
 			const latest = this.#approvalOf(bot, task, digest);
 			if (latest?.status === "declined" || latest?.status === "expired") {
 				return { refused: latest.status, approval: latest };
 			}
 			if (latest?.status === "pending") return { refused: "awaiting-approval", approval: latest };
-			if (latest?.status !== "approved") {
-				const now = Date.now();
-				const asked: ActionApproval = {
-					id: `approval-${crypto.randomUUID()}`,
-					bot,
-					task,
-					action,
-					digest,
-					status: "pending",
-					askedAt: new Date(now).toISOString(),
-					expiresAt: new Date(now + APPROVAL_MS).toISOString(),
-				};
-				this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
-				return { refused: "needs-approval", approval: asked };
-			}
-			// Refused before it reaches the computer, it keeps its approval.
-			if (!this.#instance.running) return { refused: "stopped" };
-			const hold = this.#hold();
-			if (hold.holder === "owner") return { refused: "taken-over" };
-			const sent =
-				action.kind === "fill-login"
-					? await this.#fillRequest(action.origin, hold.generation)
-					: {
-							path: "/shell",
-							body: { command: action.command, generation: hold.generation },
-						};
-			return "refused" in sent ? sent : this.#spendOn(latest, sent.path, sent.body);
+			if (latest?.status === "approved") return await this.#run(bot, action, { approval: latest });
+			if (rule?.effect === "allow") return await this.#run(bot, action, { rule });
+			if (!rule && verdict === "allow") return await this.#run(bot, action, {});
+			const now = Date.now();
+			const asked: ActionApproval = {
+				id: `approval-${crypto.randomUUID()}`,
+				bot,
+				task,
+				action,
+				digest,
+				status: "pending",
+				askedAt: new Date(now).toISOString(),
+				expiresAt: new Date(now + APPROVAL_MS).toISOString(),
+			};
+			this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
+			return { refused: "needs-approval", approval: asked };
 		});
 		this.#acting = ran.catch(() => {});
 		return ran;
+	}
+
+	/**
+	 * Sends `action` to the computer for `bot`, let through by the owner's `approval`, which it
+	 * spends, by their `rule`, or by neither, when the reviewer let it through. Refused before it
+	 * reaches the computer, it keeps its approval.
+	 */
+	async #run(
+		bot: string,
+		action: GatedAction,
+		by: { approval?: ActionApproval; rule?: ActionRule },
+	): Promise<GatedOutcome> {
+		if (!this.#instance.running) return { refused: "stopped" };
+		const hold = this.#hold();
+		if (hold.holder === "owner") return { refused: "taken-over" };
+		if (action.kind === "fill-login") {
+			const sent = await this.#fillRequest(action.origin, hold.generation);
+			if ("refused" in sent) return sent;
+			return await this.#send(by, () =>
+				this.#instance.control(sent.path, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(sent.body),
+				}),
+			);
+		}
+		const outcome = await this.#send(by, () =>
+			this.#instance.shell("/jobs", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ command: action.command, bot, generation: hold.generation }),
+			}),
+		);
+		// Only the bot that started a job reads it.
+		const job = "ran" in outcome ? (outcome.ran.answer as { job?: unknown } | null)?.job : null;
+		if (typeof job === "string") this.ctx.storage.kv.put(`job:${job}`, { bot });
+		return outcome;
+	}
+
+	/**
+	 * Sends an action through `send`. An approval is spent before it goes, so one that may have
+	 * reached the computer never runs again, even if this object stops before the answer; it is
+	 * given back only when the computer refused it without acting (a 4xx), as the image does for
+	 * another page's origin or a stale generation.
+	 */
+	async #send(
+		{ approval, rule }: { approval?: ActionApproval; rule?: ActionRule },
+		send: () => Promise<Response>,
+	): Promise<GatedOutcome> {
+		const { kv } = this.ctx.storage;
+		let used: ActionApproval | undefined;
+		if (approval) {
+			// Checked again here: a fill waited for the page and the login since it was read.
+			const now = asOfNow(approval);
+			if (now.status === "expired") return { refused: "expired", approval: now };
+			used = { ...approval, status: "used", usedAt: new Date().toISOString() };
+			kv.put(`approval:${used.id}`, used);
+		}
+		const response = await send();
+		const answer: unknown = await response.json().catch(() => null);
+		if (response.status >= 400 && response.status < 500) {
+			if (approval) kv.put(`approval:${approval.id}`, approval);
+			const why = (answer as { error?: unknown } | null)?.error;
+			return {
+				refused: "computer-refused",
+				status: response.status,
+				...(approval ? { approval } : {}),
+				...(typeof why === "string" ? { detail: why } : {}),
+			};
+		}
+		return {
+			ran: { status: response.status, answer },
+			by: used ? "approval" : rule ? "rule" : "review",
+			...(used ? { approval: used } : {}),
+			...(rule && !used ? { rule } : {}),
+		};
+	}
+
+	async job(bot: string, job: string, wait = 0): Promise<ShellJob | null> {
+		if (!/^[0-9a-f]{32}$/.test(job)) return null;
+		if (this.ctx.storage.kv.get<{ bot: string }>(`job:${job}`)?.bot !== bot) return null;
+		const seconds = Math.min(Math.max(wait, 0), 60);
+		const response = await this.#instance.shell(`/jobs/${job}?wait=${seconds}`);
+		if (!response.ok) return null;
+		return readJob(await response.json().catch(() => null));
 	}
 
 	/** Why the owner's login for `origin` can't be filled at all, or null. */
@@ -1100,38 +1275,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { refused: "not-approved-site", detail: `${origin} is not an approved site.` };
 		}
 		return null;
-	}
-
-	/**
-	 * Sends the action approval `approved` covers to the computer's `path`. The approval is spent
-	 * before it goes, so one that may have reached the computer never runs again, even if this
-	 * object stops before the answer; it is given back only when the computer refused it without
-	 * acting (a 4xx), as the image does for another page's origin or a stale generation.
-	 */
-	async #spendOn(approved: ActionApproval, path: string, body: object): Promise<GatedOutcome> {
-		const { kv } = this.ctx.storage;
-		// Checked again here: a fill waited for the page and the login since the approval was read.
-		const now = asOfNow(approved);
-		if (now.status === "expired") return { refused: "expired", approval: now };
-		const used: ActionApproval = { ...approved, status: "used", usedAt: new Date().toISOString() };
-		kv.put(`approval:${used.id}`, used);
-		const response = await this.#instance.control(path, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify(body),
-		});
-		const answer: unknown = await response.json().catch(() => null);
-		if (response.status >= 400 && response.status < 500) {
-			kv.put(`approval:${approved.id}`, approved);
-			const why = (answer as { error?: unknown } | null)?.error;
-			return {
-				refused: "computer-refused",
-				status: response.status,
-				approval: approved,
-				...(typeof why === "string" ? { detail: why } : {}),
-			};
-		}
-		return { ran: { status: response.status, answer }, approval: used };
 	}
 
 	/**
@@ -1210,6 +1353,36 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return all.map(asOfNow).sort((a, b) => a.askedAt.localeCompare(b.askedAt));
 	}
 
+	/** The owner's rules, oldest first, with the built-in one until the owner removes it. */
+	#rules(): ActionRule[] {
+		const { kv } = this.ctx.storage;
+		if (!kv.get("rulesSeeded")) {
+			kv.put(`rule:${FILLS_ASK.id}`, FILLS_ASK);
+			kv.put("rulesSeeded", true);
+		}
+		return [...kv.list<ActionRule>({ prefix: "rule:" })]
+			.map(([, rule]) => rule)
+			.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+	}
+
+	/** Keeps `rule` for the owner, unless they keep as many as they may. */
+	#addRule(rule: Omit<ActionRule, "id" | "createdAt">): ActionRule | null {
+		const rules = this.#rules();
+		const same = rules.find(
+			(each) =>
+				each.effect === rule.effect && each.kind === rule.kind && each.pattern === rule.pattern,
+		);
+		if (same) return same;
+		if (rules.length >= MAX_RULES) return null;
+		const kept: ActionRule = {
+			id: `rule-${crypto.randomUUID()}`,
+			...rule,
+			createdAt: new Date().toISOString(),
+		};
+		this.ctx.storage.kv.put(`rule:${kept.id}`, kept);
+		return kept;
+	}
+
 	/** The latest request for the action `digest` names in `bot`'s turn `task`, if any. */
 	#approvalOf(bot: string, task: string, digest: string): ActionApproval | undefined {
 		return this.#approvals()
@@ -1223,9 +1396,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 */
 	#decide(id: string, body: unknown): Response {
 		const { decision, digest } = (body ?? {}) as Record<string, unknown>;
-		if ((decision !== "approve" && decision !== "decline") || typeof digest !== "string") {
+		const answers = ["approve", "always", "decline"];
+		if (typeof decision !== "string" || !answers.includes(decision) || typeof digest !== "string") {
 			return Response.json(
-				{ error: "Send { decision: approve | decline, digest }" },
+				{ error: "Send { decision: approve | always | decline, digest }" },
 				{ status: 400 },
 			);
 		}
@@ -1241,13 +1415,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				{ status: 409 },
 			);
 		}
+		if (decision === "always") {
+			// Always allow this exact action: a star in a command is the command's own.
+			const { action } = request;
+			const pattern =
+				action.kind === "shell" ? action.command.replaceAll("*", "\\*") : action.origin;
+			if (!this.#addRule({ effect: "allow", kind: action.kind, pattern })) {
+				return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
+			}
+		}
 		const now = Date.now();
+		const approved = decision !== "decline";
 		const answered: ActionApproval = {
 			...request,
-			status: decision === "approve" ? "approved" : "declined",
+			status: approved ? "approved" : "declined",
 			answeredAt: new Date(now).toISOString(),
 			// An approval stands for its own while, however long the owner took to give it.
-			...(decision === "approve" ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
+			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
 		};
 		this.ctx.storage.kv.put(`approval:${id}`, answered);
 		return Response.json(answered);
@@ -1553,6 +1737,24 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				return await this.#saveLogin(await request.json().catch(() => null));
 			}
 			if (route === "GET /approvals") return Response.json({ approvals: this.#approvals() });
+			if (route === "GET /rules") return Response.json({ rules: this.#rules() });
+			if (route === "POST /rules") {
+				const rule = parseRule(await request.json().catch(() => null));
+				if (typeof rule === "string") return Response.json({ error: rule }, { status: 400 });
+				const kept = this.#addRule(rule);
+				if (!kept) {
+					return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
+				}
+				return Response.json(kept, { status: 201 });
+			}
+			const ruleId = RULE.exec(url.pathname)?.[1];
+			if (ruleId && request.method === "DELETE") {
+				this.#rules();
+				if (!this.ctx.storage.kv.delete(`rule:${ruleId}`)) {
+					return Response.json({ error: "No such rule" }, { status: 404 });
+				}
+				return new Response(null, { status: 204 });
+			}
 			const approval = APPROVAL.exec(url.pathname)?.[1];
 			if (approval && request.method === "POST") {
 				return this.#decide(approval, await request.json().catch(() => null));
@@ -1614,11 +1816,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/action") {
 				// Stands in for a bot's turn, until a bot has a tool that takes gated actions.
 				const sent: unknown = await request.json().catch(() => null);
-				const { bot, task, action } = (sent ?? {}) as Record<string, unknown>;
+				const { bot, task, action, verdict } = (sent ?? {}) as Record<string, unknown>;
 				if (typeof bot !== "string" || typeof task !== "string") {
 					return Response.json({ error: "Send { bot, task, action }" }, { status: 400 });
 				}
-				return Response.json(await this.gated(bot, task, action));
+				// The verdict stands in for the reviewer's.
+				const reviewed = verdict === "allow" || verdict === "ask" ? verdict : undefined;
+				return Response.json(await this.gated(bot, task, action, reviewed));
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "GET /__test/computer/job") {
+				const job = await this.job(
+					url.searchParams.get("bot") ?? "",
+					url.searchParams.get("job") ?? "",
+				);
+				return job ? Response.json(job) : Response.json({ error: "No such job" }, { status: 404 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "GET /__test/computer/stored") {
 				// Everything kept under a prefix, exactly as kept.
