@@ -252,6 +252,9 @@ export type ScreenKey = (typeof SCREEN_KEYS)[number];
 /** The screen's size in pixels, which a click's point must fall within. */
 export const SCREEN_SIZE = { width: 1280, height: 800 };
 
+/** How long a taken-over computer whose restart failed waits before it is tried again. */
+export const RESTART_RETRY_SECONDS = 15;
+
 /** The most characters one `type` sends, and the most steps one `scroll` takes. */
 export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
 

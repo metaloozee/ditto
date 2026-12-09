@@ -13,6 +13,7 @@ import {
 	type ActedOnScreen,
 	SCREEN_KEYS,
 	SCREEN_LIMITS,
+	RESTART_RETRY_SECONDS,
 	SCREEN_SIZE,
 	type ScreenAction,
 	type ScreenHold,
@@ -619,6 +620,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#sending: Promise<void> = Promise.resolve();
 	/** Counts ended instances, so an answer that outlives its instance is never recorded. */
 	#ended = 0;
+	/** Counts the owner's stops, so a restart they stopped midway isn't tried again. */
+	#stops = 0;
 	/** Page loads for bots run one at a time. */
 	#browsing: Promise<unknown> = Promise.resolve();
 	/** Actions on the screen run one at a time. */
@@ -945,6 +948,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#takeOver(): Promise<ScreenHold | null> {
 		const taken = this.#holding.then(async (): Promise<ScreenHold | null> => {
 			await this.#starting?.catch(() => {});
+			// A reclaim doesn't wait for the next try at a failed restart.
+			if (await this.#restartPending()) await this.#restartIfTakenOver();
 			if (!this.#instance.running) return null;
 			const held = this.#hold();
 			const hold: ScreenHold =
@@ -1070,9 +1075,27 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 */
 	async #restartIfTakenOver(): Promise<void> {
 		const workspaceId = await this.ctx.storage.get<string>("workspaceId");
-		if (this.#hold().holder === "owner" && workspaceId !== undefined) {
+		if (this.#hold().holder !== "owner" || workspaceId === undefined) return;
+		const stops = this.#stops;
+		this.deleteSchedules("restartTakenOver");
+		try {
 			await this.#start(workspaceId);
+		} catch (error) {
+			// Tried again until it starts or the owner stops it; once handed back, a try does nothing.
+			if (stops === this.#stops) await this.schedule(RESTART_RETRY_SECONDS, "restartTakenOver");
+			throw error;
 		}
+	}
+
+	/** Whether a taken-over computer whose restart failed waits for its next try. */
+	async #restartPending(): Promise<boolean> {
+		if (this.#hold().holder !== "owner" || this.#instance.running) return false;
+		return (await this.listSchedules("restartTakenOver")).length > 0;
+	}
+
+	/** The next try at starting a taken-over computer again. Public so its schedule can fire. */
+	async restartTakenOver(): Promise<void> {
+		await this.#restartIfTakenOver();
 	}
 
 	override async onActivityExpired(): Promise<void> {
@@ -1140,7 +1163,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (!workspaceId) return Response.json({ error: "No workspace" }, { status: 400 });
 				return Response.json(await this.#start(workspaceId));
 			}
-			if (route === "POST /computer/stop") return Response.json(await this.#stop());
+			if (route === "POST /computer/stop") {
+				// A restart under way that fails now isn't tried again.
+				this.#stops++;
+				this.deleteSchedules("restartTakenOver");
+				return Response.json(await this.#stop());
+			}
 			if (route === "POST /computer/take-over") {
 				const taken = await this.#takeOver();
 				return taken
@@ -1320,7 +1348,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const privateSessions = this.#privateSessions();
 		const screen = this.#screen();
 		if (!this.#instance.running) {
-			const starting = this.#starting ? { starting: true as const } : {};
+			// A taken-over computer whose restart failed is starting too, at its next try.
+			const starting =
+				this.#starting || (await this.#restartPending()) ? { starting: true as const } : {};
 			return { computer: "stopped", privateSessions, screen, ...starting };
 		}
 		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy") ?? null;

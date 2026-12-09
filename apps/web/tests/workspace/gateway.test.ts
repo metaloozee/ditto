@@ -5,7 +5,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { COOKIE_ENCRYPTION_KEY, SESSION_EXPIRES_IN } from "../auth/setup.ts";
+import { RESTART_RETRY_SECONDS } from "../../src/workspace-rpc.ts";
+import {
+	COMPUTER_LIFETIME_SECONDS,
+	COOKIE_ENCRYPTION_KEY,
+	SESSION_EXPIRES_IN,
+} from "../auth/setup.ts";
 import {
 	appUrl,
 	continueWithGitHub,
@@ -352,6 +357,79 @@ describe("the workspace gateway", () => {
 			await post(laptop.context, "/computer/stop");
 		}
 	});
+
+	it("tries again to start a taken-over computer whose restart failed, at once on a reclaim, until the owner stops it", async () => {
+		const { context, workspaceId } = await owner();
+		keepSignedIn(context);
+		const path = workspacePath(workspaceId);
+		const computer = async () =>
+			(await (await context.request.get(`${path}/computer`)).json()) as {
+				computer: "running" | "stopped";
+				starting?: true;
+				deadline?: string;
+				screen: unknown;
+			};
+		const restarting = { computer: "stopped", starting: true };
+		/** The next time the synthetic computer is reached, as its restart's hold is, it drops. */
+		const dropNextReach = async () => {
+			const synthetic = await context.request.put(`${path}/__test/computer/synthetic`, {
+				data: {
+					unreachable: 1,
+					isolation: {
+						status: 200,
+						body: JSON.stringify({
+							workspace: workspaceId,
+							isolation: "filter-user-only",
+							hosts: [],
+						}),
+					},
+				},
+			});
+			expect(synthetic.status()).toBe(204);
+		};
+		const pastDeadline = { timeout: (COMPUTER_LIFETIME_SECONDS + 30) * 1000, interval: 1000 };
+
+		await dropNextReach();
+		try {
+			expect((await context.request.post(`${path}/computer/start`)).status()).toBe(200);
+			const taken = await context.request.post(`${path}/computer/take-over`);
+			expect(await taken.json()).toEqual({ generation: 1, holder: "owner", ready: true });
+			// Spent by the take-over, so set again for the restart.
+			await dropNextReach();
+			const { deadline } = await computer();
+
+			// The deadline's restart fails, and the computer says it is restarting...
+			await expect.poll(computer, pastDeadline).toMatchObject(restarting);
+			// ...as it is: the next try brings it back, still taken over.
+			await expect
+				.poll(async () => (await computer()).computer, { timeout: 60_000, interval: 1000 })
+				.toBe("running");
+			const back = await computer();
+			expect(back.deadline).not.toBe(deadline);
+			expect(back.screen).toEqual({
+				generation: 1,
+				holder: "owner",
+				ready: true,
+				input: "restarted",
+			});
+
+			// Its next restart fails too, but the owner's reclaim doesn't wait for the next try.
+			await dropNextReach();
+			await expect.poll(computer, pastDeadline).toMatchObject(restarting);
+			const reclaimed = await context.request.post(`${path}/computer/take-over`);
+			expect(await reclaimed.json()).toEqual({ generation: 2, holder: "owner", ready: true });
+
+			// Once the owner stops it, nothing starts it again.
+			const stopped = await context.request.post(`${path}/computer/stop`);
+			expect(await stopped.json()).not.toHaveProperty("starting");
+			await sleep(RESTART_RETRY_SECONDS * 1000 + 5000);
+			const after = await computer();
+			expect(after.computer).toBe("stopped");
+			expect(after).not.toHaveProperty("starting");
+		} finally {
+			await context.request.post(`${path}/computer/stop`);
+		}
+	}, 300_000);
 
 	it("opens a bot's conversation socket only for its owner, from the app's origin", async () => {
 		const alice = await owner();
