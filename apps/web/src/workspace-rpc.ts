@@ -43,6 +43,10 @@ export type PrivateSessionsRefusal =
 	| "policy-mismatch"
 	/** Something besides the filter has a route out. */
 	| "fence-absent"
+	/** The instance didn't show that its browser and shell users have no route out but the filter. */
+	| "evidence-missing"
+	/** The browser or shell user reached out without the filter. */
+	| "route-around-filter"
 	/** The approved sites changed, and the instance has not confirmed them yet. */
 	| "list-changed";
 
@@ -80,7 +84,12 @@ export interface IsolationCheck {
 	policy: boolean;
 	/** The instance reported that only the filter has a route out. */
 	fence: boolean;
-	/** Why `policy` or `fence` is false; null when both were verified. */
+	/**
+	 * The instance's probes, run as its browser user and as the user bots' shell commands run as,
+	 * found neither could resolve a name or connect out without the filter.
+	 */
+	bypass: boolean;
+	/** Why `policy`, `fence` or `bypass` is false; null when all three were verified. */
 	problem: { reason: PrivateSessionsRefusal; detail: string } | null;
 }
 

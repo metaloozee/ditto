@@ -246,6 +246,26 @@ type Sites = Pick<ComputerPolicy, "hosts" | "everySite">;
 /** What the image reports at `/isolation` once its fence applied: only the filter has a route out. */
 const FENCED = "filter-user-only";
 
+/** The users whose traffic must go through the filter: Chrome's, and the one bot shells run as. */
+const PROBED_USERS = ["browser", "shell"] as const;
+
+/**
+ * Judges the probes the image ran as each of `PROBED_USERS` once its fence applied: missing when
+ * one isn't there to read, open when one resolved a name or connected out without the filter.
+ */
+function judgeBypass(bypass: unknown): "missing" | "open" | "closed" {
+	const probes = (bypass ?? {}) as Record<string, unknown>;
+	let open = false;
+	for (const user of PROBED_USERS) {
+		const probe = probes[user];
+		if (typeof probe !== "object" || probe === null) return "missing";
+		const { dns, direct } = probe as Record<string, unknown>;
+		if (typeof dns !== "string" || typeof direct !== "string") return "missing";
+		if (dns !== "failed" || direct !== "failed") open = true;
+	}
+	return open ? "open" : "closed";
+}
+
 const STOPPED: PrivateSessions = {
 	available: false,
 	reason: "stopped",
@@ -267,8 +287,8 @@ const describeSites = ({ hosts, everySite }: Sites) =>
 
 /**
  * Judges the instance's answer (null if none came), at `/isolation` or to a new policy, against
- * the policy it was last sent. Anything short of this workspace's ID, the same sites and the
- * fence fails.
+ * the policy it was last sent. Anything short of this workspace's ID, the same sites, the fence
+ * and its users' probes finding no route out fails, every site allowed or not.
  */
 function checkIsolation(policy: ComputerPolicy, answer: IsolationReport): IsolationCheck {
 	const checkedAt = new Date().toISOString();
@@ -276,6 +296,7 @@ function checkIsolation(policy: ComputerPolicy, answer: IsolationReport): Isolat
 		checkedAt,
 		policy: false,
 		fence: false,
+		bypass: false,
 		problem: { reason, detail },
 	});
 	if (answer === null || answer.status === 404) {
@@ -290,7 +311,10 @@ function checkIsolation(policy: ComputerPolicy, answer: IsolationReport): Isolat
 	} catch {
 		return failed("report-unreadable", "The isolation report is not JSON.");
 	}
-	const { workspace, isolation, hosts, everySite } = (report ?? {}) as Record<string, unknown>;
+	const { workspace, isolation, hosts, everySite, bypass } = (report ?? {}) as Record<
+		string,
+		unknown
+	>;
 	if (
 		typeof workspace !== "string" ||
 		typeof isolation !== "string" ||
@@ -303,21 +327,29 @@ function checkIsolation(policy: ComputerPolicy, answer: IsolationReport): Isolat
 	const enforced: Sites = { hosts, everySite: everySite === true };
 	const policyHolds = workspace === policy.workspaceId && sameSites(enforced, policy);
 	const fence = isolation === FENCED;
-	const problem: IsolationCheck["problem"] = !policyHolds
-		? {
-				reason: "policy-mismatch",
-				detail:
-					workspace === policy.workspaceId
-						? `The computer enforces ${describeSites(enforced)}, not the ${describeSites(policy)} it was sent.`
-						: `The computer runs as workspace ${JSON.stringify(workspace)}, not this one.`,
-			}
-		: !fence
-			? {
-					reason: "fence-absent",
-					detail: `The computer reports isolation ${JSON.stringify(isolation)}: something besides the filter has a route out.`,
-				}
-			: null;
-	return { checkedAt, policy: policyHolds, fence, problem };
+	const probed = judgeBypass(bypass);
+	const verified = { checkedAt, policy: policyHolds, fence, bypass: probed === "closed" };
+	if (!policyHolds) {
+		const detail =
+			workspace === policy.workspaceId
+				? `The computer enforces ${describeSites(enforced)}, not the ${describeSites(policy)} it was sent.`
+				: `The computer runs as workspace ${JSON.stringify(workspace)}, not this one.`;
+		return { ...verified, problem: { reason: "policy-mismatch", detail } };
+	}
+	if (!fence) {
+		const detail = `The computer reports isolation ${JSON.stringify(isolation)}: something besides the filter has a route out.`;
+		return { ...verified, problem: { reason: "fence-absent", detail } };
+	}
+	if (probed === "missing") {
+		const detail =
+			"The computer did not show that its browser and shell users have no route out but the filter.";
+		return { ...verified, problem: { reason: "evidence-missing", detail } };
+	}
+	if (probed === "open") {
+		const detail = `The computer's browser or shell user reached out without the filter: ${JSON.stringify(bypass)}.`;
+		return { ...verified, problem: { reason: "route-around-filter", detail } };
+	}
+	return { ...verified, problem: null };
 }
 
 /** Thrown by the private-session gate; its `refusal` says why. */

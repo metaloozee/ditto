@@ -13,6 +13,7 @@ import {
 	useIncluded,
 	workersAiConversations,
 } from "../models/workers-ai.ts";
+import { fenced, NO_BYPASS, NO_ROUTE } from "./fence.ts";
 
 interface PrivateSessions {
 	available: boolean;
@@ -23,7 +24,7 @@ interface PrivateSessions {
 interface ComputerStatus {
 	computer: "stopped" | "running";
 	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
-	isolation?: { checkedAt: string; policy: boolean; fence: boolean } | null;
+	isolation?: { checkedAt: string; policy: boolean; fence: boolean; bypass: boolean } | null;
 	privateSessions: PrivateSessions;
 }
 
@@ -32,23 +33,20 @@ async function owner() {
 	await continueWithGitHub(visitor.page, gitHubUser());
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
-	const { workspaceId } = (await opened.json()) as { workspaceId: string };
-	return { ...visitor, workspaceId };
+	const { workspaceId, chiefOfStaff } = (await opened.json()) as {
+		workspaceId: string;
+		chiefOfStaff: { id: string };
+	};
+	return { ...visitor, workspaceId, botId: chiefOfStaff.id };
 }
 
 const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId}${path}`;
 
-/** The report the image writes once its fence applied, for `workspace` and `hosts`. */
-function fenced(workspace: string, hosts: string[] = []): IsolationReport {
-	return {
-		status: 200,
-		body: JSON.stringify({ workspace, isolation: "filter-user-only", hosts }),
-	};
-}
-
 /** The report of an instance whose fence did not apply. */
 function unfenced(workspace: string, hosts: string[] = []): IsolationReport {
-	return { status: 200, body: JSON.stringify({ workspace, isolation: "none", hosts }) };
+	const reached = { dns: "resolved", direct: "connected" };
+	const bypass = { browser: reached, shell: reached };
+	return { status: 200, body: JSON.stringify({ workspace, isolation: "none", hosts, bypass }) };
 }
 
 /**
@@ -131,7 +129,7 @@ describe("private sessions on the shared computer", () => {
 		await synthetic(context, workspaceId, fenced(workspaceId), 2);
 		try {
 			await expect(start(context, workspaceId)).resolves.toMatchObject({
-				isolation: { policy: true, fence: true },
+				isolation: { policy: true, fence: true, bypass: true },
 				privateSessions: { available: true },
 			});
 		} finally {
@@ -174,6 +172,27 @@ describe("private sessions on the shared computer", () => {
 		["the control port fails", () => ({ status: 500, body: "" }), "report-unreadable"],
 		["the instance runs as another workspace", () => fenced("ws-someone-else"), "policy-mismatch"],
 		["the instance enforces another list", (id) => fenced(id, ["example.com"]), "policy-mismatch"],
+		["the report has no probe of its users", (id) => fenced(id, [], null), "evidence-missing"],
+		[
+			"the report has no probe of the shell user",
+			(id) => fenced(id, [], { browser: NO_ROUTE }),
+			"evidence-missing",
+		],
+		[
+			"a probe is unreadable",
+			(id) => fenced(id, [], { browser: NO_ROUTE, shell: "failed" }),
+			"evidence-missing",
+		],
+		[
+			"the shell user connects out without the filter",
+			(id) => fenced(id, [], { ...NO_BYPASS, shell: { dns: "failed", direct: "connected" } }),
+			"route-around-filter",
+		],
+		[
+			"the browser user resolves names without the filter",
+			(id) => fenced(id, [], { ...NO_BYPASS, browser: { dns: "resolved", direct: "failed" } }),
+			"route-around-filter",
+		],
 	];
 
 	for (const [when, report, reason] of failing) {
@@ -183,8 +202,13 @@ describe("private sessions on the shared computer", () => {
 			try {
 				const started = await start(context, workspaceId);
 				expect(started.computer).toBe("running");
+				const evidence = reason === "evidence-missing" || reason === "route-around-filter";
 				expect(started.isolation).toMatchObject(
-					reason === "fence-absent" ? { policy: true, fence: false } : { policy: false },
+					reason === "fence-absent"
+						? { policy: true, fence: false }
+						: evidence
+							? { policy: true, fence: true, bypass: false }
+							: { policy: false },
 				);
 				const { privateSessions } = await status(context, workspaceId);
 				expect(privateSessions).toMatchObject({ available: false, reason });

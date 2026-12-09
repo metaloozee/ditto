@@ -18,6 +18,7 @@ import {
 	keepSignedIn,
 	newVisitor,
 } from "../auth/visitor.ts";
+import { fenced } from "./fence.ts";
 
 interface WorkspaceAnswer {
 	object: string;
@@ -288,14 +289,7 @@ describe("the workspace gateway", () => {
 			`${workspacePath(workspaceId)}/__test/computer/synthetic`,
 			{
 				data: {
-					isolation: {
-						status: 200,
-						body: JSON.stringify({
-							workspace: workspaceId,
-							isolation: "filter-user-only",
-							hosts: [],
-						}),
-					},
+					isolation: fenced(workspaceId, []),
 				},
 			},
 		);
@@ -375,14 +369,7 @@ describe("the workspace gateway", () => {
 			const synthetic = await context.request.put(`${path}/__test/computer/synthetic`, {
 				data: {
 					unreachable: 1,
-					isolation: {
-						status: 200,
-						body: JSON.stringify({
-							workspace: workspaceId,
-							isolation: "filter-user-only",
-							hosts: [],
-						}),
-					},
+					isolation: fenced(workspaceId, []),
 				},
 			});
 			expect(synthetic.status()).toBe(204);

@@ -7,6 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { Fact, History, MemoryMatch } from "../../src/bot-rpc.ts";
 import { open } from "../auth/visitor.ts";
+import { fenced } from "../workspace/fence.ts";
 import { addSpecialist, botPath, evictBot, messages, owner, post, streamedReply } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
 
@@ -110,10 +111,7 @@ const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId
 
 /** Starts a synthetic shared computer whose filter refuses nothing, so pages load. */
 async function startComputer(context: BrowserContext, workspaceId: string) {
-	const isolation = {
-		status: 200,
-		body: JSON.stringify({ workspace: workspaceId, isolation: "filter-user-only", hosts: [] }),
-	};
+	const isolation = fenced(workspaceId);
 	const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
 		data: { isolation, blocks: [] },
 	});
