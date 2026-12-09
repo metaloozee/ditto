@@ -17,6 +17,8 @@ POST /reach?url=      the same for one https page, path and query included, as a
 GET  /page            the address and title of the page the screen's browser shows
 POST /act             one bounded action on the screen (#85), as JSON; see `act`. 409 when it was
                       sent under another control generation or the owner holds the screen (#86)
+POST /fill            the owner's saved login, as JSON {origin, username, password}, into the
+                      screen's page, only while that page is on `origin` (#88); see `fill`
 
 Only /act's `read` serves page content: the accessible names a bot reads. It serves no cookies or
 profile files.
@@ -52,6 +54,8 @@ FILTER_CA = "/ca-public/ca.pem"
 HOST = re.compile(
     r"^(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\Z"
 )
+# One exact https origin, as the Workspace object saves a login for.
+ORIGIN = re.compile(r"^https://" + HOST.pattern[1:])
 DESTINATIONS = Path("/destinations")
 BROWSER_STATE = Path("/run/browser")
 SAMPLE_SECONDS = 3
@@ -493,6 +497,67 @@ def act(sent) -> tuple[int, dict]:
         devtools.close()
 
 
+# Checks the page's origin and fills in one script, so no navigation can come between the two. Fills
+# the password field, and the last username field before it, or the last one when the page asks
+# for the username alone. Answers only which it filled.
+FILL = """((origin, username, password) => {
+  if (location.origin !== origin) return { error: "wrong-origin" };
+  const usable = (field) => field.offsetParent !== null && !field.disabled && !field.readOnly;
+  const inputs = [...document.querySelectorAll("input")].filter(usable);
+  const secret = inputs.find((field) => field.type === "password");
+  const before = (field) =>
+    !secret || Boolean(field.compareDocumentPosition(secret) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const user = inputs
+    .filter((field) => ["text", "email", "tel"].includes(field.type) && before(field))
+    .at(-1);
+  const set = (field, value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const filled = [];
+  if (user && username) {
+    set(user, username);
+    filled.push("username");
+  }
+  if (secret) {
+    set(secret, password);
+    filled.push("password");
+  }
+  return filled.length > 0 ? { filled } : { error: "no-field" };
+})(%s, %s, %s)"""
+
+
+def fill(sent) -> tuple[int, dict]:
+    """Fills the owner's login into the screen's page, only on its own origin. Never answers with
+    the login, and refused while the owner holds the screen or under another generation."""
+    fields = ("origin", "username", "password")
+    if not isinstance(sent, dict) or not all(isinstance(sent.get(f), str) for f in fields):
+        return 400, {"error": "send origin, username and password"}
+    if not ORIGIN.match(sent["origin"]):
+        return 400, {"error": "origin takes one exact https origin"}
+    held = held_from(sent)
+    if held:
+        return 409, {"error": held, "held": True}
+    try:
+        devtools = DevTools()
+    except (OSError, ValueError) as error:
+        return 503, {"error": f"The screen's browser can't be reached: {error}"}
+    try:
+        result = devtools.evaluate(FILL % tuple(json.dumps(sent[f]) for f in fields))
+    except (OSError, ValueError):
+        return 502, {"error": "The fill failed"}
+    finally:
+        devtools.close()
+    if not isinstance(result, dict):
+        return 502, {"error": "The page answered the fill with something else"}
+    if result.get("error") == "wrong-origin":
+        return 409, {"error": "The page is on another origin"}
+    if result.get("error") == "no-field":
+        return 422, {"error": "The page has no field to fill"}
+    return 200, {"filled": result.get("filled")}
+
+
 def on_screen() -> tuple[int, dict]:
     try:
         devtools = DevTools()
@@ -546,13 +611,13 @@ class Control(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         url = urllib.parse.urlsplit(self.path)
         target = urllib.parse.parse_qs(url.query).get("url", [""])[0]
-        if url.path == "/act":
+        if url.path in ("/act", "/fill"):
             length = int(self.headers.get("content-length") or 0)
             try:
                 sent = json.loads(self.rfile.read(min(length, 4096)) or b"null")
             except ValueError:
                 sent = None
-            self.send(*act(sent))
+            self.send(*(act(sent) if url.path == "/act" else fill(sent)))
         elif url.path == "/screens" and target.startswith("https://"):
             opened = open_screen(target)
             if opened is None:

@@ -495,6 +495,35 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 		});
 	}, 30_000);
 
+	it("fills a saved login only into a page on its own origin (#88)", async () => {
+		const login = { username: "owner@example.com", password: "correct-horse-7781" };
+		const fill = (origin: string) =>
+			fetch(`${control}/fill`, { method: "POST", body: JSON.stringify({ origin, ...login }) });
+		const fields = "[document.getElementById('u').value, document.getElementById('p').value]";
+		const tab = await Tab.open(devtools);
+		try {
+			await tab.goto("https://example.com/");
+			await tab.evaluate(
+				`document.body.insertAdjacentHTML("beforeend", '<form><input id="u" type="email"><input id="p" type="password"></form>')`,
+			);
+
+			for (const origin of ["https://example.org", "https://example.com.evil.example"]) {
+				const refused = await fill(origin);
+				expect(refused.status, origin).toBe(409);
+			}
+			expect(await tab.evaluate<string[]>(fields)).toEqual(["", ""]);
+
+			const filled = await fill("https://example.com");
+			expect(filled.status).toBe(200);
+			const answer = await filled.text();
+			expect(answer).not.toContain(login.password);
+			expect(JSON.parse(answer)).toEqual({ filled: ["username", "password"] });
+			expect(await tab.evaluate<string[]>(fields)).toEqual([login.username, login.password]);
+		} finally {
+			tab.close();
+		}
+	}, 60_000);
+
 	it("still loads approved destinations through the filter", async () => {
 		const tab = await Tab.open(devtools);
 		try {
