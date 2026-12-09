@@ -14,7 +14,8 @@ POST /screens?url=    open one more screen on its own display, for the capacity 
 POST /reach?host=     load https://<host>/ through the filter, as Chrome would, and report the
                       filter's decision for it
 POST /reach?url=      the same for one https page, path and query included, as a bot asks
-GET  /page            the address and title of the page the screen's browser shows
+GET  /page            the address and title of the page the screen's browser shows; with
+                     `?origin=`, of the one tab on that origin (404 when none is)
 POST /act             one bounded action on the screen (#85), as JSON; see `act`. 409 when it was
                       sent under another control generation or the owner holds the screen (#86)
 POST /fill            the owner's saved login, as JSON {origin, username, password}, into the
@@ -304,13 +305,29 @@ MAX_READ = 8000
 SETTLE_SECONDS = 15
 
 
+def origin_of(url: str) -> str | None:
+    """The scheme and host of `url`, as `location.origin` says it, for http and https only."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme}://{parts.hostname}{port}"
+
+
 class DevTools:
     """One DevTools session with the screen's page, through the gate, so take-over's lock ends it."""
 
-    def __init__(self) -> None:
+    def __init__(self, origin: str | None = None) -> None:
+        """With `origin`, the one tab on that origin, wherever it is among the tabs bots opened;
+        LookupError when no tab, or more than one, is on it."""
         with urllib.request.urlopen(f"http://{GATE[0]}:{GATE[1]}/json/list", timeout=5) as listed:
             targets = json.load(listed)
-        page = next((t for t in targets if t.get("type") == "page"), None)
+        pages = [t for t in targets if t.get("type") == "page"]
+        if origin is not None:
+            pages = [t for t in pages if origin_of(t.get("url", "")) == origin]
+            if len(pages) != 1:
+                raise LookupError("none" if not pages else "several")
+        page = next(iter(pages), None)
         if page is None:
             raise ConnectionError("The screen's browser has no page open")
         path = urllib.parse.urlsplit(page["webSocketDebuggerUrl"]).path
@@ -521,7 +538,9 @@ def fill(sent) -> tuple[int, dict]:
     if held:
         return 409, {"error": held, "held": True}
     try:
-        devtools = DevTools()
+        devtools = DevTools(sent["origin"])
+    except LookupError as error:
+        return 409, {"error": TABS[str(error)]}
     except (OSError, ValueError) as error:
         return 503, {"error": f"The screen's browser can't be reached: {error}"}
     try:
@@ -539,9 +558,18 @@ def fill(sent) -> tuple[int, dict]:
     return 200, {"filled": result.get("filled")}
 
 
-def on_screen() -> tuple[int, dict]:
+TABS = {
+    "none": "No tab is on that origin",
+    "several": "More than one tab is on that origin, so which to fill is unclear",
+}
+
+
+def on_screen(origin: str | None = None) -> tuple[int, dict]:
+    """The page the screen shows; with `origin`, the one tab on that origin, 404 when none is."""
     try:
-        devtools = DevTools()
+        devtools = DevTools(origin)
+    except LookupError as error:
+        return (404 if str(error) == "none" else 409), {"error": TABS[str(error)]}
     except (OSError, ValueError) as error:
         return 503, {"error": f"The screen's browser can't be reached: {error}"}
     try:
@@ -579,8 +607,9 @@ class Control(BaseHTTPRequestHandler):
             self.send(200, (BROWSER_STATE / "sandbox.json").read_text(), "application/json")
         elif self.path == "/devtools-reach":
             self.send(200, devtools_reach())
-        elif self.path == "/page":
-            self.send(*on_screen())
+        elif urllib.parse.urlsplit(self.path).path == "/page":
+            asked = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("origin")
+            self.send(*on_screen(asked[0] if asked else None))
         elif self.path == "/screens":
             self.send(
                 200,

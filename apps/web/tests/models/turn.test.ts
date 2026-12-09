@@ -66,6 +66,7 @@ const BOT_TOOLS = [
 	"open_page",
 	"use_screen",
 	"shell",
+	"fill_login",
 	"history_search",
 	"remember",
 	"write_memory_file",

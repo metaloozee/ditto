@@ -425,7 +425,13 @@ class SyntheticInstance implements Instance {
 		if (path === "/loads") return Response.json(this.#loads);
 		if (path === "/shells") return Response.json(this.#shells);
 		if (path === "/fills") return Response.json(this.#fills);
-		if (path === "/page") return Response.json({ url: this.page, title: "" });
+		if (path.startsWith("/page")) {
+			const origin = new URL(path, "http://instance").searchParams.get("origin");
+			if (origin && new URL(this.page).origin !== origin) {
+				return Response.json({ error: "No tab is on that origin" }, { status: 404 });
+			}
+			return Response.json({ url: this.page, title: "" });
+		}
 		if (path === "/fill" && typeof init?.body === "string") {
 			const sent: unknown = JSON.parse(init.body);
 			const { origin, username, password } = (sent ?? {}) as Record<string, unknown>;
@@ -1298,10 +1304,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const { reason, detail } = sessions;
 			return { refused: "private-sessions-unavailable", reason, detail };
 		}
-		const shown: unknown = await (await this.#instance.control("/page")).json().catch(() => null);
+		// The one tab on the origin, whichever bot's it is.
+		const asked = `/page?${new URLSearchParams({ origin }).toString()}`;
+		const found = await this.#instance.control(asked);
+		const shown: unknown = await found.json().catch(() => null);
 		const url = (shown as { url?: unknown } | null)?.url;
-		if (typeof url !== "string" || !URL.canParse(url) || new URL(url).origin !== origin) {
-			return { refused: "wrong-page", detail: `The screen isn't showing ${origin}.` };
+		if (
+			!found.ok ||
+			typeof url !== "string" ||
+			!URL.canParse(url) ||
+			new URL(url).origin !== origin
+		) {
+			const why = (shown as { error?: unknown } | null)?.error;
+			const detail = typeof why === "string" ? why : `No tab is on ${origin}.`;
+			return { refused: "wrong-page", detail };
 		}
 		// #unfillable found it in this same turn of the queue, and nothing removes a login.
 		const kept = this.ctx.storage.kv.get<SealedLogin>(`login:${origin}`);

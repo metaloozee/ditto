@@ -119,6 +119,32 @@ export interface Computer {
 		turnId: string,
 		sent: { command?: string; job?: string },
 	): Promise<{ text: string; pause: boolean }>;
+	/**
+	 * Fills the owner's saved login for `origin` into the browser's tab on it, for turn `turnId`,
+	 * and says how it went, for the model. `pause` when it waits for the owner's approval.
+	 */
+	fillLogin(turnId: string, origin: string): Promise<{ text: string; pause: boolean }>;
+}
+
+const fillParameters = obj({ origin: str({ maxLength: 300 }) });
+
+/** Fills the owner's saved login without the model ever seeing it (#88, ADR-0015). */
+function fillLoginTool(computer: Computer, turnId: () => string | null) {
+	const tool: ToolRegistration<typeof fillParameters> = {
+		name: "fill_login",
+		description:
+			"Fills the owner's saved username and password for one exact origin, such as https://accounts.example.com, into the browser tab that is on that origin's sign-in page. You never see the login, and nothing is submitted: press the page's sign-in button yourself afterwards. Open the sign-in page with agent-browser first, in one tab only. The owner is asked before each fill unless they chose otherwise.",
+		parameters: fillParameters,
+		// A fill changes the page, so a replay must not repeat it.
+		replay: "unsafe",
+		execute: async ({ origin }) => {
+			const id = turnId();
+			if (!id) return { output: [{ type: "text", text: "No turn is running." }] };
+			const { text, pause } = await computer.fillLogin(id, origin);
+			return { output: [{ type: "text", text }], control: { terminate: pause } };
+		},
+	};
+	return tool;
 }
 
 const shellParameters = obj({
@@ -580,9 +606,10 @@ export class Conversation {
 		};
 		const useScreen = screenTool(computer, () => this.#turnId);
 		const shell = shellTool(computer, () => this.#turnId);
+		const fillLogin = fillLoginTool(computer, () => this.#turnId);
 		this.#tools = {
 			name: "ditto.tools",
-			tools: [currentTime, openPage, useScreen, shell, ...tools],
+			tools: [currentTime, openPage, useScreen, shell, fillLogin, ...tools],
 		};
 		this.#registry.install({
 			name: "ditto",

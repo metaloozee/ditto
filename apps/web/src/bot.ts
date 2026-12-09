@@ -65,6 +65,7 @@ import type {
 	ReadSiteList,
 	ShellJob,
 	Verdict,
+	WorkspaceRpc,
 } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
@@ -240,7 +241,12 @@ const NOT_RUN: Partial<Record<Extract<GatedOutcome, { refused: unknown }>["refus
 		"The owner declined this command in this task, so it didn't run. Don't run it again; carry on without it or ask the owner.",
 	expired:
 		"The owner didn't answer the approval request for this command in time, so it didn't run.",
-	"computer-refused": "The shared computer refused the command, so it didn't run.",
+	"computer-refused": "The shared computer refused it, so it didn't happen.",
+	"no-login": "There is no saved login for that origin.",
+	"not-approved-site": "That origin isn't one of the approved sites.",
+	"wrong-page": "None of the browser's tabs is on that origin: open its sign-in page first.",
+	"private-sessions-unavailable":
+		"The shared computer can't hold private sign-ins right now, so nothing was filled.",
 };
 
 /** How a shell job went, for the model. */
@@ -364,6 +370,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			openPage: (turnId, url) => this.#openPage(turnId, url),
 			useScreen: (turnId, action) => this.#useScreen(turnId, action),
 			shell: (turnId, sent) => this.#shell(turnId, sent),
+			fillLogin: (turnId, origin) => this.#fillLogin(turnId, origin),
 		},
 		{
 			tools: [
@@ -1165,43 +1172,79 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				return { text: job ? describeJob(job) : "There is no such job of yours.", pause: false };
 			}
 			const action = { kind: "shell", command: sent.command ?? "" } as const;
-			let outcome: GatedOutcome = await workspace.gated(this.#botId, turnId, action, "unreviewed");
-			if ("refused" in outcome && outcome.refused === "needs-review") {
-				const verdict = await this.#review(turnId, action);
-				outcome = await workspace.gated(this.#botId, turnId, action, verdict);
-			}
-			if ("ran" in outcome) {
-				const { answer } = outcome.ran as { answer: unknown };
-				const started = answer as { job?: unknown } | null;
-				const job =
-					typeof started?.job === "string"
-						? await workspace.job(this.#botId, started.job, SHELL_WAIT_SECONDS)
-						: null;
-				if (job) this.#readPages(turnId, job);
-				return { text: job ? describeJob(job) : "The command started.", pause: false };
-			}
-			if (outcome.refused === "needs-approval" || outcome.refused === "awaiting-approval") {
-				// The Workspace keeps the request, and tells the bot once the owner answers it.
-				const { approval } = outcome;
-				this.#asked = { turnId, approval: approval.id };
-				// Its card goes where the reply has got to, as a site request's does.
-				const turn = this.#turn?.id === turnId ? this.#turn : null;
-				if (turn && !turn.approvals?.some((each) => each.id === approval.id)) {
-					turn.approvals = [...(turn.approvals ?? []), { id: approval.id, at: turn.reply.length }];
-				}
-				this.#broadcast({ type: "approval", approval });
-				return {
-					text: "This command needs the owner's approval, so it hasn't run. Your task waits for their answer; you'll be told it.",
-					pause: true,
-				};
-			}
-			const why = NOT_RUN[outcome.refused] ?? "The command didn't run.";
-			const detail = "detail" in outcome ? outcome.detail : undefined;
-			return { text: [why, detail].filter(Boolean).join(" "), pause: false };
+			const outcome = await this.#gated(workspace, turnId, action);
+			if ("text" in outcome) return outcome;
+			const { answer } = outcome.ran as { answer: unknown };
+			const started = answer as { job?: unknown } | null;
+			const job =
+				typeof started?.job === "string"
+					? await workspace.job(this.#botId, started.job, SHELL_WAIT_SECONDS)
+					: null;
+			if (job) this.#readPages(turnId, job);
+			return { text: job ? describeJob(job) : "The command started.", pause: false };
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			return { text: `The command failed: ${why}`, pause: false };
 		}
+	}
+
+	/**
+	 * Fills the owner's saved login for `origin` into the one tab on it, for turn `turnId`, once
+	 * ADR-0015's review lets it. The model never sees the login: only which fields were filled.
+	 */
+	async #fillLogin(turnId: string, origin: string): Promise<{ text: string; pause: boolean }> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return { text: NOT_RUN["not-a-member"] ?? "", pause: false };
+			const outcome = await this.#gated(workspace, turnId, { kind: "fill-login", origin });
+			if ("text" in outcome) return outcome;
+			const { answer } = outcome.ran as { answer: unknown };
+			const filled = (answer as { filled?: unknown } | null)?.filled;
+			const fields = Array.isArray(filled) ? filled.join(" and ") : "the login";
+			return {
+				text: `Filled the owner's saved ${fields} on ${origin}. Nothing was submitted: press the page's sign-in button.`,
+				pause: false,
+			};
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return { text: `The fill failed: ${why}`, pause: false };
+		}
+	}
+
+	/**
+	 * Takes gated `action` for turn `turnId` as ADR-0015 orders, asking the reviewer only when no
+	 * rule or answer of the owner's decides it: the outcome once it ran, or what to tell the model
+	 * when it didn't. One that waits for the owner's approval pauses the turn until they answer.
+	 */
+	async #gated(
+		workspace: Pick<WorkspaceRpc, "gated">,
+		turnId: string,
+		action: GatedAction,
+	): Promise<Extract<GatedOutcome, { ran: unknown }> | { text: string; pause: boolean }> {
+		let outcome: GatedOutcome = await workspace.gated(this.#botId, turnId, action, "unreviewed");
+		if ("refused" in outcome && outcome.refused === "needs-review") {
+			const verdict = await this.#review(turnId, action);
+			outcome = await workspace.gated(this.#botId, turnId, action, verdict);
+		}
+		if (!("refused" in outcome)) return outcome;
+		if (outcome.refused === "needs-approval" || outcome.refused === "awaiting-approval") {
+			// The Workspace keeps the request, and tells the bot once the owner answers it.
+			const { approval } = outcome;
+			this.#asked = { turnId, approval: approval.id };
+			// Its card goes where the reply has got to, as a site request's does.
+			const turn = this.#turn?.id === turnId ? this.#turn : null;
+			if (turn && !turn.approvals?.some((each) => each.id === approval.id)) {
+				turn.approvals = [...(turn.approvals ?? []), { id: approval.id, at: turn.reply.length }];
+			}
+			this.#broadcast({ type: "approval", approval });
+			return {
+				text: "This needs the owner's approval, so it hasn't happened. Your task waits for their answer; you'll be told it.",
+				pause: true,
+			};
+		}
+		const why = NOT_RUN[outcome.refused] ?? "It didn't happen.";
+		const detail = "detail" in outcome ? outcome.detail : undefined;
+		return { text: [why, detail].filter(Boolean).join(" "), pause: false };
 	}
 
 	/**

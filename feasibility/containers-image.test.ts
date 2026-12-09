@@ -703,6 +703,14 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 		const fill = (origin: string) =>
 			fetch(`${control}/fill`, { method: "POST", body: JSON.stringify({ origin, ...login }) });
 		const fields = "[document.getElementById('u').value, document.getElementById('p').value]";
+		// A tab of its own, as a bot's agent-browser session opens one.
+		const newTab = async (url: string) =>
+			(
+				(await (await fetch(`${devtools}/json/new?${url}`, { method: "PUT" })).json()) as {
+					id: string;
+				}
+			).id;
+		const closeTab = (id: string) => fetch(`${devtools}/json/close/${id}`);
 		const tab = await Tab.open(devtools);
 		try {
 			await tab.goto("https://example.com/");
@@ -716,16 +724,42 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			}
 			expect(await tab.evaluate<string[]>(fields)).toEqual(["", ""]);
 
+			// A tab opened after it, as another bot's would be, doesn't hide it.
+			const later = await newTab("about:blank");
+			try {
+				const found = await fetch(
+					`${control}/page?origin=${encodeURIComponent("https://example.com")}`,
+				);
+				expect(found.status).toBe(200);
+				await expect(found.json()).resolves.toMatchObject({ url: "https://example.com/" });
+				const none = await fetch(
+					`${control}/page?origin=${encodeURIComponent("https://example.net")}`,
+				);
+				expect(none.status).toBe(404);
+			} finally {
+				await closeTab(later);
+			}
+
 			const filled = await fill("https://example.com");
 			expect(filled.status).toBe(200);
 			const answer = await filled.text();
 			expect(answer).not.toContain(login.password);
 			expect(JSON.parse(answer)).toEqual({ filled: ["username", "password"] });
 			expect(await tab.evaluate<string[]>(fields)).toEqual([login.username, login.password]);
+
+			// Two tabs on the origin: which one is meant is unclear, so neither is filled.
+			const twin = await newTab("https://example.com/");
+			try {
+				await expect
+					.poll(async () => (await fill("https://example.com")).status, { timeout: 15_000 })
+					.toBe(409);
+			} finally {
+				await closeTab(twin);
+			}
 		} finally {
 			tab.close();
 		}
-	}, 60_000);
+	}, 90_000);
 
 	it("still loads approved destinations through the filter", async () => {
 		const tab = await Tab.open(devtools);
