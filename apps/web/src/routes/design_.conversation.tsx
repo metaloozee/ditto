@@ -4,6 +4,7 @@ import { cn } from "cn";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { previewAccount as account, SettingsView } from "#/components/account.tsx";
+import { ActionRulesSection } from "#/components/action-rules.tsx";
 import { type BotMemory, BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
 	ConversationFind,
@@ -37,6 +38,7 @@ import { MonogramFace, type TeamBot, WorkspaceView } from "#/components/workspac
 import type { MemoryChange, RememberedFact } from "#/lib/memory.ts";
 import type { ModelAccess, Pair } from "#/lib/model-access.ts";
 import type { Workspace } from "#/lib/workspace.ts";
+import type { ActionRule } from "#/workspace-rpc.ts";
 
 const STATES = [
 	"empty",
@@ -915,6 +917,29 @@ function SharePrototype({ state }: { state: State }) {
 
 function IdlePrototype({ state }: { state: State }) {
 	const [on, setOn] = useState(state === "idle-on");
+	const [rules, setRules] = useState<ActionRule[]>([
+		{
+			id: "rule-fills-ask-first",
+			effect: "ask",
+			kind: "fill-login",
+			pattern: "*",
+			createdAt: "1970-01-01T00:00:00.000Z",
+		},
+		{
+			id: "rule-push",
+			effect: "deny",
+			kind: "shell",
+			pattern: "git push *",
+			createdAt: "2026-12-09T10:00:00Z",
+		},
+		{
+			id: "rule-test",
+			effect: "allow",
+			kind: "shell",
+			pattern: "npm test",
+			createdAt: "2026-12-08T10:00:00Z",
+		},
+	]);
 	const [logins, setLogins] = useState([
 		{ origin: "https://accounts.example.com", savedAt: "2026-12-09T10:00:00Z" },
 		{ origin: "https://github.com", savedAt: "2026-12-08T10:00:00Z" },
@@ -961,6 +986,14 @@ function IdlePrototype({ state }: { state: State }) {
 							onRemove={(origin) =>
 								setLogins((all) => all.filter((each) => each.origin !== origin))
 							}
+						/>
+						<ActionRulesSection
+							rules={rules}
+							onAdd={async (rule) => {
+								const id = `rule-${crypto.randomUUID()}`;
+								setRules((all) => [...all, { ...rule, id, createdAt: new Date().toISOString() }]);
+							}}
+							onRemove={(id) => setRules((all) => all.filter((each) => each.id !== id))}
 						/>
 					</>
 				}

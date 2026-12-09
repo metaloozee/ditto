@@ -9,11 +9,13 @@ import {
 	type LinkOutcome,
 	type Method,
 } from "#/components/account.tsx";
+import { ActionRulesSection } from "#/components/action-rules.tsx";
 import { oneOf, PROVIDERS, type Provider } from "#/components/auth.tsx";
 import { IdleBotsSection, lastTidiedOf } from "#/components/idle-bots.tsx";
 import { ModelAccessSection } from "#/components/model-access.tsx";
 import { SavedLoginsSection } from "#/components/saved-logins.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { actionRules, addActionRule, removeActionRule } from "#/lib/action-rules-api.ts";
 import { authClient, useSignOut } from "#/lib/auth-client.ts";
 import { resendAtFrom, sendLinkEmailCode } from "#/lib/email-code-client.ts";
 import {
@@ -30,6 +32,7 @@ import {
 import { OPENCODE_MODELS } from "#/lib/model-access.ts";
 import { removeLogin, saveLogin, savedLogins, type SavedLogin } from "#/lib/saved-logins-api.ts";
 import { openWorkspace } from "#/lib/workspace.ts";
+import type { ActionRule } from "#/workspace-rpc.ts";
 
 type SettingsSearch = { outcome?: LinkOutcome; method?: Method };
 
@@ -87,9 +90,12 @@ function Settings() {
 	// Read in the browser, from the workspace itself; undefined until they arrive.
 	const [logins, setLogins] = useState<SavedLogin[] | null>();
 	const reloadLogins = async () => setLogins(await savedLogins(workspaceId));
+	const [rules, setRules] = useState<ActionRule[] | null>([]);
+	const reloadRules = async () => setRules(await actionRules(workspaceId));
 	useEffect(() => {
 		let current = true;
 		void savedLogins(workspaceId).then((listed) => current && setLogins(listed));
+		void actionRules(workspaceId).then((listed) => current && setRules(listed));
 		return () => {
 			current = false;
 		};
@@ -230,6 +236,26 @@ function Settings() {
 								});
 							}
 							await reloadLogins();
+						}}
+					/>
+					<ActionRulesSection
+						rules={rules}
+						onAdd={async (rule) => {
+							const refused = await addActionRule(workspaceId, rule);
+							if (!refused) await reloadRules();
+							return refused;
+						}}
+						onRemove={async (id) => {
+							const refused = await removeActionRule(workspaceId, id);
+							if (refused) {
+								toast({
+									id: "notice-remove-rule",
+									state: "error",
+									message: "The rule is still there",
+									description: refused,
+								});
+							}
+							await reloadRules();
 						}}
 					/>
 				</>
