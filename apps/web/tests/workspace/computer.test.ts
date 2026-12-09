@@ -36,6 +36,7 @@ interface ScreenHold {
 
 interface ComputerStatus {
 	computer: "stopped" | "running";
+	starting?: true;
 	screen: ScreenHold & { input?: "unopened" | "open" | "disconnected" | "restarted" };
 	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
 	deadline?: string | null;
@@ -198,7 +199,7 @@ async function visit(context: BrowserContext, workspaceId: string, url: string) 
 /** The owner takes over the running computer's screen; answers once it is ready for them. */
 async function takeOver(context: BrowserContext, workspaceId: string) {
 	const response = await context.request.post(at(workspaceId, "/computer/take-over"), {
-		timeout: 60_000,
+		timeout: 180_000,
 	});
 	expect(response.status(), await response.text()).toBe(200);
 	return (await response.json()) as ScreenHold;
@@ -904,26 +905,32 @@ describe("the shared computer", () => {
 			expect(streamedReply(paused.body)).toBe("");
 			const asked = (await workersAiConversations(accountId)).length;
 
+			const phone = await modelOwner({ user: laptop.user });
+			// The object and its instance go together, as when Cloudflare moves the object: the
+			// instance ends while no object watches it.
+			const container = await containerOf(workspaceId);
 			const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
 			expect(evicted.status()).toBe(204);
-			// The laptop's socket ended with the object, and so did its input. Locally the instance
-			// ends with the object too, and starts again under the take-over.
-			await expect.poll(() => inputClosed(page)).not.toBeNull();
-			await expect
-				.poll(async () => (await status(context, workspaceId)).computer, { timeout: 120_000 })
-				.toBe("running");
+			await run("docker", ["kill", container]);
+			// From the object's first answer on, the computer is restarting under the take-over, never
+			// just stopped.
 			const after = await status(context, workspaceId);
-			expect(after.screen).toMatchObject({ generation, holder: "owner", ready: true });
-			expect(["disconnected", "restarted"]).toContain(after.screen.input);
-			await expect(takeOverInput(page, workspaceId, generation, [])).rejects.toThrow(
-				/upgrade refused/,
+			expect(after.computer === "running" || after.starting === true, JSON.stringify(after)).toBe(
+				true,
 			);
+			// The laptop's socket ended with the object, and so did its input.
+			await expect.poll(() => inputClosed(page)).not.toBeNull();
+			expect(after.screen).toMatchObject({ generation, holder: "owner" });
+			expect(["disconnected", "restarted"]).toContain(after.screen.input);
 			await expect(handBack(context, workspaceId, generation - 1)).resolves.toMatchObject({
 				status: 409,
 			});
 
-			const phone = await modelOwner({ user: laptop.user });
+			// The phone reclaims it at once, waiting out the restart rather than refused by it.
 			const reclaimed = await takeOver(phone.context, workspaceId);
+			await expect(takeOverInput(page, workspaceId, generation, [])).rejects.toThrow(
+				/upgrade refused/,
+			);
 			expect(reclaimed).toEqual({ generation: generation + 1, holder: "owner", ready: true });
 			await expect
 				.poll(
