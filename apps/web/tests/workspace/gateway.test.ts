@@ -925,6 +925,34 @@ describe("each action reviewed before it runs (ADR-0015)", () => {
 		}
 	});
 
+	it("asks the owner about every later action in a task once they denied one", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		try {
+			await addRule(context, workspaceId, { effect: "allow", kind: "shell", pattern: "ls *" });
+			const asked = pendingApproval(
+				await gated(context, workspaceId, botId, "task-1", shell("git push --force"), "ask"),
+			);
+			await decide(context, workspaceId, asked.id, "decline", asked.digest);
+
+			// The same thing reworded, which the reviewer would let through: the owner is asked.
+			await expect(
+				gated(context, workspaceId, botId, "task-1", shell("git push -f origin main"), "allow"),
+			).resolves.toMatchObject({ refused: "needs-approval" });
+			// Nor does an Allow rule decide it, in that task.
+			await expect(
+				gated(context, workspaceId, botId, "task-1", shell("ls -la")),
+			).resolves.toMatchObject({ refused: "needs-approval" });
+			// Another task is as before.
+			await expect(
+				gated(context, workspaceId, botId, "task-2", shell("ls -la")),
+			).resolves.toMatchObject({ by: "rule" });
+			expect(await shells(context, workspaceId)).toEqual(["ls -la"]);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+
 	it("follows the owner's rules before the reviewer: never allow, then ask first, then allow", async () => {
 		const { context, workspaceId, botId } = await owner();
 		await fencedComputer(context, workspaceId);

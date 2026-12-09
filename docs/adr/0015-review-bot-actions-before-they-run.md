@@ -17,7 +17,7 @@ An approval request offers three answers:
 
 - **Allow once** runs the exact action shown once (ADR-0009).
 - **Always allow** also saves a rule the owner can read and remove.
-- **Deny** blocks that action, and the bot doesn't ask for it again until the owner's next message.
+- **Deny** blocks that action, and the bot doesn't ask for it again until the owner's next message. Every later action in that task goes to the owner too, past the reviewer and any Allow rule, so a reworded try can't slip through.
 
 The reviewer only decides when to ask the owner. It is not a security boundary. What must hold even when a review is wrong holds in code, through step 1.
 
