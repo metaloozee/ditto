@@ -32,6 +32,8 @@ export const COMPUTER_IDLE_SECONDS = 30;
 export const COMPUTER_LIFETIME_SECONDS = 75;
 /** The test stage's cookie key, so a test can check that no answer reveals it. */
 export const COOKIE_ENCRYPTION_KEY = "test-only-cookie-key-not-for-any-real-stage";
+/** The test stage's key for saved logins, apart from the cookie key so neither opens the other. */
+export const LOGIN_ENCRYPTION_KEY = "test-only-login-key-not-for-any-real-stage";
 /** The test stage's key for stored model connections. */
 export const CREDENTIALS_ENCRYPTION_KEY = "test-only-credentials-key-not-for-any-real-stage";
 
@@ -78,6 +80,7 @@ async function startStage() {
 			COMPUTER_IDLE_SECONDS: String(COMPUTER_IDLE_SECONDS),
 			COMPUTER_LIFETIME_SECONDS: String(COMPUTER_LIFETIME_SECONDS),
 			COOKIE_ENCRYPTION_KEY,
+			LOGIN_ENCRYPTION_KEY,
 			CREDENTIALS_ENCRYPTION_KEY,
 			OPENCODE_BASE_URL: `${upstream.url}/opencode.ai/inference/openai/v1`,
 		},

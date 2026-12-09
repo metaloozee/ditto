@@ -84,6 +84,9 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				),
 				// Encrypts the shared computer's stored browser cookies (#20). Losing it loses them.
 				COOKIE_ENCRYPTION_KEY: Config.Redacted("COOKIE_ENCRYPTION_KEY"),
+				// Encrypts the owner's saved logins (ADR-0015), apart from the cookies, so neither key
+				// opens the other. Losing it loses them.
+				LOGIN_ENCRYPTION_KEY: Config.Redacted("LOGIN_ENCRYPTION_KEY"),
 				// Encrypts each account's stored model connections (#18). Losing it loses them.
 				CREDENTIALS_ENCRYPTION_KEY: Config.Redacted("CREDENTIALS_ENCRYPTION_KEY"),
 				...workersAi,

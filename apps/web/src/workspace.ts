@@ -1408,9 +1408,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** The deployment's secret that every saved login is sealed under. */
 	#loginSecret(): string {
-		const secret: unknown = this.env.COOKIE_ENCRYPTION_KEY;
+		const secret: unknown = this.env.LOGIN_ENCRYPTION_KEY;
 		if (typeof secret !== "string" || secret.length === 0) {
-			throw new Error("COOKIE_ENCRYPTION_KEY must be set to keep saved logins");
+			throw new Error("LOGIN_ENCRYPTION_KEY must be set to keep saved logins");
 		}
 		return secret;
 	}

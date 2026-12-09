@@ -615,7 +615,7 @@ The checks local tests cannot make, run as built on the disposable stage `m67` (
 
 **To run it** with the owner, from a checkout of `feat/conversation-memory`:
 
-1. Write `.env.<stage>` outside git, with a new stage name. Set `BETTER_AUTH_URL` to the stage's `https://ditto-app-<stage>.<subdomain>.workers.dev`, fresh `BETTER_AUTH_SECRET`, `COOKIE_ENCRYPTION_KEY` and `CREDENTIALS_ENCRYPTION_KEY`, and `INCLUDED_MODEL=on`. The owner points a GitHub OAuth app's callback at `<BETTER_AUTH_URL>/api/auth/callback/github`, and decides `OPEN_SOURCE_LICENSE`.
+1. Write `.env.<stage>` outside git, with a new stage name. Set `BETTER_AUTH_URL` to the stage's `https://ditto-app-<stage>.<subdomain>.workers.dev`, fresh `BETTER_AUTH_SECRET`, `COOKIE_ENCRYPTION_KEY`, `LOGIN_ENCRYPTION_KEY` and `CREDENTIALS_ENCRYPTION_KEY`, and `INCLUDED_MODEL=on`. The owner points a GitHub OAuth app's callback at `<BETTER_AUTH_URL>/api/auth/callback/github`, and decides `OPEN_SOURCE_LICENSE`.
 2. `pnpm exec alchemy deploy --stage <stage> --env-file .env.<stage> --profile ditto`, then `pnpm exec wrangler tail ditto-app-<stage> --format json` for each invocation's CPU and wall time.
 3. The owner signs in, connects the OpenCode key in Settings, and runs `DITTO_COOKIE='<session cookie>' pnpm chatgpt:import <stage URL>`. The shared computer stays stopped.
 4. On each route (OpenCode `deepseek-v4.1-flash` and `gpt-6-luna`, the ChatGPT plan on `gpt-5.6-luna`, the included model): a turn that asks for a reply of several thousand words; on the included model, a turn that makes the bot search its history for a reference and then read the time (a call with arguments, then another call). Record the pair, whether the provider answered 200, the reply's length, and the Bot's CPU.

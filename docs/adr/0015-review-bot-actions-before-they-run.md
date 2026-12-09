@@ -37,4 +37,5 @@ Claude Code's auto mode and Grok Bot's Auto Review both use this shape: a model 
 - An "ask first" rule for saved-login fills ships by default, so a fill keeps asking until the owner removes it.
 - What a command fetches is outside content: a turn whose shell traffic reached a site through the filter counts as having read that site, which the reviewer is told. Bots share one shell user, so a job is charged with any shell traffic while it runs; when the filter can't say, the turn counts as having read the web.
 - The DevTools gate refuses Chrome's cookie methods and request interception, and drops the events that carry raw cookie headers, so no bot reads or changes the owner's sign-ins through DevTools. A cookie a page's own script can read is left to the reviewer.
+- Saved logins are sealed under their own `LOGIN_ENCRYPTION_KEY`, apart from the browser's cookies, so neither key opens the other.
 - An approval request raised from the owner's chat waits for their answer with no timer, as Grok Bot's do, so a task never stays paused on a request that lapsed. An approval the bot leaves unused still expires (ADR-0009).

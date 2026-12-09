@@ -9,6 +9,7 @@ import { RESTART_RETRY_SECONDS } from "../../src/workspace-rpc.ts";
 import {
 	COMPUTER_LIFETIME_SECONDS,
 	COOKIE_ENCRYPTION_KEY,
+	LOGIN_ENCRYPTION_KEY,
 	SESSION_EXPIRES_IN,
 } from "../auth/setup.ts";
 import {
@@ -155,8 +156,10 @@ describe("the workspace gateway", () => {
 			CREDENTIALS: "resolved",
 			FILES: "resolved",
 			COOKIE_ENCRYPTION_KEY: "resolved",
+			LOGIN_ENCRYPTION_KEY: "resolved",
 		});
 		expect(body).not.toContain(COOKIE_ENCRYPTION_KEY);
+		expect(body).not.toContain(LOGIN_ENCRYPTION_KEY);
 		// Touching the Workspace object never starts its computer.
 		await expect(reached(alice.context, alice.workspaceId)).resolves.toMatchObject({
 			running: false,

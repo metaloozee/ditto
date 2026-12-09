@@ -15,6 +15,7 @@ Write `.env.fence-check` at the repository root. It is gitignored like `.env`.
 | `BETTER_AUTH_URL`                          | `https://ditto-app-fence-check.<workers subdomain>.workers.dev`                      |
 | `BETTER_AUTH_SECRET`                       | `openssl rand -base64 32`                                                            |
 | `COOKIE_ENCRYPTION_KEY`                    | `openssl rand -base64 32`                                                            |
+| `LOGIN_ENCRYPTION_KEY`                     | `openssl rand -base64 32`                                                            |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | A GitHub OAuth app with callback `<BETTER_AUTH_URL>/api/auth/callback/github`        |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | A Google OAuth client with redirect URI `<BETTER_AUTH_URL>/api/auth/callback/google` |
 | `RESEND_API_KEY`, `RESEND_FROM`            | Only needed if an account signs in with an email code                                |
@@ -53,7 +54,7 @@ The commands below call each account's workspace as `$APP/api/workspaces/$A` and
 curl -s -H "cookie: $A_COOKIE" "$APP/api/workspaces/$A/bindings"
 ```
 
-Every entry must read `resolved`: `DB`, `WORKSPACE`, `BOT`, `CREDENTIALS`, `FILES` and `COOKIE_ENCRYPTION_KEY`. The answer never contains the key itself.
+Every entry must read `resolved`: `DB`, `WORKSPACE`, `BOT`, `CREDENTIALS`, `FILES`, `COOKIE_ENCRYPTION_KEY` and `LOGIN_ENCRYPTION_KEY`. The answer never contains the key itself.
 
 ## 5. Give each workspace different approved sites
 
