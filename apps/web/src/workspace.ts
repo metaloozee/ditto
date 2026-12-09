@@ -398,6 +398,8 @@ class SyntheticInstance implements Instance {
 	#refusals: Refusal[] = [];
 	/** The hosts shell commands reached, numbered as the filter numbers them. */
 	#reachedHosts: { seq: number; host: string }[] = [];
+	/** Numbers refusals and reached hosts in one sequence, as the filter does. */
+	#seq = 0;
 	#sites: Sites = { hosts: [], everySite: false };
 	/** Every page a load asked for, in order, which `/loads` answers. */
 	#loads: string[] = [];
@@ -423,6 +425,7 @@ class SyntheticInstance implements Instance {
 		this.#started = crypto.randomUUID();
 		this.#refusals = [];
 		this.#reachedHosts = [];
+		this.#seq = 0;
 		this.#sites = { hosts, everySite };
 	}
 	async destroy(): Promise<void> {
@@ -466,7 +469,7 @@ class SyntheticInstance implements Instance {
 			const blocks = this.blocks.filter((block) => !everySite && !hosts.includes(block.host));
 			// Each block is refused as it is scripted to be: during the load, from its source.
 			for (const { screen = "load", ...block } of blocks) {
-				this.#refusals.push({ ...block, screen, seq: this.#refusals.length + 1, at });
+				this.#refusals.push({ ...block, screen, seq: ++this.#seq, at });
 			}
 			const refused = blocks.some(
 				(block) =>
@@ -496,9 +499,15 @@ class SyntheticInstance implements Instance {
 			const sent: unknown = JSON.parse(init.body);
 			const command = String((sent as { command?: unknown } | null)?.command);
 			this.#shells.push(command);
-			// As the filter would see the command fetch each https host it names.
+			// As the filter would see the command reach each https host it names, or refuse one
+			// scripted as blocked, from the block's source.
+			const at = new Date().toISOString();
 			for (const [, host = ""] of command.matchAll(/https:\/\/([a-z0-9.-]+)/g)) {
-				this.#reachedHosts.push({ seq: this.#reachedHosts.length + 1, host });
+				const block = this.blocks.find((each) => each.host === host);
+				if (block) {
+					const { screen = "shell", ...refused } = block;
+					this.#refusals.push({ ...refused, screen, seq: ++this.#seq, at });
+				} else this.#reachedHosts.push({ seq: ++this.#seq, host });
 			}
 			const job: ShellJob = {
 				job: crypto.randomUUID().replaceAll("-", ""),
@@ -535,7 +544,7 @@ class SyntheticInstance implements Instance {
 		const from = started === this.#started ? after : 0;
 		return Response.json({
 			started: this.#started,
-			latest: this.#reachedHosts.length,
+			latest: this.#seq,
 			reached: this.#reachedHosts.filter((each) => each.seq > from),
 		});
 	}
@@ -822,15 +831,17 @@ function parseRule(sent: unknown): Omit<ActionRule, "id" | "createdAt"> | string
 	return { effect, kind, pattern };
 }
 
-/** The command runner's answer for a job, or null when it isn't one. */
 /** A shell job as this object keeps it: whose, and where the filter's shell record stood. */
 interface KeptJob {
 	bot: string;
 	cursor: { started: string; after: number } | null;
 	/** What it reached, kept once it ended. */
 	reached?: string[] | null;
+	/** What the filter refused it, or a tab, kept once it ended. */
+	blocked?: string[];
 }
 
+/** The command runner's answer for a job, or null when it isn't one. */
 function readJob(answer: unknown): ShellJob | null {
 	const { job, state, exit, output, truncated } = (answer ?? {}) as Record<string, unknown>;
 	const states = ["running", "exited", "killed", "timed-out"];
@@ -1286,6 +1297,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			: null;
 	}
 
+	/**
+	 * The hosts the filter refused since `cursor`: any request from a shell command, and a page
+	 * load in the shared Chrome, where agent-browser's tabs are. Empty when the filter can't say.
+	 */
+	async #blockedSince(cursor: KeptJob["cursor"]): Promise<string[]> {
+		if (!cursor) return [];
+		const response = await this.#instance.blocked(cursor.started, cursor.after).catch(() => null);
+		const refusals = readRefusals(await response?.json().catch(() => null));
+		if (!response?.ok || !refusals) return [];
+		const hosts = refusals.blocked
+			.filter(
+				({ screen, kind }) => screen === "shell" || (screen !== "load" && kind === "navigation"),
+			)
+			.map(({ host }) => host);
+		return [...new Set(hosts)];
+	}
+
 	/** The hosts shell traffic reached since `cursor`; null when the filter can't say. */
 	async #reachedSince(cursor: KeptJob["cursor"]): Promise<string[] | null> {
 		if (!cursor) return null;
@@ -1352,10 +1380,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Once it ended, what it reached stays as it was then.
 		const reached =
 			kept.reached !== undefined ? kept.reached : await this.#reachedSince(kept.cursor);
+		const blocked = kept.blocked ?? (await this.#blockedSince(kept.cursor));
 		if (read.state !== "running" && kept.reached === undefined) {
-			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached });
+			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached, blocked });
 		}
-		return { ...read, reached };
+		return { ...read, reached, blocked };
 	}
 
 	/** Why the owner's login for `origin` can't be filled at all, or null. */

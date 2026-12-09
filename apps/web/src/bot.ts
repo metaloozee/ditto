@@ -260,8 +260,12 @@ function describeJob(job: ShellJob): string {
 					? "It ran out of time and was stopped, with everything it started."
 					: "It was stopped.";
 	const output = job.output === "" ? "It printed nothing." : `Its output:\n${job.output}`;
+	const blocked = job.blocked?.length
+		? `The shared computer's filter blocked ${job.blocked.join(", ")}. Use open_page on the address to ask the owner to allow it.`
+		: "";
 	return [
 		state,
+		blocked,
 		job.truncated ? "Its output was long: only its start and end are kept." : "",
 		output,
 	]

@@ -350,6 +350,8 @@ export interface ShellJob {
 	 * share one shell user, so never fewer than its own. Null when the filter couldn't say.
 	 */
 	reached?: string[] | null;
+	/** The hosts the filter refused while the job ran: its own requests, or a page in a tab. */
+	blocked?: string[];
 }
 
 /** How a gated action went: the computer's answer once it ran, or why it didn't. */

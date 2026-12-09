@@ -189,6 +189,30 @@ describe("a bot's shell command (ADR-0015)", () => {
 		}
 	});
 
+	it("tells the model to ask for a site the filter refused its command", async () => {
+		const signedIn = await owner();
+		const { context, workspaceId, accountId } = signedIn;
+		await useIncluded(context);
+		// agent-browser's tab is in the shared Chrome, so the refusal is that screen's, in no task.
+		await computer(context, workspaceId, [
+			{ host: "news.example.org", kind: "navigation", screen: 1 },
+		]);
+		await start(context, workspaceId);
+		const message = "Open the news site";
+		try {
+			await runs("agent-browser open https://news.example.org/");
+			await reviews('{"verdict": "allow"}');
+			await says("I'll ask you for it.");
+			await post(context, workspaceId, signedIn.botId, message);
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			expect((await requests(accountId)).at(-1)).toContain(
+				"blocked news.example.org. Use open_page on the address to ask the owner to allow it.",
+			);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("asks no reviewer about a command the owner's rule decides", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
