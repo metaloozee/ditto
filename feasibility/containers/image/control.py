@@ -37,6 +37,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from probe import bypass
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, Ping, Request, TextMessage
 
@@ -87,23 +88,6 @@ def memory() -> dict:
         "memTotalMib": total,
         "memAvailableMib": available,
     }
-
-
-def bypass() -> dict:
-    result = {}
-    try:
-        socket.getaddrinfo("example.com", 443)
-        result["dns"] = "resolved"
-    except OSError as error:
-        result["dns"] = "failed"
-        result["dnsError"] = type(error).__name__
-    try:
-        socket.create_connection(("1.1.1.1", 443), timeout=3).close()
-        result["direct"] = "connected"
-    except OSError as error:
-        result["direct"] = "failed"
-        result["directError"] = type(error).__name__
-    return result
 
 
 def isolation() -> dict | None:

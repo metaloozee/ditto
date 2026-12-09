@@ -61,7 +61,15 @@ devtools_fence() {
 	done
 }
 if devtools_fence 2>/dev/null; then devtools=gate-only; else devtools=any-local-process; fi
-printf '{"workspace": "%s", "isolation": "%s", "devtools": "%s"}\n' "$WORKSPACE_ID" "$isolation" "$devtools" |
+# The fence's own evidence (#88): as the browser user and as the user bots' shells run as, try to
+# resolve a name and connect out directly. The Workspace object keeps private sessions
+# unavailable unless both fail for both users; a probe that can't run reports null.
+probe() {
+	setpriv --reuid="$1" --regid="$1" --init-groups /usr/local/bin/python3 /opt/workspace/probe.py ||
+		echo null
+}
+printf '{"workspace": "%s", "isolation": "%s", "devtools": "%s", "bypass": {"browser": %s, "shell": %s}}\n' \
+	"$WORKSPACE_ID" "$isolation" "$devtools" "$(probe browser)" "$(probe shell)" |
 	tee "$state/isolation.json"
 
 # One port per source, so the filter knows where each request came from: 8080 the main Chrome,

@@ -274,7 +274,12 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 		// Without NET_ADMIN the image cannot fence the browser user, so it says so rather than
 		// pretending. On Cloudflare this result decides whether filtered traffic is suitable.
 		const isolation = await (await fetch(`${control}/isolation`)).json();
-		expect(isolation).toMatchObject({ workspace, isolation: "none" });
+		// Probed as the browser user and as the user bots' shell commands run as, at start.
+		expect(isolation).toMatchObject({
+			workspace,
+			isolation: "none",
+			bypass: { browser: { direct: "connected" }, shell: { direct: "connected" } },
+		});
 		expect(await (await fetch(`${control}/bypass`)).json()).toMatchObject({ direct: "connected" });
 	}, 30_000);
 
@@ -477,10 +482,12 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 		await docker("rm", "-f", name);
 	});
 
-	it("fences the browser user so DNS and direct connections fail", async () => {
+	it("fences the browser and shell users so DNS and direct connections fail", async () => {
+		const failed = { dns: "failed", direct: "failed" };
 		expect(await (await fetch(`${control}/isolation`)).json()).toMatchObject({
 			workspace,
 			isolation: "filter-user-only",
+			bypass: { browser: failed, shell: failed },
 		});
 		expect(await (await fetch(`${control}/bypass`)).json()).toMatchObject({
 			dns: "failed",
