@@ -24,7 +24,7 @@ function settled({ status, always }: ApprovalState) {
 	if (status === "expired") {
 		return {
 			title: "Expired",
-			detail: "You didn’t answer in time, so it didn’t run",
+			detail: "Ditto didn’t use it in time, so it didn’t run",
 			tone: "declined",
 		};
 	}

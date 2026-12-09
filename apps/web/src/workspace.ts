@@ -698,7 +698,7 @@ const TELL_AGAIN_MS = 30_000;
 /** The same wait on the test stage, so a test sees the bot told again. */
 const TELL_AGAIN_TEST_MS = 2_000;
 
-/** How long a request for approval stands, and an approval stands unused once given. */
+/** How long an approval stands unused once given. */
 const APPROVAL_MS = 15 * 60_000;
 /** The longest shell command a bot may ask to run. */
 const MAX_COMMAND = 2_000;
@@ -733,10 +733,12 @@ async function digestOf(bot: string, task: string, action: GatedAction): Promise
 	return [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** `approval` as it stands now: unspent past its time, it has expired. */
+/** `approval` as it stands now: approved but unspent past its time, it has expired. */
 function asOfNow(approval: ActionApproval): ActionApproval {
-	const open = approval.status === "pending" || approval.status === "approved";
-	return open && Date.parse(approval.expiresAt) <= Date.now()
+	// A request waiting in the owner's chat has no timer (ADR-0015): only an unused approval expires.
+	return approval.status === "approved" &&
+		approval.expiresAt !== undefined &&
+		Date.parse(approval.expiresAt) <= Date.now()
 		? { ...approval, status: "expired" }
 		: approval;
 }
@@ -1177,7 +1179,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				digest,
 				status: "pending",
 				askedAt: new Date(now).toISOString(),
-				expiresAt: new Date(now + APPROVAL_MS).toISOString(),
 			};
 			this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
 			return { refused: "needs-approval", approval: asked };
@@ -1870,7 +1871,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const { kv } = this.ctx.storage;
 				const now = new Date().toISOString();
 				for (const [key, each] of kv.list<ActionApproval>({ prefix: "approval:" })) {
-					kv.put(key, { ...each, expiresAt: now });
+					if (each.expiresAt) kv.put(key, { ...each, expiresAt: now });
 				}
 				return new Response(null, { status: 204 });
 			}

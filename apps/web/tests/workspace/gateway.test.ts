@@ -597,18 +597,23 @@ describe("actions the owner approves (ADR-0009)", () => {
 					approval: { id: asked.id },
 				});
 			}
-			// Another task is another request.
+			// Another task is another request. One raised from the owner's chat waits for them with no
+			// timer (ADR-0015); an approval left unused past its while expires.
 			const other = pendingApproval(await gated(context, workspaceId, botId, "task-2", removal));
-			const expire = await context.request.post(
-				`${workspacePath(workspaceId)}/__test/computer/expire-approvals`,
-			);
-			expect(expire.status()).toBe(204);
+			const expire = () =>
+				context.request.post(`${workspacePath(workspaceId)}/__test/computer/expire-approvals`);
+			expect((await expire()).status()).toBe(204);
+			await expect(gated(context, workspaceId, botId, "task-2", removal)).resolves.toMatchObject({
+				refused: "awaiting-approval",
+				approval: { id: other.id, status: "pending" },
+			});
+			const approved = await decide(context, workspaceId, other.id, "approve", other.digest);
+			expect(approved.status(), await approved.text()).toBe(200);
+			expect((await expire()).status()).toBe(204);
 			await expect(gated(context, workspaceId, botId, "task-2", removal)).resolves.toMatchObject({
 				refused: "expired",
 				approval: { id: other.id },
 			});
-			const late = await decide(context, workspaceId, other.id, "approve", other.digest);
-			expect(late.status()).toBe(409);
 
 			expect((await approvals(context, workspaceId)).map(({ id }) => id).sort()).toEqual(
 				[asked.id, other.id].sort(),

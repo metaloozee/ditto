@@ -303,7 +303,7 @@ export type GatedAction =
 /**
  * The owner's approval of one execution of `action` in member `bot`'s turn `task`. `digest`
  * names that exact action, so a changed one is another request. `expired` once `expiresAt`
- * passed while it was pending or approved and unused.
+ * passed while it was approved and unused; a request waiting for the owner never expires.
  */
 export interface ActionApproval {
 	id: string;
@@ -313,7 +313,8 @@ export interface ActionApproval {
 	digest: string;
 	status: "pending" | "approved" | "declined" | "used" | "expired";
 	askedAt: string;
-	expiresAt: string;
+	/** Once approved: when the approval lapses unused. A request waiting for an answer has none. */
+	expiresAt?: string;
 	answeredAt?: string;
 	/** Approved with Always allow, which also kept a rule allowing the action. */
 	always?: boolean;

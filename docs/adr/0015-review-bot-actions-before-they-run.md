@@ -35,3 +35,4 @@ Claude Code's auto mode and Grok Bot's Auto Review both use this shape: a model 
 - #88's per-action approval becomes the path for an action that needs asking: Allow once is its one-time approval.
 - The owner's rules are standing permissions, which ADR-0009 already keeps separate from one-time approvals.
 - An "ask first" rule for saved-login fills ships by default, so a fill keeps asking until the owner removes it.
+- An approval request raised from the owner's chat waits for their answer with no timer, as Grok Bot's do, so a task never stays paused on a request that lapsed. An approval the bot leaves unused still expires (ADR-0009).

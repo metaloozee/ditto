@@ -19,7 +19,7 @@ export const approvalSchema: z.ZodMiniType<ActionApproval> = z.object({
 	digest: z.string(),
 	status: z.enum(["pending", "approved", "declined", "used", "expired"]),
 	askedAt: z.string(),
-	expiresAt: z.string(),
+	expiresAt: z.optional(z.string()),
 	answeredAt: z.optional(z.string()),
 	always: z.optional(z.boolean()),
 	usedAt: z.optional(z.string()),
