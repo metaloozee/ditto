@@ -647,6 +647,57 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 		}, 30_000);
 	});
 
+	describe("agent-browser, on the shared Chrome through the DevTools gate", () => {
+		it("drives the page in a tab of the bot's own, which lasts across its commands", async () => {
+			const opened = await runCommand(
+				shell,
+				"agent-browser open https://example.com/ && agent-browser snapshot -i",
+				{ timeout: 60 },
+			);
+			expect(opened.job, opened.job?.output).toMatchObject({ exit: 0 });
+			expect(opened.job?.output).toMatch(/\[ref=e\d+\]/);
+			// What the page says comes back marked as the page's.
+			expect(opened.job?.output).toContain("AGENT_BROWSER_PAGE_CONTENT");
+			// The shared Chrome took it: no browser of the shell user's own, and the tab is Chrome's.
+			const own = await docker("exec", name, "sh", "-c", "pgrep -u shell -f chrom || true");
+			expect(own).toBe("");
+			const tabs = (await (await fetch(`${devtools}/json/list`)).json()) as { url: string }[];
+			expect(tabs.map((tab) => tab.url)).toContain("https://example.com/");
+			// A later command finds the same tab.
+			await expect(runCommand(shell, "agent-browser get url")).resolves.toMatchObject({
+				job: { exit: 0, output: expect.stringContaining("https://example.com/") },
+			});
+			// Another bot's session is a tab of its own.
+			const other = await runCommand(shell, "agent-browser get url", { bot: "bot-b" });
+			expect(other.job?.output).not.toContain("example.com");
+		}, 120_000);
+
+		it("loses the browser while take-over locks the gate", async () => {
+			// As a bot's shell reaches it: through the gate, in a session of its own.
+			const reach = () =>
+				docker(
+					"exec",
+					"-u",
+					"shell",
+					"-e",
+					"AGENT_BROWSER_CDP=9223",
+					"-e",
+					"HOME=/home/shell",
+					name,
+					"sh",
+					"-c",
+					"agent-browser --session lock-check --pin-tab get url >/dev/null 2>&1 && echo reached || echo refused",
+				);
+			expect(await reach()).toContain("reached");
+			expect((await fetch(`${gate}/lock`, { method: "POST" })).ok).toBe(true);
+			try {
+				expect(await reach()).toContain("refused");
+			} finally {
+				await fetch(`${gate}/unlock`, { method: "POST" });
+			}
+		}, 60_000);
+	});
+
 	it("fills a saved login only into a page on its own origin (#88)", async () => {
 		const login = { username: "owner@example.com", password: "correct-horse-7781" };
 		const fill = (origin: string) =>

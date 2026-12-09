@@ -13,6 +13,17 @@ RUN apt-get update \
 	&& useradd --create-home shell \
 	&& install -d -o browser -g browser /home/browser/profile
 
+# agent-browser (ADR-0015 step 5), the bots' CLI for the shared Chrome: the native Linux binary
+# from its npm package, pinned, so the image needs no Node. Apache-2.0.
+ARG AGENT_BROWSER=0.45.0
+ARG AGENT_BROWSER_SHA256=6f94b49e3393e41d4c7355dca461d0d650addbf3adcc1ddca8a9af335ebe04f6
+RUN curl -fsSL -o /tmp/agent-browser.tgz \
+		"https://registry.npmjs.org/@agent-browser/cli-linux-x64-gnu/-/cli-linux-x64-gnu-${AGENT_BROWSER}.tgz" \
+	&& echo "${AGENT_BROWSER_SHA256}  /tmp/agent-browser.tgz" | sha256sum -c - \
+	&& tar -xzf /tmp/agent-browser.tgz -C /tmp package/bin/agent-browser \
+	&& install -m 755 /tmp/package/bin/agent-browser /usr/local/bin/agent-browser \
+	&& rm -rf /tmp/agent-browser.tgz /tmp/package
+
 COPY egress/filter/egress_filter.py /filter/egress_filter.py
 COPY egress/destinations/ takeover/destinations/ containers/destinations/ /destinations/
 COPY containers/image/ /opt/workspace/

@@ -64,8 +64,18 @@ ENV = {
 }
 
 
+# agent-browser drives the shared Chrome through the DevTools gate (9223), which take-over locks,
+# each bot in a tab of its own. What a page says comes back marked, so it reads as the page's.
+AGENT_BROWSER = {
+    "AGENT_BROWSER_CDP": "9223",
+    "AGENT_BROWSER_PIN_TAB": "1",
+    "AGENT_BROWSER_CONTENT_BOUNDARIES": "1",
+    "AGENT_BROWSER_NO_VERSION_CHECK": "1",
+}
+
+
 class Job:
-    def __init__(self, command: list[str], folder: Path, timeout: int) -> None:
+    def __init__(self, command: list[str], folder: Path, timeout: int, env: dict) -> None:
         self.id = uuid.uuid4().hex
         self.log = LOGS / f"{self.id}.log"
         self.state = "running"
@@ -76,7 +86,7 @@ class Job:
             self.process = subprocess.Popen(
                 command,
                 cwd=folder,
-                env=ENV,
+                env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.STDOUT,
@@ -152,7 +162,7 @@ def start(sent) -> tuple[int, dict]:
     folder.mkdir(mode=0o755, exist_ok=True)
     os.chown(folder, SHELL.pw_uid, SHELL.pw_gid)
     shell = ["setpriv", "--reuid=shell", "--regid=shell", "--init-groups", "bash", "-lc", command]
-    job = Job(shell, folder, timeout)
+    job = Job(shell, folder, timeout, {**ENV, **AGENT_BROWSER, "AGENT_BROWSER_SESSION": bot})
     keep(job)
     return 201, job.view()
 
