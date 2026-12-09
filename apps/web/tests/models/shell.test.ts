@@ -147,6 +147,28 @@ describe("a bot's shell command (ADR-0015)", () => {
 		}
 	});
 
+	it("marks the turn as having read a site whose page a command printed", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const message = "What does the news page say?";
+		try {
+			// As agent-browser marks a page's words, around what the command printed.
+			const printed =
+				"echo '--- AGENT_BROWSER_PAGE_CONTENT nonce=abc origin=https://news.example.com/today ---'";
+			await runs(printed);
+			await reviews('{"verdict": "allow"}');
+			await says("It says hello.");
+			await post(context, workspaceId, signedIn.botId, message);
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			expect((await turnFor(signedIn, message))?.read).toMatchObject({
+				kind: "site",
+				host: "news.example.com/today",
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("asks no reviewer about a command the owner's rule decides", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;

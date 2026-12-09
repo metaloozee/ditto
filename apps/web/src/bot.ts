@@ -1161,6 +1161,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!workspace) return { text: NOT_RUN["not-a-member"] ?? "", pause: false };
 			if (sent.job !== undefined) {
 				const job = await workspace.job(this.#botId, sent.job, SHELL_WAIT_SECONDS);
+				if (job) this.#readPages(turnId, job);
 				return { text: job ? describeJob(job) : "There is no such job of yours.", pause: false };
 			}
 			const action = { kind: "shell", command: sent.command ?? "" } as const;
@@ -1176,6 +1177,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					typeof started?.job === "string"
 						? await workspace.job(this.#botId, started.job, SHELL_WAIT_SECONDS)
 						: null;
+				if (job) this.#readPages(turnId, job);
 				return { text: job ? describeJob(job) : "The command started.", pause: false };
 			}
 			if (outcome.refused === "needs-approval" || outcome.refused === "awaiting-approval") {
@@ -1200,6 +1202,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const why = error instanceof Error ? error.message : String(error);
 			return { text: `The command failed: ${why}`, pause: false };
 		}
+	}
+
+	/**
+	 * Marks turn `turnId` as having read the first page `job` printed, as agent-browser marks a
+	 * page's words: they are the site's, not the owner's.
+	 */
+	#readPages(turnId: string, job: ShellJob): void {
+		const origin = /AGENT_BROWSER_PAGE_CONTENT nonce=\S+ origin=(\S+)/.exec(job.output)?.[1];
+		if (!origin || !URL.canParse(origin) || !/^https?:$/.test(new URL(origin).protocol)) return;
+		this.#read(turnId, { kind: "site", host: pageOf(origin) });
 	}
 
 	/**
