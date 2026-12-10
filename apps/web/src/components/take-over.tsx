@@ -490,6 +490,9 @@ export function LiveScreen({
 	onHandBack,
 	onReclaim,
 	onInputLost,
+	filesLost,
+	restarting,
+	onRestart,
 }: {
 	workspaceId: string;
 	control: LiveControl;
@@ -497,7 +500,8 @@ export function LiveScreen({
 	/** The take-over this page holds, whose socket takes its input. */
 	generation: number | null;
 	onInputLost: () => void;
-} & Pick<ScreenActions, "onTakeOver" | "onCancel" | "onHandBack" | "onReclaim">) {
+} & Pick<ScreenActions, "onTakeOver" | "onCancel" | "onHandBack" | "onReclaim"> &
+	React.ComponentProps<typeof FilesNotBack> & { filesLost: boolean }) {
 	const [viewing, setViewing] = React.useState(false);
 	const running = control !== "off";
 	// Drawn through the take-over's socket until hand-back closes it, so the screen never blanks;
@@ -514,6 +518,7 @@ export function LiveScreen({
 	const blocking = blocked(screen);
 	return (
 		<>
+			{filesLost && <FilesNotBack restarting={restarting} onRestart={onRestart} />}
 			<Display
 				control={control}
 				label={running ? `${BOT}’s screen, live` : undefined}
@@ -633,11 +638,13 @@ function readHold(answer: unknown): Hold | null {
 /** The computer's status as the panel reads it, or null when the answer isn't one. */
 function readStatus(
 	answer: unknown,
-): { running: boolean; starting: boolean; screen: Hold | null } | null {
+): { running: boolean; starting: boolean; screen: Hold | null; filesLost: boolean } | null {
 	if (typeof answer !== "object" || answer === null || !("computer" in answer)) return null;
 	const screen = "screen" in answer ? readHold(answer.screen) : null;
 	const starting = "starting" in answer && answer.starting === true;
-	return { running: answer.computer === "running", starting, screen };
+	// The start didn't get the working files back, so this computer keeps nothing new (#90).
+	const filesLost = "filesRestore" in answer && answer.filesRestore === "failed";
+	return { running: answer.computer === "running", starting, screen, filesLost };
 }
 
 /**
@@ -650,6 +657,8 @@ function readStatus(
 export function useLiveScreen(workspaceId: string, initial: boolean, watching: boolean) {
 	const [running, setRunning] = React.useState(initial);
 	const [starting, setStarting] = React.useState(false);
+	const [filesLost, setFilesLost] = React.useState(false);
+	const [restarting, setRestarting] = React.useState(false);
 	const [hold, setHold] = React.useState<Hold | null>(null);
 	/** The take-over this page holds input for, until its socket drops. */
 	const [mine, setMine] = React.useState<number | null>(null);
@@ -676,6 +685,7 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 				if (!status || ended) return;
 				setRunning(status.running);
 				setStarting(status.starting);
+				setFilesLost(status.filesLost);
 				if (askedRef.current === null && asks.current === sent) setHold(status.screen);
 			} catch {
 				// Kept as it was; the next read tries again.
@@ -734,6 +744,27 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 
 	const cancel = () => setAsked((now) => (now === "take-over" ? "cancel" : now));
 
+	/** A fresh computer, whose start tries the working files' backup again. */
+	const restart = async () => {
+		setRestarting(true);
+		try {
+			for (const step of ["stop", "start"]) {
+				const response = await fetch(at(`/computer/${step}`), { method: "POST" });
+				if (!response.ok) throw new Error(step);
+			}
+		} catch {
+			toast({
+				id: "restart",
+				state: "error",
+				message: "Couldn’t restart the computer",
+				action: { label: "Try again", run: () => void restart() },
+			});
+		} finally {
+			setRestarting(false);
+			read();
+		}
+	};
+
 	const giveBack = async () => {
 		if (hold?.holder !== "owner") return;
 		asks.current++;
@@ -777,6 +808,9 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 		control,
 		held: hold?.input === "restarted" ? ("restarted" as const) : ("disconnected" as const),
 		generation: ours ? mine : null,
+		filesLost: running && filesLost,
+		restarting,
+		onRestart: () => void restart(),
 		onTakeOver: () => void takeOver(),
 		onCancel: cancel,
 		onHandBack: () => void giveBack(),
@@ -943,6 +977,35 @@ function Taken({
 		default:
 			return <Outcome tone="pending" title={blocked(screen) ?? ""} />;
 	}
+}
+
+/**
+ * Above the screen while its computer runs without the working files it should have restored
+ * (#90): what it means for the owner's work, and a restart that tries the backup again.
+ */
+export function FilesNotBack({
+	restarting,
+	onRestart,
+}: {
+	restarting: boolean;
+	onRestart: () => void;
+}) {
+	return (
+		<div role="status" className="flex min-h-7 items-center gap-2.5 px-1 pb-3">
+			<span
+				aria-hidden
+				className="grid size-6 shrink-0 place-items-center rounded-full bg-destructive/15 text-destructive"
+			>
+				<HugeiconsIcon icon={Alert02Icon} className="size-3.5" />
+			</span>
+			<p className="min-w-0 flex-1 font-medium text-pretty">
+				Your files didn’t come back, and new ones won’t be kept
+			</p>
+			<Button variant="outline" size="sm" loading={restarting} onClick={onRestart}>
+				Restart
+			</Button>
+		</div>
+	);
 }
 
 /** One line: a mark, what happened, and at most one action. */

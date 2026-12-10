@@ -6,6 +6,7 @@ import {
 	ComputerScreen,
 	type Control,
 	Deliverable,
+	FilesNotBack,
 	HOST,
 	ownerHas,
 	type RequestStatus,
@@ -24,7 +25,16 @@ import { toast } from "#/components/ui/toast.tsx";
 import { DOCKED, WorkspaceView } from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
 
-const STARTS = ["watching", "asking", "control", "held", "elsewhere", "lost", "published"] as const;
+const STARTS = [
+	"watching",
+	"asking",
+	"control",
+	"held",
+	"elsewhere",
+	"lost",
+	"published",
+	"files-lost",
+] as const;
 type Start = (typeof STARTS)[number];
 
 export const Route = createFileRoute("/design_/computer")({
@@ -61,6 +71,7 @@ function startAt(at: Start): Scene {
 	const asked = { ...WATCHING, page: "login" as const };
 	switch (at) {
 		case "watching":
+		case "files-lost":
 			return { screen: WATCHING, request: "none", published: false };
 		case "asking":
 			return { screen: { ...asked, control: "asking" }, request: "pending", published: false };
@@ -193,7 +204,12 @@ function ComputerDesigns() {
 				onSignOut={noop}
 				composer="ready"
 				computerStatus={<ScreenBadge screen={screen} />}
-				screen={<ComputerScreen screen={screen} {...actions} />}
+				screen={
+					<>
+						{search.at === "files-lost" && <FilesNotBackPreview />}
+						<ComputerScreen screen={screen} {...actions} />
+					</>
+				}
 				messages={
 					<MessageScrollerItem messageId="take-over">
 						<Conversation>
@@ -378,3 +394,17 @@ const PICKER_CSS = `
   .variant-picker { display: flex; top: auto; bottom: 12px; inset-inline-end: auto; inset-inline-start: 12px; width: 208px; max-height: calc(100dvh - 88px); }
 }
 `;
+
+/** The working files' restore failed (#90); Restart spins for a moment, as the real one waits. */
+function FilesNotBackPreview() {
+	const [restarting, setRestarting] = React.useState(false);
+	return (
+		<FilesNotBack
+			restarting={restarting}
+			onRestart={() => {
+				setRestarting(true);
+				window.setTimeout(() => setRestarting(false), 1500);
+			}}
+		/>
+	);
+}
