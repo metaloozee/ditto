@@ -245,22 +245,28 @@ def unpack(source, length: int) -> tuple[int, dict]:
 
 def copy_to_publish(bot: str, path: str) -> tuple[int, Path | str]:
     """Copies the regular file at `path`, from `bot`'s folder, as the shell user, so publishing
-    can read nothing a bot's command couldn't. A FIFO or device is no regular file."""
+    can read nothing a bot's command couldn't. A FIFO or device is no regular file, and a path
+    that leads out of the folder, by `..`, from / or through a link, names no file."""
     if not BOT.match(bot):
         return 400, "bot takes a bot's ID"
     if not 0 < len(path) <= MAX_PATH or "\0" in path:
         return 400, f"path takes up to {MAX_PATH} characters"
     folder = WORK / bot
-    if not folder.is_dir():
+    # The folder itself, not a link a command put in its place.
+    if not folder.is_dir() or os.path.realpath(folder) != str(folder):
         return 404, "no such file"
     PUBLISHING.mkdir(mode=0o700, exist_ok=True)
     copy = PUBLISHING / uuid.uuid4().hex
-    # One byte past the limit tells a file that is too large from one that just fits.
-    read = 'test -f "$1" && exec head --bytes="$2" -- "$1"'
+    # Resolved as the shell user, following every link. One byte past the limit tells a file that
+    # is too large from one that just fits.
+    read = (
+        'real=$(realpath -e -- "$1") && case "$real" in "$3"/*) ;; *) exit 1 ;; esac'
+        ' && test -f "$real" && exec head --bytes="$2" -- "$real"'
+    )
     try:
         with copy.open("wb") as out:
             run = subprocess.run(
-                [*AS_SHELL, "sh", "-c", read, "sh", path, str(MAX_PUBLISHED + 1)],
+                [*AS_SHELL, "sh", "-c", read, "sh", path, str(MAX_PUBLISHED + 1), str(folder)],
                 cwd=folder, env=ENV, stdout=out, stderr=subprocess.DEVNULL, timeout=120,
             )
     except subprocess.TimeoutExpired:

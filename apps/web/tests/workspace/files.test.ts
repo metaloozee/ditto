@@ -238,4 +238,37 @@ describe("a workspace's private files", () => {
 			await stop(context, workspaceId);
 		}
 	}, 300_000);
+
+	it("publishes nothing from outside the bot's own folder, by traversal, absolute path or symlink", async () => {
+		const { context, workspaceId, botId, accountId } = await botOwner();
+		await useIncluded(context);
+		try {
+			await start(context, workspaceId);
+			// Files the shell user can read, outside the bot's folder: another bot's, and /tmp's.
+			const command = [
+				"mkdir -p ../other-bot",
+				"printf 'other bot' > ../other-bot/secret.txt",
+				"printf 'tmp file' > /tmp/secret.txt",
+				"ln -s ../other-bot/secret.txt link.txt",
+			].join(" && ");
+			await replyToNextWorkersAiTurn({ calls: [{ name: "shell", arguments: { command } }] });
+			await replyToNextWorkersAiTurn({
+				deltas: ['{"verdict": "allow", "reason": "It writes files for the task."}'],
+			});
+			const outside = ["../other-bot/secret.txt", "/tmp/secret.txt", "link.txt"];
+			for (const path of outside) {
+				await replyToNextWorkersAiTurn({ calls: [{ name: "publish_file", arguments: { path } }] });
+			}
+			await replyToNextWorkersAiTurn({ deltas: ["None of them could be published."] });
+			await post(context, workspaceId, botId, "Publish those three files.");
+
+			const told = await lastToldModel(accountId);
+			for (const path of outside) {
+				expect(told).toContain(`There is no file you can read at ${path}.`);
+			}
+			expect(told).not.toMatch(PUBLISHED_LINK);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 300_000);
 });
