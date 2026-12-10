@@ -1,7 +1,7 @@
 /**
  * How the owner watches a bot's screen, takes it over, and hands it back, plus the sign-in request
- * and the published deliverable in the conversation (#84). /design/computer drives them through a
- * scripted scenario; `LiveScreen` is the real screen, watched live (#85).
+ * in the conversation (#84). /design/computer drives them through a scripted scenario;
+ * `LiveScreen` is the real screen, watched live (#85). Published files live in published-files.tsx.
  */
 import {
 	Alert02Icon,

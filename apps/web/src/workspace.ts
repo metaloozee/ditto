@@ -1672,7 +1672,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const publishedAt = new Date().toISOString();
 		try {
-			if (this.#uploadFails > 0) {
+			if (this.#uploadFails > 0 && this.env.TEST_HOOKS === "on") {
 				this.#uploadFails--;
 				throw new Error("The test stage failed the upload");
 			}
