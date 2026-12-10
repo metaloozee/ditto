@@ -12,6 +12,7 @@ import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const WORKER_URL = "http://localhost:1349";
 const RUN_KEY = "containers-run-key-SIMULATED-0123456789abcdefghij";
+const run = promisify(execFile);
 
 let stage: ChildProcess;
 let exited: Promise<number | null>;
@@ -108,4 +109,71 @@ it("runs every check through the gate and prints one redacted entry each", async
 	expect(stdout).toMatch(/\*\*Startup time:\*\* \d+ ms/);
 	expect(stdout).toMatch(/\*\*Observed memory:\*\* [\d.]+ MiB/);
 	expect(stdout).not.toContain(RUN_KEY);
+}, 600_000);
+
+/** The run-key gated trial route for the check workspace's `rest`. */
+function trial(rest: string, init: RequestInit = {}) {
+	const headers = new Headers(init.headers);
+	headers.set("x-trial-key", RUN_KEY);
+	return fetch(`${WORKER_URL}/w/ws-cloud-trial/${rest}`, { ...init, headers });
+}
+
+/** The local Docker container running the check workspace, found by the workspace it names. */
+async function checkContainer() {
+	const { stdout } = await run("docker", ["ps", "-q"]);
+	for (const id of stdout.split("\n").filter(Boolean)) {
+		const env = await run("docker", [
+			"inspect",
+			"--format",
+			"{{range .Config.Env}}{{println .}}{{end}}",
+			id,
+		]).catch(() => ({ stdout: "" }));
+		if (env.stdout.split("\n").includes("WORKSPACE_ID=ws-cloud-trial")) return id;
+	}
+	throw new Error("No container runs ws-cloud-trial");
+}
+
+/** Runs `script` in `container` as the user bots' shell commands run as. */
+async function asShell(container: string, script: string) {
+	const { stdout } = await run("docker", ["exec", "-u", "shell", container, "sh", "-c", script]);
+	return stdout;
+}
+
+it("packs the working files so a fresh disk gets them back byte for byte, and sends nothing unchanged", async () => {
+	const started = await trial("start", { method: "POST" });
+	expect(started.status, await started.text()).toBe(200);
+	const first = await checkContainer();
+	const files = "/work/bot-files/blob /work/bot-files/notes.txt /home/shell/.kept";
+	await asShell(
+		first,
+		"mkdir -p /work/bot-files && head -c 300000 /dev/urandom >/work/bot-files/blob" +
+			" && printf 'draft 6620\\n' >/work/bot-files/notes.txt && echo kept >/home/shell/.kept",
+	);
+	const written = await asShell(first, `sha256sum ${files}`);
+
+	const packed = await trial("home");
+	expect(packed.status).toBe(200);
+	expect(packed.headers.get("content-type")).toBe("application/gzip");
+	const fingerprint = packed.headers.get("x-fingerprint") ?? "";
+	expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+	const archive = Buffer.from(await packed.arrayBuffer());
+	expect(archive.length).toBeGreaterThan(300_000);
+	const unchanged = await trial(`home?since=${fingerprint}`);
+	expect(unchanged.status).toBe(304);
+	expect((await unchanged.arrayBuffer()).byteLength).toBe(0);
+
+	// A new instance has the image's disk: none of them.
+	expect((await trial("discard", { method: "POST" })).status).toBe(200);
+	expect((await trial("start", { method: "POST" })).status).toBe(200);
+	const second = await checkContainer();
+	expect(second).not.toBe(first);
+	await expect(asShell(second, "ls /work")).resolves.toBe("");
+
+	const restored = await trial("home", {
+		method: "PUT",
+		headers: { "content-type": "application/gzip" },
+		body: archive,
+	});
+	expect(restored.status, await restored.text()).toBe(200);
+	await expect(asShell(second, `sha256sum ${files}`)).resolves.toBe(written);
 }, 600_000);

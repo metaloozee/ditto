@@ -11,17 +11,24 @@ GET    /jobs/<id>   the job; `?wait=s` waits up to s seconds for it to end
 DELETE /jobs/<id>   stops the job and everything it started
 GET    /probe       the bypass probe run now as the browser and the shell user, as the
                     entrypoint ran it once the fence applied; null for one that couldn't run
+GET    /home        the working files, /work and the shell user's home, as a gzipped tar with
+                    their fingerprint in x-fingerprint (#90); `?since=f` answers 304 when it is
+                    still f, so an unchanged computer sends nothing
+PUT    /home        unpacks such a tar over the working files, as the shell user
 
 A job is `running`, then `exited` with its exit code, `timed-out` or `killed`. Either way nothing
 it started is left running. Its answer holds the start and end of its output when it is long.
 """
 
+import hashlib
 import json
 import os
+import shutil
 import pwd
 import re
 import signal
 import subprocess
+import tempfile
 import threading
 import urllib.parse
 import uuid
@@ -44,6 +51,13 @@ HEAD = TAIL = 15_000
 # Ended jobs kept for reading, oldest dropped first.
 KEEP = 50
 FILTER = "http://127.0.0.1:8092"
+# The working files a backup holds, relative to /. Packed and unpacked as the shell user, so a
+# backup can neither read nor write anything a bot's command couldn't.
+HOME_DIRS = ("work", "home/shell")
+# Archives wait here, root's alone, until they are sent.
+BACKUPS = Path("/var/tmp/home-backups")
+MAX_BACKUP = 4 * 1024**3
+AS_SHELL = ["setpriv", "--reuid=shell", "--regid=shell", "--init-groups"]
 CA = "/ca-public/ca.pem"
 ENV = {
     "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -148,6 +162,81 @@ class Job:
         }
 
 
+def fingerprint() -> str:
+    """Changes whenever a working file's name, kind, size, mode, mtime or link target does."""
+    digest = hashlib.sha256()
+    for top in HOME_DIRS:
+        for folder, dirs, files in os.walk(Path("/") / top):
+            dirs.sort()
+            for name in [".", *sorted(dirs), *sorted(files)]:
+                path = os.path.join(folder, name)
+                try:
+                    st = os.lstat(path)
+                    link = os.readlink(path) if os.path.islink(path) else ""
+                except OSError:
+                    continue
+                entry = (os.path.normpath(path), st.st_mode, st.st_size, st.st_mtime_ns, link)
+                digest.update(json.dumps(entry).encode() + b"\n")
+    return digest.hexdigest()
+
+
+def pack() -> tuple[int, Path | str]:
+    """Packs the working files into a new archive. A file that changes while it is read is packed
+    as tar finds it; the next backup, whose fingerprint differs, carries the rest."""
+    BACKUPS.mkdir(mode=0o700, exist_ok=True)
+    archive = BACKUPS / f"{uuid.uuid4().hex}.tar.gz"
+    try:
+        with archive.open("wb") as out:
+            run = subprocess.run(
+                [*AS_SHELL, "tar", "--create", "--gzip", "--file", "-", "--directory", "/",
+                 "--warning=no-file-changed", "--warning=no-file-removed",
+                 # A file the shell user can't read is left out, not every file with it.
+                 "--ignore-failed-read", *HOME_DIRS],
+                stdout=out, stderr=subprocess.PIPE, timeout=600,
+            )
+    except subprocess.TimeoutExpired:
+        archive.unlink(missing_ok=True)
+        return 504, "packing the working files took over 10 minutes"
+    # tar exits 1 when a file changed as it was read, which still leaves a whole archive.
+    if run.returncode not in (0, 1):
+        archive.unlink(missing_ok=True)
+        return 500, run.stderr.decode(errors="replace")[-2000:]
+    if archive.stat().st_size > MAX_BACKUP:
+        archive.unlink(missing_ok=True)
+        return 413, f"the working files pack to more than {MAX_BACKUP} bytes"
+    return 200, archive
+
+
+def unpack(source, length: int) -> tuple[int, dict]:
+    """Unpacks `length` bytes of a gzipped tar from `source` over the working files."""
+    if not 0 < length <= MAX_BACKUP:
+        return 400, {"error": f"send a backup of 1 to {MAX_BACKUP} bytes with its length"}
+    # tar's complaints go to a file, so a long one can't stall it while it is still being fed.
+    with tempfile.TemporaryFile() as complaints:
+        run = subprocess.Popen(
+            [*AS_SHELL, "tar", "--extract", "--gzip", "--file", "-", "--directory", "/",
+             "--no-same-owner", *HOME_DIRS],
+            stdin=subprocess.PIPE, stderr=complaints,
+        )
+        left = length
+        try:
+            while left > 0:
+                chunk = source.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                run.stdin.write(chunk)
+                left -= len(chunk)
+            run.stdin.close()
+        except BrokenPipeError:
+            pass
+        code = run.wait()
+        complaints.seek(0)
+        error = complaints.read().decode(errors="replace")[-2000:]
+    if code != 0 or left > 0:
+        return 422, {"error": error or "the backup ended early"}
+    return 200, {"fingerprint": fingerprint()}
+
+
 jobs: "OrderedDict[str, Job]" = OrderedDict()
 lock = threading.Lock()
 
@@ -190,6 +279,11 @@ def find(path: str) -> Job | None:
 
 
 class Runner(BaseHTTPRequestHandler):
+    def do_PUT(self) -> None:
+        if self.path != "/home":
+            return self.send(404, {"error": "not found"})
+        self.send(*unpack(self.rfile, int(self.headers.get("content-length") or 0)))
+
     def do_POST(self) -> None:
         if self.path != "/jobs":
             return self.send(404, {"error": "not found"})
@@ -204,6 +298,8 @@ class Runner(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/probe":
             return self.send(200, {user: probe_as(user) for user in ("browser", "shell")})
+        if url.path == "/home":
+            return self.send_home(urllib.parse.parse_qs(url.query).get("since", [""])[0])
         job = find(url.path)
         if job is None:
             return self.send(404, {"error": "no such job"})
@@ -222,6 +318,28 @@ class Runner(BaseHTTPRequestHandler):
         job.stop("killed")
         job.ended.wait(5)
         self.send(200, job.view())
+
+    def send_home(self, since: str) -> None:
+        # Taken before packing, so a change made meanwhile makes the next one differ.
+        found = fingerprint()
+        if since == found:
+            self.send_response(304)
+            self.send_header("x-fingerprint", found)
+            self.end_headers()
+            return
+        status, archive = pack()
+        if not isinstance(archive, Path):
+            return self.send(status, {"error": archive})
+        try:
+            self.send_response(200)
+            self.send_header("content-type", "application/gzip")
+            self.send_header("content-length", str(archive.stat().st_size))
+            self.send_header("x-fingerprint", found)
+            self.end_headers()
+            with archive.open("rb") as packed:
+                shutil.copyfileobj(packed, self.wfile, 1 << 20)
+        finally:
+            archive.unlink(missing_ok=True)
 
     def send(self, status: int, body: dict) -> None:
         data = json.dumps(body).encode()

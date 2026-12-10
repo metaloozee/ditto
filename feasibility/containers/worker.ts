@@ -14,6 +14,9 @@
 //   GET    /auth/sign-in, /auth/callback  the owner's GitHub sign-in (owner-sign-in.ts)
 //   *      /w/<workspace>/devtools/...   Chrome DevTools for the bot (port 9223), refused in take-over
 //   GET    /w/<workspace>/control/...    filter decisions, fence, memory, samples (port 8081)
+//   GET    /w/<workspace>/home           the working files as the app backs them up (#90): a tar,
+//                                        or 304 with `?since=<fingerprint>` when unchanged
+//   PUT    /w/<workspace>/home           unpacks such a tar over the working files (port 8085)
 import { Container } from "@cloudflare/containers";
 
 import { requireRunKey } from "../run-key.ts";
@@ -32,7 +35,7 @@ export { ContainerProxy } from "@cloudflare/containers";
 
 /** Workspaces with a destination list baked into the image. */
 const WORKSPACES = new Set(["ws-cloud-trial", "ws-takeover"]);
-const PORTS = { view: 6080, devtools: 9223, control: 8081, gate: 8082 } as const;
+const PORTS = { view: 6080, devtools: 9223, control: 8081, gate: 8082, home: 8085 } as const;
 const READY_TIMEOUT_MS = 180_000;
 
 type Hold = "takeover" | "task";
@@ -121,6 +124,9 @@ export class Workspace extends Container<WorkspaceEnv> {
 					return new Response("The owner holds the screen until hand-back", { status: 423 });
 				}
 				if (this.starting) return new Response("Restoring cookies", { status: 409 });
+			}
+			if (action === "home" && rest.length === 0) {
+				return await this.forward(request, PORTS.home, "/home");
 			}
 			if (action !== "devtools" && action !== "control" && action !== "view") {
 				return new Response("Not found", { status: 404 });
