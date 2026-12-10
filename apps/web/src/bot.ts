@@ -1148,7 +1148,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 */
 	async #annotate(
 		turnId: string,
-		note: (turn: Turn) => Pick<Turn, "shares" | "followed">,
+		note: (turn: Turn) => Pick<Turn, "shares" | "followed" | "publications">,
 	): Promise<boolean> {
 		const turn =
 			this.#turn?.id === turnId ? this.#turn : await this.ctx.storage.get<Turn>(`turn:${turnId}`);
@@ -1332,6 +1332,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				return [NOT_PUBLISHED[outcome.refused], outcome.detail].filter(Boolean).join(" ");
 			}
 			const { name, bytes, link } = outcome.published;
+			// The turn keeps the file, so its chip shows under the reply, after a reload too.
+			await this.#annotate(turnId, (turn) => ({
+				publications: [...(turn.publications ?? []), { name, bytes, link }],
+			}));
 			return `Published ${name} (${bytes} bytes). The owner can open it at ${link}, even once the computer stops.`;
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);

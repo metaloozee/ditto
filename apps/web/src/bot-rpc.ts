@@ -20,6 +20,13 @@ export interface TurnApproval {
 	at: number;
 }
 
+/** A file a turn published: its name, its size in bytes, and the owner's link to it. */
+export interface TurnPublication {
+	name: string;
+	bytes: number;
+	link: string;
+}
+
 /**
  * A site request a turn raised: the host the filter blocked, the page the bot was loading, which
  * an answer loads again, and where in the reply the request was made.
@@ -47,6 +54,8 @@ export interface Turn {
 	waitsForApproval?: string;
 	/** The approval requests it raised, in order. The Workspace keeps each one's state. */
 	approvals?: TurnApproval[];
+	/** The files it published (#91), in order: only those whose upload succeeded. */
+	publications?: TurnPublication[];
 	/**
 	 * Where in the reply it last asked the owner to sign in again (#89). The Workspace keeps the
 	 * request's state, one per task.
