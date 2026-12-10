@@ -8,7 +8,7 @@ import { buttonVariants } from "#/components/ui/button.tsx";
 const UNITS = ["B", "KB", "MB", "GB"] as const;
 
 /** `bytes` as people read a file's size: "35 B", "12 KB", "4.2 MB". */
-export function fileSize(bytes: number): string {
+function fileSize(bytes: number): string {
 	let size = bytes;
 	let unit = 0;
 	while (size >= 1024 && unit < UNITS.length - 1) {
@@ -28,18 +28,19 @@ export function PublishedFiles({ files }: { files: TurnPublication[] }) {
 	return (
 		<ul aria-label="Published files" className="flex max-w-[80%] flex-wrap gap-1.5 self-start">
 			{files.map((file) => (
-				<li
-					key={file.link}
-					className="flex h-7 max-w-full min-w-0 items-center rounded-full border border-(--edge) bg-card text-[0.8rem] font-medium transition-[border-color] duration-200 ease-out has-[a:hover]:border-(--edge-hover)"
-				>
+				// The download icon sits over the pill's end, since one link can't hold another.
+				<li key={file.link} className="relative flex max-w-full min-w-0">
 					<a
 						href={file.link}
 						target="_blank"
 						rel="noopener"
 						title={file.name}
-						className="flex h-full min-w-0 items-center gap-1.5 rounded-s-full ps-2.5 pe-1 outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50"
+						className={cn(
+							buttonVariants({ variant: "outline", size: "sm" }),
+							"max-w-full min-w-0 gap-1.5 rounded-full ps-2.5 pe-8 text-caption font-medium",
+						)}
 					>
-						<HugeiconsIcon icon={File02Icon} className="size-3.5 shrink-0 text-muted-foreground" />
+						<HugeiconsIcon icon={File02Icon} className="size-3.5 text-muted-foreground" />
 						<span className="truncate">{file.name}</span>
 						<span className="shrink-0 text-muted-foreground tabular-nums">
 							{` · ${fileSize(file.bytes)}`}
@@ -51,7 +52,7 @@ export function PublishedFiles({ files }: { files: TurnPublication[] }) {
 						aria-label={`Download ${file.name}`}
 						className={cn(
 							buttonVariants({ variant: "ghost", size: "icon-xs" }),
-							"me-0.5 rounded-full text-muted-foreground",
+							"absolute end-0.5 top-0.5 rounded-full text-muted-foreground",
 						)}
 					>
 						<HugeiconsIcon icon={Download04Icon} />
