@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
-import { nextRestartTry } from "./held-restart.ts";
+import { reclaimRestarts, type RestartFailures, restartFailed } from "./held-restart.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { exactOrigin, seal, type SealedLogin, unseal } from "./lib/saved-logins.ts";
@@ -261,12 +261,6 @@ const BOTS_HOLD: ScreenHold = { generation: 0, holder: "bot", ready: true };
 interface ScreenInput {
 	generation: number;
 	restarted?: true;
-}
-
-/** The failed tries in a row at restarting a taken-over computer, and when the first was. */
-interface RestartFailures {
-	count: number;
-	since: number;
 }
 
 /** A bot turn whose screen action the owner's take-over refused, waiting for the hand-back. */
@@ -1925,8 +1919,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#takeOver(): Promise<ScreenHold | null> {
 		const taken = this.#holding.then(async (): Promise<ScreenHold | null> => {
 			await this.#starting?.catch(() => {});
-			// A reclaim doesn't wait for the next try at a failed restart.
-			if (await this.#restartPending()) await this.#restartIfTakenOver();
+			// A reclaim doesn't wait for the next try at a failed restart, nor stay stopped once
+			// tries gave up: it tries again at once.
+			if (this.#restartFailed()) await this.#restartIfTakenOver();
 			if (!this.#instance.running) return null;
 			const held = this.#hold();
 			const hold: ScreenHold =
@@ -2072,17 +2067,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			await this.#start(workspaceId);
 		} catch (error) {
 			// Tried again, less and less often, until it starts or the owner stops it; once handed
-			// back, a try does nothing. Failing for long enough, it stays stopped as after a stop.
+			// back, a try does nothing. Failing for long enough, it stays stopped until the owner
+			// reclaims it, which tries again from scratch.
 			if (stops === this.#stops) {
 				const { kv } = this.ctx.storage;
 				const failed = kv.get<RestartFailures>("restartFailures");
-				const failures = { count: (failed?.count ?? 0) + 1, since: failed?.since ?? Date.now() };
-				const wait = nextRestartTry(failures.count, (Date.now() - failures.since) / 1000);
-				if (wait === null) kv.delete("restartFailures");
-				else {
-					kv.put("restartFailures", failures);
-					await this.schedule(wait, "restartTakenOver");
-				}
+				const { failures, wait } = restartFailed(failed, Date.now());
+				kv.put("restartFailures", failures);
+				if (wait !== null) await this.schedule(wait, "restartTakenOver");
 			}
 			throw error;
 		}
@@ -2092,6 +2084,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #restartPending(): Promise<boolean> {
 		if (this.#hold().holder !== "owner" || this.#instance.running) return false;
 		return (await this.listSchedules("restartTakenOver")).length > 0;
+	}
+
+	/** Whether a taken-over computer stopped after its restart failed, however long ago. */
+	#restartFailed(): boolean {
+		if (this.#hold().holder !== "owner" || this.#instance.running) return false;
+		return reclaimRestarts(this.ctx.storage.kv.get<RestartFailures>("restartFailures"));
 	}
 
 	/** The next try at starting a taken-over computer again. Public so its schedule can fire. */
