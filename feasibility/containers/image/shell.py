@@ -15,6 +15,8 @@ GET    /home        the working files, /work and the shell user's home, as a gzi
                     their fingerprint in x-fingerprint (#90); `?since=f` answers 304 when it is
                     still f, so an unchanged computer sends nothing
 PUT    /home        unpacks such a tar over the working files, as the shell user
+GET    /files/<bot> the regular file at `?path=p`, relative to that bot's folder, as the shell user
+                    reads it (#91); 404 when there is none it can read, 413 past 100 MiB
 
 A job is `running`, then `exited` with its exit code, `timed-out` or `killed`. Either way nothing
 it started is left running. Its answer holds the start and end of its output when it is long.
@@ -57,6 +59,10 @@ HOME_DIRS = ("work", "home/shell")
 # Archives wait here, root's alone, until they are sent.
 BACKUPS = Path("/var/tmp/home-backups")
 MAX_BACKUP = 4 * 1024**3
+# A file to publish is copied here, root's alone, until it is sent.
+PUBLISHING = Path("/var/tmp/publishing")
+MAX_PUBLISHED = 100 * 1024**2
+MAX_PATH = 1_000
 AS_SHELL = ["setpriv", "--reuid=shell", "--regid=shell", "--init-groups"]
 CA = "/ca-public/ca.pem"
 ENV = {
@@ -237,6 +243,38 @@ def unpack(source, length: int) -> tuple[int, dict]:
     return 200, {"fingerprint": fingerprint()}
 
 
+def copy_to_publish(bot: str, path: str) -> tuple[int, Path | str]:
+    """Copies the regular file at `path`, from `bot`'s folder, as the shell user, so publishing
+    can read nothing a bot's command couldn't. A FIFO or device is no regular file."""
+    if not BOT.match(bot):
+        return 400, "bot takes a bot's ID"
+    if not 0 < len(path) <= MAX_PATH or "\0" in path:
+        return 400, f"path takes up to {MAX_PATH} characters"
+    folder = WORK / bot
+    if not folder.is_dir():
+        return 404, "no such file"
+    PUBLISHING.mkdir(mode=0o700, exist_ok=True)
+    copy = PUBLISHING / uuid.uuid4().hex
+    # One byte past the limit tells a file that is too large from one that just fits.
+    read = 'test -f "$1" && exec head --bytes="$2" -- "$1"'
+    try:
+        with copy.open("wb") as out:
+            run = subprocess.run(
+                [*AS_SHELL, "sh", "-c", read, "sh", path, str(MAX_PUBLISHED + 1)],
+                cwd=folder, env=ENV, stdout=out, stderr=subprocess.DEVNULL, timeout=120,
+            )
+    except subprocess.TimeoutExpired:
+        copy.unlink(missing_ok=True)
+        return 504, "reading the file took over 2 minutes"
+    if run.returncode != 0:
+        copy.unlink(missing_ok=True)
+        return 404, "no such file"
+    if copy.stat().st_size > MAX_PUBLISHED:
+        copy.unlink(missing_ok=True)
+        return 413, f"the file is larger than {MAX_PUBLISHED} bytes"
+    return 200, copy
+
+
 jobs: "OrderedDict[str, Job]" = OrderedDict()
 lock = threading.Lock()
 
@@ -300,6 +338,9 @@ class Runner(BaseHTTPRequestHandler):
             return self.send(200, {user: probe_as(user) for user in ("browser", "shell")})
         if url.path == "/home":
             return self.send_home(urllib.parse.parse_qs(url.query).get("since", [""])[0])
+        if url.path.startswith("/files/"):
+            path = urllib.parse.parse_qs(url.query).get("path", [""])[0]
+            return self.send_file(url.path[len("/files/"):], path)
         job = find(url.path)
         if job is None:
             return self.send(404, {"error": "no such job"})
@@ -340,6 +381,20 @@ class Runner(BaseHTTPRequestHandler):
                 shutil.copyfileobj(packed, self.wfile, 1 << 20)
         finally:
             archive.unlink(missing_ok=True)
+
+    def send_file(self, bot: str, path: str) -> None:
+        status, copy = copy_to_publish(bot, path)
+        if not isinstance(copy, Path):
+            return self.send(status, {"error": copy})
+        try:
+            self.send_response(200)
+            self.send_header("content-type", "application/octet-stream")
+            self.send_header("content-length", str(copy.stat().st_size))
+            self.end_headers()
+            with copy.open("rb") as read:
+                shutil.copyfileobj(read, self.wfile, 1 << 20)
+        finally:
+            copy.unlink(missing_ok=True)
 
     def send(self, status: int, body: dict) -> None:
         data = json.dumps(body).encode()
