@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { RESTART_RETRY_SECONDS } from "../../src/workspace-rpc.ts";
+import { RESTART_RETRY_SECONDS } from "../../src/held-restart.ts";
 import {
 	COMPUTER_LIFETIME_SECONDS,
 	COOKIE_ENCRYPTION_KEY,

@@ -2,7 +2,7 @@
 // an hour of failures it stays stopped, as after the owner's stop (#94).
 import { describe, expect, it } from "vite-plus/test";
 
-import { nextRestartTry } from "../src/workspace-rpc.ts";
+import { nextRestartTry } from "../src/held-restart.ts";
 
 describe("the next try at a failed held restart", () => {
 	it("doubles from 15 s with each failure, up to 5 min between tries", () => {

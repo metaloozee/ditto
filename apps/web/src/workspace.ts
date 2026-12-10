@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
+import { nextRestartTry } from "./held-restart.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { exactOrigin, seal, type SealedLogin, unseal } from "./lib/saved-logins.ts";
@@ -22,7 +23,6 @@ import {
 	type ActedOnScreen,
 	SCREEN_KEYS,
 	SCREEN_LIMITS,
-	nextRestartTry,
 	SCREEN_SIZE,
 	type ScreenAction,
 	type ScreenHold,
@@ -49,7 +49,7 @@ import type {
 	PrivateSessions,
 	PrivateSessionsRefusal,
 	PrivateSessionsRefused,
-	Published,
+	PublishOutcome,
 	ReadSiteList,
 	ShellJob,
 	SignInAsked,
@@ -1641,7 +1641,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { ...read, reached, blocked };
 	}
 
-	async publish(bot: string, task: string, path: unknown): Promise<Published> {
+	async publish(bot: string, task: string, path: unknown): Promise<PublishOutcome> {
 		if (typeof path !== "string" || path.length === 0 || path.length > MAX_PUBLISHED_PATH) {
 			return { refused: "not-a-file", detail: "Send the file's path on the computer." };
 		}

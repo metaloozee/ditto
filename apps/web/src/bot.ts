@@ -61,7 +61,7 @@ import type {
 	GatedAction,
 	GatedOutcome,
 	OpenedPage,
-	Published,
+	PublishOutcome,
 	ReadSiteList,
 	ShellJob,
 	SignInAsked,
@@ -233,7 +233,7 @@ const NOT_SIGNED_IN: Record<Extract<SignInAsked, { refused: unknown }>["refused"
 		"The shared computer can't hold private sign-ins right now, so the owner wasn't asked to sign in.",
 };
 
-const NOT_PUBLISHED: Record<Extract<Published, { refused: unknown }>["refused"], string> = {
+const NOT_PUBLISHED: Record<Extract<PublishOutcome, { refused: unknown }>["refused"], string> = {
 	stopped: "The shared computer is stopped, so the file was not published. The owner can start it.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
 	"not-a-file": "The file was not published.",

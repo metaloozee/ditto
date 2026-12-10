@@ -1,7 +1,7 @@
 // The Workspace object's RPC surface, kept free of Worker imports so the browser-side
 // program can type its binding without loading the class.
 
-import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, MovedFact, TurnPublication } from "./bot-rpc.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
 export interface ChiefOfStaff {
@@ -293,26 +293,6 @@ export type ScreenKey = (typeof SCREEN_KEYS)[number];
 /** The screen's size in pixels, which a click's point must fall within. */
 export const SCREEN_SIZE = { width: 1280, height: 800 };
 
-/** How long a taken-over computer whose restart failed first waits before it is tried again. */
-export const RESTART_RETRY_SECONDS = 15;
-
-/** The longest a taken-over computer whose restarts keep failing waits between tries. */
-const RESTART_RETRY_MAX_SECONDS = 5 * 60;
-
-/** How long restarts of a taken-over computer may keep failing before it stays stopped. */
-const RESTART_GIVE_UP_SECONDS = 30 * 60;
-
-/**
- * Seconds until the next try at restarting a taken-over computer after `failures` tries in a row
- * failed, the first `failingFor` seconds ago: doubling from 15 s up to 5 min, or null once they
- * have failed for 30 min, when the computer stays stopped as after the owner's stop.
- */
-export function nextRestartTry(failures: number, failingFor: number): number | null {
-	if (failingFor >= RESTART_GIVE_UP_SECONDS) return null;
-	const doubled = RESTART_RETRY_SECONDS * 2 ** Math.max(0, failures - 1);
-	return Math.min(doubled, RESTART_RETRY_MAX_SECONDS);
-}
-
 /** The most characters one `type` sends, and the most steps one `scroll` takes. */
 export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
 
@@ -460,12 +440,15 @@ export type SignInAsked =
 	| { refused: "not-a-member" | "not-an-origin" | "stopped" }
 	| ({ refused: "private-sessions-unavailable" } & Omit<PrivateSessionsRefused, "available">);
 
+/** A file a bot published from the shared computer (#91), as its turn keeps it, and when. */
+export type Published = TurnPublication & { publishedAt: string };
+
 /**
  * How a bot's publication of a file from the shared computer went (#91). Only an upload R2
  * confirmed answers `published`, with the owner's link, which works while the computer is stopped.
  */
-export type Published =
-	| { published: { name: string; bytes: number; link: string; publishedAt: string } }
+export type PublishOutcome =
+	| { published: Published }
 	| {
 			/** `upload-failed` leaves no link: the bot may publish the file again. */
 			refused:
@@ -535,7 +518,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * Publishes the file at `path` in member `bot`'s folder on the running shared computer, for its
 	 * turn `task`, to the workspace's private files in R2 (#91). Never starts the computer.
 	 */
-	publish(bot: string, task: string, path: unknown): Promise<Published>;
+	publish(bot: string, task: string, path: unknown): Promise<PublishOutcome>;
 	/** Whether the owner holds the screen, so no bot may observe it, screenshots included. */
 	screenHeld(): boolean;
 	/**
