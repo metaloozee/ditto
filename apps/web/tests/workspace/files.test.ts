@@ -1,11 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { SESSION_EXPIRES_IN } from "../auth/setup.ts";
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
-import { botConversation, owner as botOwner, post } from "../models/owner.ts";
+import { botConversation, owner as botOwner, messages, post } from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
 	useIncluded,
@@ -79,6 +79,10 @@ async function lastToldModel(accountId: string) {
 	const said = (await workersAiConversations(accountId)).at(-1) ?? [];
 	return said.map((each) => `${each.role}: ${each.text}`).join("\n");
 }
+
+/** The chips of the files the bot published, as the conversation shows them. */
+const publishedFiles = (page: Page) =>
+	messages(page).getByRole("list", { name: "Published files" });
 
 const PUBLISHED_LINK = /\/api\/workspaces\/[a-z0-9-]+\/files\/published\/[^\s"'),]+/;
 
@@ -189,6 +193,13 @@ describe("a workspace's private files", () => {
 			expect(failed).not.toMatch(PUBLISHED_LINK);
 			const { log } = await botConversation(context, workspaceId, botId);
 			expect(log.map(({ text }) => text).join("\n")).not.toMatch(PUBLISHED_LINK);
+			// Nor a chip: the reloaded conversation shows the failed turn's reply and no file under it.
+			const { page } = alice;
+			await page.reload();
+			await expect
+				.poll(() => messages(page).textContent(), { timeout: 15_000 })
+				.toContain("there is no link yet");
+			expect(await publishedFiles(page).count()).toBe(0);
 
 			// Publishing reads only what the bot's own commands could: root's files stay out.
 			for (const path of ["/etc/shadow", "report.csv"]) {
@@ -201,6 +212,15 @@ describe("a workspace's private files", () => {
 			expect(retried).not.toMatch(/root:/);
 			const link = PUBLISHED_LINK.exec(retried)?.[0] ?? "";
 			expect(link).toContain(`/api/workspaces/${workspaceId}/files/published/`);
+
+			// Its turn keeps the file: after a reload one chip opens the link, and its icon downloads it.
+			await page.reload();
+			await expect.poll(() => publishedFiles(page).count(), { timeout: 15_000 }).toBe(1);
+			const chip = publishedFiles(page).getByRole("link", { name: /^report\.csv/ });
+			await expect.poll(() => chip.getAttribute("href")).toBe(link);
+			expect(await chip.textContent()).toContain("report.csv · 35 B");
+			const download = publishedFiles(page).getByRole("link", { name: "Download report.csv" });
+			expect(await download.getAttribute("href")).toBe(link);
 
 			// The link outlives the computer: its bytes are in R2, not on the disk.
 			await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
