@@ -460,6 +460,24 @@ export type SignInAsked =
 	| { refused: "not-a-member" | "not-an-origin" | "stopped" }
 	| ({ refused: "private-sessions-unavailable" } & Omit<PrivateSessionsRefused, "available">);
 
+/**
+ * How a bot's publication of a file from the shared computer went (#91). Only an upload R2
+ * confirmed answers `published`, with the owner's link, which works while the computer is stopped.
+ */
+export type Published =
+	| { published: { name: string; bytes: number; link: string; publishedAt: string } }
+	| {
+			/** `upload-failed` leaves no link: the bot may publish the file again. */
+			refused:
+				| "not-a-member"
+				| "stopped"
+				| "not-a-file"
+				| "too-large"
+				| "computer-refused"
+				| "upload-failed";
+			detail?: string;
+	  };
+
 export interface Member {
 	id: string;
 	name: string;
@@ -513,6 +531,11 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * `bot` didn't start it or the computer no longer keeps it.
 	 */
 	job(bot: string, job: string, wait?: number): Promise<ShellJob | null>;
+	/**
+	 * Publishes the file at `path` in member `bot`'s folder on the running shared computer, for its
+	 * turn `task`, to the workspace's private files in R2 (#91). Never starts the computer.
+	 */
+	publish(bot: string, task: string, path: unknown): Promise<Published>;
 	/** Whether the owner holds the screen, so no bot may observe it, screenshots included. */
 	screenHeld(): boolean;
 	/**

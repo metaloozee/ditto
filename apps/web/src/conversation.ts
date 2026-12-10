@@ -129,6 +129,31 @@ export interface Computer {
 	 * says how it went, for the model. `pause` when the turn waits for their hand-back.
 	 */
 	askToSignIn(turnId: string, origin: string): Promise<{ text: string; pause: boolean }>;
+	/**
+	 * Publishes the file at `path` on the shared computer for turn `turnId`, and says how it went,
+	 * for the model: the owner's link only once the upload succeeded.
+	 */
+	publish(turnId: string, path: string): Promise<string>;
+}
+
+const publishParameters = obj({ path: str({ maxLength: 1_000 }) });
+
+/** Hands a finished file to the owner, where it stays when the computer stops (#91). */
+function publishTool(computer: Computer, turnId: () => string | null) {
+	const tool: ToolRegistration<typeof publishParameters> = {
+		name: "publish_file",
+		description:
+			"Publishes one finished file from the shared computer to the owner: path is relative to your own working folder, where your shell commands run, or absolute. It answers with a link that keeps working after the computer stops; give the owner that link in your reply. Only a file it answers was published has a link: when publishing fails, say so, and try again if the owner wants it.",
+		parameters: publishParameters,
+		// Publishing again makes a second copy with its own link, which changes nothing else.
+		replay: "safe",
+		execute: async ({ path }) => {
+			const id = turnId();
+			if (!id) return { output: [{ type: "text", text: "No turn is running." }] };
+			return { output: [{ type: "text", text: await computer.publish(id, path) }] };
+		},
+	};
+	return tool;
 }
 
 const signInParameters = obj({ origin: str({ maxLength: 300 }) });
@@ -633,9 +658,10 @@ export class Conversation {
 		const shell = shellTool(computer, () => this.#turnId);
 		const fillLogin = fillLoginTool(computer, () => this.#turnId);
 		const signIn = signInTool(computer, () => this.#turnId);
+		const publish = publishTool(computer, () => this.#turnId);
 		this.#tools = {
 			name: "ditto.tools",
-			tools: [currentTime, openPage, useScreen, shell, fillLogin, signIn, ...tools],
+			tools: [currentTime, openPage, useScreen, shell, fillLogin, signIn, publish, ...tools],
 		};
 		this.#registry.install({
 			name: "ditto",

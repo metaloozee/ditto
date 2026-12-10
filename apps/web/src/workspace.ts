@@ -49,6 +49,7 @@ import type {
 	PrivateSessions,
 	PrivateSessionsRefusal,
 	PrivateSessionsRefused,
+	Published,
 	ReadSiteList,
 	ShellJob,
 	SignInAsked,
@@ -93,6 +94,22 @@ const CHECKPOINT_SECONDS = 60;
 const FILES_BACKUP = "backup.tar.gz";
 /** A restore that fails is tried once more before the status reports it. */
 const RESTORE_ATTEMPTS = 2;
+/** As the command runner takes it. */
+const MAX_PUBLISHED_PATH = 1_000;
+/** What a published file is served as, by its extension; anything else downloads as bytes. */
+const PUBLISHED_TYPES: Record<string, string> = {
+	csv: "text/csv",
+	html: "text/html",
+	json: "application/json",
+	md: "text/markdown",
+	pdf: "application/pdf",
+	png: "image/png",
+	jpg: "image/jpeg",
+	jpeg: "image/jpeg",
+	txt: "text/plain",
+};
+const contentTypeOf = (name: string) =>
+	PUBLISHED_TYPES[name.split(".").at(-1)?.toLowerCase() ?? ""] ?? "application/octet-stream";
 const MAX_HOSTS = 200;
 const ISOLATION_ATTEMPTS = 3;
 const ISOLATION_RETRY_MS = 1_000;
@@ -973,6 +990,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#synthetic: SyntheticInstance | undefined;
 	/** Test stage only: how many more times telling a bot about its site request fails. */
 	#tellFails = 0;
+	/** Test stage only: how many more uploads of a published file fail. */
+	#uploadFails = 0;
 	/** The start in flight, so a racing start waits for it instead of starting again. */
 	#starting: Promise<void> | undefined;
 	/** Requests answered since the object woke, so tests can see that refusals never arrive. */
@@ -1622,6 +1641,56 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { ...read, reached, blocked };
 	}
 
+	async publish(bot: string, task: string, path: unknown): Promise<Published> {
+		if (typeof path !== "string" || path.length === 0 || path.length > MAX_PUBLISHED_PATH) {
+			return { refused: "not-a-file", detail: "Send the file's path on the computer." };
+		}
+		if (!(await this.members()).some((member) => member.id === bot)) {
+			return { refused: "not-a-member" };
+		}
+		// A start in flight restores the working files first.
+		await this.#starting?.catch(() => {});
+		if (!this.#instance.running) return { refused: "stopped" };
+		const workspaceId = await this.#workspaceId();
+		const name = path.split("/").at(-1) ?? "";
+		// Each publication has a key of its own, so publishing again never changes a link given out.
+		const id = crypto.randomUUID();
+		const key = fileKey(workspaceId, "published", `${id}/${name}`);
+		if (key === null) {
+			return { refused: "not-a-file", detail: `${path} names no file that can be published.` };
+		}
+		const read = await this.#instance.shell(
+			`/files/${encodeURIComponent(bot)}?path=${encodeURIComponent(path)}`,
+		);
+		const bytes = Number(read.headers.get("content-length"));
+		if (read.status !== 200 || !read.body || !Number.isSafeInteger(bytes)) {
+			const why = await read.text().catch(() => "");
+			if (read.status === 404) {
+				return { refused: "not-a-file", detail: `There is no file you can read at ${path}.` };
+			}
+			return { refused: read.status === 413 ? "too-large" : "computer-refused", detail: why };
+		}
+		const publishedAt = new Date().toISOString();
+		try {
+			if (this.#uploadFails > 0) {
+				this.#uploadFails--;
+				throw new Error("The test stage failed the upload");
+			}
+			// R2 stores the object whole or not at all, and only a stored one is acknowledged.
+			await this.env.FILES.put(key, sized(read.body, bytes), {
+				httpMetadata: { contentType: contentTypeOf(name) },
+				customMetadata: { bot, task, path, publishedAt },
+			});
+		} catch (error) {
+			await read.body.cancel().catch(() => {});
+			const why = error instanceof Error ? error.message : String(error);
+			console.error(`Publishing ${path} failed:`, error);
+			return { refused: "upload-failed", detail: why };
+		}
+		const link = `/api/workspaces/${workspaceId}/files/published/${id}/${encodeURIComponent(name)}`;
+		return { published: { name, bytes, link, publishedAt } };
+	}
+
 	/** Why the owner's login for `origin` can't be filled at all, or null. */
 	#unfillable(origin: string): GatedOutcome | null {
 		if (!this.ctx.storage.kv.get<SealedLogin>(`login:${origin}`)) {
@@ -2251,6 +2320,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (answers.workingFiles !== undefined) this.#synthetic.workingFiles = answers.workingFiles;
 				if (answers.failsRestores !== undefined)
 					this.#synthetic.failsRestores = answers.failsRestores;
+				return new Response(null, { status: 204 });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/fail-uploads") {
+				const sent: unknown = await request.json().catch(() => null);
+				const count =
+					typeof sent === "object" && sent !== null && "count" in sent ? sent.count : null;
+				if (typeof count !== "number")
+					return Response.json({ error: "Send { count }" }, { status: 400 });
+				this.#uploadFails = count;
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/private-session") {

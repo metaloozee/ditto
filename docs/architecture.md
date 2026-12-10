@@ -44,11 +44,13 @@ A site request pauses the bot's turn when the filter reports a blocked navigatio
 
 One private bucket, bound to the app Worker as `FILES`, holds every workspace's files. It has no `r2.dev` URL, custom domain, or CORS rule. Every key starts with the workspace ID, so the key and the D1 ownership check alone decide who may read an object. Build keys with `fileKey(workspaceId, kind, name)` in `apps/web/src/lib/workspace-files.ts`. The scheme is stable: changing it strands every object already written.
 
-| Kind           | Key                                | Writer         |
-| -------------- | ---------------------------------- | -------------- |
-| Published file | `<workspaceId>/published/<name>`   | Delegation #21 |
-| Screenshot     | `<workspaceId>/screenshots/<name>` | Computer #20   |
-| Home backup    | `<workspaceId>/home/<name>`        | Computer #20   |
+| Kind           | Key                                | Writer                                                    |
+| -------------- | ---------------------------------- | --------------------------------------------------------- |
+| Published file | `<workspaceId>/published/<name>`   | A bot's `publish_file` (#91), as `<publicationId>/<file>` |
+| Screenshot     | `<workspaceId>/screenshots/<name>` | Computer #20                                              |
+| Home backup    | `<workspaceId>/home/<name>`        | Computer #20                                              |
+
+A bot publishes a file from its folder on the computer, read as the shell user. The Workspace object answers the owner's link only after R2 confirms the upload, and a failed upload answers no link. Each publication gets a new `<publicationId>`, so publishing again never changes a link already given.
 
 `<name>` is one or more `/`-separated segments. The writer chooses its layout, such as `<taskId>/<file>` or `<botId>/<sequence>.png`, and never takes it unchecked from a bot or client. `fileKey` refuses an empty, `.` or `..` segment, a backslash, and a control character. The workspace ID always comes from the server, never from the request.
 
