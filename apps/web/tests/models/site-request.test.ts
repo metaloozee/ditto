@@ -641,3 +641,46 @@ describe("a site request in the conversation", () => {
 		}
 	});
 });
+
+describe("a turn the owner's take-over held off", () => {
+	it("still waits for the hand-back after an eviction cut it off, then carries on", async () => {
+		const signedIn = await setUp([]);
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const task = "Click the button.";
+		try {
+			const taken = await context.request.post(at(workspaceId, "/computer/take-over"));
+			expect(taken.status(), await taken.text()).toBe(200);
+			const { generation } = (await taken.json()) as { generation: number };
+
+			// The click is refused for the take-over; the other call keeps the run going.
+			await replyToNextWorkersAiTurn({
+				calls: [
+					{ name: "use_screen", arguments: { action: "click", x: 400, y: 300 } },
+					{ name: "current_time", arguments: {} },
+				],
+			});
+			await replyToNextWorkersAiTurn({ deltas: ["Waiting for the screen."], hold: true });
+			// Its stream breaks with the eviction.
+			void post(context, workspaceId, botId, task).catch(() => null);
+			await poll(
+				async () => (await storedTurns(signedIn)).find((turn) => turn.message === task)?.reply,
+			).toBe("Waiting for the screen.");
+			await evictBot(context, workspaceId, botId);
+			await releaseWorkersAiTurn(accountId);
+
+			const paused = await settledTurn(signedIn, task, "paused");
+			expect(paused).toMatchObject({ waitsForScreen: true, reply: "Waiting for the screen." });
+
+			await replyToNextWorkersAiTurn({ deltas: [" Clicked it."] });
+			const back = await context.request.post(at(workspaceId, "/computer/hand-back"), {
+				data: { generation },
+			});
+			expect(back.status(), await back.text()).toBe(200);
+			const done = await settledTurn(signedIn, task, "completed");
+			expect(done.reply).toBe("Waiting for the screen. Clicked it.");
+			expect((await lastAsked(accountId)).join("\n")).toMatch(/handed your screen back/);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 90_000);
+});
