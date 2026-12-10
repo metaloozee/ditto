@@ -53,6 +53,7 @@ import {
 	QueuedBubble,
 	type ComposerMode,
 } from "#/components/model-access.tsx";
+import { PublishedFiles } from "#/components/published-files.tsx";
 import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
 import {
 	LiveScreen,
@@ -160,6 +161,7 @@ interface Exchange {
 	siteRequests?: Turn["siteRequests"];
 	approvals?: Turn["approvals"];
 	signIn?: Turn["signIn"];
+	publications?: Turn["publications"];
 }
 
 /** A bot as the page opens on it, read on the server. */
@@ -206,6 +208,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	siteRequests: turn.siteRequests,
 	approvals: turn.approvals,
 	signIn: turn.signIn,
+	publications: turn.publications,
 });
 
 /** A message waiting in the bot's queue. */
@@ -1233,6 +1236,7 @@ function ExchangeAfter({
 					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
 				</ConversationBubble>
 			)}
+			<PublishedFiles files={exchange.publications ?? []} />
 			{onViewMemory && done && <MemoryReceipt name={name} onView={onViewMemory} />}
 			{done &&
 				exchange.followed?.map((followed) => (

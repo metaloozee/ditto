@@ -9,7 +9,6 @@ import {
 	ComputerIcon,
 	ComputerTerminal01Icon,
 	Cursor01Icon,
-	Download04Icon,
 	Folder01Icon,
 	GitCompareIcon,
 	KeyboardIcon,
@@ -1043,66 +1042,5 @@ function Outcome({
 			</p>
 			{children}
 		</div>
-	);
-}
-
-/* ------------------------------------------------------------------------------------------ */
-/* The published deliverable                                                                  */
-/* ------------------------------------------------------------------------------------------ */
-
-export interface PublishedFile {
-	name: string;
-}
-
-/**
- * A file the bot published, as its next message: the first page on top, then the file's name
- * and the ways to open it.
- */
-export function Deliverable({ file, onOpen }: { file: PublishedFile; onOpen: () => void }) {
-	return (
-		<ConversationBubble className="w-full max-w-md">
-			<ConversationContent
-				role="region"
-				aria-label={`Published file ${file.name}`}
-				className="flex w-full flex-col overflow-hidden p-0"
-			>
-				<button
-					type="button"
-					onClick={onOpen}
-					aria-label={`Open ${file.name}`}
-					className="flex h-36 flex-col gap-2 overflow-hidden border-b border-panel-border bg-sidebar px-6 pt-5 text-start [box-shadow:var(--screen-inset)] transition-[filter] duration-200 ease-out hover:brightness-110 touch-manipulation"
-				>
-					<span className="h-3 w-2/5 shrink-0 rounded-full bg-muted-foreground/40" />
-					{[92, 84, 88, 60].map((width) => (
-						<span
-							key={width}
-							className="h-2 shrink-0 rounded-full bg-muted-foreground/20"
-							style={{ width: `${width}%` }}
-						/>
-					))}
-					<span className="mt-1 grid w-full grid-cols-4 gap-1.5">
-						{Array.from({ length: 8 }, (_, cell) => (
-							<span key={cell} className="h-2 rounded-full bg-muted-foreground/15" />
-						))}
-					</span>
-				</button>
-				<div className="flex items-center gap-3 py-2 ps-4 pe-2">
-					<span className="min-w-0 flex-1 truncate font-medium" title={file.name}>
-						{file.name}
-					</span>
-					<Button variant="outline" size="sm" onClick={onOpen}>
-						Open
-					</Button>
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						aria-label={`Download ${file.name}`}
-						onClick={onOpen}
-					>
-						<HugeiconsIcon icon={Download04Icon} />
-					</Button>
-				</div>
-			</ConversationContent>
-		</ConversationBubble>
 	);
 }

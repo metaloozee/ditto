@@ -16,7 +16,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { Arc, Blocks, Classic, LinearDots, Pulse, Ring } from "loading-dev";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
+import type { TurnPublication } from "#/bot-rpc.ts";
 import { DittoMark } from "#/components/ditto-mark.tsx";
+import { PublishedFiles } from "#/components/published-files.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
 import {
@@ -553,6 +555,21 @@ function DesignSystem() {
 							<ConversationContent>Yes, all of them.</ConversationContent>
 						</ConversationBubble>
 					</Conversation>
+					<h3 className="text-caption text-muted-foreground">Published files</h3>
+					<Conversation className="max-w-md">
+						<ConversationBubble>
+							<ConversationContent>Here’s the report.</ConversationContent>
+						</ConversationBubble>
+						<PublishedFiles files={[PUBLISHED[0]!]} />
+						<ConversationBubble className="mt-3">
+							<ConversationContent>Both exports are ready.</ConversationContent>
+						</ConversationBubble>
+						<PublishedFiles files={PUBLISHED.slice(1, 4)} />
+						<ConversationBubble className="mt-3">
+							<ConversationContent>And the full notes.</ConversationContent>
+						</ConversationBubble>
+						<PublishedFiles files={PUBLISHED.slice(4)} />
+					</Conversation>
 					<Link
 						to="/design/workspace"
 						search={{ state: "opened" }}
@@ -650,6 +667,19 @@ function DeployButton() {
 		</Button>
 	);
 }
+
+/** One file, several files, then a long name. Their links go nowhere outside a workspace. */
+const PUBLISHED: TurnPublication[] = [
+	{ name: "Acme Q3 open deals.pdf", bytes: 12_400, link: "#acme" },
+	{ name: "deals.csv", bytes: 3_180, link: "#deals" },
+	{ name: "pipeline.json", bytes: 48_900, link: "#pipeline" },
+	{ name: "chart.png", bytes: 4_400_000, link: "#chart" },
+	{
+		name: "Acme Q3 open deals with every contact, stage and close date, sorted by owner.md",
+		bytes: 912,
+		link: "#notes",
+	},
+];
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
 	return (

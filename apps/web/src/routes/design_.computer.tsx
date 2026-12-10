@@ -5,7 +5,6 @@ import { previewAccount } from "#/components/account.tsx";
 import {
 	ComputerScreen,
 	type Control,
-	Deliverable,
 	FilesNotBack,
 	HOST,
 	ownerHas,
@@ -21,7 +20,6 @@ import {
 	ConversationContent,
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
-import { toast } from "#/components/ui/toast.tsx";
 import { DOCKED, WorkspaceView } from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
 
@@ -32,7 +30,6 @@ const STARTS = [
 	"held",
 	"elsewhere",
 	"lost",
-	"published",
 	"files-lost",
 ] as const;
 type Start = (typeof STARTS)[number];
@@ -52,12 +49,9 @@ const workspace: Workspace = {
 };
 const noop = () => {};
 
-const FILE = { name: "Acme Q3 open deals.pdf" };
-
 interface Scene {
 	screen: ScreenModel;
 	request: RequestStatus | "none";
-	published: boolean;
 }
 
 const WATCHING: ScreenModel = {
@@ -72,21 +66,15 @@ function startAt(at: Start): Scene {
 	switch (at) {
 		case "watching":
 		case "files-lost":
-			return { screen: WATCHING, request: "none", published: false };
+			return { screen: WATCHING, request: "none" };
 		case "asking":
-			return { screen: { ...asked, control: "asking" }, request: "pending", published: false };
+			return { screen: { ...asked, control: "asking" }, request: "pending" };
 		case "control":
 		case "elsewhere":
 		case "lost":
-			return {
-				screen: { ...asked, control: at, ownerHolds: true },
-				request: "pending",
-				published: false,
-			};
+			return { screen: { ...asked, control: at, ownerHolds: true }, request: "pending" };
 		case "held":
-			return { screen: { ...asked, control: "held" }, request: "pending", published: false };
-		case "published":
-			return { screen: { ...WATCHING, control: "off" }, request: "done", published: true };
+			return { screen: { ...asked, control: "held" }, request: "pending" };
 	}
 }
 
@@ -179,16 +167,6 @@ function ComputerDesigns() {
 			when: screen.control !== "off" && screen.control !== "lost",
 			run: () => set({ control: "lost", ownerHolds: ownerHas(screen) }),
 		},
-		{
-			label: "Publish the file and stop",
-			when: screen.control === "watching" && !scene.published,
-			run: () =>
-				setScene((scene) => ({
-					...scene,
-					published: true,
-					screen: { ...scene.screen, control: "off" },
-				})),
-		},
 		{ label: "Start over", when: true, run: () => setScene(startAt("watching")) },
 	];
 
@@ -247,19 +225,6 @@ function ComputerDesigns() {
 										Thanks, I’m signed in. Back to the pipeline.
 									</ConversationContent>
 								</ConversationBubble>
-							)}
-							{scene.published && (
-								<>
-									<ConversationBubble>
-										<ConversationContent>
-											Done. 12 open deals, $418k in all, sorted by close date.
-										</ConversationContent>
-									</ConversationBubble>
-									<Deliverable
-										file={FILE}
-										onOpen={() => toast({ message: `Opening ${FILE.name}` })}
-									/>
-								</>
 							)}
 						</Conversation>
 					</MessageScrollerItem>
