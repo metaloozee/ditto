@@ -8,7 +8,11 @@ import { promisify } from "node:util";
 import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { COMPUTER_IDLE_SECONDS, COMPUTER_LIFETIME_SECONDS } from "../auth/setup.ts";
+import {
+	COMPUTER_CHECKPOINT_SECONDS,
+	COMPUTER_IDLE_SECONDS,
+	COMPUTER_LIFETIME_SECONDS,
+} from "../auth/setup.ts";
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
 import { messages, owner as modelOwner, post, streamedReply } from "../models/owner.ts";
 import {
@@ -41,6 +45,8 @@ interface ComputerStatus {
 	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
 	deadline?: string | null;
 	isolation?: { checkedAt: string; policy: boolean; fence: boolean } | null;
+	siteSessions: { savedAt: string; sites: string[] } | null;
+	files: { savedAt: string; bytes: number } | null;
 }
 
 interface Decision {
@@ -228,6 +234,12 @@ async function containerOf(workspaceId: string) {
 	throw new Error(`No container runs ${workspaceId}`);
 }
 
+/** Runs `script` in `container` as the user bots' shell commands run as, answering its output. */
+async function asShell(container: string, script: string) {
+	const { stdout } = await run("docker", ["exec", "-u", "shell", container, "sh", "-c", script]);
+	return stdout;
+}
+
 /**
  * Starts what another bot's shell command could leave running on the computer: a process of the
  * shell user that looks at the screen five times a second, counting each look it got.
@@ -332,6 +344,98 @@ describe("the shared computer", () => {
 			await start(context, workspaceId);
 			const after = await read();
 			expect(after.some((cookie) => cookie.name === "sid")).toBe(false);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 420_000);
+
+	it("brings its working files back byte for byte on the next start's fresh disk, apart from site sessions", async () => {
+		const { context, workspaceId } = await owner();
+		try {
+			await start(context, workspaceId);
+			const first = await containerOf(workspaceId);
+			const files = "/work/bot-files/notes.txt /work/bot-files/blob /home/shell/.kept";
+			await asShell(
+				first,
+				"mkdir -p /work/bot-files && printf 'draft 6620\\n' >/work/bot-files/notes.txt" +
+					" && head -c 300000 /dev/urandom >/work/bot-files/blob && echo kept >/home/shell/.kept",
+			);
+			const written = await asShell(first, `sha256sum ${files}`);
+
+			// An orderly stop backs them up; the site sessions, never verified here, stay unkept.
+			const stopped = await stop(context, workspaceId);
+			expect(stopped).toMatchObject({ siteSessions: null, files: { bytes: expect.any(Number) } });
+			expect(stopped.files?.bytes).toBeGreaterThan(300_000);
+			// The backup is the owner's file in R2, and no one else's.
+			const backup = at(workspaceId, "/files/home/backup.tar.gz");
+			const kept = await context.request.get(backup);
+			expect(kept.status()).toBe(200);
+			expect(kept.headers()["content-type"]).toBe("application/gzip");
+			expect((await kept.body()).length).toBe(stopped.files?.bytes);
+			const stranger = await owner();
+			expect((await stranger.context.request.get(backup)).status()).toBe(404);
+
+			await start(context, workspaceId);
+			const second = await containerOf(workspaceId);
+			expect(second).not.toBe(first);
+			await expect(asShell(second, `sha256sum ${files}`)).resolves.toBe(written);
+			await expect(asShell(second, "cat /work/bot-files/notes.txt")).resolves.toBe("draft 6620\n");
+			await expect(status(context, workspaceId)).resolves.toMatchObject({ siteSessions: null });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 420_000);
+
+	it("keeps a write cut off by an abrupt loss up to its last checkpoint, and no further back", async () => {
+		const { context, workspaceId } = await owner();
+		try {
+			const started = Date.now();
+			await start(context, workspaceId);
+			const lost = await containerOf(workspaceId);
+			// A bot's command still writing: a numbered line with the time, ten times a second.
+			await run("docker", [
+				"exec",
+				"-d",
+				"-u",
+				"shell",
+				lost,
+				"sh",
+				"-c",
+				"mkdir -p /work/bot-writer && i=0 && while :; do i=$((i+1));" +
+					' echo "$i $(date +%s%3N)" >>/work/bot-writer/log; sleep 0.1; done',
+			]);
+			// Past two checkpoints, so the write has been backed up while it ran.
+			await sleep((2 * COMPUTER_CHECKPOINT_SECONDS + 5) * 1000);
+			const checkpoint = (await status(context, workspaceId)).files;
+			expect(checkpoint).not.toBeNull();
+			expect(Date.parse(checkpoint?.savedAt ?? "")).toBeGreaterThan(started);
+
+			// The object and its instance go together, with nothing saved on the way.
+			const lastWritten = (await asShell(lost, "tail -n 1 /work/bot-writer/log")).trim();
+			await context.request.post(at(workspaceId, "/__test/evict"));
+			await run("docker", ["kill", lost]);
+			await stoppedWithin(context, workspaceId, 60);
+			const savedAt = Date.parse((await status(context, workspaceId)).files?.savedAt ?? "");
+
+			await start(context, workspaceId);
+			const recovered = await asShell(await containerOf(workspaceId), "cat /work/bot-writer/log");
+			// Every line up to the cut, in order, and at most the last one half written.
+			const lines = recovered.split("\n").filter(Boolean);
+			const whole = lines.filter((line) => /^\d+ \d{13}$/.test(line));
+			expect(whole.length).toBeGreaterThan(0);
+			expect(lines.length - whole.length).toBeLessThanOrEqual(1);
+			expect(whole.map((line) => Number(line.split(" ")[0]))).toEqual(
+				whole.map((_, index) => index + 1),
+			);
+			const timeOf = (line: string) => Number(line.split(" ")[1]);
+			const lastKept = timeOf(whole.at(-1) ?? "");
+			// Nothing written before the last checkpoint read the files is lost.
+			expect(lastKept).toBeGreaterThanOrEqual(savedAt - 200);
+			const window = timeOf(lastWritten) - lastKept;
+			console.log(
+				`#90 checkpoint loss window: ${window} ms lost of a write, checkpoints every ${COMPUTER_CHECKPOINT_SECONDS} s`,
+			);
+			expect(window).toBeLessThanOrEqual((COMPUTER_CHECKPOINT_SECONDS + 5) * 1000);
 		} finally {
 			await stop(context, workspaceId);
 		}

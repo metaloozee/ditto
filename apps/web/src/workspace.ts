@@ -16,6 +16,7 @@ import {
 } from "./lib/site-sessions.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { testStageOnly } from "./lib/test-stage.ts";
+import { fileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import {
 	type ActedOnScreen,
@@ -35,6 +36,8 @@ import type {
 	ChiefOfStaff,
 	ComputerPolicy,
 	ComputerStatus,
+	FilesBackup,
+	FilesRestore,
 	GatedAction,
 	GatedOutcome,
 	IsolationCheck,
@@ -81,6 +84,15 @@ const GATE_PORT = 8082;
 const HOLD_PORT = 8084;
 const READY_TIMEOUT_MS = 180_000;
 const IDLE_SECONDS = 5 * 60;
+/**
+ * How often a running computer's working files are backed up when they changed (#90), which bounds
+ * what an abrupt loss can take: what changed since the last one.
+ */
+const CHECKPOINT_SECONDS = 60;
+/** The one backup of a workspace's working files, replaced whole by each newer one. */
+const FILES_BACKUP = "backup.tar.gz";
+/** A restore that fails is tried once more before the status reports it. */
+const RESTORE_ATTEMPTS = 2;
 const MAX_HOSTS = 200;
 const ISOLATION_ATTEMPTS = 3;
 const ISOLATION_RETRY_MS = 1_000;
@@ -134,6 +146,33 @@ export interface Instance {
 	cookies(): Promise<unknown>;
 	/** Sets `cookies` in the running instance's main screen. Throws unless it confirmed. */
 	setCookies(cookies: Cookie[]): Promise<void>;
+	/**
+	 * The running instance's working files, `/work` and the shell user's home, as a gzipped tar with
+	 * their fingerprint; only the fingerprint while it is still `since`. Throws unless it answered.
+	 * Doesn't count as use.
+	 */
+	files(since: string | null): Promise<WorkingFiles>;
+	/** Unpacks `archive`, `bytes` long, over the running instance's working files. */
+	restoreFiles(archive: ReadableStream<Uint8Array>, bytes: number): Promise<void>;
+}
+
+/** What the instance's working files are now, and the archive of them when they changed. */
+interface WorkingFiles {
+	fingerprint: string;
+	archive: { body: ReadableStream<Uint8Array>; bytes: number } | null;
+}
+
+/** The backup the Workspace object keeps a record of, with the fingerprint it was taken at. */
+interface KeptFiles extends FilesBackup {
+	fingerprint: string;
+}
+
+/** `body` as a stream whose length is known to be `bytes`, as R2 and an upload both need. */
+function sized(body: ReadableStream<Uint8Array>, bytes: number): ReadableStream<Uint8Array> {
+	const { readable, writable } = new FixedLengthStream(bytes);
+	// A failure reaches whoever reads it, as a short stream.
+	body.pipeTo(writable).catch(() => {});
+	return readable;
 }
 
 /**
@@ -452,6 +491,7 @@ class SyntheticInstance implements Instance {
 		this.#seq = 0;
 		this.#sites = { hosts, everySite };
 		this.#cookies = [];
+		this.workingFiles = "";
 	}
 	async destroy(): Promise<void> {
 		this.running = false;
@@ -564,6 +604,24 @@ class SyntheticInstance implements Instance {
 	// `unreachable` drops only the control and shell ports' asks; cookies go through the gate's.
 	async cookies(): Promise<unknown> {
 		return this.#cookies;
+	}
+	/** Its working files as one text, which its disk loses at each start; tests of bytes run the image. */
+	workingFiles = "";
+	/** How many more restores of its working files fail. */
+	failsRestores = 0;
+	async files(since: string | null): Promise<WorkingFiles> {
+		const fingerprint = `synthetic:${this.workingFiles}`;
+		if (since === fingerprint) return { fingerprint, archive: null };
+		const archive = new TextEncoder().encode(this.workingFiles);
+		return { fingerprint, archive: { body: new Blob([archive]).stream(), bytes: archive.length } };
+	}
+	async restoreFiles(archive: ReadableStream<Uint8Array>): Promise<void> {
+		const restored = await new Response(archive).text();
+		if (this.failsRestores > 0) {
+			this.failsRestores--;
+			throw new Error("The synthetic instance refused the restore");
+		}
+		this.workingFiles = restored;
 	}
 	async setCookies(cookies: Cookie[]): Promise<void> {
 		// A cookie set again replaces the one of its name, domain and path, as a browser's does.
@@ -935,6 +993,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#handingBack: number | undefined;
 	/** The owner's site sessions are saved and restored one at a time. */
 	#sessions: Promise<unknown> = Promise.resolve();
+	/** The working files are backed up and restored one at a time. */
+	#files: Promise<unknown> = Promise.resolve();
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
@@ -1040,6 +1100,34 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (!answer.ok) {
 					const why = await answer.text().catch(() => "");
 					throw new Error(`Setting the browser's cookies answered ${answer.status}: ${why}`);
+				}
+			},
+			// The command runner's port, which the fence keeps every local process off.
+			files: async (since) => {
+				const asked = since ? `?since=${encodeURIComponent(since)}` : "";
+				const answer = await container()
+					.getTcpPort(SHELL_PORT)
+					.fetch(`http://instance/home${asked}`);
+				const fingerprint = answer.headers.get("x-fingerprint");
+				const bytes = Number(answer.headers.get("content-length"));
+				if (answer.status === 304 && fingerprint) return { fingerprint, archive: null };
+				if (answer.status !== 200 || !fingerprint || !answer.body || !Number.isSafeInteger(bytes)) {
+					const why = await answer.text().catch(() => "");
+					throw new Error(`The working files answered ${answer.status}: ${why}`);
+				}
+				return { fingerprint, archive: { body: answer.body, bytes } };
+			},
+			restoreFiles: async (archive, bytes) => {
+				const answer = await container()
+					.getTcpPort(SHELL_PORT)
+					.fetch("http://instance/home", {
+						method: "PUT",
+						headers: { "content-type": "application/gzip" },
+						body: sized(archive, bytes),
+					});
+				if (!answer.ok) {
+					const why = await answer.text().catch(() => "");
+					throw new Error(`Restoring the working files answered ${answer.status}: ${why}`);
 				}
 			},
 		};
@@ -1397,6 +1485,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		action: GatedAction,
 		by: { approval?: ActionApproval; rule?: ActionRule },
 	): Promise<GatedOutcome> {
+		// A start in flight restores the working files first.
+		await this.#starting?.catch(() => {});
 		if (!this.#instance.running) return { refused: "stopped" };
 		const hold = this.#hold();
 		if (hold.holder === "owner") return { refused: "taken-over" };
@@ -2118,6 +2208,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					page?: string;
 					refusesActions?: number;
 					probes?: unknown;
+					workingFiles?: string;
+					failsRestores?: number;
 				};
 				const {
 					isolation,
@@ -2137,6 +2229,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				}
 				this.#synthetic.holdsPolicy = holdsPolicy;
 				Object.assign(this.#synthetic, { page, refusesActions, probes });
+				// Left as they are unless sent, as a bot's writes would leave them.
+				if (answers.workingFiles !== undefined) this.#synthetic.workingFiles = answers.workingFiles;
+				if (answers.failsRestores !== undefined)
+					this.#synthetic.failsRestores = answers.failsRestores;
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/private-session") {
@@ -2272,6 +2368,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				privateSessions,
 				screen,
 				siteSessions: this.#siteSessions(),
+				files: this.#filesBackup(),
 				...starting,
 			};
 		}
@@ -2286,6 +2383,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			isolation,
 			privateSessions,
 			siteSessions: this.#siteSessions(),
+			files: this.#filesBackup(),
+			filesRestore: this.ctx.storage.kv.get<FilesRestore>("filesRestore") ?? null,
 		};
 	}
 
@@ -2346,7 +2445,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const policy: ComputerPolicy = { workspaceId, ...this.#enforced() };
 		this.#starting = (async () => {
 			// The last instance's restore never counts for this one, however late its end is told.
-			await this.ctx.storage.delete(["isolation", "checkedSiteChoiceRevision", "sessionsRestored"]);
+			await this.ctx.storage.delete([
+				"isolation",
+				"checkedSiteChoiceRevision",
+				"sessionsRestored",
+				"filesRestore",
+			]);
 			await this.ctx.storage.put("instancePolicy", policy);
 			this.deleteSchedules("lifetimeEnded");
 			await this.schedule(new Date(Date.now() + lifetime * 1000), "lifetimeEnded");
@@ -2354,6 +2458,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				await this.#instance.start(policy);
 				// Idle time counts from when the instance is ready.
 				this.renewActivityTimeout();
+				// Before any bot's command can reach the new disk, which has none of its files.
+				await this.#restoreFiles();
+				await this.#scheduleCheckpoint();
 				// A new instance holds nothing yet: it takes the hold that outlived the last one, and has
 				// no bot work to drain.
 				const hold = this.#hold();
@@ -2380,6 +2487,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #stop(): Promise<ComputerStatus> {
 		if (this.#instance.running) {
 			await this.#saveSessions();
+			await this.#backUpFiles();
 			await this.#instance.destroy();
 		}
 		await this.#forgetInstance();
@@ -2388,7 +2496,89 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			privateSessions: STOPPED,
 			screen: this.#screen(),
 			siteSessions: this.#siteSessions(),
+			files: this.#filesBackup(),
 		};
+	}
+
+	/** The last backup of the working files, never their contents. */
+	#filesBackup(): FilesBackup | null {
+		const kept = this.ctx.storage.kv.get<KeptFiles>("filesBackup");
+		return kept ? { savedAt: kept.savedAt, bytes: kept.bytes } : null;
+	}
+
+	async #filesKey(): Promise<string> {
+		const key = fileKey(await this.#workspaceId(), "home", FILES_BACKUP);
+		if (!key) throw new Error("The workspace ID makes no file key");
+		return key;
+	}
+
+	/**
+	 * Unpacks the last backup of the working files into the instance just started, whose disk is
+	 * the image's (#90), trying twice. Only an instance they were restored into backs them up, so
+	 * one whose restore failed never replaces the backup with less; its status says so.
+	 */
+	async #restoreFiles(): Promise<void> {
+		const restored = this.#files.then(async () => {
+			const ended = this.#ended;
+			for (let attempt = 1; ; attempt++) {
+				try {
+					const backup = await this.env.FILES.get(await this.#filesKey());
+					if (backup) await this.#instance.restoreFiles(backup.body, backup.size);
+					break;
+				} catch (error) {
+					console.error(`The working files weren't restored (attempt ${attempt}):`, error);
+					if (attempt === RESTORE_ATTEMPTS) {
+						if (ended === this.#ended) this.ctx.storage.kv.put("filesRestore", "failed");
+						return;
+					}
+				}
+			}
+			if (ended === this.#ended) this.ctx.storage.kv.put("filesRestore", "restored");
+		});
+		this.#files = restored.catch(() => {});
+		await restored;
+	}
+
+	/**
+	 * Replaces the backup of the working files in R2 when they changed since it was taken. Its
+	 * `savedAt` is when they were read, so whatever changed after it may be missing. A failure
+	 * keeps the backup before, and is only logged.
+	 */
+	async #backUpFiles(): Promise<void> {
+		const saved = this.#files.then(async () => {
+			const { kv } = this.ctx.storage;
+			if (!this.#instance.running || kv.get<FilesRestore>("filesRestore") !== "restored") return;
+			const savedAt = new Date().toISOString();
+			const now = await this.#instance.files(kv.get<KeptFiles>("filesBackup")?.fingerprint ?? null);
+			if (!now.archive) return;
+			const { body, bytes } = now.archive;
+			// R2 replaces the object whole, or not at all, so a failed upload keeps the last backup.
+			await this.env.FILES.put(await this.#filesKey(), sized(body, bytes), {
+				httpMetadata: { contentType: "application/gzip" },
+				customMetadata: { savedAt, fingerprint: now.fingerprint },
+			});
+			kv.put<KeptFiles>("filesBackup", { savedAt, bytes, fingerprint: now.fingerprint });
+		});
+		this.#files = saved.catch(() => {});
+		await saved.catch((error: unknown) => {
+			console.error("The working files weren't backed up:", error);
+		});
+	}
+
+	async #scheduleCheckpoint(): Promise<void> {
+		this.deleteSchedules("checkpointFiles");
+		const seconds = Number(this.env.COMPUTER_CHECKPOINT_SECONDS ?? CHECKPOINT_SECONDS);
+		if (!Number.isFinite(seconds) || seconds <= 0) {
+			throw new Error("COMPUTER_CHECKPOINT_SECONDS must be a positive number");
+		}
+		await this.schedule(seconds, "checkpointFiles");
+	}
+
+	/** Backs up a running computer's changed working files. Public so its schedule can fire. */
+	async checkpointFiles(): Promise<void> {
+		if (!this.#instance.running) return;
+		await this.#backUpFiles();
+		if (this.#instance.running) await this.#scheduleCheckpoint();
 	}
 
 	/** Which sites the owner's kept sessions sign in to, and when they were saved; never the cookies. */
@@ -2873,12 +3063,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		this.#ended++;
 		this.deleteSchedules("lifetimeEnded");
+		this.deleteSchedules("checkpointFiles");
 		// A pass belongs to one instance, so it never carries over to the next.
 		await this.ctx.storage.delete([
 			"instancePolicy",
 			"isolation",
 			"checkedSiteChoiceRevision",
 			"sessionsRestored",
+			"filesRestore",
 		]);
 	}
 }

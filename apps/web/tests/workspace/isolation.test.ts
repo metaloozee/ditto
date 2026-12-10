@@ -34,6 +34,8 @@ interface ComputerStatus {
 	isolation?: { checkedAt: string; policy: boolean; fence: boolean; bypass: boolean } | null;
 	privateSessions: PrivateSessions;
 	siteSessions: { savedAt: string; sites: string[] } | null;
+	files: { savedAt: string; bytes: number } | null;
+	filesRestore?: "restored" | "failed" | null;
 }
 
 async function owner() {
@@ -805,6 +807,46 @@ describe("the owner's site sessions", () => {
 			const generation = await takeOver(context, workspaceId);
 			await handBack(context, workspaceId, generation);
 			await expect.poll(() => card.textContent()).toContain("Not signed in");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+});
+
+describe("the shared computer's working files (#90)", () => {
+	it("come back after one failed restore; after a second, the status says so and the backup stays as it was", async () => {
+		const { context, workspaceId } = await owner();
+		const instance = async (answers: { workingFiles?: string; failsRestores?: number }) => {
+			const response = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+				data: { isolation: unfenced(workspaceId), ...answers },
+			});
+			expect(response.status(), await response.text()).toBe(204);
+		};
+		const backup = async () => {
+			const response = await context.request.get(at(workspaceId, "/files/home/backup.tar.gz"));
+			expect(response.status()).toBe(200);
+			return response.text();
+		};
+		const restore = async () => (await start(context, workspaceId)).filesRestore;
+		try {
+			await instance({});
+			await expect(restore()).resolves.toBe("restored");
+			// What a bot writes.
+			await instance({ workingFiles: "draft 1" });
+			const saved = await stop(context, workspaceId);
+			await expect(backup()).resolves.toBe("draft 1");
+
+			// Its second try gets them back, so the unchanged files make no new backup.
+			await instance({ failsRestores: 1 });
+			await expect(restore()).resolves.toBe("restored");
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ files: saved.files });
+
+			// Refused twice, it says so, and what a bot writes on it never replaces the backup.
+			await instance({ failsRestores: 2 });
+			await expect(restore()).resolves.toBe("failed");
+			await instance({ workingFiles: "written on the empty disk" });
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ files: saved.files });
+			await expect(backup()).resolves.toBe("draft 1");
 		} finally {
 			await stop(context, workspaceId);
 		}

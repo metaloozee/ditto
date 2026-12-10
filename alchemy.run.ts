@@ -134,6 +134,8 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 							CODE_RESEND_IN: Config.String("CODE_RESEND_IN"),
 							// Shortens the five idle minutes before the shared computer stops.
 							COMPUTER_IDLE_SECONDS: Config.String("COMPUTER_IDLE_SECONDS"),
+							// Shortens the minute between backups of the shared computer's working files.
+							COMPUTER_CHECKPOINT_SECONDS: Config.String("COMPUTER_CHECKPOINT_SECONDS"),
 							// Where OpenCode's OpenAI API is reached instead of opencode.ai.
 							OPENCODE_BASE_URL: Config.String("OPENCODE_BASE_URL"),
 							// Opens the gateway's test hooks and the interrupted-open, failed-open and failed bot-list faults.

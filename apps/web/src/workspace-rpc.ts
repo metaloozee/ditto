@@ -127,6 +127,7 @@ export type ComputerStatus =
 			/** On its way back, as when its lifetime ended during the owner's take-over. */
 			starting?: true;
 			siteSessions: SiteSessions | null;
+			files: FilesBackup | null;
 	  }
 	| {
 			computer: "running";
@@ -139,6 +140,12 @@ export type ComputerStatus =
 			isolation: IsolationCheck | null;
 			privateSessions: PrivateSessions;
 			siteSessions: SiteSessions | null;
+			files: FilesBackup | null;
+			/**
+			 * Whether this instance got the backup back. Once `failed`, after a second try, it never
+			 * backs up, so its changes are lost when it stops. Null until the start restores them.
+			 */
+			filesRestore: FilesRestore | null;
 	  };
 
 /**
@@ -149,6 +156,17 @@ export interface SiteSessions {
 	savedAt: string;
 	sites: string[];
 }
+
+/**
+ * The last backup of the computer's working files in R2 (#90), which the next start restores:
+ * what a lost computer can lose is everything changed since `savedAt`.
+ */
+export interface FilesBackup {
+	savedAt: string;
+	bytes: number;
+}
+
+export type FilesRestore = "restored" | "failed";
 
 /**
  * What a refused request was, as the filter classified it: a page load, or anything else, such
