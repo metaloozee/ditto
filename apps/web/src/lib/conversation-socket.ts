@@ -4,6 +4,7 @@ import type { ConversationEvent } from "#/bot-rpc.ts";
 import type { ReplyLink } from "#/components/conversation-history.tsx";
 
 import { approvalSchema } from "./approvals.ts";
+import { signInSchema } from "./sign-ins.ts";
 import { siteRequestSchema } from "./site-requests.ts";
 import { queuedSchema, turnSchema } from "./turn.ts";
 
@@ -15,12 +16,14 @@ const eventSchema: z.ZodMiniType<ConversationEvent> = z.discriminatedUnion("type
 		queue: z.array(queuedSchema),
 		siteRequests: z.optional(z.array(siteRequestSchema)),
 		approvals: z.optional(z.array(approvalSchema)),
+		signIns: z.optional(z.array(signInSchema)),
 	}),
 	z.object({ type: z.literal("turn"), turn: turnSchema, key: z.optional(z.string()) }),
 	z.object({ type: z.literal("delta"), turnId: z.string(), at: z.number(), text: z.string() }),
 	z.object({ type: z.literal("queued"), queued: queuedSchema, key: z.optional(z.string()) }),
 	z.object({ type: z.literal("site"), request: siteRequestSchema }),
 	z.object({ type: z.literal("approval"), approval: approvalSchema }),
+	z.object({ type: z.literal("sign-in"), request: signInSchema }),
 ]);
 
 /**

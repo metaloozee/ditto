@@ -65,6 +65,7 @@ import type {
 	ReadSiteList,
 	ShellJob,
 	SignInAsked,
+	SignInRequest,
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
@@ -215,6 +216,33 @@ const SCREEN_BACK = "screen-back";
 
 /** The job function that carries on a turn paused on an approval request, once it's answered. */
 const APPROVAL_BACK = "approval-back";
+
+/** The job function that carries on a turn whose sign-in request the owner answered Not now. */
+const SIGN_IN_BACK = "sign-in-back";
+
+/** The owner's Not now that a turn paused on its sign-in request waits on, as its job keeps it. */
+interface SignInBack {
+	accountId: string;
+	request: SignInRequest;
+}
+
+function isSignInBack(payload: unknown): payload is SignInBack {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { accountId, request } = payload as Partial<Record<keyof SignInBack, unknown>>;
+	return (
+		typeof accountId === "string" &&
+		typeof request === "object" &&
+		request !== null &&
+		typeof (request as Partial<SignInRequest>).task === "string" &&
+		typeof (request as Partial<SignInRequest>).origin === "string"
+	);
+}
+
+/** What the model is told when its turn carries on after the owner chose not to sign in. */
+function notSignedIn({ message, startedAt }: Turn, { origin }: SignInRequest): string {
+	const quoted = message.length > TASK_QUOTED ? `${message.slice(0, TASK_QUOTED)}…` : message;
+	return `The owner chose Not now for signing in to ${origin}, in the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""\nThey did not sign in. Carry on with that task without it if you can, or stop; either way, say which.`;
+}
 
 /** The owner's answer that a turn paused on its approval request waits on, as its job keeps it. */
 interface ApprovalBack {
@@ -512,6 +540,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === APPROVAL_BACK) {
 			return isApprovalBack(payload) ? this.#approvalBack(payload) : undefined;
 		}
+		if (job.fn === SIGN_IN_BACK && isSignInBack(payload)) {
+			const { accountId, request } = payload;
+			return this.#carryOnPaused(
+				accountId,
+				request.task,
+				(turn) => Boolean(turn.waitsForScreen),
+				(turn) => notSignedIn(turn, request),
+			);
+		}
 		if (job.fn !== IDLE_TIDY) return undefined;
 		const accountId =
 			typeof payload === "object" && payload !== null && "accountId" in payload
@@ -754,6 +791,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 	}
 
+	async signInAnswered(accountId: string, request: SignInRequest): Promise<void> {
+		this.#broadcast({ type: "sign-in", request });
+		// A hand-back carries the task on itself; Not now does here. Kept as a job, so the answer
+		// outlives an eviction.
+		if (request.status !== "declined") return;
+		const payload: SignInBack = { accountId, request };
+		await this.#lifecycle.jobs.push({
+			id: `${SIGN_IN_BACK}:${request.task}`,
+			fn: SIGN_IN_BACK,
+			time: Date.now(),
+			payload,
+		});
+	}
+
 	async approvalAnswered(accountId: string, approval: ActionApproval): Promise<void> {
 		this.#broadcast({ type: "approval", approval });
 		// Kept as a job, so the answer outlives an eviction; one per task, however often told.
@@ -963,15 +1014,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests, approvals] = await Promise.all([
+			const [page, pending, siteRequests, approvals, signIns] = await Promise.all([
 				this.history(null, reach),
 				this.pending(ids),
 				this.#siteRequests(),
 				this.#approvals(),
+				this.#signIns(),
 			]);
 			const more = pending.turns.filter((turn) => !page.turns.some((each) => each.id === turn.id));
 			const turns = [...page.turns, ...more];
-			synced = { type: "sync", ...pending, turns, siteRequests, approvals };
+			synced = { type: "sync", ...pending, turns, siteRequests, approvals, signIns };
 		} while (seen !== this.#changes && ++tries < SYNC_TRIES);
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.ctx.acceptWebSocket(server, [SOCKET]);
@@ -1002,6 +1054,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			.from(workspaceBot)
 			.where(eq(workspaceBot.botId, this.#botId));
 		return membership ? this.env.WORKSPACE.getByName(membership.workspaceId) : null;
+	}
+
+	/** The sign-in requests this bot's turns raised, as its workspace keeps them. */
+	async #signIns(): Promise<SignInRequest[]> {
+		const workspace = await this.#workspace();
+		return workspace ? await workspace.signInsOf(this.#botId) : [];
 	}
 
 	/** The approval requests this bot's actions raised, as its workspace keeps them. */
@@ -1152,8 +1210,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const asked = await workspace.askToSignIn(this.#botId, turnId, origin);
 			if ("refused" in asked) return { text: NOT_SIGNED_IN[asked.refused], pause: false };
 			this.#heldOff = turnId;
+			// Its card goes where the reply has got to; asked again, it moves there.
+			const turn = this.#turn?.id === turnId ? this.#turn : null;
+			if (turn) turn.signIn = { at: turn.reply.length };
+			this.#broadcast({ type: "sign-in", request: asked.request });
 			return {
-				text: `The owner is asked to take over your screen and sign in to ${asked.origin}. This task waits until they hand the screen back.`,
+				text: `The owner is asked to take over your screen and sign in to ${asked.request.origin}. This task waits until they hand the screen back.`,
 				pause: true,
 			};
 		} catch (error) {
@@ -1442,7 +1504,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const jobs = this.#lifecycle.jobs;
 		const now = Date.now();
 		for (const job of jobs.list()) {
-			const carries = job.fn === CARRY_ON || job.fn === SCREEN_BACK || job.fn === APPROVAL_BACK;
+			const carries = [CARRY_ON, SCREEN_BACK, APPROVAL_BACK, SIGN_IN_BACK].includes(job.fn);
 			if (!carries || job.time <= now) continue;
 			this.ctx.waitUntil(
 				jobs.reschedule(job.id, now).catch((error: unknown) => {

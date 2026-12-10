@@ -1,17 +1,18 @@
 // Local Docker withholds NET_ADMIN, so the real fence never passes here. These tests replace the
 // instance with a synthetic one through the Workspace object's Instance seam (test stage only),
 // and choose what its control port reports for isolation.
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Fact, Turn } from "../../src/bot-rpc.ts";
 import type { IsolationReport } from "../../src/workspace-rpc.ts";
-import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { continueWithGitHub, gitHubUser, newVisitor, open } from "../auth/visitor.ts";
 import {
 	addSpecialist,
 	botStored,
 	owner as modelOwner,
 	post,
+	send,
 	streamedReply,
 } from "../models/owner.ts";
 import {
@@ -148,6 +149,10 @@ async function signIn(context: BrowserContext, workspaceId: string, cookies: Coo
 	});
 	expect(response.status(), await response.text()).toBe(204);
 }
+
+/** The conversation's card asking the owner to sign in to `host`. */
+const signInCard = (page: Page, host: string) =>
+	page.getByRole("region", { name: `Sign-in request for ${host}` });
 
 /** A login's cookie that lasts a year, as a site's "keep me signed in" sets one. */
 const sessionCookie = (domain: string, value: string): Cookie => ({
@@ -736,7 +741,8 @@ describe("the owner's site sessions", () => {
 					{ name: "ask_owner_to_sign_in", arguments: { origin: "https://www.linkedin.com" } },
 				],
 			});
-			await post(context, workspaceId, botId, message);
+			await open(signedIn.page, "/");
+			await send(signedIn.page, message);
 			await expect.poll(async () => (await turn())?.status).toBe("paused");
 			expect((await turn())?.waitsForScreen).toBe(true);
 
@@ -753,6 +759,52 @@ describe("the owner's site sessions", () => {
 			await expect(status(context, workspaceId)).resolves.toMatchObject({
 				siteSessions: { sites: ["linkedin.com"] },
 			});
+			// The card in the conversation says how it ended.
+			await expect
+				.poll(() => signInCard(signedIn.page, "www.linkedin.com").textContent())
+				.toContain("Handed back");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("carry a turn on without the sign-in once the owner answers its card with Not now", async () => {
+		const signedIn = await modelOwner();
+		const { context, workspaceId, accountId, page } = signedIn;
+		await useIncluded(context);
+		await synthetic(context, workspaceId, fenced(workspaceId, [], NO_BYPASS));
+		const message = "Post my weekly update on LinkedIn";
+		try {
+			await start(context, workspaceId);
+			await replyToNextWorkersAiTurn({
+				deltas: ["LinkedIn wants you to sign in again."],
+				calls: [
+					{ name: "ask_owner_to_sign_in", arguments: { origin: "https://www.linkedin.com" } },
+				],
+			});
+			await open(page, "/");
+			await send(page, message);
+			const card = signInCard(page, "www.linkedin.com");
+			await expect
+				.poll(() => card.textContent())
+				.toContain("www.linkedin.com wants me to sign in again.");
+
+			await replyToNextWorkersAiTurn({ deltas: ["I’ll leave LinkedIn for now."] });
+			await card.getByRole("button", { name: "Not now" }).click();
+			await expect.poll(() => card.textContent()).toContain("Not signed in");
+			expect(await card.getByRole("button").count()).toBe(0);
+			await expect
+				.poll(async () => {
+					const carriedOn = (await workersAiConversations(accountId)).at(-1) ?? [];
+					return carriedOn.map((each) => each.text).join("\n");
+				})
+				.toContain("chose Not now for signing in to https://www.linkedin.com");
+			await expect.poll(() => page.getByText("I’ll leave LinkedIn for now.").count()).toBe(1);
+
+			// The task no longer waits: a later take-over and hand-back carries nothing on.
+			const generation = await takeOver(context, workspaceId);
+			await handBack(context, workspaceId, generation);
+			await expect.poll(() => card.textContent()).toContain("Not signed in");
 		} finally {
 			await stop(context, workspaceId);
 		}

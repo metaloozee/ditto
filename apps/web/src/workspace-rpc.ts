@@ -406,9 +406,22 @@ export type GatedOutcome =
 	/** A login goes into the computer only through the private-session gate. */
 	| ({ refused: "private-sessions-unavailable" } & Omit<PrivateSessionsRefused, "available">);
 
+/**
+ * A bot's ask that the owner sign in to one site again (#89), one per task, as the Workspace
+ * keeps it: `pending` until the owner hands the screen back (`done`) or answers Not now
+ * (`declined`). Asked again in the same task, it is pending again.
+ */
+export interface SignInRequest {
+	bot: string;
+	task: string;
+	origin: string;
+	status: "pending" | "declined" | "done";
+	askedAt: string;
+}
+
 /** Whether a bot's ask for a fresh sign-in waits for the owner, or why not. */
 export type SignInAsked =
-	| { waiting: true; origin: string }
+	| { waiting: true; request: SignInRequest }
 	| { refused: "not-a-member" | "not-an-origin" | "stopped" }
 	| ({ refused: "private-sessions-unavailable" } & Omit<PrivateSessionsRefused, "available">);
 
@@ -443,6 +456,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * the owner's next hand-back, which the bot is told of, as a take-over's refused action does.
 	 */
 	askToSignIn(bot: string, task: string, origin: unknown): Promise<SignInAsked>;
+	/** The sign-in requests member `bot`'s turns raised, whatever their answer. */
+	signInsOf(bot: string): SignInRequest[];
 	/**
 	 * Takes gated `action` for member `bot`'s turn `task` as ADR-0015 orders: the owner's rules,
 	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what

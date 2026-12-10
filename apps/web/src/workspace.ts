@@ -49,6 +49,7 @@ import type {
 	ReadSiteList,
 	ShellJob,
 	SignInAsked,
+	SignInRequest,
 	SiteAnswer,
 	SitesAdded,
 	Verdict,
@@ -895,6 +896,7 @@ function readJob(answer: unknown): ShellJob | null {
 	};
 }
 
+const SIGN_IN = /^\/sign-ins\/([a-z0-9-]+)$/;
 const SITE_REQUEST = /^\/site-requests\/([a-z0-9-]+)\/([a-z0-9.-]+)(\/undo|\/read-list)?$/;
 
 /**
@@ -1267,9 +1269,68 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const { reason, detail } = sessions;
 			return { refused: "private-sessions-unavailable", reason, detail };
 		}
+		const request: SignInRequest = {
+			bot,
+			task,
+			origin: exact,
+			status: "pending",
+			askedAt: new Date().toISOString(),
+		};
 		// The owner's next hand-back tells the bot, whether they hold the screen now or take it later.
-		this.ctx.storage.kv.put<ScreenWait>(`screenWait:${task}`, { bot, task });
-		return { waiting: true, origin: exact };
+		const { kv } = this.ctx.storage;
+		this.ctx.storage.transactionSync(() => {
+			kv.put<ScreenWait>(`screenWait:${task}`, { bot, task });
+			kv.put(`signIn:${task}`, request);
+		});
+		return { waiting: true, request };
+	}
+
+	signInsOf(bot: string): SignInRequest[] {
+		return [...this.ctx.storage.kv.list<SignInRequest>({ prefix: "signIn:" })]
+			.map(([, request]) => request)
+			.filter((request) => request.bot === bot);
+	}
+
+	/**
+	 * The owner's Not now on turn `task`'s sign-in request: the task no longer waits for a
+	 * hand-back, and its bot carries it on without the sign-in. Only a pending request takes it.
+	 */
+	async #declineSignIn(task: string, body: unknown): Promise<Response> {
+		if ((body as { decision?: unknown } | null)?.decision !== "decline") {
+			return Response.json({ error: "Send { decision: decline }" }, { status: 400 });
+		}
+		const { kv } = this.ctx.storage;
+		const kept = kv.get<SignInRequest>(`signIn:${task}`);
+		if (!kept) return Response.json({ error: "No such request" }, { status: 404 });
+		if (kept.status !== "pending") {
+			return Response.json({ error: `This request is ${kept.status}` }, { status: 409 });
+		}
+		const declined: SignInRequest = { ...kept, status: "declined" };
+		this.ctx.storage.transactionSync(() => {
+			kv.put(`signIn:${task}`, declined);
+			kv.delete(`screenWait:${task}`);
+			// Told from the outbox, so the answer outlives a reset.
+			kv.put(`tellSignIn:${task}`, declined);
+		});
+		if ((await this.listSchedules("tellBotsAgain")).length === 0) await this.#tellAgainLater();
+		await this.#toldSignIn(declined);
+		return Response.json(declined);
+	}
+
+	/** Tells `request`'s bot it changed. False when the bot couldn't be reached. */
+	async #toldSignIn(request: SignInRequest): Promise<boolean> {
+		const owner = await this.ctx.storage.get<string>("owner");
+		if (owner) {
+			try {
+				await this.env.BOT.getByName(request.bot).signInAnswered(owner, request);
+			} catch (error) {
+				console.error("The bot wasn't told its sign-in request changed:", error);
+				return false;
+			}
+		}
+		const queued = this.ctx.storage.kv.get<SignInRequest>(`tellSignIn:${request.task}`);
+		if (queued?.status === request.status) this.ctx.storage.kv.delete(`tellSignIn:${request.task}`);
+		return true;
 	}
 
 	async gated(
@@ -1743,12 +1804,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					for (const [key, wait] of kv.list<ScreenWait>({ prefix: "screenWait:" })) {
 						kv.delete(key);
 						kv.put(`handBack:${wait.task}`, wait);
+						// The owner signed in, or chose not to; either way the hand-back answers the ask.
+						const asked = kv.get<SignInRequest>(`signIn:${wait.task}`);
+						if (asked?.status === "pending") {
+							const done: SignInRequest = { ...asked, status: "done" };
+							kv.put(`signIn:${wait.task}`, done);
+							kv.put(`tellSignIn:${wait.task}`, done);
+						}
 					}
 				});
 				// What the owner signed in to during take-over outlives this instance.
 				await this.#saveSessions();
+				let told = true;
+				for (const [, request] of kv.list<SignInRequest>({ prefix: "tellSignIn:" })) {
+					told = (await this.#toldSignIn(request)) && told;
+				}
 				// One the bot missed is told again later, as a site request's answer is.
-				if (!(await this.#tellHandedBack())) {
+				if (!(await this.#tellHandedBack()) || !told) {
 					if ((await this.listSchedules("tellBotsAgain")).length === 0)
 						await this.#tellAgainLater();
 				}
@@ -2012,6 +2084,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					return Response.json({ error: "No such rule" }, { status: 404 });
 				}
 				return new Response(null, { status: 204 });
+			}
+			const signIn = SIGN_IN.exec(url.pathname)?.[1];
+			if (signIn && request.method === "POST") {
+				return await this.#declineSignIn(signIn, await request.json().catch(() => null));
 			}
 			const approval = APPROVAL.exec(url.pathname)?.[1];
 			if (approval && request.method === "POST") {
@@ -2745,6 +2821,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			prefix: "tellApproval:",
 		})) {
 			missed = !(await this.#toldApproval(approval)) || missed;
+		}
+		for (const [, request] of this.ctx.storage.kv.list<SignInRequest>({
+			prefix: "tellSignIn:",
+		})) {
+			missed = !(await this.#toldSignIn(request)) || missed;
 		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
 		if (missed) await this.#tellAgainLater();

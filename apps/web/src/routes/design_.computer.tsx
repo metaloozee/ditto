@@ -212,6 +212,7 @@ function ComputerDesigns() {
 							</ConversationBubble>
 							{request !== "none" && (
 								<SignInRequest
+									host={HOST}
 									status={request}
 									screen={screen}
 									actions={actions}
@@ -220,13 +221,6 @@ function ComputerDesigns() {
 											...scene,
 											request: "declined",
 											screen: { ...scene.screen, control: "watching" },
-										}))
-									}
-									onAskAgain={() =>
-										setScene((scene) => ({
-											...scene,
-											request: "pending",
-											screen: { ...scene.screen, control: "asking" },
 										}))
 									}
 								/>

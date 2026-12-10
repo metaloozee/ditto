@@ -54,7 +54,12 @@ import {
 	type ComposerMode,
 } from "#/components/model-access.tsx";
 import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
-import { LiveScreen, LiveScreenBadge, useLiveScreen } from "#/components/take-over.tsx";
+import {
+	LiveScreen,
+	LiveScreenBadge,
+	SignInRequest,
+	useLiveScreen,
+} from "#/components/take-over.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import {
 	Conversation,
@@ -92,10 +97,16 @@ import {
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
+import { declineSignIn } from "#/lib/sign-ins.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
 import { historyTurns, resumeTurn, searchHistory, startTurn, stopTurn } from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
-import type { ActionApproval, BlockedSite, SiteAnswer } from "#/workspace-rpc.ts";
+import type {
+	ActionApproval,
+	BlockedSite,
+	SignInRequest as SignInRequestState,
+	SiteAnswer,
+} from "#/workspace-rpc.ts";
 
 type HomeSearch = { panel?: "computer" };
 
@@ -148,6 +159,7 @@ interface Exchange {
 	followed?: Followed[];
 	siteRequests?: Turn["siteRequests"];
 	approvals?: Turn["approvals"];
+	signIn?: Turn["signIn"];
 }
 
 /** A bot as the page opens on it, read on the server. */
@@ -193,6 +205,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	followed: turn.followed,
 	siteRequests: turn.siteRequests,
 	approvals: turn.approvals,
+	signIn: turn.signIn,
 });
 
 /** A message waiting in the bot's queue. */
@@ -282,6 +295,7 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 		// A site request and an approval request are the workspace's, kept beside the exchanges.
 		case "site":
 		case "approval":
+		case "sign-in":
 			return exchanges;
 	}
 }
@@ -363,11 +377,17 @@ function Home() {
 	const navigate = useNavigate();
 	const signOut = useSignOut();
 	const { workspaceId, chiefOfStaff: ditto } = workspace;
-	// Read again only while the panel shows the screen, which is when it matters.
+	// The bot's sign-in requests by task, kept as its socket sends them, as approvals are.
+	const [signIns, setSignIns] = useState<Record<string, SignInRequestState>>({});
+	const keepSignIns = useCallback((...kept: SignInRequestState[]) => {
+		setSignIns((all) => ({ ...all, ...Object.fromEntries(kept.map((each) => [each.task, each])) }));
+	}, []);
+	const signingIn = Object.values(signIns).some((request) => request.status === "pending");
+	// Read again only while the panel shows the screen, or a sign-in request waits on it.
 	const computer = useLiveScreen(
 		workspaceId,
 		workspace.computer === "running",
-		panel === "computer",
+		panel === "computer" || signingIn,
 	);
 	const [view, setView] = useState(loaded);
 	const access = accessOf(view);
@@ -714,6 +734,8 @@ function Home() {
 				if (event.type === "sync" && event.siteRequests) keepSiteRequests(...event.siteRequests);
 				if (event.type === "approval") keepApprovals(event.approval);
 				if (event.type === "sync" && event.approvals) keepApprovals(...event.approvals);
+				if (event.type === "sign-in") keepSignIns(event.request);
+				if (event.type === "sync" && event.signIns) keepSignIns(...event.signIns);
 				changeExchanges(id, (all) => apply(all, event));
 				// A turn that ended, or one that may have ended while the page was away or looked at
 				// another bot, may have saved something to memory or shared it. Only a join right
@@ -746,6 +768,7 @@ function Home() {
 		waitFor,
 		keepSiteRequests,
 		keepApprovals,
+		keepSignIns,
 	]);
 
 	const changeRequest = async (request: BlockedSite, made: SiteAnswer | "undo") => {
@@ -788,6 +811,46 @@ function Home() {
 					if (typeof answered === "string") return answered;
 					keepApprovals(answered);
 					return undefined;
+				}}
+			/>
+		);
+	};
+
+	/**
+	 * The card of the sign-in request `exchange`'s turn raised, once its state is read. Its screen
+	 * states are the panel's, and Take over opens the panel, where the owner signs in.
+	 */
+	const signInCard = (exchange: Exchange) => {
+		const request = exchange.id ? signIns[exchange.id] : undefined;
+		if (!request) return null;
+		const { control, held } = computer;
+		return (
+			<SignInRequest
+				host={new URL(request.origin).hostname}
+				status={request.status}
+				screen={{
+					control: request.status === "pending" && control === "watching" ? "asking" : control,
+					held,
+					page: "work",
+					ownerHolds: control === "lost",
+				}}
+				actions={{
+					...computer,
+					onTakeOver: () => {
+						void navigate({ to: "/", search: { panel: "computer" }, replace: true });
+						computer.onTakeOver();
+					},
+				}}
+				onNotNow={async () => {
+					const answered = await declineSignIn(workspaceId, request);
+					if (typeof answered === "string") {
+						toast({
+							id: "notice-sign-in",
+							state: "error",
+							message: "Nothing changed",
+							description: answered,
+						});
+					} else keepSignIns(answered);
 				}}
 			/>
 		);
@@ -949,6 +1012,7 @@ function Home() {
 									exchange={exchange}
 									siteRequest={(asked) => siteRequestCard(exchange, asked)}
 									approval={(asked) => approvalCard(exchange, asked)}
+									signIn={() => signInCard(exchange)}
 									name={name}
 									onViewMemory={
 										exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
@@ -1088,6 +1152,7 @@ function ExchangeAfter({
 	exchange,
 	siteRequest,
 	approval,
+	signIn,
 	name,
 	onViewMemory,
 	share,
@@ -1104,6 +1169,8 @@ function ExchangeAfter({
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
 	/** The card of an approval request the turn raised. */
 	approval: (asked: TurnApproval) => ReactNode;
+	/** The card of the sign-in request the turn raised. */
+	signIn: () => ReactNode;
 	/** The bot's name, for the receipt of what the turn saved and a lost reply's caption. */
 	name: string;
 	/** Opens the bot's memory; given only when the turn saved something to it. */
@@ -1135,6 +1202,7 @@ function ExchangeAfter({
 			key: `approval:${each.id}`,
 			card: () => approval(each),
 		})),
+		...(exchange.signIn ? [{ at: exchange.signIn.at, key: "sign-in", card: signIn }] : []),
 	].sort((a, b) => a.at - b.at);
 	// The reply up to each request, then the rest after the last.
 	const pieces = asked.map((each, index) => ({

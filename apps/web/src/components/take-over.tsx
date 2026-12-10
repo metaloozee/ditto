@@ -809,25 +809,27 @@ const BAR: Record<Control, string> = {
 /** Where the request stands: asked, answered with Not now, or finished with a hand-back. */
 export type RequestStatus = "pending" | "declined" | "done";
 
-const AUTHORITY = `Any bot that can use the terminal can act on ${HOST} as you, until you sign out there.`;
+const authority = (host: string) =>
+	`Any bot that can use the terminal can act on ${host} as you, until you sign out there.`;
 
 /**
- * The bot asking the owner to sign in, as one message: what it needs, then the answer under it.
- * Take over first shows who shares the login, in the bubble on a wide screen and in the bottom
- * drawer on a phone.
+ * The bot asking the owner to sign in to `host`, as one message: what it needs, then the answer
+ * under it. Take over first shows who shares the login, in the bubble on a wide screen and in the
+ * bottom drawer on a phone. Not now is final: the bot carries on without the sign-in, and asks
+ * again in a new request if it needs to.
  */
 export function SignInRequest({
+	host,
 	status,
 	screen,
 	actions,
 	onNotNow,
-	onAskAgain,
 }: {
+	host: string;
 	status: RequestStatus;
 	screen: ScreenModel;
-	actions: ScreenActions;
+	actions: Pick<ScreenActions, "onTakeOver" | "onCancel" | "onHandBack" | "onReclaim">;
 	onNotNow: () => void;
-	onAskAgain: () => void;
 }) {
 	const narrow = useIsMobile();
 	const [confirming, setConfirming] = React.useState(false);
@@ -847,7 +849,7 @@ export function SignInRequest({
 			) : (
 				<p className="font-semibold">Logins here are shared</p>
 			)}
-			<p className="text-pretty">{AUTHORITY}</p>
+			<p className="text-pretty">{authority(host)}</p>
 			<Actions narrow={narrow}>
 				<Button onClick={takeOver}>Take over</Button>
 				<Button variant="ghost" onClick={() => setConfirming(false)}>
@@ -862,23 +864,19 @@ export function SignInRequest({
 			<ConversationBubble className="max-w-md">
 				<ConversationContent
 					role="region"
-					aria-label={`Sign-in request for ${HOST}`}
+					aria-label={`Sign-in request for ${host}`}
 					className="p-0"
 				>
 					{/* Only the question needs the reason; once answered, the outcome stands alone. */}
 					{asking && (
 						<p className="px-4 pt-2.5">
-							<span className="font-mono text-[0.75rem]">{HOST}</span> wants me to sign in again.
+							<span className="font-mono text-[0.75rem]">{host}</span> wants me to sign in again.
 						</p>
 					)}
 					<Morph id={id}>
 						<div className={cn("px-4", asking ? "pt-3 pb-3" : "py-2")}>
 							{status === "declined" ? (
-								<Outcome tone="muted" title="Not signed in">
-									<Button variant="outline" size="sm" onClick={onAskAgain}>
-										Sign in
-									</Button>
-								</Outcome>
+								<Outcome tone="muted" title="Not signed in" />
 							) : status === "done" ? (
 								<Outcome tone="success" title="Handed back" />
 							) : taken ? (
@@ -907,7 +905,13 @@ export function SignInRequest({
 }
 
 /** The answer while the owner holds the screen: the same state as the panel, from the chat. */
-function Taken({ screen, actions }: { screen: ScreenModel; actions: ScreenActions }) {
+function Taken({
+	screen,
+	actions,
+}: {
+	screen: ScreenModel;
+	actions: Pick<ScreenActions, "onCancel" | "onHandBack" | "onReclaim">;
+}) {
 	switch (screen.control) {
 		case "checking":
 			return <Outcome tone="pending" title="Handed back" />;
