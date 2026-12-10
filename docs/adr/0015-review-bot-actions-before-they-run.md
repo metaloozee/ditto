@@ -31,7 +31,7 @@ Claude Code's auto mode and Grok Bot's Auto Review both use this shape: a model 
 
 ## Consequences
 
-- Each reviewed action costs a model call on the owner's model connection or the included model (ADR-0003, ADR-0011), and some latency. Reads and working-folder edits skip it.
+- Each reviewed action costs a model call on the turn's own model, and some latency. Reads and working-folder edits skip it. Only the included model (ADR-0011) is offered tools so far, so every review runs on it. Once a ChatGPT plan or OpenCode model can act, choose whether reviews stay on the turn's model or move to one fixed reviewer, since a weak chat model makes a weak reviewer.
 - #88's per-action approval becomes the path for an action that needs asking: Allow once is its one-time approval.
 - The owner's rules are standing permissions, which ADR-0009 already keeps separate from one-time approvals.
 - An "ask first" rule for saved-login fills ships by default, so a fill keeps asking until the owner removes it.
