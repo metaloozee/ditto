@@ -22,7 +22,6 @@ import type {
 	TurnEvent,
 	TurnRefusal,
 	TurnShare,
-	TurnSiteRequest,
 	TurnStatus,
 	Untrusted,
 } from "./bot-rpc.ts";
@@ -128,18 +127,21 @@ interface CarryOn {
  */
 const HELD_OFF = "heldOff";
 
+/** Runs a paused turn on as `resumed`, its pause cleared, once the bot is claimed for it. */
+type Carry = (resumed: Turn, grant: Granted, signal: AbortSignal) => Promise<unknown>;
+
 /** How a paused turn carries on once what it waits for comes, as `#carryOnPaused` runs it. */
-interface Resumption<W, C> {
-	/** What paused `turn` still waits for, or null once it no longer waits for it. */
-	waits: (turn: Turn) => W | null;
-	/** What came as it stands, read once the grant is in, or the job's outcome without it. */
-	came: () => Promise<{ came: C } | { outcome: LifecycleJobOutcome }>;
-	/** Runs `turn` on, the bot claimed for it. */
-	carry: (turn: Turn, waited: W, came: C, grant: Granted, signal: AbortSignal) => Promise<void>;
+interface Resumption {
+	/** Whether paused `turn` still waits for what came. */
+	waits: (turn: Turn) => boolean;
+	/** Read once the grant is in: how the turn carries on with what came, or the job's outcome without it. */
+	ready: () => Promise<Carry | { outcome: LifecycleJobOutcome }>;
 }
 
-/** For a carry-on whose turn needs only to know that what it waited for came. */
-const NOTHING_TO_READ = async () => ({ came: undefined });
+/** A refusal as the model is told it: why, then the refuser's own detail when it gave one. */
+function refusal(why: string | undefined, detail: string | undefined): string {
+	return [why, detail].filter(Boolean).join(" ");
+}
 
 /** The owner's hand-back that a turn their take-over paused waits on, as its job keeps it. */
 interface ScreenBack {
@@ -572,9 +574,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === SIGN_IN_BACK && isSignInBack(payload)) {
 			const { accountId, request } = payload;
 			return this.#carryOnPaused(accountId, request.task, {
-				waits: (turn) => (turn.waitsForScreen ? true : null),
-				came: NOTHING_TO_READ,
-				carry: this.#telling(accountId, (turn) => notSignedIn(turn, request)),
+				waits: (turn) => turn.waitsForScreen === true,
+				ready: this.#telling(accountId, (turn) => notSignedIn(turn, request)),
 			});
 		}
 		if (job.fn !== IDLE_TIDY) return undefined;
@@ -1265,7 +1266,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!workspace) return { text: NOT_ON_SCREEN["not-a-member"], pause: false };
 			const acted = await workspace.act(this.#botId, turnId, action);
 			if ("refused" in acted) {
-				const text = [NOT_ON_SCREEN[acted.refused], acted.detail].filter(Boolean).join(" ");
+				const text = refusal(NOT_ON_SCREEN[acted.refused], acted.detail);
 				const pause = acted.refused === "taken-over";
 				// The Workspace keeps the turn waiting, and tells the bot once the owner hands back.
 				if (pause) this.ctx.storage.kv.put(HELD_OFF, turnId);
@@ -1345,7 +1346,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!workspace) return NOT_PUBLISHED["not-a-member"];
 			const outcome = await workspace.publish(this.#botId, turnId, path);
 			if ("refused" in outcome) {
-				return [NOT_PUBLISHED[outcome.refused], outcome.detail].filter(Boolean).join(" ");
+				return refusal(NOT_PUBLISHED[outcome.refused], outcome.detail);
 			}
 			const { name, bytes, link } = outcome.published;
 			// The turn keeps the file, so its chip shows under the reply, after a reload too.
@@ -1392,7 +1393,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		const why = NOT_RUN[outcome.refused] ?? "It didn't happen.";
 		const detail = "detail" in outcome ? outcome.detail : undefined;
-		return { text: [why, detail].filter(Boolean).join(" "), pause: false };
+		return { text: refusal(why, detail), pause: false };
 	}
 
 	/**
@@ -1443,9 +1444,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 */
 	#screenBack({ accountId, task }: ScreenBack): Promise<LifecycleJobOutcome> {
 		return this.#carryOnPaused(accountId, task, {
-			waits: (turn) => (turn.waitsForScreen ? true : null),
-			came: NOTHING_TO_READ,
-			carry: this.#telling(accountId, handedBack),
+			waits: (turn) => turn.waitsForScreen === true,
+			ready: this.#telling(accountId, handedBack),
 		});
 	}
 
@@ -1456,9 +1456,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 */
 	#approvalBack({ accountId, approval }: ApprovalBack): Promise<LifecycleJobOutcome> {
 		return this.#carryOnPaused(accountId, approval.task, {
-			waits: (turn) => (turn.waitsForApproval === approval.id ? true : null),
-			came: NOTHING_TO_READ,
-			carry: this.#telling(accountId, (turn) => approvalAnswer(turn, approval)),
+			waits: (turn) => turn.waitsForApproval === approval.id,
+			ready: this.#telling(accountId, (turn) => approvalAnswer(turn, approval)),
 		});
 	}
 
@@ -1468,45 +1467,42 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * the owner answers later.
 	 */
 	#carryOn({ accountId, request: answered }: CarryOn): Promise<LifecycleJobOutcome> {
-		return this.#carryOnPaused<TurnSiteRequest, BlockedSite>(accountId, answered.task, {
-			waits: (turn) => turn.siteRequests?.find((each) => each.host === answered.host) ?? null,
+		return this.#carryOnPaused(accountId, answered.task, {
+			waits: (turn) => turn.siteRequests?.some((each) => each.host === answered.host) === true,
 			// The answer as the Workspace keeps it now: one undone since waits for the next, and one
 			// changed since carries on as it stands.
-			came: async () => {
+			ready: async () => {
 				try {
 					const current = (await this.#siteRequests()).find(
 						(each) => each.task === answered.task && each.host === answered.host,
 					);
-					return !current || current.status === "pending"
-						? { outcome: undefined }
-						: { came: current };
+					if (!current || current.status === "pending") return { outcome: undefined };
+					return (resumed, grant, signal) =>
+						this.#carryOnRun(accountId, current, resumed, grant, signal);
 				} catch (error) {
 					console.error("An answered site request wasn't read again:", error);
 					return { outcome: { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS } };
 				}
 			},
-			carry: (turn, asked, request, grant, signal) =>
-				this.#carryOnRun(accountId, request, { turn, asked }, grant, signal),
 		});
 	}
 
 	/**
 	 * Carries on paused turn `task` on its own pair, once `waits` says it still waits for what
-	 * came and `came` reads it as it stands, with `carry`. Every hand-back and answer a paused
-	 * turn waits on comes in this way. While another turn runs, or the pair is refused a grant,
-	 * it waits for the bot to be free or the connection to answer.
+	 * came and `ready` says how it carries on. Every hand-back and answer a paused turn waits on
+	 * comes in this way, and each clears the same pause fields. While another turn runs, or the
+	 * pair is refused a grant, it waits for the bot to be free or the connection to answer.
 	 */
-	async #carryOnPaused<W, C>(
+	async #carryOnPaused(
 		accountId: string,
 		task: string,
-		{ waits, came, carry }: Resumption<W, C>,
+		{ waits, ready }: Resumption,
 	): Promise<LifecycleJobOutcome> {
 		await this.#open();
 		const busy = () => Boolean(this.#running || this.#draining || this.#reading);
 		const paused = async () => {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${task}`);
-			const waited = turn?.status === "paused" ? waits(turn) : null;
-			return turn && waited !== null ? { turn, waited } : null;
+			return turn?.status === "paused" && waits(turn) ? turn : null;
 		};
 		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		// An interrupted turn goes first: its recovery makes this due again once it has run.
@@ -1515,17 +1511,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		const before = await paused();
 		if (!before) return undefined;
-		const grant = await this.#grant(accountId, before.turn.pair);
-		const now = await came();
-		if ("outcome" in now) return now.outcome;
+		const grant = await this.#grant(accountId, before.pair);
+		const carry = await ready();
+		if (typeof carry !== "function") return carry.outcome;
 		// Read again after the last wait, so nothing can start beside it or run it twice.
-		const found = busy() ? null : await paused();
+		const turn = busy() ? null : await paused();
 		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
-		if (!found) return undefined;
+		if (!turn) return undefined;
 		// Its pair has no model any more: the reply so far is all it says, as for an interrupted
 		// turn whose connection is gone.
 		if ("refused" in grant && grant.refused === "no-model") {
-			await this.#fail(found.turn);
+			await this.#fail(turn);
 			return undefined;
 		}
 		if ("refused" in grant) {
@@ -1537,7 +1533,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			);
 			return recorded ? { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS } : "yield";
 		}
-		const { turn, waited } = found;
 		const running = { id: turn.id, controller: new AbortController() };
 		this.#running = running;
 		// A turn runs far longer than a job should hold the alarm: the job ends once it is claimed.
@@ -1546,7 +1541,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				try {
 					// The owner answered: an idle tidy-up gives way, as it does to their message.
 					await this.#yieldTidy();
-					await carry(turn, waited, now.came, grant, running.controller.signal);
+					// Every way a turn pauses is cleared here, so none outlives the pause it marked.
+					const { endedAt: _, waitsForScreen: __, waitsForApproval: ___, ...rest } = turn;
+					const resumed: Turn = { ...rest, status: "running" };
+					await this.#begin(resumed);
+					await carry(resumed, grant, running.controller.signal);
 				} catch (error) {
 					console.error("A paused turn didn't carry on:", error);
 				} finally {
@@ -1560,13 +1559,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/** Carries a paused turn on by telling the model `told`, on the turn's own pair. */
-	#telling(accountId: string, told: (turn: Turn) => string): Resumption<unknown, unknown>["carry"] {
-		return async (turn, _waited, _came, grant, signal) => {
-			const { endedAt: _, waitsForScreen: __, waitsForApproval: ___, ...rest } = turn;
-			const resumed: Turn = { ...rest, status: "running" };
-			await this.#begin(resumed);
-			await this.#run(accountId, resumed, grant, signal, () => {}, told(turn));
-		};
+	#telling(accountId: string, told: (turn: Turn) => string): Resumption["ready"] {
+		return async () => (resumed, grant, signal) =>
+			this.#run(accountId, resumed, grant, signal, () => {}, told(resumed));
 	}
 
 	/**
@@ -1612,25 +1607,24 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async #carryOnRun(
 		accountId: string,
 		request: BlockedSite,
-		{ turn, asked }: { turn: Turn; asked: TurnSiteRequest },
+		resumed: Turn,
 		grant: Granted,
 		signal: AbortSignal,
 	): Promise<void> {
-		const { endedAt: _, ...rest } = turn;
-		const resumed: Turn = { ...rest, status: "running" };
-		await this.#begin(resumed);
 		// Its record from here: what loading the page again takes in is noted on it.
 		this.#turn = resumed;
 		// Every paused task's answer comes in the same way, so it names its task first.
-		const task = aboutTask(turn, request.host);
+		const task = aboutTask(resumed, request.host);
 		let note = `${task}\n\n${notNow(request.host)}`;
-		if (request.status === "allowed") {
-			const reopened = await this.#openPage(turn.id, asked.url);
+		// The card the turn waited on, which `#carryOn` found before it carried on.
+		const asked = resumed.siteRequests?.find((each) => each.host === request.host);
+		if (request.status === "allowed" && asked) {
+			const reopened = await this.#openPage(resumed.id, asked.url);
 			if (reopened.pause) {
 				this.#takeRaised(resumed);
 				Object.assign(resumed, { status: "paused", endedAt: new Date().toISOString() });
 				await this.ctx.storage.put(`turn:${resumed.id}`, resumed);
-				this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
+				this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", resumed.id);
 				this.#broadcast({ type: "turn", turn: resumed });
 				this.#turn = null;
 				return;
