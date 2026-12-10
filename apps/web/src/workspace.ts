@@ -22,7 +22,7 @@ import {
 	type ActedOnScreen,
 	SCREEN_KEYS,
 	SCREEN_LIMITS,
-	RESTART_RETRY_SECONDS,
+	nextRestartTry,
 	SCREEN_SIZE,
 	type ScreenAction,
 	type ScreenHold,
@@ -244,6 +244,12 @@ const BOTS_HOLD: ScreenHold = { generation: 0, holder: "bot", ready: true };
 interface ScreenInput {
 	generation: number;
 	restarted?: true;
+}
+
+/** The failed tries in a row at restarting a taken-over computer, and when the first was. */
+interface RestartFailures {
+	count: number;
+	since: number;
 }
 
 /** A bot turn whose screen action the owner's take-over refused, waiting for the hand-back. */
@@ -1996,8 +2002,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		try {
 			await this.#start(workspaceId);
 		} catch (error) {
-			// Tried again until it starts or the owner stops it; once handed back, a try does nothing.
-			if (stops === this.#stops) await this.schedule(RESTART_RETRY_SECONDS, "restartTakenOver");
+			// Tried again, less and less often, until it starts or the owner stops it; once handed
+			// back, a try does nothing. Failing for long enough, it stays stopped as after a stop.
+			if (stops === this.#stops) {
+				const { kv } = this.ctx.storage;
+				const failed = kv.get<RestartFailures>("restartFailures");
+				const failures = { count: (failed?.count ?? 0) + 1, since: failed?.since ?? Date.now() };
+				const wait = nextRestartTry(failures.count, (Date.now() - failures.since) / 1000);
+				if (wait === null) kv.delete("restartFailures");
+				else {
+					kv.put("restartFailures", failures);
+					await this.schedule(wait, "restartTakenOver");
+				}
+			}
 			throw error;
 		}
 	}
@@ -2082,6 +2099,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// A restart under way that fails now isn't tried again.
 				this.#stops++;
 				this.deleteSchedules("restartTakenOver");
+				this.ctx.storage.kv.delete("restartFailures");
 				return Response.json(await this.#stop());
 			}
 			if (route === "POST /computer/take-over") {
@@ -2479,6 +2497,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} finally {
 			this.#starting = undefined;
 		}
+		this.ctx.storage.kv.delete("restartFailures");
 		await this.#restoreSessions();
 		return { ...(await this.#status()), reused: false };
 	}
