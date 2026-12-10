@@ -7,8 +7,12 @@ relayed session is closed and new ones are refused until hand-back unlocks it.
 POST /lock    close every session, refuse new ones  -> {"locked": true, "closed": n}
 POST /unlock  accept sessions again                 -> {"locked": false}
 GET  /        the current state
+GET  /cookies the main screen's cookies, as CDP's Storage.getCookies reports them (#89)
+PUT  /cookies sets the JSON list of cookies sent, through Storage.setCookies -> {"set": n}
 
-The lock port (8082) is fenced from every local process, so no bot on the computer can unlock it.
+The lock port (8082) is fenced from every local process, so no bot on the computer can unlock it,
+and only the Workspace object reads or sets the owner's cookies there, to keep them across
+instances. Bots' sessions through 9223 never can.
 
 The gate also keeps the owner's sign-ins in the browser (ADR-0015): it reads every DevTools message
 both ways, answers a cookie method or request interception with an error instead of passing it on,
@@ -19,7 +23,14 @@ compression, so every message can be read. A cookie a page's own script can read
 import asyncio
 import json
 import os
+import socket
 import struct
+import time
+import urllib.parse
+import urllib.request
+
+from wsproto import ConnectionType, WSConnection
+from wsproto.events import AcceptConnection, CloseConnection, Ping, Request, TextMessage
 
 CHROME = ("127.0.0.1", 9222)
 state = {"locked": False}
@@ -50,6 +61,73 @@ DROPPED = {
 }
 MAX_HEAD = 16_384
 MAX_MESSAGE = 64 * 1024 * 1024
+# The most a PUT /cookies may send.
+MAX_COOKIES_BODY = 8 * 1024 * 1024
+CDP_TIMEOUT_SECONDS = 15
+CHROME_START_SECONDS = 60
+
+
+def browser_command(method: str, params: dict) -> dict:
+    """One CDP command on Chrome's browser target, straight to 9222, which only this user reaches."""
+    url = f"http://{CHROME[0]}:{CHROME[1]}/json/version"
+    # The Workspace object restores cookies as soon as the instance answers, which can be before
+    # Chrome does.
+    deadline = time.monotonic() + CHROME_START_SECONDS
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=CDP_TIMEOUT_SECONDS) as answer:
+                path = urllib.parse.urlsplit(json.load(answer)["webSocketDebuggerUrl"]).path
+            break
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+    connection = socket.create_connection(CHROME, timeout=CDP_TIMEOUT_SECONDS)
+    ws = WSConnection(ConnectionType.CLIENT)
+    try:
+        connection.sendall(ws.send(Request(host=f"{CHROME[0]}:{CHROME[1]}", target=path)))
+        text = ""
+        accepted = False
+        while True:
+            data = connection.recv(65536)
+            if not data:
+                raise ConnectionError("DevTools closed the session")
+            ws.receive_data(data)
+            for event in ws.events():
+                if isinstance(event, AcceptConnection):
+                    accepted = True
+                    message = json.dumps({"id": 1, "method": method, "params": params})
+                    connection.sendall(ws.send(TextMessage(data=message)))
+                elif isinstance(event, Ping):
+                    connection.sendall(ws.send(event.response()))
+                elif isinstance(event, CloseConnection) or not accepted:
+                    raise ConnectionError("DevTools refused the session")
+                elif isinstance(event, TextMessage):
+                    text += event.data
+                    if not event.message_finished:
+                        continue
+                    reply, text = json.loads(text), ""
+                    if reply.get("id") != 1:
+                        continue
+                    if "error" in reply:
+                        raise ValueError(reply["error"].get("message", "DevTools refused"))
+                    return reply.get("result", {})
+    finally:
+        connection.close()
+
+
+def cookies(method: str, body: bytes) -> tuple[int, object]:
+    """The main screen's cookies for GET, or sets those `body` sends for PUT."""
+    if method == "GET":
+        return 200, browser_command("Storage.getCookies", {}).get("cookies", [])
+    try:
+        sent = json.loads(body)
+    except ValueError:
+        sent = None
+    if not isinstance(sent, list) or not all(isinstance(each, dict) for each in sent):
+        return 400, {"error": "Send a JSON list of cookies"}
+    browser_command("Storage.setCookies", {"cookies": sent})
+    return 200, {"set": len(sent)}
 
 
 class Refused(Exception):
@@ -259,11 +337,23 @@ async def from_chrome(
 
 async def control(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     request = (await reader.readline()).decode(errors="replace").split()
-    while (await reader.readline()) not in (b"\r\n", b"\n", b""):
-        pass
+    length = 0
+    while (line := await reader.readline()) not in (b"\r\n", b"\n", b""):
+        name, _, value = line.decode("latin-1").partition(":")
+        if name.strip().lower() == "content-length" and value.strip().isdigit():
+            length = int(value.strip())
     method, path = (request + ["", ""])[:2]
     status, body = 200, {}
-    if method == "POST" and path == "/lock":
+    if path == "/cookies" and method in ("GET", "PUT"):
+        if length > MAX_COOKIES_BODY:
+            status, body = 413, {"error": "too many cookies"}
+        else:
+            sent = await reader.readexactly(length) if length else b""
+            try:
+                status, body = await asyncio.to_thread(cookies, method, sent)
+            except (OSError, ValueError, KeyError) as error:
+                status, body = 502, {"error": f"Chrome's cookies: {error}"}
+    elif method == "POST" and path == "/lock":
         state["locked"] = True
         closed = len(sessions) // 2
         for session in list(sessions):
@@ -278,13 +368,16 @@ async def control(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
         status, body = 404, {"error": "not found"}
     data = json.dumps(body).encode()
     writer.write(
-        f"HTTP/1.1 {status} {'OK' if status == 200 else 'Not Found'}\r\n"
+        f"HTTP/1.1 {status} {REASONS.get(status, 'Error')}\r\n"
         f"content-type: application/json\r\ncontent-length: {len(data)}\r\n"
         "connection: close\r\n\r\n".encode()
         + data
     )
     await writer.drain()
     writer.close()
+
+
+REASONS = {200: "OK", 400: "Bad Request", 404: "Not Found", 413: "Too Large", 502: "Bad Gateway"}
 
 
 async def main() -> None:
