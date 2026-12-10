@@ -62,6 +62,7 @@ import type {
 	GatedAction,
 	GatedOutcome,
 	OpenedPage,
+	Published,
 	ReadSiteList,
 	ShellJob,
 	SignInAsked,
@@ -209,6 +210,16 @@ const NOT_SIGNED_IN: Record<Extract<SignInAsked, { refused: unknown }>["refused"
 		"That is not one exact https origin, such as https://www.linkedin.com, so the owner wasn't asked.",
 	"private-sessions-unavailable":
 		"The shared computer can't hold private sign-ins right now, so the owner wasn't asked to sign in.",
+};
+
+const NOT_PUBLISHED: Record<Extract<Published, { refused: unknown }>["refused"], string> = {
+	stopped: "The shared computer is stopped, so the file was not published. The owner can start it.",
+	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
+	"not-a-file": "The file was not published.",
+	"too-large": "The file was not published: it is larger than 100 MiB.",
+	"computer-refused": "The shared computer refused to read it, so the file was not published.",
+	"upload-failed":
+		"The upload failed, so the file was not published and there is no link. Publishing it again may work.",
 };
 
 /** The job function that carries on a turn the owner's take-over paused, once they hand back. */
@@ -415,6 +426,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			shell: (turnId, sent) => this.#shell(turnId, sent),
 			fillLogin: (turnId, origin) => this.#fillLogin(turnId, origin),
 			askToSignIn: (turnId, origin) => this.#askToSignIn(turnId, origin),
+			publish: (turnId, path) => this.#publish(turnId, path),
 		},
 		{
 			tools: [
@@ -1307,6 +1319,23 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			return { text: `The fill failed: ${why}`, pause: false };
+		}
+	}
+
+	/** Publishes the file at `path` for turn `turnId` (#91): the link only once R2 has it. */
+	async #publish(turnId: string, path: string): Promise<string> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return NOT_PUBLISHED["not-a-member"];
+			const outcome = await workspace.publish(this.#botId, turnId, path);
+			if ("refused" in outcome) {
+				return [NOT_PUBLISHED[outcome.refused], outcome.detail].filter(Boolean).join(" ");
+			}
+			const { name, bytes, link } = outcome.published;
+			return `Published ${name} (${bytes} bytes). The owner can open it at ${link}, even once the computer stops.`;
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return `The file was not published: ${why}`;
 		}
 	}
 

@@ -5,6 +5,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { SESSION_EXPIRES_IN } from "../auth/setup.ts";
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { botConversation, owner as botOwner, post } from "../models/owner.ts";
+import {
+	replyToNextWorkersAiTurn,
+	useIncluded,
+	workersAiConversations,
+} from "../models/workers-ai.ts";
 
 /** A visitor signed in with GitHub who has opened their personal workspace. */
 async function owner() {
@@ -43,6 +49,38 @@ async function read(context: BrowserContext, workspaceId: string, path: string) 
 		body: await response.text(),
 	};
 }
+
+const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId}${path}`;
+
+/** Starts the owner's real computer, whose files are on an actual disk. */
+async function start(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.post(at(workspaceId, "/computer/start"), {
+		timeout: 180_000,
+	});
+	expect(response.status(), await response.text()).toBe(200);
+}
+
+async function stop(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.post(at(workspaceId, "/computer/stop"));
+	expect(response.status()).toBe(200);
+	return (await response.json()) as { computer: string };
+}
+
+/** Test stage only: makes the next `count` uploads of a published file to R2 fail. */
+async function failUploads(context: BrowserContext, workspaceId: string, count: number) {
+	const response = await context.request.put(at(workspaceId, "/__test/computer/fail-uploads"), {
+		data: { count },
+	});
+	expect(response.status(), await response.text()).toBe(204);
+}
+
+/** What the model was told last: the newest request billed to `accountId`, as one text. */
+async function lastToldModel(accountId: string) {
+	const said = (await workersAiConversations(accountId)).at(-1) ?? [];
+	return said.map((each) => `${each.role}: ${each.text}`).join("\n");
+}
+
+const PUBLISHED_LINK = /\/api\/workspaces\/[a-z0-9-]+\/files\/published\/[^\s"'),]+/;
 
 describe("a workspace's private files", () => {
 	it("serves a seeded published file to its owner", async () => {
@@ -124,4 +162,60 @@ describe("a workspace's private files", () => {
 		await expect(read(bob.context, bob.workspaceId, escapes[0]!)).resolves.toEqual(missing);
 		await expect(read(bob.context, bob.workspaceId, escapes[3]!)).resolves.toEqual(missing);
 	});
+
+	it("publishes a bot's task file only once its upload succeeds, and serves it to its owner alone after the computer stops", async () => {
+		const alice = await botOwner();
+		const { context, workspaceId, botId, accountId } = alice;
+		await useIncluded(context);
+		const report = "region,total\nnorth,6620\nsouth,4127\n";
+		try {
+			await start(context, workspaceId);
+			await failUploads(context, workspaceId, 1);
+			// The task's output, written by the bot's own command on the computer.
+			const command = `printf 'region,total\\nnorth,6620\\nsouth,4127\\n' > report.csv`;
+			await replyToNextWorkersAiTurn({ calls: [{ name: "shell", arguments: { command } }] });
+			await replyToNextWorkersAiTurn({
+				deltas: ['{"verdict": "allow", "reason": "It writes a file in its own folder."}'],
+			});
+			await replyToNextWorkersAiTurn({
+				calls: [{ name: "publish_file", arguments: { path: "report.csv" } }],
+			});
+			await replyToNextWorkersAiTurn({ deltas: ["The upload failed, so there is no link yet."] });
+			await post(context, workspaceId, botId, "Total the regions into report.csv and publish it.");
+
+			// The failed upload acknowledged nothing: the model has no link, so neither has the owner.
+			const failed = await lastToldModel(accountId);
+			expect(failed).toMatch(/not published/i);
+			expect(failed).not.toMatch(PUBLISHED_LINK);
+			const { log } = await botConversation(context, workspaceId, botId);
+			expect(log.map(({ text }) => text).join("\n")).not.toMatch(PUBLISHED_LINK);
+
+			// Publishing reads only what the bot's own commands could: root's files stay out.
+			for (const path of ["/etc/shadow", "report.csv"]) {
+				await replyToNextWorkersAiTurn({ calls: [{ name: "publish_file", arguments: { path } }] });
+			}
+			await replyToNextWorkersAiTurn({ deltas: ["Published."] });
+			await post(context, workspaceId, botId, "Try publishing it again.");
+			const retried = await lastToldModel(accountId);
+			expect(retried).toContain("There is no file you can read at /etc/shadow.");
+			expect(retried).not.toMatch(/root:/);
+			const link = PUBLISHED_LINK.exec(retried)?.[0] ?? "";
+			expect(link).toContain(`/api/workspaces/${workspaceId}/files/published/`);
+
+			// The link outlives the computer: its bytes are in R2, not on the disk.
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
+			const opened = await context.request.get(link);
+			expect(opened.status()).toBe(200);
+			expect(opened.headers()["content-type"]).toBe("text/csv");
+			expect(await opened.text()).toBe(report);
+
+			const bob = await owner();
+			const foreign = await bob.context.request.get(link);
+			const missing = await read(bob.context, workspaceId, "published/nothing/report.csv");
+			expect(foreign.status()).toBe(404);
+			expect(await foreign.text()).toBe(missing.body);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 300_000);
 });
