@@ -100,4 +100,6 @@ export interface CredentialsTestRpc {
 	stored(): Promise<Record<string, unknown>>;
 	/** Test stage only: offers this account the included model, or not, whatever the stage says. */
 	offerIncluded(offered: boolean): Promise<void>;
+	/** Test stage only: seals the stored OpenCode key so it no longer opens, as a changed stage key would. */
+	sealOpenCodeUnreadably(): Promise<void>;
 }
