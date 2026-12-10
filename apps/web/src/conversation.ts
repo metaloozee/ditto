@@ -124,6 +124,31 @@ export interface Computer {
 	 * and says how it went, for the model. `pause` when it waits for the owner's approval.
 	 */
 	fillLogin(turnId: string, origin: string): Promise<{ text: string; pause: boolean }>;
+	/**
+	 * Asks the owner to sign in to `origin` again on the shared computer for turn `turnId`, and
+	 * says how it went, for the model. `pause` when the turn waits for their hand-back.
+	 */
+	askToSignIn(turnId: string, origin: string): Promise<{ text: string; pause: boolean }>;
+}
+
+const signInParameters = obj({ origin: str({ maxLength: 300 }) });
+
+/** Hands a sign-in only the owner can do to them, and waits for it (#89). */
+function signInTool(computer: Computer, turnId: () => string | null) {
+	const tool: ToolRegistration<typeof signInParameters> = {
+		name: "ask_owner_to_sign_in",
+		description:
+			"Asks the owner to take over the shared computer's screen and sign in to one exact origin, such as https://www.linkedin.com, when its site asks for a sign-in that fill_login can't do: no saved login, a code, a captcha or a confirmation on their phone. This task then waits until they hand the screen back, and carries on from there. Before calling it, say in your reply which site needs them, so they know to take over, sign in and hand back.",
+		parameters: signInParameters,
+		replay: "safe",
+		execute: async ({ origin }) => {
+			const id = turnId();
+			if (!id) return { output: [{ type: "text", text: "No turn is running." }] };
+			const { text, pause } = await computer.askToSignIn(id, origin);
+			return { output: [{ type: "text", text }], control: { terminate: pause } };
+		},
+	};
+	return tool;
 }
 
 const fillParameters = obj({ origin: str({ maxLength: 300 }) });
@@ -607,9 +632,10 @@ export class Conversation {
 		const useScreen = screenTool(computer, () => this.#turnId);
 		const shell = shellTool(computer, () => this.#turnId);
 		const fillLogin = fillLoginTool(computer, () => this.#turnId);
+		const signIn = signInTool(computer, () => this.#turnId);
 		this.#tools = {
 			name: "ditto.tools",
-			tools: [currentTime, openPage, useScreen, shell, fillLogin, ...tools],
+			tools: [currentTime, openPage, useScreen, shell, fillLogin, signIn, ...tools],
 		};
 		this.#registry.install({
 			name: "ditto",

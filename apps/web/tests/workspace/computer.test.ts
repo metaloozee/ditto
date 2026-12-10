@@ -301,6 +301,42 @@ describe("the shared computer", () => {
 		}
 	}, 240_000);
 
+	it("sets and reads its main screen's cookies for the Workspace object, which an unverified computer never keeps past its disk", async () => {
+		const { context, workspaceId } = await owner();
+		const cookies = at(workspaceId, "/__test/computer/cookies");
+		const read = async () => {
+			const response = await context.request.get(cookies);
+			expect(response.status(), await response.text()).toBe(200);
+			return (await response.json()) as { name: string; value: string; domain: string }[];
+		};
+		const sid = {
+			name: "sid",
+			value: "signed-in-6620",
+			domain: ".example.com",
+			path: "/",
+			secure: true,
+			httpOnly: true,
+			expires: Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60,
+		};
+		try {
+			await start(context, workspaceId);
+			const set = await context.request.put(cookies, { data: [sid] });
+			expect(set.status(), await set.text()).toBe(204);
+			await expect(read()).resolves.toContainEqual(
+				expect.objectContaining({ name: "sid", value: "signed-in-6620", domain: ".example.com" }),
+			);
+
+			// Local Docker never passes the fence, so nothing is restored or saved: the cookie goes
+			// with the instance's disk.
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ siteSessions: null });
+			await start(context, workspaceId);
+			const after = await read();
+			expect(after.some((cookie) => cookie.name === "sid")).toBe(false);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 420_000);
+
 	it("starts under the server-resolved workspace ID with an empty list, so every host is denied", async () => {
 		const { context, workspaceId } = await owner();
 		await expect(

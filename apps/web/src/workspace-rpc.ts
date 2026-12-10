@@ -126,6 +126,7 @@ export type ComputerStatus =
 			screen: ScreenStatus;
 			/** On its way back, as when its lifetime ended during the owner's take-over. */
 			starting?: true;
+			siteSessions: SiteSessions | null;
 	  }
 	| {
 			computer: "running";
@@ -137,7 +138,17 @@ export type ComputerStatus =
 			/** Null until the start's check is recorded. */
 			isolation: IsolationCheck | null;
 			privateSessions: PrivateSessions;
+			siteSessions: SiteSessions | null;
 	  };
+
+/**
+ * The owner's site sessions the Workspace object keeps across instances (#89): the sites their
+ * browser's cookies sign in to, and when they were last saved.
+ */
+export interface SiteSessions {
+	savedAt: string;
+	sites: string[];
+}
 
 /**
  * What a refused request was, as the filter classified it: a page load, or anything else, such
@@ -395,6 +406,12 @@ export type GatedOutcome =
 	/** A login goes into the computer only through the private-session gate. */
 	| ({ refused: "private-sessions-unavailable" } & Omit<PrivateSessionsRefused, "available">);
 
+/** Whether a bot's ask for a fresh sign-in waits for the owner, or why not. */
+export type SignInAsked =
+	| { waiting: true; origin: string }
+	| { refused: "not-a-member" | "not-an-origin" | "stopped" }
+	| ({ refused: "private-sessions-unavailable" } & Omit<PrivateSessionsRefused, "available">);
+
 export interface Member {
 	id: string;
 	name: string;
@@ -421,6 +438,11 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * for the hand-back, which the bot is told of; after it, refused until the bot reads the screen.
 	 */
 	act(bot: string, task: string, action: unknown): Promise<ActedOnScreen>;
+	/**
+	 * Member `bot`'s turn `task` needs the owner to sign in to `origin` again (#89): it waits for
+	 * the owner's next hand-back, which the bot is told of, as a take-over's refused action does.
+	 */
+	askToSignIn(bot: string, task: string, origin: unknown): Promise<SignInAsked>;
 	/**
 	 * Takes gated `action` for member `bot`'s turn `task` as ADR-0015 orders: the owner's rules,
 	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what

@@ -4,10 +4,16 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { Fact } from "../../src/bot-rpc.ts";
+import type { Fact, Turn } from "../../src/bot-rpc.ts";
 import type { IsolationReport } from "../../src/workspace-rpc.ts";
 import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
-import { addSpecialist, owner as modelOwner, post, streamedReply } from "../models/owner.ts";
+import {
+	addSpecialist,
+	botStored,
+	owner as modelOwner,
+	post,
+	streamedReply,
+} from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
 	useIncluded,
@@ -26,6 +32,7 @@ interface ComputerStatus {
 	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
 	isolation?: { checkedAt: string; policy: boolean; fence: boolean; bypass: boolean } | null;
 	privateSessions: PrivateSessions;
+	siteSessions: { savedAt: string; sites: string[] } | null;
 }
 
 async function owner() {
@@ -104,6 +111,52 @@ async function status(context: BrowserContext, workspaceId: string) {
 	expect(response.status()).toBe(200);
 	return (await response.json()) as ComputerStatus;
 }
+
+async function takeOver(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.post(at(workspaceId, "/computer/take-over"));
+	expect(response.status(), await response.text()).toBe(200);
+	return ((await response.json()) as { generation: number }).generation;
+}
+
+async function handBack(context: BrowserContext, workspaceId: string, generation: number) {
+	const response = await context.request.post(at(workspaceId, "/computer/hand-back"), {
+		data: { generation },
+	});
+	expect(response.status(), await response.text()).toBe(200);
+}
+
+/** A cookie as the browser reports it. */
+interface Cookie {
+	name: string;
+	value: string;
+	domain: string;
+	path?: string;
+	expires?: number;
+}
+
+/** Test stage only: the cookies the running computer's browser holds now. */
+async function browserCookies(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.get(at(workspaceId, "/__test/computer/cookies"));
+	expect(response.status(), await response.text()).toBe(200);
+	return (await response.json()) as Cookie[];
+}
+
+/** Test stage only: stands in for the owner signing in, which leaves `cookies` in the browser. */
+async function signIn(context: BrowserContext, workspaceId: string, cookies: Cookie[]) {
+	const response = await context.request.put(at(workspaceId, "/__test/computer/cookies"), {
+		data: cookies,
+	});
+	expect(response.status(), await response.text()).toBe(204);
+}
+
+/** A login's cookie that lasts a year, as a site's "keep me signed in" sets one. */
+const sessionCookie = (domain: string, value: string): Cookie => ({
+	name: "sid",
+	value,
+	domain,
+	path: "/",
+	expires: Math.floor(Date.now() / 1000) + 365 * 24 * 60 * 60,
+});
 
 describe("private sessions on the shared computer", () => {
 	it("are available once the instance reports this workspace's policy behind the fence", async () => {
@@ -504,6 +557,87 @@ describe("private sessions on the shared computer", () => {
 		}
 	});
 
+	it("fill a saved login on any site while every site is allowed, and only the list's once the filter confirms it again", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const login = {
+			origin: "https://accounts.example.com",
+			username: "owner@example.com",
+			password: "correct-horse-7781",
+		};
+		const saved = await context.request.put(at(workspaceId, "/logins"), { data: login });
+		expect(saved.status(), await saved.text()).toBe(200);
+		// The owner lets every fill run, so only the sites and the gate decide.
+		await context.request.get(at(workspaceId, "/rules"));
+		const askFirst = await context.request.delete(at(workspaceId, "/rules/rule-fills-ask-first"));
+		expect(askFirst.status()).toBe(204);
+		const rule = await context.request.post(at(workspaceId, "/rules"), {
+			data: { effect: "allow", kind: "fill-login", pattern: login.origin },
+		});
+		expect(rule.status(), await rule.text()).toBe(201);
+		await replaceHosts(context, workspaceId, ["example.org"]);
+		const put = (holdsPolicy: boolean) =>
+			context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+				data: {
+					isolation: fenced(workspaceId, ["example.org"]),
+					page: "https://accounts.example.com/signin",
+					holdsPolicy,
+				},
+			});
+		const fill = () =>
+			context.request
+				.post(at(workspaceId, "/__test/computer/action"), {
+					data: {
+						bot: botId,
+						task: "task-1",
+						action: { kind: "fill-login", origin: login.origin },
+					},
+				})
+				.then((r) => r.json() as Promise<Record<string, unknown>>);
+		const filled = () =>
+			context.request
+				.get(at(workspaceId, "/__test/computer/control/fills"))
+				.then((r) => r.json() as Promise<unknown[]>);
+		const ack = at(workspaceId, "/__test/computer/control/policy-ack");
+		expect((await put(false)).status()).toBe(204);
+		let restricting: Promise<unknown> | undefined;
+		try {
+			await start(context, workspaceId);
+			await expect(fill()).resolves.toMatchObject({ refused: "not-approved-site" });
+
+			await everySite(context, workspaceId, true);
+			await expect(fill()).resolves.toMatchObject({ ran: expect.anything() });
+			expect(await filled()).toEqual([login]);
+
+			// Back to the list: until the running filter confirms it, nothing private goes in.
+			expect((await put(true)).status()).toBe(204);
+			restricting = everySite(context, workspaceId, false);
+			await expect.poll(async () => (await context.request.get(ack)).json()).toBe(true);
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				privateSessions: { available: false, reason: "list-changed" },
+			});
+			await expect(fill()).resolves.toMatchObject({ refused: "not-approved-site" });
+
+			expect((await context.request.post(ack)).status()).toBe(200);
+			await restricting;
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				policy: { hosts: ["example.org"], everySite: false },
+				privateSessions: { available: true },
+			});
+			await expect(fill()).resolves.toMatchObject({ refused: "not-approved-site" });
+			expect(await filled()).toEqual([login]);
+
+			// On the list again, and confirmed, it fills.
+			expect((await put(false)).status()).toBe(204);
+			await replaceHosts(context, workspaceId, ["example.org", "accounts.example.com"]);
+			await expect(fill()).resolves.toMatchObject({ ran: expect.anything() });
+			expect(await filled()).toEqual([login, login]);
+		} finally {
+			await context.request.delete(ack);
+			await restricting?.catch(() => {});
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("refuse an every-site change that isn't a boolean", async () => {
 		const { context, workspaceId } = await owner();
 		for (const data of [{}, { everySite: "yes" }, { everySite: 1 }]) {
@@ -513,6 +647,115 @@ describe("private sessions on the shared computer", () => {
 		await expect(
 			context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
 		).resolves.toEqual({ hosts: [], everySite: false });
+	});
+});
+
+// The instance's disk goes with it, so the Workspace object keeps the browser's cookies (#89).
+describe("the owner's site sessions", () => {
+	it("are saved sealed at hand-back and restored into the next instance once it is verified", async () => {
+		const { context, workspaceId } = await owner();
+		await synthetic(context, workspaceId, fenced(workspaceId));
+		try {
+			await start(context, workspaceId);
+			const generation = await takeOver(context, workspaceId);
+			await signIn(context, workspaceId, [sessionCookie(".linkedin.com", "secret-session-4471")]);
+			await handBack(context, workspaceId, generation);
+
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				siteSessions: { sites: ["linkedin.com"], savedAt: expect.any(String) },
+			});
+			const kept = await context.request.get(
+				at(workspaceId, "/__test/computer/stored?prefix=siteSessions"),
+			);
+			const keptText = await kept.text();
+			expect(keptText).toContain("siteSessions");
+			expect(keptText).not.toContain("secret-session-4471");
+
+			await stop(context, workspaceId);
+			await start(context, workspaceId);
+			await expect(browserCookies(context, workspaceId)).resolves.toEqual([
+				expect.objectContaining({
+					name: "sid",
+					value: "secret-session-4471",
+					domain: ".linkedin.com",
+				}),
+			]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("stay out of an unverified computer, which never saves over them, until a policy check verifies it", async () => {
+		const { context, workspaceId } = await owner();
+		await synthetic(context, workspaceId, fenced(workspaceId));
+		try {
+			// Saved before an orderly stop, with no take-over.
+			await start(context, workspaceId);
+			await signIn(context, workspaceId, [sessionCookie(".linkedin.com", "kept-9902")]);
+			const stopped = await stop(context, workspaceId);
+			expect(stopped).toMatchObject({ siteSessions: { sites: ["linkedin.com"] } });
+
+			await synthetic(context, workspaceId, unfenced(workspaceId));
+			await start(context, workspaceId);
+			await expect(browserCookies(context, workspaceId)).resolves.toEqual([]);
+			await signIn(context, workspaceId, [sessionCookie(".example.com", "unverified-1")]);
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({
+				siteSessions: stopped.siteSessions,
+			});
+
+			await start(context, workspaceId);
+			await expect(browserCookies(context, workspaceId)).resolves.toEqual([]);
+			// The re-check after a list change verifies this instance, and they come back.
+			await synthetic(context, workspaceId, fenced(workspaceId));
+			await replaceHosts(context, workspaceId, ["linkedin.com"]);
+			await expect(browserCookies(context, workspaceId)).resolves.toEqual([
+				expect.objectContaining({ name: "sid", value: "kept-9902" }),
+			]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("pause a turn whose site asks for a fresh sign-in, and carry it on once the owner signs in and hands back", async () => {
+		const signedIn = await modelOwner();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		await useIncluded(context);
+		await synthetic(context, workspaceId, fenced(workspaceId, [], NO_BYPASS));
+		const message = "Post my weekly update on LinkedIn";
+		const turn = async () => {
+			const stored = await botStored(context, workspaceId, botId);
+			return Object.entries(stored)
+				.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
+				.find((each) => each.message === message);
+		};
+		try {
+			await start(context, workspaceId);
+			await replyToNextWorkersAiTurn({
+				deltas: ["LinkedIn wants you to sign in again."],
+				calls: [
+					{ name: "ask_owner_to_sign_in", arguments: { origin: "https://www.linkedin.com" } },
+				],
+			});
+			await post(context, workspaceId, botId, message);
+			await expect.poll(async () => (await turn())?.status).toBe("paused");
+			expect((await turn())?.waitsForScreen).toBe(true);
+
+			const generation = await takeOver(context, workspaceId);
+			await signIn(context, workspaceId, [sessionCookie(".linkedin.com", "fresh-5150")]);
+			await replyToNextWorkersAiTurn({ deltas: ["Signed in again; posting it now."] });
+			await handBack(context, workspaceId, generation);
+
+			await expect.poll(async () => (await turn())?.status, { timeout: 15_000 }).toBe("completed");
+			const carriedOn = (await workersAiConversations(accountId)).at(-1) ?? [];
+			const said = carriedOn.map((each) => each.text).join("\n");
+			expect(said).toContain("sign in to https://www.linkedin.com");
+			expect(said).toContain("handed your screen back");
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				siteSessions: { sites: ["linkedin.com"] },
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
 	});
 });
 

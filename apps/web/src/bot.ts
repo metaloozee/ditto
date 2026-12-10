@@ -64,6 +64,7 @@ import type {
 	OpenedPage,
 	ReadSiteList,
 	ShellJob,
+	SignInAsked,
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
@@ -197,6 +198,16 @@ const NOT_ON_SCREEN: Record<Extract<ActedOnScreen, { refused: unknown }>["refuse
 		"The owner has taken over your screen, so nothing happened on it. This task waits until they hand it back.",
 	"read-first":
 		"The owner had your screen since your last look, so nothing happened. Read the screen first: it may show another page now.",
+};
+
+const NOT_SIGNED_IN: Record<Extract<SignInAsked, { refused: unknown }>["refused"], string> = {
+	stopped:
+		"The shared computer is stopped, so there is nothing to sign in on. The owner can start it.",
+	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
+	"not-an-origin":
+		"That is not one exact https origin, such as https://www.linkedin.com, so the owner wasn't asked.",
+	"private-sessions-unavailable":
+		"The shared computer can't hold private sign-ins right now, so the owner wasn't asked to sign in.",
 };
 
 /** The job function that carries on a turn the owner's take-over paused, once they hand back. */
@@ -375,6 +386,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			useScreen: (turnId, action) => this.#useScreen(turnId, action),
 			shell: (turnId, sent) => this.#shell(turnId, sent),
 			fillLogin: (turnId, origin) => this.#fillLogin(turnId, origin),
+			askToSignIn: (turnId, origin) => this.#askToSignIn(turnId, origin),
 		},
 		{
 			tools: [
@@ -1126,6 +1138,27 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			return { text: `The page could not be opened: ${why}`, pause: false };
+		}
+	}
+
+	/**
+	 * Asks the owner to sign in to `origin` again for turn `turnId` (#89), which then waits for
+	 * their hand-back, as a screen action the take-over refused does.
+	 */
+	async #askToSignIn(turnId: string, origin: string): Promise<{ text: string; pause: boolean }> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return { text: NOT_SIGNED_IN["not-a-member"], pause: false };
+			const asked = await workspace.askToSignIn(this.#botId, turnId, origin);
+			if ("refused" in asked) return { text: NOT_SIGNED_IN[asked.refused], pause: false };
+			this.#heldOff = turnId;
+			return {
+				text: `The owner is asked to take over your screen and sign in to ${asked.origin}. This task waits until they hand the screen back.`,
+				pause: true,
+			};
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return { text: `The owner couldn't be asked to sign in: ${why}`, pause: false };
 		}
 	}
 

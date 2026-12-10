@@ -172,3 +172,8 @@ _Avoid_: Classifier, auto mode
 
 A username and password the owner keeps for one exact site, sealed outside the shared computer. A bot fills it only on that site, only with the owner's approval, and only while private sessions are available.
 _Avoid_: Credential, password vault
+
+**Site session**
+
+A site's sign-in that the shared computer's browser holds as cookies. The Workspace keeps them sealed after each hand-back and before each orderly stop, and sets them in the next computer once private sessions are available. A site that asks for sign-in again pauses the bot's task for the owner's take-over.
+_Avoid_: Cookie jar, profile backup

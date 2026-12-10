@@ -29,11 +29,26 @@ export function exactOrigin(value: unknown): string | null {
 
 const encoder = new TextEncoder();
 
-const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
-const bytes = (encoded: string) => Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+/** `bytes` as base64, a chunk at a time, so a large sealed value doesn't overflow the call stack. */
+export function base64(bytes: Uint8Array): string {
+	let text = "";
+	for (let at = 0; at < bytes.length; at += 0x8000) {
+		text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+	}
+	return btoa(text);
+}
+export const bytes = (encoded: string) =>
+	Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
 
-/** The workspace's own key, derived from the deployment's secret, for its saved logins. */
-async function loginKey(secret: string, workspaceId: string): Promise<CryptoKey> {
+/**
+ * The workspace's own key for `purpose`, derived from the deployment's secret: one for its saved
+ * logins, another for its site sessions, so neither opens the other.
+ */
+export async function workspaceKey(
+	secret: string,
+	workspaceId: string,
+	purpose: "ditto saved login" | "ditto site sessions",
+): Promise<CryptoKey> {
 	const base = await crypto.subtle.importKey("raw", encoder.encode(secret), "HKDF", false, [
 		"deriveKey",
 	]);
@@ -42,7 +57,7 @@ async function loginKey(secret: string, workspaceId: string): Promise<CryptoKey>
 			name: "HKDF",
 			hash: "SHA-256",
 			salt: encoder.encode(workspaceId),
-			info: encoder.encode("ditto saved login"),
+			info: encoder.encode(purpose),
 		},
 		base,
 		{ name: "AES-GCM", length: 256 },
@@ -61,7 +76,7 @@ export async function seal(
 	const iv = crypto.getRandomValues(new Uint8Array(12));
 	const sealed = await crypto.subtle.encrypt(
 		{ name: "AES-GCM", iv, additionalData: encoder.encode(origin) },
-		await loginKey(secret, workspaceId),
+		await workspaceKey(secret, workspaceId, "ditto saved login"),
 		encoder.encode(JSON.stringify([login.username, login.password])),
 	);
 	return {
@@ -80,7 +95,7 @@ export async function unseal(
 ): Promise<Login> {
 	const opened = await crypto.subtle.decrypt(
 		{ name: "AES-GCM", iv: bytes(kept.iv), additionalData: encoder.encode(kept.origin) },
-		await loginKey(secret, workspaceId),
+		await workspaceKey(secret, workspaceId, "ditto saved login"),
 		bytes(kept.sealed),
 	);
 	const parsed: unknown = JSON.parse(new TextDecoder().decode(opened));

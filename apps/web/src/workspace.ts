@@ -7,6 +7,13 @@ import { workspaceBot } from "./db/workspace-schema.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { exactOrigin, seal, type SealedLogin, unseal } from "./lib/saved-logins.ts";
+import {
+	type Cookie,
+	readCookies,
+	type SealedSessions,
+	sealSessions,
+	unsealSessions,
+} from "./lib/site-sessions.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { testStageOnly } from "./lib/test-stage.ts";
 import { SharedProfile } from "./shared-profile.ts";
@@ -41,6 +48,7 @@ import type {
 	PrivateSessionsRefused,
 	ReadSiteList,
 	ShellJob,
+	SignInAsked,
 	SiteAnswer,
 	SitesAdded,
 	Verdict,
@@ -63,7 +71,10 @@ const INPUT_PORT = 6080;
  * keeps every local process off it, so only this object, from outside, runs one.
  */
 const SHELL_PORT = 8085;
-/** The DevTools gate's lock, which ends every bot's DevTools session at take-over. */
+/**
+ * The DevTools gate's lock, which ends every bot's DevTools session at take-over, and through
+ * which this object alone reads and sets the main screen's cookies (#89).
+ */
 const GATE_PORT = 8082;
 /** Who holds the screen, as the image records it; take-over suspends bot shells through it. */
 const HOLD_PORT = 8084;
@@ -115,6 +126,13 @@ export interface Instance {
 	 * Throws unless the instance confirmed both. Doesn't count as use.
 	 */
 	hold(hold: Pick<ScreenHold, "generation" | "holder">): Promise<void>;
+	/**
+	 * The cookies the running instance's main screen holds, as its browser reports them. Throws
+	 * unless it answered. Doesn't count as use.
+	 */
+	cookies(): Promise<unknown>;
+	/** Sets `cookies` in the running instance's main screen. Throws unless it confirmed. */
+	setCookies(cookies: Cookie[]): Promise<void>;
 }
 
 /**
@@ -416,6 +434,8 @@ class SyntheticInstance implements Instance {
 	probes: unknown = undefined;
 	/** Every job its runner started, each exited at once, saying what it ran. */
 	#jobs = new Map<string, ShellJob>();
+	/** Its browser's cookies, which its disk loses at each start, as the real one's does. */
+	#cookies: Cookie[] = [];
 	#releasePolicyAck: (() => void) | undefined;
 	constructor(
 		public report: IsolationReport,
@@ -430,6 +450,7 @@ class SyntheticInstance implements Instance {
 		this.#reachedHosts = [];
 		this.#seq = 0;
 		this.#sites = { hosts, everySite };
+		this.#cookies = [];
 	}
 	async destroy(): Promise<void> {
 		this.running = false;
@@ -538,6 +559,16 @@ class SyntheticInstance implements Instance {
 	}
 	async hold(): Promise<void> {
 		this.#reach();
+	}
+	// `unreachable` drops only the control and shell ports' asks; cookies go through the gate's.
+	async cookies(): Promise<unknown> {
+		return this.#cookies;
+	}
+	async setCookies(cookies: Cookie[]): Promise<void> {
+		// A cookie set again replaces the one of its name, domain and path, as a browser's does.
+		const key = ({ name, domain, path }: Cookie) => `${name};${domain};${path ?? "/"}`;
+		const set = new Set(cookies.map(key));
+		this.#cookies = [...this.#cookies.filter((each) => !set.has(key(each))), ...cookies];
 	}
 	async blocked(started: string | null, after: number): Promise<Response> {
 		this.#reach();
@@ -900,6 +931,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #inputs = new Set<() => void>();
 	/** The generation being handed back: its input is refused while the instance takes the change. */
 	#handingBack: number | undefined;
+	/** The owner's site sessions are saved and restored one at a time. */
+	#sessions: Promise<unknown> = Promise.resolve();
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
@@ -986,6 +1019,25 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				for (const step of holder === "owner" ? [lock, record] : [record, lock]) {
 					const answer = await step();
 					if (!answer.ok) throw new Error(`The screen's hold answered ${answer.status}`);
+				}
+			},
+			cookies: async () => {
+				const answer = await container().getTcpPort(GATE_PORT).fetch("http://instance/cookies");
+				if (!answer.ok) throw new Error(`The browser's cookies answered ${answer.status}`);
+				const reported: unknown = await answer.json();
+				return reported;
+			},
+			setCookies: async (cookies) => {
+				const answer = await container()
+					.getTcpPort(GATE_PORT)
+					.fetch("http://instance/cookies", {
+						method: "PUT",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify(cookies),
+					});
+				if (!answer.ok) {
+					const why = await answer.text().catch(() => "");
+					throw new Error(`Setting the browser's cookies answered ${answer.status}: ${why}`);
 				}
 			},
 		};
@@ -1200,6 +1252,24 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#acting = acted.catch(() => {});
 		return acted;
+	}
+
+	async askToSignIn(bot: string, task: string, origin: unknown): Promise<SignInAsked> {
+		const exact = exactOrigin(origin);
+		if (exact === null) return { refused: "not-an-origin" };
+		if (!(await this.members()).some((member) => member.id === bot)) {
+			return { refused: "not-a-member" };
+		}
+		if (!this.#instance.running) return { refused: "stopped" };
+		// A sign-in on a computer that can't hold private sessions would be neither safe nor kept.
+		const sessions = this.#privateSessions();
+		if (!sessions.available) {
+			const { reason, detail } = sessions;
+			return { refused: "private-sessions-unavailable", reason, detail };
+		}
+		// The owner's next hand-back tells the bot, whether they hold the screen now or take it later.
+		this.ctx.storage.kv.put<ScreenWait>(`screenWait:${task}`, { bot, task });
+		return { waiting: true, origin: exact };
 	}
 
 	async gated(
@@ -1452,6 +1522,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return secret;
 	}
 
+	/** The deployment's secret that the owner's site sessions are sealed under, apart from logins. */
+	#cookieSecret(): string {
+		const secret: unknown = this.env.COOKIE_ENCRYPTION_KEY;
+		if (typeof secret !== "string" || secret.length === 0) {
+			throw new Error("COOKIE_ENCRYPTION_KEY must be set to keep site sessions");
+		}
+		return secret;
+	}
+
 	async #workspaceId(): Promise<string> {
 		const workspaceId = await this.ctx.storage.get<string>("workspaceId");
 		if (workspaceId === undefined) throw new Error("The workspace was never opened");
@@ -1666,6 +1745,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 						kv.put(`handBack:${wait.task}`, wait);
 					}
 				});
+				// What the owner signed in to during take-over outlives this instance.
+				await this.#saveSessions();
 				// One the bot missed is told again later, as a site request's answer is.
 				if (!(await this.#tellHandedBack())) {
 					if ((await this.listSchedules("tellBotsAgain")).length === 0)
@@ -2023,6 +2104,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				}
 				return new Response(null, { status: 204 });
 			}
+			if (this.env.TEST_HOOKS === "on" && url.pathname === "/__test/computer/cookies") {
+				// Reads the browser's cookies, or sets some as the owner signing in would.
+				if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
+				if (request.method === "GET") return Response.json(await this.#instance.cookies());
+				const cookies = readCookies(await request.json().catch(() => null));
+				if (!cookies) return Response.json({ error: "Send a list of cookies" }, { status: 400 });
+				await this.#instance.setCookies(cookies);
+				return new Response(null, { status: 204 });
+			}
 			const control = /^\/__test\/computer\/control(\/.*)$/.exec(url.pathname)?.[1];
 			if (this.env.TEST_HOOKS === "on" && control) {
 				if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
@@ -2101,7 +2191,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			// A taken-over computer whose restart failed is starting too, at its next try.
 			const starting =
 				this.#starting || (await this.#restartPending()) ? { starting: true as const } : {};
-			return { computer: "stopped", privateSessions, screen, ...starting };
+			return {
+				computer: "stopped",
+				privateSessions,
+				screen,
+				siteSessions: this.#siteSessions(),
+				...starting,
+			};
 		}
 		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy") ?? null;
 		const isolation = this.ctx.storage.kv.get<IsolationCheck>("isolation") ?? null;
@@ -2113,6 +2209,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			deadline: deadline ? new Date(deadline.time * 1000).toISOString() : null,
 			isolation,
 			privateSessions,
+			siteSessions: this.#siteSessions(),
 		};
 	}
 
@@ -2172,7 +2269,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const revision = this.#siteRevision();
 		const policy: ComputerPolicy = { workspaceId, ...this.#enforced() };
 		this.#starting = (async () => {
-			await this.ctx.storage.delete(["isolation", "checkedSiteChoiceRevision"]);
+			// The last instance's restore never counts for this one, however late its end is told.
+			await this.ctx.storage.delete(["isolation", "checkedSiteChoiceRevision", "sessionsRestored"]);
 			await this.ctx.storage.put("instancePolicy", policy);
 			this.deleteSchedules("lifetimeEnded");
 			await this.schedule(new Date(Date.now() + lifetime * 1000), "lifetimeEnded");
@@ -2198,14 +2296,74 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} finally {
 			this.#starting = undefined;
 		}
+		await this.#restoreSessions();
 		return { ...(await this.#status()), reused: false };
 	}
 
 	/** Destroys the instance. Everything the object holds, the list included, survives it. */
 	async #stop(): Promise<ComputerStatus> {
-		if (this.#instance.running) await this.#instance.destroy();
+		if (this.#instance.running) {
+			await this.#saveSessions();
+			await this.#instance.destroy();
+		}
 		await this.#forgetInstance();
-		return { computer: "stopped", privateSessions: STOPPED, screen: this.#screen() };
+		return {
+			computer: "stopped",
+			privateSessions: STOPPED,
+			screen: this.#screen(),
+			siteSessions: this.#siteSessions(),
+		};
+	}
+
+	/** Which sites the owner's kept sessions sign in to, and when they were saved; never the cookies. */
+	#siteSessions(): ComputerStatus["siteSessions"] {
+		const kept = this.ctx.storage.kv.get<SealedSessions>("siteSessions");
+		return kept ? { savedAt: kept.savedAt, sites: kept.sites } : null;
+	}
+
+	/**
+	 * Sets the owner's kept site sessions in the running instance's browser, once per instance and
+	 * only through the private-session gate (#89). A start whose gate didn't pass restores them
+	 * once a later policy check passes it. A failure is only logged: the instance then never saves
+	 * over what is kept.
+	 */
+	async #restoreSessions(): Promise<void> {
+		const restored = this.#sessions.then(async () => {
+			const { kv } = this.ctx.storage;
+			if (!this.#instance.running || kv.get<boolean>("sessionsRestored")) return;
+			if (!this.#privateSessions().available) return;
+			const ended = this.#ended;
+			const kept = kv.get<SealedSessions>("siteSessions");
+			if (kept) {
+				const cookies = await unsealSessions(this.#cookieSecret(), await this.#workspaceId(), kept);
+				await this.#instance.setCookies(cookies);
+			}
+			if (ended === this.#ended) kv.put("sessionsRestored", true);
+		});
+		this.#sessions = restored.catch(() => {});
+		await restored.catch((error: unknown) => {
+			console.error("The owner's site sessions weren't restored:", error);
+		});
+	}
+
+	/**
+	 * Keeps the running instance's cookies, sealed, in place of the sessions kept before (#89).
+	 * Only from an instance they were restored into, so one whose isolation was never verified
+	 * never replaces them. A failure keeps what was kept, and is only logged.
+	 */
+	async #saveSessions(): Promise<void> {
+		const saved = this.#sessions.then(async () => {
+			if (!this.#instance.running || !this.ctx.storage.kv.get<boolean>("sessionsRestored")) return;
+			const ended = this.#ended;
+			const cookies = readCookies(await this.#instance.cookies());
+			if (!cookies) throw new Error("The browser's cookies are unreadable");
+			const sealed = await sealSessions(this.#cookieSecret(), await this.#workspaceId(), cookies);
+			if (ended === this.#ended) this.ctx.storage.kv.put("siteSessions", sealed);
+		});
+		this.#sessions = saved.catch(() => {});
+		await saved.catch((error: unknown) => {
+			console.error("The owner's site sessions weren't saved:", error);
+		});
 	}
 
 	/**
@@ -2230,6 +2388,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#sending = sent.catch(() => {});
 		await sent;
+		await this.#restoreSessions();
 	}
 
 	/**
@@ -2634,6 +2793,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#ended++;
 		this.deleteSchedules("lifetimeEnded");
 		// A pass belongs to one instance, so it never carries over to the next.
-		await this.ctx.storage.delete(["instancePolicy", "isolation", "checkedSiteChoiceRevision"]);
+		await this.ctx.storage.delete([
+			"instancePolicy",
+			"isolation",
+			"checkedSiteChoiceRevision",
+			"sessionsRestored",
+		]);
 	}
 }
