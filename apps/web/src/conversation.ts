@@ -143,7 +143,7 @@ function publishTool(computer: Computer, turnId: () => string | null) {
 	const tool: ToolRegistration<typeof publishParameters> = {
 		name: "publish_file",
 		description:
-			"Publishes one finished file from the shared computer to the owner: path is relative to your own working folder, where your shell commands run, or absolute. It answers with a link that keeps working after the computer stops; give the owner that link in your reply. Only a file it answers was published has a link: when publishing fails, say so, and try again if the owner wants it.",
+			"Publishes one finished file from the shared computer to the owner: path is relative to your own working folder, where your shell commands run, and the file must be inside it (not reached through .. or a link out of it). It answers with a link that keeps working after the computer stops; give the owner that link in your reply. Only a file it answers was published has a link: when publishing fails, say so, and try again if the owner wants it.",
 		parameters: publishParameters,
 		// Publishing again makes a second copy with its own link, which changes nothing else.
 		replay: "safe",
