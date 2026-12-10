@@ -9,6 +9,8 @@ POST   /jobs        {command, bot, generation, timeout?} -> 201 with the job; 40
                     holds the screen or when sent under another generation
 GET    /jobs/<id>   the job; `?wait=s` waits up to s seconds for it to end
 DELETE /jobs/<id>   stops the job and everything it started
+GET    /probe       the bypass probe run now as the browser and the shell user, as the
+                    entrypoint ran it once the fence applied; null for one that couldn't run
 
 A job is `running`, then `exited` with its exit code, `timed-out` or `killed`. Either way nothing
 it started is left running. Its answer holds the start and end of its output when it is long.
@@ -73,6 +75,20 @@ AGENT_BROWSER = {
     "AGENT_BROWSER_NO_VERSION_CHECK": "1",
 }
 
+
+
+def probe_as(user: str) -> dict | None:
+    """What probe.py finds run as `user`, or None when it didn't run or answer."""
+    try:
+        run = subprocess.run(
+            ["setpriv", f"--reuid={user}", f"--regid={user}", "--init-groups",
+             "/usr/local/bin/python3", "/opt/workspace/probe.py"],
+            capture_output=True, timeout=20, check=True,
+        )
+        found = json.loads(run.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return found if isinstance(found, dict) else None
 
 class Job:
     def __init__(self, command: list[str], folder: Path, timeout: int, env: dict) -> None:
@@ -186,6 +202,8 @@ class Runner(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         url = urllib.parse.urlsplit(self.path)
+        if url.path == "/probe":
+            return self.send(200, {user: probe_as(user) for user in ("browser", "shell")})
         job = find(url.path)
         if job is None:
             return self.send(404, {"error": "no such job"})

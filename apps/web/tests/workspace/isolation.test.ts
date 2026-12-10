@@ -185,12 +185,12 @@ describe("private sessions on the shared computer", () => {
 		],
 		[
 			"the shell user connects out without the filter",
-			(id) => fenced(id, [], { ...NO_BYPASS, shell: { dns: "failed", direct: "connected" } }),
+			(id) => fenced(id, [], { ...NO_BYPASS, shell: { ...NO_ROUTE, direct: "connected" } }),
 			"route-around-filter",
 		],
 		[
 			"the browser user resolves names without the filter",
-			(id) => fenced(id, [], { ...NO_BYPASS, browser: { dns: "resolved", direct: "failed" } }),
+			(id) => fenced(id, [], { ...NO_BYPASS, browser: { ...NO_ROUTE, dns: "resolved" } }),
 			"route-around-filter",
 		],
 	];
@@ -352,6 +352,28 @@ describe("private sessions on the shared computer", () => {
 			}
 		});
 	}
+
+	it("become unavailable after a list change when its users' probes, run again, find an IPv6 route out", async () => {
+		const { context, workspaceId } = await owner();
+		await synthetic(context, workspaceId, fenced(workspaceId));
+		try {
+			await start(context, workspaceId);
+			// The report keeps its start's clean probes; only a probe run now finds the route.
+			const probes = { browser: NO_ROUTE, shell: { ...NO_ROUTE, direct6: "connected" } };
+			const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+				data: { isolation: fenced(workspaceId), probes },
+			});
+			expect(scripted.status(), await scripted.text()).toBe(204);
+			await replaceHosts(context, workspaceId, ["example.com"]);
+
+			await expect(status(context, workspaceId)).resolves.toMatchObject({
+				privateSessions: { available: false, reason: "route-around-filter" },
+			});
+			await expect(passGate(context, workspaceId)).resolves.toBe(409);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
 
 	it("stay available with every site allowed, and the status says so", async () => {
 		const { context, workspaceId } = await owner();

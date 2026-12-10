@@ -63,8 +63,9 @@ devtools_fence() {
 }
 if devtools_fence 2>/dev/null; then devtools=gate-only; else devtools=any-local-process; fi
 # The fence's own evidence (#88): as the browser user and as the user bots' shells run as, try to
-# resolve a name and connect out directly. The Workspace object keeps private sessions
-# unavailable unless both fail for both users; a probe that can't run reports null.
+# resolve a name and connect out directly over IPv4 and IPv6. The command runner's /probe runs the
+# same probes again each time the Workspace object checks a policy, and it keeps private sessions
+# unavailable unless all of them fail for both users; a probe that can't run reports null.
 probe() {
 	setpriv --reuid="$1" --regid="$1" --init-groups /usr/local/bin/python3 /opt/workspace/probe.py ||
 		echo null

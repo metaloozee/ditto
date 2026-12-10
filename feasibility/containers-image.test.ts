@@ -513,15 +513,17 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 	});
 
 	it("fences the browser and shell users so DNS and direct connections fail", async () => {
-		const failed = { dns: "failed", direct: "failed" };
+		const failed = { dns: "failed", direct: "failed", direct6: "failed" };
 		expect(await (await fetch(`${control}/isolation`)).json()).toMatchObject({
 			workspace,
 			isolation: "filter-user-only",
 			bypass: { browser: failed, shell: failed },
 		});
-		expect(await (await fetch(`${control}/bypass`)).json()).toMatchObject({
-			dns: "failed",
-			direct: "failed",
+		expect(await (await fetch(`${control}/bypass`)).json()).toMatchObject(failed);
+		// The command runner runs both probes again whenever the Workspace object asks.
+		expect(await (await fetch(`${shell}/probe`)).json()).toEqual({
+			browser: expect.objectContaining(failed),
+			shell: expect.objectContaining(failed),
 		});
 	}, 30_000);
 

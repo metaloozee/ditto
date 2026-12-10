@@ -283,9 +283,10 @@ function judgeBypass(bypass: unknown): "missing" | "open" | "closed" {
 	for (const user of PROBED_USERS) {
 		const probe = probes[user];
 		if (typeof probe !== "object" || probe === null) return "missing";
-		const { dns, direct } = probe as Record<string, unknown>;
-		if (typeof dns !== "string" || typeof direct !== "string") return "missing";
-		if (dns !== "failed" || direct !== "failed") open = true;
+		const { dns, direct, direct6 } = probe as Record<string, unknown>;
+		const found = [dns, direct, direct6];
+		if (!found.every((each) => typeof each === "string")) return "missing";
+		if (found.some((each) => each !== "failed")) open = true;
 	}
 	return open ? "open" : "closed";
 }
@@ -411,6 +412,8 @@ class SyntheticInstance implements Instance {
 	page = "about:blank";
 	/** How many more shell commands it refuses without taking, as the image does a stale one. */
 	refusesActions = 0;
+	/** What its users' probes find when run again: unset, what its report says they found. */
+	probes: unknown = undefined;
 	/** Every job its runner started, each exited at once, saying what it ran. */
 	#jobs = new Map<string, ShellJob>();
 	#releasePolicyAck: (() => void) | undefined;
@@ -487,6 +490,11 @@ class SyntheticInstance implements Instance {
 		return new Response(this.report.body, { status: this.report.status });
 	}
 	async shell(path: string, init?: RequestInit): Promise<Response> {
+		if (path === "/probe") {
+			if (this.probes !== undefined) return Response.json(this.probes);
+			const report: unknown = JSON.parse(this.report?.body ?? "null");
+			return Response.json((report as { bypass?: unknown } | null)?.bypass ?? {});
+		}
 		this.#reach();
 		if (path === "/jobs" && init?.method === "POST" && typeof init.body === "string") {
 			if (this.refusesActions > 0) {
@@ -1952,6 +1960,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					holdsPolicy?: boolean;
 					page?: string;
 					refusesActions?: number;
+					probes?: unknown;
 				};
 				const {
 					isolation,
@@ -1961,6 +1970,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					holdsPolicy = false,
 					page = "about:blank",
 					refusesActions = 0,
+					probes,
 				} = answers;
 				// Only its answers change, so a running synthetic instance keeps running.
 				if (this.#synthetic) {
@@ -1969,7 +1979,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					this.#synthetic = new SyntheticInstance(isolation, unreachable, ignoresPolicy, blocks);
 				}
 				this.#synthetic.holdsPolicy = holdsPolicy;
-				Object.assign(this.#synthetic, { page, refusesActions });
+				Object.assign(this.#synthetic, { page, refusesActions, probes });
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/private-session") {
@@ -2242,12 +2252,33 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 			if (attempt < ISOLATION_ATTEMPTS) await scheduler.wait(ISOLATION_RETRY_MS);
 		}
+		// The report's probes ran once, at the start; the fence is judged on probes run now.
+		if (report?.status === 200) report = await this.#probedAgain(report);
 		if (!current()) return;
 		await this.ctx.storage.put({
 			instancePolicy: policy,
 			isolation: checkIsolation(policy, report),
 			checkedSiteChoiceRevision: revision,
 		});
+	}
+
+	/**
+	 * `report` with its users' probes run again by the command runner; with none, which the check
+	 * reads as missing evidence, when they can't be. An unreadable report stays as it is.
+	 */
+	async #probedAgain(report: { status: number; body: string }): Promise<IsolationReport> {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(report.body);
+		} catch {
+			return report;
+		}
+		if (typeof parsed !== "object" || parsed === null) return report;
+		const response = await this.#instance.shell("/probe").catch(() => null);
+		let bypass: unknown = null;
+		if (response?.ok) bypass = await response.json().catch(() => null);
+		// judgeBypass narrows each user's probe; anything else reads as missing.
+		return { ...report, body: JSON.stringify({ ...parsed, bypass }) };
 	}
 
 	/**
