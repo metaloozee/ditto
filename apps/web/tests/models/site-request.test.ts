@@ -163,6 +163,31 @@ describe("a site request in the conversation", () => {
 		}
 	});
 
+	it("shows the owner every refusal since the start, the screen's too, without using up the request's", async () => {
+		const screenHost = "cdn.example.net";
+		const signedIn = await setUp([
+			{ host: HOST, kind: "navigation" },
+			{ host: screenHost, kind: "subresource", screen: 0 },
+		]);
+		const { context, workspaceId } = signedIn;
+		const refusals = async () => {
+			const response = await context.request.get(at(workspaceId, "/computer/refusals"));
+			expect(response.status()).toBe(200);
+			const { blocked } = (await response.json()) as { blocked: { host: string }[] };
+			return blocked.map(({ host }) => host).sort();
+		};
+		try {
+			await blocked(signedIn, TASK);
+
+			expect(await refusals()).toEqual([screenHost, HOST].sort());
+			// Read again, it answers the same, and the load's own record is still kept.
+			expect(await refusals()).toEqual([screenHost, HOST].sort());
+			expect((await siteRequests(signedIn)).map(({ host }) => host)).toEqual([HOST]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("allows only the blocked site on Allow this site, then loads the page again and carries on", async () => {
 		const signedIn = await setUp();
 		const { page, context, workspaceId, accountId } = signedIn;

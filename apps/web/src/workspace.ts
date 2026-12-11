@@ -2216,6 +2216,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
 				return Response.json({ sites: [...sites.values()] });
 			}
+			// Every host the running filter refused since this start, whoever's traffic it was; it
+			// leaves the cursor of what the object has kept where it is.
+			if (route === "GET /computer/refusals") {
+				if (!this.#instance.running) return Response.json({ started: null, blocked: [] });
+				const response = await this.#instance.blocked(null, 0);
+				const refusals = readRefusals(await response.json().catch(() => null));
+				if (!response.ok || refusals === null) {
+					return Response.json({ error: "The filter did not report" }, { status: 502 });
+				}
+				return Response.json(refusals);
+			}
 			const siteRequest = SITE_REQUEST.exec(url.pathname);
 			if (siteRequest && request.method === "POST") {
 				const [, task = "", host = "", action] = siteRequest;
