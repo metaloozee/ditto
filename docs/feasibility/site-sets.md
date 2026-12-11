@@ -4,13 +4,13 @@ A site set is a named group of approved sites the owner can allow together from 
 
 ## Status
 
-| Set              | Status                           | Last checked                            |
-| ---------------- | -------------------------------- | --------------------------------------- |
-| Reading & news   | Signed-out check only            | 2026-12-05, Cloudflare Containers trial |
-| Google Workspace | Main actions passed on the trial | 2026-12-06, Cloudflare Containers trial |
-| Developer docs   | Signed-out check only            | 2026-12-05, Cloudflare Containers trial |
+| Set              | Status                                                                           | Last checked            |
+| ---------------- | -------------------------------------------------------------------------------- | ----------------------- |
+| Reading & news   | Signed-out check on the shared computer; 5 hosts added                           | 2026-12-11, `m79-check` |
+| Google Workspace | Sign-in, Gmail and Calendar passed; Drive, Docs and the account menu not checked | 2026-12-11, `m79-check` |
+| Developer docs   | Signed-out check on the shared computer                                          | 2026-12-11, `m79-check` |
 
-The [deployed trial entries](decision-record.md#site-sets-on-the-shared-computer-50) record both Google sign-in redirects, the live policy change, and the content checks across the 20-host and expanded 41-host policies.
+The [2026-12-11 entry](decision-record.md#2026-12-11--site-sets-on-the-shared-computer-92-stage-m79-check) records the run on the product's shared computer, with the bot driving and each set the only one allowed. It added `static.bbci.co.uk`, `cdn.tinypass.com`, `interactive.guim.co.uk`, `static.captcha.awswaf.com` and `challenges.cloudflare.com` to Reading & news. The [deployed trial entries](decision-record.md#site-sets-on-the-shared-computer-50) record both Google sign-in redirects, the live policy change, and the content checks across the 20-host and expanded 41-host policies.
 
 A set becomes verified when its signed-in check passes and its evidence is recorded on #92. [Signed-in checklist](#checking-a-set-signed-in) · [Verification issue](https://github.com/metaloozee/ditto/issues/92)
 
