@@ -30,7 +30,9 @@ install -d -m 755 -o browser -g browser /run/browser
 # owning user, so the fence must pass those three message types or every DNS lookup times out.
 # The fence also keeps every local process off the filter's policy port, 8083 (#48), the hold's,
 # 8084 (#86), and the command runner's, 8085 (ADR-0015): only the Workspace object, from outside,
-# may change the approved sites, hand the screen back or run a bot's command.
+# may change the approved sites, hand the screen back or run a bot's command. It keeps them off
+# the take-over screen too: noVNC on 6080, and x11vnc's input on 5900, which only noVNC, running
+# as the browser user, may reach. Otherwise a bot's shell could drive the screen unreviewed.
 fence() {
 	for type in router-solicitation neighbour-solicitation neighbour-advertisement; do
 		ip6tables -w -A OUTPUT -p ipv6-icmp --icmpv6-type "$type" -j ACCEPT || return 1
@@ -39,6 +41,8 @@ fence() {
 		"$tables" -w -A OUTPUT -p tcp --dport 8083 -j REJECT &&
 			"$tables" -w -A OUTPUT -p tcp --dport 8084 -j REJECT &&
 			"$tables" -w -A OUTPUT -p tcp --dport 8085 -j REJECT &&
+			"$tables" -w -A OUTPUT -p tcp --dport 6080 -j REJECT &&
+			"$tables" -w -A OUTPUT -p tcp --dport 5900 -m owner ! --uid-owner browser -j REJECT &&
 			"$tables" -w -A OUTPUT -o lo -j ACCEPT &&
 			"$tables" -w -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT &&
 			"$tables" -w -A OUTPUT -m owner --uid-owner mitmproxy -j ACCEPT &&

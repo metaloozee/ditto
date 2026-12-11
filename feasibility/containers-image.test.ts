@@ -576,6 +576,20 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			expect(asBrowser).toContain("refused");
 		}, 30_000);
 
+		it("keeps a bot's commands off the take-over screen, which noVNC still reaches", async () => {
+			// curl exits 7 when the connection is refused; anything else means it got through.
+			const tryPort = (port: number) =>
+				`curl -s -o /dev/null -m 3 telnet://127.0.0.1:${port} </dev/null; [ $? -eq 7 ] && echo refused || echo reached`;
+			for (const port of [6080, 5900]) {
+				await expect(runCommand(shell, tryPort(port)), String(port)).resolves.toMatchObject({
+					job: { output: "refused\n" },
+				});
+			}
+			// noVNC runs as the browser user and must still reach x11vnc.
+			const asBrowser = await docker("exec", "-u", "browser", name, "sh", "-c", tryPort(5900));
+			expect(asBrowser.trim()).toBe("reached");
+		}, 60_000);
+
 		it("sends a command's web traffic through the filter, and nowhere else", async () => {
 			const status = (url: string, flags = "") =>
 				`curl -s -o /dev/null -w '%{http_code}' ${flags} ${url} || echo failed`;
