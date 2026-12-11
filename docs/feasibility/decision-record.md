@@ -732,6 +732,90 @@ Redeployed from `384ea7a` plus the uncommitted sign-in card (the Worker and a ne
 - **Signed-in action after restart:** asked again to open linkedin.com/feed, the bot named the same account with no sign-in card and no take-over, on a different set of feed posts.
 - **Open:** the same check after 24 hours, and the exact-host restriction once every-site mode is turned off.
 
+###### 2026-12-11 · LinkedIn session after 27 hours, and the exact-host list after every-site mode, #89 (stage `m79-check`) · pass
+
+Same stage, workspace and deployment as the 2026-12-10 entry. The owner used Chrome. Nothing was redeployed in between.
+
+- **Start:** the computer was stopped, and its sessions had been saved at 2026-12-10 11:27:09 UTC for five sites (`adnxs.com`, `linkedin.com`, `protechts.net`, `rubiconproject.com`, `www.linkedin.com`). `POST …/computer/start` at 14:48:23 UTC started a new instance (`reused: false`). Its isolation check passed (`fence`, `policy` and `bypass` all true), and private sessions were available with reason `every-site`.
+- **Signed-in action after 27 hours:** asked to open linkedin.com/feed and not to sign in, the bot loaded the feed straight away with no sign-in card and no take-over. It named the same account, with new posts by different authors.
+- **Every-site mode off:** at 14:49:05 UTC the owner pressed Undo on the "Every site allowed" note. The policy went back to `everySite: false` with the four exact hosts approved since (`example.com`, `ayn.wtf`, `www.ayn.wtf`, `2027.ayn.wtf`), so Undo kept the later approvals. The isolation check ran again at 14:49:08 UTC and passed, and private sessions stayed available.
+- **Exact-host list enforced:** asked to open linkedin.com/feed again, the bot's page read "Blocked by the <workspace> egress filter". The bot raised a site request for `www.linkedin.com`, which was left waiting and not approved. The saved LinkedIn session didn't let the page through.
+
+###### 2026-12-11 · published file, working-file recovery and take-over on Cloudflare, #90 #91 #94 (stage `m79-check`)
+
+Redeployed from `7f095b0` at 14:52 UTC, same workspace as above. The rollout replaced the running instance about 5 minutes later, in the middle of a bot turn, whose shell then reported "Network connection lost". All bot commands ran through the bot's `shell` tool, as the `shell` user.
+
+- **Published file, #91 · pass for the owner:** the bot wrote `report-91.txt` (200 random lines, 11,400 bytes, sha256 `65a4e8ae…f7e00f9f`) and published it. Its chip appeared under the reply. The owner's download matched the bot's sha256 and size while the computer was running, and again after `POST …/computer/stop`. A request without cookies got 401 `Sign in first`. At 15:20 UTC a second owner, signed in with a different account that has its own workspace, got 404 `No such file` on the same link, and 404 `No such workspace` on the first owner's `/computer`.
+- **R2-only recovery, #90 · pass:** the bot wrote 300,000 random bytes to `recover-90.bin` (sha256 `6a095fa3…be92c7d`). After a stop that saved 309,813 bytes of working files and a start on a new instance (`reused: false`, `filesRestore: "restored"`), the bot read the same sha256 and size. The first start after that stop answered 500, and the next one succeeded. The 500 isn't explained yet.
+- **Ports from a bot's shell, #94 · pass for 8084:** `curl http://127.0.0.1:<port>/` as the `shell` user was refused on 8084 and 8082 (`Could not connect to server`). On 6080 it answered 200: noVNC, with input, in front of x11vnc started with `-nopw`. Take-over SIGSTOPs every `shell` process, so a bot can't use 6080 while the owner holds the screen. Outside take-over, a bot's shell can drive the screen through 6080 or 5900 without the screen-action tools.
+- **The Workspace object reaches 8082, 8084 and 6080, #94 · pass:** Take over from the panel moved the screen to generation 7, holder `owner`, input `open`. The take-over view showed the screen, and typed text reached its address bar. Hand back moved it to generation 8, holder `bot`.
+- **Workspace object restarted during a take-over, #94 · pass:** a first try, a Worker-only deploy at 15:02:12 UTC watched for 80 s, proved nothing. A later deploy took about 2 minutes to reach the object, so the object may not have restarted inside that watch. Repeated at 16:38:40 UTC: while the owner held the screen (generation 15), a deploy changed only the `COMPUTER_LIFETIME_SECONDS` binding, and a view WebSocket opened at 16:37:56 marked the object's restart. It closed with code 1006 at 16:43:37, about 5 minutes after the deploy. Twenty seconds later the computer was still `running` with the same deadline (17:16:54) and the same isolation-check time (16:17:05), so the instance wasn't restarted. The hold stayed with the owner at generation 15, with input `disconnected`. After a reload the panel read "Control on hold" and "This page lost its connection" with **Take control here**. Reclaiming moved it to generation 16 with input `open`, and hand back moved it to generation 17, holder `bot`.
+- **Abrupt loss and new image, #90 · pass:** the bot started a writer that appended a numbered line with the time in milliseconds, ten times a second. Checkpoints ran at 15:05:36, 15:06:36 and 15:07:36.020 UTC. A deploy that changed only the image (a temporary `LABEL`, reverted afterwards) created a rollout at 15:06:17 UTC. Status read `running` at 15:08:25 and `stopped` at 15:08:27, with nothing saved in between. After the rollout landed, a start on the new image (`reused: false`, `filesRestore: "restored"`) brought back 1,327 lines. They are unbroken and well-formed, and the last one was written at 15:07:35.893 UTC, 127 ms before the last checkpoint. **Loss window:** at most 51.4 s, from the last kept line to the first stopped status, within the 60 s checkpoint interval. Status may report the stop late, so the actual cut could have come earlier.
+- **Baseline for the 24-hour restart:** stopped at 15:12:34 UTC with 317,495 bytes saved. The stage was then redeployed to the committed `7f095b0` image. Open: start after 2026-12-12 15:12 UTC, and check `recover-90.bin`'s sha256 and that `writer/log` has 1,327 lines.
+
+###### 2026-12-11 · site sets on the shared computer, #92 (stage `m79-check`)
+
+**Method.** Each set was chosen through the real site request card, with nothing else on the approved list. The bot drove the shared Chrome through agent-browser. The owner took over only to sign in. Agent-browser clicks don't create blocked-site records, so the denied hosts below come from the running filter's full refusal list (display 0 = Chrome, whoever drove it). They include Chrome's own background traffic.
+
+**Google Workspace (20 hosts)** · partly verified
+
+- Sign-in through take-over: **works**. After hand back the bot read the inbox.
+- Gmail: opening a message **works**. The attachment download sat at "Scanning for malware…" for over a minute, then completed (74 B, the test PNG).
+- Calendar: the week view and an event render.
+- Apps launcher: opens and renders (checked signed out).
+- **Not done:** Drive preview and download, the account menu, and inserting an image into a Doc. Google's sign-in **didn't survive a stop and restore**, twice, 10–20 minutes apart. The restored computer redirected Gmail to the account chooser (or to `workspace.google.com`). LinkedIn survived 27 hours on the same computer. So each step needs a fresh owner sign-in, and the computer idled out before the remaining ones. This matters for #89 as much as here.
+- Denied hosts:
+  - Gmail page: `lh3.google.com`, `contacts.google.com`, `mail-ads.google.com`, `play.google.com`, `content-autofill.googleapis.com`, and `ogads-pa`, `addons-pa`, `appsgrowthpromo-pa`, `peoplestack-pa`, `peoplestackwebexperiments-pa`, `taskassist-pa`, `signaler-pa` and `waa-pa` `.clients6.google.com`.
+  - Signed-out redirect: `workspace.google.com`.
+  - None of these visibly broke a step so far.
+
+**Reading & news (45 hosts)** · verified signed out; no sign-ins
+
+| Site         | Front page                                        | Article                                                                    |
+| ------------ | ------------------------------------------------- | -------------------------------------------------------------------------- |
+| Hacker News  | yes                                               | yes. The linked story's own host is outside the set, as expected           |
+| Reddit       | no: "Prove your humanity" wall                    | —                                                                          |
+| BBC          | yes                                               | yes                                                                        |
+| The Guardian | yes                                               | yes                                                                        |
+| NYT          | yes (open_page HTTP 403, browser fine)            | headline and byline, then the paywall                                      |
+| FT           | yes (open_page HTTP 403)                          | "Subscribe to read"                                                        |
+| Ars Technica | no: "Let's confirm you are human" (open_page 403) | —                                                                          |
+| The Verge    | yes                                               | yes                                                                        |
+| TechCrunch   | yes (open_page 403)                               | yes                                                                        |
+| Wikipedia    | yes (open_page 403)                               | yes                                                                        |
+| Medium       | hero only, no feed (open_page 403)                | title and byline, body behind the member wall                              |
+| Substack     | discover page, no post links                      | blocked: each publication is its own subdomain (`heyvarchas.substack.com`) |
+
+Hosts worth deciding on:
+
+- `static.captcha.awswaf.com`: likely why Ars's challenge can't load. The set already has Ars's `…captcha.awswaf.com` and `…token.awswaf.com`.
+- `challenges.cloudflare.com`.
+- `static.bbci.co.uk` and `cdn.tinypass.com` (the NYT/FT paywall widget).
+- `interactive.guim.co.uk`.
+- `fonts.gstatic.com`.
+- Substack publications need a generated-host rule (see "Generated host names").
+
+About 60 other refusals were ads, analytics and consent hosts (doubleclick, googletagmanager, amazon-adsystem, chartbeat, datadog, sourcepoint, cookielaw and so on).
+
+Separately: the bot's `open_page` got HTTP 403 from NYT, FT, Ars, TechCrunch, Wikipedia, Medium and Substack, while the browser loaded the same pages.
+
+**Developer docs (22 hosts)** · verified signed out; no sign-ins
+
+- GitHub repository with README images: yes, all 4 README images loaded. Raw file: yes. **Issue page: partly**, the shell only; the issue body never appeared within 9 s.
+- MDN, Cloudflare docs, Python docs, Node.js docs, docs.rs: yes.
+- npm package page: partly. The header, version and downloads render; the README body doesn't.
+- **Stack Overflow: yes, full question and answers, no 403 and no challenge.**
+- **PyPI project page: renders fully.**
+- Denied: telemetry only (`collector.github.com`, `analytics.python.org`, `ot.www.cloudflare.com`, `static.cloudflareinsights.com`, `media.ethicalads.io`, `cdn.jsdelivr.net`, `fonts.googleapis.com`, `*.statuspage.io`). None explains the GitHub issue or npm README gaps, which need a second look.
+
+**Still open**
+
+- Google: Drive, the account menu and Docs image insertion, signed in. These need the session loss on restore fixed, or one long signed-in session.
+- Signed-in checks for Reading (HN, Reddit, BBC, Guardian, NYT, FT, Wikipedia, Medium, Substack) and Developer docs (GitHub, npm, Stack Overflow, PyPI).
+- Hosts: afterwards the owner added `static.bbci.co.uk`, `cdn.tinypass.com`, `interactive.guim.co.uk`, `static.captcha.awswaf.com` and `challenges.cloudflare.com` to Reading & news. `fonts.gstatic.com` stays out, because the text rendered without it. A rule for Substack publication subdomains would change ADR-0014, not the set.
+
+The approved list was restored afterwards.
+
 ## Desktop provider
 
 **Decision (2026-11-23): the browser stays on the shared computer, the Cloudflare Container below.** ADR-0012 proposed moving it to Cloudflare Browser Run and is rejected. In #36, Google refused the sign-in in Browser Run's browser where the Container passed it, Chrome under guardrails negotiated only HTTP/1.1, and Browser Run adds a second provider for no capability the Container lacks. ADR-0012's reason remains open: a Container's disk is discarded whenever the instance stops, and Cloudflare stops idle instances after 3 to 5 minutes, so the browser loses every login on restart. #37 keeps the logins with an encrypted cookie save and restore owned by the Workspace Durable Object, and settles the instance size, idle stops, Chrome's sandbox and DevTools access during take-over. See [Browser Run trial (#36)](#browser-run-trial-36). ADR-0013 (2026-11-23) settles the provider: the shared computer stays on Cloudflare Containers, owned through `@cloudflare/containers`, with one screen per bot. E2B Desktop, the Sandbox SDK and cloudflare/computer were considered and rejected, and Fly.io Machines is the fallback.
