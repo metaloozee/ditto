@@ -19,6 +19,7 @@ set -- \
 	--disable-background-networking \
 	--no-first-run \
 	--no-default-browser-check \
+	--force-renderer-accessibility \
 	--proxy-server="http://127.0.0.1:$proxy" \
 	--user-data-dir="$profile" \
 	--window-position=0,0 \

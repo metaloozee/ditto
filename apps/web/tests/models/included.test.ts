@@ -49,6 +49,11 @@ const toolTurn = (model: string, accountId: string) =>
 		tools: [
 			"current_time",
 			"open_page",
+			"use_screen",
+			"shell",
+			"fill_login",
+			"ask_owner_to_sign_in",
+			"publish_file",
 			"history_search",
 			"remember",
 			"write_memory_file",

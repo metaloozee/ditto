@@ -15,7 +15,9 @@ import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as SignUpRouteImport } from './routes/sign-up'
 import { Route as AccountIndexRouteImport } from './routes/_account/index'
 import { Route as AccountSettingsRouteImport } from './routes/_account/settings'
+import { Route as DesignApprovalRequestRouteImport } from './routes/design_.approval-request'
 import { Route as DesignAuthRouteImport } from './routes/design_.auth'
+import { Route as DesignComputerRouteImport } from './routes/design_.computer'
 import { Route as DesignConversationRouteImport } from './routes/design_.conversation'
 import { Route as DesignModelsRouteImport } from './routes/design_.models'
 import { Route as DesignSiteRequestRouteImport } from './routes/design_.site-request'
@@ -52,9 +54,19 @@ const AccountSettingsRoute = AccountSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AccountRoute,
 } as any)
+const DesignApprovalRequestRoute = DesignApprovalRequestRouteImport.update({
+  id: '/design_/approval-request',
+  path: '/design/approval-request',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DesignAuthRoute = DesignAuthRouteImport.update({
   id: '/design_/auth',
   path: '/design/auth',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DesignComputerRoute = DesignComputerRouteImport.update({
+  id: '/design_/computer',
+  path: '/design/computer',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DesignConversationRoute = DesignConversationRouteImport.update({
@@ -95,7 +107,9 @@ export interface FileRoutesByFullPath {
   '/sign-in': typeof SignInRoute
   '/sign-up': typeof SignUpRoute
   '/settings': typeof AccountSettingsRoute
+  '/design/approval-request': typeof DesignApprovalRequestRoute
   '/design/auth': typeof DesignAuthRoute
+  '/design/computer': typeof DesignComputerRoute
   '/design/conversation': typeof DesignConversationRoute
   '/design/models': typeof DesignModelsRoute
   '/design/site-request': typeof DesignSiteRequestRoute
@@ -108,7 +122,9 @@ export interface FileRoutesByTo {
   '/sign-in': typeof SignInRoute
   '/sign-up': typeof SignUpRoute
   '/settings': typeof AccountSettingsRoute
+  '/design/approval-request': typeof DesignApprovalRequestRoute
   '/design/auth': typeof DesignAuthRoute
+  '/design/computer': typeof DesignComputerRoute
   '/design/conversation': typeof DesignConversationRoute
   '/design/models': typeof DesignModelsRoute
   '/design/site-request': typeof DesignSiteRequestRoute
@@ -124,7 +140,9 @@ export interface FileRoutesById {
   '/sign-in': typeof SignInRoute
   '/sign-up': typeof SignUpRoute
   '/_account/settings': typeof AccountSettingsRoute
+  '/design_/approval-request': typeof DesignApprovalRequestRoute
   '/design_/auth': typeof DesignAuthRoute
+  '/design_/computer': typeof DesignComputerRoute
   '/design_/conversation': typeof DesignConversationRoute
   '/design_/models': typeof DesignModelsRoute
   '/design_/site-request': typeof DesignSiteRequestRoute
@@ -141,7 +159,9 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/sign-up'
     | '/settings'
+    | '/design/approval-request'
     | '/design/auth'
+    | '/design/computer'
     | '/design/conversation'
     | '/design/models'
     | '/design/site-request'
@@ -154,7 +174,9 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/sign-up'
     | '/settings'
+    | '/design/approval-request'
     | '/design/auth'
+    | '/design/computer'
     | '/design/conversation'
     | '/design/models'
     | '/design/site-request'
@@ -169,7 +191,9 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/sign-up'
     | '/_account/settings'
+    | '/design_/approval-request'
     | '/design_/auth'
+    | '/design_/computer'
     | '/design_/conversation'
     | '/design_/models'
     | '/design_/site-request'
@@ -184,7 +208,9 @@ export interface RootRouteChildren {
   DesignRoute: typeof DesignRoute
   SignInRoute: typeof SignInRoute
   SignUpRoute: typeof SignUpRoute
+  DesignApprovalRequestRoute: typeof DesignApprovalRequestRoute
   DesignAuthRoute: typeof DesignAuthRoute
+  DesignComputerRoute: typeof DesignComputerRoute
   DesignConversationRoute: typeof DesignConversationRoute
   DesignModelsRoute: typeof DesignModelsRoute
   DesignSiteRequestRoute: typeof DesignSiteRequestRoute
@@ -236,11 +262,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AccountSettingsRouteImport
       parentRoute: typeof AccountRoute
     }
+    '/design_/approval-request': {
+      id: '/design_/approval-request'
+      path: '/design/approval-request'
+      fullPath: '/design/approval-request'
+      preLoaderRoute: typeof DesignApprovalRequestRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/design_/auth': {
       id: '/design_/auth'
       path: '/design/auth'
       fullPath: '/design/auth'
       preLoaderRoute: typeof DesignAuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/design_/computer': {
+      id: '/design_/computer'
+      path: '/design/computer'
+      fullPath: '/design/computer'
+      preLoaderRoute: typeof DesignComputerRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/design_/conversation': {
@@ -308,7 +348,9 @@ const rootRouteChildren: RootRouteChildren = {
   DesignRoute: DesignRoute,
   SignInRoute: SignInRoute,
   SignUpRoute: SignUpRoute,
+  DesignApprovalRequestRoute: DesignApprovalRequestRoute,
   DesignAuthRoute: DesignAuthRoute,
+  DesignComputerRoute: DesignComputerRoute,
   DesignConversationRoute: DesignConversationRoute,
   DesignModelsRoute: DesignModelsRoute,
   DesignSiteRequestRoute: DesignSiteRequestRoute,

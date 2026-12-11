@@ -195,6 +195,8 @@ async function bindings(admitted: Admitted) {
 		},
 		COOKIE_ENCRYPTION_KEY: async () =>
 			typeof env.COOKIE_ENCRYPTION_KEY === "string" && env.COOKIE_ENCRYPTION_KEY.length > 0,
+		LOGIN_ENCRYPTION_KEY: async () =>
+			typeof env.LOGIN_ENCRYPTION_KEY === "string" && env.LOGIN_ENCRYPTION_KEY.length > 0,
 	};
 	const results = await Promise.all(
 		Object.entries(probes).map(async ([name, probe]) => {

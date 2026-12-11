@@ -100,6 +100,23 @@ describe("a provider outage", () => {
 	}, 60_000);
 });
 
+describe("a key that no longer opens", () => {
+	it("shows Reconnect needed and holds the message instead of failing it", async () => {
+		const { context, workspaceId, botId } = await owner(PHONE);
+		const key = await connectKey(context);
+		const sealed = await context.request.post("/api/models/__test/unreadable-opencode");
+		expect(sealed.status()).toBe(204);
+
+		const sent = await context.request.post(`${botPath(workspaceId, botId)}/turns`, {
+			data: { message: "Draft the weekly update." },
+		});
+		expect(sent.status(), await sent.text()).toBe(202);
+		await expect.poll(() => connectionState(context)).toBe("ReconnectNeeded");
+		// Nothing was sent to OpenCode under a key Ditto couldn't read: only the connect check.
+		await expect(requestCount(key)).resolves.toBe(1);
+	}, 60_000);
+});
+
 describe("a revoked key", () => {
 	it("shows Reconnect needed, stops using the key, and continues the turn after a reconnect", async () => {
 		const { page, context, workspaceId, botId } = await owner(PHONE);

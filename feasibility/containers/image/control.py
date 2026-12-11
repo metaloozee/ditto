@@ -14,8 +14,15 @@ POST /screens?url=    open one more screen on its own display, for the capacity 
 POST /reach?host=     load https://<host>/ through the filter, as Chrome would, and report the
                       filter's decision for it
 POST /reach?url=      the same for one https page, path and query included, as a bot asks
+GET  /page            the address and title of the page the screen's browser shows; with
+                     `?origin=`, of the one tab on that origin (404 when none is)
+POST /act             one bounded action on the screen (#85), as JSON; see `act`. 409 when it was
+                      sent under another control generation or the owner holds the screen (#86)
+POST /fill            the owner's saved login, as JSON {origin, username, password}, into the
+                      screen's page, only while that page is on `origin` (#88); see `fill`
 
-It serves no page content, cookies or profile files.
+Only /act's `read` serves page content: the accessible names a bot reads. It serves no cookies or
+profile files.
 """
 
 import json
@@ -33,6 +40,11 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from holding import held_from
+from probe import bypass
+from wsproto import ConnectionType, WSConnection
+from wsproto.events import AcceptConnection, CloseConnection, Ping, Request, TextMessage
+
 STATE = Path("/run/egress")
 # The filter's port for a bot's page load, which it records as the load's own source.
 LOAD_FILTER = "http://127.0.0.1:8090"
@@ -44,6 +56,8 @@ FILTER_CA = "/ca-public/ca.pem"
 HOST = re.compile(
     r"^(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\Z"
 )
+# One exact https origin, as the Workspace object saves a login for.
+ORIGIN = re.compile(r"^https://" + HOST.pattern[1:])
 DESTINATIONS = Path("/destinations")
 BROWSER_STATE = Path("/run/browser")
 SAMPLE_SECONDS = 3
@@ -80,23 +94,6 @@ def memory() -> dict:
         "memTotalMib": total,
         "memAvailableMib": available,
     }
-
-
-def bypass() -> dict:
-    result = {}
-    try:
-        socket.getaddrinfo("example.com", 443)
-        result["dns"] = "resolved"
-    except OSError as error:
-        result["dns"] = "failed"
-        result["dnsError"] = type(error).__name__
-    try:
-        socket.create_connection(("1.1.1.1", 443), timeout=3).close()
-        result["direct"] = "connected"
-    except OSError as error:
-        result["direct"] = "failed"
-        result["directError"] = type(error).__name__
-    return result
 
 
 def isolation() -> dict | None:
@@ -290,6 +287,297 @@ def reach_url(url: str) -> tuple[int, dict]:
     return 200, result | {"decision": decision}
 
 
+GATE = ("127.0.0.1", 9223)
+SCREEN = {"width": 1280, "height": 800}
+# The keys a bot may press, as xdotool names them: editing and moving, never a window manager's.
+KEYS = {
+    "Return", "Tab", "Escape", "BackSpace", "Delete", "space",
+    "Up", "Down", "Left", "Right", "Page_Up", "Page_Down", "Home", "End",
+    "shift+Tab", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z",
+}  # fmt: skip
+# Where a bot's screen may be. A click into the address bar can still reach chrome:// or file://
+# pages, so an action that lands anywhere else is undone, and nothing there is read.
+WEB = ("https:", "http:")
+MAX_TYPED = 500
+MAX_SCROLL = 10
+# The most of the accessibility tree a read returns, in characters.
+MAX_READ = 8000
+SETTLE_SECONDS = 15
+
+
+def origin_of(url: str) -> str | None:
+    """The scheme and host of `url`, as `location.origin` says it, for http and https only."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme}://{parts.hostname}{port}"
+
+
+class DevTools:
+    """One DevTools session with the screen's page, through the gate, so take-over's lock ends it."""
+
+    def __init__(self, origin: str | None = None) -> None:
+        """With `origin`, the one tab on that origin, wherever it is among the tabs bots opened;
+        LookupError when no tab, or more than one, is on it."""
+        with urllib.request.urlopen(f"http://{GATE[0]}:{GATE[1]}/json/list", timeout=5) as listed:
+            targets = json.load(listed)
+        pages = [t for t in targets if t.get("type") == "page"]
+        if origin is not None:
+            pages = [t for t in pages if origin_of(t.get("url", "")) == origin]
+            if len(pages) != 1:
+                raise LookupError("none" if not pages else "several")
+        page = next(iter(pages), None)
+        if page is None:
+            raise ConnectionError("The screen's browser has no page open")
+        path = urllib.parse.urlsplit(page["webSocketDebuggerUrl"]).path
+        self.socket = socket.create_connection(GATE, timeout=SETTLE_SECONDS)
+        self.ws = WSConnection(ConnectionType.CLIENT)
+        self.events: deque = deque()
+        self.sent = 0
+        self.socket.sendall(self.ws.send(Request(host=f"{GATE[0]}:{GATE[1]}", target=path)))
+        if not isinstance(self.event(), AcceptConnection):
+            raise ConnectionError("DevTools refused the session")
+
+    def event(self):
+        while not self.events:
+            data = self.socket.recv(65536)
+            if not data:
+                raise ConnectionError("DevTools closed the session")
+            self.ws.receive_data(data)
+            self.events.extend(self.ws.events())
+        return self.events.popleft()
+
+    def call(self, method: str, **params) -> dict:
+        self.sent += 1
+        message = json.dumps({"id": self.sent, "method": method, "params": params})
+        self.socket.sendall(self.ws.send(TextMessage(data=message)))
+        text = ""
+        while True:
+            event = self.event()
+            if isinstance(event, Ping):
+                self.socket.sendall(self.ws.send(event.response()))
+            elif isinstance(event, CloseConnection):
+                raise ConnectionError("DevTools closed the session")
+            elif isinstance(event, TextMessage):
+                text += event.data
+                if not event.message_finished:
+                    continue
+                answer, text = json.loads(text), ""
+                if answer.get("id") != self.sent:
+                    continue
+                if "error" in answer:
+                    raise ValueError(answer["error"].get("message", "DevTools refused"))
+                return answer.get("result", {})
+
+    def evaluate(self, expression: str):
+        result = self.call("Runtime.evaluate", expression=expression, returnByValue=True)
+        return result.get("result", {}).get("value")
+
+    def page(self) -> dict:
+        return {"url": self.evaluate("location.href"), "title": self.evaluate("document.title")}
+
+    def close(self) -> None:
+        self.socket.close()
+
+
+def settle(devtools: DevTools) -> None:
+    """Waits until the page has loaded, or gives up quietly: a slow page is still on screen."""
+    deadline = time.monotonic() + SETTLE_SECONDS
+    while time.monotonic() < deadline and devtools.evaluate("document.readyState") != "complete":
+        time.sleep(0.2)
+
+
+def accessible_text(devtools: DevTools) -> str:
+    """The page's accessibility tree as one line per named node, the way a screen reader reads it."""
+    nodes = devtools.call("Accessibility.getFullAXTree").get("nodes", [])
+    lines = []
+    for node in nodes:
+        if node.get("ignored"):
+            continue
+        role = node.get("role", {}).get("value", "")
+        name = str(node.get("name", {}).get("value", "")).strip()
+        if name and role not in ("none", "generic", "InlineTextBox", "StaticText"):
+            lines.append(f"{role}: {name}")
+        elif name and role == "StaticText":
+            lines.append(name)
+    return "\n".join(lines)[:MAX_READ]
+
+
+def xdotool(*args: str) -> None:
+    subprocess.run(["xdotool", *args], check=True, timeout=30, capture_output=True)
+
+
+def is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def parse_action(action) -> dict | str:
+    """The action when it is one of the bounded few, or why not."""
+    if not isinstance(action, dict):
+        return "send one action as a JSON object"
+    kind = action.get("kind")
+    if kind == "navigate":
+        url = page_url(action.get("url", "")) if isinstance(action.get("url"), str) else None
+        return {"kind": kind, "url": url} if url else "navigate takes an http or https page"
+    if kind == "click":
+        x, y = action.get("x"), action.get("y")
+        if is_int(x) and is_int(y) and 0 <= x < SCREEN["width"] and 0 <= y < SCREEN["height"]:
+            return {"kind": kind, "x": x, "y": y}
+        return f"click takes whole x and y on the {SCREEN['width']}×{SCREEN['height']} screen"
+    if kind == "type":
+        text = action.get("text")
+        if isinstance(text, str) and 0 < len(text) <= MAX_TYPED and text.isprintable():
+            return {"kind": kind, "text": text}
+        return f"type takes up to {MAX_TYPED} printable characters"
+    if kind == "key":
+        return {"kind": kind, "key": action["key"]} if action.get("key") in KEYS else "no such key"
+    if kind == "scroll":
+        direction, amount = action.get("direction"), action.get("amount", 3)
+        if direction in ("up", "down") and is_int(amount) and 1 <= amount <= MAX_SCROLL:
+            return {"kind": kind, "direction": direction, "amount": amount}
+        return f"scroll takes up or down, and an amount from 1 to {MAX_SCROLL}"
+    if kind == "read":
+        return {"kind": kind}
+    return "no such action"
+
+
+def act(sent) -> tuple[int, dict]:
+    """Does one bounded action on the screen, then reports the page it shows. Browser actions go
+    through the DevTools gate; keys, clicks and scrolls land on the display, as a person's would."""
+    action = parse_action(sent)
+    if isinstance(action, str):
+        return 400, {"error": action}
+    held = held_from(sent)
+    if held:
+        return 409, {"error": held, "held": True}
+    try:
+        devtools = DevTools()
+    except (OSError, ValueError) as error:
+        return 503, {"error": f"The screen's browser can't be reached: {error}"}
+    try:
+        kind = action["kind"]
+        result: dict = {}
+        if kind == "navigate":
+            host = urllib.parse.urlsplit(action["url"]).hostname or ""
+            offset = (STATE / "decisions.jsonl").stat().st_size
+            navigated = devtools.call("Page.navigate", url=action["url"])
+            settle(devtools)
+            result["decision"] = filter_decision(host, offset)
+            if navigated.get("errorText"):
+                result["error"] = navigated["errorText"]
+        elif kind == "click":
+            xdotool("mousemove", str(action["x"]), str(action["y"]), "click", "1")
+        elif kind == "type":
+            xdotool("type", "--delay", "20", "--", action["text"])
+        elif kind == "key":
+            xdotool("key", action["key"])
+        elif kind == "scroll":
+            button = "4" if action["direction"] == "up" else "5"
+            xdotool("click", "--repeat", str(action["amount"]), button)
+        if kind in ("click", "key"):
+            # A click or Return may start a page load; the report waits for it.
+            time.sleep(0.5)
+            settle(devtools)
+        page = devtools.page()
+        url = str(page.get("url") or "")
+        if url != "about:blank" and not url.startswith(WEB):
+            devtools.call("Page.navigate", url="about:blank")
+            settle(devtools)
+            closed = f"That reached {url[:100]}, outside the web, so it was closed"
+            return 200, devtools.page() | {"error": closed}
+        if kind == "read":
+            result["text"] = accessible_text(devtools)
+        return 200, page | result
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return 502, {"error": f"The action failed: {error}"}
+    finally:
+        devtools.close()
+
+
+# Checks the page's origin and fills in one script, so no navigation can come between the two. Fills
+# the password field, and the last username field before it, or the last one when the page asks
+# for the username alone. Answers only which it filled.
+FILL = """((origin, username, password) => {
+  if (location.origin !== origin) return { error: "wrong-origin" };
+  const usable = (field) => field.offsetParent !== null && !field.disabled && !field.readOnly;
+  const inputs = [...document.querySelectorAll("input")].filter(usable);
+  const secret = inputs.find((field) => field.type === "password");
+  const before = (field) =>
+    !secret || Boolean(field.compareDocumentPosition(secret) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const user = inputs
+    .filter((field) => ["text", "email", "tel"].includes(field.type) && before(field))
+    .at(-1);
+  const set = (field, value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const filled = [];
+  if (user && username) {
+    set(user, username);
+    filled.push("username");
+  }
+  if (secret) {
+    set(secret, password);
+    filled.push("password");
+  }
+  return filled.length > 0 ? { filled } : { error: "no-field" };
+})(%s, %s, %s)"""
+
+
+def fill(sent) -> tuple[int, dict]:
+    """Fills the owner's login into the screen's page, only on its own origin. Never answers with
+    the login, and refused while the owner holds the screen or under another generation."""
+    fields = ("origin", "username", "password")
+    if not isinstance(sent, dict) or not all(isinstance(sent.get(f), str) for f in fields):
+        return 400, {"error": "send origin, username and password"}
+    if not ORIGIN.match(sent["origin"]):
+        return 400, {"error": "origin takes one exact https origin"}
+    held = held_from(sent)
+    if held:
+        return 409, {"error": held, "held": True}
+    try:
+        devtools = DevTools(sent["origin"])
+    except LookupError as error:
+        return 409, {"error": TABS[str(error)]}
+    except (OSError, ValueError) as error:
+        return 503, {"error": f"The screen's browser can't be reached: {error}"}
+    try:
+        result = devtools.evaluate(FILL % tuple(json.dumps(sent[f]) for f in fields))
+    except (OSError, ValueError):
+        return 502, {"error": "The fill failed"}
+    finally:
+        devtools.close()
+    if not isinstance(result, dict):
+        return 502, {"error": "The page answered the fill with something else"}
+    if result.get("error") == "wrong-origin":
+        return 409, {"error": "The page is on another origin"}
+    if result.get("error") == "no-field":
+        return 422, {"error": "The page has no field to fill"}
+    return 200, {"filled": result.get("filled")}
+
+
+TABS = {
+    "none": "No tab is on that origin",
+    "several": "More than one tab is on that origin, so which to fill is unclear",
+}
+
+
+def on_screen(origin: str | None = None) -> tuple[int, dict]:
+    """The page the screen shows; with `origin`, the one tab on that origin, 404 when none is."""
+    try:
+        devtools = DevTools(origin)
+    except LookupError as error:
+        return (404 if str(error) == "none" else 409), {"error": TABS[str(error)]}
+    except (OSError, ValueError) as error:
+        return 503, {"error": f"The screen's browser can't be reached: {error}"}
+    try:
+        return 200, devtools.page()
+    finally:
+        devtools.close()
+
+
 def devtools_ready() -> bool:
     try:
         # Only the gate's user may reach Chrome's own port once the fence applies.
@@ -319,6 +607,9 @@ class Control(BaseHTTPRequestHandler):
             self.send(200, (BROWSER_STATE / "sandbox.json").read_text(), "application/json")
         elif self.path == "/devtools-reach":
             self.send(200, devtools_reach())
+        elif urllib.parse.urlsplit(self.path).path == "/page":
+            asked = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("origin")
+            self.send(*on_screen(asked[0] if asked else None))
         elif self.path == "/screens":
             self.send(
                 200,
@@ -330,7 +621,14 @@ class Control(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         url = urllib.parse.urlsplit(self.path)
         target = urllib.parse.parse_qs(url.query).get("url", [""])[0]
-        if url.path == "/screens" and target.startswith("https://"):
+        if url.path in ("/act", "/fill"):
+            length = int(self.headers.get("content-length") or 0)
+            try:
+                sent = json.loads(self.rfile.read(min(length, 4096)) or b"null")
+            except ValueError:
+                sent = None
+            self.send(*(act(sent) if url.path == "/act" else fill(sent)))
+        elif url.path == "/screens" and target.startswith("https://"):
             opened = open_screen(target)
             if opened is None:
                 self.send(409, {"error": f"at most {MAX_SCREENS} extra screens"})

@@ -163,6 +163,31 @@ describe("a site request in the conversation", () => {
 		}
 	});
 
+	it("shows the owner every refusal since the start, the screen's too, without using up the request's", async () => {
+		const screenHost = "cdn.example.net";
+		const signedIn = await setUp([
+			{ host: HOST, kind: "navigation" },
+			{ host: screenHost, kind: "subresource", screen: 0 },
+		]);
+		const { context, workspaceId } = signedIn;
+		const refusals = async () => {
+			const response = await context.request.get(at(workspaceId, "/computer/refusals"));
+			expect(response.status()).toBe(200);
+			const { blocked } = (await response.json()) as { blocked: { host: string }[] };
+			return blocked.map(({ host }) => host).sort();
+		};
+		try {
+			await blocked(signedIn, TASK);
+
+			expect(await refusals()).toEqual([screenHost, HOST].sort());
+			// Read again, it answers the same, and the load's own record is still kept.
+			expect(await refusals()).toEqual([screenHost, HOST].sort());
+			expect((await siteRequests(signedIn)).map(({ host }) => host)).toEqual([HOST]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("allows only the blocked site on Allow this site, then loads the page again and carries on", async () => {
 		const signedIn = await setUp();
 		const { page, context, workspaceId, accountId } = signedIn;
@@ -255,7 +280,8 @@ describe("a site request in the conversation", () => {
 			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
 
 			await card(page).getByRole("button", { name: "Remove linear.app" }).click();
-			await replyToNextWorkersAiTurn({ deltas: ["Carrying on."] });
+			const stillBlocked = "Hacker News is still blocked, so I stopped.";
+			await replyToNextWorkersAiTurn({ deltas: [stillBlocked] });
 			await card(page).getByRole("button", { name: "Allow 2 sites" }).click();
 
 			await poll(() => card(page).textContent()).toContain("Your list allowed");
@@ -263,6 +289,10 @@ describe("a site request in the conversation", () => {
 				hosts: ["mail.google.com", "accounts.google.com"],
 				everySite: false,
 			});
+			await poll(() => messages(page).textContent()).toContain(stillBlocked);
+			const told = (await lastAsked(accountId)).at(-1) ?? "";
+			expect(told).toContain("The owner allowed a list of 2 sites");
+			expect(told).toContain(`The page did not load: the shared computer blocked ${HOST}`);
 		} finally {
 			await stop(context, workspaceId);
 		}
@@ -623,6 +653,9 @@ describe("a site request in the conversation", () => {
 			// The sheet hides the page from assistive tech, so the card is found by its label alone.
 			const behind = page.locator(`[aria-label="Site request for ${HOST}"]`);
 			expect(await behind.textContent()).toContain("Waiting for you");
+			await sheet.getByRole("button", { name: "View", exact: true }).first().click();
+			expect(await sheet.textContent()).toContain("www.reddit.com");
+			await sheet.getByRole("button", { name: "Hide", exact: true }).click();
 			await replyToNextWorkersAiTurn({ deltas: ["Reading it."] });
 			await sheet.getByRole("button", { name: /^Allow \d+ sites$/ }).click({ timeout: 5_000 });
 
@@ -632,4 +665,47 @@ describe("a site request in the conversation", () => {
 			await stop(context, workspaceId);
 		}
 	});
+});
+
+describe("a turn the owner's take-over held off", () => {
+	it("still waits for the hand-back after an eviction cut it off, then carries on", async () => {
+		const signedIn = await setUp([]);
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const task = "Click the button.";
+		try {
+			const taken = await context.request.post(at(workspaceId, "/computer/take-over"));
+			expect(taken.status(), await taken.text()).toBe(200);
+			const { generation } = (await taken.json()) as { generation: number };
+
+			// The click is refused for the take-over; the other call keeps the run going.
+			await replyToNextWorkersAiTurn({
+				calls: [
+					{ name: "use_screen", arguments: { action: "click", x: 400, y: 300 } },
+					{ name: "current_time", arguments: {} },
+				],
+			});
+			await replyToNextWorkersAiTurn({ deltas: ["Waiting for the screen."], hold: true });
+			// Its stream breaks with the eviction.
+			void post(context, workspaceId, botId, task).catch(() => null);
+			await poll(
+				async () => (await storedTurns(signedIn)).find((turn) => turn.message === task)?.reply,
+			).toBe("Waiting for the screen.");
+			await evictBot(context, workspaceId, botId);
+			await releaseWorkersAiTurn(accountId);
+
+			const paused = await settledTurn(signedIn, task, "paused");
+			expect(paused).toMatchObject({ waitsForScreen: true, reply: "Waiting for the screen." });
+
+			await replyToNextWorkersAiTurn({ deltas: [" Clicked it."] });
+			const back = await context.request.post(at(workspaceId, "/computer/hand-back"), {
+				data: { generation },
+			});
+			expect(back.status(), await back.text()).toBe(200);
+			const done = await settledTurn(signedIn, task, "completed");
+			expect(done.reply).toBe("Waiting for the screen. Clicked it.");
+			expect((await lastAsked(accountId)).join("\n")).toMatch(/handed your screen back/);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 90_000);
 });

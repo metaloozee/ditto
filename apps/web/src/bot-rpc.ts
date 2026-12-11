@@ -5,7 +5,7 @@ import type { Rpc } from "@cloudflare/workers-types";
 import type { Fault } from "./credentials-rpc.ts";
 import type { Pair } from "./lib/model-access.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
-import type { BlockedSite, ReadSiteList } from "./workspace-rpc.ts";
+import type { ActionApproval, BlockedSite, ReadSiteList, SignInRequest } from "./workspace-rpc.ts";
 
 /**
  * `interrupted`: the connection failed mid-turn, and the turn waits to resume on its pair.
@@ -13,6 +13,19 @@ import type { BlockedSite, ReadSiteList } from "./workspace-rpc.ts";
  * answer to its site request.
  */
 export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted" | "paused";
+
+/** An approval request a turn's action raised (ADR-0015), and where in the reply it was made. */
+export interface TurnApproval {
+	id: string;
+	at: number;
+}
+
+/** A file a turn published: its name, its size in bytes, and the owner's link to it. */
+export interface TurnPublication {
+	name: string;
+	bytes: number;
+	link: string;
+}
 
 /**
  * A site request a turn raised: the host the filter blocked, the page the bot was loading, which
@@ -35,6 +48,19 @@ export interface Turn {
 	interruption?: Fault["state"];
 	/** The site requests it raised, in order. The Workspace keeps each one's state. */
 	siteRequests?: TurnSiteRequest[];
+	/** Paused because the owner took over the screen: it carries on once they hand it back. */
+	waitsForScreen?: boolean;
+	/** Paused on this approval request (ADR-0015): it carries on once the owner answers it. */
+	waitsForApproval?: string;
+	/** The approval requests it raised, in order. The Workspace keeps each one's state. */
+	approvals?: TurnApproval[];
+	/** The files it published (#91), in order: only those whose upload succeeded. */
+	publications?: TurnPublication[];
+	/**
+	 * Where in the reply it last asked the owner to sign in again (#89). The Workspace keeps the
+	 * request's state, one per task.
+	 */
+	signIn?: { at: number };
 	/**
 	 * The first thing it took in that isn't the owner's word. What it saves from then on keeps
 	 * that source, and it can share nothing, even once it carries on after a pause.
@@ -250,11 +276,20 @@ export type TurnEvent =
  * kinds of event can join the stream.
  */
 export type ConversationEvent =
-	| ({ type: "sync"; siteRequests?: BlockedSite[] } & Pending)
+	| ({
+			type: "sync";
+			siteRequests?: BlockedSite[];
+			approvals?: ActionApproval[];
+			signIns?: SignInRequest[];
+	  } & Pending)
 	| { type: "turn"; turn: Turn; key?: string }
 	| { type: "delta"; turnId: string; at: number; text: string }
 	| { type: "queued"; queued: Queued; key?: string }
-	| { type: "site"; request: BlockedSite };
+	| { type: "site"; request: BlockedSite }
+	/** One of the bot's approval requests was raised or answered (ADR-0015). */
+	| { type: "approval"; approval: ActionApproval }
+	/** One of the bot's sign-in requests was raised or answered (#89). */
+	| { type: "sign-in"; request: SignInRequest };
 
 /** Why a turn didn't start: no usable model for the account, or a turn already running. */
 export type TurnRefusal = "no-model" | "busy";
@@ -331,6 +366,20 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * grant: after an allow it loads the page again first.
 	 */
 	siteRequestChanged(accountId: string, request: BlockedSite): Promise<void>;
+	/**
+	 * The Workspace's word that the owner handed the screen back, which this bot's turn `task`
+	 * waited for since the owner's take-over refused its action (#86). A turn still paused carries
+	 * on, on `accountId`'s grant, told to read the screen before it acts. Telling twice changes
+	 * nothing.
+	 */
+	screenHandedBack(accountId: string, task: string): Promise<void>;
+	/** The owner answered `approval`, which one of the bot's tasks may be paused on. */
+	approvalAnswered(accountId: string, approval: ActionApproval): Promise<void>;
+	/**
+	 * The owner's sign-in request `request` changed: handed back (`done`), which
+	 * `screenHandedBack` carries on, or Not now (`declined`), which carries the task on without it.
+	 */
+	signInAnswered(accountId: string, request: SignInRequest): Promise<void>;
 	/**
 	 * Reads the owner's pasted `text` into exact sites with one call to the bot's model. Nothing
 	 * is allowed by it: the owner confirms the sites first. Answers why it couldn't.

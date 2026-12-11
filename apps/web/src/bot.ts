@@ -22,11 +22,10 @@ import type {
 	TurnEvent,
 	TurnRefusal,
 	TurnShare,
-	TurnSiteRequest,
 	TurnStatus,
 	Untrusted,
 } from "./bot-rpc.ts";
-import { searched, sharesOf } from "./bot-rpc.ts";
+import { refOf, searched, sharesOf } from "./bot-rpc.ts";
 import {
 	Conversation,
 	type Earlier,
@@ -38,6 +37,7 @@ import {
 import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
 import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
+import { readVerdict, REVIEW_ACTION, reviewPrompt } from "./lib/action-review.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
@@ -54,7 +54,21 @@ import {
 	writeFileTool,
 } from "./memory-files.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
-import type { BlockedSite, OpenedPage, ReadSiteList } from "./workspace-rpc.ts";
+import type {
+	ActedOnScreen,
+	ActionApproval,
+	BlockedSite,
+	GatedAction,
+	GatedOutcome,
+	OpenedPage,
+	PublishOutcome,
+	ReadSiteList,
+	ShellJob,
+	SignInAsked,
+	SignInRequest,
+	Verdict,
+	WorkspaceRpc,
+} from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
 type Ended = Exclude<TurnStatus, "running">;
@@ -105,6 +119,40 @@ const CARRY_ON_FALLBACK_MS = 60 * 60_000;
 interface CarryOn {
 	accountId: string;
 	request: BlockedSite;
+}
+
+/**
+ * The storage key naming the turn the owner's take-over refused a screen action in, which
+ * waits for their hand-back once its run ends, or once an eviction cuts the run off.
+ */
+const HELD_OFF = "heldOff";
+
+/** Runs a paused turn on as `resumed`, its pause cleared, once the bot is claimed for it. */
+type Carry = (resumed: Turn, grant: Granted, signal: AbortSignal) => Promise<unknown>;
+
+/** How a paused turn carries on once what it waits for comes, as `#carryOnPaused` runs it. */
+interface Resumption {
+	/** Whether paused `turn` still waits for what came. */
+	waits: (turn: Turn) => boolean;
+	/** Read once the grant is in: how the turn carries on with what came, or the job's outcome without it. */
+	ready: () => Promise<Carry | { outcome: LifecycleJobOutcome }>;
+}
+
+/** A refusal as the model is told it: why, then the refuser's own detail when it gave one. */
+function refusal(why: string | undefined, detail: string | undefined): string {
+	return [why, detail].filter(Boolean).join(" ");
+}
+
+/** The owner's hand-back that a turn their take-over paused waits on, as its job keeps it. */
+interface ScreenBack {
+	accountId: string;
+	task: string;
+}
+
+function isScreenBack(payload: unknown): payload is ScreenBack {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { accountId, task } = payload as Partial<Record<keyof ScreenBack, unknown>>;
+	return typeof accountId === "string" && typeof task === "string";
 }
 
 function isCarryOn(payload: unknown): payload is CarryOn {
@@ -164,6 +212,178 @@ function describeOpened(opened: OpenedPage): string {
 	return `The page loaded through the shared computer's filter: the site answered HTTP ${opened.status ?? "with no status"}. This only shows the site can be reached: the page is not open in the computer's browser.`;
 }
 
+const NOT_ON_SCREEN: Record<Extract<ActedOnScreen, { refused: unknown }>["refused"], string> = {
+	stopped:
+		"The shared computer is stopped, so nothing happened on your screen. The owner can start it.",
+	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
+	"not-an-action": "That is not an action your screen takes, so nothing happened.",
+	"taken-over":
+		"The owner has taken over your screen, so nothing happened on it. This task waits until they hand it back.",
+	"read-first":
+		"The owner had your screen since your last look, so nothing happened. Read the screen first: it may show another page now.",
+};
+
+const NOT_SIGNED_IN: Record<Extract<SignInAsked, { refused: unknown }>["refused"], string> = {
+	stopped:
+		"The shared computer is stopped, so there is nothing to sign in on. The owner can start it.",
+	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
+	"not-an-origin":
+		"That is not one exact https origin, such as https://www.linkedin.com, so the owner wasn't asked.",
+	"private-sessions-unavailable":
+		"The shared computer can't hold private sign-ins right now, so the owner wasn't asked to sign in.",
+};
+
+const NOT_PUBLISHED: Record<Extract<PublishOutcome, { refused: unknown }>["refused"], string> = {
+	stopped: "The shared computer is stopped, so the file was not published. The owner can start it.",
+	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
+	"not-a-file": "The file was not published.",
+	"too-large": "The file was not published: it is larger than 100 MiB.",
+	"computer-refused": "The shared computer refused to read it, so the file was not published.",
+	"upload-failed":
+		"The upload failed, so the file was not published and there is no link. Publishing it again may work.",
+};
+
+/** The job function that carries on a turn the owner's take-over paused, once they hand back. */
+const SCREEN_BACK = "screen-back";
+
+/** The job function that carries on a turn paused on an approval request, once it's answered. */
+const APPROVAL_BACK = "approval-back";
+
+/** The job function that carries on a turn whose sign-in request the owner answered Not now. */
+const SIGN_IN_BACK = "sign-in-back";
+
+/** The owner's Not now that a turn paused on its sign-in request waits on, as its job keeps it. */
+interface SignInBack {
+	accountId: string;
+	request: SignInRequest;
+}
+
+function isSignInBack(payload: unknown): payload is SignInBack {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { accountId, request } = payload as Partial<Record<keyof SignInBack, unknown>>;
+	return (
+		typeof accountId === "string" &&
+		typeof request === "object" &&
+		request !== null &&
+		typeof (request as Partial<SignInRequest>).task === "string" &&
+		typeof (request as Partial<SignInRequest>).origin === "string"
+	);
+}
+
+/** What the model is told when its turn carries on after the owner chose not to sign in. */
+function notSignedIn({ message, startedAt }: Turn, { origin }: SignInRequest): string {
+	const quoted = message.length > TASK_QUOTED ? `${message.slice(0, TASK_QUOTED)}…` : message;
+	return `The owner chose Not now for signing in to ${origin}, in the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""\nThey did not sign in. Carry on with that task without it if you can, or stop; either way, say which.`;
+}
+
+/** The owner's answer that a turn paused on its approval request waits on, as its job keeps it. */
+interface ApprovalBack {
+	accountId: string;
+	approval: ActionApproval;
+}
+
+function isApprovalBack(payload: unknown): payload is ApprovalBack {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { accountId, approval } = payload as Partial<Record<keyof ApprovalBack, unknown>>;
+	return (
+		typeof accountId === "string" &&
+		typeof approval === "object" &&
+		approval !== null &&
+		typeof (approval as Partial<ActionApproval>).id === "string" &&
+		typeof (approval as Partial<ActionApproval>).task === "string"
+	);
+}
+
+/** The longest a shell command's answer waits for it to end before the model reads it. */
+const SHELL_WAIT_SECONDS = 30;
+
+/** The longest the reviewer takes before the owner is asked instead. */
+const REVIEW_TIMEOUT_MS = 30_000;
+
+/** What the shell tool tells the model when its command didn't run. */
+const NOT_RUN: Partial<Record<Extract<GatedOutcome, { refused: unknown }>["refused"], string>> = {
+	stopped: "The shared computer is stopped, so the command didn't run. The owner can start it.",
+	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
+	"not-an-action": "That is not a command the shell runs.",
+	"taken-over":
+		"The owner has taken over the shared computer's screen, so the command didn't run. Try again once they hand it back.",
+	denied: "The owner's rules never allow this command, so it didn't run. Don't try it another way.",
+	declined:
+		"The owner declined this command in this task, so it didn't run. Don't run it again; carry on without it or ask the owner.",
+	expired:
+		"The owner didn't answer the approval request for this command in time, so it didn't run.",
+	"computer-refused": "The shared computer refused it, so it didn't happen.",
+	"no-login": "There is no saved login for that origin.",
+	"not-approved-site": "That origin isn't one of the approved sites.",
+	"wrong-page": "None of the browser's tabs is on that origin: open its sign-in page first.",
+	"private-sessions-unavailable":
+		"The shared computer can't hold private sign-ins right now, so nothing was filled.",
+};
+
+/** How a shell job went, for the model. */
+function describeJob(job: ShellJob): string {
+	const state =
+		job.state === "running"
+			? `It is still running: read it again with job "${job.job}".`
+			: job.state === "exited"
+				? `It exited with code ${job.exit}.`
+				: job.state === "timed-out"
+					? "It ran out of time and was stopped, with everything it started."
+					: "It was stopped.";
+	const output = job.output === "" ? "It printed nothing." : `Its output:\n${job.output}`;
+	const blocked = job.blocked?.length
+		? `The shared computer's filter blocked ${job.blocked.join(", ")}. Use open_page on the address to ask the owner to allow it.`
+		: "";
+	return [
+		state,
+		blocked,
+		job.truncated ? "Its output was long: only its start and end are kept." : "",
+		output,
+	]
+		.filter(Boolean)
+		.join("\n");
+}
+
+/** What the model is told when its turn carries on after the owner answered its approval request. */
+function approvalAnswer({ message, startedAt }: Turn, approval: ActionApproval): string {
+	const quoted = message.length > TASK_QUOTED ? `${message.slice(0, TASK_QUOTED)}…` : message;
+	const { action } = approval;
+	const what =
+		action.kind === "shell"
+			? `the command:\n"""\n${action.command}\n"""`
+			: `filling your saved login on ${action.origin}`;
+	const answer =
+		approval.status === "approved"
+			? "approved"
+			: approval.status === "declined"
+				? "declined"
+				: "did not answer in time for";
+	const next =
+		approval.status === "approved"
+			? "Run it again now, exactly as it was, then carry on."
+			: "It did not run. Don't try it again: carry on without it, or tell the owner what you need.";
+	return `The owner ${answer} ${what}\nThis was in the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""\n${next}`;
+}
+
+/** What the model is told when its turn carries on after the owner handed the screen back. */
+function handedBack({ message, startedAt }: Turn): string {
+	const quoted = message.length > TASK_QUOTED ? `${message.slice(0, TASK_QUOTED)}…` : message;
+	return `The owner handed your screen back, in the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""\nWhat you tried on the screen while they had it did not happen. The screen may show another page now: read it before anything else, then carry on with that task only.`;
+}
+
+/** How an action on the bot's screen went, as the use_screen tool tells the model. */
+function describeActed(acted: Exclude<ActedOnScreen, { refused: unknown }>): string {
+	const lines = [`The screen shows ${acted.url}${acted.title ? `, titled "${acted.title}"` : ""}.`];
+	if (acted.decision === "deny") {
+		lines.push(
+			"The shared computer's filter blocked that site, so the screen shows its refusal. Use open_page on the address to ask the owner to allow it.",
+		);
+	}
+	if (acted.error) lines.push(`The browser reported: ${acted.error}`);
+	if (acted.text !== undefined) lines.push(`The page reads:\n${acted.text}`);
+	return lines.join("\n");
+}
+
 /** What the owner allowed in answer to the request for `host`, as the model is told. */
 function allowedBy({ host, answer }: BlockedSite): string {
 	if (answer?.kind === "all") return `every site, ${host} included`;
@@ -171,7 +391,10 @@ function allowedBy({ host, answer }: BlockedSite): string {
 		const name = SITE_SETS.find((set) => set.id === answer.set)?.name ?? answer.set;
 		return `${host} with the site set ${name}`;
 	}
-	if (answer?.kind === "list") return `${host} with a list of ${answer.hosts.length} sites`;
+	if (answer?.kind === "list") {
+		const count = answer.hosts.length;
+		return `a list of ${count} ${count === 1 ? "site" : "sites"}`;
+	}
 	return host;
 }
 
@@ -218,7 +441,14 @@ const botReply = (turn: Turn, from = 0): LoggedMessage => ({
  */
 export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #conversation = new Conversation(
-		{ openPage: (turnId, url) => this.#openPage(turnId, url) },
+		{
+			openPage: (turnId, url) => this.#openPage(turnId, url),
+			useScreen: (turnId, action) => this.#useScreen(turnId, action),
+			shell: (turnId, sent) => this.#shell(turnId, sent),
+			fillLogin: (turnId, origin) => this.#fillLogin(turnId, origin),
+			askToSignIn: (turnId, origin) => this.#askToSignIn(turnId, origin),
+			publish: (turnId, path) => this.#publish(turnId, path),
+		},
 		{
 			tools: [
 				historySearchTool(
@@ -260,7 +490,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					},
 				),
 				// Test stage only, since nothing else puts an image in a conversation yet.
-				...(this.env.TEST_HOOKS === "on" ? [testScreenshot] : []),
+				...(this.env.TEST_HOOKS === "on"
+					? [
+							// Unsure who holds the screen, it takes no screenshot.
+							testScreenshot(async () =>
+								this.#workspace().then(
+									async (workspace) => (await workspace?.screenHeld()) ?? false,
+									() => true,
+								),
+							),
+						]
+					: []),
 			],
 			sections: [
 				memorySection(() => this.#memory),
@@ -295,6 +535,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#changes = 0;
 	/** The site requests the page loads of turn `turnId` raised, which pause it once its run ends. */
 	#raised: { turnId: string; requests: { host: string; url: string }[] } | null = null;
+	/** The approval request a turn's command waits on, which pauses it once its run ends. */
+	#asked: { turnId: string; approval: string } | null = null;
 	/** The idle tidy-up running now, which a turn stops before it starts. */
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
 	/** Owns the object's alarm and sockets: Pi's wake, the idle tidy-up and the open pages. */
@@ -324,6 +566,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async onJob({ job }: LifecycleJobContext): Promise<LifecycleJobOutcome> {
 		const { payload } = job;
 		if (job.fn === CARRY_ON) return isCarryOn(payload) ? this.#carryOn(payload) : undefined;
+		if (job.fn === SCREEN_BACK)
+			return isScreenBack(payload) ? this.#screenBack(payload) : undefined;
+		if (job.fn === APPROVAL_BACK) {
+			return isApprovalBack(payload) ? this.#approvalBack(payload) : undefined;
+		}
+		if (job.fn === SIGN_IN_BACK && isSignInBack(payload)) {
+			const { accountId, request } = payload;
+			return this.#carryOnPaused(accountId, request.task, {
+				waits: (turn) => turn.waitsForScreen === true,
+				ready: this.#telling(accountId, (turn) => notSignedIn(turn, request)),
+			});
+		}
 		if (job.fn !== IDLE_TIDY) return undefined;
 		const accountId =
 			typeof payload === "object" && payload !== null && "accountId" in payload
@@ -555,6 +809,43 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	async screenHandedBack(accountId: string, task: string): Promise<void> {
+		// Kept as a job, so the hand-back outlives an eviction; one per task, however often told.
+		const payload: ScreenBack = { accountId, task };
+		await this.#lifecycle.jobs.push({
+			id: `${SCREEN_BACK}:${task}`,
+			fn: SCREEN_BACK,
+			time: Date.now(),
+			payload,
+		});
+	}
+
+	async signInAnswered(accountId: string, request: SignInRequest): Promise<void> {
+		this.#broadcast({ type: "sign-in", request });
+		// A hand-back carries the task on itself; Not now does here. Kept as a job, so the answer
+		// outlives an eviction.
+		if (request.status !== "declined") return;
+		const payload: SignInBack = { accountId, request };
+		await this.#lifecycle.jobs.push({
+			id: `${SIGN_IN_BACK}:${request.task}`,
+			fn: SIGN_IN_BACK,
+			time: Date.now(),
+			payload,
+		});
+	}
+
+	async approvalAnswered(accountId: string, approval: ActionApproval): Promise<void> {
+		this.#broadcast({ type: "approval", approval });
+		// Kept as a job, so the answer outlives an eviction; one per task, however often told.
+		const payload: ApprovalBack = { accountId, approval };
+		await this.#lifecycle.jobs.push({
+			id: `${APPROVAL_BACK}:${approval.task}`,
+			fn: APPROVAL_BACK,
+			time: Date.now(),
+			payload,
+		});
+	}
+
 	async readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }> {
 		// The reading takes the conversation's one transport, so it claims the bot as a turn
 		// does, before its first call out: nothing else starts until it lets go.
@@ -752,13 +1043,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests] = await Promise.all([
+			const [page, pending, siteRequests, approvals, signIns] = await Promise.all([
 				this.history(null, reach),
 				this.pending(ids),
 				this.#siteRequests(),
+				this.#approvals(),
+				this.#signIns(),
 			]);
 			const more = pending.turns.filter((turn) => !page.turns.some((each) => each.id === turn.id));
-			synced = { type: "sync", ...pending, turns: [...page.turns, ...more], siteRequests };
+			const turns = [...page.turns, ...more];
+			synced = { type: "sync", ...pending, turns, siteRequests, approvals, signIns };
 		} while (seen !== this.#changes && ++tries < SYNC_TRIES);
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.ctx.acceptWebSocket(server, [SOCKET]);
@@ -789,6 +1083,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			.from(workspaceBot)
 			.where(eq(workspaceBot.botId, this.#botId));
 		return membership ? this.env.WORKSPACE.getByName(membership.workspaceId) : null;
+	}
+
+	/** The sign-in requests this bot's turns raised, as its workspace keeps them. */
+	async #signIns(): Promise<SignInRequest[]> {
+		const workspace = await this.#workspace();
+		return workspace ? await workspace.signInsOf(this.#botId) : [];
+	}
+
+	/** The approval requests this bot's actions raised, as its workspace keeps them. */
+	async #approvals(): Promise<ActionApproval[]> {
+		const workspace = await this.#workspace();
+		return workspace ? await workspace.approvalsOf(this.#botId) : [];
 	}
 
 	/** The site requests this bot's turns raised, as its workspace keeps them; none without one. */
@@ -859,7 +1165,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 */
 	async #annotate(
 		turnId: string,
-		note: (turn: Turn) => Pick<Turn, "shares" | "followed">,
+		note: (turn: Turn) => Pick<Turn, "shares" | "followed" | "publications">,
 	): Promise<boolean> {
 		const turn =
 			this.#turn?.id === turnId ? this.#turn : await this.ctx.storage.get<Turn>(`turn:${turnId}`);
@@ -923,6 +1229,342 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
+	 * Asks the owner to sign in to `origin` again for turn `turnId` (#89), which then waits for
+	 * their hand-back, as a screen action the take-over refused does.
+	 */
+	async #askToSignIn(turnId: string, origin: string): Promise<{ text: string; pause: boolean }> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return { text: NOT_SIGNED_IN["not-a-member"], pause: false };
+			const asked = await workspace.askToSignIn(this.#botId, turnId, origin);
+			if ("refused" in asked) return { text: NOT_SIGNED_IN[asked.refused], pause: false };
+			this.ctx.storage.kv.put(HELD_OFF, turnId);
+			// Its card goes where the reply has got to; asked again, it moves there.
+			const turn = this.#turn?.id === turnId ? this.#turn : null;
+			if (turn) turn.signIn = { at: turn.reply.length };
+			this.#broadcast({ type: "sign-in", request: asked.request });
+			return {
+				text: `The owner is asked to take over your screen and sign in to ${asked.request.origin}. This task waits until they hand the screen back.`,
+				pause: true,
+			};
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return { text: `The owner couldn't be asked to sign in: ${why}`, pause: false };
+		}
+	}
+
+	/**
+	 * Takes `action` on its workspace's screen for turn `turnId` (#85). What a page shows is the site's
+	 * word, not the owner's, so the turn is marked as having read from it.
+	 */
+	async #useScreen(
+		turnId: string,
+		action: Record<string, unknown>,
+	): Promise<{ text: string; pause: boolean }> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return { text: NOT_ON_SCREEN["not-a-member"], pause: false };
+			const acted = await workspace.act(this.#botId, turnId, action);
+			if ("refused" in acted) {
+				const text = refusal(NOT_ON_SCREEN[acted.refused], acted.detail);
+				const pause = acted.refused === "taken-over";
+				// The Workspace keeps the turn waiting, and tells the bot once the owner hands back.
+				if (pause) this.ctx.storage.kv.put(HELD_OFF, turnId);
+				return { text, pause };
+			}
+			if (URL.canParse(acted.url) && /^https?:$/.test(new URL(acted.url).protocol)) {
+				this.#read(turnId, { kind: "site", host: pageOf(acted.url) });
+			}
+			return { text: describeActed(acted), pause: false };
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return { text: `The action failed: ${why}`, pause: false };
+		}
+	}
+
+	/**
+	 * Runs `sent`'s command on the shared computer for turn `turnId`, once ADR-0015's review lets
+	 * it, or reads back `sent`'s job. A command that waits for the owner's approval pauses the
+	 * turn until they answer.
+	 */
+	async #shell(
+		turnId: string,
+		sent: { command?: string; job?: string },
+	): Promise<{ text: string; pause: boolean }> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return { text: NOT_RUN["not-a-member"] ?? "", pause: false };
+			if (sent.job !== undefined) {
+				const job = await workspace.job(this.#botId, sent.job, SHELL_WAIT_SECONDS);
+				if (job) this.#readPages(turnId, job);
+				return { text: job ? describeJob(job) : "There is no such job of yours.", pause: false };
+			}
+			const action = { kind: "shell", command: sent.command ?? "" } as const;
+			const outcome = await this.#gated(workspace, turnId, action);
+			if ("text" in outcome) return outcome;
+			const { answer } = outcome.ran as { answer: unknown };
+			const started = answer as { job?: unknown } | null;
+			const job =
+				typeof started?.job === "string"
+					? await workspace.job(this.#botId, started.job, SHELL_WAIT_SECONDS)
+					: null;
+			if (job) this.#readPages(turnId, job);
+			return { text: job ? describeJob(job) : "The command started.", pause: false };
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return { text: `The command failed: ${why}`, pause: false };
+		}
+	}
+
+	/**
+	 * Fills the owner's saved login for `origin` into the one tab on it, for turn `turnId`, once
+	 * ADR-0015's review lets it. The model never sees the login: only which fields were filled.
+	 */
+	async #fillLogin(turnId: string, origin: string): Promise<{ text: string; pause: boolean }> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return { text: NOT_RUN["not-a-member"] ?? "", pause: false };
+			const outcome = await this.#gated(workspace, turnId, { kind: "fill-login", origin });
+			if ("text" in outcome) return outcome;
+			const { answer } = outcome.ran as { answer: unknown };
+			const filled = (answer as { filled?: unknown } | null)?.filled;
+			const fields = Array.isArray(filled) ? filled.join(" and ") : "the login";
+			return {
+				text: `Filled the owner's saved ${fields} on ${origin}. Nothing was submitted: press the page's sign-in button.`,
+				pause: false,
+			};
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return { text: `The fill failed: ${why}`, pause: false };
+		}
+	}
+
+	/** Publishes the file at `path` for turn `turnId` (#91): the link only once R2 has it. */
+	async #publish(turnId: string, path: string): Promise<string> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return NOT_PUBLISHED["not-a-member"];
+			const outcome = await workspace.publish(this.#botId, turnId, path);
+			if ("refused" in outcome) {
+				return refusal(NOT_PUBLISHED[outcome.refused], outcome.detail);
+			}
+			const { name, bytes, link } = outcome.published;
+			// The turn keeps the file, so its chip shows under the reply, after a reload too.
+			await this.#annotate(turnId, (turn) => ({
+				publications: [...(turn.publications ?? []), { name, bytes, link }],
+			}));
+			return `Published ${name} (${bytes} bytes). The owner can open it at ${link}, even once the computer stops.`;
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return `The file was not published: ${why}`;
+		}
+	}
+
+	/**
+	 * Takes gated `action` for turn `turnId` as ADR-0015 orders, asking the reviewer only when no
+	 * rule or answer of the owner's decides it: the outcome once it ran, or what to tell the model
+	 * when it didn't. One that waits for the owner's approval pauses the turn until they answer.
+	 */
+	async #gated(
+		workspace: Pick<WorkspaceRpc, "gated">,
+		turnId: string,
+		action: GatedAction,
+	): Promise<Extract<GatedOutcome, { ran: unknown }> | { text: string; pause: boolean }> {
+		let outcome: GatedOutcome = await workspace.gated(this.#botId, turnId, action, "unreviewed");
+		if ("refused" in outcome && outcome.refused === "needs-review") {
+			const verdict = await this.#review(turnId, action);
+			outcome = await workspace.gated(this.#botId, turnId, action, verdict);
+		}
+		if (!("refused" in outcome)) return outcome;
+		if (outcome.refused === "needs-approval" || outcome.refused === "awaiting-approval") {
+			// The Workspace keeps the request, and tells the bot once the owner answers it.
+			const { approval } = outcome;
+			this.#asked = { turnId, approval: approval.id };
+			// Its card goes where the reply has got to, as a site request's does.
+			const turn = this.#turn?.id === turnId ? this.#turn : null;
+			if (turn && !turn.approvals?.some((each) => each.id === approval.id)) {
+				turn.approvals = [...(turn.approvals ?? []), { id: approval.id, at: turn.reply.length }];
+			}
+			this.#broadcast({ type: "approval", approval });
+			return {
+				text: "This needs the owner's approval, so it hasn't happened. Your task waits for their answer; you'll be told it.",
+				pause: true,
+			};
+		}
+		const why = NOT_RUN[outcome.refused] ?? "It didn't happen.";
+		const detail = "detail" in outcome ? outcome.detail : undefined;
+		return { text: refusal(why, detail), pause: false };
+	}
+
+	/**
+	 * Marks turn `turnId` as having read the first page `job` printed, as agent-browser marks a
+	 * page's words, or the first host its traffic reached through the filter: either way what came
+	 * back is the site's, not the owner's.
+	 */
+	#readPages(turnId: string, job: ShellJob): void {
+		const origin = /AGENT_BROWSER_PAGE_CONTENT nonce=\S+ origin=(\S+)/.exec(job.output)?.[1];
+		if (origin && URL.canParse(origin) && /^https?:$/.test(new URL(origin).protocol)) {
+			this.#read(turnId, { kind: "site", host: pageOf(origin) });
+		}
+		// Anything a command fetched is outside content too; unknown counts as read.
+		if (job.reached === null) this.#read(turnId, { kind: "site", host: "the web" });
+		const [host] = job.reached ?? [];
+		if (host) this.#read(turnId, { kind: "site", host });
+	}
+
+	/**
+	 * The reviewer's verdict on `action` in turn `turnId`, from the owner's own message: `ask`
+	 * when it gives none, or fails.
+	 */
+	async #review(turnId: string, action: GatedAction): Promise<Verdict> {
+		const turn =
+			this.#turn?.id === turnId ? this.#turn : await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+		if (!turn) return "ask";
+		try {
+			const prompt = reviewPrompt({
+				message: turn.message,
+				action,
+				folder: `/work/${this.#botId}`,
+				readFrom: turn.read ? refOf(turn.read) : null,
+			});
+			const answer = await this.#conversation.beside(
+				{ system: REVIEW_ACTION, prompt },
+				AbortSignal.timeout(REVIEW_TIMEOUT_MS),
+			);
+			return readVerdict(answer) ?? "ask";
+		} catch (error) {
+			console.error("An action wasn't reviewed, so the owner is asked:", error);
+			return "ask";
+		}
+	}
+
+	/**
+	 * Carries on turn `task`, which the owner's take-over paused, now that they handed the screen
+	 * back, as a site request's answer carries on a turn.
+	 */
+	#screenBack({ accountId, task }: ScreenBack): Promise<LifecycleJobOutcome> {
+		return this.#carryOnPaused(accountId, task, {
+			waits: (turn) => turn.waitsForScreen === true,
+			ready: this.#telling(accountId, handedBack),
+		});
+	}
+
+	/**
+	 * Carries on turn `approval.task`, paused on `approval`, now that the owner answered it, as a
+	 * hand-back carries on a turn. The model is told the answer: an approved action runs when it
+	 * is sent again, under the approval it spends.
+	 */
+	#approvalBack({ accountId, approval }: ApprovalBack): Promise<LifecycleJobOutcome> {
+		return this.#carryOnPaused(accountId, approval.task, {
+			waits: (turn) => turn.waitsForApproval === approval.id,
+			ready: this.#telling(accountId, (turn) => approvalAnswer(turn, approval)),
+		});
+	}
+
+	/**
+	 * Carries on the turn that raised `request` now that the owner answered it. Only a turn still
+	 * paused on its host carries on: one that already ran on or ended is never run again, whatever
+	 * the owner answers later.
+	 */
+	#carryOn({ accountId, request: answered }: CarryOn): Promise<LifecycleJobOutcome> {
+		return this.#carryOnPaused(accountId, answered.task, {
+			waits: (turn) => turn.siteRequests?.some((each) => each.host === answered.host) === true,
+			// The answer as the Workspace keeps it now: one undone since waits for the next, and one
+			// changed since carries on as it stands.
+			ready: async () => {
+				try {
+					const current = (await this.#siteRequests()).find(
+						(each) => each.task === answered.task && each.host === answered.host,
+					);
+					if (!current || current.status === "pending") return { outcome: undefined };
+					return (resumed, grant, signal) =>
+						this.#carryOnRun(accountId, current, resumed, grant, signal);
+				} catch (error) {
+					console.error("An answered site request wasn't read again:", error);
+					return { outcome: { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS } };
+				}
+			},
+		});
+	}
+
+	/**
+	 * Carries on paused turn `task` on its own pair, once `waits` says it still waits for what
+	 * came and `ready` says how it carries on. Every hand-back and answer a paused turn waits on
+	 * comes in this way, and each clears the same pause fields. While another turn runs, or the
+	 * pair is refused a grant, it waits for the bot to be free or the connection to answer.
+	 */
+	async #carryOnPaused(
+		accountId: string,
+		task: string,
+		{ waits, ready }: Resumption,
+	): Promise<LifecycleJobOutcome> {
+		await this.#open();
+		const busy = () => Boolean(this.#running || this.#draining || this.#reading);
+		const paused = async () => {
+			const turn = await this.ctx.storage.get<Turn>(`turn:${task}`);
+			return turn?.status === "paused" && waits(turn) ? turn : null;
+		};
+		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		// An interrupted turn goes first: its recovery makes this due again once it has run.
+		if (await this.ctx.storage.get<string>("unfinished")) {
+			return { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS };
+		}
+		const before = await paused();
+		if (!before) return undefined;
+		const grant = await this.#grant(accountId, before.pair);
+		const carry = await ready();
+		if (typeof carry !== "function") return carry.outcome;
+		// Read again after the last wait, so nothing can start beside it or run it twice.
+		const turn = busy() ? null : await paused();
+		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		if (!turn) return undefined;
+		// Its pair has no model any more: the reply so far is all it says, as for an interrupted
+		// turn whose connection is gone.
+		if ("refused" in grant && grant.refused === "no-model") {
+			await this.#fail(turn);
+			return undefined;
+		}
+		if ("refused" in grant) {
+			// Credentials wakes the bot once the connection answers, which makes this due again.
+			const recorded = await this.#credentials(accountId).recordFault(
+				accountId,
+				this.#botId,
+				grant.pair,
+			);
+			return recorded ? { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS } : "yield";
+		}
+		const running = { id: turn.id, controller: new AbortController() };
+		this.#running = running;
+		// A turn runs far longer than a job should hold the alarm: the job ends once it is claimed.
+		this.ctx.waitUntil(
+			(async () => {
+				try {
+					// The owner answered: an idle tidy-up gives way, as it does to their message.
+					await this.#yieldTidy();
+					// Every way a turn pauses is cleared here, so none outlives the pause it marked.
+					const { endedAt: _, waitsForScreen: __, waitsForApproval: ___, ...rest } = turn;
+					const resumed: Turn = { ...rest, status: "running" };
+					await this.#begin(resumed);
+					await carry(resumed, grant, running.controller.signal);
+				} catch (error) {
+					console.error("A paused turn didn't carry on:", error);
+				} finally {
+					if (this.#turn?.id === turn.id) this.#turn = null;
+					if (this.#running === running) this.#running = null;
+					this.#carryOnSoon();
+				}
+			})(),
+		);
+		return undefined;
+	}
+
+	/** Carries a paused turn on by telling the model `told`, on the turn's own pair. */
+	#telling(accountId: string, told: (turn: Turn) => string): Resumption["ready"] {
+		return async () => (resumed, grant, signal) =>
+			this.#run(accountId, resumed, grant, signal, () => {}, told(resumed));
+	}
+
+	/**
 	 * Moves the site requests `turn`'s page loads raised onto it, where its card is placed: at the
 	 * end of its reply so far. Whether there were any.
 	 */
@@ -941,80 +1583,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return true;
 	}
 
-	/** Makes every answer that waited for the bot to be free due now, once it is free. */
+	/** Makes every answer or hand-back that waited for the bot to be free due now, once it is free. */
 	#carryOnSoon(): void {
 		if (this.#running || this.#draining || this.#reading) return;
 		const jobs = this.#lifecycle.jobs;
 		const now = Date.now();
 		for (const job of jobs.list()) {
-			if (job.fn !== CARRY_ON || job.time <= now) continue;
+			const carries = [CARRY_ON, SCREEN_BACK, APPROVAL_BACK, SIGN_IN_BACK].includes(job.fn);
+			if (!carries || job.time <= now) continue;
 			this.ctx.waitUntil(
 				jobs.reschedule(job.id, now).catch((error: unknown) => {
-					console.error("An answered site request wasn't made due:", error);
+					console.error("A paused turn's carry-on wasn't made due:", error);
 				}),
 			);
 		}
-	}
-
-	/**
-	 * Carries on the turn that raised `request` now that the owner answered it, on the turn's own
-	 * pair. Only a turn still paused carries on: one that already ran on or ended is never run
-	 * again, whatever the owner answers later. While another turn runs, or the pair is refused a
-	 * grant, the answer waits for the bot to be free or the connection to answer.
-	 */
-	async #carryOn({ accountId, request: answered }: CarryOn): Promise<LifecycleJobOutcome> {
-		await this.#open();
-		const busy = () => Boolean(this.#running || this.#draining || this.#reading);
-		const paused = async () => {
-			const turn = await this.ctx.storage.get<Turn>(`turn:${answered.task}`);
-			const asked = turn?.siteRequests?.find((each) => each.host === answered.host);
-			return turn?.status === "paused" && asked ? { turn, asked } : null;
-		};
-		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
-		// An interrupted turn goes first: its recovery makes this due again once it has run.
-		if (await this.ctx.storage.get<string>("unfinished")) {
-			return { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS };
-		}
-		const before = await paused();
-		if (!before) return undefined;
-		const grant = await this.#grant(accountId, before.turn.pair);
-		// The answer as the Workspace keeps it now: one undone since waits for the next, and one
-		// changed since carries on as it stands.
-		let request: BlockedSite;
-		try {
-			const current = (await this.#siteRequests()).find(
-				(each) => each.task === answered.task && each.host === answered.host,
-			);
-			if (!current || current.status === "pending") return undefined;
-			request = current;
-		} catch (error) {
-			console.error("An answered site request wasn't read again:", error);
-			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
-		}
-		// Read again after the last wait, so nothing can start beside it or run it twice.
-		const found = busy() ? null : await paused();
-		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
-		if (!found) return undefined;
-		// Its pair has no model any more: the reply so far is all it says, as for an interrupted
-		// turn whose connection is gone.
-		if ("refused" in grant && grant.refused === "no-model") {
-			await this.#fail(found.turn);
-			return undefined;
-		}
-		if ("refused" in grant) {
-			// Credentials wakes the bot once the connection answers, which makes this due again.
-			const recorded = await this.#credentials(accountId).recordFault(
-				accountId,
-				this.#botId,
-				grant.pair,
-			);
-			return recorded ? { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS } : "yield";
-		}
-		const running = { id: found.turn.id, controller: new AbortController() };
-		this.#running = running;
-		// A turn runs far longer than a job should hold the alarm: the job ends once it is claimed.
-		this.ctx.waitUntil(this.#carryOnRun(accountId, request, found, grant, running));
-		return undefined;
 	}
 
 	/**
@@ -1025,42 +1607,45 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async #carryOnRun(
 		accountId: string,
 		request: BlockedSite,
-		{ turn, asked }: { turn: Turn; asked: TurnSiteRequest },
+		resumed: Turn,
 		grant: Granted,
-		running: { id: string; controller: AbortController },
+		signal: AbortSignal,
 	): Promise<void> {
-		try {
-			// The owner answered: an idle tidy-up gives way, as it does to their message.
-			await this.#yieldTidy();
-			const { endedAt: _, ...rest } = turn;
-			const resumed: Turn = { ...rest, status: "running" };
-			await this.#begin(resumed);
-			// Its record from here: what loading the page again takes in is noted on it.
-			this.#turn = resumed;
-			// Every paused task's answer comes in the same way, so it names its task first.
-			const task = aboutTask(turn, request.host);
-			let note = `${task}\n\n${notNow(request.host)}`;
-			if (request.status === "allowed") {
-				const reopened = await this.#openPage(turn.id, asked.url);
-				if (reopened.pause) {
-					this.#takeRaised(resumed);
-					Object.assign(resumed, { status: "paused", endedAt: new Date().toISOString() });
-					await this.ctx.storage.put(`turn:${resumed.id}`, resumed);
-					this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
-					this.#broadcast({ type: "turn", turn: resumed });
-					this.#turn = null;
-					return;
-				}
-				note = `${task}\n\nThe owner allowed ${allowedBy(request)}, and the page was opened again. ${reopened.text} Carry on with the task.`;
+		// Its record from here: what loading the page again takes in is noted on it.
+		this.#turn = resumed;
+		// Every paused task's answer comes in the same way, so it names its task first.
+		const task = aboutTask(resumed, request.host);
+		let note = `${task}\n\n${notNow(request.host)}`;
+		// The card the turn waited on, which `#carryOn` found before it carried on.
+		const asked = resumed.siteRequests?.find((each) => each.host === request.host);
+		if (request.status === "allowed" && asked) {
+			const reopened = await this.#openPage(resumed.id, asked.url);
+			if (reopened.pause) {
+				this.#takeRaised(resumed);
+				Object.assign(resumed, { status: "paused", endedAt: new Date().toISOString() });
+				await this.ctx.storage.put(`turn:${resumed.id}`, resumed);
+				this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", resumed.id);
+				this.#broadcast({ type: "turn", turn: resumed });
+				this.#turn = null;
+				return;
 			}
-			await this.#run(accountId, resumed, grant, running.controller.signal, () => {}, note);
-		} catch (error) {
-			console.error("A paused turn didn't carry on:", error);
-		} finally {
-			if (this.#turn?.id === turn.id) this.#turn = null;
-			if (this.#running === running) this.#running = null;
-			this.#carryOnSoon();
+			note = `${task}\n\nThe owner allowed ${allowedBy(request)}. ${reopened.text} Carry on with the task.`;
 		}
+		await this.#run(accountId, resumed, grant, signal, () => {}, note);
+	}
+
+	/** Pauses `turn` for the owner's hand-back, with its reply so far, for every open page. */
+	async #waitForScreen(turn: Turn): Promise<Turn> {
+		const paused: Turn = {
+			...turn,
+			status: "paused",
+			waitsForScreen: true,
+			endedAt: new Date().toISOString(),
+		};
+		await this.ctx.storage.put(`turn:${paused.id}`, paused);
+		this.ctx.storage.kv.delete(HELD_OFF);
+		this.#broadcast({ type: "turn", turn: paused });
+		return paused;
 	}
 
 	/** Ends `turn` as failed, with its reply so far, for every open page. */
@@ -1101,7 +1686,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	/**
 	 * Ends the turn a cut-off instance left running: no turn runs in this one yet. The reply so
 	 * far is all it says, unless it was carrying on the unfinished turn: that one waits to carry
-	 * on again, behind whatever the owner sends next.
+	 * on again, behind whatever the owner sends next. One the owner's take-over held off waits
+	 * for their hand-back instead.
 	 */
 	async #settle(): Promise<void> {
 		const live = this.ctx.storage.sql
@@ -1109,6 +1695,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			.toArray();
 		if (live.length === 0) return;
 		const unfinished = await this.ctx.storage.get<string>("unfinished");
+		const heldOff = this.ctx.storage.kv.get<string>(HELD_OFF);
 		for (const { turn_id: id } of live) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
 			if (turn?.status === "running" && id === unfinished) {
@@ -1116,7 +1703,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				await this.ctx.storage.put(`turn:${id}`, waiting);
 				this.#broadcast({ type: "turn", turn: waiting });
 			} else if (turn?.status === "running") {
-				const ended = await this.#fail(turn);
+				// One the take-over held off waits for the hand-back, as it would once its run ended.
+				const ended = id === heldOff ? await this.#waitForScreen(turn) : await this.#fail(turn);
 				if (ended.reply.length > (ended.logged ?? 0)) {
 					this.#log.append(botReply(ended, ended.logged ?? 0));
 				}
@@ -1411,6 +1999,21 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (fault) turn.interruption = fault.state;
 		// The request's card shows whatever way the run ended; only a turn that ended on it waits.
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
+		if (this.ctx.storage.kv.get<string>(HELD_OFF) === turn.id) {
+			this.ctx.storage.kv.delete(HELD_OFF);
+			if (status === "completed" || status === "paused") {
+				status = "paused";
+				turn.waitsForScreen = true;
+			}
+		}
+		if (this.#asked?.turnId === turn.id) {
+			const { approval } = this.#asked;
+			this.#asked = null;
+			if (status === "completed" || status === "paused") {
+				status = "paused";
+				turn.waitsForApproval = approval;
+			}
+		}
 		Object.assign(turn, { status, endedAt: new Date().toISOString() });
 		if (this.#turn === turn) this.#turn = null;
 		// An interrupted turn logs nothing yet: what it says reaches the log once it ends.

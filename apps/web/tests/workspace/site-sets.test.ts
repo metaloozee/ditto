@@ -6,6 +6,7 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { fenced } from "./fence.ts";
 
 interface ServedSet {
 	id: string;
@@ -49,10 +50,7 @@ async function approve(context: BrowserContext, workspaceId: string, hosts: stri
 
 /** Starts a synthetic instance that reports `hosts` behind the fence. */
 async function start(context: BrowserContext, workspaceId: string, hosts: string[]) {
-	const isolation = {
-		status: 200,
-		body: JSON.stringify({ workspace: workspaceId, isolation: "filter-user-only", hosts }),
-	};
+	const isolation = fenced(workspaceId, hosts);
 	const synthetic = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
 		data: { isolation },
 	});
@@ -81,7 +79,9 @@ describe("site sets", () => {
 		]);
 		expect(sets.every(({ chosen }) => !chosen)).toBe(true);
 		const google = sets.find(({ name }) => name === "Google Workspace");
-		expect(hostsOf(google)).toContain("accounts.google.com");
+		expect(hostsOf(google)).toEqual(
+			expect.arrayContaining(["accounts.google.com", "accounts.google.co.in", "gds.google.com"]),
+		);
 		for (const { hosts } of sets) {
 			for (const { reason } of hosts) expect(reason).not.toBe("");
 		}

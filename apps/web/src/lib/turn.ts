@@ -1,6 +1,6 @@
 import * as z from "zod/mini";
 
-import type { Found, History, Queued, Turn, TurnEvent } from "#/bot-rpc.ts";
+import type { Found, History, Queued, Turn, TurnEvent, TurnPublication } from "#/bot-rpc.ts";
 
 import { fetchParsed } from "./fetch-parsed.ts";
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
@@ -33,6 +33,12 @@ const shareSchema = z.object({
 	returned: z.optional(z.string()),
 });
 
+const publicationSchema: z.ZodMiniType<TurnPublication> = z.object({
+	name: z.string(),
+	bytes: z.number(),
+	link: z.string(),
+});
+
 export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	id: z.string(),
 	pair: pairSchema,
@@ -43,6 +49,9 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	siteRequests: z.optional(
 		z.array(z.object({ host: z.string(), url: z.string(), at: z.number() })),
 	),
+	approvals: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
+	publications: z.optional(z.array(publicationSchema)),
+	signIn: z.optional(z.object({ at: z.number() })),
 	startedAt: z.string(),
 	endedAt: z.optional(z.string()),
 	key: z.optional(z.string()),

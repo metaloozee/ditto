@@ -4,17 +4,19 @@ A site set is a named group of approved sites the owner can allow together from 
 
 ## Status
 
-| Set              | Status                              | Last checked                                    |
-| ---------------- | ----------------------------------- | ----------------------------------------------- |
-| Reading & news   | Unverified against the real service | 2026-12-01, signed out, local headless Chromium |
-| Google Workspace | Unverified against the real service | 2026-12-01, signed out, local headless Chromium |
-| Developer docs   | Unverified against the real service | 2026-12-01, signed out, local headless Chromium |
+| Set              | Status                                                                           | Last checked            |
+| ---------------- | -------------------------------------------------------------------------------- | ----------------------- |
+| Reading & news   | Signed-out check on the shared computer; 5 hosts added                           | 2026-12-11, `m79-check` |
+| Google Workspace | Sign-in, Gmail and Calendar passed; Drive, Docs and the account menu not checked | 2026-12-11, `m79-check` |
+| Developer docs   | Signed-out check on the shared computer                                          | 2026-12-11, `m79-check` |
 
-A set becomes verified when the [signed-in check](#checking-a-set-signed-in) passes for it and its entry is on #50. Until then, treat its hosts as a best reading of what the services need.
+The [2026-12-11 entry](decision-record.md#2026-12-11--site-sets-on-the-shared-computer-92-stage-m79-check) records the run on the product's shared computer, with the bot driving and each set the only one allowed. It added `static.bbci.co.uk`, `cdn.tinypass.com`, `interactive.guim.co.uk`, `static.captcha.awswaf.com` and `challenges.cloudflare.com` to Reading & news. The [deployed trial entries](decision-record.md#site-sets-on-the-shared-computer-50) record both Google sign-in redirects, the live policy change, and the content checks across the 20-host and expanded 41-host policies.
+
+A set becomes verified when its signed-in check passes and its evidence is recorded on #92. [Signed-in checklist](#checking-a-set-signed-in) · [Verification issue](https://github.com/metaloozee/ditto/issues/92)
 
 ## Where the sets live
 
-- `apps/web/src/lib/site-sets.ts` defines each set once: its ID, name and exact hosts, each host with the reason it is there. A reason ending "(expected)" marks a host nobody has seen in use yet.
+- `apps/web/src/lib/site-sets.ts` defines each set once: its ID, name and exact hosts, each host with the reason it is there. A reason ending "(expected)" marks a host whose stated use still needs verification.
 - `GET /api/workspaces/<id>/site-sets` serves the sets to the workspace's owner, with each host's reason and whether the workspace chose the set. `PUT` and `DELETE /api/workspaces/<id>/site-sets/<set>` choose a set and remove it.
 - The Workspace object stores only the IDs of the chosen sets. The computer enforces the approved sites plus the chosen sets' hosts, as the Worker defines them at the computer's start. Set hosts don't count toward the 200-host cap on approved sites.
 - Changing a set's hosts is an edit to that file and a Worker deploy. The container image never holds a set, so it needs no rebuild.
@@ -44,7 +46,7 @@ Pages: the Hacker News front page, an item and its sign-in; Reddit and old Reddi
 
 Pages: Google sign-in, and Gmail, Calendar, Docs, Drive and Google Account signed out. Signed out, Gmail and Docs redirect to sign-in, which loaded with the set's hosts. Calendar and Drive redirect to product pages on `workspace.google.com`, which is left out: a signed-in owner never sees them.
 
-Hosts marked "(expected)" are there for signed-in use nobody has measured: the app launcher and account menu (`ogs.google.com`, which the #29 login saw refused without breaking sign-in), Gmail attachments, Drive downloads, and the API Drive, Docs and Calendar call.
+The deployed trial added `gds.google.com` for the sign-in continuation and `accounts.google.co.in` for regional session setup. Other account regions may use different exact hosts.
 
 ### Developer docs
 
@@ -81,4 +83,4 @@ The trial's commands are in [decision-record.md](decision-record.md#cloudflare-c
 5. For each denied host, note whether a step failed or a page broke without it. Add each needed host to the set with its reason and drop "(expected)" from hosts the run used. If a needed host is generated, see [Generated host names](#generated-host-names).
 6. After the last set, `pnpm feasibility:containers destroy`, restore `ws-takeover.txt` with `git checkout`, and confirm nothing billable is left, as in [two-workspace-fence.md](two-workspace-fence.md#9-stop-and-tear-down).
 
-Record one entry per set on #50 in the [evidence format](evidence.md): the steps that worked, those that failed, the denied hosts with what was added and what was left out, and any bot check or sign-in refusal with the site's response. Update the status table above in the same change as the set's hosts.
+Record one entry per set on #92. Include the steps that worked, the failures, the denied hosts, the reasons for any host changes, and any sign-in refusal or bot check. Update the status table in the same change as the set's hosts. [Evidence format](evidence.md) · [Verification issue](https://github.com/metaloozee/ditto/issues/92)

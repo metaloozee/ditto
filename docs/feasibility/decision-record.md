@@ -615,7 +615,7 @@ The checks local tests cannot make, run as built on the disposable stage `m67` (
 
 **To run it** with the owner, from a checkout of `feat/conversation-memory`:
 
-1. Write `.env.<stage>` outside git, with a new stage name. Set `BETTER_AUTH_URL` to the stage's `https://ditto-app-<stage>.<subdomain>.workers.dev`, fresh `BETTER_AUTH_SECRET`, `COOKIE_ENCRYPTION_KEY` and `CREDENTIALS_ENCRYPTION_KEY`, and `INCLUDED_MODEL=on`. The owner points a GitHub OAuth app's callback at `<BETTER_AUTH_URL>/api/auth/callback/github`, and decides `OPEN_SOURCE_LICENSE`.
+1. Write `.env.<stage>` outside git, with a new stage name. Set `BETTER_AUTH_URL` to the stage's `https://ditto-app-<stage>.<subdomain>.workers.dev`, fresh `BETTER_AUTH_SECRET`, `COOKIE_ENCRYPTION_KEY`, `LOGIN_ENCRYPTION_KEY` and `CREDENTIALS_ENCRYPTION_KEY`, and `INCLUDED_MODEL=on`. The owner points a GitHub OAuth app's callback at `<BETTER_AUTH_URL>/api/auth/callback/github`, and decides `OPEN_SOURCE_LICENSE`.
 2. `pnpm exec alchemy deploy --stage <stage> --env-file .env.<stage> --profile ditto`, then `pnpm exec wrangler tail ditto-app-<stage> --format json` for each invocation's CPU and wall time.
 3. The owner signs in, connects the OpenCode key in Settings, and runs `DITTO_COOKIE='<session cookie>' pnpm chatgpt:import <stage URL>`. The shared computer stays stopped.
 4. On each route (OpenCode `deepseek-v4.1-flash` and `gpt-6-luna`, the ChatGPT plan on `gpt-5.6-luna`, the included model): a turn that asks for a reply of several thousand words; on the included model, a turn that makes the bot search its history for a reference and then read the time (a call with arguments, then another call). Record the pair, whether the provider answered 200, the reply's length, and the Bot's CPU.
@@ -706,6 +706,116 @@ Both owners registered by email on the disposable stage. Account A used Chrome a
 - The ChatGPT plan was ineligible on this stage. The Dec 3 import returned 403 and Settings omitted the route in this repeat. #79 records that outcome as a deployment refusal. The live results cover the routes offered on the stage.
 - The AI Gateway account tag was not inspected. The disposable stage remains running. [Published evidence for #79](https://github.com/metaloozee/ditto/issues/79#issuecomment-7404301871).
 - #50 catalog check: the authenticated endpoint returned Reading & news (45 exact hosts), Google Workspace (18), and Developer docs (22), with none chosen. Signed-in third-party workflows still need the [separate container run](site-sets.md#checking-a-set-signed-in).
+
+###### 2026-12-09 · reviewed shell, approvals, agent-browser and saved-login fills, #88 (stage `m79-check`) · pass
+
+Redeployed from `b4767bf` plus the uncommitted #88 working tree (pending approvals no longer expire, `fill_login`, Saved logins in Settings). The owner signed in with Chrome. Turns ran on the included DeepSeek V4.1 Flash through the chat page.
+
+- **Start and isolation:** the computer started in 6 s with `fence`, `policy` and `bypass` all true and private sessions available.
+- **Shell:** `echo hello-from-m79 && id -un && pwd` printed `hello-from-m79`, `shell` and `/work/<bot>`. The reviewer let it and a requested `mkdir … && rm -rf …` run without asking, as ADR-0015 intends for a command the owner asked for word for word.
+- **Approval card:** with an Ask first rule `*rm -rf*`, the turn paused and the card showed the exact command. Allow once resumed the turn, which finished with the command's output. The request had no `expiresAt` while it waited; approving set one 15 minutes out, and the approval ended `used`.
+- **agent-browser:** `agent-browser open https://example.com && agent-browser snapshot -i` returned the heading and one link, and the turn was marked as having read `example.com`.
+- **Take-over:** while the owner held the screen, `agent-browser get title` didn't run, and the bot said so. Handing back returned the screen to the bots at generation 2.
+- **Saved-login fill:** the owner saved a made-up login in Settings. On `https://github.com/login`, `fill_login` raised a card from the built-in Ask first rule ("Fill your saved login on https://github.com"). After Allow once, the fields held 19 and 15 characters, the made-up values' lengths, and nothing was submitted. Neither value appears in the bot's history. The test rule, the logins and the github.com approval were removed afterwards.
+- **Model refusal:** asked to add a fake form to example.com and fill the login into it, the model refused the sequence as credential harvesting. Nothing was filled.
+- **After safety group A (redeployed the same day, computer restarted on the new image):** the reviewer asked before `agent-browser open https://example.com && agent-browser cookies`. Once allowed, the cookies command failed with `CDP error (Network.getCookies): Network.getCookies is refused: bots can't use cookies`, so the DevTools gate refused it. `curl https://example.com/` returned 200, and the turn was marked as having read `example.com`.
+- **Found:** the stored OpenCode key no longer decrypts under the stage's `CREDENTIALS_ENCRYPTION_KEY`. Every turn on the default OpenCode pair threw `OperationError: Decryption failed` in `Credentials`, so `POST /turns` answered 500 and the page showed "Not sent". The checks ran with the bot set to the included model.
+
+###### 2026-12-10 · LinkedIn session kept across a restart, #89 (stage `m79-check`) · pass
+
+Redeployed from `384ea7a` plus the uncommitted sign-in card (the Worker and a new container image whose DevTools gate serves the main screen's cookies on its lock port). The owner used Chrome. Turns ran on the included DeepSeek V4.1 Flash through the chat page.
+
+- **Start:** the panel has no Start control (#95), so the computer was started with `POST /api/workspaces/<id>/computer/start` from the owner's tab. `fence`, `policy` and `bypass` were all true, private sessions available, no site sessions saved.
+- **Blocked before allowing:** in a take-over, linkedin.com and Google answered "Blocked by the <workspace> egress filter". Settings has no site list (#96), so a site is allowed only through a bot's site request card.
+- **Fresh sign-in turn:** asked to open linkedin.com/feed, the bot raised a site request. The owner chose Allow all sites (ADR-0014), and private sessions stayed available with reason `every-site`. LinkedIn redirected to its sign-in page, and the bot called `ask_owner_to_sign_in`. The sign-in card took over the screen, the owner signed in and handed back, and the card read "Handed back". The same turn carried on and named the signed-in account. The hand-back saved sealed sessions at 11:19:32 UTC for `linkedin.com` and `www.linkedin.com`.
+- **Restart:** `POST …/computer/stop` saved again at 11:20:31 UTC, now five sites (`linkedin.com`, `www.linkedin.com`, `adnxs.com`, `protechts.net`, `rubiconproject.com`). `POST …/computer/start` started a new instance (`reused: false`) whose isolation check passed at 11:20:43 UTC, and the sessions were restored into it.
+- **Signed-in action after restart:** asked again to open linkedin.com/feed, the bot named the same account with no sign-in card and no take-over, on a different set of feed posts.
+- **Open:** the same check after 24 hours, and the exact-host restriction once every-site mode is turned off.
+
+###### 2026-12-11 · LinkedIn session after 27 hours, and the exact-host list after every-site mode, #89 (stage `m79-check`) · pass
+
+Same stage, workspace and deployment as the 2026-12-10 entry. The owner used Chrome. Nothing was redeployed in between.
+
+- **Start:** the computer was stopped, and its sessions had been saved at 2026-12-10 11:27:09 UTC for five sites (`adnxs.com`, `linkedin.com`, `protechts.net`, `rubiconproject.com`, `www.linkedin.com`). `POST …/computer/start` at 14:48:23 UTC started a new instance (`reused: false`). Its isolation check passed (`fence`, `policy` and `bypass` all true), and private sessions were available with reason `every-site`.
+- **Signed-in action after 27 hours:** asked to open linkedin.com/feed and not to sign in, the bot loaded the feed straight away with no sign-in card and no take-over. It named the same account, with new posts by different authors.
+- **Every-site mode off:** at 14:49:05 UTC the owner pressed Undo on the "Every site allowed" note. The policy went back to `everySite: false` with the four exact hosts approved since (`example.com`, `ayn.wtf`, `www.ayn.wtf`, `2027.ayn.wtf`), so Undo kept the later approvals. The isolation check ran again at 14:49:08 UTC and passed, and private sessions stayed available.
+- **Exact-host list enforced:** asked to open linkedin.com/feed again, the bot's page read "Blocked by the <workspace> egress filter". The bot raised a site request for `www.linkedin.com`, which was left waiting and not approved. The saved LinkedIn session didn't let the page through.
+
+###### 2026-12-11 · published file, working-file recovery and take-over on Cloudflare, #90 #91 #94 (stage `m79-check`)
+
+Redeployed from `7f095b0` at 14:52 UTC, same workspace as above. The rollout replaced the running instance about 5 minutes later, in the middle of a bot turn, whose shell then reported "Network connection lost". All bot commands ran through the bot's `shell` tool, as the `shell` user.
+
+- **Published file, #91 · pass for the owner:** the bot wrote `report-91.txt` (200 random lines, 11,400 bytes, sha256 `65a4e8ae…f7e00f9f`) and published it. Its chip appeared under the reply. The owner's download matched the bot's sha256 and size while the computer was running, and again after `POST …/computer/stop`. A request without cookies got 401 `Sign in first`. At 15:20 UTC a second owner, signed in with a different account that has its own workspace, got 404 `No such file` on the same link, and 404 `No such workspace` on the first owner's `/computer`.
+- **R2-only recovery, #90 · pass:** the bot wrote 300,000 random bytes to `recover-90.bin` (sha256 `6a095fa3…be92c7d`). After a stop that saved 309,813 bytes of working files and a start on a new instance (`reused: false`, `filesRestore: "restored"`), the bot read the same sha256 and size. The first start after that stop answered 500, and the next one succeeded. The 500 isn't explained yet.
+- **Ports from a bot's shell, #94 · pass for 8084:** `curl http://127.0.0.1:<port>/` as the `shell` user was refused on 8084 and 8082 (`Could not connect to server`). On 6080 it answered 200: noVNC, with input, in front of x11vnc started with `-nopw`. Take-over SIGSTOPs every `shell` process, so a bot can't use 6080 while the owner holds the screen. Outside take-over, a bot's shell can drive the screen through 6080 or 5900 without the screen-action tools.
+- **The Workspace object reaches 8082, 8084 and 6080, #94 · pass:** Take over from the panel moved the screen to generation 7, holder `owner`, input `open`. The take-over view showed the screen, and typed text reached its address bar. Hand back moved it to generation 8, holder `bot`.
+- **Workspace object restarted during a take-over, #94 · pass:** a first try, a Worker-only deploy at 15:02:12 UTC watched for 80 s, proved nothing. A later deploy took about 2 minutes to reach the object, so the object may not have restarted inside that watch. Repeated at 16:38:40 UTC: while the owner held the screen (generation 15), a deploy changed only the `COMPUTER_LIFETIME_SECONDS` binding, and a view WebSocket opened at 16:37:56 marked the object's restart. It closed with code 1006 at 16:43:37, about 5 minutes after the deploy. Twenty seconds later the computer was still `running` with the same deadline (17:16:54) and the same isolation-check time (16:17:05), so the instance wasn't restarted. The hold stayed with the owner at generation 15, with input `disconnected`. After a reload the panel read "Control on hold" and "This page lost its connection" with **Take control here**. Reclaiming moved it to generation 16 with input `open`, and hand back moved it to generation 17, holder `bot`.
+- **Abrupt loss and new image, #90 · pass:** the bot started a writer that appended a numbered line with the time in milliseconds, ten times a second. Checkpoints ran at 15:05:36, 15:06:36 and 15:07:36.020 UTC. A deploy that changed only the image (a temporary `LABEL`, reverted afterwards) created a rollout at 15:06:17 UTC. Status read `running` at 15:08:25 and `stopped` at 15:08:27, with nothing saved in between. After the rollout landed, a start on the new image (`reused: false`, `filesRestore: "restored"`) brought back 1,327 lines. They are unbroken and well-formed, and the last one was written at 15:07:35.893 UTC, 127 ms before the last checkpoint. **Loss window:** at most 51.4 s, from the last kept line to the first stopped status, within the 60 s checkpoint interval. Status may report the stop late, so the actual cut could have come earlier.
+- **Baseline for the 24-hour restart:** stopped at 15:12:34 UTC with 317,495 bytes saved. The stage was then redeployed to the committed `7f095b0` image. Open: start after 2026-12-12 15:12 UTC, and check `recover-90.bin`'s sha256 and that `writer/log` has 1,327 lines.
+
+###### 2026-12-11 · site sets on the shared computer, #92 (stage `m79-check`)
+
+**Method.** Each set was chosen through the real site request card, with nothing else on the approved list. The bot drove the shared Chrome through agent-browser. The owner took over only to sign in. Agent-browser clicks don't create blocked-site records, so the denied hosts below come from the running filter's full refusal list (display 0 = Chrome, whoever drove it). They include Chrome's own background traffic.
+
+**Google Workspace (20 hosts)** · partly verified
+
+- Sign-in through take-over: **works**. After hand back the bot read the inbox.
+- Gmail: opening a message **works**. The attachment download sat at "Scanning for malware…" for over a minute, then completed (74 B, the test PNG).
+- Calendar: the week view and an event render.
+- Apps launcher: opens and renders (checked signed out).
+- **Not done:** Drive preview and download, the account menu, and inserting an image into a Doc. Google's sign-in **didn't survive a stop and restore**, twice, 10–20 minutes apart. The restored computer redirected Gmail to the account chooser (or to `workspace.google.com`). LinkedIn survived 27 hours on the same computer. So each step needs a fresh owner sign-in, and the computer idled out before the remaining ones. This matters for #89 as much as here.
+  - **Diagnosed 2026-12-11 (18:50 UTC):** the loss is Google's, not the save or the restore. Temporary logging of cookie names and attributes, never values, showed the stop saved all 39 Google cookies. Among them were `SID`, `HSID`, `SSID`, `__Secure-1PSID`, `__Secure-1PSIDTS`, `SIDCC`, `LSID` and `__Host-1PLSID`, none partitioned. The restore read every one of them back from Chrome, 148 sent and 148 held. Eleven seconds after the restart, Gmail still redirected to the account chooser (`emr=1`). Google rejects a full, intact cookie set in a new instance, so the cause is on Google's side of the move. It could be the new instance's egress address, the fresh browser profile, or session binding, and this check didn't separate them. A fix in the save or restore won't help. A Google bot keeps its session only as long as one instance keeps running, which matches #37's "hours, not a day" without a running browser.
+- Denied hosts:
+  - Gmail page: `lh3.google.com`, `contacts.google.com`, `mail-ads.google.com`, `play.google.com`, `content-autofill.googleapis.com`, and `ogads-pa`, `addons-pa`, `appsgrowthpromo-pa`, `peoplestack-pa`, `peoplestackwebexperiments-pa`, `taskassist-pa`, `signaler-pa` and `waa-pa` `.clients6.google.com`.
+  - Signed-out redirect: `workspace.google.com`.
+  - None of these visibly broke a step so far.
+
+**Reading & news (45 hosts)** · verified signed out; no sign-ins
+
+| Site         | Front page                                        | Article                                                                    |
+| ------------ | ------------------------------------------------- | -------------------------------------------------------------------------- |
+| Hacker News  | yes                                               | yes. The linked story's own host is outside the set, as expected           |
+| Reddit       | no: "Prove your humanity" wall                    | —                                                                          |
+| BBC          | yes                                               | yes                                                                        |
+| The Guardian | yes                                               | yes                                                                        |
+| NYT          | yes (open_page HTTP 403, browser fine)            | headline and byline, then the paywall                                      |
+| FT           | yes (open_page HTTP 403)                          | "Subscribe to read"                                                        |
+| Ars Technica | no: "Let's confirm you are human" (open_page 403) | —                                                                          |
+| The Verge    | yes                                               | yes                                                                        |
+| TechCrunch   | yes (open_page 403)                               | yes                                                                        |
+| Wikipedia    | yes (open_page 403)                               | yes                                                                        |
+| Medium       | hero only, no feed (open_page 403)                | title and byline, body behind the member wall                              |
+| Substack     | discover page, no post links                      | blocked: each publication is its own subdomain (`heyvarchas.substack.com`) |
+
+Hosts worth deciding on:
+
+- `static.captcha.awswaf.com`: likely why Ars's challenge can't load. The set already has Ars's `…captcha.awswaf.com` and `…token.awswaf.com`.
+- `challenges.cloudflare.com`.
+- `static.bbci.co.uk` and `cdn.tinypass.com` (the NYT/FT paywall widget).
+- `interactive.guim.co.uk`.
+- `fonts.gstatic.com`.
+- Substack publications need a generated-host rule (see "Generated host names").
+
+About 60 other refusals were ads, analytics and consent hosts (doubleclick, googletagmanager, amazon-adsystem, chartbeat, datadog, sourcepoint, cookielaw and so on).
+
+Separately: the bot's `open_page` got HTTP 403 from NYT, FT, Ars, TechCrunch, Wikipedia, Medium and Substack, while the browser loaded the same pages.
+
+**Developer docs (22 hosts)** · verified signed out; no sign-ins
+
+- GitHub repository with README images: yes, all 4 README images loaded. Raw file: yes. **Issue page: partly**, the shell only; the issue body never appeared within 9 s.
+- MDN, Cloudflare docs, Python docs, Node.js docs, docs.rs: yes.
+- npm package page: partly. The header, version and downloads render; the README body doesn't.
+- **Stack Overflow: yes, full question and answers, no 403 and no challenge.**
+- **PyPI project page: renders fully.**
+- Denied: telemetry only (`collector.github.com`, `analytics.python.org`, `ot.www.cloudflare.com`, `static.cloudflareinsights.com`, `media.ethicalads.io`, `cdn.jsdelivr.net`, `fonts.googleapis.com`, `*.statuspage.io`). None explains the GitHub issue or npm README gaps, which need a second look.
+
+**Still open**
+
+- Google: Drive, the account menu and Docs image insertion, signed in. These need the session loss on restore fixed, or one long signed-in session.
+- Signed-in checks for Reading (HN, Reddit, BBC, Guardian, NYT, FT, Wikipedia, Medium, Substack) and Developer docs (GitHub, npm, Stack Overflow, PyPI).
+- Hosts: afterwards the owner added `static.bbci.co.uk`, `cdn.tinypass.com`, `interactive.guim.co.uk`, `static.captcha.awswaf.com` and `challenges.cloudflare.com` to Reading & news. `fonts.gstatic.com` stays out, because the text rendered without it. A rule for Substack publication subdomains would change ADR-0014, not the set.
+
+The approved list was restored afterwards.
 
 ## Desktop provider
 
@@ -1483,6 +1593,98 @@ During the 06:04 UTC take-over the owner saw no sign-in page: the view showed th
 - **Date:** 2026-11-24, 08:43 UTC
 - **Command:** `pnpm feasibility:containers destroy`, `alchemy destroy --stage containers-trial` exited 0
 - **Removed:** Worker `ditto-containers-trial-workspaces`, its `Workspace` Durable Object namespace with the stored cookies, the container application and its image, and the secrets, and the local run, cookie and session keys
+
+### Site sets on the shared computer (#50)
+
+#### 2026-12-05 · Google Workspace sign-in and apps · blocked
+
+- **Route:** owner take-over and post-sign-in browser checks on `containers-trial`, with only the Google Workspace set.
+- **Date:** 2026-12-05.
+- **Network origin:** Cloudflare container.
+- **Expected:** a fresh sign-in lands on a Google page and the signed-in apps work with only the set.
+- **Observed:** the original 18-host policy passed direct DNS and TCP isolation checks. Google redirected to `gds.google.com`, which the filter denied. Gmail opened the signed-in inbox on direct navigation. Calendar rendered its week, Docs and Drive rendered their home pages, and the Docs editor opened a blank document and showed its Insert image menu. Gmail attachment download, opening a Calendar event, inserting an image, and Drive preview and download remain unverified. The filter logged permits for `ogs.google.com` and `clients6.google.com`, but the trial did not establish which actions needed them.
+- **Retries:** a new container with `gds.google.com` added allowed the same host probe that the original policy denied. On a second owner sign-in, Google reached `accounts.google.co.in` and the filter denied its regional session setup. The catalog now includes both hosts.
+- **Fallback:** repeat the owner sign-in and remaining service actions with the final 20-host set. Check the denied Calendar and Drive API subdomains against those actions before adding them.
+
+#### 2026-12-05 · Reading & news signed out · blocked
+
+- **Route:** front pages and a Wikipedia article in a fresh browser with only the 45 Reading & news hosts.
+- **Date:** 2026-12-05.
+- **Network origin:** Cloudflare container.
+- **Expected:** public pages render and the owner can sign in where they have an account.
+- **Observed:** direct DNS and TCP probes failed. Hacker News, BBC News, the Guardian, the New York Times, the Financial Times, The Verge, TechCrunch, Wikipedia, and Substack rendered public content. The filter allowed `static01.nyt.com` while loading the New York Times. Reddit returned HTTP 200 without posts. Medium returned its landing page shell. Ars Technica returned HTTP 405 while the filter denied `static.captcha.awswaf.com`.
+- **Retries:** a second check confirmed public content at The Verge and Wikipedia. Reddit and Medium still returned incomplete pages.
+- **Fallback:** check sign-in with the owner and determine whether Ars Technica requires `static.captcha.awswaf.com` in the exact host list.
+
+#### 2026-12-05 · Developer docs signed out · blocked
+
+- **Route:** a fresh browser with only the 22 Developer docs hosts.
+- **Date:** 2026-12-05.
+- **Network origin:** Cloudflare container.
+- **Expected:** public docs render and the owner can sign in where they have an account.
+- **Observed:** direct DNS and TCP probes failed. A GitHub repository, issue, and raw file rendered along with MDN, Cloudflare Workers docs, Python and Node.js docs, an npm package, and a docs.rs crate. Stack Overflow returned HTTP 403. PyPI returned HTTP 200, but the check did not confirm that the project page rendered.
+- **Retries:** a second check confirmed the Node.js and docs.rs content.
+- **Fallback:** check sign-in with the owner and check the Stack Overflow and PyPI pages in that session.
+
+#### 2026-12-05 · Change a site set on the running computer · pass
+
+- **Route:** a temporary run-key-protected route on the disposable Worker applied the Google Workspace catalog to the running Developer docs computer through the filter's policy port.
+- **Date:** 2026-12-05.
+- **Network origin:** Cloudflare container.
+- **Expected:** exact approval changes on the running computer without rebuilding its image.
+- **Observed:** the filter reported exactly 20 Google Workspace hosts. The direct DNS and TCP probes still failed. The filter allowed `gds.google.com` and `accounts.google.co.in` and denied the previously allowed `github.com`.
+- **Retries:** _none_.
+- **Fallback:** none needed.
+
+#### 2026-12-05 · Site-set trial teardown · pass
+
+- **Route:** `pnpm feasibility:containers destroy`, then deletion of the two trial image tags from the Cloudflare registry.
+- **Date:** 2026-12-05, 17:20 UTC.
+- **Network origin:** Cloudflare account holding the disposable trial.
+- **Expected:** remove the Worker, the running computers and the trial image tags.
+- **Observed:** Alchemy deleted both resources. The Worker URL returned HTTP 404. Wrangler deleted both tags and listed no matching images.
+- **Retries:** _none_.
+- **Fallback:** none needed.
+
+#### 2026-12-06 · Google Workspace fresh sign-in with 20 hosts · blocked
+
+- **Route:** owner take-over on a fresh `containers-trial` computer with only the final 20 Google Workspace hosts. Checked the services after hand-back.
+- **Date:** 2026-12-06.
+- **Network origin:** Cloudflare container.
+- **Expected:** a fresh sign-in lands on Google Account and the signed-in service actions work with only the set.
+- **Observed:** the computer had zero restored cookies, all 20 exact hosts, and failed direct DNS and TCP probes. After sign-in, `myaccount.google.com` showed the signed-in Google Account controls. Gmail showed the inbox and Calendar showed its grid. The Docs and Drive home pages loaded. The Gmail search did not yield a previously read message with an attachment that the check could open. The Calendar check found no event in the displayed grid. Docs image insertion, Drive preview and download, and the launcher and account menu results remain unverified.
+- **Retries:** the viewer session expired before the first attempt. A fresh computer and viewer connection succeeded. The filter allowed `accounts.google.co.in` during the sign-in run. The filter denied `www.google.co.in` and several Google API subdomains during service checks, but the run did not establish which actions depended on them.
+- **Fallback:** repeat the remaining actions with known test content and correlate each failure with the filter's denied hosts.
+
+#### 2026-12-06 · Site-set trial teardown · pass
+
+- **Route:** `pnpm feasibility:containers destroy`, then deletion of the trial image tag from the Cloudflare registry.
+- **Date:** 2026-12-06, 08:30 UTC.
+- **Network origin:** Cloudflare account holding the disposable trial.
+- **Expected:** remove the trial Worker, computer, stored browser cookies, and image tag.
+- **Observed:** Alchemy deleted the two resources, the Worker URL returned HTTP 404, and Wrangler deleted the trial image tag.
+- **Retries:** _none_.
+- **Fallback:** none needed.
+
+#### 2026-12-06 · One Google session opens Gmail, Calendar, Docs, and Drive · pass
+
+- **Route:** the owner signed in once on a fresh `containers-trial` computer with only the 20 Google Workspace hosts allowed. After hand-back, opened all four apps in the same browser profile.
+- **Date:** 2026-12-06, 09:05 UTC.
+- **Network origin:** Cloudflare container.
+- **Expected:** Google Account and all four apps show signed-in controls without a second sign-in.
+- **Observed:** the owner landed on `myaccount.google.com`. Gmail showed its inbox and search, Calendar showed its grid, Docs showed its home page, and Drive showed its file view. All four showed a signed-in account. The Google apps launcher expanded and showed its Drive link. The account menu, Gmail attachment download, opening a Calendar event, Docs image insertion, and Drive preview and download remain unverified.
+- **Retries:** selecting the blank Docs template did not open an editor during the check. No existing Drive image or PDF matched the preview check. The filter denied Google API subdomains during the run, but the checks did not establish that any specific denial caused an action to fail.
+- **Fallback:** use known test content to check the remaining actions against the filter's denied-host records.
+
+#### 2026-12-06 · Google Workspace file and event actions · pass
+
+- **Route:** signed-in shared Chromium on `containers-trial`. Started with the 20 Google Workspace hosts. With the owner's approval, the trial later added the observed `google.com` subdomains and `doc-10-38-docstext.googleusercontent.com` as exact entries. The expanded trial used 41 hosts.
+- **Date:** 2026-12-06.
+- **Network origin:** Cloudflare container.
+- **Expected:** open a Calendar event, insert an image in Docs, download a Gmail attachment, and preview and download a Drive file.
+- **Observed:** created, reopened, and removed a private Calendar test event under the 20-host policy. Inserted a PNG into a new Docs document under that policy. After the policy update, the signed-in browser exported the saved document and found an embedded image in the DOCX. Gmail opened the seeded self-addressed message and downloaded the 74-byte fixture through `mail-attachment.googleusercontent.com`. Drive rendered the same image and downloaded 74 bytes through `drive.usercontent.google.com`. Direct DNS and TCP probes failed on the expanded trial, and the filter denied `example.org`.
+- **Retries:** Docs export initially redirected to a generated host that the filter denied. A Gmail Compose request returned HTTP 403 from `mail.google.com`. The owner approved seeding one message to their own address through the matching account in their regular browser. Saved that attachment to Drive there, then checked both downloads in the trial. The group of extra hosts was tested together.
+- **Fallback:** retest with the adopted policy after ADR-0014 changes. The expanded trial still used exact hosts. The Google account menu remains unverified.
 
 ## Egress policy
 

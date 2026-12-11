@@ -33,7 +33,7 @@ const BAD_PORTS = new Set([
 
 /** Starts the image with ports on loopback only and returns its control and DevTools URLs. */
 async function start(name: string, ...flags: string[]) {
-	const inner = [8081, 9223, 8082, 8083];
+	const inner = [8081, 9223, 8082, 8083, 8084, 8085];
 	let ports = new Map<number, string>();
 	// Docker picks each host port; one fetch would refuse means starting again on others.
 	for (let attempt = 0; ; attempt++) {
@@ -79,7 +79,35 @@ async function start(name: string, ...flags: string[]) {
 		devtools: `http://127.0.0.1:${await port(9223)}`,
 		gate: `http://127.0.0.1:${await port(8082)}`,
 		policy: `http://127.0.0.1:${await port(8083)}`,
+		hold: `http://127.0.0.1:${await port(8084)}`,
+		shell: `http://127.0.0.1:${await port(8085)}`,
 	};
+}
+
+interface Job {
+	job: string;
+	state: "running" | "exited" | "killed" | "timed-out";
+	exit: number | null;
+	output: string;
+}
+
+/**
+ * Runs `command` for `bot` on the command runner's own port, as the Workspace object does, and
+ * waits up to `wait` seconds for it to end.
+ */
+async function runCommand(
+	shell: string,
+	command: string,
+	{ bot = "bot-a", generation = 0, timeout = 30, wait = 30 } = {},
+) {
+	const started = await fetch(`${shell}/jobs`, {
+		method: "POST",
+		body: JSON.stringify({ command, bot, generation, timeout }),
+	});
+	if (started.status !== 201) return { status: started.status, job: null };
+	const { job } = (await started.json()) as Job;
+	const ended = await fetch(`${shell}/jobs/${job}?wait=${wait}`);
+	return { status: started.status, job: (await ended.json()) as Job };
 }
 
 /** Sends the filter a policy on its own port, as the Workspace object does. */
@@ -274,7 +302,12 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 		// Without NET_ADMIN the image cannot fence the browser user, so it says so rather than
 		// pretending. On Cloudflare this result decides whether filtered traffic is suitable.
 		const isolation = await (await fetch(`${control}/isolation`)).json();
-		expect(isolation).toMatchObject({ workspace, isolation: "none" });
+		// Probed as the browser user and as the user bots' shell commands run as, at start.
+		expect(isolation).toMatchObject({
+			workspace,
+			isolation: "none",
+			bypass: { browser: { direct: "connected" }, shell: { direct: "connected" } },
+		});
 		expect(await (await fetch(`${control}/bypass`)).json()).toMatchObject({ direct: "connected" });
 	}, 30_000);
 
@@ -460,11 +493,13 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 	let devtools: string;
 	let gate: string;
 	let policy: string;
+	let hold: string;
+	let shell: string;
 
 	beforeAll(async () => {
 		// Cloudflare granted NET_ADMIN in #32. SYS_ADMIN is what alchemy dev grants; whether
 		// Cloudflare grants it too is what the sandbox check on the paid stage answers.
-		({ control, devtools, gate, policy } = await start(
+		({ control, devtools, gate, policy, hold, shell } = await start(
 			name,
 			"--cap-add",
 			"NET_ADMIN",
@@ -477,16 +512,347 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 		await docker("rm", "-f", name);
 	});
 
-	it("fences the browser user so DNS and direct connections fail", async () => {
+	it("fences the browser and shell users so DNS and direct connections fail", async () => {
+		const failed = { dns: "failed", direct: "failed", direct6: "failed" };
 		expect(await (await fetch(`${control}/isolation`)).json()).toMatchObject({
 			workspace,
 			isolation: "filter-user-only",
+			bypass: { browser: failed, shell: failed },
 		});
-		expect(await (await fetch(`${control}/bypass`)).json()).toMatchObject({
-			dns: "failed",
-			direct: "failed",
+		expect(await (await fetch(`${control}/bypass`)).json()).toMatchObject(failed);
+		// The command runner runs both probes again whenever the Workspace object asks.
+		expect(await (await fetch(`${shell}/probe`)).json()).toEqual({
+			browser: expect.objectContaining(failed),
+			shell: expect.objectContaining(failed),
 		});
 	}, 30_000);
+
+	describe("its command runner (ADR-0015)", () => {
+		it("runs a bot's commands as the shell user, in that bot's own folder", async () => {
+			await expect(runCommand(shell, "id -un; pwd; echo kept > note.txt")).resolves.toMatchObject({
+				status: 201,
+				job: { state: "exited", exit: 0, output: "shell\n/work/bot-a\n" },
+			});
+			await expect(runCommand(shell, "cat note.txt")).resolves.toMatchObject({
+				job: { exit: 0, output: "kept\n" },
+			});
+			// Another bot starts in its own folder.
+			await expect(runCommand(shell, "pwd; ls", { bot: "bot-b" })).resolves.toMatchObject({
+				job: { exit: 0, output: "/work/bot-b\n" },
+			});
+			await expect(runCommand(shell, "exit 3")).resolves.toMatchObject({
+				job: { state: "exited", exit: 3 },
+			});
+			await expect(runCommand(shell, "git --version")).resolves.toMatchObject({
+				job: { exit: 0, output: expect.stringMatching(/^git version /) },
+			});
+		}, 60_000);
+
+		it("refuses a bot name that isn't one", async () => {
+			for (const bot of ["../root", "", "bot a", "A".repeat(80)]) {
+				const refused = await fetch(`${shell}/jobs`, {
+					method: "POST",
+					body: JSON.stringify({ command: "true", bot, generation: 0 }),
+				});
+				expect(refused.status, bot).toBe(400);
+			}
+		});
+
+		it("is out of reach of every process on the computer", async () => {
+			const reach =
+				"curl -s -o /dev/null -w '%{http_code}' --noproxy '*' http://127.0.0.1:8085/jobs";
+			const tried = await runCommand(shell, `${reach} || echo refused`);
+			expect(tried.job?.output).toContain("refused");
+			// The browser user, standing in for a page or a process Chrome started.
+			const asBrowser = await docker(
+				"exec",
+				"-u",
+				"browser",
+				name,
+				"sh",
+				"-c",
+				`${reach} || echo refused`,
+			);
+			expect(asBrowser).toContain("refused");
+		}, 30_000);
+
+		it("keeps a bot's commands off the take-over screen, which noVNC still reaches", async () => {
+			// curl exits 7 when the connection is refused; anything else means it got through.
+			const tryPort = (port: number) =>
+				`curl -s -o /dev/null -m 3 telnet://127.0.0.1:${port} </dev/null; [ $? -eq 7 ] && echo refused || echo reached`;
+			for (const port of [6080, 5900]) {
+				await expect(runCommand(shell, tryPort(port)), String(port)).resolves.toMatchObject({
+					job: { output: "refused\n" },
+				});
+			}
+			// noVNC runs as the browser user and must still reach x11vnc.
+			const asBrowser = await docker("exec", "-u", "browser", name, "sh", "-c", tryPort(5900));
+			expect(asBrowser.trim()).toBe("reached");
+		}, 60_000);
+
+		it("sends a command's web traffic through the filter, and nowhere else", async () => {
+			const status = (url: string, flags = "") =>
+				`curl -s -o /dev/null -w '%{http_code}' ${flags} ${url} || echo failed`;
+			await expect(runCommand(shell, status("https://example.com/"))).resolves.toMatchObject({
+				job: { output: "200" },
+			});
+			// Not an approved site: the filter refuses it, and records it as the shell's.
+			await expect(runCommand(shell, status("https://example.org/"))).resolves.toMatchObject({
+				job: { output: "403" },
+			});
+			const refused = await blocked(policy);
+			expect(refused.blocked).toContainEqual(
+				expect.objectContaining({ host: "example.org", screen: "shell" }),
+			);
+			// What it reached is recorded as the shell's, so its turn counts as having read it.
+			const reached = (await (await fetch(`${policy}/reached?after=0`)).json()) as {
+				started: string;
+				latest: number;
+				reached: { seq: number; host: string }[];
+			};
+			expect(reached.reached.map((each) => each.host)).toContain("example.com");
+			expect(reached.reached.map((each) => each.host)).not.toContain("example.org");
+			const later = await fetch(
+				`${policy}/reached?after=${reached.latest}&started=${reached.started}`,
+			);
+			await expect(later.json()).resolves.toMatchObject({ reached: [] });
+			// Around the filter, the fence refuses it.
+			await expect(
+				runCommand(shell, status("https://example.com/", "--noproxy '*' --max-time 5")),
+			).resolves.toMatchObject({ job: { output: expect.stringContaining("failed") } });
+		}, 60_000);
+
+		it("ends a command and everything it started once its time is up", async () => {
+			const ran = await runCommand(shell, "sleep 300 & sleep 300; echo never", {
+				timeout: 1,
+				wait: 10,
+			});
+			expect(ran.job).toMatchObject({ state: "timed-out" });
+			expect(ran.job?.output).not.toContain("never");
+			const left = await docker("exec", name, "sh", "-c", "pgrep -u shell sleep || true");
+			expect(left).toBe("");
+		}, 30_000);
+
+		it("stops a running command when asked", async () => {
+			const started = await fetch(`${shell}/jobs`, {
+				method: "POST",
+				body: JSON.stringify({ command: "sleep 300", bot: "bot-a", generation: 0, timeout: 60 }),
+			});
+			const { job } = (await started.json()) as Job;
+			expect((await fetch(`${shell}/jobs/${job}`, { method: "DELETE" })).status).toBe(200);
+			const ended = (await (await fetch(`${shell}/jobs/${job}?wait=10`)).json()) as Job;
+			expect(ended.state).toBe("killed");
+		}, 30_000);
+
+		it("caps what it answers of a long output, keeping its start and end", async () => {
+			const ran = await runCommand(shell, "seq 1 200000");
+			expect(ran.job?.exit).toBe(0);
+			expect(ran.job?.output.length).toBeLessThan(40_000);
+			expect(ran.job?.output.startsWith("1\n2\n3\n")).toBe(true);
+			expect(ran.job?.output.trimEnd().endsWith("199999\n200000")).toBe(true);
+			expect(ran.job).toMatchObject({ truncated: true });
+		}, 30_000);
+
+		it("refuses commands while the owner holds the screen, and those sent before a hand-back", async () => {
+			const put = (generation: number, holder: string) =>
+				fetch(`${hold}/hold`, { method: "PUT", body: JSON.stringify({ generation, holder }) });
+			try {
+				expect((await put(1, "owner")).status).toBe(200);
+				await expect(runCommand(shell, "true", { generation: 1 })).resolves.toMatchObject({
+					status: 409,
+				});
+				expect((await put(2, "bot")).status).toBe(200);
+				await expect(runCommand(shell, "true", { generation: 0 })).resolves.toMatchObject({
+					status: 409,
+				});
+				await expect(runCommand(shell, "true", { generation: 2 })).resolves.toMatchObject({
+					status: 201,
+					job: { exit: 0 },
+				});
+			} finally {
+				await put(0, "bot");
+			}
+		}, 30_000);
+	});
+
+	describe("agent-browser, on the shared Chrome through the DevTools gate", () => {
+		it("drives the page in a tab of the bot's own, which lasts across its commands", async () => {
+			const opened = await runCommand(
+				shell,
+				"agent-browser open https://example.com/ && agent-browser snapshot -i",
+				{ timeout: 60 },
+			);
+			expect(opened.job, opened.job?.output).toMatchObject({ exit: 0 });
+			expect(opened.job?.output).toMatch(/\[ref=e\d+\]/);
+			// What the page says comes back marked as the page's.
+			expect(opened.job?.output).toContain("AGENT_BROWSER_PAGE_CONTENT");
+			// The shared Chrome took it: no browser of the shell user's own, and the tab is Chrome's.
+			const own = await docker("exec", name, "sh", "-c", "pgrep -u shell -f chrom || true");
+			expect(own).toBe("");
+			const tabs = (await (await fetch(`${devtools}/json/list`)).json()) as { url: string }[];
+			expect(tabs.map((tab) => tab.url)).toContain("https://example.com/");
+			// A later command finds the same tab.
+			await expect(runCommand(shell, "agent-browser get url")).resolves.toMatchObject({
+				job: { exit: 0, output: expect.stringContaining("https://example.com/") },
+			});
+			// Another bot's session is a tab of its own.
+			const other = await runCommand(shell, "agent-browser get url", { bot: "bot-b" });
+			expect(other.job?.output).not.toContain("example.com");
+		}, 120_000);
+
+		it("loses the browser while take-over locks the gate", async () => {
+			// As a bot's shell reaches it: through the gate, in a session of its own.
+			const reach = () =>
+				docker(
+					"exec",
+					"-u",
+					"shell",
+					"-e",
+					"AGENT_BROWSER_CDP=9223",
+					"-e",
+					"HOME=/home/shell",
+					name,
+					"sh",
+					"-c",
+					"agent-browser --session lock-check --pin-tab get url >/dev/null 2>&1 && echo reached || echo refused",
+				);
+			expect(await reach()).toContain("reached");
+			expect((await fetch(`${gate}/lock`, { method: "POST" })).ok).toBe(true);
+			try {
+				expect(await reach()).toContain("refused");
+			} finally {
+				await fetch(`${gate}/unlock`, { method: "POST" });
+			}
+		}, 60_000);
+	});
+
+	it("fills a saved login only into a page on its own origin (#88)", async () => {
+		const login = { username: "owner@example.com", password: "correct-horse-7781" };
+		const fill = (origin: string) =>
+			fetch(`${control}/fill`, { method: "POST", body: JSON.stringify({ origin, ...login }) });
+		const fields = "[document.getElementById('u').value, document.getElementById('p').value]";
+		// A tab of its own, as a bot's agent-browser session opens one.
+		const newTab = async (url: string) =>
+			(
+				(await (await fetch(`${devtools}/json/new?${url}`, { method: "PUT" })).json()) as {
+					id: string;
+				}
+			).id;
+		const closeTab = (id: string) => fetch(`${devtools}/json/close/${id}`);
+		// Earlier tests' agent-browser tabs may sit on example.com too: one tab there is the case here.
+		const pages = (
+			(await json(`${devtools}/json/list`)) as { id: string; type: string; url: string }[]
+		).filter((target) => target.type === "page");
+		const onExample = pages.filter((page) => page.url.startsWith("https://example.com"));
+		for (const page of onExample.slice(onExample.length === pages.length ? 1 : 0)) {
+			await closeTab(page.id);
+		}
+		const tab = await Tab.open(devtools);
+		try {
+			await tab.goto("https://example.com/");
+			await tab.evaluate(
+				`document.body.insertAdjacentHTML("beforeend", '<form><input id="u" type="email"><input id="p" type="password"></form>')`,
+			);
+
+			for (const origin of ["https://example.org", "https://example.com.evil.example"]) {
+				const refused = await fill(origin);
+				expect(refused.status, origin).toBe(409);
+			}
+			expect(await tab.evaluate<string[]>(fields)).toEqual(["", ""]);
+
+			// A tab opened after it, as another bot's would be, doesn't hide it.
+			const later = await newTab("about:blank");
+			try {
+				const found = await fetch(
+					`${control}/page?origin=${encodeURIComponent("https://example.com")}`,
+				);
+				expect(found.status).toBe(200);
+				await expect(found.json()).resolves.toMatchObject({ url: "https://example.com/" });
+				const none = await fetch(
+					`${control}/page?origin=${encodeURIComponent("https://example.net")}`,
+				);
+				expect(none.status).toBe(404);
+			} finally {
+				await closeTab(later);
+			}
+
+			const filled = await fill("https://example.com");
+			expect(filled.status).toBe(200);
+			const answer = await filled.text();
+			expect(answer).not.toContain(login.password);
+			expect(JSON.parse(answer)).toEqual({ filled: ["username", "password"] });
+			expect(await tab.evaluate<string[]>(fields)).toEqual([login.username, login.password]);
+
+			// Two tabs on the origin: which one is meant is unclear, so neither is filled.
+			const twin = await newTab("https://example.com/");
+			try {
+				await expect
+					.poll(async () => (await fill("https://example.com")).status, { timeout: 15_000 })
+					.toBe(409);
+			} finally {
+				await closeTab(twin);
+			}
+		} finally {
+			tab.close();
+		}
+	}, 90_000);
+
+	it("refuses Chrome's cookie methods through the DevTools gate, and nothing else", async () => {
+		/** Sends one DevTools command on `url`'s WebSocket and answers Chrome's reply, or the gate's. */
+		const call = async (url: string, method: string, params: object = {}) => {
+			const socket = new WebSocket(url);
+			await new Promise((resolve, reject) => {
+				socket.addEventListener("open", resolve, { once: true });
+				socket.addEventListener("error", () => reject(new Error("DevTools refused")), {
+					once: true,
+				});
+			});
+			try {
+				const answer = new Promise<{ result?: unknown; error?: { message: string } }>((resolve) =>
+					socket.addEventListener("message", (event) => {
+						const message = JSON.parse(String(event.data)) as {
+							id?: number;
+							result?: unknown;
+							error?: { message: string };
+						};
+						if (message.id === 7) resolve(message);
+					}),
+				);
+				socket.send(JSON.stringify({ id: 7, method, params }));
+				return await answer;
+			} finally {
+				socket.close();
+			}
+		};
+		const version = (await json(`${devtools}/json/version`)) as { webSocketDebuggerUrl: string };
+		const tab = await Tab.open(devtools);
+		tab.close();
+		const [page] = (
+			(await json(`${devtools}/json/list`)) as { type: string; webSocketDebuggerUrl: string }[]
+		).filter((target) => target.type === "page");
+		// Through the gate's own address, as agent-browser and control.py reach it.
+		const local = (url: string) => url.replace(/^ws:\/\/[^/]+/, devtools.replace(/^http/, "ws"));
+		const browser = local(version.webSocketDebuggerUrl);
+		const onPage = local(page?.webSocketDebuggerUrl ?? "");
+
+		for (const [url, method] of [
+			[browser, "Storage.getCookies"],
+			[browser, "Storage.setCookies"],
+			[onPage, "Network.getAllCookies"],
+			[onPage, "Network.getCookies"],
+			[onPage, "Network.setCookie"],
+		] as const) {
+			await expect(call(url, method), method).resolves.toMatchObject({
+				error: { message: expect.stringContaining("cookies") },
+			});
+		}
+		await expect(call(onPage, "Runtime.evaluate", { expression: "1 + 1" })).resolves.toMatchObject({
+			result: { result: { value: 2 } },
+		});
+		await expect(call(browser, "Browser.getVersion")).resolves.toMatchObject({
+			result: { product: expect.any(String) },
+		});
+	}, 60_000);
 
 	it("still loads approved destinations through the filter", async () => {
 		const tab = await Tab.open(devtools);

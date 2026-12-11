@@ -534,11 +534,18 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const granted = { connectionId: wanted.connectionId, model: wanted.model };
 		const stored = await this.ctx.storage.get<StoredFault>(faultKey(granted.connectionId));
 		if (stored) return { refused: "interrupted", pair: granted, fault: bare(stored) };
-		const key = await open(
-			this.env.CREDENTIALS_ENCRYPTION_KEY,
-			opencode.key,
-			`${accountId}:opencode`,
-		);
+		let key: string;
+		try {
+			key = await open(this.env.CREDENTIALS_ENCRYPTION_KEY, opencode.key, `${accountId}:opencode`);
+		} catch {
+			// Sealed under another stage key, or damaged: only the owner pasting it again mends it.
+			const fault = await this.recordFault(accountId, null, granted, { state: "ReconnectNeeded" });
+			return {
+				refused: "interrupted",
+				pair: granted,
+				fault: fault ?? { state: "ReconnectNeeded" },
+			};
+		}
 		return { pair: granted, credential: { type: "api_key", key } };
 	}
 
@@ -802,6 +809,17 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		} finally {
 			this.#rotating = false;
 		}
+	}
+
+	async sealOpenCodeUnreadably(): Promise<void> {
+		testStageOnly(this.env);
+		const stored = await this.ctx.storage.get<StoredConnection>(connectionKey("opencode"));
+		if (!stored) throw new Error("OpenCode isn't connected");
+		const iv = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
+		await this.ctx.storage.put(connectionKey("opencode"), {
+			...stored,
+			key: { ...stored.key, iv },
+		});
 	}
 
 	async evictAfterRotation(): Promise<void> {

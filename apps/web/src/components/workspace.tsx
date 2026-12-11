@@ -166,6 +166,8 @@ export function WorkspaceView({
 	botSettings,
 	overlay,
 	panelActions,
+	screen,
+	computerStatus,
 	bots,
 	activeBot,
 	onSelectBot,
@@ -190,6 +192,10 @@ export function WorkspaceView({
 	overlay?: React.ReactNode;
 	/** Extra controls in the bot panel's top row, before the gear, such as the memory button. */
 	panelActions?: React.ReactNode;
+	/** Replaces the bot panel's screen and its controls, such as with a live view. */
+	screen?: React.ReactNode;
+	/** Replaces the computer's status badge at the start of the bot panel. */
+	computerStatus?: React.ReactNode;
 	/** Specialists, listed under Bots in the sidebar. */
 	bots?: readonly TeamBot[];
 	/** The specialist whose conversation is open; Ditto's when unset. */
@@ -220,6 +226,8 @@ export function WorkspaceView({
 			computer={workspace.computer}
 			onOpenSettings={onOpenBotSettings}
 			actions={panelActions}
+			screen={screen}
+			status={computerStatus}
 		/>
 	);
 	return (
@@ -652,27 +660,21 @@ function ComputerPanel({
 	computer,
 	onOpenSettings,
 	actions,
+	screen,
+	status,
 }: {
 	name: string;
 	computer: Workspace["computer"];
 	onOpenSettings?: () => void;
 	actions?: React.ReactNode;
+	screen?: React.ReactNode;
+	status?: React.ReactNode;
 }) {
 	const running = computer === "running";
 	return (
 		<div className="flex flex-col gap-4">
 			<div className="flex min-h-8 items-center gap-1">
-				<Badge variant="secondary">
-					<span aria-hidden className="relative flex size-2">
-						{running ? (
-							<span className="absolute inline-flex size-full animate-ping rounded-full bg-signal opacity-75 motion-reduce:animate-none" />
-						) : null}
-						<span
-							className={`relative inline-flex size-2 rounded-full ${running ? "bg-signal" : "bg-muted-foreground/60"}`}
-						/>
-					</span>
-					{running ? "Running" : "Stopped"}
-				</Badge>
+				{status ?? <ComputerBadge running={running} />}
 				<span className="flex-1" />
 				{actions}
 				{onOpenSettings && (
@@ -694,6 +696,31 @@ function ComputerPanel({
 					</Tooltip>
 				)}
 			</div>
+			{screen ?? <IdleScreen running={running} />}
+		</div>
+	);
+}
+
+/** The computer's state as a badge: the signal ping while it runs, a muted dot when it's off. */
+export function ComputerBadge({ running }: { running: boolean }) {
+	return (
+		<Badge variant="secondary">
+			<span aria-hidden className="relative flex size-2">
+				{running ? (
+					<span className="absolute inline-flex size-full animate-ping rounded-full bg-signal opacity-75 motion-reduce:animate-none" />
+				) : null}
+				<span
+					className={`relative inline-flex size-2 rounded-full ${running ? "bg-signal" : "bg-muted-foreground/60"}`}
+				/>
+			</span>
+			{running ? "Running" : "Stopped"}
+		</Badge>
+	);
+}
+
+function IdleScreen({ running }: { running: boolean }) {
+	return (
+		<>
 			{/* The screen sits in a bezel, like the mark: a lit frame around a dark, sunken display. */}
 			<div className="rounded-2xl bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10">
 				<div className="grid aspect-video place-items-center overflow-hidden rounded-xl bg-sidebar bg-[radial-gradient(circle,var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] text-muted-foreground [box-shadow:var(--screen-inset)]">
@@ -715,7 +742,7 @@ function ComputerPanel({
 					</Button>
 				))}
 			</div>
-		</div>
+		</>
 	);
 }
 
