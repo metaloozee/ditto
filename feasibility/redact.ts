@@ -26,7 +26,7 @@ export function jwtStrings(token: string): string[] {
 
 /**
  * Shapes no evidence may hold (docs/feasibility/evidence.md). `redact` replaces them with the
- * placeholder; the take-over harness refuses evidence that still matches, naming `what`.
+ * placeholder; the Containers trial refuses evidence that still matches, naming `what`.
  */
 export const SECRET_SHAPES: { pattern: RegExp; placeholder: string; what: string }[] = [
 	{ pattern: /eyJ[\w-]*\.[\w-]+\.[\w-]*/g, placeholder: "<token>", what: "a token" },

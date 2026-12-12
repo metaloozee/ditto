@@ -3,6 +3,5 @@
 *
 !egress/filter/egress_filter.py
 !egress/destinations/*.txt
-!takeover/destinations/*.txt
 !containers/destinations/*.txt
 !containers/image/

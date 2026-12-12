@@ -4,7 +4,7 @@ import type { AddressInfo, Socket } from "node:net";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { Tab } from "./takeover/cdp.ts";
+import { Tab } from "./containers/cdp.ts";
 
 // A fake DevTools endpoint with just enough WebSocket to answer CDP commands. A fresh browser can
 // replace its first page within seconds (#36 saw it on Browser Run), so the page /json/list names

@@ -1,7 +1,4 @@
-// The Containers trial Worker (#32) at its fetch seam, with Cloudflare's container API faked at
-// the platform boundary. It starts a billed Chrome instance and exposes a screen that holds the
-// owner's logins, so every entry point but the take-over view sits behind the run key. The view
-// needs the owner's sign-in instead (containers-owner-view.test.ts).
+// The trial Worker requires the run key for every operation that reaches the computer.
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { call, ORIGIN, platform, RUN_KEY } from "./containers-platform.fake.ts";
@@ -13,7 +10,7 @@ afterEach(() => {
 const entryPoints: [string, RequestInit][] = [
 	["/w/ws-cloud-trial/start", { method: "POST" }],
 	["/w/ws-cloud-trial/stop", { method: "POST" }],
-	["/w/ws-takeover/devtools/json/list", {}],
+	["/w/ws-trial/devtools/json/list", {}],
 	["/w/ws-cloud-trial/control/decisions", {}],
 	["/", {}],
 ];
@@ -55,24 +52,24 @@ describe("run-key gate", () => {
 describe("workspace computer", () => {
 	it("starts the container with the workspace identity, internet on, and a spending deadline", async () => {
 		const p = platform();
-		const response = await call(p.env, "/w/ws-takeover/start", { method: "POST" }, RUN_KEY);
+		const response = await call(p.env, "/w/ws-trial/start", { method: "POST" }, RUN_KEY);
 
 		expect(response.status).toBe(200);
 		expect(p.started).toEqual([
-			expect.objectContaining({ env: { WORKSPACE_ID: "ws-takeover" }, enableInternet: true }),
+			expect.objectContaining({ env: { WORKSPACE_ID: "ws-trial" }, enableInternet: true }),
 		]);
 		const body = (await response.json()) as Record<string, unknown>;
-		expect(body).toMatchObject({ workspace: "ws-takeover", instanceType: "standard-1" });
+		expect(body).toMatchObject({ workspace: "ws-trial", instanceType: "standard-1" });
 		expect(body.startupMs).toEqual(expect.any(Number));
 	});
 
 	it("keeps the first start's deadline when the owner starts a running instance again", async () => {
 		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 		const p = platform();
-		await call(p.env, "/w/ws-takeover/start", { method: "POST" }, RUN_KEY);
-		await call(p.env, "/w/ws-takeover/hold/task", { method: "POST" }, RUN_KEY);
+		await call(p.env, "/w/ws-trial/start", { method: "POST" }, RUN_KEY);
+		await call(p.env, "/w/ws-trial/hold/task", { method: "POST" }, RUN_KEY);
 		await p.elapse(30 * 60_000);
-		await call(p.env, "/w/ws-takeover/start", { method: "POST" }, RUN_KEY);
+		await call(p.env, "/w/ws-trial/start", { method: "POST" }, RUN_KEY);
 		await p.elapse(31 * 60_000);
 
 		expect(p.started).toHaveLength(1);
@@ -84,7 +81,7 @@ describe("workspace computer", () => {
 		async (minutes) => {
 			const p = platform();
 			p.env.MAX_MINUTES = minutes;
-			const response = await call(p.env, "/w/ws-takeover/start", { method: "POST" }, RUN_KEY);
+			const response = await call(p.env, "/w/ws-trial/start", { method: "POST" }, RUN_KEY);
 
 			expect(response.status).toBe(500);
 			expect(p.started).toEqual([]);
@@ -93,26 +90,26 @@ describe("workspace computer", () => {
 
 	it("gives each workspace its own instance", async () => {
 		const p = platform();
-		await call(p.env, "/w/ws-takeover/start", { method: "POST" }, RUN_KEY);
+		await call(p.env, "/w/ws-trial/start", { method: "POST" }, RUN_KEY);
 		await call(p.env, "/w/ws-cloud-trial/start", { method: "POST" }, RUN_KEY);
 
-		expect([...p.objects.keys()]).toEqual(["ws-takeover", "ws-cloud-trial"]);
+		expect([...p.objects.keys()]).toEqual(["ws-trial", "ws-cloud-trial"]);
 	});
 
-	it("never starts a container from a view, DevTools or control request", async () => {
+	it("never starts a container from a DevTools or control request", async () => {
 		const p = platform();
-		const response = await call(p.env, "/w/ws-takeover/devtools/json/list", {}, RUN_KEY);
+		const response = await call(p.env, "/w/ws-trial/devtools/json/list", {}, RUN_KEY);
 
 		expect(response.status).toBe(409);
 		expect(p.started).toEqual([]);
 	});
 
 	it.each([
-		["devtools", "/w/ws-takeover/devtools/json/list", 9223, "/json/list"],
-		["control", "/w/ws-takeover/control/decisions", 8081, "/decisions"],
+		["devtools", "/w/ws-trial/devtools/json/list", 9223, "/json/list"],
+		["control", "/w/ws-trial/control/decisions", 8081, "/decisions"],
 	])("forwards %s to its port without the run key", async (_, path, port, rest) => {
 		const p = platform();
-		await call(p.env, "/w/ws-takeover/start", { method: "POST" }, RUN_KEY);
+		await call(p.env, "/w/ws-trial/start", { method: "POST" }, RUN_KEY);
 		p.forwarded.length = 0;
 
 		const response = await call(p.env, path, { headers: { origin: ORIGIN } }, RUN_KEY);
@@ -129,12 +126,12 @@ describe("workspace computer", () => {
 	it("destroys the instance on stop and MAX_MINUTES after a start, even while held", async () => {
 		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 		const p = platform();
-		await call(p.env, "/w/ws-takeover/start", { method: "POST" }, RUN_KEY);
-		await call(p.env, "/w/ws-takeover/stop", { method: "POST" }, RUN_KEY);
+		await call(p.env, "/w/ws-trial/start", { method: "POST" }, RUN_KEY);
+		await call(p.env, "/w/ws-trial/stop", { method: "POST" }, RUN_KEY);
 		expect(p.destroyed).toBe(1);
 
-		await call(p.env, "/w/ws-takeover/start", { method: "POST" }, RUN_KEY);
-		await call(p.env, "/w/ws-takeover/hold/task", { method: "POST" }, RUN_KEY);
+		await call(p.env, "/w/ws-trial/start", { method: "POST" }, RUN_KEY);
+		await call(p.env, "/w/ws-trial/hold/task", { method: "POST" }, RUN_KEY);
 		await p.elapse(59 * 60_000);
 		expect(p.destroyed).toBe(1);
 		await p.elapse(2 * 60_000);

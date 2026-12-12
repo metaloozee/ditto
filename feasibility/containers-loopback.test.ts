@@ -59,7 +59,7 @@ async function doorway() {
 	const worker = await standIn();
 	const loopback = await serveLoopback({
 		workerUrl: worker.url,
-		workspace: "ws-takeover",
+		workspace: "ws-trial",
 		route: "devtools",
 		port: 0,
 		key: KEY,

@@ -8,8 +8,8 @@ import {
 	type WebSocketSession,
 	websocketProbe,
 } from "../egress/probes.ts";
-import { Tab } from "../takeover/cdp.ts";
-import { assertClean } from "../takeover/redact.ts";
+import { Tab } from "./cdp.ts";
+import { assertClean } from "./redact.ts";
 
 export const CHECK_WORKSPACE = "ws-cloud-trial";
 
@@ -217,7 +217,7 @@ export async function runChecks(
 	checks.push({
 		title: "instance size, memory and startup time",
 		outcome: "pass",
-		route: `\`${started.instanceType}\` instance running headed Chromium, Xvfb, x11vnc, noVNC and the filter`,
+		route: `\`${started.instanceType}\` instance running headed Chromium, Xvfb, x11vnc, websockify and the filter`,
 		expected: "Chrome becomes ready and the instance reports its memory after the checks",
 		observed: [
 			`**Instance size:** \`${started.instanceType}\`.`,
