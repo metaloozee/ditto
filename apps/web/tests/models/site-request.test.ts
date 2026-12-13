@@ -163,6 +163,31 @@ describe("a site request in the conversation", () => {
 		}
 	});
 
+	it("shows the owner every refusal since the start, the screen's too, without using up the request's", async () => {
+		const screenHost = "cdn.example.net";
+		const signedIn = await setUp([
+			{ host: HOST, kind: "navigation" },
+			{ host: screenHost, kind: "subresource", screen: 0 },
+		]);
+		const { context, workspaceId } = signedIn;
+		const refusals = async () => {
+			const response = await context.request.get(at(workspaceId, "/computer/refusals"));
+			expect(response.status()).toBe(200);
+			const { blocked } = (await response.json()) as { blocked: { host: string }[] };
+			return blocked.map(({ host }) => host).sort();
+		};
+		try {
+			await blocked(signedIn, TASK);
+
+			expect(await refusals()).toEqual([screenHost, HOST].sort());
+			// Read again, it answers the same, and the load's own record is still kept.
+			expect(await refusals()).toEqual([screenHost, HOST].sort());
+			expect((await siteRequests(signedIn)).map(({ host }) => host)).toEqual([HOST]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("allows only the blocked site on Allow this site, then loads the page again and carries on", async () => {
 		const signedIn = await setUp();
 		const { page, context, workspaceId, accountId } = signedIn;
@@ -255,7 +280,8 @@ describe("a site request in the conversation", () => {
 			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
 
 			await card(page).getByRole("button", { name: "Remove linear.app" }).click();
-			await replyToNextWorkersAiTurn({ deltas: ["Carrying on."] });
+			const stillBlocked = "Hacker News is still blocked, so I stopped.";
+			await replyToNextWorkersAiTurn({ deltas: [stillBlocked] });
 			await card(page).getByRole("button", { name: "Allow 2 sites" }).click();
 
 			await poll(() => card(page).textContent()).toContain("Your list allowed");
@@ -263,12 +289,16 @@ describe("a site request in the conversation", () => {
 				hosts: ["mail.google.com", "accounts.google.com"],
 				everySite: false,
 			});
+			await poll(() => messages(page).textContent()).toContain(stillBlocked);
+			const told = (await lastAsked(accountId)).at(-1) ?? "";
+			expect(told).toContain("The owner allowed a list of 2 sites");
+			expect(told).toContain(`The page did not load: the shared computer blocked ${HOST}`);
 		} finally {
 			await stop(context, workspaceId);
 		}
 	});
 
-	it("asks again before allowing every site, saying saved logins stay on", async () => {
+	it("asks again before allowing every site, warning that bots can send files to any site", async () => {
 		const signedIn = await setUp();
 		const { page, context, workspaceId } = signedIn;
 		try {
@@ -276,7 +306,7 @@ describe("a site request in the conversation", () => {
 			await card(page).getByRole("button", { name: "More options" }).click();
 			await page.getByRole("menuitem", { name: "Allow all sites…" }).click();
 
-			await poll(() => card(page).textContent()).toContain("Your saved logins stay on");
+			await poll(() => card(page).textContent()).toContain("send files from the shared computer");
 			expect((await sites(signedIn)).everySite).toBe(false);
 			await replyToNextWorkersAiTurn({ deltas: ["Carrying on."] });
 			await card(page).getByRole("button", { name: "Allow all sites" }).click();
@@ -623,6 +653,9 @@ describe("a site request in the conversation", () => {
 			// The sheet hides the page from assistive tech, so the card is found by its label alone.
 			const behind = page.locator(`[aria-label="Site request for ${HOST}"]`);
 			expect(await behind.textContent()).toContain("Waiting for you");
+			await sheet.getByRole("button", { name: "View", exact: true }).first().click();
+			expect(await sheet.textContent()).toContain("www.reddit.com");
+			await sheet.getByRole("button", { name: "Hide", exact: true }).click();
 			await replyToNextWorkersAiTurn({ deltas: ["Reading it."] });
 			await sheet.getByRole("button", { name: /^Allow \d+ sites$/ }).click({ timeout: 5_000 });
 
