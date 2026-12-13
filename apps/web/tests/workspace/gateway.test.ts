@@ -576,6 +576,7 @@ describe("actions the owner approves (ADR-0009)", () => {
 
 	it("are answered only by their workspace's owner, and asked only by its bots", async () => {
 		const alice = await owner();
+		keepSignedIn(alice.context);
 		const bob = await owner();
 		await fencedComputer(alice.context, alice.workspaceId);
 		const listing = { kind: "shell", command: "ls ~" };
