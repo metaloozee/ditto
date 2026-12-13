@@ -84,17 +84,17 @@ _Avoid_: Right panel, right sidebar
 
 **Shared computer**
 
-The one computer a workspace's bots share, with one disk holding its files and logins. Each bot works on its own screen there.
+A workspace’s on-demand Linux computer for running programs, using a public browser, and working with files. Its disk and running processes are untrusted. Bots share the files and the computer has no authority to use the owner’s accounts.
 _Avoid_: Sandbox, desktop, VM
 
 **Screen**
 
-One bot's desktop on the shared computer, with its own keyboard and mouse, so bots work at the same time without waiting for each other.
+The desktop a bot can inspect and operate on the shared computer. The first version has one screen.
 _Avoid_: Desktop, session
 
 **Live view**
 
-The owner watching a screen while the bot keeps working. Watching never gives the owner control; take-over does.
+The owner watching a bot work on its screen. Watching sends no input and keeps no computer awake.
 _Avoid_: Stream, Live View link
 
 **Memory**
@@ -114,16 +114,16 @@ _Avoid_: Document, attachment
 
 **Unverified**
 
-Said of a fact or memory file that came from a site, an email or another bot rather than the owner's own message. It keeps that source, and a bot never treats it as the owner's word: an unverified fact is not used until the owner confirms it.
+A fact or memory file from a website, a command, an email, or another bot. The bot keeps the source and uses an unverified fact only once the owner confirms it.
 _Avoid_: Unconfirmed, external
 
 **Shared profile**
 
 The preferences and facts the owner explicitly shares for use by the whole team. Ditto maintains the profile on the owner’s behalf.
 
-**Take-over**
+**App connection**
 
-A transfer of screen control to the workspace owner that lasts until the owner explicitly hands it back. During take-over, the owner can complete a step such as signing in without bots observing or operating that screen.
+Permission the owner gives Ditto to use an external service on their behalf. The owner chooses which bots can use which actions. An app connection is separate from a Ditto sign-in method and from a model connection.
 
 **Deliverable**
 
@@ -131,7 +131,7 @@ A file a bot publishes as the output of a task. The owner can open it after the 
 
 **Desk**
 
-The workspace owner’s inbox for requests that need a decision or take-over.
+The workspace owner’s inbox for requests that need a decision.
 
 **Approved sites**
 
@@ -140,10 +140,30 @@ _Avoid_: Allowlist, whitelist, host list
 
 **Site set**
 
-A named group of approved sites the owner can allow together, such as everything Google Workspace needs to sign in and work.
+A group of approved sites the owner can allow together, such as the public sites listed under Developer docs.
 _Avoid_: Preset, bundle
 
 **Site request**
 
 A bot asking the owner, in the conversation, to approve a site the shared computer was blocked from reaching.
 _Avoid_: Permission prompt, popup
+
+**Approval request**
+
+A bot asking the owner to approve one exact action, such as running a shell command or sending a message. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
+_Avoid_: Permission, consent
+
+**Action rule**
+
+A standing rule of the owner's that decides a kind of action before anyone reviews it: never allow it, ask first, or allow it. Never allow wins over Ask first, which wins over Allow. Answering an approval request with Always allow saves one.
+_Avoid_: Policy, permission
+
+**Action review**
+
+The check a shell command gets when no action rule or earlier answer decides it. A reviewer asks the owner when the command looks destructive, irreversible, unrelated to the request, or likely to send data away. Missing or unreadable reviews also ask the owner.
+_Avoid_: Classifier, auto mode
+
+**Files backup**
+
+A private R2 archive of the bot folders under `/work`. The shell user’s home and browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop. Recovery after a crash uses the last successful backup.
+_Avoid_: Snapshot, checkpoint (for the archive itself)

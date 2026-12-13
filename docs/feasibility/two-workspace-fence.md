@@ -14,7 +14,7 @@ Write `.env.fence-check` at the repository root. It is gitignored like `.env`.
 | ------------------------------------------ | ------------------------------------------------------------------------------------ |
 | `BETTER_AUTH_URL`                          | `https://ditto-app-fence-check.<workers subdomain>.workers.dev`                      |
 | `BETTER_AUTH_SECRET`                       | `openssl rand -base64 32`                                                            |
-| `COOKIE_ENCRYPTION_KEY`                    | `openssl rand -base64 32`                                                            |
+| `CREDENTIALS_ENCRYPTION_KEY`               | `openssl rand -base64 32`                                                            |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | A GitHub OAuth app with callback `<BETTER_AUTH_URL>/api/auth/callback/github`        |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | A Google OAuth client with redirect URI `<BETTER_AUTH_URL>/api/auth/callback/google` |
 | `RESEND_API_KEY`, `RESEND_FROM`            | Only needed if an account signs in with an email code                                |
@@ -53,7 +53,7 @@ The commands below call each account's workspace as `$APP/api/workspaces/$A` and
 curl -s -H "cookie: $A_COOKIE" "$APP/api/workspaces/$A/bindings"
 ```
 
-Every entry must read `resolved`: `DB`, `WORKSPACE`, `BOT`, `CREDENTIALS`, `FILES` and `COOKIE_ENCRYPTION_KEY`. The answer never contains the key itself.
+Every entry must read `resolved` for `DB`, `WORKSPACE`, `BOT`, `CREDENTIALS` and `FILES`.
 
 ## 5. Give each workspace different approved sites
 
@@ -71,7 +71,7 @@ curl -s -X POST -H "cookie: $A_COOKIE" "$APP/api/workspaces/$A/computer/start"
 curl -s -X POST -H "cookie: $B_COOKIE" "$APP/api/workspaces/$B/computer/start"
 ```
 
-Each answer must show `"isolation": {"policy": true, "fence": true, ...}` and `"privateSessions": {"available": true}`. If either reports `fence-absent`, record that, skip to step 10, and see [If the fence is absent](#if-the-fence-is-absent).
+Require `"policy": true`, `"fence": true`, and `"bypass": true` in `isolation` and `"verified": true` in `network`. If either report shows `fence-absent`, record that result and skip to step 10. See [If the fence is absent](#if-the-fence-is-absent).
 
 ## 7. Cross-check the sites
 
@@ -99,7 +99,7 @@ computer() { curl -s -H "cookie: $A_COOKIE" "$APP/api/workspaces/$A/computer"; e
 
 Read the filter's `decision` below, not `status`, which is the site's own answer: example.org and example.net can answer `reach` with a 403 from Cloudflare.
 
-1. Add a site. The status must show the same `deadline`, `policy.hosts` with `example.org`, and `isolation` with `policy: true`, `fence: true` and a `checkedAt` later than the start's. `privateSessions` must be `{"available": true}`.
+1. Add a site. The status must show the same `deadline`, `policy.hosts` with `example.org`, and `isolation` with `policy: true`, `fence: true` and a `checkedAt` later than the start's. `network` must be `{"verified": true}`.
 
    ```sh
    sites hosts '{"hosts":["example.com","example.org"]}'
@@ -115,7 +115,7 @@ Read the filter's `decision` below, not `status`, which is the site's own answer
    reach "$A_COOKIE" "$A" example.org   # decision deny
    ```
 
-3. Allow every site. The status must show `policy.everySite: true`, and `privateSessions` with `"available": true` and `"reason": "every-site"`.
+3. Allow every site. The status must show `policy.everySite: true` and `network.verified: true`. This choice affects network destinations only.
 
    ```sh
    sites every-site '{"everySite":true}'
@@ -123,7 +123,7 @@ Read the filter's `decision` below, not `status`, which is the site's own answer
    reach "$A_COOKIE" "$A" example.net   # decision allow
    ```
 
-4. Go back to the list. The status must show `policy.everySite: false` and `privateSessions` `{"available": true}` with no reason, and only with `fence: true` and a `checkedAt` later than step 3's.
+4. Go back to the list. The status must show `policy.everySite: false` and `network` `{"verified": true}` with no reason, and only with `fence: true` and a `checkedAt` later than step 3's.
 
    ```sh
    sites every-site '{"everySite":false}'

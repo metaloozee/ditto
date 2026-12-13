@@ -1,4 +1,12 @@
+---
+status: superseded
+---
+
 # Require explicit hand-back after take-over
+
+[ADR-0016](0016-keep-accounts-outside-the-shared-computer.md) replaces owner input with a read-only live view.
+
+## Original decision
 
 The owner may be midway through entering credentials when a controlling tab disconnects. Expire that tab’s input rights, keep the task waiting across restarts, and let the signed-in owner reclaim control from another device. Only an explicit hand-back restores bot control.
 
