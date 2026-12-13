@@ -55,6 +55,8 @@ export function sourceOf(row: SourceColumns): FactSource {
 	const turn = row.source_turn ? { turnId: row.source_turn } : {};
 	const at = row.source_at;
 	switch (row.source_kind) {
+		case "computer":
+			return { kind: "computer", ...turn, at };
 		case "site":
 			return { kind: "site", host: row.source_ref, ...turn, at };
 		case "email":

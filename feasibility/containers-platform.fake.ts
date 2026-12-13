@@ -1,7 +1,6 @@
 // Cloudflare's Durable Object and container runtime, and the instance behind it, faked at the
 // platform boundary for the Containers trial Worker tests (#32, #37). The instance answers the
-// control port, the DevTools gate, a browser-level DevTools socket that keeps a cookie jar, as
-// Chrome's would, and the noVNC view's socket. Time-driven tests fake the timers and call
+// control port and the browser's DevTools socket. Time-driven tests fake the timers and call
 // `elapse`, which also applies Cloudflare's idle stop.
 import { DatabaseSync } from "node:sqlite";
 
@@ -17,15 +16,6 @@ const PLATFORM_IDLE_STOP_MS = 30_000;
 const STEP_MS = 5_000;
 
 export type Forwarded = { port: number; url: string; method: string; headers: Headers };
-export type Cookie = {
-	name: string;
-	value: string;
-	domain: string;
-	path?: string;
-	expires?: number;
-	session?: boolean;
-};
-
 type SocketEvent = { data?: unknown; code?: number; reason?: string };
 type Listener = (event: SocketEvent) => void;
 
@@ -136,10 +126,6 @@ export function platform() {
 	let exited: () => void = () => {};
 	let exit = Promise.resolve();
 	let destroyed = 0;
-	let gateLocked = false;
-	let gateFails = false;
-	/** The current instance's cookies. A new instance starts with an empty jar. */
-	let jar: Cookie[] = [];
 	/** Requests and alarms the Durable Objects are running. */
 	let inProgress = 0;
 	let idleMs = 0;
@@ -153,30 +139,15 @@ export function platform() {
 		exited();
 	};
 
-	/** Chrome's browser target: answers each CDP command, keeping the cookie jar. */
+	/** Chrome's responses to the method calls in the lifecycle tests. */
 	const chrome = (): FakeSocket => {
 		const [toWorker, browser] = socketPair();
 		instanceSockets.add(browser);
 		browser.addEventListener("message", ({ data }) => {
-			const { id, method, params } = JSON.parse(String(data)) as {
-				id: number;
-				method: string;
-				params?: { cookies?: Cookie[] };
-			};
+			const { id, method } = JSON.parse(String(data)) as { id: number; method: string };
 			events.push(method);
-			let result: unknown = {};
-			if (method === "Storage.getCookies") result = { cookies: structuredClone(jar) };
-			else if (method === "Storage.setCookies") jar.push(...(params?.cookies ?? []));
-			browser.send(JSON.stringify({ id, result }));
+			browser.send(JSON.stringify({ id, result: {} }));
 		});
-		return toWorker;
-	};
-
-	/** websockify behind the noVNC view: echoes the screen protocol back. */
-	const view = (): FakeSocket => {
-		const [toWorker, screen] = socketPair();
-		instanceSockets.add(screen);
-		screen.addEventListener("message", ({ data }) => screen.send(data));
 		return toWorker;
 	};
 
@@ -186,15 +157,7 @@ export function platform() {
 	const answer = (port: number, request: Request): Response => {
 		const { pathname } = new URL(request.url);
 		const isUpgrade = request.headers.get("upgrade") === "websocket";
-		if (port === 8082) {
-			if (gateFails) return new Response("gate down", { status: 500 });
-			if (pathname === "/lock") gateLocked = true;
-			if (pathname === "/unlock") gateLocked = false;
-			events.push(`gate ${pathname.slice(1)}`);
-			return Response.json({ locked: gateLocked });
-		}
 		if (port === 9223) {
-			if (gateLocked) throw new Error("connection refused");
 			if (pathname === "/json/version") {
 				return Response.json({
 					webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/browser/fake-browser",
@@ -205,7 +168,6 @@ export function platform() {
 				return upgrade(chrome());
 			}
 		}
-		if (port === 6080 && isUpgrade) return upgrade(view());
 		return new Response(`port ${port}`);
 	};
 
@@ -218,7 +180,6 @@ export function platform() {
 			started.push(options);
 			running = true;
 			idleMs = 0;
-			jar = [];
 			exit = new Promise((resolve) => (exited = resolve));
 			events.push("start");
 		},
@@ -340,11 +301,6 @@ export function platform() {
 		TRIAL_RUN_KEY: RUN_KEY,
 		INSTANCE_TYPE: "standard-1",
 		MAX_MINUTES: "60",
-		COOKIE_KEY: "cookie-key-SIMULATED-0123456789abcdef",
-		OWNER_SESSION_KEY: "owner-session-key-SIMULATED-0123456789",
-		GITHUB_CLIENT_ID: "client-id-SIMULATED",
-		GITHUB_CLIENT_SECRET: "client-secret-SIMULATED",
-		OWNER_GITHUB_ID: "4242",
 		WORKSPACE: {
 			getByName(name: string) {
 				return {
@@ -373,19 +329,6 @@ export function platform() {
 		},
 		get running() {
 			return running;
-		},
-		get jar() {
-			return jar;
-		},
-		get gateLocked() {
-			return gateLocked;
-		},
-		failGate() {
-			gateFails = true;
-		},
-		/** The owner signs in to sites during take-over: their cookies land in the jar. */
-		signIn(...cookies: Cookie[]) {
-			jar.push(...cookies);
 		},
 		/** The platform stops the instance, as an idle stop does. */
 		stopInstance() {

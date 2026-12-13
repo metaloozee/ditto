@@ -25,6 +25,7 @@ export type MemorySource =
 	 * Not the owner's word, so unverified until the owner confirms it: read on a site while
 	 * working, in an email, or from another bot.
 	 */
+	| { kind: "computer"; when: string }
 	| { kind: "site"; host: string; when: string }
 	| { kind: "email"; from: string; when: string }
 	| { kind: "bot"; bot: string; when: string };
@@ -35,6 +36,8 @@ export type UntrustedSource = Exclude<MemorySource, { kind: "message" }>;
 /** Where `source` came from, mid-sentence: "read on posthog.com/pricing", "from Researcher". */
 export function cameFrom(source: UntrustedSource): string {
 	switch (source.kind) {
+		case "computer":
+			return "from the shared computer";
 		case "site":
 			return `read on ${source.host}`;
 		case "email":

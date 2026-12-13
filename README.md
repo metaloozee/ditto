@@ -2,7 +2,9 @@
 
 Ditto starts with the single-page TanStack Start template. The pnpm workspace contains the React and Tailwind app in `apps/web` and the Alchemy stack at the repository root.
 
-See the [workspace architecture and checked statechart](docs/architecture.md) for the design of delegated work, screen control, and recovery.
+See the [workspace architecture and checked statechart](docs/architecture.md) for the design of delegated work, the on-demand shared computer, and recovery.
+
+The shared computer runs untrusted code. Keep credentials on your own device. Its screen is view-only. Only the included model currently gets computer tools. [App connections](https://github.com/metaloozee/ditto/issues/97) are planned.
 
 ## Getting started
 
@@ -22,6 +24,7 @@ Fill in `.env` before running `dev`. The Worker reads these settings at startup 
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
 | `BETTER_AUTH_URL`                          | The stage's public origin, such as `http://localhost:1337`. Its port is also the local dev port, so OAuth callbacks match. |
 | `BETTER_AUTH_SECRET`                       | A random secret that signs sessions and hashes email codes. Generate one with `openssl rand -base64 32`.                   |
+| `CREDENTIALS_ENCRYPTION_KEY`               | A separate random secret for model connections. Keep it stable for the stage.                                              |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | A GitHub OAuth app whose callback URL is `<BETTER_AUTH_URL>/api/auth/callback/github`.                                     |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | A Google OAuth client whose redirect URI is `<BETTER_AUTH_URL>/api/auth/callback/google`.                                  |
 | `RESEND_API_KEY`, `RESEND_FROM`            | A Resend API key, and a sender on a domain verified in Resend, such as `Ditto <sign-in@example.com>`.                      |

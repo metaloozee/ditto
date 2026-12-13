@@ -1,7 +1,7 @@
 // The Workspace object's RPC surface, kept free of Worker imports so the browser-side
 // program can type its binding without loading the class.
 
-import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, MovedFact, TurnPublication } from "./bot-rpc.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
 export interface ChiefOfStaff {
@@ -29,10 +29,8 @@ export interface ComputerPolicy {
 	everySite: boolean;
 }
 
-/** Why private sessions (restored logins, a signed-in computer) are unavailable. */
-export type PrivateSessionsRefusal =
-	/** No instance runs. */
-	| "stopped"
+/** Why the computer's current network policy could not be verified. */
+export type IsolationFailure =
 	/** The instance runs, but no isolation check is recorded for this start yet. */
 	| "unchecked"
 	/** The instance did not report its isolation. */
@@ -43,29 +41,16 @@ export type PrivateSessionsRefusal =
 	| "policy-mismatch"
 	/** Something besides the filter has a route out. */
 	| "fence-absent"
+	/** The instance didn't show that its browser and shell users have no route out but the filter. */
+	| "evidence-missing"
+	/** The browser or shell user reached out without the filter. */
+	| "route-around-filter"
 	/** The approved sites changed, and the instance has not confirmed them yet. */
 	| "list-changed";
 
-export interface PrivateSessionsRefused {
-	available: false;
-	reason: PrivateSessionsRefusal;
-	detail: string;
-}
-
-/**
- * Available while every site is allowed: the fence holds, but ADR-0004's restriction doesn't, so
- * any page the computer opens can act on the owner's signed-in accounts (ADR-0014).
- */
-export interface PrivateSessionsWithEverySite {
-	available: true;
-	reason: "every-site";
-	detail: string;
-}
-
-export type PrivateSessions =
-	| { available: true }
-	| PrivateSessionsWithEverySite
-	| PrivateSessionsRefused;
+export type NetworkStatus =
+	| { verified: true }
+	| { verified: false; reason: IsolationFailure; detail: string };
 
 /** The instance's answer at `/isolation` or to a new policy, or null when none came. */
 export type IsolationReport = { status: number; body: string } | null;
@@ -80,12 +65,21 @@ export interface IsolationCheck {
 	policy: boolean;
 	/** The instance reported that only the filter has a route out. */
 	fence: boolean;
-	/** Why `policy` or `fence` is false; null when both were verified. */
-	problem: { reason: PrivateSessionsRefusal; detail: string } | null;
+	/**
+	 * The instance's probes, run as its browser user and as the user bots' shell commands run as,
+	 * found neither could resolve a name or connect out without the filter.
+	 */
+	bypass: boolean;
+	/** Why `policy`, `fence` or `bypass` is false; null when all three were verified. */
+	problem: { reason: IsolationFailure; detail: string } | null;
 }
 
 export type ComputerStatus =
-	| { computer: "stopped"; privateSessions: PrivateSessions }
+	| {
+			computer: "stopped";
+			starting?: true;
+			files: FilesBackup | null;
+	  }
 	| {
 			computer: "running";
 			/** The policy last sent to the instance, at its start or with a later change. */
@@ -94,8 +88,25 @@ export type ComputerStatus =
 			deadline: string | null;
 			/** Null until the start's check is recorded. */
 			isolation: IsolationCheck | null;
-			privateSessions: PrivateSessions;
+			network: NetworkStatus;
+			files: FilesBackup | null;
+			/**
+			 * Whether this instance got the backup back. Once `failed`, after a second try, it never
+			 * backs up, so its changes are lost when it stops. Null until the start restores them.
+			 */
+			filesRestore: FilesRestore | null;
 	  };
+
+/**
+ * The last backup of the computer's working files in R2 (#90), which the next start restores:
+ * what a lost computer can lose is everything changed since `savedAt`.
+ */
+export interface FilesBackup {
+	savedAt: string;
+	bytes: number;
+}
+
+export type FilesRestore = "restored" | "failed";
 
 /**
  * What a refused request was, as the filter classified it: a page load, or anything else, such
@@ -103,8 +114,11 @@ export type ComputerStatus =
  */
 export type BlockedKind = "navigation" | "subresource";
 
-/** Where a refusal came from: a bot's own page load, or Chrome on that display of the computer. */
-export type BlockedSource = "load" | number;
+/**
+ * Where a refusal came from: a bot's own page load, a bot's shell command, or Chrome on that
+ * display of the computer.
+ */
+export type BlockedSource = "load" | "shell" | number;
 
 /**
  * How the owner answered a site request (ADR-0014): the blocked site, a site set by ID (with the
@@ -178,6 +192,174 @@ export type OpenedPage =
 			error?: string;
 	  };
 
+/**
+ * One of the bounded actions a bot may take on its screen (#85, ADR-0013): open an https page,
+ * click a point of the 1280×800 screen, type text, press an allowed key, scroll, or read the
+ * page's accessibility tree.
+ */
+export type ScreenAction =
+	| { kind: "navigate"; url: string }
+	| { kind: "click"; x: number; y: number }
+	| { kind: "type"; text: string }
+	| { kind: "key"; key: ScreenKey }
+	| { kind: "scroll"; direction: "up" | "down"; amount: number }
+	| { kind: "read" };
+
+/** The keys a bot may press: editing and moving, never a window manager's. */
+export const SCREEN_KEYS = [
+	"Return",
+	"Tab",
+	"Escape",
+	"BackSpace",
+	"Delete",
+	"space",
+	"Up",
+	"Down",
+	"Left",
+	"Right",
+	"Page_Up",
+	"Page_Down",
+	"Home",
+	"End",
+	"shift+Tab",
+	"ctrl+a",
+	"ctrl+c",
+	"ctrl+v",
+	"ctrl+x",
+	"ctrl+z",
+] as const;
+export type ScreenKey = (typeof SCREEN_KEYS)[number];
+
+/** The screen's size in pixels, which a click's point must fall within. */
+export const SCREEN_SIZE = { width: 1280, height: 800 };
+
+/** The most characters one `type` sends, and the most steps one `scroll` takes. */
+export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
+
+/** How a bot's action on its screen went: the page it shows after, or why it didn't run. */
+export type ActedOnScreen =
+	| {
+			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first";
+			detail?: string;
+	  }
+	| {
+			url: string;
+			title: string;
+			/** For `read`: the page's accessible names, one per line. */
+			text?: string;
+			/** For `navigate`: whether the computer's filter let the page's host through. */
+			decision?: "allow" | "deny" | null;
+			error?: string;
+	  };
+
+/** The exact command that the owner's rules and action review decide (ADR-0015). */
+export interface GatedAction {
+	kind: "shell";
+	command: string;
+}
+
+/**
+ * The owner's approval of one execution of `action` in member `bot`'s turn `task`. `digest`
+ * names that exact action, so a changed one is another request. `expired` once `expiresAt`
+ * passed while it was approved and unused; a request waiting for the owner never expires.
+ */
+export interface ActionApproval {
+	id: string;
+	bot: string;
+	task: string;
+	action: GatedAction;
+	digest: string;
+	status: "pending" | "approved" | "declined" | "used" | "expired";
+	askedAt: string;
+	/** Once approved: when the approval lapses unused. A request waiting for an answer has none. */
+	expiresAt?: string;
+	answeredAt?: string;
+	/** Approved with Always allow, which also kept a rule allowing the action. */
+	always?: boolean;
+	usedAt?: string;
+}
+
+/**
+ * One of the owner's standing rules for gated actions (ADR-0015). `pattern` matches a whole shell
+ * command, where `*` stands for any text and `\*` for a star.
+ * Never allow wins over Ask first, which wins over Allow.
+ */
+export interface ActionRule {
+	id: string;
+	effect: "ask" | "allow" | "deny";
+	kind: GatedAction["kind"];
+	pattern: string;
+	createdAt: string;
+}
+
+/** What the reviewer made of an action: let it run, or ask the owner. */
+export type Verdict = "allow" | "ask";
+
+/** A shell command's run on the computer, as the bot that started it reads it. */
+export interface ShellJob {
+	job: string;
+	state: "running" | "exited" | "killed" | "timed-out";
+	exit: number | null;
+	output: string;
+	/** Whether `output` holds only the start and end of a long output. */
+	truncated: boolean;
+	/**
+	 * The hosts shell traffic reached through the filter while the job ran: any bot's, since they
+	 * share one shell user, so never fewer than its own. Null when the filter couldn't say.
+	 */
+	reached?: string[] | null;
+	/** The hosts the filter refused while the job ran: its own requests, or a page in a tab. */
+	blocked?: string[];
+}
+
+/** How a gated action went: the computer's answer once it ran, or why it didn't. */
+export type GatedOutcome =
+	| {
+			ran: { status: 201; answer: ShellJob };
+			/** What let it run: the owner's approval, which it spent; a rule; or the reviewer. */
+			by: "approval" | "rule" | "review";
+			approval?: ActionApproval;
+			rule?: ActionRule;
+	  }
+	/** The owner's Never allow rule. */
+	| { refused: "denied"; rule: ActionRule }
+	/** Nothing the owner set decides it, so the reviewer must, before it is sent again. */
+	| { refused: "needs-review" }
+	| {
+			/**
+			 * `needs-approval` raised a request the owner must answer; `awaiting-approval` waits on
+			 * one already raised. `declined` and `expired` block the action for this task.
+			 */
+			refused: "needs-approval" | "awaiting-approval" | "declined" | "expired";
+			approval: ActionApproval;
+	  }
+	| {
+			refused: "not-an-action" | "not-a-member" | "stopped";
+			detail?: string;
+	  }
+	| { refused: "computer-refused"; status: number; approval?: ActionApproval; detail?: string };
+
+/** A file a bot published from the shared computer (#91), as its turn keeps it, and when. */
+export type Published = TurnPublication & { publishedAt: string };
+
+/**
+ * How a bot's publication of a file from the shared computer went (#91). Only an upload R2
+ * confirmed answers `published`, with the owner's link, which works while the computer is stopped.
+ */
+export type PublishOutcome =
+	| { published: Published }
+	| {
+			/** `upload-failed` leaves no link: the bot may publish the file again. */
+			refused:
+				| "not-a-member"
+				| "stopped"
+				| "not-a-file"
+				| "too-large"
+				| "computer-refused"
+				| "upload-failed";
+			detail?: string;
+	  };
+
 export interface Member {
 	id: string;
 	name: string;
@@ -192,16 +374,38 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
 	members(): Promise<Member[]>;
 	reconcileBotList(): Promise<void>;
-	/**
-	 * Loads `url`'s site on the running shared computer for member `bot`'s turn `task`, and
-	 * records each host the filter refused meanwhile against that task. Never starts the computer.
-	 */
+	/** Starts the computer on demand and records the hosts refused during this turn's page load. */
 	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
+	/** Starts the computer on demand. A fresh screen needs a read or navigation before input. */
+	act(bot: string, action: unknown): Promise<ActedOnScreen>;
+	/**
+	 * Takes gated `action` for member `bot`'s turn `task` as ADR-0015 orders: the owner's rules,
+	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what
+	 * none of these lets run asks the owner once. No verdict asks too; `unreviewed` refuses with
+	 * `needs-review` instead. Only a permitted command starts the computer.
+	 */
+	gated(
+		bot: string,
+		task: string,
+		action: unknown,
+		verdict?: Verdict | "unreviewed",
+	): Promise<GatedOutcome>;
+	/**
+	 * Shell command `job` as member `bot` reads it, once it ends or `wait` seconds pass; null when
+	 * `bot` didn't start it or the computer no longer keeps it.
+	 */
+	job(bot: string, job: string, wait?: number): Promise<ShellJob | null>;
+	/**
+	 * Publishes a file in the bot's folder to R2 (#91), restoring its files on demand.
+	 */
+	publish(bot: string, task: string, path: unknown): Promise<PublishOutcome>;
 	/**
 	 * The site requests member `bot`'s turns raised: every page load the filter refused in a
 	 * task, whatever its answer.
 	 */
 	siteRequests(bot: string): Promise<BlockedSite[]>;
+	/** The approval requests member `bot`'s actions raised, whatever their answer. */
+	approvalsOf(bot: string): ActionApproval[];
 	/** The shared profile every bot follows, oldest first, forgotten facts the owner can still undo too. */
 	sharedProfile(): Fact[];
 	/** What every bot follows now: the newest wording of each shared fact in use. */

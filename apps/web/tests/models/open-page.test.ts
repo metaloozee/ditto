@@ -259,14 +259,21 @@ describe("a bot opening a page on the shared computer", () => {
 		}
 	});
 
-	it("tells the model the computer is stopped, and records nothing", async () => {
-		const signedIn = await owner();
-		const { context, workspaceId, botId, accountId } = signedIn;
+	it("starts a stopped computer only for a valid page and uses the workspace's filter", async () => {
+		const { context, workspaceId, botId } = await owner();
 		await useIncluded(context);
-
-		await openPages(context, workspaceId, botId, ["https://example.org/"]);
-
-		expect(await blockedSites(context, workspaceId)).toEqual([]);
-		expect((await toolResults(accountId)).join("")).toMatch(/stopped/i);
+		await computer(context, workspaceId, [{ host: "example.org", kind: "navigation" }]);
+		const state = async () => (await context.request.get(at(workspaceId, "/computer"))).json();
+		try {
+			await openPages(context, workspaceId, botId, ["file:///etc/hosts"]);
+			await expect(state()).resolves.toMatchObject({ computer: "stopped" });
+			await openPages(context, workspaceId, botId, ["https://example.org/"], { pauses: true });
+			await expect(state()).resolves.toMatchObject({ computer: "running" });
+			expect(await blockedSites(context, workspaceId)).toMatchObject([
+				{ host: "example.org", status: "pending" },
+			]);
+		} finally {
+			await stop(context, workspaceId);
+		}
 	});
 });

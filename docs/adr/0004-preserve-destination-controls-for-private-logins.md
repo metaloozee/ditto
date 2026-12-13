@@ -1,4 +1,12 @@
+---
+status: superseded
+---
+
 # Keep destination controls on computers with private logins
+
+[ADR-0016](0016-keep-accounts-outside-the-shared-computer.md) retires private logins. [ADR-0014](0014-ask-the-owner-before-the-shared-computer-reaches-a-site.md) retains destination controls for working files.
+
+## Original decision
 
 Bots with shell access share the computer’s signed-in sessions, so a computer holding private logins may contact only destinations approved for that workspace. If a workflow requires unrestricted internet access on the current provider, mark it unsupported there and evaluate another provider that can enforce the same restriction.
 

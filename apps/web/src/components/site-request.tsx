@@ -563,8 +563,8 @@ function AllChoice({ onDecide, ...frame }: ChoiceProps) {
 			}
 		>
 			<p className="text-pretty text-muted-foreground">
-				Ditto’s computer could open any site. Your saved logins stay on, so any page it opens can
-				act as you on those accounts. You can go back to a list at any time.
+				All bots could reach any site and send files from the shared computer there. This doesn’t
+				connect any of your accounts.
 			</p>
 		</ChoiceStepFrame>
 	);
@@ -615,7 +615,7 @@ function SettledStep({
 					: host;
 	const detail = declined
 		? "Not now · the site stays blocked"
-		: `${all ? "Saved logins work everywhere" : countSites(hosts.length)} · Ditto is carrying on`;
+		: `${all ? "All sites allowed" : countSites(hosts.length)} · Ditto is carrying on`;
 	return (
 		<Step
 			head={

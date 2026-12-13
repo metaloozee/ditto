@@ -6,12 +6,14 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
 
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const WORKER_URL = "http://localhost:1349";
 const RUN_KEY = "containers-run-key-SIMULATED-0123456789abcdefghij";
+const run = promisify(execFile);
 
 let stage: ChildProcess;
 let exited: Promise<number | null>;
@@ -38,11 +40,6 @@ beforeAll(async () => {
 				HOME: process.env.HOME,
 				CI: "true",
 				TRIAL_RUN_KEY: RUN_KEY,
-				COOKIE_KEY: "containers-cookie-key-SIMULATED-0123456789",
-				OWNER_SESSION_KEY: "containers-session-key-SIMULATED-0123456789",
-				GITHUB_CLIENT_ID: "client-id-SIMULATED",
-				GITHUB_CLIENT_SECRET: "client-secret-SIMULATED",
-				OWNER_GITHUB_ID: "0",
 			},
 		},
 	);
@@ -108,4 +105,72 @@ it("runs every check through the gate and prints one redacted entry each", async
 	expect(stdout).toMatch(/\*\*Startup time:\*\* \d+ ms/);
 	expect(stdout).toMatch(/\*\*Observed memory:\*\* [\d.]+ MiB/);
 	expect(stdout).not.toContain(RUN_KEY);
+}, 600_000);
+
+/** The run-key gated trial route for the check workspace's `rest`. */
+function trial(rest: string, init: RequestInit = {}) {
+	const headers = new Headers(init.headers);
+	headers.set("x-trial-key", RUN_KEY);
+	return fetch(`${WORKER_URL}/w/ws-cloud-trial/${rest}`, { ...init, headers });
+}
+
+/** The image tests use the same workspace ID. Only the local trial Worker owns this instance. */
+async function checkContainer() {
+	const { stdout } = await run("docker", [
+		"ps",
+		"-q",
+		"--filter",
+		"name=workerd-ditto-containers-trial-test-workspaces-Workspace-[0-9a-f]+$",
+	]);
+	const ids = stdout.trim().split("\n").filter(Boolean);
+	if (ids.length !== 1 || !ids[0])
+		throw new Error(`Expected one trial Worker container, found ${ids.length}`);
+	return ids[0];
+}
+
+/** Runs `script` in `container` as the user bots' shell commands run as. */
+async function asShell(container: string, script: string) {
+	const { stdout } = await run("docker", ["exec", "-u", "shell", container, "sh", "-c", script]);
+	return stdout;
+}
+
+it("packs the working files so a fresh disk gets them back byte for byte, and sends nothing unchanged", async () => {
+	const started = await trial("start", { method: "POST" });
+	expect(started.status, await started.text()).toBe(200);
+	const first = await checkContainer();
+	const files = "/work/bot-files/blob /work/bot-files/notes.txt";
+	await asShell(
+		first,
+		"mkdir -p /work/bot-files && head -c 300000 /dev/urandom >/work/bot-files/blob" +
+			" && printf 'draft 6620\\n' >/work/bot-files/notes.txt && echo shell-home-marker >/home/shell/.git-credentials",
+	);
+	const written = await asShell(first, `sha256sum ${files}`);
+
+	const packed = await trial("home");
+	expect(packed.status).toBe(200);
+	expect(packed.headers.get("content-type")).toBe("application/gzip");
+	const fingerprint = packed.headers.get("x-fingerprint") ?? "";
+	expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+	const archive = Buffer.from(await packed.arrayBuffer());
+	expect(archive.length).toBeGreaterThan(300_000);
+	expect(gunzipSync(archive).includes("shell-home-marker")).toBe(false);
+	const unchanged = await trial(`home?since=${fingerprint}`);
+	expect(unchanged.status).toBe(304);
+	expect((await unchanged.arrayBuffer()).byteLength).toBe(0);
+
+	// A new instance has the image's disk: none of them.
+	expect((await trial("stop", { method: "POST" })).status).toBe(200);
+	expect((await trial("start", { method: "POST" })).status).toBe(200);
+	const second = await checkContainer();
+	expect(second).not.toBe(first);
+	await expect(asShell(second, "ls /work")).resolves.toBe("");
+
+	const restored = await trial("home", {
+		method: "PUT",
+		headers: { "content-type": "application/gzip" },
+		body: archive,
+	});
+	expect(restored.status, await restored.text()).toBe(200);
+	await expect(asShell(second, `sha256sum ${files}`)).resolves.toBe(written);
+	await asShell(second, "test ! -e /home/shell/.git-credentials");
 }, 600_000);

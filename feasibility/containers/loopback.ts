@@ -7,7 +7,7 @@ import http from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 
-export type Route = "view" | "devtools" | "control";
+export type Route = "devtools" | "control";
 
 export async function serveLoopback(options: {
 	workerUrl: string;

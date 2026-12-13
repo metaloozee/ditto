@@ -4,6 +4,7 @@ import type { BrowserContext } from "playwright";
 import { expect } from "vite-plus/test";
 
 import type { BlockedSite } from "../../src/workspace-rpc.ts";
+import { fenced } from "../workspace/fence.ts";
 
 /** A refusal the filter makes: from a bot's page load unless `screen` names Chrome's display. */
 export type Block = { host: string; kind: "navigation" | "subresource"; screen?: number | "load" };
@@ -15,10 +16,7 @@ export const at = (workspaceId: string, path: string) => `/api/workspaces/${work
  * or gives a running one these blocks instead.
  */
 export async function computer(context: BrowserContext, workspaceId: string, blocks: Block[]) {
-	const isolation = {
-		status: 200,
-		body: JSON.stringify({ workspace: workspaceId, isolation: "filter-user-only", hosts: [] }),
-	};
+	const isolation = fenced(workspaceId);
 	const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
 		data: { isolation, blocks },
 	});

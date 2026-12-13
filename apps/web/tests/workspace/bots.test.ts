@@ -1,7 +1,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
 
 interface Bot {
 	id: string;
@@ -131,6 +131,7 @@ describe("the workspace bot list", () => {
 
 	it("is readable and repairable only by the workspace's owner", async () => {
 		const owner = await signedIn();
+		keepSignedIn(owner);
 		const other = await signedIn();
 		const { workspaceId } = await openWorkspace(owner);
 		const { context: signedOut } = await newVisitor();
