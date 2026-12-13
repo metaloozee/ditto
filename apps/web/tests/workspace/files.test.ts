@@ -239,6 +239,21 @@ describe("a workspace's private files", () => {
 		}
 	}, 300_000);
 
+	it("rejects an invalid publication path without starting the computer", async () => {
+		const { context, workspaceId, botId, accountId } = await botOwner();
+		await useIncluded(context);
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "publish_file", arguments: { path: "../other-bot/report.txt" } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["No file."] });
+		await post(context, workspaceId, botId, "Publish the requested output.");
+		const state = await context.request.get(`/api/workspaces/${workspaceId}/computer`);
+		expect(await state.json()).toMatchObject({ computer: "stopped" });
+		expect(await lastToldModel(accountId)).toContain(
+			"There is no file you can read at ../other-bot/report.txt.",
+		);
+	});
+
 	it("publishes nothing from outside the bot's own folder, by traversal, absolute path or symlink", async () => {
 		const { context, workspaceId, botId, accountId } = await botOwner();
 		await useIncluded(context);

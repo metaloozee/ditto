@@ -344,6 +344,48 @@ describe("a site request in the conversation", () => {
 		}
 	});
 
+	it("does not resume a shell approval when an earlier site answer changes", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const command = "git status";
+		const run = () =>
+			replyToNextWorkersAiTurn({ calls: [{ name: "shell", arguments: { command } }] });
+		try {
+			const turn = await blocked(signedIn, TASK);
+			await run();
+			await replyToNextWorkersAiTurn({ deltas: ['{"verdict":"ask"}'] });
+			expect((await answer(signedIn, turn, HOST, { kind: "site" })).status).toBe(200);
+			const waiting = async () => (await storedTurns(signedIn)).find((each) => each.id === turn.id);
+			await poll(async () => (await waiting())?.waitsForApproval).toEqual(expect.any(String));
+			await settledTurn(signedIn);
+			const approvals = await context.request.get(at(workspaceId, "/approvals"));
+			const [request] = (
+				(await approvals.json()) as { approvals: { id: string; digest: string }[] }
+			).approvals;
+			if (!request) throw new Error("No shell approval");
+			const calls = (await workersAiRequests(accountId)).length;
+			expect((await undo(signedIn, turn, HOST)).status).toBe(200);
+			expect((await answer(signedIn, turn, HOST, { kind: "not-now" })).status).toBe(200);
+			await poll(() => carryOnsWaiting(signedIn)).toBe(0);
+			await expect(waiting()).resolves.toMatchObject({
+				status: "paused",
+				waitsForApproval: request.id,
+			});
+			expect(await workersAiRequests(accountId)).toHaveLength(calls);
+			await run();
+			await replyToNextWorkersAiTurn({ deltas: ["Checked."] });
+			const decision = await context.request.post(at(workspaceId, `/approvals/${request.id}`), {
+				data: { decision: "approve", digest: request.digest },
+			});
+			expect(decision.status()).toBe(200);
+			await settledTurn(signedIn, TASK, "completed");
+			const ran = await context.request.get(at(workspaceId, "/__test/computer/control/shells"));
+			await expect(ran.json()).resolves.toEqual([command]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("undoes an answer's own change to the approved sites, keeping what a later answer asked for", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;

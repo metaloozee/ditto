@@ -188,7 +188,8 @@ function describeOpened(opened: OpenedPage): string {
 	// Allowed, yet refused: what the owner allowed hadn't reached the filter, or didn't cover it.
 	const stillBlocked = hosts("allowed");
 	if (stillBlocked) return `The page did not load: the shared computer blocked ${stillBlocked}.`;
-	if (opened.error) return `The page did not load: ${opened.error}`;
+	// Only the HTTP status and validated site names belong in the durable site-request context.
+	if (opened.error) return "The page did not load. The computer could not reach the site.";
 	return `The page loaded through the shared computer's filter: the site answered HTTP ${opened.status ?? "with no status"}. This only shows the site can be reached: the page is not open in the computer's browser.`;
 }
 
@@ -246,7 +247,8 @@ const NOT_RUN: Partial<Record<Extract<GatedOutcome, { refused: unknown }>["refus
 		"The owner declined this command in this task, so it didn't run. Don't run it again; carry on without it or ask the owner.",
 	expired:
 		"The owner didn't answer the approval request for this command in time, so it didn't run.",
-	"computer-refused": "The computer reported a refusal. Check the outcome before retrying.",
+	"computer-refused":
+		"The computer did not confirm the command. Check the outcome before retrying.",
 };
 
 /** How a shell job went, for the model. */
@@ -257,7 +259,7 @@ function describeJob(job: ShellJob): string {
 			: job.state === "exited"
 				? `It exited with code ${job.exit}.`
 				: job.state === "timed-out"
-					? "It ran out of time and was stopped, with everything it started."
+					? "The command timed out and its process group was stopped."
 					: "It was stopped.";
 	const output = job.output === "" ? "It printed nothing." : `Its output:\n${job.output}`;
 	const blocked = job.blocked?.length
@@ -418,8 +420,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			untrusted: (message) =>
 				quotesUnverified(message) ||
 				quotesUntrustedTurn(message) ||
-				(message.role === "toolResult" &&
-					["shell", "use_screen", "open_page"].includes(message.toolName)),
+				(message.role === "toolResult" && ["shell", "use_screen"].includes(message.toolName)),
 		},
 	);
 	/** The bot's own facts on their way to the shared profile, each move under way once. */
@@ -1138,14 +1139,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const action = { kind: "shell", command: sent.command ?? "" } as const;
 			const outcome = await this.#gated(workspace, turnId, action);
 			if ("text" in outcome) return outcome;
-			const { answer } = outcome.ran as { answer: unknown };
-			const started = answer as { job?: unknown } | null;
-			const job =
-				typeof started?.job === "string"
-					? await workspace.job(this.#botId, started.job, SHELL_WAIT_SECONDS)
-					: null;
+			const job = await workspace.job(this.#botId, outcome.ran.answer.job, SHELL_WAIT_SECONDS);
 			if (job) this.#readPages(turnId, job);
-			return { text: job ? describeJob(job) : "The command started.", pause: false };
+			return {
+				text: job
+					? describeJob(job)
+					: "The computer lost track of the job. Check its outcome before retrying.",
+				pause: false,
+			};
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			return { text: `The command failed: ${why}`, pause: false };
@@ -1264,7 +1265,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 */
 	#carryOn({ accountId, request: answered }: CarryOn): Promise<LifecycleJobOutcome> {
 		return this.#carryOnPaused(accountId, answered.task, {
-			waits: (turn) => turn.siteRequests?.some((each) => each.host === answered.host) === true,
+			waits: (turn) =>
+				!turn.waitsForApproval &&
+				(turn.waitsForSites?.includes(answered.host) ??
+					turn.siteRequests?.some((each) => each.host === answered.host) === true),
 			// The answer as the Workspace keeps it now: one undone since waits for the next, and one
 			// changed since carries on as it stands.
 			ready: async () => {
@@ -1338,7 +1342,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					// The owner answered: an idle tidy-up gives way, as it does to their message.
 					await this.#yieldTidy();
 					// Every way a turn pauses is cleared here, so none outlives the pause it marked.
-					const { endedAt: _, waitsForApproval: __, ...rest } = turn;
+					const { endedAt: _, waitsForApproval: __, waitsForSites: ___, ...rest } = turn;
 					const resumed: Turn = { ...rest, status: "running" };
 					await this.#begin(resumed);
 					await carry(resumed, grant, running.controller.signal);
@@ -1370,6 +1374,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			byHost.set(host, { host, url, at });
 		}
 		turn.siteRequests = [...byHost.values()];
+		turn.waitsForSites = raised.requests.map(({ host }) => host);
 		return true;
 	}
 

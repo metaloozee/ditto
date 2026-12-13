@@ -48,6 +48,8 @@ export interface Turn {
 	interruption?: Fault["state"];
 	/** The site requests it raised, in order. The Workspace keeps each one's state. */
 	siteRequests?: TurnSiteRequest[];
+	/** Only these hosts caused the current pause. Older cards remain visible and undoable. */
+	waitsForSites?: string[];
 	/** Paused on this approval request (ADR-0015): it carries on once the owner answers it. */
 	waitsForApproval?: string;
 	/** The approval requests it raised, in order. The Workspace keeps each one's state. */

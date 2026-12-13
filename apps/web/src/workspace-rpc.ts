@@ -315,7 +315,7 @@ export interface ShellJob {
 /** How a gated action went: the computer's answer once it ran, or why it didn't. */
 export type GatedOutcome =
 	| {
-			ran: { status: number; answer: unknown };
+			ran: { status: 201; answer: ShellJob };
 			/** What let it run: the owner's approval, which it spent; a rule; or the reviewer. */
 			by: "approval" | "rule" | "review";
 			approval?: ActionApproval;

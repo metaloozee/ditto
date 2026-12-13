@@ -74,6 +74,8 @@ const FILES_BACKUP = "backup.tar.gz";
 const RESTORE_ATTEMPTS = 2;
 /** As the command runner takes it. */
 const MAX_PUBLISHED_PATH = 1_000;
+const MAX_PUBLISHED_BYTES = 100 * 1024 ** 2;
+const MAX_BACKUP_BYTES = 4 * 1024 ** 3;
 /** What a published file is served as, by its extension; anything else downloads as bytes. */
 const PUBLISHED_TYPES: Record<string, string> = {
 	csv: "text/csv",
@@ -133,7 +135,7 @@ export interface Instance {
 	 * their fingerprint; only the fingerprint while it is still `since`. Throws unless it answered.
 	 * Doesn't count as use.
 	 */
-	files(since: string | null): Promise<WorkingFiles>;
+	files(since: string | null, signal: AbortSignal): Promise<WorkingFiles>;
 	/** Unpacks `archive`, `bytes` long, over the running instance's working files. */
 	restoreFiles(archive: ReadableStream<Uint8Array>, bytes: number): Promise<void>;
 }
@@ -150,10 +152,14 @@ interface KeptFiles extends FilesBackup {
 }
 
 /** `body` as a stream whose length is known to be `bytes`, as R2 and an upload both need. */
-function sized(body: ReadableStream<Uint8Array>, bytes: number): ReadableStream<Uint8Array> {
+function sized(
+	body: ReadableStream<Uint8Array>,
+	bytes: number,
+	signal?: AbortSignal,
+): ReadableStream<Uint8Array> {
 	const { readable, writable } = new FixedLengthStream(bytes);
 	// A failure reaches whoever reads it, as a short stream.
-	body.pipeTo(writable).catch(() => {});
+	body.pipeTo(writable, { signal }).catch(() => {});
 	return readable;
 }
 
@@ -240,7 +246,13 @@ function readRefusals(answer: unknown): Refusals | null {
 	for (const each of blocked) {
 		if (typeof each !== "object" || each === null) return null;
 		const { seq, host, kind, at, screen } = each as Record<string, unknown>;
-		if (typeof seq !== "number" || typeof host !== "string" || !isKind(kind)) return null;
+		if (
+			typeof seq !== "number" ||
+			typeof host !== "string" ||
+			exactHost(host) !== host ||
+			!isKind(kind)
+		)
+			return null;
 		if (typeof at !== "string") return null;
 		// A filter that names no source predates sources: its refusals came from Chrome.
 		const source =
@@ -392,8 +404,8 @@ class SyntheticInstance implements Instance {
 	/** Every shell command it was sent, in order, which `/shells` answers. */
 	#shells: string[] = [];
 	failedStarts = 0;
-	/** How many more commands it refuses without running. */
-	refusesActions = 0;
+	/** A scripted response for the next command, consumed once. */
+	jobResponse?: { status: number; body: unknown };
 	/** What its users' probes find when run again: unset, what its report says they found. */
 	probes: unknown = undefined;
 	/** Every job its runner started, each exited at once, saying what it ran. */
@@ -466,9 +478,10 @@ class SyntheticInstance implements Instance {
 		}
 		this.#reach();
 		if (path === "/jobs" && init?.method === "POST" && typeof init.body === "string") {
-			if (this.refusesActions > 0) {
-				this.refusesActions--;
-				return Response.json({ error: "The runner refused the command" }, { status: 409 });
+			if (this.jobResponse) {
+				const { status, body } = this.jobResponse;
+				this.jobResponse = undefined;
+				return Response.json(body, { status });
 			}
 			const sent: unknown = JSON.parse(init.body);
 			const command = String((sent as { command?: unknown } | null)?.command);
@@ -822,7 +835,13 @@ interface KeptJob {
 function readJob(answer: unknown): ShellJob | null {
 	const { job, state, exit, output, truncated } = (answer ?? {}) as Record<string, unknown>;
 	const states = ["running", "exited", "killed", "timed-out"];
-	if (typeof job !== "string" || typeof state !== "string" || !states.includes(state)) return null;
+	if (
+		typeof job !== "string" ||
+		!/^[0-9a-f]{32}$/.test(job) ||
+		typeof state !== "string" ||
+		!states.includes(state)
+	)
+		return null;
 	if (typeof output !== "string" || (exit !== null && typeof exit !== "number")) return null;
 	return {
 		job,
@@ -957,17 +976,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 						}),
 				),
 			// The command runner's port, which the fence keeps every local process off.
-			files: async (since) => {
+			files: async (since, signal) => {
 				const asked = since ? `?since=${encodeURIComponent(since)}` : "";
 				const answer = await container()
 					.getTcpPort(SHELL_PORT)
-					.fetch(`http://instance/home${asked}`);
+					.fetch(`http://instance/home${asked}`, { signal });
 				const fingerprint = answer.headers.get("x-fingerprint");
 				const bytes = Number(answer.headers.get("content-length"));
-				if (answer.status === 304 && fingerprint) return { fingerprint, archive: null };
-				if (answer.status !== 200 || !fingerprint || !answer.body || !Number.isSafeInteger(bytes)) {
-					const why = await answer.text().catch(() => "");
-					throw new Error(`The working files answered ${answer.status}: ${why}`);
+				if (answer.status === 304 && since && fingerprint === since)
+					return { fingerprint, archive: null };
+				if (
+					answer.status !== 200 ||
+					!fingerprint ||
+					!/^[a-f0-9]{64}$/.test(fingerprint) ||
+					!answer.body ||
+					!Number.isSafeInteger(bytes) ||
+					bytes <= 0 ||
+					bytes > MAX_BACKUP_BYTES
+				) {
+					await answer.body?.cancel();
+					throw new Error(`Invalid working files response (HTTP ${answer.status})`);
 				}
 				return { fingerprint, archive: { body: answer.body, bytes } };
 			},
@@ -1247,8 +1275,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}),
 		);
 		// Only the bot that started a job reads it.
-		const job = "ran" in outcome ? (outcome.ran.answer as { job?: unknown } | null)?.job : null;
-		if (typeof job === "string") this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { bot, cursor });
+		if ("ran" in outcome) {
+			this.ctx.storage.kv.put<KeptJob>(`job:${outcome.ran.answer.job}`, { bot, cursor });
+		}
 		return outcome;
 	}
 
@@ -1309,18 +1338,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			kv.put(`approval:${used.id}`, used);
 		}
 		const response = await send();
-		const answer: unknown = await response.json().catch(() => null);
-		if (response.status >= 400 && response.status < 500) {
-			const why = (answer as { error?: unknown } | null)?.error;
+		const answer = readJob(await response.json().catch(() => null));
+		if (response.status !== 201 || !answer || kv.get(`job:${answer.job}`)) {
 			return {
 				refused: "computer-refused",
 				status: response.status,
 				...(used ? { approval: used } : {}),
-				...(typeof why === "string" ? { detail: why } : {}),
 			};
 		}
 		return {
-			ran: { status: response.status, answer },
+			ran: { status: 201, answer },
 			by: used ? "approval" : rule ? "rule" : "review",
 			...(used ? { approval: used } : {}),
 			...(rule && !used ? { rule } : {}),
@@ -1335,7 +1362,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const response = await this.#instance.shell(`/jobs/${job}?wait=${seconds}`);
 		if (!response.ok) return null;
 		const read = readJob(await response.json().catch(() => null));
-		if (!read) return null;
+		if (!read || read.job !== job) return null;
 		// Once it ended, what it reached stays as it was then.
 		const reached =
 			kept.reached !== undefined ? kept.reached : await this.#reachedSince(kept.cursor);
@@ -1353,7 +1380,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!(await this.members()).some((member) => member.id === bot)) {
 			return { refused: "not-a-member" };
 		}
-		if (!(await this.#readyForWork())) return { refused: "stopped" };
+		if (path.startsWith("/") || path.includes("\0") || path.split("/").includes("..")) {
+			return { refused: "not-a-file", detail: `There is no file you can read at ${path}.` };
+		}
 		const workspaceId = await this.#workspaceId();
 		const name = path.split("/").at(-1) ?? "";
 		// Each publication has a key of its own, so publishing again never changes a link given out.
@@ -1362,16 +1391,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (key === null) {
 			return { refused: "not-a-file", detail: `${path} names no file that can be published.` };
 		}
+		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		const read = await this.#instance.shell(
 			`/files/${encodeURIComponent(bot)}?path=${encodeURIComponent(path)}`,
 		);
-		const bytes = Number(read.headers.get("content-length"));
-		if (read.status !== 200 || !read.body || !Number.isSafeInteger(bytes)) {
-			const why = await read.text().catch(() => "");
+		const size = read.headers.get("content-length");
+		const bytes = Number(size);
+		if (
+			read.status !== 200 ||
+			!read.body ||
+			!size ||
+			!Number.isSafeInteger(bytes) ||
+			bytes < 0 ||
+			bytes > MAX_PUBLISHED_BYTES
+		) {
+			await read.body?.cancel();
 			if (read.status === 404) {
 				return { refused: "not-a-file", detail: `There is no file you can read at ${path}.` };
 			}
-			return { refused: read.status === 413 ? "too-large" : "computer-refused", detail: why };
+			return {
+				refused:
+					read.status === 413 || bytes > MAX_PUBLISHED_BYTES ? "too-large" : "computer-refused",
+			};
 		}
 		const publishedAt = new Date().toISOString();
 		try {
@@ -1527,7 +1568,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** The lifetime deadline, scheduled through the library at start. Public so it can fire. */
 	async lifetimeEnded(): Promise<void> {
-		await this.#stop();
+		// A hard deadline keeps the last successful checkpoint, even if the runner is stalled.
+		await this.#stop("deadline");
 	}
 
 	override async onActivityExpired(): Promise<void> {
@@ -1670,7 +1712,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					ignoresPolicy?: boolean;
 					blocks?: Pick<Refusal, "host" | "kind">[];
 					holdsPolicy?: boolean;
-					refusesActions?: number;
+					jobResponse?: SyntheticInstance["jobResponse"];
 					failedStarts?: number;
 					probes?: unknown;
 					workingFiles?: string;
@@ -1682,7 +1724,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					ignoresPolicy = false,
 					blocks = [],
 					holdsPolicy = false,
-					refusesActions = 0,
+					jobResponse,
 					failedStarts = 0,
 					probes,
 				} = answers;
@@ -1693,11 +1735,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					this.#synthetic = new SyntheticInstance(isolation, unreachable, ignoresPolicy, blocks);
 				}
 				this.#synthetic.holdsPolicy = holdsPolicy;
-				Object.assign(this.#synthetic, { refusesActions, failedStarts, probes });
+				Object.assign(this.#synthetic, { jobResponse, failedStarts, probes });
 				// Left as they are unless sent, as a bot's writes would leave them.
 				if (answers.workingFiles !== undefined) this.#synthetic.workingFiles = answers.workingFiles;
 				if (answers.failsRestores !== undefined)
 					this.#synthetic.failsRestores = answers.failsRestores;
+				return new Response(null, { status: 204 });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-lifetime") {
+				await this.lifetimeEnded();
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/fail-uploads") {
@@ -1915,9 +1961,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/** Destroys the instance. Everything the object holds, the list included, survives it. */
-	async #stop(): Promise<ComputerStatus> {
+	async #stop(reason: "orderly" | "deadline" = "orderly"): Promise<ComputerStatus> {
 		if (this.#instance.running) {
-			await this.#backUpFiles();
+			if (reason === "orderly") await this.#backUpFiles();
 			await this.#instance.destroy();
 		}
 		await this.#forgetInstance();
@@ -1972,24 +2018,41 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * keeps the backup before, and is only logged.
 	 */
 	async #backUpFiles(): Promise<void> {
+		const ended = this.#ended;
+		// Checkpoints and the lifetime stop share one alarm. A slow read or upload must yield
+		// before the stop is due, including when another backup is still in progress.
+		const [deadline] = await this.listSchedules("lifetimeEnded");
+		if (!deadline) return;
+		const remaining = Math.min(CHECKPOINT_SECONDS * 1000, deadline.time * 1000 - Date.now());
+		if (remaining <= 0) return;
+		const signal = AbortSignal.timeout(remaining);
 		const saved = this.#files.then(async () => {
+			if (signal.aborted || ended !== this.#ended) return;
 			const { kv } = this.ctx.storage;
 			if (!this.#instance.running || kv.get<FilesRestore>("filesRestore") !== "restored") return;
 			const savedAt = new Date().toISOString();
-			const now = await this.#instance.files(kv.get<KeptFiles>("filesBackup")?.fingerprint ?? null);
+			const now = await this.#instance.files(
+				kv.get<KeptFiles>("filesBackup")?.fingerprint ?? null,
+				signal,
+			);
 			if (!now.archive) return;
 			const { body, bytes } = now.archive;
 			// R2 replaces the object whole, or not at all, so a failed upload keeps the last backup.
-			await this.env.FILES.put(await this.#filesKey(), sized(body, bytes), {
+			await this.env.FILES.put(await this.#filesKey(), sized(body, bytes, signal), {
 				httpMetadata: { contentType: "application/gzip" },
 				customMetadata: { savedAt, fingerprint: now.fingerprint },
 			});
 			kv.put<KeptFiles>("filesBackup", { savedAt, bytes, fingerprint: now.fingerprint });
 		});
-		this.#files = saved.catch(() => {});
-		await saved.catch((error: unknown) => {
+		this.#files = saved.catch((error: unknown) => {
 			console.error("The working files weren't backed up:", error);
 		});
+		await Promise.race([
+			this.#files,
+			new Promise<void>((resolve) =>
+				signal.addEventListener("abort", () => resolve(), { once: true }),
+			),
+		]);
 	}
 
 	async #scheduleCheckpoint(): Promise<void> {

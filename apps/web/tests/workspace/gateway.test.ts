@@ -535,38 +535,44 @@ describe("actions the owner approves (ADR-0009)", () => {
 		}
 	});
 
-	it("spends the approval at dispatch even when the untrusted computer reports a refusal", async () => {
-		const { context, workspaceId, botId } = await owner();
-		await fencedComputer(context, workspaceId);
-		const listing = { kind: "shell", command: "ls ~" };
-		try {
-			const asked = pendingApproval(await gated(context, workspaceId, botId, "task-1", listing));
-			await decide(context, workspaceId, asked.id, "approve", asked.digest);
-			const refusing = await context.request.put(
-				`${workspacePath(workspaceId)}/__test/computer/synthetic`,
-				{
-					data: {
-						isolation: fenced(workspaceId, []),
-						refusesActions: 1,
+	it.each([409, 500, 201])(
+		"spends one approval but rejects an invalid job response (HTTP %i)",
+		async (status) => {
+			const { context, workspaceId, botId } = await owner();
+			await fencedComputer(context, workspaceId);
+			const listing = { kind: "shell", command: "ls ~" };
+			try {
+				const asked = pendingApproval(await gated(context, workspaceId, botId, "task-1", listing));
+				await decide(context, workspaceId, asked.id, "approve", asked.digest);
+				const refusing = await context.request.put(
+					`${workspacePath(workspaceId)}/__test/computer/synthetic`,
+					{
+						data: {
+							isolation: fenced(workspaceId, []),
+							jobResponse: {
+								status,
+								body: { job: "invalid-id", error: "Unverified runner message" },
+							},
+						},
 					},
-				},
-			);
-			expect(refusing.status()).toBe(204);
+				);
+				expect(refusing.status()).toBe(204);
 
-			await expect(gated(context, workspaceId, botId, "task-1", listing)).resolves.toMatchObject({
-				refused: "computer-refused",
-				status: 409,
-				approval: { id: asked.id, status: "used" },
-			});
-			expect(await shells(context, workspaceId)).toEqual([]);
-			await expect(gated(context, workspaceId, botId, "task-1", listing)).resolves.toMatchObject({
-				refused: "needs-approval",
-			});
-			expect(await shells(context, workspaceId)).toEqual([]);
-		} finally {
-			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
-		}
-	});
+				await expect(gated(context, workspaceId, botId, "task-1", listing)).resolves.toMatchObject({
+					refused: "computer-refused",
+					status,
+					approval: { id: asked.id, status: "used" },
+				});
+				expect(await shells(context, workspaceId)).toEqual([]);
+				await expect(gated(context, workspaceId, botId, "task-1", listing)).resolves.toMatchObject({
+					refused: "needs-approval",
+				});
+				expect(await shells(context, workspaceId)).toEqual([]);
+			} finally {
+				await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+			}
+		},
+	);
 
 	it("are answered only by their workspace's owner, and asked only by its bots", async () => {
 		const alice = await owner();

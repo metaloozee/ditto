@@ -1105,7 +1105,6 @@ function ExchangeAfter({
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
 	/** The card of an approval request the turn raised. */
 	approval: (asked: TurnApproval) => ReactNode;
-	/** The card of the sign-in request the turn raised. */
 	/** The bot's name, for the receipt of what the turn saved and a lost reply's caption. */
 	name: string;
 	/** Opens the bot's memory; given only when the turn saved something to it. */

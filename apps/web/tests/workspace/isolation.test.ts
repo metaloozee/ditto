@@ -445,6 +445,32 @@ describe("network checks on the shared computer", () => {
 
 // The instance's disk goes with it, so the Workspace object keeps the browser's cookies (#89).
 describe("the shared computer's working files (#90)", () => {
+	it("ends at the hard deadline without requesting a final backup", async () => {
+		const { context, workspaceId } = await owner();
+		const write = async (workingFiles: string) => {
+			const response = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+				data: { isolation: fenced(workspaceId), workingFiles },
+			});
+			expect(response.status()).toBe(204);
+		};
+		await synthetic(context, workspaceId, fenced(workspaceId));
+		try {
+			await start(context, workspaceId);
+			await write("saved on orderly stop");
+			await stop(context, workspaceId);
+			await start(context, workspaceId);
+			await write("pending at hard stop");
+			const expired = await context.request.post(
+				at(workspaceId, "/__test/computer/expire-lifetime"),
+			);
+			expect(expired.status()).toBe(204);
+			expect((await status(context, workspaceId)).computer).toBe("stopped");
+			const saved = await context.request.get(at(workspaceId, "/files/home/backup.tar.gz"));
+			expect(await saved.text()).toBe("saved on orderly stop");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
 	it("come back after one failed restore; after a second, the status says so and the backup stays as it was", async () => {
 		const { context, workspaceId } = await owner();
 		const instance = async (answers: { workingFiles?: string; failsRestores?: number }) => {
