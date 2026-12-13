@@ -2023,9 +2023,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// before the stop is due, including when another backup is still in progress.
 		const [deadline] = await this.listSchedules("lifetimeEnded");
 		if (!deadline) return;
-		const remaining = Math.min(CHECKPOINT_SECONDS * 1000, deadline.time * 1000 - Date.now());
+		const remaining = deadline.time * 1000 - Date.now();
 		if (remaining <= 0) return;
-		const signal = AbortSignal.timeout(remaining);
+		const controller = new AbortController();
+		const { signal } = controller;
 		const saved = this.#files.then(async () => {
 			if (signal.aborted || ended !== this.#ended) return;
 			const { kv } = this.ctx.storage;
@@ -2047,12 +2048,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#files = saved.catch((error: unknown) => {
 			console.error("The working files weren't backed up:", error);
 		});
-		await Promise.race([
-			this.#files,
-			new Promise<void>((resolve) =>
-				signal.addEventListener("abort", () => resolve(), { once: true }),
-			),
-		]);
+		const timer = setTimeout(() => controller.abort(), remaining);
+		try {
+			await Promise.race([
+				this.#files,
+				new Promise<void>((resolve) =>
+					signal.addEventListener("abort", () => resolve(), { once: true }),
+				),
+			]);
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	async #scheduleCheckpoint(): Promise<void> {
