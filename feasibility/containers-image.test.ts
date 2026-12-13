@@ -615,7 +615,7 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			).resolves.toMatchObject({ job: { output: expect.stringContaining("failed") } });
 		}, 60_000);
 
-		it("ends a command and everything it started once its time is up", async () => {
+		it("stops the foreground process group when the command times out", async () => {
 			const ran = await runCommand(shell, "sleep 300 & sleep 300; echo never", {
 				timeout: 1,
 				wait: 10,
@@ -638,6 +638,17 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			expect(ended.state).toBe("killed");
 			expect(await json(`${shell}/jobs`)).toEqual({ running: false });
 		}, 30_000);
+
+		it("lets a default command run past one minute", async () => {
+			const started = await fetch(`${shell}/jobs`, {
+				method: "POST",
+				body: JSON.stringify({ bot: "bot-long", command: "sleep 61 && echo finished" }),
+			});
+			const { job } = (await started.json()) as Job;
+			await expect
+				.poll(async () => await json(`${shell}/jobs/${job}?wait=20`), { timeout: 90_000 })
+				.toMatchObject({ state: "exited", exit: 0, output: "finished\n" });
+		}, 100_000);
 
 		it("caps what it answers of a long output, keeping its start and end", async () => {
 			const ran = await runCommand(shell, "seq 1 200000");

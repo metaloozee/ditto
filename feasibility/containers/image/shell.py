@@ -8,7 +8,7 @@ traffic goes through the filter on its own port, 8092, so what the filter refuse
 POST   /jobs        {command, bot, timeout?} -> 201 with the job
 GET    /jobs        whether a command is still running, for the idle check
 GET    /jobs/<id>   the job; `?wait=s` waits up to s seconds for it to end
-DELETE /jobs/<id>   stops the job and everything it started
+DELETE /jobs/<id>   stops the command and its process group
 GET    /probe       the bypass probe run now as the browser and the shell user, as the
                     entrypoint ran it once the fence applied; null for one that couldn't run
 GET    /home        only the working folders under /work as a gzipped tar with
@@ -18,8 +18,9 @@ PUT    /home        unpacks such a tar over the working files, as the shell user
 GET    /files/<bot> the regular file at `?path=p`, relative to that bot's folder, as the shell user
                     reads it (#91); 404 when there is none it can read, 413 past 100 MiB
 
-A job is `running`, then `exited` with its exit code, `timed-out` or `killed`. Either way nothing
-it started is left running. Its answer holds the start and end of its output when it is long.
+A job is `running`, then `exited` with its exit code, `timed-out` or `killed`. The runner tracks
+the foreground command and stops its process group. An explicitly detached process can outlive
+that group. It cannot hold the computer open and is discarded when the instance stops.
 """
 
 import hashlib
@@ -44,7 +45,6 @@ LOGS = Path("/run/shell")
 SHELL = pwd.getpwnam("shell")
 BOT = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\Z")
 MAX_COMMAND = 2_000
-DEFAULT_TIMEOUT = 60
 MAX_TIMEOUT = 600
 MAX_WAIT = 60
 # How much of a long output an answer holds from its start, and from its end.
@@ -115,7 +115,7 @@ class Job:
         self.exit: int | None = None
         self.ended = threading.Event()
         with self.log.open("wb") as out:
-            # Its own session, so stopping it reaches everything it started.
+            # Give the foreground job its own process group.
             self.process = subprocess.Popen(
                 command,
                 cwd=folder,
@@ -135,7 +135,7 @@ class Job:
         except subprocess.TimeoutExpired:
             self.stop("timed-out")
             self.process.wait()
-        # Whatever it left running in the background ends with it.
+        # Clean up children still in this group.
         self.kill_group()
         self.ended.set()
 
@@ -151,11 +151,19 @@ class Job:
             pass
 
     def view(self) -> dict:
-        data = self.log.read_bytes() if self.log.exists() else b""
-        truncated = len(data) > HEAD + TAIL
-        if truncated:
-            cut = len(data) - HEAD - TAIL
-            data = data[:HEAD] + f"\n[{cut} bytes cut]\n".encode() + data[-TAIL:]
+        try:
+            with self.log.open("rb") as output:
+                size = os.fstat(output.fileno()).st_size
+                truncated = size > HEAD + TAIL
+                if truncated:
+                    data = output.read(HEAD)
+                    data += f"\n[{size - HEAD - TAIL} bytes cut]\n".encode()
+                    output.seek(size - TAIL)
+                    data += output.read(TAIL)
+                else:
+                    data = output.read(size)
+        except FileNotFoundError:
+            data, truncated = b"", False
         return {
             "job": self.id,
             "state": self.state,
@@ -293,7 +301,7 @@ def keep(job: Job) -> None:
 def start(sent) -> tuple[int, dict]:
     if not isinstance(sent, dict):
         return 400, {"error": "send {command, bot}"}
-    command, bot, timeout = sent.get("command"), sent.get("bot"), sent.get("timeout", DEFAULT_TIMEOUT)
+    command, bot, timeout = sent.get("command"), sent.get("bot"), sent.get("timeout", MAX_TIMEOUT)
     if not isinstance(command, str) or not 0 < len(command) <= MAX_COMMAND or "\0" in command:
         return 400, {"error": f"command takes up to {MAX_COMMAND} characters"}
     if not isinstance(bot, str) or not BOT.match(bot):
