@@ -15,6 +15,7 @@ import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as SignUpRouteImport } from './routes/sign-up'
 import { Route as AccountIndexRouteImport } from './routes/_account/index'
 import { Route as AccountSettingsRouteImport } from './routes/_account/settings'
+import { Route as DesignApprovalRequestRouteImport } from './routes/design_.approval-request'
 import { Route as DesignAuthRouteImport } from './routes/design_.auth'
 import { Route as DesignConversationRouteImport } from './routes/design_.conversation'
 import { Route as DesignModelsRouteImport } from './routes/design_.models'
@@ -51,6 +52,11 @@ const AccountSettingsRoute = AccountSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
   getParentRoute: () => AccountRoute,
+} as any)
+const DesignApprovalRequestRoute = DesignApprovalRequestRouteImport.update({
+  id: '/design_/approval-request',
+  path: '/design/approval-request',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const DesignAuthRoute = DesignAuthRouteImport.update({
   id: '/design_/auth',
@@ -95,6 +101,7 @@ export interface FileRoutesByFullPath {
   '/sign-in': typeof SignInRoute
   '/sign-up': typeof SignUpRoute
   '/settings': typeof AccountSettingsRoute
+  '/design/approval-request': typeof DesignApprovalRequestRoute
   '/design/auth': typeof DesignAuthRoute
   '/design/conversation': typeof DesignConversationRoute
   '/design/models': typeof DesignModelsRoute
@@ -108,6 +115,7 @@ export interface FileRoutesByTo {
   '/sign-in': typeof SignInRoute
   '/sign-up': typeof SignUpRoute
   '/settings': typeof AccountSettingsRoute
+  '/design/approval-request': typeof DesignApprovalRequestRoute
   '/design/auth': typeof DesignAuthRoute
   '/design/conversation': typeof DesignConversationRoute
   '/design/models': typeof DesignModelsRoute
@@ -124,6 +132,7 @@ export interface FileRoutesById {
   '/sign-in': typeof SignInRoute
   '/sign-up': typeof SignUpRoute
   '/_account/settings': typeof AccountSettingsRoute
+  '/design_/approval-request': typeof DesignApprovalRequestRoute
   '/design_/auth': typeof DesignAuthRoute
   '/design_/conversation': typeof DesignConversationRoute
   '/design_/models': typeof DesignModelsRoute
@@ -141,6 +150,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/sign-up'
     | '/settings'
+    | '/design/approval-request'
     | '/design/auth'
     | '/design/conversation'
     | '/design/models'
@@ -154,6 +164,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/sign-up'
     | '/settings'
+    | '/design/approval-request'
     | '/design/auth'
     | '/design/conversation'
     | '/design/models'
@@ -169,6 +180,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/sign-up'
     | '/_account/settings'
+    | '/design_/approval-request'
     | '/design_/auth'
     | '/design_/conversation'
     | '/design_/models'
@@ -184,6 +196,7 @@ export interface RootRouteChildren {
   DesignRoute: typeof DesignRoute
   SignInRoute: typeof SignInRoute
   SignUpRoute: typeof SignUpRoute
+  DesignApprovalRequestRoute: typeof DesignApprovalRequestRoute
   DesignAuthRoute: typeof DesignAuthRoute
   DesignConversationRoute: typeof DesignConversationRoute
   DesignModelsRoute: typeof DesignModelsRoute
@@ -235,6 +248,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/settings'
       preLoaderRoute: typeof AccountSettingsRouteImport
       parentRoute: typeof AccountRoute
+    }
+    '/design_/approval-request': {
+      id: '/design_/approval-request'
+      path: '/design/approval-request'
+      fullPath: '/design/approval-request'
+      preLoaderRoute: typeof DesignApprovalRequestRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/design_/auth': {
       id: '/design_/auth'
@@ -308,6 +328,7 @@ const rootRouteChildren: RootRouteChildren = {
   DesignRoute: DesignRoute,
   SignInRoute: SignInRoute,
   SignUpRoute: SignUpRoute,
+  DesignApprovalRequestRoute: DesignApprovalRequestRoute,
   DesignAuthRoute: DesignAuthRoute,
   DesignConversationRoute: DesignConversationRoute,
   DesignModelsRoute: DesignModelsRoute,

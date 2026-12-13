@@ -18,6 +18,7 @@ const read = { turnId: z.optional(z.string()), at: z.string() };
 
 const sourceSchema: z.ZodMiniType<FactSource> = z.union([
 	z.object({ kind: z.literal("message"), turnId: z.string(), at: z.string() }),
+	z.object({ kind: z.literal("computer"), ...read }),
 	z.object({ kind: z.literal("site"), host: z.string(), ...read }),
 	z.object({ kind: z.literal("email"), from: z.string(), ...read }),
 	z.object({ kind: z.literal("bot"), bot: z.string(), ...read }),

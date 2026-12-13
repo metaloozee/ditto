@@ -189,6 +189,8 @@ function provenance({ source, unverified }: MemoryMatch): string {
 	switch (source.kind) {
 		case "message":
 			return `the owner's message, ${source.at}`;
+		case "computer":
+			return `the shared computer, ${checked}`;
 		case "site":
 			return `read on ${source.host}, ${checked}`;
 		case "email":

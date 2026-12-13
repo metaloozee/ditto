@@ -8,26 +8,42 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { testStageOnly } from "./lib/test-stage.ts";
+import { fileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
+import {
+	type ActedOnScreen,
+	SCREEN_KEYS,
+	SCREEN_LIMITS,
+	SCREEN_SIZE,
+	type ScreenAction,
+} from "./workspace-rpc.ts";
 import type {
+	ActionApproval,
+	ActionRule,
 	BlockedKind,
 	BlockedSite,
 	BlockedSource,
 	ChiefOfStaff,
 	ComputerPolicy,
 	ComputerStatus,
+	FilesBackup,
+	FilesRestore,
+	GatedAction,
+	GatedOutcome,
 	IsolationCheck,
 	IsolationReport,
 	Member,
 	OpenedPage,
 	OpenFaults,
 	OpenedWorkspace,
-	PrivateSessions,
-	PrivateSessionsRefusal,
-	PrivateSessionsRefused,
+	IsolationFailure,
+	NetworkStatus,
+	PublishOutcome,
 	ReadSiteList,
+	ShellJob,
 	SiteAnswer,
 	SitesAdded,
+	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
 
@@ -38,8 +54,40 @@ const CONTROL_PORT = 8081;
  * so only this object, from outside, can change the approved sites (ADR-0014).
  */
 const POLICY_PORT = 8083;
+/** The image's view-only screen: its VNC server ignores every key and pointer event sent to it. */
+const VIEW_PORT = 6081;
+/**
+ * The command runner, which runs a bot's shell command as the shell user (ADR-0015). The fence
+ * keeps every local process off it, so only this object, from outside, runs one.
+ */
+const SHELL_PORT = 8085;
 const READY_TIMEOUT_MS = 180_000;
 const IDLE_SECONDS = 5 * 60;
+/**
+ * How often a running computer's working files are backed up when they changed (#90), which bounds
+ * what an abrupt loss can take: what changed since the last one.
+ */
+const CHECKPOINT_SECONDS = 60;
+/** The one backup of a workspace's working files, replaced whole by each newer one. */
+const FILES_BACKUP = "backup.tar.gz";
+/** A restore that fails is tried once more before the status reports it. */
+const RESTORE_ATTEMPTS = 2;
+/** As the command runner takes it. */
+const MAX_PUBLISHED_PATH = 1_000;
+/** What a published file is served as, by its extension; anything else downloads as bytes. */
+const PUBLISHED_TYPES: Record<string, string> = {
+	csv: "text/csv",
+	html: "text/html",
+	json: "application/json",
+	md: "text/markdown",
+	pdf: "application/pdf",
+	png: "image/png",
+	jpg: "image/jpeg",
+	jpeg: "image/jpeg",
+	txt: "text/plain",
+};
+const contentTypeOf = (name: string) =>
+	PUBLISHED_TYPES[name.split(".").at(-1)?.toLowerCase() ?? ""] ?? "application/octet-stream";
 const MAX_HOSTS = 200;
 const ISOLATION_ATTEMPTS = 3;
 const ISOLATION_RETRY_MS = 1_000;
@@ -53,8 +101,16 @@ export interface Instance {
 	/** Starts the instance under `policy` and resolves once its control port answers. */
 	start(policy: ComputerPolicy): Promise<void>;
 	destroy(): Promise<void>;
-	/** A request to the running instance's control port, which counts as use. */
+	/**
+	 * A request to the running instance's control port, which counts as use. 409 when stopped:
+	 * it never starts the instance.
+	 */
 	control(path: string, init?: RequestInit): Promise<Response>;
+	/**
+	 * A request to the running instance's command runner, which counts as use. 409 when stopped:
+	 * it never starts the instance.
+	 */
+	shell(path: string, init?: RequestInit): Promise<Response>;
 	/** Sends the running instance's filter a new policy; it answers with what it now enforces. */
 	policy(policy: ComputerPolicy): Promise<Response>;
 	/**
@@ -62,6 +118,81 @@ export interface Instance {
 	 * `Refusals`; from its first when `started` names another start. Doesn't count as use.
 	 */
 	blocked(started: string | null, after: number): Promise<Response>;
+	/**
+	 * The hosts shell traffic reached through the running instance's filter after cursor `after`
+	 * of its start `started`, as `{started, latest, reached}`; from its first when `started` names
+	 * another start. Doesn't count as use.
+	 */
+	reached(started: string | null, after: number): Promise<Response>;
+	/** Whether a shell job is running. This check never counts as use. */
+	busy(): Promise<boolean>;
+	/** A fresh view-only connection with no owner session headers. Doesn't count as use. */
+	view(): Promise<Response>;
+	/**
+	 * The running instance's working folders under `/work`, as a gzipped tar with
+	 * their fingerprint; only the fingerprint while it is still `since`. Throws unless it answered.
+	 * Doesn't count as use.
+	 */
+	files(since: string | null): Promise<WorkingFiles>;
+	/** Unpacks `archive`, `bytes` long, over the running instance's working files. */
+	restoreFiles(archive: ReadableStream<Uint8Array>, bytes: number): Promise<void>;
+}
+
+/** What the instance's working files are now, and the archive of them when they changed. */
+interface WorkingFiles {
+	fingerprint: string;
+	archive: { body: ReadableStream<Uint8Array>; bytes: number } | null;
+}
+
+/** The backup the Workspace object keeps a record of, with the fingerprint it was taken at. */
+interface KeptFiles extends FilesBackup {
+	fingerprint: string;
+}
+
+/** `body` as a stream whose length is known to be `bytes`, as R2 and an upload both need. */
+function sized(body: ReadableStream<Uint8Array>, bytes: number): ReadableStream<Uint8Array> {
+	const { readable, writable } = new FixedLengthStream(bytes);
+	// A failure reaches whoever reads it, as a short stream.
+	body.pipeTo(writable).catch(() => {});
+	return readable;
+}
+
+/** Relays the view-only VNC connection without renewing the idle timer. */
+function relay(upgraded: Response): Response {
+	const upstream = upgraded.webSocket;
+	if (!upstream) return new Response("The screen refused the upgrade", { status: 502 });
+	const { 0: client, 1: server } = new WebSocketPair();
+	upstream.accept();
+	server.accept();
+	// Either side may have closed already, and closing a closed socket throws.
+	const end = (socket: WebSocket, code: number, reason: string) => {
+		try {
+			socket.close(code, reason);
+		} catch {
+			// Closed already.
+		}
+	};
+	const pipe = (from: WebSocket, to: WebSocket) => {
+		// Sent in order: a frame waits for the one before it, whose bytes may still be read.
+		let sending = Promise.resolve();
+		from.addEventListener("message", ({ data }) => {
+			sending = sending.then(async () => {
+				try {
+					to.send(data instanceof Blob ? await data.arrayBuffer() : data);
+				} catch {
+					end(from, 1011, "The other side closed");
+				}
+			});
+		});
+		from.addEventListener("close", ({ code, reason }) => {
+			// 1005 and 1006 can't be sent in a close frame.
+			end(to, code === 1005 || code === 1006 ? 1000 : code, reason);
+		});
+		from.addEventListener("error", () => end(to, 1011, "The other side failed"));
+	};
+	pipe(upstream, server);
+	pipe(server, upstream);
+	return new Response(null, { status: 101, webSocket: client });
 }
 
 /** One host the filter refused, as it reports it: numbered within its start, latest first seen. */
@@ -112,7 +243,8 @@ function readRefusals(answer: unknown): Refusals | null {
 		if (typeof seq !== "number" || typeof host !== "string" || !isKind(kind)) return null;
 		if (typeof at !== "string") return null;
 		// A filter that names no source predates sources: its refusals came from Chrome.
-		const source = screen === "load" || typeof screen === "number" ? screen : 0;
+		const source =
+			screen === "load" || screen === "shell" || typeof screen === "number" ? screen : 0;
 		refusals.push({ seq, host, kind, at, screen: source });
 	}
 	return { started, blocked: refusals };
@@ -139,14 +271,26 @@ type Sites = Pick<ComputerPolicy, "hosts" | "everySite">;
 /** What the image reports at `/isolation` once its fence applied: only the filter has a route out. */
 const FENCED = "filter-user-only";
 
-const STOPPED: PrivateSessions = {
-	available: false,
-	reason: "stopped",
-	detail: "The computer is stopped. Start it to check its isolation.",
-};
+/** The users whose traffic must go through the filter: Chrome's, and the one bot shells run as. */
+const PROBED_USERS = ["browser", "shell"] as const;
 
-const EVERY_SITE_DETAIL =
-	"Every site is allowed, so any page the computer opens can act on your signed-in accounts.";
+/**
+ * Judges the probes the image ran as each of `PROBED_USERS` once its fence applied: missing when
+ * one isn't there to read, open when one resolved a name or connected out without the filter.
+ */
+function judgeBypass(bypass: unknown): "missing" | "open" | "closed" {
+	const probes = (bypass ?? {}) as Record<string, unknown>;
+	let open = false;
+	for (const user of PROBED_USERS) {
+		const probe = probes[user];
+		if (typeof probe !== "object" || probe === null) return "missing";
+		const { dns, direct, direct6 } = probe as Record<string, unknown>;
+		const found = [dns, direct, direct6];
+		if (!found.every((each) => typeof each === "string")) return "missing";
+		if (found.some((each) => each !== "failed")) open = true;
+	}
+	return open ? "open" : "closed";
+}
 
 const sameHosts = (a: string[], b: string[]) =>
 	new Set(a).size === new Set(b).size && a.every((host) => b.includes(host));
@@ -160,15 +304,16 @@ const describeSites = ({ hosts, everySite }: Sites) =>
 
 /**
  * Judges the instance's answer (null if none came), at `/isolation` or to a new policy, against
- * the policy it was last sent. Anything short of this workspace's ID, the same sites and the
- * fence fails.
+ * the policy it was last sent. Anything short of this workspace's ID, the same sites, the fence
+ * and its users' probes finding no route out fails, every site allowed or not.
  */
 function checkIsolation(policy: ComputerPolicy, answer: IsolationReport): IsolationCheck {
 	const checkedAt = new Date().toISOString();
-	const failed = (reason: PrivateSessionsRefusal, detail: string): IsolationCheck => ({
+	const failed = (reason: IsolationFailure, detail: string): IsolationCheck => ({
 		checkedAt,
 		policy: false,
 		fence: false,
+		bypass: false,
 		problem: { reason, detail },
 	});
 	if (answer === null || answer.status === 404) {
@@ -183,7 +328,10 @@ function checkIsolation(policy: ComputerPolicy, answer: IsolationReport): Isolat
 	} catch {
 		return failed("report-unreadable", "The isolation report is not JSON.");
 	}
-	const { workspace, isolation, hosts, everySite } = (report ?? {}) as Record<string, unknown>;
+	const { workspace, isolation, hosts, everySite, bypass } = (report ?? {}) as Record<
+		string,
+		unknown
+	>;
 	if (
 		typeof workspace !== "string" ||
 		typeof isolation !== "string" ||
@@ -196,28 +344,29 @@ function checkIsolation(policy: ComputerPolicy, answer: IsolationReport): Isolat
 	const enforced: Sites = { hosts, everySite: everySite === true };
 	const policyHolds = workspace === policy.workspaceId && sameSites(enforced, policy);
 	const fence = isolation === FENCED;
-	const problem: IsolationCheck["problem"] = !policyHolds
-		? {
-				reason: "policy-mismatch",
-				detail:
-					workspace === policy.workspaceId
-						? `The computer enforces ${describeSites(enforced)}, not the ${describeSites(policy)} it was sent.`
-						: `The computer runs as workspace ${JSON.stringify(workspace)}, not this one.`,
-			}
-		: !fence
-			? {
-					reason: "fence-absent",
-					detail: `The computer reports isolation ${JSON.stringify(isolation)}: something besides the filter has a route out.`,
-				}
-			: null;
-	return { checkedAt, policy: policyHolds, fence, problem };
-}
-
-/** Thrown by the private-session gate; its `refusal` says why. */
-export class PrivateSessionsUnavailable extends Error {
-	constructor(readonly refusal: PrivateSessionsRefused) {
-		super(refusal.detail);
+	const probed = judgeBypass(bypass);
+	const verified = { checkedAt, policy: policyHolds, fence, bypass: probed === "closed" };
+	if (!policyHolds) {
+		const detail =
+			workspace === policy.workspaceId
+				? `The computer enforces ${describeSites(enforced)}, not the ${describeSites(policy)} it was sent.`
+				: `The computer runs as workspace ${JSON.stringify(workspace)}, not this one.`;
+		return { ...verified, problem: { reason: "policy-mismatch", detail } };
 	}
+	if (!fence) {
+		const detail = `The computer reports isolation ${JSON.stringify(isolation)}: something besides the filter has a route out.`;
+		return { ...verified, problem: { reason: "fence-absent", detail } };
+	}
+	if (probed === "missing") {
+		const detail =
+			"The computer did not show that its browser and shell users have no route out but the filter.";
+		return { ...verified, problem: { reason: "evidence-missing", detail } };
+	}
+	if (probed === "open") {
+		const detail = `The computer's browser or shell user reached out without the filter: ${JSON.stringify(bypass)}.`;
+		return { ...verified, problem: { reason: "route-around-filter", detail } };
+	}
+	return { ...verified, problem: null };
 }
 
 /**
@@ -233,9 +382,22 @@ class SyntheticInstance implements Instance {
 	holdsPolicy = false;
 	#started = crypto.randomUUID();
 	#refusals: Refusal[] = [];
+	/** The hosts shell commands reached, numbered as the filter numbers them. */
+	#reachedHosts: { seq: number; host: string }[] = [];
+	/** Numbers refusals and reached hosts in one sequence, as the filter does. */
+	#seq = 0;
 	#sites: Sites = { hosts: [], everySite: false };
 	/** Every page a load asked for, in order, which `/loads` answers. */
 	#loads: string[] = [];
+	/** Every shell command it was sent, in order, which `/shells` answers. */
+	#shells: string[] = [];
+	failedStarts = 0;
+	/** How many more commands it refuses without running. */
+	refusesActions = 0;
+	/** What its users' probes find when run again: unset, what its report says they found. */
+	probes: unknown = undefined;
+	/** Every job its runner started, each exited at once, saying what it ran. */
+	#jobs = new Map<string, ShellJob>();
 	#releasePolicyAck: (() => void) | undefined;
 	constructor(
 		public report: IsolationReport,
@@ -244,10 +406,17 @@ class SyntheticInstance implements Instance {
 		public blocks: (Pick<Refusal, "host" | "kind"> & { screen?: BlockedSource })[] = [],
 	) {}
 	async start({ hosts, everySite }: ComputerPolicy): Promise<void> {
+		if (this.failedStarts > 0) {
+			this.failedStarts--;
+			throw new Error("Container failed to start");
+		}
 		this.running = true;
 		this.#started = crypto.randomUUID();
 		this.#refusals = [];
+		this.#reachedHosts = [];
+		this.#seq = 0;
 		this.#sites = { hosts, everySite };
+		this.workingFiles = "";
 	}
 	async destroy(): Promise<void> {
 		this.running = false;
@@ -256,6 +425,7 @@ class SyntheticInstance implements Instance {
 	async control(path: string, init?: RequestInit): Promise<Response> {
 		this.#reach();
 		if (path === "/loads") return Response.json(this.#loads);
+		if (path === "/shells") return Response.json(this.#shells);
 		if (path === "/policy-ack") {
 			if (init?.method === "DELETE") this.holdsPolicy = false;
 			if (init?.method === "POST" || init?.method === "DELETE") this.#releasePolicyAck?.();
@@ -271,7 +441,7 @@ class SyntheticInstance implements Instance {
 			const blocks = this.blocks.filter((block) => !everySite && !hosts.includes(block.host));
 			// Each block is refused as it is scripted to be: during the load, from its source.
 			for (const { screen = "load", ...block } of blocks) {
-				this.#refusals.push({ ...block, screen, seq: this.#refusals.length + 1, at });
+				this.#refusals.push({ ...block, screen, seq: ++this.#seq, at });
 			}
 			const refused = blocks.some(
 				(block) =>
@@ -288,12 +458,83 @@ class SyntheticInstance implements Instance {
 		if (path !== "/isolation" || this.report === null) return new Response(null, { status: 404 });
 		return new Response(this.report.body, { status: this.report.status });
 	}
+	async shell(path: string, init?: RequestInit): Promise<Response> {
+		if (path === "/probe") {
+			if (this.probes !== undefined) return Response.json(this.probes);
+			const report: unknown = JSON.parse(this.report?.body ?? "null");
+			return Response.json((report as { bypass?: unknown } | null)?.bypass ?? {});
+		}
+		this.#reach();
+		if (path === "/jobs" && init?.method === "POST" && typeof init.body === "string") {
+			if (this.refusesActions > 0) {
+				this.refusesActions--;
+				return Response.json({ error: "The runner refused the command" }, { status: 409 });
+			}
+			const sent: unknown = JSON.parse(init.body);
+			const command = String((sent as { command?: unknown } | null)?.command);
+			this.#shells.push(command);
+			// As the filter would see the command reach each https host it names, or refuse one
+			// scripted as blocked, from the block's source.
+			const at = new Date().toISOString();
+			for (const [, host = ""] of command.matchAll(/https:\/\/([a-z0-9.-]+)/g)) {
+				const block = this.blocks.find((each) => each.host === host);
+				if (block) {
+					const { screen = "shell", ...refused } = block;
+					this.#refusals.push({ ...refused, screen, seq: ++this.#seq, at });
+				} else this.#reachedHosts.push({ seq: ++this.#seq, host });
+			}
+			const job: ShellJob = {
+				job: crypto.randomUUID().replaceAll("-", ""),
+				state: "exited",
+				exit: 0,
+				output: `ran: ${String((sent as { command?: unknown } | null)?.command)}\n`,
+				truncated: false,
+			};
+			this.#jobs.set(job.job, job);
+			return Response.json(job, { status: 201 });
+		}
+		const job = this.#jobs.get(/^\/jobs\/([0-9a-f]{32})/.exec(path)?.[1] ?? "");
+		return job ? Response.json(job) : Response.json({ error: "No such job" }, { status: 404 });
+	}
+	async busy(): Promise<boolean> {
+		return false;
+	}
+	async view(): Promise<Response> {
+		return Response.json({ error: "The synthetic computer has no screen" }, { status: 501 });
+	}
+	/** Its working files as one text, which its disk loses at each start; tests of bytes run the image. */
+	workingFiles = "";
+	/** How many more restores of its working files fail. */
+	failsRestores = 0;
+	async files(since: string | null): Promise<WorkingFiles> {
+		const fingerprint = `synthetic:${this.workingFiles}`;
+		if (since === fingerprint) return { fingerprint, archive: null };
+		const archive = new TextEncoder().encode(this.workingFiles);
+		return { fingerprint, archive: { body: new Blob([archive]).stream(), bytes: archive.length } };
+	}
+	async restoreFiles(archive: ReadableStream<Uint8Array>): Promise<void> {
+		const restored = await new Response(archive).text();
+		if (this.failsRestores > 0) {
+			this.failsRestores--;
+			throw new Error("The synthetic instance refused the restore");
+		}
+		this.workingFiles = restored;
+	}
 	async blocked(started: string | null, after: number): Promise<Response> {
 		this.#reach();
 		const from = started === this.#started ? after : 0;
 		return Response.json({
 			started: this.#started,
 			blocked: this.#refusals.filter((refusal) => refusal.seq > from),
+		});
+	}
+	async reached(started: string | null, after: number): Promise<Response> {
+		this.#reach();
+		const from = started === this.#started ? after : 0;
+		return Response.json({
+			started: this.#started,
+			latest: this.#seq,
+			reached: this.#reachedHosts.filter((each) => each.seq > from),
 		});
 	}
 	async policy({ hosts, everySite }: ComputerPolicy): Promise<Response> {
@@ -325,6 +566,80 @@ class SyntheticInstance implements Instance {
 			throw new Error("The synthetic instance dropped the connection");
 		}
 	}
+}
+
+const { typed: MAX_TYPED, scroll: MAX_SCROLL } = SCREEN_LIMITS;
+
+const isWhole = (value: unknown): value is number => Number.isInteger(value);
+
+/**
+ * `sent` when it is one of the bounded screen actions, or why not. The image checks again,
+ * so nothing outside this list reaches the display either way.
+ */
+function parseScreenAction(sent: unknown): ScreenAction | string {
+	const action = (sent ?? {}) as Record<string, unknown>;
+	switch (action.kind) {
+		case "navigate": {
+			if (typeof action.url !== "string" || !URL.canParse(action.url)) return "Invalid page URL";
+			const url = new URL(action.url);
+			if (url.username || url.password) return "Screen addresses cannot contain credentials";
+			if (url.hostname === "localhost" || url.hostname === "127.0.0.1") {
+				const port = Number(url.port);
+				if (url.protocol !== "http:" || port < 1024) return "Use a local HTTP development port";
+				return { kind: "navigate", url: url.href };
+			}
+			const page = pageToLoad(action.url);
+			return page ? { kind: "navigate", url: page.url } : "navigate takes an http or https page";
+		}
+		case "click": {
+			const { x, y } = action;
+			const { width, height } = SCREEN_SIZE;
+			return isWhole(x) && isWhole(y) && x >= 0 && x < width && y >= 0 && y < height
+				? { kind: "click", x, y }
+				: `click takes whole x and y on the ${width}×${height} screen`;
+		}
+		case "type": {
+			const { text } = action;
+			// Printable only: a control character would press a key the list leaves out.
+			return typeof text === "string" &&
+				text.length > 0 &&
+				text.length <= MAX_TYPED &&
+				!/\p{Cc}/u.test(text)
+				? { kind: "type", text }
+				: `type takes up to ${MAX_TYPED} printable characters`;
+		}
+		case "key": {
+			const key = SCREEN_KEYS.find((each) => each === action.key);
+			return key ? { kind: "key", key } : `key takes one of ${SCREEN_KEYS.join(", ")}`;
+		}
+		case "scroll": {
+			const { direction, amount = 3 } = action;
+			return (direction === "up" || direction === "down") &&
+				isWhole(amount) &&
+				amount >= 1 &&
+				amount <= MAX_SCROLL
+				? { kind: "scroll", direction, amount }
+				: `scroll takes up or down, and an amount from 1 to ${MAX_SCROLL}`;
+		}
+		case "read":
+			return { kind: "read" };
+		default:
+			return "No such action: send navigate, click, type, key, scroll or read";
+	}
+}
+
+/** The image's report of an action, or null when the answer isn't one. */
+function readActed(answer: unknown): Exclude<ActedOnScreen, { refused: unknown }> | null {
+	if (typeof answer !== "object" || answer === null) return null;
+	const { url, title, text, decision, error } = answer as Record<string, unknown>;
+	if (typeof url !== "string" || typeof title !== "string") return null;
+	return {
+		url,
+		title,
+		...(typeof text === "string" ? { text } : {}),
+		...(decision === "allow" || decision === "deny" || decision === null ? { decision } : {}),
+		...(typeof error === "string" ? { error } : {}),
+	};
 }
 
 /** Whether a request body turns every site on or off, or why it was refused. */
@@ -418,6 +733,106 @@ const TELL_AGAIN_MS = 30_000;
 /** The same wait on the test stage, so a test sees the bot told again. */
 const TELL_AGAIN_TEST_MS = 2_000;
 
+/** How long an approval stands unused once given. */
+const APPROVAL_MS = 15 * 60_000;
+/** The longest shell command a bot may ask to run. */
+const MAX_COMMAND = 2_000;
+const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
+
+/** `sent` when it is a gated action, or why not. */
+function parseGatedAction(sent: unknown): GatedAction | string {
+	const action = (sent ?? {}) as Record<string, unknown>;
+	if (action.kind === "shell") {
+		const { command } = action;
+		return typeof command === "string" &&
+			command.trim().length > 0 &&
+			command.length <= MAX_COMMAND &&
+			!command.includes("\0")
+			? { kind: "shell", command }
+			: `shell takes a command of up to ${MAX_COMMAND} characters`;
+	}
+	return "Only shell commands can be reviewed";
+}
+
+/** Names `action` in `bot`'s turn `task` exactly, so any change to it names another. */
+async function digestOf(bot: string, task: string, action: GatedAction): Promise<string> {
+	// Each action is built field by field when parsed, so its JSON names it the same every time.
+	const named = new TextEncoder().encode(JSON.stringify([bot, task, action]));
+	const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", named));
+	return [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** `approval` as it stands now: approved but unspent past its time, it has expired. */
+function asOfNow(approval: ActionApproval): ActionApproval {
+	// A request waiting in the owner's chat has no timer (ADR-0015): only an unused approval expires.
+	return approval.status === "approved" &&
+		approval.expiresAt !== undefined &&
+		Date.parse(approval.expiresAt) <= Date.now()
+		? { ...approval, status: "expired" }
+		: approval;
+}
+
+/** How many rules the owner may keep. */
+const MAX_RULES = 100;
+const RULE = /^\/rules\/(rule-[a-z0-9-]+)$/;
+/** Whether `pattern` matches all of `text`: `*` stands for any text, `\\*` for a star. */
+function matches(pattern: string, text: string): boolean {
+	const parts = pattern.split(/(\\\*|\*)/).map((part) => {
+		if (part === "*") return "[\\s\\S]*";
+		if (part === "\\*") return "\\*";
+		return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	});
+	return new RegExp(`^${parts.join("")}$`).test(text);
+}
+
+/** The rule that decides `action`: Never allow over Ask first over Allow. */
+function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefined {
+	const matching = rules.filter((rule) => matches(rule.pattern, action.command));
+	for (const effect of ["deny", "ask", "allow"] as const) {
+		const rule = matching.find((each) => each.effect === effect);
+		if (rule) return rule;
+	}
+	return undefined;
+}
+
+/** `sent` as a rule for the owner to keep, or why not. */
+function parseRule(sent: unknown): Omit<ActionRule, "id" | "createdAt"> | string {
+	const { effect, kind, pattern } = (sent ?? {}) as Record<string, unknown>;
+	if (effect !== "ask" && effect !== "allow" && effect !== "deny") {
+		return "effect takes ask, allow or deny";
+	}
+	if (kind !== "shell") return "Only shell command rules are supported";
+	if (typeof pattern !== "string" || pattern.trim() === "" || pattern.length > MAX_COMMAND) {
+		return `pattern takes up to ${MAX_COMMAND} characters`;
+	}
+	return { effect, kind, pattern };
+}
+
+/** A shell job as this object keeps it: whose, and where the filter's shell record stood. */
+interface KeptJob {
+	bot: string;
+	cursor: { started: string; after: number } | null;
+	/** What it reached, kept once it ended. */
+	reached?: string[] | null;
+	/** What the filter refused it, or a tab, kept once it ended. */
+	blocked?: string[];
+}
+
+/** The command runner's answer for a job, or null when it isn't one. */
+function readJob(answer: unknown): ShellJob | null {
+	const { job, state, exit, output, truncated } = (answer ?? {}) as Record<string, unknown>;
+	const states = ["running", "exited", "killed", "timed-out"];
+	if (typeof job !== "string" || typeof state !== "string" || !states.includes(state)) return null;
+	if (typeof output !== "string" || (exit !== null && typeof exit !== "number")) return null;
+	return {
+		job,
+		state: state as ShellJob["state"],
+		exit,
+		output,
+		truncated: truncated === true,
+	};
+}
+
 const SITE_REQUEST = /^\/site-requests\/([a-z0-9-]+)\/([a-z0-9.-]+)(\/undo|\/read-list)?$/;
 
 /**
@@ -430,6 +845,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#synthetic: SyntheticInstance | undefined;
 	/** Test stage only: how many more times telling a bot about its site request fails. */
 	#tellFails = 0;
+	/** Test stage only: how many more uploads of a published file fail. */
+	#uploadFails = 0;
 	/** The start in flight, so a racing start waits for it instead of starting again. */
 	#starting: Promise<void> | undefined;
 	/** Requests answered since the object woke, so tests can see that refusals never arrive. */
@@ -438,12 +855,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#sending: Promise<void> = Promise.resolve();
 	/** Counts ended instances, so an answer that outlives its instance is never recorded. */
 	#ended = 0;
+	/** A long tool request can still be in flight when the idle alarm fires. */
+	#inFlight = 0;
 	/** Page loads for bots run one at a time. */
 	#browsing: Promise<unknown> = Promise.resolve();
+	/** Actions on the screen run one at a time. */
+	#acting: Promise<unknown> = Promise.resolve();
 	/** What the owner asked every bot to follow, kept by Ditto (ADR-0006). */
 	readonly #profile: SharedProfile;
 	/** Shared facts on their way back to the bot that passed them on. */
 	readonly #unsharing = new Set<string>();
+	/** The working files are backed up and restored one at a time. */
+	#files: Promise<unknown> = Promise.resolve();
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
@@ -453,6 +876,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const container = () => {
 			if (!this.ctx.container) throw new Error("This Durable Object has no container");
 			return this.ctx.container;
+		};
+		// Not the library's containerFetch, which starts a container that stopped since the caller
+		// checked. Renewed at both ends, so the request's own length counts as use.
+		const used = async (port: number, path: string, init?: RequestInit) => {
+			if (!container().running) return Response.json({ error: "Stopped" }, { status: 409 });
+			this.#inFlight++;
+			this.renewActivityTimeout();
+			try {
+				return await container().getTcpPort(port).fetch(`http://instance${path}`, init);
+			} finally {
+				this.#inFlight--;
+				this.renewActivityTimeout();
+			}
 		};
 		this.#container = {
 			get running() {
@@ -473,8 +909,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					cancellationOptions: { portReadyTimeoutMS: READY_TIMEOUT_MS },
 				}),
 			destroy: () => this.destroy(),
-			control: (path, init) =>
-				this.containerFetch(new Request(`http://instance${path}`, init), CONTROL_PORT),
+			control: (path, init) => used(CONTROL_PORT, path, init),
+			shell: (path, init) => used(SHELL_PORT, path, init),
 			// The raw port neither starts a stopped container nor counts as use.
 			policy: ({ workspaceId, hosts, everySite }) =>
 				container()
@@ -490,6 +926,63 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				return container()
 					.getTcpPort(POLICY_PORT)
 					.fetch(`http://instance/blocked?${cursor.toString()}`);
+			},
+			reached: (started, after) => {
+				const cursor = new URLSearchParams({ after: String(after) });
+				if (started) cursor.set("started", started);
+				return container()
+					.getTcpPort(POLICY_PORT)
+					.fetch(`http://instance/reached?${cursor.toString()}`);
+			},
+			busy: async () => {
+				const response = await container()
+					.getTcpPort(SHELL_PORT)
+					.fetch("http://instance/jobs", { signal: AbortSignal.timeout(2000) });
+				if (!response.ok) return false;
+				const answer: unknown = await response.json();
+				return (
+					typeof answer === "object" &&
+					answer !== null &&
+					"running" in answer &&
+					answer.running === true
+				);
+			},
+			// The owner's Ditto cookies stay in the Worker. Only the protocol crosses.
+			view: async () =>
+				relay(
+					await container()
+						.getTcpPort(VIEW_PORT)
+						.fetch("http://instance/websockify", {
+							headers: { Upgrade: "websocket" },
+						}),
+				),
+			// The command runner's port, which the fence keeps every local process off.
+			files: async (since) => {
+				const asked = since ? `?since=${encodeURIComponent(since)}` : "";
+				const answer = await container()
+					.getTcpPort(SHELL_PORT)
+					.fetch(`http://instance/home${asked}`);
+				const fingerprint = answer.headers.get("x-fingerprint");
+				const bytes = Number(answer.headers.get("content-length"));
+				if (answer.status === 304 && fingerprint) return { fingerprint, archive: null };
+				if (answer.status !== 200 || !fingerprint || !answer.body || !Number.isSafeInteger(bytes)) {
+					const why = await answer.text().catch(() => "");
+					throw new Error(`The working files answered ${answer.status}: ${why}`);
+				}
+				return { fingerprint, archive: { body: answer.body, bytes } };
+			},
+			restoreFiles: async (archive, bytes) => {
+				const answer = await container()
+					.getTcpPort(SHELL_PORT)
+					.fetch("http://instance/home", {
+						method: "PUT",
+						headers: { "content-type": "application/gzip" },
+						body: sized(archive, bytes),
+					});
+				if (!answer.ok) {
+					const why = await answer.text().catch(() => "");
+					throw new Error(`Restoring the working files answered ${answer.status}: ${why}`);
+				}
 			},
 		};
 	}
@@ -655,6 +1148,373 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return opened;
 	}
 
+	async act(bot: string, sent: unknown): Promise<ActedOnScreen> {
+		const action = parseScreenAction(sent);
+		if (typeof action === "string") return { refused: "not-an-action", detail: action };
+		if (!(await this.members()).some((member) => member.id === bot)) {
+			return { refused: "not-a-member" };
+		}
+		// Serialize input with shell commands on the shared desktop.
+		const acted = this.#acting.then(async (): Promise<ActedOnScreen> => {
+			const fresh = !this.#instance.running || this.#starting;
+			if (fresh && action.kind !== "read" && action.kind !== "navigate")
+				return { refused: "read-first" };
+			if (!(await this.#readyForWork())) return { refused: "stopped" };
+			// Through the control port, so the action renews the idle timer: work holds the computer.
+			const response = await this.#instance.control("/act", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(action),
+			});
+			const answer: unknown = await response.json().catch(() => null);
+			if (response.status === 409) return { refused: "stopped" };
+			const reported = readActed(answer);
+			if (reported) return reported;
+			const why = (answer as { error?: unknown } | null)?.error;
+			throw new Error(typeof why === "string" ? why : `The screen answered ${response.status}`);
+		});
+		this.#acting = acted.catch(() => {});
+		return acted;
+	}
+
+	async gated(
+		bot: string,
+		task: string,
+		sent: unknown,
+		verdict?: Verdict | "unreviewed",
+	): Promise<GatedOutcome> {
+		const action = parseGatedAction(sent);
+		if (typeof action === "string") return { refused: "not-an-action", detail: action };
+		if (!(await this.members()).some((member) => member.id === bot)) {
+			return { refused: "not-a-member" };
+		}
+		const digest = await digestOf(bot, task, action);
+		// Check and spend each approval once, even when two identical requests race.
+		const ran = this.#acting.then(async (): Promise<GatedOutcome> => {
+			// ADR-0015's order: Never allow, then the owner's own answer, then Ask first, Allow and
+			// the reviewer.
+			const rule = ruleFor(this.#rules(), action);
+			if (rule?.effect === "deny") return { refused: "denied", rule };
+			const latest = this.#approvalOf(bot, task, digest);
+			if (latest?.status === "declined" || latest?.status === "expired") {
+				return { refused: latest.status, approval: latest };
+			}
+			if (latest?.status === "pending") return { refused: "awaiting-approval", approval: latest };
+			if (latest?.status === "approved") return await this.#run(bot, action, { approval: latest });
+			// Once the owner denied something in this task, they decide the rest of it themselves,
+			// so a reworded try neither meets the reviewer nor an Allow rule.
+			const denied = this.#approvals().some(
+				(each) => each.bot === bot && each.task === task && each.status === "declined",
+			);
+			if (!denied && rule?.effect === "allow") return await this.#run(bot, action, { rule });
+			if (!denied && !rule && verdict === "allow") return await this.#run(bot, action, {});
+			if (!denied && !rule && verdict === "unreviewed") return { refused: "needs-review" };
+			const now = Date.now();
+			const asked: ActionApproval = {
+				id: `approval-${crypto.randomUUID()}`,
+				bot,
+				task,
+				action,
+				digest,
+				status: "pending",
+				askedAt: new Date(now).toISOString(),
+			};
+			this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
+			return { refused: "needs-approval", approval: asked };
+		});
+		this.#acting = ran.catch(() => {});
+		return ran;
+	}
+
+	/**
+	 * Sends `action` to the computer for `bot`, let through by the owner's `approval`, which it
+	 * spends, by their `rule`, or by neither, when the reviewer let it through. Refused before it
+	 * reaches the computer, it keeps its approval.
+	 */
+	async #run(
+		bot: string,
+		action: GatedAction,
+		by: { approval?: ActionApproval; rule?: ActionRule },
+	): Promise<GatedOutcome> {
+		if (!(await this.#readyForWork())) return { refused: "stopped" };
+		// Where the filter's record of shell traffic stood before the job could make any.
+		const cursor = await this.#shellCursor();
+		const outcome = await this.#send(by, () =>
+			this.#instance.shell("/jobs", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ command: action.command, bot }),
+			}),
+		);
+		// Only the bot that started a job reads it.
+		const job = "ran" in outcome ? (outcome.ran.answer as { job?: unknown } | null)?.job : null;
+		if (typeof job === "string") this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { bot, cursor });
+		return outcome;
+	}
+
+	/** Where the filter's record of shell traffic stands now; null when it can't be read. */
+	async #shellCursor(): Promise<KeptJob["cursor"]> {
+		const response = await this.#instance.reached(null, Number.MAX_SAFE_INTEGER).catch(() => null);
+		const answer: unknown = await response?.json().catch(() => null);
+		const { started, latest } = (answer ?? {}) as Record<string, unknown>;
+		return typeof started === "string" && typeof latest === "number"
+			? { started, after: latest }
+			: null;
+	}
+
+	/**
+	 * The hosts the filter refused since `cursor`: any request from a shell command, and a page
+	 * load in the shared Chrome, where agent-browser's tabs are. Empty when the filter can't say.
+	 */
+	async #blockedSince(cursor: KeptJob["cursor"]): Promise<string[]> {
+		if (!cursor) return [];
+		const response = await this.#instance.blocked(cursor.started, cursor.after).catch(() => null);
+		const refusals = readRefusals(await response?.json().catch(() => null));
+		if (!response?.ok || !refusals) return [];
+		const hosts = refusals.blocked
+			.filter(
+				({ screen, kind }) => screen === "shell" || (screen !== "load" && kind === "navigation"),
+			)
+			.map(({ host }) => host);
+		return [...new Set(hosts)];
+	}
+
+	/** The hosts shell traffic reached since `cursor`; null when the filter can't say. */
+	async #reachedSince(cursor: KeptJob["cursor"]): Promise<string[] | null> {
+		if (!cursor) return null;
+		const response = await this.#instance.reached(cursor.started, cursor.after).catch(() => null);
+		if (!response?.ok) return null;
+		const answer: unknown = await response.json().catch(() => null);
+		const { reached } = (answer ?? {}) as Record<string, unknown>;
+		if (!Array.isArray(reached)) return null;
+		const hosts = reached.flatMap((each: unknown) => {
+			const host = (each as { host?: unknown } | null)?.host;
+			return typeof host === "string" ? [host] : [];
+		});
+		return [...new Set(hosts)];
+	}
+
+	/** Spend the approval before dispatch. A reply from the untrusted computer cannot renew it. */
+	async #send(
+		{ approval, rule }: { approval?: ActionApproval; rule?: ActionRule },
+		send: () => Promise<Response>,
+	): Promise<GatedOutcome> {
+		const { kv } = this.ctx.storage;
+		let used: ActionApproval | undefined;
+		if (approval) {
+			// Starting the computer and reading its filter can outlast an approval.
+			const now = asOfNow(approval);
+			if (now.status === "expired") return { refused: "expired", approval: now };
+			used = { ...approval, status: "used", usedAt: new Date().toISOString() };
+			kv.put(`approval:${used.id}`, used);
+		}
+		const response = await send();
+		const answer: unknown = await response.json().catch(() => null);
+		if (response.status >= 400 && response.status < 500) {
+			const why = (answer as { error?: unknown } | null)?.error;
+			return {
+				refused: "computer-refused",
+				status: response.status,
+				...(used ? { approval: used } : {}),
+				...(typeof why === "string" ? { detail: why } : {}),
+			};
+		}
+		return {
+			ran: { status: response.status, answer },
+			by: used ? "approval" : rule ? "rule" : "review",
+			...(used ? { approval: used } : {}),
+			...(rule && !used ? { rule } : {}),
+		};
+	}
+
+	async job(bot: string, job: string, wait = 0): Promise<ShellJob | null> {
+		if (!/^[0-9a-f]{32}$/.test(job)) return null;
+		const kept = this.ctx.storage.kv.get<KeptJob>(`job:${job}`);
+		if (kept?.bot !== bot) return null;
+		const seconds = Math.min(Math.max(wait, 0), 60);
+		const response = await this.#instance.shell(`/jobs/${job}?wait=${seconds}`);
+		if (!response.ok) return null;
+		const read = readJob(await response.json().catch(() => null));
+		if (!read) return null;
+		// Once it ended, what it reached stays as it was then.
+		const reached =
+			kept.reached !== undefined ? kept.reached : await this.#reachedSince(kept.cursor);
+		const blocked = kept.blocked ?? (await this.#blockedSince(kept.cursor));
+		if (read.state !== "running" && kept.reached === undefined) {
+			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached, blocked });
+		}
+		return { ...read, reached, blocked };
+	}
+
+	async publish(bot: string, task: string, path: unknown): Promise<PublishOutcome> {
+		if (typeof path !== "string" || path.length === 0 || path.length > MAX_PUBLISHED_PATH) {
+			return { refused: "not-a-file", detail: "Send the file's path on the computer." };
+		}
+		if (!(await this.members()).some((member) => member.id === bot)) {
+			return { refused: "not-a-member" };
+		}
+		if (!(await this.#readyForWork())) return { refused: "stopped" };
+		const workspaceId = await this.#workspaceId();
+		const name = path.split("/").at(-1) ?? "";
+		// Each publication has a key of its own, so publishing again never changes a link given out.
+		const id = crypto.randomUUID();
+		const key = fileKey(workspaceId, "published", `${id}/${name}`);
+		if (key === null) {
+			return { refused: "not-a-file", detail: `${path} names no file that can be published.` };
+		}
+		const read = await this.#instance.shell(
+			`/files/${encodeURIComponent(bot)}?path=${encodeURIComponent(path)}`,
+		);
+		const bytes = Number(read.headers.get("content-length"));
+		if (read.status !== 200 || !read.body || !Number.isSafeInteger(bytes)) {
+			const why = await read.text().catch(() => "");
+			if (read.status === 404) {
+				return { refused: "not-a-file", detail: `There is no file you can read at ${path}.` };
+			}
+			return { refused: read.status === 413 ? "too-large" : "computer-refused", detail: why };
+		}
+		const publishedAt = new Date().toISOString();
+		try {
+			if (this.#uploadFails > 0 && this.env.TEST_HOOKS === "on") {
+				this.#uploadFails--;
+				throw new Error("The test stage failed the upload");
+			}
+			// R2 stores the object whole or not at all, and only a stored one is acknowledged.
+			await this.env.FILES.put(key, sized(read.body, bytes), {
+				httpMetadata: { contentType: contentTypeOf(name) },
+				customMetadata: { bot, task, path, publishedAt },
+			});
+		} catch (error) {
+			await read.body.cancel().catch(() => {});
+			const why = error instanceof Error ? error.message : String(error);
+			console.error(`Publishing ${path} failed:`, error);
+			return { refused: "upload-failed", detail: why };
+		}
+		const link = `/api/workspaces/${workspaceId}/files/published/${id}/${encodeURIComponent(name)}`;
+		return { published: { name, bytes, link, publishedAt } };
+	}
+
+	async #workspaceId(): Promise<string> {
+		const workspaceId = await this.ctx.storage.get<string>("workspaceId");
+		if (workspaceId === undefined) throw new Error("The workspace was never opened");
+		return workspaceId;
+	}
+
+	/** Every approval request, oldest first, as each stands now. */
+	#approvals(): ActionApproval[] {
+		const all = [...this.ctx.storage.kv.list<ActionApproval>({ prefix: "approval:" })].map(
+			([, each]) => each,
+		);
+		return all
+			.filter((each) => each.action.kind === "shell")
+			.map(asOfNow)
+			.sort((a, b) => a.askedAt.localeCompare(b.askedAt));
+	}
+
+	approvalsOf(bot: string): ActionApproval[] {
+		return this.#approvals().filter((each) => each.bot === bot);
+	}
+
+	/** Ignore rules for actions this version no longer offers. */
+	#rules(): ActionRule[] {
+		return [...this.ctx.storage.kv.list<ActionRule>({ prefix: "rule:" })]
+			.filter(([, rule]) => rule.kind === "shell")
+			.map(([, rule]) => rule)
+			.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+	}
+
+	/** Keeps `rule` for the owner, unless they keep as many as they may. */
+	#addRule(rule: Omit<ActionRule, "id" | "createdAt">): ActionRule | null {
+		const rules = this.#rules();
+		const same = rules.find(
+			(each) =>
+				each.effect === rule.effect && each.kind === rule.kind && each.pattern === rule.pattern,
+		);
+		if (same) return same;
+		if (rules.length >= MAX_RULES) return null;
+		const kept: ActionRule = {
+			id: `rule-${crypto.randomUUID()}`,
+			...rule,
+			createdAt: new Date().toISOString(),
+		};
+		this.ctx.storage.kv.put(`rule:${kept.id}`, kept);
+		return kept;
+	}
+
+	/** The latest request for the action `digest` names in `bot`'s turn `task`, if any. */
+	#approvalOf(bot: string, task: string, digest: string): ActionApproval | undefined {
+		return this.#approvals()
+			.filter((each) => each.bot === bot && each.task === task && each.digest === digest)
+			.at(-1);
+	}
+
+	/**
+	 * The owner's decision on approval request `id`, for the version `digest` they were shown
+	 * (ADR-0009). Only a pending request takes one, and only for that version.
+	 */
+	async #decide(id: string, body: unknown): Promise<Response> {
+		const { decision, digest } = (body ?? {}) as Record<string, unknown>;
+		const answers = ["approve", "always", "decline"];
+		if (typeof decision !== "string" || !answers.includes(decision) || typeof digest !== "string") {
+			return Response.json(
+				{ error: "Send { decision: approve | always | decline, digest }" },
+				{ status: 400 },
+			);
+		}
+		const kept = this.ctx.storage.kv.get<ActionApproval>(`approval:${id}`);
+		if (!kept || kept.action.kind !== "shell")
+			return Response.json({ error: "No such request" }, { status: 404 });
+		const request = asOfNow(kept);
+		if (request.status !== "pending") {
+			return Response.json({ error: `This request is ${request.status}` }, { status: 409 });
+		}
+		if (digest !== request.digest) {
+			return Response.json(
+				{ error: "The action changed since you saw it; review it again" },
+				{ status: 409 },
+			);
+		}
+		if (decision === "always") {
+			// Always allow this exact action: a star in a command is the command's own.
+			const { action } = request;
+			const pattern = action.command.replaceAll("*", "\\*");
+			if (!this.#addRule({ effect: "allow", kind: action.kind, pattern })) {
+				return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
+			}
+		}
+		const now = Date.now();
+		const approved = decision !== "decline";
+		const answered: ActionApproval = {
+			...request,
+			status: approved ? "approved" : "declined",
+			answeredAt: new Date(now).toISOString(),
+			// An approval stands for its own while, however long the owner took to give it.
+			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
+			...(decision === "always" ? { always: true } : {}),
+		};
+		this.ctx.storage.kv.put(`approval:${id}`, answered);
+		// Its bot's task may be paused on it: told from the outbox, so the answer outlives a reset.
+		this.ctx.storage.kv.put(`tellApproval:${id}`, answered);
+		if ((await this.listSchedules("tellBotsAgain")).length === 0) await this.#tellAgainLater();
+		await this.#toldApproval(answered);
+		return Response.json(answered);
+	}
+
+	/** Tells `approval`'s bot the owner answered it. False when the bot couldn't be reached. */
+	async #toldApproval(approval: ActionApproval): Promise<boolean> {
+		const owner = await this.ctx.storage.get<string>("owner");
+		if (owner) {
+			try {
+				await this.env.BOT.getByName(approval.bot).approvalAnswered(owner, approval);
+			} catch (error) {
+				console.error("The bot wasn't told the owner answered its approval request:", error);
+				return false;
+			}
+		}
+		this.ctx.storage.kv.delete(`tellApproval:${approval.id}`);
+		return true;
+	}
+
 	evict(): void {
 		testStageOnly(this.env);
 		this.ctx.abort("evicted by the test stage");
@@ -671,11 +1531,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	override async onActivityExpired(): Promise<void> {
+		if (!this.#instance.running || this.#starting || this.#inFlight) return;
+		// The job may outlive its tool's wait or the object itself. The lifetime deadline still applies.
+		const ended = this.#ended;
+		const busy = await this.#instance.busy().catch(() => false);
+		if (busy || this.#inFlight || ended !== this.#ended) return;
 		await this.#stop();
 	}
 
-	/** However the instance ended, nothing about it carries over to the next one. */
+	/** The library can report an earlier stop after the next start has begun. */
 	override async onStop(): Promise<void> {
+		if (this.#starting || !this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy")) return;
 		await this.#forgetInstance();
 	}
 
@@ -685,13 +1551,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 */
 	override async fetch(request: Request): Promise<Response> {
 		this.#requests++;
-		if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+		const upgrading = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+		const url = new URL(request.url);
+		if (url.pathname === "/computer/screen") {
+			if (!upgrading) return Response.json({ error: "Upgrade to a WebSocket" }, { status: 426 });
+			// A request to a stopped container would start it.
+			if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
+			return this.#instance.view();
+		}
+		if (upgrading) {
+			if (url.pathname !== "/") return new Response("Not found", { status: 404 });
 			const { 0: client, 1: server } = new WebSocketPair();
 			server.accept();
 			server.addEventListener("message", (event) => server.send(event.data));
 			return new Response(null, { status: 101, webSocket: client });
 		}
-		const url = new URL(request.url);
 		const route = `${request.method} ${url.pathname}`;
 		try {
 			if (route === "GET /computer") return Response.json(await this.#status());
@@ -700,7 +1574,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (!workspaceId) return Response.json({ error: "No workspace" }, { status: 400 });
 				return Response.json(await this.#start(workspaceId));
 			}
-			if (route === "POST /computer/stop") return Response.json(await this.#stop());
+			if (route === "POST /computer/stop") {
+				return Response.json(await this.#stop());
+			}
 			if (route === "POST /computer/reach") {
 				// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
 				const { host } = ((await request.json().catch(() => null)) ?? {}) as { host?: unknown };
@@ -708,8 +1584,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (name === null) {
 					return Response.json({ error: "Send { host } as an exact host name" }, { status: 400 });
 				}
-				// A request to a stopped container would start it.
-				if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
 				// Only a host to try goes in; the instance reads its list and never writes it.
 				return await this.#instance.control(`/reach?host=${name}`, { method: "POST" });
 			}
@@ -733,6 +1607,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
 				return Response.json({ sites: [...sites.values()] });
 			}
+			// Every host the running filter refused since this start, whoever's traffic it was; it
+			// leaves the cursor of what the object has kept where it is.
+			if (route === "GET /computer/refusals") {
+				if (!this.#instance.running) return Response.json({ started: null, blocked: [] });
+				const response = await this.#instance.blocked(null, 0);
+				const refusals = readRefusals(await response.json().catch(() => null));
+				if (!response.ok || refusals === null) {
+					return Response.json({ error: "The filter did not report" }, { status: 502 });
+				}
+				return Response.json(refusals);
+			}
 			const siteRequest = SITE_REQUEST.exec(url.pathname);
 			if (siteRequest && request.method === "POST") {
 				const [, task = "", host = "", action] = siteRequest;
@@ -740,6 +1625,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (action === "/undo") return await this.#undoAnswer(task, host);
 				if (action === "/read-list") return await this.#readList(task, host, body);
 				return await this.#answer(task, host, body);
+			}
+			if (route === "GET /approvals") return Response.json({ approvals: this.#approvals() });
+			if (route === "GET /rules") return Response.json({ rules: this.#rules() });
+			if (route === "POST /rules") {
+				const rule = parseRule(await request.json().catch(() => null));
+				if (typeof rule === "string") return Response.json({ error: rule }, { status: 400 });
+				const kept = this.#addRule(rule);
+				if (!kept) {
+					return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
+				}
+				return Response.json(kept, { status: 201 });
+			}
+			const ruleId = RULE.exec(url.pathname)?.[1];
+			if (ruleId && request.method === "DELETE") {
+				if (!this.ctx.storage.kv.delete(`rule:${ruleId}`)) {
+					return Response.json({ error: "No such rule" }, { status: 404 });
+				}
+				return new Response(null, { status: 204 });
+			}
+			const approval = APPROVAL.exec(url.pathname)?.[1];
+			if (approval && request.method === "POST") {
+				return await this.#decide(approval, await request.json().catch(() => null));
 			}
 			if (route === "GET /site-sets") return Response.json(this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
@@ -763,6 +1670,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					ignoresPolicy?: boolean;
 					blocks?: Pick<Refusal, "host" | "kind">[];
 					holdsPolicy?: boolean;
+					refusesActions?: number;
+					failedStarts?: number;
+					probes?: unknown;
+					workingFiles?: string;
+					failsRestores?: number;
 				};
 				const {
 					isolation,
@@ -770,6 +1682,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					ignoresPolicy = false,
 					blocks = [],
 					holdsPolicy = false,
+					refusesActions = 0,
+					failedStarts = 0,
+					probes,
 				} = answers;
 				// Only its answers change, so a running synthetic instance keeps running.
 				if (this.#synthetic) {
@@ -778,15 +1693,50 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					this.#synthetic = new SyntheticInstance(isolation, unreachable, ignoresPolicy, blocks);
 				}
 				this.#synthetic.holdsPolicy = holdsPolicy;
+				Object.assign(this.#synthetic, { refusesActions, failedStarts, probes });
+				// Left as they are unless sent, as a bot's writes would leave them.
+				if (answers.workingFiles !== undefined) this.#synthetic.workingFiles = answers.workingFiles;
+				if (answers.failsRestores !== undefined)
+					this.#synthetic.failsRestores = answers.failsRestores;
 				return new Response(null, { status: 204 });
 			}
-			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/private-session") {
-				// Stands in for #20's cookie restore: does nothing but pass the gate.
-				try {
-					this.#privateSessionGate();
-				} catch (error) {
-					if (!(error instanceof PrivateSessionsUnavailable)) throw error;
-					return Response.json(error.refusal, { status: 409 });
+			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/fail-uploads") {
+				const sent: unknown = await request.json().catch(() => null);
+				const count =
+					typeof sent === "object" && sent !== null && "count" in sent ? sent.count : null;
+				if (typeof count !== "number")
+					return Response.json({ error: "Send { count }" }, { status: 400 });
+				this.#uploadFails = count;
+				return new Response(null, { status: 204 });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/action") {
+				// Simulate a request from a member bot, including its reviewer's verdict.
+				const sent: unknown = await request.json().catch(() => null);
+				const { bot, task, action, verdict } = (sent ?? {}) as Record<string, unknown>;
+				if (typeof bot !== "string" || typeof task !== "string") {
+					return Response.json({ error: "Send { bot, task, action }" }, { status: 400 });
+				}
+				// The verdict stands in for the reviewer's.
+				const reviewed = verdict === "allow" || verdict === "ask" ? verdict : undefined;
+				return Response.json(await this.gated(bot, task, action, reviewed));
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "GET /__test/computer/job") {
+				const job = await this.job(
+					url.searchParams.get("bot") ?? "",
+					url.searchParams.get("job") ?? "",
+				);
+				return job ? Response.json(job) : Response.json({ error: "No such job" }, { status: 404 });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "GET /__test/computer/stored") {
+				// Everything kept under a prefix, exactly as kept.
+				const prefix = url.searchParams.get("prefix") ?? "";
+				return Response.json(Object.fromEntries(this.ctx.storage.kv.list({ prefix })));
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-approvals") {
+				const { kv } = this.ctx.storage;
+				const now = new Date().toISOString();
+				for (const [key, each] of kv.list<ActionApproval>({ prefix: "approval:" })) {
+					if (each.expiresAt) kv.put(key, { ...each, expiresAt: now });
 				}
 				return new Response(null, { status: 204 });
 			}
@@ -851,8 +1801,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** Reads only the object's own state, so polling it neither starts nor keeps the instance. */
 	async #status(): Promise<ComputerStatus> {
-		const privateSessions = this.#privateSessions();
-		if (!this.#instance.running) return { computer: "stopped", privateSessions };
+		if (!this.#instance.running)
+			return {
+				computer: "stopped",
+				files: this.#filesBackup(),
+				...(this.#starting ? { starting: true } : {}),
+			};
 		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy") ?? null;
 		const isolation = this.ctx.storage.kv.get<IsolationCheck>("isolation") ?? null;
 		const [deadline] = await this.listSchedules("lifetimeEnded");
@@ -861,29 +1815,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			policy,
 			deadline: deadline ? new Date(deadline.time * 1000).toISOString() : null,
 			isolation,
-			privateSessions,
+			network: this.#network(),
+			files: this.#filesBackup(),
+			filesRestore: this.ctx.storage.kv.get<FilesRestore>("filesRestore") ?? null,
 		};
 	}
 
-	/**
-	 * The gate for private sessions. Restoring a private cookie or exposing a signed-in computer
-	 * (#20) must call this first and go no further if it throws. It passes only while an instance
-	 * runs that confirmed this workspace's current sites behind the fence (ADR-0004), at its start
-	 * or after the last change. With every site allowed it still passes (ADR-0014).
-	 */
-	#privateSessionGate(): void {
-		const sessions = this.#privateSessions();
-		if (!sessions.available) throw new PrivateSessionsUnavailable(sessions);
-	}
-
-	/** Whether the gate would pass, and why not. Reads only the object's own state. */
-	#privateSessions(): PrivateSessions {
-		const refused = (reason: PrivateSessionsRefusal, detail: string): PrivateSessionsRefused => ({
-			available: false,
+	/** An earlier report cannot verify a replacement policy, even when only the revision changed. */
+	#network(): NetworkStatus {
+		const refused = (reason: IsolationFailure, detail: string): NetworkStatus => ({
+			verified: false,
 			reason,
 			detail,
 		});
-		if (!this.#instance.running) return STOPPED;
 		const isolation = this.ctx.storage.kv.get<IsolationCheck>("isolation");
 		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy");
 		if (this.#starting || !isolation || !policy) {
@@ -896,11 +1840,25 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				"The approved sites changed, and the computer has not confirmed them yet.",
 			);
 		}
-		if (isolation.problem) return { available: false, ...isolation.problem };
-		if (policy.everySite) {
-			return { available: true, reason: "every-site", detail: EVERY_SITE_DETAIL };
+		if (isolation.problem) return { verified: false, ...isolation.problem };
+		return { verified: true };
+	}
+
+	/** Called only after membership, input and any required approval have been checked. */
+	async #readyForWork(): Promise<boolean> {
+		if (!this.#instance.running || this.#starting) await this.#start(await this.#workspaceId());
+		await this.#sending;
+		if (!this.#instance.running) return false;
+		const network = this.#network();
+		// Local Docker runs the test image without NET_ADMIN. Synthetic tests exercise
+		// the same policy checks as a deployment.
+		if (
+			!network.verified &&
+			!(this.env.TEST_HOOKS === "on" && !this.#synthetic && network.reason === "fence-absent")
+		) {
+			throw new Error(network.detail);
 		}
-		return { available: true };
+		return true;
 	}
 
 	/**
@@ -921,14 +1879,27 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const revision = this.#siteRevision();
 		const policy: ComputerPolicy = { workspaceId, ...this.#enforced() };
 		this.#starting = (async () => {
-			await this.ctx.storage.delete(["isolation", "checkedSiteChoiceRevision"]);
+			// The last instance's restore never counts for this one, however late its end is told.
+			await this.ctx.storage.delete(["isolation", "checkedSiteChoiceRevision", "filesRestore"]);
 			await this.ctx.storage.put("instancePolicy", policy);
 			this.deleteSchedules("lifetimeEnded");
 			await this.schedule(new Date(Date.now() + lifetime * 1000), "lifetimeEnded");
 			try {
-				await this.#instance.start(policy);
+				// Only retry a failed allocation. Once an instance exists no bot action is replayed.
+				const before = this.#ended;
+				try {
+					await this.#instance.start(policy);
+				} catch (error) {
+					if (this.#instance.running || before !== this.#ended) throw error;
+					await scheduler.wait(500);
+					if (before !== this.#ended) throw error;
+					await this.#instance.start(policy);
+				}
 				// Idle time counts from when the instance is ready.
 				this.renewActivityTimeout();
+				// Before any bot's command can reach the new disk, which has none of its files.
+				await this.#restoreFiles();
+				await this.#scheduleCheckpoint();
 				await this.#checkPolicy(policy, revision, () => this.#instance.control("/isolation"));
 			} catch (error) {
 				await this.#stop();
@@ -945,18 +1916,99 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** Destroys the instance. Everything the object holds, the list included, survives it. */
 	async #stop(): Promise<ComputerStatus> {
-		if (this.#instance.running) await this.#instance.destroy();
+		if (this.#instance.running) {
+			await this.#backUpFiles();
+			await this.#instance.destroy();
+		}
 		await this.#forgetInstance();
-		return { computer: "stopped", privateSessions: STOPPED };
+		return {
+			computer: "stopped",
+			files: this.#filesBackup(),
+		};
+	}
+
+	/** The last backup of the working files, never their contents. */
+	#filesBackup(): FilesBackup | null {
+		const kept = this.ctx.storage.kv.get<KeptFiles>("filesBackup");
+		return kept ? { savedAt: kept.savedAt, bytes: kept.bytes } : null;
+	}
+
+	async #filesKey(): Promise<string> {
+		const key = fileKey(await this.#workspaceId(), "home", FILES_BACKUP);
+		if (!key) throw new Error("The workspace ID makes no file key");
+		return key;
 	}
 
 	/**
-	 * Sends a running instance the enforced sites without a restart (ADR-0014), then records the
-	 * filter's answer as the instance's isolation check, judged like the start's. Until it is
-	 * recorded the gate says `list-changed`, and an answer that doesn't confirm the sites behind
-	 * the fence, or none, refuses private sessions. So leaving every site restricts again only
-	 * once the fence is verified again. A stopped computer gets the sites at its next start.
+	 * Unpacks the last backup of the working files into the instance just started, whose disk is
+	 * the image's (#90), trying twice. Only an instance they were restored into backs them up, so
+	 * one whose restore failed never replaces the backup with less; its status says so.
 	 */
+	async #restoreFiles(): Promise<void> {
+		const restored = this.#files.then(async () => {
+			const ended = this.#ended;
+			for (let attempt = 1; ; attempt++) {
+				try {
+					const backup = await this.env.FILES.get(await this.#filesKey());
+					if (backup) await this.#instance.restoreFiles(backup.body, backup.size);
+					break;
+				} catch (error) {
+					console.error(`The working files weren't restored (attempt ${attempt}):`, error);
+					if (attempt === RESTORE_ATTEMPTS) {
+						if (ended === this.#ended) this.ctx.storage.kv.put("filesRestore", "failed");
+						return;
+					}
+				}
+			}
+			if (ended === this.#ended) this.ctx.storage.kv.put("filesRestore", "restored");
+		});
+		this.#files = restored.catch(() => {});
+		await restored;
+	}
+
+	/**
+	 * Replaces the backup of the working files in R2 when they changed since it was taken. Its
+	 * `savedAt` is when they were read, so whatever changed after it may be missing. A failure
+	 * keeps the backup before, and is only logged.
+	 */
+	async #backUpFiles(): Promise<void> {
+		const saved = this.#files.then(async () => {
+			const { kv } = this.ctx.storage;
+			if (!this.#instance.running || kv.get<FilesRestore>("filesRestore") !== "restored") return;
+			const savedAt = new Date().toISOString();
+			const now = await this.#instance.files(kv.get<KeptFiles>("filesBackup")?.fingerprint ?? null);
+			if (!now.archive) return;
+			const { body, bytes } = now.archive;
+			// R2 replaces the object whole, or not at all, so a failed upload keeps the last backup.
+			await this.env.FILES.put(await this.#filesKey(), sized(body, bytes), {
+				httpMetadata: { contentType: "application/gzip" },
+				customMetadata: { savedAt, fingerprint: now.fingerprint },
+			});
+			kv.put<KeptFiles>("filesBackup", { savedAt, bytes, fingerprint: now.fingerprint });
+		});
+		this.#files = saved.catch(() => {});
+		await saved.catch((error: unknown) => {
+			console.error("The working files weren't backed up:", error);
+		});
+	}
+
+	async #scheduleCheckpoint(): Promise<void> {
+		this.deleteSchedules("checkpointFiles");
+		const seconds = Number(this.env.COMPUTER_CHECKPOINT_SECONDS ?? CHECKPOINT_SECONDS);
+		if (!Number.isFinite(seconds) || seconds <= 0) {
+			throw new Error("COMPUTER_CHECKPOINT_SECONDS must be a positive number");
+		}
+		await this.schedule(seconds, "checkpointFiles");
+	}
+
+	/** Backs up a running computer's changed working files. Public so its schedule can fire. */
+	async checkpointFiles(): Promise<void> {
+		if (!this.#instance.running) return;
+		await this.#backUpFiles();
+		if (this.#instance.running) await this.#scheduleCheckpoint();
+	}
+
+	/** Apply the latest policy to a running instance and record its new isolation report. */
 	async #sendSites(): Promise<void> {
 		const sent = this.#sending.then(async () => {
 			// A start in flight took the sites stored before this change.
@@ -994,12 +2046,33 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 			if (attempt < ISOLATION_ATTEMPTS) await scheduler.wait(ISOLATION_RETRY_MS);
 		}
+		// The report's probes ran once, at the start; the fence is judged on probes run now.
+		if (report?.status === 200) report = await this.#probedAgain(report);
 		if (!current()) return;
 		await this.ctx.storage.put({
 			instancePolicy: policy,
 			isolation: checkIsolation(policy, report),
 			checkedSiteChoiceRevision: revision,
 		});
+	}
+
+	/**
+	 * `report` with its users' probes run again by the command runner; with none, which the check
+	 * reads as missing evidence, when they can't be. An unreadable report stays as it is.
+	 */
+	async #probedAgain(report: { status: number; body: string }): Promise<IsolationReport> {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(report.body);
+		} catch {
+			return report;
+		}
+		if (typeof parsed !== "object" || parsed === null) return report;
+		const response = await this.#instance.shell("/probe").catch(() => null);
+		let bypass: unknown = null;
+		if (response?.ok) bypass = await response.json().catch(() => null);
+		// judgeBypass narrows each user's probe; anything else reads as missing.
+		return { ...report, body: JSON.stringify({ ...parsed, bypass }) };
 	}
 
 	/**
@@ -1012,8 +2085,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		task: string,
 		{ host, url }: { host: string; url: string },
 	): Promise<OpenedPage> {
-		// A request to a stopped container would start it.
-		if (!this.#instance.running) return { refused: "stopped" };
+		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		// What was refused before this load belongs to no task, unless an earlier load's
 		// refusals were never read: they are that load's.
 		await this.#keepRefusals();
@@ -1303,6 +2375,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async tellBotsAgain(): Promise<void> {
 		const queued = await this.ctx.storage.list<BlockedSite>({ prefix: "tell:" });
 		let missed = false;
+		for (const [, approval] of this.ctx.storage.kv.list<ActionApproval>({
+			prefix: "tellApproval:",
+		})) {
+			if (approval.action.kind === "shell")
+				missed = !(await this.#toldApproval(approval)) || missed;
+		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
 		if (missed) await this.#tellAgainLater();
 	}
@@ -1340,7 +2418,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #forgetInstance(): Promise<void> {
 		this.#ended++;
 		this.deleteSchedules("lifetimeEnded");
+		this.deleteSchedules("checkpointFiles");
 		// A pass belongs to one instance, so it never carries over to the next.
-		await this.ctx.storage.delete(["instancePolicy", "isolation", "checkedSiteChoiceRevision"]);
+		await this.ctx.storage.delete([
+			"instancePolicy",
+			"isolation",
+			"checkedSiteChoiceRevision",
+			"filesRestore",
+		]);
 	}
 }

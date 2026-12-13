@@ -632,9 +632,11 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 				body: JSON.stringify({ command: "sleep 300", bot: "bot-a", timeout: 60 }),
 			});
 			const { job } = (await started.json()) as Job;
+			expect(await json(`${shell}/jobs`)).toEqual({ running: true });
 			expect((await fetch(`${shell}/jobs/${job}`, { method: "DELETE" })).status).toBe(200);
 			const ended = (await (await fetch(`${shell}/jobs/${job}?wait=10`)).json()) as Job;
 			expect(ended.state).toBe("killed");
+			expect(await json(`${shell}/jobs`)).toEqual({ running: false });
 		}, 30_000);
 
 		it("caps what it answers of a long output, keeping its start and end", async () => {

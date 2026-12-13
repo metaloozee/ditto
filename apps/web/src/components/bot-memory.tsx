@@ -89,6 +89,8 @@ function next(kind: MemoryChange["kind"], name: string, scope: MemoryScope) {
 function Origin({ source, start = false }: { source: UntrustedSource; start?: boolean }) {
 	const mono = (text: string) => <span className="font-mono text-[0.75rem]">{text}</span>;
 	switch (source.kind) {
+		case "computer":
+			return start ? "From the shared computer" : "from the shared computer";
 		case "site":
 			return (
 				<>

@@ -9,10 +9,12 @@ import {
 	type LinkOutcome,
 	type Method,
 } from "#/components/account.tsx";
+import { ActionRulesSection } from "#/components/action-rules.tsx";
 import { oneOf, PROVIDERS, type Provider } from "#/components/auth.tsx";
 import { IdleBotsSection, lastTidiedOf } from "#/components/idle-bots.tsx";
 import { ModelAccessSection } from "#/components/model-access.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { actionRules, addActionRule, removeActionRule } from "#/lib/action-rules-api.ts";
 import { authClient, useSignOut } from "#/lib/auth-client.ts";
 import { resendAtFrom, sendLinkEmailCode } from "#/lib/email-code-client.ts";
 import {
@@ -27,6 +29,8 @@ import {
 	letIdleBotsTidy,
 } from "#/lib/model-access-api.ts";
 import { OPENCODE_MODELS } from "#/lib/model-access.ts";
+import { openWorkspace } from "#/lib/workspace.ts";
+import type { ActionRule } from "#/workspace-rpc.ts";
 
 type SettingsSearch = { outcome?: LinkOutcome; method?: Method };
 
@@ -37,12 +41,13 @@ export const Route = createFileRoute("/_account/settings")({
 		method: oneOf(METHOD_KEYS, search.method),
 	}),
 	loader: async () => {
-		const [access, chatgptOffered, idleBots] = await Promise.all([
+		const [access, chatgptOffered, idleBots, workspace] = await Promise.all([
 			getModelAccess(),
 			getChatGPTOffered(),
 			getIdleBots(),
+			openWorkspace(),
 		]);
-		return { access, chatgptOffered, idleBots };
+		return { access, chatgptOffered, idleBots, workspaceId: workspace.workspaceId };
 	},
 	component: Settings,
 });
@@ -74,12 +79,21 @@ function oauthLinkOutcome(error: unknown): LinkOutcome {
 function Settings() {
 	const { account } = Route.useRouteContext();
 	const { outcome, method } = Route.useSearch();
-	const { access: modelAccess, chatgptOffered, idleBots } = Route.useLoaderData();
+	const { access: modelAccess, chatgptOffered, idleBots, workspaceId } = Route.useLoaderData();
 	const navigate = useNavigate();
 	const router = useRouter();
 	const signOut = useSignOut();
 	// The switch moves at once; a refusal puts it back.
 	const [idleOn, setIdleOn] = useState(idleBots.on);
+	const [rules, setRules] = useState<ActionRule[] | null>([]);
+	const reloadRules = async () => setRules(await actionRules(workspaceId));
+	useEffect(() => {
+		let current = true;
+		void actionRules(workspaceId).then((listed) => current && setRules(listed));
+		return () => {
+			current = false;
+		};
+	}, [workspaceId]);
 
 	async function chooseIdle(on: boolean) {
 		setIdleOn(on);
@@ -197,6 +211,26 @@ function Settings() {
 						on={idleOn}
 						onChange={(on) => void chooseIdle(on)}
 						lastTidied={idleBots.last && lastTidiedOf(idleBots.last)}
+					/>
+					<ActionRulesSection
+						rules={rules}
+						onAdd={async (rule) => {
+							const refused = await addActionRule(workspaceId, rule);
+							if (!refused) await reloadRules();
+							return refused;
+						}}
+						onRemove={async (id) => {
+							const refused = await removeActionRule(workspaceId, id);
+							if (refused) {
+								toast({
+									id: "notice-remove-rule",
+									state: "error",
+									message: "The rule is still there",
+									description: refused,
+								});
+							}
+							await reloadRules();
+						}}
 					/>
 				</>
 			}

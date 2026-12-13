@@ -6,6 +6,7 @@ so only the Workspace object, from outside, can start, read or stop a command. A
 traffic goes through the filter on its own port, 8092, so what the filter refuses is the shell's.
 
 POST   /jobs        {command, bot, timeout?} -> 201 with the job
+GET    /jobs        whether a command is still running, for the idle check
 GET    /jobs/<id>   the job; `?wait=s` waits up to s seconds for it to end
 DELETE /jobs/<id>   stops the job and everything it started
 GET    /probe       the bypass probe run now as the browser and the shell user, as the
@@ -334,6 +335,10 @@ class Runner(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         url = urllib.parse.urlsplit(self.path)
+        if url.path == "/jobs":
+            with lock:
+                running = any(not job.ended.is_set() for job in jobs.values())
+            return self.send(200, {"running": running})
         if url.path == "/probe":
             return self.send(200, {user: probe_as(user) for user in ("browser", "shell")})
         if url.path == "/home":

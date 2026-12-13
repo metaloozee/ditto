@@ -166,6 +166,7 @@ export function WorkspaceView({
 	botSettings,
 	overlay,
 	panelActions,
+	screen,
 	bots,
 	activeBot,
 	onSelectBot,
@@ -190,6 +191,8 @@ export function WorkspaceView({
 	overlay?: React.ReactNode;
 	/** Extra controls in the bot panel's top row, before the gear, such as the memory button. */
 	panelActions?: React.ReactNode;
+	/** Replaces the placeholder while the shared computer runs. */
+	screen?: React.ReactNode;
 	/** Specialists, listed under Bots in the sidebar. */
 	bots?: readonly TeamBot[];
 	/** The specialist whose conversation is open; Ditto's when unset. */
@@ -220,6 +223,7 @@ export function WorkspaceView({
 			computer={workspace.computer}
 			onOpenSettings={onOpenBotSettings}
 			actions={panelActions}
+			screen={screen}
 		/>
 	);
 	return (
@@ -652,11 +656,13 @@ function ComputerPanel({
 	computer,
 	onOpenSettings,
 	actions,
+	screen,
 }: {
 	name: string;
 	computer: Workspace["computer"];
 	onOpenSettings?: () => void;
 	actions?: React.ReactNode;
+	screen?: React.ReactNode;
 }) {
 	const running = computer === "running";
 	return (
@@ -694,19 +700,20 @@ function ComputerPanel({
 					</Tooltip>
 				)}
 			</div>
-			{/* The screen sits in a bezel, like the mark: a lit frame around a dark, sunken display. */}
-			<div className="rounded-2xl bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10">
-				<div className="grid aspect-video place-items-center overflow-hidden rounded-xl bg-sidebar bg-[radial-gradient(circle,var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] text-muted-foreground [box-shadow:var(--screen-inset)]">
-					<div className="flex flex-col items-center gap-2 px-6 text-center">
-						<span className="grid size-10 place-items-center rounded-full bg-card ring-1 ring-foreground/10">
-							<HugeiconsIcon icon={ComputerIcon} className="size-5" />
-						</span>
-						<p className="text-caption text-pretty">
-							{running ? "The computer is on." : "It’s off. It starts when a bot needs it."}
-						</p>
+			{screen ?? (
+				<div className="rounded-2xl bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10">
+					<div className="grid aspect-video place-items-center overflow-hidden rounded-xl bg-sidebar bg-[radial-gradient(circle,var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] text-muted-foreground [box-shadow:var(--screen-inset)]">
+						<div className="flex flex-col items-center gap-2 px-6 text-center">
+							<span className="grid size-10 place-items-center rounded-full bg-card ring-1 ring-foreground/10">
+								<HugeiconsIcon icon={ComputerIcon} className="size-5" />
+							</span>
+							<p className="text-caption text-pretty">
+								{running ? "The computer is on." : "It’s off. It starts when a bot needs it."}
+							</p>
+						</div>
 					</div>
 				</div>
-			</div>
+			)}
 			<div className="grid grid-cols-3 gap-2">
 				{CONTROLS.map(({ label, icon }) => (
 					<Button key={label} variant="outline" className="h-auto flex-col gap-1.5 py-3" disabled>

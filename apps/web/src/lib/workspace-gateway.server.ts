@@ -180,7 +180,7 @@ async function answersAs(stub: { fetch(request: Request): Promise<Response> }, c
 
 /**
  * Whether each named binding resolves in this deployment, touched as the owner's own requests
- * would touch it. Never starts the computer, and reports the cookie key only as present.
+ * would touch it. Never starts the shared computer.
  */
 async function bindings(admitted: Admitted) {
 	const probes = {
@@ -193,8 +193,6 @@ async function bindings(admitted: Admitted) {
 			await env.FILES.head(`${admitted.workspaceId}/`);
 			return true;
 		},
-		COOKIE_ENCRYPTION_KEY: async () =>
-			typeof env.COOKIE_ENCRYPTION_KEY === "string" && env.COOKIE_ENCRYPTION_KEY.length > 0,
 	};
 	const results = await Promise.all(
 		Object.entries(probes).map(async ([name, probe]) => {
