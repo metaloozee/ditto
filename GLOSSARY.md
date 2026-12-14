@@ -183,6 +183,11 @@ _Avoid_: Permission prompt, popup
 A bot asking the owner to approve one exact action, such as running a shell command or sending a message. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
 _Avoid_: Permission, consent
 
+**Uncertain action**
+
+A command that was sent to the shared computer and whose answer was lost, so nobody can tell whether it ran. In a task, the owner allows one more try or none. It is not an approval request: the action was already allowed once.
+_Avoid_: Failed action, timeout
+
 **Action rule**
 
 A standing rule of the owner's that decides a kind of action before anyone reviews it: never allow it, ask first, or allow it. Never allow wins over Ask first, which wins over Allow. Answering an approval request with Always allow saves one.

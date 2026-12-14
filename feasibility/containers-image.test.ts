@@ -639,6 +639,19 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			expect(await json(`${shell}/jobs`)).toEqual({ running: false });
 		}, 30_000);
 
+		it("finds a job by the operation it was sent as, whose answer was lost", async () => {
+			const operation = `dispatch-${crypto.randomUUID()}`;
+			expect((await fetch(`${shell}/jobs?operation=${operation}`)).status).toBe(404);
+			const started = await fetch(`${shell}/jobs`, {
+				method: "POST",
+				body: JSON.stringify({ command: "echo sent", bot: "bot-a", operation }),
+			});
+			const { job } = (await started.json()) as Job;
+			await expect(json(`${shell}/jobs?operation=${operation}`)).resolves.toMatchObject({ job });
+			const other = await fetch(`${shell}/jobs?operation=dispatch-of-another`);
+			expect(other.status).toBe(404);
+		}, 30_000);
+
 		it("lets a default command run past one minute", async () => {
 			const started = await fetch(`${shell}/jobs`, {
 				method: "POST",

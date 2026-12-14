@@ -65,6 +65,7 @@ import {
 import type {
 	ActedOnScreen,
 	ActionApproval,
+	AnsweredAction,
 	Assignment,
 	BlockedSite,
 	GatedAction,
@@ -281,6 +282,26 @@ function isApprovalBack(payload: unknown): payload is ApprovalBack {
 	);
 }
 
+/** The job function that carries on a turn paused on an uncertain action, once it's answered. */
+const UNCERTAIN_BACK = "uncertain-back";
+
+interface UncertainBack {
+	accountId: string;
+	answered: AnsweredAction;
+}
+
+function isUncertainBack(payload: unknown): payload is UncertainBack {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { accountId, answered } = payload as Partial<Record<keyof UncertainBack, unknown>>;
+	return (
+		typeof accountId === "string" &&
+		typeof answered === "object" &&
+		answered !== null &&
+		typeof (answered as Partial<AnsweredAction>).id === "string" &&
+		typeof (answered as Partial<AnsweredAction>).turn === "string"
+	);
+}
+
 /** The longest a shell command's answer waits for it to end before the model reads it. */
 const SHELL_WAIT_SECONDS = 30;
 
@@ -301,8 +322,7 @@ const NOT_RUN: Partial<Record<Extract<GatedOutcome, { refused: unknown }>["refus
 		"The owner declined this command in this task, so it didn't run. Don't run it again; carry on without it or ask the owner.",
 	expired:
 		"The owner didn't answer the approval request for this command in time, so it didn't run.",
-	"computer-refused":
-		"The computer did not confirm the command. Check the outcome before retrying.",
+	"computer-refused": "The computer refused the command, so it didn't run.",
 };
 
 /** How a shell job went, for the model. */
@@ -338,6 +358,19 @@ function taskOf({ message, startedAt, assignment, result }: Turn): string {
 	return assignment
 		? `the task ${assignment.from.name} assigned you at ${startedAt}, with this brief:\n"""\n${quoted}\n"""`
 		: `the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""`;
+}
+
+/** What the model is told of a command sent earlier, when nobody can tell whether it ran. */
+const lostAction = (command: string) =>
+	`The computer stopped answering after this command was sent, so nobody can tell whether it ran:\n"""\n${command}\n"""`;
+
+/** What the model is told when its turn carries on after the owner settled an uncertain action. */
+function uncertainAnswer(turn: Turn, { command, answer }: AnsweredAction): string {
+	const next =
+		answer === "once"
+			? "The owner allows one more try. Run it again now, exactly as it was, then carry on. Say that the first try may have gone through too."
+			: "The owner doesn't want it tried again, in any form. It may still have gone through: say so, and carry on without it.";
+	return `${lostAction(command)}\nThis was in ${taskOf(turn)}\n${next}`;
 }
 
 /** What the model is told when its turn carries on after the owner answered its approval request. */
@@ -564,6 +597,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#raised: { turnId: string; requests: { host: string; url: string }[] } | null = null;
 	/** The idle tidy-up running now, which a turn stops before it starts. */
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
+	/** What the inbox's job last started in this instance. */
+	#inboxTried: string | null = null;
 	/** Owns the object's alarm and sockets: Pi's wake, the idle tidy-up and the open pages. */
 	readonly #lifecycle: Lifecycle<AuthEnv>;
 
@@ -594,7 +629,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === APPROVAL_BACK) {
 			return isApprovalBack(payload) ? this.#approvalBack(payload) : undefined;
 		}
-		if (job.fn === INBOX) return this.#openInbox();
+		if (job.fn === UNCERTAIN_BACK) {
+			return isUncertainBack(payload) ? this.#uncertainBack(payload) : undefined;
+		}
+		if (job.fn === INBOX) return this.#openInbox(payload);
 		if (job.fn === TASK_STARTED) return this.#tellStarted(job.id);
 		if (job.fn === TASK_ENDED) return this.#tellEnded(job.id);
 		if (job.fn !== IDLE_TIDY) return undefined;
@@ -840,6 +878,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 	}
 
+	async uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<void> {
+		// Kept as a job, as an approval's answer is.
+		const payload: UncertainBack = { accountId, answered };
+		await this.#lifecycle.jobs.push({
+			id: `${UNCERTAIN_BACK}:${answered.turn}`,
+			fn: UNCERTAIN_BACK,
+			time: Date.now(),
+			payload,
+		});
+	}
+
 	async whyNoTasks(accountId: string): Promise<string | null> {
 		const { defaultPair, included } = await this.#credentials(accountId).view();
 		const pair = (await this.override()) ?? defaultPair;
@@ -860,7 +909,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async #receive(received: Received): Promise<void> {
 		await this.#open();
 		// Scheduled first: the job finds nothing to do if this isn't kept after all.
-		await this.#lifecycle.jobs.push({ id: INBOX, fn: INBOX, time: Date.now(), payload: {} });
+		await this.#lifecycle.jobs.push({
+			id: INBOX,
+			fn: INBOX,
+			time: Date.now(),
+			payload: { accountId: received.accountId },
+		});
 		const id = receivedId(received);
 		const inbox = await this.#inbox();
 		const known =
@@ -877,17 +931,24 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return (await this.ctx.storage.get<Received[]>("inbox")) ?? [];
 	}
 
-	/** Starts what waits in the inbox once the bot is free, after the owner's own messages. */
-	async #openInbox(): Promise<LifecycleJobOutcome> {
+	/**
+	 * Starts what waits in the inbox once the bot is free, after the owner's own messages. It comes
+	 * round while a turn runs, so a task an eviction cut off is carried on by the next instance.
+	 */
+	async #openInbox(payload: unknown): Promise<LifecycleJobOutcome> {
+		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		if (this.#running || this.#draining || this.#reading) return again;
 		const [next] = await this.#inbox();
-		if (!next) return undefined;
-		if (this.#running || this.#draining || this.#reading) {
-			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
-		}
-		// Turns run far longer than a job should hold the alarm. What they can't start now waits for
-		// the connection to answer, or for this to come round again.
-		this.ctx.waitUntil(this.recover(next.accountId));
-		return { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS };
+		const waiting =
+			(await this.ctx.storage.get<string>("unfinished")) ?? (next && receivedId(next));
+		const { accountId = next?.accountId } = (payload ?? {}) as { accountId?: unknown };
+		if (!waiting || typeof accountId !== "string") return undefined;
+		// Tried already and still here: it waits for its connection or a model, not for this.
+		if (this.#inboxTried === waiting) return { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS };
+		this.#inboxTried = waiting;
+		// Turns run far longer than a job should hold the alarm.
+		this.ctx.waitUntil(this.recover(accountId));
+		return again;
 	}
 
 	/** Tells the Workspace the assigned turn job `id` names has begun, again until it hears. */
@@ -1369,6 +1430,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return describeActed(acted);
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
+			if (["click", "type", "key"].includes(String(action.kind))) {
+				return `The screen didn't answer, so this may have happened: ${why}\nRead the screen before anything else, and don't repeat it unless the page shows it didn't happen.`;
+			}
 			return `The action failed: ${why}`;
 		}
 	}
@@ -1390,21 +1454,55 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (job) this.#readPages(turnId, job);
 				return { text: job ? describeJob(job) : "There is no such job of yours.", pause: false };
 			}
-			const action = { kind: "shell", command: sent.command ?? "" } as const;
-			const outcome = await this.#gated(workspace, turnId, action);
-			if ("text" in outcome) return outcome;
-			const job = await workspace.job(this.#botId, outcome.ran.answer.job, SHELL_WAIT_SECONDS);
-			if (job) this.#readPages(turnId, job);
-			return {
-				text: job
-					? describeJob(job)
-					: "The computer lost track of the job. Check its outcome before retrying.",
-				pause: false,
-			};
+			return await this.#command(turnId, { kind: "shell", command: sent.command ?? "" });
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			return { text: `The command failed: ${why}`, pause: false };
 		}
+	}
+
+	/**
+	 * Runs `action` for turn `turnId` and reads how it went. When the Workspace or the job is lost on
+	 * the way, asks the Workspace once more: it keeps what it sent, so that finds the job or asks the
+	 * owner, and never sends the command twice.
+	 */
+	async #command(turnId: string, action: GatedAction): Promise<{ text: string; pause: boolean }> {
+		const call = crypto.randomUUID();
+		const read = async (
+			workspace: Pick<WorkspaceRpc, "job">,
+			{ ran, found }: Extract<GatedOutcome, { ran: unknown }>,
+		) => {
+			const job = await workspace.job(this.#botId, ran.answer.job, SHELL_WAIT_SECONDS);
+			if (!job) return null;
+			this.#readPages(turnId, job);
+			const before = found ? "It had already started, so it wasn't sent again.\n" : "";
+			return { text: before + describeJob(job), pause: false };
+		};
+		let why = "The computer lost track of it.";
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return { text: NOT_RUN["not-a-member"] ?? "", pause: false };
+			const outcome = await this.#gated(workspace, turnId, action, call);
+			const answer = "text" in outcome ? outcome : await read(workspace, outcome);
+			if (answer) return answer;
+		} catch (error) {
+			why = error instanceof Error ? error.message : String(error);
+		}
+		try {
+			// Asked for again: a stub whose object was reset stays broken.
+			const workspace = await this.#workspace();
+			const outcome = workspace ? await workspace.sent(this.#botId, turnId, call) : null;
+			if (!outcome) return { text: `The command wasn't sent: ${why}`, pause: false };
+			if ("refused" in outcome) return await this.#notRun(turnId, outcome);
+			const answer = workspace && (await read(workspace, outcome));
+			if (answer) return answer;
+		} catch (error) {
+			console.error("A command's outcome wasn't read:", error);
+		}
+		return {
+			text: `${lostAction(action.command)}\nDon't run it again: tell the owner what may have happened.`,
+			pause: false,
+		};
 	}
 
 	/** Publishes the file at `path` for turn `turnId` (#91): the link only once R2 has it. */
@@ -1437,13 +1535,49 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		workspace: Pick<WorkspaceRpc, "gated">,
 		turnId: string,
 		action: GatedAction,
+		call: string,
 	): Promise<Extract<GatedOutcome, { ran: unknown }> | { text: string; pause: boolean }> {
-		let outcome: GatedOutcome = await workspace.gated(this.#botId, turnId, action, "unreviewed");
+		let outcome: GatedOutcome = await workspace.gated(
+			this.#botId,
+			turnId,
+			action,
+			"unreviewed",
+			call,
+		);
 		if ("refused" in outcome && outcome.refused === "needs-review") {
 			const verdict = await this.#review(turnId, action);
-			outcome = await workspace.gated(this.#botId, turnId, action, verdict);
+			outcome = await workspace.gated(this.#botId, turnId, action, verdict, call);
 		}
-		if (!("refused" in outcome)) return outcome;
+		return "refused" in outcome ? this.#notRun(turnId, outcome) : outcome;
+	}
+
+	/** What to tell the model of an action that didn't run, pausing turn `turnId` if it waits. */
+	async #notRun(
+		turnId: string,
+		outcome: Extract<GatedOutcome, { refused: unknown }>,
+	): Promise<{ text: string; pause: boolean }> {
+		if (outcome.refused === "uncertain") {
+			const { id, command } = outcome.action;
+			const turn = this.#turn?.id === turnId ? this.#turn : null;
+			// Only a delegated task has somewhere to ask the owner; elsewhere the reply is the question.
+			if (!turn?.assignment) {
+				return {
+					text: `${lostAction(command)}\nDon't run it again, in any form: tell the owner what may have happened and ask them first.`,
+					pause: false,
+				};
+			}
+			await this.#annotate(turnId, () => ({ waitsForApproval: id }));
+			return {
+				text: `${lostAction(command)}\nYour task waits for the owner to say whether to try again; you'll be told.`,
+				pause: true,
+			};
+		}
+		if (outcome.refused === "not-again") {
+			return {
+				text: `${lostAction(outcome.action.command)}\nThe owner doesn't want it tried again, so it wasn't. Carry on without it.`,
+				pause: false,
+			};
+		}
 		if (outcome.refused === "needs-approval" || outcome.refused === "awaiting-approval") {
 			// The Workspace keeps the request, and tells the bot once the owner answers it.
 			const { approval } = outcome;
@@ -1512,6 +1646,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			waits: (turn) => turn.waitsForApproval === approval.id,
 			ready: async () => (resumed, grant, signal) =>
 				this.#run(accountId, resumed, grant, signal, () => {}, approvalAnswer(resumed, approval)),
+		});
+	}
+
+	/** Resumes only the turn waiting for this answer, as an approval's does. */
+	#uncertainBack({ accountId, answered }: UncertainBack): Promise<LifecycleJobOutcome> {
+		return this.#carryOnPaused(accountId, answered.turn, {
+			waits: (turn) => turn.waitsForApproval === answered.id,
+			ready: async () => (resumed, grant, signal) =>
+				this.#run(accountId, resumed, grant, signal, () => {}, uncertainAnswer(resumed, answered)),
 		});
 	}
 
@@ -1641,7 +1784,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const jobs = this.#lifecycle.jobs;
 		const now = Date.now();
 		for (const job of jobs.list()) {
-			const carries = job.fn === CARRY_ON || job.fn === APPROVAL_BACK;
+			const carries = [CARRY_ON, APPROVAL_BACK, UNCERTAIN_BACK].includes(job.fn);
 			if (!carries || job.time <= now) continue;
 			this.ctx.waitUntil(
 				jobs.reschedule(job.id, now).catch((error: unknown) => {
@@ -1735,14 +1878,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		for (const { turn_id: id } of live) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
 			if (turn?.status === "running" && turn.waitsForApproval) {
-				const paused: Turn = { ...turn, status: "paused", endedAt: new Date().toISOString() };
-				if (paused.reply.length > (paused.logged ?? 0)) {
-					this.#log.append(botReply(paused, paused.logged ?? 0));
-					paused.logged = paused.reply.length;
-				}
-				await this.ctx.storage.put(`turn:${id}`, paused);
-				if (id === unfinished) await this.ctx.storage.delete("unfinished");
-				this.#broadcast({ type: "turn", turn: paused });
+				await this.#pauseCutOff(turn, unfinished);
 			} else if (turn?.status === "running" && id === unfinished) {
 				const waiting: Turn = { ...turn, status: "interrupted" };
 				await this.ctx.storage.put(`turn:${id}`, waiting);
@@ -1759,6 +1895,40 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", id);
 		}
+	}
+
+	/** Pauses `turn`, which an eviction cut off, on the owner's answer it waits for. */
+	async #pauseCutOff(turn: Turn, unfinished: string | undefined): Promise<void> {
+		const paused: Turn = { ...turn, status: "paused", endedAt: new Date().toISOString() };
+		if (paused.reply.length > (paused.logged ?? 0)) {
+			this.#log.append(botReply(paused, paused.logged ?? 0));
+			paused.logged = paused.reply.length;
+		}
+		await this.ctx.storage.put(`turn:${turn.id}`, paused);
+		if (turn.id === unfinished) await this.ctx.storage.delete("unfinished");
+		this.#broadcast({ type: "turn", turn: paused });
+	}
+
+	/**
+	 * Pauses `turn`, cut off while it worked on a task, when a command it sent may have run: the
+	 * owner settles that before the model, which never heard, goes on. Whether it paused.
+	 */
+	async #asksAfterCutOff(turn: Turn): Promise<boolean> {
+		if (!turn.assignment) return false;
+		// Unread, the turn goes on: the Workspace still refuses to send that command again.
+		const lost = await this.#workspace()
+			.then((workspace) => workspace?.uncertainIn(this.#botId, turn.id))
+			.catch((error: unknown) => {
+				console.error("What a cut-off turn had sent wasn't read:", error);
+				return null;
+			});
+		if (!lost) return false;
+		// Pi ends what was cut off first, so the owner's answer starts a run of its own.
+		await this.#conversation.keepCutOff(turn.id, turn.reply).catch((error: unknown) => {
+			console.error("A cut-off reply wasn't kept for the model:", error);
+		});
+		await this.#pauseCutOff({ ...turn, waitsForApproval: lost.id }, turn.id);
+		return true;
 	}
 
 	/**
@@ -1853,6 +2023,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const next = unfinished ? undefined : (await this.ctx.storage.get<Queued[]>("queue"))?.[0];
 			const received = unfinished || next ? undefined : (await this.#inbox())[0];
 			if (!unfinished && !next && !received) return;
+			if (unfinished && (await this.#asksAfterCutOff(unfinished))) continue;
 
 			// An unfinished turn keeps its pair; anything new takes the pair the bot uses now.
 			const pair = unfinished?.pair ?? (await this.ctx.storage.get<Pair>("override")) ?? null;

@@ -2,9 +2,17 @@
 import * as z from "zod/mini";
 
 import type { TurnPublication } from "#/bot-rpc.ts";
-import type { ActionApproval, TaskState, TaskView, TaskWait } from "#/workspace-rpc.ts";
+import type {
+	ActionApproval,
+	TaskAction,
+	TaskState,
+	TaskView,
+	TaskWait,
+	UncertainAnswer,
+} from "#/workspace-rpc.ts";
 
 import { approvalSchema } from "./approvals.ts";
+import { refusalSchema } from "./model-access-api.ts";
 import { publicationSchema } from "./turn.ts";
 
 export type Phase =
@@ -51,8 +59,7 @@ export interface Task {
 	unknown?: readonly string[];
 }
 
-/** One further attempt, or none. Neither is a standing rule. */
-export type UncertainAnswer = "once" | "declined";
+export type { UncertainAnswer };
 
 export interface TaskHandlers {
 	/** Cancels the task and its unfinished subtasks; resolves to why it wasn't, or undefined. */
@@ -128,6 +135,7 @@ const stateSchema: z.ZodMiniType<TaskState> = z.enum([
 
 const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("approval"), id: z.string() }),
+	z.object({ kind: z.literal("uncertain"), id: z.string() }),
 	z.object({ kind: z.literal("site"), host: z.string() }),
 	z.object({ kind: z.literal("subtasks") }),
 	z.object({ kind: z.literal("check"), checking: z.optional(z.literal(true)) }),
@@ -141,6 +149,19 @@ const standing = {
 	state: stateSchema,
 	waitsFor: z.optional(waitSchema),
 };
+
+const actionSchema: z.ZodMiniType<TaskAction> = z.object({
+	id: z.string(),
+	task: z.string(),
+	command: z.string(),
+	outcome: z.enum(["confirmed", "unknown"]),
+	sentAt: z.string(),
+	started: z.boolean(),
+	exit: z.optional(z.nullable(z.number())),
+	lostAt: z.optional(z.string()),
+	answer: z.optional(z.enum(["once", "declined"])),
+	answeredAt: z.optional(z.string()),
+});
 
 export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({
 	...standing,
@@ -160,6 +181,7 @@ export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({
 		}),
 	),
 	approvals: z.array(approvalSchema),
+	actions: z.array(actionSchema),
 });
 
 type Standing = Pick<TaskView, "id" | "title" | "bot" | "state" | "waitsFor" | "missing">;
@@ -170,7 +192,8 @@ function phaseOf({ state, waitsFor }: Pick<Standing, "state" | "waitsFor">): Pha
 	if (state !== "waiting") return state;
 	if (waitsFor?.kind === "check") return waitsFor.checking ? "verifying" : "proposed";
 	if (waitsFor?.kind === "return") return "returned";
-	return waitsFor?.kind === "approval" ? "approval" : "waiting";
+	if (waitsFor?.kind === "approval" || waitsFor?.kind === "uncertain") return waitsFor.kind;
+	return "waiting";
 }
 
 /** What there is to say about where a task stands, beyond its state line. */
@@ -195,18 +218,62 @@ const shown = (task: Standing | TaskView["subtasks"][number]) => ({
 	phase: phaseOf(task),
 });
 
+const timeOf = (at: string) =>
+	new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+/** Uncertain `action` of a task of `view`, as it stands: unanswered when its task ended, it expired. */
+function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
+	const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
+	const time = timeOf(action.sentAt);
+	return {
+		command: action.command,
+		happened: action.started
+			? `This command started at ${time}, but the computer stopped answering before it said how it went.`
+			: `This command was sent at ${time}, but the computer stopped answering, so it may or may not have run.`,
+		risk: "If it did go through, trying again does it twice.",
+		status: action.answer ?? (task && isOver(shown(task)) ? "expired" : "waiting"),
+	};
+}
+
+const uncertainIn = (view: TaskView) =>
+	view.actions.filter((action) => action.outcome === "unknown");
+
+/** The uncertain action of `view` the owner can settle now. */
+export const unsettledIn = (view: TaskView): TaskAction | undefined => {
+	const waits = [view, ...view.subtasks].flatMap(({ waitsFor }) =>
+		waitsFor?.kind === "uncertain" ? [waitsFor.id] : [],
+	);
+	return uncertainIn(view).find(({ id }) => waits.includes(id));
+};
+
+/** What the task did outside Ditto, and what it may have done. */
+function effectsOf(view: TaskView): Pick<Task, "confirmed" | "unknown"> {
+	const said = ({ command, sentAt, exit }: TaskAction, verb: string) =>
+		`${command}, ${verb} at ${timeOf(sentAt)}${exit ? ` (exit code ${exit})` : ""}`;
+	const confirmed = view.actions.filter(({ outcome }) => outcome === "confirmed");
+	const unknown = uncertainIn(view);
+	return {
+		...(confirmed.length ? { confirmed: confirmed.map((each) => said(each, "run")) } : {}),
+		...(unknown.length ? { unknown: unknown.map((each) => said(each, "sent")) } : {}),
+	};
+}
+
 /** The task as the pill shows it now. One under it that needs the owner speaks for it. */
 export function taskOf(view: TaskView): Task {
 	const tree = [view, ...view.subtasks];
 	const root = shown(view);
-	const asking = tree.find((task) => phaseOf(task) === "approval");
+	const asking = tree.find((task) => ["approval", "uncertain"].includes(phaseOf(task)));
+	// An approval asked for is answered first, on its own card.
+	const uncertain = unsettledIn(view) ?? uncertainIn(view).at(-1);
 	const note = noteOf(view);
 	const site = tree.find((task) => task.state === "waiting" && task.waitsFor?.kind === "site");
 	return {
 		...root,
 		...(note ? { note } : {}),
 		...(view.files.length ? { files: view.files } : {}),
-		...(asking && !isOver(root) ? { bot: asking.bot.name, phase: "approval" } : {}),
+		...(asking && !isOver(root) ? { bot: asking.bot.name, phase: phaseOf(asking) } : {}),
+		...(uncertain ? { action: uncertainOf(view, uncertain) } : {}),
+		...effectsOf(view),
 		...(site?.waitsFor?.kind === "site"
 			? {
 					note: `${site.bot.name} can’t reach ${site.waitsFor.host} until you allow it.`,
@@ -217,22 +284,58 @@ export function taskOf(view: TaskView): Task {
 	};
 }
 
-/** What the conversation says of a task, oldest first: each notice, and each approval it asked for. */
+/**
+ * What the conversation says of a task, oldest first: each notice, each approval it asked for, and
+ * each action nobody could confirm, with the further try the owner allowed. `waits` while the owner
+ * can still settle it.
+ */
 export function updatesOf(
 	view: TaskView,
-): { id: string; at: string; task: Task; approval?: ActionApproval }[] {
+): { id: string; at: string; task: Task; approval?: ActionApproval; waits?: boolean }[] {
+	const lost = uncertainIn(view).at(-1);
+	const ended = {
+		...effectsOf(view),
+		...(lost
+			? {
+					action: uncertainOf(view, lost),
+					next: "Check whether it went through before asking Ditto to try again.",
+				}
+			: {}),
+	};
 	return [
-		...view.notices.map(({ id, at, files, missing, ...then }) => ({
-			id,
-			at,
+		...view.notices.map(({ id, at, files, missing, ...then }) => {
 			// As the task stood then, not now.
-			task: {
+			const task: Task = {
 				...shown(view),
 				phase: phaseOf(then),
 				note: noteOf({ ...view, waitsFor: undefined, ...then, missing }),
 				...(files ? { files } : {}),
-			},
-		})),
+			};
+			const over = task.phase === "failed" || task.phase === "cancelled";
+			return { id, at, task: over ? { ...task, ...ended } : task };
+		}),
+		...uncertainIn(view).flatMap((action) => {
+			const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
+			if (!task) return [];
+			const told = { ...shown(task), action: uncertainOf(view, action) };
+			return [
+				{
+					id: action.id,
+					at: action.lostAt ?? action.sentAt,
+					task: { ...told, phase: "uncertain" as const },
+					waits: unsettledIn(view)?.id === action.id,
+				},
+				...(action.answer === "once" && action.answeredAt
+					? [
+							{
+								id: `${action.id}:once`,
+								at: action.answeredAt,
+								task: { ...told, phase: "running" as const },
+							},
+						]
+					: []),
+			];
+		}),
 		...view.approvals.flatMap((approval) => {
 			const task = [view, ...view.subtasks].find(({ id }) => id === approval.task);
 			return task
@@ -247,4 +350,20 @@ export function updatesOf(
 				: [];
 		}),
 	].sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/** Settles `action`, which nobody could confirm: undefined once it is, or why it wasn't. */
+export async function answerUncertain(
+	workspaceId: string,
+	{ task, id }: Pick<TaskAction, "task" | "id">,
+	answer: UncertainAnswer,
+): Promise<string | undefined> {
+	const response = await fetch(`/api/workspaces/${workspaceId}/tasks/${task}/actions/${id}`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ answer }),
+	}).catch(() => null);
+	if (response?.ok) return undefined;
+	const refused = refusalSchema.safeParse(await response?.json().catch(() => null));
+	return refused.data?.error ?? "Ditto couldn’t be reached";
 }

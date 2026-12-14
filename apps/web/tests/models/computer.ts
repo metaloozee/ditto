@@ -20,10 +20,15 @@ export async function computer(
 	workspaceId: string,
 	blocks: Block[],
 	onDisk?: Record<string, string>,
+	/**
+	 * Loses the answer to the next command, which runs: the runner kept its job, it didn't, or the
+	 * answer is still awaited when the Workspace is evicted.
+	 */
+	losesReply?: "recorded" | "unrecorded" | "held",
 ) {
 	const isolation = fenced(workspaceId);
 	const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
-		data: { isolation, blocks, onDisk },
+		data: { isolation, blocks, onDisk, losesReply },
 	});
 	expect(scripted.status(), await scripted.text()).toBe(204);
 }

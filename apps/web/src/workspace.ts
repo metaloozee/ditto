@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
+import { type Dispatch, Dispatches } from "./dispatches.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
@@ -28,6 +29,7 @@ import {
 import type {
 	ActionApproval,
 	ActionRule,
+	AnsweredAction,
 	AssignOrder,
 	BlockedKind,
 	BlockedSite,
@@ -58,6 +60,7 @@ import type {
 	ShellJob,
 	SiteAnswer,
 	SitesAdded,
+	TaskAction,
 	TaskFile,
 	TaskView,
 	Team,
@@ -427,10 +430,17 @@ class SyntheticInstance implements Instance {
 	failedStarts = 0;
 	/** A scripted response for the next command, consumed once. */
 	jobResponse?: { status: number; body: unknown };
+	/**
+	 * The next command runs but its answer never arrives, once: the runner keeps its job, it keeps
+	 * none, or the answer is still awaited when the object is evicted.
+	 */
+	losesReply?: "recorded" | "unrecorded" | "held";
 	/** What its users' probes find when run again: unset, what its report says they found. */
 	probes: unknown = undefined;
 	/** Every job its runner started, each exited at once, saying what it ran. */
 	#jobs = new Map<string, ShellJob>();
+	/** The job each dispatch started, by the dispatch's ID. */
+	#operations = new Map<string, string>();
 	#releasePolicyAck: (() => void) | undefined;
 	constructor(
 		public report: IsolationReport,
@@ -533,8 +543,21 @@ class SyntheticInstance implements Instance {
 				output: `ran: ${String((sent as { command?: unknown } | null)?.command)}\n`,
 				truncated: false,
 			};
-			this.#jobs.set(job.job, job);
+			const lost = this.losesReply;
+			this.losesReply = undefined;
+			if (lost !== "unrecorded") {
+				this.#jobs.set(job.job, job);
+				const { operation } = sent as { operation?: unknown };
+				if (typeof operation === "string") this.#operations.set(operation, job.job);
+			}
+			if (lost === "held") await new Promise(() => {});
+			if (lost) throw new Error("The synthetic instance dropped the answer");
 			return Response.json(job, { status: 201 });
+		}
+		const operation = /^\/jobs\?operation=([a-z0-9-]+)$/.exec(path)?.[1];
+		if (operation) {
+			const found = this.#jobs.get(this.#operations.get(operation) ?? "");
+			return Response.json(found ?? { error: "No such job" }, { status: found ? 200 : 404 });
 		}
 		const job = this.#jobs.get(/^\/jobs\/([0-9a-f]{32})/.exec(path)?.[1] ?? "");
 		return job ? Response.json(job) : Response.json({ error: "No such job" }, { status: 404 });
@@ -781,6 +804,7 @@ const APPROVAL_MS = 15 * 60_000;
 /** The longest shell command a bot may ask to run. */
 const MAX_COMMAND = 2_000;
 const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
+const TASK_ACTION = /^\/tasks\/(task-[a-f0-9-]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
 
 /** `sent` when it is a gated action, or why not. */
 function parseGatedAction(sent: unknown): GatedAction | string {
@@ -856,9 +880,13 @@ function parseRule(sent: unknown): Omit<ActionRule, "id" | "createdAt"> | string
 	return { effect, kind, pattern };
 }
 
+const named = ({ id, action }: Dispatch) => ({ id, command: action.command });
+
 /** A shell job as this object keeps it: whose, and where the filter's shell record stood. */
 interface KeptJob {
 	bot: string;
+	/** The dispatch that started it. Absent from jobs kept before dispatches were. */
+	dispatch?: { task: string; id: string };
 	cursor: { started: string; after: number } | null;
 	/** What it reached, kept once it ended. */
 	reached?: string[] | null;
@@ -921,6 +949,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #unsharing = new Set<string>();
 	/** The work bots hand each other. */
 	readonly #tasks: Tasks;
+	/** Every reviewed command sent to the computer. */
+	readonly #dispatches: Dispatches;
 	/** What the tasks owe their bots goes out in one line, so the last news sent is the latest. */
 	#delivering: Promise<unknown> = Promise.resolve();
 	/** The bot list is projected one update at a time, so the last one has every member. */
@@ -934,6 +964,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		super(ctx, env);
 		this.#profile = new SharedProfile(ctx.storage.sql);
 		this.#tasks = new Tasks(ctx.storage);
+		this.#dispatches = new Dispatches(ctx.storage);
 		// The library's own idle timer: only use of the instance renews it, never a status read.
 		this.sleepAfter = Number(env.COMPUTER_IDLE_SECONDS ?? IDLE_SECONDS);
 		const container = () => {
@@ -1318,7 +1349,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	tasksOf(bot: string): TaskView[] {
-		return this.#tasks.views(bot, this.#approvals());
+		return this.#tasks.views(bot, this.#approvals(), (task) => this.#dispatches.effects(task));
 	}
 
 	/** Sends the news a task's change left due; what can't be sent now goes later. */
@@ -1540,6 +1571,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		turn: string,
 		sent: unknown,
 		verdict?: Verdict | "unreviewed",
+		call?: string,
 	): Promise<GatedOutcome> {
 		const action = parseGatedAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
@@ -1556,19 +1588,32 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			// the reviewer.
 			const rule = ruleFor(this.#rules(), action);
 			if (rule?.effect === "deny") return { refused: "denied", rule };
+			const sentBefore = this.#dispatches.latest(task, digest);
+			const unheard = sentBefore && (await this.#unheard(sentBefore));
+			if (unheard) return unheard;
+			// A reworded try never slips past one whose outcome the owner still has to settle.
+			for (const open of this.#dispatches.open(task)) {
+				const earlier = await this.#unheard(open);
+				if (delegated && earlier && "refused" in earlier) return earlier;
+			}
+			const send = { bot, task, turn, call, digest, action };
+			if (sentBefore?.status === "unknown") return await this.#run(send, { retry: true });
 			const latest = this.#approvalOf(bot, task, digest);
 			if (latest?.status === "declined" || latest?.status === "expired") {
 				return { refused: latest.status, approval: latest };
 			}
 			if (latest?.status === "pending") return { refused: "awaiting-approval", approval: latest };
-			if (latest?.status === "approved") return await this.#run(bot, action, { approval: latest });
-			// Once the owner denied something in this task, they decide the rest of it themselves,
-			// so a reworded try neither meets the reviewer nor an Allow rule.
-			const denied = this.#approvals().some(
-				(each) => each.bot === bot && each.task === task && each.status === "declined",
-			);
-			if (!denied && rule?.effect === "allow") return await this.#run(bot, action, { rule });
-			if (!denied && !rule && verdict === "allow") return await this.#run(bot, action, {});
+			if (latest?.status === "approved") return await this.#run(send, { approval: latest });
+			// Once the owner denied something in this task, or something in it may have happened
+			// already, they decide the rest of it themselves, so a reworded try neither meets the
+			// reviewer nor an Allow rule.
+			const denied =
+				this.#dispatches.unsettled(task) ||
+				this.#approvals().some(
+					(each) => each.bot === bot && each.task === task && each.status === "declined",
+				);
+			if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
+			if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
 			if (!denied && !rule && verdict === "unreviewed") return { refused: "needs-review" };
 			const now = Date.now();
 			const asked: ActionApproval = {
@@ -1593,31 +1638,151 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return ran;
 	}
 
+	async sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null> {
+		const task = this.#tasks.ofTurn(bot, turn)?.id ?? turn;
+		// Behind whatever is still being sent, so it is settled first.
+		const found = this.#acting.then(async () => {
+			const dispatch = this.#dispatches
+				.of(task)
+				.find((each) => each.bot === bot && each.call === call);
+			if (!dispatch || dispatch.status === "refused") return null;
+			const job = await this.#findJob(dispatch);
+			return job
+				? ({ ran: { status: 201, answer: job }, by: dispatch.by, found: true } as const)
+				: this.#lost(dispatch);
+		});
+		this.#acting = found.catch(() => {});
+		return found;
+	}
+
+	async uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null> {
+		const task = this.#tasks.ofTurn(bot, turn);
+		if (!task) return null;
+		// Behind whatever is still being sent, so it is settled first.
+		const found = this.#acting.then(async () => {
+			for (const open of this.#dispatches.open(task.id)) {
+				const outcome = await this.#unheard(open);
+				if (outcome && "refused" in outcome && outcome.refused === "uncertain") {
+					return outcome.action;
+				}
+			}
+			return null;
+		});
+		this.#acting = found.catch(() => {});
+		return found;
+	}
+
 	/**
-	 * Sends `action` to the computer for `bot`, let through by the owner's `approval`, which it
-	 * spends, by their `rule`, or by neither, when the reviewer let it through. Refused before it
-	 * reaches the computer, it keeps its approval.
+	 * How `sent`, the last dispatch of an action now asked for again, went, when its bot hasn't
+	 * heard: its job, or that nobody can tell. The computer's runner is asked first. Undefined when
+	 * the bot heard, or the owner allowed one more try and there is still no trace of the first.
+	 */
+	async #unheard(sent: Dispatch): Promise<GatedOutcome | undefined> {
+		if (sent.status === "refused" || (sent.status === "started" && sent.read)) return undefined;
+		const found = await this.#findJob(sent);
+		if (found) return { ran: { status: 201, answer: found }, by: sent.by, found: true };
+		if (sent.status !== "unknown") return this.#lost(sent);
+		if (sent.answer === "declined") return { refused: "not-again", action: named(sent) };
+		// Like an approval, the owner's word for one more try lapses unused.
+		const allowed = sent.answer && Date.parse(sent.answeredAt ?? "") + APPROVAL_MS > Date.now();
+		return allowed ? undefined : this.#lost(sent);
+	}
+
+	/**
+	 * The job `sent` started, from the runner's own record, which no command on the computer can
+	 * write; null when the runner has none, which doesn't show that the command never ran.
+	 */
+	async #findJob(sent: Dispatch): Promise<ShellJob | null> {
+		if (!this.#instance.running) return null;
+		const path = sent.job ? `/jobs/${sent.job}` : `/jobs?operation=${sent.id}`;
+		const response = await this.#instance.shell(path).catch(() => null);
+		const job = response?.ok ? readJob(await response.json().catch(() => null)) : null;
+		if (!job || (sent.job && job.job !== sent.job)) return null;
+		const { answer: _, answeredAt: __, lostAt: ___, ...found } = sent;
+		this.#started(found, job.job, { recovered: true });
+		return job;
+	}
+
+	/** Keeps that `sent` started `job`, which only its bot reads. */
+	#started(sent: Dispatch, job: string, also: Partial<Dispatch> = {}): void {
+		const { bot, cursor, task, id } = sent;
+		this.ctx.storage.transactionSync(() => {
+			this.#dispatches.update(sent, { ...also, status: "started", job });
+			if (!this.ctx.storage.kv.get(`job:${job}`)) {
+				this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { bot, cursor, dispatch: { task, id } });
+			}
+			const waitsFor = this.#tasks.get(task)?.waitsFor;
+			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
+		});
+	}
+
+	/** Keeps that nobody can tell whether `sent` ran, and has the owner of its task asked. */
+	#lost(sent: Dispatch): GatedOutcome {
+		const { answer: _, answeredAt: __, ...asked } = sent;
+		this.ctx.storage.transactionSync(() => {
+			this.#dispatches.update(asked, {
+				status: "unknown",
+				lostAt: sent.lostAt ?? new Date().toISOString(),
+			});
+			if (this.#tasks.get(sent.task)) {
+				this.#tasks.move(sent.task, "waiting", { waitsFor: { kind: "uncertain", id: sent.id } });
+			}
+		});
+		this.#spread();
+		return { refused: "uncertain", action: named(sent) };
+	}
+
+	/**
+	 * Sends `sent`'s action to the computer, let through by the owner's `approval`, which it spends,
+	 * by their `rule`, by their word to `retry` an uncertain one, or by none of these, when the
+	 * reviewer let it through. Refused before it reaches the computer, it keeps its approval.
 	 */
 	async #run(
-		bot: string,
-		action: GatedAction,
-		by: { approval?: ActionApproval; rule?: ActionRule },
+		sent: Pick<Dispatch, "bot" | "task" | "turn" | "call" | "digest" | "action">,
+		{ approval, rule, retry }: { approval?: ActionApproval; rule?: ActionRule; retry?: true },
 	): Promise<GatedOutcome> {
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		// Where the filter's record of shell traffic stood before the job could make any.
 		const cursor = await this.#shellCursor();
-		const outcome = await this.#send(by, () =>
-			this.#instance.shell("/jobs", {
+		let used: ActionApproval | undefined;
+		if (approval) {
+			// Starting the computer and reading its filter can outlast an approval.
+			const now = asOfNow(approval);
+			if (now.status === "expired") return { refused: "expired", approval: now };
+			used = { ...approval, status: "used", usedAt: new Date().toISOString() };
+		}
+		const by = used ? "approval" : retry ? "retry" : rule ? "rule" : "review";
+		// Spent and written down before dispatch: no reply from the untrusted computer, and no
+		// reset before one, can renew an approval or hide that the command went out.
+		const dispatch = await this.#dispatches.begin({ ...sent, by, cursor }, used);
+		const response = await this.#instance
+			.shell("/jobs", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ command: action.command, bot }),
-			}),
-		);
-		// Only the bot that started a job reads it.
-		if ("ran" in outcome) {
-			this.ctx.storage.kv.put<KeptJob>(`job:${outcome.ran.answer.job}`, { bot, cursor });
+				body: JSON.stringify({
+					command: sent.action.command,
+					bot: sent.bot,
+					operation: dispatch.id,
+				}),
+			})
+			.catch((error: unknown) => {
+				console.error("A command's answer was lost:", error);
+				return null;
+			});
+		const permit = { ...(used ? { approval: used } : {}), ...(by === "rule" ? { rule } : {}) };
+		const answer = readJob(await response?.json().catch(() => null));
+		if (response?.status === 201 && answer && !this.ctx.storage.kv.get(`job:${answer.job}`)) {
+			this.#started(dispatch, answer.job);
+			return { ran: { status: 201, answer }, by, ...permit };
 		}
-		return outcome;
+		// The runner names what it won't start, and a stopped computer was never reached.
+		if (response?.status === 400 || response?.status === 409) {
+			this.#dispatches.update(dispatch, { status: "refused" });
+			return { refused: "computer-refused", status: response.status, ...permit };
+		}
+		const found = await this.#findJob(dispatch);
+		if (found) return { ran: { status: 201, answer: found }, by, ...permit, found: true };
+		return this.#lost(dispatch);
 	}
 
 	/** Where the filter's record of shell traffic stands now; null when it can't be read. */
@@ -1662,37 +1827,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return [...new Set(hosts)];
 	}
 
-	/** Spend the approval before dispatch. A reply from the untrusted computer cannot renew it. */
-	async #send(
-		{ approval, rule }: { approval?: ActionApproval; rule?: ActionRule },
-		send: () => Promise<Response>,
-	): Promise<GatedOutcome> {
-		const { kv } = this.ctx.storage;
-		let used: ActionApproval | undefined;
-		if (approval) {
-			// Starting the computer and reading its filter can outlast an approval.
-			const now = asOfNow(approval);
-			if (now.status === "expired") return { refused: "expired", approval: now };
-			used = { ...approval, status: "used", usedAt: new Date().toISOString() };
-			kv.put(`approval:${used.id}`, used);
-		}
-		const response = await send();
-		const answer = readJob(await response.json().catch(() => null));
-		if (response.status !== 201 || !answer || kv.get(`job:${answer.job}`)) {
-			return {
-				refused: "computer-refused",
-				status: response.status,
-				...(used ? { approval: used } : {}),
-			};
-		}
-		return {
-			ran: { status: 201, answer },
-			by: used ? "approval" : rule ? "rule" : "review",
-			...(used ? { approval: used } : {}),
-			...(rule && !used ? { rule } : {}),
-		};
-	}
-
 	async job(bot: string, job: string, wait = 0): Promise<ShellJob | null> {
 		if (!/^[0-9a-f]{32}$/.test(job)) return null;
 		const kept = this.ctx.storage.kv.get<KeptJob>(`job:${job}`);
@@ -1708,6 +1842,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const blocked = kept.blocked ?? (await this.#blockedSince(kept.cursor));
 		if (read.state !== "running" && kept.reached === undefined) {
 			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached, blocked });
+		}
+		const sent = kept.dispatch && this.#dispatches.get(kept.dispatch.task, kept.dispatch.id);
+		if (sent && sent.exit === undefined) {
+			this.#dispatches.update(sent, {
+				read: true,
+				...(read.state === "running" ? {} : { exit: read.exit }),
+			});
 		}
 		return { ...read, reached, blocked };
 	}
@@ -1894,6 +2035,56 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return Response.json(answered);
 	}
 
+	/**
+	 * The owner's answer about uncertain action `id` of `task`: one further try, or none. Only an
+	 * action still waiting for one takes it, while its task is open.
+	 */
+	async #answerUncertain(task: string, id: string, body: unknown): Promise<Response> {
+		const { answer } = (body ?? {}) as Record<string, unknown>;
+		if (answer !== "once" && answer !== "declined") {
+			return Response.json({ error: "Send { answer: once | declined }" }, { status: 400 });
+		}
+		await this.#tellLater();
+		const delegated = this.#tasks.get(task);
+		const sent = this.#dispatches.get(task, id);
+		if (!delegated || !sent) return Response.json({ error: "No such action" }, { status: 404 });
+		if (sent.status !== "unknown" || sent.answer) {
+			return Response.json({ error: "This was already settled" }, { status: 409 });
+		}
+		if (isFinal(delegated)) return Response.json({ error: "This task is over" }, { status: 409 });
+		const { bot, turn, action } = sent;
+		const told: AnsweredAction = { id, bot, turn, command: action.command, answer };
+		this.ctx.storage.transactionSync(() => {
+			this.#dispatches.update(sent, { answer, answeredAt: new Date().toISOString() });
+			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
+			const { waitsFor } = delegated;
+			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
+			else this.#tasks.changed(task);
+		});
+		this.#spread();
+		await this.#toldUncertain(told);
+		return Response.json(told);
+	}
+
+	/** Tells the bot that waits for `answered`. False when the bot couldn't be reached. */
+	async #toldUncertain(answered: AnsweredAction): Promise<boolean> {
+		const owner = await this.ctx.storage.get<string>("owner");
+		if (owner) {
+			try {
+				if (this.#tellFails > 0) {
+					this.#tellFails--;
+					throw new Error("The test stage made the bot unreachable");
+				}
+				await this.env.BOT.getByName(answered.bot).uncertainAnswered(owner, answered);
+			} catch (error) {
+				console.error("The bot wasn't told about its uncertain action:", error);
+				return false;
+			}
+		}
+		this.ctx.storage.kv.delete(`tellUncertain:${answered.id}`);
+		return true;
+	}
+
 	/** Tells `approval`'s bot the owner answered it. False when the bot couldn't be reached. */
 	async #toldApproval(approval: ActionApproval): Promise<boolean> {
 		const owner = await this.ctx.storage.get<string>("owner");
@@ -2060,6 +2251,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (approval && request.method === "POST") {
 				return await this.#decide(approval, await request.json().catch(() => null));
 			}
+			const [, actionTask, actionId] = TASK_ACTION.exec(url.pathname) ?? [];
+			if (actionTask && actionId && request.method === "POST") {
+				const body: unknown = await request.json().catch(() => null);
+				return await this.#answerUncertain(actionTask, actionId, body);
+			}
 			if (route === "GET /site-sets") return Response.json(this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
 			if (setId && (request.method === "PUT" || request.method === "DELETE")) {
@@ -2083,6 +2279,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					blocks?: Pick<Refusal, "host" | "kind">[];
 					holdsPolicy?: boolean;
 					jobResponse?: SyntheticInstance["jobResponse"];
+					losesReply?: SyntheticInstance["losesReply"];
 					failedStarts?: number;
 					probes?: unknown;
 					workingFiles?: string;
@@ -2096,6 +2293,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					blocks = [],
 					holdsPolicy = false,
 					jobResponse,
+					losesReply,
 					failedStarts = 0,
 					probes,
 				} = answers;
@@ -2106,7 +2304,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					this.#synthetic = new SyntheticInstance(isolation, unreachable, ignoresPolicy, blocks);
 				}
 				this.#synthetic.holdsPolicy = holdsPolicy;
-				Object.assign(this.#synthetic, { jobResponse, failedStarts, probes });
+				Object.assign(this.#synthetic, { jobResponse, losesReply, failedStarts, probes });
 				// Left as they are unless sent, as a bot's writes would leave them.
 				if (answers.workingFiles !== undefined) this.#synthetic.workingFiles = answers.workingFiles;
 				if (answers.failsRestores !== undefined)
@@ -2817,7 +3015,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#told(request);
 	}
 
-	/** Tells each bot what it missed: site requests, approvals and tasks. Public so its schedule can fire. */
+	/** Tells each bot what it missed: site requests, approvals, uncertain actions and tasks. Public so its schedule can fire. */
 	async tellBotsAgain(): Promise<void> {
 		const queued = await this.ctx.storage.list<BlockedSite>({ prefix: "tell:" });
 		let missed = false;
@@ -2826,6 +3024,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		})) {
 			if (approval.action.kind === "shell")
 				missed = !(await this.#toldApproval(approval)) || missed;
+		}
+		for (const [, answered] of this.ctx.storage.kv.list<AnsweredAction>({
+			prefix: "tellUncertain:",
+		})) {
+			missed = !(await this.#toldUncertain(answered)) || missed;
 		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
 		missed = !(await this.#deliver()) || missed;
