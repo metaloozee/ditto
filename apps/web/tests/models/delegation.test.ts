@@ -1468,7 +1468,7 @@ describe("looking after quiet work (#102)", () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;
 		const writer = await addSpecialist(context, workspaceId, "Writer");
-		for (const reply of ["One", "Two", "Three"]) await says("Writer", reply, true);
+		for (const reply of ["One", "Two"]) await says("Writer", reply, true);
 		const { assigned } = await order(signedIn, botId, "Writer");
 		const id = assigned?.id ?? "";
 		const nudges = async () => {
@@ -1481,12 +1481,16 @@ describe("looking after quiet work (#102)", () => {
 			return stored?.look?.nudges ?? 0;
 		};
 		await watchEvery(context, workspaceId, 1_000);
-		await slow(nudges).toBeGreaterThan(0);
+		await slow(nudges).toBe(1);
+		// Got going again once, it isn't cut off a second time before the owner cancels.
+		await watchEvery(context, workspaceId, 60 * 60_000);
+		await poll(async () => (await read(signedIn, writer))[0]?.[1]).toContain("Two");
 		const cancelled = await context.request.post(at(workspaceId, `/tasks/${id}/cancel`));
 		expect(cancelled.status(), await cancelled.text()).toBe(200);
 
 		const status = async () => (await read(signedIn, writer)).map(([each]) => each);
 		await poll(status).toEqual(["stopped"]);
+		await watchEvery(context, workspaceId, 1_000);
 		await looks();
 		expect(await status()).toEqual(["stopped"]);
 		expect(await task(signedIn)).toMatchObject({ state: "cancelled" });
