@@ -111,6 +111,8 @@ function Home({ state }: { state: State }) {
 			onSignOut={noop}
 			bots={bots}
 			activeBot={activeBot}
+			// A specialist has no greeting of its own.
+			messages={activeBot && <></>}
 			onSelectBot={setActiveBot}
 			onCreateBot={create}
 		/>

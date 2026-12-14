@@ -404,14 +404,22 @@ function WorkspaceSidebar({
 									aria-disabled={full || undefined}
 									aria-haspopup="dialog"
 									tooltip={full ? `New bot · ${fullWhy}` : "New bot"}
-									className={FACE_ROW}
+									// Only the action dims: the reason has to stay readable.
+									className={cn(FACE_ROW, "aria-disabled:opacity-100")}
 									onClick={() => !full && newBot.openForm()}
 								>
-									<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
+									<span
+										className={cn(
+											"grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground",
+											full && "opacity-50",
+										)}
+									>
 										<HugeiconsIcon icon={Add01Icon} />
 									</span>
 									<span className="grid min-w-0 flex-1 leading-tight">
-										<span className="truncate font-medium">New bot</span>
+										<span className={cn("truncate font-medium", full && "opacity-50")}>
+											New bot
+										</span>
 										{full && (
 											<span className="truncate text-caption text-muted-foreground">{fullWhy}</span>
 										)}
