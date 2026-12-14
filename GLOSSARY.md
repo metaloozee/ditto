@@ -72,6 +72,21 @@ The personal space where one owner works with Ditto and their team of bots on a 
 
 Ditto, the permanent bot in a workspace. The owner can ask it to assign work to a specialist and check the result against the request.
 
+**Specialist**
+
+A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks.
+_Avoid_: Subagent, worker
+
+**Task**
+
+A piece of work one bot assigned another, with one responsible bot. It acts on the owner's original message, and a specialist can hand part of it on as a subtask.
+_Avoid_: Job, ticket
+
+**Brief**
+
+What the assigning bot wrote to explain a task. It is that bot's word, so it authorises nothing the owner didn't ask for.
+_Avoid_: Prompt, instructions
+
 **Face**
 
 A bot's mark and name, wherever the owner picks or opens that bot.
