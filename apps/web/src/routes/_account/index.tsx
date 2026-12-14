@@ -143,6 +143,8 @@ interface Exchange {
 	message: string;
 	/** The task it works on, when another bot's brief started it. */
 	assignment?: Turn["assignment"];
+	/** The result it reads, when work the bot handed on came back. */
+	result?: Turn["result"];
 	reply: string;
 	status: TurnStatus | "refused" | "queued";
 	/** When the owner sent it. */
@@ -191,6 +193,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	sent: turn.key,
 	message: turn.message,
 	assignment: turn.assignment,
+	result: turn.result,
 	reply: turn.reply,
 	status: turn.status,
 	at: turn.startedAt,
@@ -202,6 +205,14 @@ const fromTurn = (turn: Turn): Exchange => ({
 	approvals: turn.approvals,
 	publications: turn.publications,
 });
+
+/** What `exchange` is about, by the task's title when another bot's words started it. */
+const subjectOf = ({ result, assignment, message }: Exchange) =>
+	(result ?? assignment)?.title ?? message;
+
+/** Whose words start `exchange`, when they aren't the owner's. */
+const captionOf = ({ result, assignment }: Exchange) =>
+	result ? `Result from ${result.from.name}` : assignment && `Task from ${assignment.from.name}`;
 
 /** A message waiting in the bot's queue. */
 const fromQueued = (queued: Queued): Exchange => ({
@@ -802,7 +813,7 @@ function Home() {
 		return (
 			<SiteRequest
 				request={request}
-				task={exchange.assignment?.title ?? exchange.message}
+				task={subjectOf(exchange)}
 				sets={SITE_SET_CHOICES}
 				onAnswer={(answer) => changeRequest(request, answer)}
 				onUndo={() => changeRequest(request, "undo")}
@@ -988,8 +999,9 @@ function Home() {
 					});
 					return {
 						id: exchange.key,
-						message: exchange.message,
-						from: exchange.assignment?.from.name,
+						// In Ditto's conversation the task's notice brings the result, right above.
+						message: exchange.result && botId === ditto.id ? undefined : exchange.message,
+						caption: captionOf(exchange),
 						following: updates
 							.filter(({ after }) => after === exchange.key)
 							.sort((a, b) => a.at.localeCompare(b.at))
@@ -1008,9 +1020,7 @@ function Home() {
 							<ExchangeAfter
 								exchange={exchange}
 								siteRequest={(asked) => siteRequestCard(exchange, asked)}
-								approval={(asked) =>
-									approvalCard(asked.id, exchange.assignment?.title ?? exchange.message)
-								}
+								approval={(asked) => approvalCard(asked.id, subjectOf(exchange))}
 								name={name}
 								onViewMemory={
 									exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined

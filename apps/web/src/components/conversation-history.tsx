@@ -12,12 +12,13 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { GREETINGS } from "#/components/workspace.tsx";
 
-/** One stored exchange: the owner's message, or another bot's brief, and the bot's reply, as bubbles. */
+/** One stored exchange: the owner's message, or another bot's words, and the bot's reply, as bubbles. */
 export interface HistoryExchange {
 	id: string;
-	message: string;
-	/** The bot whose words `message` is, when another bot gave this one a task. */
-	from?: string;
+	/** Left out when something else in the thread says it, as a task's notice does for its result. */
+	message?: string;
+	/** Whose words `message` is, when they aren't the owner's: "Task from Ditto". */
+	caption?: string;
 	replies: readonly string[];
 	/** The day it was sent, as the reader says it: "Today", "Yesterday", "Friday". */
 	day: string;
@@ -190,7 +191,7 @@ export function ExchangeItem({
 	highlighted = false,
 	children,
 }: {
-	exchange: Pick<HistoryExchange, "id" | "message" | "from" | "replies">;
+	exchange: Pick<HistoryExchange, "id" | "message" | "caption" | "replies">;
 	/** Rings the exchange, then fades, so the eye lands on it after a jump. */
 	highlighted?: boolean;
 	marker?: React.ReactNode;
@@ -212,11 +213,9 @@ export function ExchangeItem({
 				tabIndex={highlighted ? -1 : undefined}
 				className="-m-2 rounded-3xl p-2 outline-2 -outline-offset-2 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-ring/60 data-highlighted:duration-150"
 			>
-				{exchange.from ? (
+				{exchange.message === undefined ? null : exchange.caption ? (
 					<ConversationBubble>
-						<span className="ps-1 text-caption text-muted-foreground">
-							Task from {exchange.from}
-						</span>
+						<span className="ps-1 text-caption text-muted-foreground">{exchange.caption}</span>
 						<ConversationContent className="whitespace-pre-line">
 							{exchange.message}
 						</ConversationContent>
