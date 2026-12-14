@@ -165,6 +165,7 @@ export function WorkspaceView({
 	onOpenBotSettings,
 	botSettings,
 	overlay,
+	dock,
 	panelActions,
 	screen,
 	bots,
@@ -189,6 +190,8 @@ export function WorkspaceView({
 	botSettings?: React.ReactNode;
 	/** Floats over the conversation, inside its scroller, so it can move the transcript. */
 	overlay?: React.ReactNode;
+	/** Sits just above the composer's field and rises with it, such as the task pill. */
+	dock?: React.ReactNode;
 	/** Extra controls in the bot panel's top row, before the gear, such as the memory button. */
 	panelActions?: React.ReactNode;
 	/** Replaces the placeholder while the shared computer runs. */
@@ -215,6 +218,7 @@ export function WorkspaceView({
 			onSend={onSend}
 			onStop={onStop}
 			overlay={overlay}
+			dock={dock}
 		/>
 	);
 	const panel = (
@@ -484,6 +488,7 @@ function ConversationPane({
 	onSend,
 	onStop,
 	overlay,
+	dock,
 }: {
 	name: string;
 	/** A specialist's face, shown at the stage's size; Ditto has its own stage. */
@@ -495,6 +500,7 @@ function ConversationPane({
 	onSend?: (message: string) => void;
 	onStop?: () => void;
 	overlay?: React.ReactNode;
+	dock?: React.ReactNode;
 }) {
 	return (
 		// A sent turn rises to the top of the view with no peek of the turn before, so the
@@ -512,7 +518,9 @@ function ConversationPane({
 				{/* Messages scroll the full height, under the floating header and composer. */}
 				<MessageScroller>
 					<MessageScrollerViewport preserveScrollOnPrepend className="px-4">
-						<MessageScrollerContent className="mx-auto w-full max-w-2xl pt-52 pb-32">
+						<MessageScrollerContent
+							className={cn("mx-auto w-full max-w-2xl pt-52 pb-32", dock && "pb-42")}
+						>
 							{messages ?? (
 								<MessageScrollerItem messageId="greeting">
 									<Conversation>
@@ -569,8 +577,9 @@ function ConversationPane({
 					mode={composer}
 					onSend={onSend}
 					onStop={onStop}
+					dock={dock}
 					jump={
-						<div className="absolute inset-x-0 -top-2 flex justify-center">
+						<div className="absolute inset-x-0 -top-2 flex justify-center group-has-data-[slot=task-pill]/composer:-top-13">
 							<MessageScrollerButton className="pointer-events-auto" />
 						</div>
 					}
@@ -586,6 +595,7 @@ function Composer({
 	onSend,
 	onStop,
 	jump,
+	dock,
 }: {
 	name: string;
 	mode: ComposerMode;
@@ -593,11 +603,12 @@ function Composer({
 	onStop?: () => void;
 	/** Sits just above the field. */
 	jump?: React.ReactNode;
+	dock?: React.ReactNode;
 }) {
 	const off = mode === "soon" || mode === "opening" || mode === "no-model";
 	return (
 		<form
-			className="pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
+			className="group/composer pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
 			onSubmit={(event) => {
 				event.preventDefault();
 				const field = event.currentTarget.elements.namedItem("message");
@@ -610,6 +621,12 @@ function Composer({
 		>
 			<ProgressiveBlur side="bottom" className="h-full" />
 			{jump}
+			{dock && (
+				// Takes no room of its own, so opening it never moves the field or the messages.
+				<div className="relative z-10 mx-auto w-full max-w-2xl">
+					<div className="absolute inset-x-0 bottom-2 flex justify-center">{dock}</div>
+				</div>
+			)}
 			<div className="pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-3xl bg-popover p-1.5 shadow-lg ring-1 ring-foreground/10 transition-shadow focus-within:ring-ring/60">
 				<Button
 					type="button"
