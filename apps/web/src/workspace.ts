@@ -7,7 +7,7 @@ import { workspaceBot } from "./db/workspace-schema.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
-import { testStageOnly } from "./lib/test-stage.ts";
+import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { fileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { assignmentOf, type Delivery, type Draft, isFinal, Tasks } from "./tasks.ts";
@@ -44,6 +44,7 @@ import type {
 	OpenFaults,
 	OpenedWorkspace,
 	OrderingTurn,
+	ProposedResult,
 	IsolationFailure,
 	NetworkStatus,
 	PublishOutcome,
@@ -907,6 +908,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#listing: Promise<unknown> = Promise.resolve();
 	/** The working files are backed up and restored one at a time. */
 	#files: Promise<unknown> = Promise.resolve();
+	/** Test stage only: the messages whose next acknowledgement is lost. */
+	#lostAcks = new Set<LostAck>();
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
@@ -1185,11 +1188,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async taskStarted(bot: string, turn: string): Promise<void> {
-		const task = this.#tasks.ofTurn(bot, turn);
-		if (task?.state === "pending" || task?.state === "assigned") {
-			this.#tasks.move(task.id, "running");
-			this.#spread();
-		}
+		this.#tasks.started(bot, turn);
+		this.#spread();
+	}
+
+	async proposeResult(bot: string, result: ProposedResult): Promise<void> {
+		// Scheduled before the result is kept, so a reset right after still leaves it to be delivered.
+		await this.#tellLater();
+		this.#tasks.proposeResult(bot, result);
+		this.#spread();
+		this.#acknowledge("proposal");
+	}
+
+	async endedWithoutResult(bot: string, turn: string): Promise<void> {
+		this.#tasks.endedWithoutResult(bot, turn);
+		this.#spread();
 	}
 
 	tasksOf(bot: string): TaskView[] {
@@ -1232,7 +1245,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (view) await this.env.BOT.getByName(task.requester.id).taskChanged(view);
 			return;
 		}
-		if (isFinal(task)) return;
+		const returned = kind === "result" ? this.#tasks.returned(id, taskId) : undefined;
+		if (kind === "result" ? !returned : isFinal(task)) return;
 		if (this.#tellFails > 0) {
 			this.#tellFails--;
 			throw new Error("The test stage made the bot unreachable");
@@ -1240,7 +1254,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// The bot finds its workspace through the list, which its creation may have failed to update.
 		const listed = (await this.members()).length;
 		if ((await this.ctx.storage.get<number>("listed")) !== listed) await this.reconcileBotList();
+		if (returned) {
+			await this.env.BOT.getByName(task.requester.id).resultReturned(owner, returned);
+			this.#acknowledge("result");
+			return;
+		}
 		await this.env.BOT.getByName(task.bot.id).assigned(owner, assignmentOf(id, task));
+		this.#acknowledge("assignment");
 		this.#tasks.move(task.id, "assigned");
 	}
 
@@ -1573,7 +1593,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { ...read, reached, blocked };
 	}
 
-	async publish(bot: string, task: string, path: unknown): Promise<PublishOutcome> {
+	async publish(bot: string, turn: string, path: unknown): Promise<PublishOutcome> {
 		if (typeof path !== "string" || path.length === 0 || path.length > MAX_PUBLISHED_PATH) {
 			return { refused: "not-a-file", detail: "Send the file's path on the computer." };
 		}
@@ -1615,6 +1635,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			};
 		}
 		const publishedAt = new Date().toISOString();
+		const delegated = this.#tasks.ofTurn(bot, turn);
 		try {
 			if (this.#uploadFails > 0 && this.env.TEST_HOOKS === "on") {
 				this.#uploadFails--;
@@ -1623,7 +1644,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			// R2 stores the object whole or not at all, and only a stored one is acknowledged.
 			await this.env.FILES.put(key, sized(read.body, bytes), {
 				httpMetadata: { contentType: contentTypeOf(name) },
-				customMetadata: { bot, task, path, publishedAt },
+				customMetadata: { bot, task: delegated?.id ?? turn, turn, path, publishedAt },
 			});
 		} catch (error) {
 			await read.body.cancel().catch(() => {});
@@ -1632,6 +1653,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { refused: "upload-failed", detail: why };
 		}
 		const link = `/api/workspaces/${workspaceId}/files/published/${id}/${encodeURIComponent(name)}`;
+		// The owner sees it with its task at once, whatever becomes of the turn.
+		if (delegated) {
+			this.#tasks.published(delegated.id, { name, bytes, link, path, turn });
+			this.#spread();
+		}
 		return { published: { name, bytes, link, publishedAt } };
 	}
 
@@ -1772,6 +1798,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	failTellingBots(count: number): void {
 		testStageOnly(this.env);
 		this.#tellFails = count;
+	}
+
+	loseAcks(of?: LostAck[]): LostAck[] {
+		testStageOnly(this.env);
+		if (of) this.#lostAcks = new Set(of);
+		return [...this.#lostAcks];
+	}
+
+	/** Where a message has arrived: the test stage can lose the word that it did. */
+	#acknowledge(kind: LostAck): void {
+		if (this.#lostAcks.delete(kind)) {
+			throw new Error(`The test stage lost the acknowledgement of a task's ${kind}`);
+		}
 	}
 
 	/** The lifetime deadline, scheduled through the library at start. Public so it can fire. */

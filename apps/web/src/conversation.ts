@@ -286,6 +286,12 @@ const UNTRUSTED_LEFT_OUT: TextContent = {
 	text: "(Unverified tool output from an earlier turn was left out. Check its source again if needed.)",
 };
 
+/** What later turns get in place of another bot's result that started a turn. */
+const UNTRUSTED_OPENING_LEFT_OUT: TextContent = {
+	type: "text",
+	text: "(Another bot's message started this turn. It isn't the owner's word, so it was left out. Search the conversation if you need it.)",
+};
+
 /** What later turns get in place of what the model said and did after taking in such an answer. */
 const SAID_AFTER_UNTRUSTED =
 	"(Your earlier response to unverified content was left out. The owner saw your reply. Search the conversation if you need it.)";
@@ -317,15 +323,30 @@ function contributions(entries: readonly EntryRecord[]): (entry: EntryRecord) =>
  * The edits that leave out of the last run in `entries` everything from the first answer
  * `untrusted` holds on: that answer and any like it become a note, as does the first thing the
  * model said after it, and the rest goes. Calls made before it keep their answers, so every
- * call the model still sees is answered. None when the run took in nothing untrusted.
+ * call the model still sees is answered. A run that `untrusted` words began goes whole, unless
+ * they are `asks`, what the run about to start answers. None when the run took in nothing untrusted.
  */
 function leavingOutUntrusted(
 	entries: readonly EntryRecord[],
 	untrusted: (message: Message) => boolean,
+	asks: string,
 ): ContextEdit[] {
 	const asked = lastIndex(entries, (entry) => UserEntry.is(entry));
 	const run = entries.slice(asked + 1);
 	const shown = contributions(entries);
+	// The run began with another bot's words, so all of it goes, unless it is the one about to run.
+	const opening = entries[asked];
+	const [opened] = opening ? shown(opening) : [];
+	const began =
+		opening && opened?.role === "user" && untrusted(opened) && userText(opened) !== asks
+			? [
+					{
+						target: opening.id,
+						action: "replace" as const,
+						messages: [{ ...opened, content: [UNTRUSTED_OPENING_LEFT_OUT] }],
+					},
+				]
+			: [];
 	if (asked < 0 && searchCheckpoint(entries)) {
 		return entries
 			.slice(1)
@@ -335,10 +356,10 @@ function leavingOutUntrusted(
 				action: "omit",
 			}));
 	}
-	const at = run.findIndex((entry) => shown(entry).some(untrusted));
+	const at = began.length ? 0 : run.findIndex((entry) => shown(entry).some(untrusted));
 	const first = run[at];
-	if (!first) return [];
-	const lead = shown(first).findIndex(untrusted);
+	if (!first) return began;
+	const lead = began.length ? 0 : shown(first).findIndex(untrusted);
 	const answered = new Set(
 		[...run.slice(0, at).flatMap(shown), ...shown(first).slice(0, lead)].flatMap((message) =>
 			message.role === "assistant"
@@ -347,7 +368,7 @@ function leavingOutUntrusted(
 		),
 	);
 	let noted = false;
-	return run.slice(at).flatMap((entry): ContextEdit[] => {
+	const left = run.slice(at).flatMap((entry): ContextEdit[] => {
 		const messages = shown(entry);
 		if (!messages.length) return [];
 		const kept = messages.flatMap((message, index): Message[] => {
@@ -371,6 +392,7 @@ function leavingOutUntrusted(
 				: { target: entry.id, action: "omit" },
 		];
 	});
+	return [...began, ...left];
 }
 
 /**
@@ -729,7 +751,11 @@ export class Conversation {
 		// A new turn, or a paused one carrying on: what the last run took in that isn't the
 		// owner's word, and what the model made of it, stay in that run.
 		if (!turn.reply || turn.operation) {
-			const untrusted = leavingOutUntrusted(await session.messages(), this.#untrusted);
+			const untrusted = leavingOutUntrusted(
+				await session.messages(),
+				this.#untrusted,
+				turn.message,
+			);
 			if (untrusted.length) await this.#edit("ditto.untrusted-left-out", untrusted);
 		}
 		// A new turn: what the last one said before it ended early is the model's from now on.

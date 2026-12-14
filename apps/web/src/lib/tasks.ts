@@ -5,6 +5,7 @@ import type { TurnPublication } from "#/bot-rpc.ts";
 import type { ActionApproval, TaskState, TaskView, TaskWait } from "#/workspace-rpc.ts";
 
 import { approvalSchema } from "./approvals.ts";
+import { publicationSchema } from "./turn.ts";
 
 export type Phase =
 	| "pending"
@@ -122,6 +123,8 @@ const stateSchema: z.ZodMiniType<TaskState> = z.enum([
 const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("approval"), id: z.string() }),
 	z.object({ kind: z.literal("site"), host: z.string() }),
+	z.object({ kind: z.literal("subtasks") }),
+	z.object({ kind: z.literal("check") }),
 ]);
 
 const standing = {
@@ -135,7 +138,16 @@ const standing = {
 export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({
 	...standing,
 	subtasks: z.array(z.object(standing)),
-	notices: z.array(z.object({ id: z.string(), at: z.string(), state: stateSchema })),
+	files: z.array(publicationSchema),
+	notices: z.array(
+		z.object({
+			id: z.string(),
+			at: z.string(),
+			state: stateSchema,
+			waitsFor: z.optional(waitSchema),
+			files: z.optional(z.array(publicationSchema)),
+		}),
+	),
 	approvals: z.array(approvalSchema),
 });
 
@@ -144,8 +156,18 @@ type Standing = TaskView["subtasks"][number];
 /** The phase a task's state shows as. The one place the Workspace's words meet the page's. */
 function phaseOf({ state, waitsFor }: Pick<Standing, "state" | "waitsFor">): Phase {
 	if (state === "completed") return "verified";
-	if (state === "waiting") return waitsFor?.kind === "approval" ? "approval" : "waiting";
-	return state;
+	if (state !== "waiting") return state;
+	if (waitsFor?.kind === "check") return "proposed";
+	return waitsFor?.kind === "approval" ? "approval" : "waiting";
+}
+
+/** What there is to say about where a task stands, beyond its state line. */
+function noteOf({ bot, state, waitsFor }: Standing): string | undefined {
+	if (state === "stalled") return `${bot.name} stopped without sending a result.`;
+	if (waitsFor?.kind === "check") return "Ditto hasn’t checked the result yet.";
+	if (waitsFor?.kind === "subtasks")
+		return `${bot.name} handed part of it on and is waiting for that.`;
+	return undefined;
 }
 
 const shown = (task: Standing) => ({
@@ -160,9 +182,12 @@ export function taskOf(view: TaskView): Task {
 	const tree = [view, ...view.subtasks];
 	const root = shown(view);
 	const asking = tree.find((task) => phaseOf(task) === "approval");
+	const note = noteOf(view);
 	const site = tree.find((task) => task.state === "waiting" && task.waitsFor?.kind === "site");
 	return {
 		...root,
+		...(note ? { note } : {}),
+		...(view.files.length ? { files: view.files } : {}),
 		...(asking && !isOver(root) ? { bot: asking.bot.name, phase: "approval" } : {}),
 		...(site?.waitsFor?.kind === "site"
 			? {
@@ -179,10 +204,16 @@ export function updatesOf(
 	view: TaskView,
 ): { id: string; at: string; task: Task; approval?: ActionApproval }[] {
 	return [
-		...view.notices.map(({ id, at, state }) => ({
+		...view.notices.map(({ id, at, files, ...then }) => ({
 			id,
 			at,
-			task: { ...shown(view), phase: phaseOf({ state }) },
+			// As the task stood then, not now.
+			task: {
+				...shown(view),
+				phase: phaseOf(then),
+				note: noteOf({ ...view, ...then }),
+				...(files ? { files } : {}),
+			},
 		})),
 		...view.approvals.flatMap((approval) => {
 			const task = [view, ...view.subtasks].find(({ id }) => id === approval.task);

@@ -31,6 +31,9 @@ export const testScreenshot: ToolRegistration = {
 	}),
 };
 
+/** What a task's bots and the Workspace tell each other, whose acknowledgement may be lost. */
+export type LostAck = "assignment" | "proposal" | "result";
+
 export interface WorkspaceTestRpc {
 	/** Test stage only: adds `member` to membership under its own ID. False when it can't be added. */
 	addSpecialist(member: Member): Promise<boolean>;
@@ -40,6 +43,11 @@ export interface WorkspaceTestRpc {
 	 * a task, fail.
 	 */
 	failTellingBots(count: number): void;
+	/**
+	 * Test stage only: the next acknowledgement of each kind in `of` is lost after the message
+	 * arrived. Answers the kinds still to be lost.
+	 */
+	loseAcks(of?: LostAck[]): LostAck[];
 }
 
 export interface BotTestRpc {
