@@ -564,7 +564,7 @@ describe("interrupted actions (#103)", () => {
 		}
 	});
 
-	it("keeps an approved command's unknown outcome when both are restarted on it", async () => {
+	it("wakes a bot restarted on an approved command, and asks the owner about it", async () => {
 		const signedIn = await delegated("Not sure.", "held");
 		const { context, workspaceId, writer } = signedIn;
 		await poll(statuses(signedIn)).toEqual(["paused"]);
@@ -584,15 +584,58 @@ describe("interrupted actions (#103)", () => {
 				approvals: [{ id: asked?.id, status: "used" }],
 				actions: [{ command: COMMAND, outcome: "unknown" }],
 			});
-			// The bot finds the turn it was cut off in once something reaches it.
-			const opened = await context.request.get(`${botPath(workspaceId, writer)}/turns`);
-			expect(opened.status()).toBe(200);
-			await poll(states(signedIn)).toEqual(["stalled"]);
+			// Nothing else reaches the bot, so only the look at its quiet task wakes it.
+			await watchEvery(context, workspaceId, 1_000);
+			await poll(statuses(signedIn)).toEqual(["paused"]);
+			await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).toBe("uncertain");
+			const [view] = await tasks(signedIn);
+			const [action] = view?.actions ?? [];
+			if (!action) throw new Error("No uncertain action");
+			expect(view).toMatchObject({
+				waitsFor: { kind: "uncertain", id: action.id },
+				notices: [{ state: "assigned" }],
+			});
+			await says("Writer", "I left it.");
+			expect((await settle(signedIn, action, "declined")).status()).toBe(200);
+			await poll(statuses(signedIn)).toEqual(["completed"]);
 			expect(await shells(signedIn)).toEqual([]);
 		} finally {
 			await stop(context, workspaceId);
 		}
-	});
+	}, 60_000);
+
+	it("carries on the turn that asked about a command an earlier turn sent", async () => {
+		const signedIn = await delegated('{"verdict": "allow"}', "held");
+		const { context, workspaceId, botId, writer } = signedIn;
+		await poll(() => shells(signedIn)).toEqual([COMMAND]);
+		const [given] = await tasks(signedIn);
+		await replyToNextTurnOf("Ditto", {
+			calls: [{ name: "retry_task", arguments: { task: given?.id ?? "" } }],
+		});
+		await says("Ditto", "Writer has another go.");
+		await runs(COMMAND);
+		// The owner stops the turn while its command is still out, then the Workspace restarts.
+		const stopped = await context.request.post(`${botPath(workspaceId, writer)}/stop`);
+		expect(stopped.ok()).toBe(true);
+		await evictWorkspace(signedIn);
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			await poll(statuses(signedIn)).toEqual(["stopped", "paused"]);
+			const [view] = await tasks(signedIn);
+			const [action] = view?.actions ?? [];
+			if (!action) throw new Error("No uncertain action");
+			expect(view?.waitsFor).toEqual({ kind: "uncertain", id: action.id });
+			await says("Writer", "I left it.");
+			expect((await settle(signedIn, action, "declined")).status()).toBe(200);
+			await poll(statuses(signedIn)).toEqual(["stopped", "completed"]);
+			expect(await shells(signedIn)).toEqual([]);
+			const told = (await turns(signedIn, botId)).filter(({ result }) => result?.stalled);
+			expect(told).toHaveLength(1);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
 
 	it("reads a page again without asking when its bot was restarted before the answer", async () => {
 		const signedIn = await setUp();

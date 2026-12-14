@@ -2284,6 +2284,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const observed: typeof fetch = async (input, init) => {
 				// Each request follows a tool's answer, or starts the run.
 				this.#movedAt = Date.now();
+				// The model has the owner's answer now, so a task an eviction cuts off goes on from here.
+				if (note !== undefined && turn.assignment) {
+					await this.ctx.storage.put("unfinished", turn.id);
+				}
 				try {
 					const response = await transport.fetch(input, init);
 					this.#movedAt = Date.now();

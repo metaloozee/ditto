@@ -320,6 +320,9 @@ export class Tasks {
 		if (state === "assigned" && task.state !== "pending") return null;
 		if (state === "pending" && task.state !== "stalled") return null;
 		if (state === "completed" && !isAccepted(task)) return null;
+		// A turn that was given up can still meet something to ask the owner, with no one to answer.
+		const asks = waitsFor && ["approval", "uncertain", "site"].includes(waitsFor.kind);
+		if (asks && task.state === "stalled" && task.turn && this.#hasEnded(task.turn)) return null;
 		if (state === task.state && JSON.stringify(waitsFor) === JSON.stringify(task.waitsFor)) {
 			return null;
 		}

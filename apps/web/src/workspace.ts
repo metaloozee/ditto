@@ -1435,6 +1435,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const sites = (await this.siteRequests(bot)).filter((each) => each.task === turn);
 		const approval = approvals.find(({ status }) => status === "pending");
 		const site = sites.find(({ status }) => status === "pending");
+		const lost = this.#dispatches
+			.of(task)
+			.filter((each) => each.bot === bot && each.turn === turn && each.status === "unknown");
+		const uncertain = lost.find(({ answer }) => !answer);
+		if (uncertain) {
+			this.#tasks.move(task, "waiting", { waitsFor: { kind: "uncertain", id: uncertain.id } });
+			return true;
+		}
 		if (approval) {
 			this.#tasks.move(task, "waiting", { waitsFor: { kind: "approval", id: approval.id } });
 			return true;
@@ -1445,6 +1453,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		for (const answered of approvals) await this.#toldApproval(answered);
 		for (const answered of sites) await this.#told(answered);
+		for (const { id, action, answer } of lost) {
+			if (answer) await this.#toldUncertain({ id, bot, turn, command: action.command, answer });
+		}
 		return false;
 	}
 
@@ -1678,11 +1689,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const rule = ruleFor(this.#rules(), action);
 			if (rule?.effect === "deny") return { refused: "denied", rule };
 			const sentBefore = this.#dispatches.latest(task, digest);
-			const unheard = sentBefore && (await this.#unheard(sentBefore));
+			const unheard = sentBefore && (await this.#unheard(sentBefore, turn));
 			if (unheard) return unheard;
 			// A reworded try never slips past one whose outcome the owner still has to settle.
 			for (const open of this.#dispatches.open(task)) {
-				const earlier = await this.#unheard(open);
+				const earlier = await this.#unheard(open, turn);
 				if (delegated && earlier && "refused" in earlier) return earlier;
 			}
 			const send = { bot, task, turn, call, digest, action };
@@ -1738,7 +1749,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const job = await this.#findJob(dispatch);
 			return job
 				? ({ ran: { status: 201, answer: job }, by: dispatch.by, found: true } as const)
-				: this.#lost(dispatch);
+				: this.#lost(dispatch, turn);
 		});
 		this.#acting = found.catch(() => {});
 		return found;
@@ -1750,7 +1761,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Behind whatever is still being sent, so it is settled first.
 		const found = this.#acting.then(async () => {
 			for (const open of this.#dispatches.open(task.id)) {
-				const outcome = await this.#unheard(open);
+				const outcome = await this.#unheard(open, turn);
 				if (outcome && "refused" in outcome && outcome.refused === "uncertain") {
 					return outcome.action;
 				}
@@ -1762,19 +1773,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/**
-	 * How `sent`, the last dispatch of an action now asked for again, went, when its bot hasn't
-	 * heard: its job, or that nobody can tell. The computer's runner is asked first. Undefined when
-	 * the bot heard, or the owner allowed one more try and there is still no trace of the first.
+	 * How `sent`, the last dispatch of an action that turn `turn` now asks for again, went, when its
+	 * bot hasn't heard: its job, or that nobody can tell. The computer's runner is asked first.
+	 * Undefined when the bot heard, or the owner allowed one more try and there is still no trace of
+	 * the first.
 	 */
-	async #unheard(sent: Dispatch): Promise<GatedOutcome | undefined> {
+	async #unheard(sent: Dispatch, turn: string): Promise<GatedOutcome | undefined> {
 		if (sent.status === "refused" || (sent.status === "started" && sent.read)) return undefined;
 		const found = await this.#findJob(sent);
 		if (found) return { ran: { status: 201, answer: found }, by: sent.by, found: true };
-		if (sent.status !== "unknown") return this.#lost(sent);
+		if (sent.status !== "unknown") return this.#lost(sent, turn);
 		if (sent.answer === "declined") return { refused: "not-again", action: named(sent) };
 		// Like an approval, the owner's word for one more try lapses unused.
 		const allowed = sent.answer && Date.parse(sent.answeredAt ?? "") + APPROVAL_MS > Date.now();
-		return allowed ? undefined : this.#lost(sent);
+		return allowed ? undefined : this.#lost(sent, turn);
 	}
 
 	/**
@@ -1805,11 +1817,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 	}
 
-	/** Keeps that nobody can tell whether `sent` ran, and has the owner of its task asked. */
-	#lost(sent: Dispatch): GatedOutcome {
+	/**
+	 * Keeps that nobody can tell whether `sent` ran, and has the owner of its task asked. `turn`,
+	 * which may not be the one that sent it, is told the answer.
+	 */
+	#lost(sent: Dispatch, turn: string): GatedOutcome {
 		const { answer: _, answeredAt: __, ...asked } = sent;
 		this.ctx.storage.transactionSync(() => {
 			this.#dispatches.update(asked, {
+				turn,
 				status: "unknown",
 				lostAt: sent.lostAt ?? new Date().toISOString(),
 			});
@@ -1871,7 +1887,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const found = await this.#findJob(dispatch);
 		if (found) return { ran: { status: 201, answer: found }, by, ...permit, found: true };
-		return this.#lost(dispatch);
+		return this.#lost(dispatch, sent.turn);
 	}
 
 	/** Where the filter's record of shell traffic stands now; null when it can't be read. */
