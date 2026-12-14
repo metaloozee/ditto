@@ -519,6 +519,288 @@ describe("returning a result (#100)", () => {
 	});
 });
 
+/** Ten vendors with a price each, and the same without the price column. */
+const VENDORS = Array.from({ length: 10 }, (_, at) => [`Vendor ${at + 1}`, `${40 + at} USD`]);
+const PRICED = ["vendor,price", ...VENDORS.map((row) => row.join(","))].join("\n");
+const UNPRICED = ["vendor", ...VENDORS.map(([vendor]) => vendor)].join("\n");
+const VENDOR_FILE = { name: "vendors.csv", columns: ["vendor", "price"], rows: 10 };
+
+describe("checking a result (#101)", () => {
+	const waking = async (signedIn: Owner) =>
+		(await turns(signedIn, signedIn.botId)).filter(({ result }) => result);
+	const states = async (signedIn: Owner) =>
+		(await tasks(signedIn))[0]?.notices.map(({ state, waitsFor }) => waitsFor?.kind ?? state);
+
+	/** Ditto hands Writer a task with `required`, on the owner's word. */
+	async function handOver(signedIn: Owner, required: Record<string, unknown>) {
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const asked = { bot: "Writer", title: "Compare vendors", brief: "Compare them.", ...required };
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: asked }] });
+		await says("Ditto", "Writer is on it.");
+		return { writer, ask: () => post(context, workspaceId, botId, "Compare ten vendors for me") };
+	}
+
+	const publishes = (path: string) =>
+		replyToNextTurnOf("Writer", { calls: [{ name: "publish_file", arguments: { path } }] });
+
+	const rules = (judgement: Record<string, unknown>) =>
+		replyToNextTurnOf("Ditto", { calls: [{ name: "check_result", arguments: judgement }] });
+
+	const toldDitto = async ({ accountId }: Owner) =>
+		(await workersAiConversations(accountId)).at(-1)?.at(-1)?.text;
+
+	it("accepts a valid ten-row CSV once, from a final message alone", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		await computer(context, workspaceId, [], { "vendors.csv": PRICED });
+		const { ask } = await handOver(signedIn, { files: [VENDOR_FILE] });
+		await publishes("vendors.csv");
+		await says("Writer", "All ten are in the file.");
+		await rules({ accept: true });
+		await says("Ditto", "Your vendor list is ready.");
+		await ask();
+
+		await poll(async () => (await tasks(signedIn))[0]?.state).toBe("completed");
+		const [task] = await tasks(signedIn);
+		expect(await states(signedIn)).toEqual(["assigned", "check", "completed"]);
+		expect(task?.notices.at(-1)?.files).toMatchObject([{ name: "vendors.csv" }]);
+		await settled(signedIn);
+		expect((await waking(signedIn)).map(({ reply }) => reply)).toEqual([
+			"Your vendor list is ready.",
+		]);
+		const opened = await context.request.get(task?.files[0]?.link ?? "");
+		expect(await opened.text()).toBe(PRICED);
+	});
+
+	it("sends a CSV without a required column back to the same specialist, then takes the fix", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		await computer(context, workspaceId, [], { "vendors.csv": UNPRICED });
+		const { writer, ask } = await handOver(signedIn, { files: [VENDOR_FILE] });
+		await publishes("vendors.csv");
+		await says("Writer", "All ten are in the file.");
+		await replyToNextTurnOf("Writer", {
+			deltas: ["Adding it."],
+			hold: true,
+			calls: [{ name: "publish_file", arguments: { path: "vendors.csv" } }],
+		});
+		await ask();
+
+		await poll(async () => (await turns(signedIn, writer)).map(({ reply }) => reply)).toEqual([
+			"All ten are in the file.",
+			"Adding it.",
+		]);
+		const missing = ["vendors.csv has no “price” column."];
+		await poll(async () => (await tasks(signedIn))[0]?.state).toBe("running");
+		const [open] = await tasks(signedIn);
+		expect(await states(signedIn)).toEqual(["assigned", "check", "return"]);
+		expect(open?.notices.at(-1)).toMatchObject({ missing });
+		// Code alone saw to it: Ditto wasn't woken, and the specialist got the exact requirement.
+		expect(await waking(signedIn)).toEqual([]);
+		expect((await workersAiConversations(accountId)).at(-1)?.at(-1)?.text).toContain(missing[0]);
+
+		await computer(context, workspaceId, [], { "vendors.csv": PRICED });
+		await says("Writer", " Now with prices.");
+		await rules({ accept: true });
+		await says("Ditto", "Your vendor list is ready.");
+		await releaseWorkersAiTurn(accountId);
+		await poll(async () => (await tasks(signedIn))[0]?.state).toBe("completed");
+		expect(await waking(signedIn)).toHaveLength(1);
+		expect(await tasks(signedIn)).toHaveLength(1);
+	});
+
+	it("takes no one's word for a file that lacks what was required", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		await computer(context, workspaceId, [], { "vendors.csv": PRICED });
+		const { ask } = await handOver(signedIn, { files: [VENDOR_FILE] });
+		await publishes("vendors.csv");
+		await says("Writer", "All ten are in the file.");
+		await replyToNextTurnOf("Ditto", {
+			deltas: ["Checking."],
+			hold: true,
+			calls: [{ name: "check_result", arguments: { accept: true } }],
+		});
+		await says("Ditto", "It isn't complete.");
+		await ask();
+		await poll(async () => (await tasks(signedIn))[0]?.waitsFor).toEqual({
+			kind: "check",
+			checking: true,
+		});
+
+		// The file changes behind the check that let the result through to Ditto.
+		const [task] = await tasks(signedIn);
+		const path = (task?.files[0]?.link ?? "").split("/files/")[1];
+		const changed = await context.request.put(at(workspaceId, `/__test/files/${path}`), {
+			data: UNPRICED,
+			headers: { "content-type": "text/csv" },
+		});
+		expect(changed.status()).toBe(204);
+		await releaseWorkersAiTurn(accountId);
+
+		await poll(async () => (await waking(signedIn)).map(({ status }) => status)).toEqual([
+			"completed",
+		]);
+		expect(await toldDitto(signedIn)).toMatch(/can't be accepted.*no “price” column/s);
+		await poll(async () => (await tasks(signedIn))[0]).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "check" },
+		});
+		expect(await states(signedIn)).toEqual(["assigned", "check"]);
+	});
+
+	it("takes a file's name alone as proof of nothing", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		await computer(context, workspaceId, [], { "pick.md": "Acme, trust me." });
+		const { ask } = await handOver(signedIn, { files: [{ name: "pick.md" }] });
+		await publishes("pick.md");
+		await says("Writer", "Acme is my pick.");
+		await rules({ accept: true });
+		await says("Ditto", "I couldn't confirm it.");
+		await ask();
+
+		await poll(async () => (await waking(signedIn)).map(({ status }) => status)).toEqual([
+			"completed",
+		]);
+		expect(await toldDitto(signedIn)).toMatch(/can't be accepted.*has no finding/s);
+		expect(await states(signedIn)).toEqual(["assigned", "check"]);
+	});
+
+	it("takes a recommendation only on evidence it holds, for every criterion", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const claim = "Acme is the cheapest vendor.";
+		const source = "acme.example/pricing lists 40 USD a month";
+		await computer(context, workspaceId, [], { "pick.md": claim });
+		const { writer, ask } = await handOver(signedIn, {
+			files: [{ name: "pick.md" }],
+			criteria: ["It names the cheapest vendor.", "Every price names the page it comes from."],
+		});
+		const found = [
+			{ criterion: 1, met: true, quote: claim },
+			{ criterion: 2, met: true, quote: source },
+		];
+		await publishes("pick.md");
+		await says("Writer", "Acme is my pick.");
+		await rules({ accept: true });
+		await rules({ accept: true, findings: found });
+		await rules({ accept: false, missing: "Name the page the price comes from." });
+		await says("Ditto", "Writer is adding the source.");
+		await replyToNextTurnOf("Writer", {
+			deltas: ["Adding it."],
+			hold: true,
+			calls: [{ name: "publish_file", arguments: { path: "pick.md" } }],
+		});
+		await ask();
+
+		await poll(async () => (await turns(signedIn, writer)).at(-1)?.reply).toBe("Adding it.");
+		await poll(async () => (await waking(signedIn)).map(({ status }) => status)).toEqual([
+			"completed",
+		]);
+		const told = (await workersAiConversations(accountId)).flat().map(({ text }) => text);
+		expect(told.some((text) => /Criterion 1 .*has no finding/.test(text))).toBe(true);
+		expect(told.some((text) => /Criterion 2 .*quote that isn't in the work/.test(text))).toBe(true);
+		expect(told.some((text) => /- Name the page the price comes from\./.test(text))).toBe(true);
+		expect(await states(signedIn)).toEqual(["assigned", "check", "return"]);
+
+		await computer(context, workspaceId, [], { "pick.md": `${claim} Source: ${source}.` });
+		await says("Writer", " Now with its source.");
+		await rules({ accept: true, findings: found });
+		await says("Ditto", "Acme, at 40 USD a month.");
+		await releaseWorkersAiTurn(accountId);
+		await poll(async () => (await tasks(signedIn))[0]?.state).toBe("completed");
+		expect(await states(signedIn)).toEqual(["assigned", "check", "return", "check", "completed"]);
+	});
+
+	it("stops returning a result that never comes with its file, and says the task failed", async () => {
+		const signedIn = await setUp();
+		const { accountId } = signedIn;
+		const { writer, ask } = await handOver(signedIn, { files: [VENDOR_FILE] });
+		for (let turn = 0; turn < 4; turn++) await says("Writer", "It's all done.");
+		await says("Ditto", "Writer never sent the file.");
+		await ask();
+
+		await poll(async () => (await tasks(signedIn))[0]?.state).toBe("failed");
+		await poll(async () => (await waking(signedIn)).map(({ reply }) => reply)).toEqual([
+			"Writer never sent the file.",
+		]);
+		expect(await turns(signedIn, writer)).toHaveLength(4);
+		const [task] = await tasks(signedIn);
+		expect(task?.notices.at(-1)).toMatchObject({
+			state: "failed",
+			missing: ["vendors.csv wasn’t published."],
+		});
+		expect(await toldDitto(signedIn)).toContain("vendors.csv wasn’t published.");
+		expect((await workersAiRequests(accountId)).at(-1)?.tools).not.toContain("check_result");
+	});
+
+	it("announces a verified result once, whatever is delivered again", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		await computer(context, workspaceId, [], { "vendors.csv": PRICED });
+		const lost = await context.request.put(at(workspaceId, "/__test/lose-acks"), {
+			data: { of: ["proposal", "result"] },
+		});
+		expect(lost.status()).toBe(204);
+		const { writer, ask } = await handOver(signedIn, { files: [VENDOR_FILE] });
+		await publishes("vendors.csv");
+		await says("Writer", "All ten are in the file.");
+		await rules({ accept: true });
+		await says("Ditto", "Your vendor list is ready.");
+		await ask();
+		await poll(async () => (await tasks(signedIn))[0]?.state).toBe("completed");
+		await evictWorkspace(signedIn);
+		await evictBot(context, workspaceId, botId);
+
+		// Until the retries have been and gone.
+		await settled(signedIn);
+		await new Promise((resolve) => setTimeout(resolve, 6_000));
+		const left = await context.request.get(at(workspaceId, "/__test/lose-acks"));
+		expect(await left.json()).toEqual({ of: [] });
+		expect(await turns(signedIn, writer)).toHaveLength(1);
+		expect(await waking(signedIn)).toHaveLength(1);
+		expect(await states(signedIn)).toEqual(["assigned", "check", "completed"]);
+	});
+
+	it("has the bot that handed a subtask on check it, held to the same files", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		await computer(context, workspaceId, [], { "vendors.csv": PRICED });
+		await addSpecialist(context, workspaceId, "Writer");
+		await addSpecialist(context, workspaceId, "Checker");
+		const part = {
+			bot: "Checker",
+			title: "List vendors",
+			brief: "List ten.",
+			files: [VENDOR_FILE],
+		};
+		await replyToNextTurnOf("Writer", { calls: [{ name: "assign_task", arguments: part }] });
+		await says("Writer", "Checker has it.");
+		await says("Checker", "They are all there.");
+		await replyToNextTurnOf("Checker", {
+			calls: [{ name: "publish_file", arguments: { path: "vendors.csv" } }],
+		});
+		await says("Checker", "Now they are.");
+		await replyToNextTurnOf("Writer", {
+			calls: [{ name: "check_result", arguments: { accept: true } }],
+		});
+		await says("Writer", "The list is done.");
+		await says("Ditto", "Not checked yet.");
+		await order(signedIn, botId, "Writer");
+
+		await poll(async () => (await turns(signedIn, botId)).map(({ reply }) => reply)).toEqual([
+			"Not checked yet.",
+		]);
+		expect((await tasks(signedIn))[0]).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "check" },
+			subtasks: [{ title: "List vendors", state: "completed", requester: { name: "Writer" } }],
+		});
+	});
+});
+
 describe("looking after quiet work (#102)", () => {
 	const read = async (signedIn: Owner, bot: string) =>
 		(await turns(signedIn, bot)).map(({ status, reply }) => [status, reply]);
@@ -705,7 +987,7 @@ describe("looking after quiet work (#102)", () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId, accountId } = signedIn;
 		const writer = await addSpecialist(context, workspaceId, "Writer");
-		await says("Writer", "Acme.");
+		await says("Writer", "Acme is the cheapest.");
 		await says("Ditto", "Reading", true);
 		await order(signedIn, botId, "Writer");
 		await poll(() => read(signedIn, botId)).toEqual([["running", "Reading"]]);
@@ -728,7 +1010,50 @@ describe("looking after quiet work (#102)", () => {
 		]);
 		expect((await task(signedIn))?.notices).toHaveLength(3);
 		// It was never the specialist's to answer for.
-		expect(await read(signedIn, writer)).toEqual([["completed", "Acme."]]);
+		expect(await read(signedIn, writer)).toEqual([["completed", "Acme is the cheapest."]]);
+
+		// The owner asks for the check, and it finishes the task without the work running again.
+		const again = { name: "retry_task", arguments: { task: (await task(signedIn))?.id } };
+		await replyToNextTurnOf("Ditto", { calls: [again] });
+		await says("Ditto", "Checking now.");
+		const findings = [{ criterion: 1, met: true, quote: "Acme is the cheapest." }];
+		await replyToNextTurnOf("Ditto", {
+			calls: [{ name: "check_result", arguments: { accept: true, findings } }],
+		});
+		await says("Ditto", "It's Acme.");
+		await watchEvery(context, workspaceId, 60 * 60_000);
+		await post(context, workspaceId, botId, "Please check it");
+		await poll(async () => (await task(signedIn))?.state).toBe("completed");
+		expect(await read(signedIn, writer)).toHaveLength(1);
+	}, 60_000);
+
+	it("leaves a part nobody ruled on alone once the task it belongs to is finished", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await addSpecialist(context, workspaceId, "Checker");
+		await assigns("Writer", "Checker", "Check the note");
+		await says("Writer", "Checker has it.");
+		await says("Checker", "It reads well.");
+		await says("Writer", "The note is written and checked.");
+		const findings = [{ criterion: 1, met: true, quote: "The note is written and checked." }];
+		await replyToNextTurnOf("Ditto", {
+			calls: [{ name: "check_result", arguments: { accept: true, findings } }],
+		});
+		await says("Ditto", "Your note is ready.");
+		await order(signedIn, botId, "Writer");
+		await poll(async () => (await task(signedIn))?.state).toBe("completed");
+		await settled(signedIn);
+		const before = await task(signedIn);
+		expect(before?.subtasks).toMatchObject([unchecked]);
+		const asked = (await workersAiRequests(accountId)).length;
+
+		await watchEvery(context, workspaceId, 1_000);
+		await looks();
+		expect(await task(signedIn)).toEqual(before);
+		expect(await workersAiRequests(accountId)).toHaveLength(asked);
+		expect(await turns(signedIn, writer)).toHaveLength(2);
+		expect(await turns(signedIn, botId)).toHaveLength(1);
 	}, 60_000);
 
 	it("shows Ditto's conversation the site a specialist needs, and waits again after an Undo", async () => {

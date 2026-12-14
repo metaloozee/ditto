@@ -34,13 +34,15 @@ export interface Task {
 	id: string;
 	title: string;
 	bot: string;
+	/** Who checks its result, when that isn't Ditto. */
+	checker?: string;
 	phase: Phase;
 	/** What is going on, or what is missing, in one sentence. */
 	note?: string;
 	/** What the owner can do about a failure. */
 	next?: string;
 	/** Every task under this one, however deep, in order. */
-	subtasks?: readonly Pick<Task, "id" | "title" | "bot" | "phase">[];
+	subtasks?: readonly Pick<Task, "id" | "title" | "bot" | "checker" | "phase">[];
 	files?: TurnPublication[];
 	action?: UncertainAction;
 	/** Effects outside Ditto that are known to have happened. */
@@ -62,7 +64,11 @@ export interface TaskHandlers {
 export type Tone = "quiet" | "live" | "you" | "bad" | "done" | "stopped";
 
 /** Who is doing what, in one line. Only a verified result reads as finished. */
-export function progress({ phase, bot }: Pick<Task, "phase" | "bot">): {
+export function progress({
+	phase,
+	bot,
+	checker = "Ditto",
+}: Pick<Task, "phase" | "bot" | "checker">): {
 	line: string;
 	tone: Tone;
 } {
@@ -82,11 +88,11 @@ export function progress({ phase, bot }: Pick<Task, "phase" | "bot">): {
 		case "proposed":
 			return { line: `${bot} sent a result, not checked yet`, tone: "quiet" };
 		case "verifying":
-			return { line: "Ditto is checking the result", tone: "live" };
+			return { line: `${checker} is checking the result`, tone: "live" };
 		case "returned":
-			return { line: `Ditto sent it back to ${bot}`, tone: "live" };
+			return { line: `${checker} sent it back to ${bot}`, tone: "live" };
 		case "verified":
-			return { line: "Done, checked by Ditto", tone: "done" };
+			return { line: `Done, checked by ${checker}`, tone: "done" };
 		case "stalled":
 			return { line: `${bot} has gone quiet`, tone: "bad" };
 		case "failed":
@@ -124,7 +130,12 @@ const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("approval"), id: z.string() }),
 	z.object({ kind: z.literal("site"), host: z.string() }),
 	z.object({ kind: z.literal("subtasks") }),
-	z.object({ kind: z.literal("check"), overdue: z.optional(z.literal(true)) }),
+	z.object({
+		kind: z.literal("check"),
+		checking: z.optional(z.literal(true)),
+		overdue: z.optional(z.literal(true)),
+	}),
+	z.object({ kind: z.literal("return") }),
 ]);
 
 const standing = {
@@ -137,8 +148,11 @@ const standing = {
 
 export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({
 	...standing,
-	subtasks: z.array(z.object(standing)),
+	subtasks: z.array(
+		z.object({ ...standing, requester: z.object({ id: z.string(), name: z.string() }) }),
+	),
 	files: z.array(publicationSchema),
+	missing: z.optional(z.array(z.string())),
 	notices: z.array(
 		z.object({
 			id: z.string(),
@@ -146,30 +160,34 @@ export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({
 			state: stateSchema,
 			waitsFor: z.optional(waitSchema),
 			files: z.optional(z.array(publicationSchema)),
+			missing: z.optional(z.array(z.string())),
 		}),
 	),
 	approvals: z.array(approvalSchema),
 });
 
-type Standing = TaskView["subtasks"][number];
+type Standing = Pick<TaskView, "id" | "title" | "bot" | "state" | "waitsFor" | "missing">;
 
 /** The phase a task's state shows as. The one place the Workspace's words meet the page's. */
 function phaseOf({ state, waitsFor }: Pick<Standing, "state" | "waitsFor">): Phase {
 	if (state === "completed") return "verified";
 	if (state !== "waiting") return state;
-	if (waitsFor?.kind === "check") return "proposed";
+	if (waitsFor?.kind === "check") return waitsFor.checking ? "verifying" : "proposed";
+	if (waitsFor?.kind === "return") return "returned";
 	return waitsFor?.kind === "approval" || waitsFor?.kind === "site" ? "approval" : "waiting";
 }
 
 /** What there is to say about where a task stands, beyond its state line. */
-function noteOf({ bot, state, waitsFor }: Standing): string | undefined {
+function noteOf({ bot, state, waitsFor, missing }: Standing): string | undefined {
+	const lacking = missing?.join(" ");
+	if (lacking && state === "failed") return `The result still lacks something. ${lacking}`;
+	if (lacking && (waitsFor?.kind === "return" || state === "running")) return lacking;
 	if (state === "stalled") return `${bot.name} stopped without sending a result.`;
 	if (state === "failed") return `${bot.name} stopped without a result each time it tried.`;
-	if (waitsFor?.kind === "check") {
-		return waitsFor.overdue
-			? "Ditto didn’t get to checking it."
-			: "Ditto hasn’t checked the result yet.";
-	}
+	if (waitsFor?.kind === "check" && waitsFor.checking)
+		return "Ditto is checking it against what you asked for.";
+	if (waitsFor?.kind === "check" && waitsFor.overdue) return "Ditto didn’t get to checking it.";
+	if (waitsFor?.kind === "check") return "Ditto hasn’t checked the result yet.";
 	if (waitsFor?.kind === "subtasks")
 		return `${bot.name} handed part of it on and is waiting for that.`;
 	return undefined;
@@ -183,10 +201,11 @@ function nextOf({ bot, state, waitsFor }: Standing): string | undefined {
 	return undefined;
 }
 
-const shown = (task: Standing) => ({
+const shown = (task: Standing | TaskView["subtasks"][number]) => ({
 	id: task.id,
 	title: task.title,
 	bot: task.bot.name,
+	...("requester" in task ? { checker: task.requester.name } : {}),
 	phase: phaseOf(task),
 });
 
@@ -219,15 +238,15 @@ export function updatesOf(
 	view: TaskView,
 ): { id: string; at: string; task: Task; approval?: ActionApproval }[] {
 	return [
-		...view.notices.map(({ id, at, files, ...then }) => ({
+		...view.notices.map(({ id, at, files, missing, ...then }) => ({
 			id,
 			at,
 			// As the task stood then, not now.
 			task: {
 				...shown(view),
 				phase: phaseOf(then),
-				note: noteOf({ ...view, state: then.state, waitsFor: then.waitsFor }),
-				next: nextOf({ ...view, state: then.state, waitsFor: then.waitsFor }),
+				note: noteOf({ ...view, waitsFor: undefined, ...then, missing }),
+				next: nextOf({ ...view, waitsFor: undefined, ...then }),
 				...(files ? { files } : {}),
 			},
 		})),
