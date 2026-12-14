@@ -9,13 +9,16 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
-import { fileKey } from "./lib/workspace-files.ts";
+import { fileKey, requestedFileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
+import { type FileText, unmet, unproven } from "./task-check.ts";
 import { assignmentOf, type Delivery, type Draft, isFinal, Tasks } from "./tasks.ts";
 import {
 	type ActedOnScreen,
 	BOT_NAME_LENGTH,
 	MAX_SPECIALISTS,
+	MISSING_LENGTH,
+	READ_LENGTH,
 	SCREEN_KEYS,
 	SCREEN_LIMITS,
 	SCREEN_SIZE,
@@ -29,6 +32,7 @@ import type {
 	BlockedKind,
 	BlockedSite,
 	BlockedSource,
+	CheckOutcome,
 	ChiefOfStaff,
 	ComputerPolicy,
 	ComputerStatus,
@@ -39,6 +43,7 @@ import type {
 	GatedOutcome,
 	IsolationCheck,
 	IsolationReport,
+	Judgement,
 	Member,
 	OpenedPage,
 	OpenFaults,
@@ -48,11 +53,13 @@ import type {
 	IsolationFailure,
 	NetworkStatus,
 	PublishOutcome,
+	ReadPart,
 	ReadSiteList,
 	ShellJob,
 	SiteAnswer,
 	SitesAdded,
 	TaskAction,
+	TaskFile,
 	TaskView,
 	Team,
 	Verdict,
@@ -87,6 +94,9 @@ const RESTORE_ATTEMPTS = 2;
 /** As the command runner takes it. */
 const MAX_PUBLISHED_PATH = 1_000;
 const MAX_PUBLISHED_BYTES = 100 * 1024 ** 2;
+/** The largest published file a check of a task's result reads, and the most it reads in all. */
+const MAX_CHECKED_BYTES = 2 * 1024 ** 2;
+const MAX_EVIDENCE_BYTES = 8 * 1024 ** 2;
 const MAX_BACKUP_BYTES = 4 * 1024 ** 3;
 /** What a published file is served as, by its extension; anything else downloads as bytes. */
 const PUBLISHED_TYPES: Record<string, string> = {
@@ -489,7 +499,16 @@ class SyntheticInstance implements Instance {
 		if (path !== "/isolation" || this.report === null) return new Response(null, { status: 404 });
 		return new Response(this.report.body, { status: this.report.status });
 	}
+	/** What every bot's folder holds, by path, which `publish` reads. */
+	onDisk: Record<string, string> = {};
 	async shell(path: string, init?: RequestInit): Promise<Response> {
+		if (path.startsWith("/files/")) {
+			const wanted = new URL(path, "http://instance").searchParams.get("path") ?? "";
+			const found = Object.hasOwn(this.onDisk, wanted) ? this.onDisk[wanted] : undefined;
+			if (found === undefined) return Response.json({ error: "No such file" }, { status: 404 });
+			const bytes = new TextEncoder().encode(found);
+			return new Response(bytes, { headers: { "content-length": String(bytes.length) } });
+		}
 		if (path === "/probe") {
 			if (this.probes !== undefined) return Response.json(this.probes);
 			const report: unknown = JSON.parse(this.report?.body ?? "null");
@@ -1221,6 +1240,99 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#spread();
 	}
 
+	async readResultFile(
+		bot: string,
+		turn: string,
+		name: string,
+		from = 0,
+	): Promise<ReadPart | { refused: string }> {
+		const task = this.#tasks.readIn(bot, turn);
+		if (!task) return { refused: "There is no result to check in this turn." };
+		const text = await this.#textOf(task, name);
+		if (text === "missing") return { refused: "No file of that name came with the result." };
+		if (text === "too-large") return { refused: "That file is too large to read here." };
+		if (text === "not-text") return { refused: "That file isn't text, so it can't be read here." };
+		const start = Math.max(0, Math.trunc(from));
+		const next = start + READ_LENGTH;
+		return { text: text.text.slice(start, next), ...(next < text.text.length ? { next } : {}) };
+	}
+
+	async judge(
+		bot: string,
+		{ turn, accept, missing = "", findings = [] }: Judgement,
+	): Promise<{ outcome: CheckOutcome } | { refused: string }> {
+		const task = this.#tasks.readIn(bot, turn);
+		if (!task?.result) return { refused: "There is no result to check in this turn." };
+		// The same ruling again, after its answer was lost.
+		if (task.verdict?.delivery === turn) return { outcome: task.verdict.outcome };
+		const over = { refused: "That result no longer waits to be checked." };
+		// Scheduled before the ruling is kept, so a reset right after still leaves it to be delivered.
+		await this.#tellLater();
+		if (!accept) {
+			const lacking = missing.trim().slice(0, MISSING_LENGTH);
+			if (!lacking) return { refused: "Say exactly what the result is missing." };
+			const outcome = this.#tasks.giveBack(task.id, turn, [lacking]);
+			this.#spread();
+			return outcome ? { outcome } : over;
+		}
+		const lacking = await this.#unmet(task);
+		if (lacking.length) {
+			return {
+				refused: `The result can't be accepted: ${lacking.join(" ")} Return it for that.`,
+			};
+		}
+		const why = unproven(task.requires, findings, [
+			task.result.text,
+			...(await this.#evidenceIn(task.result.files)),
+		]);
+		if (why) return { refused: `The result can't be accepted: ${why}` };
+		if (!this.#tasks.accept(task.id, turn, findings)) return over;
+		this.#spread();
+		return { outcome: "accepted" };
+	}
+
+	/** What code finds the result of `task` still lacks. */
+	#unmet(task: DelegatedTask): Promise<string[]> {
+		return unmet(task.requires, (name) => this.#textOf(task, name));
+	}
+
+	/** The texts a quote may come from: of `files`, newest first, as many as a check may read. */
+	async #evidenceIn(files: TaskFile[]): Promise<string[]> {
+		const texts: string[] = [];
+		let left = MAX_EVIDENCE_BYTES;
+		for (const file of [...files].reverse()) {
+			if (file.bytes > MAX_CHECKED_BYTES) continue;
+			left -= file.bytes;
+			if (left < 0) break;
+			const read = await this.#textIn(file);
+			if (typeof read !== "string") texts.push(read.text);
+		}
+		return texts;
+	}
+
+	/** The text of the newest file `name` that came with the result of `task`. */
+	#textOf({ result }: DelegatedTask, name: string): Promise<FileText> {
+		return this.#textIn(result?.files.filter((each) => sameName(each.name, name)).at(-1));
+	}
+
+	async #textIn(file: TaskFile | undefined): Promise<FileText> {
+		const path = file?.link.split("/files/")[1];
+		const key = path && requestedFileKey(await this.#workspaceId(), path);
+		const stored = key ? await this.env.FILES.get(key) : null;
+		if (!stored) return "missing";
+		if (stored.size > MAX_CHECKED_BYTES) {
+			await stored.body.cancel();
+			return "too-large";
+		}
+		try {
+			const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+			return { text: decoder.decode(await stored.arrayBuffer()) };
+		} catch (error) {
+			if (error instanceof TypeError) return "not-text";
+			throw error;
+		}
+	}
+
 	tasksOf(bot: string): TaskView[] {
 		return this.#tasks.views(bot, this.#approvals(), (task) => this.#dispatches.effects(task));
 	}
@@ -1261,7 +1373,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (view) await this.env.BOT.getByName(task.requester.id).taskChanged(view);
 			return;
 		}
-		const returned = kind === "result" ? this.#tasks.returned(id, taskId) : undefined;
+		let returned = kind === "result" ? this.#tasks.returned(id, taskId) : undefined;
 		if (kind === "result" ? !returned : isFinal(task)) return;
 		if (this.#tellFails > 0) {
 			this.#tellFails--;
@@ -1270,6 +1382,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// The bot finds its workspace through the list, which its creation may have failed to update.
 		const listed = (await this.members()).length;
 		if ((await this.ctx.storage.get<number>("listed")) !== listed) await this.reconcileBotList();
+		if (returned && !returned.failed) {
+			// What code can tell is missing goes straight back to the specialist, and wakes nobody.
+			const missing = await this.#unmet(task);
+			if (missing.length && this.#tasks.giveBack(taskId, id, missing) === "returned") return;
+			returned = this.#tasks.returned(id, taskId);
+			if (!returned) return;
+		}
 		if (returned) {
 			await this.env.BOT.getByName(task.requester.id).resultReturned(owner, returned);
 			this.#acknowledge("result");
@@ -2150,6 +2269,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					probes?: unknown;
 					workingFiles?: string;
 					failsRestores?: number;
+					onDisk?: Record<string, string>;
 				};
 				const {
 					isolation,
@@ -2174,6 +2294,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (answers.workingFiles !== undefined) this.#synthetic.workingFiles = answers.workingFiles;
 				if (answers.failsRestores !== undefined)
 					this.#synthetic.failsRestores = answers.failsRestores;
+				if (answers.onDisk !== undefined) this.#synthetic.onDisk = answers.onDisk;
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-lifetime") {

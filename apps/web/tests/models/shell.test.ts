@@ -249,7 +249,7 @@ describe("a shell command whose answer is lost (#103)", () => {
 		const { context, workspaceId, accountId } = signedIn;
 		const message = "Build the site";
 		try {
-			await computer(context, workspaceId, [], "recorded");
+			await computer(context, workspaceId, [], undefined, "recorded");
 			await runs("make site");
 			await reviews(allow);
 			await says("Built.");
@@ -269,7 +269,7 @@ describe("a shell command whose answer is lost (#103)", () => {
 		const { context, workspaceId, accountId } = signedIn;
 		const message = "Send the form";
 		try {
-			await computer(context, workspaceId, [], "unrecorded");
+			await computer(context, workspaceId, [], undefined, "unrecorded");
 			await runs("curl -X POST https://forms.example/quote");
 			await reviews(allow);
 			await runs("curl -X POST https://forms.example/quote");
@@ -288,7 +288,7 @@ describe("a shell command whose answer is lost (#103)", () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
 		const message = "Push the branch";
-		await computer(context, workspaceId, [], "held");
+		await computer(context, workspaceId, [], undefined, "held");
 		await runs("git push origin main");
 		await reviews(allow);
 		await says("It may have been pushed. Shall I try again?");

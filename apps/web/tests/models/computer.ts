@@ -13,12 +13,13 @@ export const at = (workspaceId: string, path: string) => `/api/workspaces/${work
 
 /**
  * Replaces the computer with a synthetic one whose filter refuses `blocks` on each page load,
- * or gives a running one these blocks instead.
+ * or gives a running one these blocks instead. `onDisk` is what its bots' folders hold, by path.
  */
 export async function computer(
 	context: BrowserContext,
 	workspaceId: string,
 	blocks: Block[],
+	onDisk?: Record<string, string>,
 	/**
 	 * Loses the answer to the next command, which runs: the runner kept its job, it didn't, or the
 	 * answer is still awaited when the Workspace is evicted.
@@ -27,7 +28,7 @@ export async function computer(
 ) {
 	const isolation = fenced(workspaceId);
 	const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
-		data: { isolation, blocks, losesReply },
+		data: { isolation, blocks, onDisk, losesReply },
 	});
 	expect(scripted.status(), await scripted.text()).toBe(204);
 }

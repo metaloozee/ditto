@@ -390,16 +390,64 @@ export type TaskState =
 	| "cancelled";
 
 /**
- * What a `waiting` task waits for: the owner's answer (`uncertain` names a
- * `TaskAction`), the subtasks its bot handed on, or its
- * requester to check the result that was proposed (ADR-0008).
+ * What a `waiting` task waits for: the owner's answer (`uncertain` names a `TaskAction`), the
+ * subtasks its bot handed on, its requester to check the result that was proposed (ADR-0008),
+ * which it is `checking` while its turn on that result runs, or its bot to take up what the check
+ * returned.
  */
 export type TaskWait =
 	| { kind: "approval"; id: string }
 	| { kind: "uncertain"; id: string }
 	| { kind: "site"; host: string }
 	| { kind: "subtasks" }
-	| { kind: "check" };
+	| { kind: "check"; checking?: true }
+	| { kind: "return" };
+
+/**
+ * A file a task's result must come with, published as `name`. Code checks it, and for a CSV that
+ * its header holds `columns` and that it has exactly `rows` rows below the header.
+ */
+export interface FileRequirement {
+	name: string;
+	columns?: string[];
+	rows?: number;
+}
+
+/** What the requester of a task said its result must meet. */
+export interface Requirements {
+	/** Checked by code. */
+	files?: FileRequirement[];
+	/** What takes judgment, each in one sentence. The requester checks them against evidence. */
+	criteria?: string[];
+}
+
+/** One criterion as a checker found it: the first is 1. `quote` is the evidence, word for word. */
+export interface Finding {
+	criterion: number;
+	met: boolean;
+	quote: string;
+}
+
+/** A requester's ruling on the result it reads in its turn `turn`. */
+export interface Judgement {
+	turn: string;
+	accept: boolean;
+	/** What the result still lacks, when it isn't accepted. */
+	missing?: string;
+	findings?: Finding[];
+}
+
+/** How the check of a result came out. `failed`: incomplete, and returned too often already. */
+export type CheckOutcome = "accepted" | "returned" | "failed";
+
+/** The ruling on the result delivered as `delivery`, kept so the same one is never made twice. */
+export interface TaskVerdict {
+	delivery: string;
+	outcome: CheckOutcome;
+	at: string;
+	missing?: string[];
+	findings?: Finding[];
+}
 
 /** The owner's answer about an uncertain action: one further try, or none. Never a standing rule. */
 export type UncertainAnswer = "once" | "declined";
@@ -481,9 +529,13 @@ export interface DelegatedTask {
 	/** 1 for a task Ditto assigned, and one more for each hand-over below it. */
 	depth: number;
 	authority: TaskAuthority;
+	requires: Requirements;
 	/** The files published for it, the newest from each path. */
 	files: TaskFile[];
 	result?: TaskResult;
+	verdict?: TaskVerdict;
+	/** How often a result of it was returned. */
+	returns: number;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -495,6 +547,8 @@ export interface TaskUpdate {
 	state: TaskState;
 	waitsFor?: TaskWait;
 	files?: TurnPublication[];
+	/** What its result lacked, when it was returned or failed for that. */
+	missing?: string[];
 }
 
 /** A task as the owner's page shows it, with every task under it and what it reported. */
@@ -502,8 +556,10 @@ export interface TaskView extends Pick<
 	DelegatedTask,
 	"id" | "title" | "bot" | "state" | "waitsFor"
 > {
-	subtasks: Pick<DelegatedTask, "id" | "title" | "bot" | "state" | "waitsFor">[];
+	subtasks: Pick<DelegatedTask, "id" | "title" | "bot" | "requester" | "state" | "waitsFor">[];
 	files: TurnPublication[];
+	/** What the result checked last lacked, while the task isn't done. */
+	missing?: string[];
 	/** Oldest first. */
 	notices: TaskUpdate[];
 	/** The approval requests raised for it or a task under it. */
@@ -521,6 +577,9 @@ export interface Assignment {
 	from: Member;
 	depth: number;
 	authority: TaskAuthority;
+	requires?: Requirements;
+	/** Set when it comes back because its result lacked something, which the brief then ends with. */
+	returned?: true;
 }
 
 /**
@@ -535,6 +594,11 @@ export interface ReturnedResult {
 	text: string;
 	files: TurnPublication[];
 	authority: TaskAuthority;
+	/** What the reading bot asked for, which the result is checked against. */
+	brief?: string;
+	requires?: Requirements;
+	/** What it lacks, when the task failed for that and there is nothing left to check. */
+	failed?: string[];
 	/** The task the reading bot works on itself, when this was a part of it. */
 	within?: Omit<Assignment, "id" | "brief">;
 }
@@ -549,6 +613,7 @@ export interface AssignOrder {
 	bot: string;
 	title: string;
 	brief: string;
+	requires?: Requirements;
 }
 
 /** How deep work may be handed on: Ditto to a specialist, and once more from there. */
@@ -559,6 +624,23 @@ export const MAX_SPECIALISTS = 10;
 export const BOT_NAME_LENGTH = 40;
 export const TASK_TITLE_LENGTH = 120;
 export const TASK_BRIEF_LENGTH = 8_000;
+/** The most of each kind a task requires, and the longest each, and its columns' names, may be. */
+export const MAX_REQUIREMENTS = 10;
+export const REQUIREMENT_LENGTH = 300;
+export const MAX_COLUMNS = 50;
+/** The longest a proposed result's text is kept, and what is asked for when one is returned. */
+export const RESULT_LENGTH = 16_000;
+export const MISSING_LENGTH = 2_000;
+/** How often a task's result is returned before the task fails instead. */
+export const MAX_RETURNS = 3;
+/** How much of a published file a checker reads at once, in characters. */
+export const READ_LENGTH = 16_000;
+
+/** Part of a file a result came with. `next` is where the rest starts, when there is more. */
+export interface ReadPart {
+	text: string;
+	next?: number;
+}
 
 /** The team as member `self` sees it, with the open tasks `self` handed on. */
 export interface Team {
@@ -599,7 +681,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		order: AssignOrder,
 		turn: OrderingTurn,
 	): Promise<{ assigned: DelegatedTask } | { refused: string }>;
-	/** `bot` began `turn` on the task it was assigned. */
+	/** `bot` began `turn` on the task it was assigned, or on a result it is to check. */
 	taskStarted(bot: string, turn: string): Promise<void>;
 	/**
 	 * Proposes `result` for the task `bot` was given, with the files published for it, and wakes
@@ -608,8 +690,28 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * over, or one whose result already waits to be checked, changes nothing.
 	 */
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
-	/** `bot`'s turn `turn` on its task ended with nothing to propose. */
+	/** `bot`'s turn `turn` ended, on its task with nothing to propose, or on a result it read. */
 	endedWithoutResult(bot: string, turn: string): Promise<void>;
+	/**
+	 * Part of the file `name` that came with the result `bot` reads in its turn `turn`, from
+	 * character `from`. Answers why not.
+	 */
+	readResultFile(
+		bot: string,
+		turn: string,
+		name: string,
+		from?: number,
+	): Promise<ReadPart | { refused: string }>;
+	/**
+	 * Rules on the result `bot` reads in its turn: accepted, the task is completed; otherwise it
+	 * goes back to the same specialist. Code refuses to accept one that lacks a required file, or a
+	 * criterion backed by evidence that is in the work. The same turn's ruling again changes
+	 * nothing. Answers why not.
+	 */
+	judge(
+		bot: string,
+		judgement: Judgement,
+	): Promise<{ outcome: CheckOutcome } | { refused: string }>;
 	/** The tasks `bot` handed on in the owner's turns, oldest first. */
 	tasksOf(bot: string): TaskView[];
 	/** Starts the computer on demand and records the hosts refused during this turn's page load. */

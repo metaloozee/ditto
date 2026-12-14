@@ -54,7 +54,14 @@ import {
 	writeFileTool,
 } from "./memory-files.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
-import { bringsResult, instructions, openingPrompt, type Orders, teamTools } from "./team.ts";
+import {
+	bringsResult,
+	instructions,
+	openingPrompt,
+	type Orders,
+	READ_RESULT_FILE,
+	teamTools,
+} from "./team.ts";
 import type {
 	ActedOnScreen,
 	ActionApproval,
@@ -301,7 +308,8 @@ const SHELL_WAIT_SECONDS = 30;
 /** The longest the reviewer takes before the owner is asked instead. */
 const REVIEW_TIMEOUT_MS = 30_000;
 
-/** What a team tool tells the model when the order couldn't be given at all. */
+/** What a team tool tells the model when there is nothing to check, or no one to give the order. */
+const NOT_CHECKING = "There is no result to check in this turn.";
 const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give orders.";
 
 /** What the shell tool tells the model when its command didn't run. */
@@ -511,7 +519,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				quotesUnverified(message) ||
 				quotesUntrustedTurn(message) ||
 				bringsResult(message) ||
-				(message.role === "toolResult" && ["shell", "use_screen"].includes(message.toolName)),
+				(message.role === "toolResult" &&
+					["shell", "use_screen", READ_RESULT_FILE].includes(message.toolName)),
 		},
 	);
 	/** The bot's own facts on their way to the shared profile, each move under way once. */
@@ -541,6 +550,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if ("refused" in made) return made;
 			const { id, bot } = made.assigned;
 			return { text: `Assigned to ${bot.name} as ${id}. It starts on its own.` };
+		},
+		readFile: async (name, from) => {
+			const turn = this.#turn;
+			const workspace = await this.#workspace();
+			if (!turn?.result || !workspace) return { refused: NOT_CHECKING };
+			// What it holds is the specialist's word, so what this turn saves keeps that source.
+			this.#read(turn.id, { kind: "bot", bot: turn.result.from.name });
+			return await workspace.readResultFile(this.#botId, turn.id, name, from);
+		},
+		judge: async (judgement) => {
+			const turn = this.#turn;
+			const workspace = await this.#workspace();
+			if (!turn?.result || !workspace) return { refused: NOT_CHECKING };
+			return await workspace.judge(this.#botId, { ...judgement, turn: turn.id });
 		},
 		propose: async (text) => {
 			const turn = this.#turn;
@@ -959,7 +982,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const text = turn.proposed ?? (turn.status === "completed" ? turn.reply : undefined);
 		try {
 			const workspace = await this.#workspace();
-			if (text === undefined) await workspace?.endedWithoutResult(this.#botId, turnId);
+			if (text === undefined || !turn.assignment)
+				await workspace?.endedWithoutResult(this.#botId, turnId);
 			else await workspace?.proposeResult(this.#botId, { operation: turnId, turn: turnId, text });
 			return undefined;
 		} catch (error) {
@@ -969,18 +993,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Ends `turn` with `write`, and has the Workspace told when it worked on a task. The job is kept
-	 * before the write, so an eviction between the two still leaves the Workspace to be told.
+	 * Ends `turn` with `write`, and has the Workspace told when it worked on a task or checked a
+	 * result. The job is kept before the write, so an eviction between the two still leaves the
+	 * Workspace to be told.
 	 */
-	async #ending({ id, assignment }: Turn, write: () => Promise<unknown>): Promise<void> {
+	async #ending({ id, assignment, result }: Turn, write: () => Promise<unknown>): Promise<void> {
 		const { jobs } = this.#lifecycle;
 		const job = `${TASK_ENDED}:${id}`;
-		if (assignment) {
+		const tells = assignment || result;
+		if (tells) {
 			const time = Date.now() + CARRY_ON_BUSY_MS;
 			await jobs.push({ id: job, fn: TASK_ENDED, time, payload: {} });
 		}
 		await write();
-		if (assignment) await jobs.reschedule(job, Date.now());
+		if (tells) await jobs.reschedule(job, Date.now());
 	}
 
 	/**
@@ -2049,7 +2075,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					status: "running",
 					startedAt: new Date().toISOString(),
 				};
-				if (turn.assignment) {
+				if (turn.assignment || turn.result) {
 					await this.#lifecycle.jobs.push({
 						id: `${TASK_STARTED}:${id}`,
 						fn: TASK_STARTED,
