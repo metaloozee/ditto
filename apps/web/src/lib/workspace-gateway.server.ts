@@ -7,6 +7,7 @@ import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
 import type { AssignOrder, Member, OrderingTurn } from "../workspace-rpc.ts";
 import { auth } from "./auth.server.ts";
 import { botRoute, factEdit, malformed } from "./bot-gateway.server.ts";
+import type { LostAck } from "./test-stage.ts";
 import { noSuchFile, serveFile } from "./workspace-files.server.ts";
 import { requestedFileKey } from "./workspace-files.ts";
 
@@ -105,6 +106,14 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 			return Response.json({ error: "Send { count }" }, { status: 400 });
 		await admitted.workspace.failTellingBots(count);
 		return new Response(null, { status: 204 });
+	}
+	if (hook === "lose-acks" && method === "PUT") {
+		const sent: unknown = await request.json().catch(() => null);
+		await admitted.workspace.loseAcks((sent as { of: LostAck[] }).of);
+		return new Response(null, { status: 204 });
+	}
+	if (hook === "lose-acks" && method === "GET") {
+		return Response.json({ of: await admitted.workspace.loseAcks() });
 	}
 	if (hook === "members" && method === "GET") {
 		return Response.json(await admitted.workspace.members());

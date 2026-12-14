@@ -253,7 +253,7 @@ function findAll(query: string): FindResult[] {
 			if (text.toLowerCase().includes(needle))
 				messages.push({ kind: "message", exchange: exchange.id });
 		}
-		if (exchange.message.toLowerCase().includes(needle))
+		if (exchange.message?.toLowerCase().includes(needle))
 			messages.push({ kind: "message", exchange: exchange.id });
 	}
 	const text = (fact: RememberedFact) => fact.versions.at(-1)?.text.toLowerCase() ?? "";

@@ -3,10 +3,18 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { TaskView } from "../../src/workspace-rpc.ts";
 import { SESSION_EXPIRES_IN } from "../auth/setup.ts";
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
-import { botConversation, owner as botOwner, messages, post } from "../models/owner.ts";
 import {
+	addSpecialist,
+	botConversation,
+	messages,
+	owner as botOwner,
+	post,
+} from "../models/owner.ts";
+import {
+	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	useIncluded,
 	workersAiConversations,
@@ -234,6 +242,76 @@ describe("a workspace's private files", () => {
 			const missing = await read(bob.context, workspaceId, "published/nothing/report.csv");
 			expect(foreign.status()).toBe(404);
 			expect(await foreign.text()).toBe(missing.body);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 300_000);
+
+	it("gives a task the file its bot published, for its owner to open once the computer stops", async () => {
+		const alice = await botOwner();
+		const { context, workspaceId, botId, accountId, page } = alice;
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Writer");
+		const tasks = async () => {
+			const response = await context.request.get(at(workspaceId, "/tasks"));
+			return ((await response.json()) as { tasks: TaskView[] }).tasks;
+		};
+		const updates = messages(page).getByRole("article", { name: "Update from Writer" });
+		const writerPublishes = () =>
+			replyToNextTurnOf("Writer", {
+				calls: [{ name: "publish_file", arguments: { path: "report.csv" } }],
+			});
+		const assigns = async (title: string) => {
+			const order = { bot: "Writer", title, brief: "Write report.csv and publish it." };
+			await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: order }] });
+			await replyToNextTurnOf("Ditto", { deltas: ["Writer is on it."] });
+		};
+		try {
+			await start(context, workspaceId);
+			await failUploads(context, workspaceId, 1);
+			await assigns("First report");
+			const command = `printf 'region,total\\nnorth,6620\\n' > report.csv`;
+			await replyToNextTurnOf("Writer", { calls: [{ name: "shell", arguments: { command } }] });
+			await replyToNextWorkersAiTurn({
+				deltas: ['{"verdict": "allow", "reason": "It writes a file in its own folder."}'],
+				match: "You review one action",
+			});
+			await writerPublishes();
+			await replyToNextTurnOf("Writer", { deltas: ["I wrote it, but the upload failed."] });
+			await replyToNextTurnOf("Ditto", { deltas: ["There is no file yet."] });
+			await page.reload();
+			await post(context, workspaceId, botId, "Report the totals");
+
+			// A failed upload leaves the result with no file, for Ditto and the owner alike.
+			await messages(page).getByText("There is no file yet.").waitFor({ timeout: 60_000 });
+			expect(await tasks()).toMatchObject([{ waitsFor: { kind: "check" }, files: [] }]);
+			expect(await lastToldModel(accountId)).toContain("No file was published for the task.");
+			expect(await lastToldModel(accountId)).not.toMatch(PUBLISHED_LINK);
+			expect(await publishedFiles(page).count()).toBe(0);
+
+			await assigns("Second report");
+			await writerPublishes();
+			await replyToNextTurnOf("Writer", { deltas: ["Published it."] });
+			await replyToNextTurnOf("Ditto", { deltas: ["The file is here, not checked yet."] });
+			await post(context, workspaceId, botId, "Try again");
+			await messages(page).getByText("The file is here").waitFor({ timeout: 60_000 });
+			const [, second] = await tasks();
+			expect(second).toMatchObject({
+				waitsFor: { kind: "check" },
+				files: [{ name: "report.csv", bytes: 24 }],
+			});
+			const link = second?.files[0]?.link ?? "";
+			expect(link).toMatch(PUBLISHED_LINK);
+			expect(await lastToldModel(accountId)).toContain(link);
+			const chip = updates.last().getByRole("link", { name: /^report\.csv/ });
+			expect(await chip.getAttribute("href")).toBe(link);
+
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
+			const opened = await context.request.get(link);
+			expect(opened.status()).toBe(200);
+			expect(await opened.text()).toBe("region,total\nnorth,6620\n");
+			const bob = await owner();
+			expect((await bob.context.request.get(link)).status()).toBe(404);
 		} finally {
 			await stop(context, workspaceId);
 		}

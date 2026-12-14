@@ -87,6 +87,11 @@ _Avoid_: Job, ticket
 What the assigning bot wrote to explain a task. It is that bot's word, so it authorises nothing the owner didn't ask for.
 _Avoid_: Prompt, instructions
 
+**Proposed result**
+
+What a specialist says it found or made for a task, with the files it published. It doesn't finish the task: Ditto checks it against the owner's request first.
+_Avoid_: Completion, answer
+
 **Face**
 
 A bot's mark and name, wherever the owner picks or opens that bot.

@@ -424,11 +424,25 @@ describe("a delegated task in the conversation (#99)", () => {
 		await messages(page).getByText("Task from Ditto").waitFor();
 		await messages(page).getByText("List three vendors.").waitFor();
 		await messages(page).getByText("Looking at vendors.").waitFor();
+
+		// What it found wakes Ditto: one notice that says nobody checked it, then Ditto's reply, with
+		// the specialist's words left to its own conversation.
+		await replyToNextTurnOf("Ditto", { deltas: ["Bubble sent a list. I haven't checked it."] });
 		await releaseWorkersAiTurn(accountId);
+		await page.getByRole("link", { name: "Ditto Chief of Staff" }).click();
+		await messages(page).getByText("Bubble sent a list.").waitFor();
+		await expect(notice.count()).resolves.toBe(2);
+		await expect
+			.poll(() => notice.last().textContent())
+			.toContain("Sent Ditto a result for Compare vendors. Not checked yet.");
+		await page.getByRole("button", { name: "Bubble sent a result, not checked yet" }).waitFor();
+		const thread = (await messages(page).textContent()) ?? "";
+		expect(thread.indexOf("Not checked yet.")).toBeLessThan(thread.indexOf("Bubble sent a list."));
+		expect(thread).not.toContain("Looking at vendors.");
 	}, 60_000);
 
 	it("lets the owner answer a specialist's request from Ditto's conversation", async () => {
-		const { page, context, workspaceId, botId } = await owner();
+		const { page, context, workspaceId, botId, accountId } = await owner();
 		await useIncluded(context);
 		await addSpecialist(context, workspaceId, "Writer");
 		const assignment = { bot: "Writer", title: "Tidy the notes", brief: "Remove the old build." };
@@ -438,7 +452,7 @@ describe("a delegated task in the conversation (#99)", () => {
 			calls: [{ name: "shell", arguments: { command: "rm -rf build" } }],
 		});
 		await replyToNextWorkersAiTurn({ deltas: ["Not sure."], match: "You review one action" });
-		await replyToNextTurnOf("Writer", { deltas: ["I left it alone."] });
+		await replyToNextTurnOf("Writer", { deltas: ["I left it alone."], hold: true });
 		await open(page, "/");
 		await post(context, workspaceId, botId, "Tidy up");
 
@@ -453,6 +467,11 @@ describe("a delegated task in the conversation (#99)", () => {
 		await page.getByRole("button", { name: "Writer Specialist" }).click();
 		await messages(page).getByText("I left it alone.").waitFor();
 		await expect.poll(() => card.textContent()).toContain("Denied");
+
+		await replyToNextTurnOf("Ditto", { deltas: ["The build is still there."] });
+		await releaseWorkersAiTurn(accountId);
+		await page.getByRole("link", { name: "Ditto Chief of Staff" }).click();
+		await messages(page).getByText("The build is still there.").waitFor();
 	}, 60_000);
 
 	it("asks about an action nobody could confirm, and tries once more when told to", async () => {

@@ -389,11 +389,17 @@ export type TaskState =
 	| "failed"
 	| "cancelled";
 
-/** What a `waiting` task waits for the owner to answer. `uncertain` names a `TaskAction`. */
+/**
+ * What a `waiting` task waits for: the owner's answer (`uncertain` names a
+ * `TaskAction`), the subtasks its bot handed on, or its
+ * requester to check the result that was proposed (ADR-0008).
+ */
 export type TaskWait =
 	| { kind: "approval"; id: string }
 	| { kind: "uncertain"; id: string }
-	| { kind: "site"; host: string };
+	| { kind: "site"; host: string }
+	| { kind: "subtasks" }
+	| { kind: "check" };
 
 /** The owner's answer about an uncertain action: one further try, or none. Never a standing rule. */
 export type UncertainAnswer = "once" | "declined";
@@ -434,6 +440,32 @@ export interface TaskAuthority {
 	message: string;
 }
 
+/** A file published for a task, from `path` on the computer, in its bot's turn `turn`. */
+export interface TaskFile extends TurnPublication {
+	path: string;
+	turn: string;
+}
+
+/**
+ * A result put forward for a task, which nobody has checked. `operation` names it, so the same
+ * one proposed again changes nothing: for a turn's own result it is the turn's ID.
+ */
+export interface ProposedResult {
+	operation: string;
+	/** The bot's turn it came from. */
+	turn: string;
+	/** What the bot says it found or made. */
+	text: string;
+}
+
+/** The result a task's bot proposed last, with the task's files then. */
+export interface TaskResult extends ProposedResult {
+	files: TaskFile[];
+	at: string;
+	/** The delivery to the requester, and the turn it reads the result in. */
+	delivery: string;
+}
+
 /** A piece of work one bot handed another, as the Workspace keeps it. */
 export interface DelegatedTask {
 	id: string;
@@ -449,6 +481,9 @@ export interface DelegatedTask {
 	/** 1 for a task Ditto assigned, and one more for each hand-over below it. */
 	depth: number;
 	authority: TaskAuthority;
+	/** The files published for it, the newest from each path. */
+	files: TaskFile[];
+	result?: TaskResult;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -458,6 +493,8 @@ export interface TaskUpdate {
 	id: string;
 	at: string;
 	state: TaskState;
+	waitsFor?: TaskWait;
+	files?: TurnPublication[];
 }
 
 /** A task as the owner's page shows it, with every task under it and what it reported. */
@@ -466,6 +503,7 @@ export interface TaskView extends Pick<
 	"id" | "title" | "bot" | "state" | "waitsFor"
 > {
 	subtasks: Pick<DelegatedTask, "id" | "title" | "bot" | "state" | "waitsFor">[];
+	files: TurnPublication[];
 	/** Oldest first. */
 	notices: TaskUpdate[];
 	/** The approval requests raised for it or a task under it. */
@@ -483,6 +521,22 @@ export interface Assignment {
 	from: Member;
 	depth: number;
 	authority: TaskAuthority;
+}
+
+/**
+ * A proposed result on its way to the bot that asked for the work. `id` names the delivery, and
+ * the turn the bot reads it in.
+ */
+export interface ReturnedResult {
+	id: string;
+	task: string;
+	title: string;
+	from: Member;
+	text: string;
+	files: TurnPublication[];
+	authority: TaskAuthority;
+	/** The task the reading bot works on itself, when this was a part of it. */
+	within?: Omit<Assignment, "id" | "brief">;
 }
 
 /** The turn a bot gives an order in: one the owner's `message` started, or one on task `task`. */
@@ -547,6 +601,15 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	): Promise<{ assigned: DelegatedTask } | { refused: string }>;
 	/** `bot` began `turn` on the task it was assigned. */
 	taskStarted(bot: string, turn: string): Promise<void>;
+	/**
+	 * Proposes `result` for the task `bot` was given, with the files published for it, and wakes
+	 * the bot that asked for the work. The one way a result enters, whoever noticed it. While work
+	 * `bot` handed on is still out, the task waits for that instead. Proposed again, a task that is
+	 * over, or one whose result already waits to be checked, changes nothing.
+	 */
+	proposeResult(bot: string, result: ProposedResult): Promise<void>;
+	/** `bot`'s turn `turn` on its task ended with nothing to propose. */
+	endedWithoutResult(bot: string, turn: string): Promise<void>;
 	/** The tasks `bot` handed on in the owner's turns, oldest first. */
 	tasksOf(bot: string): TaskView[];
 	/** Starts the computer on demand and records the hosts refused during this turn's page load. */
@@ -579,9 +642,10 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 */
 	job(bot: string, job: string, wait?: number): Promise<ShellJob | null>;
 	/**
-	 * Publishes a file in the bot's folder to R2 (#91), restoring its files on demand.
+	 * Publishes a file in the bot's folder to R2 (#91), restoring its files on demand. One that
+	 * succeeds in turn `turn` on a task belongs to that task.
 	 */
-	publish(bot: string, task: string, path: unknown): Promise<PublishOutcome>;
+	publish(bot: string, turn: string, path: unknown): Promise<PublishOutcome>;
 	/**
 	 * The site requests member `bot`'s turns raised: every page load the filter refused in a
 	 * task, whatever its answer.
