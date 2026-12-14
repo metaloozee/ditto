@@ -1,10 +1,28 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
-import { WorkspaceFailed, WorkspacePending, WorkspaceView } from "#/components/workspace.tsx";
+import type { CreateBot } from "#/components/new-bot.tsx";
+import {
+	MonogramFace,
+	type TeamBot,
+	WorkspaceFailed,
+	WorkspacePending,
+	WorkspaceView,
+} from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
+import { MAX_SPECIALISTS } from "#/workspace-rpc.ts";
 
-const STATES = ["opened", "panel", "unpinned", "running", "opening", "failed"] as const;
+const STATES = [
+	"opened",
+	"panel",
+	"unpinned",
+	"running",
+	"opening",
+	"failed",
+	"bots",
+	"full-team",
+] as const;
 type State = (typeof STATES)[number];
 
 const workspace: Workspace = {
@@ -13,6 +31,21 @@ const workspace: Workspace = {
 	computer: "stopped",
 };
 const noop = () => {};
+
+const teamBot = (name: string, role = "Specialist"): TeamBot => ({
+	id: name,
+	name,
+	role,
+	face: <MonogramFace letter={name.charAt(0).toUpperCase()} />,
+});
+const BUBBLE = teamBot("Bubble", "Reads vendor sites");
+const TEAMS: Partial<Record<State, TeamBot[]>> = {
+	bots: [BUBBLE],
+	"full-team": [
+		BUBBLE,
+		...Array.from({ length: MAX_SPECIALISTS - 1 }, (_, index) => teamBot(`Helper ${index + 1}`)),
+	],
+};
 
 export const Route = createFileRoute("/design_/workspace")({
 	head: () => ({ meta: [{ title: "Workspace designs · Ditto" }] }),
@@ -49,16 +82,37 @@ function WorkspaceDesigns() {
 			) : state === "failed" ? (
 				<WorkspaceFailed retrying={false} onRetry={noop} />
 			) : (
-				<WorkspaceView
-					key={state}
-					account={previewAccount}
-					workspace={state === "running" ? { ...workspace, computer: "running" } : workspace}
-					sidebarPinned={state !== "unpinned"}
-					panelOpen={state === "panel" || state === "running"}
-					onPanelOpenChange={noop}
-					onSignOut={noop}
-				/>
+				<Home key={state} state={state} />
 			)}
 		</>
+	);
+}
+
+/** The home with a team New bot adds to. “Lost” as a name shows an order that got no answer. */
+function Home({ state }: { state: State }) {
+	const [bots, setBots] = useState(TEAMS[state] ?? []);
+	const [activeBot, setActiveBot] = useState<string>();
+	const create: CreateBot = async ({ name, role }) => {
+		await new Promise((resolve) => setTimeout(resolve, 600));
+		if (name === "Lost") return null;
+		const taken = bots.find((bot) => bot.name.toLowerCase() === name.toLowerCase());
+		if (taken) return { refused: `You already have a bot named ${taken.name}.` };
+		const made = teamBot(name, role || undefined);
+		setBots((all) => [...all, made]);
+		return made;
+	};
+	return (
+		<WorkspaceView
+			account={previewAccount}
+			workspace={state === "running" ? { ...workspace, computer: "running" } : workspace}
+			sidebarPinned={state !== "unpinned"}
+			panelOpen={state === "panel" || state === "running"}
+			onPanelOpenChange={noop}
+			onSignOut={noop}
+			bots={bots}
+			activeBot={activeBot}
+			onSelectBot={setActiveBot}
+			onCreateBot={create}
+		/>
 	);
 }

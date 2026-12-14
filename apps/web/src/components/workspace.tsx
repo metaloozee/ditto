@@ -24,6 +24,7 @@ import {
 	type ComposerMode,
 	SendOrStop,
 } from "#/components/model-access.tsx";
+import { type CreateBot, useNewBot } from "#/components/new-bot.tsx";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -76,6 +77,7 @@ import {
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
+import { MAX_SPECIALISTS } from "#/workspace-rpc.ts";
 
 const PANEL_ID = "workspace-panel";
 
@@ -171,6 +173,7 @@ export function WorkspaceView({
 	bots,
 	activeBot,
 	onSelectBot,
+	onCreateBot,
 }: {
 	account: Account;
 	workspace: Workspace;
@@ -202,6 +205,8 @@ export function WorkspaceView({
 	activeBot?: string;
 	/** Opens a bot's conversation: a specialist's id, or undefined for Ditto. */
 	onSelectBot?: (id: string | undefined) => void;
+	/** Adds New bot to the sidebar. The bot it makes is in `bots` once this answers. */
+	onCreateBot?: CreateBot;
 }) {
 	const docked = useDocked();
 	const specialist = bots?.find((bot) => bot.id === activeBot);
@@ -238,6 +243,7 @@ export function WorkspaceView({
 				bots={bots}
 				activeBot={specialist?.id}
 				onSelectBot={onSelectBot}
+				onCreateBot={onCreateBot}
 				onSignOut={onSignOut}
 			/>
 			<SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
@@ -286,6 +292,7 @@ function WorkspaceSidebar({
 	bots,
 	activeBot,
 	onSelectBot,
+	onCreateBot,
 	onSignOut,
 }: {
 	account: Account;
@@ -293,6 +300,7 @@ function WorkspaceSidebar({
 	bots?: readonly TeamBot[];
 	activeBot?: string;
 	onSelectBot?: (id: string | undefined) => void;
+	onCreateBot?: CreateBot;
 	onSignOut: () => void;
 }) {
 	const { open: pinned, isMobile, setOpenMobile } = useSidebar();
@@ -301,6 +309,26 @@ function WorkspaceSidebar({
 		onSelectBot?.(id);
 		setOpenMobile(false);
 	};
+	const created = React.useRef<string>(undefined);
+	const botRows = React.useRef<HTMLUListElement>(null);
+	const newBot = useNewBot({
+		onCreate: async (order) => (await onCreateBot?.(order)) ?? null,
+		onCreated: (bot) => {
+			created.current = bot.id;
+			select(bot.id);
+		},
+		// On to the new bot's row: New bot may just have closed, at the last place on the team.
+		returnFocus: () => {
+			const id = created.current;
+			created.current = undefined;
+			return (
+				(id && botRows.current?.querySelector<HTMLElement>(`[data-bot="${CSS.escape(id)}"]`)) ||
+				true
+			);
+		},
+	});
+	const full = (bots?.length ?? 0) >= MAX_SPECIALISTS;
+	const fullWhy = `Your team is full at ${MAX_SPECIALISTS}`;
 	const [peek, setPeek] = React.useState(false);
 	const timer = React.useRef<number>(undefined);
 	const peekAfter = (next: boolean, ms: number) => {
@@ -309,7 +337,7 @@ function WorkspaceSidebar({
 	};
 	React.useEffect(() => () => window.clearTimeout(timer.current), []);
 
-	return (
+	const sidebar = (
 		<Sidebar
 			variant="inset"
 			collapsible="icon"
@@ -349,10 +377,11 @@ function WorkspaceSidebar({
 			<SidebarContent>
 				<SidebarGroup>
 					<SidebarGroupLabel>Bots</SidebarGroupLabel>
-					<SidebarMenu>
+					<SidebarMenu ref={botRows}>
 						{bots?.map((bot) => (
 							<SidebarMenuItem key={bot.id}>
 								<SidebarMenuButton
+									data-bot={bot.id}
 									size="lg"
 									isActive={bot.id === activeBot}
 									tooltip={`${bot.name} · ${bot.role}`}
@@ -367,24 +396,44 @@ function WorkspaceSidebar({
 								</SidebarMenuButton>
 							</SidebarMenuItem>
 						))}
-						<SidebarMenuItem>
-							<SidebarMenuButton size="lg" disabled tooltip="New bot" className={FACE_ROW}>
-								<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
-									<HugeiconsIcon icon={Add01Icon} />
-								</span>
-								<span className="grid min-w-0 flex-1 leading-tight">
-									<span className="truncate font-medium">New bot</span>
-									<span className="truncate text-caption text-muted-foreground">Coming soon</span>
-								</span>
-							</SidebarMenuButton>
-						</SidebarMenuItem>
+						{onCreateBot && (
+							<SidebarMenuItem>
+								<SidebarMenuButton
+									size="lg"
+									// Not `disabled`, so the keyboard still reaches the row that says why.
+									aria-disabled={full || undefined}
+									aria-haspopup="dialog"
+									tooltip={full ? `New bot · ${fullWhy}` : "New bot"}
+									className={FACE_ROW}
+									onClick={() => !full && newBot.openForm()}
+								>
+									<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
+										<HugeiconsIcon icon={Add01Icon} />
+									</span>
+									<span className="grid min-w-0 flex-1 leading-tight">
+										<span className="truncate font-medium">New bot</span>
+										{full && (
+											<span className="truncate text-caption text-muted-foreground">{fullWhy}</span>
+										)}
+									</span>
+								</SidebarMenuButton>
+							</SidebarMenuItem>
+						)}
 					</SidebarMenu>
 				</SidebarGroup>
 			</SidebarContent>
 			<SidebarFooter>
 				<AccountMenu account={account} onSignOut={onSignOut} />
 			</SidebarFooter>
+			{/* On a phone the form opens over the sidebar's sheet, so it belongs inside it. */}
+			{isMobile && newBot.sheet}
 		</Sidebar>
+	);
+	return (
+		<>
+			{sidebar}
+			{!isMobile && newBot.sheet}
+		</>
 	);
 }
 

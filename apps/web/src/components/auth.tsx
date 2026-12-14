@@ -100,22 +100,30 @@ function ProviderButtons({
 	);
 }
 
-function Field({
+export function Field({
 	label,
+	hint,
 	error,
 	...props
-}: { label: string; error?: string } & ComponentProps<"input">) {
+}: { label: string; hint?: string; error?: string } & ComponentProps<"input">) {
 	const id = useId();
+	const hintId = `${id}-hint`;
 	const errorId = `${id}-error`;
+	const describedBy = [hint && hintId, error && errorId].filter(Boolean).join(" ");
 	return (
 		<div className="flex flex-col gap-2">
 			<Label htmlFor={id}>{label}</Label>
 			<Input
 				id={id}
 				aria-invalid={error ? true : undefined}
-				aria-describedby={error ? errorId : undefined}
+				aria-describedby={describedBy || undefined}
 				{...props}
 			/>
+			{hint && (
+				<p id={hintId} className="text-caption text-muted-foreground">
+					{hint}
+				</p>
+			)}
 			{error && (
 				<p id={errorId} className="text-caption text-destructive">
 					{error}
@@ -149,7 +157,7 @@ export function shake(el: Element) {
  * bubbles. Errors appear after the first submit, then update as the user
  * types. A failed submit shakes every invalid field and focuses the first.
  */
-function useAuthForm<T extends Values>({
+export function useAuthForm<T extends Values>({
 	defaultValues,
 	check,
 	onValid,
