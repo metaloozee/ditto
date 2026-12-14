@@ -124,7 +124,7 @@ const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("approval"), id: z.string() }),
 	z.object({ kind: z.literal("site"), host: z.string() }),
 	z.object({ kind: z.literal("subtasks") }),
-	z.object({ kind: z.literal("check") }),
+	z.object({ kind: z.literal("check"), overdue: z.optional(z.literal(true)) }),
 ]);
 
 const standing = {
@@ -158,15 +158,28 @@ function phaseOf({ state, waitsFor }: Pick<Standing, "state" | "waitsFor">): Pha
 	if (state === "completed") return "verified";
 	if (state !== "waiting") return state;
 	if (waitsFor?.kind === "check") return "proposed";
-	return waitsFor?.kind === "approval" ? "approval" : "waiting";
+	return waitsFor?.kind === "approval" || waitsFor?.kind === "site" ? "approval" : "waiting";
 }
 
 /** What there is to say about where a task stands, beyond its state line. */
 function noteOf({ bot, state, waitsFor }: Standing): string | undefined {
 	if (state === "stalled") return `${bot.name} stopped without sending a result.`;
-	if (waitsFor?.kind === "check") return "Ditto hasn’t checked the result yet.";
+	if (state === "failed") return `${bot.name} stopped without a result each time it tried.`;
+	if (waitsFor?.kind === "check") {
+		return waitsFor.overdue
+			? "Ditto didn’t get to checking it."
+			: "Ditto hasn’t checked the result yet.";
+	}
 	if (waitsFor?.kind === "subtasks")
 		return `${bot.name} handed part of it on and is waiting for that.`;
+	return undefined;
+}
+
+/** What the owner can do about where a task stands, when it is theirs to do. */
+function nextOf({ bot, state, waitsFor }: Standing): string | undefined {
+	if (state === "failed") return "Ask Ditto to try another way.";
+	if (waitsFor?.kind === "check" && waitsFor.overdue) return "Ask Ditto to check it again.";
+	if (waitsFor?.kind === "site") return `Answer in ${bot.name}’s conversation.`;
 	return undefined;
 }
 
@@ -183,16 +196,18 @@ export function taskOf(view: TaskView): Task {
 	const root = shown(view);
 	const asking = tree.find((task) => phaseOf(task) === "approval");
 	const note = noteOf(view);
+	const next = nextOf(view);
 	const site = tree.find((task) => task.state === "waiting" && task.waitsFor?.kind === "site");
 	return {
 		...root,
 		...(note ? { note } : {}),
+		...(next ? { next } : {}),
 		...(view.files.length ? { files: view.files } : {}),
 		...(asking && !isOver(root) ? { bot: asking.bot.name, phase: "approval" } : {}),
 		...(site?.waitsFor?.kind === "site"
 			? {
 					note: `${site.bot.name} can’t reach ${site.waitsFor.host} until you allow it.`,
-					next: `Answer in ${site.bot.name}’s conversation.`,
+					next: nextOf(site),
 				}
 			: {}),
 		...(view.subtasks.length ? { subtasks: view.subtasks.map(shown) } : {}),
@@ -211,7 +226,8 @@ export function updatesOf(
 			task: {
 				...shown(view),
 				phase: phaseOf(then),
-				note: noteOf({ ...view, ...then }),
+				note: noteOf({ ...view, state: then.state, waitsFor: then.waitsFor }),
+				next: nextOf({ ...view, state: then.state, waitsFor: then.waitsFor }),
 				...(files ? { files } : {}),
 			},
 		})),

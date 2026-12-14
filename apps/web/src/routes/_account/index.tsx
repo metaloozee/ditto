@@ -212,7 +212,9 @@ const subjectOf = ({ result, assignment, message }: Exchange) =>
 
 /** Whose words start `exchange`, when they aren't the owner's. */
 const captionOf = ({ result, assignment }: Exchange) =>
-	result ? `Result from ${result.from.name}` : assignment && `Task from ${assignment.from.name}`;
+	result
+		? `${result.stalled ? "Update" : "Result"} from ${result.from.name}`
+		: assignment && `Task from ${assignment.from.name}`;
 
 /** A message waiting in the bot's queue. */
 const fromQueued = (queued: Queued): Exchange => ({
