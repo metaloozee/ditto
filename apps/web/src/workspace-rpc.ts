@@ -182,7 +182,7 @@ export interface ReadSiteList {
 
 /** How a bot's page load on the shared computer went. */
 export type OpenedPage =
-	| { refused: "stopped" | "not-a-page" | "not-a-member" }
+	| { refused: "stopped" | "not-a-page" | "not-a-member" | "cancelled" }
 	| {
 			host: string;
 			/** The page loads the filter refused on the way, each kept as a pending record. */
@@ -239,7 +239,7 @@ export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
 /** How a bot's action on its screen went: the page it shows after, or why it didn't run. */
 export type ActedOnScreen =
 	| {
-			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first";
+			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first" | "cancelled";
 			detail?: string;
 	  }
 	| {
@@ -263,6 +263,7 @@ export interface GatedAction {
  * its turn works on, or else the turn itself. `turn` is the one that waits for the answer, and
  * absent from requests kept before tasks were delegated, whose `task` is the turn. `digest` names that exact action, so a changed one is another request. `expired` once `expiresAt`
  * passed while it was approved and unused; a request waiting for the owner never expires.
+ * `withdrawn` once the owner cancelled its task before it was used.
  */
 export interface ActionApproval {
 	id: string;
@@ -271,7 +272,7 @@ export interface ActionApproval {
 	turn?: string;
 	action: GatedAction;
 	digest: string;
-	status: "pending" | "approved" | "declined" | "used" | "expired";
+	status: "pending" | "approved" | "declined" | "used" | "expired" | "withdrawn";
 	askedAt: string;
 	/** Once approved: when the approval lapses unused. A request waiting for an answer has none. */
 	expiresAt?: string;
@@ -344,7 +345,8 @@ export type GatedOutcome =
 	 */
 	| { refused: "uncertain" | "not-again"; action: Pick<TaskAction, "id" | "command"> }
 	| {
-			refused: "not-an-action" | "not-a-member" | "stopped";
+			/** `cancelled`: the owner cancelled the task, so nothing more runs for it. */
+			refused: "not-an-action" | "not-a-member" | "stopped" | "cancelled";
 			detail?: string;
 	  }
 	| { refused: "computer-refused"; status: number; approval?: ActionApproval; detail?: string };
@@ -362,6 +364,7 @@ export type PublishOutcome =
 			/** `upload-failed` leaves no link: the bot may publish the file again. */
 			refused:
 				| "not-a-member"
+				| "cancelled"
 				| "stopped"
 				| "not-a-file"
 				| "too-large"
@@ -452,13 +455,16 @@ export interface TaskVerdict {
 /** The owner's answer about an uncertain action: one further try, or none. Never a standing rule. */
 export type UncertainAnswer = "once" | "declined";
 
-/** A command a task ran on the computer, or may have: `unknown` when nobody could confirm it. */
+/**
+ * A command a task ran on the computer, or may have: `unknown` when nobody could confirm it, and
+ * `stopped` when the owner's cancellation cut it short, so nobody can tell how far it got.
+ */
 export interface TaskAction {
 	id: string;
 	/** The task it was sent for. */
 	task: string;
 	command: string;
-	outcome: "confirmed" | "unknown";
+	outcome: "confirmed" | "stopped" | "unknown";
 	sentAt: string;
 	/** Whether the computer said it started, even if it never said how it went. */
 	started: boolean;
@@ -557,6 +563,7 @@ export interface TaskView extends Pick<
 	"id" | "title" | "bot" | "state" | "waitsFor"
 > {
 	subtasks: Pick<DelegatedTask, "id" | "title" | "bot" | "requester" | "state" | "waitsFor">[];
+	/** Once it is cancelled, those published under it too. */
 	files: TurnPublication[];
 	/** What the result checked last lacked, while the task isn't done. */
 	missing?: string[];
@@ -717,7 +724,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	/** Starts the computer on demand and records the hosts refused during this turn's page load. */
 	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
 	/** Starts the computer on demand. A fresh screen needs a read or navigation before input. */
-	act(bot: string, action: unknown): Promise<ActedOnScreen>;
+	act(bot: string, turn: string, action: unknown): Promise<ActedOnScreen>;
 	/**
 	 * Takes gated `action` for member `bot`'s turn `turn` as ADR-0015 orders: the owner's rules,
 	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what

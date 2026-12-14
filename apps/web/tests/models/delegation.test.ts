@@ -1077,3 +1077,282 @@ describe("checking a result (#101)", () => {
 		});
 	});
 });
+
+describe("cancelling a task tree (#104)", () => {
+	const COMMAND = "curl -X POST https://forms.example/quote";
+	const cancel = ({ context, workspaceId }: Owner, task: string) =>
+		context.request.post(at(workspaceId, `/tasks/${task}/cancel`));
+	const statuses = async (signedIn: Owner, bot: string) =>
+		(await turns(signedIn, bot)).map(({ status }) => status);
+	/** Long enough for the bots and the Workspace to tell each other again what was lost. */
+	const aWhile = () => new Promise((resolve) => setTimeout(resolve, 6_000));
+
+	async function shells({ context, workspaceId }: Owner) {
+		const response = await context.request.get(at(workspaceId, "/__test/computer/control/shells"));
+		expect(response.status()).toBe(200);
+		return (await response.json()) as string[];
+	}
+
+	const decide = ({ context, workspaceId }: Owner, asked: ActionApproval | undefined) =>
+		context.request.post(at(workspaceId, `/approvals/${asked?.id}`), {
+			data: { decision: "approve", digest: asked?.digest },
+		});
+
+	/** Writer, on a task of Ditto's, whose model runs `COMMAND` once, with `verdict` the reviewer's. */
+	async function running(verdict: string, ...scripted: [("unrecorded" | "held")?, boolean?]) {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], undefined, ...scripted);
+		await start(context, workspaceId);
+		await replyToNextTurnOf("Writer", {
+			calls: [{ name: "shell", arguments: { command: COMMAND } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: [verdict], match: "You review one action" });
+		const { assigned } = await order(signedIn, botId, "Writer");
+		return { ...signedIn, writer, task: assigned?.id ?? "" };
+	}
+
+	it("stops everything unfinished under it for good, whatever arrives late", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
+		await assigns("Writer", "Checker", "Check the note");
+		await says("Writer", "Checker has it.", true);
+		await says("Checker", "Reading.", true);
+		const { assigned } = await order(signedIn, botId, "Writer");
+		const id = assigned?.id ?? "";
+		await poll(() => statuses(signedIn, checker)).toEqual(["running"]);
+		const [open] = await tasks(signedIn);
+
+		// Only the task the owner sees as one is cancelled, and takes the rest with it.
+		expect((await cancel(signedIn, open?.subtasks[0]?.id ?? "")).status()).toBe(409);
+		expect((await cancel(signedIn, "task-0")).status()).toBe(404);
+		// The word to the bots is lost at first, and the Workspace restarts before it goes again.
+		const failing = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+			data: { count: 2 },
+		});
+		expect(failing.status()).toBe(204);
+		const cancelled = await cancel(signedIn, id);
+		expect(cancelled.status(), await cancelled.text()).toBe(200);
+		// The same request again, after a lost answer, is the same cancellation.
+		expect((await cancel(signedIn, id)).status()).toBe(200);
+		await evictWorkspace(signedIn);
+
+		await poll(() => statuses(signedIn, writer)).toEqual(["stopped"]);
+		await poll(() => statuses(signedIn, checker)).toEqual(["stopped"]);
+		const asked = (await workersAiRequests(accountId)).length;
+
+		// Late answers, a late hand-over and every object starting again bring none of it back.
+		await releaseWorkersAiTurn(accountId).catch(() => {});
+		await evictBot(context, workspaceId, writer);
+		await evictBot(context, workspaceId, checker);
+		await evictWorkspace(signedIn);
+		const onTask = { id: (await turns(signedIn, writer))[0]?.id ?? "", task: id };
+		expect((await order(signedIn, writer, "Checker", onTask)).refused).toMatch(/is over/);
+		await aWhile();
+		expect(await statuses(signedIn, writer)).toEqual(["stopped"]);
+		expect(await statuses(signedIn, checker)).toEqual(["stopped"]);
+		expect(await turns(signedIn, botId)).toEqual([]);
+		expect((await workersAiRequests(accountId)).length).toBe(asked);
+		const [task] = await tasks(signedIn);
+		expect(task).toMatchObject({ state: "cancelled", subtasks: [{ state: "cancelled" }] });
+		expect(task?.notices.map(({ state }) => state)).toEqual(["assigned", "cancelled"]);
+	});
+
+	it("never begins a task still waiting for its bot, which goes on with its other work", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await says("Writer", "First.", true);
+		await order(signedIn, botId, "Writer");
+		await poll(() => statuses(signedIn, writer)).toEqual(["running"]);
+		const { assigned } = await order(signedIn, botId, "Writer");
+		await poll(async () => (await tasks(signedIn)).map(({ state }) => state)).toEqual([
+			"running",
+			"assigned",
+		]);
+		expect((await cancel(signedIn, assigned?.id ?? "")).status()).toBe(200);
+		await releaseWorkersAiTurn(accountId);
+		await poll(() => statuses(signedIn, writer)).toEqual(["completed"]);
+		await aWhile();
+		expect(await statuses(signedIn, writer)).toEqual(["completed"]);
+		expect((await tasks(signedIn)).map(({ state }) => state)).toEqual(["waiting", "cancelled"]);
+	});
+
+	it("wakes nobody with a result that arrives late, and preserves finished tasks", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
+		await assigns("Writer", "Checker", "Check the note");
+		await says("Writer", "Checker has it.");
+		await says("Checker", "The note names three vendors.");
+		await replyToNextTurnOf("Writer", {
+			calls: [
+				{
+					name: "check_result",
+					arguments: {
+						accept: true,
+						findings: [{ criterion: 1, met: true, quote: "names three vendors" }],
+					},
+				},
+			],
+		});
+		await says("Writer", "It's all there.", true);
+		const { assigned } = await order(signedIn, botId, "Writer");
+		await poll(async () => (await tasks(signedIn))[0]?.subtasks[0]?.state).toBe("completed");
+		await poll(async () => (await turns(signedIn, writer)).at(-1)?.reply).toBe("It's all there.");
+
+		// Writer's result is kept, but the word of it to Ditto is still on its way.
+		const failing = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+			data: { count: 1 },
+		});
+		expect(failing.status()).toBe(204);
+		await releaseWorkersAiTurn(signedIn.accountId);
+		await poll(async () => (await tasks(signedIn))[0]?.waitsFor).toEqual({ kind: "check" });
+		expect((await cancel(signedIn, assigned?.id ?? "")).status()).toBe(200);
+		await aWhile();
+		expect(await turns(signedIn, botId)).toEqual([]);
+		expect((await tasks(signedIn))[0]).toMatchObject({
+			state: "cancelled",
+			subtasks: [{ bot: { id: checker }, state: "completed" }],
+		});
+		// A finished task is past cancelling.
+		const done = await setUp();
+		await addSpecialist(done.context, done.workspaceId, "Writer");
+		await says("Writer", "The note names three vendors.");
+		await replyToNextTurnOf("Ditto", {
+			calls: [
+				{
+					name: "check_result",
+					arguments: {
+						accept: true,
+						findings: [{ criterion: 1, met: true, quote: "names three vendors" }],
+					},
+				},
+			],
+		});
+		await says("Ditto", "Done.");
+		const finished = (await order(done, done.botId, "Writer")).assigned?.id ?? "";
+		await poll(async () => (await tasks(done))[0]?.state).toBe("completed");
+		expect((await cancel(done, finished)).status()).toBe(409);
+		expect((await tasks(done))[0]?.state).toBe("completed");
+	});
+
+	it("withdraws an approval nobody answered, which can't be answered any more", async () => {
+		const signedIn = await running("Not sure.");
+		const { context, workspaceId, writer, task, accountId } = signedIn;
+		try {
+			await poll(() => statuses(signedIn, writer)).toEqual(["paused"]);
+			const [asked] = (await tasks(signedIn))[0]?.approvals ?? [];
+			const before = (await workersAiRequests(accountId)).length;
+			expect((await cancel(signedIn, task)).status()).toBe(200);
+			await poll(() => statuses(signedIn, writer)).toEqual(["stopped"]);
+			expect((await decide(signedIn, asked)).status()).toBe(409);
+			await evictBot(context, workspaceId, writer);
+			await aWhile();
+			expect(await statuses(signedIn, writer)).toEqual(["stopped"]);
+			expect(await shells(signedIn)).toEqual([]);
+			expect((await workersAiRequests(accountId)).length).toBe(before);
+			expect((await tasks(signedIn))[0]).toMatchObject({
+				state: "cancelled",
+				approvals: [{ status: "withdrawn" }],
+				actions: [],
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("wins over an approval given just before, even with its command on the way", async () => {
+		const signedIn = await running("Not sure.");
+		const { context, workspaceId, writer, task, accountId } = signedIn;
+		await poll(() => statuses(signedIn, writer)).toEqual(["paused"]);
+		const [asked] = (await tasks(signedIn))[0]?.approvals ?? [];
+		// A new site list its filter hasn't acknowledged holds every command before it is sent.
+		const held = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+			data: { isolation: fenced(workspaceId), holdsPolicy: true },
+		});
+		expect(held.status()).toBe(204);
+		const ack = at(workspaceId, "/__test/computer/control/policy-ack");
+		const listed = context.request.put(at(workspaceId, "/hosts"), {
+			data: { hosts: ["forms.example"] },
+		});
+		try {
+			await poll(async () => (await context.request.get(ack)).json()).toBe(true);
+			const before = (await workersAiRequests(accountId)).length;
+			await replyToNextTurnOf("Writer", {
+				calls: [{ name: "shell", arguments: { command: COMMAND } }],
+			});
+			expect((await decide(signedIn, asked)).status()).toBe(200);
+			await poll(async () => (await workersAiRequests(accountId)).length).toBe(before + 1);
+			await new Promise((resolve) => setTimeout(resolve, 1_000));
+			expect((await cancel(signedIn, task)).status()).toBe(200);
+			await context.request.delete(ack);
+			expect((await listed).status()).toBe(200);
+			await poll(() => statuses(signedIn, writer)).toEqual(["stopped"]);
+			await aWhile();
+			expect(await shells(signedIn)).toEqual([]);
+			expect((await workersAiRequests(accountId)).length).toBe(before + 1);
+			expect((await tasks(signedIn))[0]).toMatchObject({
+				state: "cancelled",
+				approvals: [{ status: "withdrawn" }],
+				actions: [],
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("stops a command running on the computer, and says nobody knows how far it got", async () => {
+		const signedIn = await running('{"verdict": "allow"}', undefined, true);
+		const { context, workspaceId, writer, task } = signedIn;
+		await says("Writer", "It is still going.", true);
+		try {
+			await poll(() => statuses(signedIn, writer)).toEqual(["running"]);
+			await poll(() => shells(signedIn)).toEqual([COMMAND]);
+			expect((await cancel(signedIn, task)).status()).toBe(200);
+			await poll(async () => (await tasks(signedIn))[0]?.actions).toMatchObject([
+				{ command: COMMAND, outcome: "stopped", exit: null },
+			]);
+			await poll(() => statuses(signedIn, writer)).toEqual(["stopped"]);
+			expect(await shells(signedIn)).toEqual([COMMAND]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("closes the question about an uncertain action, and neither retries nor undoes it", async () => {
+		const signedIn = await running('{"verdict": "allow"}', "unrecorded");
+		const { context, workspaceId, writer, task } = signedIn;
+		await poll(() => statuses(signedIn, writer)).toEqual(["paused"]);
+		const [action] = (await tasks(signedIn))[0]?.actions ?? [];
+		expect((await cancel(signedIn, task)).status()).toBe(200);
+		await poll(() => statuses(signedIn, writer)).toEqual(["stopped"]);
+		const settling = await context.request.post(
+			at(workspaceId, `/tasks/${task}/actions/${action?.id}`),
+			{ data: { answer: "once" } },
+		);
+		expect(settling.status()).toBe(409);
+		expect(await shells(signedIn)).toEqual([COMMAND]);
+
+		// Nor after everything restarts, on a computer that would take the command again.
+		await evictBot(context, workspaceId, writer);
+		await evictWorkspace(signedIn);
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			await aWhile();
+			expect(await shells(signedIn)).toEqual([]);
+			expect(await statuses(signedIn, writer)).toEqual(["stopped"]);
+			expect((await tasks(signedIn))[0]).toMatchObject({
+				state: "cancelled",
+				actions: [{ id: action?.id, outcome: "unknown" }],
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+});

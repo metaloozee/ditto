@@ -31,6 +31,8 @@ export interface Dispatch {
 	/** Its answer was lost, and the runner's own record then showed it had started. */
 	recovered?: boolean;
 	exit?: number | null;
+	/** The owner's cancellation of its task cut it short. */
+	stopped?: true;
 	lostAt?: string;
 	answer?: UncertainAnswer;
 	answeredAt?: string;
@@ -115,20 +117,21 @@ export class Dispatches {
 
 	/**
 	 * What `task` did outside Ditto, or may have. A command the reviewer let through is ordinary
-	 * work in the bot's folder, so it counts only once its answer was lost.
+	 * work in the bot's folder, so it counts only once its answer was lost or it was cut short.
 	 */
 	effects(task: string): TaskAction[] {
 		return this.of(task).flatMap((each) => {
-			const { id, action, sentAt, status, by, recovered, lostAt, answer, answeredAt } = each;
+			const { id, action, sentAt, status, by, recovered, stopped, lostAt, answer, answeredAt } =
+				each;
 			const counts =
-				status === "unknown" || (status === "started" && (by !== "review" || recovered));
+				status === "unknown" || (status === "started" && (by !== "review" || recovered || stopped));
 			if (!counts) return [];
 			return [
 				{
 					id,
 					task,
 					command: action.command,
-					outcome: status === "unknown" ? "unknown" : "confirmed",
+					outcome: status === "unknown" ? "unknown" : stopped ? "stopped" : "confirmed",
 					sentAt,
 					started: each.job !== undefined,
 					...(each.exit === undefined ? {} : { exit: each.exit }),

@@ -5,6 +5,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { Turn } from "../../src/bot-rpc.ts";
+import type { TaskView } from "../../src/workspace-rpc.ts";
 import { SESSION_EXPIRES_IN } from "../auth/setup.ts";
 import {
 	appUrl,
@@ -13,6 +15,8 @@ import {
 	keepSignedIn,
 	newVisitor,
 } from "../auth/visitor.ts";
+import { addSpecialist, botStored, owner as botOwner } from "../models/owner.ts";
+import { releaseWorkersAiTurn, replyToNextTurnOf, useIncluded } from "../models/workers-ai.ts";
 import { fenced } from "./fence.ts";
 
 interface WorkspaceAnswer {
@@ -935,4 +939,87 @@ describe("a command whose answer is lost (#103)", () => {
 			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
 		}
 	});
+});
+
+describe("cancelling a task (#104)", () => {
+	it("keeps what happened apart from what may have, and sends nothing more, even after a restart", async () => {
+		const { context, workspaceId, botId, accountId } = await botOwner();
+		const bob = await owner();
+		await useIncluded(context);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await replyToNextTurnOf("Writer", { deltas: ["Sending."], hold: true });
+		const assigned = await context.request.post(
+			`${workspacePath(workspaceId)}/__test/orders/assign`,
+			{
+				data: {
+					requester: botId,
+					order: { operation: "order-1", bot: "Writer", title: "Publish", brief: "Push it." },
+					turn: { id: "turn-of-the-owner", message: "Publish it" },
+				},
+			},
+		);
+		expect(assigned.status()).toBe(200);
+		const task = ((await assigned.json()) as { assigned: { id: string } }).assigned.id;
+		const turnOfWriter = async () => {
+			const stored = await botStored(context, workspaceId, writer);
+			const [found] = Object.entries(stored).filter(([key]) => key.startsWith("turn:"));
+			return found?.[1] as Turn | undefined;
+		};
+		await expect.poll(turnOfWriter, { timeout: 15_000 }).toMatchObject({ status: "running" });
+		const turn = (await turnOfWriter())?.id ?? "";
+		const tasks = async () => {
+			const response = await context.request.get(`${workspacePath(workspaceId)}/tasks`);
+			return ((await response.json()) as { tasks: TaskView[] }).tasks;
+		};
+		const push = shell("git push origin main");
+		const quote = shell("curl -X POST https://forms.example/quote");
+		const cancel = (by: BrowserContext) =>
+			by.request.post(`${workspacePath(workspaceId)}/tasks/${task}/cancel`);
+
+		await fencedComputer(context, workspaceId);
+		try {
+			await addRule(context, workspaceId, { effect: "allow", kind: "shell", pattern: "*" });
+			await expect(gated(context, workspaceId, writer, turn, push)).resolves.toMatchObject({
+				by: "rule",
+			});
+			await loseReply(context, workspaceId, "unrecorded");
+			await expect(gated(context, workspaceId, writer, turn, quote)).resolves.toMatchObject({
+				refused: "uncertain",
+			});
+
+			// Nobody else's word cancels it.
+			expect((await cancel(bob.context)).status()).toBe(404);
+			const stranger = await newVisitor();
+			expect((await cancel(stranger.context)).status()).toBe(401);
+			expect((await tasks())[0]?.state).toBe("waiting");
+
+			expect((await cancel(context)).status()).toBe(200);
+			const effects = [
+				{ command: push.command, outcome: "confirmed" },
+				{ command: quote.command, outcome: "unknown" },
+			];
+			expect(await tasks()).toMatchObject([{ state: "cancelled", actions: effects }]);
+			const nothingMore = async () => {
+				for (const action of [push, quote, shell("git push --delete origin main")]) {
+					await expect(
+						gated(context, workspaceId, writer, turn, action, "allow"),
+					).resolves.toMatchObject({ refused: "cancelled" });
+				}
+			};
+			await nothingMore();
+			expect(await shells(context, workspaceId)).toEqual([push.command, quote.command]);
+
+			await evict(context, workspaceId);
+			await fencedComputer(context, workspaceId);
+			await nothingMore();
+			// Long enough for anything still owed to be told, and tried, again.
+			await sleep(6_000);
+			expect(await shells(context, workspaceId)).toEqual([]);
+			expect(await tasks()).toMatchObject([{ state: "cancelled", actions: effects }]);
+			expect(await turnOfWriter()).toMatchObject({ status: "stopped" });
+		} finally {
+			await releaseWorkersAiTurn(accountId).catch(() => {});
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	}, 60_000);
 });

@@ -51,14 +51,14 @@ const missingFrom = ({ verdict }: DelegatedTask) =>
 	verdict && verdict.outcome !== "accepted" ? verdict.missing : undefined;
 
 /**
- * Something a bot still has to be told: a task to take on, the result of one it handed on, or how
- * the tree of `task` stands now, for the bot whose conversation shows it. `token` changes when the
- * same thing is due again.
+ * Something a bot still has to be told: a task to take on, the result of one it handed on, that
+ * cancelled `task` stops, its commands included, or how the tree of `task` stands now, for the bot
+ * whose conversation shows it. `token` changes when the same thing is due again.
  */
 export interface Delivery {
 	id: string;
 	task: string;
-	kind: "assignment" | "result" | "news";
+	kind: "assignment" | "result" | "stop" | "news";
 	token: string;
 }
 
@@ -267,6 +267,41 @@ export class Tasks {
 		} else if (reported(moved)) moved.notices = noticed(moved);
 		this.#storage.transactionSync(() => this.#keep(moved));
 		return moved;
+	}
+
+	/**
+	 * Cancels task `id` and every unfinished one under it, with word to stop each due in the same
+	 * write. Answers the tasks this cancelled.
+	 */
+	cancel(id: string): string[] {
+		const open = this.#all().filter((task) => task.root === id && !isFinal(task));
+		this.#storage.transactionSync(() => {
+			for (const task of open) {
+				this.move(task.id, "cancelled");
+				this.#due({ id: `stop:${task.id}`, task: task.id, kind: "stop" });
+			}
+		});
+		return open.map((task) => task.id);
+	}
+
+	/** Whether the owner cancelled the task `bot` works on in turn `turn`. */
+	isCancelled(bot: string, turn: string): boolean {
+		return this.#ofTurn(bot, turn)?.state === "cancelled";
+	}
+
+	/** The turns given out for task `id`, by the bot that has each. */
+	turnsOf(id: string): Map<string, string[]> {
+		const task = this.#kept(id);
+		if (!task) return new Map();
+		const turns = [...this.#storage.kv.list<string>({ prefix: "taskTurn:" })]
+			.filter(([, of]) => of === id)
+			.map(([key]) => key.slice("taskTurn:".length));
+		// A subtask's result is read in a turn on the task above, which is among that task's own.
+		const reads = !task.parent && task.result ? [task.result.delivery] : [];
+		return new Map([
+			[task.bot.id, turns],
+			[task.requester.id, reads],
+		]);
 	}
 
 	/** Keeps `file`, which its bot published for task `id`, in place of an earlier one from its path. */
@@ -509,7 +544,10 @@ export class Tasks {
 				return {
 					...shown(root),
 					subtasks: tree.filter((task) => task !== root).map(shown),
-					files: root.files.map(fileShown),
+					// Cancelled, the parts are never put together, so each one's files are what is left.
+					files: (root.state === "cancelled" ? tree : [root]).flatMap(({ files }) =>
+						files.map(fileShown),
+					),
 					...(missingFrom(root) ? { missing: missingFrom(root) } : {}),
 					notices: root.notices,
 					approvals: approvals.filter((approval) => tree.some(({ id }) => id === approval.task)),

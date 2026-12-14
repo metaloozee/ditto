@@ -25,10 +25,12 @@ export async function computer(
 	 * answer is still awaited when the Workspace is evicted.
 	 */
 	losesReply?: "recorded" | "unrecorded" | "held",
+	/** Its next command runs until it is stopped. */
+	runsOn?: boolean,
 ) {
 	const isolation = fenced(workspaceId);
 	const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
-		data: { isolation, blocks, onDisk, losesReply },
+		data: { isolation, blocks, onDisk, losesReply, runsOn },
 	});
 	expect(scripted.status(), await scripted.text()).toBe(204);
 }

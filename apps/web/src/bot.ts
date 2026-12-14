@@ -31,6 +31,7 @@ import {
 	type Earlier,
 	historySearchTool,
 	MessageLog,
+	type Outcome,
 	quotesUntrustedTurn,
 	type Transport,
 } from "./conversation.ts";
@@ -215,6 +216,7 @@ const openingMessage = ({ id, message, startedAt, assignment, result }: Turn): L
 
 const NOT_OPENED: Record<Extract<OpenedPage, { refused: unknown }>["refused"], string> = {
 	stopped: "The shared computer is stopped, so no page was opened.",
+	cancelled: "The owner cancelled this task, so no page was opened. Stop here.",
 	"not-a-page":
 		"That is not an http or https URL of a site on its usual port, so no page was opened.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
@@ -246,6 +248,7 @@ function describeOpened(opened: OpenedPage): string {
 
 const NOT_ON_SCREEN: Record<Extract<ActedOnScreen, { refused: unknown }>["refused"], string> = {
 	stopped: "The shared computer is stopped, so nothing happened on your screen.",
+	cancelled: "The owner cancelled this task, so nothing happened on your screen. Stop here.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
 	"not-an-action": "That is not an action your screen takes, so nothing happened.",
 	"read-first": "The computer stopped. Read the new screen or navigate before sending input.",
@@ -253,6 +256,7 @@ const NOT_ON_SCREEN: Record<Extract<ActedOnScreen, { refused: unknown }>["refuse
 
 const NOT_PUBLISHED: Record<Extract<PublishOutcome, { refused: unknown }>["refused"], string> = {
 	stopped: "The shared computer is stopped, so the file was not published.",
+	cancelled: "The owner cancelled this task, so the file was not published. Stop here.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
 	"not-a-file": "The file was not published.",
 	"too-large": "The file was not published: it is larger than 100 MiB.",
@@ -315,6 +319,7 @@ const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give
 /** What the shell tool tells the model when its command didn't run. */
 const NOT_RUN: Partial<Record<Extract<GatedOutcome, { refused: unknown }>["refused"], string>> = {
 	stopped: "The shared computer is stopped, so the command didn't run.",
+	cancelled: "The owner cancelled this task, so the command didn't run. Stop here.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
 	"not-an-action": "That is not a command the shell runs.",
 	denied: "The owner's rules never allow this command, so it didn't run. Don't try it another way.",
@@ -741,7 +746,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		};
 		try {
 			const grant = await this.#grant(accountId, pair);
-			if ("refused" in grant) {
+			if ("refused" in grant || this.#isWithdrawn(turnId)) {
 				release();
 				return "refused";
 			}
@@ -865,6 +870,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async approvalAnswered(accountId: string, approval: ActionApproval): Promise<void> {
 		this.#broadcast({ type: "approval", approval });
+		// Its task was cancelled, so nothing carries on.
+		if (approval.status === "withdrawn") return;
 		// Kept as a job, so the answer outlives an eviction; one per task, however often told.
 		const payload: ApprovalBack = { accountId, approval };
 		await this.#lifecycle.jobs.push({
@@ -915,9 +922,47 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const id = receivedId(received);
 		const inbox = await this.#inbox();
 		const known =
+			this.#isWithdrawn(id) ||
 			inbox.some((each) => receivedId(each) === id) ||
 			(await this.ctx.storage.get(`turn:${id}`)) !== undefined;
 		if (!known) await this.ctx.storage.put("inbox", [...inbox, received]);
+	}
+
+	async withdraw(turns: string[]): Promise<void> {
+		await this.#open();
+		for (const id of turns) {
+			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
+			if (turn && !turn.assignment) continue;
+			this.ctx.storage.kv.put(`withdrawn:${id}`, true);
+			if (this.#running?.id === id) this.#running.controller.abort();
+			if (turn?.status === "paused" || turn?.status === "interrupted") {
+				await this.#stopWaiting(turn);
+			}
+		}
+		await this.ctx.storage.put("inbox", await this.#inbox());
+	}
+
+	/** Whether the owner cancelled the task turn `id` was for, so it never runs again. */
+	#isWithdrawn(id: string): boolean {
+		return this.ctx.storage.kv.get(`withdrawn:${id}`) === true;
+	}
+
+	/** Ends `turn`, whose task was cancelled while it waited to carry on, with its reply so far. */
+	async #stopWaiting(waiting: Turn): Promise<void> {
+		const { waitsForApproval: _, waitsForSites: __, ...turn } = waiting;
+		const { reply, logged = 0 } = turn;
+		const stopped: Turn = {
+			...turn,
+			status: "stopped",
+			endedAt: new Date().toISOString(),
+			logged: reply.length,
+		};
+		if (reply.length > logged) this.#log.append(botReply(stopped, logged));
+		await this.ctx.storage.put(`turn:${turn.id}`, stopped);
+		if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
+			await this.ctx.storage.delete("unfinished");
+		}
+		this.#broadcast({ type: "turn", turn: stopped });
 	}
 
 	taskChanged(task: TaskView): void {
@@ -925,7 +970,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #inbox(): Promise<Received[]> {
-		return (await this.ctx.storage.get<Received[]>("inbox")) ?? [];
+		const inbox = (await this.ctx.storage.get<Received[]>("inbox")) ?? [];
+		return inbox.filter((each) => !this.#isWithdrawn(receivedId(each)));
 	}
 
 	/**
@@ -1419,7 +1465,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		try {
 			const workspace = await this.#workspace();
 			if (!workspace) return NOT_ON_SCREEN["not-a-member"];
-			const acted = await workspace.act(this.#botId, action);
+			const acted = await workspace.act(this.#botId, turnId, action);
 			if ("refused" in acted) return refusal(NOT_ON_SCREEN[acted.refused], acted.detail);
 			if (URL.canParse(acted.url) && /^https?:$/.test(new URL(acted.url).protocol)) {
 				this.#read(turnId, { kind: "site", host: pageOf(acted.url) });
@@ -1699,7 +1745,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const busy = () => Boolean(this.#running || this.#draining || this.#reading);
 		const paused = async () => {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${task}`);
-			return turn?.status === "paused" && waits(turn) ? turn : null;
+			return turn?.status === "paused" && !this.#isWithdrawn(task) && waits(turn) ? turn : null;
 		};
 		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		// An interrupted turn goes first: its recovery makes this due again once it has run.
@@ -1812,7 +1858,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const asked = resumed.siteRequests?.find((each) => each.host === request.host);
 		if (request.status === "allowed" && asked) {
 			const reopened = await this.#openPage(resumed.id, asked.url);
-			if (reopened.pause) {
+			// Cancelled meanwhile, it is ended below instead.
+			if (reopened.pause && !this.#isWithdrawn(resumed.id)) {
 				this.#takeRaised(resumed);
 				Object.assign(resumed, { status: "paused", endedAt: new Date().toISOString() });
 				await this.ctx.storage.put(`turn:${resumed.id}`, resumed);
@@ -2020,6 +2067,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const next = unfinished ? undefined : (await this.ctx.storage.get<Queued[]>("queue"))?.[0];
 			const received = unfinished || next ? undefined : (await this.#inbox())[0];
 			if (!unfinished && !next && !received) return;
+			if (unfinished && this.#isWithdrawn(unfinished.id)) {
+				await this.#stopWaiting(unfinished);
+				continue;
+			}
 			if (unfinished && (await this.#asksAfterCutOff(unfinished))) continue;
 
 			// An unfinished turn keeps its pair; anything new takes the pair the bot uses now.
@@ -2043,6 +2094,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				// Without a model, the queue waits.
 				return;
 			}
+			// The owner may have cancelled its task while the grant was out.
+			const begins = unfinished?.id ?? (received && receivedId(received));
+			if (begins && this.#isWithdrawn(begins)) continue;
 			let turn: Turn;
 			if (unfinished) {
 				turn = { ...unfinished, status: "running" };
@@ -2209,20 +2263,23 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					throw error;
 				}
 			};
-			const outcome = await this.#conversation.run(
-				note === undefined
-					? { id: turn.id, message: openingPrompt(turn), reply: turn.reply }
-					: { id: turn.id, message: note, reply: "", operation: crypto.randomUUID() },
-				{ ...transport, fetch: observed },
-				signal,
-				(text) => {
-					const at = turn.reply.length;
-					turn.reply += text;
-					void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
-					emit({ type: "delta", text });
-					this.#broadcast({ type: "delta", turnId: turn.id, at, text });
-				},
-			);
+			// The owner may have cancelled its task while it was being carried on.
+			const outcome: Outcome = this.#isWithdrawn(turn.id)
+				? { ended: "stopped" }
+				: await this.#conversation.run(
+						note === undefined
+							? { id: turn.id, message: openingPrompt(turn), reply: turn.reply }
+							: { id: turn.id, message: note, reply: "", operation: crypto.randomUUID() },
+						{ ...transport, fetch: observed },
+						signal,
+						(text) => {
+							const at = turn.reply.length;
+							turn.reply += text;
+							void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
+							emit({ type: "delta", text });
+							this.#broadcast({ type: "delta", turnId: turn.id, at, text });
+						},
+					);
 			const failed = outcome.ended === "failed" ? outcome.error : null;
 			if (failed !== null && !signal.aborted) fault = faultFrom(failed);
 			status =
@@ -2238,6 +2295,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!signal.aborted) fault = faultFrom(String(error));
 			status = signal.aborted ? "stopped" : fault ? "interrupted" : "failed";
 			if (status === "failed") console.error("A turn failed:", error);
+		}
+		// However it ended, a turn whose task the owner cancelled meanwhile never carries on.
+		if (this.#isWithdrawn(turn.id)) {
+			status = "stopped";
+			fault = null;
 		}
 		if (fault) turn.interruption = fault.state;
 		// The request's card shows whatever way the run ended; only a turn that ended on it waits.

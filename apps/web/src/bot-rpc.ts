@@ -399,6 +399,11 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	assigned(accountId: string, assignment: Assignment): Promise<void>;
 	/** Takes `result`, of a task this bot handed on, into its inbox as `assigned` does. */
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;
+	/**
+	 * The owner cancelled the tasks this bot had `turns` for: none of them begins, goes on or
+	 * carries on again. A reply to the owner about a result, once it began, isn't stopped.
+	 */
+	withdraw(turns: string[]): Promise<void>;
 	/** A task this bot handed on changed. Open pages see it. */
 	taskChanged(task: TaskView): void;
 	/**

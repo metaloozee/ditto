@@ -433,9 +433,11 @@ class SyntheticInstance implements Instance {
 	 * none, or the answer is still awaited when the object is evicted.
 	 */
 	losesReply?: "recorded" | "unrecorded" | "held";
+	/** Its next command runs until it is stopped, once. */
+	runsOn?: boolean;
 	/** What its users' probes find when run again: unset, what its report says they found. */
 	probes: unknown = undefined;
-	/** Every job its runner started, each exited at once, saying what it ran. */
+	/** Every job its runner started, each exited at once unless it runs on, saying what it ran. */
 	#jobs = new Map<string, ShellJob>();
 	/** The job each dispatch started, by the dispatch's ID. */
 	#operations = new Map<string, string>();
@@ -536,11 +538,11 @@ class SyntheticInstance implements Instance {
 			}
 			const job: ShellJob = {
 				job: crypto.randomUUID().replaceAll("-", ""),
-				state: "exited",
-				exit: 0,
+				...(this.runsOn ? { state: "running", exit: null } : { state: "exited", exit: 0 }),
 				output: `ran: ${String((sent as { command?: unknown } | null)?.command)}\n`,
 				truncated: false,
 			};
+			this.runsOn = false;
 			const lost = this.losesReply;
 			this.losesReply = undefined;
 			if (lost !== "unrecorded") {
@@ -558,6 +560,7 @@ class SyntheticInstance implements Instance {
 			return Response.json(found ?? { error: "No such job" }, { status: found ? 200 : 404 });
 		}
 		const job = this.#jobs.get(/^\/jobs\/([0-9a-f]{32})/.exec(path)?.[1] ?? "");
+		if (job?.state === "running" && init?.method === "DELETE") job.state = "killed";
 		return job ? Response.json(job) : Response.json({ error: "No such job" }, { status: 404 });
 	}
 	async busy(): Promise<boolean> {
@@ -802,6 +805,7 @@ const APPROVAL_MS = 15 * 60_000;
 /** The longest shell command a bot may ask to run. */
 const MAX_COMMAND = 2_000;
 const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
+const TASK_CANCEL = /^\/tasks\/(task-[a-f0-9-]+)\/cancel$/;
 const TASK_ACTION = /^\/tasks\/(task-[a-f0-9-]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
 
 /** `sent` when it is a gated action, or why not. */
@@ -875,6 +879,12 @@ function parseRule(sent: unknown): Omit<ActionRule, "id" | "createdAt"> | string
 	}
 	return { effect, kind, pattern };
 }
+
+/** How `job`, which ended, is kept with its dispatch. Only a cancellation kills one. */
+const endOf = ({ exit, state }: ShellJob): Partial<Dispatch> => ({
+	exit,
+	...(state === "killed" ? { stopped: true } : {}),
+});
 
 const named = ({ id, action }: Dispatch) => ({ id, command: action.command });
 
@@ -1265,7 +1275,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!task?.result) return { refused: "There is no result to check in this turn." };
 		// The same ruling again, after its answer was lost.
 		if (task.verdict?.delivery === turn) return { outcome: task.verdict.outcome };
-		const over = { refused: "That result no longer waits to be checked." };
+		const over = {
+			refused:
+				task.state === "cancelled"
+					? "The owner cancelled this task, so its result isn't checked. Say so, and end your reply."
+					: "That result no longer waits to be checked.",
+		};
 		// Scheduled before the ruling is kept, so a reset right after still leaves it to be delivered.
 		await this.#tellLater();
 		if (!accept) {
@@ -1374,11 +1389,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return;
 		}
 		let returned = kind === "result" ? this.#tasks.returned(id, taskId) : undefined;
-		if (kind === "result" ? !returned : isFinal(task)) return;
+		if (kind === "result" ? !returned : kind === "assignment" && isFinal(task)) return;
 		if (this.#tellFails > 0) {
 			this.#tellFails--;
 			throw new Error("The test stage made the bot unreachable");
 		}
+		if (kind === "stop") return this.#stopWork(task.id);
 		// The bot finds its workspace through the list, which its creation may have failed to update.
 		const listed = (await this.members()).length;
 		if ((await this.ctx.storage.get<number>("listed")) !== listed) await this.reconcileBotList();
@@ -1397,6 +1413,35 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.env.BOT.getByName(task.bot.id).assigned(owner, assignmentOf(id, task));
 		this.#acknowledge("assignment");
 		this.#tasks.move(task.id, "assigned");
+	}
+
+	/** Stops the bots that have cancelled task `id`, then what they left running on the computer. */
+	async #stopWork(id: string): Promise<void> {
+		for (const [bot, turns] of this.#tasks.turnsOf(id)) {
+			if (turns.length) await this.env.BOT.getByName(bot).withdraw(turns);
+		}
+		for (const sent of this.#dispatches.of(id)) {
+			if (sent.status === "refused" || sent.exit !== undefined) continue;
+			// Its job isn't known until the computer answers; `gated` has this tried again then.
+			if (sent.status === "sent") throw new Error("A cancelled command is still being sent");
+			// One whose answer was lost may be running too.
+			const found = sent.job ?? (await this.#findJob(sent))?.job;
+			if (found) await this.#stopJob({ ...sent, job: found });
+		}
+	}
+
+	/** Stops the job `sent` started if it still runs, and keeps how it ended. */
+	async #stopJob({ task, id, job }: Dispatch): Promise<void> {
+		if (!this.#instance.running) return;
+		const ask = async (method: "GET" | "DELETE") => {
+			const response = await this.#instance.shell(`/jobs/${job}`, { method });
+			return response.ok ? readJob(await response.json().catch(() => null)) : null;
+		};
+		let read = await ask("GET");
+		if (read?.state === "running") read = await ask("DELETE");
+		if (read?.state === "running") throw new Error("A cancelled command is still running");
+		const sent = this.#dispatches.get(task, id);
+		if (read && sent) this.#dispatches.update(sent, endOf(read));
 	}
 
 	/**
@@ -1507,7 +1552,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { refused: "not-a-member" };
 		}
 		// One load at a time, so each refusal belongs to the task whose load it happened in.
-		const opened = this.#browsing.then(async () => {
+		const opened = this.#browsing.then(async (): Promise<OpenedPage> => {
+			if (this.#tasks.isCancelled(bot, task)) return { refused: "cancelled" };
 			const loaded = await this.#openPage(bot, task, page);
 			const waiting = "blocked" in loaded && loaded.blocked.find((s) => s.status === "pending");
 			const delegated = this.#tasks.ofTurn(bot, task);
@@ -1522,7 +1568,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return opened;
 	}
 
-	async act(bot: string, sent: unknown): Promise<ActedOnScreen> {
+	async act(bot: string, turn: string, sent: unknown): Promise<ActedOnScreen> {
 		const action = parseScreenAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
 		if (!(await this.members()).some((member) => member.id === bot)) {
@@ -1530,10 +1576,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		// Serialize input with shell commands on the shared desktop.
 		const acted = this.#acting.then(async (): Promise<ActedOnScreen> => {
+			// Before the computer is started for it, and again once it has.
+			if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
 			const fresh = !this.#instance.running || this.#starting;
 			if (fresh && action.kind !== "read" && action.kind !== "navigate")
 				return { refused: "read-first" };
 			if (!(await this.#readyForWork())) return { refused: "stopped" };
+			if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
 			// Through the control port, so the action renews the idle timer: work holds the computer.
 			const response = await this.#instance.control("/act", {
 				method: "POST",
@@ -1569,6 +1618,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const digest = await digestOf(bot, task, action);
 		// Check and spend each approval once, even when two identical requests race.
 		const ran = this.#acting.then(async (): Promise<GatedOutcome> => {
+			if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
 			// ADR-0015's order: Never allow, then the owner's own answer, then Ask first, Allow and
 			// the reviewer.
 			const rule = ruleFor(this.#rules(), action);
@@ -1581,6 +1631,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const earlier = await this.#unheard(open);
 				if (delegated && earlier && "refused" in earlier) return earlier;
 			}
+			// The owner may have cancelled while the computer was asked.
+			if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
 			const send = { bot, task, turn, call, digest, action };
 			if (sentBefore?.status === "unknown") return await this.#run(send, { retry: true });
 			const latest = this.#approvalOf(bot, task, digest);
@@ -1619,7 +1671,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 			return { refused: "needs-approval", approval: asked };
 		});
-		this.#acting = ran.catch(() => {});
+		this.#acting = ran
+			.catch(() => {})
+			// Cancelled while it was being sent: what it started can be stopped now.
+			.then(() => (this.#tasks.isCancelled(bot, turn) ? this.#spread() : undefined));
 		return ran;
 	}
 
@@ -1729,6 +1784,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		// Where the filter's record of shell traffic stood before the job could make any.
 		const cursor = await this.#shellCursor();
+		// Starting the computer takes long enough for the owner to cancel, even just after approving.
+		const cancelled = () => this.#tasks.isCancelled(sent.bot, sent.turn);
+		if (cancelled()) return { refused: "cancelled" };
 		let used: ActionApproval | undefined;
 		if (approval) {
 			// Starting the computer and reading its filter can outlast an approval.
@@ -1740,6 +1798,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Spent and written down before dispatch: no reply from the untrusted computer, and no
 		// reset before one, can renew an approval or hide that the command went out.
 		const dispatch = await this.#dispatches.begin({ ...sent, by, cursor }, used);
+		if (cancelled()) {
+			this.#dispatches.update(dispatch, { status: "refused" });
+			return { refused: "cancelled" };
+		}
 		const response = await this.#instance
 			.shell("/jobs", {
 				method: "POST",
@@ -1832,7 +1894,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (sent && sent.exit === undefined) {
 			this.#dispatches.update(sent, {
 				read: true,
-				...(read.state === "running" ? {} : { exit: read.exit }),
+				...(read.state === "running" ? {} : endOf(read)),
 			});
 		}
 		return { ...read, reached, blocked };
@@ -1856,6 +1918,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (key === null) {
 			return { refused: "not-a-file", detail: `${path} names no file that can be published.` };
 		}
+		if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		const read = await this.#instance.shell(
 			`/files/${encodeURIComponent(bot)}?path=${encodeURIComponent(path)}`,
@@ -1878,6 +1941,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				refused:
 					read.status === 413 || bytes > MAX_PUBLISHED_BYTES ? "too-large" : "computer-refused",
 			};
+		}
+		// One already on its way to R2 is kept: the owner may still want it.
+		if (this.#tasks.isCancelled(bot, turn)) {
+			await read.body.cancel();
+			return { refused: "cancelled" };
 		}
 		const publishedAt = new Date().toISOString();
 		const delegated = this.#tasks.ofTurn(bot, turn);
@@ -2081,8 +2149,46 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				return false;
 			}
 		}
-		this.ctx.storage.kv.delete(`tellApproval:${approval.id}`);
+		// A cancellation since then is still to be told.
+		const key = `tellApproval:${approval.id}`;
+		const queued = this.ctx.storage.kv.get<ActionApproval>(key);
+		if (queued?.status === approval.status) this.ctx.storage.kv.delete(key);
 		return true;
+	}
+
+	/**
+	 * Cancels task `id` with everything unfinished under it, for the owner. Nothing sent is sent
+	 * again or undone: approvals nobody used are withdrawn, and the bots and their commands are
+	 * stopped from the outbox, so that outlives a reset. Cancelled again, it changes nothing.
+	 */
+	async #cancel(id: string): Promise<Response> {
+		// Scheduled first, so a reset right after still leaves the work to be stopped.
+		await this.#tellLater();
+		const task = this.#tasks.get(id);
+		if (!task) return Response.json({ error: "No such task" }, { status: 404 });
+		if (task.parent) {
+			return Response.json({ error: "Cancel the task this is a part of" }, { status: 409 });
+		}
+		if (isFinal(task) && task.state !== "cancelled") {
+			return Response.json({ error: "This task is over" }, { status: 409 });
+		}
+		const { kv } = this.ctx.storage;
+		const withdrawn = this.ctx.storage.transactionSync(() => {
+			const cancelled = this.#tasks.cancel(id);
+			return this.#approvals()
+				.filter(
+					(each) => cancelled.includes(each.task) && ["pending", "approved"].includes(each.status),
+				)
+				.map((each): ActionApproval => {
+					const withdrawn = { ...each, status: "withdrawn" } as const;
+					kv.put(`approval:${each.id}`, withdrawn);
+					kv.put(`tellApproval:${each.id}`, withdrawn);
+					return withdrawn;
+				});
+		});
+		this.#spread();
+		this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
+		return Response.json({ cancelled: id });
 	}
 
 	evict(): void {
@@ -2236,6 +2342,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (approval && request.method === "POST") {
 				return await this.#decide(approval, await request.json().catch(() => null));
 			}
+			const cancelling = TASK_CANCEL.exec(url.pathname)?.[1];
+			if (cancelling && request.method === "POST") return await this.#cancel(cancelling);
 			const [, actionTask, actionId] = TASK_ACTION.exec(url.pathname) ?? [];
 			if (actionTask && actionId && request.method === "POST") {
 				const body: unknown = await request.json().catch(() => null);
@@ -2265,6 +2373,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					holdsPolicy?: boolean;
 					jobResponse?: SyntheticInstance["jobResponse"];
 					losesReply?: SyntheticInstance["losesReply"];
+					runsOn?: boolean;
 					failedStarts?: number;
 					probes?: unknown;
 					workingFiles?: string;
@@ -2279,6 +2388,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					holdsPolicy = false,
 					jobResponse,
 					losesReply,
+					runsOn,
 					failedStarts = 0,
 					probes,
 				} = answers;
@@ -2289,7 +2399,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					this.#synthetic = new SyntheticInstance(isolation, unreachable, ignoresPolicy, blocks);
 				}
 				this.#synthetic.holdsPolicy = holdsPolicy;
-				Object.assign(this.#synthetic, { jobResponse, losesReply, failedStarts, probes });
+				Object.assign(this.#synthetic, { jobResponse, losesReply, runsOn, failedStarts, probes });
 				// Left as they are unless sent, as a bot's writes would leave them.
 				if (answers.workingFiles !== undefined) this.#synthetic.workingFiles = answers.workingFiles;
 				if (answers.failsRestores !== undefined)
