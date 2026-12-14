@@ -2,15 +2,20 @@
 // its bot still has to be told, and what the owner was shown of it. Every change of state goes
 // through `move`, and every result comes in through `proposeResult`.
 import type { TurnPublication } from "./bot-rpc.ts";
+import { whyNotRequired } from "./task-check.ts";
 import {
 	type ActionApproval,
 	type Assignment,
 	type AssignOrder,
+	type CheckOutcome,
 	type DelegatedTask,
+	type Finding,
+	MAX_RETURNS,
 	MAX_TASK_DEPTH,
 	type Member,
 	type OrderingTurn,
 	type ProposedResult,
+	RESULT_LENGTH,
 	type ReturnedResult,
 	TASK_BRIEF_LENGTH,
 	TASK_TITLE_LENGTH,
@@ -30,11 +35,19 @@ export const isFinal = ({ state }: Pick<DelegatedTask, "state">) => FINAL.includ
  * waits for is told by its own card.
  */
 const reported = (task: DelegatedTask) =>
-	isFinal(task) || task.state === "stalled" || isProposed(task);
+	isFinal(task) || task.state === "stalled" || isProposed(task) || isReturned(task);
 
 /** Whether `task` has a result that still waits to be checked. */
 const isProposed = ({ state, waitsFor }: DelegatedTask) =>
 	state === "waiting" && waitsFor?.kind === "check";
+
+/** Whether `task` went back to its bot, which hasn't taken it up again yet. */
+const isReturned = ({ state, waitsFor }: DelegatedTask) =>
+	state === "waiting" && waitsFor?.kind === "return";
+
+/** What the result of `task` checked last lacked, until one is accepted. */
+const missingFrom = ({ verdict }: DelegatedTask) =>
+	verdict && verdict.outcome !== "accepted" ? verdict.missing : undefined;
 
 /**
  * Something a bot still has to be told: a task to take on, the result of one it handed on, or how
@@ -66,8 +79,13 @@ interface Kept extends DelegatedTask {
 	notices: TaskUpdate[];
 }
 
-/** `task` as kept before tasks had files, too. */
-const whole = (task: Kept): Kept => ({ ...task, files: task.files ?? [] });
+/** `task` as kept before tasks had files or requirements, too. */
+const whole = (task: Kept): Kept => ({
+	...task,
+	files: task.files ?? [],
+	requires: task.requires ?? {},
+	returns: task.returns ?? 0,
+});
 
 export class Tasks {
 	readonly #storage: DurableObjectStorage;
@@ -132,6 +150,8 @@ export class Tasks {
 		if (!brief || brief.length > TASK_BRIEF_LENGTH) {
 			return { refused: `Give the task a brief of up to ${TASK_BRIEF_LENGTH} characters.` };
 		}
+		const unchecked = whyNotRequired(order.requires ?? {});
+		if (unchecked) return { refused: unchecked };
 		let parent: Kept | undefined;
 		let authority: TaskAuthority;
 		if ("task" in turn) {
@@ -191,7 +211,9 @@ export class Tasks {
 			...(parent ? { parent: parent.id } : {}),
 			depth: (parent?.depth ?? 0) + 1,
 			authority,
+			requires: order.requires ?? {},
 			files: [],
+			returns: 0,
 			createdAt: now,
 			updatedAt: now,
 			order: `${requester.id}:${order.operation}`,
@@ -210,8 +232,8 @@ export class Tasks {
 
 	/**
 	 * Moves task `id` to `state`, and has the owner's page told. The one way a task changes state:
-	 * nothing leaves a final state, and only a task still on its way becomes assigned. Null when the
-	 * move isn't one.
+	 * nothing leaves a final state, only a task still on its way becomes assigned, and only one
+	 * whose last result was accepted is completed. Null when the move isn't one.
 	 */
 	move(
 		id: string,
@@ -221,6 +243,7 @@ export class Tasks {
 		const task = this.#kept(id);
 		if (!task || isFinal(task)) return null;
 		if (state === "assigned" && task.state !== "pending") return null;
+		if (state === "completed" && !isAccepted(task)) return null;
 		if (state === task.state && JSON.stringify(waitsFor) === JSON.stringify(task.waitsFor)) {
 			return null;
 		}
@@ -236,7 +259,11 @@ export class Tasks {
 			updatedAt: new Date().toISOString(),
 			notices,
 		};
-		if (reported(moved)) moved.notices = noticed(moved);
+		// So is a result, which settles on being checked or not.
+		if (isProposed(task) && isProposed(moved)) {
+			const last = notices.at(-1);
+			if (last && waitsFor) moved.notices = [...notices.slice(0, -1), { ...last, waitsFor }];
+		} else if (reported(moved)) moved.notices = noticed(moved);
 		this.#storage.transactionSync(() => this.#keep(moved));
 		return moved;
 	}
@@ -249,14 +276,79 @@ export class Tasks {
 		this.#storage.transactionSync(() => this.#keep({ ...task, files }));
 	}
 
-	/** `bot` began turn `turn` on its task. Told late, once the turn is over, it changes nothing. */
+	/**
+	 * `bot` began turn `turn` on its task, or on a result it is to check. Told late, once the turn
+	 * is over, it changes nothing.
+	 */
 	started(bot: string, turn: string): void {
+		if (this.#hasEnded(turn)) return;
+		const checked = this.readIn(bot, turn);
+		if (checked && isProposed(checked)) {
+			this.move(checked.id, "waiting", { waitsFor: { kind: "check", checking: true } });
+		}
 		const task = this.#ofTurn(bot, turn);
-		if (!task || this.#hasEnded(turn)) return;
+		if (!task) return;
 		const handedOn = task.state === "waiting" && task.waitsFor?.kind === "subtasks";
-		if (task.state === "pending" || task.state === "assigned" || handedOn) {
+		if (["pending", "assigned"].includes(task.state) || handedOn || isReturned(task)) {
 			this.move(task.id, "running");
 		}
+	}
+
+	/** The task whose result `bot` reads in its turn `turn`, if that is still its last one. */
+	readIn(bot: string, turn: string): DelegatedTask | undefined {
+		return this.#all().find((task) => task.requester.id === bot && task.result?.delivery === turn);
+	}
+
+	/** `bot`'s turn `turn` is over: a result it read and didn't rule on waits to be checked again. */
+	#checkEnded(bot: string, turn: string): void {
+		const task = this.readIn(bot, turn);
+		if (!task) return;
+		this.#end(turn);
+		if (isProposed(task)) this.move(task.id, "waiting", { waitsFor: { kind: "check" } });
+	}
+
+	/**
+	 * Accepts the result of task `id` delivered as `delivery`, which completes it. For the caller
+	 * that checked it: false when that result no longer waits for a ruling.
+	 */
+	accept(id: string, delivery: string, findings: Finding[]): boolean {
+		const task = this.#kept(id);
+		if (!task || !isProposed(task) || task.result?.delivery !== delivery) return false;
+		const at = new Date().toISOString();
+		this.#storage.transactionSync(() => {
+			const verdict = { delivery, outcome: "accepted" as const, at, findings };
+			this.#storage.kv.put<Kept>(`task:${id}`, { ...task, verdict });
+			this.move(id, "completed");
+		});
+		return true;
+	}
+
+	/**
+	 * Returns the result of task `id` delivered as `delivery` to its bot for what is `missing`, with
+	 * the new turn's delivery in the same write. One returned too often fails its task instead. Null
+	 * when that result no longer waits for a ruling.
+	 */
+	giveBack(id: string, delivery: string, missing: string[]): CheckOutcome | null {
+		const task = this.#kept(id);
+		if (!task || task.result?.delivery !== delivery) return null;
+		if (task.verdict?.delivery === delivery) return task.verdict.outcome;
+		if (!isProposed(task)) return null;
+		const outcome = task.returns < MAX_RETURNS ? "returned" : "failed";
+		const verdict = { delivery, outcome, at: new Date().toISOString(), missing } as const;
+		this.#storage.transactionSync(() => {
+			if (outcome === "failed") {
+				this.#storage.kv.put<Kept>(`task:${id}`, { ...task, verdict });
+				this.move(id, "failed");
+				return;
+			}
+			const returns = task.returns + 1;
+			this.#storage.kv.put<Kept>(`task:${id}`, { ...task, verdict, returns });
+			const turnId = crypto.randomUUID();
+			this.#storage.kv.put(`taskTurn:${turnId}`, id);
+			this.#due({ id: turnId, task: id, kind: "assignment" });
+			this.move(id, "waiting", { waitsFor: { kind: "return" } });
+		});
+		return outcome;
 	}
 
 	/**
@@ -269,8 +361,11 @@ export class Tasks {
 		const seen = `taskResult:${operation}`;
 		if (!task || this.#storage.kv.get(seen)) return;
 		const { files } = task;
+		const whole = text.trim();
 		const said =
-			text.trim() ||
+			(whole.length > RESULT_LENGTH
+				? `${whole.slice(0, RESULT_LENGTH)}\n[Cut at ${RESULT_LENGTH} characters.]`
+				: whole) ||
 			files
 				.filter((file) => file.turn === turn)
 				.map(({ name }) => `Published ${name}.`)
@@ -279,6 +374,7 @@ export class Tasks {
 		this.#storage.transactionSync(() => {
 			this.#storage.kv.put(seen, true);
 			this.#end(turn);
+			this.#checkEnded(bot, turn);
 			if (isFinal(task) || isProposed(task)) return;
 			if (this.#awaits(task)) {
 				this.move(task.id, "waiting", { waitsFor: { kind: "subtasks" } });
@@ -297,9 +393,11 @@ export class Tasks {
 
 	/** `bot`'s turn `turn` ended with nothing to propose: its task stalls, unless other work is out. */
 	endedWithoutResult(bot: string, turn: string): void {
+		if (this.#hasEnded(turn)) return;
 		const task = this.#ofTurn(bot, turn);
-		if (!task || this.#hasEnded(turn)) return;
 		this.#storage.transactionSync(() => {
+			this.#checkEnded(bot, turn);
+			if (!task) return;
 			this.#end(turn);
 			if (isProposed(task)) return;
 			if (this.#awaits(task)) {
@@ -331,8 +429,9 @@ export class Tasks {
 		const kept = this.#kept(task);
 		const parent = kept?.parent ? this.#kept(kept.parent) : undefined;
 		if (!kept?.result || kept.result.delivery !== id) return undefined;
-		if (isFinal(kept) || (parent && isFinal(parent))) return undefined;
-		const { title, bot, authority, result } = kept;
+		const failed = kept.state === "failed" && kept.verdict?.delivery === id;
+		if (!(isProposed(kept) || failed) || (parent && isFinal(parent))) return undefined;
+		const { title, bot, authority, requires, result } = kept;
 		const within = parent && assignmentOf(id, parent);
 		return {
 			id,
@@ -342,6 +441,9 @@ export class Tasks {
 			text: result.text,
 			files: result.files.map(fileShown),
 			authority,
+			brief: briefOf(kept),
+			requires,
+			...(failed ? { failed: missingFrom(kept) ?? [] } : {}),
 			...(within
 				? {
 						within: {
@@ -350,6 +452,7 @@ export class Tasks {
 							from: within.from,
 							depth: within.depth,
 							authority: within.authority,
+							...(within.requires ? { requires: within.requires } : {}),
 						},
 					}
 				: {}),
@@ -402,6 +505,7 @@ export class Tasks {
 					...shown(root),
 					subtasks: tree.filter((task) => task !== root).map(shown),
 					files: root.files.map(fileShown),
+					...(missingFrom(root) ? { missing: missingFrom(root) } : {}),
 					notices: root.notices,
 					approvals: approvals.filter((approval) => tree.some(({ id }) => id === approval.task)),
 				};
@@ -416,26 +520,46 @@ const noticed = (task: Kept): TaskUpdate[] => {
 	const notice: TaskUpdate = { id: `notice-${crypto.randomUUID()}`, at: updatedAt, state };
 	// The files a result came with stay on its notice, whatever is published later.
 	const proposed = isProposed(task) ? { waitsFor, files: files.map(fileShown) } : {};
-	return [...notices, { ...notice, ...proposed }];
+	const returned = isReturned(task) ? { waitsFor } : {};
+	const missing = missingFrom(task);
+	const lacking =
+		missing && (state === "failed" || isReturned(task))
+			? { missing, files: files.map(fileShown) }
+			: {};
+	const accepted = state === "completed" ? { files: files.map(fileShown) } : {};
+	return [...notices, { ...notice, ...proposed, ...returned, ...lacking, ...accepted }];
 };
 
 const fileShown = ({ name, bytes, link }: TaskFile): TurnPublication => ({ name, bytes, link });
 
-const shown = ({ id, title, bot, state, waitsFor }: DelegatedTask) => ({
+const shown = ({ id, title, bot, requester, state, waitsFor }: DelegatedTask) => ({
 	id,
 	title,
 	bot,
+	requester,
 	state,
 	...(waitsFor ? { waitsFor } : {}),
 });
+
+const isAccepted = ({ result, verdict }: DelegatedTask) =>
+	verdict?.outcome === "accepted" && verdict.delivery === result?.delivery;
+
+/** What `task` asks for, with what its last result lacked. */
+const briefOf = (task: DelegatedTask): string => {
+	const missing = missingFrom(task);
+	if (!missing) return task.brief;
+	return `${task.brief}\n\nMissing from the last result:\n${missing.map((each) => `- ${each}`).join("\n")}`;
+};
 
 /** Task `task` as its bot receives it, under delivery `id`. */
 export const assignmentOf = (id: string, task: DelegatedTask): Assignment => ({
 	id,
 	task: task.id,
 	title: task.title,
-	brief: task.brief,
+	brief: briefOf(task),
 	from: task.requester,
 	depth: task.depth,
 	authority: task.authority,
+	requires: task.requires,
+	...(missingFrom(task) ? { returned: true as const } : {}),
 });

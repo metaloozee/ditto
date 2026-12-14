@@ -13,12 +13,17 @@ export const at = (workspaceId: string, path: string) => `/api/workspaces/${work
 
 /**
  * Replaces the computer with a synthetic one whose filter refuses `blocks` on each page load,
- * or gives a running one these blocks instead.
+ * or gives a running one these blocks instead. `onDisk` is what its bots' folders hold, by path.
  */
-export async function computer(context: BrowserContext, workspaceId: string, blocks: Block[]) {
+export async function computer(
+	context: BrowserContext,
+	workspaceId: string,
+	blocks: Block[],
+	onDisk?: Record<string, string>,
+) {
 	const isolation = fenced(workspaceId);
 	const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
-		data: { isolation, blocks },
+		data: { isolation, blocks, onDisk },
 	});
 	expect(scripted.status(), await scripted.text()).toBe(204);
 }

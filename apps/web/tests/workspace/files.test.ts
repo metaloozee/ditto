@@ -261,8 +261,9 @@ describe("a workspace's private files", () => {
 			replyToNextTurnOf("Writer", {
 				calls: [{ name: "publish_file", arguments: { path: "report.csv" } }],
 			});
-		const assigns = async (title: string) => {
-			const order = { bot: "Writer", title, brief: "Write report.csv and publish it." };
+		const assigns = async (title: string, required: Record<string, unknown> = {}) => {
+			const brief = "Write report.csv and publish it.";
+			const order = { bot: "Writer", title, brief, ...required };
 			await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: order }] });
 			await replyToNextTurnOf("Ditto", { deltas: ["Writer is on it."] });
 		};
@@ -289,20 +290,25 @@ describe("a workspace's private files", () => {
 			expect(await lastToldModel(accountId)).not.toMatch(PUBLISHED_LINK);
 			expect(await publishedFiles(page).count()).toBe(0);
 
-			await assigns("Second report");
+			const columns = ["region", "total"];
+			await assigns("Second report", { files: [{ name: "report.csv", columns, rows: 1 }] });
 			await writerPublishes();
 			await replyToNextTurnOf("Writer", { deltas: ["Published it."] });
-			await replyToNextTurnOf("Ditto", { deltas: ["The file is here, not checked yet."] });
+			await replyToNextTurnOf("Ditto", {
+				calls: [{ name: "check_result", arguments: { accept: true } }],
+			});
+			await replyToNextTurnOf("Ditto", { deltas: ["The file is here, and checked."] });
 			await post(context, workspaceId, botId, "Try again");
 			await messages(page).getByText("The file is here").waitFor({ timeout: 60_000 });
 			const [, second] = await tasks();
 			expect(second).toMatchObject({
-				waitsFor: { kind: "check" },
+				state: "completed",
 				files: [{ name: "report.csv", bytes: 24 }],
 			});
 			const link = second?.files[0]?.link ?? "";
 			expect(link).toMatch(PUBLISHED_LINK);
 			expect(await lastToldModel(accountId)).toContain(link);
+			await expect.poll(() => updates.last().textContent()).toContain("Checked by Ditto.");
 			const chip = updates.last().getByRole("link", { name: /^report\.csv/ });
 			expect(await chip.getAttribute("href")).toBe(link);
 
