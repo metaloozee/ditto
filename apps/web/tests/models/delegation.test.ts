@@ -624,9 +624,9 @@ describe("interrupted actions (#103)", () => {
 				"completed",
 			]);
 			const said = (await workersAiConversations(accountId)).flat();
-			expect(
-				said.some(({ role, text }) => role === "tool" && text.includes("vendors.example")),
-			).toBe(true);
+			expect(said.some(({ role, text }) => role === "tool" && text.includes("HTTP 200"))).toBe(
+				true,
+			);
 			expect((await tasks(signedIn))[0]).toMatchObject({ actions: [], approvals: [] });
 		} finally {
 			await stop(context, workspaceId);
