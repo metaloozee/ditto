@@ -115,6 +115,11 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 	if (hook === "lose-acks" && method === "GET") {
 		return Response.json({ of: await admitted.workspace.loseAcks() });
 	}
+	if (hook === "watch" && method === "PUT") {
+		const sent: unknown = await request.json().catch(() => null);
+		await admitted.workspace.watchEvery((sent as { quietMs: number }).quietMs);
+		return new Response(null, { status: 204 });
+	}
 	if (hook === "members" && method === "GET") {
 		return Response.json(await admitted.workspace.members());
 	}

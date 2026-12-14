@@ -10,14 +10,16 @@ import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { fileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
-import { assignmentOf, type Delivery, type Draft, isFinal, Tasks } from "./tasks.ts";
+import { assignmentOf, type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
 import {
 	type ActedOnScreen,
 	BOT_NAME_LENGTH,
+	MAX_RECOVERIES,
 	MAX_SPECIALISTS,
 	SCREEN_KEYS,
 	SCREEN_LIMITS,
 	SCREEN_SIZE,
+	TASK_QUIET_MS,
 	type ScreenAction,
 } from "./workspace-rpc.ts";
 import type {
@@ -479,7 +481,16 @@ class SyntheticInstance implements Instance {
 		if (path !== "/isolation" || this.report === null) return new Response(null, { status: 404 });
 		return new Response(this.report.body, { status: this.report.status });
 	}
+	/** What every bot's folder holds, by path, which `publish` reads. */
+	onDisk: Record<string, string> = {};
 	async shell(path: string, init?: RequestInit): Promise<Response> {
+		if (path.startsWith("/files/")) {
+			const wanted = new URL(path, "http://instance").searchParams.get("path") ?? "";
+			const found = Object.hasOwn(this.onDisk, wanted) ? this.onDisk[wanted] : undefined;
+			if (found === undefined) return Response.json({ error: "No such file" }, { status: 404 });
+			const bytes = new TextEncoder().encode(found);
+			return new Response(bytes, { headers: { "content-length": String(bytes.length) } });
+		}
 		if (path === "/probe") {
 			if (this.probes !== undefined) return Response.json(this.probes);
 			const report: unknown = JSON.parse(this.report?.body ?? "null");
@@ -1072,6 +1083,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		// A reset can lose the retry that still owed a bot its task.
 		if (this.#tasks.deliveries().length > 0) await this.#tellLater();
+		await this.#watch();
 
 		return {
 			workspaceId,
@@ -1172,6 +1184,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return assigned;
 	}
 
+	async retryTask(
+		requester: string,
+		task: string,
+	): Promise<{ retried: DelegatedTask } | { refused: string }> {
+		const owner = await this.ctx.storage.get<string>("owner");
+		const bot = this.#tasks.get(task)?.bot;
+		const why = owner && bot && (await this.env.BOT.getByName(bot.id).whyNoTasks(owner));
+		if (why) return { refused: why };
+		// Scheduled before the task is kept, as for a new one.
+		await this.#tellLater();
+		const retried = this.#tasks.retry(requester, task);
+		this.#spread();
+		return retried;
+	}
+
 	async taskStarted(bot: string, turn: string): Promise<void> {
 		this.#tasks.started(bot, turn);
 		this.#spread();
@@ -1199,6 +1226,92 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.ctx.waitUntil(
 			this.#deliver().then((all) => (all ? undefined : this.#tellLater()), console.error),
 		);
+		this.ctx.waitUntil(this.#watch().catch(console.error));
+	}
+
+	#quietMs(): number {
+		const set = this.env.TEST_HOOKS === "on" && this.ctx.storage.kv.get<number>("watchQuietMs");
+		return set || TASK_QUIET_MS;
+	}
+
+	/** Has the tasks looked after once the first may have gone quiet, unless that is scheduled. */
+	async #watch(): Promise<void> {
+		// A task is due no sooner than one that was open before it, so what is scheduled stands.
+		if ((await this.listSchedules("lookAfterTasks")).length === 0) await this.#watchNext();
+	}
+
+	async #watchNext(): Promise<void> {
+		this.deleteSchedules("lookAfterTasks");
+		const since = this.#tasks.watched().map((each) => each.since);
+		if (since.length === 0) return;
+		// A schedule keeps whole seconds, so it is set past the moment it is for.
+		const due = Math.max(Math.min(...since) + this.#quietMs(), Date.now()) + 1_000;
+		await this.schedule(new Date(due), "lookAfterTasks");
+	}
+
+	/**
+	 * Looks after every task that made no progress for a while (#102): gets its turn going again, and
+	 * after `MAX_RECOVERIES` tries gives it up and tells its requester. Public so its schedule can fire.
+	 */
+	async lookAfterTasks(): Promise<void> {
+		const quiet = this.#quietMs();
+		for (const watched of this.#tasks.watched()) {
+			if (Date.now() - watched.since < quiet) continue;
+			try {
+				await this.#lookAfter(watched, quiet);
+			} catch (error) {
+				console.error("A quiet task wasn't looked after:", error);
+				if (watched.nudges < MAX_RECOVERIES) this.#tasks.looked(watched, Date.now(), true);
+				else this.#tasks.giveUp(watched);
+			}
+		}
+		// Sends what this left due, and replaces the schedule that is ending now.
+		if (this.#tasks.deliveries().length > 0) await this.#tellLater();
+		await this.#watchNext();
+		this.#spread();
+	}
+
+	async #lookAfter(watched: Watched, quietMs: number): Promise<void> {
+		const { bot, turn, checks } = watched;
+		const owner = await this.ctx.storage.get<string>("owner");
+		if (!owner) return;
+		const giveUp = watched.nudges >= MAX_RECOVERIES;
+		// A task kept before its turn was noted has none to ask about.
+		const standing = turn
+			? await this.env.BOT.getByName(bot).lookAfter(owner, turn, { quietMs, giveUp })
+			: "quiet";
+		// It may have got further while its bot was asked.
+		const now = this.#tasks.watched().find(({ task }) => task === watched.task);
+		if (now?.turn !== turn || now?.since !== watched.since) return;
+		if (typeof standing === "object") return this.#tasks.looked(watched, standing.movedAt, false);
+		if (standing === "paused" && turn && (await this.#waitsForOwner(watched.task, bot, turn)))
+			return;
+		if (giveUp) return this.#tasks.giveUp(watched);
+		// Over with no word on the result: it is read once more. The end of work tells itself again.
+		if (standing === "over" && checks) this.#tasks.checkAgain(watched);
+		this.#tasks.looked(watched, Date.now(), true);
+	}
+
+	/**
+	 * Whether `bot`'s paused turn `turn` on task `task` waits for an answer the owner hasn't given,
+	 * which the task then waits for too. Otherwise the bot is told the answers once more.
+	 */
+	async #waitsForOwner(task: string, bot: string, turn: string): Promise<boolean> {
+		const approvals = this.#approvals().filter((each) => each.bot === bot && each.turn === turn);
+		const sites = (await this.siteRequests(bot)).filter((each) => each.task === turn);
+		const approval = approvals.find(({ status }) => status === "pending");
+		const site = sites.find(({ status }) => status === "pending");
+		if (approval) {
+			this.#tasks.move(task, "waiting", { waitsFor: { kind: "approval", id: approval.id } });
+			return true;
+		}
+		if (site) {
+			this.#tasks.move(task, "waiting", { waitsFor: { kind: "site", host: site.host } });
+			return true;
+		}
+		for (const answered of approvals) await this.#toldApproval(answered);
+		for (const answered of sites) await this.#told(answered);
+		return false;
 	}
 
 	/** Sends what the tasks owe their bots, in one line. False when some of it has to go again later. */
@@ -1791,6 +1904,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return [...this.#lostAcks];
 	}
 
+	async watchEvery(quietMs: number): Promise<void> {
+		testStageOnly(this.env);
+		this.ctx.storage.kv.put("watchQuietMs", quietMs);
+		await this.#watchNext();
+	}
+
 	/** Where a message has arrived: the test stage can lose the word that it did. */
 	#acknowledge(kind: LostAck): void {
 		if (this.#lostAcks.delete(kind)) {
@@ -1953,6 +2072,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					probes?: unknown;
 					workingFiles?: string;
 					failsRestores?: number;
+					onDisk?: Record<string, string>;
 				};
 				const {
 					isolation,
@@ -1976,6 +2096,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (answers.workingFiles !== undefined) this.#synthetic.workingFiles = answers.workingFiles;
 				if (answers.failsRestores !== undefined)
 					this.#synthetic.failsRestores = answers.failsRestores;
+				if (answers.onDisk !== undefined) this.#synthetic.onDisk = answers.onDisk;
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-lifetime") {
@@ -2693,6 +2814,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
 		missed = !(await this.#deliver()) || missed;
+		await this.#watch();
 		// A task kept while this ran found the schedule that is ending now.
 		if (missed || this.#tasks.deliveries().length > 0) await this.#tellAgainLater();
 	}
@@ -2720,7 +2842,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					this.#tellFails--;
 					throw new Error("The test stage made the bot unreachable");
 				}
-				await this.env.BOT.getByName(request.bot).siteRequestChanged(owner, request);
+				const waits = await this.env.BOT.getByName(request.bot).siteRequestChanged(owner, request);
+				await this.#waitsAgain(request, waits);
 			} catch (error) {
 				console.error("The bot wasn't told about its site request:", error);
 				return false;
@@ -2730,6 +2853,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const queued = await this.ctx.storage.get<BlockedSite>(key);
 		if (JSON.stringify(queued) === JSON.stringify(request)) await this.ctx.storage.delete(key);
 		return true;
+	}
+
+	/** An undone answer whose turn hadn't carried on yet leaves its task waiting for the site again. */
+	async #waitsAgain(request: BlockedSite, waits: boolean): Promise<void> {
+		const { task, host, bot } = request;
+		const delegated = this.#tasks.ofTurn(bot, task);
+		if (!waits || request.status !== "pending" || delegated?.state !== "running") return;
+		// The owner may have answered again meanwhile.
+		if ((await this.#siteRequest(task, host))?.request.status !== "pending") return;
+		this.#tasks.move(delegated.id, "waiting", { waitsFor: { kind: "site", host } });
+		this.#spread();
 	}
 
 	async #forgetInstance(): Promise<void> {

@@ -70,6 +70,7 @@ import type {
 	ShellJob,
 	TaskView,
 	Team,
+	TurnStanding,
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
@@ -127,6 +128,10 @@ const TASK_STARTED = "task-started";
 
 /** The job function that tells the Workspace how an assigned turn ended. */
 const TASK_ENDED = "task-ended";
+
+/** Why the Workspace's look after a task aborted its silent turn: to carry it on, or to end it. */
+const CUT_OFF = "cut off to carry on";
+const GIVEN_UP = "given up";
 
 /** What another bot sent this one, waiting in its inbox: a task, or the result of one. */
 type Received = { accountId: string } & ({ assignment: Assignment } | { result: ReturnedResult });
@@ -509,6 +514,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const { id, bot } = made.assigned;
 			return { text: `Assigned to ${bot.name} as ${id}. It starts on its own.` };
 		},
+		retry: async (task) => {
+			const workspace = await this.#workspace();
+			if (!workspace) return { refused: NOT_ORDERED };
+			const again = await workspace.retryTask(this.#botId, task);
+			if ("refused" in again) return again;
+			const { bot, waitsFor } = again.retried;
+			return waitsFor?.kind === "check"
+				? { text: `${bot.name}'s result comes to you again. End your reply now.` }
+				: { text: `${bot.name} has the task again. It starts on its own.` };
+		},
 		propose: async (text) => {
 			const turn = this.#turn;
 			if (!turn?.assignment || !text.trim()) return { refused: "Say what the result is." };
@@ -524,6 +539,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
 	#running: { id: string; controller: AbortController } | null = null;
+	/** When this instance's work last got further, in epoch milliseconds. */
+	#movedAt = 0;
 	/** The record of the turn running now, which its tools note things on as it runs. */
 	#turn: Turn | null = null;
 	/** Set while the bot resumes its unfinished turn and runs its queue. */
@@ -633,12 +650,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		void this.#run(accountId, turn, grant, running.controller.signal, emit).finally(() => {
 			if (this.#running === running) this.#running = null;
 			writer.close().catch(() => {});
-			const recovering = this.#recoverAfter;
-			this.#recoverAfter = null;
-			if (recovering) void this.recover(recovering);
-			else this.#carryOnSoon();
+			this.#next();
 		});
 		return { stream: readable };
+	}
+
+	/** A turn outside the drain ended: what waited for the bot to be free goes on. */
+	#next(): void {
+		const recovering = this.#recoverAfter;
+		this.#recoverAfter = null;
+		if (recovering) void this.recover(recovering);
+		else this.#carryOnSoon();
 	}
 
 	async recover(accountId: string): Promise<void> {
@@ -791,7 +813,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.#idleFromNow(accountId);
 	}
 
-	async siteRequestChanged(accountId: string, request: BlockedSite): Promise<void> {
+	async siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean> {
 		this.#broadcast({ type: "site", request });
 		// Kept as a job, so the answer outlives an eviction; Undo takes it back before it runs.
 		const id = `${CARRY_ON}:${request.task}:${request.host}`;
@@ -800,6 +822,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const payload: CarryOn = { accountId, request };
 			await this.#lifecycle.jobs.push({ id, fn: CARRY_ON, time: Date.now(), payload });
 		}
+		const turn = await this.ctx.storage.get<Turn>(`turn:${request.task}`);
+		return turn?.status === "paused" && turn.waitsForSites?.includes(request.host) === true;
 	}
 
 	async approvalAnswered(accountId: string, approval: ActionApproval): Promise<void> {
@@ -841,6 +865,57 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			inbox.some((each) => receivedId(each) === id) ||
 			(await this.ctx.storage.get(`turn:${id}`)) !== undefined;
 		if (!known) await this.ctx.storage.put("inbox", [...inbox, received]);
+	}
+
+	async lookAfter(
+		accountId: string,
+		turnId: string,
+		{ quietMs, giveUp }: { quietMs: number; giveUp: boolean },
+	): Promise<TurnStanding> {
+		await this.#open();
+		const unfinished = await this.ctx.storage.get<string>("unfinished");
+		const held = unfinished && (await this.ctx.storage.get<Turn>(`turn:${unfinished}`));
+		const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+		const busy = this.#running || this.#draining || this.#reading;
+		const waits =
+			turn?.status === "interrupted" ? unfinished === turnId : turn?.status === "paused";
+		if (turn && turn.status !== "running" && !waits) {
+			if (turn.assignment) await this.#tellEnd(turnId);
+			return "over";
+		}
+		if (busy) {
+			if (Date.now() - this.#movedAt < quietMs) return { movedAt: this.#movedAt };
+			if (giveUp) await this.#giveUp(turnId);
+			else if (this.#running?.id === turnId) {
+				this.#recoverAfter = accountId;
+				this.#running.controller.abort(CUT_OFF);
+			}
+			return "quiet";
+		}
+		if (turn?.status === "running") {
+			// Nothing runs it, though this instance started it.
+			await this.#fail(turn);
+			return "over";
+		}
+		// What goes first decides whether it can go on.
+		const pair = (held || turn)?.pair ?? (await this.override());
+		const grant = await this.#grant(accountId, pair);
+		const connects = !("refused" in grant && grant.refused === "interrupted");
+		if (giveUp && connects && !waits) await this.#giveUp(turnId);
+		else if (giveUp && connects && turn?.status === "interrupted") {
+			await this.ctx.storage.delete("unfinished");
+			await this.#fail(turn);
+		} else this.ctx.waitUntil(this.recover(accountId));
+		if (!connects) return { movedAt: Date.now() };
+		return turn?.status === "paused" ? "paused" : "quiet";
+	}
+
+	/** Ends `turnId`, which went silent or never began: nothing starts or carries it on again. */
+	async #giveUp(turnId: string): Promise<void> {
+		if (this.#running?.id === turnId) return this.#running.controller.abort(GIVEN_UP);
+		const inbox = await this.#inbox();
+		const left = inbox.filter((each) => receivedId(each) !== turnId);
+		if (left.length < inbox.length) await this.ctx.storage.put("inbox", left);
 	}
 
 	taskChanged(task: TaskView): void {
@@ -907,19 +982,24 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	/** Has the Workspace told how turn `id` on a task ended. */
+	#tellEnd(id: string, time = Date.now()): Promise<unknown> {
+		return this.#lifecycle.jobs.push({
+			id: `${TASK_ENDED}:${id}`,
+			fn: TASK_ENDED,
+			time,
+			payload: {},
+		});
+	}
+
 	/**
 	 * Ends `turn` with `write`, and has the Workspace told when it worked on a task. The job is kept
 	 * before the write, so an eviction between the two still leaves the Workspace to be told.
 	 */
 	async #ending({ id, assignment }: Turn, write: () => Promise<unknown>): Promise<void> {
-		const { jobs } = this.#lifecycle;
-		const job = `${TASK_ENDED}:${id}`;
-		if (assignment) {
-			const time = Date.now() + CARRY_ON_BUSY_MS;
-			await jobs.push({ id: job, fn: TASK_ENDED, time, payload: {} });
-		}
+		if (assignment) await this.#tellEnd(id, Date.now() + CARRY_ON_BUSY_MS);
 		await write();
-		if (assignment) await jobs.reschedule(job, Date.now());
+		if (assignment) await this.#tellEnd(id);
 	}
 
 	/**
@@ -1579,7 +1659,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				} finally {
 					if (this.#turn?.id === turn.id) this.#turn = null;
 					if (this.#running === running) this.#running = null;
-					this.#carryOnSoon();
+					this.#next();
 				}
 			})(),
 		);
@@ -1688,6 +1768,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			"INSERT OR IGNORE INTO ditto_live_turns (turn_id) VALUES (?)",
 			turn.id,
 		);
+		this.#movedAt = Date.now();
 		await this.ctx.storage.put({ [`turn:${turn.id}`]: turn, ...also });
 		this.#broadcast({ type: "turn", turn, key });
 	}
@@ -1994,6 +2075,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const found = seen.fault ?? faultOf(seen.answer, error);
 			return "included" in grant && found?.state === "ReconnectNeeded" ? null : found;
 		};
+		const nudged = () => signal.reason === CUT_OFF || signal.reason === GIVEN_UP;
 		this.#turn = turn;
 		this.#team = await this.#orders.team().catch((error: unknown) => {
 			console.error("The team wasn't read:", error);
@@ -2003,8 +2085,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const transport = this.#transport(accountId, grant, seen);
 			// Where requests go, watched for the provider's answer.
 			const observed: typeof fetch = async (input, init) => {
+				// Each request follows a tool's answer, or starts the run.
+				this.#movedAt = Date.now();
 				try {
 					const response = await transport.fetch(input, init);
+					this.#movedAt = Date.now();
 					seen.answer = response;
 					return response;
 				} catch (error) {
@@ -2020,6 +2105,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				signal,
 				(text) => {
 					const at = turn.reply.length;
+					this.#movedAt = Date.now();
 					turn.reply += text;
 					void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
 					emit({ type: "delta", text });
@@ -2029,7 +2115,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const failed = outcome.ended === "failed" ? outcome.error : null;
 			if (failed !== null && !signal.aborted) fault = faultFrom(failed);
 			status =
-				signal.aborted || outcome.ended === "stopped"
+				outcome.ended === "stopped" ||
+				(signal.aborted && !(nudged() && outcome.ended === "answered"))
 					? "stopped"
 					: fault
 						? "interrupted"
@@ -2042,6 +2129,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			status = signal.aborted ? "stopped" : fault ? "interrupted" : "failed";
 			if (status === "failed") console.error("A turn failed:", error);
 		}
+		// Silent too long, it carries on from here; given up, it failed. An answer that came in time counts.
+		if (status === "stopped" && signal.reason === CUT_OFF) status = "interrupted";
+		if (status === "stopped" && signal.reason === GIVEN_UP) status = "failed";
 		if (fault) turn.interruption = fault.state;
 		// The request's card shows whatever way the run ended; only a turn that ended on it waits.
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
@@ -2052,17 +2142,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		Object.assign(turn, { status, endedAt: new Date().toISOString() });
 		if (this.#turn === turn) this.#turn = null;
 		// An interrupted turn logs nothing yet: what it says reaches the log once it ends.
-		if (!fault && turn.reply.length > from) {
+		if (status !== "interrupted" && turn.reply.length > from) {
 			this.#log.append(botReply(turn, from));
 			turn.logged = turn.reply.length;
 		}
 		const keep = () => this.ctx.storage.put(`turn:${turn.id}`, turn);
-		await (fault || status === "paused" ? keep() : this.#ending(turn, keep));
+		const waits = status === "interrupted" || status === "paused";
+		await (waits ? keep() : this.#ending(turn, keep));
 		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
+		if (status === "interrupted") await this.ctx.storage.put("unfinished", turn.id);
 		if (fault) {
-			await this.ctx.storage.put("unfinished", turn.id);
 			await this.#credentials(accountId).recordFault(accountId, this.#botId, turn.pair, fault);
-		} else {
+		} else if (status !== "interrupted") {
 			// Only its own mark: a turn carried on after a pause never drops another's.
 			if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
 				await this.ctx.storage.delete("unfinished");
