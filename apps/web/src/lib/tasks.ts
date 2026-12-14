@@ -140,7 +140,11 @@ const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("uncertain"), id: z.string() }),
 	z.object({ kind: z.literal("site"), host: z.string() }),
 	z.object({ kind: z.literal("subtasks") }),
-	z.object({ kind: z.literal("check"), checking: z.optional(z.literal(true)) }),
+	z.object({
+		kind: z.literal("check"),
+		checking: z.optional(z.literal(true)),
+		overdue: z.optional(z.literal(true)),
+	}),
 	z.object({ kind: z.literal("return") }),
 ]);
 
@@ -194,8 +198,8 @@ function phaseOf({ state, waitsFor }: Pick<Standing, "state" | "waitsFor">): Pha
 	if (state !== "waiting") return state;
 	if (waitsFor?.kind === "check") return waitsFor.checking ? "verifying" : "proposed";
 	if (waitsFor?.kind === "return") return "returned";
-	if (waitsFor?.kind === "approval" || waitsFor?.kind === "uncertain") return waitsFor.kind;
-	return "waiting";
+	if (waitsFor?.kind === "uncertain") return "uncertain";
+	return waitsFor?.kind === "approval" || waitsFor?.kind === "site" ? "approval" : "waiting";
 }
 
 /** What there is to say about where a task stands, beyond its state line. */
@@ -204,11 +208,21 @@ function noteOf({ bot, state, waitsFor, missing }: Standing): string | undefined
 	if (lacking && state === "failed") return `The result still lacks something. ${lacking}`;
 	if (lacking && (waitsFor?.kind === "return" || state === "running")) return lacking;
 	if (state === "stalled") return `${bot.name} stopped without sending a result.`;
+	if (state === "failed") return `${bot.name} stopped without a result each time it tried.`;
 	if (waitsFor?.kind === "check" && waitsFor.checking)
 		return "Ditto is checking it against what you asked for.";
+	if (waitsFor?.kind === "check" && waitsFor.overdue) return "Ditto didn’t get to checking it.";
 	if (waitsFor?.kind === "check") return "Ditto hasn’t checked the result yet.";
 	if (waitsFor?.kind === "subtasks")
 		return `${bot.name} handed part of it on and is waiting for that.`;
+	return undefined;
+}
+
+/** What the owner can do about where a task stands, when it is theirs to do. */
+function nextOf({ bot, state, waitsFor }: Standing): string | undefined {
+	if (state === "failed") return "Ask Ditto to try another way.";
+	if (waitsFor?.kind === "check" && waitsFor.overdue) return "Ask Ditto to check it again.";
+	if (waitsFor?.kind === "site") return `Answer in ${bot.name}’s conversation.`;
 	return undefined;
 }
 
@@ -272,25 +286,26 @@ function effectsOf(view: TaskView): Pick<Task, "confirmed" | "unknown"> {
 export function taskOf(view: TaskView): Task {
 	const tree = [view, ...view.subtasks];
 	const root = shown(view);
-	const asking = tree.find((task) => ["approval", "uncertain"].includes(phaseOf(task)));
+	const asking = isOver(root)
+		? undefined
+		: tree.find((task) => ["approval", "uncertain"].includes(phaseOf(task)));
 	// An approval asked for is answered first, on its own card.
 	const uncertain = unsettledIn(view) ?? uncertainIn(view).at(-1);
 	const note = noteOf(view);
-	const site = tree.find((task) => task.state === "waiting" && task.waitsFor?.kind === "site");
+	const next = nextOf(view);
 	return {
 		...root,
 		...(note ? { note } : {}),
+		...(next ? { next } : {}),
 		...(view.files.length ? { files: view.files } : {}),
-		...(asking && !isOver(root)
-			? { bot: asking.bot.name, lead: root.bot, phase: phaseOf(asking) }
-			: {}),
+		...(asking ? { bot: asking.bot.name, lead: root.bot, phase: phaseOf(asking) } : {}),
 		// Cancelled, nothing is asked any more: it is listed with the effects instead.
 		...(uncertain && root.phase !== "cancelled" ? { action: uncertainOf(view, uncertain) } : {}),
 		...effectsOf(view),
-		...(site?.waitsFor?.kind === "site"
+		...(asking?.waitsFor?.kind === "site"
 			? {
-					note: `${site.bot.name} can’t reach ${site.waitsFor.host} until you allow it.`,
-					next: `Answer in ${site.bot.name}’s conversation.`,
+					note: `${asking.bot.name} can’t reach ${asking.waitsFor.host} until you allow it.`,
+					next: nextOf(asking),
 				}
 			: {}),
 		...(view.subtasks.length ? { subtasks: view.subtasks.map(shown) } : {}),
@@ -322,6 +337,7 @@ export function updatesOf(
 				...shown(view),
 				phase: phaseOf(then),
 				note: noteOf({ ...view, waitsFor: undefined, ...then, missing }),
+				next: nextOf({ ...view, waitsFor: undefined, ...then }),
 				...(files ? { files } : {}),
 			};
 			if (task.phase === "failed") return { id, at, task: { ...task, ...ended } };

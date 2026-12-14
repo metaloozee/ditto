@@ -62,6 +62,7 @@ const toolTurn = (model: string, accountId: string) =>
 			"list_team",
 			"create_bot",
 			"assign_task",
+			"retry_task",
 		],
 	}));
 

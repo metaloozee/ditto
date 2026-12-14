@@ -14,6 +14,7 @@ import type {
 	ReadSiteList,
 	ReturnedResult,
 	TaskView,
+	TurnStanding,
 } from "./workspace-rpc.ts";
 
 /**
@@ -383,9 +384,9 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	/**
 	 * The Workspace's word that site request `request`, raised in one of this bot's turns,
 	 * changed. Open pages see it. Once answered, the paused turn carries on, on `accountId`'s
-	 * grant: after an allow it loads the page again first.
+	 * grant: after an allow it loads the page again first. Answers whether the turn is paused on it.
 	 */
-	siteRequestChanged(accountId: string, request: BlockedSite): Promise<void>;
+	siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean>;
 	/** The owner answered `approval`, which one of the bot's tasks may be paused on. */
 	approvalAnswered(accountId: string, approval: ActionApproval): Promise<void>;
 	/** The owner said whether uncertain action `answered` may be tried once more. */
@@ -404,6 +405,16 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * carries on again. A reply to the owner about a result, once it began, isn't stopped.
 	 */
 	withdraw(turns: string[]): Promise<void>;
+	/**
+	 * Looks after `turnId`, which the Workspace gave this bot, and gets it going again when nothing
+	 * moved for `quietMs`: an eviction cut it off, its model went silent, or the word that it ended
+	 * was lost. It is always the same turn that carries on. With `giveUp` the turn is ended instead.
+	 */
+	lookAfter(
+		accountId: string,
+		turnId: string,
+		look: { quietMs: number; giveUp: boolean },
+	): Promise<TurnStanding>;
 	/** A task this bot handed on changed. Open pages see it. */
 	taskChanged(task: TaskView): void;
 	/**

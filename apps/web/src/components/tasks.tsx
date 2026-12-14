@@ -123,7 +123,10 @@ export function TaskNotice({
 	const { before, after } = report(task);
 	const { tone } = progress(task);
 	const explained =
-		task.phase === "returned" || task.phase === "stalled" || task.phase === "failed";
+		task.phase === "returned" ||
+		task.phase === "stalled" ||
+		task.phase === "failed" ||
+		(task.phase === "proposed" && task.next !== undefined);
 	const result =
 		task.phase === "proposed" || task.phase === "verifying" || isOver(task)
 			? task.files

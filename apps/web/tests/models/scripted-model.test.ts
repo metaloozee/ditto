@@ -3,6 +3,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { Turn } from "../../src/bot-rpc.ts";
 import type { KeptConversation } from "../../src/lib/test-stage.ts";
 import type { TaskView } from "../../src/workspace-rpc.ts";
 import type { ModelReply, Said } from "../auth/fake-model.ts";
@@ -22,6 +23,7 @@ import {
 	owner,
 	post,
 	streamedReply,
+	watchEvery,
 } from "./owner.ts";
 import {
 	releaseWorkersAiTurn,
@@ -215,4 +217,78 @@ describe("a scripted model that checks a specialist's result (#101)", () => {
 		const later = (await workersAiConversations(accountId)).at(-1) ?? [];
 		expect(later.map(({ text }) => text).join("\n")).not.toContain(order);
 	});
+});
+
+describe("a specialist whose model goes silent (#102)", () => {
+	/** Writer on a task, its model silent after "Acme is", and looked after every second. */
+	async function silent() {
+		const { context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const path = `/api/workspaces/${workspaceId}`;
+		await replyToNextTurnOf("Writer", { deltas: ["Acme is"], hold: true });
+		const order = { operation: "o-1", bot: "Writer", title: "Compare vendors", brief: "Three." };
+		await context.request.post(`${path}/__test/orders/assign`, {
+			data: { requester: botId, order, turn: { id: "t-1", message: "Compare vendors" } },
+		});
+		const turnsOf = async (bot: string) =>
+			(await turns(context, workspaceId, bot)).map((turn) => turn as Turn);
+		await expect
+			.poll(async () => (await turnsOf(writer)).map(({ reply }) => reply), { timeout: 15_000 })
+			.toEqual(["Acme is"]);
+		const task = async () => {
+			const response = await context.request.get(`${path}/tasks`);
+			return ((await response.json()) as { tasks: TaskView[] }).tasks[0];
+		};
+		const asked = async () =>
+			(await workersAiConversations(accountId)).filter((said) =>
+				said.some(({ text }) => text.includes("You are Writer,")),
+			).length;
+		const watch = (quietMs: number) => watchEvery(context, workspaceId, quietMs);
+		return { writer, botId, accountId, turnsOf, task, asked, watch };
+	}
+
+	it("asks it again in the same turn, which carries on from what it said", async () => {
+		const { writer, turnsOf, task, asked, watch } = await silent();
+		await replyToNextTurnOf("Writer", { deltas: [" the cheapest."] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Not checked yet."] });
+		await watch(2_000);
+
+		await expect.poll(task, { timeout: 25_000 }).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "check" },
+			notices: [{ state: "assigned" }, { state: "waiting" }],
+		});
+		await watch(60 * 60_000);
+		expect(await turnsOf(writer)).toMatchObject([
+			{ status: "completed", reply: "Acme is the cheapest." },
+		]);
+		expect(await asked()).toBe(2);
+	}, 60_000);
+
+	it("gives up after two more tries, and tells Ditto once who went quiet on what", async () => {
+		const { writer, botId, accountId, turnsOf, task, asked, watch } = await silent();
+		await replyToNextTurnOf("Writer", { hold: true });
+		await replyToNextTurnOf("Writer", { hold: true });
+		await replyToNextTurnOf("Ditto", { deltas: ["Writer went quiet. Shall I ask again?"] });
+		await watch(1_000);
+
+		await expect.poll(task, { timeout: 40_000 }).toMatchObject({
+			state: "stalled",
+			bot: { id: writer },
+			notices: [{ state: "assigned" }, { state: "stalled" }],
+		});
+		// Nothing more comes of it, however often it is looked at.
+		await new Promise((resolve) => setTimeout(resolve, 6_000));
+		expect(await task()).toMatchObject({ state: "stalled", notices: [{}, {}] });
+		expect(await asked()).toBe(3);
+		expect(await turnsOf(writer)).toMatchObject([{ status: "failed", reply: "Acme is" }]);
+		expect(await turnsOf(botId)).toMatchObject([
+			{ status: "completed", reply: "Writer went quiet. Shall I ask again?" },
+		]);
+		const told = (await workersAiConversations(accountId)).at(-1)?.at(-1)?.text;
+		expect(told).toContain("Writer stopped without a result");
+		expect(told).toContain("Compare vendors");
+		await releaseWorkersAiTurn(accountId);
+	}, 60_000);
 });

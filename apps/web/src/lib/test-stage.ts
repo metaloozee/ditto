@@ -48,6 +48,8 @@ export interface WorkspaceTestRpc {
 	 * arrived. Answers the kinds still to be lost.
 	 */
 	loseAcks(of?: LostAck[]): LostAck[];
+	/** Test stage only: from now on a task is looked after once it made no progress for `quietMs`. */
+	watchEvery(quietMs: number): Promise<void>;
 }
 
 export interface BotTestRpc {

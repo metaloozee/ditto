@@ -397,15 +397,15 @@ export type TaskState =
 /**
  * What a `waiting` task waits for: the owner's answer (`uncertain` names a `TaskAction`), the
  * subtasks its bot handed on, its requester to check the result that was proposed (ADR-0008),
- * which it is `checking` while its turn on that result runs, or its bot to take up what the check
- * returned.
+ * which it is `checking` while its turn on that result runs and `overdue` once it never ruled, or
+ * its bot to take up what the check returned.
  */
 export type TaskWait =
 	| { kind: "approval"; id: string }
 	| { kind: "uncertain"; id: string }
 	| { kind: "site"; host: string }
 	| { kind: "subtasks" }
-	| { kind: "check"; checking?: true }
+	| { kind: "check"; checking?: true; overdue?: true }
 	| { kind: "return" };
 
 /**
@@ -586,6 +586,8 @@ export interface Assignment {
 	from: Member;
 	depth: number;
 	authority: TaskAuthority;
+	/** Set when its bot had it before and stopped without a result. */
+	again?: true;
 	requires?: Requirements;
 	/** Set when it comes back because its result lacked something, which the brief then ends with. */
 	returned?: true;
@@ -603,6 +605,11 @@ export interface ReturnedResult {
 	text: string;
 	files: TurnPublication[];
 	authority: TaskAuthority;
+	/**
+	 * Set when there is no result: its bot stopped without one, which `text` says. `open` can be
+	 * tried again; `over` was, as often as it may.
+	 */
+	stalled?: "open" | "over";
 	/** What the reading bot asked for, which the result is checked against. */
 	brief?: string;
 	requires?: Requirements;
@@ -631,6 +638,20 @@ export interface AssignOrder {
 	brief: string;
 	requires?: Requirements;
 }
+
+/** How long a task goes without progress before the Workspace looks after it (#102). */
+export const TASK_QUIET_MS = 10 * 60_000;
+/**
+ * How often the Workspace tries to get one quiet turn going again before it gives that turn up,
+ * and how often a stalled task is given back to its bot before it fails.
+ */
+export const MAX_RECOVERIES = 2;
+
+/**
+ * How a turn on a task stands when the Workspace looks after it: when it last got further, or
+ * waits on its connection; `paused` on the owner; `over`; or `quiet`, though the bot was nudged.
+ */
+export type TurnStanding = { movedAt: number } | "paused" | "over" | "quiet";
 
 /** How deep work may be handed on: Ditto to a specialist, and once more from there. */
 export const MAX_TASK_DEPTH = 2;
@@ -696,6 +717,14 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		order: AssignOrder,
 		turn: OrderingTurn,
 	): Promise<{ assigned: DelegatedTask } | { refused: string }>;
+	/**
+	 * Gives `task`, which `requester` handed on, back to its bot once it stalled, or sends its result
+	 * to `requester` again once that went unchecked: at most `MAX_RECOVERIES` times. Answers why not.
+	 */
+	retryTask(
+		requester: string,
+		task: string,
+	): Promise<{ retried: DelegatedTask } | { refused: string }>;
 	/** `bot` began `turn` on the task it was assigned, or on a result it is to check. */
 	taskStarted(bot: string, turn: string): Promise<void>;
 	/**
@@ -705,7 +734,11 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * over, or one whose result already waits to be checked, changes nothing.
 	 */
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
-	/** `bot`'s turn `turn` ended, on its task with nothing to propose, or on a result it read. */
+	/**
+	 * `bot`'s turn `turn` ended, on its task with nothing to propose, or on a result it read. A file
+	 * it published for its task is proposed all the same; without one the task stalls, and the bot
+	 * that asked for the work is told.
+	 */
 	endedWithoutResult(bot: string, turn: string): Promise<void>;
 	/**
 	 * Part of the file `name` that came with the result `bot` reads in its turn `turn`, from

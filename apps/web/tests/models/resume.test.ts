@@ -21,11 +21,18 @@ import {
 	botStored,
 	chooseDefault,
 	connectKey,
+	evictBot,
 	messages,
 	owner,
 	PROBE,
+	watchEvery,
 } from "./owner.ts";
-import { failNextWorkersAiRequest, replyToNextTurnOf, useIncluded } from "./workers-ai.ts";
+import {
+	failNextWorkersAiRequest,
+	releaseWorkersAiTurn,
+	replyToNextTurnOf,
+	useIncluded,
+} from "./workers-ai.ts";
 
 const OPENCODE: Pair = { connectionId: "opencode", model: "deepseek-v4.1-flash" };
 const CHATGPT: Pair = { connectionId: "chatgpt", model: "gpt-5.5" };
@@ -292,6 +299,46 @@ describe("the interruption card", () => {
 			pair: CHATGPT,
 			status: "completed",
 		});
+	}, 60_000);
+});
+
+describe("a specialist's turn an eviction cuts off (#102)", () => {
+	it("is carried on by the watchdog, which survives a reset too, and proposes its result once", async () => {
+		const { context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const path = `/api/workspaces/${workspaceId}`;
+		const task = async () => {
+			const response = await context.request.get(`${path}/tasks`);
+			return ((await response.json()) as { tasks: TaskView[] }).tasks[0];
+		};
+		await replyToNextTurnOf("Writer", { deltas: ["Acme is"], hold: true });
+		const order = { operation: "o-1", bot: "Writer", title: "Compare vendors", brief: "Three." };
+		await context.request.post(`${path}/__test/orders/assign`, {
+			data: { requester: botId, order, turn: { id: "t-1", message: "Compare vendors" } },
+		});
+		await expect
+			.poll(async () => (await onlyTurn(context, workspaceId, writer)).reply, { timeout: 15_000 })
+			.toBe("Acme is");
+		await evictBot(context, workspaceId, writer);
+		await releaseWorkersAiTurn(accountId);
+
+		await replyToNextTurnOf("Writer", { deltas: [" the cheapest."] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Not checked yet."] });
+		await watchEvery(context, workspaceId, 3_000);
+		expect((await context.request.post(`${path}/__test/evict`)).status()).toBe(204);
+
+		await expect.poll(task, { timeout: 25_000 }).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "check" },
+			notices: [{ state: "assigned" }, { state: "waiting" }],
+		});
+		// The same turn, carried on: no second one was started.
+		expect(await onlyTurn(context, workspaceId, writer)).toMatchObject({
+			status: "completed",
+			reply: "Acme is the cheapest.",
+		});
+		await watchEvery(context, workspaceId, 60 * 60_000);
 	}, 60_000);
 });
 

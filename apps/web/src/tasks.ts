@@ -10,6 +10,7 @@ import {
 	type CheckOutcome,
 	type DelegatedTask,
 	type Finding,
+	MAX_RECOVERIES,
 	MAX_RETURNS,
 	MAX_TASK_DEPTH,
 	type Member,
@@ -42,9 +43,20 @@ const reported = (task: DelegatedTask) =>
 const isProposed = ({ state, waitsFor }: DelegatedTask) =>
 	state === "waiting" && waitsFor?.kind === "check";
 
+/** Whether nobody checked the result of `task`, though its requester was asked again. */
+const isOverdue = ({ waitsFor }: DelegatedTask) =>
+	waitsFor?.kind === "check" && waitsFor.overdue === true;
+
+/** Whether nobody works on `task`, which came to nothing. */
+const stopped = ({ state }: DelegatedTask) => state === "stalled" || state === "failed";
+
 /** Whether `task` went back to its bot, which hasn't taken it up again yet. */
 const isReturned = ({ state, waitsFor }: DelegatedTask) =>
 	state === "waiting" && waitsFor?.kind === "return";
+
+/** Whether `task` is its bot's to get on with. */
+const isWorkedOn = (task: DelegatedTask) =>
+	["pending", "assigned", "running"].includes(task.state) || isReturned(task);
 
 /** What the result of `task` checked last lacked, until one is accepted. */
 const missingFrom = ({ verdict }: DelegatedTask) =>
@@ -78,6 +90,29 @@ interface Kept extends DelegatedTask {
 	root: string;
 	seq: number;
 	notices: TaskUpdate[];
+	/** The turn its bot works on it in, or will. */
+	turn?: string;
+	/** The delivery that tells the requester the task stalled. */
+	alert?: string;
+	/** How often it was tried again after that. */
+	retries?: number;
+	/** The last look at it, for work `of`, and how often that work was nudged. */
+	look?: { of: string; at: number; nudges: number };
+}
+
+/**
+ * The turn that has to get further for a task to: its bot's on the work, or its requester's on the
+ * result. `of` names the work, which stays the same when a result is sent again.
+ */
+export interface Watched {
+	task: string;
+	bot: string;
+	turn: string | undefined;
+	of: string;
+	checks: boolean;
+	/** When it last got further, or was looked at, in epoch milliseconds. */
+	since: number;
+	nudges: number;
 }
 
 /** `task` as kept before tasks had files or requirements, too. */
@@ -223,28 +258,71 @@ export class Tasks {
 			notices: [],
 		};
 		this.#storage.transactionSync(() => {
-			const turnId = crypto.randomUUID();
-			this.#storage.kv.put(`taskTurn:${turnId}`, id);
-			this.#due({ id: turnId, task: id, kind: "assignment" });
-			this.#keep({ ...task, notices: noticed(task) });
+			this.#keep({ ...task, turn: this.#hand(id), notices: noticed(task) });
 		});
 		return { assigned: task };
 	}
 
+	/** Makes a turn on task `id` due at its bot. Answers the turn. */
+	#hand(id: string): string {
+		const turn = crypto.randomUUID();
+		this.#storage.kv.put(`taskTurn:${turn}`, id);
+		this.#due({ id: turn, task: id, kind: "assignment" });
+		return turn;
+	}
+
+	/**
+	 * Gives stalled task `id`, which `requester` handed on, back to its bot in a new turn, or makes
+	 * its unchecked result due at `requester` again. Answers why not.
+	 */
+	retry(requester: string, id: string): { retried: DelegatedTask } | { refused: string } {
+		const task = this.#kept(id);
+		if (task?.requester.id !== requester) return { refused: "You assigned no task with that ID." };
+		const parent = task.parent ? this.#kept(task.parent) : undefined;
+		if (isFinal(task) || (parent && isFinal(parent))) return { refused: "That task is over." };
+		const unchecked = isProposed(task) && isOverdue(task);
+		if (task.state !== "stalled" && !unchecked) {
+			return { refused: `${task.bot.name} hasn't stopped working on that task.` };
+		}
+		const retries = (task.retries ?? 0) + 1;
+		if (retries > MAX_RECOVERIES) {
+			return { refused: "That was tried as often as it may be. Ask the owner how to go on." };
+		}
+		this.#storage.transactionSync(() => {
+			const { look: _, alert: __, ...rest } = task;
+			if (unchecked) {
+				this.#storage.kv.put<Kept>(`task:${id}`, { ...rest, retries });
+				this.#sendResult(id);
+				this.move(id, "waiting", { waitsFor: { kind: "check" } });
+				return;
+			}
+			// The turn it stalled in, if that never reached its bot.
+			this.#storage.kv.delete(`taskDelivery:${task.turn}`);
+			this.#storage.kv.put<Kept>(`task:${id}`, { ...rest, retries, turn: this.#hand(id) });
+			this.move(id, "pending");
+		});
+		return { retried: this.#kept(id) ?? task };
+	}
+
 	/**
 	 * Moves task `id` to `state`, and has the owner's page told. The one way a task changes state:
-	 * nothing leaves a final state, only a task still on its way becomes assigned, and only one
-	 * whose last result was accepted is completed. Null when the move isn't one.
+	 * nothing leaves a final state, only a task still on its way becomes assigned, only a stalled one
+	 * is on its way again, and only one whose last result was accepted is completed. Null when the
+	 * move isn't one.
 	 */
 	move(
 		id: string,
-		state: Exclude<TaskState, "pending">,
+		state: TaskState,
 		{ waitsFor }: Pick<DelegatedTask, "waitsFor"> = {},
 	): DelegatedTask | null {
 		const task = this.#kept(id);
 		if (!task || isFinal(task)) return null;
 		if (state === "assigned" && task.state !== "pending") return null;
+		if (state === "pending" && task.state !== "stalled") return null;
 		if (state === "completed" && !isAccepted(task)) return null;
+		// A turn that was given up can still meet something to ask the owner, with no one to answer.
+		const asks = waitsFor && ["approval", "uncertain", "site"].includes(waitsFor.kind);
+		if (asks && task.state === "stalled" && task.turn && this.#hasEnded(task.turn)) return null;
 		if (state === task.state && JSON.stringify(waitsFor) === JSON.stringify(task.waitsFor)) {
 			return null;
 		}
@@ -260,11 +338,11 @@ export class Tasks {
 			updatedAt: new Date().toISOString(),
 			notices,
 		};
-		// So is a result, which settles on being checked or not.
-		if (isProposed(task) && isProposed(moved)) {
+		// So is a result, which settles on being checked or not, until nobody came to check it.
+		if (isProposed(task) && isProposed(moved) && !isOverdue(moved)) {
 			const last = notices.at(-1);
 			if (last && waitsFor) moved.notices = [...notices.slice(0, -1), { ...last, waitsFor }];
-		} else if (reported(moved)) moved.notices = noticed(moved);
+		} else if (reported(moved) || state === "pending") moved.notices = noticed(moved);
 		this.#storage.transactionSync(() => this.#keep(moved));
 		return moved;
 	}
@@ -324,6 +402,7 @@ export class Tasks {
 		}
 		const task = this.#ofTurn(bot, turn);
 		if (!task) return;
+		if (task.turn !== turn) this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, turn });
 		const handedOn = task.state === "waiting" && task.waitsFor?.kind === "subtasks";
 		if (["pending", "assigned"].includes(task.state) || handedOn || isReturned(task)) {
 			this.move(task.id, "running");
@@ -378,10 +457,8 @@ export class Tasks {
 				return;
 			}
 			const returns = task.returns + 1;
-			this.#storage.kv.put<Kept>(`task:${id}`, { ...task, verdict, returns });
-			const turnId = crypto.randomUUID();
-			this.#storage.kv.put(`taskTurn:${turnId}`, id);
-			this.#due({ id: turnId, task: id, kind: "assignment" });
+			const turn = this.#hand(id);
+			this.#storage.kv.put<Kept>(`task:${id}`, { ...task, verdict, returns, turn });
 			this.move(id, "waiting", { waitsFor: { kind: "return" } });
 		});
 		return outcome;
@@ -416,29 +493,114 @@ export class Tasks {
 				this.move(task.id, "waiting", { waitsFor: { kind: "subtasks" } });
 				return;
 			}
-			const delivery = crypto.randomUUID();
 			const at = new Date().toISOString();
+			const delivery = this.#toRequester(task);
 			const result = { operation, turn, text: said, files, at, delivery };
 			this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, result });
-			// The requester reads it in a turn on its own task, when this was a part of one.
-			if (task.parent) this.#storage.kv.put(`taskTurn:${delivery}`, task.parent);
-			this.#due({ id: delivery, task: task.id, kind: "result" });
 			this.move(task.id, "waiting", { waitsFor: { kind: "check" } });
 		});
 	}
 
-	/** `bot`'s turn `turn` ended with nothing to propose: its task stalls, unless other work is out. */
+	/** Makes word of `task` due at its requester. Answers the delivery, the turn it is read in. */
+	#toRequester(task: Kept): string {
+		const delivery = crypto.randomUUID();
+		// The requester reads it in a turn on its own task, when this was a part of one.
+		if (task.parent) this.#storage.kv.put(`taskTurn:${delivery}`, task.parent);
+		this.#due({ id: delivery, task: task.id, kind: "result" });
+		return delivery;
+	}
+
+	/** Makes the result of task `id` due at its requester again, to be read in a new turn. */
+	#sendResult(id: string): void {
+		const task = this.#kept(id);
+		if (!task?.result) return;
+		const result = { ...task.result, delivery: this.#toRequester(task) };
+		this.#storage.kv.put<Kept>(`task:${id}`, { ...task, result });
+	}
+
+	/**
+	 * `bot`'s turn `turn` ended with nothing to propose. What it published is proposed all the same;
+	 * otherwise its task stalls, unless other work is out or a later turn carries it on.
+	 */
 	endedWithoutResult(bot: string, turn: string): void {
 		if (this.#hasEnded(turn)) return;
 		const task = this.#ofTurn(bot, turn);
+		if (task?.files.some((file) => file.turn === turn)) {
+			return this.proposeResult(bot, { operation: turn, turn, text: "" });
+		}
 		this.#storage.transactionSync(() => {
 			this.#checkEnded(bot, turn);
 			if (!task) return;
 			this.#end(turn);
-			if (isProposed(task)) return;
+			if (isFinal(task) || isProposed(task)) return;
 			if (this.#awaits(task)) {
 				this.move(task.id, "waiting", { waitsFor: { kind: "subtasks" } });
-			} else this.move(task.id, "stalled");
+			} else if (task.turn === undefined || task.turn === turn || this.#hasEnded(task.turn)) {
+				this.#stall(task);
+			}
+		});
+	}
+
+	/** Nobody works on `task` any more: its requester is told, once. It fails when it may not be tried again. */
+	#stall(task: Kept): void {
+		if (task.state === "stalled") return;
+		this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, alert: this.#toRequester(task) });
+		this.move(task.id, (task.retries ?? 0) < MAX_RECOVERIES ? "stalled" : "failed");
+	}
+
+	/** What has to get further for the tasks to, each with when it last did. The owner's answers aren't. */
+	watched(): Watched[] {
+		return this.#all().flatMap((task) => {
+			const parent = task.parent ? this.#kept(task.parent) : undefined;
+			if (parent && isFinal(parent)) return [];
+			const works = isWorkedOn(task);
+			const { result } = task;
+			// A subtask's result was taken in once the turn that read it ended.
+			const checks =
+				isProposed(task) &&
+				!isOverdue(task) &&
+				!(task.parent && result && this.#hasEnded(result.delivery));
+			if (!works && !(checks && result)) return [];
+			const { bot, turn, of } =
+				checks && result
+					? { bot: task.requester.id, turn: result.delivery, of: result.operation }
+					: { bot: task.bot.id, turn: task.turn, of: task.turn ?? task.id };
+			const look = task.look?.of === of ? task.look : undefined;
+			const since = Math.max(Date.parse(task.updatedAt), look?.at ?? 0);
+			return [{ task: task.id, bot, turn, of, checks, since, nudges: look?.nudges ?? 0 }];
+		});
+	}
+
+	/** Notes a look at `watched`, whose work last got further at `at`, or was `nudged` then. */
+	looked({ task: id, of, nudges }: Watched, at: number, nudged: boolean): void {
+		const task = this.#kept(id);
+		if (!task) return;
+		const look = { of, at, nudges: nudges + (nudged ? 1 : 0) };
+		this.#storage.kv.put<Kept>(`task:${id}`, { ...task, look });
+	}
+
+	/** The turn that read the result of `watched` ended with no ruling on it: it is read once more. */
+	checkAgain({ task: id, turn }: Watched): void {
+		const task = this.#kept(id);
+		// A subtask's was taken in by that turn, whatever it said.
+		if (!task || task.parent || !isProposed(task) || task.result?.delivery !== turn) return;
+		this.#storage.transactionSync(() => this.#sendResult(id));
+	}
+
+	/**
+	 * Gives up on the turn of `watched`: its task stalls, or, when that turn was to check a result
+	 * of Ditto's, the result stays and is overdue.
+	 */
+	giveUp({ task: id, bot, turn, checks }: Watched): void {
+		if (turn) this.endedWithoutResult(bot, turn);
+		const task = this.#kept(id);
+		if (!task) return;
+		this.#storage.transactionSync(() => {
+			if (!checks) {
+				if (isWorkedOn(task) && task.turn === turn) this.#stall(task);
+			} else if (!task.parent && isProposed(task) && task.result?.delivery === turn) {
+				this.move(id, "waiting", { waitsFor: { kind: "check", overdue: true } });
+			}
 		});
 	}
 
@@ -450,33 +612,35 @@ export class Tasks {
 		return this.#storage.kv.get(`taskTurnEnded:${turn}`) === true;
 	}
 
-	/** Whether work `task`'s bot handed on is still out: not over, and no result of it read yet. */
+	/** Whether work `task`'s bot handed on is still out: its end, or a result of it, wasn't read yet. */
 	#awaits(task: Kept): boolean {
-		return this.#all().some(
-			(each) =>
-				each.parent === task.id &&
-				!isFinal(each) &&
-				!(isProposed(each) && each.result && this.#hasEnded(each.result.delivery)),
-		);
+		return this.#all().some((each) => {
+			if (each.parent !== task.id) return false;
+			const told = isProposed(each) ? each.result?.delivery : stopped(each) && each.alert;
+			return told ? !this.#hasEnded(told) : !isFinal(each);
+		});
 	}
 
 	/** Result delivery `id` of task `task` as its requester receives it, while it still matters. */
 	returned(id: string, task: string): ReturnedResult | undefined {
 		const kept = this.#kept(task);
 		const parent = kept?.parent ? this.#kept(kept.parent) : undefined;
-		if (!kept?.result || kept.result.delivery !== id) return undefined;
-		const failed = kept.state === "failed" && kept.verdict?.delivery === id;
-		if (!(isProposed(kept) || failed) || (parent && isFinal(parent))) return undefined;
-		const { title, bot, authority, requires, result } = kept;
+		if (!kept || (parent && isFinal(parent))) return undefined;
+		const stalled = stopped(kept) && kept.alert === id;
+		const result = kept.result?.delivery === id ? kept.result : undefined;
+		const failed = result !== undefined && kept.state === "failed" && kept.verdict?.delivery === id;
+		if (!stalled && !failed && !(result && isProposed(kept))) return undefined;
+		const { title, bot, authority, requires } = kept;
 		const within = parent && assignmentOf(id, parent);
 		return {
 			id,
 			task,
 			title,
 			from: bot,
-			text: result.text,
-			files: result.files.map(fileShown),
+			text: result?.text ?? `${bot.name} stopped without sending a result.`,
+			files: (result ?? kept).files.map(fileShown),
 			authority,
+			...(stalled ? { stalled: kept.state === "failed" ? "over" : "open" } : {}),
 			brief: briefOf(kept),
 			requires,
 			...(failed ? { failed: missingFrom(kept) ?? [] } : {}),
@@ -596,7 +760,10 @@ const briefOf = (task: DelegatedTask): string => {
 };
 
 /** Task `task` as its bot receives it, under delivery `id`. */
-export const assignmentOf = (id: string, task: DelegatedTask): Assignment => ({
+export const assignmentOf = (
+	id: string,
+	task: DelegatedTask & Pick<Kept, "retries">,
+): Assignment => ({
 	id,
 	task: task.id,
 	title: task.title,
@@ -604,6 +771,7 @@ export const assignmentOf = (id: string, task: DelegatedTask): Assignment => ({
 	from: task.requester,
 	depth: task.depth,
 	authority: task.authority,
+	...(task.state === "pending" && task.retries ? { again: true as const } : {}),
 	requires: task.requires,
 	...(missingFrom(task) ? { returned: true as const } : {}),
 });
