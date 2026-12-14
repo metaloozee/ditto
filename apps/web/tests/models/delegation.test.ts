@@ -1232,6 +1232,33 @@ describe("cancelling a task tree (#104)", () => {
 		expect((await tasks(signedIn)).map(({ state }) => state)).toEqual(["waiting", "cancelled"]);
 	});
 
+	it("wakes nobody about a task that stalled before it was cancelled", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		await addSpecialist(context, workspaceId, "Writer");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
+		await says("Writer", "Acme is the cheapest.");
+		await says("Ditto", "Reading it.", true);
+		await order(signedIn, botId, "Writer");
+		await poll(() => statuses(signedIn, botId)).toEqual(["running"]);
+		// The word of the stall waits in Ditto's inbox while Ditto reads the other result.
+		await says("Checker", "Looking.", true);
+		const { assigned } = await order(signedIn, botId, "Checker");
+		await poll(() => statuses(signedIn, checker)).toEqual(["running"]);
+		await context.request.post(`${botPath(workspaceId, checker)}/stop`);
+		await poll(async () => (await tasks(signedIn))[1]?.state).toBe("stalled");
+		const inbox = async () =>
+			((await botStored(context, workspaceId, botId)).inbox as unknown[] | undefined)?.length;
+		await poll(inbox).toBe(1);
+
+		expect((await cancel(signedIn, assigned?.id ?? "")).status()).toBe(200);
+		await poll(inbox).toBe(0);
+		await releaseWorkersAiTurn(accountId);
+		await poll(() => statuses(signedIn, botId)).toEqual(["completed"]);
+		await aWhile();
+		expect(await statuses(signedIn, botId)).toEqual(["completed"]);
+	});
+
 	it("wakes nobody with a result that arrives late, and preserves finished tasks", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;
@@ -1256,14 +1283,18 @@ describe("cancelling a task tree (#104)", () => {
 		await poll(async () => (await tasks(signedIn))[0]?.subtasks[0]?.state).toBe("completed");
 		await poll(async () => (await turns(signedIn, writer)).at(-1)?.reply).toBe("It's all there.");
 
-		// Writer's result is kept, but the word of it to Ditto is still on its way.
-		const failing = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
-			data: { count: 1 },
-		});
-		expect(failing.status()).toBe(204);
+		// Writer's result is kept, but the word of it to Ditto is on its way until after the cancel.
+		const tellFails = async (count: number) => {
+			const set = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+				data: { count },
+			});
+			expect(set.status(), await set.text()).toBe(204);
+		};
+		await tellFails(100);
 		await releaseWorkersAiTurn(signedIn.accountId);
 		await poll(async () => (await tasks(signedIn))[0]?.waitsFor).toEqual({ kind: "check" });
 		expect((await cancel(signedIn, assigned?.id ?? "")).status()).toBe(200);
+		await tellFails(0);
 		await aWhile();
 		expect(await turns(signedIn, botId)).toEqual([]);
 		expect((await tasks(signedIn))[0]).toMatchObject({

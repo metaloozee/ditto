@@ -374,8 +374,10 @@ export class Tasks {
 		const turns = [...this.#storage.kv.list<string>({ prefix: "taskTurn:" })]
 			.filter(([, of]) => of === id)
 			.map(([key]) => key.slice("taskTurn:".length));
-		// A subtask's result is read in a turn on the task above, which is among that task's own.
-		const reads = !task.parent && task.result ? [task.result.delivery] : [];
+		// Word of a subtask is read in a turn on the task above, which is among that task's own.
+		const reads = task.parent
+			? []
+			: [task.result?.delivery, task.alert].filter((turn) => turn !== undefined);
 		return new Map([
 			[task.bot.id, turns],
 			[task.requester.id, reads],
