@@ -464,6 +464,9 @@ class SyntheticInstance implements Instance {
 		this.#seq = 0;
 		this.#sites = { hosts, everySite };
 		this.workingFiles = "";
+		// A new instance's runner knows none of the last one's jobs.
+		this.#jobs.clear();
+		this.#operations.clear();
 	}
 	async destroy(): Promise<void> {
 		this.running = false;
@@ -1847,11 +1850,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/**
 	 * How `sent`, the last dispatch of an action that turn `turn` now asks for again, went, when its
 	 * bot hasn't heard: its job, or that nobody can tell. The computer's runner is asked first.
-	 * Undefined when the bot heard, or the owner allowed one more try and there is still no trace of
-	 * the first.
+	 * Undefined when the bot heard, unless the computer stopped on a command it heard was running, or
+	 * when the owner allowed one more try and there is still no trace of the first.
 	 */
 	async #unheard(sent: Dispatch, turn: string): Promise<GatedOutcome | undefined> {
-		if (sent.status === "refused" || (sent.status === "started" && sent.read)) return undefined;
+		const heard = sent.status === "started" && sent.read;
+		if (sent.status === "refused" || (heard && sent.exit !== undefined)) return undefined;
+		// It was still running when its bot last read it. With the job gone, so is how it ended.
+		if (heard) return (await this.#jobOf(sent)) ? undefined : this.#lost(sent, turn);
 		const found = await this.#findJob(sent);
 		if (found) return { ran: { status: 201, answer: found }, by: sent.by, found: true };
 		if (sent.status !== "unknown") return this.#lost(sent, turn);
@@ -1865,12 +1871,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * The job `sent` started, from the runner's own record, which no command on the computer can
 	 * write; null when the runner has none, which doesn't show that the command never ran.
 	 */
-	async #findJob(sent: Dispatch): Promise<ShellJob | null> {
+	async #jobOf(sent: Dispatch): Promise<ShellJob | null> {
 		if (!this.#instance.running) return null;
 		const path = sent.job ? `/jobs/${sent.job}` : `/jobs?operation=${sent.id}`;
 		const response = await this.#instance.shell(path).catch(() => null);
 		const job = response?.ok ? readJob(await response.json().catch(() => null)) : null;
-		if (!job || (sent.job && job.job !== sent.job)) return null;
+		return job && (!sent.job || job.job === sent.job) ? job : null;
+	}
+
+	/** The job `sent`, whose answer was lost, turns out to have started, which is kept. */
+	async #findJob(sent: Dispatch): Promise<ShellJob | null> {
+		const job = await this.#jobOf(sent);
+		if (!job) return null;
 		const { answer: _, answeredAt: __, lostAt: ___, ...found } = sent;
 		this.#started(found, job.job, { recovered: true });
 		return job;

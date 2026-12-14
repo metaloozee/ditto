@@ -685,6 +685,45 @@ describe("interrupted actions (#103)", () => {
 		}
 	});
 
+	it("asks before a command again that still ran when the computer was stopped", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], undefined, undefined, true);
+		await start(context, workspaceId);
+		await runs(COMMAND);
+		await reviewed('{"verdict": "allow"}');
+		// Told that it still runs, the model tries it again once the computer is gone.
+		await replyToNextTurnOf("Writer", {
+			deltas: ["It is still going."],
+			hold: true,
+			calls: [{ name: "shell", arguments: { command: COMMAND } }],
+		});
+		await order(signedIn, botId, "Writer");
+		try {
+			await poll(async () => (await turns(signedIn, writer))[0]?.reply).toBe("It is still going.");
+			expect(await shells(signedIn)).toEqual([COMMAND]);
+			await stop(context, workspaceId);
+			await start(context, workspaceId);
+			await releaseWorkersAiTurn(accountId);
+
+			await poll(async () => (await turns(signedIn, writer))[0]?.status).toBe("paused");
+			const [waiting] = await tasks(signedIn);
+			const [action] = waiting?.actions ?? [];
+			if (!action) throw new Error("No uncertain action");
+			expect(waiting).toMatchObject({
+				waitsFor: { kind: "uncertain", id: action.id },
+				actions: [{ command: COMMAND, outcome: "unknown" }],
+			});
+			await says("Writer", "I left it.");
+			expect((await settle(signedIn, action, "declined")).status()).toBe(200);
+			await poll(async () => (await turns(signedIn, writer))[0]?.status).toBe("completed");
+			expect(await shells(signedIn)).toEqual([COMMAND]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("wakes a bot restarted on an approved command, and asks the owner about it", async () => {
 		const signedIn = await delegated("Not sure.", "held");
 		const { context, workspaceId, writer } = signedIn;
