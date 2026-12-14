@@ -92,6 +92,11 @@ _Avoid_: Prompt, instructions
 What a specialist says it found or made for a task, with the files it published. It doesn't finish the task: Ditto checks it against the owner's request first.
 _Avoid_: Completion, answer
 
+**Stalled task**
+
+A task whose specialist stopped, or went silent and couldn't be brought back, without a proposed result. Nobody works on it until the bot that assigned it gives it back to the same specialist. A task that waits for the owner, a subtask or a model connection isn't stalled.
+_Avoid_: Stuck, timed out
+
 **Face**
 
 A bot's mark and name, wherever the owner picks or opens that bot.
