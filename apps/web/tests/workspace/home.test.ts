@@ -417,7 +417,6 @@ describe("the signed-in home", () => {
 	});
 });
 
-// Delegated tasks on sample data at /design/tasks (#106).
 describe.each([
 	{ on: "a desktop", device: undefined },
 	{ on: "a phone", device: PHONE },
@@ -488,6 +487,8 @@ describe.each([
 		await create(page).click();
 
 		await expect.poll(() => description(name)).toBe("You already have a bot named Bubble.");
+		// Said aloud too: focus doesn't move when the order was sent from the name itself.
+		await form(page).getByRole("alert").getByText("You already have a bot named Bubble.").waitFor();
 		await focused(name).toBe(true);
 		await expect(name.inputValue()).resolves.toBe("bubble");
 		await expect(role.inputValue()).resolves.toBe("Reads vendor sites");
@@ -562,6 +563,7 @@ describe.each([
 	});
 });
 
+// Delegated tasks on sample data at /design/tasks (#106).
 describe.each([
 	{ on: "a desktop", device: undefined },
 	{ on: "a phone", device: PHONE },

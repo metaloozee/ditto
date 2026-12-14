@@ -61,6 +61,7 @@ export function useNewBot({
 		order.current = sent;
 		const asked = opening.current;
 		setPending(true);
+		setRefused(undefined);
 		setLost(false);
 		const made = await onCreate(sent);
 		if (asked !== opening.current) return;
@@ -141,6 +142,12 @@ export function useNewBot({
 						/>
 					)}
 				</form.Field>
+				{/* Focus may already be in Name, where a screen reader wouldn't read the new error. */}
+				{refused && (
+					<p role="alert" className="sr-only">
+						{refused.why}
+					</p>
+				)}
 				{lost && (
 					<p role="alert" className="text-caption text-destructive">
 						We couldn’t create the bot. Try again.
