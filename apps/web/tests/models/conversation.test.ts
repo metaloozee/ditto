@@ -24,6 +24,12 @@ import {
 	streamedReply,
 	writeBotStored as writeStored,
 } from "./owner.ts";
+import {
+	releaseWorkersAiTurn,
+	replyToNextTurnOf,
+	replyToNextWorkersAiTurn,
+	useIncluded,
+} from "./workers-ai.ts";
 
 const OPENCODE: Pair = { connectionId: "opencode", model: "deepseek-v4.1-flash" };
 
@@ -372,5 +378,79 @@ describe("a conversation stored before the bot kept one", () => {
 			{ role: "user", text: "And the timeline." },
 			{ role: "assistant", text: "Half done." },
 		]);
+	}, 60_000);
+});
+
+describe("a delegated task in the conversation (#99)", () => {
+	it("shows who took it while the owner keeps talking, and what they were asked", async () => {
+		const { page, context, accountId } = await owner();
+		await useIncluded(context);
+		const assignment = { bot: "Bubble", title: "Compare vendors", brief: "List three vendors." };
+		await replyToNextTurnOf("Ditto", {
+			calls: [{ name: "create_bot", arguments: { name: "Bubble" } }],
+		});
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: assignment }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Bubble has it."] });
+		await replyToNextTurnOf("Bubble", { deltas: ["Looking at vendors."], hold: true });
+		await open(page, "/");
+
+		await send(page, "Create a bot named Bubble and have it compare vendors");
+		await messages(page).getByText("Bubble has it.").waitFor();
+		const notice = messages(page).getByRole("article", { name: "Update from Bubble" });
+		await expect.poll(() => notice.textContent()).toContain("Took on Compare vendors.");
+		const pill = page.getByRole("button", { name: "Bubble is working" });
+		await pill.waitFor();
+
+		// The specialist works on; Ditto answers meanwhile, and the notice keeps its place.
+		await replyToNextTurnOf("Ditto", { deltas: ["Yes, go ahead."] });
+		await send(page, "Can I ask something else?");
+		await messages(page).getByText("Yes, go ahead.").waitFor();
+		await expect(notice.count()).resolves.toBe(1);
+		const order = (await messages(page).textContent()) ?? "";
+		expect(order.indexOf("Took on")).toBeLessThan(order.indexOf("Can I ask something else?"));
+
+		// Nothing here cancels a task yet, so nothing offers to.
+		await pill.click();
+		await page.getByRole("region", { name: "Task: Compare vendors" }).waitFor();
+		await expect(page.getByRole("button", { name: "Cancel task" }).count()).resolves.toBe(0);
+		await page.keyboard.press("Escape");
+
+		// All of it is kept, and the new bot's own conversation opens on Ditto's brief.
+		await page.reload();
+		await notice.waitFor();
+		await pill.waitFor();
+		await page.getByRole("button", { name: "Bubble Specialist" }).click();
+		await messages(page).getByText("Task from Ditto").waitFor();
+		await messages(page).getByText("List three vendors.").waitFor();
+		await messages(page).getByText("Looking at vendors.").waitFor();
+		await releaseWorkersAiTurn(accountId);
+	}, 60_000);
+
+	it("lets the owner answer a specialist's request from Ditto's conversation", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Writer");
+		const assignment = { bot: "Writer", title: "Tidy the notes", brief: "Remove the old build." };
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: assignment }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Writer has it."] });
+		await replyToNextTurnOf("Writer", {
+			calls: [{ name: "shell", arguments: { command: "rm -rf build" } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Not sure."], match: "You review one action" });
+		await replyToNextTurnOf("Writer", { deltas: ["I left it alone."] });
+		await open(page, "/");
+		await post(context, workspaceId, botId, "Tidy up");
+
+		const card = page.getByRole("region", { name: "Approval request" });
+		await card.getByText("rm -rf build").waitFor();
+		await page.getByRole("button", { name: "Writer needs your OK" }).waitFor();
+		await card.getByRole("button", { name: "Deny" }).click();
+		await expect.poll(() => card.textContent()).toContain("Denied");
+		await page.getByRole("button", { name: "Writer is working" }).waitFor();
+
+		// The same decision stands in Writer's own conversation, which carried on.
+		await page.getByRole("button", { name: "Writer Specialist" }).click();
+		await messages(page).getByText("I left it alone.").waitFor();
+		await expect.poll(() => card.textContent()).toContain("Denied");
 	}, 60_000);
 });

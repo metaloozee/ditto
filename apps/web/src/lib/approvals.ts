@@ -12,6 +12,7 @@ export const approvalSchema: z.ZodMiniType<ActionApproval> = z.object({
 	id: z.string(),
 	bot: z.string(),
 	task: z.string(),
+	turn: z.optional(z.string()),
 	action: z.object({ kind: z.literal("shell"), command: z.string() }),
 	digest: z.string(),
 	status: z.enum(["pending", "approved", "declined", "used", "expired"]),

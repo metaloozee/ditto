@@ -56,6 +56,7 @@ import {
 } from "#/components/model-access.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
 import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
+import { TaskNotice, TaskPill } from "#/components/tasks.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import {
 	Conversation,
@@ -94,9 +95,10 @@ import {
 } from "#/lib/model-access-api.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
+import { isOver, taskOf, updatesOf } from "#/lib/tasks.ts";
 import { historyTurns, resumeTurn, searchHistory, startTurn, stopTurn } from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
-import type { ActionApproval, BlockedSite, SiteAnswer } from "#/workspace-rpc.ts";
+import type { ActionApproval, BlockedSite, Member, SiteAnswer, TaskView } from "#/workspace-rpc.ts";
 
 type HomeSearch = { panel?: "computer" };
 
@@ -139,6 +141,8 @@ interface Exchange {
 	/** The key the sending page gave it, as the bot keeps it, so that page finds it by it. */
 	sent?: string;
 	message: string;
+	/** The task it works on, when another bot's brief started it. */
+	assignment?: Turn["assignment"];
 	reply: string;
 	status: TurnStatus | "refused" | "queued";
 	/** When the owner sent it. */
@@ -186,6 +190,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	id: turn.id,
 	sent: turn.key,
 	message: turn.message,
+	assignment: turn.assignment,
 	reply: turn.reply,
 	status: turn.status,
 	at: turn.startedAt,
@@ -282,9 +287,12 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 				.sort((a, b) => a.at.localeCompare(b.at));
 			return [...shown, ...added];
 		}
-		// A site request and an approval request are the workspace's, kept beside the exchanges.
+		// Site requests, approval requests, tasks and the team are the workspace's, kept beside the
+		// exchanges.
 		case "site":
 		case "approval":
+		case "task":
+		case "member":
 			return exchanges;
 	}
 }
@@ -376,6 +384,12 @@ function Home() {
 
 	// Every bot of the workspace: Ditto, then the specialists, each with its own conversation.
 	const [team, setTeam] = useState(first.team);
+	const joinTeam = useCallback((...members: Member[]) => {
+		setTeam((all) => {
+			const added = members.filter(({ id }) => !all.some((member) => member.id === id));
+			return added.length ? [...all, ...added] : all;
+		});
+	}, []);
 	const bots: TeamBot[] = team
 		.filter((member) => member.id !== ditto.id)
 		.map((member) => ({
@@ -705,6 +719,21 @@ function Home() {
 	const keepApprovals = useCallback((...kept: ActionApproval[]) => {
 		setApprovals((all) => ({ ...all, ...Object.fromEntries(kept.map((each) => [each.id, each])) }));
 	}, []);
+	// The tasks Ditto handed on, oldest first, kept as its socket sends them. Their approval
+	// requests are answered here as well as in the specialist's own conversation.
+	const [tasks, setTasks] = useState<TaskView[]>([]);
+	const [tasksOpen, setTasksOpen] = useState<boolean | string>(false);
+	const keepTasks = useCallback(
+		(changed: TaskView[]) => {
+			setTasks((all) => [
+				...all.map((task) => changed.find(({ id }) => id === task.id) ?? task),
+				...changed.filter(({ id }) => !all.some((task) => task.id === id)),
+			]);
+			keepApprovals(...changed.flatMap((task) => task.approvals));
+			joinTeam(...changed.flatMap((task) => [task.bot, ...task.subtasks.map(({ bot }) => bot)]));
+		},
+		[keepApprovals, joinTeam],
+	);
 	useEffect(() => {
 		if (!ready) return;
 		const id = botId;
@@ -716,6 +745,9 @@ function Home() {
 				if (event.type === "sync" && event.siteRequests) keepSiteRequests(...event.siteRequests);
 				if (event.type === "approval") keepApprovals(event.approval);
 				if (event.type === "sync" && event.approvals) keepApprovals(...event.approvals);
+				if (event.type === "task") keepTasks([event.task]);
+				if (event.type === "sync" && event.tasks) keepTasks(event.tasks);
+				if (event.type === "member") joinTeam(event.bot);
 				changeExchanges(id, (all) => apply(all, event));
 				// A turn that ended, or one that may have ended while the page was away or looked at
 				// another bot, may have saved something to memory or shared it. Only a join right
@@ -748,6 +780,8 @@ function Home() {
 		waitFor,
 		keepSiteRequests,
 		keepApprovals,
+		keepTasks,
+		joinTeam,
 	]);
 
 	const changeRequest = async (request: BlockedSite, made: SiteAnswer | "undo") => {
@@ -768,7 +802,7 @@ function Home() {
 		return (
 			<SiteRequest
 				request={request}
-				task={exchange.message}
+				task={exchange.assignment?.title ?? exchange.message}
 				sets={SITE_SET_CHOICES}
 				onAnswer={(answer) => changeRequest(request, answer)}
 				onUndo={() => changeRequest(request, "undo")}
@@ -777,14 +811,14 @@ function Home() {
 		);
 	};
 
-	/** The card of approval request `asked`, which `exchange`'s turn raised, once its state is read. */
-	const approvalCard = (exchange: Exchange, asked: TurnApproval) => {
-		const approval = approvals[asked.id];
+	/** The card of approval request `id`, raised for `task`, once its state is read. */
+	const approvalCard = (id: string, task: string) => {
+		const approval = approvals[id];
 		if (!approval) return null;
 		return (
 			<ApprovalRequest
 				approval={approval}
-				task={exchange.message}
+				task={task}
 				onAnswer={async (decision) => {
 					const answered = await answerApproval(workspaceId, approval, decision);
 					if (typeof answered === "string") return answered;
@@ -928,59 +962,85 @@ function Home() {
 	const followedFact = (followed: Followed) =>
 		sharedFacts.find((fact) => !fact.forgotten && wording(fact) === followed.text)?.id;
 
+	// What happened to Ditto's tasks, each after the exchange it followed. One that came before the
+	// oldest exchange shown waits for its page.
+	const started = exchanges.filter((exchange) => exchange.status !== "queued");
+	const updates =
+		botId === ditto.id
+			? tasks.flatMap(updatesOf).map((update) => ({
+					...update,
+					after: started
+						.filter((exchange) => Date.parse(exchange.at) <= Date.parse(update.at))
+						.at(-1)?.key,
+				}))
+			: [];
+	const openTasks = botId === ditto.id ? tasks.map(taskOf).filter((task) => !isOver(task)) : [];
+
 	let messages: ReactNode;
 	if (session) {
 		messages = (
 			<ConversationHistory
 				greeting={botId === ditto.id}
-				exchanges={exchanges
-					.filter((exchange) => exchange.status !== "queued")
-					.map((exchange) => {
-						const cards = exchange.shares.flatMap((share) => {
-							const card = cardOf(exchange, share);
-							return card ? [{ card, key: share.factId }] : [];
-						});
-						return {
-							id: exchange.key,
-							message: exchange.message,
-							// The reply rides in `after`, with its caption and card, as it streams.
-							replies: [],
-							...sentAt(exchange.at),
-							after: (
-								<ExchangeAfter
-									exchange={exchange}
-									siteRequest={(asked) => siteRequestCard(exchange, asked)}
-									approval={(asked) => approvalCard(exchange, asked)}
-									name={name}
-									onViewMemory={
-										exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
-									}
-									share={cards.map(({ card, key }) => (
-										<ShareCard
-											key={key}
-											state={card.state}
-											preference={card.preference}
-											from={name}
-											onView={card.onView ?? (() => openSheet(ditto.id))}
-											onUndo={() => void card.onUndo?.()}
-											onShareAgain={() => card.onShareAgain?.()}
-										/>
-									))}
-									onViewProfile={(followed) => openSheet(ditto.id, followedFact(followed))}
-									access={access}
-									botPair={override ?? view.defaultPair ?? undefined}
-									link={link}
-									onRetry={() => socket.current?.retry()}
-									onResume={(pair) => void resume(exchange, pair)}
-									onCheck={async (connectionId) => {
-										await checkConnection(connectionId);
-										const latest = await readModelAccess();
-										if (latest) setView(latest);
-									}}
-								/>
-							),
-						};
-					})}
+				exchanges={started.map((exchange) => {
+					const cards = exchange.shares.flatMap((share) => {
+						const card = cardOf(exchange, share);
+						return card ? [{ card, key: share.factId }] : [];
+					});
+					return {
+						id: exchange.key,
+						message: exchange.message,
+						from: exchange.assignment?.from.name,
+						following: updates
+							.filter(({ after }) => after === exchange.key)
+							.sort((a, b) => a.at.localeCompare(b.at))
+							.map(({ id, at, task, approval }) => (
+								<MessageScrollerItem key={id} messageId={id}>
+									<Conversation>
+										<TaskNotice task={task} time={sentAt(at).time} />
+										{approval && approvalCard(approval.id, task.title)}
+									</Conversation>
+								</MessageScrollerItem>
+							)),
+						// The reply rides in `after`, with its caption and card, as it streams.
+						replies: [],
+						...sentAt(exchange.at),
+						after: (
+							<ExchangeAfter
+								exchange={exchange}
+								siteRequest={(asked) => siteRequestCard(exchange, asked)}
+								approval={(asked) =>
+									approvalCard(asked.id, exchange.assignment?.title ?? exchange.message)
+								}
+								name={name}
+								onViewMemory={
+									exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
+								}
+								share={cards.map(({ card, key }) => (
+									<ShareCard
+										key={key}
+										state={card.state}
+										preference={card.preference}
+										from={name}
+										onView={card.onView ?? (() => openSheet(ditto.id))}
+										onUndo={() => void card.onUndo?.()}
+										onShareAgain={() => card.onShareAgain?.()}
+									/>
+								))}
+								onViewProfile={(followed) => openSheet(ditto.id, followedFact(followed))}
+								access={access}
+								botPair={override ?? view.defaultPair ?? undefined}
+								link={link}
+								onRetry={() => socket.current?.retry()}
+								onResume={(pair) => void resume(exchange, pair)}
+								onCheck={async (connectionId) => {
+									await checkConnection(connectionId);
+									const latest = await readModelAccess();
+									if (latest) setView(latest);
+								}}
+							/>
+						),
+					};
+				})}
 				hasEarlier={earlier !== null}
 				loadingEarlier={loadingEarlier === botId}
 				onLoadEarlier={onLoadEarlier}
@@ -1073,6 +1133,11 @@ function Home() {
 						/>
 					</>
 				)
+			}
+			dock={
+				openTasks.length > 0 ? (
+					<TaskPill tasks={openTasks} open={tasksOpen} onOpenChange={setTasksOpen} />
+				) : undefined
 			}
 			messages={messages}
 		/>

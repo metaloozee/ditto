@@ -259,7 +259,8 @@ export function TaskPill({
 	/** A task's id opens straight to that task. */
 	open: boolean | string;
 	onOpenChange: (open: boolean) => void;
-} & TaskHandlers) {
+	/** Without a handler, its decision isn't offered. */
+} & Partial<TaskHandlers>) {
 	const phone = useIsMobile();
 	const still = useReducedMotion();
 	/** Failures the owner has already looked at, which then live only in the conversation. */
@@ -270,7 +271,7 @@ export function TaskPill({
 		if (sending[id]) return;
 		setSending((all) => ({ ...all, [id]: decision }));
 		try {
-			const refused = await (decision === "cancel" ? onCancel(id) : onAnswer(id, decision));
+			const refused = await (decision === "cancel" ? onCancel?.(id) : onAnswer?.(id, decision));
 			if (refused) {
 				toast({
 					id: "notice-task",
@@ -327,6 +328,7 @@ export function TaskPill({
 			first={typeof opened === "string" ? opened : first?.id}
 			phone={phone}
 			sending={sending}
+			cancellable={onCancel !== undefined}
 			onDecide={decide}
 		/>
 	);
@@ -502,12 +504,14 @@ function TaskPanel({
 	first,
 	phone,
 	sending,
+	cancellable,
 	onDecide,
 }: {
 	tasks: readonly Task[];
 	first: string | undefined;
 	phone: boolean;
 	sending: Readonly<Record<string, Decision | undefined>>;
+	cancellable: boolean;
 	onDecide: (id: string, decision: Decision) => Promise<void>;
 }) {
 	const [view, setView] = useState<View>(first ? { at: "task", id: first } : { at: "list" });
@@ -595,7 +599,7 @@ function TaskPanel({
 								task={task}
 								phone={phone}
 								onBack={tasks.length > 1 ? () => go({ at: "list" }) : undefined}
-								onCancel={() => go({ at: "cancel", id: task.id })}
+								onCancel={cancellable ? () => go({ at: "cancel", id: task.id }) : undefined}
 								sending={sending[task.id]}
 								onAnswer={(answer) => void decide(answer)}
 							/>
@@ -653,7 +657,7 @@ function TaskDetail({
 	phone: boolean;
 	sending: Decision | undefined;
 	onBack?: () => void;
-	onCancel: () => void;
+	onCancel?: () => void;
 	onAnswer: (answer: UncertainAnswer) => void;
 }) {
 	const { line, tone } = progress(task);
@@ -731,7 +735,7 @@ function TaskDetail({
 					<PublishedFiles files={task.files} />
 				</div>
 			)}
-			{!isOver(task) && (
+			{onCancel && !isOver(task) && (
 				<Button
 					variant="outline"
 					size={phone ? "default" : "sm"}

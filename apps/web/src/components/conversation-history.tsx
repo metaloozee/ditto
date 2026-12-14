@@ -12,10 +12,12 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { GREETINGS } from "#/components/workspace.tsx";
 
-/** One stored exchange: the owner's message and the bot's reply, as bubbles. */
+/** One stored exchange: the owner's message, or another bot's brief, and the bot's reply, as bubbles. */
 export interface HistoryExchange {
 	id: string;
 	message: string;
+	/** The bot whose words `message` is, when another bot gave this one a task. */
+	from?: string;
 	replies: readonly string[];
 	/** The day it was sent, as the reader says it: "Today", "Yesterday", "Friday". */
 	day: string;
@@ -23,6 +25,8 @@ export interface HistoryExchange {
 	time: string;
 	/** After the replies: a reply still streaming, its caption, an interruption card. */
 	after?: React.ReactNode;
+	/** What arrived before the next exchange, as its own scroller items: updates on tasks. */
+	following?: React.ReactNode;
 }
 
 /**
@@ -103,22 +107,26 @@ export function ConversationHistory({
 			{exchanges.map((exchange, index) => {
 				const before = exchanges[index - 1];
 				return (
-					<ExchangeItem
-						key={exchange.id}
-						exchange={exchange}
-						highlighted={exchange.id === highlight}
-						lead={
-							index === 0 &&
-							(loadingEarlier ? (
-								<LoadingEarlier />
-							) : (
-								earlierFailed && <EarlierFailed onRetry={onRetryEarlier} />
-							))
-						}
-						marker={(!before || before.day !== exchange.day) && `${exchange.day}, ${exchange.time}`}
-					>
-						{exchange.after}
-					</ExchangeItem>
+					<React.Fragment key={exchange.id}>
+						<ExchangeItem
+							exchange={exchange}
+							highlighted={exchange.id === highlight}
+							lead={
+								index === 0 &&
+								(loadingEarlier ? (
+									<LoadingEarlier />
+								) : (
+									earlierFailed && <EarlierFailed onRetry={onRetryEarlier} />
+								))
+							}
+							marker={
+								(!before || before.day !== exchange.day) && `${exchange.day}, ${exchange.time}`
+							}
+						>
+							{exchange.after}
+						</ExchangeItem>
+						{exchange.following}
+					</React.Fragment>
 				);
 			})}
 			{children}
@@ -182,7 +190,7 @@ export function ExchangeItem({
 	highlighted = false,
 	children,
 }: {
-	exchange: Pick<HistoryExchange, "id" | "message" | "replies">;
+	exchange: Pick<HistoryExchange, "id" | "message" | "from" | "replies">;
 	/** Rings the exchange, then fades, so the eye lands on it after a jump. */
 	highlighted?: boolean;
 	marker?: React.ReactNode;
@@ -204,9 +212,20 @@ export function ExchangeItem({
 				tabIndex={highlighted ? -1 : undefined}
 				className="-m-2 rounded-3xl p-2 outline-2 -outline-offset-2 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-ring/60 data-highlighted:duration-150"
 			>
-				<ConversationBubble variant="sent">
-					<ConversationContent>{exchange.message}</ConversationContent>
-				</ConversationBubble>
+				{exchange.from ? (
+					<ConversationBubble>
+						<span className="ps-1 text-caption text-muted-foreground">
+							Task from {exchange.from}
+						</span>
+						<ConversationContent className="whitespace-pre-line">
+							{exchange.message}
+						</ConversationContent>
+					</ConversationBubble>
+				) : (
+					<ConversationBubble variant="sent">
+						<ConversationContent>{exchange.message}</ConversationContent>
+					</ConversationBubble>
+				)}
 				{exchange.replies.map((text) => (
 					<ConversationBubble key={text}>
 						<ConversationContent className="whitespace-pre-line">{text}</ConversationContent>

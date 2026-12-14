@@ -1,6 +1,10 @@
-// A delegated task as the conversation shows it (ADR-0008). #106 draws it from sample data; the
-// delegation tickets (#99–#104) connect it to the Workspace.
+// A delegated task as the conversation shows it (ADR-0008), from how the Workspace keeps it.
+import * as z from "zod/mini";
+
 import type { TurnPublication } from "#/bot-rpc.ts";
+import type { ActionApproval, TaskState, TaskView, TaskWait } from "#/workspace-rpc.ts";
+
+import { approvalSchema } from "./approvals.ts";
 
 export type Phase =
 	| "pending"
@@ -103,3 +107,95 @@ export const ANSWERED = {
 	expired:
 		"You didn’t answer in time, so it wasn’t tried again. The first request may still have gone through.",
 } as const;
+
+const stateSchema: z.ZodMiniType<TaskState> = z.enum([
+	"pending",
+	"assigned",
+	"running",
+	"waiting",
+	"stalled",
+	"completed",
+	"failed",
+	"cancelled",
+]);
+
+const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("approval"), id: z.string() }),
+	z.object({ kind: z.literal("site"), host: z.string() }),
+]);
+
+const standing = {
+	id: z.string(),
+	title: z.string(),
+	bot: z.object({ id: z.string(), name: z.string() }),
+	state: stateSchema,
+	waitsFor: z.optional(waitSchema),
+};
+
+export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({
+	...standing,
+	subtasks: z.array(z.object(standing)),
+	notices: z.array(z.object({ id: z.string(), at: z.string(), state: stateSchema })),
+	approvals: z.array(approvalSchema),
+});
+
+type Standing = TaskView["subtasks"][number];
+
+/** The phase a task's state shows as. The one place the Workspace's words meet the page's. */
+function phaseOf({ state, waitsFor }: Pick<Standing, "state" | "waitsFor">): Phase {
+	if (state === "completed") return "verified";
+	if (state === "waiting") return waitsFor?.kind === "approval" ? "approval" : "waiting";
+	return state;
+}
+
+const shown = (task: Standing) => ({
+	id: task.id,
+	title: task.title,
+	bot: task.bot.name,
+	phase: phaseOf(task),
+});
+
+/** The task as the pill shows it now. One under it that needs the owner speaks for it. */
+export function taskOf(view: TaskView): Task {
+	const tree = [view, ...view.subtasks];
+	const root = shown(view);
+	const asking = tree.find((task) => phaseOf(task) === "approval");
+	const site = tree.find((task) => task.state === "waiting" && task.waitsFor?.kind === "site");
+	return {
+		...root,
+		...(asking && !isOver(root) ? { bot: asking.bot.name, phase: "approval" } : {}),
+		...(site?.waitsFor?.kind === "site"
+			? {
+					note: `${site.bot.name} can’t reach ${site.waitsFor.host} until you allow it.`,
+					next: `Answer in ${site.bot.name}’s conversation.`,
+				}
+			: {}),
+		...(view.subtasks.length ? { subtasks: view.subtasks.map(shown) } : {}),
+	};
+}
+
+/** What the conversation says of a task, oldest first: each notice, and each approval it asked for. */
+export function updatesOf(
+	view: TaskView,
+): { id: string; at: string; task: Task; approval?: ActionApproval }[] {
+	return [
+		...view.notices.map(({ id, at, state }) => ({
+			id,
+			at,
+			task: { ...shown(view), phase: phaseOf({ state }) },
+		})),
+		...view.approvals.flatMap((approval) => {
+			const task = [view, ...view.subtasks].find(({ id }) => id === approval.task);
+			return task
+				? [
+						{
+							id: approval.id,
+							at: approval.askedAt,
+							task: { ...shown(task), phase: "approval" as const },
+							approval,
+						},
+					]
+				: [];
+		}),
+	].sort((a, b) => a.at.localeCompare(b.at));
+}
