@@ -76,7 +76,7 @@ const listTeam = (orders: Orders) =>
 			return answer({
 				text: [
 					others.length
-						? `Bots: ${others.map(({ name }) => name).join(", ")}.`
+						? `Bots: ${others.map(({ name, role }) => (role ? `${name} (${role})` : name)).join(", ")}.`
 						: "There are no other bots on the team yet.",
 					...team.tasks.map(
 						({ id, title, bot, state }) => `${id}: "${title}", with ${bot.name}, ${state}.`,
