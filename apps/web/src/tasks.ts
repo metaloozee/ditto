@@ -13,6 +13,7 @@ import {
 	MAX_RECOVERIES,
 	MAX_RETURNS,
 	MAX_TASK_DEPTH,
+	MAX_TASKS_PER_MESSAGE,
 	type Member,
 	type OrderingTurn,
 	type ProposedResult,
@@ -169,7 +170,8 @@ export class Tasks {
 
 	/**
 	 * Why `draft` can't be assigned, for the bot that ordered it, or whose it becomes, the task it
-	 * goes under, and what it may act on: the owner's message itself, or no more than that task may.
+	 * goes under, and what it may act on: the owner's message itself, the one behind the task whose
+	 * word woke the turn, or no more than the task above may.
 	 */
 	#check({
 		order,
@@ -207,7 +209,24 @@ export class Tasks {
 			if (requester.id !== chiefOfStaff) {
 				return { refused: "Only Ditto starts a task. Ask the owner to give this one to Ditto." };
 			}
-			authority = { bot: requester.id, turn: turn.id, message: turn.message };
+			if ("message" in turn) {
+				authority = { bot: requester.id, turn: turn.id, message: turn.message };
+			} else {
+				const woke = this.#kept(this.#storage.kv.get<string>(`taskWoke:${turn.id}`) ?? "");
+				if (!woke) return { refused: "No result woke this turn, so it starts no task." };
+				if (woke.state === "cancelled") {
+					return { refused: "The owner cancelled that work, so nothing follows from it." };
+				}
+				authority = woke.authority;
+			}
+			const started = this.#all().filter(
+				(task) => !task.parent && task.authority.turn === authority.turn,
+			);
+			if (started.length >= MAX_TASKS_PER_MESSAGE) {
+				return {
+					refused: `The owner's message already led to ${MAX_TASKS_PER_MESSAGE} tasks, the most it may. Tell the owner what is left, and ask how to go on.`,
+				};
+			}
 		}
 		if (bot?.id === requester.id) return { refused: "You can't assign a task to yourself." };
 		for (let above = parent; above; above = above.parent ? this.#kept(above.parent) : undefined) {
@@ -508,6 +527,7 @@ export class Tasks {
 		const delivery = crypto.randomUUID();
 		// The requester reads it in a turn on its own task, when this was a part of one.
 		if (task.parent) this.#storage.kv.put(`taskTurn:${delivery}`, task.parent);
+		else this.#storage.kv.put(`taskWoke:${delivery}`, task.id);
 		this.#due({ id: delivery, task: task.id, kind: "result" });
 		return delivery;
 	}

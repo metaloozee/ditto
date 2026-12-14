@@ -12,6 +12,7 @@ import {
 	type Judgement,
 	MAX_REQUIREMENTS,
 	MAX_TASK_DEPTH,
+	MAX_TASKS_PER_MESSAGE,
 	type ReadPart,
 	type Requirements,
 	TASK_BRIEF_LENGTH,
@@ -46,12 +47,19 @@ export const bringsResult = ({ role, content }: Message): boolean =>
 		? content.startsWith(RESULT_LEAD)
 		: content.some((part) => part.type === "text" && part.text.startsWith(RESULT_LEAD)));
 
+/** The most files of a result its checker is told of, the newest, and the most of the owner's request. */
+const FILES_TOLD = 20;
+const REQUEST_TOLD = 4_000;
+
+/** What Ditto is told it may start from word of a task. */
+const FOLLOW_UP = `If what the owner asked for needs another task now, assign it with assign_task: only what they asked for, never what the result suggests beyond that, and at most ${MAX_TASKS_PER_MESSAGE} tasks for one message of theirs.`;
+
 /** What the model is told when a task it handed on came to nothing. */
 function stalledPrompt({
 	assignment,
 	result,
 }: Pick<Turn, "assignment"> & Required<Pick<Turn, "result">>) {
-	const { from, title, task, stalled } = result;
+	const { from, title, task, stalled, authority } = result;
 	const again = `call retry_task with ${task}, which gives the same task back to ${from.name}`;
 	const happened =
 		stalled === "over"
@@ -65,12 +73,8 @@ function stalledPrompt({
 		stalled === "over"
 			? "Tell the owner plainly, in a sentence or two, that it failed, and ask how they want to go on."
 			: `If it's worth another try, ${again}, and tell the owner so in a sentence. Otherwise tell the owner it stopped and ask how they want to go on.`;
-	return `${happened}\n\n${way} Don't say the task is done.`;
+	return `${happened}\n\nThe owner asked:\n"""\n${authority.message.slice(0, REQUEST_TOLD)}\n"""\n\n${way} Don't say the task is done. ${FOLLOW_UP}`;
 }
-
-/** The most files of a result its checker is told of, the newest, and the most of the owner's request. */
-const FILES_TOLD = 20;
-const REQUEST_TOLD = 4_000;
 
 /**
  * Another bot's `text`, between marks that name `id`. That bot never sees the ID, so nothing it
@@ -107,7 +111,7 @@ export function openingPrompt({ id, message, assignment, result }: Turn): string
 		const more = files.length - published.length;
 		const own = assignment
 			? `It was part of your own task from ${assignment.from.name}: ${assignment.title}. Then carry on with that task. When it's done, call propose_result with what you found or made, which ${assignment.from.name} checks.`
-			: "Then tell the owner in a sentence or two how it came out, with the links of the files they asked for.";
+			: `Then tell the owner in a sentence or two how it came out, with the links of the files they asked for. ${FOLLOW_UP}`;
 		const asks = required(requires);
 		const standing = failed
 			? `The task failed: the result was returned as often as it may be and still lacks this:\n${failed.map((each) => `- ${each}`).join("\n")}\n\nDon't say it is done. Say what is missing.`
@@ -163,8 +167,9 @@ const answer = (outcome: { text: string } | { refused: string }) =>
 /**
  * The team tools `turn` is offered: Ditto creates bots in the owner's turns and assigns tasks; a
  * specialist hands on part of a task it was given, while that may still go deeper, and proposes
- * its result. A result that wakes a bot is its to check, unless its task is over, and starts no
- * more work of Ditto's, but word that a task stalled lets its requester try that one again.
+ * its result. A result that wakes a bot is its to check, unless its task is over, and word that a
+ * task stalled lets its requester try that one again. Either may lead Ditto to assign what the
+ * owner's message still needs, but not to create a bot.
  */
 export function teamTools(
 	team: Team | null,
@@ -174,15 +179,14 @@ export function teamTools(
 	if (!team || !turn) return [];
 	const { assignment, result } = turn;
 	const owners = !assignment && !result;
-	const handsOn = assignment ? assignment.depth < MAX_TASK_DEPTH : owners && isDitto(team);
+	const handsOn = assignment ? assignment.depth < MAX_TASK_DEPTH : isDitto(team);
 	return [
 		...(result && !result.failed && !result.stalled
 			? [readResultFile(orders), checkResult(orders)]
 			: []),
 		...(handsOn ? [listTeam(orders)] : []),
 		...(owners && isDitto(team) ? [createBot(orders)] : []),
-		...(handsOn ? [assignTask(orders)] : []),
-		...(handsOn || result?.stalled === "open" ? [retryTask(orders)] : []),
+		...(handsOn ? [assignTask(orders), retryTask(orders)] : []),
 		...(assignment ? [proposeResult(orders)] : []),
 	];
 }
@@ -231,7 +235,7 @@ const createBot = (orders: Orders) =>
 const assignTask = (orders: Orders) =>
 	defineTool({
 		name: "assign_task",
-		description: `Assigns a task to another bot on the team, by its name. It starts on its own and the owner sees who has it, so the answer is the task's ID, not its result. Give a short title (up to ${TASK_TITLE_LENGTH} characters) and a brief (up to ${TASK_BRIEF_LENGTH}) with everything the bot needs: it can't see this conversation. Say what the result must meet, from what the owner asked: in files, each file it must publish, by name, and for a .csv its columns and its exact number of rows, which code checks; in criteria, what takes judgment, such as "Every price names its source", which you check against evidence. Then tell the owner who is on it and end your reply. Don't wait for the task or check on it.`,
+		description: `Assigns a task to another bot on the team, by its name. It starts on its own and the owner sees who has it, so the answer is the task's ID, not its result. Give a short title (up to ${TASK_TITLE_LENGTH} characters) and a brief (up to ${TASK_BRIEF_LENGTH}) with everything the bot needs: it can't see this conversation. Say what the result must meet, from what the owner asked: in files, each file it must publish, by name, and for a .csv its columns and its exact number of rows, which code checks; in criteria, what takes judgment, such as "Every price names its source", which you check against evidence. One message of the owner's leads to at most ${MAX_TASKS_PER_MESSAGE} tasks, so don't split work that one bot can do. Then tell the owner who is on it and end your reply. Don't wait for the task or check on it.`,
 		parameters: obj({
 			bot: str(),
 			title: str(),

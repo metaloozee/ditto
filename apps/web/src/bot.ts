@@ -1139,15 +1139,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * The running turn as an order is given in it: on the owner's message, or on a task. Null in a
-	 * turn that only reads a result, which starts no work.
+	 * The running turn as an order is given in it: on the owner's message, on a task, or on word of
+	 * one Ditto assigned, which goes on under the owner's message behind it.
 	 */
 	#ordering(): OrderingTurn | null {
 		const turn = this.#turn;
 		if (!turn) return null;
 		const { id, message, assignment, result } = turn;
 		if (assignment) return { id, task: assignment.task };
-		return result ? null : { id, message };
+		return result ? { id, result: true } : { id, message };
 	}
 
 	async readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }> {

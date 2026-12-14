@@ -619,8 +619,15 @@ export interface ReturnedResult {
 	within?: Omit<Assignment, "id" | "brief">;
 }
 
-/** The turn a bot gives an order in: one the owner's `message` started, or one on task `task`. */
-export type OrderingTurn = { id: string } & ({ message: string } | { task: string });
+/**
+ * The turn a bot gives an order in: one the owner's `message` started, one on task `task`, or one
+ * that word of a task woke, its result or its stall, whose authority the Workspace looks up.
+ */
+export type OrderingTurn = { id: string } & (
+	| { message: string }
+	| { task: string }
+	| { result: true }
+);
 
 /** An order for a new bot. `operation` names the order, so a replay is the same one. */
 export interface BotOrder {
@@ -655,6 +662,11 @@ export type TurnStanding = { movedAt: number } | "paused" | "over" | "quiet";
 
 /** How deep work may be handed on: Ditto to a specialist, and once more from there. */
 export const MAX_TASK_DEPTH = 2;
+/**
+ * How many tasks Ditto starts on one message of the owner's, in their turn and in the turns their
+ * results wake. Work returned or tried again, and subtasks, don't count.
+ */
+export const MAX_TASKS_PER_MESSAGE = 5;
 /** The most specialists one workspace has. */
 export const MAX_SPECIALISTS = 10;
 /** The longest a bot's name and role, a task's title and its brief may be, in characters. */
