@@ -276,24 +276,25 @@ function effectsOf(view: TaskView): Pick<Task, "confirmed" | "unknown"> {
 export function taskOf(view: TaskView): Task {
 	const tree = [view, ...view.subtasks];
 	const root = shown(view);
-	const asking = tree.find((task) => ["approval", "uncertain"].includes(phaseOf(task)));
+	const asking = isOver(root)
+		? undefined
+		: tree.find((task) => ["approval", "uncertain"].includes(phaseOf(task)));
 	// An approval asked for is answered first, on its own card.
 	const uncertain = unsettledIn(view) ?? uncertainIn(view).at(-1);
 	const note = noteOf(view);
 	const next = nextOf(view);
-	const site = tree.find((task) => task.state === "waiting" && task.waitsFor?.kind === "site");
 	return {
 		...root,
 		...(note ? { note } : {}),
 		...(next ? { next } : {}),
 		...(view.files.length ? { files: view.files } : {}),
-		...(asking && !isOver(root) ? { bot: asking.bot.name, phase: phaseOf(asking) } : {}),
+		...(asking ? { bot: asking.bot.name, phase: phaseOf(asking) } : {}),
 		...(uncertain ? { action: uncertainOf(view, uncertain) } : {}),
 		...effectsOf(view),
-		...(site?.waitsFor?.kind === "site"
+		...(asking?.waitsFor?.kind === "site"
 			? {
-					note: `${site.bot.name} can’t reach ${site.waitsFor.host} until you allow it.`,
-					next: nextOf(site),
+					note: `${asking.bot.name} can’t reach ${asking.waitsFor.host} until you allow it.`,
+					next: nextOf(asking),
 				}
 			: {}),
 		...(view.subtasks.length ? { subtasks: view.subtasks.map(shown) } : {}),
