@@ -40,6 +40,13 @@ export async function replyToNextWorkersAiTurn(reply: ModelReply): Promise<void>
 	if (!response.ok) throw new Error(`Queuing a Workers AI reply failed: ${response.status}`);
 }
 
+/**
+ * Makes fake Workers AI stream `reply` to the next request of the bot named `bot`, whatever other
+ * bots ask meanwhile. Not for the reviewer, whose request carries no bot's instructions.
+ */
+export const replyToNextTurnOf = (bot: string, reply: ModelReply) =>
+	replyToNextWorkersAiTurn({ ...reply, match: `You are ${bot},` });
+
 /** Finishes every held reply to a request billed to `account`. */
 export async function releaseWorkersAiTurn(account: string): Promise<void> {
 	const response = await control("release", { method: "POST", body: JSON.stringify({ account }) });

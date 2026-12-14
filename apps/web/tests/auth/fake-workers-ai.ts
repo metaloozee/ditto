@@ -44,7 +44,7 @@ function unscripted(messages: ChatMessage[], tools: string[]): ModelReply {
 
 /**
  * Serves Workers AI and its controls (`/__workers-ai/`): each request gets the next scripted
- * reply, or the unscripted one.
+ * reply that matches it, or the unscripted one.
  */
 export function fakeWorkersAi() {
 	const requests: WorkersAiRequest[] = [];
@@ -106,7 +106,11 @@ export function fakeWorkersAi() {
 				const [{ status, body: answer }] = faults.splice(fault, 1) as [WorkersAiFault];
 				return json(status, answer ?? { errors: [{ message: "Simulated" }] });
 			}
-			const reply = replies.shift() ?? unscripted(body.messages, tools);
+			const said = saidIn(body.messages);
+			const next = replies.findIndex(
+				({ match }) => match === undefined || said.some(({ text }) => text.includes(match)),
+			);
+			const reply = replies.splice(next, next < 0 ? 0 : 1)[0] ?? unscripted(body.messages, tools);
 			const finish = stream(res, chatEvents(body.model, reply, USAGE));
 			const account = (metadata as { dittoAccount?: unknown } | null)?.dittoAccount;
 			if (reply.hold && typeof account === "string") held.add(account, finish);

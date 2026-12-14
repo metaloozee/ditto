@@ -9,7 +9,9 @@ export type ScriptedCall = { name: string; arguments?: Record<string, unknown>; 
 /**
  * How a fake model answers one streamed request: the text `deltas`, then the tool `calls`,
  * reporting `usage` in tokens. A held reply streams `deltas`, then waits until the test releases
- * it or the caller hangs up; released, it streams `resume` and the calls, and ends.
+ * it or the caller hangs up; released, it streams `resume` and the calls, and ends. With
+ * `match`, it answers only a request whose conversation holds that text, such as one bot's
+ * instructions, so bots running at once each get their own.
  */
 export type ModelReply = {
 	deltas?: string[];
@@ -17,6 +19,7 @@ export type ModelReply = {
 	usage?: { input?: number; output?: number };
 	hold?: boolean;
 	resume?: string[];
+	match?: string;
 };
 
 /** A tool call a request carried back: its ID, the tool, and the arguments, parsed. */
