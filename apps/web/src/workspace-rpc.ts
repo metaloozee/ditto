@@ -376,6 +376,8 @@ export type PublishOutcome =
 export interface Member {
 	id: string;
 	name: string;
+	/** What the owner made the bot for, in their words. */
+	role?: string;
 }
 
 /**
@@ -613,6 +615,13 @@ export interface ReturnedResult {
 /** The turn a bot gives an order in: one the owner's `message` started, or one on task `task`. */
 export type OrderingTurn = { id: string } & ({ message: string } | { task: string });
 
+/** An order for a new bot. `operation` names the order, so a replay is the same one. */
+export interface BotOrder {
+	operation: string;
+	name: string;
+	role?: string;
+}
+
 /** A bot's order to hand work on. `operation` names the order, so a replay is the same one. */
 export interface AssignOrder {
 	operation: string;
@@ -627,8 +636,9 @@ export interface AssignOrder {
 export const MAX_TASK_DEPTH = 2;
 /** The most specialists one workspace has. */
 export const MAX_SPECIALISTS = 10;
-/** The longest a bot's name, a task's title and its brief may be, in characters. */
+/** The longest a bot's name and role, a task's title and its brief may be, in characters. */
 export const BOT_NAME_LENGTH = 40;
+export const BOT_ROLE_LENGTH = 80;
 export const TASK_TITLE_LENGTH = 120;
 export const TASK_BRIEF_LENGTH = 8_000;
 /** The most of each kind a task requires, and the longest each, and its columns' names, may be. */
@@ -669,14 +679,12 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	/** The team as `bot` sees it, or null when it isn't a member. */
 	team(bot: string): Promise<Team | null>;
 	/**
-	 * Creates the specialist `name` for `requester`'s order `operation`, which only Ditto gives, in
-	 * a turn the owner started. The same order again answers the bot it made. Answers why not.
+	 * Creates the specialist `order` names, for the owner themself or for Ditto in a turn the owner
+	 * started. The same order again answers the bot it made. Answers why not, to whoever asked.
 	 */
 	createBot(
-		requester: string,
-		operation: string,
-		name: string,
-		turn: OrderingTurn,
+		by: "owner" | { bot: string; turn: OrderingTurn },
+		order: BotOrder,
 	): Promise<{ created: Member } | { refused: string }>;
 	/**
 	 * Records `order` from `requester`'s `turn` as a task and sends it to its bot later, so the

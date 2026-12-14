@@ -16,6 +16,8 @@ import { assignmentOf, type Delivery, type Draft, isFinal, Tasks } from "./tasks
 import {
 	type ActedOnScreen,
 	BOT_NAME_LENGTH,
+	BOT_ROLE_LENGTH,
+	type BotOrder,
 	MAX_SPECIALISTS,
 	MISSING_LENGTH,
 	READ_LENGTH,
@@ -864,6 +866,8 @@ function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefin
 	return undefined;
 }
 
+const oneLine = (text: string) => text.trim().replace(/\s+/g, " ");
+
 /** Whether two bot names would read as the same one. */
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -1170,31 +1174,42 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async createBot(
-		requester: string,
-		operation: string,
-		sent: string,
-		turn: OrderingTurn,
+		by: "owner" | { bot: string; turn: OrderingTurn },
+		sent: BotOrder,
 	): Promise<{ created: Member } | { refused: string }> {
-		const team = await this.team(requester);
-		if (team?.chiefOfStaff.id !== requester) return { refused: "Only Ditto creates bots." };
-		if (!("message" in turn)) {
-			return { refused: "A bot is only created when the owner's own message asks for it." };
+		const [chiefOfStaff, ...specialists] = await this.members();
+		if (!chiefOfStaff) return { refused: "This workspace hasn't been opened yet." };
+		if (by !== "owner") {
+			if (chiefOfStaff.id !== by.bot) return { refused: "Only Ditto creates bots." };
+			if (!("message" in by.turn)) {
+				return { refused: "A bot is only created when the owner's own message asks for it." };
+			}
 		}
-		const name = sent.trim().replace(/\s+/g, " ");
+		const name = oneLine(sent.name);
+		const role = oneLine(sent.role ?? "");
 		if (!name || name.length > BOT_NAME_LENGTH) {
 			return { refused: `Give the bot a name of up to ${BOT_NAME_LENGTH} characters.` };
 		}
-		const order = `createdBot:${operation}`;
+		if (role.length > BOT_ROLE_LENGTH) {
+			return { refused: `Give the bot a role of up to ${BOT_ROLE_LENGTH} characters.` };
+		}
+		// The owner's page names its own operations, so they are kept apart from Ditto's.
+		const order = `createdBot:${by === "owner" ? "owner:" : ""}${sent.operation}`;
 		const before = await this.ctx.storage.get<Member>(order);
 		if (before) return { created: before };
-		const { specialists, chiefOfStaff } = team;
-		if ([chiefOfStaff, ...specialists].some((member) => sameName(member.name, name))) {
-			return { refused: `There is already a bot named ${name} on the team.` };
+		const taken = [chiefOfStaff, ...specialists].find((member) => sameName(member.name, name));
+		if (taken) {
+			return {
+				refused:
+					by === "owner"
+						? `You already have a bot named ${taken.name}.`
+						: `There is already a bot named ${taken.name} on the team.`,
+			};
 		}
 		if (specialists.length >= MAX_SPECIALISTS) {
 			return { refused: `The team already has ${MAX_SPECIALISTS} specialists, the most it can.` };
 		}
-		const created = { id: `bot-${crypto.randomUUID()}`, name };
+		const created: Member = { id: `bot-${crypto.randomUUID()}`, name, ...(role && { role }) };
 		await this.#admitMember(created, { [order]: created });
 		// A list that couldn't be updated is brought in line before the bot gets its first task.
 		await this.reconcileBotList().catch((error: unknown) => {

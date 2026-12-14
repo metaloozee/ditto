@@ -417,6 +417,152 @@ describe("the signed-in home", () => {
 	});
 });
 
+describe.each([
+	{ on: "a desktop", device: undefined },
+	{ on: "a phone", device: PHONE },
+])("the New bot form on $on", ({ device }) => {
+	const row = (page: Page) => page.getByRole("button", { name: /^New bot/ });
+	const form = (page: Page) => page.getByRole("dialog", { name: "New bot" });
+	const create = (page: Page) => form(page).getByRole("button", { name: "Create bot" });
+
+	/** A new owner's home with the sidebar in view. */
+	async function home() {
+		const signedIn = await owner(device);
+		await open(signedIn.page, "/");
+		if (device) await signedIn.page.getByRole("button", { name: "Toggle Sidebar" }).click();
+		return signedIn;
+	}
+
+	/** The element with the keyboard's focus. */
+	const focused = (locator: Locator) =>
+		expect.poll(() => locator.evaluate((element) => element === document.activeElement));
+
+	/** What a screen reader adds to the field after its name. */
+	const description = (field: Locator) =>
+		field.evaluate((input) =>
+			(input.getAttribute("aria-describedby") ?? "")
+				.split(" ")
+				.map((id) => document.getElementById(id)?.textContent ?? "")
+				.join(" "),
+		);
+
+	it("creates a bot from the keyboard and opens its conversation", async () => {
+		const { page } = await home();
+
+		await row(page).press("Enter");
+		const name = form(page).getByRole("textbox", { name: "Name" });
+		const role = form(page).getByRole("textbox", { name: "Role" });
+		await focused(name).toBe(true);
+		await expect(description(role)).resolves.toBe("Helps Ditto pick who does what.");
+		await name.press("Enter");
+		await expect.poll(() => description(name)).toBe("Enter a name.");
+		await expect(name.getAttribute("aria-invalid")).resolves.toBe("true");
+		await focused(name).toBe(true);
+
+		await name.fill("Bubble");
+		await role.fill("Reads vendor sites");
+		await role.press("Enter");
+
+		await page.getByRole("region", { name: "Conversation with Bubble" }).waitFor();
+		await form(page).waitFor({ state: "detached" });
+		if (device) {
+			const trigger = page.getByRole("button", { name: "Toggle Sidebar" });
+			await focused(trigger).toBe(true);
+			await trigger.click();
+		}
+		const bubble = page.getByRole("button", { name: "Bubble Reads vendor sites" });
+		await bubble.waitFor();
+		if (!device) await focused(bubble).toBe(true);
+	});
+
+	it("keeps what was typed when the name is taken, and returns focus to the row on Escape", async () => {
+		const { page, context, workspaceId } = await home();
+		await addSpecialist(context, workspaceId, "Bubble");
+
+		await row(page).press("Enter");
+		const name = form(page).getByRole("textbox", { name: "Name" });
+		const role = form(page).getByRole("textbox", { name: "Role" });
+		await name.fill("bubble");
+		await role.fill("Reads vendor sites");
+		await create(page).click();
+
+		await expect.poll(() => description(name)).toBe("You already have a bot named Bubble.");
+		// Said aloud too: focus doesn't move when the order was sent from the name itself.
+		await form(page).getByRole("alert").getByText("You already have a bot named Bubble.").waitFor();
+		await focused(name).toBe(true);
+		await expect(name.inputValue()).resolves.toBe("bubble");
+		await expect(role.inputValue()).resolves.toBe("Reads vendor sites");
+		await name.fill("bubbles");
+		await expect.poll(() => description(name)).toBe("");
+
+		await page.keyboard.press("Escape");
+		await form(page).waitFor({ state: "detached" });
+		await focused(row(page)).toBe(true);
+	});
+
+	it("stays open when the answer is lost, and trying again makes one bot", async () => {
+		const { page, context, workspaceId } = await home();
+		// The order arrives, but its answer never reaches the page.
+		await page.route(
+			"**/api/workspaces/*/bots",
+			async (route) => {
+				await route.fetch();
+				await route.abort();
+			},
+			{ times: 1 },
+		);
+
+		await row(page).click();
+		const name = form(page).getByRole("textbox", { name: "Name" });
+		await name.fill("Bubble");
+		await create(page).click();
+		await form(page).getByRole("alert").getByText("Try again").waitFor();
+		await expect(name.inputValue()).resolves.toBe("Bubble");
+		await create(page).click();
+
+		await page.getByRole("region", { name: "Conversation with Bubble" }).waitFor();
+		const listed = await context.request.get(`/api/workspaces/${workspaceId}/bots`);
+		expect(((await listed.json()) as { bots: unknown[] }).bots).toHaveLength(2);
+	});
+
+	it("closes the row and says why once the team is full", async () => {
+		const { page, context, workspaceId } = await owner(device);
+		for (let count = 1; count <= 10; count++) {
+			await addSpecialist(context, workspaceId, `Bot ${count}`);
+		}
+		await open(page, "/");
+		if (device) await page.getByRole("button", { name: "Toggle Sidebar" }).click();
+
+		const full = page.getByRole("button", { name: "New bot Your team is full at 10" });
+		await full.waitFor();
+		await expect(full.isDisabled()).resolves.toBe(true);
+		await full.press("Enter");
+		await expect(form(page).count()).resolves.toBe(0);
+	});
+
+	it("keeps its fields and buttons inside the screen", async () => {
+		const { page } = await home();
+		await row(page).click();
+		await create(page).waitFor();
+
+		const size = await form(page)
+			.getByRole("textbox", { name: "Name" })
+			.evaluate((input) => getComputedStyle(input).fontSize);
+		expect(size).toBe(device ? "16px" : "14px");
+		await expect(form(page).getByRole("button", { name: "Cancel" }).count()).resolves.toBe(
+			device ? 0 : 1,
+		);
+		const { width, height } = page.viewportSize() ?? { width: 0, height: 0 };
+		const inside = async () => {
+			const box = await create(page).boundingBox();
+			return Boolean(
+				box && box.x >= 16 && box.x + box.width <= width - 16 && box.y + box.height <= height - 16,
+			);
+		};
+		await expect.poll(inside).toBe(true);
+	});
+});
+
 // Delegated tasks on sample data at /design/tasks (#106).
 describe.each([
 	{ on: "a desktop", device: undefined },
