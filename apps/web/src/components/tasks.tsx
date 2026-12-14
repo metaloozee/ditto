@@ -829,8 +829,8 @@ function CancelTask({
 				</h2>
 				<p className="text-pretty text-muted-foreground">
 					{unfinished.length > 0
-						? `${task.bot} stops, and so does ${unfinished.map(({ title, bot }) => `${bot}’s “${title}”`).join(" and ")}.`
-						: `${task.bot} stops working on it.`}{" "}
+						? `${task.lead ?? task.bot} stops, and so does ${unfinished.map(({ title, bot }) => `${bot}’s “${title}”`).join(" and ")}.`
+						: `${task.lead ?? task.bot} stops working on it.`}{" "}
 					{task.files && "Published files stay. "}Anything already sent isn’t undone.
 				</p>
 			</div>

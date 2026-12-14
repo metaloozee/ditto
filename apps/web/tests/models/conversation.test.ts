@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { History, Pending, Turn } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
+import type { TaskView } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { computer, stop } from "./computer.ts";
 import {
@@ -410,10 +411,12 @@ describe("a delegated task in the conversation (#99)", () => {
 		const order = (await messages(page).textContent()) ?? "";
 		expect(order.indexOf("Took on")).toBeLessThan(order.indexOf("Can I ask something else?"));
 
-		// Nothing here cancels a task yet, so nothing offers to.
+		// Cancelling asks first, and Keep going leaves the task as it was.
 		await pill.click();
+		await page.getByRole("button", { name: "Cancel task" }).click();
+		await page.getByRole("button", { name: "Keep going" }).click();
 		await page.getByRole("region", { name: "Task: Compare vendors" }).waitFor();
-		await expect(page.getByRole("button", { name: "Cancel task" }).count()).resolves.toBe(0);
+		await expect(pill.count()).resolves.toBe(1);
 		await page.keyboard.press("Escape");
 
 		// All of it is kept, and the new bot's own conversation opens on Ditto's brief.
@@ -509,6 +512,70 @@ describe("a delegated task in the conversation (#99)", () => {
 		await messages(page).getByText("Is trying once more on").waitFor();
 		await expect.poll(() => notice.getByRole("button", { name: "Answer" }).count()).toBe(0);
 		await stop(context, workspaceId);
+	}, 60_000);
+
+	it("cancels a task from its pill, and says what happened and what couldn't be confirmed", async () => {
+		const { page, context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, []);
+		for (const pattern of ["git push*", "curl*"]) {
+			const added = await context.request.post(`/api/workspaces/${workspaceId}/rules`, {
+				data: { effect: "allow", kind: "shell", pattern },
+			});
+			expect(added.status()).toBe(201);
+		}
+		const runs = (command: string) => ({ name: "shell", arguments: { command } });
+		const assignment = { bot: "Writer", title: "Publish the site", brief: "Push it." };
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: assignment }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Writer has it."] });
+		await replyToNextTurnOf("Writer", { calls: [runs("git push origin main")] });
+		await replyToNextTurnOf("Writer", {
+			deltas: ["Pushed."],
+			hold: true,
+			calls: [runs("curl -X POST https://forms.example/publish")],
+		});
+		await open(page, "/");
+		await post(context, workspaceId, botId, "Publish the site");
+		const pushed = async () => {
+			const response = await context.request.get(`/api/workspaces/${workspaceId}/tasks`);
+			const { tasks } = (await response.json()) as { tasks: TaskView[] };
+			return tasks[0]?.actions.map(({ exit }) => exit);
+		};
+		await expect.poll(pushed, { timeout: 15_000 }).toEqual([0]);
+		// The next one runs until it is stopped.
+		await computer(context, workspaceId, [], undefined, undefined, true);
+		await replyToNextTurnOf("Writer", { deltas: [" Still going."], hold: true });
+		await releaseWorkersAiTurn(accountId);
+		try {
+			await expect.poll(async () => (await pushed())?.length, { timeout: 15_000 }).toBe(2);
+
+			await page.getByRole("button", { name: "Writer is working" }).click();
+			await page.getByRole("button", { name: "Cancel task" }).click();
+			const asked = page.getByRole("region", { name: "Cancel Publish the site" });
+			await asked.getByText("Anything already sent isn’t undone.").waitFor();
+			await asked.getByRole("button", { name: "Cancel task" }).click();
+
+			const happened =
+				/Already happened.*git push origin main.*Couldn’t confirm.*curl -X POST.*stopped before it finished/;
+			const details = page.getByRole("region", { name: "Task: Publish the site" });
+			await details.getByText("Cancelled").waitFor();
+			await expect.poll(() => details.textContent()).toMatch(happened);
+			await expect(details.getByRole("button", { name: "Cancel task" }).count()).resolves.toBe(0);
+			await page.keyboard.press("Escape");
+			const notice = messages(page)
+				.getByRole("article", { name: "Update from Writer" })
+				.filter({ hasText: "Stopped, because you cancelled Publish the site." });
+			await expect.poll(() => notice.textContent()).toMatch(happened);
+			// Nothing is open any more, and the thread keeps what happened.
+			await page.reload();
+			await expect.poll(() => notice.textContent()).toMatch(happened);
+			await expect(page.getByRole("button", { name: /^Writer (is|needs)/ }).count()).resolves.toBe(
+				0,
+			);
+		} finally {
+			await stop(context, workspaceId);
+		}
 	}, 60_000);
 
 	it("shows a result being checked, returned for what it lacks, and verified with its file", async () => {

@@ -13,7 +13,7 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { WorkspaceView } from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
 
-const STATES = ["waiting", "allowed", "always", "denied", "expired"] as const;
+const STATES = ["waiting", "allowed", "always", "denied", "expired", "withdrawn"] as const;
 type State = (typeof STATES)[number];
 
 const TASK = "Clear out the old build and run the tests";
@@ -29,6 +29,7 @@ const STARTING: Record<State, ApprovalState> = {
 	always: { ...SHELL, status: "used", always: true },
 	denied: { ...SHELL, status: "declined" },
 	expired: { ...SHELL, status: "expired" },
+	withdrawn: { ...SHELL, status: "withdrawn" },
 };
 
 const workspace: Workspace = {

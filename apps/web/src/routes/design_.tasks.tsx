@@ -370,7 +370,7 @@ function Preview({ state }: { state: State }) {
 						}));
 						if (id === INTRO_TASK.id) {
 							setApproval((was) =>
-								was.status === "pending" ? { ...was, status: "expired" } : was,
+								was.status === "pending" ? { ...was, status: "withdrawn" } : was,
 							);
 						}
 						return undefined;

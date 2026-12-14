@@ -323,6 +323,88 @@ describe("a workspace's private files", () => {
 		}
 	}, 300_000);
 
+	it("keeps a cancelled task's file once the computer stops, and stops its child's command", async () => {
+		const { context, workspaceId, botId, page, accountId } = await botOwner();
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Writer");
+		await addSpecialist(context, workspaceId, "Checker");
+		const runs = async (bot: string, command: string) => {
+			await replyToNextTurnOf(bot, { calls: [{ name: "shell", arguments: { command } }] });
+			await replyToNextWorkersAiTurn({
+				deltas: ['{"verdict": "allow", "reason": "It works in its own folder."}'],
+				match: "You review one action",
+			});
+		};
+		const assigns = async (bot: string, to: string, title: string) => {
+			const order = { bot: to, title, brief: `Please: ${title}` };
+			await replyToNextTurnOf(bot, { calls: [{ name: "assign_task", arguments: order }] });
+		};
+		const tasks = async () => {
+			const response = await context.request.get(at(workspaceId, "/tasks"));
+			return ((await response.json()) as { tasks: TaskView[] }).tasks;
+		};
+		try {
+			await start(context, workspaceId);
+			await assigns("Ditto", "Writer", "Report the totals");
+			await replyToNextTurnOf("Ditto", { deltas: ["Writer is on it."] });
+			await runs("Writer", `printf 'region,total\\nnorth,6620\\n' > report.csv`);
+			await replyToNextTurnOf("Writer", {
+				calls: [{ name: "publish_file", arguments: { path: "report.csv" } }],
+			});
+			await assigns("Writer", "Checker", "Check the totals");
+			await replyToNextTurnOf("Writer", { deltas: ["Checker has it."] });
+			const late = "sleep 25 && touch late.txt";
+			await runs("Checker", late);
+			await page.reload();
+			await post(context, workspaceId, botId, "Report the totals");
+
+			const started = async () => {
+				const response = await context.request.get(
+					at(workspaceId, "/__test/computer/stored?prefix=dispatch:"),
+				);
+				const sent = Object.values(
+					(await response.json()) as Record<string, { action: { command: string }; job?: string }>,
+				);
+				return sent.some(({ action, job }) => action.command === late && job);
+			};
+			await expect.poll(started, { timeout: 60_000 }).toBe(true);
+			await expect
+				.poll(async () => (await tasks())[0], { timeout: 15_000 })
+				.toMatchObject({ waitsFor: { kind: "subtasks" }, files: [{ name: "report.csv" }] });
+			const [open] = await tasks();
+
+			await page.getByRole("button", { name: /^Writer is/ }).click();
+			await page.getByRole("button", { name: "Cancel task" }).click();
+			const asked = page.getByRole("region", { name: "Cancel Report the totals" });
+			await asked.getByText("Published files stay.").waitFor();
+			await asked.getByRole("button", { name: "Cancel task" }).click();
+
+			await expect
+				.poll(async () => (await tasks())[0], { timeout: 15_000 })
+				.toMatchObject({
+					state: "cancelled",
+					subtasks: [{ state: "cancelled" }],
+					actions: [{ command: late, outcome: "stopped" }],
+				});
+			const notice = messages(page)
+				.getByRole("article", { name: "Update from Writer" })
+				.filter({ hasText: "Stopped, because you cancelled" });
+			const chip = notice.getByRole("link", { name: /^report\.csv/ });
+			const link = open?.files[0]?.link ?? "";
+			expect(await chip.getAttribute("href")).toBe(link);
+
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
+			const opened = await context.request.get(link);
+			expect(opened.status()).toBe(200);
+			expect(await opened.text()).toBe("region,total\nnorth,6620\n");
+			const asking = (await workersAiConversations(accountId)).length;
+			await sleep(6_000);
+			expect((await workersAiConversations(accountId)).length).toBe(asking);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 300_000);
+
 	it("rejects an invalid publication path without starting the computer", async () => {
 		const { context, workspaceId, botId, accountId } = await botOwner();
 		await useIncluded(context);

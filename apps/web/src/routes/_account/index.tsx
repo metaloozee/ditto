@@ -98,6 +98,7 @@ import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-reques
 import {
 	answerUncertain,
 	isOver,
+	cancelTask,
 	taskOf,
 	type UncertainAnswer,
 	unsettledIn,
@@ -741,6 +742,8 @@ function Home() {
 	// requests are answered here as well as in the specialist's own conversation.
 	const [tasks, setTasks] = useState<TaskView[]>([]);
 	const [tasksOpen, setTasksOpen] = useState<boolean | string>(false);
+	// The pill keeps a task cancelled from it, with what that left behind, until it is opened again.
+	const [cancelled, setCancelled] = useState<readonly string[]>([]);
 	const keepTasks = useCallback(
 		(changed: TaskView[]) => {
 			setTasks((all) => [
@@ -852,6 +855,12 @@ function Home() {
 		const view = tasks.find((task) => task.id === id);
 		const action = view && unsettledIn(view);
 		return action ? answerUncertain(workspaceId, action, answer) : "This was already settled";
+	};
+
+	const cancel = async (id: string) => {
+		// Kept first: the socket can bring the cancelled task before the answer does.
+		setCancelled((all) => [...all, id]);
+		return cancelTask(workspaceId, id);
 	};
 
 	// While a turn waits on its connection, its card follows that connection's state.
@@ -1001,7 +1010,10 @@ function Home() {
 							.at(-1)?.key,
 					}))
 			: [];
-	const openTasks = botId === ditto.id ? tasks.map(taskOf).filter((task) => !isOver(task)) : [];
+	const openTasks =
+		botId === ditto.id
+			? tasks.map(taskOf).filter((task) => !isOver(task) || cancelled.includes(task.id))
+			: [];
 
 	let messages: ReactNode;
 	if (session) {
@@ -1169,7 +1181,11 @@ function Home() {
 					<TaskPill
 						tasks={openTasks}
 						open={tasksOpen}
-						onOpenChange={setTasksOpen}
+						onOpenChange={(open) => {
+							if (open) setCancelled([]);
+							setTasksOpen(open);
+						}}
+						onCancel={cancel}
 						onAnswer={settleAction}
 					/>
 				) : undefined

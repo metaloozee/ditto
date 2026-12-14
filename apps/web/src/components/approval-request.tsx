@@ -28,6 +28,13 @@ function settled({ status, always }: ApprovalState) {
 			tone: "declined",
 		};
 	}
+	if (status === "withdrawn") {
+		return {
+			title: "Withdrawn",
+			detail: "You cancelled the task, so it didn’t run",
+			tone: "declined",
+		};
+	}
 	return always
 		? {
 				title: "Always allowed",

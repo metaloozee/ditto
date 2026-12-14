@@ -42,6 +42,8 @@ export interface Task {
 	id: string;
 	title: string;
 	bot: string;
+	/** Whose task it is, while `bot` names one under it that needs the owner. */
+	lead?: string;
 	/** Who checks its result, when that isn't Ditto. */
 	checker?: string;
 	phase: Phase;
@@ -154,7 +156,7 @@ const actionSchema: z.ZodMiniType<TaskAction> = z.object({
 	id: z.string(),
 	task: z.string(),
 	command: z.string(),
-	outcome: z.enum(["confirmed", "unknown"]),
+	outcome: z.enum(["confirmed", "stopped", "unknown"]),
 	sentAt: z.string(),
 	started: z.boolean(),
 	exit: z.optional(z.nullable(z.number())),
@@ -246,15 +248,23 @@ export const unsettledIn = (view: TaskView): TaskAction | undefined => {
 	return uncertainIn(view).find(({ id }) => waits.includes(id));
 };
 
-/** What the task did outside Ditto, and what it may have done. */
+/** What the task did outside Ditto, and what it may have done, one cut short by cancelling included. */
 function effectsOf(view: TaskView): Pick<Task, "confirmed" | "unknown"> {
 	const said = ({ command, sentAt, exit }: TaskAction, verb: string) =>
 		`${command}, ${verb} at ${timeOf(sentAt)}${exit ? ` (exit code ${exit})` : ""}`;
 	const confirmed = view.actions.filter(({ outcome }) => outcome === "confirmed");
-	const unknown = uncertainIn(view);
+	const unknown = view.actions.filter(({ outcome }) => outcome !== "confirmed");
 	return {
 		...(confirmed.length ? { confirmed: confirmed.map((each) => said(each, "run")) } : {}),
-		...(unknown.length ? { unknown: unknown.map((each) => said(each, "sent")) } : {}),
+		...(unknown.length
+			? {
+					unknown: unknown.map((each) =>
+						each.outcome === "stopped"
+							? `${said(each, "started")} and stopped before it finished`
+							: said(each, "sent"),
+					),
+				}
+			: {}),
 	};
 }
 
@@ -271,8 +281,11 @@ export function taskOf(view: TaskView): Task {
 		...root,
 		...(note ? { note } : {}),
 		...(view.files.length ? { files: view.files } : {}),
-		...(asking && !isOver(root) ? { bot: asking.bot.name, phase: phaseOf(asking) } : {}),
-		...(uncertain ? { action: uncertainOf(view, uncertain) } : {}),
+		...(asking && !isOver(root)
+			? { bot: asking.bot.name, lead: root.bot, phase: phaseOf(asking) }
+			: {}),
+		// Cancelled, nothing is asked any more: it is listed with the effects instead.
+		...(uncertain && root.phase !== "cancelled" ? { action: uncertainOf(view, uncertain) } : {}),
 		...effectsOf(view),
 		...(site?.waitsFor?.kind === "site"
 			? {
@@ -311,8 +324,10 @@ export function updatesOf(
 				note: noteOf({ ...view, waitsFor: undefined, ...then, missing }),
 				...(files ? { files } : {}),
 			};
-			const over = task.phase === "failed" || task.phase === "cancelled";
-			return { id, at, task: over ? { ...task, ...ended } : task };
+			if (task.phase === "failed") return { id, at, task: { ...task, ...ended } };
+			if (task.phase !== "cancelled") return { id, at, task };
+			const kept = view.files.length ? { files: view.files } : {};
+			return { id, at, task: { ...task, ...effectsOf(view), ...kept } };
 		}),
 		...uncertainIn(view).flatMap((action) => {
 			const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
@@ -352,18 +367,29 @@ export function updatesOf(
 	].sort((a, b) => a.at.localeCompare(b.at));
 }
 
-/** Settles `action`, which nobody could confirm: undefined once it is, or why it wasn't. */
-export async function answerUncertain(
+/** Has the Workspace change a task: undefined once it did, or why it didn't. */
+async function change(
 	workspaceId: string,
-	{ task, id }: Pick<TaskAction, "task" | "id">,
-	answer: UncertainAnswer,
+	path: string,
+	body?: Record<string, string>,
 ): Promise<string | undefined> {
-	const response = await fetch(`/api/workspaces/${workspaceId}/tasks/${task}/actions/${id}`, {
+	const response = await fetch(`/api/workspaces/${workspaceId}/tasks/${path}`, {
 		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ answer }),
+		...(body
+			? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
+			: {}),
 	}).catch(() => null);
 	if (response?.ok) return undefined;
 	const refused = refusalSchema.safeParse(await response?.json().catch(() => null));
 	return refused.data?.error ?? "Ditto couldn’t be reached";
 }
+
+/** Cancels task `id` and everything unfinished under it. */
+export const cancelTask = (workspaceId: string, id: string) => change(workspaceId, `${id}/cancel`);
+
+/** Settles `action`, which nobody could confirm: undefined once it is, or why it wasn't. */
+export const answerUncertain = (
+	workspaceId: string,
+	{ task, id }: Pick<TaskAction, "task" | "id">,
+	answer: UncertainAnswer,
+) => change(workspaceId, `${task}/actions/${id}`, { answer });
