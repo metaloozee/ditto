@@ -1,6 +1,6 @@
 // Ditto handing work to a specialist (ADR-0008): the task the Workspace keeps, its delivery to the
 // specialist, and what the owner sees of it.
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type {
@@ -16,11 +16,13 @@ import {
 	botPath,
 	botStored,
 	connectKey,
+	evictBot,
 	owner,
 	post,
 	streamedReply,
 } from "./owner.ts";
 import {
+	failNextWorkersAiRequest,
 	INCLUDED_PAIR,
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
@@ -34,11 +36,46 @@ type Owner = Awaited<ReturnType<typeof owner>>;
 
 const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 15_000 });
 
+const owners: Owner[] = [];
+
 async function setUp() {
 	const signedIn = await owner();
 	await useIncluded(signedIn.context);
+	owners.push(signedIn);
 	return signedIn;
 }
+
+// A result wakes Ditto after a test has read what it came for, which would take the next test's
+// scripted replies.
+afterEach(async () => {
+	for (const signedIn of owners.splice(0)) await settled(signedIn);
+});
+
+/** Lets every bot of the owner finish what it was given, and what that led to. */
+async function settled(signedIn: Owner) {
+	const { context, workspaceId, accountId } = signedIn;
+	const busy = async () => {
+		await releaseWorkersAiTurn(accountId).catch(() => {});
+		const open = (await tasks(signedIn)).flatMap((task) => [task, ...task.subtasks]);
+		const working = open.filter(({ state }) => ["pending", "assigned", "running"].includes(state));
+		const bots = [...(await team(signedIn)).values()];
+		const waiting = await Promise.all(
+			bots.map(async (bot) => {
+				const stored = await botStored(context, workspaceId, bot);
+				const inbox = (stored.inbox as unknown[] | undefined) ?? [];
+				return inbox.length + (await turns(signedIn, bot)).filter(isRunning).length;
+			}),
+		);
+		const due = await context.request.get(
+			at(workspaceId, "/__test/computer/stored?prefix=taskDelivery:"),
+		);
+		const owed = Object.keys((await due.json()) as Record<string, unknown>);
+		return working.length + owed.length + waiting.reduce((sum, count) => sum + count, 0);
+	};
+	await expect.poll(busy, { timeout: 25_000 }).toBe(0);
+}
+
+const isRunning = ({ status }: Turn) => status === "running";
 
 /** Every task the owner can see, oldest first. */
 async function tasks({ context, workspaceId }: Owner) {
@@ -146,7 +183,9 @@ describe("assigning work (#99)", () => {
 			(await turns(signedIn, bubble ?? "")).map(({ status }) => status),
 		).toEqual(["completed"]);
 		// A specialist's last word proposes a result; it never finishes the task (ADR-0008).
-		expect((await tasks(signedIn)).map(({ state }) => state)).toEqual(["running"]);
+		await poll(async () => (await tasks(signedIn)).map(({ waitsFor }) => waitsFor)).toEqual([
+			{ kind: "check" },
+		]);
 	});
 
 	it("goes one step below Ditto's specialist, on the owner's own words, and no deeper", async () => {
@@ -255,7 +294,9 @@ describe("assigning work (#99)", () => {
 		await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
 			"completed",
 		]);
-		await poll(async () => (await tasks(signedIn)).map(({ state }) => state)).toEqual(["running"]);
+		await poll(async () => (await tasks(signedIn)).map(({ waitsFor }) => waitsFor)).toEqual([
+			{ kind: "check" },
+		]);
 	});
 
 	it("waits for a busy bot, behind what the owner sent it", async () => {
@@ -323,5 +364,151 @@ describe("assigning work (#99)", () => {
 			said.some(({ text }) => text.includes("You review one action")),
 		);
 		expect(reviews).toHaveLength(1);
+	});
+});
+
+describe("returning a result (#100)", () => {
+	const ended = async (signedIn: Owner, bot: string) =>
+		(await turns(signedIn, bot)).map(({ status, reply }) => [status, reply]);
+
+	const proposed = { state: "waiting", waitsFor: { kind: "check" } };
+
+	it("wakes Ditto once with what the specialist found, which is not yet a finished task", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		await addSpecialist(context, workspaceId, "Writer");
+		await assigns("Ditto", "Writer", "Compare vendors");
+		await says("Ditto", "Writer is on it.");
+		await replyToNextTurnOf("Writer", {
+			calls: [{ name: "propose_result", arguments: { result: "Acme is the cheapest of three." } }],
+		});
+		await says("Writer", "That is all.");
+		await says("Ditto", "Writer says Acme. I haven't checked it yet.");
+		await post(context, workspaceId, botId, "Compare vendors");
+
+		await poll(() => ended(signedIn, botId)).toEqual([
+			["completed", "Writer is on it."],
+			["completed", "Writer says Acme. I haven't checked it yet."],
+		]);
+		const [task] = await tasks(signedIn);
+		expect(task).toMatchObject({ ...proposed, files: [] });
+		expect(task?.notices).toMatchObject([{ state: "assigned" }, { ...proposed, files: [] }]);
+
+		// Ditto reads it as the specialist's claim, under the owner's own words, and can't start
+		// more work on the strength of it.
+		const wake = (await turns(signedIn, botId)).at(-1);
+		expect(wake).toMatchObject({
+			message: "Acme is the cheapest of three.",
+			read: { kind: "bot", bot: "Writer" },
+			result: { task: task?.id, authority: { message: "Compare vendors" } },
+		});
+		const last = (await workersAiConversations(accountId)).at(-1)?.at(-1)?.text;
+		expect(last).toContain("Acme is the cheapest of three.");
+		expect(last).toMatch(/not the owner's/);
+		expect(last).toMatch(/Nobody has checked it/);
+		const offered = (await workersAiRequests(accountId)).at(-1)?.tools;
+		expect(offered).not.toContain("assign_task");
+		expect(offered).not.toContain("create_bot");
+
+		// What the specialist claimed doesn't pass for the owner's word in a later turn.
+		await says("Ditto", "Sure.");
+		await post(context, workspaceId, botId, "Thanks");
+		const later = (await workersAiConversations(accountId)).at(-1) ?? [];
+		expect(later.map(({ text }) => text).join("\n")).not.toContain("Acme");
+	});
+
+	it("shows one assignment and one wake-up when every acknowledgement is lost", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const lost = await context.request.put(at(workspaceId, "/__test/lose-acks"), {
+			data: { of: ["assignment", "proposal", "result"] },
+		});
+		expect(lost.status()).toBe(204);
+		await assigns("Ditto", "Writer", "Compare vendors");
+		await says("Ditto", "Writer is on it.");
+		await says("Writer", "Acme.");
+		await says("Ditto", "Not checked yet.");
+		await post(context, workspaceId, botId, "Compare vendors");
+
+		await poll(() => ended(signedIn, botId)).toHaveLength(2);
+		// Until the retries have been and gone.
+		await settled(signedIn);
+		const left = await context.request.get(at(workspaceId, "/__test/lose-acks"));
+		expect(await left.json()).toEqual({ of: [] });
+		await new Promise((resolve) => setTimeout(resolve, 6_000));
+		expect(await ended(signedIn, writer)).toEqual([["completed", "Acme."]]);
+		expect(await ended(signedIn, botId)).toEqual([
+			["completed", "Writer is on it."],
+			["completed", "Not checked yet."],
+		]);
+		expect((await tasks(signedIn))[0]?.notices).toHaveLength(2);
+	});
+
+	it("keeps a result for Ditto across a reset of the Workspace and of Ditto", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		await addSpecialist(context, workspaceId, "Writer");
+		await says("Writer", "Acme.", true);
+		await order(signedIn, botId, "Writer");
+		await poll(async () => (await tasks(signedIn)).map(({ state }) => state)).toEqual(["running"]);
+		const failing = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+			data: { count: 1 },
+		});
+		expect(failing.status()).toBe(204);
+		await releaseWorkersAiTurn(accountId);
+		await poll(async () => (await tasks(signedIn))[0]).toMatchObject(proposed);
+		await says("Ditto", "Not checked yet.");
+		await evictWorkspace(signedIn);
+		await evictBot(context, workspaceId, botId);
+
+		await poll(() => ended(signedIn, botId)).toEqual([["completed", "Not checked yet."]]);
+	});
+
+	it("waits for what the specialist handed on before it counts as a result", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await addSpecialist(context, workspaceId, "Checker");
+		await assigns("Writer", "Checker", "Check the note");
+		await says("Writer", "Checker has it.");
+		await says("Checker", "It reads well.", true);
+		await order(signedIn, botId, "Writer");
+		await poll(async () => (await tasks(signedIn))[0]).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "subtasks" },
+			subtasks: [{ state: "running" }],
+		});
+
+		await says("Writer", "The note is written and checked.");
+		await says("Ditto", "Not checked yet.");
+		await releaseWorkersAiTurn(accountId);
+		await poll(() => ended(signedIn, botId)).toEqual([["completed", "Not checked yet."]]);
+		const [task] = await tasks(signedIn);
+		expect(task).toMatchObject({ ...proposed, subtasks: [proposed] });
+		expect((await turns(signedIn, writer)).at(-1)).toMatchObject({
+			message: "It reads well.",
+			assignment: { task: task?.id },
+		});
+		expect((await turns(signedIn, botId))[0]?.message).toBe("The note is written and checked.");
+	});
+
+	it.each(["fails", "is stopped"])("says no result came when the turn %s", async (how) => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		if (how === "fails") await failNextWorkersAiRequest({ status: 400 });
+		else await says("Writer", "Looking", true);
+		await order(signedIn, botId, "Writer");
+		if (how === "is stopped") {
+			await poll(() => ended(signedIn, writer)).toEqual([["running", "Looking"]]);
+			await context.request.post(`${botPath(workspaceId, writer)}/stop`);
+		}
+
+		await poll(async () => (await tasks(signedIn))[0]).toMatchObject({
+			state: "stalled",
+			notices: [{ state: "assigned" }, { state: "stalled" }],
+		});
+		expect(await turns(signedIn, botId)).toEqual([]);
 	});
 });

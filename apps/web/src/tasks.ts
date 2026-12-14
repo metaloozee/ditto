@@ -1,6 +1,7 @@
 // The work bots hand each other (ADR-0008), as the Workspace object keeps it: each task, what
 // its bot still has to be told, and what the owner was shown of it. Every change of state goes
-// through `move`.
+// through `move`, and every result comes in through `proposeResult`.
+import type { TurnPublication } from "./bot-rpc.ts";
 import {
 	type ActionApproval,
 	type Assignment,
@@ -9,9 +10,12 @@ import {
 	MAX_TASK_DEPTH,
 	type Member,
 	type OrderingTurn,
+	type ProposedResult,
+	type ReturnedResult,
 	TASK_BRIEF_LENGTH,
 	TASK_TITLE_LENGTH,
 	type TaskAuthority,
+	type TaskFile,
 	type TaskState,
 	type TaskUpdate,
 	type TaskView,
@@ -25,16 +29,22 @@ export const isFinal = ({ state }: Pick<DelegatedTask, "state">) => FINAL.includ
  * Whether `task` just reached something the owner is told of in the conversation. An approval it
  * waits for is told by its own card.
  */
-const reported = (task: DelegatedTask) => isFinal(task) || task.state === "stalled";
+const reported = (task: DelegatedTask) =>
+	isFinal(task) || task.state === "stalled" || isProposed(task);
+
+/** Whether `task` has a result that still waits to be checked. */
+const isProposed = ({ state, waitsFor }: DelegatedTask) =>
+	state === "waiting" && waitsFor?.kind === "check";
 
 /**
- * Something a bot still has to be told: a task to take on, or how the tree of `task` stands now,
- * for the bot whose conversation shows it. `token` changes when the same thing is due again.
+ * Something a bot still has to be told: a task to take on, the result of one it handed on, or how
+ * the tree of `task` stands now, for the bot whose conversation shows it. `token` changes when the
+ * same thing is due again.
  */
 export interface Delivery {
 	id: string;
 	task: string;
-	kind: "assignment" | "news";
+	kind: "assignment" | "result" | "news";
 	token: string;
 }
 
@@ -56,6 +66,9 @@ interface Kept extends DelegatedTask {
 	notices: TaskUpdate[];
 }
 
+/** `task` as kept before tasks had files, too. */
+const whole = (task: Kept): Kept => ({ ...task, files: task.files ?? [] });
+
 export class Tasks {
 	readonly #storage: DurableObjectStorage;
 
@@ -66,7 +79,7 @@ export class Tasks {
 	/** Every task, in the order they were assigned. */
 	#all(): Kept[] {
 		return [...this.#storage.kv.list<Kept>({ prefix: "task:" })]
-			.map(([, task]) => task)
+			.map(([, task]) => whole(task))
 			.sort((a, b) => a.seq - b.seq);
 	}
 
@@ -75,7 +88,8 @@ export class Tasks {
 	}
 
 	#kept(id: string): Kept | undefined {
-		return this.#storage.kv.get<Kept>(`task:${id}`);
+		const task = this.#storage.kv.get<Kept>(`task:${id}`);
+		return task && whole(task);
 	}
 
 	/** The task `bot` works on in turn `turn`, if another bot started that turn. */
@@ -177,6 +191,7 @@ export class Tasks {
 			...(parent ? { parent: parent.id } : {}),
 			depth: (parent?.depth ?? 0) + 1,
 			authority,
+			files: [],
 			createdAt: now,
 			updatedAt: now,
 			order: `${requester.id}:${order.operation}`,
@@ -226,6 +241,121 @@ export class Tasks {
 		return moved;
 	}
 
+	/** Keeps `file`, which its bot published for task `id`, in place of an earlier one from its path. */
+	published(id: string, file: TaskFile): void {
+		const task = this.#kept(id);
+		if (!task) return;
+		const files = [...task.files.filter(({ path }) => path !== file.path), file];
+		this.#storage.transactionSync(() => this.#keep({ ...task, files }));
+	}
+
+	/** `bot` began turn `turn` on its task. Told late, once the turn is over, it changes nothing. */
+	started(bot: string, turn: string): void {
+		const task = this.#ofTurn(bot, turn);
+		if (!task || this.#hasEnded(turn)) return;
+		const handedOn = task.state === "waiting" && task.waitsFor?.kind === "subtasks";
+		if (task.state === "pending" || task.state === "assigned" || handedOn) {
+			this.move(task.id, "running");
+		}
+	}
+
+	/**
+	 * Keeps `result` as what `bot` proposes for the task of its turn, with the task's files, and its
+	 * delivery to the requester, in one write. The one way a result enters. An operation counts
+	 * once, however often it is told.
+	 */
+	proposeResult(bot: string, { operation, turn, text }: ProposedResult): void {
+		const task = this.#ofTurn(bot, turn);
+		const seen = `taskResult:${operation}`;
+		if (!task || this.#storage.kv.get(seen)) return;
+		const { files } = task;
+		const said =
+			text.trim() ||
+			files
+				.filter((file) => file.turn === turn)
+				.map(({ name }) => `Published ${name}.`)
+				.join("\n");
+		if (!said) return this.endedWithoutResult(bot, turn);
+		this.#storage.transactionSync(() => {
+			this.#storage.kv.put(seen, true);
+			this.#end(turn);
+			if (isFinal(task) || isProposed(task)) return;
+			if (this.#awaits(task)) {
+				this.move(task.id, "waiting", { waitsFor: { kind: "subtasks" } });
+				return;
+			}
+			const delivery = crypto.randomUUID();
+			const at = new Date().toISOString();
+			const result = { operation, turn, text: said, files, at, delivery };
+			this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, result });
+			// The requester reads it in a turn on its own task, when this was a part of one.
+			if (task.parent) this.#storage.kv.put(`taskTurn:${delivery}`, task.parent);
+			this.#due({ id: delivery, task: task.id, kind: "result" });
+			this.move(task.id, "waiting", { waitsFor: { kind: "check" } });
+		});
+	}
+
+	/** `bot`'s turn `turn` ended with nothing to propose: its task stalls, unless other work is out. */
+	endedWithoutResult(bot: string, turn: string): void {
+		const task = this.#ofTurn(bot, turn);
+		if (!task || this.#hasEnded(turn)) return;
+		this.#storage.transactionSync(() => {
+			this.#end(turn);
+			if (isProposed(task)) return;
+			if (this.#awaits(task)) {
+				this.move(task.id, "waiting", { waitsFor: { kind: "subtasks" } });
+			} else this.move(task.id, "stalled");
+		});
+	}
+
+	#end(turn: string): void {
+		this.#storage.kv.put(`taskTurnEnded:${turn}`, true);
+	}
+
+	#hasEnded(turn: string): boolean {
+		return this.#storage.kv.get(`taskTurnEnded:${turn}`) === true;
+	}
+
+	/** Whether work `task`'s bot handed on is still out: not over, and no result of it read yet. */
+	#awaits(task: Kept): boolean {
+		return this.#all().some(
+			(each) =>
+				each.parent === task.id &&
+				!isFinal(each) &&
+				!(isProposed(each) && each.result && this.#hasEnded(each.result.delivery)),
+		);
+	}
+
+	/** Result delivery `id` of task `task` as its requester receives it, while it still matters. */
+	returned(id: string, task: string): ReturnedResult | undefined {
+		const kept = this.#kept(task);
+		const parent = kept?.parent ? this.#kept(kept.parent) : undefined;
+		if (!kept?.result || kept.result.delivery !== id) return undefined;
+		if (isFinal(kept) || (parent && isFinal(parent))) return undefined;
+		const { title, bot, authority, result } = kept;
+		const within = parent && assignmentOf(id, parent);
+		return {
+			id,
+			task,
+			title,
+			from: bot,
+			text: result.text,
+			files: result.files.map(fileShown),
+			authority,
+			...(within
+				? {
+						within: {
+							task: within.task,
+							title: within.title,
+							from: within.from,
+							depth: within.depth,
+							authority: within.authority,
+						},
+					}
+				: {}),
+		};
+	}
+
 	/** Stores `task`, and makes news of its tree due. */
 	#keep(task: Kept): void {
 		this.#storage.kv.put(`task:${task.id}`, task);
@@ -271,6 +401,7 @@ export class Tasks {
 				return {
 					...shown(root),
 					subtasks: tree.filter((task) => task !== root).map(shown),
+					files: root.files.map(fileShown),
 					notices: root.notices,
 					approvals: approvals.filter((approval) => tree.some(({ id }) => id === approval.task)),
 				};
@@ -279,8 +410,16 @@ export class Tasks {
 }
 
 /** `task`'s notices with how it stands now. A subtask has none: it shows inside its task instead. */
-const noticed = ({ parent, notices, state, updatedAt }: Kept): TaskUpdate[] =>
-	parent ? notices : [...notices, { id: `notice-${crypto.randomUUID()}`, at: updatedAt, state }];
+const noticed = (task: Kept): TaskUpdate[] => {
+	const { parent, notices, state, waitsFor, files, updatedAt } = task;
+	if (parent) return notices;
+	const notice: TaskUpdate = { id: `notice-${crypto.randomUUID()}`, at: updatedAt, state };
+	// The files a result came with stay on its notice, whatever is published later.
+	const proposed = isProposed(task) ? { waitsFor, files: files.map(fileShown) } : {};
+	return [...notices, { ...notice, ...proposed }];
+};
+
+const fileShown = ({ name, bytes, link }: TaskFile): TurnPublication => ({ name, bytes, link });
 
 const shown = ({ id, title, bot, state, waitsFor }: DelegatedTask) => ({
 	id,

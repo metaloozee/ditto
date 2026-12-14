@@ -11,6 +11,7 @@ import type {
 	BlockedSite,
 	Member,
 	ReadSiteList,
+	ReturnedResult,
 	TaskView,
 } from "./workspace-rpc.ts";
 
@@ -48,10 +49,14 @@ export interface TurnSiteRequest {
 export interface Turn {
 	id: string;
 	pair: Pair;
-	/** What it answers: the owner's message, or the brief of `assignment`. */
+	/** What it answers: the owner's message, the brief of `assignment`, or the text of `result`. */
 	message: string;
 	/** The task it works on, when another bot started it. Its `message` is then that bot's. */
 	assignment?: Omit<Assignment, "id" | "brief">;
+	/** The result it reads, when work this bot handed on came back. Its `message` is that bot's. */
+	result?: Omit<ReturnedResult, "id" | "text" | "within">;
+	/** What it proposed as the result of its task, in place of its whole reply. */
+	proposed?: string;
 	reply: string;
 	status: TurnStatus;
 	/** Why an interrupted turn stopped. Kept once it resumes, so its card can settle. */
@@ -140,7 +145,7 @@ export interface History {
 export interface LoggedMessage {
 	id: string;
 	turnId: string;
-	/** `requester` is a bot that assigned this one a task. */
+	/** `requester` is another bot: one that assigned this one a task, or returned a result. */
 	speaker: "owner" | "requester" | "bot";
 	text: string;
 	at: string;
@@ -386,6 +391,8 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * own messages have run. Taken again, it changes nothing.
 	 */
 	assigned(accountId: string, assignment: Assignment): Promise<void>;
+	/** Takes `result`, of a task this bot handed on, into its inbox as `assigned` does. */
+	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;
 	/** A task this bot handed on changed. Open pages see it. */
 	taskChanged(task: TaskView): void;
 	/**
