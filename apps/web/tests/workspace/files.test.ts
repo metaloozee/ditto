@@ -3,17 +3,22 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { Turn } from "../../src/bot-rpc.ts";
 import type { TaskView } from "../../src/workspace-rpc.ts";
 import { SESSION_EXPIRES_IN } from "../auth/setup.ts";
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
 import {
 	addSpecialist,
 	botConversation,
+	botStored,
+	evictBot,
 	messages,
 	owner as botOwner,
 	post,
+	send,
 } from "../models/owner.ts";
 import {
+	releaseWorkersAiTurn,
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	useIncluded,
@@ -86,6 +91,14 @@ async function failUploads(context: BrowserContext, workspaceId: string, count: 
 async function lastToldModel(accountId: string) {
 	const said = (await workersAiConversations(accountId)).at(-1) ?? [];
 	return said.map((each) => `${each.role}: ${each.text}`).join("\n");
+}
+
+/** What Researcher's model was told last, the pages it read included. */
+async function lastToldResearcher(accountId: string) {
+	const said = (await workersAiConversations(accountId))
+		.filter((each) => each.some(({ text }) => text.includes("You are Researcher,")))
+		.at(-1);
+	return (said ?? []).map(({ text }) => text).join("\n");
 }
 
 /** The chips of the files the bot published, as the conversation shows them. */
@@ -318,6 +331,147 @@ describe("a workspace's private files", () => {
 			expect(await opened.text()).toBe("region,total\nnorth,6620\n");
 			const bob = await owner();
 			expect((await bob.context.request.get(link)).status()).toBe(404);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 300_000);
+
+	it("delivers one verified file from a public site, through restarts and a stopped computer", async () => {
+		const { context, workspaceId, botId, page, accountId } = await botOwner();
+		await useIncluded(context);
+		const researcher = await addSpecialist(context, workspaceId, "Researcher");
+		const host = "example.com";
+		// It adds to the file, so a second run would show in what the owner opens.
+		const command = `printf 'title,source\\nExample Domain,https://${host}/\\n' >> sources.csv`;
+		const tasks = async () => {
+			const response = await context.request.get(at(workspaceId, "/tasks"));
+			return ((await response.json()) as { tasks: TaskView[] }).tasks;
+		};
+		const turns = async (bot: string) =>
+			Object.entries(await botStored(context, workspaceId, bot))
+				.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
+				.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+		const statuses = async (bot: string) => (await turns(bot)).map(({ status }) => status);
+		const sent = async () => {
+			const response = await context.request.get(
+				at(workspaceId, "/__test/computer/stored?prefix=dispatch:"),
+			);
+			return Object.keys((await response.json()) as Record<string, unknown>);
+		};
+		const hook = async (path: string, data: unknown) => {
+			const set = await context.request.put(at(workspaceId, `/__test/${path}`), { data });
+			expect(set.status()).toBe(204);
+		};
+		const evictWorkspace = async () => {
+			const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
+			expect(evicted.status()).toBe(204);
+		};
+		const calls = (name: string, args: Record<string, unknown>) =>
+			replyToNextTurnOf("Researcher", { calls: [{ name, arguments: args }] });
+		const slow = <T>(get: () => Promise<T>) => expect.poll(get, { timeout: 90_000 });
+		try {
+			// The Workspace restarts with the task written down and its bot not told yet.
+			await hook("tell-fails", { count: 1_000 });
+			const order = {
+				bot: "Researcher",
+				title: "List the source",
+				brief: `Open https://${host}/ and list its title and address in sources.csv.`,
+				files: [{ name: "sources.csv", columns: ["title", "source"], rows: 1 }],
+				criteria: ["It gives the page's own title."],
+			};
+			await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: order }] });
+			await replyToNextTurnOf("Ditto", { deltas: ["Researcher is on it."] });
+			await page.reload();
+			await send(page, `List the title of ${host} in a CSV file`);
+			await messages(page).getByText("Researcher is on it.").waitFor();
+			expect((await tasks()).map(({ state }) => state)).toEqual(["pending"]);
+			expect(await turns(researcher)).toEqual([]);
+			await calls("open_page", { url: `https://${host}/` });
+			await evictWorkspace();
+
+			// The site isn't approved yet, which the stopped computer finds out by starting.
+			await slow(async () => (await tasks())[0]?.waitsFor).toEqual({ kind: "site", host });
+			await expect.poll(() => statuses(researcher)).toEqual(["paused"]);
+			const [given] = await turns(researcher);
+			await calls("use_screen", { action: "navigate", url: `https://${host}/` });
+			await calls("use_screen", { action: "read" });
+			await calls("shell", { command });
+			await replyToNextWorkersAiTurn({ deltas: ["Not sure."], match: "You review one action" });
+			const allowed = await context.request.post(
+				at(workspaceId, `/site-requests/${given?.id}/${host}`),
+				{ data: { kind: "site" } },
+			);
+			expect(allowed.status(), await allowed.text()).toBe(200);
+			await slow(async () => (await tasks())[0]?.waitsFor?.kind).toBe("approval");
+			await expect.poll(() => statuses(researcher)).toEqual(["paused"]);
+			expect(await lastToldResearcher(accountId)).toMatch(/This domain is for use in/);
+			const [asked] = (await tasks())[0]?.approvals ?? [];
+
+			// Both restart on the pending approval: it is the same one question, and nothing ran.
+			await evictBot(context, workspaceId, researcher);
+			await evictWorkspace();
+			await hook("lose-acks", { of: ["proposal", "result"] });
+			await sleep(3_000);
+			expect(await tasks()).toMatchObject([
+				{
+					waitsFor: { kind: "approval", id: asked?.id },
+					approvals: [{ id: asked?.id, status: "pending", action: { command } }],
+					actions: [],
+				},
+			]);
+			expect(await sent()).toEqual([]);
+
+			// The owner answers in Ditto's conversation. The computer stops once the command ran.
+			await calls("shell", { command });
+			await replyToNextTurnOf("Researcher", {
+				deltas: ["It is written."],
+				hold: true,
+				calls: [{ name: "publish_file", arguments: { path: "sources.csv" } }],
+			});
+			const card = page.getByRole("region", { name: "Approval request" });
+			expect(await card.count()).toBe(1);
+			await card.getByRole("button", { name: "Allow once" }).click();
+			await slow(async () => (await turns(researcher))[0]?.reply).toContain("It is written.");
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
+			await replyToNextTurnOf("Researcher", { deltas: ["The page's title is in the file."] });
+			const findings = [{ criterion: 1, met: true, quote: "Example Domain" }];
+			await replyToNextTurnOf("Ditto", {
+				calls: [{ name: "check_result", arguments: { accept: true, findings } }],
+			});
+			await replyToNextTurnOf("Ditto", { deltas: ["Your list is ready."] });
+			await releaseWorkersAiTurn(accountId);
+			await slow(async () => (await tasks())[0]?.state).toBe("completed");
+			await messages(page).getByText("Your list is ready.").waitFor();
+
+			// Until what was lost has been told again: one task, one decision, one run, one wake-up.
+			await sleep(6_000);
+			const lost = await context.request.get(at(workspaceId, "/__test/lose-acks"));
+			expect(await lost.json()).toEqual({ of: [] });
+			const done = await tasks();
+			expect(done).toMatchObject([
+				{
+					state: "completed",
+					notices: [{ state: "assigned" }, { state: "waiting" }, { state: "completed" }],
+					approvals: [{ id: asked?.id, status: "used" }],
+					actions: [{ command, outcome: "confirmed", exit: 0 }],
+				},
+			]);
+			expect(await sent()).toHaveLength(1);
+			expect(await statuses(researcher)).toEqual(["completed"]);
+			expect((await turns(botId)).map(({ reply }) => reply)).toEqual([
+				"Researcher is on it.",
+				"Your list is ready.",
+			]);
+			const updates = messages(page).getByRole("article", { name: "Update from Researcher" });
+			expect(await updates.filter({ hasText: "Took on List the source" }).count()).toBe(1);
+			expect(await updates.filter({ hasText: "Checked by Ditto" }).count()).toBe(1);
+
+			// The file is the owner's to open once the computer is off.
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
+			const chip = updates.last().getByRole("link", { name: /^sources\.csv/ });
+			const opened = await context.request.get((await chip.getAttribute("href")) ?? "");
+			expect(opened.status()).toBe(200);
+			expect(await opened.text()).toBe(`title,source\nExample Domain,https://${host}/\n`);
 		} finally {
 			await stop(context, workspaceId);
 		}
