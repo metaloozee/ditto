@@ -102,6 +102,11 @@ _Avoid_: Acceptance test, rule
 A proposed result that met every requirement when it was checked. Only this finishes a task.
 _Avoid_: Approved result
 
+**Cancelled task**
+
+A task the owner ended before it finished, with every unfinished part of it. Published files stay, and what it had already done outside Ditto is neither repeated nor undone.
+_Avoid_: Stopped task, aborted task
+
 **Face**
 
 A bot's mark and name, wherever the owner picks or opens that bot.
