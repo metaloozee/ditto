@@ -95,7 +95,14 @@ import {
 } from "#/lib/model-access-api.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
-import { isOver, taskOf, updatesOf } from "#/lib/tasks.ts";
+import {
+	answerUncertain,
+	isOver,
+	taskOf,
+	type UncertainAnswer,
+	unsettledIn,
+	updatesOf,
+} from "#/lib/tasks.ts";
 import { historyTurns, resumeTurn, searchHistory, startTurn, stopTurn } from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
 import type { ActionApproval, BlockedSite, Member, SiteAnswer, TaskView } from "#/workspace-rpc.ts";
@@ -829,6 +836,13 @@ function Home() {
 		);
 	};
 
+	/** Settles what task `id`, or one under it, waits to hear about an action nobody could confirm. */
+	const settleAction = async (id: string, answer: UncertainAnswer) => {
+		const view = tasks.find((task) => task.id === id);
+		const action = view && unsettledIn(view);
+		return action ? answerUncertain(workspaceId, action, answer) : "This was already settled";
+	};
+
 	// While a turn waits on its connection, its card follows that connection's state.
 	const waiting = exchanges.some(waits);
 	useEffect(() => {
@@ -967,12 +981,14 @@ function Home() {
 	const started = exchanges.filter((exchange) => exchange.status !== "queued");
 	const updates =
 		botId === ditto.id
-			? tasks.flatMap(updatesOf).map((update) => ({
-					...update,
-					after: started
-						.filter((exchange) => Date.parse(exchange.at) <= Date.parse(update.at))
-						.at(-1)?.key,
-				}))
+			? tasks
+					.flatMap((view) => updatesOf(view).map((update) => ({ ...update, root: view.id })))
+					.map((update) => ({
+						...update,
+						after: started
+							.filter((exchange) => Date.parse(exchange.at) <= Date.parse(update.at))
+							.at(-1)?.key,
+					}))
 			: [];
 	const openTasks = botId === ditto.id ? tasks.map(taskOf).filter((task) => !isOver(task)) : [];
 
@@ -993,10 +1009,14 @@ function Home() {
 						following: updates
 							.filter(({ after }) => after === exchange.key)
 							.sort((a, b) => a.at.localeCompare(b.at))
-							.map(({ id, at, task, approval }) => (
+							.map(({ id, at, task, approval, waits, root }) => (
 								<MessageScrollerItem key={id} messageId={id}>
 									<Conversation>
-										<TaskNotice task={task} time={sentAt(at).time} />
+										<TaskNotice
+											task={task}
+											time={sentAt(at).time}
+											onAnswer={waits ? () => setTasksOpen(root) : undefined}
+										/>
 										{approval && approvalCard(approval.id, task.title)}
 									</Conversation>
 								</MessageScrollerItem>
@@ -1136,7 +1156,12 @@ function Home() {
 			}
 			dock={
 				openTasks.length > 0 ? (
-					<TaskPill tasks={openTasks} open={tasksOpen} onOpenChange={setTasksOpen} />
+					<TaskPill
+						tasks={openTasks}
+						open={tasksOpen}
+						onOpenChange={setTasksOpen}
+						onAnswer={settleAction}
+					/>
 				) : undefined
 			}
 			messages={messages}
