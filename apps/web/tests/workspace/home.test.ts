@@ -416,3 +416,160 @@ describe("the signed-in home", () => {
 		await expect(seenWorkspace(page)).resolves.toMatchObject({ computer: "Stopped" });
 	});
 });
+
+// Delegated tasks on sample data at /design/tasks (#106).
+describe.each([
+	{ on: "a desktop", device: undefined },
+	{ on: "a phone", device: PHONE },
+])("the delegated task preview on $on", ({ device }) => {
+	const pill = (page: Page) => page.getByRole("button", { name: /tasks in progress|needs your/ });
+	const notice = (page: Page, text: string) => page.getByRole("article").filter({ hasText: text });
+	const preview = async (state: string) => {
+		const { page } = await newVisitor(device);
+		await open(page, `/design/tasks?state=${state}`);
+		return page;
+	};
+
+	it("cancels one of two active tasks from the keyboard, and keeps its file and the reply in progress", async () => {
+		const page = await preview("working");
+		await sendTo(page, "Ditto", "Keep me posted.");
+		const stop = page.getByRole("button", { name: "Stop", includeHidden: true });
+		await stop.waitFor();
+
+		await pill(page).press("Enter");
+		const tasks = page.getByRole("group", { name: "Tasks" });
+		await tasks.getByRole("button", { name: /Compare vendor pricing/ }).press("Enter");
+		await tasks.getByRole("button", { name: "Cancel task" }).press("Enter");
+		const confirm = tasks.getByRole("region", { name: "Cancel Compare vendor pricing" });
+		await confirm.getByText(/Analyst’s “Check the currency conversions”/).waitFor();
+		// Cancelling a task is not stopping Ditto's reply.
+		await expect(stop.count()).resolves.toBe(1);
+		await confirm.getByRole("button", { name: "Cancel task" }).dblclick();
+
+		const settled = tasks.getByRole("region", { name: "Task: Compare vendor pricing" });
+		await settled.getByText("Cancelled", { exact: true }).waitFor();
+		await expect(tasks.getByRole("button", { name: "Cancel task" }).count()).resolves.toBe(0);
+		await tasks.getByRole("button", { name: "All tasks" }).press("Enter");
+		await tasks
+			.getByRole("button", { name: /Draft the report intro.*Writer is waiting/ })
+			.waitFor();
+		await page.keyboard.press("Escape");
+		await tasks.waitFor({ state: "detached" });
+
+		const cancelled = notice(page, "Stopped, because you cancelled Compare vendor pricing");
+		await cancelled.waitFor();
+		await expect(cancelled.count()).resolves.toBe(1);
+		const outcomes = await cancelled.locator("dl").innerText();
+		expect(outcomes).toMatch(/Already happened\s+Signed up for Beta’s price list/);
+		expect(outcomes).toMatch(/Couldn’t confirm\s+The quote request to Acme/);
+		const contents = await cancelled
+			.getByRole("link", { name: /^pricing\.csv/ })
+			.evaluate(async (link: HTMLAnchorElement) => (await fetch(link.href)).text());
+		expect(contents).toContain("vendor,plan,price");
+	});
+
+	it.each([
+		["Try once more", "Is trying once more on Request a quote from Acme"],
+		["Don’t try again", "Couldn’t finish Request a quote from Acme"],
+	])("takes “%s” once for an uncertain action, with no standing rule", async (choice, outcome) => {
+		const page = await preview("uncertain");
+		await notice(page, "Needs your answer on Request a quote from Acme")
+			.getByRole("button", { name: "Answer", exact: true })
+			.click();
+		const tasks = page.getByRole("group", { name: "Tasks" });
+		await tasks.getByText(/may already have reached Acme/).waitFor();
+		await tasks.getByText("Trying again could send Acme a second request.").waitFor();
+		await expect(tasks.getByRole("button", { name: /always/i }).count()).resolves.toBe(0);
+
+		await tasks.getByRole("button", { name: choice }).dblclick();
+
+		await tasks.getByRole("button", { name: choice }).waitFor({ state: "detached" });
+		await page.keyboard.press("Escape");
+		await notice(page, outcome).waitFor();
+		await expect(notice(page, outcome).count()).resolves.toBe(1);
+		await expect(page.getByRole("button", { name: "Answer", exact: true }).count()).resolves.toBe(
+			0,
+		);
+	});
+
+	it("keeps a decision closed while it's being sent, even after the panel is reopened", async () => {
+		const page = await preview("uncertain");
+		await pill(page).click();
+		const tasks = page.getByRole("group", { name: "Tasks" });
+		const decline = tasks.getByRole("button", { name: "Don’t try again" });
+		const retry = tasks.getByRole("button", { name: "Try once more" });
+		await retry.click();
+		await expect.poll(() => retry.isDisabled()).toBe(true);
+		// The pressed button is off now, and Escape still reaches the panel.
+		await page.keyboard.press("Escape");
+		await tasks.waitFor({ state: "detached" });
+
+		await pill(page).click();
+		await decline.waitFor();
+		await expect(decline.isDisabled()).resolves.toBe(true);
+		await expect(tasks.getByRole("button", { name: "Cancel task" }).isDisabled()).resolves.toBe(
+			true,
+		);
+	});
+
+	it("reports how an allowed retry ended", async () => {
+		const page = await preview("uncertain");
+		await pill(page).click();
+		await page.getByRole("button", { name: "Try once more" }).click();
+		await page.keyboard.press("Escape");
+		await notice(page, "Finished Request a quote from Acme. Checked by Ditto.").waitFor();
+	});
+
+	it("closes a task's approval request when the task is cancelled", async () => {
+		const page = await preview("approval");
+		await page.getByRole("button", { name: "Allow once" }).waitFor();
+		await pill(page).click();
+		const tasks = page.getByRole("group", { name: "Tasks" });
+		await tasks.getByRole("button", { name: "Cancel task" }).click();
+		await tasks
+			.getByRole("region", { name: "Cancel Draft the report intro" })
+			.getByRole("button", { name: "Cancel task" })
+			.click();
+		await tasks.getByText("Cancelled", { exact: true }).waitFor();
+		await page.keyboard.press("Escape");
+		await tasks.waitFor({ state: "detached" });
+		await expect(page.getByRole("button", { name: "Allow once" }).count()).resolves.toBe(0);
+	});
+
+	it("announces success only for a checked result", async () => {
+		const page = await preview("proposed");
+		await pill(page).waitFor();
+		await notice(page, "Not checked yet.").waitFor();
+		await expect(page.getByText(/Checked by Ditto/).count()).resolves.toBe(0);
+
+		await open(page, "/design/tasks?state=done");
+		await notice(page, "Finished Compare vendor pricing. Checked by Ditto.").waitFor();
+		// Nothing is left to follow, so the pill goes.
+		await expect(pill(page).count()).resolves.toBe(0);
+	});
+
+	it("never overflows sideways while a task opens", async () => {
+		const page = await preview("working");
+		await pill(page).click();
+		const row = page
+			.getByRole("group", { name: "Tasks" })
+			.getByRole("button", { name: /Compare vendor pricing/ });
+		const overflowed = await row.evaluate(async (button: HTMLButtonElement) => {
+			const surface = button.closest("[data-slot=task-pill], [data-slot=drawer-content]");
+			if (!surface) throw new Error("The task isn’t on the pill or the sheet");
+			button.click();
+			let seen = false;
+			const start = performance.now();
+			while (performance.now() - start < 700) {
+				await new Promise(requestAnimationFrame);
+				seen ||= [...surface.querySelectorAll("*")].some(
+					(element) =>
+						/auto|scroll/.test(getComputedStyle(element).overflowX) &&
+						element.scrollWidth > element.clientWidth,
+				);
+			}
+			return seen || document.documentElement.scrollWidth > innerWidth;
+		});
+		expect(overflowed).toBe(false);
+	});
+});
