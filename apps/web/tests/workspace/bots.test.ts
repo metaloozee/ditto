@@ -2,6 +2,8 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { owner, post } from "../models/owner.ts";
+import { replyToNextTurnOf, useIncluded, workersAiConversations } from "../models/workers-ai.ts";
 
 interface Bot {
 	id: string;
@@ -291,6 +293,21 @@ describe("the owner creating a bot", () => {
 		});
 		expect(malformed.status()).toBe(400);
 		await expect(members(context, workspaceId)).resolves.toHaveLength(2);
+	});
+
+	it("tells Ditto the bot's role, to choose who does what", async () => {
+		const { context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		await order(context, workspaceId, { name: "Bubble", role: "Reads vendor sites" });
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "list_team", arguments: {} }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Bubble can."] });
+
+		await post(context, workspaceId, botId, "Who reads vendor sites?");
+
+		const heard = (await workersAiConversations(accountId)).flat();
+		expect(heard.filter(({ role }) => role === "tool").map(({ text }) => text)).toContainEqual(
+			expect.stringContaining("Bots: Bubble (Reads vendor sites)."),
+		);
 	});
 
 	it("is refused to another account and to a visitor without a session", async () => {
