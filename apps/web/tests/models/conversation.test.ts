@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { History, Pending, Turn } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
 import { open } from "../auth/visitor.ts";
+import { computer } from "./computer.ts";
 import {
 	clearOpenCodeFault,
 	openCodeAsked,
@@ -471,5 +472,54 @@ describe("a delegated task in the conversation (#99)", () => {
 		await releaseWorkersAiTurn(accountId);
 		await page.getByRole("link", { name: "Ditto Chief of Staff" }).click();
 		await messages(page).getByText("The build is still there.").waitFor();
+	}, 60_000);
+
+	it("shows a result being checked, returned for what it lacks, and verified with its file", async () => {
+		const { page, context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], { "vendors.csv": "vendor\nAcme" });
+		const files = [{ name: "vendors.csv", columns: ["vendor", "price"], rows: 1 }];
+		const assignment = { bot: "Writer", title: "Compare vendors", brief: "Compare them.", files };
+		const publish = { name: "publish_file", arguments: { path: "vendors.csv" } };
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: assignment }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Writer has it."] });
+		await replyToNextTurnOf("Writer", { calls: [publish] });
+		await replyToNextTurnOf("Writer", { deltas: ["It's in the file."] });
+		await replyToNextTurnOf("Writer", { deltas: ["Adding it."], hold: true, calls: [publish] });
+		await open(page, "/");
+		await post(context, workspaceId, botId, "Compare vendors");
+
+		const notice = messages(page).getByRole("article", { name: "Update from Writer" });
+		const last = () => notice.last().textContent();
+		await expect
+			.poll(last, { timeout: 15_000 })
+			.toContain("Got more to do on Compare vendors.vendors.csv has no “price” column.");
+		await page.getByRole("button", { name: "Writer is working" }).click();
+		const details = page.getByRole("region", { name: "Task: Compare vendors" });
+		await details.getByText("vendors.csv has no “price” column.").waitFor();
+		await page.keyboard.press("Escape");
+
+		await computer(context, workspaceId, [], { "vendors.csv": "vendor,price\nAcme,40 USD" });
+		await replyToNextTurnOf("Writer", { deltas: [" Now with prices."] });
+		await replyToNextTurnOf("Ditto", {
+			deltas: ["Checking."],
+			hold: true,
+			calls: [{ name: "check_result", arguments: { accept: true } }],
+		});
+		await releaseWorkersAiTurn(accountId);
+		await page.getByRole("button", { name: "Ditto is checking the result" }).waitFor();
+		await expect.poll(last).toContain("Ditto is checking it.");
+
+		await replyToNextTurnOf("Ditto", { deltas: [" Your list is ready."] });
+		await releaseWorkersAiTurn(accountId);
+		await expect.poll(last).toContain("Finished Compare vendors. Checked by Ditto.");
+		await notice
+			.last()
+			.getByRole("link", { name: /^vendors\.csv/ })
+			.waitFor();
+		await expect(page.getByRole("button", { name: /result|working/ }).count()).resolves.toBe(0);
+		await page.reload();
+		await expect.poll(last).toContain("Finished Compare vendors. Checked by Ditto.");
 	}, 60_000);
 });
