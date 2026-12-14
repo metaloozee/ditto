@@ -52,6 +52,7 @@ import type {
 	ShellJob,
 	SiteAnswer,
 	SitesAdded,
+	TaskAction,
 	TaskView,
 	Team,
 	Verdict,
@@ -1515,6 +1516,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return job
 				? ({ ran: { status: 201, answer: job }, by: dispatch.by, found: true } as const)
 				: this.#lost(dispatch);
+		});
+		this.#acting = found.catch(() => {});
+		return found;
+	}
+
+	async uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null> {
+		const task = this.#tasks.ofTurn(bot, turn);
+		if (!task) return null;
+		// Behind whatever is still being sent, so it is settled first.
+		const found = this.#acting.then(async () => {
+			for (const open of this.#dispatches.open(task.id)) {
+				const outcome = await this.#unheard(open);
+				if (outcome && "refused" in outcome && outcome.refused === "uncertain") {
+					return outcome.action;
+				}
+			}
+			return null;
 		});
 		this.#acting = found.catch(() => {});
 		return found;

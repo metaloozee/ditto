@@ -11,6 +11,7 @@ import type {
 	TaskAction,
 	TaskView,
 } from "../../src/workspace-rpc.ts";
+import { fenced } from "../workspace/fence.ts";
 import { at, computer, start, stop } from "./computer.ts";
 import {
 	addSpecialist,
@@ -385,7 +386,7 @@ describe("interrupted actions (#103)", () => {
 	/** Has Writer run `COMMAND` in a task, with `verdict` the reviewer's. */
 	async function delegated(
 		verdict: string,
-		losesReply?: "recorded" | "unrecorded",
+		losesReply?: "recorded" | "unrecorded" | "held",
 	): Promise<Owner & { writer: string }> {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;
@@ -525,6 +526,108 @@ describe("interrupted actions (#103)", () => {
 				approvals: [],
 				actions: [{ outcome: "unknown", answer: "declined" }],
 			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("asks about a command both its bot and the Workspace were restarted on", async () => {
+		const signedIn = await delegated('{"verdict": "allow"}', "held");
+		const { context, workspaceId, writer } = signedIn;
+		await poll(() => shells(signedIn)).toEqual([COMMAND]);
+		await evictBot(context, workspaceId, writer);
+		await evictWorkspace(signedIn);
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			await poll(statuses(signedIn)).toEqual(["paused"]);
+			const [waiting] = await tasks(signedIn);
+			const [action] = waiting?.actions ?? [];
+			if (!action) throw new Error("No uncertain action");
+			expect(waiting).toMatchObject({
+				state: "waiting",
+				waitsFor: { kind: "uncertain", id: action.id },
+				actions: [{ command: COMMAND, outcome: "unknown" }],
+			});
+			await says("Writer", "I left it.");
+			expect((await settle(signedIn, action, "declined")).status()).toBe(200);
+			await poll(statuses(signedIn)).toEqual(["completed"]);
+			const told = (await workersAiConversations(signedIn.accountId)).flat();
+			expect(told.some(({ text }) => text.includes("doesn't want it tried again"))).toBe(true);
+			expect(await shells(signedIn)).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("keeps an approved command's unknown outcome when both are restarted on it", async () => {
+		const signedIn = await delegated("Not sure.", "held");
+		const { context, workspaceId, writer } = signedIn;
+		await poll(statuses(signedIn)).toEqual(["paused"]);
+		const [asked] = (await tasks(signedIn))[0]?.approvals ?? [];
+		await runs(COMMAND);
+		const approved = await context.request.post(at(workspaceId, `/approvals/${asked?.id}`), {
+			data: { decision: "approve", digest: asked?.digest },
+		});
+		expect(approved.status()).toBe(200);
+		await poll(() => shells(signedIn)).toEqual([COMMAND]);
+		await evictBot(context, workspaceId, writer);
+		await evictWorkspace(signedIn);
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			await poll(async () => (await tasks(signedIn))[0]).toMatchObject({
+				approvals: [{ id: asked?.id, status: "used" }],
+				actions: [{ command: COMMAND, outcome: "unknown" }],
+			});
+			// The bot finds the turn it was cut off in once something reaches it.
+			const opened = await context.request.get(`${botPath(workspaceId, writer)}/turns`);
+			expect(opened.status()).toBe(200);
+			await poll(states(signedIn)).toEqual(["stalled"]);
+			expect(await shells(signedIn)).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("reads a page again without asking when its bot was restarted before the answer", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		// A new site list its filter hasn't acknowledged holds the page load.
+		const held = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+			data: { isolation: fenced(workspaceId), holdsPolicy: true },
+		});
+		expect(held.status()).toBe(204);
+		const ack = at(workspaceId, "/__test/computer/control/policy-ack");
+		const listed = context.request.put(at(workspaceId, "/hosts"), {
+			data: { hosts: ["vendors.example"] },
+		});
+		try {
+			await poll(async () => (await context.request.get(ack)).json()).toBe(true);
+			const opens = () =>
+				replyToNextTurnOf("Writer", {
+					calls: [{ name: "open_page", arguments: { url: "https://vendors.example/" } }],
+				});
+			await opens();
+			await order(signedIn, botId, "Writer");
+			const asked = async () => (await workersAiConversations(accountId)).length;
+			await poll(asked).toBe(1);
+			await opens();
+			await says("Writer", "It opens.");
+			await evictBot(context, workspaceId, writer);
+			await context.request.delete(ack);
+			expect((await listed).status()).toBe(200);
+			await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+				"completed",
+			]);
+			const said = (await workersAiConversations(accountId)).flat();
+			expect(
+				said.some(({ role, text }) => role === "tool" && text.includes("vendors.example")),
+			).toBe(true);
+			expect((await tasks(signedIn))[0]).toMatchObject({ actions: [], approvals: [] });
 		} finally {
 			await stop(context, workspaceId);
 		}

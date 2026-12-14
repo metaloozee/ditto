@@ -1849,14 +1849,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		for (const { turn_id: id } of live) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
 			if (turn?.status === "running" && turn.waitsForApproval) {
-				const paused: Turn = { ...turn, status: "paused", endedAt: new Date().toISOString() };
-				if (paused.reply.length > (paused.logged ?? 0)) {
-					this.#log.append(botReply(paused, paused.logged ?? 0));
-					paused.logged = paused.reply.length;
-				}
-				await this.ctx.storage.put(`turn:${id}`, paused);
-				if (id === unfinished) await this.ctx.storage.delete("unfinished");
-				this.#broadcast({ type: "turn", turn: paused });
+				await this.#pauseCutOff(turn, unfinished);
 			} else if (turn?.status === "running" && id === unfinished) {
 				const waiting: Turn = { ...turn, status: "interrupted" };
 				await this.ctx.storage.put(`turn:${id}`, waiting);
@@ -1873,6 +1866,40 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", id);
 		}
+	}
+
+	/** Pauses `turn`, which an eviction cut off, on the owner's answer it waits for. */
+	async #pauseCutOff(turn: Turn, unfinished: string | undefined): Promise<void> {
+		const paused: Turn = { ...turn, status: "paused", endedAt: new Date().toISOString() };
+		if (paused.reply.length > (paused.logged ?? 0)) {
+			this.#log.append(botReply(paused, paused.logged ?? 0));
+			paused.logged = paused.reply.length;
+		}
+		await this.ctx.storage.put(`turn:${turn.id}`, paused);
+		if (turn.id === unfinished) await this.ctx.storage.delete("unfinished");
+		this.#broadcast({ type: "turn", turn: paused });
+	}
+
+	/**
+	 * Pauses `turn`, cut off while it worked on a task, when a command it sent may have run: the
+	 * owner settles that before the model, which never heard, goes on. Whether it paused.
+	 */
+	async #asksAfterCutOff(turn: Turn): Promise<boolean> {
+		if (!turn.assignment) return false;
+		// Unread, the turn goes on: the Workspace still refuses to send that command again.
+		const lost = await this.#workspace()
+			.then((workspace) => workspace?.uncertainIn(this.#botId, turn.id))
+			.catch((error: unknown) => {
+				console.error("What a cut-off turn had sent wasn't read:", error);
+				return null;
+			});
+		if (!lost) return false;
+		// Pi ends what was cut off first, so the owner's answer starts a run of its own.
+		await this.#conversation.keepCutOff(turn.id, turn.reply).catch((error: unknown) => {
+			console.error("A cut-off reply wasn't kept for the model:", error);
+		});
+		await this.#pauseCutOff({ ...turn, waitsForApproval: lost.id }, turn.id);
+		return true;
 	}
 
 	/**
@@ -1967,6 +1994,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const next = unfinished ? undefined : (await this.ctx.storage.get<Queued[]>("queue"))?.[0];
 			const received = unfinished || next ? undefined : (await this.#inbox())[0];
 			if (!unfinished && !next && !received) return;
+			if (unfinished && (await this.#asksAfterCutOff(unfinished))) continue;
 
 			// An unfinished turn keeps its pair; anything new takes the pair the bot uses now.
 			const pair = unfinished?.pair ?? (await this.ctx.storage.get<Pair>("override")) ?? null;

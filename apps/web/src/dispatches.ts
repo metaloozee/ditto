@@ -36,6 +36,9 @@ export interface Dispatch {
 	answeredAt?: string;
 }
 
+/** Names each dispatch still `sent`, so a new instance finds them without reading every one. */
+const SENDING = "sending:";
+
 const keyOf = ({ task, id }: Pick<Dispatch, "task" | "id">) => `dispatch:${task}:${id}`;
 
 export class Dispatches {
@@ -43,6 +46,14 @@ export class Dispatches {
 
 	constructor(storage: DurableObjectStorage) {
 		this.#storage = storage;
+		// Nothing is being sent yet, so the instance that awaited these is gone, their answers with it.
+		const lostAt = new Date().toISOString();
+		const sending = [...storage.kv.list<Pick<Dispatch, "task" | "id">>({ prefix: SENDING })];
+		for (const [key, { task, id }] of sending) {
+			const cutOff = this.get(task, id);
+			if (cutOff) this.update(cutOff, { status: "unknown", lostAt });
+			else storage.kv.delete(key);
+		}
 	}
 
 	/** What was sent in `task`, in order. */
@@ -89,6 +100,7 @@ export class Dispatches {
 		this.#storage.transactionSync(() => {
 			if (spent) this.#storage.kv.put(`approval:${spent.id}`, spent);
 			this.#storage.kv.put(keyOf(dispatch), dispatch);
+			this.#storage.kv.put(SENDING + dispatch.id, { task: dispatch.task, id: dispatch.id });
 		});
 		await this.#storage.sync();
 		return dispatch;
@@ -97,6 +109,7 @@ export class Dispatches {
 	update(dispatch: Dispatch, change: Partial<Dispatch>): Dispatch {
 		const changed = { ...dispatch, ...change };
 		this.#storage.kv.put(keyOf(changed), changed);
+		if (changed.status !== "sent") this.#storage.kv.delete(SENDING + changed.id);
 		return changed;
 	}
 

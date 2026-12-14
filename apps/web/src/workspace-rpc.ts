@@ -637,6 +637,12 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 */
 	sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null>;
 	/**
+	 * The command of the task of `bot`'s `turn` that nobody can tell the outcome of and the owner
+	 * has yet to settle, which the task then waits for; null when there is none. For a bot
+	 * restarted mid-turn, which no longer knows what it sent.
+	 */
+	uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null>;
+	/**
 	 * Shell command `job` as member `bot` reads it, once it ends or `wait` seconds pass; null when
 	 * `bot` didn't start it or the computer no longer keeps it.
 	 */
