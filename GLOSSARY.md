@@ -92,6 +92,16 @@ _Avoid_: Prompt, instructions
 What a specialist says it found or made for a task, with the files it published. It doesn't finish the task: Ditto checks it against the owner's request first.
 _Avoid_: Completion, answer
 
+**Requirement**
+
+What a task's result must meet, as the assigning bot set it from the owner's request: a published file, which code checks, or a criterion, which takes judgment and evidence from the work.
+_Avoid_: Acceptance test, rule
+
+**Verified result**
+
+A proposed result that met every requirement when it was checked. Only this finishes a task.
+_Avoid_: Approved result
+
 **Face**
 
 A bot's mark and name, wherever the owner picks or opens that bot.
