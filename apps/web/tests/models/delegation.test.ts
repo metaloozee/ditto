@@ -569,6 +569,8 @@ describe("interrupted actions (#103)", () => {
 		const { context, workspaceId, writer } = signedIn;
 		await poll(statuses(signedIn)).toEqual(["paused"]);
 		const [asked] = (await tasks(signedIn))[0]?.approvals ?? [];
+		// The owner takes their time: by then the bot has nothing of its own due that would wake it.
+		await new Promise((resolve) => setTimeout(resolve, 8_000));
 		await runs(COMMAND);
 		const approved = await context.request.post(at(workspaceId, `/approvals/${asked?.id}`), {
 			data: { decision: "approve", digest: asked?.digest },
@@ -584,7 +586,7 @@ describe("interrupted actions (#103)", () => {
 				approvals: [{ id: asked?.id, status: "used" }],
 				actions: [{ command: COMMAND, outcome: "unknown" }],
 			});
-			// Nothing else reaches the bot, so only the look at its quiet task wakes it.
+			// Only the look at its quiet task wakes it.
 			await watchEvery(context, workspaceId, 1_000);
 			await poll(statuses(signedIn)).toEqual(["paused"]);
 			await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).toBe("uncertain");
