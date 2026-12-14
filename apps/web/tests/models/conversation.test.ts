@@ -517,7 +517,7 @@ describe("a delegated task in the conversation (#99)", () => {
 	it("cancels a task from its pill, and says what happened and what couldn't be confirmed", async () => {
 		const { page, context, workspaceId, botId, accountId } = await owner();
 		await useIncluded(context);
-		await addSpecialist(context, workspaceId, "Writer");
+		const writer = await addSpecialist(context, workspaceId, "Writer");
 		await computer(context, workspaceId, []);
 		for (const pattern of ["git push*", "curl*"]) {
 			const added = await context.request.post(`/api/workspaces/${workspaceId}/rules`, {
@@ -548,7 +548,8 @@ describe("a delegated task in the conversation (#99)", () => {
 		await replyToNextTurnOf("Writer", { deltas: [" Still going."], hold: true });
 		await releaseWorkersAiTurn(accountId);
 		try {
-			await expect.poll(async () => (await pushed())?.length, { timeout: 15_000 }).toBe(2);
+			const replied = async () => (await history(context, workspaceId, writer)).turns[0]?.reply;
+			await expect.poll(replied, { timeout: 15_000 }).toBe("Pushed. Still going.");
 
 			await page.getByRole("button", { name: "Writer is working" }).click();
 			await page.getByRole("button", { name: "Cancel task" }).click();
@@ -569,6 +570,7 @@ describe("a delegated task in the conversation (#99)", () => {
 			await expect.poll(() => notice.textContent()).toMatch(happened);
 			// Nothing is open any more, and the thread keeps what happened.
 			await page.reload();
+			await notice.waitFor();
 			await expect.poll(() => notice.textContent()).toMatch(happened);
 			await expect(page.getByRole("button", { name: /^Writer (is|needs)/ }).count()).resolves.toBe(
 				0,
@@ -624,6 +626,7 @@ describe("a delegated task in the conversation (#99)", () => {
 			.waitFor();
 		await expect(page.getByRole("button", { name: /result|working/ }).count()).resolves.toBe(0);
 		await page.reload();
+		await notice.last().waitFor();
 		await expect.poll(last).toContain("Finished Compare vendors. Checked by Ditto.");
 	}, 60_000);
 });

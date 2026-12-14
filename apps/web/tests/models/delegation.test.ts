@@ -1311,8 +1311,8 @@ describe("cancelling a task tree (#104)", () => {
 		const { context, workspaceId, writer, task } = signedIn;
 		await says("Writer", "It is still going.", true);
 		try {
-			await poll(() => statuses(signedIn, writer)).toEqual(["running"]);
-			await poll(() => shells(signedIn)).toEqual([COMMAND]);
+			await poll(async () => (await turns(signedIn, writer))[0]?.reply).toBe("It is still going.");
+			expect(await shells(signedIn)).toEqual([COMMAND]);
 			expect((await cancel(signedIn, task)).status()).toBe(200);
 			await poll(async () => (await tasks(signedIn))[0]?.actions).toMatchObject([
 				{ command: COMMAND, outcome: "stopped", exit: null },

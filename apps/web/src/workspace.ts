@@ -1456,7 +1456,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (read?.state === "running") read = await ask("DELETE");
 		if (read?.state === "running") throw new Error("A cancelled command is still running");
 		const sent = this.#dispatches.get(task, id);
-		if (read && sent) this.#dispatches.update(sent, endOf(read));
+		if (!read || !sent) return;
+		this.#dispatches.update(sent, endOf(read));
+		this.#tasks.changed(task);
 	}
 
 	/**
