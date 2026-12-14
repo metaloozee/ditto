@@ -5,7 +5,14 @@ import type { Rpc } from "@cloudflare/workers-types";
 import type { Fault } from "./credentials-rpc.ts";
 import type { Pair } from "./lib/model-access.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
-import type { ActionApproval, BlockedSite, ReadSiteList } from "./workspace-rpc.ts";
+import type {
+	ActionApproval,
+	Assignment,
+	BlockedSite,
+	Member,
+	ReadSiteList,
+	TaskView,
+} from "./workspace-rpc.ts";
 
 /**
  * `interrupted`: the connection failed mid-turn, and the turn waits to resume on its pair.
@@ -41,7 +48,10 @@ export interface TurnSiteRequest {
 export interface Turn {
 	id: string;
 	pair: Pair;
+	/** What it answers: the owner's message, or the brief of `assignment`. */
 	message: string;
+	/** The task it works on, when another bot started it. Its `message` is then that bot's. */
+	assignment?: Omit<Assignment, "id" | "brief">;
 	reply: string;
 	status: TurnStatus;
 	/** Why an interrupted turn stopped. Kept once it resumes, so its card can settle. */
@@ -130,14 +140,15 @@ export interface History {
 export interface LoggedMessage {
 	id: string;
 	turnId: string;
-	speaker: "owner" | "bot";
+	/** `requester` is a bot that assigned this one a task. */
+	speaker: "owner" | "requester" | "bot";
 	text: string;
 	at: string;
 }
 
 /** A message a search of the log found, with where its exchange starts. */
 export interface FoundMessage extends LoggedMessage {
-	/** The log position of the owner's message that opens its exchange. */
+	/** The log position of the message that opens its exchange. */
 	position: number;
 }
 
@@ -278,13 +289,18 @@ export type ConversationEvent =
 			type: "sync";
 			siteRequests?: BlockedSite[];
 			approvals?: ActionApproval[];
+			tasks?: TaskView[];
 	  } & Pending)
 	| { type: "turn"; turn: Turn; key?: string }
 	| { type: "delta"; turnId: string; at: number; text: string }
 	| { type: "queued"; queued: Queued; key?: string }
 	| { type: "site"; request: BlockedSite }
 	/** One of the bot's approval requests was raised or answered (ADR-0015). */
-	| { type: "approval"; approval: ActionApproval };
+	| { type: "approval"; approval: ActionApproval }
+	/** A task the bot handed on changed, sent whole as the Workspace keeps it now. */
+	| { type: "task"; task: TaskView }
+	/** The bot created `bot`, which joins the team the page lists. */
+	| { type: "member"; bot: Member };
 
 /** Why a turn didn't start: no usable model for the account, or a turn already running. */
 export type TurnRefusal = "no-model" | "busy";
@@ -363,6 +379,15 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	siteRequestChanged(accountId: string, request: BlockedSite): Promise<void>;
 	/** The owner answered `approval`, which one of the bot's tasks may be paused on. */
 	approvalAnswered(accountId: string, approval: ActionApproval): Promise<void>;
+	/** Why this bot can't take a task on `accountId`'s models now, or null when it can. */
+	whyNoTasks(accountId: string): Promise<string | null>;
+	/**
+	 * Takes `assignment` into the bot's inbox, where it waits until the bot is free and the owner's
+	 * own messages have run. Taken again, it changes nothing.
+	 */
+	assigned(accountId: string, assignment: Assignment): Promise<void>;
+	/** A task this bot handed on changed. Open pages see it. */
+	taskChanged(task: TaskView): void;
 	/**
 	 * Reads the owner's pasted `text` into exact sites with one call to the bot's model. Nothing
 	 * is allowed by it: the owner confirms the sites first. Answers why it couldn't.

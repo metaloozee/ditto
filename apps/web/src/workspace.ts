@@ -10,8 +10,11 @@ import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { testStageOnly } from "./lib/test-stage.ts";
 import { fileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
+import { assignmentOf, type Delivery, type Draft, isFinal, Tasks } from "./tasks.ts";
 import {
 	type ActedOnScreen,
+	BOT_NAME_LENGTH,
+	MAX_SPECIALISTS,
 	SCREEN_KEYS,
 	SCREEN_LIMITS,
 	SCREEN_SIZE,
@@ -20,12 +23,14 @@ import {
 import type {
 	ActionApproval,
 	ActionRule,
+	AssignOrder,
 	BlockedKind,
 	BlockedSite,
 	BlockedSource,
 	ChiefOfStaff,
 	ComputerPolicy,
 	ComputerStatus,
+	DelegatedTask,
 	FilesBackup,
 	FilesRestore,
 	GatedAction,
@@ -36,6 +41,7 @@ import type {
 	OpenedPage,
 	OpenFaults,
 	OpenedWorkspace,
+	OrderingTurn,
 	IsolationFailure,
 	NetworkStatus,
 	PublishOutcome,
@@ -43,6 +49,8 @@ import type {
 	ShellJob,
 	SiteAnswer,
 	SitesAdded,
+	TaskView,
+	Team,
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
@@ -767,7 +775,7 @@ function parseGatedAction(sent: unknown): GatedAction | string {
 	return "Only shell commands can be reviewed";
 }
 
-/** Names `action` in `bot`'s turn `task` exactly, so any change to it names another. */
+/** Names `action` in `bot`'s `task` exactly, so any change to it names another. */
 async function digestOf(bot: string, task: string, action: GatedAction): Promise<string> {
 	// Each action is built field by field when parsed, so its JSON names it the same every time.
 	const named = new TextEncoder().encode(JSON.stringify([bot, task, action]));
@@ -807,6 +815,9 @@ function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefin
 	}
 	return undefined;
 }
+
+/** Whether two bot names would read as the same one. */
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** `sent` as a rule for the owner to keep, or why not. */
 function parseRule(sent: unknown): Omit<ActionRule, "id" | "createdAt"> | string {
@@ -862,7 +873,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #container: Instance;
 	/** Test stage only: replaces the container once a test supplies an isolation report. */
 	#synthetic: SyntheticInstance | undefined;
-	/** Test stage only: how many more times telling a bot about its site request fails. */
+	/** Test stage only: how many more times telling a bot about its site request or a task fails. */
 	#tellFails = 0;
 	/** Test stage only: how many more uploads of a published file fail. */
 	#uploadFails = 0;
@@ -884,12 +895,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #profile: SharedProfile;
 	/** Shared facts on their way back to the bot that passed them on. */
 	readonly #unsharing = new Set<string>();
+	/** The work bots hand each other. */
+	readonly #tasks: Tasks;
+	/** What the tasks owe their bots goes out in one line, so the last news sent is the latest. */
+	#delivering: Promise<unknown> = Promise.resolve();
+	/** The bot list is projected one update at a time, so the last one has every member. */
+	#listing: Promise<unknown> = Promise.resolve();
 	/** The working files are backed up and restored one at a time. */
 	#files: Promise<unknown> = Promise.resolve();
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
 		this.#profile = new SharedProfile(ctx.storage.sql);
+		this.#tasks = new Tasks(ctx.storage);
 		// The library's own idle timer: only use of the instance renews it, never a status read.
 		this.sleepAfter = Number(env.COMPUTER_IDLE_SECONDS ?? IDLE_SECONDS);
 		const container = () => {
@@ -1049,6 +1067,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} catch (error) {
 			console.error("The bot-list projection update failed", error);
 		}
+		// A reset can lose the retry that still owed a bot its task.
+		if (this.#tasks.deliveries().length > 0) await this.#tellLater();
 
 		return {
 			workspaceId,
@@ -1063,11 +1083,150 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return chiefOfStaff ? [chiefOfStaff, ...specialists] : specialists;
 	}
 
-	async addSpecialist(member: Member): Promise<void> {
-		testStageOnly(this.env, "Specialists can't be created yet");
-		const specialists = (await this.ctx.storage.get<Member[]>("specialists")) ?? [];
-		await this.ctx.storage.put("specialists", [...specialists, member]);
+	async addSpecialist(member: Member): Promise<boolean> {
+		testStageOnly(this.env);
+		if (!(await this.#admitMember(member))) return false;
 		await this.reconcileBotList();
+		return true;
+	}
+
+	/** Writes `member` into the team with `also`. The one way in: no ID on the team, Ditto's above all, is taken over. */
+	async #admitMember(member: Member, also: Record<string, unknown> = {}): Promise<boolean> {
+		if ((await this.members()).some((each) => each.id === member.id)) return false;
+		const specialists = (await this.ctx.storage.get<Member[]>("specialists")) ?? [];
+		await this.ctx.storage.put({ ...also, specialists: [...specialists, member] });
+		return true;
+	}
+
+	async team(bot: string): Promise<Team | null> {
+		const chiefOfStaff = await this.ctx.storage.get<ChiefOfStaff>("chiefOfStaff");
+		const self = (await this.members()).find((member) => member.id === bot);
+		if (!chiefOfStaff || !self) return null;
+		const specialists = (await this.ctx.storage.get<Member[]>("specialists")) ?? [];
+		return { self, chiefOfStaff, specialists, tasks: this.#tasks.openFrom(bot) };
+	}
+
+	async createBot(
+		requester: string,
+		operation: string,
+		sent: string,
+		turn: OrderingTurn,
+	): Promise<{ created: Member } | { refused: string }> {
+		const team = await this.team(requester);
+		if (team?.chiefOfStaff.id !== requester) return { refused: "Only Ditto creates bots." };
+		if (!("message" in turn)) {
+			return { refused: "A bot is only created when the owner's own message asks for it." };
+		}
+		const name = sent.trim().replace(/\s+/g, " ");
+		if (!name || name.length > BOT_NAME_LENGTH) {
+			return { refused: `Give the bot a name of up to ${BOT_NAME_LENGTH} characters.` };
+		}
+		const order = `createdBot:${operation}`;
+		const before = await this.ctx.storage.get<Member>(order);
+		if (before) return { created: before };
+		const { specialists, chiefOfStaff } = team;
+		if ([chiefOfStaff, ...specialists].some((member) => sameName(member.name, name))) {
+			return { refused: `There is already a bot named ${name} on the team.` };
+		}
+		if (specialists.length >= MAX_SPECIALISTS) {
+			return { refused: `The team already has ${MAX_SPECIALISTS} specialists, the most it can.` };
+		}
+		const created = { id: `bot-${crypto.randomUUID()}`, name };
+		await this.#admitMember(created, { [order]: created });
+		// A list that couldn't be updated is brought in line before the bot gets its first task.
+		await this.reconcileBotList().catch((error: unknown) => {
+			console.error("The bot-list projection update failed", error);
+		});
+		return { created };
+	}
+
+	async assign(
+		requester: string,
+		order: AssignOrder,
+		turn: OrderingTurn,
+	): Promise<{ assigned: DelegatedTask } | { refused: string }> {
+		const before = this.#tasks.ordered(requester, order.operation);
+		if (before) return { assigned: before };
+		const team = await this.team(requester);
+		const owner = await this.ctx.storage.get<string>("owner");
+		if (!team || !owner) return { refused: "This bot is not a member of the workspace." };
+		const { self, specialists, chiefOfStaff } = team;
+		const draft: Draft = {
+			order,
+			requester: self,
+			bot: [...specialists, chiefOfStaff].find(({ name }) => sameName(name, order.bot)),
+			chiefOfStaff: chiefOfStaff.id,
+			turn,
+		};
+		const why =
+			this.#tasks.whyNot(draft) ??
+			(draft.bot && (await this.env.BOT.getByName(draft.bot.id).whyNoTasks(owner)));
+		if (why) return { refused: why };
+		// Scheduled before the task is kept, so a reset right after still leaves it to be delivered.
+		await this.#tellLater();
+		const assigned = this.#tasks.assign(draft);
+		this.#spread();
+		return assigned;
+	}
+
+	async taskStarted(bot: string, turn: string): Promise<void> {
+		const task = this.#tasks.ofTurn(bot, turn);
+		if (task?.state === "pending" || task?.state === "assigned") {
+			this.#tasks.move(task.id, "running");
+			this.#spread();
+		}
+	}
+
+	tasksOf(bot: string): TaskView[] {
+		return this.#tasks.views(bot, this.#approvals());
+	}
+
+	/** Sends the news a task's change left due; what can't be sent now goes later. */
+	#spread(): void {
+		this.ctx.waitUntil(
+			this.#deliver().then((all) => (all ? undefined : this.#tellLater()), console.error),
+		);
+	}
+
+	/** Sends what the tasks owe their bots, in one line. False when some of it has to go again later. */
+	#deliver(): Promise<boolean> {
+		const sent = this.#delivering.then(async () => {
+			const missed = new Set<string>();
+			for (;;) {
+				const next = this.#tasks.deliveries().find(({ id }) => !missed.has(id));
+				if (!next) return missed.size === 0;
+				try {
+					await this.#sendTask(next);
+					this.#tasks.delivered(next);
+				} catch (error) {
+					console.error("A bot wasn't told about a task:", error);
+					missed.add(next.id);
+				}
+			}
+		});
+		this.#delivering = sent.catch(() => {});
+		return sent;
+	}
+
+	async #sendTask({ id, task: taskId, kind }: Delivery): Promise<void> {
+		const task = this.#tasks.get(taskId);
+		const owner = await this.ctx.storage.get<string>("owner");
+		if (!task || !owner) return;
+		if (kind === "news") {
+			const view = this.tasksOf(task.requester.id).find((each) => each.id === task.id);
+			if (view) await this.env.BOT.getByName(task.requester.id).taskChanged(view);
+			return;
+		}
+		if (isFinal(task)) return;
+		if (this.#tellFails > 0) {
+			this.#tellFails--;
+			throw new Error("The test stage made the bot unreachable");
+		}
+		// The bot finds its workspace through the list, which its creation may have failed to update.
+		const listed = (await this.members()).length;
+		if ((await this.ctx.storage.get<number>("listed")) !== listed) await this.reconcileBotList();
+		await this.env.BOT.getByName(task.bot.id).assigned(owner, assignmentOf(id, task));
+		this.#tasks.move(task.id, "assigned");
 	}
 
 	/**
@@ -1075,6 +1234,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * matching member and upserts each member by its stable key, so a replay changes nothing.
 	 */
 	async reconcileBotList(): Promise<void> {
+		const updated = this.#listing.then(() => this.#listBots());
+		this.#listing = updated.catch(() => {});
+		return updated;
+	}
+
+	async #listBots(): Promise<void> {
 		const workspaceId = await this.ctx.storage.get<string>("workspaceId");
 		if (workspaceId === undefined) return;
 		const members = await this.members();
@@ -1099,6 +1264,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					}),
 			),
 		]);
+		await this.ctx.storage.put("listed", members.length);
 	}
 
 	sharedProfile(): Fact[] {
@@ -1171,7 +1337,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { refused: "not-a-member" };
 		}
 		// One load at a time, so each refusal belongs to the task whose load it happened in.
-		const opened = this.#browsing.then(() => this.#openPage(bot, task, page));
+		const opened = this.#browsing.then(async () => {
+			const loaded = await this.#openPage(bot, task, page);
+			const waiting = "blocked" in loaded && loaded.blocked.find((s) => s.status === "pending");
+			const delegated = this.#tasks.ofTurn(bot, task);
+			if (waiting && delegated) {
+				const waitsFor = { kind: "site", host: waiting.host } as const;
+				this.#tasks.move(delegated.id, "waiting", { waitsFor });
+				this.#spread();
+			}
+			return loaded;
+		});
 		this.#browsing = opened.catch(() => {});
 		return opened;
 	}
@@ -1207,7 +1383,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async gated(
 		bot: string,
-		task: string,
+		turn: string,
 		sent: unknown,
 		verdict?: Verdict | "unreviewed",
 	): Promise<GatedOutcome> {
@@ -1216,6 +1392,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!(await this.members()).some((member) => member.id === bot)) {
 			return { refused: "not-a-member" };
 		}
+		// What the owner decides holds for the whole delegated task, across the turns it takes.
+		const delegated = this.#tasks.ofTurn(bot, turn);
+		const task = delegated?.id ?? turn;
 		const digest = await digestOf(bot, task, action);
 		// Check and spend each approval once, even when two identical requests race.
 		const ran = this.#acting.then(async (): Promise<GatedOutcome> => {
@@ -1242,12 +1421,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				id: `approval-${crypto.randomUUID()}`,
 				bot,
 				task,
+				turn,
 				action,
 				digest,
 				status: "pending",
 				askedAt: new Date(now).toISOString(),
 			};
 			this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
+			if (delegated) {
+				const waitsFor = { kind: "approval", id: asked.id } as const;
+				this.#tasks.move(delegated.id, "waiting", { waitsFor });
+				this.#spread();
+			}
 			return { refused: "needs-approval", approval: asked };
 		});
 		this.#acting = ran.catch(() => {});
@@ -1482,7 +1667,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return kept;
 	}
 
-	/** The latest request for the action `digest` names in `bot`'s turn `task`, if any. */
+	/** The latest request for the action `digest` names in `bot`'s `task`, if any. */
 	#approvalOf(bot: string, task: string, digest: string): ActionApproval | undefined {
 		return this.#approvals()
 			.filter((each) => each.bot === bot && each.task === task && each.digest === digest)
@@ -1536,7 +1721,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.ctx.storage.kv.put(`approval:${id}`, answered);
 		// Its bot's task may be paused on it: told from the outbox, so the answer outlives a reset.
 		this.ctx.storage.kv.put(`tellApproval:${id}`, answered);
-		if ((await this.listSchedules("tellBotsAgain")).length === 0) await this.#tellAgainLater();
+		const delegated = this.#tasks.get(request.task);
+		if (delegated) {
+			const { waitsFor } = delegated;
+			if (waitsFor?.kind === "approval" && waitsFor.id === id) {
+				this.#tasks.move(delegated.id, "running");
+			} else this.#tasks.changed(delegated.id);
+			this.#spread();
+		}
+		await this.#tellLater();
 		await this.#toldApproval(answered);
 		return Response.json(answered);
 	}
@@ -1667,6 +1860,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (action === "/undo") return await this.#undoAnswer(task, host);
 				if (action === "/read-list") return await this.#readList(task, host, body);
 				return await this.#answer(task, host, body);
+			}
+			if (route === "GET /tasks") {
+				const chiefOfStaff = await this.ctx.storage.get<ChiefOfStaff>("chiefOfStaff");
+				return Response.json({ tasks: chiefOfStaff ? this.tasksOf(chiefOfStaff.id) : [] });
 			}
 			if (route === "GET /approvals") return Response.json({ approvals: this.#approvals() });
 			if (route === "GET /rules") return Response.json({ rules: this.#rules() });
@@ -2322,6 +2519,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			},
 			revision,
 		);
+		const delegated = this.#tasks.ofTurn(answered.bot, task);
+		if (delegated?.waitsFor?.kind === "site") {
+			this.#tasks.move(delegated.id, "running");
+			this.#spread();
+		}
 		await this.#tellBot(answered);
 		return Response.json(answered);
 	}
@@ -2436,11 +2638,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 */
 	async #tellBot(request: BlockedSite): Promise<void> {
 		// Scheduled first, so a reset before the bot answers still leaves it to be told.
-		if ((await this.listSchedules("tellBotsAgain")).length === 0) await this.#tellAgainLater();
+		await this.#tellLater();
 		await this.#told(request);
 	}
 
-	/** Tells each bot the site-request changes it missed. Public so its schedule can fire. */
+	/** Tells each bot what it missed: site requests, approvals and tasks. Public so its schedule can fire. */
 	async tellBotsAgain(): Promise<void> {
 		const queued = await this.ctx.storage.list<BlockedSite>({ prefix: "tell:" });
 		let missed = false;
@@ -2451,7 +2653,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				missed = !(await this.#toldApproval(approval)) || missed;
 		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
-		if (missed) await this.#tellAgainLater();
+		missed = !(await this.#deliver()) || missed;
+		// A task kept while this ran found the schedule that is ending now.
+		if (missed || this.#tasks.deliveries().length > 0) await this.#tellAgainLater();
+	}
+
+	/** Has the bots told again later, unless that is scheduled already. */
+	async #tellLater(): Promise<void> {
+		if ((await this.listSchedules("tellBotsAgain")).length === 0) await this.#tellAgainLater();
 	}
 
 	#tellAgainLater(): Promise<unknown> {

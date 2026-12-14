@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 
 import type { Fact, FactChange } from "../bot-rpc.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
-import type { Member } from "../workspace-rpc.ts";
+import type { AssignOrder, Member, OrderingTurn } from "../workspace-rpc.ts";
 import { auth } from "./auth.server.ts";
 import { botRoute, factEdit, malformed } from "./bot-gateway.server.ts";
 import { noSuchFile, serveFile } from "./workspace-files.server.ts";
@@ -111,8 +111,23 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 	}
 	if (hook === "members" && method === "POST") {
 		// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
-		await admitted.workspace.addSpecialist((await request.json()) as Member);
-		return new Response(null, { status: 204 });
+		const added = await admitted.workspace.addSpecialist((await request.json()) as Member);
+		return new Response(null, { status: added ? 204 : 409 });
+	}
+	if ((hook === "orders/assign" || hook === "orders/create-bot") && method === "POST") {
+		// An order sent as any bot would send it, so a test can claim what the real one can't.
+		const sent: unknown = await request.json().catch(() => null);
+		const { requester, order, turn } = sent as {
+			requester: string;
+			order: AssignOrder & { name: string };
+			turn: OrderingTurn;
+		};
+		const { workspace } = admitted;
+		return Response.json(
+			hook === "orders/assign"
+				? await workspace.assign(requester, order, turn)
+				: await workspace.createBot(requester, order.operation, order.name, turn),
+		);
 	}
 	if (hook === "bot-list" && (method === "POST" || method === "DELETE")) {
 		// Writes the D1 bot list behind the object's back, as a failed or stray write would.

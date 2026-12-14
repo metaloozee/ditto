@@ -28,6 +28,7 @@ import {
 	type EntryQuery,
 	createRegistry,
 	type EntryRecord,
+	type Extension,
 	GenerationTask,
 	Harness,
 	hook,
@@ -77,9 +78,6 @@ export interface Earlier {
 	message: string;
 	reply: string;
 }
-
-/** The bot's instructions, sent with every turn until bots carry their own. */
-const INSTRUCTIONS = "You are Ditto, the owner's Chief of Staff. Reply plainly and briefly.";
 
 /** The longest settling a turn an eviction cut off waits for Pi to end it. */
 const CUT_OFF_WAIT_MS = 10_000;
@@ -557,6 +555,8 @@ export class Conversation {
 		summary: { text: string; references: string[] } | null;
 	} | null = null;
 
+	readonly #turnTools: () => ToolRegistration[];
+
 	/** Whether a tool's answer holds what isn't the owner's word, which must not outlive its turn. */
 	readonly #untrusted: (message: Message) => boolean;
 
@@ -570,14 +570,21 @@ export class Conversation {
 		computer: Computer,
 		{
 			tools = [],
+			instructions,
+			turnTools = () => [],
 			sections = [],
 			untrusted = () => false,
 		}: {
 			tools?: ToolRegistration[];
+			/** How every request starts: who the bot is. */
+			instructions: () => string;
+			/** The tools only the turn about to run is offered, read as it starts. */
+			turnTools?: () => ToolRegistration[];
 			sections?: PromptSection[];
 			untrusted?: (message: Message) => boolean;
-		} = {},
+		},
 	) {
+		this.#turnTools = turnTools;
 		this.#untrusted = untrusted;
 		// Report the filter's decision on a page load separately from what appears on screen.
 		const parameters = obj({ url: str() });
@@ -604,7 +611,7 @@ export class Conversation {
 		};
 		this.#registry.install({
 			name: "ditto",
-			sections: [{ key: "preamble", render: () => INSTRUCTIONS, tag: false }, ...sections],
+			sections: [{ key: "preamble", render: instructions, tag: false }, ...sections],
 			hooks: [
 				hook(GenerationTask, {
 					beforeRequest: async ({ messages }, api, context) => {
@@ -738,6 +745,10 @@ export class Conversation {
 			}
 			if (transport.tools) this.#registry.install(this.#tools);
 			else this.#registry.uninstall(this.#tools);
+			const tools = transport.tools ? this.#turnTools() : [];
+			const turnTools: Extension = { name: "ditto.turn-tools", tools };
+			if (tools.length) this.#registry.install(turnTools);
+			else this.#registry.uninstall(turnTools);
 			watch = await session.watch();
 			const start = watch.value.entries.at(-1)?.id ?? watch.value.before ?? 0;
 			let shown = "";
@@ -1089,8 +1100,8 @@ const answerOf = (text: string, timestamp = Date.now()): AssistantMessage => ({
 });
 
 /**
- * Ditto's append-only record of the bot's conversation, beside Pi's: each message the owner
- * sent, in the order the bot took them, and each reply once its turn ended. Nothing in it
+ * Ditto's append-only record of the bot's conversation, beside Pi's: each message the owner or
+ * an assigning bot sent, in the order the bot took them, and each reply once its turn ended. Nothing in it
  * changes once written, and a message written twice is kept once.
  */
 export class MessageLog {
@@ -1213,9 +1224,9 @@ export class MessageLog {
 	}
 
 	/**
-	 * The turns of up to `limit` owner messages before position `before`, or the newest, oldest
+	 * The turns of up to `limit` messages to the bot before position `before`, or the newest, oldest
 	 * first, with the position to read the page before from: null once nothing is earlier. With
-	 * `reach`, the page holds at least every owner message from position `reach` on.
+	 * `reach`, the page holds at least every such message from position `reach` on.
 	 */
 	turns(
 		before: number | null,
@@ -1228,7 +1239,7 @@ export class MessageLog {
 				? 0
 				: (this.#sql
 						.exec<{ count: number }>(
-							"SELECT count(*) AS count FROM ditto_messages WHERE speaker = 'owner' AND seq >= ? AND seq < ?",
+							"SELECT count(*) AS count FROM ditto_messages WHERE speaker <> 'bot' AND seq >= ? AND seq < ?",
 							reach,
 							end,
 						)
@@ -1237,7 +1248,7 @@ export class MessageLog {
 		const rows = this.#sql
 			.exec<{ seq: number; turn_id: string }>(
 				`SELECT seq, turn_id FROM ditto_messages
-				WHERE speaker = 'owner' AND seq < ? ORDER BY seq DESC LIMIT ?`,
+				WHERE speaker <> 'bot' AND seq < ? ORDER BY seq DESC LIMIT ?`,
 				end,
 				size + 1,
 			)
@@ -1249,13 +1260,10 @@ export class MessageLog {
 		};
 	}
 
-	/** Where owner message `id` sits in the log, if it is there. */
+	/** Where the message `id` that started a turn sits in the log, if it is there. */
 	positionOf(id: string): number | undefined {
 		return this.#sql
-			.exec<{ seq: number }>(
-				"SELECT seq FROM ditto_messages WHERE id = ? AND speaker = 'owner'",
-				id,
-			)
+			.exec<{ seq: number }>("SELECT seq FROM ditto_messages WHERE id = ? AND speaker <> 'bot'", id)
 			.toArray()[0]?.seq;
 	}
 
@@ -1371,10 +1379,13 @@ function recalled(
 		const said = messages.filter((message) => message.turnId === id);
 		// A reply a pause logged in pieces is quoted whole, so a match across the pause shows.
 		const reply = said.filter((message) => message.speaker === "bot").map((each) => each.text);
-		const owner = said.filter((message) => message.speaker === "owner");
+		const asked = said.filter((message) => message.speaker !== "bot");
 		return [
 			said[0]?.at ?? "",
-			...owner.map((message) => `Owner: ${excerpt(message.text, needle)}`),
+			...asked.map(
+				({ speaker, text }) =>
+					`${speaker === "owner" ? "Owner" : "Another bot"}: ${excerpt(text, needle)}`,
+			),
 			...(reply.length ? [`You: ${excerpt(reply.join(""), needle)}`] : []),
 		].join("\n");
 	});

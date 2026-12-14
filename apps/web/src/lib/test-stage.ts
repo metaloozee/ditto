@@ -32,10 +32,13 @@ export const testScreenshot: ToolRegistration = {
 };
 
 export interface WorkspaceTestRpc {
-	/** Test stage only, until specialist creation exists: adds a bot to membership. */
-	addSpecialist(member: Member): Promise<void>;
+	/** Test stage only: adds `member` to membership under its own ID. False when it can't be added. */
+	addSpecialist(member: Member): Promise<boolean>;
 	evict(): void;
-	/** Test stage only: the next `count` tries to tell a bot about its site request fail. */
+	/**
+	 * Test stage only: the next `count` tries to tell a bot about its site request, or to hand it
+	 * a task, fail.
+	 */
 	failTellingBots(count: number): void;
 }
 

@@ -259,14 +259,16 @@ export interface GatedAction {
 }
 
 /**
- * The owner's approval of one execution of `action` in member `bot`'s turn `task`. `digest`
- * names that exact action, so a changed one is another request. `expired` once `expiresAt`
+ * The owner's approval of one execution of `action` in member `bot`'s `task`: the delegated task
+ * its turn works on, or else the turn itself. `turn` is the one that waits for the answer, and
+ * absent from requests kept before tasks were delegated, whose `task` is the turn. `digest` names that exact action, so a changed one is another request. `expired` once `expiresAt`
  * passed while it was approved and unused; a request waiting for the owner never expires.
  */
 export interface ActionApproval {
 	id: string;
 	bot: string;
 	task: string;
+	turn?: string;
 	action: GatedAction;
 	digest: string;
 	status: "pending" | "approved" | "declined" | "used" | "expired";
@@ -365,6 +367,111 @@ export interface Member {
 	name: string;
 }
 
+/**
+ * Where a delegated task stands. `pending` until its bot acknowledged it, `assigned` until that
+ * bot's turn began. `completed`, `failed` and `cancelled` are final.
+ */
+export type TaskState =
+	| "pending"
+	| "assigned"
+	| "running"
+	| "waiting"
+	| "stalled"
+	| "completed"
+	| "failed"
+	| "cancelled";
+
+/** What a `waiting` task waits for the owner to answer. */
+export type TaskWait = { kind: "approval"; id: string } | { kind: "site"; host: string };
+
+/**
+ * What a task may act on: the owner's own `message`, in turn `turn` of bot `bot`, which led to
+ * it. A subtask carries its parent's, never one of its own.
+ */
+export interface TaskAuthority {
+	bot: string;
+	turn: string;
+	message: string;
+}
+
+/** A piece of work one bot handed another, as the Workspace keeps it. */
+export interface DelegatedTask {
+	id: string;
+	title: string;
+	/** What the requester asked for, in its own words: not the owner's. */
+	brief: string;
+	state: TaskState;
+	waitsFor?: TaskWait;
+	requester: Member;
+	/** The one bot responsible for it. */
+	bot: Member;
+	parent?: string;
+	/** 1 for a task Ditto assigned, and one more for each hand-over below it. */
+	depth: number;
+	authority: TaskAuthority;
+	createdAt: string;
+	updatedAt: string;
+}
+
+/** A change to a task worth telling the owner, as the task stood then. */
+export interface TaskUpdate {
+	id: string;
+	at: string;
+	state: TaskState;
+}
+
+/** A task as the owner's page shows it, with every task under it and what it reported. */
+export interface TaskView extends Pick<
+	DelegatedTask,
+	"id" | "title" | "bot" | "state" | "waitsFor"
+> {
+	subtasks: Pick<DelegatedTask, "id" | "title" | "bot" | "state" | "waitsFor">[];
+	/** Oldest first. */
+	notices: TaskUpdate[];
+	/** The approval requests raised for it or a task under it. */
+	approvals: ActionApproval[];
+}
+
+/** A task on its way to its bot. `id` names the delivery, and the turn the bot works on it in. */
+export interface Assignment {
+	id: string;
+	task: string;
+	title: string;
+	brief: string;
+	from: Member;
+	depth: number;
+	authority: TaskAuthority;
+}
+
+/** The turn a bot gives an order in: one the owner's `message` started, or one on task `task`. */
+export type OrderingTurn = { id: string } & ({ message: string } | { task: string });
+
+/** A bot's order to hand work on. `operation` names the order, so a replay is the same one. */
+export interface AssignOrder {
+	operation: string;
+	/** The name of the bot to do it. */
+	bot: string;
+	title: string;
+	brief: string;
+}
+
+/** How deep work may be handed on: Ditto to a specialist, and once more from there. */
+export const MAX_TASK_DEPTH = 2;
+/** The most specialists one workspace has. */
+export const MAX_SPECIALISTS = 10;
+/** The longest a bot's name, a task's title and its brief may be, in characters. */
+export const BOT_NAME_LENGTH = 40;
+export const TASK_TITLE_LENGTH = 120;
+export const TASK_BRIEF_LENGTH = 8_000;
+
+/** The team as member `self` sees it, with the open tasks `self` handed on. */
+export interface Team {
+	self: Member;
+	chiefOfStaff: ChiefOfStaff;
+	specialists: Member[];
+	tasks: DelegatedTask[];
+}
+
 /** Test stage only: faults the object honours when TEST_HOOKS is on. */
 export interface OpenFaults {
 	failProjection?: boolean;
@@ -374,19 +481,45 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
 	members(): Promise<Member[]>;
 	reconcileBotList(): Promise<void>;
+	/** The team as `bot` sees it, or null when it isn't a member. */
+	team(bot: string): Promise<Team | null>;
+	/**
+	 * Creates the specialist `name` for `requester`'s order `operation`, which only Ditto gives, in
+	 * a turn the owner started. The same order again answers the bot it made. Answers why not.
+	 */
+	createBot(
+		requester: string,
+		operation: string,
+		name: string,
+		turn: OrderingTurn,
+	): Promise<{ created: Member } | { refused: string }>;
+	/**
+	 * Records `order` from `requester`'s `turn` as a task and sends it to its bot later, so the
+	 * answer never waits for that bot to be free. The same order again answers the same task.
+	 * Answers why not.
+	 */
+	assign(
+		requester: string,
+		order: AssignOrder,
+		turn: OrderingTurn,
+	): Promise<{ assigned: DelegatedTask } | { refused: string }>;
+	/** `bot` began `turn` on the task it was assigned. */
+	taskStarted(bot: string, turn: string): Promise<void>;
+	/** The tasks `bot` handed on in the owner's turns, oldest first. */
+	tasksOf(bot: string): TaskView[];
 	/** Starts the computer on demand and records the hosts refused during this turn's page load. */
 	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
 	/** Starts the computer on demand. A fresh screen needs a read or navigation before input. */
 	act(bot: string, action: unknown): Promise<ActedOnScreen>;
 	/**
-	 * Takes gated `action` for member `bot`'s turn `task` as ADR-0015 orders: the owner's rules,
+	 * Takes gated `action` for member `bot`'s turn `turn` as ADR-0015 orders: the owner's rules,
 	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what
 	 * none of these lets run asks the owner once. No verdict asks too; `unreviewed` refuses with
 	 * `needs-review` instead. Only a permitted command starts the computer.
 	 */
 	gated(
 		bot: string,
-		task: string,
+		turn: string,
 		action: unknown,
 		verdict?: Verdict | "unreviewed",
 	): Promise<GatedOutcome>;

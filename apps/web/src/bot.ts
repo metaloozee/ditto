@@ -54,16 +54,21 @@ import {
 	writeFileTool,
 } from "./memory-files.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
+import { assignedMessage, instructions, type Orders, teamTools } from "./team.ts";
 import type {
 	ActedOnScreen,
 	ActionApproval,
+	Assignment,
 	BlockedSite,
 	GatedAction,
 	GatedOutcome,
 	OpenedPage,
+	OrderingTurn,
 	PublishOutcome,
 	ReadSiteList,
 	ShellJob,
+	TaskView,
+	Team,
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
@@ -113,6 +118,18 @@ const CARRY_ON_BUSY_MS = 5_000;
  */
 const CARRY_ON_FALLBACK_MS = 60 * 60_000;
 
+/** The job, and its function, that starts what other bots assigned this one, once it is free. */
+const INBOX = "inbox";
+
+/** The job function that tells the Workspace this bot began an assigned task. */
+const TASK_STARTED = "task-started";
+
+/** A task another bot assigned this one, waiting in its inbox. */
+interface Assigned {
+	accountId: string;
+	assignment: Assignment;
+}
+
 /** An owner's answer that a paused turn waits on, as its carry-on job keeps it. */
 interface CarryOn {
 	accountId: string;
@@ -160,6 +177,12 @@ const ownerMessage = (id: string, text: string, at: string): LoggedMessage => ({
 	speaker: "owner",
 	text,
 	at,
+});
+
+/** What `turn` answers, as the log keeps it: the owner's message, or another bot's brief. */
+const openingMessage = ({ id, message, startedAt, assignment }: Turn): LoggedMessage => ({
+	...ownerMessage(id, message, startedAt),
+	...(assignment ? { speaker: "requester" } : {}),
 });
 
 const NOT_OPENED: Record<Extract<OpenedPage, { refused: unknown }>["refused"], string> = {
@@ -237,6 +260,9 @@ const SHELL_WAIT_SECONDS = 30;
 /** The longest the reviewer takes before the owner is asked instead. */
 const REVIEW_TIMEOUT_MS = 30_000;
 
+/** What a team tool tells the model when the order couldn't be given at all. */
+const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give orders.";
+
 /** What the shell tool tells the model when its command didn't run. */
 const NOT_RUN: Partial<Record<Extract<GatedOutcome, { refused: unknown }>["refused"], string>> = {
 	stopped: "The shared computer is stopped, so the command didn't run.",
@@ -275,9 +301,16 @@ function describeJob(job: ShellJob): string {
 		.join("\n");
 }
 
-/** What the model is told when its turn carries on after the owner answered its approval request. */
-function approvalAnswer({ message, startedAt }: Turn, approval: ActionApproval): string {
+/** Which task a paused turn is, as the model is told when it carries on. */
+function taskOf({ message, startedAt, assignment }: Turn): string {
 	const quoted = message.length > TASK_QUOTED ? `${message.slice(0, TASK_QUOTED)}…` : message;
+	return assignment
+		? `the task ${assignment.from.name} assigned you at ${startedAt}, with this brief:\n"""\n${quoted}\n"""`
+		: `the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""`;
+}
+
+/** What the model is told when its turn carries on after the owner answered its approval request. */
+function approvalAnswer(turn: Turn, approval: ActionApproval): string {
 	const { action } = approval;
 	const what = `the command:\n"""\n${action.command}\n"""`;
 	const answer =
@@ -290,7 +323,7 @@ function approvalAnswer({ message, startedAt }: Turn, approval: ActionApproval):
 		approval.status === "approved"
 			? "Run it again now, exactly as it was, then carry on."
 			: "It did not run. Don't try it again: carry on without it, or tell the owner what you need.";
-	return `The owner ${answer} ${what}\nThis was in the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""\n${next}`;
+	return `The owner ${answer} ${what}\nThis was in ${taskOf(turn)}\n${next}`;
 }
 
 /** How an action on the bot's screen went, as the use_screen tool tells the model. */
@@ -328,12 +361,10 @@ const notNow = (host: string) =>
 const TASK_QUOTED = 1_000;
 
 /**
- * Which task an answer is about, as the model is told before it: the owner's message that
- * started it, so two tasks paused on one host are told apart.
+ * Which task an answer is about, as the model is told before it: the message that started it, so two tasks paused on one host are told apart.
  */
-function aboutTask({ message, startedAt }: Turn, host: string): string {
-	const quoted = message.length > TASK_QUOTED ? `${message.slice(0, TASK_QUOTED)}…` : message;
-	return `The owner answered your request to reach ${host} in the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""\nCarry on with that task only.`;
+function aboutTask(turn: Turn, host: string): string {
+	return `The owner answered your request to reach ${host} in ${taskOf(turn)}\nCarry on with that task only.`;
 }
 
 /**
@@ -356,7 +387,8 @@ const botReply = (turn: Turn, from = 0): LoggedMessage => ({
  * A turn its connection interrupts stays stored as `unfinished`, with its pair and the reply so
  * far, and messages sent meanwhile wait in `queue`. Once Credentials sees the connection answer
  * again, `recover` resumes that turn on its own pair and then runs the queue in order. Only the
- * owner's Resume (`resumeOn`) moves it to another pair first.
+ * owner's Resume (`resumeOn`) moves it to another pair first. Tasks other bots assign wait in
+ * `inbox`, and run after everything the owner sent.
  *
  * Each open page holds a conversation socket. It is sent where things stand when it joins,
  * then every turn, reply piece and queued message as it happens, whoever sent it.
@@ -412,6 +444,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				// Test stage only, since nothing else puts an image in a conversation yet.
 				...(this.env.TEST_HOOKS === "on" ? [testScreenshot] : []),
 			],
+			instructions: () => instructions(this.#team),
+			turnTools: () => teamTools(this.#team, this.#turn, this.#orders),
 			sections: [
 				memorySection(() => this.#memory),
 				sharedProfileSection(() => this.#sharedPreferences()),
@@ -427,6 +461,31 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #moving = new Map<string, Promise<{ shared: string } | { refused: string }>>();
 	/** Set while a pasted list is read, which takes the conversation's one transport. */
 	#reading = false;
+	/** The team as the last turn found it: who this bot is, and what it may hand on. */
+	#team: Team | null = null;
+	/** Where the running turn's orders to the team go. */
+	readonly #orders: Orders = {
+		team: async () => (await (await this.#workspace())?.team(this.#botId)) ?? null,
+		createBot: async (call, name) => {
+			const from = this.#ordering();
+			const workspace = await this.#workspace();
+			if (!from || !workspace) return { refused: NOT_ORDERED };
+			const made = await workspace.createBot(this.#botId, `${from.id}:${call}`, name, from);
+			if ("refused" in made) return made;
+			this.#broadcast({ type: "member", bot: made.created });
+			return { text: `Created ${made.created.name}. Assign it a task with assign_task.` };
+		},
+		assign: async (order) => {
+			const from = this.#ordering();
+			const workspace = await this.#workspace();
+			if (!from || !workspace) return { refused: NOT_ORDERED };
+			const operation = `${from.id}:${order.operation}`;
+			const made = await workspace.assign(this.#botId, { ...order, operation }, from);
+			if ("refused" in made) return made;
+			const { id, bot } = made.assigned;
+			return { text: `Assigned to ${bot.name} as ${id}. It starts on its own.` };
+		},
+	};
 	/** The shared profile as the running turn read it, so its rounds don't read it again. */
 	#shared: { turnId: string | undefined; preferences: Promise<string[]> } | null = null;
 	readonly #log: MessageLog;
@@ -479,6 +538,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === APPROVAL_BACK) {
 			return isApprovalBack(payload) ? this.#approvalBack(payload) : undefined;
 		}
+		if (job.fn === INBOX) return this.#openInbox();
+		if (job.fn === TASK_STARTED) return this.#tellStarted(job.id);
 		if (job.fn !== IDLE_TIDY) return undefined;
 		const accountId =
 			typeof payload === "object" && payload !== null && "accountId" in payload
@@ -715,11 +776,76 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		// Kept as a job, so the answer outlives an eviction; one per task, however often told.
 		const payload: ApprovalBack = { accountId, approval };
 		await this.#lifecycle.jobs.push({
-			id: `${APPROVAL_BACK}:${approval.task}`,
+			id: `${APPROVAL_BACK}:${approval.turn ?? approval.task}`,
 			fn: APPROVAL_BACK,
 			time: Date.now(),
 			payload,
 		});
+	}
+
+	async whyNoTasks(accountId: string): Promise<string | null> {
+		const { defaultPair, included } = await this.#credentials(accountId).view();
+		const pair = (await this.override()) ?? defaultPair;
+		if (!pair) return "That bot has no model to work with. The owner can choose one in settings.";
+		if (pair.connectionId === INCLUDED && pair.model === included) return null;
+		return "That bot's model can't use Ditto's tools yet, so it can't take a task. The owner can switch it to the included model.";
+	}
+
+	async assigned(accountId: string, assignment: Assignment): Promise<void> {
+		await this.#open();
+		// Scheduled first: the job finds nothing to do if the assignment isn't kept after all.
+		await this.#lifecycle.jobs.push({ id: INBOX, fn: INBOX, time: Date.now(), payload: {} });
+		const inbox = await this.#inbox();
+		const known =
+			inbox.some((each) => each.assignment.id === assignment.id) ||
+			(await this.ctx.storage.get(`turn:${assignment.id}`)) !== undefined;
+		if (!known) await this.ctx.storage.put("inbox", [...inbox, { accountId, assignment }]);
+	}
+
+	taskChanged(task: TaskView): void {
+		this.#broadcast({ type: "task", task });
+	}
+
+	async #inbox(): Promise<Assigned[]> {
+		return (await this.ctx.storage.get<Assigned[]>("inbox")) ?? [];
+	}
+
+	/** Starts what waits in the inbox once the bot is free, after the owner's own messages. */
+	async #openInbox(): Promise<LifecycleJobOutcome> {
+		const [next] = await this.#inbox();
+		if (!next) return undefined;
+		if (this.#running || this.#draining || this.#reading) {
+			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		}
+		// Turns run far longer than a job should hold the alarm. What they can't start now waits for
+		// the connection to answer, or for this to come round again.
+		this.ctx.waitUntil(this.recover(next.accountId));
+		return { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS };
+	}
+
+	/** Tells the Workspace the assigned turn job `id` names has begun, again until it hears. */
+	async #tellStarted(id: string): Promise<LifecycleJobOutcome> {
+		const turnId = id.slice(TASK_STARTED.length + 1);
+		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		if (!(await this.ctx.storage.get(`turn:${turnId}`))) {
+			const waits = (await this.#inbox()).some(({ assignment }) => assignment.id === turnId);
+			return waits ? again : undefined;
+		}
+		try {
+			await (await this.#workspace())?.taskStarted(this.#botId, turnId);
+			return undefined;
+		} catch (error) {
+			console.error("The Workspace wasn't told a task began:", error);
+			return again;
+		}
+	}
+
+	/** The running turn as an order is given in it: on the owner's message, or on a task. */
+	#ordering(): OrderingTurn | null {
+		const turn = this.#turn;
+		if (!turn) return null;
+		const { id, message, assignment } = turn;
+		return assignment ? { id, task: assignment.task } : { id, message };
 	}
 
 	async readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }> {
@@ -886,10 +1012,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	/**
 	 * Notes on turn `turnId`'s record that it took in `source`, unless it took in something
-	 * untrusted already. The record keeps it, so a turn carried on after a pause still has it.
+	 * untrusted already, other than the brief that started it. The record keeps it, so a turn carried on after a pause still has it.
 	 */
 	#read(turnId: string | undefined, source: Untrusted): void {
-		if (turnId && this.#turn?.id === turnId && !this.#turn.read) this.#turn.read = source;
+		const turn = this.#turn;
+		if (!turnId || turn?.id !== turnId) return;
+		if (!turn.read || (turn.assignment && turn.read.kind === "bot")) turn.read = source;
 	}
 
 	/** This bot's ID: the name its object was reached by. */
@@ -919,15 +1047,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests, approvals] = await Promise.all([
+			const [page, pending, siteRequests, approvals, tasks] = await Promise.all([
 				this.history(null, reach),
 				this.pending(ids),
 				this.#siteRequests(),
 				this.#approvals(),
+				this.#handedOn(),
 			]);
 			const more = pending.turns.filter((turn) => !page.turns.some((each) => each.id === turn.id));
 			const turns = [...page.turns, ...more];
-			synced = { type: "sync", ...pending, turns, siteRequests, approvals };
+			synced = { type: "sync", ...pending, turns, siteRequests, approvals, tasks };
 		} while (seen !== this.#changes && ++tries < SYNC_TRIES);
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.ctx.acceptWebSocket(server, [SOCKET]);
@@ -958,6 +1087,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			.from(workspaceBot)
 			.where(eq(workspaceBot.botId, this.#botId));
 		return membership ? this.env.WORKSPACE.getByName(membership.workspaceId) : null;
+	}
+
+	/** The tasks this bot handed on, as its workspace keeps them. */
+	async #handedOn(): Promise<TaskView[]> {
+		const workspace = await this.#workspace();
+		return workspace ? await workspace.tasksOf(this.#botId) : [];
 	}
 
 	/** The approval requests this bot's actions raised, as its workspace keeps them. */
@@ -1224,8 +1359,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * The reviewer's verdict on `action` in turn `turnId`, from the owner's own message: `ask`
-	 * when it gives none, or fails.
+	 * The reviewer's verdict on `action` in turn `turnId`, from the owner's own message, which for
+	 * an assigned task is the one that led to it: `ask` when it gives none, or fails.
 	 */
 	async #review(turnId: string, action: GatedAction): Promise<Verdict> {
 		const turn =
@@ -1233,7 +1368,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!turn) return "ask";
 		try {
 			const prompt = reviewPrompt({
-				message: turn.message,
+				message: turn.assignment?.authority.message ?? turn.message,
+				...(turn.assignment
+					? { brief: { from: turn.assignment.from.name, text: turn.message } }
+					: {}),
 				action,
 				folder: `/work/${this.#botId}`,
 				readFrom: turn.read ? refOf(turn.read) : null,
@@ -1251,7 +1389,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	/** Resume only the turn waiting for this answer. Execution still checks the exact command. */
 	#approvalBack({ accountId, approval }: ApprovalBack): Promise<LifecycleJobOutcome> {
-		return this.#carryOnPaused(accountId, approval.task, {
+		return this.#carryOnPaused(accountId, approval.turn ?? approval.task, {
 			waits: (turn) => turn.waitsForApproval === approval.id,
 			ready: async () => (resumed, grant, signal) =>
 				this.#run(accountId, resumed, grant, signal, () => {}, approvalAnswer(resumed, approval)),
@@ -1530,7 +1668,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			this.ctx.storage.transactionSync(() =>
 				this.#log.append(
 					...turns.flatMap((turn) => [
-						ownerMessage(turn.id, turn.message, turn.startedAt),
+						openingMessage(turn),
 						...(final(turn) && turn.reply ? [botReply(turn)] : []),
 					]),
 					...queue.map((queued) => ownerMessage(queued.id, queued.message, queued.queuedAt)),
@@ -1582,8 +1720,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Resumes the unfinished turn on its own pair, then starts each queued message as a turn on
-	 * the pair the bot uses now, in order. Stops at the first turn its connection interrupts.
+	 * Resumes the unfinished turn on its own pair, then starts each queued message, and after them
+	 * each assigned task, as a turn on the pair the bot uses now, in order. Stops at the first turn its connection interrupts.
 	 */
 	async #drain(accountId: string): Promise<void> {
 		await this.#open();
@@ -1594,11 +1732,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				? await this.ctx.storage.get<Turn>(`turn:${unfinishedId}`)
 				: undefined;
 			const next = unfinished ? undefined : (await this.ctx.storage.get<Queued[]>("queue"))?.[0];
-			if (!unfinished && !next) return;
+			const assigned = unfinished || next ? undefined : (await this.#inbox())[0]?.assignment;
+			if (!unfinished && !next && !assigned) return;
 
-			// An unfinished turn keeps its pair; a queued message takes the pair the bot uses now.
+			// An unfinished turn keeps its pair; anything new takes the pair the bot uses now.
 			const pair = unfinished?.pair ?? (await this.ctx.storage.get<Pair>("override")) ?? null;
-			const grant = await this.#grant(accountId, pair, next ? this.#botId : undefined);
+			const grant = await this.#grant(accountId, pair, unfinished ? undefined : this.#botId);
 			if ("refused" in grant) {
 				// Still faulted: Credentials wakes the bot again.
 				if (grant.refused === "interrupted") {
@@ -1637,6 +1776,34 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					unfinished: turn.id,
 					queue: queue.filter((queued) => queued.id !== next.id),
 				});
+			} else if (assigned) {
+				// The owner wrote while the grant was out: their message goes first.
+				if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
+				const { id, brief, ...assignment } = assigned;
+				turn = {
+					id,
+					pair: grant.pair,
+					message: brief,
+					assignment,
+					// The brief is another bot's word, so nothing the turn saves counts as the owner's.
+					read: { kind: "bot", bot: assignment.from.name },
+					reply: "",
+					status: "running",
+					startedAt: new Date().toISOString(),
+				};
+				const started = `${TASK_STARTED}:${id}`;
+				await this.#lifecycle.jobs.push({
+					id: started,
+					fn: TASK_STARTED,
+					time: Date.now(),
+					payload: {},
+				});
+				const inbox = await this.#inbox();
+				await this.#begin(turn, {
+					unfinished: id,
+					inbox: inbox.filter((each) => each.assignment.id !== id),
+				});
+				this.#log.append(openingMessage(turn));
 			} else return;
 
 			const running = { id: turn.id, controller: new AbortController() };
@@ -1740,6 +1907,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return "included" in grant && found?.state === "ReconnectNeeded" ? null : found;
 		};
 		this.#turn = turn;
+		this.#team = await this.#orders.team().catch((error: unknown) => {
+			console.error("The team wasn't read:", error);
+			return this.#team;
+		});
 		try {
 			const transport = this.#transport(accountId, grant, seen);
 			// Where requests go, watched for the provider's answer.
@@ -1755,7 +1926,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			};
 			const outcome = await this.#conversation.run(
 				note === undefined
-					? { id: turn.id, message: turn.message, reply: turn.reply }
+					? { id: turn.id, message: assignedMessage(turn), reply: turn.reply }
 					: { id: turn.id, message: note, reply: "", operation: crypto.randomUUID() },
 				{ ...transport, fetch: observed },
 				signal,

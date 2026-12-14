@@ -65,6 +65,24 @@ async function damageBotList(
 	expect(response.status()).toBe(204);
 }
 
+const OWNER_TURN = { id: "turn-of-the-owner", message: "Create a bot" };
+
+/** The Workspace's answer to `requester`'s order for a bot named `name`. */
+async function createBot(
+	context: BrowserContext,
+	workspaceId: string,
+	requester: string,
+	name: string,
+	{ operation = crypto.randomUUID() as string, turn = OWNER_TURN as object } = {},
+) {
+	const response = await context.request.post(
+		`/api/workspaces/${workspaceId}/__test/orders/create-bot`,
+		{ data: { requester, order: { operation, name }, turn } },
+	);
+	expect(response.status()).toBe(200);
+	return (await response.json()) as { created?: Bot; refused?: string };
+}
+
 const stray = { id: "bot-stray", name: "Stray" };
 
 describe("the workspace bot list", () => {
@@ -152,5 +170,73 @@ describe("the workspace bot list", () => {
 		expect(foreignMembers.status()).toBe(404);
 		expect(foreignDamage.status()).toBe(404);
 		await expect(botList(owner, workspaceId)).resolves.toHaveLength(1);
+	});
+});
+
+describe("creating a bot (#99)", () => {
+	it("adds the named specialist once, however often its order arrives", async () => {
+		const context = await signedIn();
+		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
+
+		const operation = "order-1";
+		const { created } = await createBot(context, workspaceId, chiefOfStaff.id, "  Bubble ", {
+			operation,
+		});
+		const again = await createBot(context, workspaceId, chiefOfStaff.id, "Bubble", { operation });
+
+		expect(created).toEqual({ id: expect.any(String), name: "Bubble" });
+		expect(again.created).toEqual(created);
+		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff, created]);
+		// The list is in no particular order.
+		const listed = await botList(context, workspaceId);
+		expect(listed).toHaveLength(2);
+		expect(listed).toEqual(expect.arrayContaining([chiefOfStaff, created]));
+	});
+
+	it("refuses a name it can't tell apart, an empty or long one, and an eleventh specialist", async () => {
+		const context = await signedIn();
+		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
+		const create = (name: string) => createBot(context, workspaceId, chiefOfStaff.id, name);
+		await create("Bubble");
+
+		expect((await create("bUBBLE ")).refused).toMatch(/already a bot named/);
+		expect((await create("ditto")).refused).toMatch(/already a bot named/);
+		expect((await create("  ")).refused).toMatch(/up to 40 characters/);
+		expect((await create("x".repeat(41))).refused).toMatch(/up to 40 characters/);
+
+		for (let count = 2; count <= 10; count++) {
+			expect((await create(`Bot ${count}`)).created).toBeDefined();
+		}
+		expect((await create("Bot 11")).refused).toMatch(/already has 10 specialists/);
+		await expect(members(context, workspaceId)).resolves.toHaveLength(11);
+	});
+
+	it("takes the order only from Ditto, in a turn the owner started", async () => {
+		const context = await signedIn();
+		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
+		const { created } = await createBot(context, workspaceId, chiefOfStaff.id, "Bubble");
+
+		const bySpecialist = await createBot(context, workspaceId, created?.id ?? "", "Helper");
+		const onTask = await createBot(context, workspaceId, chiefOfStaff.id, "Helper", {
+			turn: { id: "turn-1", task: "task-1" },
+		});
+
+		expect(bySpecialist.refused).toMatch(/Only Ditto/);
+		expect(onTask.refused).toMatch(/owner's own message/);
+		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff, created]);
+	});
+
+	it("never lets another bot take Ditto's place in the workspace", async () => {
+		const context = await signedIn();
+		const opened = await openWorkspace(context);
+
+		const taken = await context.request.post(
+			`/api/workspaces/${opened.workspaceId}/__test/members`,
+			{ data: { id: opened.chiefOfStaff.id, name: "Impostor" } },
+		);
+
+		expect(taken.status()).toBe(409);
+		await expect(openWorkspace(context)).resolves.toEqual(opened);
+		await expect(members(context, opened.workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
 	});
 });
