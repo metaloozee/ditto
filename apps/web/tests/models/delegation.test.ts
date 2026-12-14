@@ -10,7 +10,8 @@ import type {
 	OrderingTurn,
 	TaskView,
 } from "../../src/workspace-rpc.ts";
-import { at } from "./computer.ts";
+import { open } from "../auth/visitor.ts";
+import { at, computer, start, stop } from "./computer.ts";
 import {
 	addSpecialist,
 	botPath,
@@ -20,6 +21,8 @@ import {
 	owner,
 	post,
 	streamedReply,
+	watchEvery,
+	writeBotStored,
 } from "./owner.ts";
 import {
 	failNextWorkersAiRequest,
@@ -54,6 +57,7 @@ afterEach(async () => {
 /** Lets every bot of the owner finish what it was given, and what that led to. */
 async function settled(signedIn: Owner) {
 	const { context, workspaceId, accountId } = signedIn;
+	await watchEvery(context, workspaceId, 60 * 60_000);
 	const busy = async () => {
 		await releaseWorkersAiTurn(accountId).catch(() => {});
 		const open = (await tasks(signedIn)).flatMap((task) => [task, ...task.subtasks]);
@@ -509,6 +513,269 @@ describe("returning a result (#100)", () => {
 			state: "stalled",
 			notices: [{ state: "assigned" }, { state: "stalled" }],
 		});
-		expect(await turns(signedIn, botId)).toEqual([]);
+		await poll(async () =>
+			(await turns(signedIn, botId)).map(({ result }) => result?.stalled),
+		).toEqual(["open"]);
 	});
+});
+
+describe("looking after quiet work (#102)", () => {
+	const read = async (signedIn: Owner, bot: string) =>
+		(await turns(signedIn, bot)).map(({ status, reply }) => [status, reply]);
+	const task = async (signedIn: Owner) => (await tasks(signedIn))[0];
+	const states = async (signedIn: Owner) => (await task(signedIn))?.notices.map((n) => n.state);
+	const slow = <T>(get: () => Promise<T>) => expect.poll(get, { timeout: 30_000 });
+	/** Long enough for several looks at a task that is looked after every second. */
+	const looks = () => new Promise((resolve) => setTimeout(resolve, 8_000));
+	const unchecked = { state: "waiting", waitsFor: { kind: "check" } };
+
+	it("takes in a result whose word was lost, without running the work again", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await context.request.put(at(workspaceId, "/__test/tell-fails"), { data: { count: 1 } });
+		await order(signedIn, botId, "Writer");
+		// The specialist did the work already, and the Workspace never heard.
+		const due = await context.request.get(
+			at(workspaceId, "/__test/computer/stored?prefix=taskDelivery:"),
+		);
+		const deliveries = Object.values(
+			(await due.json()) as Record<string, { id: string; kind: string; task: string }>,
+		);
+		const turnId = deliveries.find(({ kind }) => kind === "assignment")?.id ?? "";
+		const assigned = await task(signedIn);
+		const at0 = new Date().toISOString();
+		const done: Turn = {
+			id: turnId,
+			pair: INCLUDED_PAIR,
+			message: "List three.",
+			assignment: {
+				task: assigned?.id ?? "",
+				title: "Compare vendors",
+				from: { id: botId, name: "Ditto" },
+				depth: 1,
+				authority: { bot: botId, turn: OWNER_TURN.id, message: "Compare vendors" },
+			},
+			reply: "Acme is the cheapest.",
+			status: "completed",
+			startedAt: at0,
+			endedAt: at0,
+		};
+		await writeBotStored(context, workspaceId, writer, { [`turn:${turnId}`]: done });
+		await says("Ditto", "Not checked yet.");
+		await poll(async () => (await task(signedIn))?.state).toBe("assigned");
+
+		await watchEvery(context, workspaceId, 1_000);
+		await slow(() => task(signedIn)).toMatchObject(unchecked);
+		await watchEvery(context, workspaceId, 60 * 60_000);
+		await poll(() => read(signedIn, botId)).toEqual([["completed", "Not checked yet."]]);
+		expect((await turns(signedIn, botId))[0]?.message).toBe("Acme is the cheapest.");
+		expect(await read(signedIn, writer)).toEqual([["completed", "Acme is the cheapest."]]);
+		const asked = await workersAiConversations(accountId);
+		expect(asked.flat().filter(({ text }) => text.includes("You are Writer,"))).toEqual([]);
+	}, 60_000);
+
+	it("takes in the file a specialist published before its turn came to nothing", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], { "vendors.csv": "name\nAcme\n" });
+		await start(context, workspaceId);
+		try {
+			await replyToNextTurnOf("Writer", {
+				calls: [{ name: "publish_file", arguments: { path: "vendors.csv" } }],
+			});
+			await says("Writer", "", true);
+			await says("Ditto", "A file came back.");
+			await order(signedIn, botId, "Writer");
+			await poll(async () => (await task(signedIn))?.files.length).toBe(1);
+			const writer = (await team(signedIn)).get("Writer") ?? "";
+			await context.request.post(`${botPath(workspaceId, writer)}/stop`);
+
+			await poll(() => task(signedIn)).toMatchObject({
+				...unchecked,
+				files: [{ name: "vendors.csv" }],
+			});
+			await poll(async () => (await turns(signedIn, botId)).map((t) => t.message)).toEqual([
+				"Published vendors.csv.",
+			]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
+
+	it("leaves a task that waits for the owner alone, however long they take", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		await addSpecialist(context, workspaceId, "Writer");
+		await replyToNextTurnOf("Writer", {
+			calls: [{ name: "shell", arguments: { command: "rm -rf build" } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Not sure."], match: "You review one action" });
+		await order(signedIn, botId, "Writer");
+		await poll(async () => (await task(signedIn))?.waitsFor?.kind).toBe("approval");
+		const asked = (await workersAiRequests(accountId)).length;
+
+		await watchEvery(context, workspaceId, 1_000);
+		await looks();
+		expect(await task(signedIn)).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "approval" },
+			notices: [{ state: "assigned" }],
+			approvals: [{ status: "pending" }],
+		});
+		expect(await turns(signedIn, botId)).toEqual([]);
+		expect(await workersAiRequests(accountId)).toHaveLength(asked);
+	}, 60_000);
+
+	it("lets Ditto give a stalled task back twice, then fails it, telling each once", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await says("Writer", "", true);
+		const { assigned } = await order(signedIn, botId, "Writer");
+		const retry = { name: "retry_task", arguments: { task: assigned?.id ?? "" } };
+		for (const tried of [1, 2]) {
+			await replyToNextTurnOf("Ditto", { calls: [retry] });
+			await says("Ditto", "Writer has another go.");
+			await says("Writer", "", true);
+			await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+				...Array.from({ length: tried - 1 }, () => "stopped"),
+				"running",
+			]);
+			await context.request.post(`${botPath(workspaceId, writer)}/stop`);
+			await poll(() => read(signedIn, botId)).toHaveLength(tried);
+		}
+		await says("Ditto", "Writer couldn't do it. How do you want to go on?");
+		await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+			"stopped",
+			"stopped",
+			"running",
+		]);
+		await context.request.post(`${botPath(workspaceId, writer)}/stop`);
+
+		await poll(async () => (await task(signedIn))?.state).toBe("failed");
+		await poll(async () =>
+			(await turns(signedIn, botId)).map(({ result, status }) => [result?.stalled, status]),
+		).toEqual([
+			["open", "completed"],
+			["open", "completed"],
+			["over", "completed"],
+		]);
+		expect(await states(signedIn)).toEqual([
+			"assigned",
+			"stalled",
+			"assigned",
+			"stalled",
+			"assigned",
+			"failed",
+		]);
+	}, 60_000);
+
+	it("tells the specialist that a part it handed on stalled, so its own task goes on", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
+		await assigns("Writer", "Checker", "Check the note");
+		await says("Writer", "Checker has it.");
+		await says("Checker", "Reading", true);
+		await order(signedIn, botId, "Writer");
+		await poll(() => task(signedIn)).toMatchObject({
+			waitsFor: { kind: "subtasks" },
+			subtasks: [{ state: "running" }],
+		});
+		await says("Writer", "I checked the note myself.");
+		await says("Ditto", "Not checked yet.");
+		await context.request.post(`${botPath(workspaceId, checker)}/stop`);
+
+		await poll(() => task(signedIn)).toMatchObject({
+			...unchecked,
+			subtasks: [{ state: "stalled" }],
+		});
+		expect((await turns(signedIn, writer)).at(-1)).toMatchObject({
+			result: { stalled: "open", from: { name: "Checker" } },
+			assignment: { title: "Compare vendors" },
+			reply: "I checked the note myself.",
+		});
+		await poll(() => read(signedIn, botId)).toEqual([["completed", "Not checked yet."]]);
+	}, 60_000);
+
+	it("asks Ditto for a check that never happened twice more, then tells the owner once", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await says("Writer", "Acme.");
+		await says("Ditto", "Reading", true);
+		await order(signedIn, botId, "Writer");
+		await poll(() => read(signedIn, botId)).toEqual([["running", "Reading"]]);
+		// Ditto is cut off in the middle of the check, which counts as one of them.
+		await evictBot(context, workspaceId, botId);
+		await releaseWorkersAiTurn(accountId);
+		await says("Ditto", " it.");
+		await says("Ditto", "Reading it again.");
+		await watchEvery(context, workspaceId, 1_000);
+
+		await slow(() => task(signedIn)).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "check", overdue: true },
+			notices: [{ state: "assigned" }, unchecked, { waitsFor: { overdue: true } }],
+		});
+		await looks();
+		expect(await read(signedIn, botId)).toEqual([
+			["completed", "Reading it."],
+			["completed", "Reading it again."],
+		]);
+		expect((await task(signedIn))?.notices).toHaveLength(3);
+		// It was never the specialist's to answer for.
+		expect(await read(signedIn, writer)).toEqual([["completed", "Acme."]]);
+	}, 60_000);
+
+	it("shows Ditto's conversation the site a specialist needs, and waits again after an Undo", async () => {
+		const signedIn = await setUp();
+		const { page, context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const host = "news.ycombinator.com";
+		await computer(context, workspaceId, [{ host, kind: "navigation" }]);
+		await start(context, workspaceId);
+		try {
+			await replyToNextTurnOf("Writer", {
+				deltas: ["On it."],
+				calls: [{ name: "open_page", arguments: { url: `https://${host}/` } }],
+			});
+			await order(signedIn, botId, "Writer");
+			const waits = { state: "waiting", waitsFor: { kind: "site", host } };
+			await poll(() => task(signedIn)).toMatchObject(waits);
+			const [paused] = await turns(signedIn, writer);
+			const request = at(workspaceId, `/site-requests/${paused?.id}/${host}`);
+
+			// The bot is busy with the owner, so an answer undone in time never reached its task.
+			await says("Writer", "Talking", true);
+			void post(context, workspaceId, writer, "How is it going?").catch(() => null);
+			await poll(async () => (await turns(signedIn, writer)).at(-1)?.reply).toBe("Talking");
+			const answered = await context.request.post(request, { data: { kind: "site" } });
+			expect(answered.status()).toBe(200);
+			await poll(async () => (await task(signedIn))?.state).toBe("running");
+			expect((await context.request.post(`${request}/undo`)).status()).toBe(200);
+			await poll(() => task(signedIn)).toMatchObject(waits);
+			await releaseWorkersAiTurn(accountId);
+
+			await open(page, "/");
+			await page.getByRole("button", { name: "Writer needs your OK" }).click();
+			await page.getByText("Answer in Writer’s conversation.").waitFor();
+			await page.keyboard.press("Escape");
+			await page.getByRole("button", { name: "Writer Specialist" }).click();
+			await says("Writer", "Acme leads the front page.");
+			await says("Ditto", "Not checked yet.");
+			await page
+				.getByRole("region", { name: `Site request for ${host}` })
+				.getByRole("button", { name: `Allow ${host}` })
+				.click();
+
+			await poll(() => task(signedIn)).toMatchObject(unchecked);
+			await poll(() => read(signedIn, botId)).toEqual([["completed", "Not checked yet."]]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
 });
