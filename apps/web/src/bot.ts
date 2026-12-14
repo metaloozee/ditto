@@ -541,7 +541,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const from = this.#ordering();
 			const workspace = await this.#workspace();
 			if (!from || !workspace) return { refused: NOT_ORDERED };
-			const made = await workspace.createBot(this.#botId, `${from.id}:${call}`, name, from);
+			const made = await workspace.createBot(
+				{ bot: this.#botId, turn: from },
+				{ operation: `${from.id}:${call}`, name },
+			);
 			if ("refused" in made) return made;
 			this.#broadcast({ type: "member", bot: made.created });
 			return { text: `Created ${made.created.name}. Assign it a task with assign_task.` };

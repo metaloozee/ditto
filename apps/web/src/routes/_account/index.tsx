@@ -78,6 +78,7 @@ import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/us
 import { answerApproval } from "#/lib/approvals.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
+import { createBot } from "#/lib/bots.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
 import {
 	botMemoryPath,
@@ -415,7 +416,7 @@ function Home() {
 		.map((member) => ({
 			id: member.id,
 			name: member.name,
-			role: "Specialist",
+			role: member.role ?? "Specialist",
 			face: <MonogramFace letter={initial(member.name)} />,
 		}));
 	const faceOf = (id: string) => bots.find((bot) => bot.id === id)?.face ?? <DittoMark still />;
@@ -1119,6 +1120,11 @@ function Home() {
 			bots={bots}
 			activeBot={specialist?.id}
 			onSelectBot={select}
+			onCreateBot={async (order) => {
+				const made = await createBot(workspaceId, order);
+				if (made && "id" in made) joinTeam(made);
+				return made;
+			}}
 			composer={composer}
 			onSend={(message) => void send(message)}
 			onStop={() => void stopTurn(workspaceId, botId)}

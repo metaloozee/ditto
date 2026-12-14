@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import * as z from "zod/mini";
 
 import type { Fact, FactChange } from "../bot-rpc.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
@@ -140,7 +141,7 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		return Response.json(
 			hook === "orders/assign"
 				? await workspace.assign(requester, order, turn)
-				: await workspace.createBot(requester, order.operation, order.name, turn),
+				: await workspace.createBot({ bot: requester, turn }, order),
 		);
 	}
 	if (hook === "bot-list" && (method === "POST" || method === "DELETE")) {
@@ -232,6 +233,12 @@ async function bindings(admitted: Admitted) {
 	return Object.fromEntries(results);
 }
 
+const botOrderSchema = z.object({
+	operation: z.string().check(z.minLength(1), z.maxLength(100)),
+	name: z.string(),
+	role: z.optional(z.string()),
+});
+
 const PROFILE_FACT = /^\/profile\/([a-z0-9-]+)(\/restore)?$/;
 const UNSHARE = /^\/profile\/([a-z0-9-]+)\/unshare$/;
 
@@ -301,6 +308,14 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 			.where(eq(workspaceBot.workspaceId, admitted.workspaceId))
 			.orderBy(workspaceBot.botId);
 		return Response.json({ bots });
+	}
+	if (rest === "/bots" && method === "POST") {
+		const sent = botOrderSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		const made = await admitted.workspace.createBot("owner", sent.data);
+		return "refused" in made
+			? Response.json({ error: made.refused }, { status: 409 })
+			: Response.json(made.created, { status: 201 });
 	}
 	if (rest === "/reconcile" && method === "POST") {
 		await admitted.workspace.reconcileBotList();

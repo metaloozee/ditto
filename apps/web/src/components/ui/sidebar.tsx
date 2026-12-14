@@ -184,6 +184,8 @@ function Sidebar({
 					data-sidebar="sidebar"
 					data-slot="sidebar"
 					data-mobile="true"
+					// The trigger as it is now: choosing a bot replaces the page that held the one pressed.
+					finalFocus={() => document.querySelector<HTMLElement>('[data-sidebar="trigger"]') ?? true}
 					className="w-(--sidebar-width) bg-sidebar p-0 text-sidebar-foreground [&>button]:hidden"
 					style={
 						{

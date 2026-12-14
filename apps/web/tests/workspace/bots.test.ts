@@ -2,6 +2,8 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { owner, post } from "../models/owner.ts";
+import { replyToNextTurnOf, useIncluded, workersAiConversations } from "../models/workers-ai.ts";
 
 interface Bot {
 	id: string;
@@ -238,5 +240,86 @@ describe("creating a bot (#99)", () => {
 		expect(taken.status()).toBe(409);
 		await expect(openWorkspace(context)).resolves.toEqual(opened);
 		await expect(members(context, opened.workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
+	});
+});
+
+describe("the owner creating a bot", () => {
+	/** The answer to the owner's own order, as the New bot form sends it. */
+	const order = (
+		context: BrowserContext,
+		workspaceId: string,
+		sent: { name: string; role?: string; operation?: string },
+	) =>
+		context.request.post(`/api/workspaces/${workspaceId}/bots`, {
+			data: { operation: crypto.randomUUID(), ...sent },
+		});
+
+	it("adds the bot once with its role, however often the order arrives", async () => {
+		const context = await signedIn();
+		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
+		const sent = { operation: "order-1", name: "  Bubble ", role: " Reads  vendor sites " };
+
+		const first = await order(context, workspaceId, sent);
+		const again = await order(context, workspaceId, sent);
+
+		expect(first.status()).toBe(201);
+		const created: unknown = await first.json();
+		expect(created).toEqual({
+			id: expect.any(String),
+			name: "Bubble",
+			role: "Reads vendor sites",
+		});
+		await expect(again.json()).resolves.toEqual(created);
+		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff, created]);
+		await expect(botList(context, workspaceId)).resolves.toHaveLength(2);
+	});
+
+	it("says why it can't, and adds nothing", async () => {
+		const context = await signedIn();
+		const { workspaceId } = await openWorkspace(context);
+		await order(context, workspaceId, { name: "Bubble" });
+		const refusal = async (name: string, role?: string) => {
+			const response = await order(context, workspaceId, { name, role });
+			expect(response.status()).toBe(409);
+			return ((await response.json()) as { error: string }).error;
+		};
+
+		await expect(refusal(" bUBBLE")).resolves.toBe("You already have a bot named Bubble.");
+		await expect(refusal("ditto")).resolves.toBe("You already have a bot named Ditto.");
+		await expect(refusal(" ")).resolves.toMatch(/up to 40 characters/);
+		await expect(refusal("Helper", "x".repeat(81))).resolves.toMatch(/up to 80 characters/);
+		const malformed = await context.request.post(`/api/workspaces/${workspaceId}/bots`, {
+			data: { name: "Helper" },
+		});
+		expect(malformed.status()).toBe(400);
+		await expect(members(context, workspaceId)).resolves.toHaveLength(2);
+	});
+
+	it("tells Ditto the bot's role, to choose who does what", async () => {
+		const { context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		await order(context, workspaceId, { name: "Bubble", role: "Reads vendor sites" });
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "list_team", arguments: {} }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Bubble can."] });
+
+		await post(context, workspaceId, botId, "Who reads vendor sites?");
+
+		const heard = (await workersAiConversations(accountId)).flat();
+		expect(heard.filter(({ role }) => role === "tool").map(({ text }) => text)).toContainEqual(
+			expect.stringContaining("Bots: Bubble (Reads vendor sites)."),
+		);
+	});
+
+	it("is refused to another account and to a visitor without a session", async () => {
+		const context = await signedIn();
+		keepSignedIn(context);
+		const other = await signedIn();
+		const { context: signedOut } = await newVisitor();
+		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
+
+		expect((await order(other, workspaceId, { name: "Intruder" })).status()).toBe(404);
+		expect((await order(signedOut, workspaceId, { name: "Intruder" })).status()).toBe(401);
+
+		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff]);
 	});
 });
