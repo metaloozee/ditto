@@ -319,9 +319,11 @@ export type GatedOutcome =
 	| {
 			ran: { status: 201; answer: ShellJob };
 			/** What let it run: the owner's approval, which it spent; a rule; or the reviewer. */
-			by: "approval" | "rule" | "review";
+			by: "approval" | "rule" | "review" | "retry";
 			approval?: ActionApproval;
 			rule?: ActionRule;
+			/** It had started already, though its bot never heard so: nothing was sent again. */
+			found?: true;
 	  }
 	/** The owner's Never allow rule. */
 	| { refused: "denied"; rule: ActionRule }
@@ -335,6 +337,12 @@ export type GatedOutcome =
 			refused: "needs-approval" | "awaiting-approval" | "declined" | "expired";
 			approval: ActionApproval;
 	  }
+	/**
+	 * `action`, the same command or an earlier one of its task, was sent and nobody can tell whether
+	 * it ran. `uncertain` waits for the owner's word before
+	 * another try; `not-again` means they said no.
+	 */
+	| { refused: "uncertain" | "not-again"; action: Pick<TaskAction, "id" | "command"> }
 	| {
 			refused: "not-an-action" | "not-a-member" | "stopped";
 			detail?: string;
@@ -382,13 +390,14 @@ export type TaskState =
 	| "cancelled";
 
 /**
- * What a `waiting` task waits for: the owner's answer, the subtasks its bot handed on, its
- * requester to check the result that was proposed (ADR-0008), which it is `checking` while its
- * turn on that result runs and `overdue` once it never ruled, or its bot to take up what the check
- * returned.
+ * What a `waiting` task waits for: the owner's answer (`uncertain` names a `TaskAction`), the
+ * subtasks its bot handed on, its requester to check the result that was proposed (ADR-0008),
+ * which it is `checking` while its turn on that result runs and `overdue` once it never ruled, or
+ * its bot to take up what the check returned.
  */
 export type TaskWait =
 	| { kind: "approval"; id: string }
+	| { kind: "uncertain"; id: string }
 	| { kind: "site"; host: string }
 	| { kind: "subtasks" }
 	| { kind: "check"; checking?: true; overdue?: true }
@@ -438,6 +447,35 @@ export interface TaskVerdict {
 	at: string;
 	missing?: string[];
 	findings?: Finding[];
+}
+
+/** The owner's answer about an uncertain action: one further try, or none. Never a standing rule. */
+export type UncertainAnswer = "once" | "declined";
+
+/** A command a task ran on the computer, or may have: `unknown` when nobody could confirm it. */
+export interface TaskAction {
+	id: string;
+	/** The task it was sent for. */
+	task: string;
+	command: string;
+	outcome: "confirmed" | "unknown";
+	sentAt: string;
+	/** Whether the computer said it started, even if it never said how it went. */
+	started: boolean;
+	exit?: number | null;
+	/** When it became uncertain. */
+	lostAt?: string;
+	answer?: UncertainAnswer;
+	answeredAt?: string;
+}
+
+/** The owner's answer about uncertain action `id`, as the bot whose `turn` waits for it is told. */
+export interface AnsweredAction {
+	id: string;
+	bot: string;
+	turn: string;
+	command: string;
+	answer: UncertainAnswer;
 }
 
 /**
@@ -526,6 +564,8 @@ export interface TaskView extends Pick<
 	notices: TaskUpdate[];
 	/** The approval requests raised for it or a task under it. */
 	approvals: ActionApproval[];
+	/** What it, and every task under it, did outside Ditto or may have, each task's in order. */
+	actions: TaskAction[];
 }
 
 /** A task on its way to its bot. `id` names the delivery, and the turn the bot works on it in. */
@@ -715,14 +755,28 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * Takes gated `action` for member `bot`'s turn `turn` as ADR-0015 orders: the owner's rules,
 	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what
 	 * none of these lets run asks the owner once. No verdict asks too; `unreviewed` refuses with
-	 * `needs-review` instead. Only a permitted command starts the computer.
+	 * `needs-review` instead. Only a permitted command starts the computer. Until
+	 * `bot` has read how a command went, asking again finds it or reports it `uncertain` and never
+	 * sends it twice. `call` names this try for `sent`.
 	 */
 	gated(
 		bot: string,
 		turn: string,
 		action: unknown,
 		verdict?: Verdict | "unreviewed",
+		call?: string,
 	): Promise<GatedOutcome>;
+	/**
+	 * How the command that `gated` sent as `call` in `bot`'s `turn` went, for a bot that lost the
+	 * answer, or null when it sent none. Never sends anything.
+	 */
+	sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null>;
+	/**
+	 * The command of the task of `bot`'s `turn` that nobody can tell the outcome of and the owner
+	 * has yet to settle, which the task then waits for; null when there is none. For a bot
+	 * restarted mid-turn, which no longer knows what it sent.
+	 */
+	uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null>;
 	/**
 	 * Shell command `job` as member `bot` reads it, once it ends or `wait` seconds pass; null when
 	 * `bot` didn't start it or the computer no longer keeps it.

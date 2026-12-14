@@ -8,9 +8,11 @@ import type {
 	AssignOrder,
 	DelegatedTask,
 	OrderingTurn,
+	TaskAction,
 	TaskView,
 } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
+import { fenced } from "../workspace/fence.ts";
 import { at, computer, start, stop } from "./computer.ts";
 import {
 	addSpecialist,
@@ -368,6 +370,287 @@ describe("assigning work (#99)", () => {
 			said.some(({ text }) => text.includes("You review one action")),
 		);
 		expect(reviews).toHaveLength(1);
+	});
+});
+
+describe("interrupted actions (#103)", () => {
+	const COMMAND = "curl -X POST https://forms.example/quote";
+
+	const runs = (command: string) =>
+		replyToNextTurnOf("Writer", { calls: [{ name: "shell", arguments: { command } }] });
+	const reviewed = (answer: string) =>
+		replyToNextWorkersAiTurn({ deltas: [answer], match: "You review one action" });
+
+	async function shells({ context, workspaceId }: Owner) {
+		const response = await context.request.get(at(workspaceId, "/__test/computer/control/shells"));
+		expect(response.status()).toBe(200);
+		return (await response.json()) as string[];
+	}
+
+	/** Has Writer run `COMMAND` in a task, with `verdict` the reviewer's. */
+	async function delegated(
+		verdict: string,
+		losesReply?: "recorded" | "unrecorded" | "held",
+	): Promise<Owner & { writer: string }> {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], undefined, losesReply);
+		await start(context, workspaceId);
+		await assigns("Ditto", "Writer", "Request a quote");
+		await says("Ditto", "Writer is on it.");
+		await runs(COMMAND);
+		await reviewed(verdict);
+		await post(context, workspaceId, botId, "Request a quote from Acme");
+		return { ...signedIn, writer };
+	}
+
+	const states = (signedIn: Owner) => async () => (await tasks(signedIn)).map(({ state }) => state);
+	const statuses = (signedIn: Owner & { writer: string }) => async () =>
+		(await turns(signedIn, signedIn.writer)).map(({ status }) => status);
+
+	const settle = ({ context, workspaceId }: Owner, action: TaskAction, answer: string) =>
+		context.request.post(at(workspaceId, `/tasks/${action.task}/actions/${action.id}`), {
+			data: { answer },
+		});
+
+	it("keeps one approval request across restarts, and spends it once", async () => {
+		const signedIn = await delegated("Not sure.");
+		const { context, workspaceId, writer } = signedIn;
+		await poll(states(signedIn)).toEqual(["waiting"]);
+		await poll(statuses(signedIn)).toEqual(["paused"]);
+		const [asked] = (await tasks(signedIn))[0]?.approvals ?? [];
+
+		await evictBot(context, workspaceId, writer);
+		await evictWorkspace(signedIn);
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			const [waiting] = await tasks(signedIn);
+			expect(waiting).toMatchObject({
+				state: "waiting",
+				waitsFor: { kind: "approval", id: asked?.id },
+				approvals: [{ id: asked?.id, status: "pending", bot: writer, task: waiting?.id }],
+			});
+			expect(await shells(signedIn)).toEqual([]);
+
+			await runs(COMMAND);
+			await says("Writer", "Requested.");
+			const decide = () =>
+				context.request.post(at(workspaceId, `/approvals/${asked?.id}`), {
+					data: { decision: "approve", digest: asked?.digest },
+				});
+			expect((await decide()).status()).toBe(200);
+			expect((await decide()).status()).toBe(409);
+			await poll(statuses(signedIn)).toEqual(["completed"]);
+			expect(await shells(signedIn)).toEqual([COMMAND]);
+			expect((await tasks(signedIn))[0]).toMatchObject({
+				approvals: [{ id: asked?.id, status: "used" }],
+				actions: [{ command: COMMAND, outcome: "confirmed", exit: 0 }],
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("reports a submission the computer's record confirms, without sending it again", async () => {
+		const signedIn = await delegated('{"verdict": "allow"}', "recorded");
+		await says("Writer", "Requested.");
+		try {
+			await poll(statuses(signedIn)).toEqual(["completed"]);
+			expect(await shells(signedIn)).toEqual([COMMAND]);
+			expect((await tasks(signedIn))[0]?.actions).toMatchObject([
+				{ command: COMMAND, outcome: "confirmed" },
+			]);
+		} finally {
+			await stop(signedIn.context, signedIn.workspaceId);
+		}
+	});
+
+	it("asks the owner about an ambiguous submission, and tries once more only on their word", async () => {
+		const signedIn = await delegated('{"verdict": "allow"}', "unrecorded");
+		const { context, workspaceId, writer, accountId } = signedIn;
+		await poll(states(signedIn)).toEqual(["waiting"]);
+		await poll(statuses(signedIn)).toEqual(["paused"]);
+		expect(await shells(signedIn)).toEqual([COMMAND]);
+
+		// Both restart: one question still, its action unknown, and nothing sent.
+		await evictBot(context, workspaceId, writer);
+		await evictWorkspace(signedIn);
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			const [waiting] = await tasks(signedIn);
+			const [action] = waiting?.actions ?? [];
+			if (!action) throw new Error("No uncertain action");
+			expect(waiting?.waitsFor).toEqual({ kind: "uncertain", id: action.id });
+			expect(waiting?.actions).toMatchObject([{ command: COMMAND, outcome: "unknown" }]);
+			expect(waiting?.approvals).toEqual([]);
+			expect(await shells(signedIn)).toEqual([]);
+
+			await runs(COMMAND);
+			await says("Writer", "Requested, perhaps twice.");
+			expect((await settle(signedIn, action, "once")).status()).toBe(200);
+			expect((await settle(signedIn, action, "once")).status()).toBe(409);
+			await poll(statuses(signedIn)).toEqual(["completed"]);
+			expect(await shells(signedIn)).toEqual([COMMAND]);
+			// The first stays unknown beside the second, which is confirmed.
+			expect((await tasks(signedIn))[0]?.actions).toMatchObject([
+				{ id: action.id, outcome: "unknown", answer: "once" },
+				{ command: COMMAND, outcome: "confirmed" },
+			]);
+			const reviews = (await workersAiConversations(accountId)).filter((said) =>
+				said.some(({ text }) => text.includes("You review one action")),
+			);
+			expect(reviews).toHaveLength(1);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("never tries again once the owner says not to, even after a restart", async () => {
+		const signedIn = await delegated('{"verdict": "allow"}', "unrecorded");
+		const { context, workspaceId } = signedIn;
+		try {
+			await poll(statuses(signedIn)).toEqual(["paused"]);
+			const [action] = (await tasks(signedIn))[0]?.actions ?? [];
+			if (!action) throw new Error("No uncertain action");
+			// Told no, the model tries anyway.
+			await runs(COMMAND);
+			await says("Writer", "I left it.");
+			const failing = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+				data: { count: 1 },
+			});
+			expect(failing.status()).toBe(204);
+			expect((await settle(signedIn, action, "declined")).status()).toBe(200);
+			await poll(statuses(signedIn)).toEqual(["completed"]);
+			expect(await shells(signedIn)).toEqual([COMMAND]);
+			await poll(async () => (await tasks(signedIn))[0]).toMatchObject({
+				waitsFor: { kind: "check" },
+				approvals: [],
+				actions: [{ outcome: "unknown", answer: "declined" }],
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("asks about a command both its bot and the Workspace were restarted on", async () => {
+		const signedIn = await delegated('{"verdict": "allow"}', "held");
+		const { context, workspaceId, writer } = signedIn;
+		await poll(() => shells(signedIn)).toEqual([COMMAND]);
+		await evictBot(context, workspaceId, writer);
+		await evictWorkspace(signedIn);
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			await poll(statuses(signedIn)).toEqual(["paused"]);
+			const [waiting] = await tasks(signedIn);
+			const [action] = waiting?.actions ?? [];
+			if (!action) throw new Error("No uncertain action");
+			expect(waiting).toMatchObject({
+				state: "waiting",
+				waitsFor: { kind: "uncertain", id: action.id },
+				actions: [{ command: COMMAND, outcome: "unknown" }],
+			});
+			await says("Writer", "I left it.");
+			expect((await settle(signedIn, action, "declined")).status()).toBe(200);
+			await poll(statuses(signedIn)).toEqual(["completed"]);
+			const told = (await workersAiConversations(signedIn.accountId)).flat();
+			expect(told.some(({ text }) => text.includes("doesn't want it tried again"))).toBe(true);
+			expect(await shells(signedIn)).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("keeps an approved command's unknown outcome when both are restarted on it", async () => {
+		const signedIn = await delegated("Not sure.", "held");
+		const { context, workspaceId, writer } = signedIn;
+		await poll(statuses(signedIn)).toEqual(["paused"]);
+		const [asked] = (await tasks(signedIn))[0]?.approvals ?? [];
+		await runs(COMMAND);
+		const approved = await context.request.post(at(workspaceId, `/approvals/${asked?.id}`), {
+			data: { decision: "approve", digest: asked?.digest },
+		});
+		expect(approved.status()).toBe(200);
+		await poll(() => shells(signedIn)).toEqual([COMMAND]);
+		await evictBot(context, workspaceId, writer);
+		await evictWorkspace(signedIn);
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			await poll(async () => (await tasks(signedIn))[0]).toMatchObject({
+				approvals: [{ id: asked?.id, status: "used" }],
+				actions: [{ command: COMMAND, outcome: "unknown" }],
+			});
+			// The bot finds the turn it was cut off in once something reaches it.
+			const opened = await context.request.get(`${botPath(workspaceId, writer)}/turns`);
+			expect(opened.status()).toBe(200);
+			await poll(states(signedIn)).toEqual(["stalled"]);
+			expect(await shells(signedIn)).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("reads a page again without asking when its bot was restarted before the answer", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		// A new site list its filter hasn't acknowledged holds the page load.
+		const held = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+			data: { isolation: fenced(workspaceId), holdsPolicy: true },
+		});
+		expect(held.status()).toBe(204);
+		const ack = at(workspaceId, "/__test/computer/control/policy-ack");
+		const listed = context.request.put(at(workspaceId, "/hosts"), {
+			data: { hosts: ["vendors.example"] },
+		});
+		try {
+			await poll(async () => (await context.request.get(ack)).json()).toBe(true);
+			const opens = () =>
+				replyToNextTurnOf("Writer", {
+					calls: [{ name: "open_page", arguments: { url: "https://vendors.example/" } }],
+				});
+			await opens();
+			await order(signedIn, botId, "Writer");
+			const asked = async () => (await workersAiConversations(accountId)).length;
+			await poll(asked).toBe(1);
+			await opens();
+			await says("Writer", "It opens.");
+			await evictBot(context, workspaceId, writer);
+			await context.request.delete(ack);
+			expect((await listed).status()).toBe(200);
+			await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+				"completed",
+			]);
+			const said = (await workersAiConversations(accountId)).flat();
+			expect(said.some(({ role, text }) => role === "tool" && text.includes("HTTP 200"))).toBe(
+				true,
+			);
+			expect((await tasks(signedIn))[0]).toMatchObject({ actions: [], approvals: [] });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("carries on a task whose bot was restarted mid-reply", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await says("Writer", "Reading the", true);
+		await order(signedIn, botId, "Writer");
+		await poll(async () => (await turns(signedIn, writer)).map(({ reply }) => reply)).toEqual([
+			"Reading the",
+		]);
+		await says("Writer", " third vendor.");
+		await evictBot(context, workspaceId, writer);
+		await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+			"completed",
+		]);
 	});
 });
 

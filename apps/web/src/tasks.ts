@@ -20,6 +20,7 @@ import {
 	type ReturnedResult,
 	TASK_BRIEF_LENGTH,
 	TASK_TITLE_LENGTH,
+	type TaskAction,
 	type TaskAuthority,
 	type TaskFile,
 	type TaskState,
@@ -32,8 +33,8 @@ const FINAL: readonly TaskState[] = ["completed", "failed", "cancelled"];
 export const isFinal = ({ state }: Pick<DelegatedTask, "state">) => FINAL.includes(state);
 
 /**
- * Whether `task` just reached something the owner is told of in the conversation. An approval it
- * waits for is told by its own card.
+ * Whether `task` just reached something the owner is told of in the conversation. An approval or
+ * an uncertain action it waits for is told from its own record.
  */
 const reported = (task: DelegatedTask) =>
 	isFinal(task) || task.state === "stalled" || isProposed(task) || isReturned(task);
@@ -654,9 +655,13 @@ export class Tasks {
 
 	/**
 	 * The tasks started by the owner's word to `bot`, oldest first, each with everything under it, as
-	 * the owner's page shows them. `approvals` are the workspace's.
+	 * the owner's page shows them. `approvals` are the workspace's, and `actionsOf` what a task did.
 	 */
-	views(bot: string, approvals: ActionApproval[]): TaskView[] {
+	views(
+		bot: string,
+		approvals: ActionApproval[],
+		actionsOf: (task: string) => TaskAction[],
+	): TaskView[] {
 		const all = this.#all();
 		return all
 			.filter((task) => task.id === task.root && task.requester.id === bot)
@@ -669,6 +674,7 @@ export class Tasks {
 					...(missingFrom(root) ? { missing: missingFrom(root) } : {}),
 					notices: root.notices,
 					approvals: approvals.filter((approval) => tree.some(({ id }) => id === approval.task)),
+					actions: tree.flatMap(({ id }) => actionsOf(id)),
 				};
 			});
 	}

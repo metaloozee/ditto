@@ -7,6 +7,7 @@ import type { Pair } from "./lib/model-access.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
 import type {
 	ActionApproval,
+	AnsweredAction,
 	Assignment,
 	BlockedSite,
 	Member,
@@ -66,7 +67,10 @@ export interface Turn {
 	siteRequests?: TurnSiteRequest[];
 	/** Only these hosts caused the current pause. Older cards remain visible and undoable. */
 	waitsForSites?: string[];
-	/** Paused on this approval request (ADR-0015): it carries on once the owner answers it. */
+	/**
+	 * Paused on this approval request (ADR-0015), or on this uncertain action of its task: it
+	 * carries on once the owner answers it.
+	 */
 	waitsForApproval?: string;
 	/** The approval requests it raised, in order. The Workspace keeps each one's state. */
 	approvals?: TurnApproval[];
@@ -385,6 +389,8 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean>;
 	/** The owner answered `approval`, which one of the bot's tasks may be paused on. */
 	approvalAnswered(accountId: string, approval: ActionApproval): Promise<void>;
+	/** The owner said whether uncertain action `answered` may be tried once more. */
+	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<void>;
 	/** Why this bot can't take a task on `accountId`'s models now, or null when it can. */
 	whyNoTasks(accountId: string): Promise<string | null>;
 	/**

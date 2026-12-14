@@ -240,6 +240,71 @@ describe("a bot's shell command (ADR-0015)", () => {
 		}
 	});
 });
+
+describe("a shell command whose answer is lost (#103)", () => {
+	const allow = '{"verdict": "allow"}';
+
+	it("gives the model the output the runner kept, without running it again", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const message = "Build the site";
+		try {
+			await computer(context, workspaceId, [], undefined, "recorded");
+			await runs("make site");
+			await reviews(allow);
+			await says("Built.");
+			await post(context, workspaceId, signedIn.botId, message);
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			const last = (await requests(accountId)).at(-1);
+			expect(last).toContain("wasn't sent again");
+			expect(last).toContain("ran: make site");
+			expect(await shells(signedIn)).toEqual(["make site"]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("tells the model when nobody can tell, and refuses its retry", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const message = "Send the form";
+		try {
+			await computer(context, workspaceId, [], undefined, "unrecorded");
+			await runs("curl -X POST https://forms.example/quote");
+			await reviews(allow);
+			await runs("curl -X POST https://forms.example/quote");
+			await says("It may have been sent. Shall I try again?");
+			await post(context, workspaceId, signedIn.botId, message);
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			expect((await requests(accountId)).at(-1)).toContain("nobody can tell whether it ran");
+			expect(await shells(signedIn)).toEqual(["curl -X POST https://forms.example/quote"]);
+			expect(await approvals(signedIn)).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("sends nothing again when the Workspace restarts with a command under way", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const message = "Push the branch";
+		await computer(context, workspaceId, [], undefined, "held");
+		await runs("git push origin main");
+		await reviews(allow);
+		await says("It may have been pushed. Shall I try again?");
+		const answered = post(context, workspaceId, signedIn.botId, message);
+		await poll(() => shells(signedIn)).toEqual(["git push origin main"]);
+		const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
+		expect(evicted.status()).toBe(204);
+		await answered;
+		await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+		expect((await requests(accountId)).at(-1)).toContain("nobody can tell whether it ran");
+		// The computer it would have been sent to again is stopped, and stays so.
+		const status = await context.request.get(at(workspaceId, "/computer"));
+		await expect(status.json()).resolves.toMatchObject({ computer: "stopped" });
+	});
+});
+
 const card = (page: Page) => page.getByRole("region", { name: "Approval request" });
 
 /** Sends `message` from the page, whose model runs `command`, and waits for the card. */

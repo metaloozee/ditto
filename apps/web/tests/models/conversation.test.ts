@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { History, Pending, Turn } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
 import { open } from "../auth/visitor.ts";
-import { computer } from "./computer.ts";
+import { computer, stop } from "./computer.ts";
 import {
 	clearOpenCodeFault,
 	openCodeAsked,
@@ -472,6 +472,43 @@ describe("a delegated task in the conversation (#99)", () => {
 		await releaseWorkersAiTurn(accountId);
 		await page.getByRole("link", { name: "Ditto Chief of Staff" }).click();
 		await messages(page).getByText("The build is still there.").waitFor();
+	}, 60_000);
+
+	it("asks about an action nobody could confirm, and tries once more when told to", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], undefined, "unrecorded");
+		const command = "curl -X POST https://forms.example/quote";
+		const runs = () =>
+			replyToNextTurnOf("Writer", { calls: [{ name: "shell", arguments: { command } }] });
+		const assignment = { bot: "Writer", title: "Request a quote", brief: "Ask Acme." };
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: assignment }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Writer has it."] });
+		await runs();
+		await replyToNextWorkersAiTurn({
+			deltas: ['{"verdict": "allow"}'],
+			match: "You review one action",
+		});
+		await open(page, "/");
+		await post(context, workspaceId, botId, "Get a quote");
+
+		await page.getByRole("button", { name: "Writer needs your answer" }).waitFor();
+		const notice = messages(page)
+			.getByRole("article", { name: "Update from Writer" })
+			.filter({ hasText: "Needs your answer on Request a quote." });
+		// It survives a reload, and the notice opens the question.
+		await page.reload();
+		await notice.getByRole("button", { name: "Answer" }).click();
+		const asked = page.getByRole("group", { name: "Uncertain action" });
+		await asked.getByText(command, { exact: true }).waitFor();
+		await runs();
+		await replyToNextTurnOf("Writer", { deltas: ["Asked again."], hold: true });
+		await asked.getByRole("button", { name: "Try once more" }).click();
+		await asked.getByText("You allowed one more try.").waitFor();
+		await messages(page).getByText("Is trying once more on").waitFor();
+		await expect.poll(() => notice.getByRole("button", { name: "Answer" }).count()).toBe(0);
+		await stop(context, workspaceId);
 	}, 60_000);
 
 	it("shows a result being checked, returned for what it lacks, and verified with its file", async () => {
