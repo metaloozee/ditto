@@ -1464,6 +1464,36 @@ describe("looking after quiet work (#102)", () => {
 		expect(asked.flat().filter(({ text }) => text.includes("You are Writer,"))).toEqual([]);
 	}, 60_000);
 
+	it("leaves a task alone once the owner cancels it, even while its bot is got going again", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		for (const reply of ["One", "Two", "Three"]) await says("Writer", reply, true);
+		const { assigned } = await order(signedIn, botId, "Writer");
+		const id = assigned?.id ?? "";
+		const nudges = async () => {
+			const kept = await context.request.get(
+				at(workspaceId, `/__test/computer/stored?prefix=task:${id}`),
+			);
+			const [stored] = Object.values(
+				(await kept.json()) as Record<string, { look?: { nudges: number } }>,
+			);
+			return stored?.look?.nudges ?? 0;
+		};
+		await watchEvery(context, workspaceId, 1_000);
+		await slow(nudges).toBeGreaterThan(0);
+		const cancelled = await context.request.post(at(workspaceId, `/tasks/${id}/cancel`));
+		expect(cancelled.status(), await cancelled.text()).toBe(200);
+
+		const status = async () => (await read(signedIn, writer)).map(([each]) => each);
+		await poll(status).toEqual(["stopped"]);
+		await looks();
+		expect(await status()).toEqual(["stopped"]);
+		expect(await task(signedIn)).toMatchObject({ state: "cancelled" });
+		expect((await states(signedIn))?.at(-1)).toBe("cancelled");
+		expect(await turns(signedIn, botId)).toEqual([]);
+	}, 60_000);
+
 	it("takes in the file a specialist published before its turn came to nothing", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;
