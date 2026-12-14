@@ -1932,3 +1932,91 @@ describe("looking after quiet work (#102)", () => {
 		}
 	}, 60_000);
 });
+
+describe("one task through everything that can go wrong (#105)", () => {
+	const COMMAND = "curl -X POST https://forms.example/quote";
+
+	it("asks once about a send nobody saw land, and stops for good when the owner cancels", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const researcher = await addSpecialist(context, workspaceId, "Researcher");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
+		await computer(context, workspaceId, [], { "vendors.csv": PRICED }, "unrecorded");
+		await start(context, workspaceId);
+		const task = async () => (await tasks(signedIn))[0];
+		const statuses = async (bot: string) =>
+			(await turns(signedIn, bot)).map(({ status }) => status);
+		const shells = async () =>
+			(await context.request.get(at(workspaceId, "/__test/computer/control/shells"))).json();
+		const runs = (name: string, args: Record<string, unknown>) =>
+			replyToNextTurnOf("Researcher", { calls: [{ name, arguments: args }] });
+
+		// The words that the work was handed over, and that its part stalled, are both lost once.
+		const lost = await context.request.put(at(workspaceId, "/__test/lose-acks"), {
+			data: { of: ["assignment", "result"] },
+		});
+		expect(lost.status()).toBe(204);
+		await assigns("Ditto", "Researcher", "Request a quote");
+		await says("Ditto", "Researcher is on it.");
+		await runs("publish_file", { path: "vendors.csv" });
+		await assigns("Researcher", "Checker", "Check the vendors");
+		await says("Researcher", "Checker has it.");
+		await says("Checker", "Looking", true);
+		await post(context, workspaceId, botId, "Request a quote from the cheapest vendor");
+		await poll(async () => (await task())?.waitsFor).toEqual({ kind: "subtasks" });
+		await poll(() => statuses(checker)).toEqual(["running"]);
+
+		// The part stalls, so Researcher goes on alone, and its one send gets no answer.
+		await runs("shell", { command: COMMAND });
+		await replyToNextWorkersAiTurn({
+			deltas: ['{"verdict": "allow"}'],
+			match: "You review one action",
+		});
+		await context.request.post(`${botPath(workspaceId, checker)}/stop`);
+		await poll(async () => (await task())?.waitsFor?.kind).toBe("uncertain");
+		await poll(() => statuses(researcher)).toEqual(["completed", "paused"]);
+		expect(await shells()).toEqual([COMMAND]);
+		const asked = await task();
+		expect(asked).toMatchObject({
+			subtasks: [{ state: "stalled" }],
+			actions: [{ command: COMMAND, outcome: "unknown" }],
+		});
+		const requests = (await workersAiRequests(accountId)).length;
+
+		// Everything restarts on the open question, which the owner settles by cancelling.
+		await evictBot(context, workspaceId, researcher);
+		await evictWorkspace(signedIn);
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		try {
+			expect((await task())?.waitsFor).toEqual(asked?.waitsFor);
+			const cancelled = await context.request.post(at(workspaceId, `/tasks/${asked?.id}/cancel`));
+			expect(cancelled.status()).toBe(200);
+			await poll(() => statuses(researcher)).toEqual(["completed", "stopped"]);
+			const late = await context.request.post(
+				at(workspaceId, `/tasks/${asked?.id}/actions/${asked?.actions[0]?.id}`),
+				{ data: { answer: "once" } },
+			);
+			expect(late.status()).toBe(409);
+			// Until what was lost would have been told again.
+			await new Promise((resolve) => setTimeout(resolve, 6_000));
+
+			expect(await shells()).toEqual([]);
+			expect(await workersAiRequests(accountId)).toHaveLength(requests);
+			expect(await statuses(botId)).toEqual(["completed"]);
+			expect(await statuses(researcher)).toEqual(["completed", "stopped"]);
+			expect(await tasks(signedIn)).toMatchObject([
+				{
+					state: "cancelled",
+					notices: [{ state: "assigned" }, { state: "cancelled" }],
+					subtasks: [{ state: "cancelled" }],
+					actions: [{ command: COMMAND, outcome: "unknown" }],
+				},
+			]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+		const opened = await context.request.get(asked?.files[0]?.link ?? "");
+		expect(await opened.text()).toBe(PRICED);
+	}, 60_000);
+});
