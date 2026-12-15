@@ -60,7 +60,8 @@ async function upgrade(
 		context,
 		origin = appUrl,
 		path = "",
-	}: { context?: BrowserContext; origin?: string; path?: string },
+		cookie,
+	}: { context?: BrowserContext; origin?: string; path?: string; cookie?: string },
 ) {
 	const cookies = context ? await context.cookies(appUrl) : [];
 	const headers: Record<string, string> = {
@@ -71,6 +72,7 @@ async function upgrade(
 		origin,
 	};
 	if (cookies.length) headers.cookie = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+	if (cookie) headers.cookie = cookie;
 	return new Promise<{ status: number; body: string }>((resolve, reject) => {
 		const req = httpRequest(new URL(workspacePath(workspaceId) + path, appUrl), { headers });
 		req.on("upgrade", (_response, socket) => {
@@ -125,12 +127,20 @@ describe("the workspace gateway", () => {
 	// The suite's only check that an expired session is refused.
 	it("refuses a request or upgrade with an expired session, before forwarding", async () => {
 		const alice = await owner();
+		// The browser drops the cookie once its Max-Age passes, so the expired token is sent by hand:
+		// the server, not the browser, must refuse it.
+		const cookie = (await alice.context.cookies(appUrl))
+			.map((c) => `${c.name}=${c.value}`)
+			.join("; ");
+		const withToken = () =>
+			fetch(`${appUrl}${workspacePath(alice.workspaceId)}`, { headers: { cookie } });
+		expect((await withToken()).status).toBe(200);
 		const before = await reached(alice.context, alice.workspaceId);
 
 		await sleep((SESSION_EXPIRES_IN + 1) * 1000);
 
-		await expect(ask(alice.context, alice.workspaceId)).resolves.toMatchObject({ status: 401 });
-		await expect(upgrade(alice.workspaceId, { context: alice.context })).resolves.toMatchObject({
+		expect((await withToken()).status).toBe(401);
+		await expect(upgrade(alice.workspaceId, { cookie })).resolves.toMatchObject({
 			status: 401,
 		});
 		const again = await owner(alice.user);
@@ -644,6 +654,7 @@ describe("cancelling a task (#104)", () => {
 			expect(await shells(context, workspaceId)).toEqual([push.command, quote.command]);
 
 			await evict(context, workspaceId);
+			await expect.poll(turnOfWriter, { timeout: 15_000 }).toMatchObject({ status: "stopped" });
 			await fencedComputer(context, workspaceId);
 			await nothingMore();
 			expect(await shells(context, workspaceId)).toEqual([]);
