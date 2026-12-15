@@ -1,22 +1,13 @@
-import { useForm, useStore, type AnyFieldApi } from "@tanstack/react-form";
 import { Link } from "@tanstack/react-router";
-import {
-	useEffect,
-	useId,
-	useRef,
-	type ChangeEvent,
-	type ComponentProps,
-	type FormEvent,
-	type ReactNode,
-} from "react";
+import { useEffect, useId, useRef, type ComponentProps, type ReactNode } from "react";
 
 import type { Method } from "#/components/account.tsx";
 import { BrandIcon } from "#/components/brand-icons.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
+import { type Errors, Field, shake, useCheckedForm, type Values } from "#/components/form.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { InputOTP, InputOTPSlot } from "#/components/ui/input-otp.tsx";
-import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
 import type { ToastInput } from "#/components/ui/toast.tsx";
 import { isEmailAddress } from "#/lib/email-address.ts";
@@ -100,111 +91,9 @@ function ProviderButtons({
 	);
 }
 
-export function Field({
-	label,
-	hint,
-	error,
-	...props
-}: { label: string; hint?: string; error?: string } & ComponentProps<"input">) {
-	const id = useId();
-	const hintId = `${id}-hint`;
-	const errorId = `${id}-error`;
-	const describedBy = [hint && hintId, error && errorId].filter(Boolean).join(" ");
-	return (
-		<div className="flex flex-col gap-2">
-			<Label htmlFor={id}>{label}</Label>
-			<Input
-				id={id}
-				aria-invalid={error ? true : undefined}
-				aria-describedby={describedBy || undefined}
-				{...props}
-			/>
-			{hint && (
-				<p id={hintId} className="text-caption text-muted-foreground">
-					{hint}
-				</p>
-			)}
-			{error && (
-				<p id={errorId} className="text-caption text-destructive">
-					{error}
-				</p>
-			)}
-		</div>
-	);
-}
-
-type Values = Record<string, string>;
-type Errors<T extends Values> = Partial<Record<keyof T & string, string>>;
-
 /** Keeps only the checks that failed, in field order. */
 function failed<T extends Values>(checks: Record<keyof T & string, string | undefined>): Errors<T> {
 	return Object.fromEntries(Object.entries(checks).filter(([, message]) => message)) as Errors<T>;
-}
-
-const trimmed = <T extends Values>(value: T) =>
-	Object.fromEntries(Object.entries(value).map(([k, v]) => [k, v.trim()])) as T;
-
-// A short, decaying shake: the field itself says "not this".
-const SHAKE = [0, -6, 5, -3, 2, 0].map((x) => ({ transform: `translateX(${x}px)` }));
-
-export function shake(el: Element) {
-	if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-	el.animate(SHAKE, { duration: 320, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
-}
-
-/**
- * A TanStack form that validates in the page instead of with the browser's
- * bubbles. Errors appear after the first submit, then update as the user
- * types. A failed submit shakes every invalid field and focuses the first.
- */
-export function useAuthForm<T extends Values>({
-	defaultValues,
-	check,
-	onValid,
-}: {
-	defaultValues: T;
-	check: (value: T) => Errors<T>;
-	onValid: (value: T) => void;
-}) {
-	const ref = useRef<HTMLFormElement>(null);
-	const validate = ({ value }: { value: T }) => {
-		const fields = check(trimmed(value));
-		return Object.keys(fields).length > 0 ? { fields } : undefined;
-	};
-	const form = useForm({
-		defaultValues,
-		validators: { onChange: validate, onSubmit: validate },
-		onSubmit: ({ value }) => onValid(trimmed(value)),
-		onSubmitInvalid: ({ value }) => {
-			const fields = Object.keys(check(trimmed(value)))
-				.map((name) => ref.current?.elements.namedItem(name))
-				.filter((el) => el instanceof HTMLElement);
-			fields.forEach(shake);
-			fields[0]?.focus();
-		},
-	});
-	const attempted = useStore(form.store, (state) => state.submissionAttempts > 0);
-	const bind = (field: AnyFieldApi) => {
-		const [error] = field.state.meta.errors;
-		return {
-			name: field.name,
-			value: String(field.state.value),
-			onChange: (e: ChangeEvent<HTMLInputElement>) => field.handleChange(e.target.value),
-			onBlur: field.handleBlur,
-			error: attempted && typeof error === "string" ? error : undefined,
-		};
-	};
-	const formProps = {
-		ref,
-		noValidate: true,
-		// If someone submits before hydration, keep what they typed out of the URL.
-		method: "post",
-		onSubmit: (e: FormEvent<HTMLFormElement>) => {
-			e.preventDefault();
-			void form.handleSubmit();
-		},
-	};
-	return { form, bind, formProps };
 }
 
 /** The longest first or last name the server accepts. */
@@ -253,7 +142,7 @@ export function SignInForm({
 	onEmail: (email: string) => void;
 	onProvider: (provider: Provider) => void;
 }) {
-	const { form, bind, formProps } = useAuthForm({
+	const { form, bind, formProps } = useCheckedForm({
 		defaultValues: { email: defaultEmail ?? "" },
 		check: (value) => failed({ email: checkEmail(value.email) }),
 		onValid: (value) => onEmail(value.email),
@@ -310,7 +199,7 @@ export function SignUpForm({
 	onEmail: (details: SignUpDetails) => void;
 	onProvider: (provider: Provider) => void;
 }) {
-	const { form, bind, formProps } = useAuthForm<SignUpDetails>({
+	const { form, bind, formProps } = useCheckedForm<SignUpDetails>({
 		defaultValues: defaults ?? { firstName: "", lastName: "", email: "" },
 		check: (value) =>
 			failed({
@@ -407,7 +296,7 @@ export function CodeForm({
 	/** More ways out of the step, under the resend line. */
 	children?: ReactNode;
 }) {
-	const { form, bind, formProps } = useAuthForm({
+	const { form, bind, formProps } = useCheckedForm({
 		defaultValues: { code: "" },
 		check: (value) => failed({ code: checkCode(value.code) }),
 		onValid: (value) => onSubmit(onlyDigits(value.code)),

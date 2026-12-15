@@ -21,8 +21,8 @@ import { cn } from "cn";
 import { Ring } from "loading-dev";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { shake } from "#/components/auth.tsx";
 import { BrandIcon } from "#/components/brand-icons.tsx";
+import { shake } from "#/components/form.tsx";
 import { Actions, Morph, Step } from "#/components/site-request.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";

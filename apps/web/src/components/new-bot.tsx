@@ -1,7 +1,7 @@
 // The owner's New bot form: a dialog on desktop, the bottom drawer on phones.
 import { useId, useRef, useState } from "react";
 
-import { Field, shake, useAuthForm } from "#/components/auth.tsx";
+import { Field, shake, useCheckedForm } from "#/components/form.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
@@ -38,7 +38,7 @@ export function useNewBot({
 	const order = useRef<BotOrder>(undefined);
 	const opening = useRef(0);
 
-	const { form, bind, formProps } = useAuthForm({
+	const { form, bind, formProps } = useCheckedForm({
 		defaultValues: { name: "", role: "" },
 		check: ({ name, role }) => ({
 			...(name ? {} : { name: "Enter a name." }),
