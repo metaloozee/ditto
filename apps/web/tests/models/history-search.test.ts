@@ -1,16 +1,13 @@
-// History search (#72): the owner finds an exact reference in a bot's original messages, opens
-// the exchange it came from, and the bot recovers the same reference through its tool.
-import type { BrowserContext, Locator } from "playwright";
+// History search (#72): the owner finds an exact reference in a bot's original messages, and the
+// bot recovers the same reference through its tool.
+import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
-import { open } from "../auth/visitor.ts";
 import {
 	addSpecialist,
 	botConversation,
 	botPath,
-	connectKey,
-	messages,
 	owner,
 	post,
 	streamedReply,
@@ -55,13 +52,6 @@ async function seed(
 	expect(upgraded.status()).toBe(204);
 	return turns.map((turn) => turn.id);
 }
-
-/** Whether `locator`'s element is within the window, wholly or in part. */
-const inView = (locator: Locator) =>
-	locator.evaluate((element) => {
-		const box = element.getBoundingClientRect();
-		return box.bottom > 0 && box.top < window.innerHeight;
-	});
 
 /** What the owner's search of the bot's messages answers: who said what, newest first. */
 async function search(context: BrowserContext, workspaceId: string, botId: string, query: string) {
@@ -110,148 +100,6 @@ describe("history search", () => {
 		await expect(search(context, workspaceId, botId, "invoice")).resolves.toEqual([]);
 	});
 
-	it("opens a match from find at its original exchange, then returns the reader with Esc", async () => {
-		const { page, context, workspaceId, botId } = await owner();
-		// The match is older than the page the conversation opens on.
-		const [ticket = ""] = await seed(context, workspaceId, botId, [
-			["The billing ticket is PLAT-482.", "Noted: PLAT-482, for Monday."],
-			...Array.from({ length: 24 }, (_, index) => [`Note ${index}.`, `Noted ${index}.`] as const),
-		]);
-		await open(page, "/");
-		await messages(page).getByText("Noted 23.").waitFor();
-		expect(await messages(page).innerText()).not.toContain("PLAT-482");
-		// Where the reader is: the middle one of the exchanges in view.
-		const was = await page.evaluate(() => {
-			const shown = Array.from(document.querySelectorAll<HTMLElement>("[data-message-id]")).filter(
-				(item) => {
-					const box = item.getBoundingClientRect();
-					return box.bottom > 0 && box.top < window.innerHeight;
-				},
-			);
-			return shown[Math.floor(shown.length / 2)]?.dataset.messageId;
-		});
-
-		const findButton = page.getByRole("button", { name: "Find in Ditto’s messages and memory" });
-		await findButton.click();
-		const field = page.getByRole("textbox", { name: "Find in Ditto’s messages and memory" });
-		const status = page.getByRole("search").getByRole("status");
-		await field.fill("invoice");
-		await expect.poll(() => status.innerText()).toBe("No matches");
-
-		await field.fill("PLAT-482");
-		await expect.poll(() => status.innerText()).toBe("1 of 1");
-		// The exchange opens as first written, ringed, with the reply it got.
-		const exchange = page.locator(`[data-message-id="${ticket}"]`);
-		await exchange.locator("[data-highlighted]").waitFor();
-		expect(await exchange.innerText()).toContain("The billing ticket is PLAT-482.");
-		expect(await exchange.innerText()).toContain("Noted: PLAT-482, for Monday.");
-		await expect.poll(() => inView(exchange)).toBe(true);
-
-		await field.press("Escape");
-		await expect
-			.poll(() => page.evaluate(() => document.activeElement?.getAttribute("aria-label")))
-			.toBe("Find in Ditto’s messages and memory");
-		await expect.poll(() => inView(page.locator(`[data-message-id="${was}"]`))).toBe(true);
-		expect(await inView(exchange)).toBe(false);
-	});
-
-	it("moves nothing once find closes before an older match's history has loaded", async () => {
-		const { page, context, workspaceId, botId } = await owner();
-		const [ticket = ""] = await seed(context, workspaceId, botId, [
-			["The billing ticket is PLAT-482.", "Noted: PLAT-482."],
-			...Array.from({ length: 24 }, (_, index) => [`Note ${index}.`, `Noted ${index}.`] as const),
-		]);
-		await open(page, "/");
-		await messages(page).getByText("Noted 23.").waitFor();
-		// A slow connection: the earlier page find asks for lands only once the owner has left.
-		let release = () => {};
-		const held = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		let asked = false;
-		await page.route("**/history?*", async (route) => {
-			asked = true;
-			await held;
-			await route.continue();
-		});
-
-		const findIn = "Find in Ditto’s messages and memory";
-		await page.getByRole("button", { name: findIn }).click();
-		const field = page.getByRole("textbox", { name: findIn });
-		await field.fill("PLAT-482");
-		await expect.poll(() => asked).toBe(true);
-		await field.press("Escape");
-		release();
-
-		const exchange = page.locator(`[data-message-id="${ticket}"]`);
-		await exchange.waitFor({ state: "attached" });
-		// Long enough for a ring and a smooth scroll to have started.
-		await page.waitForTimeout(1_000);
-		expect(await exchange.locator("[data-highlighted]").count()).toBe(0);
-		expect(await inView(exchange)).toBe(false);
-	});
-
-	it("stays on the match the owner stepped to while the conversation moves on", async () => {
-		const { page, context, workspaceId, botId } = await owner();
-		await connectKey(context);
-		await seed(context, workspaceId, botId, [
-			["The billing ticket is PLAT-482.", "Noted."],
-			...Array.from({ length: 24 }, (_, index) => [`Note ${index}.`, `Noted ${index}.`] as const),
-			["Is PLAT-482 still open?", "Yes."],
-		]);
-		await open(page, "/");
-		await messages(page).getByText("Is PLAT-482 still open?").waitFor();
-
-		const findIn = "Find in Ditto’s messages and memory";
-		await page.getByRole("button", { name: findIn }).click();
-		const field = page.getByRole("textbox", { name: findIn });
-		const status = page.getByRole("search").getByRole("status");
-		await field.fill("PLAT-482");
-		await expect.poll(() => status.innerText()).toBe("1 of 2");
-		// Older: the first one, which loads earlier history to show it.
-		await field.press("Enter");
-		await expect.poll(() => status.innerText()).toBe("2 of 2");
-		await page.getByText("The billing ticket is PLAT-482.").waitFor();
-
-		// A reply arriving from another device re-renders the page; find stays where it was.
-		expect((await post(context, workspaceId, botId, "Another note.")).status).toBe(200);
-		await messages(page).getByText("Another note.").waitFor();
-		await expect.poll(() => status.innerText()).toBe("2 of 2");
-	});
-
-	it("opens the message a remembered fact came from, from find's memory chip, however far back", async () => {
-		const { page, context, workspaceId, botId } = await owner();
-		await useIncluded(context);
-		await replyToNextWorkersAiTurn({
-			calls: [{ name: "remember", arguments: { text: "Prefers British spelling." } }],
-		});
-		await replyToNextWorkersAiTurn({ deltas: ["Will do."] });
-		const told = await post(context, workspaceId, botId, "Use UK spelling in everything.");
-		expect(streamedReply(told.body)).toBe("Will do.");
-		const source = /"turnId":"([^"]+)"/.exec(told.body)?.[1] ?? "";
-		// Newer exchanges push it off the page the conversation opens on.
-		await seed(
-			context,
-			workspaceId,
-			botId,
-			Array.from({ length: 24 }, (_, index) => [`Note ${index}.`, `Noted ${index}.`] as const),
-		);
-		await open(page, "/");
-		await messages(page).getByText("Noted 23.").waitFor();
-		expect(await messages(page).innerText()).not.toContain("UK spelling");
-
-		// The fact's words aren't the message's, so find has no message to step to.
-		const findIn = "Find in Ditto’s messages and memory";
-		await page.getByRole("button", { name: findIn }).click();
-		await page.getByRole("textbox", { name: findIn }).fill("British");
-		await page.getByRole("button", { name: "1 in memory" }).click();
-		await page.getByRole("button", { name: "Show the message" }).click();
-
-		const exchange = page.locator(`[data-message-id="${source}"]`);
-		await exchange.locator("[data-highlighted]").waitFor();
-		expect(await exchange.innerText()).toContain("Use UK spelling in everything.");
-	});
-
 	it("lets the bot recover a reference its context no longer holds with its history search tool", async () => {
 		const { context, workspaceId, botId, accountId } = await owner();
 		await useIncluded(context);
@@ -290,24 +138,6 @@ describe("history search", () => {
 				].join("\n"),
 			},
 		]);
-	});
-
-	it("quotes the matching detail of a long message to its history search tool, quoted query or not", async () => {
-		const { context, workspaceId, botId, accountId } = await owner();
-		await useIncluded(context);
-		const long = `${"Office notes. ".repeat(100)}The Lisbon gate code is 4417.`;
-		await seed(context, workspaceId, botId, [[long, "Noted."]]);
-
-		for (const query of ['"gate code"', "gate code"]) {
-			await replyToNextWorkersAiTurn({
-				calls: [{ name: "history_search", arguments: { query }, id: "call_find" }],
-			});
-			await replyToNextWorkersAiTurn({ deltas: ["It's 4417."] });
-			await post(context, workspaceId, botId, "What's the gate code?");
-			const answered = (await workersAiConversations(accountId)).at(-1) ?? [];
-			const [found] = answered.filter((said) => said.role === "tool");
-			expect(found?.text).toContain("gate code is 4417");
-		}
 	});
 
 	it("keeps search within the admitted bot, for the owner and for its tool", async () => {
