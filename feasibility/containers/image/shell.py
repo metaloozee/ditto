@@ -426,6 +426,12 @@ class Runner(BaseHTTPRequestHandler):
         finally:
             copy.unlink(missing_ok=True)
 
+    def end_headers(self) -> None:
+        # Each connection serves one request. Without saying so, the Worker may send the next
+        # request down a connection this side has closed, and that request is lost.
+        self.send_header("connection", "close")
+        super().end_headers()
+
     def send(self, status: int, body: dict) -> None:
         data = json.dumps(body).encode()
         self.send_response(status)
