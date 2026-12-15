@@ -72,6 +72,9 @@ export function fakeWorkersAi() {
 			replies.push(JSON.parse(await text(req)) as ModelReply);
 			return json(204, null);
 		}
+		if (req.method === "DELETE" && url.pathname === "/__workers-ai/replies") {
+			return json(200, { left: replies.splice(0).length });
+		}
 		if (req.method === "POST" && url.pathname === "/__workers-ai/release") {
 			const { account } = JSON.parse(await text(req)) as { account: string };
 			return json(held.release(account) ? 204 : 404, null);

@@ -47,6 +47,18 @@ export async function replyToNextWorkersAiTurn(reply: ModelReply): Promise<void>
 export const replyToNextTurnOf = (bot: string, reply: ModelReply) =>
 	replyToNextWorkersAiTurn({ ...reply, match: `You are ${bot},` });
 
+/**
+ * Drops every scripted reply no request took, which would otherwise answer the next test's bots.
+ * Resolves to how many there were.
+ */
+export async function forgetScriptedReplies(): Promise<number> {
+	const response = await control("replies", { method: "DELETE" });
+	if (!response.ok) throw new Error(`Dropping scripted replies failed: ${response.status}`);
+	const answer: unknown = await response.json();
+	const left = typeof answer === "object" && answer !== null && "left" in answer ? answer.left : 0;
+	return Number(left);
+}
+
 /** Finishes every held reply to a request billed to `account`. */
 export async function releaseWorkersAiTurn(account: string): Promise<void> {
 	const response = await control("release", { method: "POST", body: JSON.stringify({ account }) });

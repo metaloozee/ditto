@@ -17,6 +17,7 @@ import {
 	post,
 } from "../models/owner.ts";
 import {
+	forgetScriptedReplies,
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
@@ -471,7 +472,9 @@ describe("a workspace's private files", () => {
 			const opened = await context.request.get((await chip.getAttribute("href")) ?? "");
 			expect(opened.status()).toBe(200);
 			expect(await opened.text()).toBe(`title,source\nExample Domain,https://${host}/\n`);
+			expect(await forgetScriptedReplies()).toBe(0);
 		} finally {
+			await forgetScriptedReplies();
 			await stop(context, workspaceId);
 		}
 	}, 300_000);
@@ -553,7 +556,9 @@ describe("a workspace's private files", () => {
 			const asking = (await workersAiConversations(accountId)).length;
 			await sleep(6_000);
 			expect((await workersAiConversations(accountId)).length).toBe(asking);
+			expect(await forgetScriptedReplies()).toBe(0);
 		} finally {
+			await forgetScriptedReplies();
 			await stop(context, workspaceId);
 		}
 	}, 300_000);

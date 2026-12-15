@@ -28,6 +28,7 @@ import {
 } from "./owner.ts";
 import {
 	failNextWorkersAiRequest,
+	forgetScriptedReplies,
 	INCLUDED_PAIR,
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
@@ -53,7 +54,11 @@ async function setUp() {
 // A result wakes Ditto after a test has read what it came for, which would take the next test's
 // scripted replies.
 afterEach(async () => {
-	for (const signedIn of owners.splice(0)) await settled(signedIn);
+	try {
+		for (const signedIn of owners.splice(0)) await settled(signedIn);
+	} finally {
+		await forgetScriptedReplies();
+	}
 });
 
 /** Lets every bot of the owner finish what it was given, and what that led to. */
@@ -2013,6 +2018,7 @@ describe("one task through everything that can go wrong (#105)", () => {
 					actions: [{ command: COMMAND, outcome: "unknown" }],
 				},
 			]);
+			expect(await forgetScriptedReplies()).toBe(0);
 		} finally {
 			await stop(context, workspaceId);
 		}
