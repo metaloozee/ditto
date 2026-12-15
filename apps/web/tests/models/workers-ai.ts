@@ -49,8 +49,8 @@ export const replyToNextTurnOf = (bot: string, reply: ModelReply, account?: stri
 	replyToNextWorkersAiTurn({ ...reply, bot, ...(account === undefined ? {} : { account }) });
 
 /**
- * Drops every scripted reply no request took, which would otherwise answer the next test's bots.
- * Resolves to how many there were.
+ * Drops every scripted reply and fault no request took, which would otherwise answer the next
+ * test's bots. Resolves to how many replies there were.
  */
 export async function forgetScriptedReplies(): Promise<number> {
 	const response = await control("replies", { method: "DELETE" });
@@ -60,14 +60,38 @@ export async function forgetScriptedReplies(): Promise<number> {
 	return Number(left);
 }
 
+/** How long the model must go unasked before a test's work counts as done with it. */
+const MODEL_QUIET_MS = 1_500;
+/** The longest a test waits for that, so work that never settles can't hold up the next test. */
+const MODEL_SETTLE_MS = 20_000;
+
 /**
- * Between tests: finishes every held reply and drops every scripted one, so nothing a test left
- * behind answers the next. Each step runs even when the other fails.
+ * Between tests: finishes every held reply, waits until the model stops being asked, and drops
+ * every scripted reply, so nothing a test left behind answers the next. A released reply lets its
+ * turn go on, and what that leads to, such as a result its requester then checks, asks the model
+ * again: what it asks meanwhile is released too. Each step runs even when another fails.
  */
 export async function forgetModelWork(): Promise<void> {
-	const released = await control("release-all", { method: "POST" }).catch(() => null);
+	const activity = async () => {
+		const response = await control("activity").catch(() => null);
+		return response?.ok ? ((await response.json()) as { requests: number }).requests : null;
+	};
+	let failed: number | undefined;
+	let seen = await activity();
+	let quietSince = Date.now();
+	const started = Date.now();
+	while (Date.now() - quietSince < MODEL_QUIET_MS && Date.now() - started < MODEL_SETTLE_MS) {
+		const released = await control("release-all", { method: "POST" }).catch(() => null);
+		if (!released?.ok) failed = released?.status ?? 0;
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		const now = await activity();
+		if (now !== seen) {
+			seen = now;
+			quietSince = Date.now();
+		}
+	}
 	await forgetScriptedReplies();
-	if (!released?.ok) throw new Error(`Releasing held replies failed: ${released?.status}`);
+	if (failed !== undefined) throw new Error(`Releasing held replies failed: ${failed}`);
 }
 
 /**

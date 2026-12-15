@@ -276,6 +276,11 @@ export class Held {
 		return this.#held.get(who)?.length ?? 0;
 	}
 
+	/** How many replies are held for anyone. */
+	total(): number {
+		return [...this.#held.values()].reduce((count, held) => count + held.length, 0);
+	}
+
 	/** Finishes every reply held for anyone, and answers how many there were. */
 	releaseAll(): number {
 		return [...this.#held.keys()].reduce((count, who) => count + this.release(who), 0);

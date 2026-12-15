@@ -109,14 +109,16 @@ const QUOTE_LENGTH = 8;
 
 /**
  * Why `findings` don't show that the work meets `requires`: every criterion needs one that says
- * it is met, with a quote `sources`, the work itself, really hold. Without a criterion, the brief as
- * a whole counts as one, unless code checked what every required file holds: that a file is there
- * shows nothing about it.
+ * it is met, with a quote `sources`, the work itself, really hold. A finding that names a file is
+ * held to the text `cited` has for that name alone. Without a criterion, the brief as a whole
+ * counts as one, unless code checked what every required file holds: that a file is there shows
+ * nothing about it.
  */
 export function unproven(
 	{ files = [], criteria = [] }: Requirements,
 	findings: readonly Finding[],
 	sources: readonly string[],
+	cited: ReadonlyMap<string, string> = new Map(),
 ): string | undefined {
 	const established = files.length > 0 && files.every(readsInside);
 	const asked = criteria.length || established ? criteria : ["The brief as a whole."];
@@ -126,13 +128,18 @@ export function unproven(
 		const about = findings.filter((finding) => finding.criterion === index + 1);
 		if (!about.length) return `${named} has no finding.`;
 		if (!about.every(({ met }) => met)) return `${named} isn't met by your own finding.`;
-		for (const { quote } of about) {
+		for (const { quote, file } of about) {
 			const quoted = plain(quote);
-			if (quoted.length < QUOTE_LENGTH) {
+			const from = file === undefined ? texts : [plain(cited.get(file) ?? "")];
+			// A short quote finds itself in any text, unless it is all of one: a result of "4".
+			const whole = quoted !== "" && from.some((text) => text === quoted);
+			if (quoted.length < QUOTE_LENGTH && !whole) {
 				return `${named} needs a longer quote from the work as evidence.`;
 			}
-			if (!texts.some((text) => text.includes(quoted))) {
-				return `${named} rests on a quote that isn't in the work.`;
+			if (!from.some((text) => text.includes(quoted))) {
+				return file === undefined
+					? `${named} rests on a quote that isn't in the work.`
+					: `${named} rests on a quote that isn't in ${file}.`;
 			}
 		}
 	}

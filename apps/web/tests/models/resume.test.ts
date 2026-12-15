@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { BrowserContext } from "playwright";
-import { describe, expect, inject, it } from "vite-plus/test";
+import { afterEach, describe, expect, inject, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
@@ -29,6 +29,7 @@ import {
 } from "./owner.ts";
 import {
 	failNextWorkersAiRequest,
+	forgetModelWork,
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
 	useIncluded,
@@ -303,6 +304,9 @@ describe("the interruption card", () => {
 });
 
 describe("a specialist's turn an eviction cuts off (#102)", () => {
+	// Whether or not the test got that far: what it scripted or held never reaches the next.
+	afterEach(forgetModelWork);
+
 	it("is carried on by the watchdog, which survives a reset too, and proposes its result once", async () => {
 		const { context, workspaceId, botId, accountId } = await owner();
 		await useIncluded(context);
@@ -352,6 +356,9 @@ describe("a specialist's turn an eviction cuts off (#102)", () => {
 });
 
 describe("a specialist's turn its connection interrupts (#100)", () => {
+	// Whether or not the test got that far: what it scripted or held never reaches the next.
+	afterEach(forgetModelWork);
+
 	it("proposes its result once, after it resumes", async () => {
 		const { context, workspaceId, botId } = await owner();
 		await useIncluded(context);

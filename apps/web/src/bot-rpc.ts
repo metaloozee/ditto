@@ -404,7 +404,8 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;
 	/**
 	 * The owner cancelled the tasks this bot had `turns` for: none of them begins, goes on or
-	 * carries on again. A reply to the owner about a result, once it began, isn't stopped.
+	 * carries on again. That includes a turn checking a result of the task, which stops as its
+	 * task does. A turn of the owner's own is never among them.
 	 */
 	withdraw(turns: string[]): Promise<void>;
 	/**

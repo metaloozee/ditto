@@ -82,7 +82,9 @@ export function fakeWorkersAi() {
 			replies.push(JSON.parse(await text(req)) as ModelReply);
 			return json(204, null);
 		}
+		// Faults are scripted answers too: one a test never used would answer the next.
 		if (req.method === "DELETE" && url.pathname === "/__workers-ai/replies") {
+			faults.splice(0);
 			return json(200, { left: replies.splice(0).length });
 		}
 		if (req.method === "POST" && url.pathname === "/__workers-ai/release") {
@@ -91,6 +93,10 @@ export function fakeWorkersAi() {
 		}
 		if (req.method === "GET" && url.pathname === "/__workers-ai/held") {
 			return json(200, { held: held.count(url.searchParams.get("account") ?? "") });
+		}
+		// How busy the model is, cheaply: a test waits for it to stop being asked.
+		if (req.method === "GET" && url.pathname === "/__workers-ai/activity") {
+			return json(200, { requests: requests.length, held: held.total() });
 		}
 		// Between tests: nothing one left held waits into the next.
 		if (req.method === "POST" && url.pathname === "/__workers-ai/release-all") {

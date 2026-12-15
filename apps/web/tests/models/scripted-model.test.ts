@@ -1,7 +1,7 @@
 // The fake model upstreams answer what a test scripts, on every route a turn can take. Each
 // case drives a real turn through the Worker and reads what the fake was sent.
 import type { BrowserContext } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { KeptConversation } from "../../src/lib/test-stage.ts";
@@ -26,6 +26,7 @@ import {
 	watchEvery,
 } from "./owner.ts";
 import {
+	forgetModelWork,
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
@@ -220,6 +221,9 @@ describe("a scripted model that checks a specialist's result (#101)", () => {
 });
 
 describe("a specialist whose model goes silent (#102)", () => {
+	// Whether or not the test got that far: what it scripted or held never reaches the next.
+	afterEach(forgetModelWork);
+
 	/** Writer on a task, its model silent after "Acme is", and looked after every second. */
 	async function silent() {
 		const { context, workspaceId, botId, accountId } = await owner();

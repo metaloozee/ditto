@@ -1,6 +1,6 @@
 // Ditto handing work to a specialist (ADR-0008): the task the Workspace keeps, its delivery to the
 // specialist, and what the owner sees of it.
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type {
@@ -52,6 +52,9 @@ async function setUp() {
 	return signedIn;
 }
 
+// What an earlier file scripted or held and never used would answer this one's first bots.
+beforeAll(forgetModelWork);
+
 // A result wakes Ditto after a test has read what it came for, which would take the next test's
 // scripted replies.
 afterEach(async () => {
@@ -63,38 +66,53 @@ afterEach(async () => {
 	}
 });
 
-/** Lets every bot of the owner finish what it was given, and what that led to. */
+/**
+ * Lets every bot of the owner finish what it was given, and what that led to. No single read sees
+ * everything at once: a result can land in the outbox just after it was read. So nothing may be
+ * busy in two reads in a row, half a second apart, with nothing moved between them.
+ */
 async function settled(signedIn: Owner) {
 	const { context, workspaceId, accountId } = signedIn;
 	await watchEvery(context, workspaceId, 60 * 60_000);
-	const busy = async () => {
+	const read = async () => {
 		await releaseWorkersAiTurn(accountId).catch(() => {});
-		// The outbox first: a delivery is either still in it, or already with its bot when that is
-		// read after.
 		const due = await context.request.get(
 			at(workspaceId, "/__test/computer/stored?prefix=taskDelivery:"),
 		);
-		const owed = Object.keys((await due.json()) as Record<string, unknown>);
+		const owed = Object.keys((await due.json()) as Record<string, unknown>).sort();
 		const open = (await tasks(signedIn)).flatMap((task) => [task, ...task.subtasks]);
 		const working = open.filter(({ state }) => ["pending", "assigned", "running"].includes(state));
-		const bots = [...(await team(signedIn)).values()];
-		const waiting = await Promise.all(
+		const bots = [...(await team(signedIn)).values()].sort();
+		const kept = await Promise.all(
 			bots.map(async (bot) => {
 				// Its inbox and its turns from one read, so work moving between them is counted once.
 				const stored = await botStored(context, workspaceId, bot);
 				const inbox = (stored.inbox as unknown[] | undefined) ?? [];
-				const running = Object.entries(stored).filter(
-					([name, value]) => name.startsWith("turn:") && isRunning(value as Turn),
-				);
-				return inbox.length + running.length;
+				const turns = Object.entries(stored)
+					.filter(([name]) => name.startsWith("turn:"))
+					.map(([name, value]) => [name, (value as Turn).status] as const)
+					.sort(([a], [b]) => a.localeCompare(b));
+				const running = turns.filter(([, status]) => status === "running");
+				return { busy: inbox.length + running.length, turns };
 			}),
 		);
-		return working.length + owed.length + waiting.reduce((sum, count) => sum + count, 0);
+		const busy = working.length + owed.length + kept.reduce((sum, { busy }) => sum + busy, 0);
+		const moved = JSON.stringify({
+			owed,
+			tasks: open.map(({ id, state }) => [id, state]),
+			turns: kept.map(({ turns }) => turns),
+		});
+		return { busy, moved };
 	};
-	await expect.poll(busy, { timeout: 25_000 }).toBe(0);
+	let last: string | undefined;
+	const still = async () => {
+		const { busy, moved } = await read();
+		const steady = busy === 0 && moved === last;
+		last = moved;
+		return steady;
+	};
+	await expect.poll(still, { timeout: 25_000, interval: 500 }).toBe(true);
 }
-
-const isRunning = ({ status }: Turn) => status === "running";
 
 /** Every task the owner can see, oldest first. */
 async function tasks({ context, workspaceId }: Owner) {

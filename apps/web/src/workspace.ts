@@ -1351,7 +1351,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const evidence = await this.#evidenceIn(task.result.files, findings);
 		if ("refused" in evidence) return evidence;
-		const why = unproven(task.requires, findings, [task.result.text, ...evidence.texts]);
+		const why = unproven(
+			task.requires,
+			findings,
+			[task.result.text, ...evidence.texts],
+			evidence.cited,
+		);
 		if (why) return { refused: `The result can't be accepted: ${why}` };
 		if (!(await this.#deliverAfter(() => this.#tasks.accept(task.id, turn, findings)))) return over;
 		return { outcome: "accepted" };
@@ -1364,37 +1369,47 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/**
 	 * The texts a quote may come from, as many as a check may read: of the `files` that `findings`
-	 * name first, so a file the checker read always counts, then of the rest, newest first.
+	 * name first, so a file the checker read always counts, then of the rest, newest first. `cited`
+	 * holds each named file's text under the name a finding gave it.
 	 */
 	async #evidenceIn(
 		files: TaskFile[],
 		findings: readonly Finding[],
-	): Promise<{ texts: string[] } | { refused: string }> {
+	): Promise<{ texts: string[]; cited: Map<string, string> } | { refused: string }> {
 		const texts: string[] = [];
+		const cited = new Map<string, string>();
+		// Each file once, however many findings name it and however they spell it.
+		const read = new Map<TaskFile, string>();
 		let left = MAX_EVIDENCE_BYTES;
-		const cited: TaskFile[] = [];
 		for (const name of new Set(findings.flatMap(({ file }) => (file ? [file] : [])))) {
 			const file = files.filter((each) => sameName(each.name, name)).at(-1);
 			if (!file) return { refused: `No file named ${name} came with the result.` };
-			left -= file.bytes;
-			if (left < 0) {
-				return { refused: "The files your findings name are too large to check together." };
+			let text = read.get(file);
+			if (text === undefined) {
+				left -= file.bytes;
+				if (left < 0) {
+					return { refused: "The files your findings name are too large to check together." };
+				}
+				const found = await this.#textIn(file);
+				if (found === "too-large") return { refused: `${name} is too large to check.` };
+				if (found === "missing") return { refused: `${name} can't be read any more.` };
+				if (found === "not-text") {
+					return { refused: `${name} isn't text, so it can't hold a quote.` };
+				}
+				text = found.text;
+				read.set(file, text);
+				texts.push(text);
 			}
-			const read = await this.#textIn(file);
-			if (read === "too-large") return { refused: `${name} is too large to check.` };
-			if (read === "missing") return { refused: `${name} can't be read any more.` };
-			if (read === "not-text") return { refused: `${name} isn't text, so it can't hold a quote.` };
-			cited.push(file);
-			texts.push(read.text);
+			cited.set(name, text);
 		}
 		for (const file of [...files].reverse()) {
-			if (cited.includes(file) || file.bytes > MAX_CHECKED_BYTES) continue;
+			if (read.has(file) || file.bytes > MAX_CHECKED_BYTES) continue;
 			left -= file.bytes;
 			if (left < 0) break;
-			const read = await this.#textIn(file);
-			if (typeof read !== "string") texts.push(read.text);
+			const found = await this.#textIn(file);
+			if (typeof found !== "string") texts.push(found.text);
 		}
-		return { texts };
+		return { texts, cited };
 	}
 
 	/** The text of the newest file `name` that came with the result of `task`. */
