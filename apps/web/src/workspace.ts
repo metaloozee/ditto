@@ -101,6 +101,9 @@ const MAX_PUBLISHED_BYTES = 100 * 1024 ** 2;
 /** The largest published file a check of a task's result reads, and the most it reads in all. */
 const MAX_CHECKED_BYTES = 2 * 1024 ** 2;
 const MAX_EVIDENCE_BYTES = 8 * 1024 ** 2;
+
+const NO_RESULT = "There is no result to check in this turn.";
+
 const MAX_BACKUP_BYTES = 4 * 1024 ** 3;
 /** What a published file is served as, by its extension; anything else downloads as bytes. */
 const PUBLISHED_TYPES: Record<string, string> = {
@@ -1243,14 +1246,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			turn,
 		};
 		const why =
-			this.#tasks.whyNot(draft) ??
-			(draft.bot && (await this.env.BOT.getByName(draft.bot.id).whyNoTasks(owner)));
+			this.#tasks.whyNot(draft) ?? (draft.bot && (await this.#whyNoTasks(draft.bot.id, owner)));
 		if (why) return { refused: why };
-		// Scheduled before the task is kept, so a reset right after still leaves it to be delivered.
-		await this.#tellLater();
-		const assigned = this.#tasks.assign(draft);
-		this.#spread();
-		return assigned;
+		return this.#deliverAfter(() => this.#tasks.assign(draft));
 	}
 
 	async retryTask(
@@ -1259,13 +1257,25 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	): Promise<{ retried: DelegatedTask } | { refused: string }> {
 		const owner = await this.ctx.storage.get<string>("owner");
 		const bot = this.#tasks.get(task)?.bot;
-		const why = owner && bot && (await this.env.BOT.getByName(bot.id).whyNoTasks(owner));
+		const why = owner && bot && (await this.#whyNoTasks(bot.id, owner));
 		if (why) return { refused: why };
-		// Scheduled before the task is kept, as for a new one.
+		return this.#deliverAfter(() => this.#tasks.retry(requester, task));
+	}
+
+	/** Why bot `id` can't take a task of `owner`'s, or undefined. */
+	#whyNoTasks(id: string, owner: string) {
+		return this.env.BOT.getByName(id).whyNoTasks(owner);
+	}
+
+	/**
+	 * Makes `change` to the tasks and has it delivered. The delivery is scheduled before the change
+	 * is kept, so a reset right after still leaves it to be delivered.
+	 */
+	async #deliverAfter<T>(change: () => T): Promise<T> {
 		await this.#tellLater();
-		const retried = this.#tasks.retry(requester, task);
+		const changed = change();
 		this.#spread();
-		return retried;
+		return changed;
 	}
 
 	async taskStarted(bot: string, turn: string): Promise<void> {
@@ -1274,10 +1284,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async proposeResult(bot: string, result: ProposedResult): Promise<void> {
-		// Scheduled before the result is kept, so a reset right after still leaves it to be delivered.
-		await this.#tellLater();
-		this.#tasks.proposeResult(bot, result);
-		this.#spread();
+		await this.#deliverAfter(() => this.#tasks.proposeResult(bot, result));
 		this.#acknowledge("proposal");
 	}
 
@@ -1293,7 +1300,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		from = 0,
 	): Promise<ReadPart | { refused: string }> {
 		const task = this.#tasks.readIn(bot, turn);
-		if (!task) return { refused: "There is no result to check in this turn." };
+		if (!task) return { refused: NO_RESULT };
 		const text = await this.#textOf(task, name);
 		if (text === "missing") return { refused: "No file of that name came with the result." };
 		if (text === "too-large") return { refused: "That file is too large to read here." };
@@ -1308,7 +1315,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		{ turn, accept, missing = "", findings = [] }: Judgement,
 	): Promise<{ outcome: CheckOutcome } | { refused: string }> {
 		const task = this.#tasks.readIn(bot, turn);
-		if (!task?.result) return { refused: "There is no result to check in this turn." };
+		if (!task?.result) return { refused: NO_RESULT };
 		// The same ruling again, after its answer was lost.
 		if (task.verdict?.delivery === turn) return { outcome: task.verdict.outcome };
 		const over = {
@@ -1317,13 +1324,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					? "The owner cancelled this task, so its result isn't checked. Say so, and end your reply."
 					: "That result no longer waits to be checked.",
 		};
-		// Scheduled before the ruling is kept, so a reset right after still leaves it to be delivered.
-		await this.#tellLater();
 		if (!accept) {
 			const lacking = missing.trim().slice(0, MISSING_LENGTH);
 			if (!lacking) return { refused: "Say exactly what the result is missing." };
-			const outcome = this.#tasks.giveBack(task.id, turn, [lacking]);
-			this.#spread();
+			const outcome = await this.#deliverAfter(() =>
+				this.#tasks.giveBack(task.id, turn, [lacking]),
+			);
 			return outcome ? { outcome } : over;
 		}
 		const lacking = await this.#unmet(task);
@@ -1337,8 +1343,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			...(await this.#evidenceIn(task.result.files)),
 		]);
 		if (why) return { refused: `The result can't be accepted: ${why}` };
-		if (!this.#tasks.accept(task.id, turn, findings)) return over;
-		this.#spread();
+		if (!(await this.#deliverAfter(() => this.#tasks.accept(task.id, turn, findings)))) return over;
 		return { outcome: "accepted" };
 	}
 
@@ -1710,7 +1715,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { refused: "not-a-member" };
 		}
 		// Serialize input with shell commands on the shared desktop.
-		const acted = this.#acting.then(async (): Promise<ActedOnScreen> => {
+		const acted = this.#inLine(async (): Promise<ActedOnScreen> => {
 			// Before the computer is started for it, and again once it has.
 			if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
 			const fresh = !this.#instance.running || this.#starting;
@@ -1731,7 +1736,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const why = (answer as { error?: unknown } | null)?.error;
 			throw new Error(typeof why === "string" ? why : `The screen answered ${response.status}`);
 		});
-		this.#acting = acted.catch(() => {});
 		return acted;
 	}
 
@@ -1752,71 +1756,77 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const task = delegated?.id ?? turn;
 		const digest = await digestOf(bot, task, action);
 		// Check and spend each approval once, even when two identical requests race.
-		const ran = this.#acting.then(async (): Promise<GatedOutcome> => {
-			if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
-			// ADR-0015's order: Never allow, then the owner's own answer, then Ask first, Allow and
-			// the reviewer.
-			const rule = ruleFor(this.#rules(), action);
-			if (rule?.effect === "deny") return { refused: "denied", rule };
-			const sentBefore = this.#dispatches.latest(task, digest);
-			const unheard = sentBefore && (await this.#unheard(sentBefore, turn));
-			if (unheard) return unheard;
-			// A reworded try never slips past one whose outcome the owner still has to settle.
-			for (const open of this.#dispatches.open(task)) {
-				const earlier = await this.#unheard(open, turn);
-				if (delegated && earlier && "refused" in earlier) return earlier;
-			}
-			// The owner may have cancelled while the computer was asked.
-			if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
-			const send = { bot, task, turn, call, digest, action };
-			if (sentBefore?.status === "unknown") return await this.#run(send, { retry: true });
-			const latest = this.#approvalOf(bot, task, digest);
-			if (latest?.status === "declined" || latest?.status === "expired") {
-				return { refused: latest.status, approval: latest };
-			}
-			if (latest?.status === "pending") return { refused: "awaiting-approval", approval: latest };
-			if (latest?.status === "approved") return await this.#run(send, { approval: latest });
-			// Once the owner denied something in this task, or something in it may have happened
-			// already, they decide the rest of it themselves, so a reworded try neither meets the
-			// reviewer nor an Allow rule.
-			const denied =
-				this.#dispatches.unsettled(task) ||
-				this.#approvals().some(
-					(each) => each.bot === bot && each.task === task && each.status === "declined",
-				);
-			if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
-			if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
-			if (!denied && !rule && verdict === "unreviewed") return { refused: "needs-review" };
-			const now = Date.now();
-			const asked: ActionApproval = {
-				id: `approval-${crypto.randomUUID()}`,
-				bot,
-				task,
-				turn,
-				action,
-				digest,
-				status: "pending",
-				askedAt: new Date(now).toISOString(),
-			};
-			this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
-			if (delegated) {
-				const waitsFor = { kind: "approval", id: asked.id } as const;
-				this.#tasks.move(delegated.id, "waiting", { waitsFor });
-				this.#spread();
-			}
-			return { refused: "needs-approval", approval: asked };
-		});
-		this.#acting = ran
-			.catch(() => {})
+		return this.#inLine(
+			async (): Promise<GatedOutcome> => {
+				if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
+				// ADR-0015's order: Never allow, then the owner's own answer, then Ask first, Allow and
+				// the reviewer.
+				const rule = ruleFor(this.#rules(), action);
+				if (rule?.effect === "deny") return { refused: "denied", rule };
+				const sentBefore = this.#dispatches.latest(task, digest);
+				const unheard = sentBefore && (await this.#unheard(sentBefore, turn));
+				if (unheard) return unheard;
+				// A reworded try never slips past one whose outcome the owner still has to settle.
+				for (const open of this.#dispatches.open(task)) {
+					const earlier = await this.#unheard(open, turn);
+					if (delegated && earlier && "refused" in earlier) return earlier;
+				}
+				// The owner may have cancelled while the computer was asked.
+				if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
+				const send = { bot, task, turn, call, digest, action };
+				if (sentBefore?.status === "unknown") return await this.#run(send, { retry: true });
+				const latest = this.#approvalOf(bot, task, digest);
+				if (latest?.status === "declined" || latest?.status === "expired") {
+					return { refused: latest.status, approval: latest };
+				}
+				if (latest?.status === "pending") return { refused: "awaiting-approval", approval: latest };
+				if (latest?.status === "approved") return await this.#run(send, { approval: latest });
+				// Once the owner denied something in this task, or something in it may have happened
+				// already, they decide the rest of it themselves, so a reworded try neither meets the
+				// reviewer nor an Allow rule.
+				const denied =
+					this.#dispatches.unsettled(task) ||
+					this.#approvals().some(
+						(each) => each.bot === bot && each.task === task && each.status === "declined",
+					);
+				if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
+				if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
+				if (!denied && !rule && verdict === "unreviewed") return { refused: "needs-review" };
+				const now = Date.now();
+				const asked: ActionApproval = {
+					id: `approval-${crypto.randomUUID()}`,
+					bot,
+					task,
+					turn,
+					action,
+					digest,
+					status: "pending",
+					askedAt: new Date(now).toISOString(),
+				};
+				this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
+				if (delegated) {
+					const waitsFor = { kind: "approval", id: asked.id } as const;
+					this.#tasks.move(delegated.id, "waiting", { waitsFor });
+					this.#spread();
+				}
+				return { refused: "needs-approval", approval: asked };
+			},
 			// Cancelled while it was being sent: what it started can be stopped now.
-			.then(() => (this.#tasks.isCancelled(bot, turn) ? this.#spread() : undefined));
-		return ran;
+			() => (this.#tasks.isCancelled(bot, turn) ? this.#spread() : undefined),
+		);
+	}
+
+	/** Runs `work` after every action on the computer queued before it, then `after`. */
+	#inLine<T>(work: () => Promise<T>, after?: () => void): Promise<T> {
+		const done = this.#acting.then(work);
+		this.#acting = done.catch(() => {}).then(after);
+		return done;
 	}
 
 	async sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null> {
 		const task = this.#tasks.ofTurn(bot, turn)?.id ?? turn;
 		// Behind whatever is still being sent, so it is settled first.
-		const found = this.#acting.then(async () => {
+		return this.#inLine(async () => {
 			const dispatch = this.#dispatches
 				.of(task)
 				.find((each) => each.bot === bot && each.call === call);
@@ -1826,15 +1836,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				? ({ ran: { status: 201, answer: job }, by: dispatch.by, found: true } as const)
 				: this.#lost(dispatch, turn);
 		});
-		this.#acting = found.catch(() => {});
-		return found;
 	}
 
 	async uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null> {
 		const task = this.#tasks.ofTurn(bot, turn);
 		if (!task) return null;
 		// Behind whatever is still being sent, so it is settled first.
-		const found = this.#acting.then(async () => {
+		return this.#inLine(async () => {
 			for (const open of this.#dispatches.open(task.id)) {
 				const outcome = await this.#unheard(open, turn);
 				if (outcome && "refused" in outcome && outcome.refused === "uncertain") {
@@ -1843,8 +1851,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 			return null;
 		});
-		this.#acting = found.catch(() => {});
-		return found;
 	}
 
 	/**
