@@ -2,13 +2,14 @@
 import * as z from "zod/mini";
 
 import type { TurnPublication } from "#/bot-rpc.ts";
-import type {
-	ActionApproval,
-	TaskAction,
-	TaskState,
-	TaskView,
-	TaskWait,
-	UncertainAnswer,
+import {
+	type ActionApproval,
+	type TaskAction,
+	type TaskState,
+	type TaskView,
+	type TaskWait,
+	type UncertainAnswer,
+	waitsOnOwner,
 } from "#/workspace-rpc.ts";
 
 import { approvalSchema } from "./approvals.ts";
@@ -198,8 +199,9 @@ function phaseOf({ state, waitsFor }: Pick<Standing, "state" | "waitsFor">): Pha
 	if (state !== "waiting") return state;
 	if (waitsFor?.kind === "check") return waitsFor.checking ? "verifying" : "proposed";
 	if (waitsFor?.kind === "return") return "returned";
-	if (waitsFor?.kind === "uncertain") return "uncertain";
-	return waitsFor?.kind === "approval" || waitsFor?.kind === "site" ? "approval" : "waiting";
+	if (!waitsOnOwner(waitsFor)) return "waiting";
+	// A site request asks the owner's OK, like an approval.
+	return waitsFor.kind === "uncertain" ? "uncertain" : "approval";
 }
 
 /** What there is to say about where a task stands, beyond its state line. */
@@ -288,7 +290,7 @@ export function taskOf(view: TaskView): Task {
 	const root = shown(view);
 	const asking = isOver(root)
 		? undefined
-		: tree.find((task) => ["approval", "uncertain"].includes(phaseOf(task)));
+		: tree.find((task) => task.state === "waiting" && waitsOnOwner(task.waitsFor));
 	// An approval asked for is answered first, on its own card.
 	const uncertain = unsettledIn(view) ?? uncertainIn(view).at(-1);
 	const note = noteOf(view);

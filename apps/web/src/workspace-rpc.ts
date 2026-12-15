@@ -408,6 +408,12 @@ export type TaskWait =
 	| { kind: "check"; checking?: true; overdue?: true }
 	| { kind: "return" };
 
+/** Whether `waitsFor` waits on the owner's answer: an approval, an uncertain action or a site. */
+export const waitsOnOwner = (
+	waitsFor: TaskWait | undefined,
+): waitsFor is Extract<TaskWait, { kind: "approval" | "uncertain" | "site" }> =>
+	waitsFor?.kind === "approval" || waitsFor?.kind === "uncertain" || waitsFor?.kind === "site";
+
 /**
  * A file a task's result must come with, published as `name`. Code checks it, and for a CSV that
  * its header holds `columns` and that it has exactly `rows` rows below the header.

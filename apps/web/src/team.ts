@@ -19,6 +19,7 @@ import {
 	TASK_TITLE_LENGTH,
 	type TaskState,
 	type TaskWait,
+	waitsOnOwner,
 	type Team,
 } from "./workspace-rpc.ts";
 
@@ -194,6 +195,7 @@ export function teamTools(
 const standingOf = (state: TaskState, waitsFor?: TaskWait) => {
 	if (waitsFor?.kind === "check") return "sent a result nobody has checked";
 	if (waitsFor?.kind === "return") return "got its result back to complete";
+	if (waitsOnOwner(waitsFor)) return "waiting for the owner's answer";
 	return state === "stalled" ? "stopped without a result, and can be tried again" : state;
 };
 
