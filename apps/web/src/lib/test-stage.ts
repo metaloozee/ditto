@@ -31,12 +31,28 @@ export const testScreenshot: ToolRegistration = {
 	}),
 };
 
+/** What a task's bots and the Workspace tell each other, whose acknowledgement may be lost. */
+export type LostAck = "assignment" | "proposal" | "result";
+
 export interface WorkspaceTestRpc {
-	/** Test stage only, until specialist creation exists: adds a bot to membership. */
-	addSpecialist(member: Member): Promise<void>;
+	/** Test stage only: adds `member` to membership under its own ID. False when it can't be added. */
+	addSpecialist(member: Member): Promise<boolean>;
 	evict(): void;
-	/** Test stage only: the next `count` tries to tell a bot about its site request fail. */
+	/**
+	 * Test stage only: the next `count` tries to tell a bot about its site request, or to hand it
+	 * a task, fail.
+	 */
 	failTellingBots(count: number): void;
+	/**
+	 * Test stage only: the next acknowledgement of each kind in `of` is lost after the message
+	 * arrived. Answers the kinds still to be lost.
+	 */
+	loseAcks(of?: LostAck[]): LostAck[];
+	/**
+	 * Test stage only: from now on a task is looked after once it made no progress for `quietMs`,
+	 * which must be a positive whole number: anything else throws.
+	 */
+	watchEvery(quietMs: number): Promise<void>;
 }
 
 export interface BotTestRpc {

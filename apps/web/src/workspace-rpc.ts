@@ -182,7 +182,7 @@ export interface ReadSiteList {
 
 /** How a bot's page load on the shared computer went. */
 export type OpenedPage =
-	| { refused: "stopped" | "not-a-page" | "not-a-member" }
+	| { refused: "stopped" | "not-a-page" | "not-a-member" | "cancelled" }
 	| {
 			host: string;
 			/** The page loads the filter refused on the way, each kept as a pending record. */
@@ -239,7 +239,7 @@ export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
 /** How a bot's action on its screen went: the page it shows after, or why it didn't run. */
 export type ActedOnScreen =
 	| {
-			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first";
+			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first" | "cancelled";
 			detail?: string;
 	  }
 	| {
@@ -259,17 +259,20 @@ export interface GatedAction {
 }
 
 /**
- * The owner's approval of one execution of `action` in member `bot`'s turn `task`. `digest`
- * names that exact action, so a changed one is another request. `expired` once `expiresAt`
+ * The owner's approval of one execution of `action` in member `bot`'s `task`: the delegated task
+ * its turn works on, or else the turn itself. `turn` is the one that waits for the answer, and
+ * absent from requests kept before tasks were delegated, whose `task` is the turn. `digest` names that exact action, so a changed one is another request. `expired` once `expiresAt`
  * passed while it was approved and unused; a request waiting for the owner never expires.
+ * `withdrawn` once the owner cancelled its task before it was used.
  */
 export interface ActionApproval {
 	id: string;
 	bot: string;
 	task: string;
+	turn?: string;
 	action: GatedAction;
 	digest: string;
-	status: "pending" | "approved" | "declined" | "used" | "expired";
+	status: "pending" | "approved" | "declined" | "used" | "expired" | "withdrawn";
 	askedAt: string;
 	/** Once approved: when the approval lapses unused. A request waiting for an answer has none. */
 	expiresAt?: string;
@@ -317,9 +320,13 @@ export type GatedOutcome =
 	| {
 			ran: { status: 201; answer: ShellJob };
 			/** What let it run: the owner's approval, which it spent; a rule; or the reviewer. */
-			by: "approval" | "rule" | "review";
+			by: "approval" | "rule" | "review" | "retry";
 			approval?: ActionApproval;
 			rule?: ActionRule;
+			/** It had started already, though its bot never heard so: nothing was sent again. */
+			found?: true;
+			/** How it ended was kept, but its output can no longer be read: `answer` has none. */
+			ended?: true;
 	  }
 	/** The owner's Never allow rule. */
 	| { refused: "denied"; rule: ActionRule }
@@ -333,8 +340,15 @@ export type GatedOutcome =
 			refused: "needs-approval" | "awaiting-approval" | "declined" | "expired";
 			approval: ActionApproval;
 	  }
+	/**
+	 * `action`, the same command or an earlier one of its task, was sent and nobody can tell whether
+	 * it ran. `uncertain` waits for the owner's word before
+	 * another try; `not-again` means they said no.
+	 */
+	| { refused: "uncertain" | "not-again"; action: Pick<TaskAction, "id" | "command"> }
 	| {
-			refused: "not-an-action" | "not-a-member" | "stopped";
+			/** `cancelled`: the owner cancelled the task, so nothing more runs for it. */
+			refused: "not-an-action" | "not-a-member" | "stopped" | "cancelled";
 			detail?: string;
 	  }
 	| { refused: "computer-refused"; status: number; approval?: ActionApproval; detail?: string };
@@ -352,6 +366,7 @@ export type PublishOutcome =
 			/** `upload-failed` leaves no link: the bot may publish the file again. */
 			refused:
 				| "not-a-member"
+				| "cancelled"
 				| "stopped"
 				| "not-a-file"
 				| "too-large"
@@ -363,6 +378,339 @@ export type PublishOutcome =
 export interface Member {
 	id: string;
 	name: string;
+	/** What the owner made the bot for, in their words. */
+	role?: string;
+}
+
+/**
+ * Where a delegated task stands. `pending` until its bot acknowledged it, `assigned` until that
+ * bot's turn began. `completed`, `failed` and `cancelled` are final.
+ */
+export type TaskState =
+	| "pending"
+	| "assigned"
+	| "running"
+	| "waiting"
+	| "stalled"
+	| "completed"
+	| "failed"
+	| "cancelled";
+
+/**
+ * What a `waiting` task waits for: the owner's answer (`uncertain` names a `TaskAction`), the
+ * subtasks its bot handed on, its requester to check the result that was proposed (ADR-0008),
+ * which it is `checking` while its turn on that result runs and `overdue` once it never ruled, or
+ * its bot to take up what the check returned.
+ */
+export type TaskWait =
+	| { kind: "approval"; id: string }
+	| { kind: "uncertain"; id: string }
+	| { kind: "site"; host: string }
+	| { kind: "subtasks" }
+	| { kind: "check"; checking?: true; overdue?: true }
+	| { kind: "return" };
+
+/** Whether `waitsFor` waits on the owner's answer: an approval, an uncertain action or a site. */
+export const waitsOnOwner = (
+	waitsFor: TaskWait | undefined,
+): waitsFor is Extract<TaskWait, { kind: "approval" | "uncertain" | "site" }> =>
+	waitsFor?.kind === "approval" || waitsFor?.kind === "uncertain" || waitsFor?.kind === "site";
+
+/**
+ * A file a task's result must come with, published as `name`. Code checks it, and for a CSV that
+ * its header holds `columns` and that it has exactly `rows` rows below the header.
+ */
+export interface FileRequirement {
+	name: string;
+	columns?: string[];
+	rows?: number;
+}
+
+/** What the requester of a task said its result must meet. */
+export interface Requirements {
+	/** Checked by code. */
+	files?: FileRequirement[];
+	/** What takes judgment, each in one sentence. The requester checks them against evidence. */
+	criteria?: string[];
+}
+
+/**
+ * One criterion as a checker found it: the first is 1. `quote` is the evidence, word for word,
+ * from `file` when it names one of the result's files.
+ */
+export interface Finding {
+	criterion: number;
+	met: boolean;
+	quote: string;
+	file?: string;
+}
+
+/** A requester's ruling on the result it reads in its turn `turn`. */
+export interface Judgement {
+	turn: string;
+	accept: boolean;
+	/** What the result still lacks, when it isn't accepted. */
+	missing?: string;
+	findings?: Finding[];
+}
+
+/** How the check of a result came out. `failed`: incomplete, and returned too often already. */
+export type CheckOutcome = "accepted" | "returned" | "failed";
+
+/** The ruling on the result delivered as `delivery`, kept so the same one is never made twice. */
+export interface TaskVerdict {
+	delivery: string;
+	outcome: CheckOutcome;
+	at: string;
+	missing?: string[];
+	findings?: Finding[];
+}
+
+/** The owner's answer about an uncertain action: one further try, or none. Never a standing rule. */
+export type UncertainAnswer = "once" | "declined";
+
+/**
+ * A command a task ran on the computer, or may have: `unknown` when nobody could confirm it, and
+ * `stopped` when the owner's cancellation cut it short, so nobody can tell how far it got.
+ */
+export interface TaskAction {
+	id: string;
+	/** The task it was sent for. */
+	task: string;
+	command: string;
+	outcome: "confirmed" | "stopped" | "unknown";
+	sentAt: string;
+	/** Whether the computer said it started, even if it never said how it went. */
+	started: boolean;
+	exit?: number | null;
+	/** When it became uncertain. */
+	lostAt?: string;
+	answer?: UncertainAnswer;
+	answeredAt?: string;
+}
+
+/** The owner's answer about uncertain action `id`, as the bot whose `turn` waits for it is told. */
+export interface AnsweredAction {
+	id: string;
+	bot: string;
+	turn: string;
+	command: string;
+	answer: UncertainAnswer;
+}
+
+/**
+ * What a task may act on: the owner's own `message`, in turn `turn` of bot `bot`, which led to
+ * it. A subtask carries its parent's, never one of its own.
+ */
+export interface TaskAuthority {
+	bot: string;
+	turn: string;
+	message: string;
+}
+
+/** A file published for a task, from `path` on the computer, in its bot's turn `turn`. */
+export interface TaskFile extends TurnPublication {
+	path: string;
+	turn: string;
+}
+
+/**
+ * A result put forward for a task, which nobody has checked. `operation` names it, so the same
+ * one proposed again changes nothing: for a turn's own result it is the turn's ID.
+ */
+export interface ProposedResult {
+	operation: string;
+	/** The bot's turn it came from. */
+	turn: string;
+	/** What the bot says it found or made. */
+	text: string;
+}
+
+/** The result a task's bot proposed last, with the task's files then. */
+export interface TaskResult extends ProposedResult {
+	files: TaskFile[];
+	at: string;
+	/** The delivery to the requester, and the turn it reads the result in. */
+	delivery: string;
+}
+
+/** A piece of work one bot handed another, as the Workspace keeps it. */
+export interface DelegatedTask {
+	id: string;
+	title: string;
+	/** What the requester asked for, in its own words: not the owner's. */
+	brief: string;
+	state: TaskState;
+	waitsFor?: TaskWait;
+	requester: Member;
+	/** The one bot responsible for it. */
+	bot: Member;
+	parent?: string;
+	/** 1 for a task Ditto assigned, and one more for each hand-over below it. */
+	depth: number;
+	authority: TaskAuthority;
+	requires: Requirements;
+	/** The files published for it, the newest from each path. */
+	files: TaskFile[];
+	result?: TaskResult;
+	verdict?: TaskVerdict;
+	/** How often a result of it was returned. */
+	returns: number;
+	createdAt: string;
+	updatedAt: string;
+}
+
+/** A change to a task worth telling the owner, as the task stood then. */
+export interface TaskUpdate {
+	id: string;
+	at: string;
+	state: TaskState;
+	waitsFor?: TaskWait;
+	files?: TurnPublication[];
+	/** What its result lacked, when it was returned or failed for that. */
+	missing?: string[];
+}
+
+/** A task as the owner's page shows it, with every task under it and what it reported. */
+export interface TaskView extends Pick<
+	DelegatedTask,
+	"id" | "title" | "bot" | "state" | "waitsFor"
+> {
+	subtasks: Pick<DelegatedTask, "id" | "title" | "bot" | "requester" | "state" | "waitsFor">[];
+	/** Once it is cancelled, those published under it too. */
+	files: TurnPublication[];
+	/** What the result checked last lacked, while the task isn't done. */
+	missing?: string[];
+	/** Oldest first. */
+	notices: TaskUpdate[];
+	/** The approval requests raised for it or a task under it. */
+	approvals: ActionApproval[];
+	/** What it, and every task under it, did outside Ditto or may have, each task's in order. */
+	actions: TaskAction[];
+}
+
+/** A task on its way to its bot. `id` names the delivery, and the turn the bot works on it in. */
+export interface Assignment {
+	id: string;
+	task: string;
+	title: string;
+	brief: string;
+	from: Member;
+	depth: number;
+	authority: TaskAuthority;
+	/** Set when its bot had it before and stopped without a result. */
+	again?: true;
+	requires?: Requirements;
+	/** Set when it comes back because its result lacked something, which the brief then ends with. */
+	returned?: true;
+}
+
+/**
+ * A proposed result on its way to the bot that asked for the work. `id` names the delivery, and
+ * the turn the bot reads it in.
+ */
+export interface ReturnedResult {
+	id: string;
+	task: string;
+	title: string;
+	from: Member;
+	text: string;
+	files: TurnPublication[];
+	authority: TaskAuthority;
+	/**
+	 * Set when there is no result: its bot stopped without one, which `text` says. `open` can be
+	 * tried again; `over` was, as often as it may.
+	 */
+	stalled?: "open" | "over";
+	/** What the reading bot asked for, which the result is checked against. */
+	brief?: string;
+	requires?: Requirements;
+	/** What it lacks, when the task failed for that and there is nothing left to check. */
+	failed?: string[];
+	/** The task the reading bot works on itself, when this was a part of it. */
+	within?: Omit<Assignment, "id" | "brief">;
+}
+
+/**
+ * The turn a bot gives an order in: one the owner's `message` started, one on task `task`, or one
+ * that word of a task woke, its result or its stall, whose authority the Workspace looks up.
+ */
+export type OrderingTurn = { id: string } & (
+	| { message: string }
+	| { task: string }
+	| { result: true }
+);
+
+/** An order for a new bot. `operation` names the order, so a replay is the same one. */
+export interface BotOrder {
+	operation: string;
+	name: string;
+	role?: string;
+}
+
+/** A bot's order to hand work on. `operation` names the order, so a replay is the same one. */
+export interface AssignOrder {
+	operation: string;
+	/** The name of the bot to do it. */
+	bot: string;
+	title: string;
+	brief: string;
+	requires?: Requirements;
+}
+
+/** How long a task goes without progress before the Workspace looks after it (#102). */
+export const TASK_QUIET_MS = 10 * 60_000;
+/** How often the Workspace tries to get one quiet turn going again before it gives that turn up. */
+export const MAX_REVIVALS = 2;
+/** How often a stalled task, or a result nobody checked, is tried again before the task fails. */
+export const MAX_RETRIES = 2;
+
+/**
+ * How a turn on a task stands when the Workspace looks after it: when it last got further, or
+ * waits on its connection; `paused` on the owner; `over`; or `quiet`, though the bot was nudged.
+ */
+export type TurnStanding = { movedAt: number } | "paused" | "over" | "quiet";
+
+/** How deep work may be handed on: Ditto to a specialist, and once more from there. */
+export const MAX_TASK_DEPTH = 2;
+/**
+ * How many tasks Ditto starts on one message of the owner's, in their turn and in the turns their
+ * results wake. Work returned or tried again, and subtasks, don't count.
+ */
+export const MAX_TASKS_PER_MESSAGE = 5;
+/** The most specialists one workspace has. */
+export const MAX_SPECIALISTS = 10;
+/** The longest a bot's name and role, a task's title and its brief may be, in characters. */
+export const BOT_NAME_LENGTH = 40;
+export const BOT_ROLE_LENGTH = 80;
+/** A bot's name or role as Workspace keeps it, and checks against those limits: one line, its spaces collapsed. */
+export const oneLine = (text: string) => text.trim().replace(/\s+/g, " ");
+export const TASK_TITLE_LENGTH = 120;
+export const TASK_BRIEF_LENGTH = 8_000;
+/** The most of each kind a task requires, and the longest each, and its columns' names, may be. */
+export const MAX_REQUIREMENTS = 10;
+export const REQUIREMENT_LENGTH = 300;
+export const MAX_COLUMNS = 50;
+/** The longest a proposed result's text is kept, and what is asked for when one is returned. */
+export const RESULT_LENGTH = 16_000;
+export const MISSING_LENGTH = 2_000;
+/** How often a task's result is returned before the task fails instead. */
+export const MAX_RETURNS = 3;
+/** How much of a published file a checker reads at once, in characters. */
+export const READ_LENGTH = 16_000;
+
+/** Part of a file a result came with. `next` is where the rest starts, when there is more. */
+export interface ReadPart {
+	text: string;
+	next?: number;
+}
+
+/** The team as member `self` sees it, with the open tasks `self` handed on. */
+export interface Team {
+	self: Member;
+	chiefOfStaff: ChiefOfStaff;
+	specialists: Member[];
+	tasks: DelegatedTask[];
 }
 
 /** Test stage only: faults the object honours when TEST_HOOKS is on. */
@@ -374,31 +722,111 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
 	members(): Promise<Member[]>;
 	reconcileBotList(): Promise<void>;
+	/** The team as `bot` sees it, or null when it isn't a member. */
+	team(bot: string): Promise<Team | null>;
+	/**
+	 * Creates the specialist `order` names, for the owner themself or for Ditto in a turn the owner
+	 * started. The same order again answers the bot it made. Answers why not, to whoever asked.
+	 */
+	createBot(
+		by: "owner" | { bot: string; turn: OrderingTurn },
+		order: BotOrder,
+	): Promise<{ created: Member } | { refused: string }>;
+	/**
+	 * Records `order` from `requester`'s `turn` as a task and sends it to its bot later, so the
+	 * answer never waits for that bot to be free. The same order again answers the same task.
+	 * Answers why not.
+	 */
+	assign(
+		requester: string,
+		order: AssignOrder,
+		turn: OrderingTurn,
+	): Promise<{ assigned: DelegatedTask } | { refused: string }>;
+	/**
+	 * Gives `task`, which `requester` handed on, back to its bot once it stalled, or sends its result
+	 * to `requester` again once that went unchecked: at most `MAX_RETRIES` times. Answers why not.
+	 */
+	retryTask(
+		requester: string,
+		task: string,
+	): Promise<{ retried: DelegatedTask } | { refused: string }>;
+	/** `bot` began `turn` on the task it was assigned, or on a result it is to check. */
+	taskStarted(bot: string, turn: string): Promise<void>;
+	/**
+	 * Proposes `result` for the task `bot` was given, with the files published for it, and wakes
+	 * the bot that asked for the work. The one way a result enters, whoever noticed it. While work
+	 * `bot` handed on is still out, the task waits for that instead. Proposed again, a task that is
+	 * over, or one whose result already waits to be checked, changes nothing.
+	 */
+	proposeResult(bot: string, result: ProposedResult): Promise<void>;
+	/**
+	 * `bot`'s turn `turn` ended, on its task with nothing to propose, or on a result it read. A file
+	 * it published for its task is proposed all the same; without one the task stalls, and the bot
+	 * that asked for the work is told.
+	 */
+	endedWithoutResult(bot: string, turn: string): Promise<void>;
+	/**
+	 * Part of the file `name` that came with the result `bot` reads in its turn `turn`, from
+	 * character `from`. Answers why not.
+	 */
+	readResultFile(
+		bot: string,
+		turn: string,
+		name: string,
+		from?: number,
+	): Promise<ReadPart | { refused: string }>;
+	/**
+	 * Rules on the result `bot` reads in its turn: accepted, the task is completed; otherwise it
+	 * goes back to the same specialist. Code refuses to accept one that lacks a required file, or a
+	 * criterion backed by evidence that is in the work. The same turn's ruling again changes
+	 * nothing. Answers why not.
+	 */
+	judge(
+		bot: string,
+		judgement: Judgement,
+	): Promise<{ outcome: CheckOutcome } | { refused: string }>;
+	/** The tasks `bot` handed on in the owner's turns, oldest first. */
+	tasksOf(bot: string): TaskView[];
 	/** Starts the computer on demand and records the hosts refused during this turn's page load. */
 	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
 	/** Starts the computer on demand. A fresh screen needs a read or navigation before input. */
-	act(bot: string, action: unknown): Promise<ActedOnScreen>;
+	act(bot: string, turn: string, action: unknown): Promise<ActedOnScreen>;
 	/**
-	 * Takes gated `action` for member `bot`'s turn `task` as ADR-0015 orders: the owner's rules,
+	 * Takes gated `action` for member `bot`'s turn `turn` as ADR-0015 orders: the owner's rules,
 	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what
 	 * none of these lets run asks the owner once. No verdict asks too; `unreviewed` refuses with
-	 * `needs-review` instead. Only a permitted command starts the computer.
+	 * `needs-review` instead. Only a permitted command starts the computer. Until
+	 * `bot` has read how a command went, asking again finds it or reports it `uncertain` and never
+	 * sends it twice. `call` names this try for `sent`.
 	 */
 	gated(
 		bot: string,
-		task: string,
+		turn: string,
 		action: unknown,
 		verdict?: Verdict | "unreviewed",
+		call?: string,
 	): Promise<GatedOutcome>;
+	/**
+	 * How the command that `gated` sent as `call` in `bot`'s `turn` went, for a bot that lost the
+	 * answer, or null when it sent none. Never sends anything.
+	 */
+	sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null>;
+	/**
+	 * The command of the task of `bot`'s `turn` that nobody can tell the outcome of and the owner
+	 * has yet to settle, which the task then waits for; null when there is none. For a bot
+	 * restarted mid-turn, which no longer knows what it sent.
+	 */
+	uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null>;
 	/**
 	 * Shell command `job` as member `bot` reads it, once it ends or `wait` seconds pass; null when
 	 * `bot` didn't start it or the computer no longer keeps it.
 	 */
 	job(bot: string, job: string, wait?: number): Promise<ShellJob | null>;
 	/**
-	 * Publishes a file in the bot's folder to R2 (#91), restoring its files on demand.
+	 * Publishes a file in the bot's folder to R2 (#91), restoring its files on demand. One that
+	 * succeeds in turn `turn` on a task belongs to that task.
 	 */
-	publish(bot: string, task: string, path: unknown): Promise<PublishOutcome>;
+	publish(bot: string, turn: string, path: unknown): Promise<PublishOutcome>;
 	/**
 	 * The site requests member `bot`'s turns raised: every page load the filter refused in a
 	 * task, whatever its answer.

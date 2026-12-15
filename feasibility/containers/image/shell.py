@@ -5,8 +5,9 @@ its output for the Workspace object to read. The fence keeps every local process
 so only the Workspace object, from outside, can start, read or stop a command. A command's web
 traffic goes through the filter on its own port, 8092, so what the filter refuses is the shell's.
 
-POST   /jobs        {command, bot, timeout?} -> 201 with the job
-GET    /jobs        whether a command is still running, for the idle check
+POST   /jobs        {command, bot, timeout?, operation?} -> 201 with the job
+GET    /jobs        whether a command is still running, for the idle check; `?operation=o` the job
+                    sent as `o`, for a Workspace whose answer was lost, or 404 when none is kept
 GET    /jobs/<id>   the job; `?wait=s` waits up to s seconds for it to end
 DELETE /jobs/<id>   stops the command and its process group
 GET    /probe       the bypass probe run now as the browser and the shell user, as the
@@ -44,6 +45,7 @@ WORK = Path("/work")
 LOGS = Path("/run/shell")
 SHELL = pwd.getpwnam("shell")
 BOT = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\Z")
+OPERATION = BOT
 MAX_COMMAND = 2_000
 MAX_TIMEOUT = 600
 MAX_WAIT = 60
@@ -108,8 +110,10 @@ def probe_as(user: str) -> dict | None:
 
 
 class Job:
-    def __init__(self, command: list[str], folder: Path, timeout: int, env: dict) -> None:
+    def __init__(self, command: list[str], folder: Path, timeout: int, env: dict,
+                 operation: str | None) -> None:
         self.id = uuid.uuid4().hex
+        self.operation = operation
         self.log = LOGS / f"{self.id}.log"
         self.state = "running"
         self.exit: int | None = None
@@ -308,15 +312,24 @@ def start(sent) -> tuple[int, dict]:
         return 400, {"error": "bot takes a bot's ID"}
     if not isinstance(timeout, int) or isinstance(timeout, bool) or not 0 < timeout <= MAX_TIMEOUT:
         return 400, {"error": f"timeout takes 1 to {MAX_TIMEOUT} seconds"}
+    operation = sent.get("operation")
+    if operation is not None and not (isinstance(operation, str) and OPERATION.match(operation)):
+        return 400, {"error": "operation takes an ID"}
     folder = WORK / bot
     folder.mkdir(mode=0o755, exist_ok=True)
     if folder.is_symlink():
         return 400, {"error": "a bot's folder cannot be a symlink"}
     os.chown(folder, SHELL.pw_uid, SHELL.pw_gid, follow_symlinks=False)
     shell = ["setpriv", "--reuid=shell", "--regid=shell", "--init-groups", "bash", "-lc", command]
-    job = Job(shell, folder, timeout, {**ENV, **AGENT_BROWSER, "AGENT_BROWSER_SESSION": bot})
+    job = Job(shell, folder, timeout, {**ENV, **AGENT_BROWSER, "AGENT_BROWSER_SESSION": bot},
+              operation)
     keep(job)
     return 201, job.view()
+
+
+def find_operation(operation: str) -> Job | None:
+    with lock:
+        return next((job for job in jobs.values() if job.operation == operation), None)
 
 
 def find(path: str) -> Job | None:
@@ -343,6 +356,10 @@ class Runner(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         url = urllib.parse.urlsplit(self.path)
+        operation = urllib.parse.parse_qs(url.query).get("operation", [""])[0]
+        if url.path == "/jobs" and operation:
+            job = find_operation(operation)
+            return self.send(200, job.view()) if job else self.send(404, {"error": "no such job"})
         if url.path == "/jobs":
             with lock:
                 running = any(not job.ended.is_set() for job in jobs.values())
@@ -408,6 +425,12 @@ class Runner(BaseHTTPRequestHandler):
                 shutil.copyfileobj(read, self.wfile, 1 << 20)
         finally:
             copy.unlink(missing_ok=True)
+
+    def end_headers(self) -> None:
+        # Each connection serves one request. Without saying so, the Worker may send the next
+        # request down a connection this side has closed, and that request is lost.
+        self.send_header("connection", "close")
+        super().end_headers()
 
     def send(self, status: int, body: dict) -> None:
         data = json.dumps(body).encode()

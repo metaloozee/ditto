@@ -5,7 +5,17 @@ import type { Rpc } from "@cloudflare/workers-types";
 import type { Fault } from "./credentials-rpc.ts";
 import type { Pair } from "./lib/model-access.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
-import type { ActionApproval, BlockedSite, ReadSiteList } from "./workspace-rpc.ts";
+import type {
+	ActionApproval,
+	AnsweredAction,
+	Assignment,
+	BlockedSite,
+	Member,
+	ReadSiteList,
+	ReturnedResult,
+	TaskView,
+	TurnStanding,
+} from "./workspace-rpc.ts";
 
 /**
  * `interrupted`: the connection failed mid-turn, and the turn waits to resume on its pair.
@@ -41,7 +51,14 @@ export interface TurnSiteRequest {
 export interface Turn {
 	id: string;
 	pair: Pair;
+	/** What it answers: the owner's message, the brief of `assignment`, or the text of `result`. */
 	message: string;
+	/** The task it works on, when another bot started it. Its `message` is then that bot's. */
+	assignment?: Omit<Assignment, "id" | "brief">;
+	/** The result it reads, when work this bot handed on came back. Its `message` is that bot's. */
+	result?: Omit<ReturnedResult, "id" | "text" | "within">;
+	/** What it proposed as the result of its task, in place of its whole reply. */
+	proposed?: string;
 	reply: string;
 	status: TurnStatus;
 	/** Why an interrupted turn stopped. Kept once it resumes, so its card can settle. */
@@ -50,7 +67,10 @@ export interface Turn {
 	siteRequests?: TurnSiteRequest[];
 	/** Only these hosts caused the current pause. Older cards remain visible and undoable. */
 	waitsForSites?: string[];
-	/** Paused on this approval request (ADR-0015): it carries on once the owner answers it. */
+	/**
+	 * Paused on this approval request (ADR-0015), or on this uncertain action of its task: it
+	 * carries on once the owner answers it.
+	 */
 	waitsForApproval?: string;
 	/** The approval requests it raised, in order. The Workspace keeps each one's state. */
 	approvals?: TurnApproval[];
@@ -130,14 +150,15 @@ export interface History {
 export interface LoggedMessage {
 	id: string;
 	turnId: string;
-	speaker: "owner" | "bot";
+	/** `requester` is another bot: one that assigned this one a task, or returned a result. */
+	speaker: "owner" | "requester" | "bot";
 	text: string;
 	at: string;
 }
 
 /** A message a search of the log found, with where its exchange starts. */
 export interface FoundMessage extends LoggedMessage {
-	/** The log position of the owner's message that opens its exchange. */
+	/** The log position of the message that opens its exchange. */
 	position: number;
 }
 
@@ -276,15 +297,22 @@ export type TurnEvent =
 export type ConversationEvent =
 	| ({
 			type: "sync";
+			/** The workspace's bots, so a page away when one was created still finds it. */
+			members?: Member[];
 			siteRequests?: BlockedSite[];
 			approvals?: ActionApproval[];
+			tasks?: TaskView[];
 	  } & Pending)
 	| { type: "turn"; turn: Turn; key?: string }
 	| { type: "delta"; turnId: string; at: number; text: string }
 	| { type: "queued"; queued: Queued; key?: string }
 	| { type: "site"; request: BlockedSite }
 	/** One of the bot's approval requests was raised or answered (ADR-0015). */
-	| { type: "approval"; approval: ActionApproval };
+	| { type: "approval"; approval: ActionApproval }
+	/** A task the bot handed on changed, sent whole as the Workspace keeps it now. */
+	| { type: "task"; task: TaskView }
+	/** The bot created `bot`, which joins the team the page lists. */
+	| { type: "member"; bot: Member };
 
 /** Why a turn didn't start: no usable model for the account, or a turn already running. */
 export type TurnRefusal = "no-model" | "busy";
@@ -358,11 +386,40 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	/**
 	 * The Workspace's word that site request `request`, raised in one of this bot's turns,
 	 * changed. Open pages see it. Once answered, the paused turn carries on, on `accountId`'s
-	 * grant: after an allow it loads the page again first.
+	 * grant: after an allow it loads the page again first. Answers whether the turn is paused on it.
 	 */
-	siteRequestChanged(accountId: string, request: BlockedSite): Promise<void>;
+	siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean>;
 	/** The owner answered `approval`, which one of the bot's tasks may be paused on. */
 	approvalAnswered(accountId: string, approval: ActionApproval): Promise<void>;
+	/** The owner said whether uncertain action `answered` may be tried once more. */
+	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<void>;
+	/** Why this bot can't take a task on `accountId`'s models now, or null when it can. */
+	whyNoTasks(accountId: string): Promise<string | null>;
+	/**
+	 * Takes `assignment` into the bot's inbox, where it waits until the bot is free and the owner's
+	 * own messages have run. Taken again, it changes nothing.
+	 */
+	assigned(accountId: string, assignment: Assignment): Promise<void>;
+	/** Takes `result`, of a task this bot handed on, into its inbox as `assigned` does. */
+	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;
+	/**
+	 * The owner cancelled the tasks this bot had `turns` for: none of them begins, goes on or
+	 * carries on again. That includes a turn checking a result of the task, which stops as its
+	 * task does. A turn of the owner's own is never among them.
+	 */
+	withdraw(turns: string[]): Promise<void>;
+	/**
+	 * Looks after `turnId`, which the Workspace gave this bot, and gets it going again when nothing
+	 * moved for `quietMs`: an eviction cut it off, its model went silent, or the word that it ended
+	 * was lost. It is always the same turn that carries on. With `giveUp` the turn is ended instead.
+	 */
+	lookAfter(
+		accountId: string,
+		turnId: string,
+		look: { quietMs: number; giveUp: boolean },
+	): Promise<TurnStanding>;
+	/** A task this bot handed on changed. Open pages see it. */
+	taskChanged(task: TaskView): void;
 	/**
 	 * Reads the owner's pasted `text` into exact sites with one call to the bot's model. Nothing
 	 * is allowed by it: the owner confirms the sites first. Answers why it couldn't.

@@ -416,3 +416,330 @@ describe("the signed-in home", () => {
 		await expect(seenWorkspace(page)).resolves.toMatchObject({ computer: "Stopped" });
 	});
 });
+
+describe.each([
+	{ on: "a desktop", device: undefined },
+	{ on: "a phone", device: PHONE },
+])("the New bot form on $on", ({ device }) => {
+	const row = (page: Page) => page.getByRole("button", { name: /^New bot/ });
+	const form = (page: Page) => page.getByRole("dialog", { name: "New bot" });
+	const create = (page: Page) => form(page).getByRole("button", { name: "Create bot" });
+
+	/** A new owner's home with the sidebar in view. */
+	async function home() {
+		const signedIn = await owner(device);
+		await open(signedIn.page, "/");
+		if (device) await signedIn.page.getByRole("button", { name: "Toggle Sidebar" }).click();
+		return signedIn;
+	}
+
+	/** Polls whether `locator` has the keyboard's focus. */
+	const focused = (locator: Locator) =>
+		expect.poll(() => locator.evaluate((element) => element === document.activeElement));
+
+	/** What a screen reader adds to the field after its name. */
+	const description = (field: Locator) =>
+		field.evaluate((input) =>
+			(input.getAttribute("aria-describedby") ?? "")
+				.split(" ")
+				.map((id) => document.getElementById(id)?.textContent ?? "")
+				.join(" "),
+		);
+
+	it("creates a bot from the keyboard and opens its conversation", async () => {
+		const { page } = await home();
+
+		await row(page).press("Enter");
+		const name = form(page).getByRole("textbox", { name: "Name" });
+		const role = form(page).getByRole("textbox", { name: "Role" });
+		await focused(name).toBe(true);
+		await expect(description(role)).resolves.toBe("Helps Ditto pick who does what.");
+		await name.press("Enter");
+		await expect.poll(() => description(name)).toBe("Enter a name.");
+		await expect(name.getAttribute("aria-invalid")).resolves.toBe("true");
+		await focused(name).toBe(true);
+
+		await name.fill("Bubble");
+		await role.fill("Reads vendor sites");
+		await role.press("Enter");
+
+		await page.getByRole("region", { name: "Conversation with Bubble" }).waitFor();
+		await form(page).waitFor({ state: "detached" });
+		if (device) {
+			const trigger = page.getByRole("button", { name: "Toggle Sidebar" });
+			await focused(trigger).toBe(true);
+			await trigger.click();
+		}
+		const bubble = page.getByRole("button", { name: "Bubble Reads vendor sites" });
+		await bubble.waitFor();
+		if (!device) await focused(bubble).toBe(true);
+	});
+
+	it("keeps what was typed when the name is taken, and returns focus to the row on Escape", async () => {
+		const { page, context, workspaceId } = await home();
+		await addSpecialist(context, workspaceId, "Bubble");
+
+		await row(page).press("Enter");
+		const name = form(page).getByRole("textbox", { name: "Name" });
+		const role = form(page).getByRole("textbox", { name: "Role" });
+		await name.fill("bubble");
+		await role.fill("Reads vendor sites");
+		await create(page).click();
+
+		await expect.poll(() => description(name)).toBe("You already have a bot named Bubble.");
+		// Said aloud too: focus doesn't move when the order was sent from the name itself.
+		await form(page).getByRole("alert").getByText("You already have a bot named Bubble.").waitFor();
+		await focused(name).toBe(true);
+		await expect(name.inputValue()).resolves.toBe("bubble");
+		await expect(role.inputValue()).resolves.toBe("Reads vendor sites");
+		await name.fill("bubbles");
+		await expect.poll(() => description(name)).toBe("");
+
+		await page.keyboard.press("Escape");
+		await form(page).waitFor({ state: "detached" });
+		await focused(row(page)).toBe(true);
+	});
+
+	it("stays open when the answer is lost, and trying again makes one bot", async () => {
+		const { page, context, workspaceId } = await home();
+		// The order arrives and makes the bot, but its answer never reaches the page.
+		let made: { status: number; id?: string } | undefined;
+		await page.route("**/api/workspaces/*/bots", async (route) => {
+			if (route.request().method() !== "POST" || made) return route.fallback();
+			const response = await route.fetch();
+			const answer = (await response.json().catch(() => null)) as { id?: string } | null;
+			made = { status: response.status(), id: answer?.id };
+			await route.abort();
+		});
+
+		await row(page).click();
+		const name = form(page).getByRole("textbox", { name: "Name" });
+		await name.fill("Bubble");
+		await create(page).click();
+		await form(page).getByRole("alert").getByText("Try again").waitFor();
+		expect(made).toMatchObject({ status: 201, id: expect.any(String) });
+		await expect(name.inputValue()).resolves.toBe("Bubble");
+		await create(page).click();
+
+		// The retry opens the bot the lost answer made, not a second one.
+		await page.getByRole("region", { name: "Conversation with Bubble" }).waitFor();
+		const listed = await context.request.get(`/api/workspaces/${workspaceId}/bots`);
+		const { bots } = (await listed.json()) as { bots: { id: string; name: string }[] };
+		expect(bots).toHaveLength(2);
+		expect(bots.find(({ name }) => name === "Bubble")?.id).toBe(made?.id);
+	});
+
+	it("closes the row and says why once the team is full", async () => {
+		const { page, context, workspaceId } = await owner(device);
+		for (let count = 1; count <= 10; count++) {
+			await addSpecialist(context, workspaceId, `Bot ${count}`);
+		}
+		await open(page, "/");
+		if (device) await page.getByRole("button", { name: "Toggle Sidebar" }).click();
+
+		const full = page.getByRole("button", { name: "New bot Your team is full at 10" });
+		await full.waitFor();
+		await expect(full.isDisabled()).resolves.toBe(true);
+		await full.press("Enter");
+		await expect(form(page).count()).resolves.toBe(0);
+	});
+
+	it("keeps its fields and buttons inside the screen", async () => {
+		const { page } = await home();
+		await row(page).click();
+		await create(page).waitFor();
+
+		const size = await form(page)
+			.getByRole("textbox", { name: "Name" })
+			.evaluate((input) => getComputedStyle(input).fontSize);
+		expect(size).toBe(device ? "16px" : "14px");
+		await expect(form(page).getByRole("button", { name: "Cancel" }).count()).resolves.toBe(
+			device ? 0 : 1,
+		);
+		const { width, height } = page.viewportSize() ?? { width: 0, height: 0 };
+		const inside = async () => {
+			const box = await create(page).boundingBox();
+			return Boolean(
+				box && box.x >= 16 && box.x + box.width <= width - 16 && box.y + box.height <= height - 16,
+			);
+		};
+		await expect.poll(inside).toBe(true);
+	});
+});
+
+// Delegated tasks on sample data at /design/tasks (#106).
+describe.each([
+	{ on: "a desktop", device: undefined },
+	{ on: "a phone", device: PHONE },
+])("the delegated task preview on $on", ({ device }) => {
+	const pill = (page: Page) => page.getByRole("button", { name: /tasks in progress|needs your/ });
+	const notice = (page: Page, text: string) => page.getByRole("article").filter({ hasText: text });
+	const preview = async (state: string) => {
+		const { page } = await newVisitor(device);
+		await open(page, `/design/tasks?state=${state}`);
+		return page;
+	};
+
+	it("cancels one of two active tasks from the keyboard, and keeps its file and the reply in progress", async () => {
+		const { page } = await newVisitor(device);
+		// The preview ends Ditto's reply on a four-second timer (design_.tasks.tsx). Held here, so
+		// only the cancellation could end it before the check below.
+		await page.addInitScript(() => {
+			const later = window.setTimeout;
+			const held: (() => void)[] = [];
+			Object.assign(window, { releaseReply: () => held.splice(0).forEach((run) => run()) });
+			window.setTimeout = ((run: () => void, ms?: number) =>
+				ms === 4000 ? held.push(run) : later(run, ms)) as typeof window.setTimeout;
+		});
+		await open(page, "/design/tasks?state=working");
+		await sendTo(page, "Ditto", "Keep me posted.");
+		const stop = page.getByRole("button", { name: "Stop", includeHidden: true });
+		await stop.waitFor();
+
+		await pill(page).press("Enter");
+		const tasks = page.getByRole("group", { name: "Tasks" });
+		await tasks.getByRole("button", { name: /Compare vendor pricing/ }).press("Enter");
+		await tasks.getByRole("button", { name: "Cancel task" }).press("Enter");
+		const confirm = tasks.getByRole("region", { name: "Cancel Compare vendor pricing" });
+		await confirm.getByText(/Analyst’s “Check the currency conversions”/).waitFor();
+		// Cancelling a task is not stopping Ditto's reply.
+		await expect(stop.count()).resolves.toBe(1);
+		await confirm.getByRole("button", { name: "Cancel task" }).dblclick();
+
+		const settled = tasks.getByRole("region", { name: "Task: Compare vendor pricing" });
+		await settled.getByText("Cancelled", { exact: true }).waitFor();
+		await expect(tasks.getByRole("button", { name: "Cancel task" }).count()).resolves.toBe(0);
+		await tasks.getByRole("button", { name: "All tasks" }).press("Enter");
+		await tasks
+			.getByRole("button", { name: /Draft the report intro.*Writer is waiting/ })
+			.waitFor();
+		await page.keyboard.press("Escape");
+		await tasks.waitFor({ state: "detached" });
+		// The cancellation has settled, and Ditto's reply is still going.
+		await expect(page.getByRole("button", { name: "Stop" }).count()).resolves.toBe(1);
+		await page.evaluate(() => {
+			const release: unknown = Reflect.get(window, "releaseReply");
+			if (typeof release !== "function") throw new Error("Ditto’s reply wasn’t held");
+			release();
+		});
+
+		const cancelled = notice(page, "Stopped, because you cancelled Compare vendor pricing");
+		await cancelled.waitFor();
+		await expect(cancelled.count()).resolves.toBe(1);
+		const outcomes = await cancelled.locator("dl").innerText();
+		expect(outcomes).toMatch(/Already happened\s+Signed up for Beta’s price list/);
+		expect(outcomes).toMatch(/Couldn’t confirm\s+The quote request to Acme/);
+		const contents = await cancelled
+			.getByRole("link", { name: /^pricing\.csv/ })
+			.evaluate(async (link: HTMLAnchorElement) => (await fetch(link.href)).text());
+		expect(contents).toContain("vendor,plan,price");
+	});
+
+	it.each([
+		["Try once more", "Is trying once more on Request a quote from Acme"],
+		["Don’t try again", "Couldn’t finish Request a quote from Acme"],
+	])("takes “%s” once for an uncertain action, with no standing rule", async (choice, outcome) => {
+		const page = await preview("uncertain");
+		await notice(page, "Needs your answer on Request a quote from Acme")
+			.getByRole("button", { name: "Answer", exact: true })
+			.click();
+		const tasks = page.getByRole("group", { name: "Tasks" });
+		await tasks.getByText(/may already have reached Acme/).waitFor();
+		await tasks.getByText("Trying again could send Acme a second request.").waitFor();
+		await expect(tasks.getByRole("button", { name: /always/i }).count()).resolves.toBe(0);
+
+		await tasks.getByRole("button", { name: choice }).dblclick();
+
+		await tasks.getByRole("button", { name: choice }).waitFor({ state: "detached" });
+		await page.keyboard.press("Escape");
+		await notice(page, outcome).waitFor();
+		await expect(notice(page, outcome).count()).resolves.toBe(1);
+		await expect(page.getByRole("button", { name: "Answer", exact: true }).count()).resolves.toBe(
+			0,
+		);
+	});
+
+	it("keeps a decision closed while it's being sent, even after the panel is reopened", async () => {
+		const page = await preview("uncertain");
+		await pill(page).click();
+		const tasks = page.getByRole("group", { name: "Tasks" });
+		const decline = tasks.getByRole("button", { name: "Don’t try again" });
+		const retry = tasks.getByRole("button", { name: "Try once more" });
+		await retry.click();
+		await expect.poll(() => retry.isDisabled()).toBe(true);
+		// The pressed button is off now, and Escape still reaches the panel.
+		await page.keyboard.press("Escape");
+		await tasks.waitFor({ state: "detached" });
+
+		await pill(page).click();
+		await decline.waitFor();
+		await expect(decline.isDisabled()).resolves.toBe(true);
+		await expect(tasks.getByRole("button", { name: "Cancel task" }).isDisabled()).resolves.toBe(
+			true,
+		);
+	});
+
+	it("reports how an allowed retry ended", async () => {
+		const page = await preview("uncertain");
+		await pill(page).click();
+		await page.getByRole("button", { name: "Try once more" }).click();
+		await page.keyboard.press("Escape");
+		await notice(page, "Finished Request a quote from Acme. Checked by Ditto.").waitFor();
+	});
+
+	it("closes a task's approval request when the task is cancelled", async () => {
+		const page = await preview("approval");
+		await page.getByRole("button", { name: "Allow once" }).waitFor();
+		await pill(page).click();
+		const tasks = page.getByRole("group", { name: "Tasks" });
+		await tasks.getByRole("button", { name: "Cancel task" }).click();
+		await tasks
+			.getByRole("region", { name: "Cancel Draft the report intro" })
+			.getByRole("button", { name: "Cancel task" })
+			.click();
+		await tasks.getByText("Cancelled", { exact: true }).waitFor();
+		await page.keyboard.press("Escape");
+		await tasks.waitFor({ state: "detached" });
+		await expect(page.getByRole("button", { name: "Allow once" }).count()).resolves.toBe(0);
+	});
+
+	it("announces success only for a checked result", async () => {
+		const page = await preview("proposed");
+		await pill(page).waitFor();
+		await notice(page, "Not checked yet.").waitFor();
+		await expect(page.getByText(/Checked by Ditto/).count()).resolves.toBe(0);
+
+		await open(page, "/design/tasks?state=done");
+		await notice(page, "Finished Compare vendor pricing. Checked by Ditto.").waitFor();
+		// Nothing is left to follow, so the pill goes.
+		await expect(pill(page).count()).resolves.toBe(0);
+	});
+
+	it("never overflows sideways while a task opens", async () => {
+		const page = await preview("working");
+		await pill(page).click();
+		const row = page
+			.getByRole("group", { name: "Tasks" })
+			.getByRole("button", { name: /Compare vendor pricing/ });
+		const overflowed = await row.evaluate(async (button: HTMLButtonElement) => {
+			const surface = button.closest("[data-slot=task-pill], [data-slot=drawer-content]");
+			if (!surface) throw new Error("The task isn’t on the pill or the sheet");
+			button.click();
+			let seen = false;
+			const start = performance.now();
+			while (performance.now() - start < 700) {
+				await new Promise(requestAnimationFrame);
+				// The page on every frame, and the surface itself as well as what it holds.
+				seen ||=
+					document.documentElement.scrollWidth > innerWidth ||
+					[surface, ...surface.querySelectorAll("*")].some(
+						(element) =>
+							/auto|scroll/.test(getComputedStyle(element).overflowX) &&
+							element.scrollWidth > element.clientWidth,
+					);
+			}
+			return seen;
+		});
+		expect(overflowed).toBe(false);
+	});
+});

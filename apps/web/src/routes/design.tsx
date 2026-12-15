@@ -592,6 +592,13 @@ function DesignSystem() {
 						Approval request prototype
 					</Link>
 					<Link
+						to="/design/tasks"
+						search={{ state: "live" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						Delegated tasks prototype
+					</Link>
+					<Link
 						to="/design/models"
 						search={{ state: "connected" }}
 						className={buttonVariants({ variant: "outline", className: "self-start" })}

@@ -12,7 +12,10 @@
     "src/conversation.ts",
     "src/core-memory.ts",
     "src/memory-files.ts",
-    "src/shared-profile.ts"
+    "src/shared-profile.ts",
+    "src/dispatches.ts",
+    "src/tasks.ts",
+    "src/team.ts"
   ],
   "compilerOptions": {
     "target": "ES2022",

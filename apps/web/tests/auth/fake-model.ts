@@ -9,7 +9,11 @@ export type ScriptedCall = { name: string; arguments?: Record<string, unknown>; 
 /**
  * How a fake model answers one streamed request: the text `deltas`, then the tool `calls`,
  * reporting `usage` in tokens. A held reply streams `deltas`, then waits until the test releases
- * it or the caller hangs up; released, it streams `resume` and the calls, and ends.
+ * it or the caller hangs up; released, it streams `resume` and the calls, and ends. With
+ * `match`, it answers only a request whose conversation holds that text. With `bot`, only a
+ * request whose instructions name that bot, whatever its conversation quotes, so bots running at
+ * once each get their own. With `account`, only a request billed to that account, so a turn left
+ * running by one test never takes another's reply.
  */
 export type ModelReply = {
 	deltas?: string[];
@@ -17,6 +21,9 @@ export type ModelReply = {
 	usage?: { input?: number; output?: number };
 	hold?: boolean;
 	resume?: string[];
+	match?: string;
+	bot?: string;
+	account?: string;
 };
 
 /** A tool call a request carried back: its ID, the tool, and the arguments, parsed. */
@@ -262,6 +269,21 @@ export class Held {
 
 	add(who: string, finish: () => void): void {
 		this.#held.set(who, [...(this.#held.get(who) ?? []), finish]);
+	}
+
+	/** How many replies are held for `who`. */
+	count(who: string): number {
+		return this.#held.get(who)?.length ?? 0;
+	}
+
+	/** How many replies are held for anyone. */
+	total(): number {
+		return [...this.#held.values()].reduce((count, held) => count + held.length, 0);
+	}
+
+	/** Finishes every reply held for anyone, and answers how many there were. */
+	releaseAll(): number {
+		return [...this.#held.keys()].reduce((count, who) => count + this.release(who), 0);
 	}
 
 	/** Finishes every reply held for `who`, and answers how many there were. */

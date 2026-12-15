@@ -24,6 +24,7 @@ import {
 	type ComposerMode,
 	SendOrStop,
 } from "#/components/model-access.tsx";
+import { type CreateBot, useNewBot } from "#/components/new-bot.tsx";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -76,6 +77,7 @@ import {
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
+import { MAX_SPECIALISTS } from "#/workspace-rpc.ts";
 
 const PANEL_ID = "workspace-panel";
 
@@ -165,11 +167,13 @@ export function WorkspaceView({
 	onOpenBotSettings,
 	botSettings,
 	overlay,
+	dock,
 	panelActions,
 	screen,
 	bots,
 	activeBot,
 	onSelectBot,
+	onCreateBot,
 }: {
 	account: Account;
 	workspace: Workspace;
@@ -189,6 +193,8 @@ export function WorkspaceView({
 	botSettings?: React.ReactNode;
 	/** Floats over the conversation, inside its scroller, so it can move the transcript. */
 	overlay?: React.ReactNode;
+	/** Sits just above the composer's field and rises with it, such as the task pill. */
+	dock?: React.ReactNode;
 	/** Extra controls in the bot panel's top row, before the gear, such as the memory button. */
 	panelActions?: React.ReactNode;
 	/** Replaces the placeholder while the shared computer runs. */
@@ -199,6 +205,8 @@ export function WorkspaceView({
 	activeBot?: string;
 	/** Opens a bot's conversation: a specialist's id, or undefined for Ditto. */
 	onSelectBot?: (id: string | undefined) => void;
+	/** Adds New bot to the sidebar. The bot it makes is in `bots` once this answers. */
+	onCreateBot?: CreateBot;
 }) {
 	const docked = useDocked();
 	const specialist = bots?.find((bot) => bot.id === activeBot);
@@ -215,6 +223,7 @@ export function WorkspaceView({
 			onSend={onSend}
 			onStop={onStop}
 			overlay={overlay}
+			dock={dock}
 		/>
 	);
 	const panel = (
@@ -234,6 +243,7 @@ export function WorkspaceView({
 				bots={bots}
 				activeBot={specialist?.id}
 				onSelectBot={onSelectBot}
+				onCreateBot={onCreateBot}
 				onSignOut={onSignOut}
 			/>
 			<SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
@@ -282,6 +292,7 @@ function WorkspaceSidebar({
 	bots,
 	activeBot,
 	onSelectBot,
+	onCreateBot,
 	onSignOut,
 }: {
 	account: Account;
@@ -289,6 +300,7 @@ function WorkspaceSidebar({
 	bots?: readonly TeamBot[];
 	activeBot?: string;
 	onSelectBot?: (id: string | undefined) => void;
+	onCreateBot?: CreateBot;
 	onSignOut: () => void;
 }) {
 	const { open: pinned, isMobile, setOpenMobile } = useSidebar();
@@ -297,6 +309,26 @@ function WorkspaceSidebar({
 		onSelectBot?.(id);
 		setOpenMobile(false);
 	};
+	const created = React.useRef<string>(undefined);
+	const botRows = React.useRef<HTMLUListElement>(null);
+	const newBot = useNewBot({
+		onCreate: async (order) => (await onCreateBot?.(order)) ?? null,
+		onCreated: (bot) => {
+			created.current = bot.id;
+			select(bot.id);
+		},
+		// On to the new bot's row: New bot may just have closed, at the last place on the team.
+		returnFocus: () => {
+			const id = created.current;
+			created.current = undefined;
+			return (
+				(id && botRows.current?.querySelector<HTMLElement>(`[data-bot="${CSS.escape(id)}"]`)) ||
+				true
+			);
+		},
+	});
+	const full = (bots?.length ?? 0) >= MAX_SPECIALISTS;
+	const fullWhy = `Your team is full at ${MAX_SPECIALISTS}`;
 	const [peek, setPeek] = React.useState(false);
 	const timer = React.useRef<number>(undefined);
 	const peekAfter = (next: boolean, ms: number) => {
@@ -305,7 +337,7 @@ function WorkspaceSidebar({
 	};
 	React.useEffect(() => () => window.clearTimeout(timer.current), []);
 
-	return (
+	const sidebar = (
 		<Sidebar
 			variant="inset"
 			collapsible="icon"
@@ -345,10 +377,11 @@ function WorkspaceSidebar({
 			<SidebarContent>
 				<SidebarGroup>
 					<SidebarGroupLabel>Bots</SidebarGroupLabel>
-					<SidebarMenu>
+					<SidebarMenu ref={botRows}>
 						{bots?.map((bot) => (
 							<SidebarMenuItem key={bot.id}>
 								<SidebarMenuButton
+									data-bot={bot.id}
 									size="lg"
 									isActive={bot.id === activeBot}
 									tooltip={`${bot.name} · ${bot.role}`}
@@ -363,24 +396,52 @@ function WorkspaceSidebar({
 								</SidebarMenuButton>
 							</SidebarMenuItem>
 						))}
-						<SidebarMenuItem>
-							<SidebarMenuButton size="lg" disabled tooltip="New bot" className={FACE_ROW}>
-								<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
-									<HugeiconsIcon icon={Add01Icon} />
-								</span>
-								<span className="grid min-w-0 flex-1 leading-tight">
-									<span className="truncate font-medium">New bot</span>
-									<span className="truncate text-caption text-muted-foreground">Coming soon</span>
-								</span>
-							</SidebarMenuButton>
-						</SidebarMenuItem>
+						{onCreateBot && (
+							<SidebarMenuItem>
+								<SidebarMenuButton
+									size="lg"
+									// Not `disabled`, so the keyboard still reaches the row that says why.
+									aria-disabled={full || undefined}
+									aria-haspopup="dialog"
+									tooltip={full ? `New bot · ${fullWhy}` : "New bot"}
+									// Only the action dims: the reason has to stay readable.
+									className={cn(FACE_ROW, "aria-disabled:opacity-100")}
+									onClick={() => !full && newBot.openForm()}
+								>
+									<span
+										className={cn(
+											"grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground",
+											full && "opacity-50",
+										)}
+									>
+										<HugeiconsIcon icon={Add01Icon} />
+									</span>
+									<span className="grid min-w-0 flex-1 leading-tight">
+										<span className={cn("truncate font-medium", full && "opacity-50")}>
+											New bot
+										</span>
+										{full && (
+											<span className="truncate text-caption text-muted-foreground">{fullWhy}</span>
+										)}
+									</span>
+								</SidebarMenuButton>
+							</SidebarMenuItem>
+						)}
 					</SidebarMenu>
 				</SidebarGroup>
 			</SidebarContent>
 			<SidebarFooter>
 				<AccountMenu account={account} onSignOut={onSignOut} />
 			</SidebarFooter>
+			{/* On a phone the form opens over the sidebar's sheet, so it belongs inside it. */}
+			{isMobile && newBot.sheet}
 		</Sidebar>
+	);
+	return (
+		<>
+			{sidebar}
+			{!isMobile && newBot.sheet}
+		</>
 	);
 }
 
@@ -484,6 +545,7 @@ function ConversationPane({
 	onSend,
 	onStop,
 	overlay,
+	dock,
 }: {
 	name: string;
 	/** A specialist's face, shown at the stage's size; Ditto has its own stage. */
@@ -495,6 +557,7 @@ function ConversationPane({
 	onSend?: (message: string) => void;
 	onStop?: () => void;
 	overlay?: React.ReactNode;
+	dock?: React.ReactNode;
 }) {
 	return (
 		// A sent turn rises to the top of the view with no peek of the turn before, so the
@@ -512,7 +575,9 @@ function ConversationPane({
 				{/* Messages scroll the full height, under the floating header and composer. */}
 				<MessageScroller>
 					<MessageScrollerViewport preserveScrollOnPrepend className="px-4">
-						<MessageScrollerContent className="mx-auto w-full max-w-2xl pt-52 pb-32">
+						<MessageScrollerContent
+							className={cn("mx-auto w-full max-w-2xl pt-52 pb-32", dock && "pb-42")}
+						>
 							{messages ?? (
 								<MessageScrollerItem messageId="greeting">
 									<Conversation>
@@ -569,8 +634,9 @@ function ConversationPane({
 					mode={composer}
 					onSend={onSend}
 					onStop={onStop}
+					dock={dock}
 					jump={
-						<div className="absolute inset-x-0 -top-2 flex justify-center">
+						<div className="absolute inset-x-0 -top-2 flex justify-center group-has-data-[slot=task-pill]/composer:-top-13">
 							<MessageScrollerButton className="pointer-events-auto" />
 						</div>
 					}
@@ -586,6 +652,7 @@ function Composer({
 	onSend,
 	onStop,
 	jump,
+	dock,
 }: {
 	name: string;
 	mode: ComposerMode;
@@ -593,11 +660,12 @@ function Composer({
 	onStop?: () => void;
 	/** Sits just above the field. */
 	jump?: React.ReactNode;
+	dock?: React.ReactNode;
 }) {
 	const off = mode === "soon" || mode === "opening" || mode === "no-model";
 	return (
 		<form
-			className="pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
+			className="group/composer pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
 			onSubmit={(event) => {
 				event.preventDefault();
 				const field = event.currentTarget.elements.namedItem("message");
@@ -610,6 +678,12 @@ function Composer({
 		>
 			<ProgressiveBlur side="bottom" className="h-full" />
 			{jump}
+			{dock && (
+				// Takes no room of its own, so opening it never moves the field or the messages.
+				<div className="relative z-10 mx-auto w-full max-w-2xl">
+					<div className="absolute inset-x-0 bottom-2 flex justify-center">{dock}</div>
+				</div>
+			)}
 			<div className="pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-3xl bg-popover p-1.5 shadow-lg ring-1 ring-foreground/10 transition-shadow focus-within:ring-ring/60">
 				<Button
 					type="button"

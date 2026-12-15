@@ -3,7 +3,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
 import { useId, useRef, useState } from "react";
 
-import { shake } from "#/components/auth.tsx";
+import { shake } from "#/components/form.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Card, CardPanel } from "#/components/ui/card.tsx";

@@ -59,6 +59,10 @@ const toolTurn = (model: string, accountId: string) =>
 			"share_with_team",
 			"used_shared_preference",
 			"test_screenshot",
+			"list_team",
+			"create_bot",
+			"assign_task",
+			"retry_task",
 		],
 	}));
 

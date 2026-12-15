@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 
 import type { BrowserContext } from "playwright";
-import { describe, expect, inject, it } from "vite-plus/test";
+import { afterEach, describe, expect, inject, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
+import type { TaskView } from "../../src/workspace-rpc.ts";
 import { newVisitor, open } from "../auth/visitor.ts";
 import { chatgptCredential, rejectAccessToken, revokeRefreshToken } from "./chatgpt.ts";
 import {
@@ -20,10 +21,19 @@ import {
 	botStored,
 	chooseDefault,
 	connectKey,
+	evictBot,
 	messages,
 	owner,
 	PROBE,
+	watchEvery,
 } from "./owner.ts";
+import {
+	failNextWorkersAiRequest,
+	forgetModelWork,
+	releaseWorkersAiTurn,
+	replyToNextTurnOf,
+	useIncluded,
+} from "./workers-ai.ts";
 
 const OPENCODE: Pair = { connectionId: "opencode", model: "deepseek-v4.1-flash" };
 const CHATGPT: Pair = { connectionId: "chatgpt", model: "gpt-5.5" };
@@ -290,5 +300,105 @@ describe("the interruption card", () => {
 			pair: CHATGPT,
 			status: "completed",
 		});
+	}, 60_000);
+});
+
+describe("a specialist's turn an eviction cuts off (#102)", () => {
+	// Whether or not the test got that far: what it scripted or held never reaches the next.
+	afterEach(forgetModelWork);
+
+	it("is carried on by the watchdog, which survives a reset too, and proposes its result once", async () => {
+		const { context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const path = `/api/workspaces/${workspaceId}`;
+		const task = async () => {
+			const response = await context.request.get(`${path}/tasks`);
+			return ((await response.json()) as { tasks: TaskView[] }).tasks[0];
+		};
+		const owed = async () => {
+			const due = await context.request.get(`${path}/__test/computer/stored?prefix=taskDelivery:`);
+			return Object.keys((await due.json()) as Record<string, unknown>);
+		};
+		await replyToNextTurnOf("Writer", { deltas: ["Acme is"], hold: true });
+		const order = { operation: "o-1", bot: "Writer", title: "Compare vendors", brief: "Three." };
+		await context.request.post(`${path}/__test/orders/assign`, {
+			data: { requester: botId, order, turn: { id: "t-1", message: "Compare vendors" } },
+		});
+		await expect
+			.poll(async () => (await onlyTurn(context, workspaceId, writer)).reply, { timeout: 15_000 })
+			.toBe("Acme is");
+		await evictBot(context, workspaceId, writer);
+		await releaseWorkersAiTurn(accountId);
+
+		await replyToNextTurnOf("Writer", { deltas: [" the cheapest."] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Not checked yet."] });
+		await watchEvery(context, workspaceId, 3_000);
+		expect((await context.request.post(`${path}/__test/evict`)).status()).toBe(204);
+
+		await expect.poll(task, { timeout: 25_000 }).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "check" },
+			notices: [{ state: "assigned" }, { state: "waiting" }],
+		});
+		// The same turn, carried on: no second one was started.
+		expect(await onlyTurn(context, workspaceId, writer)).toMatchObject({
+			status: "completed",
+			reply: "Acme is the cheapest.",
+		});
+		// Ditto's check of the result ends the work, so none of it reaches the next test's model.
+		await expect
+			.poll(async () => onlyTurn(context, workspaceId, botId), { timeout: 15_000 })
+			.toMatchObject({ status: "completed", reply: "Not checked yet." });
+		await expect.poll(owed).toEqual([]);
+		await watchEvery(context, workspaceId, 60 * 60_000);
+	}, 60_000);
+});
+
+describe("a specialist's turn its connection interrupts (#100)", () => {
+	// Whether or not the test got that far: what it scripted or held never reaches the next.
+	afterEach(forgetModelWork);
+
+	it("proposes its result once, after it resumes", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await useIncluded(context);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const path = `/api/workspaces/${workspaceId}`;
+		const task = async () => {
+			const response = await context.request.get(`${path}/tasks`);
+			return ((await response.json()) as { tasks: TaskView[] }).tasks[0];
+		};
+		await failNextWorkersAiRequest({ status: 429 });
+		await replyToNextTurnOf("Writer", { deltas: ["Acme is the cheapest."] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Not checked yet."] });
+		const order = { operation: "o-1", bot: "Writer", title: "Compare vendors", brief: "Three." };
+		await context.request.post(`${path}/__test/orders/assign`, {
+			data: { requester: botId, order, turn: { id: "t-1", message: "Compare vendors" } },
+		});
+
+		// Waiting on its connection is neither a result nor the end of the work.
+		await expect
+			.poll(async () => (await onlyTurn(context, workspaceId, writer)).status)
+			.toBe("interrupted");
+		expect(await task()).toMatchObject({ state: "running", notices: [{ state: "assigned" }] });
+
+		await expect.poll(task, { timeout: 15_000 }).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "check" },
+			notices: [{ state: "assigned" }, { state: "waiting" }],
+		});
+		await expect
+			.poll(
+				async () => {
+					const stored = await botStored(context, workspaceId, botId);
+					return Object.entries(stored).flatMap(([name, value]) =>
+						name.startsWith("turn:") ? [value as Turn] : [],
+					);
+				},
+				{ timeout: 15_000 },
+			)
+			.toMatchObject([
+				{ message: "Acme is the cheapest.", status: "completed", reply: "Not checked yet." },
+			]);
 	}, 60_000);
 });

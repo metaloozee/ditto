@@ -72,6 +72,46 @@ The personal space where one owner works with Ditto and their team of bots on a 
 
 Ditto, the permanent bot in a workspace. The owner can ask it to assign work to a specialist and check the result against the request.
 
+**Specialist**
+
+A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks.
+_Avoid_: Subagent, worker
+
+**Task**
+
+A piece of work one bot assigned another, with one responsible bot. It acts on the owner's original message, and a specialist can hand part of it on as a subtask.
+_Avoid_: Job, ticket
+
+**Brief**
+
+What the assigning bot wrote to explain a task. It is that bot's word, so it authorises nothing the owner didn't ask for.
+_Avoid_: Prompt, instructions
+
+**Proposed result**
+
+What a specialist says it found or made for a task, with the files it published. It doesn't finish the task: the bot that assigned the task checks it against the task's requirements first. Ditto checks the tasks it assigned, and a specialist checks the subtasks it handed on.
+_Avoid_: Completion, answer
+
+**Stalled task**
+
+A task whose specialist stopped, or went silent and couldn't be brought back, without a proposed result. Nobody works on it until the bot that assigned it gives it back to the same specialist. A task that waits for the owner, a subtask or a model connection isn't stalled.
+_Avoid_: Stuck, timed out
+
+**Requirement**
+
+What a task's result must meet, as the assigning bot set it from the owner's request: a published file, which code checks, or a criterion, which takes judgment and evidence from the work.
+_Avoid_: Acceptance test, rule
+
+**Verified result**
+
+A proposed result that met every requirement when it was checked. Only this finishes a task.
+_Avoid_: Approved result
+
+**Cancelled task**
+
+A task the owner ended before it finished, with every unfinished part of it. Published files stay, and what it had already done outside Ditto is neither repeated nor undone.
+_Avoid_: Stopped task, aborted task
+
 **Face**
 
 A bot's mark and name, wherever the owner picks or opens that bot.
@@ -152,6 +192,11 @@ _Avoid_: Permission prompt, popup
 
 A bot asking the owner to approve one exact action, such as running a shell command or sending a message. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
 _Avoid_: Permission, consent
+
+**Uncertain action**
+
+A command that was sent to the shared computer and whose answer was lost, so nobody can tell whether it ran. In a task, the owner allows one more try or none. It is not an approval request: the action was already allowed once.
+_Avoid_: Failed action, timeout
 
 **Action rule**
 

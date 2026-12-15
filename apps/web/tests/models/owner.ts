@@ -157,3 +157,14 @@ export async function addSpecialist(
 	expect(added.status()).toBe(204);
 	return id;
 }
+
+/**
+ * Has the workspace look after its tasks from now on as if `quietMs` were the ten minutes a task
+ * may go without progress.
+ */
+export async function watchEvery(context: BrowserContext, workspaceId: string, quietMs: number) {
+	const set = await context.request.put(`/api/workspaces/${workspaceId}/__test/watch`, {
+		data: { quietMs },
+	});
+	expect(set.status()).toBe(204);
+}

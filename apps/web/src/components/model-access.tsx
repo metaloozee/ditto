@@ -21,8 +21,8 @@ import { cn } from "cn";
 import { Ring } from "loading-dev";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { shake } from "#/components/auth.tsx";
 import { BrandIcon } from "#/components/brand-icons.tsx";
+import { shake } from "#/components/form.tsx";
 import { Actions, Morph, Step } from "#/components/site-request.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
@@ -449,6 +449,8 @@ export function TaskSheet({
 	description,
 	children,
 	actions,
+	initialFocus,
+	finalFocus,
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
@@ -456,12 +458,16 @@ export function TaskSheet({
 	description?: React.ReactNode;
 	children?: React.ReactNode;
 	actions?: React.ReactNode;
+	/** Where focus goes on opening: true, as by default, for the sheet's own choice. */
+	initialFocus?: () => HTMLElement | true;
+	/** Where focus goes on closing: true, as by default, for what had it before. */
+	finalFocus?: () => HTMLElement | true;
 }) {
 	const narrow = useIsMobile();
 	if (narrow) {
 		return (
 			<Drawer open={open} onOpenChange={onOpenChange}>
-				<DrawerContent>
+				<DrawerContent initialFocus={initialFocus} finalFocus={finalFocus}>
 					<div className="flex flex-col gap-1">
 						<DrawerTitle className="text-heading font-semibold">{title}</DrawerTitle>
 						{description && <p className="text-pretty text-muted-foreground">{description}</p>}
@@ -476,7 +482,11 @@ export function TaskSheet({
 	}
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="gap-0 p-5 sm:max-w-md">
+			<DialogContent
+				initialFocus={initialFocus}
+				finalFocus={finalFocus}
+				className="gap-0 p-5 sm:max-w-md"
+			>
 				<div className="flex flex-col gap-1 pe-8">
 					<DialogTitle className="text-heading leading-snug font-semibold">{title}</DialogTitle>
 					{description && (

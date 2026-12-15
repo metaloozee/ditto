@@ -33,16 +33,35 @@ const shareSchema = z.object({
 	returned: z.optional(z.string()),
 });
 
-const publicationSchema: z.ZodMiniType<TurnPublication> = z.object({
+export const publicationSchema: z.ZodMiniType<TurnPublication> = z.object({
 	name: z.string(),
 	bytes: z.number(),
 	link: z.string(),
+});
+
+const assignmentSchema = z.object({
+	task: z.string(),
+	title: z.string(),
+	from: z.object({ id: z.string(), name: z.string() }),
+	depth: z.number(),
+	authority: z.object({ bot: z.string(), turn: z.string(), message: z.string() }),
+});
+
+const resultSchema = z.object({
+	task: z.string(),
+	title: z.string(),
+	from: z.object({ id: z.string(), name: z.string() }),
+	files: z.array(publicationSchema),
+	authority: z.object({ bot: z.string(), turn: z.string(), message: z.string() }),
+	stalled: z.optional(z.enum(["open", "over"])),
 });
 
 export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	id: z.string(),
 	pair: pairSchema,
 	message: z.string(),
+	assignment: z.optional(assignmentSchema),
+	result: z.optional(resultSchema),
 	reply: z.string(),
 	status: z.enum(["running", ...ENDED]),
 	interruption: z.optional(z.enum(["Throttled", "Unavailable", "ReconnectNeeded"])),
@@ -69,7 +88,7 @@ const foundSchema: z.ZodMiniType<Found> = z.object({
 		z.object({
 			id: z.string(),
 			turnId: z.string(),
-			speaker: z.enum(["owner", "bot"]),
+			speaker: z.enum(["owner", "requester", "bot"]),
 			text: z.string(),
 			at: z.string(),
 			position: z.number(),

@@ -1,12 +1,14 @@
 import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import * as z from "zod/mini";
 
 import type { Fact, FactChange } from "../bot-rpc.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
-import type { Member } from "../workspace-rpc.ts";
+import type { AssignOrder, Member, OrderingTurn } from "../workspace-rpc.ts";
 import { auth } from "./auth.server.ts";
 import { botRoute, factEdit, malformed } from "./bot-gateway.server.ts";
+import type { LostAck } from "./test-stage.ts";
 import { noSuchFile, serveFile } from "./workspace-files.server.ts";
 import { requestedFileKey } from "./workspace-files.ts";
 
@@ -106,13 +108,41 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		await admitted.workspace.failTellingBots(count);
 		return new Response(null, { status: 204 });
 	}
+	if (hook === "lose-acks" && method === "PUT") {
+		const sent: unknown = await request.json().catch(() => null);
+		await admitted.workspace.loseAcks((sent as { of: LostAck[] }).of);
+		return new Response(null, { status: 204 });
+	}
+	if (hook === "lose-acks" && method === "GET") {
+		return Response.json({ of: await admitted.workspace.loseAcks() });
+	}
+	if (hook === "watch" && method === "PUT") {
+		const sent: unknown = await request.json().catch(() => null);
+		await admitted.workspace.watchEvery((sent as { quietMs: number }).quietMs);
+		return new Response(null, { status: 204 });
+	}
 	if (hook === "members" && method === "GET") {
 		return Response.json(await admitted.workspace.members());
 	}
 	if (hook === "members" && method === "POST") {
 		// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
-		await admitted.workspace.addSpecialist((await request.json()) as Member);
-		return new Response(null, { status: 204 });
+		const added = await admitted.workspace.addSpecialist((await request.json()) as Member);
+		return new Response(null, { status: added ? 204 : 409 });
+	}
+	if ((hook === "orders/assign" || hook === "orders/create-bot") && method === "POST") {
+		// An order sent as any bot would send it, so a test can claim what the real one can't.
+		const sent: unknown = await request.json().catch(() => null);
+		const { requester, order, turn } = sent as {
+			requester: string;
+			order: AssignOrder & { name: string };
+			turn: OrderingTurn;
+		};
+		const { workspace } = admitted;
+		return Response.json(
+			hook === "orders/assign"
+				? await workspace.assign(requester, order, turn)
+				: await workspace.createBot({ bot: requester, turn }, order),
+		);
 	}
 	if (hook === "bot-list" && (method === "POST" || method === "DELETE")) {
 		// Writes the D1 bot list behind the object's back, as a failed or stray write would.
@@ -203,6 +233,12 @@ async function bindings(admitted: Admitted) {
 	return Object.fromEntries(results);
 }
 
+const botOrderSchema = z.object({
+	operation: z.string().check(z.minLength(1), z.maxLength(100)),
+	name: z.string(),
+	role: z.optional(z.string()),
+});
+
 const PROFILE_FACT = /^\/profile\/([a-z0-9-]+)(\/restore)?$/;
 const UNSHARE = /^\/profile\/([a-z0-9-]+)\/unshare$/;
 
@@ -272,6 +308,14 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 			.where(eq(workspaceBot.workspaceId, admitted.workspaceId))
 			.orderBy(workspaceBot.botId);
 		return Response.json({ bots });
+	}
+	if (rest === "/bots" && method === "POST") {
+		const sent = botOrderSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		const made = await admitted.workspace.createBot("owner", sent.data);
+		return "refused" in made
+			? Response.json({ error: made.refused }, { status: 409 })
+			: Response.json(made.created, { status: 201 });
 	}
 	if (rest === "/reconcile" && method === "POST") {
 		await admitted.workspace.reconcileBotList();

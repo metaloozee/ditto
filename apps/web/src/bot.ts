@@ -31,6 +31,7 @@ import {
 	type Earlier,
 	historySearchTool,
 	MessageLog,
+	type Outcome,
 	quotesUntrustedTurn,
 	type Transport,
 } from "./conversation.ts";
@@ -54,16 +55,32 @@ import {
 	writeFileTool,
 } from "./memory-files.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
+import {
+	bringsResult,
+	instructions,
+	openingPrompt,
+	type Orders,
+	READ_RESULT_FILE,
+	teamTools,
+} from "./team.ts";
 import type {
 	ActedOnScreen,
 	ActionApproval,
+	AnsweredAction,
+	Assignment,
 	BlockedSite,
 	GatedAction,
 	GatedOutcome,
+	Member,
 	OpenedPage,
+	OrderingTurn,
 	PublishOutcome,
 	ReadSiteList,
+	ReturnedResult,
 	ShellJob,
+	TaskView,
+	Team,
+	TurnStanding,
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
@@ -112,6 +129,41 @@ const CARRY_ON_BUSY_MS = 5_000;
  * next turn, tries it sooner.
  */
 const CARRY_ON_FALLBACK_MS = 60 * 60_000;
+
+/** The job, and its function, that starts what other bots assigned this one, once it is free. */
+const INBOX = "inbox";
+
+/** The job function that tells the Workspace this bot began an assigned task. */
+const TASK_STARTED = "task-started";
+
+/** The job function that tells the Workspace how an assigned turn ended. */
+const TASK_ENDED = "task-ended";
+
+/** Why the Workspace's look after a task aborted its silent turn: to carry it on, or to end it. */
+const CUT_OFF = "cut off to carry on";
+const GIVEN_UP = "given up";
+
+/** What another bot sent this one, waiting in its inbox: a task, or the result of one. */
+type Received = { accountId: string } & ({ assignment: Assignment } | { result: ReturnedResult });
+
+/** The ID `received` was delivered under, which its turn takes. */
+const receivedId = (received: Received) =>
+	"result" in received ? received.result.id : received.assignment.id;
+
+/** What the turn that answers `received` starts from. Its words are another bot's, never the owner's. */
+function openingOf(received: Received): Pick<Turn, "message" | "assignment" | "result" | "read"> {
+	if ("result" in received) {
+		const { id: _, text, within, ...result } = received.result;
+		return {
+			message: text,
+			...(within ? { assignment: within } : {}),
+			result,
+			read: { kind: "bot", bot: result.from.name },
+		};
+	}
+	const { id: _, brief, ...assignment } = received.assignment;
+	return { message: brief, assignment, read: { kind: "bot", bot: assignment.from.name } };
+}
 
 /** An owner's answer that a paused turn waits on, as its carry-on job keeps it. */
 interface CarryOn {
@@ -162,8 +214,15 @@ const ownerMessage = (id: string, text: string, at: string): LoggedMessage => ({
 	at,
 });
 
+/** What `turn` answers, as the log keeps it: the owner's message, or another bot's words. */
+const openingMessage = ({ id, message, startedAt, assignment, result }: Turn): LoggedMessage => ({
+	...ownerMessage(id, message, startedAt),
+	...(assignment || result ? { speaker: "requester" } : {}),
+});
+
 const NOT_OPENED: Record<Extract<OpenedPage, { refused: unknown }>["refused"], string> = {
 	stopped: "The shared computer is stopped, so no page was opened.",
+	cancelled: "The owner cancelled this task, so no page was opened. Stop here.",
 	"not-a-page":
 		"That is not an http or https URL of a site on its usual port, so no page was opened.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
@@ -195,6 +254,7 @@ function describeOpened(opened: OpenedPage): string {
 
 const NOT_ON_SCREEN: Record<Extract<ActedOnScreen, { refused: unknown }>["refused"], string> = {
 	stopped: "The shared computer is stopped, so nothing happened on your screen.",
+	cancelled: "The owner cancelled this task, so nothing happened on your screen. Stop here.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
 	"not-an-action": "That is not an action your screen takes, so nothing happened.",
 	"read-first": "The computer stopped. Read the new screen or navigate before sending input.",
@@ -202,6 +262,7 @@ const NOT_ON_SCREEN: Record<Extract<ActedOnScreen, { refused: unknown }>["refuse
 
 const NOT_PUBLISHED: Record<Extract<PublishOutcome, { refused: unknown }>["refused"], string> = {
 	stopped: "The shared computer is stopped, so the file was not published.",
+	cancelled: "The owner cancelled this task, so the file was not published. Stop here.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
 	"not-a-file": "The file was not published.",
 	"too-large": "The file was not published: it is larger than 100 MiB.",
@@ -231,15 +292,40 @@ function isApprovalBack(payload: unknown): payload is ApprovalBack {
 	);
 }
 
+/** The job function that carries on a turn paused on an uncertain action, once it's answered. */
+const UNCERTAIN_BACK = "uncertain-back";
+
+interface UncertainBack {
+	accountId: string;
+	answered: AnsweredAction;
+}
+
+function isUncertainBack(payload: unknown): payload is UncertainBack {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { accountId, answered } = payload as Partial<Record<keyof UncertainBack, unknown>>;
+	return (
+		typeof accountId === "string" &&
+		typeof answered === "object" &&
+		answered !== null &&
+		typeof (answered as Partial<AnsweredAction>).id === "string" &&
+		typeof (answered as Partial<AnsweredAction>).turn === "string"
+	);
+}
+
 /** The longest a shell command's answer waits for it to end before the model reads it. */
 const SHELL_WAIT_SECONDS = 30;
 
 /** The longest the reviewer takes before the owner is asked instead. */
 const REVIEW_TIMEOUT_MS = 30_000;
 
+/** What a team tool tells the model when there is nothing to check, or no one to give the order. */
+const NOT_CHECKING = "There is no result to check in this turn.";
+const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give orders.";
+
 /** What the shell tool tells the model when its command didn't run. */
 const NOT_RUN: Partial<Record<Extract<GatedOutcome, { refused: unknown }>["refused"], string>> = {
 	stopped: "The shared computer is stopped, so the command didn't run.",
+	cancelled: "The owner cancelled this task, so the command didn't run. Stop here.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
 	"not-an-action": "That is not a command the shell runs.",
 	denied: "The owner's rules never allow this command, so it didn't run. Don't try it another way.",
@@ -247,8 +333,7 @@ const NOT_RUN: Partial<Record<Extract<GatedOutcome, { refused: unknown }>["refus
 		"The owner declined this command in this task, so it didn't run. Don't run it again; carry on without it or ask the owner.",
 	expired:
 		"The owner didn't answer the approval request for this command in time, so it didn't run.",
-	"computer-refused":
-		"The computer did not confirm the command. Check the outcome before retrying.",
+	"computer-refused": "The computer refused the command, so it didn't run.",
 };
 
 /** How a shell job went, for the model. */
@@ -275,9 +360,48 @@ function describeJob(job: ShellJob): string {
 		.join("\n");
 }
 
-/** What the model is told when its turn carries on after the owner answered its approval request. */
-function approvalAnswer({ message, startedAt }: Turn, approval: ActionApproval): string {
+/** Whether `turn` checks another bot's result, which it is given whole when it carries on. */
+const checksResult = ({ result }: Turn) => result !== undefined && !result.stalled;
+
+/** Which task a paused turn is, as the model is told when it carries on. */
+function taskOf(turn: Turn): string {
+	const { message, startedAt, assignment, result } = turn;
 	const quoted = message.length > TASK_QUOTED ? `${message.slice(0, TASK_QUOTED)}…` : message;
+	if (result && checksResult(turn)) {
+		return `the turn where you read ${result.from.name}'s result for "${result.title}" at ${startedAt}, given again above`;
+	}
+	if (result) {
+		return `the turn where you read ${result.from.name}'s result for "${result.title}" at ${startedAt}, which says:\n"""\n${quoted}\n"""`;
+	}
+	return assignment
+		? `the task ${assignment.from.name} assigned you at ${startedAt}, with this brief:\n"""\n${quoted}\n"""`
+		: `the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""`;
+}
+
+/**
+ * What a paused turn is told when it carries on, `note` saying what the owner answered. Earlier
+ * runs that took in another bot's result are left out of a new one, so a turn checking a result is
+ * given all of it again, with its files and requirements, and still marked as not the owner's:
+ * later turns and compaction leave the note out as they do the result itself.
+ */
+const carryingOn = (turn: Turn, note: string) =>
+	checksResult(turn) ? `${openingPrompt(turn)}\n\n${note}` : note;
+
+/** What the model is told of a command sent earlier, when nobody can tell whether it ran. */
+const lostAction = (command: string) =>
+	`The computer stopped answering after this command was sent, so nobody can tell whether it ran:\n"""\n${command}\n"""`;
+
+/** What the model is told when its turn carries on after the owner settled an uncertain action. */
+function uncertainAnswer(turn: Turn, { command, answer }: AnsweredAction): string {
+	const next =
+		answer === "once"
+			? "The owner allows one more try. Run it again now, exactly as it was, then carry on. Say that the first try may have gone through too."
+			: "The owner doesn't want it tried again, in any form. It may still have gone through: say so, and carry on without it.";
+	return carryingOn(turn, `${lostAction(command)}\nThis was in ${taskOf(turn)}\n${next}`);
+}
+
+/** What the model is told when its turn carries on after the owner answered its approval request. */
+function approvalAnswer(turn: Turn, approval: ActionApproval): string {
 	const { action } = approval;
 	const what = `the command:\n"""\n${action.command}\n"""`;
 	const answer =
@@ -290,7 +414,7 @@ function approvalAnswer({ message, startedAt }: Turn, approval: ActionApproval):
 		approval.status === "approved"
 			? "Run it again now, exactly as it was, then carry on."
 			: "It did not run. Don't try it again: carry on without it, or tell the owner what you need.";
-	return `The owner ${answer} ${what}\nThis was in the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""\n${next}`;
+	return carryingOn(turn, `The owner ${answer} ${what}\nThis was in ${taskOf(turn)}\n${next}`);
 }
 
 /** How an action on the bot's screen went, as the use_screen tool tells the model. */
@@ -328,12 +452,10 @@ const notNow = (host: string) =>
 const TASK_QUOTED = 1_000;
 
 /**
- * Which task an answer is about, as the model is told before it: the owner's message that
- * started it, so two tasks paused on one host are told apart.
+ * Which task an answer is about, as the model is told before it: the message that started it, so two tasks paused on one host are told apart.
  */
-function aboutTask({ message, startedAt }: Turn, host: string): string {
-	const quoted = message.length > TASK_QUOTED ? `${message.slice(0, TASK_QUOTED)}…` : message;
-	return `The owner answered your request to reach ${host} in the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""\nCarry on with that task only.`;
+function aboutTask(turn: Turn, host: string): string {
+	return `The owner answered your request to reach ${host} in ${taskOf(turn)}\nCarry on with that task only.`;
 }
 
 /**
@@ -356,7 +478,8 @@ const botReply = (turn: Turn, from = 0): LoggedMessage => ({
  * A turn its connection interrupts stays stored as `unfinished`, with its pair and the reply so
  * far, and messages sent meanwhile wait in `queue`. Once Credentials sees the connection answer
  * again, `recover` resumes that turn on its own pair and then runs the queue in order. Only the
- * owner's Resume (`resumeOn`) moves it to another pair first.
+ * owner's Resume (`resumeOn`) moves it to another pair first. Tasks other bots assign, and the
+ * results of those this one assigned, wait in `inbox` and run after everything the owner sent.
  *
  * Each open page holds a conversation socket. It is sent where things stand when it joins,
  * then every turn, reply piece and queued message as it happens, whoever sent it.
@@ -412,6 +535,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				// Test stage only, since nothing else puts an image in a conversation yet.
 				...(this.env.TEST_HOOKS === "on" ? [testScreenshot] : []),
 			],
+			instructions: () => instructions(this.#team),
+			turnTools: () => teamTools(this.#team, this.#turn, this.#orders),
 			sections: [
 				memorySection(() => this.#memory),
 				sharedProfileSection(() => this.#sharedPreferences()),
@@ -420,13 +545,82 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			untrusted: (message) =>
 				quotesUnverified(message) ||
 				quotesUntrustedTurn(message) ||
-				(message.role === "toolResult" && ["shell", "use_screen"].includes(message.toolName)),
+				bringsResult(message) ||
+				(message.role === "toolResult" &&
+					["shell", "use_screen", READ_RESULT_FILE].includes(message.toolName)),
 		},
 	);
 	/** The bot's own facts on their way to the shared profile, each move under way once. */
 	readonly #moving = new Map<string, Promise<{ shared: string } | { refused: string }>>();
 	/** Set while a pasted list is read, which takes the conversation's one transport. */
 	#reading = false;
+	/** The team as the last turn found it: who this bot is, and what it may hand on. */
+	#team: Team | null = null;
+	/** The turn that last listed the team, which may list it only once. */
+	#listedIn: string | null = null;
+	/** Where the running turn's orders to the team go. */
+	readonly #orders: Orders = {
+		team: async () => (await (await this.#workspace())?.team(this.#botId)) ?? null,
+		listedBefore: () => {
+			const turn = this.#turn?.id ?? null;
+			return turn !== null && this.#listedIn === turn;
+		},
+		listed: () => {
+			this.#listedIn = this.#turn?.id ?? null;
+		},
+		createBot: async (call, name) => {
+			const from = this.#ordering();
+			const workspace = await this.#workspace();
+			if (!from || !workspace) return { refused: NOT_ORDERED };
+			const made = await workspace.createBot(
+				{ bot: this.#botId, turn: from },
+				{ operation: `${from.id}:${call}`, name },
+			);
+			if ("refused" in made) return made;
+			this.#broadcast({ type: "member", bot: made.created });
+			return { text: `Created ${made.created.name}. Assign it a task with assign_task.` };
+		},
+		assign: async (order) => {
+			const from = this.#ordering();
+			const workspace = await this.#workspace();
+			if (!from || !workspace) return { refused: NOT_ORDERED };
+			const operation = `${from.id}:${order.operation}`;
+			const made = await workspace.assign(this.#botId, { ...order, operation }, from);
+			if ("refused" in made) return made;
+			const { id, bot } = made.assigned;
+			return { text: `Assigned to ${bot.name} as ${id}. It starts on its own.` };
+		},
+		retry: async (task) => {
+			const workspace = await this.#workspace();
+			if (!workspace) return { refused: NOT_ORDERED };
+			const again = await workspace.retryTask(this.#botId, task);
+			if ("refused" in again) return again;
+			const { bot, waitsFor } = again.retried;
+			return waitsFor?.kind === "check"
+				? { text: `${bot.name}'s result comes to you again. End your reply now.` }
+				: { text: `${bot.name} has the task again. It starts on its own.` };
+		},
+		readFile: async (name, from) => {
+			const turn = this.#turn;
+			const workspace = await this.#workspace();
+			if (!turn?.result || !workspace) return { refused: NOT_CHECKING };
+			// What it holds is the specialist's word, so what this turn saves keeps that source.
+			this.#read(turn.id, { kind: "bot", bot: turn.result.from.name });
+			return await workspace.readResultFile(this.#botId, turn.id, name, from);
+		},
+		judge: async (judgement) => {
+			const turn = this.#turn;
+			const workspace = await this.#workspace();
+			if (!turn?.result || !workspace) return { refused: NOT_CHECKING };
+			return await workspace.judge(this.#botId, { ...judgement, turn: turn.id });
+		},
+		propose: async (text) => {
+			const turn = this.#turn;
+			if (!turn?.assignment || !text.trim()) return { refused: "Say what the result is." };
+			await this.#annotate(turn.id, () => ({ proposed: text }));
+			return { text: "Noted. It is sent once your reply ends, so end it now." };
+		},
+	};
 	/** The shared profile as the running turn read it, so its rounds don't read it again. */
 	#shared: { turnId: string | undefined; preferences: Promise<string[]> } | null = null;
 	readonly #log: MessageLog;
@@ -435,6 +629,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
 	#running: { id: string; controller: AbortController } | null = null;
+	/** When this instance's work last got further, in epoch milliseconds. */
+	#movedAt = 0;
 	/** The record of the turn running now, which its tools note things on as it runs. */
 	#turn: Turn | null = null;
 	/** Set while the bot resumes its unfinished turn and runs its queue. */
@@ -449,6 +645,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#raised: { turnId: string; requests: { host: string; url: string }[] } | null = null;
 	/** The idle tidy-up running now, which a turn stops before it starts. */
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
+	/** What the inbox's job last started in this instance. */
+	#inboxTried: string | null = null;
 	/** Owns the object's alarm and sockets: Pi's wake, the idle tidy-up and the open pages. */
 	readonly #lifecycle: Lifecycle<AuthEnv>;
 
@@ -479,6 +677,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === APPROVAL_BACK) {
 			return isApprovalBack(payload) ? this.#approvalBack(payload) : undefined;
 		}
+		if (job.fn === UNCERTAIN_BACK) {
+			return isUncertainBack(payload) ? this.#uncertainBack(payload) : undefined;
+		}
+		if (job.fn === INBOX) return this.#openInbox(payload);
+		if (job.fn === TASK_STARTED) return this.#tellStarted(job.id);
+		if (job.fn === TASK_ENDED) return this.#tellEnded(job.id);
 		if (job.fn !== IDLE_TIDY) return undefined;
 		const accountId =
 			typeof payload === "object" && payload !== null && "accountId" in payload
@@ -541,12 +745,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		void this.#run(accountId, turn, grant, running.controller.signal, emit).finally(() => {
 			if (this.#running === running) this.#running = null;
 			writer.close().catch(() => {});
-			const recovering = this.#recoverAfter;
-			this.#recoverAfter = null;
-			if (recovering) void this.recover(recovering);
-			else this.#carryOnSoon();
+			this.#next();
 		});
 		return { stream: readable };
+	}
+
+	/** A turn outside the drain ended: what waited for the bot to be free goes on. */
+	#next(): void {
+		const recovering = this.#recoverAfter;
+		this.#recoverAfter = null;
+		if (recovering) void this.recover(recovering);
+		else this.#carryOnSoon();
 	}
 
 	async recover(accountId: string): Promise<void> {
@@ -588,7 +797,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		};
 		try {
 			const grant = await this.#grant(accountId, pair);
-			if ("refused" in grant) {
+			if ("refused" in grant || this.#isWithdrawn(turnId)) {
 				release();
 				return "refused";
 			}
@@ -699,7 +908,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.#idleFromNow(accountId);
 	}
 
-	async siteRequestChanged(accountId: string, request: BlockedSite): Promise<void> {
+	async siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean> {
 		this.#broadcast({ type: "site", request });
 		// Kept as a job, so the answer outlives an eviction; Undo takes it back before it runs.
 		const id = `${CARRY_ON}:${request.task}:${request.host}`;
@@ -708,18 +917,268 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const payload: CarryOn = { accountId, request };
 			await this.#lifecycle.jobs.push({ id, fn: CARRY_ON, time: Date.now(), payload });
 		}
+		const turn = await this.ctx.storage.get<Turn>(`turn:${request.task}`);
+		return turn?.status === "paused" && turn.waitsForSites?.includes(request.host) === true;
 	}
 
 	async approvalAnswered(accountId: string, approval: ActionApproval): Promise<void> {
 		this.#broadcast({ type: "approval", approval });
+		// Its task was cancelled, so nothing carries on.
+		if (approval.status === "withdrawn") return;
 		// Kept as a job, so the answer outlives an eviction; one per task, however often told.
 		const payload: ApprovalBack = { accountId, approval };
 		await this.#lifecycle.jobs.push({
-			id: `${APPROVAL_BACK}:${approval.task}`,
+			id: `${APPROVAL_BACK}:${approval.turn ?? approval.task}`,
 			fn: APPROVAL_BACK,
 			time: Date.now(),
 			payload,
 		});
+	}
+
+	async uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<void> {
+		// Kept as a job, as an approval's answer is.
+		const payload: UncertainBack = { accountId, answered };
+		await this.#lifecycle.jobs.push({
+			id: `${UNCERTAIN_BACK}:${answered.turn}`,
+			fn: UNCERTAIN_BACK,
+			time: Date.now(),
+			payload,
+		});
+	}
+
+	async whyNoTasks(accountId: string): Promise<string | null> {
+		const { defaultPair, included } = await this.#credentials(accountId).view();
+		const pair = (await this.override()) ?? defaultPair;
+		if (!pair) return "That bot has no model to work with. The owner can choose one in settings.";
+		if (pair.connectionId === INCLUDED && pair.model === included) return null;
+		return "That bot's model can't use Ditto's tools yet, so it can't take a task. The owner can switch it to the included model.";
+	}
+
+	assigned(accountId: string, assignment: Assignment): Promise<void> {
+		return this.#receive({ accountId, assignment });
+	}
+
+	resultReturned(accountId: string, result: ReturnedResult): Promise<void> {
+		return this.#receive({ accountId, result });
+	}
+
+	/** Takes `received` into the inbox, unless it came before. */
+	async #receive(received: Received): Promise<void> {
+		await this.#open();
+		// Scheduled first: the job finds nothing to do if this isn't kept after all.
+		await this.#lifecycle.jobs.push({
+			id: INBOX,
+			fn: INBOX,
+			time: Date.now(),
+			payload: { accountId: received.accountId },
+		});
+		const id = receivedId(received);
+		const inbox = await this.#inbox();
+		const known =
+			this.#isWithdrawn(id) ||
+			inbox.some((each) => receivedId(each) === id) ||
+			(await this.ctx.storage.get(`turn:${id}`)) !== undefined;
+		if (!known) await this.ctx.storage.put("inbox", [...inbox, received]);
+	}
+
+	async withdraw(turns: string[]): Promise<void> {
+		await this.#open();
+		for (const id of turns) {
+			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
+			if (turn && !turn.assignment && !turn.result) continue;
+			this.ctx.storage.kv.put(`withdrawn:${id}`, true);
+			if (this.#running?.id === id) this.#running.controller.abort();
+			if (turn?.status === "paused" || turn?.status === "interrupted") {
+				await this.#stopWaiting(turn);
+			}
+		}
+		await this.ctx.storage.put("inbox", await this.#inbox());
+	}
+
+	/** Whether the owner cancelled the task turn `id` was for, so it never runs again. */
+	#isWithdrawn(id: string): boolean {
+		return this.ctx.storage.kv.get(`withdrawn:${id}`) === true;
+	}
+
+	/** Ends `turn`, whose task was cancelled while it waited to carry on, with its reply so far. */
+	async #stopWaiting(waiting: Turn): Promise<void> {
+		const { waitsForApproval: _, waitsForSites: __, ...turn } = waiting;
+		const { reply, logged = 0 } = turn;
+		const stopped: Turn = {
+			...turn,
+			status: "stopped",
+			endedAt: new Date().toISOString(),
+			logged: reply.length,
+		};
+		if (reply.length > logged) this.#log.append(botReply(stopped, logged));
+		await this.ctx.storage.put(`turn:${turn.id}`, stopped);
+		if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
+			await this.ctx.storage.delete("unfinished");
+		}
+		this.#broadcast({ type: "turn", turn: stopped });
+	}
+
+	async lookAfter(
+		accountId: string,
+		turnId: string,
+		{ quietMs, giveUp }: { quietMs: number; giveUp: boolean },
+	): Promise<TurnStanding> {
+		await this.#open();
+		const unfinished = await this.ctx.storage.get<string>("unfinished");
+		const held = unfinished && (await this.ctx.storage.get<Turn>(`turn:${unfinished}`));
+		const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+		const busy = this.#running || this.#draining || this.#reading;
+		const waits =
+			turn?.status === "interrupted" ? unfinished === turnId : turn?.status === "paused";
+		if (turn && turn.status !== "running" && !waits) {
+			if (turn.assignment || turn.result) await this.#tellEnd(turnId);
+			return "over";
+		}
+		if (busy) {
+			if (Date.now() - this.#movedAt < quietMs) return { movedAt: this.#movedAt };
+			if (giveUp) await this.#giveUp(turnId);
+			else if (this.#running?.id === turnId) {
+				this.#recoverAfter = accountId;
+				this.#running.controller.abort(CUT_OFF);
+			}
+			return "quiet";
+		}
+		if (turn?.status === "running") {
+			// Nothing runs it, though this instance started it.
+			await this.#fail(turn);
+			return "over";
+		}
+		// What goes first decides whether it can go on.
+		const pair = (held || turn)?.pair ?? (await this.override());
+		const grant = await this.#grant(accountId, pair);
+		const connects = !("refused" in grant && grant.refused === "interrupted");
+		if (giveUp && connects && !waits) await this.#giveUp(turnId);
+		else if (giveUp && connects && turn?.status === "interrupted") {
+			// A recovery or the drain may have carried it on while the grant was out: then it stands.
+			const now = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+			const still = (await this.ctx.storage.get<string>("unfinished")) === turnId;
+			if (now?.status === "interrupted" && still && this.#running?.id !== turnId) {
+				await this.ctx.storage.delete("unfinished");
+				await this.#fail(now);
+			}
+		} else this.ctx.waitUntil(this.recover(accountId));
+		if (!connects) return { movedAt: Date.now() };
+		return turn?.status === "paused" ? "paused" : "quiet";
+	}
+
+	/** Ends `turnId`, which went silent or never began: nothing starts or carries it on again. */
+	async #giveUp(turnId: string): Promise<void> {
+		if (this.#running?.id === turnId) return this.#running.controller.abort(GIVEN_UP);
+		const inbox = await this.#inbox();
+		const left = inbox.filter((each) => receivedId(each) !== turnId);
+		if (left.length < inbox.length) await this.ctx.storage.put("inbox", left);
+	}
+
+	taskChanged(task: TaskView): void {
+		this.#broadcast({ type: "task", task });
+	}
+
+	async #inbox(): Promise<Received[]> {
+		const inbox = (await this.ctx.storage.get<Received[]>("inbox")) ?? [];
+		return inbox.filter((each) => !this.#isWithdrawn(receivedId(each)));
+	}
+
+	/**
+	 * Starts what waits in the inbox once the bot is free, after the owner's own messages. It comes
+	 * round while a turn runs, so a task an eviction cut off is carried on by the next instance.
+	 */
+	async #openInbox(payload: unknown): Promise<LifecycleJobOutcome> {
+		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		if (this.#running || this.#draining || this.#reading) return again;
+		const [next] = await this.#inbox();
+		const waiting =
+			(await this.ctx.storage.get<string>("unfinished")) ?? (next && receivedId(next));
+		const { accountId = next?.accountId } = (payload ?? {}) as { accountId?: unknown };
+		if (!waiting || typeof accountId !== "string") return undefined;
+		// Tried already and still here: it waits for its connection or a model, not for this.
+		if (this.#inboxTried === waiting) return { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS };
+		this.#inboxTried = waiting;
+		// Turns run far longer than a job should hold the alarm.
+		this.ctx.waitUntil(this.recover(accountId));
+		return again;
+	}
+
+	/** Tells the Workspace the assigned turn job `id` names has begun, again until it hears. */
+	async #tellStarted(id: string): Promise<LifecycleJobOutcome> {
+		const turnId = id.slice(TASK_STARTED.length + 1);
+		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		if (!(await this.ctx.storage.get(`turn:${turnId}`))) {
+			const waits = (await this.#inbox()).some((each) => receivedId(each) === turnId);
+			return waits ? again : undefined;
+		}
+		try {
+			await (await this.#workspace())?.taskStarted(this.#botId, turnId);
+			return undefined;
+		} catch (error) {
+			console.error("The Workspace wasn't told a task began:", error);
+			return again;
+		}
+	}
+
+	/**
+	 * Tells the Workspace how the assigned turn job `id` names ended, again until it hears: with
+	 * what it proposes, which is its last word when it named no result, or with nothing. A turn
+	 * that only paused, or waits on its connection, hasn't ended.
+	 */
+	async #tellEnded(id: string): Promise<LifecycleJobOutcome> {
+		await this.#open();
+		const turnId = id.slice(TASK_ENDED.length + 1);
+		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+		if (!turn || turn.status === "paused") return undefined;
+		if (turn.status === "running") return again;
+		const waits = (await this.ctx.storage.get<string>("unfinished")) === turnId;
+		if (turn.status === "interrupted" && waits) return undefined;
+		const text = turn.proposed ?? (turn.status === "completed" ? turn.reply : undefined);
+		try {
+			const workspace = await this.#workspace();
+			if (text === undefined || !turn.assignment)
+				await workspace?.endedWithoutResult(this.#botId, turnId);
+			else await workspace?.proposeResult(this.#botId, { operation: turnId, turn: turnId, text });
+			return undefined;
+		} catch (error) {
+			console.error("The Workspace wasn't told how a task's turn ended:", error);
+			return again;
+		}
+	}
+
+	/** Has the Workspace told how turn `id`, on a task or a result, ended. */
+	#tellEnd(id: string, time = Date.now()): Promise<unknown> {
+		return this.#lifecycle.jobs.push({
+			id: `${TASK_ENDED}:${id}`,
+			fn: TASK_ENDED,
+			time,
+			payload: {},
+		});
+	}
+
+	/**
+	 * Ends `turn` with `write`, and has the Workspace told when it worked on a task or checked a
+	 * result. The job is kept before the write, so an eviction between the two still leaves the
+	 * Workspace to be told.
+	 */
+	async #ending({ id, assignment, result }: Turn, write: () => Promise<unknown>): Promise<void> {
+		const tells = assignment || result;
+		if (tells) await this.#tellEnd(id, Date.now() + CARRY_ON_BUSY_MS);
+		await write();
+		if (tells) await this.#tellEnd(id);
+	}
+
+	/**
+	 * The running turn as an order is given in it: on the owner's message, on a task, or on word of
+	 * one Ditto assigned, which goes on under the owner's message behind it.
+	 */
+	#ordering(): OrderingTurn | null {
+		const turn = this.#turn;
+		if (!turn) return null;
+		const { id, message, assignment, result } = turn;
+		if (assignment) return { id, task: assignment.task };
+		return result ? { id, result: true } : { id, message };
 	}
 
 	async readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }> {
@@ -886,10 +1345,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	/**
 	 * Notes on turn `turnId`'s record that it took in `source`, unless it took in something
-	 * untrusted already. The record keeps it, so a turn carried on after a pause still has it.
+	 * untrusted already, other than the bot's words that started it. The record keeps it, so a turn carried on after a pause still has it.
 	 */
 	#read(turnId: string | undefined, source: Untrusted): void {
-		if (turnId && this.#turn?.id === turnId && !this.#turn.read) this.#turn.read = source;
+		const turn = this.#turn;
+		if (!turnId || turn?.id !== turnId) return;
+		const opened = turn.assignment ?? turn.result;
+		if (!turn.read || (opened && turn.read.kind === "bot")) turn.read = source;
 	}
 
 	/** This bot's ID: the name its object was reached by. */
@@ -919,15 +1381,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests, approvals] = await Promise.all([
+			const [page, pending, siteRequests, approvals, tasks, members] = await Promise.all([
 				this.history(null, reach),
 				this.pending(ids),
 				this.#siteRequests(),
 				this.#approvals(),
+				this.#handedOn(),
+				this.#members(),
 			]);
 			const more = pending.turns.filter((turn) => !page.turns.some((each) => each.id === turn.id));
 			const turns = [...page.turns, ...more];
-			synced = { type: "sync", ...pending, turns, siteRequests, approvals };
+			synced = { type: "sync", ...pending, turns, members, siteRequests, approvals, tasks };
 		} while (seen !== this.#changes && ++tries < SYNC_TRIES);
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.ctx.acceptWebSocket(server, [SOCKET]);
@@ -958,6 +1422,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			.from(workspaceBot)
 			.where(eq(workspaceBot.botId, this.#botId));
 		return membership ? this.env.WORKSPACE.getByName(membership.workspaceId) : null;
+	}
+
+	/** The workspace's bots, for a page that may have missed one being created while away. */
+	async #members(): Promise<Member[]> {
+		const workspace = await this.#workspace();
+		return workspace ? await workspace.members() : [];
+	}
+
+	/** The tasks this bot handed on, as its workspace keeps them. */
+	async #handedOn(): Promise<TaskView[]> {
+		const workspace = await this.#workspace();
+		return workspace ? await workspace.tasksOf(this.#botId) : [];
 	}
 
 	/** The approval requests this bot's actions raised, as its workspace keeps them. */
@@ -1036,7 +1512,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		turnId: string,
 		note: (
 			turn: Turn,
-		) => Pick<Turn, "shares" | "followed" | "publications" | "approvals" | "waitsForApproval">,
+		) => Pick<
+			Turn,
+			"shares" | "followed" | "publications" | "approvals" | "waitsForApproval" | "proposed"
+		>,
 	): Promise<boolean> {
 		const turn =
 			this.#turn?.id === turnId ? this.#turn : await this.ctx.storage.get<Turn>(`turn:${turnId}`);
@@ -1107,7 +1586,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		try {
 			const workspace = await this.#workspace();
 			if (!workspace) return NOT_ON_SCREEN["not-a-member"];
-			const acted = await workspace.act(this.#botId, action);
+			const acted = await workspace.act(this.#botId, turnId, action);
 			if ("refused" in acted) return refusal(NOT_ON_SCREEN[acted.refused], acted.detail);
 			if (URL.canParse(acted.url) && /^https?:$/.test(new URL(acted.url).protocol)) {
 				this.#read(turnId, { kind: "site", host: pageOf(acted.url) });
@@ -1115,6 +1594,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return describeActed(acted);
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
+			if (["click", "type", "key"].includes(String(action.kind))) {
+				return `The screen didn't answer, so this may have happened: ${why}\nRead the screen before anything else, and don't repeat it unless the page shows it didn't happen.`;
+			}
 			return `The action failed: ${why}`;
 		}
 	}
@@ -1136,21 +1618,59 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (job) this.#readPages(turnId, job);
 				return { text: job ? describeJob(job) : "There is no such job of yours.", pause: false };
 			}
-			const action = { kind: "shell", command: sent.command ?? "" } as const;
-			const outcome = await this.#gated(workspace, turnId, action);
-			if ("text" in outcome) return outcome;
-			const job = await workspace.job(this.#botId, outcome.ran.answer.job, SHELL_WAIT_SECONDS);
-			if (job) this.#readPages(turnId, job);
-			return {
-				text: job
-					? describeJob(job)
-					: "The computer lost track of the job. Check its outcome before retrying.",
-				pause: false,
-			};
+			return await this.#command(turnId, { kind: "shell", command: sent.command ?? "" });
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			return { text: `The command failed: ${why}`, pause: false };
 		}
+	}
+
+	/**
+	 * Runs `action` for turn `turnId` and reads how it went. When the Workspace or the job is lost on
+	 * the way, asks the Workspace once more: it keeps what it sent, so that finds the job or asks the
+	 * owner, and never sends the command twice.
+	 */
+	async #command(turnId: string, action: GatedAction): Promise<{ text: string; pause: boolean }> {
+		const call = crypto.randomUUID();
+		const read = async (
+			workspace: Pick<WorkspaceRpc, "job">,
+			{ ran, found, ended }: Extract<GatedOutcome, { ran: unknown }>,
+		) => {
+			if (ended) {
+				const kept = describeJob(ran.answer).replace(/\n?It printed nothing\.$/, "");
+				return { text: `${kept}\nIts output can't be read any more.`, pause: false };
+			}
+			const job = await workspace.job(this.#botId, ran.answer.job, SHELL_WAIT_SECONDS);
+			if (!job) return null;
+			this.#readPages(turnId, job);
+			const before = found ? "It had already started, so it wasn't sent again.\n" : "";
+			return { text: before + describeJob(job), pause: false };
+		};
+		let why = "The computer lost track of it.";
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return { text: NOT_RUN["not-a-member"] ?? "", pause: false };
+			const outcome = await this.#gated(workspace, turnId, action, call);
+			const answer = "text" in outcome ? outcome : await read(workspace, outcome);
+			if (answer) return answer;
+		} catch (error) {
+			why = error instanceof Error ? error.message : String(error);
+		}
+		try {
+			// Asked for again: a stub whose object was reset stays broken.
+			const workspace = await this.#workspace();
+			const outcome = workspace ? await workspace.sent(this.#botId, turnId, call) : null;
+			if (!outcome) return { text: `The command wasn't sent: ${why}`, pause: false };
+			if ("refused" in outcome) return await this.#notRun(turnId, outcome);
+			const answer = workspace && (await read(workspace, outcome));
+			if (answer) return answer;
+		} catch (error) {
+			console.error("A command's outcome wasn't read:", error);
+		}
+		return {
+			text: `${lostAction(action.command)}\nDon't run it again: tell the owner what may have happened.`,
+			pause: false,
+		};
 	}
 
 	/** Publishes the file at `path` for turn `turnId` (#91): the link only once R2 has it. */
@@ -1183,13 +1703,49 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		workspace: Pick<WorkspaceRpc, "gated">,
 		turnId: string,
 		action: GatedAction,
+		call: string,
 	): Promise<Extract<GatedOutcome, { ran: unknown }> | { text: string; pause: boolean }> {
-		let outcome: GatedOutcome = await workspace.gated(this.#botId, turnId, action, "unreviewed");
+		let outcome: GatedOutcome = await workspace.gated(
+			this.#botId,
+			turnId,
+			action,
+			"unreviewed",
+			call,
+		);
 		if ("refused" in outcome && outcome.refused === "needs-review") {
 			const verdict = await this.#review(turnId, action);
-			outcome = await workspace.gated(this.#botId, turnId, action, verdict);
+			outcome = await workspace.gated(this.#botId, turnId, action, verdict, call);
 		}
-		if (!("refused" in outcome)) return outcome;
+		return "refused" in outcome ? this.#notRun(turnId, outcome) : outcome;
+	}
+
+	/** What to tell the model of an action that didn't run, pausing turn `turnId` if it waits. */
+	async #notRun(
+		turnId: string,
+		outcome: Extract<GatedOutcome, { refused: unknown }>,
+	): Promise<{ text: string; pause: boolean }> {
+		if (outcome.refused === "uncertain") {
+			const { id, command } = outcome.action;
+			const turn = this.#turn?.id === turnId ? this.#turn : null;
+			// Only a delegated task has somewhere to ask the owner; elsewhere the reply is the question.
+			if (!turn?.assignment) {
+				return {
+					text: `${lostAction(command)}\nDon't run it again, in any form: tell the owner what may have happened and ask them first.`,
+					pause: false,
+				};
+			}
+			await this.#annotate(turnId, () => ({ waitsForApproval: id }));
+			return {
+				text: `${lostAction(command)}\nYour task waits for the owner to say whether to try again; you'll be told.`,
+				pause: true,
+			};
+		}
+		if (outcome.refused === "not-again") {
+			return {
+				text: `${lostAction(outcome.action.command)}\nThe owner doesn't want it tried again, so it wasn't. Carry on without it.`,
+				pause: false,
+			};
+		}
 		if (outcome.refused === "needs-approval" || outcome.refused === "awaiting-approval") {
 			// The Workspace keeps the request, and tells the bot once the owner answers it.
 			const { approval } = outcome;
@@ -1224,16 +1780,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * The reviewer's verdict on `action` in turn `turnId`, from the owner's own message: `ask`
-	 * when it gives none, or fails.
+	 * The reviewer's verdict on `action` in turn `turnId`, from the owner's own message, which for
+	 * an assigned task is the one that led to it: `ask` when it gives none, or fails.
 	 */
 	async #review(turnId: string, action: GatedAction): Promise<Verdict> {
 		const turn =
 			this.#turn?.id === turnId ? this.#turn : await this.ctx.storage.get<Turn>(`turn:${turnId}`);
 		if (!turn) return "ask";
+		// The bot whose words opened the turn, when they weren't the owner's.
+		const opened = turn.result ?? turn.assignment;
 		try {
 			const prompt = reviewPrompt({
-				message: turn.message,
+				message: opened?.authority.message ?? turn.message,
+				...(opened ? { brief: { from: opened.from.name, text: turn.message } } : {}),
 				action,
 				folder: `/work/${this.#botId}`,
 				readFrom: turn.read ? refOf(turn.read) : null,
@@ -1251,10 +1810,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	/** Resume only the turn waiting for this answer. Execution still checks the exact command. */
 	#approvalBack({ accountId, approval }: ApprovalBack): Promise<LifecycleJobOutcome> {
-		return this.#carryOnPaused(accountId, approval.task, {
+		return this.#carryOnPaused(accountId, approval.turn ?? approval.task, {
 			waits: (turn) => turn.waitsForApproval === approval.id,
 			ready: async () => (resumed, grant, signal) =>
 				this.#run(accountId, resumed, grant, signal, () => {}, approvalAnswer(resumed, approval)),
+		});
+	}
+
+	/** Resumes only the turn waiting for this answer, as an approval's does. */
+	#uncertainBack({ accountId, answered }: UncertainBack): Promise<LifecycleJobOutcome> {
+		return this.#carryOnPaused(accountId, answered.turn, {
+			waits: (turn) => turn.waitsForApproval === answered.id,
+			ready: async () => (resumed, grant, signal) =>
+				this.#run(accountId, resumed, grant, signal, () => {}, uncertainAnswer(resumed, answered)),
 		});
 	}
 
@@ -1302,7 +1870,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const busy = () => Boolean(this.#running || this.#draining || this.#reading);
 		const paused = async () => {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${task}`);
-			return turn?.status === "paused" && waits(turn) ? turn : null;
+			return turn?.status === "paused" && !this.#isWithdrawn(task) && waits(turn) ? turn : null;
 		};
 		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		// An interrupted turn goes first: its recovery makes this due again once it has run.
@@ -1351,7 +1919,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				} finally {
 					if (this.#turn?.id === turn.id) this.#turn = null;
 					if (this.#running === running) this.#running = null;
-					this.#carryOnSoon();
+					this.#next();
 				}
 			})(),
 		);
@@ -1384,7 +1952,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const jobs = this.#lifecycle.jobs;
 		const now = Date.now();
 		for (const job of jobs.list()) {
-			const carries = job.fn === CARRY_ON || job.fn === APPROVAL_BACK;
+			const carries = [CARRY_ON, APPROVAL_BACK, UNCERTAIN_BACK].includes(job.fn);
 			if (!carries || job.time <= now) continue;
 			this.ctx.waitUntil(
 				jobs.reschedule(job.id, now).catch((error: unknown) => {
@@ -1415,7 +1983,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const asked = resumed.siteRequests?.find((each) => each.host === request.host);
 		if (request.status === "allowed" && asked) {
 			const reopened = await this.#openPage(resumed.id, asked.url);
-			if (reopened.pause) {
+			// Cancelled meanwhile, it is ended below instead.
+			if (reopened.pause && !this.#isWithdrawn(resumed.id)) {
 				this.#takeRaised(resumed);
 				Object.assign(resumed, { status: "paused", endedAt: new Date().toISOString() });
 				await this.ctx.storage.put(`turn:${resumed.id}`, resumed);
@@ -1426,13 +1995,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			note = `${task}\n\nThe owner allowed ${allowedBy(request)}. ${reopened.text} Carry on with the task.`;
 		}
-		await this.#run(accountId, resumed, grant, signal, () => {}, note);
+		await this.#run(accountId, resumed, grant, signal, () => {}, carryingOn(resumed, note));
 	}
 
 	/** Ends `turn` as failed, with its reply so far, for every open page. */
 	async #fail(turn: Turn): Promise<Turn> {
 		const ended: Turn = { ...turn, status: "failed", endedAt: new Date().toISOString() };
-		await this.ctx.storage.put(`turn:${ended.id}`, ended);
+		await this.#ending(ended, () => this.ctx.storage.put(`turn:${ended.id}`, ended));
 		this.#broadcast({ type: "turn", turn: ended });
 		return ended;
 	}
@@ -1460,6 +2029,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			"INSERT OR IGNORE INTO ditto_live_turns (turn_id) VALUES (?)",
 			turn.id,
 		);
+		this.#movedAt = Date.now();
 		await this.ctx.storage.put({ [`turn:${turn.id}`]: turn, ...also });
 		this.#broadcast({ type: "turn", turn, key });
 	}
@@ -1478,14 +2048,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		for (const { turn_id: id } of live) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
 			if (turn?.status === "running" && turn.waitsForApproval) {
-				const paused: Turn = { ...turn, status: "paused", endedAt: new Date().toISOString() };
-				if (paused.reply.length > (paused.logged ?? 0)) {
-					this.#log.append(botReply(paused, paused.logged ?? 0));
-					paused.logged = paused.reply.length;
-				}
-				await this.ctx.storage.put(`turn:${id}`, paused);
-				if (id === unfinished) await this.ctx.storage.delete("unfinished");
-				this.#broadcast({ type: "turn", turn: paused });
+				await this.#pauseCutOff(turn, unfinished);
 			} else if (turn?.status === "running" && id === unfinished) {
 				const waiting: Turn = { ...turn, status: "interrupted" };
 				await this.ctx.storage.put(`turn:${id}`, waiting);
@@ -1502,6 +2065,40 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", id);
 		}
+	}
+
+	/** Pauses `turn`, which an eviction cut off, on the owner's answer it waits for. */
+	async #pauseCutOff(turn: Turn, unfinished: string | undefined): Promise<void> {
+		const paused: Turn = { ...turn, status: "paused", endedAt: new Date().toISOString() };
+		if (paused.reply.length > (paused.logged ?? 0)) {
+			this.#log.append(botReply(paused, paused.logged ?? 0));
+			paused.logged = paused.reply.length;
+		}
+		await this.ctx.storage.put(`turn:${turn.id}`, paused);
+		if (turn.id === unfinished) await this.ctx.storage.delete("unfinished");
+		this.#broadcast({ type: "turn", turn: paused });
+	}
+
+	/**
+	 * Pauses `turn`, cut off while it worked on a task, when a command it sent may have run: the
+	 * owner settles that before the model, which never heard, goes on. Whether it paused.
+	 */
+	async #asksAfterCutOff(turn: Turn): Promise<boolean> {
+		if (!turn.assignment) return false;
+		// Unread, the turn goes on: the Workspace still refuses to send that command again.
+		const lost = await this.#workspace()
+			.then((workspace) => workspace?.uncertainIn(this.#botId, turn.id))
+			.catch((error: unknown) => {
+				console.error("What a cut-off turn had sent wasn't read:", error);
+				return null;
+			});
+		if (!lost) return false;
+		// Pi ends what was cut off first, so the owner's answer starts a run of its own.
+		await this.#conversation.keepCutOff(turn.id, turn.reply).catch((error: unknown) => {
+			console.error("A cut-off reply wasn't kept for the model:", error);
+		});
+		await this.#pauseCutOff({ ...turn, waitsForApproval: lost.id }, turn.id);
+		return true;
 	}
 
 	/**
@@ -1530,7 +2127,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			this.ctx.storage.transactionSync(() =>
 				this.#log.append(
 					...turns.flatMap((turn) => [
-						ownerMessage(turn.id, turn.message, turn.startedAt),
+						openingMessage(turn),
 						...(final(turn) && turn.reply ? [botReply(turn)] : []),
 					]),
 					...queue.map((queued) => ownerMessage(queued.id, queued.message, queued.queuedAt)),
@@ -1582,8 +2179,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Resumes the unfinished turn on its own pair, then starts each queued message as a turn on
-	 * the pair the bot uses now, in order. Stops at the first turn its connection interrupts.
+	 * Resumes the unfinished turn on its own pair, then starts each queued message, and after them
+	 * each thing in the inbox, as a turn on the pair the bot uses now, in order. Stops at the first turn its connection interrupts.
 	 */
 	async #drain(accountId: string): Promise<void> {
 		await this.#open();
@@ -1594,11 +2191,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				? await this.ctx.storage.get<Turn>(`turn:${unfinishedId}`)
 				: undefined;
 			const next = unfinished ? undefined : (await this.ctx.storage.get<Queued[]>("queue"))?.[0];
-			if (!unfinished && !next) return;
+			const received = unfinished || next ? undefined : (await this.#inbox())[0];
+			if (!unfinished && !next && !received) return;
+			if (unfinished && this.#isWithdrawn(unfinished.id)) {
+				await this.#stopWaiting(unfinished);
+				continue;
+			}
+			if (unfinished && (await this.#asksAfterCutOff(unfinished))) continue;
 
-			// An unfinished turn keeps its pair; a queued message takes the pair the bot uses now.
+			// An unfinished turn keeps its pair; anything new takes the pair the bot uses now.
 			const pair = unfinished?.pair ?? (await this.ctx.storage.get<Pair>("override")) ?? null;
-			const grant = await this.#grant(accountId, pair, next ? this.#botId : undefined);
+			const grant = await this.#grant(accountId, pair, unfinished ? undefined : this.#botId);
 			if ("refused" in grant) {
 				// Still faulted: Credentials wakes the bot again.
 				if (grant.refused === "interrupted") {
@@ -1608,7 +2211,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				// Its connection is gone: the turn stays interrupted and no longer holds the queue, and
 				// its reply so far is all it will say.
 				if (unfinished) {
-					await this.ctx.storage.delete("unfinished");
+					await this.#ending(unfinished, () => this.ctx.storage.delete("unfinished"));
 					if (unfinished.reply.length > (unfinished.logged ?? 0)) {
 						this.#log.append(botReply(unfinished, unfinished.logged ?? 0));
 					}
@@ -1617,6 +2220,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				// Without a model, the queue waits.
 				return;
 			}
+			// The owner may have cancelled its task while the grant was out.
+			const begins = unfinished?.id ?? (received && receivedId(received));
+			if (begins && this.#isWithdrawn(begins)) continue;
 			let turn: Turn;
 			if (unfinished) {
 				turn = { ...unfinished, status: "running" };
@@ -1637,6 +2243,34 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					unfinished: turn.id,
 					queue: queue.filter((queued) => queued.id !== next.id),
 				});
+			} else if (received) {
+				// The owner wrote while the grant was out: their message goes first.
+				if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
+				const id = receivedId(received);
+				// Read again: the watchdog may have given it up while the grant was out.
+				const inbox = await this.#inbox();
+				if (!inbox.some((each) => receivedId(each) === id)) continue;
+				turn = {
+					id,
+					pair: grant.pair,
+					...openingOf(received),
+					reply: "",
+					status: "running",
+					startedAt: new Date().toISOString(),
+				};
+				if (turn.assignment || turn.result) {
+					await this.#lifecycle.jobs.push({
+						id: `${TASK_STARTED}:${id}`,
+						fn: TASK_STARTED,
+						time: Date.now(),
+						payload: {},
+					});
+				}
+				await this.#begin(turn, {
+					unfinished: id,
+					inbox: inbox.filter((each) => receivedId(each) !== id),
+				});
+				this.#log.append(openingMessage(turn));
 			} else return;
 
 			const running = { id: turn.id, controller: new AbortController() };
@@ -1739,13 +2373,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const found = seen.fault ?? faultOf(seen.answer, error);
 			return "included" in grant && found?.state === "ReconnectNeeded" ? null : found;
 		};
+		const nudged = () => signal.reason === CUT_OFF || signal.reason === GIVEN_UP;
 		this.#turn = turn;
+		this.#team = await this.#orders.team().catch((error: unknown) => {
+			console.error("The team wasn't read:", error);
+			return this.#team;
+		});
 		try {
 			const transport = this.#transport(accountId, grant, seen);
 			// Where requests go, watched for the provider's answer.
 			const observed: typeof fetch = async (input, init) => {
+				// Each request follows a tool's answer, or starts the run.
+				this.#movedAt = Date.now();
+				// The model has the owner's answer now, so a task an eviction cuts off goes on from here.
+				if (note !== undefined && turn.assignment) {
+					await this.ctx.storage.put("unfinished", turn.id);
+				}
 				try {
 					const response = await transport.fetch(input, init);
+					this.#movedAt = Date.now();
 					seen.answer = response;
 					return response;
 				} catch (error) {
@@ -1753,24 +2399,29 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					throw error;
 				}
 			};
-			const outcome = await this.#conversation.run(
-				note === undefined
-					? { id: turn.id, message: turn.message, reply: turn.reply }
-					: { id: turn.id, message: note, reply: "", operation: crypto.randomUUID() },
-				{ ...transport, fetch: observed },
-				signal,
-				(text) => {
-					const at = turn.reply.length;
-					turn.reply += text;
-					void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
-					emit({ type: "delta", text });
-					this.#broadcast({ type: "delta", turnId: turn.id, at, text });
-				},
-			);
+			// The owner may have cancelled its task while it was being carried on.
+			const outcome: Outcome = this.#isWithdrawn(turn.id)
+				? { ended: "stopped" }
+				: await this.#conversation.run(
+						note === undefined
+							? { id: turn.id, message: openingPrompt(turn), reply: turn.reply }
+							: { id: turn.id, message: note, reply: "", operation: crypto.randomUUID() },
+						{ ...transport, fetch: observed },
+						signal,
+						(text) => {
+							const at = turn.reply.length;
+							this.#movedAt = Date.now();
+							turn.reply += text;
+							void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
+							emit({ type: "delta", text });
+							this.#broadcast({ type: "delta", turnId: turn.id, at, text });
+						},
+					);
 			const failed = outcome.ended === "failed" ? outcome.error : null;
 			if (failed !== null && !signal.aborted) fault = faultFrom(failed);
 			status =
-				signal.aborted || outcome.ended === "stopped"
+				outcome.ended === "stopped" ||
+				(signal.aborted && !(nudged() && outcome.ended === "answered"))
 					? "stopped"
 					: fault
 						? "interrupted"
@@ -1783,6 +2434,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			status = signal.aborted ? "stopped" : fault ? "interrupted" : "failed";
 			if (status === "failed") console.error("A turn failed:", error);
 		}
+		// Silent too long, it carries on from here; given up, it failed. An answer that came in time counts.
+		if (status === "stopped" && signal.reason === CUT_OFF) status = "interrupted";
+		if (status === "stopped" && signal.reason === GIVEN_UP) status = "failed";
+		// However it ended, a turn whose task the owner cancelled meanwhile never carries on.
+		if (this.#isWithdrawn(turn.id)) {
+			status = "stopped";
+			fault = null;
+		}
 		if (fault) turn.interruption = fault.state;
 		// The request's card shows whatever way the run ended; only a turn that ended on it waits.
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
@@ -1793,16 +2452,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		Object.assign(turn, { status, endedAt: new Date().toISOString() });
 		if (this.#turn === turn) this.#turn = null;
 		// An interrupted turn logs nothing yet: what it says reaches the log once it ends.
-		if (!fault && turn.reply.length > from) {
+		if (status !== "interrupted" && turn.reply.length > from) {
 			this.#log.append(botReply(turn, from));
 			turn.logged = turn.reply.length;
 		}
-		await this.ctx.storage.put(`turn:${turn.id}`, turn);
+		const keep = () => this.ctx.storage.put(`turn:${turn.id}`, turn);
+		const waits = status === "interrupted" || status === "paused";
+		await (waits ? keep() : this.#ending(turn, keep));
 		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
+		if (status === "interrupted") await this.ctx.storage.put("unfinished", turn.id);
 		if (fault) {
-			await this.ctx.storage.put("unfinished", turn.id);
 			await this.#credentials(accountId).recordFault(accountId, this.#botId, turn.pair, fault);
-		} else {
+		} else if (status !== "interrupted") {
 			// Only its own mark: a turn carried on after a pause never drops another's.
 			if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
 				await this.ctx.storage.delete("unfinished");

@@ -8,14 +8,23 @@ import { promisify } from "node:util";
 import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { TaskView } from "../../src/workspace-rpc.ts";
 import {
 	COMPUTER_CHECKPOINT_SECONDS,
 	COMPUTER_IDLE_SECONDS,
 	COMPUTER_LIFETIME_SECONDS,
 } from "../auth/setup.ts";
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
-import { botPath, messages, owner as modelOwner, post, streamedReply } from "../models/owner.ts";
 import {
+	addSpecialist,
+	botPath,
+	messages,
+	owner as modelOwner,
+	post,
+	streamedReply,
+} from "../models/owner.ts";
+import {
+	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	useIncluded,
 	workersAiConversations,
@@ -703,6 +712,71 @@ describe("the shared computer", () => {
 				computer: "running",
 				policy: { hosts: [], everySite: false },
 			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
+	it("asks the owner about a task's command it was stopped on, and never runs it again by itself", async () => {
+		const { context, workspaceId, botId } = await modelOwner();
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Researcher");
+		const command = "printf 'sent\\n' >> sent.txt; sleep 50";
+		const runs = () =>
+			replyToNextTurnOf("Researcher", { calls: [{ name: "shell", arguments: { command } }] });
+		const task = async () => {
+			const response = await context.request.get(at(workspaceId, "/tasks"));
+			return ((await response.json()) as { tasks: TaskView[] }).tasks[0];
+		};
+		const dispatches = async () => {
+			const response = await context.request.get(
+				at(workspaceId, "/__test/computer/stored?prefix=dispatch:"),
+			);
+			return Object.values((await response.json()) as Record<string, { job?: string }>);
+		};
+		const order = { bot: "Researcher", title: "Send the form", brief: "Send it once." };
+		try {
+			await start(context, workspaceId);
+			await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: order }] });
+			await replyToNextTurnOf("Ditto", { deltas: ["Researcher is on it."] });
+			await runs();
+			await replyToNextWorkersAiTurn({
+				deltas: ['{"verdict": "allow", "reason": "It sends one form."}'],
+				match: "You review one action",
+			});
+			await post(context, workspaceId, botId, "Send the form");
+			await expect
+				.poll(async () => (await dispatches()).filter(({ job }) => job).length, { timeout: 30_000 })
+				.toBe(1);
+			await sleep(1_000);
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
+
+			await expect
+				.poll(async () => (await task())?.waitsFor?.kind, { timeout: 45_000 })
+				.toBe("uncertain");
+			const [action] = (await task())?.actions ?? [];
+			expect(action).toMatchObject({ command, outcome: "unknown" });
+
+			// Told no, the model tries all the same, then publishes what the first run left behind.
+			await runs();
+			await replyToNextTurnOf("Researcher", {
+				calls: [{ name: "publish_file", arguments: { path: "sent.txt" } }],
+			});
+			await replyToNextTurnOf("Researcher", { deltas: ["I left it at that."] });
+			await replyToNextTurnOf("Ditto", { deltas: ["It may have been sent."] });
+			const answered = await context.request.post(
+				at(workspaceId, `/tasks/${action?.task}/actions/${action?.id}`),
+				{ data: { answer: "declined" } },
+			);
+			expect(answered.status(), await answered.text()).toBe(200);
+			await expect
+				.poll(async () => (await task())?.waitsFor?.kind, { timeout: 90_000 })
+				.toBe("check");
+			expect(await dispatches()).toHaveLength(1);
+			const done = await task();
+			expect(done?.actions).toMatchObject([{ outcome: "unknown", answer: "declined" }]);
+			const opened = await context.request.get(done?.files[0]?.link ?? "");
+			expect(await opened.text()).toBe("sent\n");
 		} finally {
 			await stop(context, workspaceId);
 		}

@@ -1,9 +1,11 @@
 import type { BrowserContext } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { History, Pending, Turn } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
+import type { TaskView } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
+import { at as workspaceAt, computer, stop } from "./computer.ts";
 import {
 	clearOpenCodeFault,
 	openCodeAsked,
@@ -24,6 +26,14 @@ import {
 	streamedReply,
 	writeBotStored as writeStored,
 } from "./owner.ts";
+import {
+	forgetModelWork,
+	releaseWorkersAiTurn,
+	replyToNextTurnOf,
+	replyToNextWorkersAiTurn,
+	useIncluded,
+	whenWorkersAiHolds,
+} from "./workers-ai.ts";
 
 const OPENCODE: Pair = { connectionId: "opencode", model: "deepseek-v4.1-flash" };
 
@@ -372,5 +382,268 @@ describe("a conversation stored before the bot kept one", () => {
 			{ role: "user", text: "And the timeline." },
 			{ role: "assistant", text: "Half done." },
 		]);
+	}, 60_000);
+});
+
+describe("a delegated task in the conversation (#99)", () => {
+	// A failure leaves scripted and held replies, which the next test's bots would take: the fake
+	// matches a script by its bot, not by the account.
+	afterEach(forgetModelWork);
+
+	it("shows who took it while the owner keeps talking, and what they were asked", async () => {
+		const { page, context, accountId } = await owner();
+		await useIncluded(context);
+		const assignment = { bot: "Bubble", title: "Compare vendors", brief: "List three vendors." };
+		await replyToNextTurnOf("Ditto", {
+			calls: [{ name: "create_bot", arguments: { name: "Bubble" } }],
+		});
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: assignment }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Bubble has it."] });
+		await replyToNextTurnOf("Bubble", { deltas: ["Looking at vendors."], hold: true });
+		await open(page, "/");
+
+		await send(page, "Create a bot named Bubble and have it compare vendors");
+		await messages(page).getByText("Bubble has it.").waitFor();
+		const notice = messages(page).getByRole("article", { name: "Update from Bubble" });
+		await expect.poll(() => notice.textContent()).toContain("Took on Compare vendors.");
+		const pill = page.getByRole("button", { name: "Bubble is working" });
+		await pill.waitFor();
+
+		// The specialist works on; Ditto answers meanwhile, and the notice keeps its place.
+		await replyToNextTurnOf("Ditto", { deltas: ["Yes, go ahead."] });
+		await send(page, "Can I ask something else?");
+		await messages(page).getByText("Yes, go ahead.").waitFor();
+		await expect(notice.count()).resolves.toBe(1);
+		const order = (await messages(page).textContent()) ?? "";
+		expect(order.indexOf("Took on")).toBeLessThan(order.indexOf("Can I ask something else?"));
+
+		// Cancelling asks first, and Keep going leaves the task as it was.
+		await pill.click();
+		await page.getByRole("button", { name: "Cancel task" }).click();
+		await page.getByRole("button", { name: "Keep going" }).click();
+		await page.getByRole("region", { name: "Task: Compare vendors" }).waitFor();
+		await expect(pill.count()).resolves.toBe(1);
+		await page.keyboard.press("Escape");
+
+		// All of it is kept, and the new bot's own conversation opens on Ditto's brief.
+		await page.reload();
+		await notice.waitFor();
+		await pill.waitFor();
+		await page.getByRole("button", { name: "Bubble Specialist" }).click();
+		await messages(page).getByText("Task from Ditto").waitFor();
+		await messages(page).getByText("List three vendors.").waitFor();
+		await messages(page).getByText("Looking at vendors.").waitFor();
+
+		// What it found wakes Ditto: one notice that says nobody checked it, then Ditto's reply, with
+		// the specialist's words left to its own conversation.
+		await replyToNextTurnOf("Ditto", { deltas: ["Bubble sent a list. I haven't checked it."] });
+		await releaseWorkersAiTurn(accountId);
+		await page.getByRole("link", { name: "Ditto Chief of Staff" }).click();
+		await messages(page).getByText("Bubble sent a list.").waitFor();
+		await expect(notice.count()).resolves.toBe(2);
+		await expect
+			.poll(() => notice.last().textContent())
+			.toContain("Sent Ditto a result for Compare vendors. Not checked yet.");
+		await page.getByRole("button", { name: "Bubble sent a result, not checked yet" }).waitFor();
+		const thread = (await messages(page).textContent()) ?? "";
+		expect(thread.indexOf("Not checked yet.")).toBeLessThan(thread.indexOf("Bubble sent a list."));
+		expect(thread).not.toContain("Looking at vendors.");
+	}, 60_000);
+
+	it("lets the owner answer a specialist's request from Ditto's conversation", async () => {
+		const { page, context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Writer");
+		const assignment = { bot: "Writer", title: "Tidy the notes", brief: "Remove the old build." };
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: assignment }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Writer has it."] });
+		await replyToNextTurnOf("Writer", {
+			calls: [{ name: "shell", arguments: { command: "rm -rf build" } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Not sure."], match: "You review one action" });
+		await replyToNextTurnOf("Writer", { deltas: ["I left it alone."], hold: true });
+		await open(page, "/");
+		await post(context, workspaceId, botId, "Tidy up");
+
+		const card = page.getByRole("region", { name: "Approval request" });
+		await card.getByText("rm -rf build").waitFor();
+		await page.getByRole("button", { name: "Writer needs your OK" }).waitFor();
+		await card.getByRole("button", { name: "Deny" }).click();
+		await expect.poll(() => card.textContent()).toContain("Denied");
+		await page.getByRole("button", { name: "Writer is working" }).waitFor();
+
+		// The same decision stands in Writer's own conversation, which carried on.
+		await page.getByRole("button", { name: "Writer Specialist" }).click();
+		await messages(page).getByText("I left it alone.").waitFor();
+		await expect.poll(() => card.textContent()).toContain("Denied");
+
+		await replyToNextTurnOf("Ditto", { deltas: ["The build is still there."] });
+		await releaseWorkersAiTurn(accountId);
+		await page.getByRole("link", { name: "Ditto Chief of Staff" }).click();
+		await messages(page).getByText("The build is still there.").waitFor();
+	}, 60_000);
+
+	it("asks about an action nobody could confirm, and tries once more when told to", async () => {
+		const { page, context, workspaceId, botId } = await owner();
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], undefined, "unrecorded");
+		const command = "curl -X POST https://forms.example/quote";
+		const runs = () =>
+			replyToNextTurnOf("Writer", { calls: [{ name: "shell", arguments: { command } }] });
+		const assignment = { bot: "Writer", title: "Request a quote", brief: "Ask Acme." };
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: assignment }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Writer has it."] });
+		await runs();
+		await replyToNextWorkersAiTurn({
+			deltas: ['{"verdict": "allow"}'],
+			match: "You review one action",
+		});
+		await open(page, "/");
+		await post(context, workspaceId, botId, "Get a quote");
+
+		await page.getByRole("button", { name: "Writer needs your answer" }).waitFor();
+		const notice = messages(page)
+			.getByRole("article", { name: "Update from Writer" })
+			.filter({ hasText: "Needs your answer on Request a quote." });
+		// It survives a reload, and the notice opens the question.
+		await page.reload();
+		await notice.getByRole("button", { name: "Answer" }).click();
+		const asked = page.getByRole("group", { name: "Uncertain action" });
+		await asked.getByText(command, { exact: true }).waitFor();
+		await runs();
+		await replyToNextTurnOf("Writer", { deltas: ["Asked again."], hold: true });
+		await asked.getByRole("button", { name: "Try once more" }).click();
+		await asked.getByText("You allowed one more try.").waitFor();
+		// The answer is kept before Writer hears it: the runner gets the command a second time.
+		const shells = async () => {
+			const sent = await context.request.get(
+				workspaceAt(workspaceId, "/__test/computer/control/shells"),
+			);
+			return ((await sent.json()) as string[]).filter((each) => each === command).length;
+		};
+		await expect.poll(shells, { timeout: 15_000 }).toBe(2);
+		await messages(page).getByText("Is trying once more on").waitFor();
+		await expect.poll(() => notice.getByRole("button", { name: "Answer" }).count()).toBe(0);
+		await stop(context, workspaceId);
+	}, 60_000);
+
+	it("cancels a task from its pill, and says what happened and what couldn't be confirmed", async () => {
+		const { page, context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, []);
+		for (const pattern of ["git push*", "curl*"]) {
+			const added = await context.request.post(`/api/workspaces/${workspaceId}/rules`, {
+				data: { effect: "allow", kind: "shell", pattern },
+			});
+			expect(added.status()).toBe(201);
+		}
+		const runs = (command: string) => ({ name: "shell", arguments: { command } });
+		const assignment = { bot: "Writer", title: "Publish the site", brief: "Push it." };
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: assignment }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Writer has it."] });
+		await replyToNextTurnOf("Writer", { calls: [runs("git push origin main")] });
+		await replyToNextTurnOf("Writer", {
+			deltas: ["Pushed."],
+			hold: true,
+			calls: [runs("curl -X POST https://forms.example/publish")],
+		});
+		await open(page, "/");
+		await post(context, workspaceId, botId, "Publish the site");
+		const pushed = async () => {
+			const response = await context.request.get(`/api/workspaces/${workspaceId}/tasks`);
+			const { tasks } = (await response.json()) as { tasks: TaskView[] };
+			return tasks[0]?.actions.map(({ exit }) => exit);
+		};
+		await expect.poll(pushed, { timeout: 15_000 }).toEqual([0]);
+		// The next one runs until it is stopped.
+		await computer(context, workspaceId, [], undefined, undefined, true);
+		await replyToNextTurnOf("Writer", { deltas: [" Still going."], hold: true });
+		await releaseWorkersAiTurn(accountId);
+		try {
+			const replied = async () => (await history(context, workspaceId, writer)).turns[0]?.reply;
+			await expect.poll(replied, { timeout: 15_000 }).toBe("Pushed. Still going.");
+
+			await page.getByRole("button", { name: "Writer is working" }).click();
+			await page.getByRole("button", { name: "Cancel task" }).click();
+			const asked = page.getByRole("region", { name: "Cancel Publish the site" });
+			await asked.getByText("Anything already sent isn’t undone.").waitFor();
+			await asked.getByRole("button", { name: "Cancel task" }).click();
+
+			const happened =
+				/Already happened.*git push origin main.*Couldn’t confirm.*curl -X POST.*stopped before it finished/;
+			const details = page.getByRole("region", { name: "Task: Publish the site" });
+			await details.getByText("Cancelled").waitFor();
+			await expect.poll(() => details.textContent()).toMatch(happened);
+			await expect(details.getByRole("button", { name: "Cancel task" }).count()).resolves.toBe(0);
+			await page.keyboard.press("Escape");
+			const notice = messages(page)
+				.getByRole("article", { name: "Update from Writer" })
+				.filter({ hasText: "Stopped, because you cancelled Publish the site." });
+			await expect.poll(() => notice.textContent()).toMatch(happened);
+			// Nothing is open any more, and the thread keeps what happened.
+			await page.reload();
+			await notice.waitFor();
+			await expect.poll(() => notice.textContent()).toMatch(happened);
+			await expect(page.getByRole("button", { name: /^Writer (is|needs)/ }).count()).resolves.toBe(
+				0,
+			);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
+
+	it("shows a result being checked, returned for what it lacks, and verified with its file", async () => {
+		const { page, context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], { "vendors.csv": "vendor\nAcme" });
+		const files = [{ name: "vendors.csv", columns: ["vendor", "price"], rows: 1 }];
+		const assignment = { bot: "Writer", title: "Compare vendors", brief: "Compare them.", files };
+		const publish = { name: "publish_file", arguments: { path: "vendors.csv" } };
+		await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: assignment }] });
+		await replyToNextTurnOf("Ditto", { deltas: ["Writer has it."] });
+		await replyToNextTurnOf("Writer", { calls: [publish] });
+		await replyToNextTurnOf("Writer", { deltas: ["It's in the file."] });
+		await replyToNextTurnOf("Writer", { deltas: ["Adding it."], hold: true, calls: [publish] });
+		await open(page, "/");
+		await post(context, workspaceId, botId, "Compare vendors");
+
+		const notice = messages(page).getByRole("article", { name: "Update from Writer" });
+		const last = () => notice.last().textContent();
+		await expect
+			.poll(last, { timeout: 15_000 })
+			.toContain("Got more to do on Compare vendors.vendors.csv has no “price” column.");
+		await page.getByRole("button", { name: "Writer is working" }).click();
+		const details = page.getByRole("region", { name: "Task: Compare vendors" });
+		await details.getByText("vendors.csv has no “price” column.").waitFor();
+		await page.keyboard.press("Escape");
+
+		await computer(context, workspaceId, [], { "vendors.csv": "vendor,price\nAcme,40 USD" });
+		await replyToNextTurnOf("Writer", { deltas: [" Now with prices."] });
+		// The pill shows the task started before the model has Writer's request.
+		await whenWorkersAiHolds(accountId);
+		await replyToNextTurnOf("Ditto", {
+			deltas: ["Checking."],
+			hold: true,
+			calls: [{ name: "check_result", arguments: { accept: true } }],
+		});
+		await releaseWorkersAiTurn(accountId);
+		await page.getByRole("button", { name: "Ditto is checking the result" }).waitFor();
+		await expect.poll(last).toContain("Ditto is checking it.");
+
+		await replyToNextTurnOf("Ditto", { deltas: [" Your list is ready."] });
+		await whenWorkersAiHolds(accountId);
+		await releaseWorkersAiTurn(accountId);
+		await expect.poll(last).toContain("Finished Compare vendors. Checked by Ditto.");
+		await notice
+			.last()
+			.getByRole("link", { name: /^vendors\.csv/ })
+			.waitFor();
+		await expect(page.getByRole("button", { name: /result|working/ }).count()).resolves.toBe(0);
+		await page.reload();
+		await notice.last().waitFor();
+		await expect.poll(last).toContain("Finished Compare vendors. Checked by Ditto.");
 	}, 60_000);
 });

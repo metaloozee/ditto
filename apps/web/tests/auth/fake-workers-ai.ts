@@ -21,8 +21,11 @@ export type WorkersAiRequest = {
 	said: Said[];
 };
 
-/** What Workers AI answers the next request naming `model` (or any model) with. */
-export type WorkersAiFault = { model?: string; status: number; body?: unknown };
+/**
+ * What Workers AI answers the next request naming `model` (or any model) with, billed to
+ * `account` when it names one.
+ */
+export type WorkersAiFault = { model?: string; account?: string; status: number; body?: unknown };
 
 type ChatMessage = { role: string; content?: unknown };
 
@@ -34,6 +37,13 @@ async function text(req: IncomingMessage) {
 	return Buffer.concat(parts).toString();
 }
 
+/** Whether `said` is a request of the bot named `bot`: its instructions, not its conversation. */
+const isBot = (said: Said[], bot: string) =>
+	said.some(
+		({ role, text }) =>
+			(role === "system" || role === "developer") && text.startsWith(`You are ${bot},`),
+	);
+
 /** Unscripted, a model offered a tool calls the first one, then answers with what it returned. */
 function unscripted(messages: ChatMessage[], tools: string[]): ModelReply {
 	const toolResult = messages.find((message) => message.role === "tool");
@@ -44,7 +54,7 @@ function unscripted(messages: ChatMessage[], tools: string[]): ModelReply {
 
 /**
  * Serves Workers AI and its controls (`/__workers-ai/`): each request gets the next scripted
- * reply, or the unscripted one.
+ * reply that matches it, or the unscripted one.
  */
 export function fakeWorkersAi() {
 	const requests: WorkersAiRequest[] = [];
@@ -72,9 +82,25 @@ export function fakeWorkersAi() {
 			replies.push(JSON.parse(await text(req)) as ModelReply);
 			return json(204, null);
 		}
+		// Faults are scripted answers too: one a test never used would answer the next.
+		if (req.method === "DELETE" && url.pathname === "/__workers-ai/replies") {
+			faults.splice(0);
+			return json(200, { left: replies.splice(0).length });
+		}
 		if (req.method === "POST" && url.pathname === "/__workers-ai/release") {
 			const { account } = JSON.parse(await text(req)) as { account: string };
 			return json(held.release(account) ? 204 : 404, null);
+		}
+		if (req.method === "GET" && url.pathname === "/__workers-ai/held") {
+			return json(200, { held: held.count(url.searchParams.get("account") ?? "") });
+		}
+		// How busy the model is, cheaply: a test waits for it to stop being asked.
+		if (req.method === "GET" && url.pathname === "/__workers-ai/activity") {
+			return json(200, { requests: requests.length, held: held.total() });
+		}
+		// Between tests: nothing one left held waits into the next.
+		if (req.method === "POST" && url.pathname === "/__workers-ai/release-all") {
+			return json(200, { released: held.releaseAll() });
 		}
 		if (url.pathname === "/__workers-ai/requests") return json(200, requests);
 		if (url.pathname.startsWith("/workers-binding.ai/")) {
@@ -99,16 +125,25 @@ export function fakeWorkersAi() {
 				tools,
 				said: saidIn(body.messages),
 			});
+			const account = (metadata as { dittoAccount?: unknown } | null)?.dittoAccount;
 			const fault = faults.findIndex(
-				(each) => each.model === undefined || each.model === body.model,
+				(each) =>
+					(each.model === undefined || each.model === body.model) &&
+					(each.account === undefined || each.account === account),
 			);
 			if (fault >= 0) {
 				const [{ status, body: answer }] = faults.splice(fault, 1) as [WorkersAiFault];
 				return json(status, answer ?? { errors: [{ message: "Simulated" }] });
 			}
-			const reply = replies.shift() ?? unscripted(body.messages, tools);
+			const said = saidIn(body.messages);
+			const next = replies.findIndex(
+				({ match, bot, account: billed }) =>
+					(match === undefined || said.some(({ text }) => text.includes(match))) &&
+					(bot === undefined || isBot(said, bot)) &&
+					(billed === undefined || billed === account),
+			);
+			const reply = replies.splice(next, next < 0 ? 0 : 1)[0] ?? unscripted(body.messages, tools);
 			const finish = stream(res, chatEvents(body.model, reply, USAGE));
-			const account = (metadata as { dittoAccount?: unknown } | null)?.dittoAccount;
 			if (reply.hold && typeof account === "string") held.add(account, finish);
 			else finish();
 			return true;
