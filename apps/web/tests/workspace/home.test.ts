@@ -433,7 +433,7 @@ describe.each([
 		return signedIn;
 	}
 
-	/** The element with the keyboard's focus. */
+	/** Polls whether `locator` has the keyboard's focus. */
 	const focused = (locator: Locator) =>
 		expect.poll(() => locator.evaluate((element) => element === document.activeElement));
 
