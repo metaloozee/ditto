@@ -1456,8 +1456,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const now = this.#tasks.watched().find(({ task }) => task === watched.task);
 		if (now?.turn !== turn || now?.since !== watched.since) return;
 		if (typeof standing === "object") return this.#tasks.looked(watched, standing.movedAt, false);
-		if (standing === "paused" && turn && (await this.#waitsForOwner(watched.task, bot, turn)))
-			return;
+		if (standing === "paused" && (await this.#waitsForOwner(watched))) return;
 		if (giveUp) return this.#tasks.giveUp(watched);
 		// Over with no word on the result: it is read once more. The end of work tells itself again.
 		if (standing === "over" && checks) this.#tasks.checkAgain(watched);
@@ -1465,10 +1464,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/**
-	 * Whether `bot`'s paused turn `turn` on task `task` waits for an answer the owner hasn't given,
-	 * which the task then waits for too. Otherwise the bot is told the answers once more.
+	 * Whether the paused turn waits for the owner. A checker can pause while the proposed result
+	 * still waits for its ruling. Otherwise the bot is told the answers once more.
 	 */
-	async #waitsForOwner(task: string, bot: string, turn: string): Promise<boolean> {
+	async #waitsForOwner(watched: Watched): Promise<boolean> {
+		const { task, bot, turn } = watched;
+		if (!turn) return false;
 		const approvals = this.#approvals().filter((each) => each.bot === bot && each.turn === turn);
 		const sites = (await this.siteRequests(bot)).filter((each) => each.task === turn);
 		const approval = approvals.find(({ status }) => status === "pending");
@@ -1477,16 +1478,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			.of(task)
 			.filter((each) => each.bot === bot && each.turn === turn && each.status === "unknown");
 		const uncertain = lost.find(({ answer }) => !answer);
-		if (uncertain) {
-			this.#tasks.move(task, "waiting", { waitsFor: { kind: "uncertain", id: uncertain.id } });
-			return true;
-		}
-		if (approval) {
-			this.#tasks.move(task, "waiting", { waitsFor: { kind: "approval", id: approval.id } });
-			return true;
-		}
-		if (site) {
-			this.#tasks.move(task, "waiting", { waitsFor: { kind: "site", host: site.host } });
+		let waitsFor: DelegatedTask["waitsFor"];
+		if (uncertain) waitsFor = { kind: "uncertain", id: uncertain.id };
+		else if (approval) waitsFor = { kind: "approval", id: approval.id };
+		else if (site) waitsFor = { kind: "site", host: site.host };
+		if (waitsFor) {
+			if (watched.checks) this.#tasks.looked(watched, Date.now(), false);
+			else this.#tasks.move(task, "waiting", { waitsFor });
 			return true;
 		}
 		for (const answered of approvals) await this.#toldApproval(answered);

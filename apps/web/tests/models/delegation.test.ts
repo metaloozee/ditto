@@ -1321,6 +1321,24 @@ describe("checking a result (#101)", () => {
 	});
 });
 
+async function pausedCheck() {
+	const signedIn = await setUp();
+	const { context, workspaceId, botId } = signedIn;
+	await addSpecialist(context, workspaceId, "Writer");
+	await says("Writer", "Acme is the cheapest.");
+	await replyToNextTurnOf("Ditto", {
+		calls: [{ name: "shell", arguments: { command: "cat prices.csv" } }],
+	});
+	await replyToNextWorkersAiTurn({ deltas: ["Not sure."], match: "You review one action" });
+	const { assigned } = await order(signedIn, botId, "Writer");
+	const approval = async () => {
+		const response = await context.request.get(at(workspaceId, "/approvals"));
+		return ((await response.json()) as { approvals: ActionApproval[] }).approvals[0];
+	};
+	await poll(approval).toMatchObject({ bot: botId, status: "pending" });
+	return { signedIn, asked: await approval(), id: assigned?.id ?? "" };
+}
+
 describe("cancelling a task tree (#104)", () => {
 	const COMMAND = "curl -X POST https://forms.example/quote";
 	const cancel = ({ context, workspaceId }: Owner, task: string) =>
@@ -1864,6 +1882,26 @@ describe("looking after quiet work (#102)", () => {
 			reply: "I checked the note myself.",
 		});
 		await poll(() => read(signedIn, botId)).toEqual([["completed", "Not checked yet."]]);
+	}, 60_000);
+
+	it("keeps a result open for checking while Ditto waits for the owner's approval", async () => {
+		const { signedIn, asked } = await pausedCheck();
+		const { context, workspaceId } = signedIn;
+		expect(await task(signedIn)).toMatchObject(unchecked);
+		await watchEvery(context, workspaceId, 1_000);
+		await looks();
+		expect(await task(signedIn)).toMatchObject(unchecked);
+
+		const findings = [{ criterion: 1, met: true, quote: "Acme is the cheapest." }];
+		await replyToNextTurnOf("Ditto", {
+			calls: [{ name: "check_result", arguments: { accept: true, findings } }],
+		});
+		await says("Ditto", "It's Acme.");
+		const declined = await context.request.post(at(workspaceId, `/approvals/${asked?.id}`), {
+			data: { decision: "decline", digest: asked?.digest },
+		});
+		expect(declined.status()).toBe(200);
+		await poll(async () => (await task(signedIn))?.state).toBe("completed");
 	}, 60_000);
 
 	it("asks Ditto for a check that never happened twice more, then tells the owner once", async () => {
