@@ -49,7 +49,7 @@ While working on one change, run `pnpm exec vp run check`. It runs `vp check` (O
 
 Use `vp fmt` to format, `vp run lint` for lint and type diagnostics without the format check, and `vp run preview` to serve the built app. The pre-commit hook runs `vp staged` on staged JavaScript and TypeScript files.
 
-The full suite takes about 10 minutes. While working on one change, run only the tests it touches, for example `pnpm exec vp test run --project workspace apps/web/tests/workspace/open.test.ts`. The projects are `web`, `checks`, `auth`, `workspace`, `models` and `feasibility`; `AGENTS.md` says when each one is needed. CI runs `web` and `checks`; the others need Docker and a browser, so they stay local.
+The full suite takes several minutes, almost all of it the browser-stage projects. While working on one change, run only the tests it touches, for example `pnpm exec vp test run --project workspace apps/web/tests/workspace/open.test.ts`. The projects are `web`, `checks`, `auth`, `workspace`, `models` and `feasibility`; `AGENTS.md` says when each one is needed. CI runs `web` and `checks`; the others need Docker and a browser, so they stay local.
 
 ## Cloudflare infrastructure
 

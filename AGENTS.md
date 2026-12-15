@@ -6,7 +6,7 @@ Before any UI change in `apps/web` (a component, route, style, token, or copy), 
 
 ## Verification
 
-The full suite (`vp test run`) takes about 10 minutes, most of it the `auth` browser tests. Scope each run to the change:
+The full suite (`vp test run`) takes several minutes, almost all of it the browser-stage projects (`auth`, `workspace`, `models`). Scope each run to the change:
 
 - **A ticket**: `pnpm exec vp run check`, plus the test files it adds or changes: `pnpm exec vp test run --project <project> <file>`. The projects are in `vite.config.ts`.
 - **A whole project**, when the change reaches code its tests share: `auth` for sign-in, sessions, account linking and the Better Auth configuration; `workspace` for the workspace gateway and its Durable Objects; `models` for model access, the Credentials and Bot objects and turns; `feasibility` for `feasibility/`; `checks` for the lint rules in `scripts/ditto-lint.mjs`. A change to `apps/web/tests/auth/setup.ts` runs `auth`, `workspace` and `models`, which share its test stage.
