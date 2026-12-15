@@ -649,6 +649,13 @@ export class Tasks {
 		});
 	}
 
+	/** An undelivered assignment stops being due when its attempt stalls or is replaced. */
+	assignment(id: string, task: string): Assignment | undefined {
+		const kept = this.#kept(task);
+		if (!kept || kept.turn !== id || !isWorkedOn(kept)) return undefined;
+		return assignmentOf(id, kept);
+	}
+
 	/** Result delivery `id` of task `task` as its requester receives it, while it still matters. */
 	returned(id: string, task: string): ReturnedResult | undefined {
 		const kept = this.#kept(task);
@@ -788,10 +795,7 @@ const briefOf = (task: DelegatedTask): string => {
 };
 
 /** Task `task` as its bot receives it, under delivery `id`. */
-export const assignmentOf = (
-	id: string,
-	task: DelegatedTask & Pick<Kept, "retries">,
-): Assignment => ({
+const assignmentOf = (id: string, task: DelegatedTask & Pick<Kept, "retries">): Assignment => ({
 	id,
 	task: task.id,
 	title: task.title,

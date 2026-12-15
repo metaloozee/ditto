@@ -12,7 +12,7 @@ import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { fileKey, requestedFileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, unmet, unproven } from "./task-check.ts";
-import { assignmentOf, type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
+import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
 import {
 	type ActedOnScreen,
 	BOT_NAME_LENGTH,
@@ -1548,7 +1548,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#acknowledge("result");
 			return;
 		}
-		await this.env.BOT.getByName(task.bot.id).assigned(owner, assignmentOf(id, task));
+		const assignment = this.#tasks.assignment(id, taskId);
+		if (!assignment) return;
+		await this.env.BOT.getByName(task.bot.id).assigned(owner, assignment);
 		this.#acknowledge("assignment");
 		this.#tasks.move(task.id, "assigned");
 	}

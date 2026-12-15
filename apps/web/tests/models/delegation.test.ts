@@ -1774,6 +1774,25 @@ describe("looking after quiet work (#102)", () => {
 		expect(await workersAiRequests(accountId)).toHaveLength(asked);
 	}, 60_000);
 
+	it("keeps an undelivered task stalled when the specialist becomes reachable", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await says("Ditto", "I'll leave that for now.");
+		const failures = at(workspaceId, "/__test/tell-fails");
+		await context.request.put(failures, { data: { count: 100 } });
+		try {
+			await order(signedIn, botId, "Writer");
+			await watchEvery(context, workspaceId, 1_000);
+			await slow(async () => (await task(signedIn))?.state).toBe("stalled");
+		} finally {
+			await context.request.put(failures, { data: { count: 0 } });
+		}
+		await settled(signedIn);
+		expect(await turns(signedIn, writer)).toEqual([]);
+		expect(await read(signedIn, botId)).toEqual([["completed", "I'll leave that for now."]]);
+	}, 60_000);
+
 	it("lets Ditto give a stalled task back twice, then fails it, telling each once", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;
