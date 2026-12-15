@@ -967,7 +967,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.#open();
 		for (const id of turns) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
-			if (turn && !turn.assignment) continue;
+			if (turn && !turn.assignment && !turn.result) continue;
 			this.ctx.storage.kv.put(`withdrawn:${id}`, true);
 			if (this.#running?.id === id) this.#running.controller.abort();
 			if (turn?.status === "paused" || turn?.status === "interrupted") {

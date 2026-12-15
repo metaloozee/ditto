@@ -125,6 +125,10 @@ const whole = (task: Kept): Kept => ({
 	returns: task.returns ?? 0,
 });
 
+// A subtask's result is read on the parent task. Only root checks have their own action keys.
+const requesterTurns = (task: Kept) =>
+	task.parent ? [] : [task.result?.delivery, task.alert].filter((turn) => turn !== undefined);
+
 export class Tasks {
 	readonly #storage: DurableObjectStorage;
 
@@ -387,9 +391,19 @@ export class Tasks {
 		return open.map((task) => task.id);
 	}
 
-	/** Whether the owner cancelled the task `bot` works on in turn `turn`. */
+	/** Whether the owner cancelled the task `bot` works on or checks in turn `turn`. */
 	isCancelled(bot: string, turn: string): boolean {
-		return this.#ofTurn(bot, turn)?.state === "cancelled";
+		const task = this.#ofTurn(bot, turn);
+		if (task) return task.state === "cancelled";
+		const id = this.#storage.kv.get<string>(`taskWoke:${turn}`);
+		const woke = id && this.#kept(id);
+		return !!woke && woke.requester.id === bot && woke.state === "cancelled";
+	}
+
+	/** Keys under which the specialist and its requester recorded approvals and commands. */
+	actionKeys(id: string): string[] {
+		const task = this.#kept(id);
+		return task ? [id, ...requesterTurns(task)] : [id];
 	}
 
 	/** The turns given out for task `id`, by the bot that has each. */
@@ -399,13 +413,9 @@ export class Tasks {
 		const turns = [...this.#storage.kv.list<string>({ prefix: "taskTurn:" })]
 			.filter(([, of]) => of === id)
 			.map(([key]) => key.slice("taskTurn:".length));
-		// Word of a subtask is read in a turn on the task above, which is among that task's own.
-		const reads = task.parent
-			? []
-			: [task.result?.delivery, task.alert].filter((turn) => turn !== undefined);
 		return new Map([
 			[task.bot.id, turns],
-			[task.requester.id, reads],
+			[task.requester.id, requesterTurns(task)],
 		]);
 	}
 

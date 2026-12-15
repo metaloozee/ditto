@@ -1558,7 +1558,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		for (const [bot, turns] of this.#tasks.turnsOf(id)) {
 			if (turns.length) await this.env.BOT.getByName(bot).withdraw(turns);
 		}
-		for (const sent of this.#dispatches.of(id)) {
+		const commands = this.#tasks.actionKeys(id).flatMap((key) => this.#dispatches.of(key));
+		for (const sent of commands) {
 			if (sent.status === "refused" || sent.exit !== undefined) continue;
 			// Its job isn't known until the computer answers; `gated` has this tried again then.
 			if (sent.status === "sent") throw new Error("A cancelled command is still being sent");
@@ -2329,7 +2330,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const { kv } = this.ctx.storage;
 		const withdrawn = this.ctx.storage.transactionSync(() => {
-			const cancelled = this.#tasks.cancel(id);
+			const cancelled = this.#tasks.cancel(id).flatMap((task) => this.#tasks.actionKeys(task));
 			return this.#approvals()
 				.filter(
 					(each) => cancelled.includes(each.task) && ["pending", "approved"].includes(each.status),

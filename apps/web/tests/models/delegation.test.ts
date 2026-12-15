@@ -1442,6 +1442,19 @@ describe("cancelling a task tree (#104)", () => {
 		expect((await tasks(signedIn)).map(({ state }) => state)).toEqual(["waiting", "cancelled"]);
 	});
 
+	it("stops Ditto while it is checking the cancelled task's result", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		await addSpecialist(context, workspaceId, "Writer");
+		await says("Writer", "Acme is the cheapest.");
+		await says("Ditto", "Reading it.", true);
+		const { assigned } = await order(signedIn, botId, "Writer");
+		await poll(() => statuses(signedIn, botId)).toEqual(["running"]);
+
+		expect((await cancel(signedIn, assigned?.id ?? "")).status()).toBe(200);
+		await poll(() => statuses(signedIn, botId)).toEqual(["stopped"]);
+	});
+
 	it("wakes nobody about a task that stalled before it was cancelled", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId, accountId } = signedIn;
@@ -1531,6 +1544,14 @@ describe("cancelling a task tree (#104)", () => {
 		await poll(async () => (await tasks(done))[0]?.state).toBe("completed");
 		expect((await cancel(done, finished)).status()).toBe(409);
 		expect((await tasks(done))[0]?.state).toBe("completed");
+	});
+
+	it("withdraws the approval that paused Ditto's check when the owner cancels", async () => {
+		const { signedIn, asked, id } = await pausedCheck();
+		await poll(() => statuses(signedIn, signedIn.botId)).toEqual(["paused"]);
+		expect((await cancel(signedIn, id)).status()).toBe(200);
+		expect((await decide(signedIn, asked)).status()).toBe(409);
+		await poll(() => statuses(signedIn, signedIn.botId)).toEqual(["stopped"]);
 	});
 
 	it("withdraws an approval nobody answered, which can't be answered any more", async () => {
