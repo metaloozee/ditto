@@ -15,7 +15,6 @@ import {
 	messages,
 	owner as botOwner,
 	post,
-	send,
 } from "../models/owner.ts";
 import {
 	releaseWorkersAiTurn,
@@ -382,7 +381,7 @@ describe("a workspace's private files", () => {
 			await replyToNextTurnOf("Ditto", { calls: [{ name: "assign_task", arguments: order }] });
 			await replyToNextTurnOf("Ditto", { deltas: ["Researcher is on it."] });
 			await page.reload();
-			await send(page, `List the title of ${host} in a CSV file`);
+			await post(context, workspaceId, botId, `List the title of ${host} in a CSV file`);
 			await messages(page).getByText("Researcher is on it.").waitFor();
 			expect((await tasks()).map(({ state }) => state)).toEqual(["pending"]);
 			expect(await turns(researcher)).toEqual([]);
