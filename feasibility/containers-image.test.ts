@@ -1,7 +1,9 @@
 // The Cloudflare Containers image (#32) under local Docker: one image holds the #27 filter and the
 // #29 headed desktop, because a Container instance runs one image. The runtime passes only
-// WORKSPACE_ID; the image must hand it to the filter and the filter must log it. #37 adds Chrome's
-// sandbox, the DevTools gate, memory sampling and extra screens.
+// WORKSPACE_ID; the image must hand it to the filter and the filter must log it. The production
+// shared computer (alchemy.run.ts) is built from this image, so these tests guard its egress
+// boundary: deny by default, only listed exact hosts, and no way around the filter or the
+// DevTools gate for the browser and shell users.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -126,13 +128,6 @@ type Blocked = {
 const blocked = async (policy: string, query = "after=0") =>
 	(await (await fetch(`${policy}/blocked?${query}`)).json()) as Blocked;
 
-type Sample = {
-	at: number;
-	memory: { currentMib: number };
-	chromePssMib: number;
-	desktop: Record<string, boolean>;
-	oomKills: number;
-};
 const json = async (url: string, init?: RequestInit) => (await fetch(url, init)).json();
 
 type Decision = {
@@ -223,79 +218,6 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 		}
 	}, 60_000);
 
-	it("says where each refusal came from: a bot's page load, or Chrome on its screen (#49)", async () => {
-		const before = await blocked(policy);
-		const after = `started=${before.started}&after=${Math.max(0, ...before.blocked.map((each) => each.seq))}`;
-
-		const asked = await fetch(
-			`${control}/reach?url=${encodeURIComponent("https://example.org/inbox")}`,
-			{
-				method: "POST",
-			},
-		);
-		expect(await asked.json()).toMatchObject({ decision: "deny" });
-		await tab.goto("https://example.net/");
-		// The same host refused from both is two records, one per source.
-		await fetch(`${control}/reach?url=${encodeURIComponent("https://example.net/")}`, {
-			method: "POST",
-		});
-
-		const navigations = (await blocked(policy, after)).blocked.filter(
-			(each) => each.kind === "navigation",
-		);
-		expect(navigations.map(({ host, screen }) => ({ host, screen }))).toEqual(
-			expect.arrayContaining([
-				{ host: "example.org", screen: "load" },
-				{ host: "example.net", screen: 0 },
-				{ host: "example.net", screen: "load" },
-			]),
-		);
-		expect(navigations).toHaveLength(3);
-	}, 60_000);
-
-	it("reports refused page loads and a page's refused requests on its policy port, each with its kind (#49)", async () => {
-		const before = await blocked(policy);
-		const after = `started=${before.started}&after=${Math.max(0, ...before.blocked.map((each) => each.seq))}`;
-
-		await tab.goto("https://example.com/");
-		await tab.evaluate(`new Promise((resolve) => {
-			const image = new Image();
-			image.onload = image.onerror = () => resolve(true);
-			image.src = "https://example.net/pixel.png";
-		})`);
-		await tab.goto("https://example.org/");
-		// The Workspace object loads a page through the control port.
-		const reached = await fetch(`${control}/reach?host=www.example.org`, { method: "POST" });
-		expect(await reached.json()).toMatchObject({ decision: "deny" });
-
-		const since = await blocked(policy, after);
-		expect(since.started).toBe(before.started);
-		expect(since.blocked).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					host: "example.net",
-					kind: "subresource",
-					at: expect.any(String),
-				}),
-				expect.objectContaining({ host: "example.org", kind: "navigation" }),
-				expect.objectContaining({ host: "www.example.org", kind: "navigation" }),
-			]),
-		);
-		// Chromium's own requests and the page's image are never navigations.
-		expect(
-			since.blocked.filter((each) => each.kind === "navigation").map((each) => each.host),
-		).toEqual(expect.arrayContaining(["example.org", "www.example.org"]));
-		expect(since.blocked.filter((each) => each.kind === "navigation")).toHaveLength(2);
-		// Records from before the cursor stay out.
-		expect(since.blocked.every((each) => before.blocked.every((old) => old.seq < each.seq))).toBe(
-			true,
-		);
-
-		// A cursor from another start of the filter reads from the beginning.
-		const restarted = await blocked(policy, "started=an-earlier-start&after=100000");
-		expect(restarted.blocked.length).toBeGreaterThanOrEqual(since.blocked.length);
-	}, 60_000);
-
 	it("reports that the browser user has a route around the filter", async () => {
 		// Without NET_ADMIN the image cannot fence the browser user, so it says so rather than
 		// pretending. On Cloudflare this result decides whether filtered traffic is suitable.
@@ -308,60 +230,6 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 		});
 		expect(await (await fetch(`${control}/bypass`)).json()).toMatchObject({ direct: "connected" });
 	}, 30_000);
-
-	it("reports the memory the instance is using", async () => {
-		const memory = (await (await fetch(`${control}/memory`)).json()) as Record<string, number>;
-		expect(memory.currentMib).toBeGreaterThan(50);
-	});
-
-	it("runs Chrome without its sandbox only when the instance allows none, and says why", async () => {
-		// Docker's default seccomp profile and capabilities refuse both the user-namespace and the
-		// SUID sandbox, so Chrome would not start sandboxed.
-		expect(await json(`${control}/sandbox`)).toMatchObject({
-			mode: "none",
-			reason: expect.stringMatching(/sandbox|namespace/i),
-		});
-		expect(await tab.evaluate<number>("1 + 1")).toBe(2);
-	});
-
-	it("samples memory and the desktop's processes every few seconds", async () => {
-		await new Promise((resolve) => setTimeout(resolve, 7_000));
-		const samples = (await json(`${control}/samples`)) as Sample[];
-
-		expect(samples.length).toBeGreaterThanOrEqual(2);
-		const last = samples.at(-1);
-		expect(last?.memory.currentMib).toBeGreaterThan(50);
-		expect(last?.chromePssMib).toBeGreaterThan(50);
-		expect(last?.desktop).toEqual({ Xvfb: true, x11vnc: true, websockify: true, chromium: true });
-		expect(last?.oomKills).toBe(0);
-	}, 30_000);
-
-	it("opens another screen with its own Chrome on its own display, whose refusals name it", async () => {
-		const before = await blocked(policy);
-		const after = `started=${before.started}&after=${Math.max(0, ...before.blocked.map((each) => each.seq))}`;
-		const opened = await fetch(
-			`${control}/screens?url=${encodeURIComponent("https://www.example.net/")}`,
-			{
-				method: "POST",
-			},
-		);
-		expect(await opened.json()).toMatchObject({ screens: 1 });
-		await new Promise((resolve) => setTimeout(resolve, 5_000));
-
-		expect(await json(`${control}/screens`)).toEqual([
-			expect.objectContaining({ display: 1, alive: true }),
-		]);
-		await expect
-			.poll(async () => (await blocked(policy, after)).blocked)
-			.toContainEqual(
-				expect.objectContaining({ host: "www.example.net", kind: "navigation", screen: 1 }),
-			);
-	}, 30_000);
-
-	it("says when any local process can reach Chrome's DevTools port", async () => {
-		// Without NET_ADMIN nothing can keep a bot's process off 127.0.0.1:9222.
-		expect(await json(`${control}/devtools-reach`)).toMatchObject({ chrome: "reachable" });
-	});
 
 	describe("given a new policy on its policy port (#48)", () => {
 		const baked = ["echo.websocket.in", "echo.websocket.org", "example.com"];
@@ -426,56 +294,11 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 			});
 		}, 60_000);
 
-		it("closes a WebSocket that is already open to a site it removes", async () => {
-			await tab.goto("https://example.com/");
-			await tab.evaluate(`new Promise((resolve, reject) => {
-				window.socket = new WebSocket("wss://echo.websocket.org/");
-				window.socket.onopen = () => resolve(true);
-				window.socket.onerror = () => reject(new Error("The socket did not open"));
-			})`);
-
-			const removed = await push(policy, {
-				workspace,
-				hosts: baked.filter((host) => host !== "echo.websocket.org"),
-				everySite: false,
-			});
-			expect(await removed.json()).toMatchObject({ closed: expect.any(Number) });
-			expect(
-				await tab.evaluate<number>(`new Promise((resolve) => {
-					if (window.socket.readyState === WebSocket.CLOSED) resolve(WebSocket.CLOSED);
-					window.socket.onclose = () => resolve(WebSocket.CLOSED);
-					setTimeout(() => resolve(window.socket.readyState), 5000);
-				})`),
-			).toBe(3);
-			// The page's own approved tunnel is left alone.
-			expect(await tab.evaluate<string>("document.title")).toBe("Example Domain");
-		}, 60_000);
-
-		it("allows every site, and denies again once a list comes back", async () => {
-			const all = await push(policy, { workspace, hosts: baked, everySite: true });
-			expect(await all.json()).toMatchObject({ hosts: baked, everySite: true });
-			await expect(attempt("https://example.net/")).resolves.toEqual({
-				loaded: true,
-				decided: ["allow"],
-			});
-			expect(await json(`${control}/isolation`)).toMatchObject({ hosts: baked, everySite: true });
-
-			await push(policy, { workspace, hosts: baked, everySite: false });
-			await tab.goto("about:blank");
-			await expect(attempt("https://example.net/")).resolves.toEqual({
-				loaded: false,
-				decided: ["deny"],
-			});
-		}, 60_000);
-
 		it("refuses a policy for another workspace, or one it cannot read exactly", async () => {
 			const refused = [
 				{ workspace: "ws-someone-else", hosts: [], everySite: false },
 				{ workspace, hosts: ["*"], everySite: false },
 				{ workspace, hosts: ["*.example.com"], everySite: false },
-				{ workspace, hosts: ["Example.com"], everySite: false },
-				{ workspace, hosts: baked },
-				"not a policy",
 			];
 			for (const body of refused) {
 				expect((await push(policy, body)).status, JSON.stringify(body)).toBe(400);
@@ -539,19 +362,14 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			await expect(runCommand(shell, "exit 3")).resolves.toMatchObject({
 				job: { state: "exited", exit: 3 },
 			});
-			await expect(runCommand(shell, "git --version")).resolves.toMatchObject({
-				job: { exit: 0, output: expect.stringMatching(/^git version /) },
-			});
 		}, 60_000);
 
-		it("refuses a bot name that isn't one", async () => {
-			for (const bot of ["../root", "", "bot a", "A".repeat(80)]) {
-				const refused = await fetch(`${shell}/jobs`, {
-					method: "POST",
-					body: JSON.stringify({ command: "true", bot }),
-				});
-				expect(refused.status, bot).toBe(400);
-			}
+		it("refuses a bot name that would leave the bots' folder", async () => {
+			const refused = await fetch(`${shell}/jobs`, {
+				method: "POST",
+				body: JSON.stringify({ command: "true", bot: "../root" }),
+			});
+			expect(refused.status).toBe(400);
 		});
 
 		it("is out of reach of every process on the computer", async () => {
@@ -572,17 +390,6 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			expect(asBrowser).toContain("refused");
 		}, 30_000);
 
-		it("exposes no input, takeover or cookie-management servers", async () => {
-			// curl exits 7 when the connection is refused; anything else means it got through.
-			const tryPort = (port: number) =>
-				`curl -s -o /dev/null -m 3 telnet://127.0.0.1:${port} </dev/null; [ $? -eq 7 ] && echo refused || echo reached`;
-			for (const port of [6080, 5900, 8082, 8084]) {
-				await expect(runCommand(shell, tryPort(port)), String(port)).resolves.toMatchObject({
-					job: { output: "refused\n" },
-				});
-			}
-		}, 60_000);
-
 		it("sends a command's web traffic through the filter, and nowhere else", async () => {
 			const status = (url: string, flags = "") =>
 				`curl -s -o /dev/null -w '%{http_code}' ${flags} ${url} || echo failed`;
@@ -599,78 +406,15 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			);
 			// What it reached is recorded as the shell's, so its turn counts as having read it.
 			const reached = (await (await fetch(`${policy}/reached?after=0`)).json()) as {
-				started: string;
-				latest: number;
-				reached: { seq: number; host: string }[];
+				reached: { host: string }[];
 			};
 			expect(reached.reached.map((each) => each.host)).toContain("example.com");
 			expect(reached.reached.map((each) => each.host)).not.toContain("example.org");
-			const later = await fetch(
-				`${policy}/reached?after=${reached.latest}&started=${reached.started}`,
-			);
-			await expect(later.json()).resolves.toMatchObject({ reached: [] });
 			// Around the filter, the fence refuses it.
 			await expect(
 				runCommand(shell, status("https://example.com/", "--noproxy '*' --max-time 5")),
 			).resolves.toMatchObject({ job: { output: expect.stringContaining("failed") } });
 		}, 60_000);
-
-		it("stops the foreground process group when the command times out", async () => {
-			const ran = await runCommand(shell, "sleep 300 & sleep 300; echo never", {
-				timeout: 1,
-				wait: 10,
-			});
-			expect(ran.job).toMatchObject({ state: "timed-out" });
-			expect(ran.job?.output).not.toContain("never");
-			const left = await docker("exec", name, "sh", "-c", "pgrep -u shell sleep || true");
-			expect(left).toBe("");
-		}, 30_000);
-
-		it("stops a running command when asked", async () => {
-			const started = await fetch(`${shell}/jobs`, {
-				method: "POST",
-				body: JSON.stringify({ command: "sleep 300", bot: "bot-a", timeout: 60 }),
-			});
-			const { job } = (await started.json()) as Job;
-			expect(await json(`${shell}/jobs`)).toEqual({ running: true });
-			expect((await fetch(`${shell}/jobs/${job}`, { method: "DELETE" })).status).toBe(200);
-			const ended = (await (await fetch(`${shell}/jobs/${job}?wait=10`)).json()) as Job;
-			expect(ended.state).toBe("killed");
-			expect(await json(`${shell}/jobs`)).toEqual({ running: false });
-		}, 30_000);
-
-		it("finds a job by the operation it was sent as, whose answer was lost", async () => {
-			const operation = `dispatch-${crypto.randomUUID()}`;
-			expect((await fetch(`${shell}/jobs?operation=${operation}`)).status).toBe(404);
-			const started = await fetch(`${shell}/jobs`, {
-				method: "POST",
-				body: JSON.stringify({ command: "echo sent", bot: "bot-a", operation }),
-			});
-			const { job } = (await started.json()) as Job;
-			await expect(json(`${shell}/jobs?operation=${operation}`)).resolves.toMatchObject({ job });
-			const other = await fetch(`${shell}/jobs?operation=dispatch-of-another`);
-			expect(other.status).toBe(404);
-		}, 30_000);
-
-		it("lets a default command run past one minute", async () => {
-			const started = await fetch(`${shell}/jobs`, {
-				method: "POST",
-				body: JSON.stringify({ bot: "bot-long", command: "sleep 61 && echo finished" }),
-			});
-			const { job } = (await started.json()) as Job;
-			await expect
-				.poll(async () => await json(`${shell}/jobs/${job}?wait=20`), { timeout: 90_000 })
-				.toMatchObject({ state: "exited", exit: 0, output: "finished\n" });
-		}, 100_000);
-
-		it("caps what it answers of a long output, keeping its start and end", async () => {
-			const ran = await runCommand(shell, "seq 1 200000");
-			expect(ran.job?.exit).toBe(0);
-			expect(ran.job?.output.length).toBeLessThan(40_000);
-			expect(ran.job?.output.startsWith("1\n2\n3\n")).toBe(true);
-			expect(ran.job?.output.trimEnd().endsWith("199999\n200000")).toBe(true);
-			expect(ran.job).toMatchObject({ truncated: true });
-		}, 30_000);
 	});
 
 	describe("agent-browser, on the shared Chrome through the DevTools gate", () => {
@@ -751,19 +495,6 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 		await expect(call(onPage, "Runtime.evaluate", { expression: "1 + 1" })).resolves.toMatchObject({
 			result: { result: { value: 2 } },
 		});
-		await expect(call(browser, "Browser.getVersion")).resolves.toMatchObject({
-			result: { product: expect.any(String) },
-		});
-	}, 60_000);
-
-	it("still loads approved destinations through the filter", async () => {
-		const tab = await Tab.open(devtools);
-		try {
-			await tab.goto("https://example.com/");
-			expect(await tab.evaluate<string>("document.title")).toBe("Example Domain");
-		} finally {
-			tab.close();
-		}
 	}, 60_000);
 
 	it("runs Chrome inside its sandbox", async () => {

@@ -31,8 +31,6 @@ export async function owner({
 	return { ...visitor, user, accountId: account.id, workspaceId, botId: chiefOfStaff.id };
 }
 
-export const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
-
 /** What every Credentials probe asks, and the key check on connect too. */
 export const PROBE = "Reply with exactly one word: pong";
 

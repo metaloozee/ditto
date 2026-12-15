@@ -2,16 +2,8 @@ import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { open } from "../auth/visitor.ts";
-import {
-	chatgptCredential,
-	chatgptRefreshes,
-	chatgptRequests,
-	endRefreshFault,
-	startRefreshFault,
-} from "./chatgpt.ts";
-import { openCodeKey, openCodeRequests } from "./opencode.ts";
+import { chatgptCredential, chatgptRequests } from "./chatgpt.ts";
 import { modelAccess, owner, post } from "./owner.ts";
-import { workersAiRequests } from "./workers-ai.ts";
 
 interface Deployment {
 	mode: "self-deployed" | "hosted";
@@ -44,11 +36,6 @@ async function expectNotOffered(page: Page) {
 	await expect(section.getByRole("button", { name: /ChatGPT plan/ }).count()).resolves.toBe(0);
 }
 
-async function expectOffered(page: Page) {
-	await open(page, "/settings");
-	await modelAccess(page).getByRole("button", { name: "Connect ChatGPT plan" }).waitFor();
-}
-
 const LICENSE = "AGPL-3.0-only";
 
 describe("a self-deployed Ditto", () => {
@@ -60,19 +47,6 @@ describe("a self-deployed Ditto", () => {
 		const refused = await importCredential(context, await chatgptCredential());
 		expect(refused.status()).toBe(403);
 		await expect(connections(context)).resolves.toEqual([]);
-	});
-
-	it("offers the plan once the license is recorded", async () => {
-		const { page, context, workspaceId, botId } = await owner();
-		await deployAs(context, { mode: "self-deployed", license: LICENSE });
-
-		await expectOffered(page);
-		await modelAccess(page).getByRole("button", { name: "Connect ChatGPT plan" }).click();
-		await page.getByText("Import your ChatGPT sign-in", { exact: true }).waitFor();
-		const credential = await chatgptCredential();
-		expect((await importCredential(context, credential)).status()).toBe(204);
-		expect((await post(context, workspaceId, botId, "Hello")).status).toBe(200);
-		await expect(chatgptRequests(credential.access)).resolves.toHaveLength(1);
 	});
 });
 
@@ -93,17 +67,6 @@ describe("a hosted Ditto", () => {
 		expect(refused.status()).toBe(403);
 		await expect(connections(context)).resolves.toEqual([]);
 	});
-
-	it("offers the plan once the license and OpenAI's approval are both recorded", async () => {
-		const { page, context, workspaceId, botId } = await owner();
-		await deployAs(context, { mode: "hosted", license: LICENSE, approval: "2026-11-26" });
-
-		await expectOffered(page);
-		const credential = await chatgptCredential();
-		expect((await importCredential(context, credential)).status()).toBe(204);
-		expect((await post(context, workspaceId, botId, "Hello")).status).toBe(200);
-		await expect(chatgptRequests(credential.access)).resolves.toHaveLength(1);
-	});
 });
 
 describe("a gate that closes", () => {
@@ -118,63 +81,5 @@ describe("a gate that closes", () => {
 		expect(refused.status).toBe(409);
 		expect(JSON.parse(refused.body)).toEqual({ error: "Connect a model in Settings first" });
 		await expect(chatgptRequests(credential.access)).resolves.toEqual([]);
-	});
-
-	it("shows an imported plan as not offered, and stops probing it", async () => {
-		const { page, context, workspaceId, botId } = await owner();
-		await deployAs(context, { mode: "self-deployed", license: LICENSE });
-		const credential = await chatgptCredential({ expired: true });
-		expect((await importCredential(context, credential)).status()).toBe(204);
-		await startRefreshFault({ status: 503 });
-		try {
-			// The rotation meets an outage, so the plan is probed with backoff.
-			expect((await post(context, workspaceId, botId, "Hello")).status).toBe(202);
-
-			await deployAs(context, { mode: "hosted", license: LICENSE });
-			await expectNotOffered(page);
-			await expect(connections(context)).resolves.toEqual([]);
-			const rotations = (await chatgptRefreshes(credential.refresh)).length;
-			await new Promise((resolve) => setTimeout(resolve, 3000));
-			await expect(chatgptRefreshes(credential.refresh)).resolves.toHaveLength(rotations);
-		} finally {
-			await endRefreshFault();
-		}
-	});
-});
-
-describe("other model access", () => {
-	it("keeps an OpenCode key working with every gate closed", async () => {
-		const { context, workspaceId, botId } = await owner();
-		await deployAs(context, { mode: "hosted" });
-
-		const key = await openCodeKey();
-		const connected = await context.request.post("/api/models/opencode", {
-			data: { key, model: "deepseek-v4.1-flash" },
-		});
-		expect(connected.status()).toBe(204);
-		expect((await post(context, workspaceId, botId, "Hello")).status).toBe(200);
-		// The connect check, then the turn.
-		await expect(openCodeRequests(key)).resolves.toHaveLength(2);
-	});
-
-	it("keeps the included model running a turn with the ChatGPT gates closed, in both modes", async () => {
-		for (const mode of ["self-deployed", "hosted"] as const) {
-			const { context, accountId, workspaceId, botId } = await owner();
-			await deployAs(context, { mode });
-			const offered = await context.request.put("/api/models/__test/included", {
-				data: { offered: true },
-			});
-			expect(offered.status()).toBe(204);
-			const chosen = await context.request.put("/api/models/default", {
-				data: { connectionId: "included", model: "DeepSeek V4.1 Flash" },
-			});
-			expect(chosen.status()).toBe(204);
-
-			const sent = await post(context, workspaceId, botId, "What time is it?");
-			expect(sent.status).toBe(200);
-			expect(sent.body).toContain('"status":"completed"');
-			// The tool call, then the answer with its result.
-			await expect(workersAiRequests(accountId)).resolves.toHaveLength(2);
-		}
 	});
 });

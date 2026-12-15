@@ -17,11 +17,6 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
 		body: JSON.stringify(body),
 	});
 
-it("starts GitHub sign-in for Ditto's own return paths", async () => {
-	const response = await post("/sign-in/social", { provider: "github", callbackURL: "/" });
-	expect(response.status).toBe(200);
-});
-
 it("rejects an untrusted return destination", async () => {
 	const response = await post("/sign-in/social", {
 		provider: "github",

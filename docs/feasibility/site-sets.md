@@ -15,9 +15,8 @@ The Workspace stores chosen set IDs. A retired ID contributes no hosts. Older ap
 
 Run `pnpm exec vp run check` and the relevant tests.
 
-- `apps/web/tests/site-sets.test.ts` checks unique IDs, exact hosts and reasons.
-- `apps/web/tests/workspace/site-sets.test.ts` checks the catalog, live changes and removal.
-- `apps/web/tests/workspace/isolation.test.ts` covers stale acknowledgements and missing isolation evidence.
+- `apps/web/tests/workspace/site-sets.test.ts` checks joining a set, refusing an unknown one and live changes.
+- `apps/web/tests/workspace/isolation.test.ts` covers missing isolation evidence and list changes the instance did not apply.
 - `apps/web/tests/models/site-request.test.ts` covers the owner’s response, Undo and turn resumption.
 
 The [original feasibility record](decision-record.md) describes the earlier signed-in trials. They no longer determine the public catalog.

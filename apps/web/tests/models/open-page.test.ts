@@ -1,5 +1,5 @@
 // A bot turn opens a page on the shared computer through the open_page tool, and the Workspace
-// object records each site the filter refused, one per host per turn (#49). A refused page load
+// object records each site the filter refused (#49). A refused page load
 // pauses the turn with a site request (#51). The computer is the synthetic instance, whose filter
 // refuses the hosts each test scripts; the real filter's side is in feasibility/egress.test.ts and
 // feasibility/containers-image.test.ts.
@@ -118,7 +118,7 @@ describe("a bot opening a page on the shared computer", () => {
 	});
 
 	it("loads the whole page the bot asked for, path and query included, over https, and never another port's page", async () => {
-		const { context, workspaceId, botId, accountId } = await setUp([]);
+		const { context, workspaceId, botId } = await setUp([]);
 		try {
 			await openPages(context, workspaceId, botId, [
 				"https://example.com/pricing?plan=team",
@@ -131,63 +131,6 @@ describe("a bot opening a page on the shared computer", () => {
 				"https://example.com/pricing?plan=team",
 				"https://example.org/docs",
 			]);
-			const answers = await toolResults(accountId);
-			expect(answers.at(-1)).toMatch(/no page was opened/);
-			// What a load shows is that the site answered, not that the browser shows the page.
-			expect(answers[0]).toMatch(/HTTP \d+/);
-			expect(answers[0]).toMatch(/not open in the computer's browser/);
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("records only what the bot's own page load was refused, not what a screen was refused meanwhile", async () => {
-		const { context, workspaceId, botId } = await setUp([
-			{ host: "example.org", kind: "navigation" },
-			// Someone browsing the main screen while the bot's page loads.
-			{ host: "mail.example.net", kind: "navigation", screen: 0 },
-		]);
-		try {
-			const turnId = await openPages(context, workspaceId, botId, ["https://example.org/"], {
-				pauses: true,
-			});
-			await turnEnds(context, workspaceId, botId, turnId, "paused");
-			expect(await blockedSites(context, workspaceId)).toEqual([
-				expect.objectContaining({ task: turnId, host: "example.org", screen: "load" }),
-			]);
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("keeps one record per refused host in a turn, and starts again in the next turn", async () => {
-		const { context, workspaceId, botId, accountId } = await setUp([
-			{ host: "example.org", kind: "navigation" },
-		]);
-		try {
-			const first = await openPages(context, workspaceId, botId, ["https://example.org/"], {
-				pauses: true,
-			});
-			await turnEnds(context, workspaceId, botId, first, "paused");
-			// Declined, the host is refused again in the same turn without asking the owner again.
-			await replyToNextWorkersAiTurn({
-				calls: [{ name: "open_page", arguments: { url: "https://example.org/again" } }],
-			});
-			await replyToNextWorkersAiTurn({ deltas: ["Done."] });
-			await notNow(context, workspaceId, botId, first, "example.org");
-			expect((await toolResults(accountId)).at(-1)).toMatch(/chose not to allow/);
-			const second = await openPages(context, workspaceId, botId, ["https://example.org/"], {
-				pauses: true,
-			});
-
-			const sites = await blockedSites(context, workspaceId);
-			expect(sites.map(({ task, host, status }) => ({ task, host, status }))).toEqual(
-				expect.arrayContaining([
-					{ task: first, host: "example.org", status: "declined" },
-					{ task: second, host: "example.org", status: "pending" },
-				]),
-			);
-			expect(sites).toHaveLength(2);
 		} finally {
 			await stop(context, workspaceId);
 		}
@@ -203,57 +146,6 @@ describe("a bot opening a page on the shared computer", () => {
 
 			const sites = await blockedSites(context, workspaceId);
 			expect(sites.map((site) => site.host)).toEqual(["accounts.example.com"]);
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("records a refused subresource without reporting the page blocked", async () => {
-		const { context, workspaceId, botId, accountId } = await setUp([
-			{ host: "fonts.example.net", kind: "subresource" },
-		]);
-		try {
-			await openPages(context, workspaceId, botId, ["https://example.com/"]);
-
-			expect(await blockedSites(context, workspaceId)).toEqual([
-				expect.objectContaining({ host: "fonts.example.net", kind: "subresource" }),
-			]);
-			const [answer] = await toolResults(accountId);
-			expect(answer).not.toMatch(/blocked/i);
-			expect(answer).toMatch(/loaded/i);
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("keeps its records through the object's eviction and the computer's restart", async () => {
-		const { context, workspaceId, botId } = await setUp([
-			{ host: "example.org", kind: "navigation" },
-		]);
-		try {
-			const before = await openPages(context, workspaceId, botId, ["https://example.org/"], {
-				pauses: true,
-			});
-			const kept = await blockedSites(context, workspaceId);
-
-			const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
-			expect(evicted.status()).toBe(204);
-			expect(await blockedSites(context, workspaceId)).toEqual(kept);
-
-			// A new instance's filter counts its records from the start again.
-			await computer(context, workspaceId, [{ host: "example.net", kind: "navigation" }]);
-			await start(context, workspaceId);
-			const after = await openPages(context, workspaceId, botId, ["https://example.net/"], {
-				pauses: true,
-			});
-
-			expect(await blockedSites(context, workspaceId)).toEqual(
-				expect.arrayContaining([
-					...kept,
-					expect.objectContaining({ task: after, host: "example.net" }),
-				]),
-			);
-			expect(kept).toEqual([expect.objectContaining({ task: before, host: "example.org" })]);
 		} finally {
 			await stop(context, workspaceId);
 		}

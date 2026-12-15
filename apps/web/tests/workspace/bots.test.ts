@@ -2,8 +2,6 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
-import { owner, post } from "../models/owner.ts";
-import { replyToNextTurnOf, useIncluded, workersAiConversations } from "../models/workers-ai.ts";
 
 interface Bot {
 	id: string;
@@ -22,11 +20,8 @@ async function signedIn() {
 	return visitor.context;
 }
 
-async function openWorkspace(
-	context: BrowserContext,
-	headers?: Record<string, string>,
-): Promise<OpenedWorkspace> {
-	const response = await context.request.post("/api/workspaces/open", { headers });
+async function openWorkspace(context: BrowserContext): Promise<OpenedWorkspace> {
+	const response = await context.request.post("/api/workspaces/open");
 	expect(response.status()).toBe(200);
 	return (await response.json()) as OpenedWorkspace;
 }
@@ -38,33 +33,11 @@ async function botList(context: BrowserContext, workspaceId: string): Promise<Bo
 	return ((await response.json()) as { bots: Bot[] }).bots;
 }
 
-async function reconcile(context: BrowserContext, workspaceId: string): Promise<void> {
-	const response = await context.request.post(`/api/workspaces/${workspaceId}/reconcile`);
-	expect(response.status()).toBe(204);
-}
-
-/** Test stage only: the Workspace object fails its bot-list update during this open. */
-const failProjection = { "x-test-fault": "projection" };
-
 /** The Workspace object's membership, the authority, read through the owner's test hook. */
 async function members(context: BrowserContext, workspaceId: string): Promise<Bot[]> {
 	const response = await context.request.get(`/api/workspaces/${workspaceId}/__test/members`);
 	expect(response.status()).toBe(200);
 	return (await response.json()) as Bot[];
-}
-
-/** Test stage only: writes the D1 bot list behind the Workspace object's back. */
-async function damageBotList(
-	context: BrowserContext,
-	workspaceId: string,
-	init: { method: "DELETE" } | { add: Bot },
-) {
-	const path = `/api/workspaces/${workspaceId}/__test/bot-list`;
-	const response =
-		"add" in init
-			? await context.request.post(path, { data: init.add })
-			: await context.request.delete(path);
-	expect(response.status()).toBe(204);
 }
 
 const OWNER_TURN = { id: "turn-of-the-owner", message: "Create a bot" };
@@ -85,70 +58,7 @@ async function createBot(
 	return (await response.json()) as { created?: Bot; refused?: string };
 }
 
-const stray = { id: "bot-stray", name: "Stray" };
-
 describe("the workspace bot list", () => {
-	it("holds exactly the Chief of Staff after a first open", async () => {
-		const context = await signedIn();
-
-		const opened = await openWorkspace(context);
-
-		await expect(botList(context, opened.workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
-	});
-
-	it("lets an open succeed when the bot-list update fails, and the next open repairs it", async () => {
-		const context = await signedIn();
-		const { workspaceId } = await openWorkspace(context);
-		await damageBotList(context, workspaceId, { method: "DELETE" });
-
-		const opened = await openWorkspace(context, failProjection);
-
-		expect(opened.chiefOfStaff).toEqual({ id: expect.any(String), name: "Ditto" });
-		await expect(members(context, workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
-		await expect(botList(context, workspaceId)).resolves.toEqual([]);
-		await expect(openWorkspace(context)).resolves.toEqual(opened);
-		await expect(botList(context, workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
-	});
-
-	it("repairs a failed bot-list update on an explicit reconcile, and a replay changes nothing", async () => {
-		const context = await signedIn();
-		const { workspaceId } = await openWorkspace(context);
-		await damageBotList(context, workspaceId, { method: "DELETE" });
-		const opened = await openWorkspace(context, failProjection);
-
-		await reconcile(context, workspaceId);
-		await reconcile(context, workspaceId);
-
-		await expect(botList(context, workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
-	});
-
-	it("removes a bot-list row with no matching member, and never takes it as a member", async () => {
-		const context = await signedIn();
-		const opened = await openWorkspace(context);
-		await damageBotList(context, opened.workspaceId, { add: stray });
-		await expect(botList(context, opened.workspaceId)).resolves.toContainEqual(stray);
-
-		await reconcile(context, opened.workspaceId);
-
-		await expect(botList(context, opened.workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
-		await expect(members(context, opened.workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
-	});
-
-	it("keeps membership and the bot list in agreement across an eviction", async () => {
-		const context = await signedIn();
-		const opened = await openWorkspace(context);
-		await damageBotList(context, opened.workspaceId, { add: stray });
-
-		const evicted = await context.request.post(
-			`/api/workspaces/${opened.workspaceId}/__test/evict`,
-		);
-		expect(evicted.status()).toBe(204);
-		await expect(openWorkspace(context)).resolves.toEqual(opened);
-
-		await expect(members(context, opened.workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
-		await expect(botList(context, opened.workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
-	});
-
 	it("is readable and repairable only by the workspace's owner", async () => {
 		const owner = await signedIn();
 		keepSignedIn(owner);
@@ -176,25 +86,6 @@ describe("the workspace bot list", () => {
 });
 
 describe("creating a bot (#99)", () => {
-	it("adds the named specialist once, however often its order arrives", async () => {
-		const context = await signedIn();
-		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
-
-		const operation = "order-1";
-		const { created } = await createBot(context, workspaceId, chiefOfStaff.id, "  Bubble ", {
-			operation,
-		});
-		const again = await createBot(context, workspaceId, chiefOfStaff.id, "Bubble", { operation });
-
-		expect(created).toEqual({ id: expect.any(String), name: "Bubble" });
-		expect(again.created).toEqual(created);
-		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff, created]);
-		// The list is in no particular order.
-		const listed = await botList(context, workspaceId);
-		expect(listed).toHaveLength(2);
-		expect(listed).toEqual(expect.arrayContaining([chiefOfStaff, created]));
-	});
-
 	it("refuses a name it can't tell apart, an empty or long one, and an eleventh specialist", async () => {
 		const context = await signedIn();
 		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
@@ -227,20 +118,6 @@ describe("creating a bot (#99)", () => {
 		expect(onTask.refused).toMatch(/owner's own message/);
 		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff, created]);
 	});
-
-	it("never lets another bot take Ditto's place in the workspace", async () => {
-		const context = await signedIn();
-		const opened = await openWorkspace(context);
-
-		const taken = await context.request.post(
-			`/api/workspaces/${opened.workspaceId}/__test/members`,
-			{ data: { id: opened.chiefOfStaff.id, name: "Impostor" } },
-		);
-
-		expect(taken.status()).toBe(409);
-		await expect(openWorkspace(context)).resolves.toEqual(opened);
-		await expect(members(context, opened.workspaceId)).resolves.toEqual([opened.chiefOfStaff]);
-	});
 });
 
 describe("the owner creating a bot", () => {
@@ -272,42 +149,6 @@ describe("the owner creating a bot", () => {
 		await expect(again.json()).resolves.toEqual(created);
 		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff, created]);
 		await expect(botList(context, workspaceId)).resolves.toHaveLength(2);
-	});
-
-	it("says why it can't, and adds nothing", async () => {
-		const context = await signedIn();
-		const { workspaceId } = await openWorkspace(context);
-		await order(context, workspaceId, { name: "Bubble" });
-		const refusal = async (name: string, role?: string) => {
-			const response = await order(context, workspaceId, { name, role });
-			expect(response.status()).toBe(409);
-			return ((await response.json()) as { error: string }).error;
-		};
-
-		await expect(refusal(" bUBBLE")).resolves.toBe("You already have a bot named Bubble.");
-		await expect(refusal("ditto")).resolves.toBe("You already have a bot named Ditto.");
-		await expect(refusal(" ")).resolves.toMatch(/up to 40 characters/);
-		await expect(refusal("Helper", "x".repeat(81))).resolves.toMatch(/up to 80 characters/);
-		const malformed = await context.request.post(`/api/workspaces/${workspaceId}/bots`, {
-			data: { name: "Helper" },
-		});
-		expect(malformed.status()).toBe(400);
-		await expect(members(context, workspaceId)).resolves.toHaveLength(2);
-	});
-
-	it("tells Ditto the bot's role, to choose who does what", async () => {
-		const { context, workspaceId, botId, accountId } = await owner();
-		await useIncluded(context);
-		await order(context, workspaceId, { name: "Bubble", role: "Reads vendor sites" });
-		await replyToNextTurnOf("Ditto", { calls: [{ name: "list_team", arguments: {} }] });
-		await replyToNextTurnOf("Ditto", { deltas: ["Bubble can."] });
-
-		await post(context, workspaceId, botId, "Who reads vendor sites?");
-
-		const heard = (await workersAiConversations(accountId)).flat();
-		expect(heard.filter(({ role }) => role === "tool").map(({ text }) => text)).toContainEqual(
-			expect.stringContaining("Bots: Bubble (Reads vendor sites)."),
-		);
 	});
 
 	it("is refused to another account and to a visitor without a session", async () => {

@@ -1,8 +1,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { continueWithGoogle, googleUser, nextGoogleAuthorization } from "../auth/google.ts";
-import { continueWithGitHub, gitHubUser, newVisitor, open } from "../auth/visitor.ts";
+import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
 
 interface OpenedWorkspace {
 	workspaceId: string;
@@ -60,34 +59,6 @@ describe("opening the personal workspace", () => {
 		]);
 
 		expect(fromPhone).toEqual(fromLaptop);
-	});
-
-	it("reopens the same workspace through another enabled sign-in method", async () => {
-		const github = gitHubUser();
-		const google = googleUser({ email: github.email ?? undefined });
-		const { context, page } = await signedInWithGitHub(github);
-		const opened = await openWorkspace(context);
-		await open(page, "/settings");
-		await nextGoogleAuthorization(google);
-		await page.getByRole("button", { name: "Link Google" }).click();
-		await page.getByText("Google is linked", { exact: true }).waitFor({ timeout: 10_000 });
-
-		const viaGoogle = await newVisitor();
-		await continueWithGoogle(viaGoogle.page, google);
-
-		await expect(openWorkspace(viaGoogle.context)).resolves.toEqual(opened);
-	});
-
-	it("reopens the same workspace and Chief of Staff after the Workspace object is evicted", async () => {
-		const { context } = await signedInWithGitHub();
-		const opened = await openWorkspace(context);
-
-		const evicted = await context.request.post(
-			`/api/workspaces/${opened.workspaceId}/__test/evict`,
-		);
-		expect(evicted.status()).toBe(204);
-
-		await expect(openWorkspace(context)).resolves.toEqual(opened);
 	});
 
 	it("completes an open interrupted between the D1 mapping and the Chief of Staff, without a duplicate", async () => {

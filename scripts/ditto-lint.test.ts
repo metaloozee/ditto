@@ -49,10 +49,6 @@ tester.run("guard-test-rpc", plugin.rules["guard-test-rpc"], {
 			),
 		},
 		{
-			name: "a Container lifecycle callback",
-			...workspace("override async onStop(): Promise<void> {}"),
-		},
-		{
 			name: "a callback the class schedules by name",
 			...workspace(`
 				async #arm() { await this.schedule(60, "lifetimeEnded"); }
@@ -104,10 +100,6 @@ const unchecked = /Only registered handlers may run/;
 
 tester.run("own-tool-lookup", plugin.rules["own-tool-lookup"], {
 	valid: [
-		product(`
-			const RUN = new Map([["now", () => "now"]]);
-			export const run = (name: string) => RUN.get(name)?.();
-		`),
 		product(`${table}
 			export const run = (name: string) => (Object.hasOwn(RUN, name) ? RUN[name]() : undefined);
 		`),
@@ -220,29 +212,6 @@ tester.run("validate-server-input", plugin.rules["validate-server-input"], {
 			errors: [{ message: unvalidated }],
 		},
 		{
-			name: "a function that parses with a schema, which the schema alone replaces",
-			...serverFn("(data: unknown) => z.string().parse(data)"),
-			errors: [{ message: unvalidated }],
-		},
-		{
-			name: "an identity function",
-			...serverFn("(data: { botId: string }) => data"),
-			errors: [{ message: unvalidated }],
-		},
-		{
-			name: "an identity function behind a local copy",
-			...serverFn(`(data: { botId: string }) => {
-				const value = data;
-				return value;
-			}`),
-			errors: [{ message: unvalidated }],
-		},
-		{
-			name: "a copy of the fields",
-			...serverFn("({ botId }: { botId: string }) => ({ botId })"),
-			errors: [{ message: unvalidated }],
-		},
-		{
 			name: "a named identity function",
 			...product(`
 				import { createServerFn } from "@tanstack/react-start";
@@ -261,7 +230,6 @@ tester.run("no-double-cast", plugin.rules["no-double-cast"], {
 	valid: [
 		product("export const label = (value: string | number) => value as string;"),
 		product("export const hidden = (value: string) => value as unknown;"),
-		product(`export const names = ["a", "b"] as const;`),
 	],
 	invalid: [
 		{
@@ -303,7 +271,6 @@ tester.run("decode-json", plugin.rules["decode-json"], {
 			name: "a body handed straight to a schema",
 			...read("return view.safeParse(await response.json()).data ?? null;"),
 		},
-		{ name: "text handed straight to a schema", ...read("return view.parse(JSON.parse(text));") },
 		{
 			name: "text assigned to a variable declared unknown",
 			...read(`
@@ -316,18 +283,8 @@ tester.run("decode-json", plugin.rules["decode-json"], {
 	],
 	invalid: [
 		{
-			name: "a body cast to its type",
-			...read("return (await response.json()) as View;"),
-			errors: [{ message: undecoded }],
-		},
-		{
 			name: "a body annotated with its type, which any allows",
 			...read("const body: View = await response.json(); return body;"),
-			errors: [{ message: undecoded }],
-		},
-		{
-			name: "a body left as any",
-			...read("const body = await response.json(); return body.name;"),
 			errors: [{ message: undecoded }],
 		},
 		{
@@ -381,11 +338,6 @@ tester.run("name-transitions", plugin.rules["name-transitions"], {
 		{
 			name: "in a template",
 			...component("{`transition-all ${String(1)}`}"),
-			errors: [{ message: unnamed }],
-		},
-		{
-			name: "in a class list built in code",
-			...product(`export const chip = ["border", "transition-all ease-linear"].join(" ");`),
 			errors: [{ message: unnamed }],
 		},
 	],

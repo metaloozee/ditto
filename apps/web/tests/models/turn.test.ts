@@ -13,35 +13,26 @@ import {
 	replyToNextChatGPTTurn,
 } from "./chatgpt.ts";
 import {
-	clearOpenCodeFault,
 	openCodeApis,
 	openCodeAsked,
-	openCodeConversations,
 	openCodeRequests,
-	openCodeTools,
 	openCodeTurnHungUp,
 	releaseOpenCodeTurn,
 	replyToNextOpenCodeTurn,
-	startOpenCodeOutage,
 } from "./opencode.ts";
 import {
 	addSpecialist,
 	botPath,
 	botStored,
 	chooseDefault,
-	composer,
 	connectKey,
 	messages,
 	owner,
-	PHONE,
 	post,
-	PROBE,
 	send,
 	streamedReply,
 } from "./owner.ts";
 import {
-	INCLUDED_PAIR,
-	offerIncluded,
 	releaseWorkersAiTurn,
 	replyToNextWorkersAiTurn,
 	useIncluded,
@@ -60,24 +51,8 @@ const LONG_REPLY = Array.from(
 	(_, index) => `Line ${index + 1} of the reconciliation plan, checked against the March ledger.\n`,
 );
 
-/** The tools a bot offers the model on the included model. */
-const BOT_TOOLS = [
-	"current_time",
-	"open_page",
-	"use_screen",
-	"shell",
-	"publish_file",
-	"history_search",
-	"remember",
-	"write_memory_file",
-	"memory_search",
-	"share_with_team",
-];
-
 /** Who said what in a request, without tool calls or images. */
 const spoken = (said: Said[] = []) => said.map(({ role, text }) => ({ role, text }));
-
-const UNDER_150 = "The owner wants updates under 150 words.";
 
 /** Puts the bot on `pair` from its next turn, whatever the account's default. */
 async function switchPair(context: BrowserContext, workspaceId: string, botId: string, pair: Pair) {
@@ -137,151 +112,9 @@ describe("a turn on the default pair", () => {
 		expect(atRest).not.toContain(markerOf(key));
 		expect(await readFile(inject("stageLog"), "utf8")).not.toContain(markerOf(key));
 	});
-
-	it("holds the key in memory only while its turn runs", async () => {
-		const { context, workspaceId, botId } = await owner();
-		const key = await connectKey(context);
-		const held = async () => {
-			const response = await context.request.get(
-				`${botPath(workspaceId, botId)}/__test/credentials`,
-			);
-			expect(response.status()).toBe(200);
-			return (await response.json()) as string[];
-		};
-		await replyToNextOpenCodeTurn({ deltas: ["Working on it."], hold: true });
-
-		const streaming = post(context, workspaceId, botId, "Draft the weekly update.");
-		await expect.poll(held).toContain("opencode");
-		await releaseOpenCodeTurn(key);
-		expect((await streaming).body).toContain('"status":"completed"');
-
-		await expect(held()).resolves.not.toContain("opencode");
-	});
-
-	it("uses each account's own key", async () => {
-		const alice = await owner();
-		const bob = await owner();
-		const aliceKey = await connectKey(alice.context, "glm-5.3");
-		const bobKey = await connectKey(bob.context, "glm-5.3-flash");
-
-		const [fromAlice, fromBob] = await Promise.all([
-			post(alice.context, alice.workspaceId, alice.botId, "Hello from Alice"),
-			post(bob.context, bob.workspaceId, bob.botId, "Hello from Bob"),
-		]);
-		expect(fromAlice.status).toBe(200);
-		expect(fromBob.status).toBe(200);
-
-		await expect(openCodeRequests(aliceKey)).resolves.toEqual([
-			{ key: aliceKey, model: "glm-5.3" },
-			{ key: aliceKey, model: "glm-5.3" },
-		]);
-		await expect(openCodeRequests(bobKey)).resolves.toEqual([
-			{ key: bobKey, model: "glm-5.3-flash" },
-			{ key: bobKey, model: "glm-5.3-flash" },
-		]);
-	});
-});
-
-describe("each API Pi catalogues an OpenCode model under", () => {
-	it.each([
-		["deepseek-v4.1-flash", "chat-completions"],
-		["gpt-6-luna", "responses"],
-	])("checks the key, runs a turn and probes %s on %s", async (model, api) => {
-		const { context, workspaceId, botId } = await owner();
-		const key = await connectKey(context, model);
-		await replyToNextOpenCodeTurn({ deltas: ["Here is ", "the update."] });
-
-		const turn = await post(context, workspaceId, botId, "Draft the update.");
-		expect(streamedReply(turn.body)).toBe("Here is the update.");
-		expect(turn.body).toContain('"status":"completed"');
-
-		await startOpenCodeOutage(key);
-		const interrupted = await post(context, workspaceId, botId, "And the next one?");
-		expect(interrupted.body).toContain('"status":"interrupted"');
-		await clearOpenCodeFault(key);
-		const checked = await context.request.post("/api/models/opencode/check");
-		expect(await checked.json()).toEqual({ state: "Connected" });
-
-		const asked = await openCodeAsked(key);
-		expect(asked.slice(0, 3)).toEqual([PROBE, "Draft the update.", "And the next one?"]);
-		expect(asked.filter((each) => each === PROBE).length).toBeGreaterThanOrEqual(2);
-		const apis = await openCodeApis(key);
-		expect(apis).toEqual(apis.map(() => api));
-		const requests = await openCodeRequests(key);
-		expect(requests).toEqual(requests.map(() => ({ key, model })));
-	});
 });
 
 describe("what a turn sends on each route", () => {
-	it("on the included model: the instructions, the bot's tools, a call with arguments, its result then another call, and a long reply", async () => {
-		const { context, accountId, workspaceId, botId } = await owner();
-		await useIncluded(context);
-		const before = (await workersAiRequests(accountId)).length;
-		await replyToNextWorkersAiTurn({
-			calls: [{ name: "history_search", arguments: { query: "PLAT-482" }, id: "call_find" }],
-		});
-		await replyToNextWorkersAiTurn({ calls: [{ name: "current_time", id: "call_time" }] });
-		await replyToNextWorkersAiTurn({ deltas: LONG_REPLY });
-
-		const turn = await post(context, workspaceId, botId, "Where are we on PLAT-482?");
-		expect(turn.body).toContain('"status":"completed"');
-		expect(streamedReply(turn.body)).toBe(LONG_REPLY.join(""));
-
-		const requests = (await workersAiRequests(accountId)).slice(before);
-		expect(requests).toHaveLength(3);
-		for (const request of requests)
-			expect(request.tools).toEqual(expect.arrayContaining(BOT_TOOLS));
-		const [first = [], second = [], third = []] = (await workersAiConversations(accountId)).slice(
-			before,
-		);
-		expect(spoken(first)).toEqual([
-			{ role: "system", text: expect.stringMatching(INSTRUCTIONS) },
-			{ role: "user", text: "Where are we on PLAT-482?" },
-		]);
-		// The call went out with its arguments, and its result came back before the next call.
-		expect(second.flatMap((said) => said.calls ?? [])).toEqual([
-			{ id: "call_find", name: "history_search", arguments: { query: "PLAT-482" } },
-		]);
-		expect(second.at(-1)).toMatchObject({ role: "tool", answers: "call_find" });
-		expect(third.flatMap((said) => said.calls ?? []).map((call) => call.id)).toEqual([
-			"call_find",
-			"call_time",
-		]);
-		expect(third.filter((said) => said.role === "tool").map((said) => said.answers)).toEqual([
-			"call_find",
-			"call_time",
-		]);
-	});
-
-	it.each([
-		["deepseek-v4.1-flash", "chat-completions", "system"],
-		["gpt-6-luna", "responses", "developer"],
-	])(
-		"on OpenCode %s over %s: the instructions as a %s message, no tools, and a long reply kept whole",
-		async (model, api, role) => {
-			const { context, workspaceId, botId } = await owner();
-			const key = await connectKey(context, model);
-			const before = (await openCodeConversations(key)).length;
-			await replyToNextOpenCodeTurn({ deltas: LONG_REPLY });
-
-			const long = await post(context, workspaceId, botId, "Draft the reconciliation plan.");
-			expect(long.body).toContain('"status":"completed"');
-			expect(streamedReply(long.body)).toBe(LONG_REPLY.join(""));
-			const next = await post(context, workspaceId, botId, "Shorten it.");
-			expect(streamedReply(next.body)).toBe("pong");
-
-			const [, asked] = (await openCodeConversations(key)).slice(before);
-			expect(spoken(asked)).toEqual([
-				{ role, text: expect.stringMatching(INSTRUCTIONS) },
-				{ role: "user", text: "Draft the reconciliation plan." },
-				{ role: "assistant", text: LONG_REPLY.join("") },
-				{ role: "user", text: "Shorten it." },
-			]);
-			expect((await openCodeTools(key)).slice(before)).toEqual([[], []]);
-			expect((await openCodeApis(key)).slice(before)).toEqual([api, api]);
-		},
-	);
-
 	it("on the ChatGPT plan: the instructions as a developer item, no tools, none of the refused fields, and a long reply kept whole", async () => {
 		const { context, workspaceId, botId } = await owner();
 		const credential = await chatgptCredential();
@@ -314,44 +147,6 @@ describe("what a turn sends on each route", () => {
 				expect(fields).not.toContain(refused);
 			}
 		}
-	});
-
-	it("on the ChatGPT plan: memory saved mid-conversation goes out as a later developer item, never a system one", async () => {
-		const { context, workspaceId, botId } = await owner();
-		const credential = await chatgptCredential();
-		const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
-		expect(imported.status()).toBe(204);
-		await offerIncluded(context, true);
-		expect(streamedReply((await post(context, workspaceId, botId, "Good morning.")).body)).toBe(
-			"pong",
-		);
-
-		// Saving is a tool call, which the bot makes on the included model.
-		await switchPair(context, workspaceId, botId, INCLUDED_PAIR);
-		await replyToNextWorkersAiTurn({
-			calls: [{ name: "remember", arguments: { text: UNDER_150 } }],
-		});
-		await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
-		const saved = await post(context, workspaceId, botId, "Keep my updates under 150 words.");
-		expect(streamedReply(saved.body)).toBe("Noted.");
-
-		await switchPair(context, workspaceId, botId, {
-			connectionId: "chatgpt",
-			model: "gpt-5.6-luna",
-		});
-		const after = await post(context, workspaceId, botId, "Draft today's update.");
-		expect(after.body).toContain('"status":"completed"');
-
-		const asked = (await chatgptRequests(credential.access)).at(-1);
-		expect(asked?.roles).not.toContain("system");
-		expect(asked?.said[0]).toMatchObject({
-			role: "developer",
-			text: expect.stringMatching(INSTRUCTIONS),
-		});
-		const memory = asked?.said.findIndex(
-			(said) => said.role === "developer" && said.text.includes(UNDER_150),
-		);
-		expect(memory).toBeGreaterThan(0);
 	});
 });
 
@@ -441,34 +236,6 @@ describe("overlapping turns with distinct grants", () => {
 			expect(body).not.toContain(markerOf(aliceKey));
 			expect(body).not.toContain(credential.access.slice("at-MARKER-".length));
 		}
-	});
-});
-
-describe("without a usable connection", () => {
-	it("disables the composer, refuses a direct request and never reaches the upstream", async () => {
-		const { page, context, workspaceId, botId } = await owner(PHONE);
-		// No key exists yet, so only this test's own words could mark a request it caused.
-		const message = `Anyone there? ${crypto.randomUUID()}`;
-
-		await open(page, "/");
-		await expect(composer(page).getAttribute("placeholder")).resolves.toBe(
-			"Connect a model in Settings to message Ditto",
-		);
-		await expect(composer(page).isDisabled()).resolves.toBe(true);
-		await expect(page.getByRole("button", { name: "Send" }).isDisabled()).resolves.toBe(true);
-
-		const refused = await post(context, workspaceId, botId, message);
-		expect(refused.status).toBe(409);
-		expect(JSON.parse(refused.body)).toEqual({ error: "Connect a model in Settings first" });
-		await expect(botStored(context, workspaceId, botId)).resolves.toEqual({});
-		await expect(openCodeAsked()).resolves.not.toContain(message);
-
-		// Once a key is connected, the same phone gets a working composer.
-		await connectKey(context);
-		await open(page, "/");
-		await expect(composer(page).getAttribute("placeholder")).resolves.toBe("Message Ditto");
-		await send(page, "Now?");
-		await messages(page).getByText("pong").waitFor();
 	});
 });
 

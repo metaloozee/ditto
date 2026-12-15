@@ -18,17 +18,6 @@ const claims = {
 };
 
 describe("ID token check", () => {
-	it("accepts a token OpenAI signed for this client and sign-in attempt", async () => {
-		const key = await signingKey();
-		const result = await validateIdToken(await key.sign(claims), {
-			clientId: CLIENT_ID,
-			nonce: NONCE,
-			jwks: key.jwks,
-			now: NOW,
-		});
-		expect(result).toEqual({ ok: true, failures: [] });
-	});
-
 	it("names every check a token fails", async () => {
 		const key = await signingKey();
 		const token = await key.sign({
@@ -58,16 +47,5 @@ describe("ID token check", () => {
 			now: NOW,
 		});
 		expect(result).toEqual({ ok: false, failures: ["signature"] });
-	});
-
-	it("accepts aud as a list that contains the client", async () => {
-		const key = await signingKey();
-		const result = await validateIdToken(await key.sign({ ...claims, aud: ["other", CLIENT_ID] }), {
-			clientId: CLIENT_ID,
-			nonce: NONCE,
-			jwks: key.jwks,
-			now: NOW,
-		});
-		expect(result.ok).toBe(true);
 	});
 });

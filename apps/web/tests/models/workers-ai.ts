@@ -94,18 +94,6 @@ export async function forgetModelWork(): Promise<void> {
 	if (failed !== undefined) throw new Error(`Releasing held replies failed: ${failed}`);
 }
 
-/**
- * Waits until fake Workers AI holds a reply to a request billed to `account`: the model has the
- * request, which a page can show is under way before it does.
- */
-export async function whenWorkersAiHolds(account: string): Promise<void> {
-	const held = async () => {
-		const response = await control(`held?${new URLSearchParams({ account })}`);
-		return ((await response.json()) as { held: number }).held;
-	};
-	await expect.poll(held, { timeout: 15_000 }).toBeGreaterThan(0);
-}
-
 /** Finishes every held reply to a request billed to `account`. */
 export async function releaseWorkersAiTurn(account: string): Promise<void> {
 	const response = await control("release", { method: "POST", body: JSON.stringify({ account }) });

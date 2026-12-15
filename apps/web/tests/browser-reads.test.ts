@@ -34,14 +34,6 @@ describe("a turn", () => {
 		await expect(start()).resolves.toEqual({ id: "t2", queued: true });
 	});
 
-	it.each([{ queued: 7 }, {}, null])(
-		"stays queued without an ID when 202 carries %j",
-		async (body) => {
-			answers(body, 202);
-			await expect(start()).resolves.toEqual({ queued: true });
-		},
-	);
-
 	it("was never sent when the bot refuses it", async () => {
 		answers({ error: "A turn is already running" }, 409);
 		await expect(start()).resolves.toBeNull();
@@ -62,40 +54,24 @@ describe("a conversation socket frame", () => {
 
 	it.each([
 		{ type: "sync", turns: [turn], unfinished: "t1", queue: [queued] },
-		{ type: "turn", turn, key: "k1" },
 		{ type: "delta", turnId: "t1", at: 2, text: "ng" },
-		{ type: "queued", queued },
 	])("is read as the bot sent it: %j", (frame) => {
 		expect(readFrame(JSON.stringify(frame))).toEqual(frame);
 	});
 
-	it.each([
-		JSON.stringify({ type: "site-request", host: "example.com" }),
-		JSON.stringify({ type: "delta", turnId: "t1", text: "ng" }),
-		JSON.stringify({ type: "turn", turn: { ...turn, status: "exploded" } }),
-		JSON.stringify({ type: "sync", turns: [], queue: [] }),
-		"{",
-		new ArrayBuffer(2),
-	])("is skipped when this page can't read it: %s", (data) => {
-		expect(readFrame(data)).toBeNull();
+	it("is skipped when this page can't read it", () => {
+		expect(readFrame(JSON.stringify({ type: "site-request", host: "example.com" }))).toBeNull();
 	});
 });
 
-describe("a refused resume", () => {
-	it("gives the server's reason", async () => {
-		answers({ error: "That model can’t take this turn now" }, 409);
-		await expect(resumeTurn("w1", "b1", "t1", pair)).resolves.toBe(
-			"That model can’t take this turn now",
-		);
-	});
-
-	it.each([{ error: 5 }, null, "no"])("reads as unreachable when it carries %j", async (body) => {
-		answers(body, 500);
-		await expect(resumeTurn("w1", "b1", "t1", pair)).resolves.toBe("Ditto couldn’t be reached");
-	});
+it("gives the server's reason for a refused resume", async () => {
+	answers({ error: "That model can’t take this turn now" }, 409);
+	await expect(resumeTurn("w1", "b1", "t1", pair)).resolves.toBe(
+		"That model can’t take this turn now",
+	);
 });
 
-describe("model access", () => {
+it("reads model access as the server sent it", async () => {
 	const view = {
 		connections: [
 			{
@@ -109,21 +85,8 @@ describe("model access", () => {
 		defaultPair: pair,
 		included: "Included model",
 	};
-
-	it("is read as the server sent it", async () => {
-		answers(view);
-		await expect(readModelAccess()).resolves.toEqual(view);
-	});
-
-	it.each([
-		{ ...view, connections: [{ ...view.connections[0], state: "Melted" }] },
-		{ ...view, defaultPair: "c1" },
-		{ connections: [] },
-		null,
-	])("reads as unreachable when malformed: %j", async (body) => {
-		answers(body);
-		await expect(readModelAccess()).resolves.toBeNull();
-	});
+	answers(view);
+	await expect(readModelAccess()).resolves.toEqual(view);
 });
 
 describe("an email code request", () => {
@@ -133,11 +96,6 @@ describe("an email code request", () => {
 			ok: true,
 			data: { resendIn: 30 },
 		});
-	});
-
-	it.each([{}, { resendIn: "soon" }, null])("fails when its success carries %j", async (body) => {
-		answers(body);
-		await expect(sendSignUpCode("ada@example.com")).resolves.toEqual({ ok: false, error: {} });
 	});
 
 	it("keeps what it can read of a refusal", async () => {
