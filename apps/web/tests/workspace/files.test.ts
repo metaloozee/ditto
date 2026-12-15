@@ -1,7 +1,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
 import { botConversation, owner as botOwner, post } from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
@@ -12,7 +12,7 @@ import {
 /** A visitor signed in with GitHub who has opened their personal workspace. */
 async function owner() {
 	const visitor = await newVisitor();
-	await continueWithGitHub(visitor.page, gitHubUser());
+	await signInWithGitHub(visitor.context, gitHubUser());
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
 	const { workspaceId } = (await opened.json()) as { workspaceId: string };

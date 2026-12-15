@@ -5,7 +5,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
 import { fenced } from "./fence.ts";
 
 interface ServedSet {
@@ -23,7 +23,7 @@ interface ComputerStatus {
 
 async function owner() {
 	const visitor = await newVisitor();
-	await continueWithGitHub(visitor.page, gitHubUser());
+	await signInWithGitHub(visitor.context, gitHubUser());
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
 	const { workspaceId } = (await opened.json()) as { workspaceId: string };

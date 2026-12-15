@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
 import { botPath, owner as modelOwner, post } from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
@@ -35,7 +35,7 @@ interface Decision {
 /** A visitor signed in with GitHub who has opened their personal workspace. */
 async function owner(user = gitHubUser()) {
 	const visitor = await newVisitor();
-	await continueWithGitHub(visitor.page, user);
+	await signInWithGitHub(visitor.context, user);
 	keepSignedIn(visitor.context);
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);

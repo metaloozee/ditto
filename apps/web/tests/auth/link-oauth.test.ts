@@ -1,13 +1,13 @@
 import { expect, it } from "vite-plus/test";
 
 import { continueWithGoogle, googleUser, nextGoogleAuthorization } from "./google.ts";
-import { continueWithGitHub, gitHubUser, newVisitor, open } from "./visitor.ts";
+import { continueWithGitHub, gitHubUser, newVisitor, open, signInWithGitHub } from "./visitor.ts";
 
 it("links Google in Settings and opens the same profile through either provider", async () => {
 	const github = gitHubUser();
 	const google = googleUser({ email: github.email ?? undefined });
-	const { page } = await newVisitor();
-	await continueWithGitHub(page, github);
+	const { page, context } = await newVisitor();
+	await signInWithGitHub(context, github);
 	await open(page, "/settings");
 
 	await nextGoogleAuthorization(google);
@@ -36,8 +36,8 @@ it("keeps a Google identity already linked elsewhere with its original Ditto acc
 	await continueWithGoogle(owner.page, google);
 
 	const github = gitHubUser();
-	const { page } = await newVisitor();
-	await continueWithGitHub(page, github);
+	const { page, context } = await newVisitor();
+	await signInWithGitHub(context, github);
 	await open(page, "/settings");
 	const changedGoogleEmail = { ...google, email: github.email ?? "" };
 	await nextGoogleAuthorization(changedGoogleEmail);

@@ -11,7 +11,7 @@ import {
 	requestSignUpCode,
 	signUpByEmail,
 } from "./email.ts";
-import { appUrl, continueWithGitHub, gitHubUser, newVisitor, open } from "./visitor.ts";
+import { appUrl, gitHubUser, newVisitor, open, signInWithGitHub } from "./visitor.ts";
 
 const heading = (page: Page) => page.getByRole("heading", { level: 1 }).innerText();
 const path = (page: Page) => new URL(page.url()).pathname;
@@ -59,11 +59,10 @@ it("registers with names and an emailed code it never returns over HTTP", async 
 it("keeps email disabled when a GitHub user repeats registration", async () => {
 	const email = newAddress();
 	const owner = await newVisitor();
-	await continueWithGitHub(
-		owner.page,
+	await signInWithGitHub(
+		owner.context,
 		gitHubUser({ email, emails: [{ email, primary: true, verified: true }] }),
 	);
-	await owner.page.getByRole("heading", { name: /^Welcome back/ }).waitFor();
 
 	const { context, page } = await newVisitor();
 	await requestSignUpCode(page, { ...names, email });

@@ -1,7 +1,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { gitHubUser, newVisitor, signInWithGitHub } from "../auth/visitor.ts";
 
 interface OpenedWorkspace {
 	workspaceId: string;
@@ -18,7 +18,7 @@ async function openWorkspace(context: BrowserContext): Promise<OpenedWorkspace> 
 
 async function signedInWithGitHub(user = gitHubUser()) {
 	const visitor = await newVisitor();
-	await continueWithGitHub(visitor.page, user);
+	await signInWithGitHub(visitor.context, user);
 	return visitor;
 }
 

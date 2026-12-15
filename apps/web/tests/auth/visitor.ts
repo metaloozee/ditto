@@ -104,6 +104,30 @@ export async function continueWithGitHub(
 	await page.waitForLoadState("networkidle");
 }
 
+/**
+ * Signs `context` in as `user` through the same GitHub OAuth exchange, without rendering a page:
+ * for tests that need a session, not the sign-in screen. Stops at Ditto's callback, which sets
+ * the session cookie, so the home page is never loaded either.
+ */
+export async function signInWithGitHub(context: BrowserContext, user: GitHubAuthorization) {
+	await nextGitHubAuthorization(user);
+	const started = await context.request.post("/api/auth/sign-in/social", {
+		data: { provider: "github", callbackURL: "/" },
+		headers: { origin: appUrl },
+	});
+	if (!started.ok()) throw new Error(`Starting GitHub sign-in failed: ${started.status()}`);
+	const { url } = (await started.json()) as { url: string };
+	// GitHub's consent redirects to Ditto's callback, which sets the cookie and redirects home.
+	const consent = await context.request.get(url, { maxRedirects: 0 });
+	const callback = await context.request.get(consent.headers().location ?? "", {
+		maxRedirects: 0,
+	});
+	const landed = new URL(callback.headers().location ?? "", appUrl);
+	if (callback.status() !== 302 || landed.searchParams.has("error")) {
+		throw new Error(`GitHub sign-in failed: ${callback.status()} ${landed}`);
+	}
+}
+
 /** Sets what the simulated GitHub consent screen does next. */
 export async function nextGitHubAuthorization(authorization: GitHubAuthorization) {
 	const response = await fetch(`${inject("upstreamUrl")}/__github/next`, {

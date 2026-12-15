@@ -2,7 +2,7 @@ import type { BrowserContext, Page } from "playwright";
 import { expect, it } from "vite-plus/test";
 
 import { enterCode, inbox, latestCode, newAddress, requestSignIn } from "./email.ts";
-import { continueWithGitHub, gitHubUser, newVisitor, open } from "./visitor.ts";
+import { continueWithGitHub, gitHubUser, newVisitor, open, signInWithGitHub } from "./visitor.ts";
 
 async function accountId(context: BrowserContext) {
 	const response = await context.request.get("/api/auth/get-session");
@@ -17,7 +17,7 @@ it("enables email on the existing account after mailbox verification", async () 
 	const email = newAddress();
 	const identity = gitHubUser({ email, emails: [{ email, primary: true, verified: true }] });
 	const original = await newVisitor();
-	await continueWithGitHub(original.page, identity);
+	await signInWithGitHub(original.context, identity);
 	const originalId = await accountId(original.context);
 
 	const visitor = await newVisitor();

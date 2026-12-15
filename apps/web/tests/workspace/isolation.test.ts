@@ -6,7 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { Fact } from "../../src/bot-rpc.ts";
 import type { IsolationReport } from "../../src/workspace-rpc.ts";
-import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
 import { addSpecialist, owner as modelOwner, post, streamedReply } from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
@@ -31,7 +31,7 @@ interface ComputerStatus {
 
 async function owner() {
 	const visitor = await newVisitor();
-	await continueWithGitHub(visitor.page, gitHubUser());
+	await signInWithGitHub(visitor.context, gitHubUser());
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
 	const { workspaceId, chiefOfStaff } = (await opened.json()) as {

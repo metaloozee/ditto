@@ -8,13 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { TaskView } from "../../src/workspace-rpc.ts";
 import { SESSION_EXPIRES_IN } from "../auth/setup.ts";
-import {
-	appUrl,
-	continueWithGitHub,
-	gitHubUser,
-	keepSignedIn,
-	newVisitor,
-} from "../auth/visitor.ts";
+import { appUrl, signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
 import { addSpecialist, botStored, owner as botOwner } from "../models/owner.ts";
 import { forgetModelWork, replyToNextTurnOf, useIncluded } from "../models/workers-ai.ts";
 import { fenced } from "./fence.ts";
@@ -30,7 +24,7 @@ interface WorkspaceAnswer {
 /** A visitor signed in with GitHub who has opened their personal workspace. */
 async function owner(user = gitHubUser()) {
 	const visitor = await newVisitor();
-	await continueWithGitHub(visitor.page, user);
+	await signInWithGitHub(visitor.context, user);
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
 	const { workspaceId, chiefOfStaff } = (await opened.json()) as {

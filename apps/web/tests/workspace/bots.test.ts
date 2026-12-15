@@ -1,7 +1,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
 
 interface Bot {
 	id: string;
@@ -16,7 +16,7 @@ interface OpenedWorkspace {
 /** Signs a new account in. Landing on the home opens its workspace once already. */
 async function signedIn() {
 	const visitor = await newVisitor();
-	await continueWithGitHub(visitor.page, gitHubUser());
+	await signInWithGitHub(visitor.context, gitHubUser());
 	return visitor.context;
 }
 

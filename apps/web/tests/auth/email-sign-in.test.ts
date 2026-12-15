@@ -2,7 +2,7 @@ import type { BrowserContext } from "playwright";
 import { expect, it } from "vite-plus/test";
 
 import { enterCode, inbox, latestCode, newAddress, requestSignIn, signUpByEmail } from "./email.ts";
-import { appUrl, continueWithGitHub, gitHubUser, newVisitor } from "./visitor.ts";
+import { appUrl, gitHubUser, newVisitor, signInWithGitHub } from "./visitor.ts";
 
 const names = { firstName: "Ada", lastName: "Lovelace" };
 const send = (context: BrowserContext, email: string) =>
@@ -45,11 +45,10 @@ it("signs an email-enabled user into the original account in a fresh browser", a
 it("keeps email sign-in private and disabled after GitHub registration", async () => {
 	const email = newAddress();
 	const owner = await newVisitor();
-	await continueWithGitHub(
-		owner.page,
+	await signInWithGitHub(
+		owner.context,
 		gitHubUser({ email, emails: [{ email, primary: true, verified: true }] }),
 	);
-	await owner.page.getByRole("heading", { name: /^Welcome back/ }).waitFor();
 	const visitor = await newVisitor();
 	await requestSignIn(visitor.page, email);
 	await expect(inbox(email)).resolves.toEqual([]);

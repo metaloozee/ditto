@@ -6,7 +6,7 @@ import { expect } from "vite-plus/test";
 import type { LoggedMessage } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
 import type { GitHubIdentity } from "../auth/fake-upstream.ts";
-import { continueWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
 import { openCodeKey } from "./opencode.ts";
 
 /**
@@ -18,7 +18,7 @@ export async function owner({
 	...options
 }: BrowserContextOptions & { user?: GitHubIdentity } = {}) {
 	const visitor = await newVisitor(options);
-	await continueWithGitHub(visitor.page, user);
+	await signInWithGitHub(visitor.context, user);
 	keepSignedIn(visitor.context);
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
