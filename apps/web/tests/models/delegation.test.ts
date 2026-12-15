@@ -380,6 +380,37 @@ describe("assigning work (#99)", () => {
 	});
 });
 
+describe("polling", () => {
+	it("answers list_team once a turn, so Ditto ends its reply instead of waiting", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const listsTeam = () =>
+			replyToNextTurnOf("Ditto", { calls: [{ name: "list_team", arguments: {} }] });
+		const toolAnswers = async () =>
+			((await workersAiConversations(accountId)).at(-1) ?? [])
+				.filter(({ role }) => role === "tool")
+				.map(({ text }) => text);
+		await listsTeam();
+		await listsTeam();
+		await says("Ditto", "Nobody is on it yet.");
+
+		const asked = await post(context, workspaceId, botId, "Is anyone on the vendors yet?");
+
+		expect(streamedReply(asked.body)).toBe("Nobody is on it yet.");
+		await expect(toolAnswers()).resolves.toEqual([
+			"There are no other bots on the team yet.",
+			expect.stringMatching(/already have the team's standing.*End your reply/),
+		]);
+		expect((await turns(signedIn, botId)).map(({ status }) => status)).toEqual(["completed"]);
+
+		// The next turn may list the team again.
+		await listsTeam();
+		await says("Ditto", "Still nobody.");
+		await post(context, workspaceId, botId, "And now?");
+		expect((await toolAnswers()).at(-1)).toBe("There are no other bots on the team yet.");
+	});
+});
+
 describe("follow-up tasks", () => {
 	it("starts the next task from a result, on the owner's message and not the specialist's", async () => {
 		const signedIn = await setUp();

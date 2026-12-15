@@ -539,9 +539,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#reading = false;
 	/** The team as the last turn found it: who this bot is, and what it may hand on. */
 	#team: Team | null = null;
+	/** The turn that last listed the team, which may list it only once. */
+	#listedIn: string | null = null;
 	/** Where the running turn's orders to the team go. */
 	readonly #orders: Orders = {
 		team: async () => (await (await this.#workspace())?.team(this.#botId)) ?? null,
+		listedBefore: () => {
+			const turn = this.#turn?.id ?? null;
+			if (turn !== null && this.#listedIn === turn) return true;
+			this.#listedIn = turn;
+			return false;
+		},
 		createBot: async (call, name) => {
 			const from = this.#ordering();
 			const workspace = await this.#workspace();

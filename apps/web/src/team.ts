@@ -146,6 +146,8 @@ export function openingPrompt({ id, message, assignment, result }: Turn): string
 /** Where a bot's orders go, for the turn that runs now. Each answers why not as `refused`. */
 export interface Orders {
 	team(): Promise<Team | null>;
+	/** Whether the running turn listed the team already; notes that it now has. */
+	listedBefore(): boolean;
 	createBot(operation: string, name: string): Promise<{ text: string } | { refused: string }>;
 	assign(order: AssignOrder): Promise<{ text: string } | { refused: string }>;
 	/** Gives `task`, which stalled, back to its bot, or has its unchecked result sent again. */
@@ -199,6 +201,10 @@ const standingOf = (state: TaskState, waitsFor?: TaskWait) => {
 	return state === "stalled" ? "stopped without a result, and can be tried again" : state;
 };
 
+// Asking again in the same turn only polls: word of a task's progress comes after the turn ends.
+const LISTED =
+	"You already have the team's standing from this turn. Asking again won't wait for a task: you are told when one moves on, after this reply. End your reply now.";
+
 const listTeam = (orders: Orders) =>
 	defineTool({
 		name: "list_team",
@@ -207,6 +213,7 @@ const listTeam = (orders: Orders) =>
 		parameters: obj({}),
 		replay: "safe",
 		execute: async () => {
+			if (orders.listedBefore()) return answer({ refused: LISTED });
 			const team = await orders.team();
 			if (!team) return answer({ refused: "The team couldn't be read." });
 			const others = team.specialists.filter(({ id }) => id !== team.self.id);
