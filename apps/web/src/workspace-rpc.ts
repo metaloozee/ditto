@@ -654,11 +654,10 @@ export interface AssignOrder {
 
 /** How long a task goes without progress before the Workspace looks after it (#102). */
 export const TASK_QUIET_MS = 10 * 60_000;
-/**
- * How often the Workspace tries to get one quiet turn going again before it gives that turn up,
- * and how often a stalled task is given back to its bot before it fails.
- */
-export const MAX_RECOVERIES = 2;
+/** How often the Workspace tries to get one quiet turn going again before it gives that turn up. */
+export const MAX_REVIVALS = 2;
+/** How often a stalled task, or a result nobody checked, is tried again before the task fails. */
+export const MAX_RETRIES = 2;
 
 /**
  * How a turn on a task stands when the Workspace looks after it: when it last got further, or
@@ -737,7 +736,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	): Promise<{ assigned: DelegatedTask } | { refused: string }>;
 	/**
 	 * Gives `task`, which `requester` handed on, back to its bot once it stalled, or sends its result
-	 * to `requester` again once that went unchecked: at most `MAX_RECOVERIES` times. Answers why not.
+	 * to `requester` again once that went unchecked: at most `MAX_RETRIES` times. Answers why not.
 	 */
 	retryTask(
 		requester: string,

@@ -10,7 +10,7 @@ import {
 	type CheckOutcome,
 	type DelegatedTask,
 	type Finding,
-	MAX_RECOVERIES,
+	MAX_RETRIES,
 	MAX_RETURNS,
 	MAX_TASK_DEPTH,
 	MAX_TASKS_PER_MESSAGE,
@@ -305,7 +305,7 @@ export class Tasks {
 			return { refused: `${task.bot.name} hasn't stopped working on that task.` };
 		}
 		const retries = (task.retries ?? 0) + 1;
-		if (retries > MAX_RECOVERIES) {
+		if (retries > MAX_RETRIES) {
 			return { refused: "That was tried as often as it may be. Ask the owner how to go on." };
 		}
 		this.#storage.transactionSync(() => {
@@ -573,7 +573,7 @@ export class Tasks {
 	#stall(task: Kept): void {
 		if (task.state === "stalled") return;
 		this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, alert: this.#toRequester(task) });
-		this.move(task.id, (task.retries ?? 0) < MAX_RECOVERIES ? "stalled" : "failed");
+		this.move(task.id, (task.retries ?? 0) < MAX_RETRIES ? "stalled" : "failed");
 	}
 
 	/** What has to get further for the tasks to, each with when it last did. The owner's answers aren't. */

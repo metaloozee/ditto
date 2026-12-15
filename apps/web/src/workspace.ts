@@ -18,7 +18,7 @@ import {
 	BOT_NAME_LENGTH,
 	BOT_ROLE_LENGTH,
 	type BotOrder,
-	MAX_RECOVERIES,
+	MAX_REVIVALS,
 	MAX_SPECIALISTS,
 	MISSING_LENGTH,
 	READ_LENGTH,
@@ -1423,7 +1423,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/**
 	 * Looks after every task that made no progress for a while (#102): gets its turn going again, and
-	 * after `MAX_RECOVERIES` tries gives it up and tells its requester. Public so its schedule can fire.
+	 * after `MAX_REVIVALS` tries gives it up and tells its requester. Public so its schedule can fire.
 	 */
 	async lookAfterTasks(): Promise<void> {
 		const quiet = this.#quietMs();
@@ -1433,7 +1433,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				await this.#lookAfter(watched, quiet);
 			} catch (error) {
 				console.error("A quiet task wasn't looked after:", error);
-				if (watched.nudges < MAX_RECOVERIES) this.#tasks.looked(watched, Date.now(), true);
+				if (watched.nudges < MAX_REVIVALS) this.#tasks.looked(watched, Date.now(), true);
 				else this.#tasks.giveUp(watched);
 			}
 		}
@@ -1447,7 +1447,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { bot, turn, checks } = watched;
 		const owner = await this.ctx.storage.get<string>("owner");
 		if (!owner) return;
-		const giveUp = watched.nudges >= MAX_RECOVERIES;
+		const giveUp = watched.nudges >= MAX_REVIVALS;
 		// A task kept before its turn was noted has none to ask about.
 		const standing = turn
 			? await this.env.BOT.getByName(bot).lookAfter(owner, turn, { quietMs, giveUp })
