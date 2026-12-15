@@ -1619,13 +1619,20 @@ describe("cancelling a task tree (#104)", () => {
 		}
 	});
 
-	it("stops a command running on the computer, and says nobody knows how far it got", async () => {
+	it.each([
+		{ method: "GET", status: 200, body: null },
+		{ method: "DELETE", status: 503, body: { error: "Busy" } },
+	])("retries stopping a command after an inconclusive $method", async (jobResponse) => {
 		const signedIn = await running('{"verdict": "allow"}', undefined, true);
 		const { context, workspaceId, writer, task } = signedIn;
 		await says("Writer", "It is still going.", true);
 		try {
 			await poll(async () => (await turns(signedIn, writer))[0]?.reply).toBe("It is still going.");
 			expect(await shells(signedIn)).toEqual([COMMAND]);
+			const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+				data: { isolation: fenced(workspaceId), jobResponse },
+			});
+			expect(scripted.status()).toBe(204);
 			expect((await cancel(signedIn, task)).status()).toBe(200);
 			await poll(async () => (await tasks(signedIn))[0]?.actions).toMatchObject([
 				{ command: COMMAND, outcome: "stopped", exit: null },

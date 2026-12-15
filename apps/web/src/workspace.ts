@@ -433,8 +433,8 @@ class SyntheticInstance implements Instance {
 	/** Every shell command it was sent, in order, which `/shells` answers. */
 	#shells: string[] = [];
 	failedStarts = 0;
-	/** A scripted response for the next command, consumed once. */
-	jobResponse?: { status: number; body: unknown };
+	/** A scripted response for the next matching job request, consumed once. */
+	jobResponse?: { method?: "POST" | "GET" | "DELETE"; status: number; body: unknown };
 	/**
 	 * The next command runs but its answer never arrives, once: the runner keeps its job, it keeps
 	 * none, or the answer is still awaited when the object is evicted.
@@ -527,12 +527,16 @@ class SyntheticInstance implements Instance {
 			return Response.json((report as { bypass?: unknown } | null)?.bypass ?? {});
 		}
 		this.#reach();
+		if (
+			this.jobResponse &&
+			path.startsWith("/jobs") &&
+			(this.jobResponse.method ?? "POST") === (init?.method ?? "GET")
+		) {
+			const { status, body } = this.jobResponse;
+			this.jobResponse = undefined;
+			return Response.json(body, { status });
+		}
 		if (path === "/jobs" && init?.method === "POST" && typeof init.body === "string") {
-			if (this.jobResponse) {
-				const { status, body } = this.jobResponse;
-				this.jobResponse = undefined;
-				return Response.json(body, { status });
-			}
 			const sent: unknown = JSON.parse(init.body);
 			const command = String((sent as { command?: unknown } | null)?.command);
 			this.#shells.push(command);
@@ -1563,22 +1567,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (sent.status === "refused" || sent.exit !== undefined) continue;
 			// Its job isn't known until the computer answers; `gated` has this tried again then.
 			if (sent.status === "sent") throw new Error("A cancelled command is still being sent");
-			// One whose answer was lost may be running too.
-			const found = sent.job ?? (await this.#findJob(sent))?.job;
-			if (found) await this.#stopJob({ ...sent, job: found });
+			await this.#stopJob(sent);
 		}
 	}
 
-	/** Stops the job `sent` started if it still runs, and keeps how it ended. */
-	async #stopJob({ task, id, job }: Dispatch): Promise<void> {
-		if (!this.#instance.running) return;
-		const ask = async (method: "GET" | "DELETE") => {
-			const response = await this.#instance.shell(`/jobs/${job}`, { method });
-			return response.ok ? readJob(await response.json().catch(() => null)) : null;
-		};
-		let read = await ask("GET");
-		if (read?.state === "running") read = await ask("DELETE");
+	/** A lost answer can hide a running job. Let an inconclusive stop fail delivery for a retry. */
+	async #stopJob(dispatch: Dispatch): Promise<void> {
+		let read = await this.#jobOf(dispatch);
+		if (!read) return;
+		if (!dispatch.job) this.#recovered(dispatch, read.job);
+		if (read.state === "running") {
+			read = await this.#jobOf({ ...dispatch, job: read.job }, "DELETE");
+		}
 		if (read?.state === "running") throw new Error("A cancelled command is still running");
+		const { task, id } = dispatch;
 		const sent = this.#dispatches.get(task, id);
 		if (!read || !sent) return;
 		this.#dispatches.update(sent, endOf(read));
@@ -1864,7 +1866,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const heard = sent.status === "started" && sent.read;
 		if (sent.status === "refused" || (heard && sent.exit !== undefined)) return undefined;
 		// It was still running when its bot last read it. With the job gone, so is how it ended.
-		if (heard) return (await this.#jobOf(sent)) ? undefined : this.#lost(sent, turn);
+		if (heard)
+			return (await this.#jobOf(sent).catch(() => null)) ? undefined : this.#lost(sent, turn);
 		const found = await this.#findJob(sent);
 		if (found) return { ran: { status: 201, answer: found }, by: sent.by, found: true };
 		if (sent.status !== "unknown") return this.#lost(sent, turn);
@@ -1876,23 +1879,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/**
 	 * The job `sent` started, from the runner's own record, which no command on the computer can
-	 * write; null when the runner has none, which doesn't show that the command never ran.
+	 * write. Null when the runner has none or the instance stopped. An unclear answer throws.
 	 */
-	async #jobOf(sent: Dispatch): Promise<ShellJob | null> {
+	async #jobOf(sent: Dispatch, method: "GET" | "DELETE" = "GET"): Promise<ShellJob | null> {
 		if (!this.#instance.running) return null;
 		const path = sent.job ? `/jobs/${sent.job}` : `/jobs?operation=${sent.id}`;
-		const response = await this.#instance.shell(path).catch(() => null);
-		const job = response?.ok ? readJob(await response.json().catch(() => null)) : null;
-		return job && (!sent.job || job.job === sent.job) ? job : null;
+		const response = await this.#instance.shell(path, { method });
+		if (response.status === 404) return null;
+		const job = response.ok ? readJob(await response.json()) : null;
+		if (!job || (sent.job && job.job !== sent.job)) throw new Error("Unconfirmed job state");
+		return job;
 	}
 
 	/** The job `sent`, whose answer was lost, turns out to have started, which is kept. */
 	async #findJob(sent: Dispatch): Promise<ShellJob | null> {
-		const job = await this.#jobOf(sent);
-		if (!job) return null;
-		const { answer: _, answeredAt: __, lostAt: ___, ...found } = sent;
-		this.#started(found, job.job, { recovered: true });
+		const job = await this.#jobOf(sent).catch(() => null);
+		if (job) this.#recovered(sent, job.job);
 		return job;
+	}
+
+	#recovered(sent: Dispatch, job: string): void {
+		const { answer: _, answeredAt: __, lostAt: ___, ...found } = sent;
+		this.#started(found, job, { recovered: true });
 	}
 
 	/** Keeps that `sent` started `job`, which only its bot reads. */
