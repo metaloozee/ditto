@@ -2,7 +2,7 @@
 // the rest in the shipped image is in containers-image.test.ts; this file holds the tunnel case,
 // which needs a raw CONNECT no browser sends.
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -34,7 +34,9 @@ async function filterLog(): Promise<Decision[]> {
 }
 
 beforeAll(async () => {
-	writeFileSync(path.join(destinations, `${workspace}.txt`), "example.com\n");
+	// mkdtemp makes the folder private to this user; the filter reads it as its own user.
+	chmodSync(destinations, 0o755);
+	writeFileSync(path.join(destinations, `${workspace}.txt`), "example.com\n", { mode: 0o644 });
 	await compose("up", "-d", "--build", "--wait", "filter");
 }, 600_000);
 
