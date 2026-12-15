@@ -312,6 +312,10 @@ describe("a specialist's turn an eviction cuts off (#102)", () => {
 			const response = await context.request.get(`${path}/tasks`);
 			return ((await response.json()) as { tasks: TaskView[] }).tasks[0];
 		};
+		const owed = async () => {
+			const due = await context.request.get(`${path}/__test/computer/stored?prefix=taskDelivery:`);
+			return Object.keys((await due.json()) as Record<string, unknown>);
+		};
 		await replyToNextTurnOf("Writer", { deltas: ["Acme is"], hold: true });
 		const order = { operation: "o-1", bot: "Writer", title: "Compare vendors", brief: "Three." };
 		await context.request.post(`${path}/__test/orders/assign`, {
@@ -338,6 +342,11 @@ describe("a specialist's turn an eviction cuts off (#102)", () => {
 			status: "completed",
 			reply: "Acme is the cheapest.",
 		});
+		// Ditto's check of the result ends the work, so none of it reaches the next test's model.
+		await expect
+			.poll(async () => onlyTurn(context, workspaceId, botId), { timeout: 15_000 })
+			.toMatchObject({ status: "completed", reply: "Not checked yet." });
+		await expect.poll(owed).toEqual([]);
 		await watchEvery(context, workspaceId, 60 * 60_000);
 	}, 60_000);
 });

@@ -28,6 +28,7 @@ import {
 } from "./owner.ts";
 import {
 	failNextWorkersAiRequest,
+	forgetModelWork,
 	forgetScriptedReplies,
 	INCLUDED_PAIR,
 	releaseWorkersAiTurn,
@@ -57,7 +58,8 @@ afterEach(async () => {
 	try {
 		for (const signedIn of owners.splice(0)) await settled(signedIn);
 	} finally {
-		await forgetScriptedReplies();
+		// Held replies too, which a failed test can leave waiting for the next.
+		await forgetModelWork();
 	}
 });
 
@@ -67,20 +69,26 @@ async function settled(signedIn: Owner) {
 	await watchEvery(context, workspaceId, 60 * 60_000);
 	const busy = async () => {
 		await releaseWorkersAiTurn(accountId).catch(() => {});
+		// The outbox first: a delivery is either still in it, or already with its bot when that is
+		// read after.
+		const due = await context.request.get(
+			at(workspaceId, "/__test/computer/stored?prefix=taskDelivery:"),
+		);
+		const owed = Object.keys((await due.json()) as Record<string, unknown>);
 		const open = (await tasks(signedIn)).flatMap((task) => [task, ...task.subtasks]);
 		const working = open.filter(({ state }) => ["pending", "assigned", "running"].includes(state));
 		const bots = [...(await team(signedIn)).values()];
 		const waiting = await Promise.all(
 			bots.map(async (bot) => {
+				// Its inbox and its turns from one read, so work moving between them is counted once.
 				const stored = await botStored(context, workspaceId, bot);
 				const inbox = (stored.inbox as unknown[] | undefined) ?? [];
-				return inbox.length + (await turns(signedIn, bot)).filter(isRunning).length;
+				const running = Object.entries(stored).filter(
+					([name, value]) => name.startsWith("turn:") && isRunning(value as Turn),
+				);
+				return inbox.length + running.length;
 			}),
 		);
-		const due = await context.request.get(
-			at(workspaceId, "/__test/computer/stored?prefix=taskDelivery:"),
-		);
-		const owed = Object.keys((await due.json()) as Record<string, unknown>);
 		return working.length + owed.length + waiting.reduce((sum, count) => sum + count, 0);
 	};
 	await expect.poll(busy, { timeout: 25_000 }).toBe(0);
@@ -667,7 +675,7 @@ describe("interrupted actions (#103)", () => {
 
 	it("never tries again once the owner says not to, even after a restart", async () => {
 		const signedIn = await delegated('{"verdict": "allow"}', "unrecorded");
-		const { context, workspaceId } = signedIn;
+		const { context, workspaceId, writer } = signedIn;
 		try {
 			await poll(statuses(signedIn)).toEqual(["paused"]);
 			const [action] = (await tasks(signedIn))[0]?.actions ?? [];
@@ -675,13 +683,19 @@ describe("interrupted actions (#103)", () => {
 			// Told no, the model tries anyway.
 			await runs(COMMAND);
 			await says("Writer", "I left it.");
+			// Writer isn't told yet when both restart: only the kept decline can stop the try.
 			const failing = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
-				data: { count: 1 },
+				data: { count: 1_000 },
 			});
 			expect(failing.status()).toBe(204);
 			expect((await settle(signedIn, action, "declined")).status()).toBe(200);
+			await evictBot(context, workspaceId, writer);
+			await evictWorkspace(signedIn);
+			// A computer of its own again, which would show a second try.
+			await computer(context, workspaceId, []);
+			await start(context, workspaceId);
 			await poll(statuses(signedIn)).toEqual(["completed"]);
-			expect(await shells(signedIn)).toEqual([COMMAND]);
+			expect(await shells(signedIn)).toEqual([]);
 			await poll(async () => (await tasks(signedIn))[0]).toMatchObject({
 				waitsFor: { kind: "check" },
 				approvals: [],

@@ -21,8 +21,11 @@ export type WorkersAiRequest = {
 	said: Said[];
 };
 
-/** What Workers AI answers the next request naming `model` (or any model) with. */
-export type WorkersAiFault = { model?: string; status: number; body?: unknown };
+/**
+ * What Workers AI answers the next request naming `model` (or any model) with, billed to
+ * `account` when it names one.
+ */
+export type WorkersAiFault = { model?: string; account?: string; status: number; body?: unknown };
 
 type ChatMessage = { role: string; content?: unknown };
 
@@ -33,6 +36,13 @@ async function text(req: IncomingMessage) {
 	for await (const part of req) parts.push(part as Buffer);
 	return Buffer.concat(parts).toString();
 }
+
+/** Whether `said` is a request of the bot named `bot`: its instructions, not its conversation. */
+const isBot = (said: Said[], bot: string) =>
+	said.some(
+		({ role, text }) =>
+			(role === "system" || role === "developer") && text.startsWith(`You are ${bot},`),
+	);
 
 /** Unscripted, a model offered a tool calls the first one, then answers with what it returned. */
 function unscripted(messages: ChatMessage[], tools: string[]): ModelReply {
@@ -79,6 +89,13 @@ export function fakeWorkersAi() {
 			const { account } = JSON.parse(await text(req)) as { account: string };
 			return json(held.release(account) ? 204 : 404, null);
 		}
+		if (req.method === "GET" && url.pathname === "/__workers-ai/held") {
+			return json(200, { held: held.count(url.searchParams.get("account") ?? "") });
+		}
+		// Between tests: nothing one left held waits into the next.
+		if (req.method === "POST" && url.pathname === "/__workers-ai/release-all") {
+			return json(200, { released: held.releaseAll() });
+		}
 		if (url.pathname === "/__workers-ai/requests") return json(200, requests);
 		if (url.pathname.startsWith("/workers-binding.ai/")) {
 			if (req.method !== "POST" || url.pathname !== ROUTE)
@@ -102,8 +119,11 @@ export function fakeWorkersAi() {
 				tools,
 				said: saidIn(body.messages),
 			});
+			const account = (metadata as { dittoAccount?: unknown } | null)?.dittoAccount;
 			const fault = faults.findIndex(
-				(each) => each.model === undefined || each.model === body.model,
+				(each) =>
+					(each.model === undefined || each.model === body.model) &&
+					(each.account === undefined || each.account === account),
 			);
 			if (fault >= 0) {
 				const [{ status, body: answer }] = faults.splice(fault, 1) as [WorkersAiFault];
@@ -111,11 +131,13 @@ export function fakeWorkersAi() {
 			}
 			const said = saidIn(body.messages);
 			const next = replies.findIndex(
-				({ match }) => match === undefined || said.some(({ text }) => text.includes(match)),
+				({ match, bot, account: billed }) =>
+					(match === undefined || said.some(({ text }) => text.includes(match))) &&
+					(bot === undefined || isBot(said, bot)) &&
+					(billed === undefined || billed === account),
 			);
 			const reply = replies.splice(next, next < 0 ? 0 : 1)[0] ?? unscripted(body.messages, tools);
 			const finish = stream(res, chatEvents(body.model, reply, USAGE));
-			const account = (metadata as { dittoAccount?: unknown } | null)?.dittoAccount;
 			if (reply.hold && typeof account === "string") held.add(account, finish);
 			else finish();
 			return true;

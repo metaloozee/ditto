@@ -1,11 +1,11 @@
 import type { BrowserContext } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { History, Pending, Turn } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
 import type { TaskView } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
-import { computer, stop } from "./computer.ts";
+import { at as workspaceAt, computer, stop } from "./computer.ts";
 import {
 	clearOpenCodeFault,
 	openCodeAsked,
@@ -27,10 +27,12 @@ import {
 	writeBotStored as writeStored,
 } from "./owner.ts";
 import {
+	forgetModelWork,
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	useIncluded,
+	whenWorkersAiHolds,
 } from "./workers-ai.ts";
 
 const OPENCODE: Pair = { connectionId: "opencode", model: "deepseek-v4.1-flash" };
@@ -384,6 +386,10 @@ describe("a conversation stored before the bot kept one", () => {
 });
 
 describe("a delegated task in the conversation (#99)", () => {
+	// A failure leaves scripted and held replies, which the next test's bots would take: the fake
+	// matches a script by its bot, not by the account.
+	afterEach(forgetModelWork);
+
 	it("shows who took it while the owner keeps talking, and what they were asked", async () => {
 		const { page, context, accountId } = await owner();
 		await useIncluded(context);
@@ -509,6 +515,14 @@ describe("a delegated task in the conversation (#99)", () => {
 		await replyToNextTurnOf("Writer", { deltas: ["Asked again."], hold: true });
 		await asked.getByRole("button", { name: "Try once more" }).click();
 		await asked.getByText("You allowed one more try.").waitFor();
+		// The answer is kept before Writer hears it: the runner gets the command a second time.
+		const shells = async () => {
+			const sent = await context.request.get(
+				workspaceAt(workspaceId, "/__test/computer/control/shells"),
+			);
+			return ((await sent.json()) as string[]).filter((each) => each === command).length;
+		};
+		await expect.poll(shells, { timeout: 15_000 }).toBe(2);
 		await messages(page).getByText("Is trying once more on").waitFor();
 		await expect.poll(() => notice.getByRole("button", { name: "Answer" }).count()).toBe(0);
 		await stop(context, workspaceId);
@@ -608,6 +622,8 @@ describe("a delegated task in the conversation (#99)", () => {
 
 		await computer(context, workspaceId, [], { "vendors.csv": "vendor,price\nAcme,40 USD" });
 		await replyToNextTurnOf("Writer", { deltas: [" Now with prices."] });
+		// The pill shows the task started before the model has Writer's request.
+		await whenWorkersAiHolds(accountId);
 		await replyToNextTurnOf("Ditto", {
 			deltas: ["Checking."],
 			hold: true,
@@ -618,6 +634,7 @@ describe("a delegated task in the conversation (#99)", () => {
 		await expect.poll(last).toContain("Ditto is checking it.");
 
 		await replyToNextTurnOf("Ditto", { deltas: [" Your list is ready."] });
+		await whenWorkersAiHolds(accountId);
 		await releaseWorkersAiTurn(accountId);
 		await expect.poll(last).toContain("Finished Compare vendors. Checked by Ditto.");
 		await notice

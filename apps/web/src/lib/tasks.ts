@@ -37,6 +37,8 @@ export interface UncertainAction {
 	happened: string;
 	risk: string;
 	status: "waiting" | "once" | "declined" | "expired";
+	/** Set while its own task waits for this answer, whichever task the pill speaks for. */
+	awaited?: true;
 }
 
 export interface Task {
@@ -250,8 +252,22 @@ function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
 			: `This command was sent at ${time}, but the computer stopped answering, so it may or may not have run.`,
 		risk: "If it did go through, trying again does it twice.",
 		status: action.answer ?? (task && isOver(shown(task)) ? "expired" : "waiting"),
+		...(unsettledIn(view)?.id === action.id ? { awaited: true as const } : {}),
 	};
 }
+
+/** The command sent again after the owner allowed `action` one more try, once it was. */
+const retryOf = (view: TaskView, action: TaskAction): TaskAction | undefined => {
+	const allowed = action.answer === "once" && action.answeredAt && Date.parse(action.answeredAt);
+	if (!allowed) return undefined;
+	return view.actions.find(
+		(each) =>
+			each.id !== action.id &&
+			each.task === action.task &&
+			each.command === action.command &&
+			Date.parse(each.sentAt) >= allowed,
+	);
+};
 
 const uncertainIn = (view: TaskView) =>
 	view.actions.filter((action) => action.outcome === "unknown");
@@ -351,6 +367,8 @@ export function updatesOf(
 			const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
 			if (!task) return [];
 			const told = { ...shown(task), action: uncertainOf(view, action) };
+			// The answer is saved before its bot hears it: only the command sent again shows it tries.
+			const retry = retryOf(view, action);
 			return [
 				{
 					id: action.id,
@@ -358,11 +376,11 @@ export function updatesOf(
 					task: { ...told, phase: "uncertain" as const },
 					waits: unsettledIn(view)?.id === action.id,
 				},
-				...(action.answer === "once" && action.answeredAt
+				...(retry
 					? [
 							{
 								id: `${action.id}:once`,
-								at: action.answeredAt,
+								at: retry.sentAt,
 								task: { ...told, phase: "running" as const },
 							},
 						]

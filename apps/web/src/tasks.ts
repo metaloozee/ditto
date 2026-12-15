@@ -32,6 +32,9 @@ import {
 
 const FINAL: readonly TaskState[] = ["completed", "failed", "cancelled"];
 
+/** What a task on its way can become without its bot having had it. */
+const ENDS_HAND_OVER: readonly TaskState[] = ["cancelled", "stalled", "failed"];
+
 export const isFinal = ({ state }: Pick<DelegatedTask, "state">) => FINAL.includes(state);
 
 /**
@@ -355,9 +358,11 @@ export class Tasks {
 		if (state === task.state && JSON.stringify(waitsFor) === JSON.stringify(task.waitsFor)) {
 			return null;
 		}
-		// The hand-over is one notice, which settles once the bot has the task.
+		// The hand-over is one notice, which settles once the bot has the task. Ended before it got
+		// there, it stays as it was: nothing shows the bot ever had it.
+		const handedOver = task.state !== "pending" || !ENDS_HAND_OVER.includes(state);
 		const notices = task.notices.map((each) =>
-			each.state === "pending" ? { ...each, state: "assigned" as const } : each,
+			each.state === "pending" && handedOver ? { ...each, state: "assigned" as const } : each,
 		);
 		const { waitsFor: _, ...rest } = task;
 		const moved: Kept = {

@@ -89,7 +89,7 @@ _Avoid_: Prompt, instructions
 
 **Proposed result**
 
-What a specialist says it found or made for a task, with the files it published. It doesn't finish the task: Ditto checks it against the owner's request first.
+What a specialist says it found or made for a task, with the files it published. It doesn't finish the task: the bot that assigned the task checks it against the task's requirements first. Ditto checks the tasks it assigned, and a specialist checks the subtasks it handed on.
 _Avoid_: Completion, answer
 
 **Stalled task**

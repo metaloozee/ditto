@@ -17,6 +17,7 @@ import {
 	post,
 } from "../models/owner.ts";
 import {
+	forgetModelWork,
 	forgetScriptedReplies,
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
@@ -332,7 +333,12 @@ describe("a workspace's private files", () => {
 			const bob = await owner();
 			expect((await bob.context.request.get(link)).status()).toBe(404);
 		} finally {
-			await stop(context, workspaceId);
+			// What a failure left queued or held would answer the next test's bots.
+			try {
+				await forgetModelWork();
+			} finally {
+				await stop(context, workspaceId);
+			}
 		}
 	}, 300_000);
 
@@ -474,8 +480,12 @@ describe("a workspace's private files", () => {
 			expect(await opened.text()).toBe(`title,source\nExample Domain,https://${host}/\n`);
 			expect(await forgetScriptedReplies()).toBe(0);
 		} finally {
-			await forgetScriptedReplies();
-			await stop(context, workspaceId);
+			// A held reply too: a failure before it was released leaves it waiting.
+			try {
+				await forgetModelWork();
+			} finally {
+				await stop(context, workspaceId);
+			}
 		}
 	}, 300_000);
 
@@ -483,7 +493,7 @@ describe("a workspace's private files", () => {
 		const { context, workspaceId, botId, page, accountId } = await botOwner();
 		await useIncluded(context);
 		await addSpecialist(context, workspaceId, "Writer");
-		await addSpecialist(context, workspaceId, "Checker");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
 		const runs = async (bot: string, command: string) => {
 			await replyToNextTurnOf(bot, { calls: [{ name: "shell", arguments: { command } }] });
 			await replyToNextWorkersAiTurn({
@@ -509,7 +519,8 @@ describe("a workspace's private files", () => {
 			});
 			await assigns("Writer", "Checker", "Check the totals");
 			await replyToNextTurnOf("Writer", { deltas: ["Checker has it."] });
-			const late = "sleep 25 && touch late.txt";
+			// Longer than the test: only cancelling ends it.
+			const late = "sleep 540 && touch late.txt";
 			await runs("Checker", late);
 			await page.reload();
 			await post(context, workspaceId, botId, "Report the totals");
@@ -521,9 +532,18 @@ describe("a workspace's private files", () => {
 				const sent = Object.values(
 					(await response.json()) as Record<string, { action: { command: string }; job?: string }>,
 				);
-				return sent.some(({ action, job }) => action.command === late && job);
+				return sent.find(({ action, job }) => action.command === late && job)?.job;
 			};
-			await expect.poll(started, { timeout: 60_000 }).toBe(true);
+			await expect.poll(started, { timeout: 60_000 }).toBeTruthy();
+			// The runner's own record: still running when the owner cancels.
+			const job = await started();
+			const running = await context.request.get(
+				at(
+					workspaceId,
+					`/__test/computer/job?${new URLSearchParams({ bot: checker, job: job ?? "" })}`,
+				),
+			);
+			expect(await running.json()).toMatchObject({ state: "running" });
 			await expect
 				.poll(async () => (await tasks())[0], { timeout: 15_000 })
 				.toMatchObject({ waitsFor: { kind: "subtasks" }, files: [{ name: "report.csv" }] });
@@ -558,8 +578,12 @@ describe("a workspace's private files", () => {
 			expect((await workersAiConversations(accountId)).length).toBe(asking);
 			expect(await forgetScriptedReplies()).toBe(0);
 		} finally {
-			await forgetScriptedReplies();
-			await stop(context, workspaceId);
+			// A held reply too: a failure before it was released leaves it waiting.
+			try {
+				await forgetModelWork();
+			} finally {
+				await stop(context, workspaceId);
+			}
 		}
 	}, 300_000);
 

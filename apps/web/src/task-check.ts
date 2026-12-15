@@ -48,8 +48,8 @@ export function whyNotRequired({ files = [], criteria = [] }: Requirements): str
 }
 
 /**
- * The records of CSV `text` as RFC 4180 has them, less its blank lines; null when a quote never
- * closes or stands where none may.
+ * The records of CSV `text` as RFC 4180 has them, less its empty lines; null when a quote never
+ * closes or stands where none may. A line of spaces is a record: its one field holds them.
  */
 export function readCsv(text: string): string[][] | null {
 	const records: string[][] = [];
@@ -61,7 +61,7 @@ export function readCsv(text: string): string[][] | null {
 		const [, quoted, bare = "", end] = found;
 		record.push(quoted === undefined ? bare : quoted.replaceAll('""', '"'));
 		if (end === ",") continue;
-		if (record.length > 1 || quoted !== undefined || bare.trim()) records.push(record);
+		if (record.length > 1 || quoted !== undefined || bare !== "") records.push(record);
 		record = [];
 		if (end === "") break;
 	}
@@ -79,7 +79,9 @@ function lacks({ name, columns = [], rows }: FileRequirement, text: FileText): s
 	if (text === "too-large") return [`${name} is too large to check.`];
 	const records = text === "not-text" ? null : readCsv(text.text);
 	if (!records) return [`${name} isn’t a valid CSV file.`];
-	const [header = [], ...data] = records;
+	const [header, ...data] = records;
+	// With no header there is nothing to count rows below, even none.
+	if (!header) return [`${name} has no header row.`];
 	const absent = columns.filter((column) => !header.some((each) => sameText(each, column)));
 	const uneven = data.findIndex((record) => record.length !== header.length);
 	return [

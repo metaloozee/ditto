@@ -334,8 +334,9 @@ interface Card {
 /**
  * The bot's messages and its own memory that hold `query`, searched once the owner stops
  * typing. Only the messages decide whether find failed; memory it can't read just isn't listed.
+ * `hidesResults` leaves out the specialists' results, which a conversation shows only as notices.
  */
-function useFound(workspaceId: string, botId: string, query: string) {
+function useFound(workspaceId: string, botId: string, query: string, hidesResults: boolean) {
 	const [attempt, setAttempt] = useState(0);
 	const [found, setFound] = useState<{
 		status: FindStatus;
@@ -357,9 +358,13 @@ function useFound(workspaceId: string, botId: string, query: string) {
 				searchMemory(botMemoryPath(workspaceId, botId), needle, signal),
 			]).then(([answer, memory]) => {
 				if (signal.aborted) return;
+				const messages = answer?.messages ?? [];
 				setFound({
 					status: answer ? "done" : "failed",
-					messages: answer?.messages ?? [],
+					// A match the owner couldn't see once find took them there.
+					messages: hidesResults
+						? messages.filter(({ speaker }) => speaker !== "requester")
+						: messages,
 					memory: memory ?? [],
 				});
 			});
@@ -368,7 +373,7 @@ function useFound(workspaceId: string, botId: string, query: string) {
 			clearTimeout(timer);
 			controller.abort();
 		};
-	}, [workspaceId, botId, query, attempt]);
+	}, [workspaceId, botId, query, attempt, hidesResults]);
 	const retry = useCallback(() => setAttempt((count) => count + 1), []);
 	return { ...found, retry };
 }
@@ -408,7 +413,12 @@ function Home() {
 	const [team, setTeam] = useState(first.team);
 	const joinTeam = useCallback((...members: Member[]) => {
 		setTeam((all) => {
-			const added = members.filter(({ id }) => !all.some((member) => member.id === id));
+			// One batch can name the same bot twice, as two tasks given to it can.
+			const added = members.filter(
+				({ id }, at) =>
+					!all.some((member) => member.id === id) &&
+					members.findIndex((member) => member.id === id) === at,
+			);
 			return added.length ? [...all, ...added] : all;
 		});
 	}, []);
@@ -470,7 +480,11 @@ function Home() {
 				fresh.current.add(id);
 				setSessions((all) => (all[id] ? all : { ...all, [id]: opened(bot) }));
 				setSharedFacts(bot.shared);
-				setTeam(bot.team);
+				// A bot created while this read was out isn't in it, so it is kept.
+				setTeam((all) => [
+					...bot.team,
+					...all.filter(({ id: kept }) => !bot.team.some((member) => member.id === kept)),
+				]);
 			},
 			() => {
 				opening.current.delete(id);
@@ -622,7 +636,8 @@ function Home() {
 	// Find, in the conversation in view: its messages, its own memory, and the shared profile.
 	const [finding, setFinding] = useState<{ bot: string; query: string }>();
 	const query = finding?.bot === botId ? finding.query : "";
-	const found = useFound(workspaceId, botId, query);
+	// Nothing is assigned to Ditto, so what another bot wrote in its conversation is a result.
+	const found = useFound(workspaceId, botId, query, botId === ditto.id);
 	// Matched as the bot's search matches it.
 	const needle = searched(query).toLowerCase();
 	const viewedExchange = (turnId: string) =>
@@ -747,8 +762,18 @@ function Home() {
 	const [tasksOpen, setTasksOpen] = useState<boolean | string>(false);
 	// The pill keeps a task cancelled from it, with what that left behind, until it is opened again.
 	const [cancelled, setCancelled] = useState<readonly string[]>([]);
+	// The tasks this page has seen open. One of them that fails stays in the pill until the owner
+	// has looked; a failure from before the page opened lives only in the conversation.
+	const [seenOpen, setSeenOpen] = useState<readonly string[]>([]);
 	const keepTasks = useCallback(
 		(changed: TaskView[]) => {
+			const open = changed.filter((view) => !isOver(taskOf(view))).map(({ id }) => id);
+			if (open.length) {
+				setSeenOpen((all) => {
+					const added = open.filter((id) => !all.includes(id));
+					return added.length ? [...all, ...added] : all;
+				});
+			}
 			setTasks((all) => [
 				...all.map((task) => changed.find(({ id }) => id === task.id) ?? task),
 				...changed.filter(({ id }) => !all.some((task) => task.id === id)),
@@ -767,6 +792,8 @@ function Home() {
 			onEvent: (event) => {
 				if (event.type === "site") keepSiteRequests(event.request);
 				if (event.type === "sync" && event.siteRequests) keepSiteRequests(...event.siteRequests);
+				// A bot created while the socket was down sent its member event to nobody.
+				if (event.type === "sync" && event.members) joinTeam(...event.members);
 				if (event.type === "approval") keepApprovals(event.approval);
 				if (event.type === "sync" && event.approvals) keepApprovals(...event.approvals);
 				if (event.type === "task") keepTasks([event.task]);
@@ -1015,7 +1042,13 @@ function Home() {
 			: [];
 	const openTasks =
 		botId === ditto.id
-			? tasks.map(taskOf).filter((task) => !isOver(task) || cancelled.includes(task.id))
+			? tasks.map(taskOf).filter(
+					(task) =>
+						!isOver(task) ||
+						(task.phase === "failed" && seenOpen.includes(task.id)) ||
+						// Only a cancellation that went through: a refused one may have found it over.
+						(task.phase === "cancelled" && cancelled.includes(task.id)),
+				)
 			: [];
 
 	let messages: ReactNode;
@@ -1191,6 +1224,11 @@ function Home() {
 						open={tasksOpen}
 						onOpenChange={(open) => {
 							if (open) setCancelled([]);
+							// Closed again, the owner has looked at what failed: it goes.
+							const failed = openTasks.filter(({ phase }) => phase === "failed");
+							if (!open && failed.length) {
+								setSeenOpen((all) => all.filter((id) => !failed.some((task) => task.id === id)));
+							}
 							setTasksOpen(open);
 						}}
 						onCancel={cancel}

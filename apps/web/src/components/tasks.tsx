@@ -126,7 +126,9 @@ export function TaskNotice({
 		task.phase === "returned" ||
 		task.phase === "stalled" ||
 		task.phase === "failed" ||
-		(task.phase === "proposed" && task.next !== undefined);
+		(task.phase === "proposed" && task.next !== undefined) ||
+		// Once settled, the question says what the owner decided.
+		(task.phase === "uncertain" && task.action !== undefined && task.action.status !== "waiting");
 	const result =
 		task.phase === "proposed" || task.phase === "verifying" || isOver(task)
 			? task.files
@@ -328,6 +330,8 @@ export function TaskPill({
 		<TaskPanel
 			key={String(opened)}
 			tasks={tasks}
+			// Listed as the pill counts them; a task cancelled from it stays until it is opened again.
+			listed={[...live, ...tasks.filter(({ phase }) => phase === "cancelled")]}
 			first={typeof opened === "string" ? opened : first?.id}
 			phone={phone}
 			sending={sending}
@@ -504,6 +508,7 @@ function ViewScroll({ phone, children }: { phone: boolean; children: ReactNode }
 /** One level at a time: the list, a task, then cancelling it. */
 function TaskPanel({
 	tasks,
+	listed,
 	first,
 	phone,
 	sending,
@@ -511,6 +516,8 @@ function TaskPanel({
 	onDecide,
 }: {
 	tasks: readonly Task[];
+	/** The tasks the list shows, in order. A task opened from elsewhere is found in `tasks`. */
+	listed: readonly Task[];
 	first: string | undefined;
 	phone: boolean;
 	sending: Readonly<Record<string, Decision | undefined>>;
@@ -576,7 +583,7 @@ function TaskPanel({
 					<ViewScroll phone={phone}>
 						{!task ? (
 							<ul className="flex flex-col">
-								{tasks.map((each, at) => (
+								{listed.map((each, at) => (
 									<li key={each.id}>
 										<TaskRow
 											task={each}
@@ -704,7 +711,8 @@ function TaskDetail({
 			{task.action && (
 				<Uncertain
 					action={task.action}
-					answerable={task.phase === "uncertain"}
+					// A subtask's approval can lead the task while another waits on this answer.
+					answerable={task.phase === "uncertain" || task.action.awaited === true}
 					phone={phone}
 					sending={sending}
 					onAnswer={onAnswer}

@@ -71,6 +71,7 @@ import type {
 	BlockedSite,
 	GatedAction,
 	GatedOutcome,
+	Member,
 	OpenedPage,
 	OrderingTurn,
 	PublishOutcome,
@@ -359,9 +360,16 @@ function describeJob(job: ShellJob): string {
 		.join("\n");
 }
 
+/** Whether `turn` checks another bot's result, which it is given whole when it carries on. */
+const checksResult = ({ result }: Turn) => result !== undefined && !result.stalled;
+
 /** Which task a paused turn is, as the model is told when it carries on. */
-function taskOf({ message, startedAt, assignment, result }: Turn): string {
+function taskOf(turn: Turn): string {
+	const { message, startedAt, assignment, result } = turn;
 	const quoted = message.length > TASK_QUOTED ? `${message.slice(0, TASK_QUOTED)}…` : message;
+	if (result && checksResult(turn)) {
+		return `the turn where you read ${result.from.name}'s result for "${result.title}" at ${startedAt}, given again above`;
+	}
 	if (result) {
 		return `the turn where you read ${result.from.name}'s result for "${result.title}" at ${startedAt}, which says:\n"""\n${quoted}\n"""`;
 	}
@@ -369,6 +377,15 @@ function taskOf({ message, startedAt, assignment, result }: Turn): string {
 		? `the task ${assignment.from.name} assigned you at ${startedAt}, with this brief:\n"""\n${quoted}\n"""`
 		: `the task they gave you at ${startedAt}, in this message:\n"""\n${quoted}\n"""`;
 }
+
+/**
+ * What a paused turn is told when it carries on, `note` saying what the owner answered. Earlier
+ * runs that took in another bot's result are left out of a new one, so a turn checking a result is
+ * given all of it again, with its files and requirements, and still marked as not the owner's:
+ * later turns and compaction leave the note out as they do the result itself.
+ */
+const carryingOn = (turn: Turn, note: string) =>
+	checksResult(turn) ? `${openingPrompt(turn)}\n\n${note}` : note;
 
 /** What the model is told of a command sent earlier, when nobody can tell whether it ran. */
 const lostAction = (command: string) =>
@@ -380,7 +397,7 @@ function uncertainAnswer(turn: Turn, { command, answer }: AnsweredAction): strin
 		answer === "once"
 			? "The owner allows one more try. Run it again now, exactly as it was, then carry on. Say that the first try may have gone through too."
 			: "The owner doesn't want it tried again, in any form. It may still have gone through: say so, and carry on without it.";
-	return `${lostAction(command)}\nThis was in ${taskOf(turn)}\n${next}`;
+	return carryingOn(turn, `${lostAction(command)}\nThis was in ${taskOf(turn)}\n${next}`);
 }
 
 /** What the model is told when its turn carries on after the owner answered its approval request. */
@@ -397,7 +414,7 @@ function approvalAnswer(turn: Turn, approval: ActionApproval): string {
 		approval.status === "approved"
 			? "Run it again now, exactly as it was, then carry on."
 			: "It did not run. Don't try it again: carry on without it, or tell the owner what you need.";
-	return `The owner ${answer} ${what}\nThis was in ${taskOf(turn)}\n${next}`;
+	return carryingOn(turn, `The owner ${answer} ${what}\nThis was in ${taskOf(turn)}\n${next}`);
 }
 
 /** How an action on the bot's screen went, as the use_screen tool tells the model. */
@@ -546,9 +563,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		team: async () => (await (await this.#workspace())?.team(this.#botId)) ?? null,
 		listedBefore: () => {
 			const turn = this.#turn?.id ?? null;
-			if (turn !== null && this.#listedIn === turn) return true;
-			this.#listedIn = turn;
-			return false;
+			return turn !== null && this.#listedIn === turn;
+		},
+		listed: () => {
+			this.#listedIn = this.#turn?.id ?? null;
 		},
 		createBot: async (call, name) => {
 			const from = this.#ordering();
@@ -1036,8 +1054,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const connects = !("refused" in grant && grant.refused === "interrupted");
 		if (giveUp && connects && !waits) await this.#giveUp(turnId);
 		else if (giveUp && connects && turn?.status === "interrupted") {
-			await this.ctx.storage.delete("unfinished");
-			await this.#fail(turn);
+			// A recovery or the drain may have carried it on while the grant was out: then it stands.
+			const now = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+			const still = (await this.ctx.storage.get<string>("unfinished")) === turnId;
+			if (now?.status === "interrupted" && still && this.#running?.id !== turnId) {
+				await this.ctx.storage.delete("unfinished");
+				await this.#fail(now);
+			}
 		} else this.ctx.waitUntil(this.recover(accountId));
 		if (!connects) return { movedAt: Date.now() };
 		return turn?.status === "paused" ? "paused" : "quiet";
@@ -1358,16 +1381,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests, approvals, tasks] = await Promise.all([
+			const [page, pending, siteRequests, approvals, tasks, members] = await Promise.all([
 				this.history(null, reach),
 				this.pending(ids),
 				this.#siteRequests(),
 				this.#approvals(),
 				this.#handedOn(),
+				this.#members(),
 			]);
 			const more = pending.turns.filter((turn) => !page.turns.some((each) => each.id === turn.id));
 			const turns = [...page.turns, ...more];
-			synced = { type: "sync", ...pending, turns, siteRequests, approvals, tasks };
+			synced = { type: "sync", ...pending, turns, members, siteRequests, approvals, tasks };
 		} while (seen !== this.#changes && ++tries < SYNC_TRIES);
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.ctx.acceptWebSocket(server, [SOCKET]);
@@ -1398,6 +1422,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			.from(workspaceBot)
 			.where(eq(workspaceBot.botId, this.#botId));
 		return membership ? this.env.WORKSPACE.getByName(membership.workspaceId) : null;
+	}
+
+	/** The workspace's bots, for a page that may have missed one being created while away. */
+	async #members(): Promise<Member[]> {
+		const workspace = await this.#workspace();
+		return workspace ? await workspace.members() : [];
 	}
 
 	/** The tasks this bot handed on, as its workspace keeps them. */
@@ -1604,8 +1634,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const call = crypto.randomUUID();
 		const read = async (
 			workspace: Pick<WorkspaceRpc, "job">,
-			{ ran, found }: Extract<GatedOutcome, { ran: unknown }>,
+			{ ran, found, ended }: Extract<GatedOutcome, { ran: unknown }>,
 		) => {
+			if (ended) {
+				const kept = describeJob(ran.answer).replace(/\n?It printed nothing\.$/, "");
+				return { text: `${kept}\nIts output can't be read any more.`, pause: false };
+			}
 			const job = await workspace.job(this.#botId, ran.answer.job, SHELL_WAIT_SECONDS);
 			if (!job) return null;
 			this.#readPages(turnId, job);
@@ -1961,7 +1995,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			note = `${task}\n\nThe owner allowed ${allowedBy(request)}. ${reopened.text} Carry on with the task.`;
 		}
-		await this.#run(accountId, resumed, grant, signal, () => {}, note);
+		await this.#run(accountId, resumed, grant, signal, () => {}, carryingOn(resumed, note));
 	}
 
 	/** Ends `turn` as failed, with its reply so far, for every open page. */
@@ -2213,6 +2247,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				// The owner wrote while the grant was out: their message goes first.
 				if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
 				const id = receivedId(received);
+				// Read again: the watchdog may have given it up while the grant was out.
+				const inbox = await this.#inbox();
+				if (!inbox.some((each) => receivedId(each) === id)) continue;
 				turn = {
 					id,
 					pair: grant.pair,
@@ -2229,7 +2266,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 						payload: {},
 					});
 				}
-				const inbox = await this.#inbox();
 				await this.#begin(turn, {
 					unfinished: id,
 					inbox: inbox.filter((each) => receivedId(each) !== id),

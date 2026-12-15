@@ -297,6 +297,8 @@ export type TurnEvent =
 export type ConversationEvent =
 	| ({
 			type: "sync";
+			/** The workspace's bots, so a page away when one was created still finds it. */
+			members?: Member[];
 			siteRequests?: BlockedSite[];
 			approvals?: ActionApproval[];
 			tasks?: TaskView[];

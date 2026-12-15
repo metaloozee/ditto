@@ -325,6 +325,8 @@ export type GatedOutcome =
 			rule?: ActionRule;
 			/** It had started already, though its bot never heard so: nothing was sent again. */
 			found?: true;
+			/** How it ended was kept, but its output can no longer be read: `answer` has none. */
+			ended?: true;
 	  }
 	/** The owner's Never allow rule. */
 	| { refused: "denied"; rule: ActionRule }
@@ -432,11 +434,15 @@ export interface Requirements {
 	criteria?: string[];
 }
 
-/** One criterion as a checker found it: the first is 1. `quote` is the evidence, word for word. */
+/**
+ * One criterion as a checker found it: the first is 1. `quote` is the evidence, word for word,
+ * from `file` when it names one of the result's files.
+ */
 export interface Finding {
 	criterion: number;
 	met: boolean;
 	quote: string;
+	file?: string;
 }
 
 /** A requester's ruling on the result it reads in its turn `turn`. */
@@ -677,6 +683,8 @@ export const MAX_SPECIALISTS = 10;
 /** The longest a bot's name and role, a task's title and its brief may be, in characters. */
 export const BOT_NAME_LENGTH = 40;
 export const BOT_ROLE_LENGTH = 80;
+/** A bot's name or role as Workspace keeps it, and checks against those limits: one line, its spaces collapsed. */
+export const oneLine = (text: string) => text.trim().replace(/\s+/g, " ");
 export const TASK_TITLE_LENGTH = 120;
 export const TASK_BRIEF_LENGTH = 8_000;
 /** The most of each kind a task requires, and the longest each, and its columns' names, may be. */

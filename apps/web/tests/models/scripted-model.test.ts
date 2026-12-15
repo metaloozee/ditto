@@ -245,11 +245,15 @@ describe("a specialist whose model goes silent (#102)", () => {
 				said.some(({ text }) => text.includes("You are Writer,")),
 			).length;
 		const watch = (quietMs: number) => watchEvery(context, workspaceId, quietMs);
-		return { writer, botId, accountId, turnsOf, task, asked, watch };
+		const owed = async () => {
+			const due = await context.request.get(`${path}/__test/computer/stored?prefix=taskDelivery:`);
+			return Object.keys((await due.json()) as Record<string, unknown>);
+		};
+		return { writer, botId, accountId, turnsOf, task, asked, watch, owed };
 	}
 
 	it("asks it again in the same turn, which carries on from what it said", async () => {
-		const { writer, turnsOf, task, asked, watch } = await silent();
+		const { writer, botId, turnsOf, task, asked, watch, owed } = await silent();
 		await replyToNextTurnOf("Writer", { deltas: [" the cheapest."] });
 		await replyToNextTurnOf("Ditto", { deltas: ["Not checked yet."] });
 		await watch(2_000);
@@ -264,6 +268,11 @@ describe("a specialist whose model goes silent (#102)", () => {
 			{ status: "completed", reply: "Acme is the cheapest." },
 		]);
 		expect(await asked()).toBe(2);
+		// Ditto's check of the result ends the work, so none of it reaches the next test's model.
+		await expect
+			.poll(async () => turnsOf(botId), { timeout: 15_000 })
+			.toMatchObject([{ status: "completed", reply: "Not checked yet." }]);
+		await expect.poll(owed).toEqual([]);
 	}, 60_000);
 
 	it("gives up after two more tries, and tells Ditto once who went quiet on what", async () => {

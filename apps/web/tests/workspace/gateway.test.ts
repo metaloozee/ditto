@@ -16,7 +16,7 @@ import {
 	newVisitor,
 } from "../auth/visitor.ts";
 import { addSpecialist, botStored, owner as botOwner } from "../models/owner.ts";
-import { releaseWorkersAiTurn, replyToNextTurnOf, useIncluded } from "../models/workers-ai.ts";
+import { forgetModelWork, replyToNextTurnOf, useIncluded } from "../models/workers-ai.ts";
 import { fenced } from "./fence.ts";
 
 interface WorkspaceAnswer {
@@ -947,37 +947,38 @@ describe("cancelling a task (#104)", () => {
 		const bob = await owner();
 		await useIncluded(context);
 		const writer = await addSpecialist(context, workspaceId, "Writer");
-		await replyToNextTurnOf("Writer", { deltas: ["Sending."], hold: true });
-		const assigned = await context.request.post(
-			`${workspacePath(workspaceId)}/__test/orders/assign`,
-			{
-				data: {
-					requester: botId,
-					order: { operation: "order-1", bot: "Writer", title: "Publish", brief: "Push it." },
-					turn: { id: "turn-of-the-owner", message: "Publish it" },
-				},
-			},
-		);
-		expect(assigned.status()).toBe(200);
-		const task = ((await assigned.json()) as { assigned: { id: string } }).assigned.id;
-		const turnOfWriter = async () => {
-			const stored = await botStored(context, workspaceId, writer);
-			const [found] = Object.entries(stored).filter(([key]) => key.startsWith("turn:"));
-			return found?.[1] as Turn | undefined;
-		};
-		await expect.poll(turnOfWriter, { timeout: 15_000 }).toMatchObject({ status: "running" });
-		const turn = (await turnOfWriter())?.id ?? "";
-		const tasks = async () => {
-			const response = await context.request.get(`${workspacePath(workspaceId)}/tasks`);
-			return ((await response.json()) as { tasks: TaskView[] }).tasks;
-		};
-		const push = shell("git push origin main");
-		const quote = shell("curl -X POST https://forms.example/quote");
-		const cancel = (by: BrowserContext) =>
-			by.request.post(`${workspacePath(workspaceId)}/tasks/${task}/cancel`);
-
-		await fencedComputer(context, workspaceId);
+		// Billed to this account alone, so another test's Writer never takes it.
+		await replyToNextTurnOf("Writer", { deltas: ["Sending."], hold: true }, accountId);
 		try {
+			const assigned = await context.request.post(
+				`${workspacePath(workspaceId)}/__test/orders/assign`,
+				{
+					data: {
+						requester: botId,
+						order: { operation: "order-1", bot: "Writer", title: "Publish", brief: "Push it." },
+						turn: { id: "turn-of-the-owner", message: "Publish it" },
+					},
+				},
+			);
+			expect(assigned.status()).toBe(200);
+			const task = ((await assigned.json()) as { assigned: { id: string } }).assigned.id;
+			const turnOfWriter = async () => {
+				const stored = await botStored(context, workspaceId, writer);
+				const [found] = Object.entries(stored).filter(([key]) => key.startsWith("turn:"));
+				return found?.[1] as Turn | undefined;
+			};
+			await expect.poll(turnOfWriter, { timeout: 15_000 }).toMatchObject({ status: "running" });
+			const turn = (await turnOfWriter())?.id ?? "";
+			const tasks = async () => {
+				const response = await context.request.get(`${workspacePath(workspaceId)}/tasks`);
+				return ((await response.json()) as { tasks: TaskView[] }).tasks;
+			};
+			const push = shell("git push origin main");
+			const quote = shell("curl -X POST https://forms.example/quote");
+			const cancel = (by: BrowserContext) =>
+				by.request.post(`${workspacePath(workspaceId)}/tasks/${task}/cancel`);
+
+			await fencedComputer(context, workspaceId);
 			await addRule(context, workspaceId, { effect: "allow", kind: "shell", pattern: "*" });
 			await expect(gated(context, workspaceId, writer, turn, push)).resolves.toMatchObject({
 				by: "rule",
@@ -1018,7 +1019,8 @@ describe("cancelling a task (#104)", () => {
 			expect(await tasks()).toMatchObject([{ state: "cancelled", actions: effects }]);
 			expect(await turnOfWriter()).toMatchObject({ status: "stopped" });
 		} finally {
-			await releaseWorkersAiTurn(accountId).catch(() => {});
+			// Cleared before a script is claimed too: the assignment may have failed first.
+			await forgetModelWork().catch(() => {});
 			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
 		}
 	}, 60_000);

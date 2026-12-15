@@ -502,27 +502,31 @@ describe.each([
 
 	it("stays open when the answer is lost, and trying again makes one bot", async () => {
 		const { page, context, workspaceId } = await home();
-		// The order arrives, but its answer never reaches the page.
-		await page.route(
-			"**/api/workspaces/*/bots",
-			async (route) => {
-				await route.fetch();
-				await route.abort();
-			},
-			{ times: 1 },
-		);
+		// The order arrives and makes the bot, but its answer never reaches the page.
+		let made: { status: number; id?: string } | undefined;
+		await page.route("**/api/workspaces/*/bots", async (route) => {
+			if (route.request().method() !== "POST" || made) return route.fallback();
+			const response = await route.fetch();
+			const answer = (await response.json().catch(() => null)) as { id?: string } | null;
+			made = { status: response.status(), id: answer?.id };
+			await route.abort();
+		});
 
 		await row(page).click();
 		const name = form(page).getByRole("textbox", { name: "Name" });
 		await name.fill("Bubble");
 		await create(page).click();
 		await form(page).getByRole("alert").getByText("Try again").waitFor();
+		expect(made).toMatchObject({ status: 201, id: expect.any(String) });
 		await expect(name.inputValue()).resolves.toBe("Bubble");
 		await create(page).click();
 
+		// The retry opens the bot the lost answer made, not a second one.
 		await page.getByRole("region", { name: "Conversation with Bubble" }).waitFor();
 		const listed = await context.request.get(`/api/workspaces/${workspaceId}/bots`);
-		expect(((await listed.json()) as { bots: unknown[] }).bots).toHaveLength(2);
+		const { bots } = (await listed.json()) as { bots: { id: string; name: string }[] };
+		expect(bots).toHaveLength(2);
+		expect(bots.find(({ name }) => name === "Bubble")?.id).toBe(made?.id);
 	});
 
 	it("closes the row and says why once the team is full", async () => {
@@ -577,7 +581,17 @@ describe.each([
 	};
 
 	it("cancels one of two active tasks from the keyboard, and keeps its file and the reply in progress", async () => {
-		const page = await preview("working");
+		const { page } = await newVisitor(device);
+		// The preview ends Ditto's reply on a four-second timer (design_.tasks.tsx). Held here, so
+		// only the cancellation could end it before the check below.
+		await page.addInitScript(() => {
+			const later = window.setTimeout;
+			const held: (() => void)[] = [];
+			Object.assign(window, { releaseReply: () => held.splice(0).forEach((run) => run()) });
+			window.setTimeout = ((run: () => void, ms?: number) =>
+				ms === 4000 ? held.push(run) : later(run, ms)) as typeof window.setTimeout;
+		});
+		await open(page, "/design/tasks?state=working");
 		await sendTo(page, "Ditto", "Keep me posted.");
 		const stop = page.getByRole("button", { name: "Stop", includeHidden: true });
 		await stop.waitFor();
@@ -601,6 +615,13 @@ describe.each([
 			.waitFor();
 		await page.keyboard.press("Escape");
 		await tasks.waitFor({ state: "detached" });
+		// The cancellation has settled, and Ditto's reply is still going.
+		await expect(page.getByRole("button", { name: "Stop" }).count()).resolves.toBe(1);
+		await page.evaluate(() => {
+			const release: unknown = Reflect.get(window, "releaseReply");
+			if (typeof release !== "function") throw new Error("Ditto’s reply wasn’t held");
+			release();
+		});
 
 		const cancelled = notice(page, "Stopped, because you cancelled Compare vendor pricing");
 		await cancelled.waitFor();
@@ -708,13 +729,16 @@ describe.each([
 			const start = performance.now();
 			while (performance.now() - start < 700) {
 				await new Promise(requestAnimationFrame);
-				seen ||= [...surface.querySelectorAll("*")].some(
-					(element) =>
-						/auto|scroll/.test(getComputedStyle(element).overflowX) &&
-						element.scrollWidth > element.clientWidth,
-				);
+				// The page on every frame, and the surface itself as well as what it holds.
+				seen ||=
+					document.documentElement.scrollWidth > innerWidth ||
+					[surface, ...surface.querySelectorAll("*")].some(
+						(element) =>
+							/auto|scroll/.test(getComputedStyle(element).overflowX) &&
+							element.scrollWidth > element.clientWidth,
+					);
 			}
-			return seen || document.documentElement.scrollWidth > innerWidth;
+			return seen;
 		});
 		expect(overflowed).toBe(false);
 	});

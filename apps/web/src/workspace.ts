@@ -21,6 +21,7 @@ import {
 	MAX_REVIVALS,
 	MAX_SPECIALISTS,
 	MISSING_LENGTH,
+	oneLine,
 	READ_LENGTH,
 	SCREEN_KEYS,
 	SCREEN_LIMITS,
@@ -43,6 +44,7 @@ import type {
 	DelegatedTask,
 	FilesBackup,
 	FilesRestore,
+	Finding,
 	GatedAction,
 	GatedOutcome,
 	IsolationCheck,
@@ -816,6 +818,10 @@ const TELL_AGAIN_TEST_MS = 2_000;
 
 /** How long an approval stands unused once given. */
 const APPROVAL_MS = 15 * 60_000;
+
+/** Whether the owner's word for one more try of uncertain `sent` still holds: it lapses unused. */
+const retryAllowed = (sent: Dispatch) =>
+	sent.answer === "once" && Date.parse(sent.answeredAt ?? "") + APPROVAL_MS > Date.now();
 /** The longest shell command a bot may ask to run. */
 const MAX_COMMAND = 2_000;
 const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
@@ -877,8 +883,6 @@ function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefin
 	}
 	return undefined;
 }
-
-const oneLine = (text: string) => text.trim().replace(/\s+/g, " ");
 
 /** Whether two bot names would read as the same one. */
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -1260,8 +1264,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		task: string,
 	): Promise<{ retried: DelegatedTask } | { refused: string }> {
 		const owner = await this.ctx.storage.get<string>("owner");
-		const bot = this.#tasks.get(task)?.bot;
-		const why = owner && bot && (await this.#whyNoTasks(bot.id, owner));
+		const kept = this.#tasks.get(task);
+		// Only stalled work starts again on its bot. A result nobody checked goes back to its
+		// requester alone, whatever its bot can do now.
+		const restarts = kept?.state === "stalled";
+		const why = owner && restarts && (await this.#whyNoTasks(kept.bot.id, owner));
 		if (why) return { refused: why };
 		return this.#deliverAfter(() => this.#tasks.retry(requester, task));
 	}
@@ -1342,10 +1349,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				refused: `The result can't be accepted: ${lacking.join(" ")} Return it for that.`,
 			};
 		}
-		const why = unproven(task.requires, findings, [
-			task.result.text,
-			...(await this.#evidenceIn(task.result.files)),
-		]);
+		const evidence = await this.#evidenceIn(task.result.files, findings);
+		if ("refused" in evidence) return evidence;
+		const why = unproven(task.requires, findings, [task.result.text, ...evidence.texts]);
 		if (why) return { refused: `The result can't be accepted: ${why}` };
 		if (!(await this.#deliverAfter(() => this.#tasks.accept(task.id, turn, findings)))) return over;
 		return { outcome: "accepted" };
@@ -1356,18 +1362,39 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return unmet(task.requires, (name) => this.#textOf(task, name));
 	}
 
-	/** The texts a quote may come from: of `files`, newest first, as many as a check may read. */
-	async #evidenceIn(files: TaskFile[]): Promise<string[]> {
+	/**
+	 * The texts a quote may come from, as many as a check may read: of the `files` that `findings`
+	 * name first, so a file the checker read always counts, then of the rest, newest first.
+	 */
+	async #evidenceIn(
+		files: TaskFile[],
+		findings: readonly Finding[],
+	): Promise<{ texts: string[] } | { refused: string }> {
 		const texts: string[] = [];
 		let left = MAX_EVIDENCE_BYTES;
+		const cited: TaskFile[] = [];
+		for (const name of new Set(findings.flatMap(({ file }) => (file ? [file] : [])))) {
+			const file = files.filter((each) => sameName(each.name, name)).at(-1);
+			if (!file) return { refused: `No file named ${name} came with the result.` };
+			left -= file.bytes;
+			if (left < 0) {
+				return { refused: "The files your findings name are too large to check together." };
+			}
+			const read = await this.#textIn(file);
+			if (read === "too-large") return { refused: `${name} is too large to check.` };
+			if (read === "missing") return { refused: `${name} can't be read any more.` };
+			if (read === "not-text") return { refused: `${name} isn't text, so it can't hold a quote.` };
+			cited.push(file);
+			texts.push(read.text);
+		}
 		for (const file of [...files].reverse()) {
-			if (file.bytes > MAX_CHECKED_BYTES) continue;
+			if (cited.includes(file) || file.bytes > MAX_CHECKED_BYTES) continue;
 			left -= file.bytes;
 			if (left < 0) break;
 			const read = await this.#textIn(file);
 			if (typeof read !== "string") texts.push(read.text);
 		}
-		return texts;
+		return { texts };
 	}
 
 	/** The text of the newest file `name` that came with the result of `task`. */
@@ -1406,8 +1433,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	#quietMs(): number {
-		const set = this.env.TEST_HOOKS === "on" && this.ctx.storage.kv.get<number>("watchQuietMs");
-		return set || TASK_QUIET_MS;
+		const set =
+			this.env.TEST_HOOKS === "on" ? this.ctx.storage.kv.get<number>("watchQuietMs") : undefined;
+		return set ?? TASK_QUIET_MS;
 	}
 
 	/** Has the tasks looked after once the first may have gone quiet, unless that is scheduled. */
@@ -1777,7 +1805,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// The owner may have cancelled while the computer was asked.
 				if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
 				const send = { bot, task, turn, call, digest, action };
-				if (sentBefore?.status === "unknown") return await this.#run(send, { retry: true });
+				if (sentBefore?.status === "unknown") return await this.#run(send, { retry: sentBefore });
 				const latest = this.#approvalOf(bot, task, digest);
 				if (latest?.status === "declined" || latest?.status === "expired") {
 					return { refused: latest.status, approval: latest };
@@ -1834,6 +1862,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				.of(task)
 				.find((each) => each.bot === bot && each.call === call);
 			if (!dispatch || dispatch.status === "refused") return null;
+			// How it ended was kept when it was read, even if that answer was lost on its way.
+			if (dispatch.job && dispatch.exit !== undefined) {
+				const live = await this.#jobOf(dispatch).catch(() => null);
+				if (live) return { ran: { status: 201, answer: live }, by: dispatch.by, found: true };
+				const answer: ShellJob = {
+					job: dispatch.job,
+					state: dispatch.stopped ? "killed" : "exited",
+					exit: dispatch.exit,
+					output: "",
+					truncated: false,
+				};
+				return { ran: { status: 201, answer }, by: dispatch.by, found: true, ended: true };
+			}
 			const job = await this.#findJob(dispatch);
 			return job
 				? ({ ran: { status: 201, answer: job }, by: dispatch.by, found: true } as const)
@@ -1873,8 +1914,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (sent.status !== "unknown") return this.#lost(sent, turn);
 		if (sent.answer === "declined") return { refused: "not-again", action: named(sent) };
 		// Like an approval, the owner's word for one more try lapses unused.
-		const allowed = sent.answer && Date.parse(sent.answeredAt ?? "") + APPROVAL_MS > Date.now();
-		return allowed ? undefined : this.#lost(sent, turn);
+		return retryAllowed(sent) ? undefined : this.#lost(sent, turn);
 	}
 
 	/**
@@ -1943,7 +1983,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 */
 	async #run(
 		sent: Pick<Dispatch, "bot" | "task" | "turn" | "call" | "digest" | "action">,
-		{ approval, rule, retry }: { approval?: ActionApproval; rule?: ActionRule; retry?: true },
+		{ approval, rule, retry }: { approval?: ActionApproval; rule?: ActionRule; retry?: Dispatch },
 	): Promise<GatedOutcome> {
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		// Where the filter's record of shell traffic stood before the job could make any.
@@ -1958,6 +1998,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (now.status === "expired") return { refused: "expired", approval: now };
 			used = { ...approval, status: "used", usedAt: new Date().toISOString() };
 		}
+		// The same goes for the owner's word for one more try, which is spent once it is claimed.
+		if (retry && !retryAllowed(retry)) return this.#lost(retry, sent.turn);
 		const by = used ? "approval" : retry ? "retry" : rule ? "rule" : "review";
 		// Spent and written down before dispatch: no reply from the untrusted computer, and no
 		// reset before one, can renew an approval or hide that the command went out.
@@ -2060,6 +2102,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				read: true,
 				...(read.state === "running" ? {} : endOf(read)),
 			});
+			// How it ended shows on its task, so an open page hears of it once.
+			if (read.state !== "running" && this.#tasks.get(sent.task)) {
+				this.#tasks.changed(sent.task);
+				this.#spread();
+			}
 		}
 		return { ...read, reached, blocked };
 	}
@@ -2373,6 +2420,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async watchEvery(quietMs: number): Promise<void> {
 		testStageOnly(this.env);
+		// A task always gets some time to move, so no threshold stands for "the default".
+		if (!Number.isSafeInteger(quietMs) || quietMs <= 0) {
+			throw new RangeError("quietMs must be a positive whole number of milliseconds");
+		}
 		this.ctx.storage.kv.put("watchQuietMs", quietMs);
 		await this.#watchNext();
 	}
@@ -2993,6 +3044,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// What was refused before this load belongs to no task, unless an earlier load's
 		// refusals were never read: they are that load's.
 		await this.#keepRefusals();
+		// The owner may have cancelled while the computer started or its refusals were read.
+		if (this.#tasks.isCancelled(bot, task)) return { refused: "cancelled" };
 		this.ctx.storage.kv.put<Loading>(LOADING, { bot, task });
 		let status: number | undefined;
 		let error: string | undefined;
@@ -3159,7 +3212,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		);
 		const delegated = this.#tasks.ofTurn(answered.bot, task);
 		if (delegated?.waitsFor?.kind === "site") {
-			this.#tasks.move(delegated.id, "running");
+			// One load can be refused more than one site: the task waits while any is unanswered.
+			const still = (await this.siteRequests(answered.bot)).find(
+				(each) => each.task === task && each.status === "pending",
+			);
+			if (!still) this.#tasks.move(delegated.id, "running");
+			else if (still.host !== delegated.waitsFor.host) {
+				this.#tasks.move(delegated.id, "waiting", { waitsFor: { kind: "site", host: still.host } });
+			}
 			this.#spread();
 		}
 		await this.#tellBot(answered);

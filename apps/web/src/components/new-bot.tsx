@@ -5,13 +5,20 @@ import { Field, shake, useCheckedForm } from "#/components/form.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
-import { BOT_NAME_LENGTH, BOT_ROLE_LENGTH, type BotOrder, type Member } from "#/workspace-rpc.ts";
+import {
+	BOT_NAME_LENGTH,
+	BOT_ROLE_LENGTH,
+	type BotOrder,
+	type Member,
+	oneLine,
+} from "#/workspace-rpc.ts";
 
 /** Orders a bot: the one made, why not, or null when no answer came back. */
 export type CreateBot = (order: BotOrder) => Promise<Member | { refused: string } | null>;
 
+// Workspace collapses spaces before it checks a length, so the form counts the same way.
 const checkLength = (text: string, most: number) =>
-	text.length > most ? `Use ${most} characters or fewer.` : undefined;
+	oneLine(text).length > most ? `Use ${most} characters or fewer.` : undefined;
 
 /**
  * The form and what opens it. What was typed lives here, above the sheet, so it survives the
@@ -34,16 +41,17 @@ export function useNewBot({
 	const [pending, setPending] = useState(false);
 	const [refused, setRefused] = useState<{ name: string; why: string }>();
 	const [lost, setLost] = useState(false);
-	// Trying the same bot again is the same order, so a lost answer never makes a second one.
+	// Trying the same bot again is the same order, so a lost answer never makes a second one. It
+	// outlasts closing the form until an answer settles it.
 	const order = useRef<BotOrder>(undefined);
 	const opening = useRef(0);
 
 	const { form, bind, formProps } = useCheckedForm({
 		defaultValues: { name: "", role: "" },
 		check: ({ name, role }) => ({
-			...(name ? {} : { name: "Enter a name." }),
-			...(name.length > BOT_NAME_LENGTH && { name: checkLength(name, BOT_NAME_LENGTH) }),
-			...(role.length > BOT_ROLE_LENGTH && { role: checkLength(role, BOT_ROLE_LENGTH) }),
+			...(oneLine(name) ? {} : { name: "Enter a name." }),
+			...(checkLength(name, BOT_NAME_LENGTH) && { name: checkLength(name, BOT_NAME_LENGTH) }),
+			...(checkLength(role, BOT_ROLE_LENGTH) && { role: checkLength(role, BOT_ROLE_LENGTH) }),
 		}),
 		onValid: (values) => void create(values),
 	});
@@ -53,8 +61,10 @@ export function useNewBot({
 		return field instanceof HTMLElement ? field : undefined;
 	};
 
-	const create = async ({ name, role }: { name: string; role: string }) => {
+	const create = async (typed: { name: string; role: string }) => {
 		if (pending) return;
+		const name = oneLine(typed.name);
+		const role = oneLine(typed.role);
 		const same = order.current?.name === name && order.current.role === role;
 		const sent =
 			same && order.current ? order.current : { operation: crypto.randomUUID(), name, role };
@@ -64,6 +74,8 @@ export function useNewBot({
 		setRefused(undefined);
 		setLost(false);
 		const made = await onCreate(sent);
+		// An answer settles the order; only a lost one is sent again.
+		if (made && order.current === sent) order.current = undefined;
 		if (asked !== opening.current) return;
 		setPending(false);
 		if (!made) {
@@ -85,7 +97,6 @@ export function useNewBot({
 		opening.current += 1;
 		if (next) {
 			form.reset();
-			order.current = undefined;
 			setPending(false);
 			setRefused(undefined);
 			setLost(false);
@@ -123,7 +134,7 @@ export function useNewBot({
 							<Field
 								label="Name"
 								{...bound}
-								error={error ?? (refused?.name === bound.value.trim() ? refused.why : undefined)}
+								error={error ?? (refused?.name === oneLine(bound.value) ? refused.why : undefined)}
 								required
 								autoComplete="off"
 								className={FIELD}

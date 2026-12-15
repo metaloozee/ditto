@@ -41,11 +41,12 @@ export async function replyToNextWorkersAiTurn(reply: ModelReply): Promise<void>
 }
 
 /**
- * Makes fake Workers AI stream `reply` to the next request of the bot named `bot`, whatever other
- * bots ask meanwhile. Not for the reviewer, whose request carries no bot's instructions.
+ * Makes fake Workers AI stream `reply` to the next request of the bot named `bot`, by its
+ * instructions, whatever other bots ask meanwhile or its conversation quotes; only one billed to
+ * `account` when it names one. Not for the reviewer, whose request carries no bot's instructions.
  */
-export const replyToNextTurnOf = (bot: string, reply: ModelReply) =>
-	replyToNextWorkersAiTurn({ ...reply, match: `You are ${bot},` });
+export const replyToNextTurnOf = (bot: string, reply: ModelReply, account?: string) =>
+	replyToNextWorkersAiTurn({ ...reply, bot, ...(account === undefined ? {} : { account }) });
 
 /**
  * Drops every scripted reply no request took, which would otherwise answer the next test's bots.
@@ -57,6 +58,28 @@ export async function forgetScriptedReplies(): Promise<number> {
 	const answer: unknown = await response.json();
 	const left = typeof answer === "object" && answer !== null && "left" in answer ? answer.left : 0;
 	return Number(left);
+}
+
+/**
+ * Between tests: finishes every held reply and drops every scripted one, so nothing a test left
+ * behind answers the next. Each step runs even when the other fails.
+ */
+export async function forgetModelWork(): Promise<void> {
+	const released = await control("release-all", { method: "POST" }).catch(() => null);
+	await forgetScriptedReplies();
+	if (!released?.ok) throw new Error(`Releasing held replies failed: ${released?.status}`);
+}
+
+/**
+ * Waits until fake Workers AI holds a reply to a request billed to `account`: the model has the
+ * request, which a page can show is under way before it does.
+ */
+export async function whenWorkersAiHolds(account: string): Promise<void> {
+	const held = async () => {
+		const response = await control(`held?${new URLSearchParams({ account })}`);
+		return ((await response.json()) as { held: number }).held;
+	};
+	await expect.poll(held, { timeout: 15_000 }).toBeGreaterThan(0);
 }
 
 /** Finishes every held reply to a request billed to `account`. */
