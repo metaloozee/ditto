@@ -1102,13 +1102,74 @@ function Choice({
 /* ------------------------------------------------------------------------------------------ */
 /* Conversation                                                                                */
 
-/** An owner's message waiting behind an interrupted turn. */
-export function QueuedBubble({ children }: { children: React.ReactNode }) {
+/**
+ * An owner's message waiting behind a turn. While that turn runs, Steer now hands the message to
+ * it at its next step instead.
+ */
+export function QueuedBubble({
+	children,
+	onSteer,
+}: {
+	children: React.ReactNode;
+	onSteer?: () => void;
+}) {
 	return (
 		<ConversationBubble variant="sent">
 			<ConversationContent>{children}</ConversationContent>
-			<span className="self-end pe-1 text-caption text-muted-foreground">Queued</span>
+			<span className="flex items-center gap-1 self-end ps-1 pe-1">
+				<span className="text-caption text-muted-foreground">Queued</span>
+				{onSteer && (
+					<Button variant="ghost" size="xs" onClick={onSteer}>
+						Steer now
+					</Button>
+				)}
+			</span>
 		</ConversationBubble>
+	);
+}
+
+/** A message the owner steered into a running turn, between the reply before and after it. */
+export function SteeredBubble({ name, children }: { name: string; children: React.ReactNode }) {
+	return (
+		<ConversationBubble variant="sent">
+			<ConversationContent>{children}</ConversationContent>
+			<span className="self-end pe-1 text-caption text-muted-foreground">
+				Steered · {name} read it mid-reply
+			</span>
+		</ConversationBubble>
+	);
+}
+
+/** Above the composer when a stop put the owner's queued messages back in the field. */
+export function UnsentNotice({
+	name,
+	count,
+	onDismiss,
+}: {
+	name: string;
+	count: number;
+	onDismiss: () => void;
+}) {
+	return (
+		<div
+			role="status"
+			className="pointer-events-auto flex min-h-9.5 items-center gap-2 rounded-full bg-popover py-1 ps-4 pe-1 text-caption shadow-md ring-1 ring-foreground/10"
+		>
+			<span className="text-pretty">
+				{count === 1
+					? `${name} stopped before reading this, so it’s back in your message.`
+					: `${name} stopped before reading these, so they’re back in your message.`}
+			</span>
+			<Button
+				variant="ghost"
+				size="icon-xs"
+				className="shrink-0 rounded-full"
+				aria-label="Dismiss"
+				onClick={onDismiss}
+			>
+				<HugeiconsIcon icon={Cancel01Icon} />
+			</Button>
+		</div>
 	);
 }
 
@@ -1273,8 +1334,10 @@ export function SendOrStop({ mode, onStop }: { mode: ComposerMode; onStop?: () =
 		);
 	return (
 		<Button
-			type={running ? "button" : "submit"}
-			onClick={running ? onStop : undefined}
+			// Never a submit button: Stop can turn into Send while its own click is still being
+			// handled, and the browser would then send the form with that same press.
+			type="button"
+			onClick={(event) => (running ? onStop?.() : event.currentTarget.form?.requestSubmit())}
 			size="icon"
 			className="grid rounded-full"
 			aria-label={running ? "Stop" : "Send"}

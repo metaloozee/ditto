@@ -768,7 +768,7 @@ function Answers({ phone, children }: { phone: boolean; children: ReactNode }) {
 	return <div className={cn("flex gap-2", phone ? "flex-col *:h-11" : "*:flex-1")}>{children}</div>;
 }
 
-function Uncertain({
+export function Uncertain({
 	action,
 	answerable,
 	phone,

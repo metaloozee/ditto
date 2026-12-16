@@ -18,9 +18,11 @@ import { Route as AccountSettingsRouteImport } from './routes/_account/settings'
 import { Route as DesignApprovalRequestRouteImport } from './routes/design_.approval-request'
 import { Route as DesignAuthRouteImport } from './routes/design_.auth'
 import { Route as DesignConversationRouteImport } from './routes/design_.conversation'
+import { Route as DesignDeskRouteImport } from './routes/design_.desk'
 import { Route as DesignModelsRouteImport } from './routes/design_.models'
 import { Route as DesignSiteRequestRouteImport } from './routes/design_.site-request'
 import { Route as DesignTasksRouteImport } from './routes/design_.tasks'
+import { Route as DesignTeamRouteImport } from './routes/design_.team'
 import { Route as DesignWorkspaceRouteImport } from './routes/design_.workspace'
 import { Route as AccountSettingsVerifyEmailRouteImport } from './routes/_account/settings_.verify-email'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -69,6 +71,11 @@ const DesignConversationRoute = DesignConversationRouteImport.update({
   path: '/design/conversation',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DesignDeskRoute = DesignDeskRouteImport.update({
+  id: '/design_/desk',
+  path: '/design/desk',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DesignModelsRoute = DesignModelsRouteImport.update({
   id: '/design_/models',
   path: '/design/models',
@@ -82,6 +89,11 @@ const DesignSiteRequestRoute = DesignSiteRequestRouteImport.update({
 const DesignTasksRoute = DesignTasksRouteImport.update({
   id: '/design_/tasks',
   path: '/design/tasks',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DesignTeamRoute = DesignTeamRouteImport.update({
+  id: '/design_/team',
+  path: '/design/team',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DesignWorkspaceRoute = DesignWorkspaceRouteImport.update({
@@ -110,9 +122,11 @@ export interface FileRoutesByFullPath {
   '/design/approval-request': typeof DesignApprovalRequestRoute
   '/design/auth': typeof DesignAuthRoute
   '/design/conversation': typeof DesignConversationRoute
+  '/design/desk': typeof DesignDeskRoute
   '/design/models': typeof DesignModelsRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/tasks': typeof DesignTasksRoute
+  '/design/team': typeof DesignTeamRoute
   '/design/workspace': typeof DesignWorkspaceRoute
   '/settings/verify-email': typeof AccountSettingsVerifyEmailRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -125,9 +139,11 @@ export interface FileRoutesByTo {
   '/design/approval-request': typeof DesignApprovalRequestRoute
   '/design/auth': typeof DesignAuthRoute
   '/design/conversation': typeof DesignConversationRoute
+  '/design/desk': typeof DesignDeskRoute
   '/design/models': typeof DesignModelsRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/tasks': typeof DesignTasksRoute
+  '/design/team': typeof DesignTeamRoute
   '/design/workspace': typeof DesignWorkspaceRoute
   '/': typeof AccountIndexRoute
   '/settings/verify-email': typeof AccountSettingsVerifyEmailRoute
@@ -143,9 +159,11 @@ export interface FileRoutesById {
   '/design_/approval-request': typeof DesignApprovalRequestRoute
   '/design_/auth': typeof DesignAuthRoute
   '/design_/conversation': typeof DesignConversationRoute
+  '/design_/desk': typeof DesignDeskRoute
   '/design_/models': typeof DesignModelsRoute
   '/design_/site-request': typeof DesignSiteRequestRoute
   '/design_/tasks': typeof DesignTasksRoute
+  '/design_/team': typeof DesignTeamRoute
   '/design_/workspace': typeof DesignWorkspaceRoute
   '/_account/': typeof AccountIndexRoute
   '/_account/settings_/verify-email': typeof AccountSettingsVerifyEmailRoute
@@ -162,9 +180,11 @@ export interface FileRouteTypes {
     | '/design/approval-request'
     | '/design/auth'
     | '/design/conversation'
+    | '/design/desk'
     | '/design/models'
     | '/design/site-request'
     | '/design/tasks'
+    | '/design/team'
     | '/design/workspace'
     | '/settings/verify-email'
     | '/api/auth/$'
@@ -177,9 +197,11 @@ export interface FileRouteTypes {
     | '/design/approval-request'
     | '/design/auth'
     | '/design/conversation'
+    | '/design/desk'
     | '/design/models'
     | '/design/site-request'
     | '/design/tasks'
+    | '/design/team'
     | '/design/workspace'
     | '/'
     | '/settings/verify-email'
@@ -194,9 +216,11 @@ export interface FileRouteTypes {
     | '/design_/approval-request'
     | '/design_/auth'
     | '/design_/conversation'
+    | '/design_/desk'
     | '/design_/models'
     | '/design_/site-request'
     | '/design_/tasks'
+    | '/design_/team'
     | '/design_/workspace'
     | '/_account/'
     | '/_account/settings_/verify-email'
@@ -211,9 +235,11 @@ export interface RootRouteChildren {
   DesignApprovalRequestRoute: typeof DesignApprovalRequestRoute
   DesignAuthRoute: typeof DesignAuthRoute
   DesignConversationRoute: typeof DesignConversationRoute
+  DesignDeskRoute: typeof DesignDeskRoute
   DesignModelsRoute: typeof DesignModelsRoute
   DesignSiteRequestRoute: typeof DesignSiteRequestRoute
   DesignTasksRoute: typeof DesignTasksRoute
+  DesignTeamRoute: typeof DesignTeamRoute
   DesignWorkspaceRoute: typeof DesignWorkspaceRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
@@ -283,6 +309,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DesignConversationRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/design_/desk': {
+      id: '/design_/desk'
+      path: '/design/desk'
+      fullPath: '/design/desk'
+      preLoaderRoute: typeof DesignDeskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/design_/models': {
       id: '/design_/models'
       path: '/design/models'
@@ -302,6 +335,13 @@ declare module '@tanstack/react-router' {
       path: '/design/tasks'
       fullPath: '/design/tasks'
       preLoaderRoute: typeof DesignTasksRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/design_/team': {
+      id: '/design_/team'
+      path: '/design/team'
+      fullPath: '/design/team'
+      preLoaderRoute: typeof DesignTeamRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/design_/workspace': {
@@ -351,9 +391,11 @@ const rootRouteChildren: RootRouteChildren = {
   DesignApprovalRequestRoute: DesignApprovalRequestRoute,
   DesignAuthRoute: DesignAuthRoute,
   DesignConversationRoute: DesignConversationRoute,
+  DesignDeskRoute: DesignDeskRoute,
   DesignModelsRoute: DesignModelsRoute,
   DesignSiteRequestRoute: DesignSiteRequestRoute,
   DesignTasksRoute: DesignTasksRoute,
+  DesignTeamRoute: DesignTeamRoute,
   DesignWorkspaceRoute: DesignWorkspaceRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }

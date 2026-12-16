@@ -612,6 +612,20 @@ function DesignSystem() {
 					>
 						Conversation history prototype
 					</Link>
+					<Link
+						to="/design/desk"
+						search={{ state: "desk" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						Steering and the Desk prototype
+					</Link>
+					<Link
+						to="/design/team"
+						search={{ state: "thread" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						Group threads and team timeline prototype
+					</Link>
 				</Section>
 
 				<Separator />

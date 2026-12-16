@@ -8,6 +8,8 @@ import {
 	Logout01Icon,
 	Settings01Icon,
 	Settings02Icon,
+	InboxIcon,
+	WorkHistoryIcon,
 	PinIcon,
 	SidebarLeftIcon,
 	UnfoldMoreIcon,
@@ -63,11 +65,13 @@ import {
 	SidebarContent,
 	SidebarFooter,
 	SidebarGroup,
+	SidebarGroupAction,
 	SidebarGroupLabel,
 	SidebarHeader,
 	SidebarInset,
 	SidebarMenu,
 	SidebarMenuAction,
+	SidebarMenuBadge,
 	SidebarMenuButton,
 	SidebarMenuItem,
 	SidebarProvider,
@@ -153,6 +157,88 @@ export function MonogramFace({ letter }: { letter: string }) {
 	);
 }
 
+/** The owner's face: their initials, as the account menu shows them. */
+export function OwnerFace({ account, className }: { account: Account; className?: string }) {
+	return (
+		<Avatar className={className}>
+			<AvatarFallback>{initials(account.displayName || account.email) || "?"}</AvatarFallback>
+		</Avatar>
+	);
+}
+
+const NAMES = new Intl.ListFormat("en-GB", { type: "conjunction" });
+
+/** Names as a sentence lists them: "Writer and Researcher", "Ditto, Analyst and Researcher". */
+export const listNames = (names: readonly string[]) => NAMES.format(names);
+
+/** A conversation between the owner and the bots they chose for it. */
+export interface GroupThread {
+	id: string;
+	/** What the owner called it; an unnamed thread goes by its members. */
+	name?: string;
+	members: readonly TeamBot[];
+	/** The latest message, for the sidebar: who sent it, by the Workspace's record, and what it said. */
+	last?: { from: "owner" | TeamBot; text: string };
+}
+
+export const groupThreadName = (thread: Pick<GroupThread, "name" | "members">) =>
+	thread.name ?? listNames(thread.members.map((bot) => bot.name));
+
+/** Group threads as the sidebar lists them, above the bots. */
+export interface ThreadLinks {
+	list: readonly GroupThread[];
+	/** The thread whose conversation is open. */
+	active?: string;
+	onSelect: (id: string) => void;
+	/** Adds a New thread action to the Threads heading. */
+	onNew?: () => void;
+}
+
+/** The team timeline as the sidebar links to it, under the Desk. */
+export interface TimelineLink {
+	/** Whether the timeline is the page in view. */
+	open: boolean;
+	onOpen: () => void;
+}
+
+/**
+ * A group thread's tile, the size of one face: its first two members, the second over the first's
+ * corner, or a count of the rest when there are more than two.
+ */
+export function ThreadTile({
+	members,
+	className = "size-10",
+	cut = "bg-sidebar ring-sidebar",
+}: {
+	members: readonly TeamBot[];
+	className?: string;
+	/** The surface the tile sits on, so the overlap cuts out of it. */
+	cut?: string;
+}) {
+	const [first, second] = members;
+	return (
+		<span
+			aria-hidden
+			className={cn("relative block shrink-0 [container-type:inline-size]", className)}
+		>
+			{first && (
+				<span className="absolute start-0 top-0 size-[66cqi] *:size-full!">{first.face}</span>
+			)}
+			{second && (
+				<span className={cn("absolute end-0 bottom-0 size-[66cqi] rounded-[30%] ring-2", cut)}>
+					{members.length > 2 ? (
+						<span className="grid size-full place-items-center rounded-[30%] bg-muted text-[30cqi] font-medium text-muted-foreground tabular-nums">
+							+{members.length - 1}
+						</span>
+					) : (
+						<span className="block size-full *:size-full!">{second.face}</span>
+					)}
+				</span>
+			)}
+		</span>
+	);
+}
+
 export function WorkspaceView({
 	account,
 	workspace,
@@ -174,6 +260,12 @@ export function WorkspaceView({
 	activeBot,
 	onSelectBot,
 	onCreateBot,
+	main,
+	desk,
+	onSteer,
+	draft,
+	threads,
+	timeline,
 }: {
 	account: Account;
 	workspace: Workspace;
@@ -207,15 +299,40 @@ export function WorkspaceView({
 	onSelectBot?: (id: string | undefined) => void;
 	/** Adds New bot to the sidebar. The bot it makes is in `bots` once this answers. */
 	onCreateBot?: CreateBot;
+	/** Replaces the conversation and its panel, such as the Desk. */
+	main?: React.ReactNode;
+	/** The Desk's row in the sidebar, with its pending count. */
+	desk?: DeskLink;
+	/**
+	 * Lets the owner send while a turn runs: Send queues the message behind the turn, and
+	 * ⌘/Ctrl+Enter steers it into the turn instead, with this.
+	 */
+	onSteer?: (message: string) => void;
+	/** Puts this text in the composer's field whenever it changes, such as unsent messages. */
+	draft?: string;
+	/** Group threads, under Threads in the sidebar; the active one's conversation is open. */
+	threads?: ThreadLinks;
+	/** The team timeline's row in the sidebar. */
+	timeline?: TimelineLink;
 }) {
 	const docked = useDocked();
-	const specialist = bots?.find((bot) => bot.id === activeBot);
-	const name = specialist?.name ?? workspace.chiefOfStaff.name;
+	const thread = threads?.list.find((one) => one.id === threads.active);
+	const specialist = thread ? undefined : bots?.find((bot) => bot.id === activeBot);
+	const name = thread ? groupThreadName(thread) : (specialist?.name ?? workspace.chiefOfStaff.name);
 	const conversation = (
 		<ConversationPane
-			key={specialist?.id ?? "ditto"}
+			key={thread?.id ?? specialist?.id ?? "ditto"}
 			name={name}
 			face={specialist?.face}
+			header={
+				thread && (
+					<ThreadStage
+						thread={thread}
+						panelOpen={panelOpen}
+						onPanelOpenChange={onPanelOpenChange}
+					/>
+				)
+			}
 			panelOpen={panelOpen}
 			onPanelOpenChange={onPanelOpenChange}
 			messages={messages}
@@ -224,6 +341,9 @@ export function WorkspaceView({
 			onStop={onStop}
 			overlay={overlay}
 			dock={dock}
+			desk={desk}
+			onSteer={onSteer}
+			draft={draft}
 		/>
 	);
 	const panel = (
@@ -245,12 +365,21 @@ export function WorkspaceView({
 				onSelectBot={onSelectBot}
 				onCreateBot={onCreateBot}
 				onSignOut={onSignOut}
+				desk={desk}
+				threads={threads}
+				timeline={timeline}
+				away={Boolean(thread || desk?.open || timeline?.open)}
 			/>
 			<SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
 				<h1 className="sr-only">
 					{account.displayName ? `Welcome back, ${account.displayName}` : "Welcome back"}
 				</h1>
-				{docked && panelOpen ? (
+				{main ? (
+					<div className="relative h-full min-h-0">
+						<PhoneTrigger desk={desk} />
+						{main}
+					</div>
+				) : docked && panelOpen ? (
 					<ResizablePanelGroup orientation="horizontal">
 						<ResizablePanel minSize={360}>{conversation}</ResizablePanel>
 						<ResizableHandle withHandle />
@@ -294,6 +423,10 @@ function WorkspaceSidebar({
 	onSelectBot,
 	onCreateBot,
 	onSignOut,
+	desk,
+	threads,
+	timeline,
+	away,
 }: {
 	account: Account;
 	name: string;
@@ -302,6 +435,11 @@ function WorkspaceSidebar({
 	onSelectBot?: (id: string | undefined) => void;
 	onCreateBot?: CreateBot;
 	onSignOut: () => void;
+	desk?: DeskLink;
+	threads?: ThreadLinks;
+	timeline?: TimelineLink;
+	/** Something other than a bot's conversation is open, such as a thread or the Desk. */
+	away: boolean;
 }) {
 	const { open: pinned, isMobile, setOpenMobile } = useSidebar();
 	// On a phone the sidebar is a sheet over the conversation, so choosing a bot closes it.
@@ -354,7 +492,7 @@ function WorkspaceSidebar({
 					<SidebarMenuItem>
 						<SidebarMenuButton
 							size="lg"
-							isActive={!activeBot}
+							isActive={!activeBot && !away}
 							onClick={(event) => {
 								if (!onSelectBot) return;
 								event.preventDefault();
@@ -375,6 +513,41 @@ function WorkspaceSidebar({
 				</SidebarMenu>
 			</SidebarHeader>
 			<SidebarContent>
+				{desk && (
+					<DeskRow
+						{...desk}
+						onOpen={() => {
+							desk.onOpen();
+							setOpenMobile(false);
+						}}
+					/>
+				)}
+				{timeline && (
+					<TimelineRow
+						{...timeline}
+						onOpen={() => {
+							timeline.onOpen();
+							setOpenMobile(false);
+						}}
+					/>
+				)}
+				{threads && (
+					<ThreadRows
+						{...threads}
+						onSelect={(id) => {
+							threads.onSelect(id);
+							setOpenMobile(false);
+						}}
+						// On a phone the form is a drawer of its own, so the sidebar's sheet makes way.
+						onNew={
+							threads.onNew &&
+							(() => {
+								setOpenMobile(false);
+								threads.onNew?.();
+							})
+						}
+					/>
+				)}
 				<SidebarGroup>
 					<SidebarGroupLabel>Bots</SidebarGroupLabel>
 					<SidebarMenu ref={botRows}>
@@ -479,9 +652,7 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 	const label = account.displayName || account.email;
 	const identity = (
 		<>
-			<Avatar>
-				<AvatarFallback>{initials(label) || "?"}</AvatarFallback>
-			</Avatar>
+			<OwnerFace account={account} />
 			<span className="grid min-w-0 flex-1 text-start leading-tight">
 				<span className="truncate font-medium">{label}</span>
 				{account.displayName ? (
@@ -546,10 +717,16 @@ function ConversationPane({
 	onStop,
 	overlay,
 	dock,
+	desk,
+	onSteer,
+	draft,
+	header,
 }: {
 	name: string;
 	/** A specialist's face, shown at the stage's size; Ditto has its own stage. */
 	face?: React.ReactNode;
+	/** Replaces the face and name, such as a group thread's tile and name. */
+	header?: React.ReactNode;
 	panelOpen: boolean;
 	onPanelOpenChange: (open: boolean) => void;
 	messages?: React.ReactNode;
@@ -558,6 +735,9 @@ function ConversationPane({
 	onStop?: () => void;
 	overlay?: React.ReactNode;
 	dock?: React.ReactNode;
+	desk?: DeskLink;
+	onSteer?: (message: string) => void;
+	draft?: string;
 }) {
 	return (
 		// A sent turn rises to the top of the view with no peek of the turn before, so the
@@ -601,32 +781,36 @@ function ConversationPane({
 					</MessageScrollerViewport>
 				</MessageScroller>
 				<ProgressiveBlur side="top" className="h-56" />
-				<SidebarTrigger className="absolute start-3 top-3 z-10 md:hidden" />
+				<PhoneTrigger desk={desk} />
 				<header className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center px-4 pt-8 *:pointer-events-auto">
-					{face ? (
-						<span className="bot-in size-24 *:size-full!">{face}</span>
-					) : (
-						<DittoStage className="bot-in size-24" />
+					{header ?? (
+						<>
+							{face ? (
+								<span className="bot-in size-24 *:size-full!">{face}</span>
+							) : (
+								<DittoStage className="bot-in size-24" />
+							)}
+							<Tooltip>
+								<TooltipTrigger
+									render={
+										<Button
+											variant="secondary"
+											size="sm"
+											className="bot-name-in relative -mt-3.5 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
+											aria-expanded={panelOpen}
+											aria-controls={PANEL_ID}
+											onClick={() => onPanelOpenChange(!panelOpen)}
+										/>
+									}
+								>
+									{name}
+								</TooltipTrigger>
+								<TooltipContent side="bottom">
+									{panelOpen ? "Hide computer" : "Show computer"}
+								</TooltipContent>
+							</Tooltip>
+						</>
 					)}
-					<Tooltip>
-						<TooltipTrigger
-							render={
-								<Button
-									variant="secondary"
-									size="sm"
-									className="bot-name-in relative -mt-3.5 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
-									aria-expanded={panelOpen}
-									aria-controls={PANEL_ID}
-									onClick={() => onPanelOpenChange(!panelOpen)}
-								/>
-							}
-						>
-							{name}
-						</TooltipTrigger>
-						<TooltipContent side="bottom">
-							{panelOpen ? "Hide computer" : "Show computer"}
-						</TooltipContent>
-					</Tooltip>
 				</header>
 				{overlay}
 				<Composer
@@ -635,6 +819,8 @@ function ConversationPane({
 					onSend={onSend}
 					onStop={onStop}
 					dock={dock}
+					onSteer={onSteer}
+					draft={draft}
 					jump={
 						<div className="absolute inset-x-0 -top-2 flex justify-center group-has-data-[slot=task-pill]/composer:-top-13">
 							<MessageScrollerButton className="pointer-events-auto" />
@@ -646,6 +832,218 @@ function ConversationPane({
 	);
 }
 
+/** The Desk as the sidebar links to it. */
+export interface DeskLink {
+	/** Requests from every bot waiting for the owner. */
+	pending: number;
+	/** Whether the Desk is the page in view. */
+	open: boolean;
+	onOpen: () => void;
+}
+
+const requests = (count: number) => (count === 1 ? "1 request" : `${count} requests`);
+
+/** The pending count on the Desk's row, and on the phone's sidebar trigger. */
+function PendingCount({ count, className }: { count: number; className?: string }) {
+	return (
+		<span
+			aria-hidden
+			className={cn(
+				"grid h-4.5 min-w-4.5 place-items-center rounded-full bg-foreground px-1 text-xs font-medium text-background tabular-nums",
+				className,
+			)}
+		>
+			{count}
+		</span>
+	);
+}
+
+/**
+ * The Desk's row, under Ditto and in the face rows' size, so it holds its place in the rail.
+ * Collapsed, the count moves onto the tile's corner.
+ */
+function DeskRow({ pending, open, onOpen }: DeskLink) {
+	const waiting = pending === 0 ? "Nothing waiting" : `${requests(pending)} waiting`;
+	return (
+		<SidebarGroup className="pb-0">
+			<SidebarMenu>
+				<SidebarMenuItem>
+					<SidebarMenuButton
+						size="lg"
+						isActive={open}
+						tooltip={`Desk · ${waiting}`}
+						aria-label={`Desk, ${waiting}`}
+						onClick={onOpen}
+						className={cn(FACE_ROW, "group-has-data-[sidebar=menu-badge]/menu-item:pe-10")}
+					>
+						<span className="relative grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+							<HugeiconsIcon icon={InboxIcon} className="size-5" />
+							{pending > 0 && (
+								<PendingCount
+									count={pending}
+									className="absolute -end-1 -top-1 hidden ring-2 ring-sidebar group-data-[collapsible=icon]:grid"
+								/>
+							)}
+						</span>
+						<span className="grid min-w-0 flex-1 leading-tight">
+							<span className="truncate font-medium">Desk</span>
+							<span className="truncate text-caption text-muted-foreground">{waiting}</span>
+						</span>
+					</SidebarMenuButton>
+					{pending > 0 && (
+						<SidebarMenuBadge className="end-3 top-1/2! -translate-y-1/2 rounded-full bg-foreground px-1.5 text-xs text-background tabular-nums peer-hover/menu-button:text-background peer-data-active/menu-button:text-background">
+							{pending}
+						</SidebarMenuBadge>
+					)}
+				</SidebarMenuItem>
+			</SidebarMenu>
+		</SidebarGroup>
+	);
+}
+
+/** The team timeline's row, under the Desk's and in its shape. */
+function TimelineRow({ open, onOpen }: TimelineLink) {
+	return (
+		<SidebarGroup className="pt-0 pb-0">
+			<SidebarMenu>
+				<SidebarMenuItem>
+					<SidebarMenuButton
+						size="lg"
+						isActive={open}
+						tooltip="Team timeline · Who said what to whom"
+						onClick={onOpen}
+						className={FACE_ROW}
+					>
+						<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+							<HugeiconsIcon icon={WorkHistoryIcon} className="size-5" />
+						</span>
+						<span className="grid min-w-0 flex-1 leading-tight">
+							<span className="truncate font-medium">Team timeline</span>
+							<span className="truncate text-caption text-muted-foreground">
+								Who said what to whom
+							</span>
+						</span>
+					</SidebarMenuButton>
+				</SidebarMenuItem>
+			</SidebarMenu>
+		</SidebarGroup>
+	);
+}
+
+/** Group threads above the bots, each on its members' tile with its latest line. */
+function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
+	return (
+		<SidebarGroup>
+			<SidebarGroupLabel>Threads</SidebarGroupLabel>
+			{onNew && (
+				<SidebarGroupAction title="New thread" aria-label="New thread" onClick={onNew}>
+					<HugeiconsIcon icon={Add01Icon} />
+				</SidebarGroupAction>
+			)}
+			<SidebarMenu>
+				{list.map((thread) => {
+					const name = groupThreadName(thread);
+					const members = listNames(thread.members.map((bot) => bot.name));
+					const { last } = thread;
+					const caption = last
+						? `${last.from === "owner" ? "You" : last.from.name}: ${last.text}`
+						: members;
+					return (
+						<SidebarMenuItem key={thread.id}>
+							<SidebarMenuButton
+								size="lg"
+								isActive={thread.id === active}
+								tooltip={`${name} · ${caption}`}
+								aria-label={thread.name ? `${name}, with ${members}` : `Thread with ${members}`}
+								className={FACE_ROW}
+								onClick={() => onSelect(thread.id)}
+							>
+								<ThreadTile members={thread.members} />
+								<span className="grid min-w-0 flex-1 leading-tight">
+									<span className="truncate font-medium">{name}</span>
+									<span className="truncate text-caption text-muted-foreground">{caption}</span>
+								</span>
+							</SidebarMenuButton>
+						</SidebarMenuItem>
+					);
+				})}
+				{list.length === 0 && onNew && (
+					<SidebarMenuItem>
+						<SidebarMenuButton size="lg" tooltip="New thread" className={FACE_ROW} onClick={onNew}>
+							<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
+								<HugeiconsIcon icon={Add01Icon} />
+							</span>
+							<span className="grid min-w-0 flex-1 leading-tight">
+								<span className="truncate font-medium">New thread</span>
+								<span className="truncate text-caption text-muted-foreground">
+									Talk to several bots at once
+								</span>
+							</span>
+						</SidebarMenuButton>
+					</SidebarMenuItem>
+				)}
+			</SidebarMenu>
+		</SidebarGroup>
+	);
+}
+
+/** A group thread's header: its members' tile on the stage, and its name opening the bot panel. */
+function ThreadStage({
+	thread,
+	panelOpen,
+	onPanelOpenChange,
+}: {
+	thread: GroupThread;
+	panelOpen: boolean;
+	onPanelOpenChange: (open: boolean) => void;
+}) {
+	return (
+		<>
+			<ThreadTile
+				members={thread.members}
+				className="bot-in size-24"
+				cut="bg-background ring-background"
+			/>
+			<Tooltip>
+				<TooltipTrigger
+					render={
+						<Button
+							variant="secondary"
+							size="sm"
+							className="bot-name-in relative -mt-3.5 h-8 max-w-[calc(100vw-6rem)] rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
+							aria-expanded={panelOpen}
+							aria-controls={PANEL_ID}
+							onClick={() => onPanelOpenChange(!panelOpen)}
+						/>
+					}
+				>
+					<span className="truncate">{groupThreadName(thread)}</span>
+				</TooltipTrigger>
+				<TooltipContent side="bottom">
+					{panelOpen ? "Hide computer" : "Show computer"}
+				</TooltipContent>
+			</Tooltip>
+		</>
+	);
+}
+
+/** The phone's only way to the sidebar, carrying the Desk's count while anything waits. */
+function PhoneTrigger({ desk }: { desk?: DeskLink }) {
+	const pending = desk?.pending ?? 0;
+	return (
+		<div className="absolute start-3 top-3 z-10 md:hidden">
+			<SidebarTrigger
+				aria-label={
+					pending > 0 ? `Toggle Sidebar · ${requests(pending)} waiting on the Desk` : undefined
+				}
+			/>
+			{pending > 0 && (
+				<PendingCount count={pending} className="absolute -end-1 -top-1 ring-2 ring-background" />
+			)}
+		</div>
+	);
+}
+
 function Composer({
 	name,
 	mode,
@@ -653,6 +1051,8 @@ function Composer({
 	onStop,
 	jump,
 	dock,
+	onSteer,
+	draft,
 }: {
 	name: string;
 	mode: ComposerMode;
@@ -661,19 +1061,34 @@ function Composer({
 	/** Sits just above the field. */
 	jump?: React.ReactNode;
 	dock?: React.ReactNode;
+	onSteer?: (message: string) => void;
+	draft?: string;
 }) {
 	const off = mode === "soon" || mode === "opening" || mode === "no-model";
+	// A running turn takes messages only when the owner can steer it; they queue behind it.
+	const takes = mode === "ready" || (mode === "running" && onSteer !== undefined);
+	const field = React.useRef<HTMLTextAreaElement>(null);
+	const [typed, setTyped] = React.useState(false);
+	React.useEffect(() => {
+		if (draft === undefined || !field.current) return;
+		field.current.value = draft;
+		setTyped(draft.trim() !== "");
+	}, [draft]);
+	const take = () => {
+		const message = field.current?.value.trim();
+		if (!message || !field.current) return undefined;
+		field.current.value = "";
+		setTyped(false);
+		return message;
+	};
 	return (
 		<form
 			className="group/composer pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
 			onSubmit={(event) => {
 				event.preventDefault();
-				const field = event.currentTarget.elements.namedItem("message");
-				if (mode !== "ready" || !(field instanceof HTMLTextAreaElement)) return;
-				const message = field.value.trim();
-				if (!message) return;
-				onSend?.(message);
-				field.value = "";
+				if (!takes) return;
+				const message = take();
+				if (message) onSend?.(message);
 			}}
 		>
 			<ProgressiveBlur side="bottom" className="h-full" />
@@ -696,20 +1111,29 @@ function Composer({
 					<HugeiconsIcon icon={Add01Icon} />
 				</Button>
 				<textarea
+					ref={field}
 					name="message"
 					aria-label={`Message ${name}`}
 					placeholder={COMPOSER_PLACEHOLDERS[mode](name)}
 					rows={1}
 					disabled={off}
+					onInput={(event) => setTyped(event.currentTarget.value.trim() !== "")}
 					onKeyDown={(event) => {
 						// Enter sends; Shift+Enter, or Enter while composing with an IME, breaks the line.
 						if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
 						event.preventDefault();
-						event.currentTarget.form?.requestSubmit();
+						if (mode === "running" && onSteer && (event.metaKey || event.ctrlKey)) {
+							const message = take();
+							if (message) onSteer(message);
+						} else event.currentTarget.form?.requestSubmit();
 					}}
 					className="field-sizing-content max-h-40 min-h-8 flex-1 resize-none bg-transparent px-1 py-1.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed md:text-sm"
 				/>
-				<SendOrStop mode={mode} onStop={onStop} />
+				{/* While a turn the owner can steer runs, Send replaces Stop once there's a message. */}
+				<SendOrStop
+					mode={mode === "running" && onSteer && typed ? "ready" : mode}
+					onStop={onStop}
+				/>
 			</div>
 		</form>
 	);

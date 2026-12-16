@@ -48,10 +48,13 @@ export function ApprovalRequest({
 	approval,
 	task,
 	onAnswer,
+	bare = false,
 }: {
 	approval: ApprovalState;
 	/** What the owner asked for, which the action is for. */
 	task: string;
+	/** Just the card, without the bot's line, for a page that names the request itself. */
+	bare?: boolean;
 	/** Answers the request; resolves to why it wasn't, or undefined. */
 	onAnswer: (decision: Decision) => Promise<string | undefined>;
 }) {
@@ -71,61 +74,63 @@ export function ApprovalRequest({
 			});
 		}
 	};
+	const card = (
+		<Card className="w-full" role="region" aria-label="Approval request">
+			<CardPanel className="gap-0 py-0">
+				<Morph id={pending ? "pending" : approval.status}>
+					<Step
+						head={pending ? <WaitingHead /> : <SettledHead approval={approval} />}
+						actions={
+							pending && (
+								<Actions narrow={narrow}>
+									<Button
+										onClick={() => void answer("approve")}
+										loading={busy === "approve"}
+										disabled={busy !== null}
+									>
+										Allow once
+									</Button>
+									<Button
+										variant="outline"
+										onClick={() => void answer("always")}
+										loading={busy === "always"}
+										disabled={busy !== null}
+									>
+										Always allow
+									</Button>
+									<Button
+										variant="ghost"
+										className={cn(!narrow && "ms-auto")}
+										onClick={() => void answer("decline")}
+										loading={busy === "decline"}
+										disabled={busy !== null}
+									>
+										Deny
+									</Button>
+								</Actions>
+							)
+						}
+					>
+						<ActionShown approval={approval} />
+						{pending && (
+							<p className="flex items-center gap-1.5 text-caption text-muted-foreground">
+								<HugeiconsIcon icon={Alert02Icon} aria-hidden className="size-3.5 shrink-0" />
+								This command can affect files shared by all your bots.
+							</p>
+						)}
+					</Step>
+				</Morph>
+			</CardPanel>
+		</Card>
+	);
+	if (bare) return card;
 	return (
 		<>
 			<ConversationBubble>
 				<ConversationContent>I need your OK to run a command for “{task}”.</ConversationContent>
 			</ConversationBubble>
 			{/* The prompt rides under the message as an attachment, so it reads as Ditto speaking. */}
-			<ConversationBubble className="w-full max-w-md">
-				<Card className="w-full" role="region" aria-label="Approval request">
-					<CardPanel className="gap-0 py-0">
-						<Morph id={pending ? "pending" : approval.status}>
-							<Step
-								head={pending ? <WaitingHead /> : <SettledHead approval={approval} />}
-								actions={
-									pending && (
-										<Actions narrow={narrow}>
-											<Button
-												onClick={() => void answer("approve")}
-												loading={busy === "approve"}
-												disabled={busy !== null}
-											>
-												Allow once
-											</Button>
-											<Button
-												variant="outline"
-												onClick={() => void answer("always")}
-												loading={busy === "always"}
-												disabled={busy !== null}
-											>
-												Always allow
-											</Button>
-											<Button
-												variant="ghost"
-												className={cn(!narrow && "ms-auto")}
-												onClick={() => void answer("decline")}
-												loading={busy === "decline"}
-												disabled={busy !== null}
-											>
-												Deny
-											</Button>
-										</Actions>
-									)
-								}
-							>
-								<ActionShown approval={approval} />
-								{pending && (
-									<p className="flex items-center gap-1.5 text-caption text-muted-foreground">
-										<HugeiconsIcon icon={Alert02Icon} aria-hidden className="size-3.5 shrink-0" />
-										This command can affect files shared by all your bots.
-									</p>
-								)}
-							</Step>
-						</Morph>
-					</CardPanel>
-				</Card>
-			</ConversationBubble>
+			<ConversationBubble className="w-full max-w-md">{card}</ConversationBubble>
 		</>
 	);
 }
