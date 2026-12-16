@@ -79,6 +79,7 @@ import {
 	WorkspaceView,
 } from "#/components/workspace.tsx";
 import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/use-bot-memory.ts";
+import { useDesk } from "#/hooks/use-desk.tsx";
 import { answerApproval } from "#/lib/approvals.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
@@ -785,6 +786,13 @@ function Home() {
 	const keepApprovals = useCallback((...kept: ActionApproval[]) => {
 		setApprovals((all) => ({ ...all, ...Object.fromEntries(kept.map((each) => [each.id, each])) }));
 	}, []);
+	const desk = useDesk({
+		workspaceId,
+		approvals,
+		keepApprovals,
+		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
+		onOpenConversation: (bot) => select(team.find((member) => member.name === bot)?.id),
+	});
 	// The tasks Ditto handed on, oldest first, kept as its socket sends them. Their approval
 	// requests are answered here as well as in the specialist's own conversation.
 	const [tasks, setTasks] = useState<TaskView[]>([]);
@@ -900,10 +908,9 @@ function Home() {
 				approval={approval}
 				task={task}
 				onAnswer={async (decision) => {
-					const answered = await answerApproval(workspaceId, approval, decision);
-					if (typeof answered === "string") return answered;
-					keepApprovals(answered);
-					return undefined;
+					const answered = await answerApproval(workspaceId, approval, decision, "conversation");
+					if (answered.approval) keepApprovals(answered.approval);
+					return "refused" in answered ? answered.refused : undefined;
 				}}
 			/>
 		);
@@ -1219,12 +1226,24 @@ function Home() {
 			bots={bots}
 			activeBot={specialist?.id}
 			onSelectBot={(id) => {
+				desk.close();
 				if (page === "timeline") void navigate({ to: "/", search: {} });
 				select(id);
 			}}
+			desk={{
+				...desk.link,
+				open: desk.link.open && page !== "timeline",
+				onOpen: () => {
+					if (page === "timeline") void navigate({ to: "/", search: {} });
+					desk.link.onOpen();
+				},
+			}}
 			timeline={{
 				open: page === "timeline",
-				onOpen: () => void navigate({ to: "/", search: { view: "timeline" } }),
+				onOpen: () => {
+					desk.close();
+					void navigate({ to: "/", search: { view: "timeline" } });
+				},
 			}}
 			main={
 				page === "timeline" ? (
@@ -1237,7 +1256,9 @@ function Home() {
 							select(id);
 						}}
 					/>
-				) : undefined
+				) : (
+					desk.main
+				)
 			}
 			onCreateBot={async (order) => {
 				const made = await createBot(workspaceId, order);

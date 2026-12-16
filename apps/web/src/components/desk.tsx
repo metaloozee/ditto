@@ -76,7 +76,7 @@ const whereOf = (request: DeskRequest) =>
 /** Whether the answer let the action go ahead. */
 const allowed = (request: DeskRequest) =>
 	request.kind === "approval"
-		? request.approval.status === "used"
+		? request.approval.status === "used" || request.approval.status === "approved"
 		: request.kind === "site"
 			? request.site.status === "allowed"
 			: request.uncertain.status === "once";
