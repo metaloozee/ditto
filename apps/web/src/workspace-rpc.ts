@@ -586,6 +586,7 @@ export type TimelineRecord = { id: string; at: string } & (
 			thread: ThreadRef;
 			text: string;
 	  }
+	| { kind: "thread-stopped"; thread: ThreadRef; stop: ThreadStopRecord }
 );
 
 /** Who said something in a group thread, by the Workspace's record, never by what it says. */

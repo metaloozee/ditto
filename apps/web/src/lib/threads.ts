@@ -21,7 +21,7 @@ const senderSchema = z.union([z.literal("owner"), memberSchema]);
 const stopped = <K extends string, T extends z.core.$ZodLooseShape>(kind: K, shape: T) =>
 	z.object({ kind: z.literal(kind), bot: memberSchema, at: z.string(), ...shape });
 
-const stopSchema: z.ZodMiniType<ThreadStopRecord> = z.union([
+export const stopSchema: z.ZodMiniType<ThreadStopRecord> = z.union([
 	stopped("hops", { with: memberSchema, count: z.number() }),
 	stopped("rate", { count: z.number() }),
 	stopped("depth", { task: z.string(), max: z.number() }),

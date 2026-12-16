@@ -118,7 +118,7 @@ export class Threads {
 			} else if (!stop) this.#kv.put(`threadRead:${id}:${from.id}`, entry.seq);
 			this.#timeline.threadSaid(thread, post);
 			if (stop) {
-				if (!thread.stop) this.#halt(id);
+				if (!thread.stop) this.#halt(thread, stop);
 				return entry;
 			}
 			for (const bot of thread.members) {
@@ -167,15 +167,17 @@ export class Threads {
 		if (!thread || thread.stop) return;
 		this.#storage.transactionSync(() => {
 			this.#kv.put<GroupThreadRecord>(`thread:${id}`, { ...thread, stop });
-			this.#halt(id);
+			this.#halt(thread, stop);
 		});
 	}
 
 	/**
-	 * Drops every bot's message in thread `id` still on its way to another bot, which reads it with
-	 * the next message it is sent instead.
+	 * Records `thread`'s `stop`, and drops every bot's message there still on its way to another
+	 * bot, which reads it with the next message it is sent instead.
 	 */
-	#halt(id: string): void {
+	#halt(thread: GroupThreadRecord, stop: ThreadStopRecord): void {
+		const { id } = thread;
+		this.#timeline.threadStopped(thread, stop);
 		const seqs = new Map(this.#entries(id).map((entry) => [entry.id, entry.seq]));
 		for (const { key, bot, delivery } of this.outgoing()) {
 			if (delivery.thread.id !== id || delivery.from === "owner") continue;

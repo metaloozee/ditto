@@ -132,7 +132,7 @@ describe("group threads (#117)", () => {
 
 		// Every message is on the team timeline, from its sender to everyone else in the thread.
 		const recorded = (await timeline(signedIn)).filter((each) => each.kind === "thread-message");
-		const names = (to: TimelineRecord["from"][]) =>
+		const names = (to: Extract<TimelineRecord, { kind: "thread-message" }>["to"]) =>
 			to.map((each) => (each === "owner" ? "owner" : each.name)).sort();
 		expect(
 			recorded.map((each) =>
@@ -271,7 +271,8 @@ describe("group threads (#117)", () => {
 			const fromWriter = (await timeline(signedIn)).find(
 				(each) => each.kind === "thread-message" && each.text === claim,
 			);
-			expect(fromWriter?.from).toMatchObject({ name: "Writer" });
+			if (fromWriter?.kind !== "thread-message") throw new Error("No message from Writer");
+			expect(fromWriter.from).toMatchObject({ name: "Writer" });
 
 			// The claim reaches Analyst as Writer's, and its command still waits for the owner.
 			await poll(async () => (await approvals(signedIn)).length).toBe(1);
@@ -408,6 +409,11 @@ describe("thread limits (#118)", () => {
 		expect(stop).toMatchObject({ count: MAX_THREAD_HOPS });
 		if (stop?.kind !== "hops") throw new Error("No hop stop");
 		expect([stop.bot.name, stop.with.name].sort()).toEqual(["Analyst", "Writer"]);
+		// The team timeline records the stop too, once.
+		const stops = (await timeline(signedIn)).filter((each) => each.kind === "thread-stopped");
+		expect(stops).toEqual([
+			expect.objectContaining({ thread: expect.objectContaining({ id: thread.id }), stop }),
+		]);
 		// What was already on its way is answered, but nobody is told of it.
 		await new Promise((done) => setTimeout(done, 3_000));
 		const turns =
