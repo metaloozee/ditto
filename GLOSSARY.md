@@ -94,7 +94,7 @@ _Avoid_: Completion, answer
 
 **Stalled task**
 
-A task whose specialist stopped, or went silent and couldn't be brought back, without a proposed result. Nobody works on it until the bot that assigned it gives it back to the same specialist. A task that waits for the owner, a subtask or a model connection isn't stalled.
+A task whose specialist stopped, or went silent and couldn’t be brought back, without a proposed result. Nobody works on it until Ditto gives it back to the same specialist. Only Ditto does: a specialist whose subtask stalled does that part itself or goes on without it. A task that waits for the owner, a subtask or a model connection isn't stalled.
 _Avoid_: Stuck, timed out
 
 **Requirement**

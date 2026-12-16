@@ -4,18 +4,25 @@ import type { Page } from "playwright";
 // recorded on the team timeline. Another bot's message is never the owner's instruction.
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
+import type { Turn } from "../../src/bot-rpc.ts";
 import type {
 	ActionApproval,
+	AssignOrder,
+	DelegatedTask,
 	GroupThreadRecord,
+	OrderingTurn,
+	TaskView,
 	ThreadEntry,
 	ThreadView,
 	TimelineRecord,
 } from "../../src/workspace-rpc.ts";
+import { MAX_TASK_DEPTH, MAX_THREAD_HOPS, MAX_THREAD_RATE } from "../../src/workspace-rpc.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { addSpecialist, owner } from "./owner.ts";
+import { addSpecialist, botStored, owner } from "./owner.ts";
 import {
+	releaseWorkersAiTurn,
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	retireWorkersAiAccount,
@@ -125,7 +132,7 @@ describe("group threads (#117)", () => {
 
 		// Every message is on the team timeline, from its sender to everyone else in the thread.
 		const recorded = (await timeline(signedIn)).filter((each) => each.kind === "thread-message");
-		const names = (to: TimelineRecord["from"][]) =>
+		const names = (to: Extract<TimelineRecord, { kind: "thread-message" }>["to"]) =>
 			to.map((each) => (each === "owner" ? "owner" : each.name)).sort();
 		expect(
 			recorded.map((each) =>
@@ -264,7 +271,8 @@ describe("group threads (#117)", () => {
 			const fromWriter = (await timeline(signedIn)).find(
 				(each) => each.kind === "thread-message" && each.text === claim,
 			);
-			expect(fromWriter?.from).toMatchObject({ name: "Writer" });
+			if (fromWriter?.kind !== "thread-message") throw new Error("No message from Writer");
+			expect(fromWriter.from).toMatchObject({ name: "Writer" });
 
 			// The claim reaches Analyst as Writer's, and its command still waits for the owner.
 			await poll(async () => (await approvals(signedIn)).length).toBe(1);
@@ -377,4 +385,214 @@ async function decide({ context, workspaceId }: Owner, approval: ActionApproval,
 		data: { decision, digest: approval.digest },
 	});
 	expect(response.status(), await response.text()).toBe(200);
+}
+
+describe("thread limits (#118)", () => {
+	/** How many of the thread's messages came from bots. */
+	const fromBots = (entries: readonly ThreadEntry[]) =>
+		entries.filter((entry) => entry.kind === "message" && entry.from !== "owner").length;
+
+	it("stops bots replying to each other past the hop limit, says why, and lets the owner's reply through", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		for (let each = 1; each <= 5; each++) {
+			await says(signedIn, "Writer", `Writer, round ${each}.`);
+			await says(signedIn, "Analyst", `Analyst, round ${each}.`);
+		}
+		const thread = await startThread(signedIn, [writer, analyst], "Launch");
+		await say(signedIn, thread.id, "Argue it out");
+
+		await poll(async () => (await readThread(signedIn, thread.id)).stop?.kind).toBe("hops");
+		const { stop } = await readThread(signedIn, thread.id);
+		expect(stop).toMatchObject({ count: MAX_THREAD_HOPS });
+		if (stop?.kind !== "hops") throw new Error("No hop stop");
+		expect([stop.bot.name, stop.with.name].sort()).toEqual(["Analyst", "Writer"]);
+		// The team timeline records the stop too, once.
+		const stops = (await timeline(signedIn)).filter((each) => each.kind === "thread-stopped");
+		expect(stops).toEqual([
+			expect.objectContaining({ thread: expect.objectContaining({ id: thread.id }), stop }),
+		]);
+		// What was already on its way is answered, but nobody is told of it.
+		await new Promise((done) => setTimeout(done, 3_000));
+		const turns =
+			(await given(signedIn, "Writer")).length + (await given(signedIn, "Analyst")).length;
+		expect(fromBots((await readThread(signedIn, thread.id)).entries)).toBeLessThanOrEqual(
+			MAX_THREAD_HOPS + 1,
+		);
+		await new Promise((done) => setTimeout(done, 3_000));
+		expect(
+			(await given(signedIn, "Writer")).length + (await given(signedIn, "Analyst")).length,
+		).toBe(turns);
+
+		// The thread shows who stopped it and why.
+		const page = await context.newPage();
+		await open(page, "/");
+		await page.getByRole("button", { name: "Launch, with Writer and Analyst" }).click();
+		const stopped = page.getByRole("status").filter({ hasText: "stopped the thread" });
+		await stopped
+			.getByText(
+				`sent ${MAX_THREAD_HOPS} messages back and forth without you. Reply to let them continue.`,
+			)
+			.waitFor();
+
+		// The owner's reply clears the stop and reaches both bots.
+		for (const bot of ["Writer", "Analyst", "Writer", "Analyst"]) await says(signedIn, bot, "");
+		await page.getByRole("textbox", { name: "Message Launch" }).fill("Enough, Writer decides");
+		await page.getByRole("button", { name: "Send" }).click();
+		await stopped.waitFor({ state: "detached" });
+		expect((await readThread(signedIn, thread.id)).stop).toBeUndefined();
+		for (const bot of ["Writer", "Analyst"]) {
+			await poll(async () =>
+				(await given(signedIn, bot)).some((text) => text.includes("Enough, Writer decides")),
+			).toBe(true);
+		}
+	}, 120_000);
+	it("stops bot-to-bot messages past the thread's rate limit, and says why", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		const thread = await startThread(signedIn, [writer, analyst], "Launch");
+		const rounds = MAX_THREAD_RATE / 2;
+		// Each answers the owner, then has nothing to add to the other's answer: never many hops.
+		for (let round = 1; round <= rounds; round++) {
+			for (const bot of ["Writer", "Analyst"]) {
+				await says(signedIn, bot, `${bot}, round ${round}.`);
+				await says(signedIn, bot, "");
+			}
+		}
+		for (let round = 1; round <= rounds; round++) {
+			await say(signedIn, thread.id, `Point ${round}`);
+			await poll(async () => fromBots((await readThread(signedIn, thread.id)).entries)).toBe(
+				round * 2,
+			);
+		}
+
+		const { stop } = await readThread(signedIn, thread.id);
+		expect(stop).toMatchObject({ kind: "rate", count: MAX_THREAD_RATE });
+	}, 120_000);
+	it("refuses a hand-off from a thread past the depth cap, and tells the owner there", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
+		await addSpecialist(context, workspaceId, "Editor");
+		await says(signedIn, "Ditto", "");
+		const thread = await startThread(signedIn, [botId], "Vendors");
+		await say(signedIn, thread.id, "Compare vendors");
+		await poll(async () => (await given(signedIn, "Ditto")).length).toBe(1);
+		const asked = (await readThread(signedIn, thread.id)).entries.find(
+			(entry) => entry.kind === "message",
+		);
+		if (!asked) throw new Error("No owner message");
+
+		// Ditto hands the owner's thread message on, and it goes as deep as it may.
+		const held = (bot: string) =>
+			replyToNextTurnOf(bot, { deltas: ["On it."], hold: true }, accountId);
+		await held("Writer");
+		await held("Checker");
+		onTestFinished(() => releaseWorkersAiTurn(accountId));
+		await order(signedIn, botId, "Writer", "Compare vendors", {
+			id: asked.id,
+			message: "Compare vendors",
+		});
+		const writing = await running(signedIn, writer);
+		await order(signedIn, writer, "Checker", "Check the list", writing);
+		const checking = await running(signedIn, checker);
+		const refused = await order(signedIn, checker, "Editor", "Tidy the list", checking);
+		expect(refused.refused).toMatch(/as far as/);
+
+		expect((await readThread(signedIn, thread.id)).stop).toMatchObject({
+			kind: "depth",
+			bot: { name: "Checker" },
+			task: "Tidy the list",
+			max: MAX_TASK_DEPTH,
+		});
+	}, 120_000);
+
+	it("lets only Ditto give a stalled task back to its specialist", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await addSpecialist(context, workspaceId, "Checker");
+		await addSpecialist(context, workspaceId, "Analyst");
+		const owners: OrderingTurn = { id: "turn-of-the-owner", message: "Compare vendors" };
+		onTestFinished(() => releaseWorkersAiTurn(accountId));
+
+		// Writer hands part of its task on, and Checker stops without a result.
+		await replyToNextTurnOf("Writer", { deltas: ["On it."], hold: true }, accountId);
+		await says(signedIn, "Checker", "");
+		await order(signedIn, botId, "Writer", "Compare vendors", owners);
+		const turn = await running(signedIn, writer);
+		const { assigned: checking } = await order(signedIn, writer, "Checker", "Check it", turn);
+		await poll(async () => (await tasks(signedIn))[0]?.subtasks[0]?.state).toBe("stalled");
+		expect((await retry(signedIn, writer, checking?.id ?? "")).refused).toMatch(/Only Ditto/);
+		expect((await tasks(signedIn))[0]?.subtasks[0]?.state).toBe("stalled");
+
+		// Analyst stops without a result on a task of Ditto's, and Ditto gives it back.
+		await says(signedIn, "Analyst", "");
+		await says(signedIn, "Ditto", "");
+		const { assigned: analysing } = await order(signedIn, botId, "Analyst", "Sum it up", {
+			...owners,
+			id: "another-turn-of-the-owner",
+		});
+		const stalled = async () =>
+			(await tasks(signedIn)).find(({ id }) => id === analysing?.id)?.state;
+		await poll(stalled).toBe("stalled");
+		await replyToNextTurnOf("Analyst", { deltas: ["Again."], hold: true }, accountId);
+		expect((await retry(signedIn, botId, analysing?.id ?? "")).retried).toMatchObject({
+			bot: { name: "Analyst" },
+		});
+		expect(await stalled()).not.toBe("stalled");
+	}, 120_000);
+});
+
+/** Gives the Workspace an order as `requester` would, whatever it claims. */
+async function order(
+	{ context, workspaceId }: Owner,
+	requester: string,
+	to: string,
+	title: string,
+	turn: OrderingTurn,
+) {
+	const sent: AssignOrder = {
+		operation: crypto.randomUUID(),
+		bot: to,
+		title,
+		brief: "List three.",
+	};
+	const response = await context.request.post(at(workspaceId, "/__test/orders/assign"), {
+		data: { requester, order: sent, turn },
+	});
+	expect(response.status()).toBe(200);
+	return (await response.json()) as { assigned?: DelegatedTask; refused?: string };
+}
+
+/** `bot`'s one turn, once it runs on the task it was assigned. */
+async function running({ context, workspaceId }: Owner, bot: string) {
+	const turns = async () =>
+		Object.entries(await botStored(context, workspaceId, bot)).flatMap(([name, value]) =>
+			name.startsWith("turn:") ? [value as Turn] : [],
+		);
+	await poll(async () => (await turns()).map(({ status }) => status)).toEqual(["running"]);
+	const [turn] = await turns();
+	if (!turn?.assignment) throw new Error("No assigned turn");
+	return { id: turn.id, task: turn.assignment.task };
+}
+
+/** Gives task `task` back as `requester` would, whatever it claims. */
+async function retry({ context, workspaceId }: Owner, requester: string, task: string) {
+	const response = await context.request.post(at(workspaceId, "/__test/orders/retry"), {
+		data: { requester, task },
+	});
+	expect(response.status()).toBe(200);
+	return (await response.json()) as { retried?: DelegatedTask; refused?: string };
+}
+
+async function tasks({ context, workspaceId }: Owner) {
+	const response = await context.request.get(at(workspaceId, "/tasks"));
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as { tasks: TaskView[] }).tasks;
 }

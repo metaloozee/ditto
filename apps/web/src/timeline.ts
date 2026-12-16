@@ -11,6 +11,7 @@ import type {
 	TaskVerdict,
 	ThreadPost,
 	ThreadRef,
+	ThreadStopRecord,
 	TimelineRecord,
 } from "./workspace-rpc.ts";
 
@@ -52,6 +53,18 @@ export class Timeline {
 			to: [...to],
 			thread: place,
 			text,
+		});
+	}
+
+	/** `thread`, which a bot stopped for `stop`. */
+	threadStopped({ id, name, members }: ThreadRef, stop: ThreadStopRecord): void {
+		const thread = { id, ...(name ? { name } : {}), members: members.map(member) };
+		this.#add({
+			kind: "thread-stopped",
+			id: `stopped:${id}:${stop.at}`,
+			at: stop.at,
+			thread,
+			stop,
 		});
 	}
 

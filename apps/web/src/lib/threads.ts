@@ -3,14 +3,29 @@
 import * as z from "zod/mini";
 
 import { sentAt } from "#/components/conversation-history.tsx";
-import type { Sender, ThreadItem } from "#/components/team.tsx";
+import type { Sender, ThreadItem, ThreadStop } from "#/components/team.tsx";
 import { listNames, type TeamBot } from "#/components/workspace.tsx";
-import type { GroupThreadRecord, Member, ThreadEntry, ThreadView } from "#/workspace-rpc.ts";
+import type {
+	GroupThreadRecord,
+	Member,
+	ThreadEntry,
+	ThreadStopRecord,
+	ThreadView,
+} from "#/workspace-rpc.ts";
 
 import { fetchParsed } from "./fetch-parsed.ts";
 
 const memberSchema = z.object({ id: z.string(), name: z.string() });
 const senderSchema = z.union([z.literal("owner"), memberSchema]);
+
+const stopped = <K extends string, T extends z.core.$ZodLooseShape>(kind: K, shape: T) =>
+	z.object({ kind: z.literal(kind), bot: memberSchema, at: z.string(), ...shape });
+
+export const stopSchema: z.ZodMiniType<ThreadStopRecord> = z.union([
+	stopped("hops", { with: memberSchema, count: z.number() }),
+	stopped("rate", { count: z.number() }),
+	stopped("depth", { task: z.string(), max: z.number() }),
+]);
 
 const threadSchema: z.ZodMiniType<GroupThreadRecord> = z.object({
 	id: z.string(),
@@ -18,6 +33,7 @@ const threadSchema: z.ZodMiniType<GroupThreadRecord> = z.object({
 	members: z.array(memberSchema),
 	createdAt: z.string(),
 	last: z.optional(z.object({ from: senderSchema, text: z.string() })),
+	stop: z.optional(stopSchema),
 });
 
 const entry = <K extends string, T extends z.core.$ZodLooseShape>(kind: K, shape: T) =>
@@ -36,6 +52,7 @@ const viewSchema: z.ZodMiniType<ThreadView> = z.object({
 	members: z.array(memberSchema),
 	createdAt: z.string(),
 	last: z.optional(z.object({ from: senderSchema, text: z.string() })),
+	stop: z.optional(stopSchema),
 	entries: z.array(entrySchema),
 });
 
@@ -128,4 +145,22 @@ export function threadItems(
 				};
 		}
 	});
+}
+
+/** How a thread's stop shows, each bot as `botOf` gives it, at the reader's time. */
+export function threadStop(
+	stop: ThreadStopRecord,
+	botOf: (member: Member) => TeamBot,
+	now = new Date(),
+): ThreadStop {
+	const at = sentAt(stop.at, now).time;
+	const bot = botOf(stop.bot);
+	switch (stop.kind) {
+		case "hops":
+			return { kind: "hops", bot, at, with: botOf(stop.with), count: stop.count };
+		case "rate":
+			return { kind: "rate", bot, at, count: stop.count };
+		case "depth":
+			return { kind: "depth", bot, at, task: stop.task, max: stop.max };
+	}
 }

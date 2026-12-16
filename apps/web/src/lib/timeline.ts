@@ -7,6 +7,7 @@ import type { TeamBot } from "#/components/workspace.tsx";
 import type { Member, TimelineRecord } from "#/workspace-rpc.ts";
 
 import { fetchParsed } from "./fetch-parsed.ts";
+import { stopSchema, threadStop } from "./threads.ts";
 
 const memberSchema = z.object({ id: z.string(), name: z.string() });
 const senderSchema = z.union([z.literal("owner"), memberSchema]);
@@ -53,6 +54,17 @@ const recordSchema: z.ZodMiniType<TimelineRecord> = z.union([
 		}),
 		text: z.string(),
 	}),
+	z.object({
+		id: z.string(),
+		at: z.string(),
+		kind: z.literal("thread-stopped"),
+		thread: z.object({
+			id: z.string(),
+			name: z.optional(z.string()),
+			members: z.array(memberSchema),
+		}),
+		stop: stopSchema,
+	}),
 ]);
 
 const timelineSchema = z.object({ entries: z.array(recordSchema) });
@@ -97,6 +109,15 @@ export function timelineDays(
 					kind: "thread",
 					thread: { ...thread, members: thread.members.map(botOf) },
 				},
+			};
+		} else if (record.kind === "thread-stopped") {
+			const { thread, stop } = record;
+			entry = {
+				kind: "stopped",
+				id: record.id,
+				at,
+				thread: { ...thread, members: thread.members.map(botOf) },
+				stop: threadStop(stop, botOf, now),
 			};
 		} else entry = { ...record, at, from: botOf(record.from), to: botOf(record.to) };
 		const last = days.at(-1);

@@ -23,6 +23,7 @@ import {
 	BOT_ROLE_LENGTH,
 	type BotOrder,
 	MAX_REVIVALS,
+	MAX_TASK_DEPTH,
 	MAX_SPECIALISTS,
 	MISSING_LENGTH,
 	oneLine,
@@ -1294,8 +1295,32 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		};
 		const why =
 			this.#tasks.whyNot(draft) ?? (draft.bot && (await this.#whyNoTasks(draft.bot.id, owner)));
-		if (why) return { refused: why };
+		if (why) {
+			this.#stopTooDeep(self, order, turn);
+			return { refused: why };
+		}
 		return this.#deliverAfter(() => this.#tasks.assign(draft));
+	}
+
+	/**
+	 * Stops the group thread that work came from when `requester` tried to hand it on past
+	 * `MAX_TASK_DEPTH`, so the owner reads why there.
+	 */
+	#stopTooDeep(requester: Member, order: AssignOrder, turn: OrderingTurn): void {
+		if (!("task" in turn)) return;
+		const parent = this.#tasks.ofTurn(requester.id, turn.id);
+		if (!parent || parent.id !== turn.task || parent.depth < MAX_TASK_DEPTH) return;
+		const { bot, turn: started } = parent.authority;
+		const thread = this.#threads.threadOf(bot, started);
+		if (!thread) return;
+		const { id, name } = requester;
+		this.#threads.stop(thread, {
+			kind: "depth",
+			bot: { id, name },
+			task: order.title.trim(),
+			max: MAX_TASK_DEPTH,
+			at: new Date().toISOString(),
+		});
 	}
 
 	async retryTask(
@@ -1303,13 +1328,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		task: string,
 	): Promise<{ retried: DelegatedTask } | { refused: string }> {
 		const owner = await this.ctx.storage.get<string>("owner");
+		const team = await this.team(requester);
+		if (!team) return { refused: "This bot is not a member of the workspace." };
 		const kept = this.#tasks.get(task);
 		// Only stalled work starts again on its bot. A result nobody checked goes back to its
 		// requester alone, whatever its bot can do now.
 		const restarts = kept?.state === "stalled";
 		const why = owner && restarts && (await this.#whyNoTasks(kept.bot.id, owner));
 		if (why) return { refused: why };
-		return this.#deliverAfter(() => this.#tasks.retry(requester, task));
+		return this.#deliverAfter(() => this.#tasks.retry(requester, task, team.chiefOfStaff.id));
 	}
 
 	/** Why bot `id` can't take a task of `owner`'s, or undefined. */

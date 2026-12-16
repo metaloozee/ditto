@@ -312,9 +312,14 @@ export class Tasks {
 
 	/**
 	 * Gives stalled task `id`, which `requester` handed on, back to its bot in a new turn, or makes
-	 * its unchecked result due at `requester` again. Answers why not.
+	 * its unchecked result due at `requester` again. Only Ditto, `chiefOfStaff`, gives stalled work
+	 * back. Answers why not.
 	 */
-	retry(requester: string, id: string): { retried: DelegatedTask } | { refused: string } {
+	retry(
+		requester: string,
+		id: string,
+		chiefOfStaff: string,
+	): { retried: DelegatedTask } | { refused: string } {
 		const task = this.#kept(id);
 		if (task?.requester.id !== requester) return { refused: "You assigned no task with that ID." };
 		const parent = task.parent ? this.#kept(task.parent) : undefined;
@@ -322,6 +327,12 @@ export class Tasks {
 		const unchecked = isProposed(task) && isOverdue(task);
 		if (task.state !== "stalled" && !unchecked) {
 			return { refused: `${task.bot.name} hasn't stopped working on that task.` };
+		}
+		if (!unchecked && requester !== chiefOfStaff) {
+			return {
+				refused:
+					"Only Ditto gives a stalled task back. Do that part yourself, or go on without it and say so.",
+			};
 		}
 		const retries = (task.retries ?? 0) + 1;
 		if (retries > MAX_RETRIES) {

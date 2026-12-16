@@ -145,6 +145,12 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 				: await workspace.createBot({ bot: requester, turn }, order),
 		);
 	}
+	if (hook === "orders/retry" && method === "POST") {
+		// A retry sent as any bot would send it.
+		const sent: unknown = await request.json().catch(() => null);
+		const { requester, task } = sent as { requester: string; task: string };
+		return Response.json(await admitted.workspace.retryTask(requester, task));
+	}
 	if (hook === "bot-list" && (method === "POST" || method === "DELETE")) {
 		// Writes the D1 bot list behind the object's back, as a failed or stray write would.
 		const db = drizzle(env.DB);

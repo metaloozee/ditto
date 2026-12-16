@@ -3,14 +3,18 @@
 // other bots. Senders come from who reached the Workspace, never from what a message says.
 
 import type { Timeline } from "./timeline.ts";
-import type {
-	GroupThreadRecord,
-	Member,
-	ThreadDelivery,
-	ThreadEntry,
-	ThreadPost,
-	ThreadSender,
-	ThreadView,
+import {
+	type GroupThreadRecord,
+	MAX_THREAD_HOPS,
+	MAX_THREAD_RATE,
+	THREAD_RATE_WINDOW_MS,
+	type ThreadStopRecord,
+	type Member,
+	type ThreadDelivery,
+	type ThreadEntry,
+	type ThreadPost,
+	type ThreadSender,
+	type ThreadView,
 } from "./workspace-rpc.ts";
 
 /** The most of what a bot hasn't read yet that one delivery carries: the newest. */
@@ -82,7 +86,9 @@ export class Threads {
 
 	/**
 	 * `text`, said in thread `id` by `from`, once by `operation`: on the team timeline, and on its
-	 * way to every other bot in the thread. Undefined when there is no such thread.
+	 * way to every other bot in the thread. A bot's message that takes the thread past a limit stops
+	 * it, and while it is stopped no bot's message goes on to another. The owner's clears the stop.
+	 * Undefined when there is no such thread.
 	 */
 	say(id: string, from: ThreadSender, operation: string, text: string): ThreadEntry | undefined {
 		const by = from === "owner" ? "owner" : from.id;
@@ -94,20 +100,97 @@ export class Threads {
 		const at = new Date().toISOString();
 		const sender = from === "owner" ? from : member(from);
 		return this.#storage.transactionSync(() => {
+			const stop =
+				sender === "owner" ? undefined : (thread.stop ?? this.#limit(thread, sender, at));
 			const entry = this.#append(id, { kind: "message", from: sender, text }, at);
 			this.#kv.put(seen, this.#entryKey(id, entry.seq));
 			const post: ThreadPost = { id: entry.id, from: sender, text, at };
-			this.#kv.put<GroupThreadRecord>(`thread:${id}`, { ...thread, last: { from: sender, text } });
-			if (from === "owner")
+			const { stop: _, ...rest } = thread;
+			this.#kv.put<GroupThreadRecord>(`thread:${id}`, {
+				...rest,
+				last: { from: sender, text },
+				...(stop ? { stop } : {}),
+			});
+			if (from === "owner") {
 				this.#kv.put<OwnerSaid>(`threadOwnerSaid:${id}`, { id: entry.id, text });
-			else this.#kv.put(`threadRead:${id}:${from.id}`, entry.seq);
+				if (thread.stop) this.#kv.put(`threadCleared:${id}`, at);
+				// Anything said meanwhile that it wasn't told comes with the next message it is sent.
+			} else if (!stop) this.#kv.put(`threadRead:${id}:${from.id}`, entry.seq);
 			this.#timeline.threadSaid(thread, post);
+			if (stop) {
+				if (!thread.stop) this.#halt(thread, stop);
+				return entry;
+			}
 			for (const bot of thread.members) {
 				if (from !== "owner" && bot.id === from.id) continue;
 				this.#send(thread, bot.id, post, entry.seq);
 			}
 			return entry;
 		});
+	}
+
+	/**
+	 * Why `from`'s message, said `at`, takes `thread` past a limit, or undefined. Hops count every
+	 * bot message since the owner last wrote; the rate counts bot messages another bot hears, within
+	 * the window and since the owner last cleared a stop.
+	 */
+	#limit(thread: GroupThreadRecord, from: Member, at: string): ThreadStopRecord | undefined {
+		const since: Member[] = [];
+		for (const entry of this.#entries(thread.id).reverse()) {
+			if (entry.kind !== "message") continue;
+			if (entry.from === "owner") break;
+			since.push(entry.from);
+		}
+		const toBots = thread.members.some(({ id }) => id !== from.id);
+		const rateKey = `threadRate:${thread.id}`;
+		const cleared = this.#kv.get<string>(`threadCleared:${thread.id}`) ?? "";
+		const after = new Date(Date.parse(at) - THREAD_RATE_WINDOW_MS).toISOString();
+		const recent = (this.#kv.get<string[]>(rateKey) ?? []).filter(
+			(each) => each > after && each > cleared,
+		);
+		if (toBots) recent.push(at);
+		this.#kv.put(rateKey, recent);
+		const bot = member(from);
+		if (toBots && recent.length >= MAX_THREAD_RATE) {
+			return { kind: "rate", bot, at, count: recent.length };
+		}
+		if (since.length + 1 >= MAX_THREAD_HOPS) {
+			const other = since.find(({ id }) => id !== from.id) ?? from;
+			return { kind: "hops", bot, with: member(other), at, count: since.length + 1 };
+		}
+		return undefined;
+	}
+
+	/** Stops thread `id` for `stop`, unless it is stopped already. */
+	stop(id: string, stop: ThreadStopRecord): void {
+		const thread = this.get(id);
+		if (!thread || thread.stop) return;
+		this.#storage.transactionSync(() => {
+			this.#kv.put<GroupThreadRecord>(`thread:${id}`, { ...thread, stop });
+			this.#halt(thread, stop);
+		});
+	}
+
+	/**
+	 * Records `thread`'s `stop`, and drops every bot's message there still on its way to another
+	 * bot, which reads it with the next message it is sent instead.
+	 */
+	#halt(thread: GroupThreadRecord, stop: ThreadStopRecord): void {
+		const { id } = thread;
+		this.#timeline.threadStopped(thread, stop);
+		const seqs = new Map(this.#entries(id).map((entry) => [entry.id, entry.seq]));
+		for (const { key, bot, delivery } of this.outgoing()) {
+			if (delivery.thread.id !== id || delivery.from === "owner") continue;
+			this.#kv.delete(key);
+			const read = `threadRead:${id}:${bot}`;
+			const before = (seqs.get(delivery.id) ?? 1) - 1;
+			this.#kv.put(read, Math.min(this.#kv.get<number>(read) ?? 0, before));
+		}
+	}
+
+	/** The thread whose message started `bot`'s turn `turn`, if one did. */
+	threadOf(bot: string, turn: string): string | undefined {
+		return /^thread:(.+):[^:]+$/.exec(this.taskOf(bot, turn) ?? "")?.[1];
 	}
 
 	/** Adds `bot` to thread `id`. It reads what it missed with the next message it is sent. */
