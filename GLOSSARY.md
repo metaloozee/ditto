@@ -119,7 +119,7 @@ _Avoid_: Avatar, icon
 
 **Bot panel**
 
-The panel beside the conversation that opens from a bot's face. It holds the bot's settings and the shared computer.
+The panel beside a conversation that opens from a bot's face or a group thread's name. It holds the shared computer, with the bot's settings and memory or the thread's members.
 _Avoid_: Right panel, right sidebar
 
 **Shared computer**
@@ -176,7 +176,7 @@ _Avoid_: Queue, notifications
 
 **Group thread**
 
-A conversation between the owner and the bots the owner chose for it. Every message shows who sent it.
+A conversation between the owner and the bots the owner chose for it. Every message shows who sent it, and every bot in it reads the whole thread, including what was said before it joined.
 _Avoid_: Group chat, channel, room
 
 **Team timeline**
