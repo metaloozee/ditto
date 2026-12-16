@@ -15,6 +15,7 @@ import {
 	useIncluded,
 	workersAiConversations,
 } from "../models/workers-ai.ts";
+import { probeScreen } from "./screen.ts";
 
 const run = promisify(execFile);
 
@@ -162,6 +163,48 @@ async function asShell(container: string, script: string) {
 }
 
 describe("the shared computer", () => {
+	it("streams the owner's screen without delivering remote key or pointer events", async () => {
+		const { context, page, workspaceId } = await owner();
+		// A real loopback document gives Chromium the correct address space for its WebSocket.
+		const document = await page.goto(at(workspaceId, "/computer"));
+		expect(document?.status()).toBe(200);
+
+		try {
+			await start(context, workspaceId);
+			const container = await containerOf(workspaceId);
+			const desktop = (...args: string[]) =>
+				run("docker", ["exec", "-e", "DISPLAY=:0", container, ...args]).then(({ stdout }) =>
+					stdout.trim(),
+				);
+			const aPressed = () =>
+				desktop(
+					"python3",
+					"-c",
+					`
+from ctypes import CDLL, c_char, c_void_p
+x11 = CDLL("libX11.so.6")
+x11.XOpenDisplay.restype = c_void_p
+display = c_void_p(x11.XOpenDisplay(None))
+assert display.value
+key = x11.XKeysymToKeycode(display, 0x61)
+keys = (c_char * 32)()
+x11.XQueryKeymap(display, keys)
+print((keys[key // 8][0] >> (key % 8)) & 1)
+`,
+				);
+			await desktop("xdotool", "mousemove", "100", "100", "keydown", "a");
+			expect(await aPressed()).toBe("1");
+			await desktop("xdotool", "keyup", "a");
+
+			await expect(probeScreen(page, workspaceId)).resolves.toEqual({ width: 1280, height: 800 });
+			expect(await desktop("xdotool", "getmouselocation")).toMatch(/^x:100 y:100 /);
+			expect(await aPressed()).toBe("0");
+		} finally {
+			await page.goto("about:blank");
+			await stop(context, workspaceId);
+		}
+	}, 240_000);
+
 	it("restores the working folder byte for byte and leaves the shell home fresh", async () => {
 		const { context, workspaceId } = await owner();
 		try {

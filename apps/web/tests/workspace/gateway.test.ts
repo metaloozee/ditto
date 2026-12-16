@@ -171,6 +171,68 @@ describe("the workspace gateway", () => {
 		});
 	});
 
+	it("admits the live view's socket only for the owner, and never starts a stopped computer for it", async () => {
+		const alice = await owner();
+		keepSignedIn(alice.context);
+		const bob = await owner();
+		const screen = "/computer/screen";
+		const before = await reached(alice.context, alice.workspaceId);
+
+		await expect(
+			upgrade(alice.workspaceId, { context: bob.context, path: screen }),
+		).resolves.toMatchObject({ status: 404 });
+		await expect(upgrade(alice.workspaceId, { path: screen })).resolves.toMatchObject({
+			status: 401,
+		});
+		await expect(
+			upgrade(alice.workspaceId, {
+				context: alice.context,
+				origin: "https://evil.example",
+				path: screen,
+			}),
+		).resolves.toMatchObject({ status: 403 });
+		// Only the owner's own upgrade reaches the object, which answers that nothing runs.
+		await expect(
+			upgrade(alice.workspaceId, { context: alice.context, path: screen }),
+		).resolves.toMatchObject({ status: 409 });
+		await expect(reached(alice.context, alice.workspaceId)).resolves.toMatchObject({
+			running: false,
+			requests: before.requests + 2,
+		});
+	});
+
+	it("cannot grant screen input or accept a site login, even for the owner", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const path = workspacePath(workspaceId);
+		for (const route of ["/computer/take-over", "/computer/hand-back", "/sign-ins/task-1"]) {
+			expect((await context.request.post(path + route)).status()).toBe(404);
+		}
+		await expect(
+			upgrade(workspaceId, { context, path: "/computer/control?generation=1" }),
+		).resolves.toMatchObject({ status: 404 });
+		expect((await context.request.get(path + "/logins")).status()).toBe(404);
+		expect(
+			(
+				await context.request.put(path + "/logins", {
+					data: { origin: "https://example.org", username: "test", password: "test" },
+				})
+			).status(),
+		).toBe(404);
+		await expect(
+			gated(
+				context,
+				workspaceId,
+				botId,
+				"task-1",
+				{ kind: "fill-login", origin: "https://example.org" },
+				"allow",
+			),
+		).resolves.toMatchObject({ refused: "not-an-action" });
+		expect(await approvals(context, workspaceId)).toEqual([]);
+		const status = await (await context.request.get(path + "/computer")).json();
+		expect(status).toEqual({ computer: "stopped", files: null });
+	});
+
 	it("opens a bot's conversation socket only for its owner, from the app's origin", async () => {
 		const alice = await owner();
 		keepSignedIn(alice.context);
