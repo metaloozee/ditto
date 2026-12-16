@@ -11,7 +11,7 @@ import type {
 	ThreadView,
 	TimelineRecord,
 } from "../../src/workspace-rpc.ts";
-import { MAX_THREAD_HOPS } from "../../src/workspace-rpc.ts";
+import { MAX_THREAD_HOPS, MAX_THREAD_RATE } from "../../src/workspace-rpc.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
@@ -423,5 +423,29 @@ describe("thread limits (#118)", () => {
 				(await given(signedIn, bot)).some((text) => text.includes("Enough, Writer decides")),
 			).toBe(true);
 		}
+	}, 120_000);
+	it("stops bot-to-bot messages past the thread's rate limit, and says why", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		const thread = await startThread(signedIn, [writer, analyst], "Launch");
+		const rounds = MAX_THREAD_RATE / 2;
+		// Each answers the owner, then has nothing to add to the other's answer: never many hops.
+		for (let round = 1; round <= rounds; round++) {
+			for (const bot of ["Writer", "Analyst"]) {
+				await says(signedIn, bot, `${bot}, round ${round}.`);
+				await says(signedIn, bot, "");
+			}
+		}
+		for (let round = 1; round <= rounds; round++) {
+			await say(signedIn, thread.id, `Point ${round}`);
+			await poll(async () => fromBots((await readThread(signedIn, thread.id)).entries)).toBe(
+				round * 2,
+			);
+		}
+
+		const { stop } = await readThread(signedIn, thread.id);
+		expect(stop).toMatchObject({ kind: "rate", count: MAX_THREAD_RATE });
 	}, 120_000);
 });
