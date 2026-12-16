@@ -357,13 +357,16 @@ function Preview({ state }: { state: State }) {
 					if (!thread) return;
 					add(thread.id, { id: fresh("m"), kind: "message", from: "owner", at: NOW, text });
 					const stop = stops[thread.id];
-					if (stop) {
+					// A bot removed since it stopped the thread doesn't answer in it.
+					const stayed = stop && thread.members.find((bot) => bot.id === stop.bot.id);
+					const responder = stayed ?? thread.members[0];
+					if (stop && responder) {
 						setStops((was) => ({ ...was, [thread.id]: undefined }));
 						later(() =>
 							add(thread.id, {
 								id: fresh("m"),
 								kind: "message",
-								from: stop.bot,
+								from: responder,
 								at: NOW,
 								text: "Thanks. The annual discount is 15%, so the Team plan wins at $612 a month.",
 							}),

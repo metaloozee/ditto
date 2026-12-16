@@ -282,7 +282,7 @@ export function ThreadMembersSheet({
 		<div className="flex items-center gap-3">
 			<ThreadTile members={thread.members} cut="bg-popover ring-popover" />
 			<div className="flex min-w-0 flex-1 flex-col">
-				<DrawerTitle className="line-clamp-2 font-semibold text-balance break-words">
+				<DrawerTitle className="font-semibold text-balance break-words">
 					{`${groupThreadName(thread)} members`}
 				</DrawerTitle>
 				<span className="text-caption text-muted-foreground tabular-nums">
@@ -412,26 +412,28 @@ export function NewThread({
 	const [pending, setPending] = useState(false);
 	const [refused, setRefused] = useState<string>();
 	const id = useId();
-	const change = (next: boolean) => {
-		if (next) {
+	// Each opening starts blank, however it was opened; edits last while it stays open.
+	const [wasOpen, setWasOpen] = useState(open);
+	if (open !== wasOpen) {
+		setWasOpen(open);
+		if (open) {
 			setPicked([]);
 			setName("");
 			setPending(false);
 			setRefused(undefined);
 		}
-		onOpenChange(next);
-	};
+	}
 	const members = bots.filter((bot) => picked.includes(bot.id));
 	return (
 		<TaskSheet
 			open={open}
-			onOpenChange={change}
+			onOpenChange={onOpenChange}
 			title="New thread"
 			description="The bots you pick see everything said here, including each other’s messages."
 			actions={
 				<>
 					{!narrow && (
-						<Button variant="ghost" className="ms-auto" onClick={() => change(false)}>
+						<Button variant="ghost" className="ms-auto" onClick={() => onOpenChange(false)}>
 							Cancel
 						</Button>
 					)}

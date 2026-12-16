@@ -168,6 +168,24 @@ async function showSidebar(page: Page) {
 	if (await trigger.isVisible()) await trigger.click();
 }
 
+/** Removes a bot through the thread's Members sheet, from the keyboard, and closes what opened. */
+async function removeFromThread(page: Page, thread: string, bot: string) {
+	await page.getByRole("button", { name: thread, exact: true }).focus();
+	await page.keyboard.press("Enter");
+	await tabTo(page, page.getByRole("button", { name: `${thread} members` }));
+	await page.keyboard.press("Enter");
+	const sheet = page.getByRole("dialog", { name: `${thread} members` });
+	await sheet.getByRole("button", { name: `Remove ${bot}` }).click();
+	await page.keyboard.press("Escape");
+	await sheet.waitFor({ state: "hidden" });
+	// On a phone the bot panel is a drawer of its own.
+	const panel = page.getByRole("dialog", { name: "Computer" });
+	if (await panel.isVisible()) {
+		await page.keyboard.press("Escape");
+		await panel.waitFor({ state: "hidden" });
+	}
+}
+
 // Group threads and the team timeline on sample data at /design/team (#111).
 describe.each([
 	{ on: "a desktop", device: undefined },
@@ -226,6 +244,37 @@ describe.each([
 				exact: false,
 			})
 			.waitFor();
+	});
+
+	it("opens New thread blank each time, after a thread was started", async () => {
+		const page = await preview("new");
+		const dialog = page.getByRole("dialog", { name: "New thread" });
+		await dialog.getByRole("checkbox", { name: /Writer/ }).click();
+		await dialog.getByRole("textbox", { name: "Name (optional)" }).fill("Pricing FAQ");
+		await dialog.getByRole("button", { name: "Start thread" }).click();
+		await page.getByRole("region", { name: "Conversation with Pricing FAQ" }).waitFor();
+		await dialog.waitFor({ state: "hidden" });
+
+		await showSidebar(page);
+		await page.getByRole("button", { name: "New thread" }).first().click();
+		await dialog.getByRole("button", { name: "Pick at least one bot" }).waitFor();
+		expect(await dialog.getByRole("textbox", { name: "Name (optional)" }).inputValue()).toBe("");
+		expect(await dialog.getByRole("checkbox", { name: /Writer/ }).isChecked()).toBe(false);
+	});
+
+	it("doesn't let a bot removed after a stop answer in the thread", async () => {
+		const page = await preview("hops");
+		const field = page.getByRole("textbox", { name: "Message Ditto, Analyst and Researcher" });
+		await field.waitFor();
+		const analyst = page.getByRole("article", { name: /^Analyst,/ });
+		const before = await analyst.count();
+		await removeFromThread(page, "Ditto, Analyst and Researcher", "Analyst");
+		// An unnamed thread goes by its members, so it's renamed.
+		const renamed = page.getByRole("textbox", { name: "Message Ditto and Researcher" });
+		await renamed.fill("Go ahead.");
+		await renamed.press("Enter");
+		await page.getByRole("article", { name: /^Ditto,/ }).waitFor();
+		expect(await analyst.count()).toBe(before);
 	});
 
 	it("adds and removes bots from the members sheet, but never the last one", async () => {
