@@ -40,7 +40,7 @@ async function timeline({ context, workspaceId }: Owner) {
 const shape = (entries: readonly TimelineRecord[]) =>
 	entries.map(({ kind, from, to }) => {
 		const name = (sender: TimelineRecord["from"]) => (sender === "owner" ? "owner" : sender.name);
-		return `${kind}: ${name(from)} -> ${name(to)}`;
+		return `${kind}: ${name(from)} -> ${[to].flat().map(name).join(", ")}`;
 	});
 
 const ASKED = "Draft the launch post, please";

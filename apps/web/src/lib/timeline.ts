@@ -40,6 +40,19 @@ const recordSchema: z.ZodMiniType<TimelineRecord> = z.union([
 		files: z.array(z.string()),
 		verdict: z.optional(z.object({ kind: z.enum(["verified", "returned"]), note: z.string() })),
 	}),
+	z.object({
+		id: z.string(),
+		at: z.string(),
+		kind: z.literal("thread-message"),
+		from: senderSchema,
+		to: z.array(senderSchema),
+		thread: z.object({
+			id: z.string(),
+			name: z.optional(z.string()),
+			members: z.array(memberSchema),
+		}),
+		text: z.string(),
+	}),
 ]);
 
 const timelineSchema = z.object({ entries: z.array(recordSchema) });
@@ -63,16 +76,29 @@ export function timelineDays(
 	const sender = (from: "owner" | Member): Sender => (from === "owner" ? from : botOf(from));
 	for (const record of records) {
 		const { day, time: at } = sentAt(record.at, now);
-		const entry: TimelineEntry =
-			record.kind === "message"
-				? {
-						...record,
-						at,
-						from: sender(record.from),
-						to: [sender(record.to)],
-						place: { kind: "direct", bot: botOf(record.place.bot) },
-					}
-				: { ...record, at, from: botOf(record.from), to: botOf(record.to) };
+		let entry: TimelineEntry;
+		if (record.kind === "message") {
+			entry = {
+				...record,
+				at,
+				from: sender(record.from),
+				to: [sender(record.to)],
+				place: { kind: "direct", bot: botOf(record.place.bot) },
+			};
+		} else if (record.kind === "thread-message") {
+			const { thread, ...said } = record;
+			entry = {
+				...said,
+				kind: "message",
+				at,
+				from: sender(record.from),
+				to: record.to.map(sender),
+				place: {
+					kind: "thread",
+					thread: { ...thread, members: thread.members.map(botOf) },
+				},
+			};
+		} else entry = { ...record, at, from: botOf(record.from), to: botOf(record.to) };
 		const last = days.at(-1);
 		if (last?.label === day) last.entries.push(entry);
 		else days.push({ label: day, entries: [entry] });

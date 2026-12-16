@@ -14,10 +14,12 @@ import { fileKey, requestedFileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
+import { Threads } from "./threads.ts";
 import { Timeline } from "./timeline.ts";
 import {
 	type ActedOnScreen,
 	BOT_NAME_LENGTH,
+	THREAD_NAME_LENGTH,
 	BOT_ROLE_LENGTH,
 	type BotOrder,
 	MAX_REVIVALS,
@@ -60,6 +62,10 @@ import type {
 	OrderingTurn,
 	ProposedResult,
 	SaidToBot,
+	GroupThreadRecord,
+	ThreadEntry,
+	ThreadReply,
+	ThreadView,
 	TimelineRecord,
 	IsolationFailure,
 	NetworkStatus,
@@ -982,6 +988,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #tasks: Tasks;
 	/** Who said what to whom. */
 	readonly #timeline: Timeline;
+	/** The group threads and what they owe their bots. */
+	readonly #threads: Threads;
+	/** Thread messages go out in one line, so each bot is told them in the order they were said. */
+	#posting: Promise<unknown> = Promise.resolve();
 	/** Every reviewed command sent to the computer. */
 	readonly #dispatches: Dispatches;
 	/** Every open Desk, told of each change to a request. */
@@ -1000,6 +1010,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#profile = new SharedProfile(ctx.storage.sql);
 		this.#timeline = new Timeline(ctx.storage);
 		this.#tasks = new Tasks(ctx.storage, this.#timeline);
+		this.#threads = new Threads(ctx.storage, this.#timeline);
 		this.#dispatches = new Dispatches(ctx.storage);
 		this.#desk = new DeskFeed(
 			ctx,
@@ -1167,7 +1178,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			console.error("The bot-list projection update failed", error);
 		}
 		// A reset can lose the retry that still owed a bot its task.
-		if (this.#tasks.deliveries().length > 0) await this.#tellLater();
+		if (this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
+			await this.#tellLater();
+		}
 		await this.#watch();
 
 		return {
@@ -1322,6 +1335,110 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async timeline(): Promise<TimelineRecord[]> {
 		return this.#timeline.entries();
+	}
+
+	async threads(): Promise<GroupThreadRecord[]> {
+		return this.#threads.list();
+	}
+
+	async thread(id: string): Promise<ThreadView | null> {
+		return this.#threads.view(id);
+	}
+
+	async startThread(order: {
+		operation: string;
+		members: string[];
+		name?: string;
+	}): Promise<{ started: GroupThreadRecord } | { refused: string }> {
+		const team = await this.members();
+		const members = team.filter(({ id }) => order.members.includes(id));
+		if (members.length === 0 || members.length !== new Set(order.members).size) {
+			return { refused: "Pick at least one bot from your team." };
+		}
+		const name = oneLine(order.name ?? "");
+		if (name.length > THREAD_NAME_LENGTH) {
+			return { refused: `Give the thread a name of up to ${THREAD_NAME_LENGTH} characters.` };
+		}
+		return { started: this.#threads.start(order.operation, members, name || undefined) };
+	}
+
+	async sayInThread(
+		id: string,
+		{ operation, text }: { operation: string; text: string },
+	): Promise<{ said: ThreadEntry } | { refused: string }> {
+		if (!text.trim()) return { refused: "Write something to send." };
+		const said = await this.#postAfter(() => this.#threads.say(id, "owner", operation, text));
+		return said ? { said } : { refused: "No such thread" };
+	}
+
+	async changeThread(
+		id: string,
+		change: { add: string } | { remove: string },
+	): Promise<{ changed: ThreadView } | { refused: string }> {
+		const thread = this.#threads.get(id);
+		if (!thread) return { refused: "No such thread" };
+		if ("remove" in change) {
+			const only = thread.members.length === 1 && thread.members[0]?.id === change.remove;
+			if (only) return { refused: "A thread needs at least one bot." };
+			const changed = this.#threads.remove(id, change.remove);
+			return changed ? { changed } : { refused: "No such thread" };
+		}
+		const bot = (await this.members()).find(({ id: each }) => each === change.add);
+		if (!bot) return { refused: "That bot isn't on your team." };
+		const changed = this.#threads.add(id, bot);
+		return changed ? { changed } : { refused: "No such thread" };
+	}
+
+	async replyInThread(bot: string, { thread, turn, text }: ThreadReply): Promise<void> {
+		const from = (await this.members()).find(({ id }) => id === bot);
+		// A bot taken out of the thread meanwhile says nothing more there.
+		if (!from || !text.trim() || !this.#threads.isIn(thread, bot)) return;
+		await this.#postAfter(() => this.#threads.say(thread, from, turn, text));
+		this.#acknowledge("thread");
+	}
+
+	/** Keeps a thread message with `change`, then tells the bots it owes, retrying until they hear. */
+	async #postAfter<T>(change: () => T): Promise<T> {
+		await this.#tellLater();
+		const changed = change();
+		this.ctx.waitUntil(
+			this.#post().then((all) => (all ? undefined : this.#tellLater()), console.error),
+		);
+		return changed;
+	}
+
+	/**
+	 * Tells each bot the thread messages it is owed, in the order they were said: a bot that
+	 * can't be reached gets none after the one it missed until it hears that one. A bot that left
+	 * the thread is told nothing more. False when some has to go again later.
+	 */
+	#post(): Promise<boolean> {
+		const sent = this.#posting.then(async () => {
+			const owner = await this.ctx.storage.get<string>("owner");
+			const missed = new Set<string>();
+			for (const { key, bot, delivery } of this.#threads.outgoing()) {
+				if (missed.has(bot)) continue;
+				if (!owner || !this.#threads.isIn(delivery.thread.id, bot)) {
+					this.#threads.delivered(key);
+					continue;
+				}
+				try {
+					if (this.#tellFails > 0) {
+						this.#tellFails--;
+						throw new Error("The test stage made the bot unreachable");
+					}
+					await this.env.BOT.getByName(bot).threadMessage(owner, delivery);
+					this.#acknowledge("thread");
+					this.#threads.delivered(key);
+				} catch (error) {
+					console.error("A bot wasn't told a thread message:", error);
+					missed.add(bot);
+				}
+			}
+			return missed.size === 0;
+		});
+		this.#posting = sent.catch(() => {});
+		return sent;
 	}
 
 	async endedWithoutResult(bot: string, turn: string): Promise<void> {
@@ -1824,7 +1941,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		// What the owner decides holds for the whole delegated task, across the turns it takes.
 		const delegated = this.#tasks.ofTurn(bot, turn);
-		const task = delegated?.id ?? turn;
+		// In a group thread, until the owner writes there again.
+		const task = delegated?.id ?? this.#threads.taskOf(bot, turn) ?? turn;
 		const digest = await digestOf(bot, task, action);
 		// Check and spend each approval once, even when two identical requests race.
 		return this.#inLine(
@@ -3432,9 +3550,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
 		missed = !(await this.#deliver()) || missed;
+		missed = !(await this.#post()) || missed;
 		await this.#watch();
 		// A task kept while this ran found the schedule that is ending now.
-		if (missed || this.#tasks.deliveries().length > 0) await this.#tellAgainLater();
+		if (missed || this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
+			await this.#tellAgainLater();
+		}
 	}
 
 	/** Has the bots told again later, unless that is scheduled already. */

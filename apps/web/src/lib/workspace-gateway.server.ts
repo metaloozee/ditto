@@ -9,6 +9,7 @@ import type { AssignOrder, Member, OrderingTurn } from "../workspace-rpc.ts";
 import { auth } from "./auth.server.ts";
 import { botRoute, factEdit, malformed } from "./bot-gateway.server.ts";
 import type { LostAck } from "./test-stage.ts";
+import { threadRoute } from "./thread-gateway.server.ts";
 import { noSuchFile, serveFile } from "./workspace-files.server.ts";
 import { requestedFileKey } from "./workspace-files.ts";
 
@@ -332,6 +333,8 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 		}
 		return Response.json({ entries: await admitted.workspace.timeline() });
 	}
+	const toThread = await threadRoute(request, admitted, rest);
+	if (toThread) return toThread;
 	const toProfile = await profileRoute(request, admitted, rest);
 	if (toProfile) return toProfile;
 	const toBot = await botRoute(request, admitted, rest);

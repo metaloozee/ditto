@@ -14,6 +14,8 @@ import type {
 	ReadSiteList,
 	ReturnedResult,
 	TaskView,
+	ThreadDelivery,
+	ThreadRef,
 	TurnStanding,
 } from "./workspace-rpc.ts";
 
@@ -64,6 +66,11 @@ export interface Turn {
 	assignment?: Omit<Assignment, "id" | "brief">;
 	/** The result it reads, when work this bot handed on came back. Its `message` is that bot's. */
 	result?: Omit<ReturnedResult, "id" | "text" | "within">;
+	/**
+	 * The group thread it answers, when a message there started it: who said `message`, by the
+	 * Workspace's record. Its reply goes to the thread.
+	 */
+	thread?: ThreadRef & Pick<ThreadDelivery, "from" | "earlier" | "owner">;
 	/** What it proposed as the result of its task, in place of its whole reply. */
 	proposed?: string;
 	reply: string;
@@ -429,6 +436,8 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	assigned(accountId: string, assignment: Assignment): Promise<void>;
 	/** Takes `result`, of a task this bot handed on, into its inbox as `assigned` does. */
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;
+	/** Takes a group thread message into the inbox as `assigned` does. Taken again, it changes nothing. */
+	threadMessage(accountId: string, delivery: ThreadDelivery): Promise<void>;
 	/**
 	 * The owner cancelled the tasks this bot had `turns` for: none of them begins, goes on or
 	 * carries on again. That includes a turn checking a result of the task, which stops as its

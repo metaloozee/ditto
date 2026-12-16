@@ -43,6 +43,7 @@ import {
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { LiveScreen, useLiveScreen } from "#/components/live-screen.tsx";
+import { useGroupThreads } from "#/components/live-threads.tsx";
 import { LiveTimeline } from "#/components/live-timeline.tsx";
 import {
 	MemoryReceipt,
@@ -72,6 +73,7 @@ import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import {
 	DOCKED,
+	listNames,
 	MonogramFace,
 	type TeamBot,
 	WorkspaceFailed,
@@ -169,6 +171,8 @@ interface Exchange {
 	assignment?: Turn["assignment"];
 	/** The result it reads, when work the bot handed on came back. */
 	result?: Turn["result"];
+	/** The group thread it answers, when a message there started it. */
+	thread?: Turn["thread"];
 	reply: string;
 	status: TurnStatus | "refused" | "queued";
 	/** When the owner sent it. */
@@ -221,6 +225,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	message: turn.message,
 	assignment: turn.assignment,
 	result: turn.result,
+	thread: turn.thread,
 	reply: turn.reply,
 	status: turn.status,
 	at: turn.startedAt,
@@ -238,11 +243,14 @@ const fromTurn = (turn: Turn): Exchange => ({
 const subjectOf = ({ result, assignment, message }: Exchange) =>
 	(result ?? assignment)?.title ?? message;
 
-/** Whose words start `exchange`, when they aren't the owner's. */
-const captionOf = ({ result, assignment }: Exchange) =>
-	result
-		? `${result.stalled ? "Update" : "Result"} from ${result.from.name}`
-		: assignment && `Task from ${assignment.from.name}`;
+/** Whose words start `exchange`, when they aren't the owner's, or where they were said. */
+function captionOf({ result, assignment, thread }: Exchange): string | undefined {
+	if (result) return `${result.stalled ? "Update" : "Result"} from ${result.from.name}`;
+	if (assignment) return `Task from ${assignment.from.name}`;
+	if (!thread) return undefined;
+	const where = thread.name ?? listNames(thread.members.map(({ name }) => name));
+	return `${thread.from === "owner" ? "You" : thread.from.name} in ${where}`;
+}
 
 /** A message waiting in the bot's queue. */
 const fromQueued = (queued: Queued): Exchange => ({
@@ -570,6 +578,17 @@ function Home() {
 	// Where the owner was reading each conversation, by the first exchange in view.
 	const places = useRef(new Map<string, string>());
 	const select = (id: string | undefined) => setActiveBot(id === ditto.id ? undefined : id);
+	const everyone = [{ ...ditto, role: "Chief of Staff", face: <DittoMark still /> }, ...bots];
+	const threads = useGroupThreads({
+		workspaceId,
+		owner: account,
+		team: everyone,
+		onOpen: () => {
+			desk.close();
+			if (page === "timeline") void navigate({ to: "/", search: {} });
+		},
+	});
+	const inThread = threads.thread !== undefined;
 
 	// The exchange a fact came from, opened from memory: rung for a moment once it has loaded,
 	// in the conversation of the bot the owner said it to.
@@ -1228,13 +1247,16 @@ function Home() {
 			onSelectBot={(id) => {
 				desk.close();
 				if (page === "timeline") void navigate({ to: "/", search: {} });
+				threads.close();
 				select(id);
 			}}
+			threads={threads.links}
 			desk={{
 				...desk.link,
 				open: desk.link.open && page !== "timeline",
 				onOpen: () => {
 					if (page === "timeline") void navigate({ to: "/", search: {} });
+					threads.close();
 					desk.link.onOpen();
 				},
 			}}
@@ -1250,11 +1272,13 @@ function Home() {
 					<LiveTimeline
 						workspaceId={workspaceId}
 						owner={account}
-						team={[{ ...ditto, role: "Chief of Staff", face: <DittoMark still /> }, ...bots]}
+						team={everyone}
 						onOpenBot={(id) => {
 							void navigate({ to: "/", search: {} });
+							threads.close();
 							select(id);
 						}}
+						onOpenThread={threads.links.onSelect}
 					/>
 				) : (
 					desk.main
@@ -1265,12 +1289,13 @@ function Home() {
 				if (made && "id" in made) joinTeam(made);
 				return made;
 			}}
-			composer={composer}
-			onSend={(message) => void send(message)}
-			onSteer={(message) => void send(message, true)}
-			draft={draft}
+			composer={inThread ? "ready" : composer}
+			onSend={(message) => void (inThread ? threads.send(message) : send(message))}
+			onSteer={inThread ? undefined : (message) => void send(message, true)}
+			draft={inThread ? undefined : draft}
 			onStop={() => void stopAndTakeBack()}
-			onOpenBotSettings={() => setSettingsOpen(botId)}
+			// A thread's panel has its members, and no settings of a bot's.
+			onOpenBotSettings={inThread ? undefined : () => setSettingsOpen(botId)}
 			botSettings={
 				<>
 					<BotSettings
@@ -1294,10 +1319,14 @@ function Home() {
 						open={sheet.open}
 						onOpenChange={(open) => setSheet((was) => ({ ...was, open }))}
 					/>
+					{threads.sheets}
 				</>
 			}
-			panelActions={<MemoryButton name={name} onClick={() => openSheet(botId)} />}
+			panelActions={
+				threads.panelActions ?? <MemoryButton name={name} onClick={() => openSheet(botId)} />
+			}
 			overlay={
+				!inThread &&
 				exchanges.length > 0 && (
 					<>
 						<FindJumper stop={stop} />
@@ -1346,7 +1375,7 @@ function Home() {
 					</div>
 				) : undefined
 			}
-			messages={messages}
+			messages={threads.messages ?? messages}
 		/>
 	);
 }
