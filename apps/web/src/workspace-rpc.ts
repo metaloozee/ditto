@@ -280,6 +280,17 @@ export interface ActionApproval {
 	/** Approved with Always allow, which also kept a rule allowing the action. */
 	always?: boolean;
 	usedAt?: string;
+	/** Where the owner gave the answer that counted. */
+	answeredVia?: AnsweredVia;
+}
+
+/** Where the owner answered a request: on the Desk, or on its card in the conversation. */
+export type AnsweredVia = "desk" | "conversation";
+
+/** An approval request as the Desk lists it, with the title of what it is needed for. */
+export interface DeskApproval {
+	approval: ActionApproval;
+	title: string;
 }
 
 /**
