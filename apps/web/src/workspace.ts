@@ -1852,14 +1852,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				}
 				if (latest?.status === "pending") return { refused: "awaiting-approval", approval: latest };
 				if (latest?.status === "approved") return await this.#run(send, { approval: latest });
-				// Once the owner denied something in this task, or something in it may have happened
-				// already, they decide the rest of it themselves, so a reworded try neither meets the
-				// reviewer nor an Allow rule.
+				// Once the owner denied something in this task, or in one it was handed on from, or
+				// something in it may have happened already, they decide the rest of it themselves, so
+				// a reworded try neither meets the reviewer nor an Allow rule.
+				const line = delegated ? this.#tasks.lineOf(task) : [task];
 				const denied =
 					this.#dispatches.unsettled(task) ||
-					this.#approvals().some(
-						(each) => each.bot === bot && each.task === task && each.status === "declined",
-					);
+					this.#approvals().some((each) => line.includes(each.task) && each.status === "declined");
 				if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
 				if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
 				if (!denied && !rule && verdict === "unreviewed") return { refused: "needs-review" };
