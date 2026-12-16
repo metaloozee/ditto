@@ -155,6 +155,17 @@ export class Tasks {
 		return task && whole(task);
 	}
 
+	/** `id`, each task it was handed on from, then the turn of the owner's message behind them. */
+	lineOf(id: string): string[] {
+		const line: string[] = [];
+		let task = this.#kept(id);
+		for (; task; task = task.parent ? this.#kept(task.parent) : undefined) {
+			line.push(task.id);
+			if (!task.parent) line.push(task.authority.turn);
+		}
+		return line;
+	}
+
 	/** The task `bot` works on in turn `turn`, if another bot started that turn. */
 	ofTurn(bot: string, turn: string): DelegatedTask | undefined {
 		return this.#ofTurn(bot, turn);
