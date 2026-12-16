@@ -1,9 +1,7 @@
 // The owner's side of an approval request (ADR-0015): answering it through the Worker.
 import * as z from "zod/mini";
 
-import type { ActionApproval } from "#/workspace-rpc.ts";
-
-import { refusalSchema } from "./model-access-api.ts";
+import type { ActionApproval, AnsweredVia } from "#/workspace-rpc.ts";
 
 /** How the owner may answer: run it once, run it and keep a rule allowing it, or not run it. */
 export type Decision = "approve" | "always" | "decline";
@@ -21,22 +19,36 @@ export const approvalSchema: z.ZodMiniType<ActionApproval> = z.object({
 	answeredAt: z.optional(z.string()),
 	always: z.optional(z.boolean()),
 	usedAt: z.optional(z.string()),
+	answeredVia: z.optional(z.enum(["desk", "conversation"])),
 });
 
-/** Answers `approval` for the version the owner was shown: the request as it now stands, or why not. */
+const refusedSchema = z.object({ error: z.string(), approval: z.optional(approvalSchema) });
+
+/** The request as the owner's answer left it, or why it wasn't taken, with the answer that was. */
+export type Answered =
+	| { approval: ActionApproval }
+	| { refused: string; approval?: ActionApproval };
+
+/**
+ * Answers `approval` for the version the owner was shown, from `via`: the request as it now
+ * stands, or why not, with the answer that came first when another did.
+ */
 export async function answerApproval(
 	workspaceId: string,
 	approval: ActionApproval,
 	decision: Decision,
-): Promise<ActionApproval | string> {
+	via: AnsweredVia,
+): Promise<Answered> {
 	const response = await fetch(`/api/workspaces/${workspaceId}/approvals/${approval.id}`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ decision, digest: approval.digest }),
+		body: JSON.stringify({ decision, digest: approval.digest, via }),
 	}).catch(() => null);
 	if (!response?.ok) {
-		const answer = refusalSchema.safeParse(await response?.json().catch(() => null));
-		return answer.data?.error ?? "Ditto couldn’t be reached";
+		const answer = refusedSchema.safeParse(await response?.json().catch(() => null)).data;
+		const refused = answer?.error ?? "Ditto couldn’t be reached";
+		return answer?.approval ? { refused, approval: answer.approval } : { refused };
 	}
-	return approvalSchema.safeParse(await response.json().catch(() => null)).data ?? approval;
+	const answered = approvalSchema.safeParse(await response.json().catch(() => null)).data;
+	return { approval: answered ?? approval };
 }

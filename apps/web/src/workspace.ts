@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
+import { DeskFeed } from "./desk-feed.ts";
 import { type Dispatch, Dispatches } from "./dispatches.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
@@ -36,6 +37,7 @@ import type {
 	ActionApproval,
 	ActionRule,
 	AnsweredAction,
+	AnsweredVia,
 	AssignOrder,
 	BlockedKind,
 	BlockedSite,
@@ -992,6 +994,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#posting: Promise<unknown> = Promise.resolve();
 	/** Every reviewed command sent to the computer. */
 	readonly #dispatches: Dispatches;
+	/** Every open Desk, told of each change to a request. */
+	readonly #desk: DeskFeed;
 	/** What the tasks owe their bots goes out in one line, so the last news sent is the latest. */
 	#delivering: Promise<unknown> = Promise.resolve();
 	/** The bot list is projected one update at a time, so the last one has every member. */
@@ -1008,6 +1012,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#tasks = new Tasks(ctx.storage, this.#timeline);
 		this.#threads = new Threads(ctx.storage, this.#timeline);
 		this.#dispatches = new Dispatches(ctx.storage);
+		this.#desk = new DeskFeed(
+			ctx,
+			env.BOT,
+			() => this.#approvals(),
+			(task) => this.#tasks.get(task)?.title,
+		);
 		// The library's own idle timer: only use of the instance renews it, never a status read.
 		this.sleepAfter = Number(env.COMPUTER_IDLE_SECONDS ?? IDLE_SECONDS);
 		const container = () => {
@@ -1983,6 +1993,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					askedAt: new Date(now).toISOString(),
 				};
 				this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
+				this.#desk.changed();
 				if (delegated) {
 					const waitsFor = { kind: "approval", id: asked.id } as const;
 					this.#tasks.move(delegated.id, "waiting", { waitsFor });
@@ -2152,6 +2163,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Spent and written down before dispatch: no reply from the untrusted computer, and no
 		// reset before one, can renew an approval or hide that the command went out.
 		const dispatch = await this.#dispatches.begin({ ...sent, by, cursor }, used);
+		if (used) this.#desk.changed();
 		if (cancelled()) {
 			this.#dispatches.update(dispatch, { status: "refused" });
 			return { refused: "cancelled" };
@@ -2392,11 +2404,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * (ADR-0009). Only a pending request takes one, and only for that version.
 	 */
 	async #decide(id: string, body: unknown): Promise<Response> {
-		const { decision, digest } = (body ?? {}) as Record<string, unknown>;
+		const { decision, digest, via = "conversation" } = (body ?? {}) as Record<string, unknown>;
 		const answers = ["approve", "always", "decline"];
-		if (typeof decision !== "string" || !answers.includes(decision) || typeof digest !== "string") {
+		if (
+			typeof decision !== "string" ||
+			!answers.includes(decision) ||
+			typeof digest !== "string" ||
+			(via !== "desk" && via !== "conversation")
+		) {
 			return Response.json(
-				{ error: "Send { decision: approve | always | decline, digest }" },
+				{
+					error: "Send { decision: approve | always | decline, digest, via?: desk | conversation }",
+				},
 				{ status: 400 },
 			);
 		}
@@ -2404,8 +2423,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!kept || kept.action.kind !== "shell")
 			return Response.json({ error: "No such request" }, { status: 404 });
 		const request = asOfNow(kept);
+		// The answer that came first is sent back, so the owner sees what counted.
 		if (request.status !== "pending") {
-			return Response.json({ error: `This request is ${request.status}` }, { status: 409 });
+			return Response.json(
+				{ error: `This request is ${request.status}`, approval: request },
+				{ status: 409 },
+			);
 		}
 		if (digest !== request.digest) {
 			return Response.json(
@@ -2430,8 +2453,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			// An approval stands for its own while, however long the owner took to give it.
 			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
 			...(decision === "always" ? { always: true } : {}),
+			answeredVia: via satisfies AnsweredVia,
 		};
 		this.ctx.storage.kv.put(`approval:${id}`, answered);
+		this.#desk.changed();
 		// Its bot's task may be paused on it: told from the outbox, so the answer outlives a reset.
 		this.ctx.storage.kv.put(`tellApproval:${id}`, answered);
 		const delegated = this.#tasks.get(request.task);
@@ -2546,6 +2571,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				});
 		});
 		this.#spread();
+		if (withdrawn.length) this.#desk.changed();
 		this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
 		return Response.json({ cancelled: id });
 	}
@@ -2618,6 +2644,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
 			return this.#instance.view();
 		}
+		if (upgrading && url.pathname === "/desk") return await this.#desk.join();
 		if (upgrading) {
 			if (url.pathname !== "/") return new Response("Not found", { status: 404 });
 			const { 0: client, 1: server } = new WebSocketPair();
@@ -2818,6 +2845,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				for (const [key, each] of kv.list<ActionApproval>({ prefix: "approval:" })) {
 					if (each.expiresAt) kv.put(key, { ...each, expiresAt: now });
 				}
+				this.#desk.changed();
 				return new Response(null, { status: 204 });
 			}
 			const control = /^\/__test\/computer\/control(\/.*)$/.exec(url.pathname)?.[1];
