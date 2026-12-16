@@ -300,7 +300,8 @@ function Preview({ state }: { state: State }) {
 			() =>
 				setRequests((was) =>
 					was.map((request) =>
-						request.id === "build-launch"
+						// The Workspace takes the first answer: one from the Desk stands.
+						request.id === "build-launch" && !request.answered
 							? settle(request, { kind: "approval", decision: "always" }, "conversation")
 							: request,
 					),
@@ -334,6 +335,8 @@ function Preview({ state }: { state: State }) {
 	};
 	const send = (message: string) => {
 		setUnsent(0);
+		// Sent, so it isn't put back in the field when the composer mounts again.
+		setDraft(undefined);
 		setSent((was) => [...was, { message }]);
 		later(() =>
 			setSent((was) =>
@@ -349,6 +352,11 @@ function Preview({ state }: { state: State }) {
 		setRequests((was) =>
 			was.map((request) => {
 				if (request.id !== id) return request;
+				// Answered in its conversation first: that answer stands, and the Desk's is reported.
+				if (request.answered && decision.kind !== "undo-site") {
+					const pressed = settle(request, decision, "desk").answered?.label;
+					return { ...request, answered: { ...request.answered, lost: pressed } };
+				}
 				if (!lost) return settle(request, decision, "desk");
 				const won = settle(request, rival(decision), "conversation");
 				const pressed = settle(request, decision, "desk").answered?.label;
