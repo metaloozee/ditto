@@ -234,10 +234,11 @@ function DeskDesigns() {
 						key={name}
 						to="/design/desk"
 						search={{ state: name }}
-						className={cn(
-							"rounded-lg px-2.5 py-1 text-caption text-muted-foreground",
+						// text-caption stays outside cn: tailwind-merge reads it as a colour and drops it.
+						className={`text-caption ${cn(
+							"rounded-lg px-2.5 py-1 text-muted-foreground",
 							name === state && "bg-muted text-foreground",
-						)}
+						)}`}
 						aria-current={name === state ? "page" : undefined}
 					>
 						{name}
