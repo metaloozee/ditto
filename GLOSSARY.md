@@ -129,8 +129,8 @@ _Avoid_: Sandbox, desktop, VM
 
 **Screen**
 
-The desktop a bot can inspect and operate on the shared computer. The first version has one screen.
-_Avoid_: Desktop, session
+The desktop, with its own browser, that one bot holds on the shared computer while it works there. A workspace has a limited number, and a bot that needs one when all are held waits for the next free screen.
+_Avoid_: Desktop, session, display
 
 **Live view**
 
@@ -171,7 +171,18 @@ A file a bot publishes as the output of a task. The owner can open it after the 
 
 **Desk**
 
-The workspace owner’s inbox for requests that need a decision.
+The workspace owner’s inbox for every request from any bot that needs a decision. Each request also appears in the conversation it came from, and answering it in either place answers it in both.
+_Avoid_: Queue, notifications
+
+**Group thread**
+
+A conversation between the owner and the bots the owner chose for it. Every message shows who sent it.
+_Avoid_: Group chat, channel, room
+
+**Team timeline**
+
+The workspace's ordered record of who said what to whom: the owner to bots and bots to each other.
+_Avoid_: Activity feed, log
 
 **Approved sites**
 
