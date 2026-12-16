@@ -292,6 +292,92 @@ describe("a denial in a delegated task (#115)", () => {
 	}, 60_000);
 });
 
+describe("subtasks (#115)", () => {
+	const running = async (signedIn: Owner, bot: string) => {
+		await poll(async () => (await turns(signedIn, bot)).map(({ status }) => status)).toEqual([
+			"running",
+		]);
+		const [turn] = await turns(signedIn, bot);
+		if (!turn?.assignment) throw new Error("No assigned turn");
+		return { id: turn.id, task: turn.assignment.task, assignment: turn.assignment };
+	};
+
+	it("hand on the owner's authority and stop at the depth cap", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
+		await addSpecialist(context, workspaceId, "Editor");
+		await assigns(signedIn, "Writer", "Checker", "Check the note");
+		await says(signedIn, "Writer", "Checker has it.", true);
+		await says(signedIn, "Checker", "Reading.", true);
+		await order(signedIn, botId, "Writer");
+
+		const writing = await running(signedIn, writer);
+		const checking = await running(signedIn, checker);
+		const owners = { bot: botId, turn: OWNER_TURN.id, message: OWNER_TURN.message };
+		expect(writing.assignment).toMatchObject({ depth: 1, authority: owners });
+		expect(checking.assignment).toMatchObject({ depth: 2, authority: owners });
+		// Handed on as far as it may go, the work goes no further.
+		expect((await order(signedIn, checker, "Editor", checking)).refused).toMatch(/as far as/);
+		expect(await tasks(signedIn)).toMatchObject([{ subtasks: [{ title: "Check the note" }] }]);
+		expect((await tasks(signedIn))[0]?.subtasks).toHaveLength(1);
+		await releaseWorkersAiTurn(accountId);
+	});
+
+	it("keep a denial in the task they were handed on from", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		const command = "curl -X POST https://quotes.example/quote";
+		await replyToNextTurnOf(signedIn, "Writer", {
+			calls: [{ name: "shell", arguments: { command } }],
+		});
+		await reviewed(signedIn, "Not sure.");
+		await says(signedIn, "Writer", "Then someone else will.", true);
+		await says(signedIn, "Checker", "Sending it.", true);
+		await order(signedIn, botId, "Writer");
+
+		await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).toBe("approval");
+		const [asked] = (await tasks(signedIn))[0]?.approvals ?? [];
+		const declined = await context.request.post(at(workspaceId, `/approvals/${asked?.id}`), {
+			data: { decision: "decline", digest: asked?.digest },
+		});
+		expect(declined.status()).toBe(200);
+		await poll(async () => (await turns(signedIn, writer)).at(-1)?.reply).toBe(
+			"Then someone else will.",
+		);
+
+		// The denied work handed on is still the owner's to decide, whatever the reviewer says.
+		const [writing] = await turns(signedIn, writer);
+		const handed = await order(signedIn, writer, "Checker", {
+			id: writing?.id ?? "",
+			task: asked?.task ?? "",
+		});
+		expect(handed.assigned).toBeDefined();
+		const checking = await running(signedIn, checker);
+		const tried = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+			data: {
+				bot: checker,
+				task: checking.id,
+				action: { kind: "shell", command },
+				verdict: "allow",
+			},
+		});
+		expect(await tried.json()).toMatchObject({
+			refused: "needs-approval",
+			approval: { bot: checker, task: checking.task, status: "pending" },
+		});
+		const shells = await context.request.get(at(workspaceId, "/__test/computer/control/shells"));
+		expect(await shells.json()).toEqual([]);
+		await releaseWorkersAiTurn(signedIn.accountId);
+	});
+});
+
 describe("follow-up tasks", () => {
 	it("starts the next task from a result, on the owner's message and not the specialist's", async () => {
 		const signedIn = await setUp();
