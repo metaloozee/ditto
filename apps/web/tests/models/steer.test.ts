@@ -4,7 +4,9 @@ import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Queued, Turn } from "../../src/bot-rpc.ts";
+import type { TimelineRecord } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
+import { at } from "./computer.ts";
 import {
 	clearOpenCodeFault,
 	openCodeAsked,
@@ -12,7 +14,7 @@ import {
 	releaseOpenCodeTurn,
 	replyToNextOpenCodeTurn,
 } from "./opencode.ts";
-import { botStored, composer, connectKey, messages, owner, PROBE, send } from "./owner.ts";
+import { botPath, botStored, composer, connectKey, messages, owner, PROBE, send } from "./owner.ts";
 import {
 	INCLUDED_PAIR,
 	releaseWorkersAiTurn,
@@ -60,6 +62,26 @@ async function steer(page: Page, text: string) {
 	await taken;
 }
 
+/** What the owner said to bots, as the team timeline records it. */
+async function saidOnTimeline(page: Page, workspaceId: string) {
+	const response = await page.context().request.get(at(workspaceId, "/timeline"));
+	expect(response.status()).toBe(200);
+	const { entries } = (await response.json()) as { entries: TimelineRecord[] };
+	return entries.flatMap((entry) =>
+		entry.kind === "message" && entry.from === "owner" ? [entry.text] : [],
+	);
+}
+
+/** The texts of the bot's own messages that a search of its conversation for `query` finds. */
+async function found(page: Page, workspaceId: string, botId: string, query: string) {
+	const response = await page
+		.context()
+		.request.get(`${botPath(workspaceId, botId)}/search?q=${encodeURIComponent(query)}`);
+	expect(response.status()).toBe(200);
+	const { messages: hits } = (await response.json()) as { messages: { text: string }[] };
+	return hits.map(({ text }) => text);
+}
+
 /** How many of a conversation's messages say `text`, whoever said them. */
 const saying = (said: { text: string }[], text: string) =>
 	said.filter((each) => each.text.includes(text)).length;
@@ -89,6 +111,7 @@ describe("a message to a busy bot", () => {
 		// The running turn never read it: only the turn of its own did.
 		const asked = await workersAiConversations(accountId);
 		expect(asked.map((said) => saying(said, LATER))).toEqual([0, 1]);
+		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK, LATER]);
 	}, 60_000);
 });
 
@@ -127,6 +150,7 @@ describe("a steered message", () => {
 		expect(asked).toHaveLength(2);
 		expect(asked.map((said) => saying(said, STEER))).toEqual([0, 1]);
 		expect(asked[1]?.at(-1)).toMatchObject({ role: "user", text: STEER });
+		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK, STEER]);
 
 		// The reply reads in two halves around it, once, as it did live.
 		const order = async () =>
@@ -197,6 +221,10 @@ describe("Stop with messages waiting", () => {
 		expect(turns[0]?.steered).toBeUndefined();
 		const asked = await workersAiConversations(accountId);
 		expect(asked).toHaveLength(1);
+		// The bot never had them: neither the team timeline nor its conversation records them.
+		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([ASK]);
+		await expect(found(page, workspaceId, botId, "pnpm")).resolves.toEqual([]);
+		await expect(found(page, workspaceId, botId, "changelog")).resolves.toEqual([]);
 
 		// After a reload they stay gone: only the field had them.
 		await page.reload();
