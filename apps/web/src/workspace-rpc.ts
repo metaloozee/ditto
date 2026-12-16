@@ -1,6 +1,8 @@
 // The Workspace object's RPC surface, kept free of Worker imports so the browser-side
 // program can type its binding without loading the class.
 
+import * as z from "zod/mini";
+
 import type { Fact, FactChange, FactEdit, MovedFact, TurnPublication } from "./bot-rpc.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
@@ -288,7 +290,8 @@ export interface ActionApproval {
 }
 
 /** Where the owner answered a request: on the Desk, or on its card in the conversation. */
-export type AnsweredVia = "desk" | "conversation";
+export const answeredViaSchema = z.enum(["desk", "conversation"]);
+export type AnsweredVia = z.infer<typeof answeredViaSchema>;
 
 /** An approval request as the Desk lists it, with the title of what it is needed for. */
 export interface DeskApproval {
@@ -555,8 +558,11 @@ export interface TaskResult extends ProposedResult {
 	delivery: string;
 }
 
-/** Who said or did something on the team timeline: the owner, or one of the workspace's bots. */
-export type TimelineSender = "owner" | Member;
+/**
+ * Who said something, by the Workspace's record, never by what it says: the owner, or one of the
+ * workspace's bots.
+ */
+export type Sender = "owner" | Member;
 
 /**
  * One entry on the team timeline, as the Workspace records it: who sent what to whom, never
@@ -565,8 +571,8 @@ export type TimelineSender = "owner" | Member;
 export type TimelineRecord = { id: string; at: string } & (
 	| {
 			kind: "message";
-			from: TimelineSender;
-			to: TimelineSender;
+			from: Sender;
+			to: Sender;
 			/** Where it was said: a bot's own conversation with the owner. */
 			place: { kind: "direct"; bot: Member };
 			text: string;
@@ -590,17 +596,14 @@ export type TimelineRecord = { id: string; at: string } & (
 	  }
 	| {
 			kind: "thread-message";
-			from: TimelineSender;
+			from: Sender;
 			/** Everyone else in the thread when it was said. */
-			to: TimelineSender[];
+			to: Sender[];
 			thread: ThreadRef;
 			text: string;
 	  }
 	| { kind: "thread-stopped"; thread: ThreadRef; stop: ThreadStopRecord }
 );
-
-/** Who said something in a group thread, by the Workspace's record, never by what it says. */
-export type ThreadSender = "owner" | Member;
 
 /** A group thread as a message in it names it: its name, and its bots when it was said. */
 export interface ThreadRef {
@@ -613,7 +616,7 @@ export interface ThreadRef {
 export interface GroupThreadRecord extends ThreadRef {
 	createdAt: string;
 	/** Its latest message, for the sidebar. */
-	last?: { from: ThreadSender; text: string };
+	last?: { from: Sender; text: string };
 	/** Why a bot stopped the thread, until the owner writes there again. */
 	stop?: ThreadStopRecord;
 }
@@ -631,7 +634,7 @@ export type ThreadStopRecord = { bot: Member; at: string } & (
 
 /** What a group thread records, in order: a message, or the owner changing who is in it. */
 export type ThreadEntry = { id: string; seq: number; at: string } & (
-	| { kind: "message"; from: ThreadSender; text: string }
+	| { kind: "message"; from: Sender; text: string }
 	| { kind: "started"; members: Member[] }
 	| { kind: "added"; bot: Member }
 	| { kind: "removed"; bot: Member }
@@ -645,7 +648,7 @@ export interface ThreadView extends GroupThreadRecord {
 /** A message said in a group thread, as a bot reads it. */
 export interface ThreadPost {
 	id: string;
-	from: ThreadSender;
+	from: Sender;
 	text: string;
 	at: string;
 }
@@ -663,11 +666,20 @@ export interface ThreadDelivery extends ThreadPost {
 }
 
 /** A bot's reply in a group thread, as it reports it: once by its turn. */
+/** Why the owner's change to a thread didn't happen: there is no such thread, or why not. */
+export type ThreadRefused = { missing: true } | { refused: string };
+
 export interface ThreadReply {
 	thread: string;
 	turn: string;
 	text: string;
 }
+
+export const threadReplySchema: z.ZodMiniType<ThreadReply> = z.object({
+	thread: z.string(),
+	turn: z.string(),
+	text: z.string(),
+});
 
 /** An owner's direct message to a bot, as that bot reports it to the timeline. */
 export interface SaidToBot {
@@ -676,6 +688,12 @@ export interface SaidToBot {
 	text: string;
 	at: string;
 }
+
+export const saidToBotSchema: z.ZodMiniType<SaidToBot> = z.object({
+	id: z.string(),
+	text: z.string(),
+	at: z.string(),
+});
 
 /** A piece of work one bot handed another, as the Workspace keeps it. */
 export interface DelegatedTask {
@@ -928,12 +946,12 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	sayInThread(
 		id: string,
 		said: { operation: string; text: string },
-	): Promise<{ said: ThreadEntry } | { refused: string }>;
+	): Promise<{ said: ThreadEntry } | ThreadRefused>;
 	/** The owner adds `bot` to thread `id`, or removes it. A removed bot is told nothing more. */
 	changeThread(
 		id: string,
 		change: { add: string } | { remove: string },
-	): Promise<{ changed: ThreadView } | { refused: string }>;
+	): Promise<{ changed: ThreadView } | ThreadRefused>;
 	/** `bot` replied in a thread with turn `reply.turn`: kept once, unless `bot` has left it. */
 	replyInThread(bot: string, reply: ThreadReply): Promise<void>;
 	/**

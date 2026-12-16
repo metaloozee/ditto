@@ -51,6 +51,11 @@ _Avoid_: Bot model
 
 One message from the owner to a bot and the bot's reply. A turn keeps the pair it started on, unless the owner resumes it on another.
 
+**Steer**
+
+To send a bot a message that its running turn reads at its next step, instead of after the turn ends. The turn keeps its pair. A message the bot hasn't read when the owner stops the turn goes back to the owner unsent.
+_Avoid_: Interrupt, inject
+
 **Grant**
 
 What a bot receives from the account for one call on a pair: the credential that call needs and nothing more, never the model connection itself.

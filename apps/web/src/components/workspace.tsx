@@ -81,7 +81,7 @@ import {
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
-import { MAX_SPECIALISTS } from "#/workspace-rpc.ts";
+import { MAX_SPECIALISTS, type Member } from "#/workspace-rpc.ts";
 
 const PANEL_ID = "workspace-panel";
 
@@ -156,6 +156,17 @@ export function MonogramFace({ letter }: { letter: string }) {
 		</span>
 	);
 }
+
+/** `member` as `team` shows it; a bot no longer on the team keeps its name, as a specialist. */
+export const teamBotOf =
+	(team: readonly TeamBot[]) =>
+	({ id, name }: Member): TeamBot =>
+		team.find((bot) => bot.id === id) ?? {
+			id,
+			name,
+			role: "Specialist",
+			face: <MonogramFace letter={Array.from(name)[0]?.toUpperCase() ?? "?"} />,
+		};
 
 /** The owner's face: their initials, as the account menu shows them. */
 export function OwnerFace({ account, className }: { account: Account; className?: string }) {

@@ -18,6 +18,7 @@ import { Threads } from "./threads.ts";
 import { Timeline } from "./timeline.ts";
 import {
 	type ActedOnScreen,
+	answeredViaSchema,
 	BOT_NAME_LENGTH,
 	THREAD_NAME_LENGTH,
 	BOT_ROLE_LENGTH,
@@ -38,7 +39,6 @@ import type {
 	ActionApproval,
 	ActionRule,
 	AnsweredAction,
-	AnsweredVia,
 	AssignOrder,
 	BlockedKind,
 	BlockedSite,
@@ -65,6 +65,7 @@ import type {
 	SaidToBot,
 	GroupThreadRecord,
 	ThreadEntry,
+	ThreadRefused,
 	ThreadReply,
 	ThreadView,
 	TimelineRecord,
@@ -1402,28 +1403,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async sayInThread(
 		id: string,
 		{ operation, text }: { operation: string; text: string },
-	): Promise<{ said: ThreadEntry } | { refused: string }> {
+	): Promise<{ said: ThreadEntry } | ThreadRefused> {
 		if (!text.trim()) return { refused: "Write something to send." };
 		const said = await this.#postAfter(() => this.#threads.say(id, "owner", operation, text));
-		return said ? { said } : { refused: "No such thread" };
+		return said ? { said } : { missing: true };
 	}
 
 	async changeThread(
 		id: string,
 		change: { add: string } | { remove: string },
-	): Promise<{ changed: ThreadView } | { refused: string }> {
+	): Promise<{ changed: ThreadView } | ThreadRefused> {
 		const thread = this.#threads.get(id);
-		if (!thread) return { refused: "No such thread" };
+		if (!thread) return { missing: true };
 		if ("remove" in change) {
 			const only = thread.members.length === 1 && thread.members[0]?.id === change.remove;
 			if (only) return { refused: "A thread needs at least one bot." };
 			const changed = this.#threads.remove(id, change.remove);
-			return changed ? { changed } : { refused: "No such thread" };
+			return changed ? { changed } : { missing: true };
 		}
 		const bot = (await this.members()).find(({ id: each }) => each === change.add);
 		if (!bot) return { refused: "That bot isn't on your team." };
 		const changed = this.#threads.add(id, bot);
-		return changed ? { changed } : { refused: "No such thread" };
+		return changed ? { changed } : { missing: true };
 	}
 
 	async replyInThread(bot: string, { thread, turn, text }: ThreadReply): Promise<void> {
@@ -1981,8 +1982,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// What the owner decides holds for the whole delegated task, across the turns it takes.
 		const delegated = this.#tasks.ofTurn(bot, turn);
 		// In a group thread, until the owner writes there again.
-		const task = delegated?.id ?? this.#threads.taskOf(bot, turn) ?? turn;
-		const digest = await digestOf(bot, task, action);
+		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
+		const digest = await digestOf(bot, scope, action);
 		// Check and spend each approval once, even when two identical requests race.
 		return this.#inLine(
 			async (): Promise<GatedOutcome> => {
@@ -1991,19 +1992,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// the reviewer.
 				const rule = ruleFor(this.#rules(), action);
 				if (rule?.effect === "deny") return { refused: "denied", rule };
-				const sentBefore = this.#dispatches.latest(task, digest);
+				const sentBefore = this.#dispatches.latest(scope, digest);
 				const unheard = sentBefore && (await this.#unheard(sentBefore, turn));
 				if (unheard) return unheard;
 				// A reworded try never slips past one whose outcome the owner still has to settle.
-				for (const open of this.#dispatches.open(task)) {
+				for (const open of this.#dispatches.open(scope)) {
 					const earlier = await this.#unheard(open, turn);
 					if (delegated && earlier && "refused" in earlier) return earlier;
 				}
 				// The owner may have cancelled while the computer was asked.
 				if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
-				const send = { bot, task, turn, call, digest, action };
+				const send = { bot, task: scope, turn, call, digest, action };
 				if (sentBefore?.status === "unknown") return await this.#run(send, { retry: sentBefore });
-				const latest = this.#approvalOf(bot, task, digest);
+				const latest = this.#approvalOf(bot, scope, digest);
 				if (latest?.status === "declined" || latest?.status === "expired") {
 					return { refused: latest.status, approval: latest };
 				}
@@ -2012,9 +2013,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// Once the owner denied something in this task, or in one it was handed on from, or
 				// something in it may have happened already, they decide the rest of it themselves, so
 				// a reworded try neither meets the reviewer nor an Allow rule.
-				const line = delegated ? this.#tasks.lineOf(task) : [task];
+				const line = delegated ? this.#tasks.lineOf(scope, this.#scopeOf) : [scope];
 				const denied =
-					this.#dispatches.unsettled(task) ||
+					this.#dispatches.unsettled(scope) ||
 					this.#approvals().some((each) => line.includes(each.task) && each.status === "declined");
 				if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
 				if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
@@ -2023,7 +2024,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const asked: ActionApproval = {
 					id: `approval-${crypto.randomUUID()}`,
 					bot,
-					task,
+					task: scope,
 					turn,
 					action,
 					digest,
@@ -2043,6 +2044,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			() => (this.#tasks.isCancelled(bot, turn) ? this.#spread() : undefined),
 		);
 	}
+
+	/** What the owner's decisions on `bot`'s actions in its turn `turn` hold for, outside a task. */
+	#scopeOf = (bot: string, turn: string): string => this.#threads.scopeOf(bot, turn) ?? turn;
 
 	/** Runs `work` after every action on the computer queued before it, then `after`. */
 	#inLine<T>(work: () => Promise<T>, after?: () => void): Promise<T> {
@@ -2444,13 +2448,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * (ADR-0009). Only a pending request takes one, and only for that version.
 	 */
 	async #decide(id: string, body: unknown): Promise<Response> {
-		const { decision, digest, via = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const {
+			decision,
+			digest,
+			via: sentVia = "conversation",
+		} = (body ?? {}) as Record<string, unknown>;
 		const answers = ["approve", "always", "decline"];
+		const via = answeredViaSchema.safeParse(sentVia).data;
 		if (
 			typeof decision !== "string" ||
 			!answers.includes(decision) ||
 			typeof digest !== "string" ||
-			(via !== "desk" && via !== "conversation")
+			!via
 		) {
 			return Response.json(
 				{
@@ -2493,7 +2502,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			// An approval stands for its own while, however long the owner took to give it.
 			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
 			...(decision === "always" ? { always: true } : {}),
-			answeredVia: via satisfies AnsweredVia,
+			answeredVia: via,
 		};
 		this.ctx.storage.kv.put(`approval:${id}`, answered);
 		this.#desk.changed();
@@ -2517,11 +2526,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * action still waiting for one takes it, while its task is open.
 	 */
 	async #answerUncertain(task: string, id: string, body: unknown): Promise<Response> {
-		const { answer, via = "conversation" } = (body ?? {}) as Record<string, unknown>;
-		if (
-			(answer !== "once" && answer !== "declined") ||
-			(via !== "desk" && via !== "conversation")
-		) {
+		const { answer, via: sentVia = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const via = answeredViaSchema.safeParse(sentVia).data;
+		if ((answer !== "once" && answer !== "declined") || !via) {
 			return Response.json(
 				{ error: "Send { answer: once | declined, via?: desk | conversation }" },
 				{ status: 400 },
@@ -2544,7 +2551,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#dispatches.update(sent, {
 				answer,
 				answeredAt: new Date().toISOString(),
-				answeredVia: via satisfies AnsweredVia,
+				answeredVia: via,
 			});
 			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
 			const { waitsFor } = delegated;
@@ -3418,8 +3425,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const answer = parseAnswer(body);
 		if (typeof answer === "string") return Response.json({ error: answer }, { status: 400 });
-		const { via = "conversation" } = (body ?? {}) as Record<string, unknown>;
-		if (via !== "desk" && via !== "conversation") {
+		const { via: sentVia = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const via = answeredViaSchema.safeParse(sentVia).data;
+		if (!via) {
 			return Response.json({ error: "Send via: desk | conversation" }, { status: 400 });
 		}
 
@@ -3455,7 +3463,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			answer,
 			added,
 			answeredAt: new Date().toISOString(),
-			answeredVia: via satisfies AnsweredVia,
+			answeredVia: via,
 		};
 		// One write with no wait before it, so a second answer from another device finds this one.
 		// The outbox entry in it tells the bot, again later if it can't be reached now.

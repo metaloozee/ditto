@@ -40,8 +40,12 @@ const TEAM = [
 	teamBot("Researcher", "Reads vendor sites"),
 	teamBot("Analyst", "Works the numbers"),
 ];
-const face = (name: string) => ({ name, face: TEAM.find((bot) => bot.name === name)?.face });
-const DITTO = { name: "Ditto", face: <DittoMark still /> };
+const face = (name: string) => ({
+	id: name,
+	name,
+	face: TEAM.find((bot) => bot.name === name)?.face,
+});
+const DITTO = { id: workspace.chiefOfStaff.id, name: "Ditto", face: <DittoMark still /> };
 
 const shell = (bot: string, command: string) => ({
 	bot: `bot-${bot.toLowerCase()}`,
@@ -391,7 +395,7 @@ function Preview({ state }: { state: State }) {
 						onReadList={async () => "Pasting a list isn’t in this preview."}
 						onOpenConversation={(who) => {
 							setOnDesk(false);
-							setBot(TEAM.find((one) => one.name === who)?.id);
+							setBot(TEAM.find((one) => one.id === who)?.id);
 						}}
 					/>
 				) : undefined

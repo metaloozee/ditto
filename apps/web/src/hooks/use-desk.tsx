@@ -12,6 +12,7 @@ import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-reques
 import { answerUncertain, type UncertainAction, uncertainOf } from "#/lib/tasks.ts";
 import type {
 	ActionApproval,
+	AnsweredVia,
 	BlockedSite,
 	SiteAnswer,
 	TaskAction,
@@ -92,8 +93,8 @@ export function useDesk({
 	keepTasks: (kept: TaskView[]) => void;
 	/** A bot's name and face, by its ID. */
 	bot: (id: string) => { name: string; face: ReactNode };
-	/** Opens the conversation of the bot with this name. */
-	onOpenConversation: (name: string) => void;
+	/** Opens the conversation of the bot with this ID. */
+	onOpenConversation: (id: string) => void;
 }): { link: DeskLink; main: ReactNode; close: () => void } {
 	const [open, setOpen] = useState(false);
 	// The approvals and site requests the feed lists, in its order, with what each is for.
@@ -122,7 +123,7 @@ export function useDesk({
 	}, [open]);
 
 	/** How a request was settled, unless it waits: `at` is when, `via` where. */
-	const answeredOf = (id: string, label: string, at: string, via?: "desk" | "conversation") => ({
+	const answeredOf = (id: string, label: string, at: string, via?: AnsweredVia) => ({
 		answered: {
 			label,
 			where: via ?? "conversation",
@@ -139,7 +140,7 @@ export function useDesk({
 		return [
 			{
 				id,
-				bot: bot(approval.bot),
+				bot: { id: approval.bot, ...bot(approval.bot) },
 				task: title,
 				waited: minutes(approval.askedAt, pending ? now : Date.parse(at)),
 				kind: "approval",
@@ -156,7 +157,7 @@ export function useDesk({
 		return [
 			{
 				id,
-				bot: bot(site.bot),
+				bot: { id: site.bot, ...bot(site.bot) },
 				task: title,
 				waited: minutes(site.firstAt, pending ? now : Date.parse(at)),
 				kind: "site",
@@ -172,7 +173,7 @@ export function useDesk({
 		const at = action.answeredAt ?? asked;
 		return {
 			id: action.id,
-			bot: bot(task.bot.id),
+			bot: { id: task.bot.id, ...bot(task.bot.id) },
 			task: task.title,
 			waited: minutes(asked, waiting ? now : Date.parse(at)),
 			kind: "uncertain",
@@ -213,7 +214,7 @@ export function useDesk({
 		if (!found) return "This was already settled";
 		const settled = await answerUncertain(workspaceId, found.action, decision.decision, "desk");
 		if (settled.action) keepTasks([withAction(found.view, settled.action)]);
-		if (!("refused" in settled)) return undefined;
+		if (settled.ok) return undefined;
 		if (settled.action?.answer) {
 			setLost((all) => ({ ...all, [id]: TRIED[decision.decision] }));
 			return undefined;
@@ -235,9 +236,9 @@ export function useDesk({
 					const site = siteRequests[id];
 					return site ? readPastedList(workspaceId, site, text) : "This request is gone";
 				}}
-				onOpenConversation={(name) => {
+				onOpenConversation={(id) => {
 					setOpen(false);
-					onOpenConversation(name);
+					onOpenConversation(id);
 				}}
 			/>
 		) : undefined,

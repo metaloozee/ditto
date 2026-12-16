@@ -147,8 +147,9 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 	}
 	if (hook === "orders/retry" && method === "POST") {
 		// A retry sent as any bot would send it.
-		const sent: unknown = await request.json().catch(() => null);
-		const { requester, task } = sent as { requester: string; task: string };
+		const sent = retrySchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		const { requester, task } = sent.data;
 		return Response.json(await admitted.workspace.retryTask(requester, task));
 	}
 	if (hook === "bot-list" && (method === "POST" || method === "DELETE")) {
@@ -239,6 +240,8 @@ async function bindings(admitted: Admitted) {
 	);
 	return Object.fromEntries(results);
 }
+
+const retrySchema = z.object({ requester: z.string(), task: z.string() });
 
 const botOrderSchema = z.object({
 	operation: z.string().check(z.minLength(1), z.maxLength(100)),

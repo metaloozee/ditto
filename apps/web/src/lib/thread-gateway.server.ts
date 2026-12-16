@@ -2,7 +2,7 @@
 // owner reaches it, so every message sent through it is the owner's.
 import * as z from "zod/mini";
 
-import { THREAD_MESSAGE_LENGTH } from "../workspace-rpc.ts";
+import { THREAD_MESSAGE_LENGTH, type ThreadRefused } from "../workspace-rpc.ts";
 import { malformed } from "./bot-gateway.server.ts";
 import type { Admitted } from "./workspace-gateway.server.ts";
 
@@ -22,8 +22,12 @@ const addSchema = z.object({ bot: botId });
 
 const THREAD = /^\/threads\/([a-z0-9-]+)(?:\/(messages|members)(?:\/([a-z0-9-]+))?)?$/;
 
-const refused = (error: string) =>
-	Response.json({ error }, { status: error === "No such thread" ? 404 : 409 });
+const NO_SUCH_THREAD = () => Response.json({ error: "No such thread" }, { status: 404 });
+
+const refused = (answer: ThreadRefused) =>
+	"missing" in answer
+		? NO_SUCH_THREAD()
+		: Response.json({ error: answer.refused }, { status: 409 });
 
 /** Answers `/threads` and what is under it, or undefined for any other path. */
 export async function threadRoute(
@@ -38,32 +42,32 @@ export async function threadRoute(
 		const sent = startSchema.safeParse(await request.json().catch(() => null));
 		if (!sent.success) return malformed();
 		const started = await workspace.startThread(sent.data);
-		return "refused" in started
-			? refused(started.refused)
-			: Response.json(started.started, { status: 201 });
+		return "started" in started
+			? Response.json(started.started, { status: 201 })
+			: refused(started);
 	}
 	if (!rest.startsWith("/threads/")) return undefined;
 	const [, id = "", part, bot] = THREAD.exec(rest) ?? [];
 	if (!id) return Response.json({ error: "No such route" }, { status: 404 });
 	if (!part && !bot && method === "GET") {
 		const view = await workspace.thread(id);
-		return view ? Response.json(view) : refused("No such thread");
+		return view ? Response.json(view) : NO_SUCH_THREAD();
 	}
 	if (part === "messages" && !bot && method === "POST") {
 		const sent = saySchema.safeParse(await request.json().catch(() => null));
 		if (!sent.success) return malformed();
 		const said = await workspace.sayInThread(id, sent.data);
-		return "refused" in said ? refused(said.refused) : Response.json(said.said, { status: 201 });
+		return "said" in said ? Response.json(said.said, { status: 201 }) : refused(said);
 	}
 	if (part === "members" && !bot && method === "POST") {
 		const sent = addSchema.safeParse(await request.json().catch(() => null));
 		if (!sent.success) return malformed();
 		const changed = await workspace.changeThread(id, { add: sent.data.bot });
-		return "refused" in changed ? refused(changed.refused) : Response.json(changed.changed);
+		return "changed" in changed ? Response.json(changed.changed) : refused(changed);
 	}
 	if (part === "members" && bot && method === "DELETE") {
 		const changed = await workspace.changeThread(id, { remove: bot });
-		return "refused" in changed ? refused(changed.refused) : Response.json(changed.changed);
+		return "changed" in changed ? Response.json(changed.changed) : refused(changed);
 	}
 	return Response.json({ error: "No such route" }, { status: 404 });
 }

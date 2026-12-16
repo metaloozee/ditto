@@ -87,6 +87,7 @@ import type {
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
+import { saidToBotSchema, threadReplySchema } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
 type Ended = Exclude<TurnStatus, "running">;
@@ -145,23 +146,12 @@ const TASK_ENDED = "task-ended";
 /** The job function that records an owner's direct message on the team timeline. */
 const SAID = "said";
 
-function isSaid(payload: unknown): payload is SaidToBot {
-	if (typeof payload !== "object" || payload === null) return false;
-	const { id, text, at } = payload as Partial<Record<keyof SaidToBot, unknown>>;
-	return typeof id === "string" && typeof text === "string" && typeof at === "string";
-}
-
 /** The job function that gives the Workspace a bot's reply in a group thread. */
 const THREAD_REPLY = "thread-reply";
 
-function isThreadReply(payload: unknown): payload is ThreadReply {
-	if (typeof payload !== "object" || payload === null) return false;
-	const { thread, turn, text } = payload as Partial<Record<keyof ThreadReply, unknown>>;
-	return typeof thread === "string" && typeof turn === "string" && typeof text === "string";
-}
-
 /** Why the Workspace's look after a task aborted its silent turn: to carry it on, or to end it. */
 const CUT_OFF = "cut off to carry on";
+const GIVEN_UP = "given up";
 
 /** `queued` as a message that only waits in the queue, steered into no turn. */
 const unsteered = ({ id, message, queuedAt, key }: Queued): Queued => ({
@@ -170,7 +160,6 @@ const unsteered = ({ id, message, queuedAt, key }: Queued): Queued => ({
 	queuedAt,
 	...(key ? { key } : {}),
 });
-const GIVEN_UP = "given up";
 
 /** What another bot sent this one, waiting in its inbox: a task, or the result of one. */
 type Received = { accountId: string } & (
@@ -692,6 +681,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#movedAt = 0;
 	/** The record of the turn running now, which its tools note things on as it runs. */
 	#turn: Turn | null = null;
+	/** Where Stop and a steer the turn read take the queue in turn, so neither writes over the other. */
+	#queueing: Promise<unknown> = Promise.resolve();
 	/** Set while the bot resumes its unfinished turn and runs its queue. */
 	#draining = false;
 	/** A recovery that arrived while a live turn ran, started once it ends. */
@@ -742,9 +733,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === INBOX) return this.#openInbox(payload);
 		if (job.fn === TASK_STARTED) return this.#tellStarted(job.id);
 		if (job.fn === TASK_ENDED) return this.#tellEnded(job.id);
-		if (job.fn === SAID) return isSaid(payload) ? this.#tellSaid(payload) : undefined;
+		if (job.fn === SAID) {
+			const said = saidToBotSchema.safeParse(payload);
+			return said.success ? this.#tellSaid(said.data) : undefined;
+		}
 		if (job.fn === THREAD_REPLY) {
-			return isThreadReply(payload) ? this.#tellThread(payload) : undefined;
+			const reply = threadReplySchema.safeParse(payload);
+			return reply.success ? this.#tellThread(reply.data) : undefined;
 		}
 		if (job.fn !== IDLE_TIDY) return undefined;
 		const accountId =
@@ -946,15 +941,32 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * the queue and joins the turn in one write, unless Stop took it back first.
 	 */
 	async #steered(turn: Turn, id: string, at: number): Promise<void> {
-		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
-		const queued = queue.find((each) => each.id === id);
-		if (!queued) return;
-		turn.steered = [...(turn.steered ?? []), { id, message: queued.message, at }];
-		await this.ctx.storage.put({
-			queue: queue.filter((each) => each.id !== id),
-			[`turn:${turn.id}`]: turn,
+		await this.#inQueue(async () => {
+			const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+			const queued = queue.find((each) => each.id === id);
+			if (!queued) return;
+			await this.#joinSteer(
+				turn,
+				queued,
+				at,
+				queue.filter((each) => each.id !== id),
+			);
 		});
+	}
+
+	/** Steered message `queued` joins `turn` after `at` characters of its reply; `queue` is what waits. */
+	async #joinSteer(turn: Turn, queued: Queued, at: number, queue: Queued[]): Promise<void> {
+		turn.steered = [...(turn.steered ?? []), { id: queued.id, message: queued.message, at }];
+		await this.ctx.storage.put({ queue, [`turn:${turn.id}`]: turn });
 		this.#broadcast({ type: "turn", turn });
+		await this.#reached(queued);
+	}
+
+	/** Runs `work` once the queue's earlier taker is done with it. */
+	#inQueue<T>(work: () => Promise<T>): Promise<T> {
+		const done = this.#queueing.then(work);
+		this.#queueing = done.catch(() => {});
+		return done;
 	}
 
 	/**
@@ -978,17 +990,31 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async stop(): Promise<Queued[] | null> {
 		const running = this.#running;
 		if (!running) return null;
+		const turn = this.#turn?.id === running.id ? this.#turn : null;
 		// Taken before the abort, so nothing the drain reads next runs it.
-		const unsent = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
-		if (unsent.length) {
-			await this.ctx.storage.put("queue", []);
-			this.#broadcast({ type: "unsent", ids: unsent.map((each) => each.id) });
-		}
+		const taken = await this.#inQueue(async () => {
+			const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+			if (queue.length) await this.ctx.storage.put("queue", []);
+			return queue;
+		});
 		running.controller.abort();
-		// Pi takes back what it hadn't read as the run aborts; these make sure.
-		for (const queued of unsent) {
-			if (queued.steering) await this.#conversation.withdraw(queued.id);
+		// A steer is taken back from Pi first, so whether Pi read it is settled: one it read joins
+		// the turn, as if the turn had recorded it, and only what never reached the bot goes back.
+		const unsent: Queued[] = [];
+		for (const queued of taken) {
+			if (queued.steering) {
+				await this.#conversation.withdraw(queued.id);
+				if (turn && (await this.#conversation.read(queued.id))) {
+					await this.#inQueue(async () => {
+						const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+						await this.#joinSteer(turn, queued, turn.reply.length, queue);
+					});
+					continue;
+				}
+			}
+			unsent.push(queued);
 		}
+		if (unsent.length) this.#broadcast({ type: "unsent", ids: unsent.map((each) => each.id) });
 		return unsent.map(unsteered);
 	}
 
@@ -1308,6 +1334,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			payload: said,
 		});
 		if ((await this.#tellSaid(said)) === undefined) await this.#lifecycle.jobs.cancel(id);
+	}
+
+	/**
+	 * Queued message `queued` reached the bot, as a turn of its own or steered into one: from now
+	 * its log and the team timeline have it. Until then Stop can still give it back unsent.
+	 */
+	async #reached({ id, message, queuedAt }: Queued): Promise<void> {
+		this.#log.append(ownerMessage(id, message, queuedAt));
+		await this.#recordSaid({ id, text: message, at: queuedAt });
 	}
 
 	async #tellSaid(said: SaidToBot): Promise<LifecycleJobOutcome> {
@@ -2308,8 +2343,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	/**
 	 * Carries forward what the Bot stored before it kept a conversation: each turn's message and
-	 * reply into Ditto's log, then the queue in order, and the earlier exchanges into Pi's new
-	 * transcript. Each step writes nothing it wrote before, so a retry adds no second copy.
+	 * reply into Ditto's log (a queued message reaches it when it runs), and the earlier
+	 * exchanges into Pi's new transcript. Each step writes nothing it wrote before, so a retry adds no second copy.
 	 * `again` repeats the log's step even once the log holds messages.
 	 */
 	async #upgrade(again: boolean): Promise<void> {
@@ -2317,25 +2352,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		// the log and Pi when it ends, with its reply so far. Every other reply is final.
 		const legacy = async () => {
 			const stored = await this.ctx.storage.list<Turn>({ prefix: "turn:" });
-			const [unfinished, queue] = await Promise.all([
-				this.ctx.storage.get<string>("unfinished"),
-				this.ctx.storage.get<Queued[]>("queue"),
-			]);
+			const unfinished = await this.ctx.storage.get<string>("unfinished");
 			return {
 				turns: [...stored.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt)),
 				final: (turn: Turn) => turn.id !== unfinished,
-				queue: queue ?? [],
 			};
 		};
 		if (again || this.#log.empty()) {
-			const { turns, final, queue } = await legacy();
+			const { turns, final } = await legacy();
 			this.ctx.storage.transactionSync(() =>
 				this.#log.append(
 					...turns.flatMap((turn) => [
 						openingMessage(turn),
 						...(final(turn) && turn.reply ? [botReply(turn)] : []),
 					]),
-					...queue.map((queued) => ownerMessage(queued.id, queued.message, queued.queuedAt)),
 				),
 			);
 		}
@@ -2377,8 +2407,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		};
 		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 		await this.ctx.storage.put("queue", [...queue, queued]);
-		this.#log.append(ownerMessage(queued.id, message, queued.queuedAt));
-		await this.#recordSaid({ id: queued.id, text: message, at: queued.queuedAt });
 		this.#broadcast({ type: "queued", queued, key });
 		void this.recover(accountId);
 		return { queued: queued.id };
@@ -2449,6 +2477,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					unfinished: turn.id,
 					queue: queue.filter((queued) => queued.id !== next.id),
 				});
+				await this.#reached(next);
 			} else if (received) {
 				// The owner wrote while the grant was out: their message goes first.
 				if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;

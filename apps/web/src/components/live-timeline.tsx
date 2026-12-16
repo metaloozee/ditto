@@ -5,9 +5,10 @@ import { useEffect, useState } from "react";
 import type { Account } from "#/components/account.tsx";
 import { TeamTimeline } from "#/components/team.tsx";
 import { toast } from "#/components/ui/toast.tsx";
-import { MonogramFace, type TeamBot } from "#/components/workspace.tsx";
+import { type TeamBot, teamBotOf } from "#/components/workspace.tsx";
+import { UNREACHABLE } from "#/lib/model-access-api.ts";
 import { readTimeline, timelineDays } from "#/lib/timeline.ts";
-import type { Member, TimelineRecord } from "#/workspace-rpc.ts";
+import type { TimelineRecord } from "#/workspace-rpc.ts";
 
 /** How often the open timeline reads what the team said since. */
 const FOLLOW_MS = 5000;
@@ -27,7 +28,7 @@ function useTimeline(workspaceId: string): TimelineRecord[] | undefined {
 					id: "notice-timeline",
 					state: "error",
 					message: "The team timeline didn’t load",
-					description: "Ditto couldn’t be reached. Check your connection and try again.",
+					description: UNREACHABLE,
 				});
 			}
 		};
@@ -42,8 +43,7 @@ function useTimeline(workspaceId: string): TimelineRecord[] | undefined {
 }
 
 /**
- * The workspace's team timeline, each bot as `team` shows it. A bot no longer on the team keeps
- * the name it had. Opening a message's place opens that bot's conversation or that thread.
+ * The workspace's team timeline, each bot as `team` shows it. Opening a message's place opens that bot's conversation or that thread.
  */
 export function LiveTimeline({
 	workspaceId,
@@ -60,16 +60,9 @@ export function LiveTimeline({
 }) {
 	const records = useTimeline(workspaceId);
 	if (!records) return null;
-	const botOf = ({ id, name }: Member): TeamBot =>
-		team.find((bot) => bot.id === id) ?? {
-			id,
-			name,
-			role: "Specialist",
-			face: <MonogramFace letter={Array.from(name)[0]?.toUpperCase() ?? "?"} />,
-		};
 	return (
 		<TeamTimeline
-			days={timelineDays(records, botOf)}
+			days={timelineDays(records, teamBotOf(team))}
 			owner={owner}
 			onOpen={(place) => {
 				if (place.kind === "direct") onOpenBot(place.bot.id);

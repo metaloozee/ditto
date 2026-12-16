@@ -13,7 +13,7 @@ import {
 	type ThreadDelivery,
 	type ThreadEntry,
 	type ThreadPost,
-	type ThreadSender,
+	type Sender,
 	type ThreadView,
 } from "./workspace-rpc.ts";
 
@@ -90,7 +90,7 @@ export class Threads {
 	 * it, and while it is stopped no bot's message goes on to another. The owner's clears the stop.
 	 * Undefined when there is no such thread.
 	 */
-	say(id: string, from: ThreadSender, operation: string, text: string): ThreadEntry | undefined {
+	say(id: string, from: Sender, operation: string, text: string): ThreadEntry | undefined {
 		const by = from === "owner" ? "owner" : from.id;
 		const seen = `threadPost:${id}:${by}:${operation}`;
 		const before = this.#kv.get<string>(seen);
@@ -190,7 +190,7 @@ export class Threads {
 
 	/** The thread whose message started `bot`'s turn `turn`, if one did. */
 	threadOf(bot: string, turn: string): string | undefined {
-		return /^thread:(.+):[^:]+$/.exec(this.taskOf(bot, turn) ?? "")?.[1];
+		return /^thread:(.+):[^:]+$/.exec(this.scopeOf(bot, turn) ?? "")?.[1];
 	}
 
 	/** Adds `bot` to thread `id`. It reads what it missed with the next message it is sent. */
@@ -233,7 +233,7 @@ export class Threads {
 	 * message started it: everything that bot does in the thread until the owner writes there
 	 * again. Another bot's message never starts afresh what the owner denied.
 	 */
-	taskOf(bot: string, turn: string): string | undefined {
+	scopeOf(bot: string, turn: string): string | undefined {
 		return this.#kv.get<string>(`threadTurn:${bot}:${turn}`);
 	}
 

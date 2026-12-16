@@ -9,14 +9,20 @@ import type {
 	GroupThreadRecord,
 	Member,
 	ThreadEntry,
+	ThreadRef,
 	ThreadStopRecord,
 	ThreadView,
 } from "#/workspace-rpc.ts";
 
 import { fetchParsed } from "./fetch-parsed.ts";
 
-const memberSchema = z.object({ id: z.string(), name: z.string() });
-const senderSchema = z.union([z.literal("owner"), memberSchema]);
+export const memberSchema = z.object({ id: z.string(), name: z.string() });
+export const senderSchema = z.union([z.literal("owner"), memberSchema]);
+export const threadRefSchema: z.ZodMiniType<ThreadRef> = z.object({
+	id: z.string(),
+	name: z.optional(z.string()),
+	members: z.array(memberSchema),
+});
 
 const stopped = <K extends string, T extends z.core.$ZodLooseShape>(kind: K, shape: T) =>
 	z.object({ kind: z.literal(kind), bot: memberSchema, at: z.string(), ...shape });

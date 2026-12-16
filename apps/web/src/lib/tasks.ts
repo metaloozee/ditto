@@ -5,6 +5,7 @@ import type { TurnPublication } from "#/bot-rpc.ts";
 import {
 	type ActionApproval,
 	type AnsweredVia,
+	answeredViaSchema,
 	type TaskAction,
 	type TaskState,
 	type TaskView,
@@ -171,7 +172,7 @@ const actionSchema: z.ZodMiniType<TaskAction> = z.object({
 	lostAt: z.optional(z.string()),
 	answer: z.optional(z.enum(["once", "declined"])),
 	answeredAt: z.optional(z.string()),
-	answeredVia: z.optional(z.enum(["desk", "conversation"])),
+	answeredVia: z.optional(answeredViaSchema),
 });
 
 export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({
@@ -418,7 +419,9 @@ export async function cancelTask(workspaceId: string, id: string): Promise<strin
 const settledSchema = z.object({ error: z.string(), action: z.optional(actionSchema) });
 
 /** The action as the owner's answer left it, or why it wasn't taken, with the answer that was. */
-export type Settled = { action?: TaskAction } | { refused: string; action?: TaskAction };
+export type Settled =
+	| { ok: true; action?: TaskAction }
+	| { ok: false; refused: string; action?: TaskAction };
 
 /**
  * Settles `action`, which nobody could confirm, from `via`: the action as it now stands, or why
@@ -438,9 +441,11 @@ export async function answerUncertain(
 	const sent: unknown = await response?.json().catch(() => null);
 	if (response?.ok) {
 		const action = z.object({ action: z.optional(actionSchema) }).safeParse(sent).data?.action;
-		return action ? { action } : {};
+		return action ? { ok: true, action } : { ok: true };
 	}
 	const refused = settledSchema.safeParse(sent).data;
 	const error = refused?.error ?? "Ditto couldn’t be reached";
-	return refused?.action ? { refused: error, action: refused.action } : { refused: error };
+	return refused?.action
+		? { ok: false, refused: error, action: refused.action }
+		: { ok: false, refused: error };
 }
