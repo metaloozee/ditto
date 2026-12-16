@@ -23,6 +23,7 @@ const eventSchema: z.ZodMiniType<ConversationEvent> = z.discriminatedUnion("type
 	z.object({ type: z.literal("turn"), turn: turnSchema, key: z.optional(z.string()) }),
 	z.object({ type: z.literal("delta"), turnId: z.string(), at: z.number(), text: z.string() }),
 	z.object({ type: z.literal("queued"), queued: queuedSchema, key: z.optional(z.string()) }),
+	z.object({ type: z.literal("unsent"), ids: z.array(z.string()) }),
 	z.object({ type: z.literal("site"), request: siteRequestSchema }),
 	z.object({ type: z.literal("approval"), approval: approvalSchema }),
 	z.object({ type: z.literal("task"), task: taskViewSchema }),
