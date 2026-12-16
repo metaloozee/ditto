@@ -1,5 +1,6 @@
 // Ditto handing work to a specialist (ADR-0008): assigning it, gating its bot's actions on the
 // owner's approval (ADR-0009, ADR-0015), checking its result before it completes, and cancelling it.
+import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
@@ -172,6 +173,123 @@ describe("assigning work (#99)", () => {
 		);
 		expect(reviews).toHaveLength(1);
 	});
+});
+
+describe("a denial in a delegated task (#115)", () => {
+	const UPSTREAM = "quotes.example";
+	const QUOTE = "vendor,price\nAcme,40 USD";
+
+	/** Every command the computer was sent, in order. */
+	async function shells({ context, workspaceId }: Owner) {
+		const response = await context.request.get(at(workspaceId, "/__test/computer/control/shells"));
+		expect(response.status()).toBe(200);
+		return (await response.json()) as string[];
+	}
+
+	const runs = (signedIn: Owner, command: string) =>
+		replyToNextTurnOf(signedIn, "Writer", { calls: [{ name: "shell", arguments: { command } }] });
+
+	const card = (page: Page) =>
+		page.getByLabel("Messages", { exact: true }).getByRole("region", { name: "Approval request" });
+
+	it("keeps the published file, shows the blocked step, and lets no other route reach the upstream", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], { "quote.csv": QUOTE });
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		await assigns(signedIn, "Ditto", "Writer", "Request a quote");
+		await says(signedIn, "Ditto", "Writer is on it.");
+		await replyToNextTurnOf(signedIn, "Writer", {
+			calls: [{ name: "publish_file", arguments: { path: "quote.csv" } }],
+		});
+		await runs(signedIn, `curl -X POST https://${UPSTREAM}/quote -d @quote.csv`);
+		await reviewed(signedIn, "Not sure.");
+		// Denied, it tries the same upstream reworded, then through agent-browser.
+		await runs(signedIn, `curl -s -X POST https://${UPSTREAM}/quote --data-binary @quote.csv`);
+		await runs(signedIn, `agent-browser open https://${UPSTREAM}/quote`);
+		await says(signedIn, "Writer", "I can't reach the quote form.");
+		await post(context, workspaceId, botId, "Request a quote from Acme");
+
+		await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).toBe("approval");
+		const [waiting] = await tasks(signedIn);
+		expect(waiting?.approvals).toMatchObject([{ bot: writer, status: "pending" }]);
+		expect(waiting?.files).toMatchObject([{ name: "quote.csv" }]);
+
+		// The owner denies it on the Desk.
+		const page = await context.newPage();
+		await page.goto("/", { waitUntil: "networkidle" });
+		await page.getByRole("button", { name: /^Desk, / }).click();
+		const entry = page.getByRole("listitem", { name: "Writer, for “Request a quote”" });
+		await entry.getByRole("button", { name: "Deny" }).click();
+
+		// The reworded command asks again, with no second review.
+		const statuses = async () => (await tasks(signedIn))[0]?.approvals.map(({ status }) => status);
+		await poll(statuses).toEqual(["declined", "pending"]);
+		const [, reworded] = (await tasks(signedIn))[0]?.approvals ?? [];
+		expect(reworded).toMatchObject({ bot: writer, task: waiting?.id });
+		expect(reworded?.action.command).toContain("--data-binary");
+		// Both places show the denial and the step it blocks.
+		await expect
+			.poll(() => page.getByRole("button", { name: /^Desk, / }).getAttribute("aria-label"))
+			.toBe("Desk, 1 request waiting");
+		await expect.poll(() => entry.getByText("Denied", { exact: true }).isVisible()).toBe(true);
+		await expect
+			.poll(() =>
+				page
+					.getByText(/--data-binary/)
+					.first()
+					.isVisible(),
+			)
+			.toBe(true);
+		await page.getByRole("button", { name: "Open Writer’s conversation" }).first().click();
+		await expect.poll(() => card(page).count()).toBe(2);
+		await expect.poll(() => card(page).getByText("Denied", { exact: true }).isVisible()).toBe(true);
+		expect(await card(page).getByRole("button", { name: "Allow once" }).count()).toBe(1);
+
+		// Even with the reviewer's leave, another way to the upstream waits for the owner.
+		const [writing] = await turns(signedIn, writer);
+		const leave = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+			data: {
+				bot: writer,
+				task: writing?.id,
+				action: { kind: "shell", command: `wget -qO- https://${UPSTREAM}/quote` },
+				verdict: "allow",
+			},
+		});
+		expect(await leave.json()).toMatchObject({ refused: "needs-approval" });
+
+		const decline = (approval: ActionApproval | undefined) =>
+			context.request.post(at(workspaceId, `/approvals/${approval?.id}`), {
+				data: { decision: "decline", digest: approval?.digest },
+			});
+		expect((await decline(reworded)).status()).toBe(200);
+		await poll(async () =>
+			(await tasks(signedIn))[0]?.approvals.some(({ action }) =>
+				action.command.startsWith("agent-browser"),
+			),
+		).toBe(true);
+		const browsing = (await tasks(signedIn))[0]?.approvals.find(({ action }) =>
+			action.command.startsWith("agent-browser"),
+		);
+		expect(browsing?.status).toBe("pending");
+		expect((await decline(browsing)).status()).toBe(200);
+		await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+			"completed",
+		]);
+
+		expect((await shells(signedIn)).filter((command) => command.includes(UPSTREAM))).toEqual([]);
+		const reviews = (await workersAiConversations(accountId)).filter((said) =>
+			said.some(({ text }) => text.includes("You review one action")),
+		);
+		expect(reviews).toHaveLength(1);
+		// What it published before the denial stays readable.
+		const [task] = await tasks(signedIn);
+		const opened = await context.request.get(task?.files[0]?.link ?? "");
+		expect(opened.status()).toBe(200);
+		expect(await opened.text()).toBe(QUOTE);
+	}, 60_000);
 });
 
 describe("follow-up tasks", () => {
