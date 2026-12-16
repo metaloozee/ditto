@@ -42,6 +42,7 @@ import {
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { LiveScreen, useLiveScreen } from "#/components/live-screen.tsx";
+import { LiveTimeline } from "#/components/live-timeline.tsx";
 import {
 	MemoryReceipt,
 	ProfileCaption,
@@ -110,11 +111,14 @@ import { historyTurns, resumeTurn, searchHistory, startTurn, stopTurn } from "#/
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
 import type { ActionApproval, BlockedSite, Member, SiteAnswer, TaskView } from "#/workspace-rpc.ts";
 
-type HomeSearch = { panel?: "computer" };
+// `view: "timeline"` is the team timeline, which the router shows at `/timeline`.
+type HomeSearch = { panel?: "computer"; view?: "timeline" };
 
 export const Route = createFileRoute("/_account/")({
-	validateSearch: (search): HomeSearch =>
-		search.panel === "computer" ? { panel: "computer" } : {},
+	validateSearch: (search): HomeSearch => ({
+		...(search.panel === "computer" && { panel: "computer" }),
+		...(search.view === "timeline" && { view: "timeline" }),
+	}),
 	// The open runs when the owner arrives; toggling the panel only changes the search.
 	shouldReload: false,
 	// The conversation's newest page is part of the open, so the first paint has it and a read
@@ -398,7 +402,7 @@ const initial = (name: string) => Array.from(name.trim())[0]?.toUpperCase() ?? "
 function Home() {
 	const { account } = Route.useRouteContext();
 	const { workspace, access: loaded, bot: first, sidebarPinned } = Route.useLoaderData();
-	const { panel } = Route.useSearch();
+	const { panel, view: page } = Route.useSearch();
 	const navigate = useNavigate();
 	const signOut = useSignOut();
 	const { workspaceId, chiefOfStaff: ditto } = workspace;
@@ -1173,10 +1177,39 @@ function Home() {
 			activeBot={specialist?.id}
 			onSelectBot={(id) => {
 				desk.close();
+				if (page === "timeline") void navigate({ to: "/", search: {} });
 				select(id);
 			}}
-			desk={desk.link}
-			main={desk.main}
+			desk={{
+				...desk.link,
+				open: desk.link.open && page !== "timeline",
+				onOpen: () => {
+					if (page === "timeline") void navigate({ to: "/", search: {} });
+					desk.link.onOpen();
+				},
+			}}
+			timeline={{
+				open: page === "timeline",
+				onOpen: () => {
+					desk.close();
+					void navigate({ to: "/", search: { view: "timeline" } });
+				},
+			}}
+			main={
+				page === "timeline" ? (
+					<LiveTimeline
+						workspaceId={workspaceId}
+						owner={account}
+						team={[{ ...ditto, role: "Chief of Staff", face: <DittoMark still /> }, ...bots]}
+						onOpenBot={(id) => {
+							void navigate({ to: "/", search: {} });
+							select(id);
+						}}
+					/>
+				) : (
+					desk.main
+				)
+			}
 			onCreateBot={async (order) => {
 				const made = await createBot(workspaceId, order);
 				if (made && "id" in made) joinTeam(made);

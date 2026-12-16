@@ -3,6 +3,7 @@
 // through `move`, and every result comes in through `proposeResult`.
 import type { TurnPublication } from "./bot-rpc.ts";
 import { whyNotRequired } from "./task-check.ts";
+import type { Timeline } from "./timeline.ts";
 import {
 	type ActionApproval,
 	type Assignment,
@@ -131,8 +132,11 @@ const whole = (task: Kept): Kept => ({
 export class Tasks {
 	readonly #storage: DurableObjectStorage;
 
-	constructor(storage: DurableObjectStorage) {
+	readonly #timeline: Timeline;
+
+	constructor(storage: DurableObjectStorage, timeline: Timeline) {
 		this.#storage = storage;
+		this.#timeline = timeline;
 	}
 
 	/** Every task, in the order they were assigned. */
@@ -282,6 +286,7 @@ export class Tasks {
 		};
 		this.#storage.transactionSync(() => {
 			this.#keep({ ...task, turn: this.#hand(id), notices: noticed(task) });
+			this.#timeline.assigned(task);
 		});
 		return { assigned: task };
 	}
@@ -482,6 +487,7 @@ export class Tasks {
 		this.#storage.transactionSync(() => {
 			const verdict = { delivery, outcome: "accepted" as const, at, findings };
 			this.#storage.kv.put<Kept>(`task:${id}`, { ...task, verdict });
+			if (task.result) this.#timeline.ruled(task.result, verdict);
 			this.move(id, "completed");
 		});
 		return true;
@@ -500,6 +506,7 @@ export class Tasks {
 		const outcome = task.returns < MAX_RETURNS ? "returned" : "failed";
 		const verdict = { delivery, outcome, at: new Date().toISOString(), missing } as const;
 		this.#storage.transactionSync(() => {
+			if (task.result) this.#timeline.ruled(task.result, verdict);
 			if (outcome === "failed") {
 				this.#storage.kv.put<Kept>(`task:${id}`, { ...task, verdict });
 				this.move(id, "failed");
@@ -546,6 +553,7 @@ export class Tasks {
 			const delivery = this.#toRequester(task);
 			const result = { operation, turn, text: said, files, at, delivery };
 			this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, result });
+			this.#timeline.proposed(task, result);
 			this.move(task.id, "waiting", { waitsFor: { kind: "check" } });
 		});
 	}

@@ -14,6 +14,7 @@ import { fileKey, requestedFileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
+import { Timeline } from "./timeline.ts";
 import {
 	type ActedOnScreen,
 	BOT_NAME_LENGTH,
@@ -58,6 +59,8 @@ import type {
 	OpenedWorkspace,
 	OrderingTurn,
 	ProposedResult,
+	SaidToBot,
+	TimelineRecord,
 	IsolationFailure,
 	NetworkStatus,
 	PublishOutcome,
@@ -977,6 +980,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #unsharing = new Set<string>();
 	/** The work bots hand each other. */
 	readonly #tasks: Tasks;
+	/** Who said what to whom. */
+	readonly #timeline: Timeline;
 	/** Every reviewed command sent to the computer. */
 	readonly #dispatches: Dispatches;
 	/** Every open Desk, told of each change to a request. */
@@ -993,7 +998,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
 		this.#profile = new SharedProfile(ctx.storage.sql);
-		this.#tasks = new Tasks(ctx.storage);
+		this.#timeline = new Timeline(ctx.storage);
+		this.#tasks = new Tasks(ctx.storage, this.#timeline);
 		this.#dispatches = new Dispatches(ctx.storage);
 		this.#desk = new DeskFeed(
 			ctx,
@@ -1307,6 +1313,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async proposeResult(bot: string, result: ProposedResult): Promise<void> {
 		await this.#deliverAfter(() => this.#tasks.proposeResult(bot, result));
 		this.#acknowledge("proposal");
+	}
+
+	async recordMessage(bot: string, said: SaidToBot): Promise<void> {
+		const member = (await this.members()).find(({ id }) => id === bot);
+		if (member) this.#timeline.said(member, said);
+	}
+
+	async timeline(): Promise<TimelineRecord[]> {
+		return this.#timeline.entries();
 	}
 
 	async endedWithoutResult(bot: string, turn: string): Promise<void> {
