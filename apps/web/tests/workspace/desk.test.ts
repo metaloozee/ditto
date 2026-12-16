@@ -610,4 +610,69 @@ describe("site requests and uncertain actions on the Desk (#114)", () => {
 			expect(await sent(signedIn, QUOTE)).toBe(2);
 		},
 	);
+
+	it(
+		"settles the Desk from the conversation, and shows a lost press the answer that won",
+		{ timeout: 90_000 },
+		async () => {
+			const signedIn = await setUp();
+			const quote = await uncertainQuote(signedIn);
+			await blockedOn(signedIn, "Summarise the front page");
+			const page = await home(signedIn);
+			// The page can stop hearing from the Workspace and the bots, so a press on the Desk races
+			// an answer it missed.
+			let live = true;
+			await page.routeWebSocket(/\/(desk|socket)(\?.*)?$/, (socket) => {
+				const server = socket.connectToServer();
+				server.onMessage((message) => {
+					if (live) socket.send(message);
+				});
+			});
+			await page.reload({ waitUntil: "networkidle" });
+
+			// Allowed on its card in Ditto's conversation, the site request settles on the Desk.
+			await says(signedIn, "Ditto", "Here are today’s stories.");
+			await siteCard(page)
+				.getByRole("button", { name: `Allow ${HOST}` })
+				.click();
+			await openDesk(page);
+			// Answered before the Desk opened, it is listed apart, with where the answer came from.
+			const answered = page.getByRole("region", { name: /^Answered/ });
+			await expect.poll(() => answered.getByText(`${HOST} allowed`).isVisible()).toBe(true);
+			await expect
+				.poll(() => answered.getByText(/^Answered in Ditto’s conversation · /).isVisible())
+				.toBe(true);
+			expect(await page.getByRole("button", { name: `Allow ${HOST}` }).count()).toBe(0);
+			await expect
+				.poll(() => deskRow(page).getAttribute("aria-label"))
+				.toBe("Desk, 1 request waiting");
+
+			// Declined in the conversation first, a later Try once more on the Desk counts for nothing.
+			const quoteEntry = entry(page, "Writer", "Request a quote");
+			await quoteEntry.getByRole("button", { name: "Try once more" }).waitFor();
+			live = false;
+			await says(signedIn, "Writer", "Understood, I won’t send it again.");
+			expect((await settle(signedIn, quote, "declined", "conversation")).status).toBe(200);
+			await quoteEntry.getByRole("button", { name: "Try once more" }).click();
+			await expect.poll(() => page.getByText("Already answered").isVisible()).toBe(true);
+			await expect
+				.poll(() =>
+					page
+						.getByText(
+							"Not tried again in Writer’s conversation came first, so your “One more try” didn’t count.",
+						)
+						.isVisible(),
+				)
+				.toBe(true);
+			await expect
+				.poll(() => quoteEntry.getByText(/^It wasn’t tried again\./).isVisible())
+				.toBe(true);
+			await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).not.toBe("uncertain");
+			expect(await actionOf(signedIn, quote.id)).toMatchObject({
+				answer: "declined",
+				answeredVia: "conversation",
+			});
+			expect(await sent(signedIn, QUOTE)).toBe(1);
+		},
+	);
 });
