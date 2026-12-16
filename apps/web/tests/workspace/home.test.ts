@@ -211,7 +211,24 @@ describe.each([
 		await dialog.waitFor({ state: "hidden" });
 	});
 
-	it("adds and removes bots from the members panel, but never the last one", async () => {
+	it("opens a thread's members from its bot panel, as Memory opens for one bot", async () => {
+		const page = await preview("thread");
+		const name = page.getByRole("button", { name: "Launch post", exact: true });
+		await name.focus();
+		await page.keyboard.press("Enter");
+		await tabTo(page, page.getByRole("button", { name: "Launch post members" }));
+		await page.keyboard.press("Enter");
+		const sheet = page.getByRole("dialog", { name: "Launch post members" });
+		await sheet.getByText("You and 2 bots").waitFor();
+		await sheet.getByRole("button", { name: "Remove Writer" }).waitFor();
+		await sheet
+			.getByText("including a bot you add, which reads what was said before it joined", {
+				exact: false,
+			})
+			.waitFor();
+	});
+
+	it("adds and removes bots from the members sheet, but never the last one", async () => {
 		const page = await preview("members");
 		await page.getByRole("button", { name: "Remove Researcher" }).click();
 		await page

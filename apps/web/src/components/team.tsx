@@ -3,10 +3,12 @@
 // Every sender comes from the Workspace's record, never from a message's text.
 import {
 	ArrowTurnBackwardIcon,
+	Cancel01Icon,
 	File02Icon,
 	PauseIcon,
 	TaskDone01Icon,
 	TaskEdit01Icon,
+	UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
@@ -21,14 +23,17 @@ import {
 	ConversationBubble,
 	ConversationContent,
 } from "#/components/ui/conversation.tsx";
+import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import {
 	type GroupThread,
 	groupThreadName,
 	listNames,
 	OwnerFace,
 	type TeamBot,
+	ThreadTile,
 } from "#/components/workspace.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 
@@ -208,7 +213,7 @@ export function GroupThreadMessages({
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Members, in the side panel                                                                  */
+/* Members, from the bot panel                                                                  */
 
 const LAST_BOT = "A thread needs at least one bot.";
 
@@ -224,11 +229,39 @@ function Person({ face, name, detail }: { face: React.ReactNode; name: string; d
 	);
 }
 
-/** Who is in a thread, with Remove on each bot and Add on every other bot in the workspace. */
-export function ThreadMembers({
+/** The way in: a ghost group icon in the bot panel's top row, as Memory is for one bot. */
+export function MembersButton({ thread, onClick }: { thread: GroupThread; onClick: () => void }) {
+	return (
+		<Tooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						variant="ghost"
+						size="icon"
+						aria-label={`${groupThreadName(thread)} members`}
+						onClick={onClick}
+						className="text-muted-foreground hover:text-foreground"
+					/>
+				}
+			>
+				<HugeiconsIcon icon={UserGroupIcon} />
+			</TooltipTrigger>
+			<TooltipContent side="bottom">Members</TooltipContent>
+		</Tooltip>
+	);
+}
+
+/**
+ * Who is in a thread, in a sheet of its own like a bot's memory: the floating sheet from the
+ * inline end on wider screens, the bottom drawer on phones. Remove on each bot, Add on every
+ * other bot in the workspace; only the list scrolls.
+ */
+export function ThreadMembersSheet({
 	thread,
 	bots,
 	owner,
+	open,
+	onOpenChange,
 	onAdd,
 	onRemove,
 }: {
@@ -236,20 +269,39 @@ export function ThreadMembers({
 	/** Every bot in the workspace, Ditto first. */
 	bots: readonly TeamBot[];
 	owner: Account;
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
 	onAdd: (bot: TeamBot) => void;
 	onRemove: (bot: TeamBot) => void;
 }) {
+	const narrow = useIsMobile();
 	const rest = bots.filter((bot) => !thread.members.some((member) => member.id === bot.id));
 	const only = thread.members.length === 1;
-	return (
-		<div className="flex flex-col gap-6 max-md:pt-2">
-			<div className="flex flex-col gap-1">
-				<h2 className="text-heading font-semibold">Members</h2>
-				<p className="text-pretty text-muted-foreground">
-					Everyone here can read every message in {groupThreadName(thread)}.
-				</p>
+	const count = thread.members.length;
+	const header = (
+		<div className="flex items-center gap-3">
+			<ThreadTile members={thread.members} cut="bg-popover ring-popover" />
+			<div className="flex min-w-0 flex-1 flex-col">
+				<DrawerTitle className="line-clamp-2 font-semibold text-balance break-words">
+					{`${groupThreadName(thread)} members`}
+				</DrawerTitle>
+				<span className="text-caption text-muted-foreground tabular-nums">
+					{count === 1 ? "You and 1 bot" : `You and ${count} bots`}
+				</span>
 			</div>
-			<section aria-labelledby="members-in" className="flex flex-col gap-1">
+			{!narrow && (
+				<DrawerClose
+					render={<Button variant="ghost" size="icon" className="-me-1 text-muted-foreground" />}
+					aria-label="Close"
+				>
+					<HugeiconsIcon icon={Cancel01Icon} />
+				</DrawerClose>
+			)}
+		</div>
+	);
+	const body = (
+		<div className="flex flex-col gap-6 py-4">
+			<section aria-labelledby="members-in" className="flex flex-col">
 				<h3 id="members-in" className="mb-1 text-caption font-medium text-muted-foreground">
 					In this thread
 				</h3>
@@ -280,13 +332,10 @@ export function ThreadMembers({
 				</ul>
 			</section>
 			{rest.length > 0 && (
-				<section aria-labelledby="members-add" className="flex flex-col gap-1">
-					<h3 id="members-add" className="text-caption font-medium text-muted-foreground">
+				<section aria-labelledby="members-add" className="flex flex-col">
+					<h3 id="members-add" className="mb-1 text-caption font-medium text-muted-foreground">
 						Add a bot
 					</h3>
-					<p className="mb-1 text-pretty text-caption text-muted-foreground">
-						A bot you add can read the whole thread, including what was said before it joined.
-					</p>
 					<ul className="flex flex-col">
 						{rest.map((bot) => (
 							<li key={bot.id} className="flex min-h-12 items-center gap-3">
@@ -310,6 +359,30 @@ export function ThreadMembers({
 				</section>
 			)}
 		</div>
+	);
+	const footer = (
+		<p className="flex gap-2 text-caption text-pretty text-muted-foreground">
+			<HugeiconsIcon icon={UserGroupIcon} className="mt-px size-3.5 shrink-0" />
+			Everyone here reads every message in this thread, including a bot you add, which reads what
+			was said before it joined.
+		</p>
+	);
+	return (
+		<Drawer open={open} onOpenChange={onOpenChange} swipeDirection={narrow ? "down" : "right"}>
+			{narrow ? (
+				<DrawerContent className="overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom,0px)+3rem)]">
+					<div className="shrink-0 border-b border-border px-4 pb-4">{header}</div>
+					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
+					<div className="shrink-0 border-t border-border px-4 pt-3 pb-1">{footer}</div>
+				</DrawerContent>
+			) : (
+				<DrawerContent side="end">
+					<div className="shrink-0 border-b border-border p-4">{header}</div>
+					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
+					<div className="shrink-0 border-t border-border px-4 py-3">{footer}</div>
+				</DrawerContent>
+			)}
+		</Drawer>
 	);
 }
 

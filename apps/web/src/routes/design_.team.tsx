@@ -11,7 +11,8 @@ import {
 	TeamTimeline,
 	type ThreadItem,
 	type ThreadMessage,
-	ThreadMembers,
+	MembersButton,
+	ThreadMembersSheet,
 	type ThreadStop,
 	type TimelineEntry,
 	type TimelinePlace,
@@ -286,7 +287,8 @@ function Preview({ state }: { state: State }) {
 			? { kind: "timeline" }
 			: { kind: "thread", id: stopped ? "pricing" : "launch" },
 	);
-	const [panelOpen, setPanelOpen] = useState(state === "members");
+	const [panelOpen, setPanelOpen] = useState(false);
+	const [membersOpen, setMembersOpen] = useState(state === "members");
 	const [creating, setCreating] = useState(state === "new");
 
 	const open = (next: View) => {
@@ -347,25 +349,8 @@ function Preview({ state }: { state: State }) {
 						</MessageScrollerItem>
 					) : undefined
 				}
-				panel={
-					thread ? (
-						<ThreadMembers
-							thread={thread}
-							bots={EVERYONE}
-							owner={previewAccount}
-							onAdd={(bot) => {
-								change(thread.id, (was) => [...was, bot]);
-								note(thread.id, `You added ${bot.name}. ${bot.name} can read the whole thread.`);
-							}}
-							onRemove={(bot) => {
-								change(thread.id, (was) => was.filter((one) => one.id !== bot.id));
-								note(
-									thread.id,
-									`You removed ${bot.name}. ${bot.name} won’t see new messages here.`,
-								);
-							}}
-						/>
-					) : undefined
+				panelActions={
+					thread && <MembersButton thread={thread} onClick={() => setMembersOpen(true)} />
 				}
 				composer="ready"
 				onSend={(text) => {
@@ -398,6 +383,23 @@ function Preview({ state }: { state: State }) {
 						);
 				}}
 			/>
+			{thread && (
+				<ThreadMembersSheet
+					thread={thread}
+					bots={EVERYONE}
+					owner={previewAccount}
+					open={membersOpen}
+					onOpenChange={setMembersOpen}
+					onAdd={(bot) => {
+						change(thread.id, (was) => [...was, bot]);
+						note(thread.id, `You added ${bot.name}. ${bot.name} can read the whole thread.`);
+					}}
+					onRemove={(bot) => {
+						change(thread.id, (was) => was.filter((one) => one.id !== bot.id));
+						note(thread.id, `You removed ${bot.name}. ${bot.name} won’t see new messages here.`);
+					}}
+				/>
+			)}
 			<NewThread
 				open={creating}
 				onOpenChange={setCreating}

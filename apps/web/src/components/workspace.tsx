@@ -266,7 +266,6 @@ export function WorkspaceView({
 	draft,
 	threads,
 	timeline,
-	panel: panelContent,
 }: {
 	account: Account;
 	workspace: Workspace;
@@ -315,14 +314,11 @@ export function WorkspaceView({
 	threads?: ThreadLinks;
 	/** The team timeline's row in the sidebar. */
 	timeline?: TimelineLink;
-	/** Replaces the computer in the bot panel, such as a group thread's members. */
-	panel?: React.ReactNode;
 }) {
 	const docked = useDocked();
 	const thread = threads?.list.find((one) => one.id === threads.active);
 	const specialist = thread ? undefined : bots?.find((bot) => bot.id === activeBot);
 	const name = thread ? groupThreadName(thread) : (specialist?.name ?? workspace.chiefOfStaff.name);
-	const panelLabel = thread ? "Members" : "Computer";
 	const conversation = (
 		<ConversationPane
 			key={thread?.id ?? specialist?.id ?? "ditto"}
@@ -350,7 +346,7 @@ export function WorkspaceView({
 			draft={draft}
 		/>
 	);
-	const panel = panelContent ?? (
+	const panel = (
 		<ComputerPanel
 			name={name}
 			computer={workspace.computer}
@@ -390,7 +386,7 @@ export function WorkspaceView({
 						<ResizablePanel defaultSize={384} minSize={300} maxSize="55%">
 							<aside
 								id={PANEL_ID}
-								aria-label={panelLabel}
+								aria-label="Computer"
 								className="panel-in h-full overflow-y-auto overscroll-contain p-4"
 							>
 								{panel}
@@ -404,7 +400,7 @@ export function WorkspaceView({
 			{docked ? null : (
 				<Drawer open={panelOpen} onOpenChange={onPanelOpenChange}>
 					<DrawerContent id={PANEL_ID}>
-						<DrawerTitle className="sr-only">{panelLabel}</DrawerTitle>
+						<DrawerTitle className="sr-only">Computer</DrawerTitle>
 						{panel}
 					</DrawerContent>
 				</Drawer>
@@ -991,7 +987,7 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 	);
 }
 
-/** A group thread's header: its members' tile on the stage, and its name opening the members. */
+/** A group thread's header: its members' tile on the stage, and its name opening the bot panel. */
 function ThreadStage({
 	thread,
 	panelOpen,
@@ -1023,7 +1019,9 @@ function ThreadStage({
 				>
 					<span className="truncate">{groupThreadName(thread)}</span>
 				</TooltipTrigger>
-				<TooltipContent side="bottom">{panelOpen ? "Hide members" : "Show members"}</TooltipContent>
+				<TooltipContent side="bottom">
+					{panelOpen ? "Hide computer" : "Show computer"}
+				</TooltipContent>
 			</Tooltip>
 		</>
 	);
