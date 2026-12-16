@@ -1,0 +1,219 @@
+// Steering a busy bot (#112): a message sent while a turn runs queues behind it, unless the owner
+// steers it into the running turn, which then reads it at its next step.
+import type { Page } from "playwright";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
+
+import type { Queued, Turn } from "../../src/bot-rpc.ts";
+import { open } from "../auth/visitor.ts";
+import {
+	clearOpenCodeFault,
+	openCodeAsked,
+	openCodeConversations,
+	releaseOpenCodeTurn,
+	replyToNextOpenCodeTurn,
+} from "./opencode.ts";
+import { botStored, composer, connectKey, messages, owner, PROBE, send } from "./owner.ts";
+import {
+	INCLUDED_PAIR,
+	releaseWorkersAiTurn,
+	replyToNextWorkersAiTurn,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
+	useIncluded,
+	workersAiConversations,
+} from "./workers-ai.ts";
+
+const ASK = "Build the launch post.";
+const STEER = "Use pnpm, not npm.";
+const LATER = "Also link the changelog.";
+const STEERED = "Steered · Ditto read it mid-reply";
+
+const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 15_000 });
+
+/** An owner on the included model, whose requests only get the replies scripted for them. */
+async function setUp() {
+	const signedIn = await owner();
+	onTestFinished(() => retireWorkersAiAccount(signedIn.accountId));
+	await scopeWorkersAiAccount(signedIn.accountId);
+	await useIncluded(signedIn.context);
+	const page = await signedIn.context.newPage();
+	await open(page, "/");
+	return { ...signedIn, page };
+}
+
+/** What the bot stored: its turns, oldest first, and its queue. */
+async function storedOf(page: Page, workspaceId: string, botId: string) {
+	const stored = await botStored(page.context(), workspaceId, botId);
+	const turns = Object.entries(stored)
+		.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
+		.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+	return { turns, queue: (stored.queue as Queued[] | undefined) ?? [] };
+}
+
+/** Types `text` and steers it with ⌘/Ctrl+Enter. */
+async function steer(page: Page, text: string) {
+	await composer(page).fill(text);
+	await composer(page).press("ControlOrMeta+Enter");
+}
+
+/** How many of a conversation's messages say `text`, whoever said them. */
+const saying = (said: { text: string }[], text: string) =>
+	said.filter((each) => each.text.includes(text)).length;
+
+describe("a message to a busy bot", () => {
+	it("queues behind the running turn and runs after it, as a turn of its own", async () => {
+		const { page, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		await send(page, LATER);
+		await messages(page).getByText("Queued", { exact: true }).waitFor();
+		await expect(storedOf(page, workspaceId, botId)).resolves.toMatchObject({
+			queue: [expect.objectContaining({ message: LATER })],
+		});
+
+		await releaseWorkersAiTurn(accountId);
+		await messages(page).getByText("Linked.").waitFor({ timeout: 15_000 });
+		const { turns, queue } = await storedOf(page, workspaceId, botId);
+		expect(turns.map(({ message, reply }) => ({ message, reply }))).toEqual([
+			{ message: ASK, reply: "Starting." },
+			{ message: LATER, reply: "Linked." },
+		]);
+		expect(queue).toEqual([]);
+		// The running turn never read it: only the turn of its own did.
+		const asked = await workersAiConversations(accountId);
+		expect(asked.map((said) => saying(said, LATER))).toEqual([0, 1]);
+	}, 60_000);
+});
+
+describe("a steered message", () => {
+	it("reaches the running turn at its next step, marked where it arrived, after a reload too", async () => {
+		const { page, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({
+			deltas: ["Starting."],
+			calls: [{ name: "current_time" }],
+			hold: true,
+			account: accountId,
+		});
+		await replyToNextWorkersAiTurn({ deltas: [" Switched to pnpm."], account: accountId });
+
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		await steer(page, STEER);
+		await messages(page).getByText(STEER).waitFor();
+
+		await releaseWorkersAiTurn(accountId);
+		await messages(page).getByText(STEERED).waitFor({ timeout: 15_000 });
+		await messages(page).getByText("Switched to pnpm.").waitFor();
+
+		const { turns, queue } = await storedOf(page, workspaceId, botId);
+		expect(queue).toEqual([]);
+		expect(turns).toHaveLength(1);
+		expect(turns[0]).toMatchObject({
+			message: ASK,
+			reply: "Starting. Switched to pnpm.",
+			status: "completed",
+			pair: INCLUDED_PAIR,
+			steered: [expect.objectContaining({ message: STEER, at: "Starting.".length })],
+		});
+		// The second step read it, after the tool's answer; the first never did.
+		const asked = await workersAiConversations(accountId);
+		expect(asked).toHaveLength(2);
+		expect(asked.map((said) => saying(said, STEER))).toEqual([0, 1]);
+		expect(asked[1]?.at(-1)).toMatchObject({ role: "user", text: STEER });
+
+		// The reply reads in two halves around it, once, as it did live.
+		const order = async () =>
+			(await messages(page).innerText()).match(
+				/Starting\.|Use pnpm, not npm\.|Switched to pnpm\./g,
+			);
+		await expect(order()).resolves.toEqual(["Starting.", STEER, "Switched to pnpm."]);
+		await page.reload();
+		await messages(page).getByText(STEERED).waitFor();
+		await expect(order()).resolves.toEqual(["Starting.", STEER, "Switched to pnpm."]);
+		await expect(messages(page).getByText("Queued", { exact: true }).count()).resolves.toBe(0);
+	}, 60_000);
+});
+
+describe("Stop with messages waiting", () => {
+	it("puts queued and steered messages back in the field, and sends nothing by itself", async () => {
+		const { page, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		await send(page, STEER);
+		await steer(page, LATER);
+		await expect.poll(() => messages(page).getByText("Queued", { exact: true }).count()).toBe(2);
+
+		await page.getByRole("button", { name: "Stop", exact: true }).click();
+		await page
+			.getByText("Ditto stopped before reading these, so they’re back in your message.")
+			.waitFor();
+		await expect(composer(page).inputValue()).resolves.toBe(`${STEER}\n${LATER}`);
+		await expect(messages(page).getByText("Queued", { exact: true }).count()).resolves.toBe(0);
+
+		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
+			"stopped",
+		);
+		await releaseWorkersAiTurn(accountId);
+		await new Promise((done) => setTimeout(done, 2_000));
+		const { turns, queue } = await storedOf(page, workspaceId, botId);
+		expect(queue).toEqual([]);
+		expect(turns).toHaveLength(1);
+		expect(turns[0]?.steered).toBeUndefined();
+		const asked = await workersAiConversations(accountId);
+		expect(asked).toHaveLength(1);
+
+		// After a reload they stay gone: only the field had them.
+		await page.reload();
+		await messages(page).getByText("Starting.").waitFor();
+		await expect(messages(page).getByText(STEER).count()).resolves.toBe(0);
+		await expect(messages(page).getByText(LATER).count()).resolves.toBe(0);
+	}, 60_000);
+});
+
+describe("a steered message whose turn is interrupted before its next step", () => {
+	it("stays queued and runs once, after the turn resumes", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const page = await context.newPage();
+		const key = await connectKey(context);
+		await open(page, "/");
+		await replyToNextOpenCodeTurn({ deltas: ["Half done."], hold: true, limited: true });
+
+		await send(page, ASK);
+		await messages(page).getByText("Half done.").waitFor();
+		await steer(page, STEER);
+		await messages(page).getByText(STEER).waitFor();
+		await releaseOpenCodeTurn(key);
+
+		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
+			"interrupted",
+		);
+		const interrupted = await storedOf(page, workspaceId, botId);
+		expect(interrupted.turns[0]?.steered).toBeUndefined();
+		expect(interrupted.queue.map(({ message }) => message)).toEqual([STEER]);
+
+		await replyToNextOpenCodeTurn({ deltas: [" All done."] });
+		await replyToNextOpenCodeTurn({ deltas: ["Using pnpm."] });
+		await clearOpenCodeFault(key);
+		await poll(async () =>
+			(await storedOf(page, workspaceId, botId)).turns.map(({ message, reply, status }) => ({
+				message,
+				reply,
+				status,
+			})),
+		).toEqual([
+			{ message: ASK, reply: "Half done. All done.", status: "completed" },
+			{ message: STEER, reply: "Using pnpm.", status: "completed" },
+		]);
+		await expect(storedOf(page, workspaceId, botId)).resolves.toMatchObject({ queue: [] });
+		const asked = (await openCodeAsked(key)).filter((each) => each !== PROBE);
+		expect(asked).toEqual([ASK, ASK, STEER]);
+		// Neither lost nor read twice: only its own turn's request holds it.
+		const conversations = await openCodeConversations(key);
+		expect(conversations.slice(-3).map((said) => saying(said, STEER))).toEqual([0, 0, 1]);
+	}, 60_000);
+});

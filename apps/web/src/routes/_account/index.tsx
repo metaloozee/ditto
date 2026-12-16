@@ -24,6 +24,7 @@ import type {
 	TurnShare,
 	TurnSiteRequest,
 	TurnStatus,
+	TurnSteer,
 } from "#/bot-rpc.ts";
 import { searched, sharesOf } from "#/bot-rpc.ts";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
@@ -52,6 +53,8 @@ import {
 	BotSettings,
 	InterruptionCard,
 	QueuedBubble,
+	SteeredBubble,
+	UnsentNotice,
 	type ComposerMode,
 } from "#/components/model-access.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
@@ -105,7 +108,14 @@ import {
 	unsettledIn,
 	updatesOf,
 } from "#/lib/tasks.ts";
-import { historyTurns, resumeTurn, searchHistory, startTurn, stopTurn } from "#/lib/turn.ts";
+import {
+	historyTurns,
+	resumeTurn,
+	searchHistory,
+	startTurn,
+	steerQueued,
+	stopTurn,
+} from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
 import type { ActionApproval, BlockedSite, Member, SiteAnswer, TaskView } from "#/workspace-rpc.ts";
 
@@ -164,6 +174,9 @@ interface Exchange {
 	followed?: Followed[];
 	siteRequests?: Turn["siteRequests"];
 	approvals?: Turn["approvals"];
+	steered?: Turn["steered"];
+	/** A queued message steered into the running turn, which hasn't read it yet. */
+	steering?: boolean;
 	publications?: Turn["publications"];
 }
 
@@ -212,6 +225,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	followed: turn.followed,
 	siteRequests: turn.siteRequests,
 	approvals: turn.approvals,
+	steered: turn.steered,
 	publications: turn.publications,
 });
 
@@ -235,6 +249,7 @@ const fromQueued = (queued: Queued): Exchange => ({
 	status: "queued",
 	at: queued.queuedAt,
 	shares: [],
+	steering: Boolean(queued.steering),
 });
 
 /**
@@ -284,10 +299,18 @@ function place(exchanges: Exchange[], exchange: Exchange, key?: string): Exchang
 /** The conversation with one frame of the bot's socket applied. */
 function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 	switch (event.type) {
-		case "turn":
-			return place(exchanges, fromTurn(event.turn), event.key);
+		case "turn": {
+			// A steered message is read in the turn now, no longer queued after it.
+			const read = new Set(event.turn.steered?.map(({ id }) => id));
+			const queued = exchanges.filter(
+				(exchange) => !(exchange.status === "queued" && exchange.id && read.has(exchange.id)),
+			);
+			return place(queued, fromTurn(event.turn), event.key);
+		}
 		case "queued":
 			return place(exchanges, fromQueued(event.queued), event.key);
+		case "unsent":
+			return exchanges.filter((exchange) => !exchange.id || !event.ids.includes(exchange.id));
 		case "delta":
 			return exchanges.map((exchange) =>
 				// A piece already shown, or one past a gap, changes nothing.
@@ -300,9 +323,11 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 		case "sync": {
 			// Everything shown takes what the bot stored; what this page never saw goes last.
 			const stored = [...event.turns.map(fromTurn), ...event.queue.map(fromQueued)];
-			const shown = exchanges.map((exchange) => {
+			const shown = exchanges.flatMap((exchange) => {
 				const found = stored.find((each) => isShown(exchange, each));
-				return found ? { ...found, key: exchange.key } : exchange;
+				// A queued message the bot no longer holds was steered into a turn, or Stop took it back.
+				if (!found && exchange.status === "queued" && exchange.id) return [];
+				return [found ? { ...found, key: exchange.key } : exchange];
 			});
 			const added = stored
 				.filter((each) => !exchanges.some((exchange) => isShown(exchange, each)))
@@ -910,15 +935,32 @@ function Home() {
 		};
 	}, [waiting]);
 
-	const send = async (message: string) => {
+	// Messages Stop put back in the field: how many, until the owner sends or dismisses them.
+	const [unsent, setUnsent] = useState<{ bot: string; count: number }>();
+	const [draft, setDraft] = useState<string>();
+	const stopAndTakeBack = async () => {
+		const id = botId;
+		const back = await stopTurn(workspaceId, id);
+		if (!back.length) return;
+		changeExchanges(id, (all) =>
+			all.filter((exchange) => !back.some((queued) => queued.id === exchange.id)),
+		);
+		setDraft(back.map((queued) => queued.message).join("\n"));
+		setUnsent({ bot: id, count: back.length });
+	};
+
+	const send = async (message: string, steer = false) => {
 		const id = botId;
 		const key = crypto.randomUUID();
 		const at = new Date().toISOString();
+		setUnsent(undefined);
+		// Sent, so the field doesn't take it back if the composer mounts again.
+		setDraft(undefined);
 		changeExchanges(id, (all) => [
 			...all,
 			{ key, message, reply: "", status: "running", at, shares: [] },
 		]);
-		const started = await startTurn(workspaceId, id, message, key);
+		const started = await startTurn(workspaceId, id, message, key, steer);
 		changeExchanges(id, (all) => {
 			// The socket may have shown the turn already, and it knows best.
 			if (all.some((exchange) => exchange.key === key && exchange.id)) return all;
@@ -1138,7 +1180,15 @@ function Home() {
 					.map((exchange) => (
 						<MessageScrollerItem key={exchange.key} messageId={exchange.key} scrollAnchor>
 							<Conversation>
-								<QueuedBubble>{exchange.message}</QueuedBubble>
+								<QueuedBubble
+									onSteer={
+										running && exchange.id && !exchange.steering
+											? () => void steerQueued(workspaceId, botId, exchange.id ?? "")
+											: undefined
+									}
+								>
+									{exchange.message}
+								</QueuedBubble>
 							</Conversation>
 						</MessageScrollerItem>
 					))}
@@ -1172,7 +1222,9 @@ function Home() {
 			}}
 			composer={composer}
 			onSend={(message) => void send(message)}
-			onStop={() => void stopTurn(workspaceId, botId)}
+			onSteer={(message) => void send(message, true)}
+			draft={draft}
+			onStop={() => void stopAndTakeBack()}
 			onOpenBotSettings={() => setSettingsOpen(botId)}
 			botSettings={
 				<>
@@ -1218,22 +1270,35 @@ function Home() {
 				)
 			}
 			dock={
-				openTasks.length > 0 ? (
-					<TaskPill
-						tasks={openTasks}
-						open={tasksOpen}
-						onOpenChange={(open) => {
-							if (open) setCancelled([]);
-							// Closed again, the owner has looked at what failed: it goes.
-							const failed = openTasks.filter(({ phase }) => phase === "failed");
-							if (!open && failed.length) {
-								setSeenOpen((all) => all.filter((id) => !failed.some((task) => task.id === id)));
-							}
-							setTasksOpen(open);
-						}}
-						onCancel={cancel}
-						onAnswer={settleAction}
-					/>
+				unsent?.bot === botId || openTasks.length > 0 ? (
+					<div className="flex flex-col items-center gap-2">
+						{unsent?.bot === botId && (
+							<UnsentNotice
+								name={name}
+								count={unsent.count}
+								onDismiss={() => setUnsent(undefined)}
+							/>
+						)}
+						{openTasks.length > 0 && (
+							<TaskPill
+								tasks={openTasks}
+								open={tasksOpen}
+								onOpenChange={(open) => {
+									if (open) setCancelled([]);
+									// Closed again, the owner has looked at what failed: it goes.
+									const failed = openTasks.filter(({ phase }) => phase === "failed");
+									if (!open && failed.length) {
+										setSeenOpen((all) =>
+											all.filter((id) => !failed.some((task) => task.id === id)),
+										);
+									}
+									setTasksOpen(open);
+								}}
+								onCancel={cancel}
+								onAnswer={settleAction}
+							/>
+						)}
+					</div>
 				) : undefined
 			}
 			messages={messages}
@@ -1243,7 +1308,8 @@ function Home() {
 
 /**
  * What follows the owner's message in an exchange: the reply, how it ended, its interruption.
- * Each site request the turn raised sits in the reply where it was asked, so what the bot said
+ * Each message the owner steered in sits in the reply where the bot read it, and each site
+ * request the turn raised where it was asked, so what the bot said
  * after the owner answered follows its card. A running reply this page lost the socket to says
  * so under it.
  */
@@ -1267,7 +1333,7 @@ function ExchangeAfter({
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
 	/** The card of an approval request the turn raised. */
 	approval: (asked: TurnApproval) => ReactNode;
-	/** The bot's name, for the receipt of what the turn saved and a lost reply's caption. */
+	/** The bot's name, for the receipt of what the turn saved, a lost reply's and a steer's caption. */
 	name: string;
 	/** Opens the bot's memory; given only when the turn saved something to it. */
 	onViewMemory?: () => void;
@@ -1297,6 +1363,12 @@ function ExchangeAfter({
 			at: each.at,
 			key: `approval:${each.id}`,
 			card: () => approval(each),
+		})),
+		// Each message the owner steered in, where the bot read it.
+		...(exchange.steered ?? []).map((each: TurnSteer) => ({
+			at: each.at,
+			key: `steer:${each.id}`,
+			card: () => <SteeredBubble name={name}>{each.message}</SteeredBubble>,
 		})),
 	].sort((a, b) => a.at - b.at);
 	// The reply up to each request, then the rest after the last.

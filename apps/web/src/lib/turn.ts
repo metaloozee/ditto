@@ -24,7 +24,10 @@ export const queuedSchema: z.ZodMiniType<Queued> = z.object({
 	message: z.string(),
 	queuedAt: z.string(),
 	key: z.optional(z.string()),
+	steering: z.optional(z.string()),
 });
+
+const unsentAnswer = z.object({ unsent: z.array(queuedSchema) });
 
 const shareSchema = z.object({
 	factId: z.string(),
@@ -69,6 +72,7 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 		z.array(z.object({ host: z.string(), url: z.string(), at: z.number() })),
 	),
 	approvals: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
+	steered: z.optional(z.array(z.object({ id: z.string(), message: z.string(), at: z.number() }))),
 	publications: z.optional(z.array(publicationSchema)),
 	startedAt: z.string(),
 	endedAt: z.optional(z.string()),
@@ -99,19 +103,21 @@ const foundSchema: z.ZodMiniType<Found> = z.object({
 /**
  * Sends `message` to the bot, which open pages see under `key` until it has an ID. Settles once
  * the bot took it, with its turn's ID (a queued message's turn takes the same one), and whether
- * it waits behind an interrupted turn; null when it was never sent. The reply reaches the page
- * through the conversation socket, not this request.
+ * it waits behind another turn; null when it was never sent. With `steer`, a message that would
+ * wait behind the running turn is steered into it. The reply reaches the page through the
+ * conversation socket, not this request.
  */
 export async function startTurn(
 	workspaceId: string,
 	botId: string,
 	message: string,
 	key: string,
+	steer = false,
 ): Promise<{ id?: string; queued: boolean } | null> {
 	const response = await fetch(`${botPath(workspaceId, botId)}/turns`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ message, key }),
+		body: JSON.stringify(steer ? { message, key, steer } : { message, key }),
 	}).catch(() => null);
 	if (response?.status === 202) {
 		// The bot took the message, so it is queued even when its ID can't be read.
@@ -144,9 +150,28 @@ export async function startTurn(
 	}
 }
 
-/** Asks the bot to stop its running turn; the turn's stream then ends as "stopped". */
-export async function stopTurn(workspaceId: string, botId: string): Promise<void> {
-	await fetch(`${botPath(workspaceId, botId)}/stop`, { method: "POST" }).catch(() => null);
+/**
+ * Asks the bot to stop its running turn; the turn's stream then ends as "stopped". Settles with
+ * the messages that were still queued, which the bot no longer runs.
+ */
+export async function stopTurn(workspaceId: string, botId: string): Promise<Queued[]> {
+	const response = await fetch(`${botPath(workspaceId, botId)}/stop`, { method: "POST" }).catch(
+		() => null,
+	);
+	if (!response?.ok) return [];
+	return unsentAnswer.safeParse(await response.json().catch(() => null)).data?.unsent ?? [];
+}
+
+/** Hands queued message `id` to the running turn, to read at its next step. Whether it took it. */
+export async function steerQueued(
+	workspaceId: string,
+	botId: string,
+	id: string,
+): Promise<boolean> {
+	const response = await fetch(`${botPath(workspaceId, botId)}/queue/${id}/steer`, {
+		method: "POST",
+	}).catch(() => null);
+	return Boolean(response?.ok);
 }
 
 /** Moves the interrupted turn onto `pair` and resumes it there. Resolves to why not, or undefined. */

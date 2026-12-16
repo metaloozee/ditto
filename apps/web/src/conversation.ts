@@ -212,6 +212,22 @@ function said(entries: readonly EntryRecord[], after: number): string {
 		.join("");
 }
 
+/** The entry an owner's steered message is placed as, naming its queued message. */
+const STEER_ENTRY = "ditto.steer";
+
+/**
+ * The steered messages placed in `entries` after entry `after`, each with how much the model had
+ * said in that run before it.
+ */
+function steersIn(entries: readonly EntryRecord[], after: number): { id: string; at: number }[] {
+	return entries.flatMap((entry) => {
+		const data = entry.data as { id?: unknown } | undefined;
+		if (entry.id <= after || entry.kind !== STEER_ENTRY || typeof data?.id !== "string") return [];
+		const before = entries.filter((each) => each.id < entry.id);
+		return [{ id: data.id, at: said(before, after).length }];
+	});
+}
+
 /** Where the last of `items` that `matches` is, or -1. */
 function lastIndex<T>(items: readonly T[], matches: (item: T) => boolean): number {
 	for (let index = items.length - 1; index >= 0; index--) {
@@ -737,15 +753,17 @@ export class Conversation {
 
 	/**
 	 * Runs `turn` through `transport` and calls `onText` with each piece of the reply as Pi
-	 * commits it. A turn interrupted before it answered carries on from `turn.reply`. A paused
-	 * turn carries on as its own `operation`, with `message` saying what the owner answered.
-	 * Settles once Pi settles the turn's operation; aborting `signal` stops it.
+	 * commits it, and `onSteered` with each steered message the run read, and how much of this
+	 * run's reply came before it. A turn interrupted before it answered carries on from
+	 * `turn.reply`. A paused turn carries on as its own `operation`, with `message` saying what
+	 * the owner answered. Settles once Pi settles the turn's operation; aborting `signal` stops it.
 	 */
 	async run(
 		turn: { id: string; message: string; reply: string; operation?: string },
 		transport: Transport,
 		signal: AbortSignal,
 		onText: (text: string) => void,
+		onSteered: (id: string, at: number) => Promise<void> = async () => {},
 	): Promise<Outcome> {
 		const session = this.harness.session();
 		// A new turn, or a paused one carrying on: what the last run took in that isn't the
@@ -783,11 +801,20 @@ export class Conversation {
 				onText(text.slice(shown.length));
 				shown = text;
 			};
+			const placed = new Set<string>();
+			const steered = async (entries: readonly EntryRecord[]) => {
+				for (const steer of steersIn(entries, start)) {
+					if (placed.has(steer.id)) continue;
+					placed.add(steer.id);
+					await onSteered(steer.id, steer.at);
+				}
+			};
 			watch.start(async (call) => {
 				if (call.kind !== "value") return;
 				const live = call.value.docs["pi.live"] as { generation?: { message?: AssistantMessage } };
 				const partial = live.generation?.message;
 				show(said(call.value.entries, start) + (partial ? textOf(partial) : ""));
+				await steered(call.value.entries);
 			});
 			signal.addEventListener("abort", stop, { once: true });
 			await session.setModel({ provider: transport.provider, id: transport.model });
@@ -808,6 +835,7 @@ export class Conversation {
 			const settled = await session.wait(operation);
 			const entries = await session.messages();
 			show(said(entries, start));
+			await steered(entries);
 			if (settled.status === "done") {
 				if (carryOn) await this.#keepWhole(entries, start, carryOn.reply);
 				return { ended: "answered" };
@@ -826,6 +854,34 @@ export class Conversation {
 			this.#turnId = null;
 			if (transport.credential) await this.#credentials.delete(transport.provider);
 		}
+	}
+
+	/**
+	 * Hands the owner's message `id` to the running turn, which reads it at its next step: after
+	 * the tool round under way, or once the model answers. False when no turn runs to take it.
+	 * Handed twice, it is taken once.
+	 */
+	async steer(id: string, message: string): Promise<boolean> {
+		return this.harness
+			.session()
+			.submit(message, {
+				operationId: id,
+				whenBusy: "steer",
+				whenIdle: "reject",
+				entry: { kind: STEER_ENTRY, data: { id } },
+			})
+			.then(
+				() => true,
+				() => false,
+			);
+	}
+
+	/** Takes steered message `id` back from Pi, if it hasn't read it. */
+	async withdraw(id: string): Promise<void> {
+		await this.harness
+			.session()
+			.abort(id)
+			.catch(() => false);
 	}
 
 	/**
