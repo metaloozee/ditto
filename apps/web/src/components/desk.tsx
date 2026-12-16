@@ -56,7 +56,8 @@ export type DeskDecision =
 export interface DeskHandlers {
 	/** Answers a request; resolves to why it wasn't, or undefined. */
 	onAnswer: (id: string, decision: DeskDecision) => Promise<string | undefined>;
-	onReadList: (text: string) => Promise<ReadSiteList | string>;
+	/** Has the bot of site request `id` read the owner's pasted list. */
+	onReadList: (text: string, id: string) => Promise<ReadSiteList | string>;
 	/** Opens the bot's conversation, where the request also sits. */
 	onOpenConversation: (bot: string) => void;
 }
@@ -119,7 +120,7 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 				sets={SITE_SET_CHOICES}
 				onAnswer={(given) => answer({ kind: "site", answer: given })}
 				onUndo={() => answer({ kind: "undo-site" })}
-				onReadList={handlers.onReadList}
+				onReadList={(text) => handlers.onReadList(text, request.id)}
 			/>
 		);
 	}

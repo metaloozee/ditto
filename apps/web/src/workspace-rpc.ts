@@ -169,6 +169,9 @@ export interface BlockedSite {
 	/** The owner's answer and what it added, while it stands. */
 	answer?: SiteAnswer;
 	added?: SitesAdded;
+	/** When and where the owner gave the answer that stands. */
+	answeredAt?: string;
+	answeredVia?: AnsweredVia;
 	/** When the filter first and last refused the host in this task. */
 	firstAt: string;
 	lastAt: string;
@@ -290,6 +293,12 @@ export type AnsweredVia = "desk" | "conversation";
 /** An approval request as the Desk lists it, with the title of what it is needed for. */
 export interface DeskApproval {
 	approval: ActionApproval;
+	title: string;
+}
+
+/** A site request as the Desk lists it, with the title of what its turn worked for. */
+export interface DeskSite {
+	site: BlockedSite;
 	title: string;
 }
 
@@ -498,6 +507,7 @@ export interface TaskAction {
 	lostAt?: string;
 	answer?: UncertainAnswer;
 	answeredAt?: string;
+	answeredVia?: AnsweredVia;
 }
 
 /** The owner's answer about uncertain action `id`, as the bot whose `turn` waits for it is told. */

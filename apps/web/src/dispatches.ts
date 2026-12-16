@@ -1,6 +1,12 @@
 // Every reviewed command the Workspace sent to the shared computer, written down before it is sent,
 // so one whose answer is lost is found again or asked about, never sent twice on its own.
-import type { ActionApproval, GatedAction, TaskAction, UncertainAnswer } from "./workspace-rpc.ts";
+import type {
+	ActionApproval,
+	AnsweredVia,
+	GatedAction,
+	TaskAction,
+	UncertainAnswer,
+} from "./workspace-rpc.ts";
 
 /** One command on its way to the computer, or sent. `id` also names it to the computer's runner. */
 export interface Dispatch {
@@ -36,6 +42,7 @@ export interface Dispatch {
 	lostAt?: string;
 	answer?: UncertainAnswer;
 	answeredAt?: string;
+	answeredVia?: AnsweredVia;
 }
 
 /** Names each dispatch still `sent`, so a new instance finds them without reading every one. */
@@ -121,8 +128,7 @@ export class Dispatches {
 	 */
 	effects(task: string): TaskAction[] {
 		return this.of(task).flatMap((each) => {
-			const { id, action, sentAt, status, by, recovered, stopped, lostAt, answer, answeredAt } =
-				each;
+			const { id, action, sentAt, status, by, recovered, stopped, lostAt, answer } = each;
 			const counts =
 				status === "unknown" || (status === "started" && (by !== "review" || recovered || stopped));
 			if (!counts) return [];
@@ -136,7 +142,8 @@ export class Dispatches {
 					started: each.job !== undefined,
 					...(each.exit === undefined ? {} : { exit: each.exit }),
 					...(lostAt ? { lostAt } : {}),
-					...(answer ? { answer, answeredAt } : {}),
+					...(answer ? { answer, answeredAt: each.answeredAt } : {}),
+					...(each.answeredVia ? { answeredVia: each.answeredVia } : {}),
 				} satisfies TaskAction,
 			];
 		});

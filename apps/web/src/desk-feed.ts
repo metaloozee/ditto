@@ -1,34 +1,47 @@
-// The Desk's live feed: every bot's approval requests, sent whole to each open Desk socket on
-// every change, so a page that joins or rejoins needs nothing else to be right.
+// The Desk's live feed: every bot's approval requests, site requests and the tasks with an
+// uncertain action, sent whole to each open Desk socket on every change, so a page that joins or
+// rejoins needs nothing else to be right.
 import type { Turn } from "./bot-rpc.ts";
 import type { AuthEnv } from "./lib/auth.ts";
-import type { ActionApproval, DeskApproval } from "./workspace-rpc.ts";
+import type {
+	ActionApproval,
+	BlockedSite,
+	DeskApproval,
+	DeskSite,
+	TaskView,
+} from "./workspace-rpc.ts";
 
 const TAG = "desk";
 
 /** What a turn works for, as its conversation names it. */
 const subjectOf = (turn: Turn) => (turn.result ?? turn.assignment)?.title ?? turn.message;
 
+/** What the Desk lists, read from the Workspace whenever a frame is made. */
+export interface DeskSources {
+	approvals: () => ActionApproval[];
+	/** Every bot's site requests. */
+	sites: () => BlockedSite[];
+	/** Ditto's tasks that sent a command nobody could confirm, with their subtasks. */
+	tasks: () => TaskView[];
+	/** The title of delegated task `task`. */
+	taskTitle: (task: string) => string | undefined;
+	/** The title of the delegated task `bot` works on in turn `turn`. */
+	turnTitle: (bot: string, turn: string) => string | undefined;
+}
+
 export class DeskFeed {
 	readonly #ctx: DurableObjectState<{}>;
 	readonly #bots: AuthEnv["BOT"];
-	readonly #approvals: () => ActionApproval[];
-	readonly #taskTitle: (task: string) => string | undefined;
+	readonly #sources: DeskSources;
 	/** What each direct turn worked for, by bot and turn, once read from its bot. */
 	readonly #subjects = new Map<string, string>();
 	/** Frames go out one at a time, so the last one sent is the latest. */
 	#sending: Promise<void> = Promise.resolve();
 
-	constructor(
-		ctx: DurableObjectState<{}>,
-		bots: AuthEnv["BOT"],
-		approvals: () => ActionApproval[],
-		taskTitle: (task: string) => string | undefined,
-	) {
+	constructor(ctx: DurableObjectState<{}>, bots: AuthEnv["BOT"], sources: DeskSources) {
 		this.#ctx = ctx;
 		this.#bots = bots;
-		this.#approvals = approvals;
-		this.#taskTitle = taskTitle;
+		this.#sources = sources;
 	}
 
 	/** Accepts a page's Desk socket and sends it where things stand. */
@@ -57,24 +70,41 @@ export class DeskFeed {
 	}
 
 	async #frame(): Promise<string> {
-		const approvals = this.#approvals();
-		await this.#readSubjects(approvals);
-		const requests = approvals.map((approval): DeskApproval => ({
+		const { approvals, sites, tasks, taskTitle, turnTitle } = this.#sources;
+		const asked = approvals();
+		const blocked = sites();
+		await this.#readSubjects([
+			...asked.flatMap(({ bot, task, turn = task }) =>
+				taskTitle(task) === undefined ? [{ bot, turn }] : [],
+			),
+			...blocked.flatMap(({ bot, task: turn }) =>
+				turnTitle(bot, turn) === undefined ? [{ bot, turn }] : [],
+			),
+		]);
+		const requests = asked.map((approval): DeskApproval => ({
 			approval,
 			title:
-				this.#taskTitle(approval.task) ??
+				taskTitle(approval.task) ??
 				this.#subjects.get(`${approval.bot}:${approval.turn ?? approval.task}`) ??
 				approval.action.command,
 		}));
-		return JSON.stringify({ type: "desk", requests });
+		const siteRequests = blocked.map((site): DeskSite => ({
+			site,
+			title:
+				turnTitle(site.bot, site.task) ??
+				this.#subjects.get(`${site.bot}:${site.task}`) ??
+				site.host,
+		}));
+		return JSON.stringify({ type: "desk", requests, sites: siteRequests, tasks: tasks() });
 	}
 
-	/** Reads, from each bot, what its direct turns that asked were for, unless already read. */
-	async #readSubjects(approvals: ActionApproval[]): Promise<void> {
+	/** Reads, from each bot, what these direct turns that asked were for, unless already read. */
+	async #readSubjects(asked: { bot: string; turn: string }[]): Promise<void> {
 		const unread = new Map<string, string[]>();
-		for (const { bot, task, turn = task } of approvals) {
-			if (this.#taskTitle(task) !== undefined || this.#subjects.has(`${bot}:${turn}`)) continue;
-			unread.set(bot, [...(unread.get(bot) ?? []), turn]);
+		for (const { bot, turn } of asked) {
+			const known = unread.get(bot) ?? [];
+			if (this.#subjects.has(`${bot}:${turn}`) || known.includes(turn)) continue;
+			unread.set(bot, [...known, turn]);
 		}
 		await Promise.all(
 			[...unread].map(async ([bot, turns]) => {
