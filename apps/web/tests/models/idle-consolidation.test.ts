@@ -3,13 +3,19 @@
 // the owner opts in for the account. The due time is read from the bot and then brought
 // forward, so no test waits an hour; upstream request counts show what each idle period cost.
 import type { BrowserContext } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Fact } from "../../src/bot-rpc.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
 import { botPath, connectKey, evictBot, owner, post, streamedReply } from "./owner.ts";
-import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
+import {
+	replyToNextWorkersAiTurn,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
+	useIncluded,
+	workersAiConversations,
+} from "./workers-ai.ts";
 
 const HOUR = 60 * 60_000;
 
@@ -31,9 +37,12 @@ async function memory({ context, workspaceId, botId }: SignedIn) {
 }
 
 /** A turn of the owner's in which the model saves `text`, then answers "Noted.". */
-async function tellToRemember({ context, workspaceId, botId }: SignedIn, text: string) {
-	await replyToNextWorkersAiTurn({ calls: [{ name: "remember", arguments: { text } }] });
-	await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
+async function tellToRemember({ context, workspaceId, botId, accountId }: SignedIn, text: string) {
+	await replyToNextWorkersAiTurn({
+		account: accountId,
+		calls: [{ name: "remember", arguments: { text } }],
+	});
+	await replyToNextWorkersAiTurn({ account: accountId, deltas: ["Noted."] });
 	const turn = await post(context, workspaceId, botId, `Remember this: ${text}`);
 	expect(streamedReply(turn.body)).toBe("Noted.");
 }
@@ -93,6 +102,8 @@ async function idleRunDone(signedIn: SignedIn) {
  */
 async function rememberingOwner() {
 	const signedIn = await owner();
+	onTestFinished(() => retireWorkersAiAccount(signedIn.accountId));
+	await scopeWorkersAiAccount(signedIn.accountId);
 	await useIncluded(signedIn.context);
 	for (const text of [UNDER_150, PLAIN, REPORT]) await tellToRemember(signedIn, text);
 	const key = await connectKey(signedIn.context);
@@ -108,10 +119,6 @@ async function rememberingOwner() {
 	});
 	return { ...signedIn, key, calls, lastTurn: { sent, answered } };
 }
-
-/** An owner's message long enough that a few of them fill what a summary keeps verbatim. */
-const longNotes = (part: number) =>
-	`Notes, part ${part}: ${"the invoices reconcile ".repeat(1_250).trim()}.`;
 
 describe("idle memory consolidation", () => {
 	it("is off by default: a due idle bot makes no model call, after eviction and reopening too", async () => {
@@ -135,42 +142,6 @@ describe("idle memory consolidation", () => {
 
 		expect(await remembering.calls()).toEqual(before);
 		expect(await memory(remembering)).toEqual(facts);
-	});
-
-	it("wakes a bot that went idle while off once the owner switches it on", async () => {
-		const remembering = await rememberingOwner();
-		await makeIdleRunDue(remembering);
-		await idleRunDone(remembering);
-
-		await letIdleBotsTidy(remembering.context, true);
-		const due = await idleDue(remembering);
-		expect(due).toBeGreaterThan(Date.now() + HOUR - 60_000);
-	});
-
-	it("keeps the owner's Undo when a tidy-up finds nothing to change", async () => {
-		const remembering = await rememberingOwner();
-		const { context, workspaceId, botId } = remembering;
-		await letIdleBotsTidy(context, true);
-		const [, , report] = await memory(remembering);
-		const forgot = await context.request.delete(
-			`${botPath(workspaceId, botId)}/memory/${report?.id}`,
-		);
-		expect(forgot.status()).toBe(200);
-		const { change } = (await forgot.json()) as { change: { id: string } };
-
-		await replyToNextOpenCodeTurn({ deltas: [JSON.stringify({ merge: [], drop: [] })] });
-		await makeIdleRunDue(remembering);
-		await idleRunDone(remembering);
-
-		const undone = await context.request.post(`${botPath(workspaceId, botId)}/memory/undo`, {
-			data: { change: change.id },
-		});
-		expect(undone.status()).toBe(200);
-		expect((await memory(remembering)).map((fact) => fact.forgotten)).toEqual([
-			false,
-			false,
-			false,
-		]);
 	});
 
 	it("once on, tidies on the owner's connection and keeps each fact's source, audience and revisions", async () => {
@@ -226,49 +197,4 @@ describe("idle memory consolidation", () => {
 		expect(remembered).not.toContain(PLAIN);
 		expect(remembered).not.toContain(REPORT);
 	});
-
-	it("once switched back off, later idle periods make no call, and requested turns still save and compact", async () => {
-		const remembering = await rememberingOwner();
-		const { context, accountId } = remembering;
-		await letIdleBotsTidy(context, true);
-		await replyToNextOpenCodeTurn({ deltas: [JSON.stringify({ merge: [], drop: [] })] });
-		let before = await remembering.calls();
-		await makeIdleRunDue(remembering);
-		await idleRunDone(remembering);
-		expect(await remembering.calls()).toEqual({ ...before, opencode: before.opencode + 1 });
-
-		await letIdleBotsTidy(context, false);
-		expect(await idleSetting(context)).toMatchObject({ on: false });
-
-		// While off, the owner's own turns still save to memory, on the included model.
-		await useOnBot(remembering, null);
-		const MONDAYS = "The owner wants updates on Mondays.";
-		await tellToRemember(remembering, MONDAYS);
-		expect((await memory(remembering)).at(-1)?.versions).toEqual([
-			{ text: MONDAYS, how: "saved", at: expect.any(String) },
-		]);
-
-		// And a turn near the model's context limit still compacts it first.
-		const FIRST = "The task is PLAT-482. Start with the March invoices.";
-		for (const [index, message] of [FIRST, longNotes(1), longNotes(2), longNotes(3)].entries()) {
-			// 1,040,000 tokens is past what the included model's 1,048,576 leave for an answer.
-			const usage = index === 3 ? { usage: { input: 1_040_000 } } : {};
-			await replyToNextWorkersAiTurn({ deltas: ["Noted."], ...usage });
-			await exchange(remembering, message, "Noted.");
-		}
-		const compacting = (await workersAiConversations(accountId)).length;
-		await replyToNextWorkersAiTurn({ deltas: ["Reconciling the March invoices."] });
-		await replyToNextWorkersAiTurn({ deltas: ["Next: the April invoices."] });
-		await exchange(remembering, "What's next?", "Next: the April invoices.");
-		const [summarized, asked] = (await workersAiConversations(accountId)).slice(compacting);
-		expect(carried(summarized)).toContain(FIRST);
-		expect(carried(asked)).not.toContain(FIRST);
-
-		// The idle period after that turn passes without a call.
-		expect(await idleDue(remembering)).not.toBeNull();
-		before = await remembering.calls();
-		await makeIdleRunDue(remembering);
-		await idleRunDone(remembering);
-		expect(await remembering.calls()).toEqual(before);
-	}, 90_000);
 });

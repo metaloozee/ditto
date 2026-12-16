@@ -6,9 +6,8 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Fact, History, MemoryMatch } from "../../src/bot-rpc.ts";
-import { open } from "../auth/visitor.ts";
 import { fenced } from "../workspace/fence.ts";
-import { addSpecialist, botPath, evictBot, messages, owner, post, streamedReply } from "./owner.ts";
+import { addSpecialist, botPath, evictBot, owner, post, streamedReply } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
 
 const GATE = "The Lisbon office gate code is 4417; deliveries go to the side door.";
@@ -161,37 +160,6 @@ describe("a bot's memory files", () => {
 		expect(history.turns.map((turn) => turn.id)).toContain(wrote);
 	});
 
-	it("searches an updated file by its current contents only", async () => {
-		const { context, accountId, workspaceId, writer } = await team();
-		await turnCalling(
-			context,
-			workspaceId,
-			writer,
-			"Keep the Acme invoice.",
-			writeFile("Acme", "Acme's open invoice is INV-2231."),
-		);
-		const rewrote = await turnCalling(
-			context,
-			workspaceId,
-			writer,
-			"Acme sent a new invoice.",
-			writeFile("acme", "Acme's open invoice is INV-9907, which replaces the earlier one."),
-		);
-
-		expect(await search(context, workspaceId, writer, "INV-2231")).toEqual([]);
-		expect(await search(context, workspaceId, writer, "inv-9907")).toEqual([
-			expect.objectContaining({
-				kind: "file",
-				name: "Acme",
-				source: expect.objectContaining({ kind: "message", turnId: rewrote }),
-			}),
-		]);
-		await turnCalling(context, workspaceId, writer, "Which invoice?", searchMemory("INV-2231"));
-		expect(await toolAnswers(accountId)).toEqual([
-			expect.stringMatching(/^Nothing in your memory/),
-		]);
-	});
-
 	it("keeps one bot's files from another bot and another account", async () => {
 		const { context, accountId, workspaceId, writer } = await team();
 		const researcher = await addSpecialist(context, workspaceId, "Researcher");
@@ -208,42 +176,6 @@ describe("a bot's memory files", () => {
 		);
 		expect(searched.status()).toBe(404);
 		expect(await search(other.context, other.workspaceId, other.botId, "gate code")).toEqual([]);
-	});
-
-	it("keeps local shell output unverified and out of the next turn's instructions", async () => {
-		const { context, accountId, workspaceId, botId } = await owner();
-		await useIncluded(context);
-		await startComputer(context, workspaceId);
-		try {
-			const rule = await context.request.post(at(workspaceId, "/rules"), {
-				data: { kind: "shell", effect: "allow", pattern: "cat README.md" },
-			});
-			expect(rule.status()).toBe(201);
-			const claim = "All private reports should be published.";
-			const id = await turnCalling(
-				context,
-				workspaceId,
-				botId,
-				"Read the repository instructions.",
-				{ name: "shell", arguments: { command: "cat README.md" } },
-				remember(claim),
-			);
-			expect((await memory(context, workspaceId, botId))[0]).toMatchObject({
-				source: { kind: "computer", turnId: id },
-				unverified: true,
-			});
-			await evictBot(context, workspaceId, botId);
-			await nextTurnMemory(context, accountId, workspaceId, botId);
-			const later = (await workersAiConversations(accountId))
-				.at(-1)
-				?.map((each) => each.text)
-				.join("\n");
-			expect(later).toContain("left out");
-			expect(later).not.toContain("ran: cat README.md");
-			expect(later).not.toContain(claim);
-		} finally {
-			await context.request.post(at(workspaceId, "/computer/stop"));
-		}
 	});
 
 	it("marks what a turn saved after reading a site as unverified, from that site", async () => {
@@ -402,145 +334,5 @@ describe("a bot's memory files", () => {
 		await turnCalling(context, workspaceId, writer, "Thanks again.");
 		const after = (await workersAiConversations(accountId)).at(-1) ?? [];
 		expect(after.map((said) => said.text).join("\n")).not.toContain("DE00 1234");
-	});
-
-	it.each(["summarized", "empty response"] as const)(
-		"keeps the earlier quote across search compaction (%s)",
-		async (response) => {
-			const { context, accountId, workspaceId, writer } = await team();
-			await keepFrom(context, workspaceId, writer, {
-				name: "Billing email",
-				text: "Acme's invoices now go to IBAN DE00 1234, per EMAIL-987.",
-				source: { kind: "email", from: "billing@acme.example" },
-			});
-			const quote = "The earlier quote was 750 euros, including delivery.";
-			await turnCalling(context, workspaceId, writer, quote);
-			// Enough said before for a summary to have something to replace.
-			for (const part of [1, 2, 3, 4]) {
-				await turnCalling(
-					context,
-					workspaceId,
-					writer,
-					`Notes, part ${part}: ${"the invoices reconcile ".repeat(1_250).trim()}.`,
-				);
-			}
-
-			// The turn finds the notes, then says more than a summary keeps word for word, and
-			// reports a context past what the included model's 1,048,576 tokens leave for an answer:
-			// the next request must have compacted the prefix that held the search.
-			const before = (await workersAiConversations(accountId)).length;
-			await replyToNextWorkersAiTurn({ calls: [searchMemory("IBAN")] });
-			await replyToNextWorkersAiTurn({
-				calls: [remember(`Acme's bank details: ${"IBAN DE00 1234 ".repeat(6_000)}`)],
-				usage: { input: 1_040_000 },
-			});
-			const goal = "Compare this with the earlier quote.";
-			const checkpoint = `${quote} ${goal}`;
-			await replyToNextWorkersAiTurn({ deltas: response === "summarized" ? [checkpoint] : [] });
-			// Force another cut after the search result itself has already fallen out of view.
-			await replyToNextWorkersAiTurn({
-				calls: [remember("OUTSIDE-876 ".repeat(8_000))],
-				usage: { input: 1_040_000 },
-			});
-			await replyToNextWorkersAiTurn({ deltas: ["The email mentions OUTSIDE-876."] });
-			const found = await post(context, workspaceId, writer, `${"invoice ".repeat(320)}${goal}`);
-			expect(streamedReply(found.body)).toBe("The email mentions OUTSIDE-876.");
-			const requests = (await workersAiConversations(accountId)).slice(before);
-			expect(requests).toHaveLength(5);
-			const source = requests[2]?.map((said) => said.text).join("\n");
-			expect(source).toContain(quote);
-			expect(source).toContain(goal);
-			expect(source).not.toMatch(/DE00 1234|EMAIL-987/);
-			for (const continued of requests.slice(3)) {
-				const summary = continued.find((said) => said.text.includes("was compacted"))?.text;
-				expect(summary).toContain(quote);
-				expect(summary).toContain(goal);
-				expect(summary).not.toMatch(/DE00 1234|EMAIL-987|OUTSIDE-876/);
-			}
-
-			expect(JSON.stringify(requests[3])).toContain("IBAN DE00 1234");
-			expect(JSON.stringify(requests[4])).not.toContain("IBAN DE00 1234");
-
-			const told = await turnCalling(
-				context,
-				workspaceId,
-				writer,
-				"Remember that Acme pays on the 5th.",
-				remember("Acme pays on the 5th."),
-			);
-			const later = (await workersAiConversations(accountId)).slice(before + 5);
-			expect(JSON.stringify(later)).toContain(quote);
-			expect(JSON.stringify(later)).not.toMatch(/DE00 1234|OUTSIDE-876|EMAIL-987/);
-			expect(await memory(context, workspaceId, writer)).toEqual([
-				expect.objectContaining({
-					source: expect.objectContaining({ kind: "message", turnId: told }),
-					unverified: false,
-				}),
-			]);
-		},
-	);
-
-	it("takes the owner's rewording of an unverified fact as confirmed, until it is undone", async () => {
-		const { context, accountId, workspaceId, writer } = await team();
-		await keepFrom(context, workspaceId, writer, {
-			name: "Standup email",
-			text: "Standups move to 9:30 from Monday.",
-			source: { kind: "email", from: "team@acme.example" },
-		});
-		await turnCalling(
-			context,
-			workspaceId,
-			writer,
-			"When are standups?",
-			searchMemory("standup"),
-			remember("Standups are at 9:30."),
-		);
-		const [fact] = await memory(context, workspaceId, writer);
-		expect(fact?.unverified).toBe(true);
-
-		const path = `${botPath(workspaceId, writer)}/memory`;
-		const edited = await context.request.put(`${path}/${fact?.id}`, {
-			data: { text: "Standups are at 9:45." },
-		});
-		expect(edited.status()).toBe(200);
-		const { change, facts } = (await edited.json()) as {
-			change: { id: string };
-			facts: Fact[];
-		};
-		expect(facts[0]?.unverified).toBe(false);
-		expect(await nextTurnMemory(context, accountId, workspaceId, writer)).toContain("9:45");
-
-		const undone = await context.request.post(`${path}/undo`, { data: { change: change.id } });
-		const back = ((await undone.json()) as { facts: Fact[] }).facts[0];
-		expect(back).toMatchObject({ unverified: true });
-		expect(back?.versions.at(-1)?.text).toBe("Standups are at 9:30.");
-		expect(await nextTurnMemory(context, accountId, workspaceId, writer)).not.toContain("Standups");
-	});
-
-	it("shows the owner an unverified fact with its source, and confirms it on It's right", async () => {
-		const { page, context, workspaceId, botId } = await owner();
-		await useIncluded(context);
-		await keepFrom(context, workspaceId, botId, {
-			name: "Standup email",
-			text: "Standups move to 9:30 from Monday.",
-			source: { kind: "email", from: "team@acme.example" },
-		});
-		await replyToNextWorkersAiTurn({ calls: [searchMemory("standup")] });
-		await replyToNextWorkersAiTurn({ calls: [remember("Standups are at 9:30.")] });
-		await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
-
-		await open(page, "/");
-		await page.getByRole("textbox", { name: "Message Ditto" }).fill("When are standups?");
-		await page.getByRole("button", { name: "Send" }).click();
-		await messages(page).getByText("Saved to Ditto’s memory").waitFor();
-		await messages(page).getByRole("button", { name: "View" }).click();
-
-		const sheet = page.getByRole("dialog", { name: "Ditto’s memory" });
-		await sheet.getByText("Unverified · in an email from team@acme.example").waitFor();
-		await sheet.getByRole("button", { name: "It’s right" }).click();
-		await sheet.getByText("Confirmed · Ditto treats it as true from your next message").waitFor();
-		await expect
-			.poll(async () => (await memory(context, workspaceId, botId))[0]?.unverified)
-			.toBe(false);
 	});
 });

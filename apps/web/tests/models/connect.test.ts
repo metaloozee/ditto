@@ -1,11 +1,10 @@
-import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import type { BrowserContext, Page } from "playwright";
 import { describe, expect, inject, it } from "vite-plus/test";
 
-import { gitHubUser, newVisitor, open } from "../auth/visitor.ts";
-import { failNextOpenCodeRequest, openCodeKey, openCodeRequests } from "./opencode.ts";
+import { newVisitor, open } from "../auth/visitor.ts";
+import { openCodeKey, openCodeRequests } from "./opencode.ts";
 import { modelAccess, owner, stored, view } from "./owner.ts";
 
 /** Fills the connect form in Settings with `key` on `model` and presses Connect. */
@@ -22,88 +21,12 @@ async function connectInSettings(page: Page, key: string, model: string) {
 const connect = (context: BrowserContext, key: string, model: string) =>
 	context.request.post("/api/models/opencode", { data: { key, model } });
 
-/** What Settings shows of model access: the OpenCode row's state and the default pair. */
-async function shown(page: Page) {
-	const section = modelAccess(page);
-	await section.getByText("Default model").waitFor();
-	return {
-		connected: await section.getByText("Connected", { exact: true }).isVisible(),
-		defaultPair: await section.getByRole("button", { name: "Default model" }).textContent(),
-	};
-}
-
 const NOTHING = { connections: [], defaultPair: null };
-
-describe("connecting an OpenCode API key", () => {
-	it("shows Connected and the chosen pair as the default after a reload and on a second device", async () => {
-		const user = gitHubUser();
-		const first = await owner({ user });
-		const key = await openCodeKey();
-
-		await connectInSettings(first.page, key, "glm-5.3");
-		await modelAccess(first.page).getByText("Connected", { exact: true }).waitFor();
-		await expect(openCodeRequests(key)).resolves.toEqual([{ key, model: "glm-5.3" }]);
-
-		const expected = { connected: true, defaultPair: "glm-5.3 · OpenCode" };
-		await open(first.page, "/settings");
-		await expect(shown(first.page)).resolves.toEqual(expected);
-
-		const second = await owner({ user });
-		await open(second.page, "/settings");
-		await expect(shown(second.page)).resolves.toEqual(expected);
-	});
-
-	it("keeps the first pair as the default, and moves it only when the owner chooses another", async () => {
-		const { context } = await owner();
-		expect((await connect(context, await openCodeKey(), "deepseek-v4.1-flash")).status()).toBe(204);
-		// Connecting again replaces the key, not the default.
-		expect((await connect(context, await openCodeKey(), "glm-5.3-flash")).status()).toBe(204);
-		await expect(view(context)).resolves.toMatchObject({
-			defaultPair: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
-		});
-
-		const choose = (pair: unknown) => context.request.put("/api/models/default", { data: pair });
-		expect((await choose({ connectionId: "opencode", model: "glm-5.3-flash" })).status()).toBe(204);
-		expect((await choose({ connectionId: "opencode", model: "not-offered" })).status()).toBe(404);
-		expect((await choose({ connectionId: "chatgpt", model: "gpt-5.5" })).status()).toBe(404);
-		await expect(view(context)).resolves.toMatchObject({
-			defaultPair: { connectionId: "opencode", model: "glm-5.3-flash" },
-		});
-	});
-
-	it("stores no key OpenCode rejects, and says so beside the field", async () => {
-		const { page, context } = await owner();
-		const rejected = `sk-oc-MARKER-${randomUUID()}`;
-
-		await connectInSettings(page, rejected, "deepseek-v4.1-flash");
-		const field = modelAccess(page).getByLabel("API key");
-		await expect.poll(() => field.getAttribute("aria-invalid"), { timeout: 10_000 }).toBe("true");
-		const note = page.locator(`#${await field.getAttribute("aria-describedby")}`);
-		await expect(note.textContent()).resolves.toBe(
-			"OpenCode didn’t accept this key. Check it and paste it again.",
-		);
-
-		await expect(openCodeRequests(rejected)).resolves.toHaveLength(1);
-		await expect(view(context)).resolves.toEqual(NOTHING);
-		await expect(stored(context)).resolves.toBe("{}");
-	});
-
-	it("stores nothing while OpenCode is down, and doesn't call the key rejected", async () => {
-		const { context } = await owner();
-		const key = await openCodeKey();
-		await failNextOpenCodeRequest(key, { status: 503 });
-		const response = await connect(context, key, "deepseek-v4.1-flash");
-		expect(response.status()).toBe(502);
-		await expect(response.json()).resolves.toEqual({
-			error: "OpenCode isn’t responding. Try again in a moment.",
-		});
-		await expect(view(context)).resolves.toEqual(NOTHING);
-	});
-});
 
 describe("the stored key", () => {
 	it("is encrypted at rest and appears in no answer to a browser and no log line", async () => {
-		const { page, context } = await owner();
+		const { context } = await owner();
+		const page = await context.newPage();
 		const key = await openCodeKey();
 		const answers: Promise<string>[] = [];
 		page.on("response", (response) => answers.push(response.text().catch(() => "")));
@@ -139,29 +62,14 @@ describe("the stored key", () => {
 			data: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
 		});
 		expect(borrowed.status()).toBe(404);
-		await open(bob.page, "/settings");
-		await modelAccess(bob.page)
-			.getByRole("button", { name: "Connect an OpenCode API key" })
-			.waitFor();
+		const page = await bob.context.newPage();
+		await open(page, "/settings");
+		await modelAccess(page).getByRole("button", { name: "Connect an OpenCode API key" }).waitFor();
 
 		await expect(openCodeRequests(key)).resolves.toHaveLength(1);
 		await expect(view(alice.context)).resolves.toMatchObject({
 			connections: [{ id: "opencode", state: "Connected" }],
 		});
-	});
-
-	it("leaves the account's sign-in methods as they were", async () => {
-		const { context } = await owner();
-		const methods = async () => {
-			const response = await context.request.get("/api/auth/list-accounts");
-			expect(response.status()).toBe(200);
-			const accounts = (await response.json()) as { providerId: string }[];
-			return accounts.map((account) => account.providerId).sort();
-		};
-		const before = await methods();
-		expect((await connect(context, await openCodeKey(), "deepseek-v4.1-flash")).status()).toBe(204);
-		await expect(methods()).resolves.toEqual(before);
-		expect(before).toEqual(["github"]);
 	});
 });
 

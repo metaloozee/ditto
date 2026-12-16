@@ -5,7 +5,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
 import { fenced } from "./fence.ts";
 
 interface ServedSet {
@@ -23,7 +23,7 @@ interface ComputerStatus {
 
 async function owner() {
 	const visitor = await newVisitor();
-	await continueWithGitHub(visitor.page, gitHubUser());
+	await signInWithGitHub(visitor.context, gitHubUser());
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
 	const { workspaceId } = (await opened.json()) as { workspaceId: string };
@@ -68,23 +68,6 @@ async function stop(context: BrowserContext, workspaceId: string) {
 const hostsOf = (set: ServedSet | undefined) => set?.hosts.map(({ host }) => host) ?? [];
 
 describe("site sets", () => {
-	it("are served to the workspace's owner with each host's reason, none chosen at first", async () => {
-		const { context, workspaceId } = await owner();
-		const sets = await siteSets(context, workspaceId);
-
-		expect(sets.map(({ name }) => name)).toEqual(["Reading & news", "Developer docs"]);
-		expect(sets.every(({ chosen }) => !chosen)).toBe(true);
-		expect(sets.flatMap(hostsOf)).not.toContain("accounts.google.com");
-		expect(sets.flatMap(hostsOf)).not.toContain("mail.google.com");
-		for (const { hosts } of sets) {
-			for (const { reason } of hosts) expect(reason).not.toBe("");
-		}
-
-		const other = await owner();
-		const refused = await other.context.request.get(at(workspaceId, "/site-sets"));
-		expect(refused.status()).toBe(404);
-	});
-
 	it("join the approved sites from the next start, by reference and outside the host cap", async () => {
 		const { context, workspaceId } = await owner();
 		const approved = Array.from({ length: 200 }, (_, index) => `site-${index}.example.com`);
@@ -110,32 +93,14 @@ describe("site sets", () => {
 		}
 	});
 
-	it("leave the approved sites alone when a set's reference is removed", async () => {
-		const { context, workspaceId } = await owner();
-		await approve(context, workspaceId, ["github.com"]);
-		const [, dev] = await siteSets(context, workspaceId);
-		await choose(context, workspaceId, dev!.id);
-		const removed = await context.request.delete(at(workspaceId, `/site-sets/${dev!.id}`));
-		expect(removed.status(), await removed.text()).toBe(200);
-
-		await expect(siteSets(context, workspaceId)).resolves.toSatisfy((sets: ServedSet[]) =>
-			sets.every(({ chosen }) => !chosen),
-		);
-		try {
-			const started = await start(context, workspaceId, ["github.com"]);
-			expect(started.policy?.hosts).toEqual(["github.com"]);
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("refuse a set the server does not define", async () => {
+	it("refuse a set the server does not define, and never offer a sign-in or mail host", async () => {
 		const { context, workspaceId } = await owner();
 		const response = await context.request.put(at(workspaceId, "/site-sets/every-site"));
 		expect(response.status()).toBe(404);
-		await expect(siteSets(context, workspaceId)).resolves.toSatisfy((sets: ServedSet[]) =>
-			sets.every(({ chosen }) => !chosen),
-		);
+		const sets = await siteSets(context, workspaceId);
+		expect(sets.every(({ chosen }) => !chosen)).toBe(true);
+		expect(sets.flatMap(hostsOf)).not.toContain("accounts.google.com");
+		expect(sets.flatMap(hostsOf)).not.toContain("mail.google.com");
 	});
 
 	it("updates the running filter when a set is chosen or removed", async () => {

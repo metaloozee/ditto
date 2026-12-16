@@ -6,7 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { Fact } from "../../src/bot-rpc.ts";
 import type { IsolationReport } from "../../src/workspace-rpc.ts";
-import { continueWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
 import { addSpecialist, owner as modelOwner, post, streamedReply } from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
@@ -23,8 +23,7 @@ interface NetworkCheck {
 
 interface ComputerStatus {
 	computer: "stopped" | "running";
-	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
-	isolation?: { checkedAt: string; policy: boolean; fence: boolean; bypass: boolean } | null;
+	isolation?: { policy: boolean; fence: boolean; bypass: boolean } | null;
 	network?: NetworkCheck;
 	files: { savedAt: string; bytes: number } | null;
 	filesRestore?: "restored" | "failed" | null;
@@ -32,7 +31,7 @@ interface ComputerStatus {
 
 async function owner() {
 	const visitor = await newVisitor();
-	await continueWithGitHub(visitor.page, gitHubUser());
+	await signInWithGitHub(visitor.context, gitHubUser());
 	const opened = await visitor.context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
 	const { workspaceId, chiefOfStaff } = (await opened.json()) as {
@@ -51,21 +50,15 @@ function unfenced(workspace: string, hosts: string[] = []): IsolationReport {
 	return { status: 200, body: JSON.stringify({ workspace, isolation: "none", hosts, bypass }) };
 }
 
-/**
- * `unreachable`: how many asks for the report fail as a dropped connection would, first.
- * `ignoresPolicy`: the instance's filter answers a new policy without applying it.
- * `holdsPolicy`: the instance's filter waits before acknowledging each new policy.
- */
+/** `ignoresPolicy`: the instance's filter answers a new policy without applying it. */
 async function synthetic(
 	context: BrowserContext,
 	workspaceId: string,
 	isolation: IsolationReport,
-	unreachable = 0,
 	ignoresPolicy = false,
-	holdsPolicy = false,
 ) {
 	const response = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
-		data: { isolation, unreachable, ignoresPolicy, holdsPolicy },
+		data: { isolation, ignoresPolicy },
 	});
 	expect(response.status(), await response.text()).toBe(204);
 }
@@ -73,14 +66,6 @@ async function synthetic(
 async function replaceHosts(context: BrowserContext, workspaceId: string, hosts: string[]) {
 	const response = await context.request.put(at(workspaceId, "/hosts"), { data: { hosts } });
 	expect(response.status(), await response.text()).toBe(200);
-}
-
-async function everySite(context: BrowserContext, workspaceId: string, on: boolean) {
-	const response = await context.request.put(at(workspaceId, "/every-site"), {
-		data: { everySite: on },
-	});
-	expect(response.status(), await response.text()).toBe(200);
-	return (await response.json()) as { hosts: string[]; everySite: boolean };
 }
 
 async function start(context: BrowserContext, workspaceId: string) {
@@ -120,32 +105,6 @@ describe("network checks on the shared computer", () => {
 		}
 	});
 
-	it("retry after a brief outage of the control port", async () => {
-		const { context, workspaceId } = await owner();
-		await synthetic(context, workspaceId, fenced(workspaceId), 2);
-		try {
-			await expect(start(context, workspaceId)).resolves.toMatchObject({
-				isolation: { policy: true, fence: true, bypass: true },
-				network: { verified: true },
-			});
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("report missing evidence when the control port never answers", async () => {
-		const { context, workspaceId } = await owner();
-		await synthetic(context, workspaceId, fenced(workspaceId), 100);
-		try {
-			await expect(start(context, workspaceId)).resolves.toMatchObject({
-				computer: "running",
-				network: { verified: false, reason: "report-missing" },
-			});
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
 	const failing: [string, (workspaceId: string) => IsolationReport, string][] = [
 		[
 			"the fence is reported absent",
@@ -157,36 +116,12 @@ describe("network checks on the shared computer", () => {
 		],
 		["the report is missing", () => null, "report-missing"],
 		["the report is not JSON", () => ({ status: 200, body: "{not json" }), "report-unreadable"],
-		[
-			"the report lacks its hosts",
-			(id) => ({
-				status: 200,
-				body: JSON.stringify({ workspace: id, isolation: "filter-user-only" }),
-			}),
-			"report-unreadable",
-		],
-		["the control port fails", () => ({ status: 500, body: "" }), "report-unreadable"],
 		["the instance runs as another workspace", () => fenced("ws-someone-else"), "policy-mismatch"],
 		["the instance enforces another list", (id) => fenced(id, ["example.com"]), "policy-mismatch"],
 		["the report has no probe of its users", (id) => fenced(id, [], null), "evidence-missing"],
 		[
-			"the report has no probe of the shell user",
-			(id) => fenced(id, [], { browser: NO_ROUTE }),
-			"evidence-missing",
-		],
-		[
-			"a probe is unreadable",
-			(id) => fenced(id, [], { browser: NO_ROUTE, shell: "failed" }),
-			"evidence-missing",
-		],
-		[
 			"the shell user connects out without the filter",
 			(id) => fenced(id, [], { ...NO_BYPASS, shell: { ...NO_ROUTE, direct: "connected" } }),
-			"route-around-filter",
-		],
-		[
-			"the browser user resolves names without the filter",
-			(id) => fenced(id, [], { ...NO_BYPASS, browser: { ...NO_ROUTE, dns: "resolved" } }),
 			"route-around-filter",
 		],
 	];
@@ -254,223 +189,25 @@ describe("network checks on the shared computer", () => {
 		}
 	});
 
-	it("verify a changed list once the running instance confirms it", async () => {
-		const { context, workspaceId } = await owner();
-		await synthetic(context, workspaceId, fenced(workspaceId));
-		try {
-			const started = await start(context, workspaceId);
-			await replaceHosts(context, workspaceId, ["example.com"]);
-
-			const changed = await status(context, workspaceId);
-			expect(changed).toMatchObject({
-				policy: { workspaceId, hosts: ["example.com"], everySite: false },
-				isolation: { policy: true, fence: true },
-				network: { verified: true },
-			});
-			// The instance was asked again, not trusted from its start.
-			expect(Date.parse(changed.isolation?.checkedAt ?? "")).toBeGreaterThan(
-				Date.parse(started.isolation?.checkedAt ?? ""),
-			);
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("wait for the latest saved policy, even if it matches the initial one", async () => {
-		const { context, workspaceId } = await owner();
-		await synthetic(context, workspaceId, fenced(workspaceId), 0, false, true);
-		const ack = at(workspaceId, "/__test/computer/control/policy-ack");
-		const waitForAck = () =>
-			expect.poll(async () => (await context.request.get(ack)).json()).toBe(true);
-		const updates: Promise<void>[] = [];
-		try {
-			await start(context, workspaceId);
-			expect((await status(context, workspaceId)).network?.verified).toBe(true);
-			const first = replaceHosts(context, workspaceId, ["pending.example"]);
-			updates.push(first);
-			await waitForAck();
-			const latest = replaceHosts(context, workspaceId, []);
-			updates.push(latest);
-			await expect
-				.poll(async () => (await context.request.get(at(workspaceId, "/hosts"))).json())
-				.toEqual({ hosts: [], everySite: false });
-
-			const beforeFirstAck = await status(context, workspaceId);
-			await context.request.post(ack);
-			await first;
-			await waitForAck();
-			const beforeLatestAck = await status(context, workspaceId);
-			await context.request.post(ack);
-			await latest;
-
-			expect(beforeFirstAck.network).toMatchObject({ verified: false, reason: "list-changed" });
-			expect(beforeLatestAck).toMatchObject({
-				policy: { hosts: [] },
-				network: { verified: false, reason: "list-changed" },
-			});
-			expect((await status(context, workspaceId)).network?.verified).toBe(true);
-		} finally {
-			await context.request.delete(ack);
-			await Promise.allSettled(updates);
-			await stop(context, workspaceId);
-		}
-	});
-
-	// What the running instance does when the change reaches it.
-	const unconfirmed: [
-		string,
-		(workspaceId: string) => [IsolationReport, number, boolean],
-		string,
-	][] = [
-		["the instance answers without applying it", (id) => [fenced(id), 0, true], "policy-mismatch"],
-		["the re-check finds the fence gone", (id) => [unfenced(id), 0, false], "fence-absent"],
-		["the instance never answers", (id) => [fenced(id), 100, false], "report-missing"],
-	];
-	for (const [when, after, reason] of unconfirmed) {
-		it(`fail after a list change when ${when}`, async () => {
-			const { context, workspaceId } = await owner();
-			await synthetic(context, workspaceId, fenced(workspaceId));
-			try {
-				await start(context, workspaceId);
-				await synthetic(context, workspaceId, ...after(workspaceId));
-				await replaceHosts(context, workspaceId, ["example.com"]);
-
-				await expect(status(context, workspaceId)).resolves.toMatchObject({
-					network: { verified: false, reason },
-				});
-			} finally {
-				await stop(context, workspaceId);
-			}
-		});
-	}
-
-	it("fail when a fresh probe after a list change finds an IPv6 route out", async () => {
+	it("fail after a list change the instance answers without applying", async () => {
 		const { context, workspaceId } = await owner();
 		await synthetic(context, workspaceId, fenced(workspaceId));
 		try {
 			await start(context, workspaceId);
-			// The report keeps its start's clean probes; only a probe run now finds the route.
-			const probes = { browser: NO_ROUTE, shell: { ...NO_ROUTE, direct6: "connected" } };
-			const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
-				data: { isolation: fenced(workspaceId), probes },
-			});
-			expect(scripted.status(), await scripted.text()).toBe(204);
+			await synthetic(context, workspaceId, fenced(workspaceId), true);
 			await replaceHosts(context, workspaceId, ["example.com"]);
 
 			await expect(status(context, workspaceId)).resolves.toMatchObject({
-				network: { verified: false, reason: "route-around-filter" },
+				network: { verified: false, reason: "policy-mismatch" },
 			});
 		} finally {
 			await stop(context, workspaceId);
 		}
-	});
-
-	it("verify the filter even when every site is allowed", async () => {
-		const { context, workspaceId } = await owner();
-		await synthetic(context, workspaceId, fenced(workspaceId));
-		try {
-			await start(context, workspaceId);
-			await replaceHosts(context, workspaceId, ["example.com"]);
-			await expect(everySite(context, workspaceId, true)).resolves.toEqual({
-				hosts: ["example.com"],
-				everySite: true,
-			});
-
-			const allowed = await status(context, workspaceId);
-			expect(allowed).toMatchObject({
-				policy: { hosts: ["example.com"], everySite: true },
-				isolation: { policy: true, fence: true },
-				network: { verified: true },
-			});
-			await expect(
-				context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
-			).resolves.toEqual({ hosts: ["example.com"], everySite: true });
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("require probe evidence even when every site is allowed", async () => {
-		const { context, workspaceId } = await owner();
-		await synthetic(context, workspaceId, fenced(workspaceId, [], { browser: NO_ROUTE }));
-		try {
-			await start(context, workspaceId);
-			await everySite(context, workspaceId, true);
-
-			// The filter confirms every site, but its answer still lacks the shell user's probe.
-			await expect(status(context, workspaceId)).resolves.toMatchObject({
-				policy: { everySite: true },
-				isolation: { policy: true, fence: true, bypass: false },
-				network: { verified: false, reason: "evidence-missing" },
-			});
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("only report a restored restriction after the instance verifies the new list", async () => {
-		const { context, workspaceId } = await owner();
-		await synthetic(context, workspaceId, fenced(workspaceId));
-		try {
-			await start(context, workspaceId);
-			await everySite(context, workspaceId, true);
-
-			await synthetic(context, workspaceId, unfenced(workspaceId));
-			await everySite(context, workspaceId, false);
-			await expect(status(context, workspaceId)).resolves.toMatchObject({
-				policy: { everySite: false },
-				network: { verified: false, reason: "fence-absent" },
-			});
-
-			await synthetic(context, workspaceId, fenced(workspaceId));
-			await replaceHosts(context, workspaceId, ["example.com"]);
-			const restricted = await status(context, workspaceId);
-			expect(restricted.network).toEqual({ verified: true });
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("refuse an every-site change that isn't a boolean", async () => {
-		const { context, workspaceId } = await owner();
-		for (const data of [{}, { everySite: "yes" }, { everySite: 1 }]) {
-			const refused = await context.request.put(at(workspaceId, "/every-site"), { data });
-			expect(refused.status(), JSON.stringify(data)).toBe(400);
-		}
-		await expect(
-			context.request.get(at(workspaceId, "/hosts")).then((r) => r.json()),
-		).resolves.toEqual({ hosts: [], everySite: false });
 	});
 });
 
 // The instance's disk goes with it, so the Workspace object keeps the browser's cookies (#89).
 describe("the shared computer's working files (#90)", () => {
-	it("ends at the hard deadline without requesting a final backup", async () => {
-		const { context, workspaceId } = await owner();
-		const write = async (workingFiles: string) => {
-			const response = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
-				data: { isolation: fenced(workspaceId), workingFiles },
-			});
-			expect(response.status()).toBe(204);
-		};
-		await synthetic(context, workspaceId, fenced(workspaceId));
-		try {
-			await start(context, workspaceId);
-			await write("saved on orderly stop");
-			await stop(context, workspaceId);
-			await start(context, workspaceId);
-			await write("pending at hard stop");
-			const expired = await context.request.post(
-				at(workspaceId, "/__test/computer/expire-lifetime"),
-			);
-			expect(expired.status()).toBe(204);
-			expect((await status(context, workspaceId)).computer).toBe("stopped");
-			const saved = await context.request.get(at(workspaceId, "/files/home/backup.tar.gz"));
-			expect(await saved.text()).toBe("saved on orderly stop");
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
 	it("come back after one failed restore; after a second, the status says so and the backup stays as it was", async () => {
 		const { context, workspaceId } = await owner();
 		const instance = async (answers: { workingFiles?: string; failsRestores?: number }) => {

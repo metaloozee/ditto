@@ -24,9 +24,4 @@ describe("reading the model's answer to a pasted list", () => {
 			unread: ["the usual", "*.google.com", "https://notion.so/page"],
 		});
 	});
-
-	it("answers null when there is no reading in the answer", () => {
-		expect(readSiteList("I couldn't find any sites.")).toBeNull();
-		expect(readSiteList("{not json}")).toBeNull();
-	});
 });

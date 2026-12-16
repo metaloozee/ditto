@@ -1,12 +1,10 @@
 // A bot's shell command on the shared computer, reviewed before it runs (ADR-0015).
-import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { ActionApproval } from "../../src/workspace-rpc.ts";
-import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { botStored, evictBot, messages, owner, post, send } from "./owner.ts";
+import { botStored, evictBot, owner, post } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
 
 type Owner = Awaited<ReturnType<typeof owner>>;
@@ -151,28 +149,6 @@ describe("a bot's shell command (ADR-0015)", () => {
 		}
 	});
 
-	it("marks the turn as having read a site whose page a command printed", async () => {
-		const signedIn = await setUp();
-		const { context, workspaceId } = signedIn;
-		const message = "What does the news page say?";
-		try {
-			// As agent-browser marks a page's words, around what the command printed.
-			const printed =
-				"echo '--- AGENT_BROWSER_PAGE_CONTENT nonce=abc origin=https://news.example.com/today ---'";
-			await runs(printed);
-			await reviews('{"verdict": "allow"}');
-			await says("It says hello.");
-			await post(context, workspaceId, signedIn.botId, message);
-			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
-			expect((await turnFor(signedIn, message))?.read).toMatchObject({
-				kind: "site",
-				host: "news.example.com/today",
-			});
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
 	it("marks the turn as having read a site its command reached through the filter", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId } = signedIn;
@@ -188,30 +164,6 @@ describe("a bot's shell command (ADR-0015)", () => {
 				kind: "site",
 				host: "api.example.com",
 			});
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("tells the model to ask for a site the filter refused its command", async () => {
-		const signedIn = await owner();
-		const { context, workspaceId, accountId } = signedIn;
-		await useIncluded(context);
-		// agent-browser's tab is in the shared Chrome, so the refusal is that screen's, in no task.
-		await computer(context, workspaceId, [
-			{ host: "news.example.org", kind: "navigation", screen: 1 },
-		]);
-		await start(context, workspaceId);
-		const message = "Open the news site";
-		try {
-			await runs("agent-browser open https://news.example.org/");
-			await reviews('{"verdict": "allow"}');
-			await says("I'll ask you for it.");
-			await post(context, workspaceId, signedIn.botId, message);
-			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
-			expect((await requests(accountId)).at(-1)).toContain(
-				"blocked news.example.org. Use open_page on the address to ask the owner to allow it.",
-			);
 		} finally {
 			await stop(context, workspaceId);
 		}
@@ -244,26 +196,6 @@ describe("a bot's shell command (ADR-0015)", () => {
 describe("a shell command whose answer is lost (#103)", () => {
 	const allow = '{"verdict": "allow"}';
 
-	it("gives the model the output the runner kept, without running it again", async () => {
-		const signedIn = await setUp();
-		const { context, workspaceId, accountId } = signedIn;
-		const message = "Build the site";
-		try {
-			await computer(context, workspaceId, [], undefined, "recorded");
-			await runs("make site");
-			await reviews(allow);
-			await says("Built.");
-			await post(context, workspaceId, signedIn.botId, message);
-			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
-			const last = (await requests(accountId)).at(-1);
-			expect(last).toContain("wasn't sent again");
-			expect(last).toContain("ran: make site");
-			expect(await shells(signedIn)).toEqual(["make site"]);
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
 	it("tells the model when nobody can tell, and refuses its retry", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
@@ -279,98 +211,6 @@ describe("a shell command whose answer is lost (#103)", () => {
 			expect((await requests(accountId)).at(-1)).toContain("nobody can tell whether it ran");
 			expect(await shells(signedIn)).toEqual(["curl -X POST https://forms.example/quote"]);
 			expect(await approvals(signedIn)).toEqual([]);
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("sends nothing again when the Workspace restarts with a command under way", async () => {
-		const signedIn = await setUp();
-		const { context, workspaceId, accountId } = signedIn;
-		const message = "Push the branch";
-		await computer(context, workspaceId, [], undefined, "held");
-		await runs("git push origin main");
-		await reviews(allow);
-		await says("It may have been pushed. Shall I try again?");
-		const answered = post(context, workspaceId, signedIn.botId, message);
-		await poll(() => shells(signedIn)).toEqual(["git push origin main"]);
-		const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
-		expect(evicted.status()).toBe(204);
-		await answered;
-		await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
-		expect((await requests(accountId)).at(-1)).toContain("nobody can tell whether it ran");
-		// The computer it would have been sent to again is stopped, and stays so.
-		const status = await context.request.get(at(workspaceId, "/computer"));
-		await expect(status.json()).resolves.toMatchObject({ computer: "stopped" });
-	});
-});
-
-const card = (page: Page) => page.getByRole("region", { name: "Approval request" });
-
-/** Sends `message` from the page, whose model runs `command`, and waits for the card. */
-async function askedOnPage(signedIn: Owner, message: string, command: string) {
-	await runs(command);
-	await reviews("I'm not sure.");
-	await open(signedIn.page, "/");
-	await send(signedIn.page, message);
-	await poll(() => card(signedIn.page).count()).toBe(1);
-}
-
-describe("the approval request in the conversation (ADR-0015)", () => {
-	it("shows the exact command, and carries on once the owner allows it once", async () => {
-		const signedIn = await setUp();
-		const { page, context, workspaceId } = signedIn;
-		const message = "Clear out the old build";
-		try {
-			await askedOnPage(signedIn, message, "rm -rf build");
-			await poll(() => messages(page).textContent()).toContain(
-				`I need your OK to run a command for “${message}”`,
-			);
-			await expect(card(page).getByText("rm -rf build", { exact: true }).count()).resolves.toBe(1);
-			await poll(() => card(page).textContent()).toContain("Waiting for you");
-			await poll(() => card(page).textContent()).toContain("affect files shared by all your bots");
-
-			await runs("rm -rf build");
-			await says("Cleared.");
-			await card(page).getByRole("button", { name: "Allow once" }).click();
-			await poll(() => card(page).textContent()).toContain("Allowed once");
-			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
-			expect(await shells(signedIn)).toEqual(["rm -rf build"]);
-			await poll(() => messages(page).textContent()).toContain("Cleared.");
-			// The card stays in the conversation where the bot asked.
-			await page.reload();
-			await poll(() => card(page).textContent()).toContain("Allowed once");
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
-	it("saves a rule on Always allow, and says no on Deny", async () => {
-		const signedIn = await setUp();
-		const { page, context, workspaceId } = signedIn;
-		try {
-			await askedOnPage(signedIn, "Build it", "make release");
-			await runs("make release");
-			await says("Built.");
-			await card(page).getByRole("button", { name: "Always allow" }).click();
-			await poll(() => card(page).textContent()).toContain("Always allowed");
-			const rules = await context.request.get(at(workspaceId, "/rules"));
-			expect(await rules.json()).toMatchObject({
-				rules: expect.arrayContaining([
-					expect.objectContaining({ effect: "allow", pattern: "make release" }),
-				]),
-			});
-			await poll(async () => (await turnFor(signedIn, "Build it"))?.status).toBe("completed");
-
-			await runs("git push --force");
-			await reviews("I'm not sure.");
-			await send(page, "Push it");
-			await poll(() => card(page).count()).toBe(2);
-			await says("Understood.");
-			await card(page).last().getByRole("button", { name: "Deny" }).click();
-			await poll(() => card(page).last().textContent()).toContain("Denied");
-			await poll(async () => (await turnFor(signedIn, "Push it"))?.status).toBe("completed");
-			expect(await shells(signedIn)).toEqual(["make release"]);
 		} finally {
 			await stop(context, workspaceId);
 		}

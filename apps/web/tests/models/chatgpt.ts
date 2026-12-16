@@ -2,13 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import { inject } from "vite-plus/test";
 
-import type { ModelReply, Said } from "../auth/fake-model.ts";
-import type {
-	ChatGPTRefresh,
-	ChatGPTRefreshPlan,
-	ChatGPTRefreshFault,
-	ChatGPTRequest,
-} from "../auth/fake-upstream.ts";
+import type { ModelReply } from "../auth/fake-model.ts";
+import type { ChatGPTRefresh, ChatGPTRefreshPlan, ChatGPTRequest } from "../auth/fake-upstream.ts";
 
 const control = (path: string, init?: RequestInit) =>
 	fetch(`${inject("upstreamUrl")}/__chatgpt/${path}`, init);
@@ -74,34 +69,10 @@ export async function releaseRefresh(): Promise<void> {
 	if (!response.ok) throw new Error(`Nothing held to release: ${response.status}`);
 }
 
-/** Makes every refresh answer `fault.status` until `endRefreshFault`. */
-export async function startRefreshFault(fault: ChatGPTRefreshFault): Promise<void> {
-	await control("refresh-fault", { method: "POST", body: JSON.stringify(fault) });
-}
-
-export async function endRefreshFault(): Promise<void> {
-	await control("refresh-fault", { method: "DELETE" });
-}
-
-/** Makes simulated OpenAI refuse `refresh` from now on, as a revoked sign-in. */
-export async function revokeRefreshToken(refresh: string): Promise<void> {
-	await control("revoke", { method: "POST", body: JSON.stringify({ refresh }) });
-}
-
-/** Makes simulated OpenAI refuse `access` before it expires, while its refresh token works. */
-export async function rejectAccessToken(access: string): Promise<void> {
-	await control("reject-access", { method: "POST", body: JSON.stringify({ access }) });
-}
-
 /** Every request simulated api.openai.com received that carried `token`, or every one at all. */
 export async function chatgptRequests(token?: string): Promise<ChatGPTRequest[]> {
 	const all = (await (await control("requests")).json()) as ChatGPTRequest[];
 	return token === undefined ? all : all.filter((request) => request.token === token);
-}
-
-/** The conversation each request carrying `token` sent, in order, as who said what. */
-export async function chatgptConversations(token: string): Promise<Said[][]> {
-	return (await chatgptRequests(token)).map(({ said }) => said);
 }
 
 /** Makes simulated OpenAI stream `reply` to its next plan-usage request, instead of "pong". */

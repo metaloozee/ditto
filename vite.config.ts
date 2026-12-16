@@ -25,20 +25,7 @@ const stageTests = (name: string, groupOrder: number) => ({
 	},
 });
 
-const feasibilityTests = {
-	// The Containers trial's Durable Object extends @cloudflare/containers, which imports
-	// workerd's built-ins and ships extensionless ESM imports, so Vite transforms it.
-	resolve: {
-		alias: {
-			"cloudflare:workers": `${import.meta.dirname}/feasibility/cloudflare-workers.fake.ts`,
-		},
-	},
-	test: {
-		name: "feasibility",
-		include: ["feasibility/*.test.ts"],
-		server: { deps: { inline: ["@cloudflare/containers"] } },
-	},
-};
+const feasibilityTests = { test: { name: "feasibility", include: ["feasibility/*.test.ts"] } };
 
 export default defineConfig({
 	fmt: {
@@ -84,8 +71,7 @@ export default defineConfig({
 	test: {
 		projects: [
 			{ test: { name: "web", include: ["apps/web/tests/*.test.ts"] } },
-			// Each fixture runs the whole check, so these wait for the timed browser tests to end.
-			{ test: { name: "checks", include: ["scripts/*.test.ts"], sequence: { groupOrder: 3 } } },
+			{ test: { name: "checks", include: ["scripts/*.test.ts"] } },
 			// Browser tests stay local: CI minutes are scarce.
 			...(process.env.CI
 				? []

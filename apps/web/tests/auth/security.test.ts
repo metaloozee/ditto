@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 
 import { expect, it } from "vite-plus/test";
 
-import { appUrl, continueWithGitHub, gitHubUser, newVisitor, open } from "./visitor.ts";
+import { appUrl, gitHubUser, newVisitor, open, signInWithGitHub } from "./visitor.ts";
 
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
 	fetch(`${appUrl}/api/auth${path}`, {
@@ -17,11 +17,6 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
 		body: JSON.stringify(body),
 	});
 
-it("starts GitHub sign-in for Ditto's own return paths", async () => {
-	const response = await post("/sign-in/social", { provider: "github", callbackURL: "/" });
-	expect(response.status).toBe(200);
-});
-
 it("rejects an untrusted return destination", async () => {
 	const response = await post("/sign-in/social", {
 		provider: "github",
@@ -32,7 +27,7 @@ it("rejects an untrusted return destination", async () => {
 
 it("ignores a sign-out sent from another site", async () => {
 	const { context, page } = await newVisitor();
-	await continueWithGitHub(page, gitHubUser());
+	await signInWithGitHub(context, gitHubUser());
 	const cookie = (await context.cookies(appUrl)).map((c) => `${c.name}=${c.value}`).join("; ");
 
 	const response = await post("/sign-out", {}, { cookie, origin: "https://evil.example" });

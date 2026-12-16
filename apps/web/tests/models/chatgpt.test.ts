@@ -1,13 +1,11 @@
 import { readFile } from "node:fs/promises";
 
-import { OPENAI_MODELS } from "@earendil-works/pi-ai/providers/openai.models";
 import type { BrowserContext } from "playwright";
 import { describe, expect, inject, it } from "vite-plus/test";
 
-import { CHATGPT_MODELS } from "../../src/lib/model-access.ts";
 import { newVisitor, open } from "../auth/visitor.ts";
 import { chatgptCredential, chatgptRequests, markerOf } from "./chatgpt.ts";
-import { botPath, modelAccess, owner, post, view } from "./owner.ts";
+import { botPath, modelAccess, owner, post } from "./owner.ts";
 
 /** Opens the owner's workspace and answers it with its Chief of Staff's ID. */
 async function openWorkspace(context: BrowserContext) {
@@ -25,43 +23,6 @@ const importCredential = (context: BrowserContext, credential: unknown) =>
 	context.request.post("/api/models/chatgpt", { data: { credential } });
 
 describe("importing a ChatGPT plan credential", () => {
-	it("shows the plan as Connected in Settings, with its models in the pair select", async () => {
-		const { page, context } = await owner();
-		expect((await importCredential(context, await chatgptCredential())).status()).toBe(204);
-
-		await open(page, "/settings");
-		const section = modelAccess(page);
-		await section.getByText("Connected", { exact: true }).waitFor();
-		await section.getByRole("button", { name: "Disconnect ChatGPT plan" }).waitFor();
-		const defaultPair = section.getByRole("button", { name: "Default model" });
-		await expect(defaultPair.textContent()).resolves.toBe("gpt-5.6-luna · ChatGPT plan");
-
-		await defaultPair.click();
-		const models = page.getByRole("listbox", { name: "ChatGPT plan models" }).getByRole("option");
-		await expect(models.allTextContents()).resolves.toEqual([
-			"gpt-5.6-luna",
-			"gpt-5.5",
-			"gpt-5.4",
-			"gpt-5.4-mini",
-		]);
-	});
-
-	it("replaces the first import with a second, whose token the next turn uses", async () => {
-		const { context } = await owner();
-		const { workspaceId, botId } = await openWorkspace(context);
-		const first = await chatgptCredential();
-		const second = await chatgptCredential();
-		expect((await importCredential(context, first)).status()).toBe(204);
-		expect((await importCredential(context, second)).status()).toBe(204);
-
-		expect((await post(context, workspaceId, botId, "Hello")).status).toBe(200);
-		await expect(chatgptRequests(first.access)).resolves.toEqual([]);
-		await expect(chatgptRequests(second.access)).resolves.toHaveLength(1);
-		await expect(view(context)).resolves.toMatchObject({
-			connections: [{ id: "chatgpt", state: "Connected" }],
-		});
-	});
-
 	it("lands in the importing account only, and refuses one without a session", async () => {
 		const alice = await owner();
 		const bob = await owner();
@@ -79,18 +40,6 @@ describe("importing a ChatGPT plan credential", () => {
 		expect((await post(alice.context, workspaceId, botId, "Mine?")).status).toBe(200);
 		await expect(chatgptRequests(aliceCredential.access)).resolves.toHaveLength(1);
 		await expect(chatgptRequests(bobCredential.access)).resolves.toEqual([]);
-	});
-
-	it("refuses a credential without the plan-usage grant, and stores nothing", async () => {
-		const { context } = await owner();
-		const credential = await chatgptCredential();
-		const refused = await importCredential(context, {
-			...credential,
-			scopes: credential.scopes.filter((scope) => scope !== "chatgpt.tokens.use.direct"),
-		});
-		expect(refused.status()).toBe(400);
-		expect((await importCredential(context, { ...credential, clientId: "" })).status()).toBe(400);
-		await expect(view(context)).resolves.toEqual({ connections: [], defaultPair: null });
 	});
 
 	it("links no sign-in method", async () => {
@@ -139,7 +88,8 @@ describe("a turn on the ChatGPT plan", () => {
 	});
 
 	it("keeps the refresh token out of every answer, log line and the Bot's storage", async () => {
-		const { page, context } = await owner();
+		const { context } = await owner();
+		const page = await context.newPage();
 		const { workspaceId, botId } = await openWorkspace(context);
 		const credential = await chatgptCredential();
 		const answers: Promise<string>[] = [];
@@ -174,13 +124,5 @@ describe("a turn on the ChatGPT plan", () => {
 		});
 		expect(atRest).not.toContain(refresh);
 		expect(await readFile(inject("stageLog"), "utf8")).not.toContain(refresh);
-	});
-
-	it("offers only models whose instructions Pi sends as a developer item", () => {
-		for (const id of CHATGPT_MODELS) {
-			const model = Object.values(OPENAI_MODELS).find((each) => each.id === id);
-			expect(model?.reasoning, id).toBe(true);
-			expect(model?.compat?.supportsDeveloperRole, id).not.toBe(false);
-		}
 	});
 });

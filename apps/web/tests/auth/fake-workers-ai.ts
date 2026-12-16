@@ -58,10 +58,11 @@ function unscripted(messages: ChatMessage[], tools: string[]): ModelReply {
  */
 export function fakeWorkersAi() {
 	const requests: WorkersAiRequest[] = [];
-	const faults: WorkersAiFault[] = [];
-	const replies: ModelReply[] = [];
+	let faults: WorkersAiFault[] = [];
+	let replies: ModelReply[] = [];
 	// Held replies by the account they are billed to, each finishing when released.
 	const held = new Held();
+	const accounts = new Map<string, "scoped" | "retired">();
 
 	/** Answers the request if it is one of Workers AI's; false otherwise. */
 	return async function serve(
@@ -75,17 +76,27 @@ export function fakeWorkersAi() {
 			return true;
 		};
 		if (req.method === "POST" && url.pathname === "/__workers-ai/fail-next") {
-			faults.push(JSON.parse(await text(req)) as WorkersAiFault);
+			const fault = JSON.parse(await text(req)) as WorkersAiFault;
+			faults.push(fault);
 			return json(204, null);
 		}
 		if (req.method === "POST" && url.pathname === "/__workers-ai/reply-next") {
-			replies.push(JSON.parse(await text(req)) as ModelReply);
+			const reply = JSON.parse(await text(req)) as ModelReply;
+			replies.push(reply);
 			return json(204, null);
 		}
-		// Faults are scripted answers too: one a test never used would answer the next.
-		if (req.method === "DELETE" && url.pathname === "/__workers-ai/replies") {
-			faults.splice(0);
-			return json(200, { left: replies.splice(0).length });
+		if (req.method === "POST" && url.pathname === "/__workers-ai/scope") {
+			const { account } = JSON.parse(await text(req)) as { account: string };
+			accounts.set(account, "scoped");
+			return json(204, null);
+		}
+		if (req.method === "POST" && url.pathname === "/__workers-ai/retire") {
+			const { account } = JSON.parse(await text(req)) as { account: string };
+			accounts.set(account, "retired");
+			faults = faults.filter((fault) => fault.account !== account);
+			replies = replies.filter((reply) => reply.account !== account);
+			held.release(account);
+			return json(204, null);
 		}
 		if (req.method === "POST" && url.pathname === "/__workers-ai/release") {
 			const { account } = JSON.parse(await text(req)) as { account: string };
@@ -93,14 +104,6 @@ export function fakeWorkersAi() {
 		}
 		if (req.method === "GET" && url.pathname === "/__workers-ai/held") {
 			return json(200, { held: held.count(url.searchParams.get("account") ?? "") });
-		}
-		// How busy the model is, cheaply: a test waits for it to stop being asked.
-		if (req.method === "GET" && url.pathname === "/__workers-ai/activity") {
-			return json(200, { requests: requests.length, held: held.total() });
-		}
-		// Between tests: nothing one left held waits into the next.
-		if (req.method === "POST" && url.pathname === "/__workers-ai/release-all") {
-			return json(200, { released: held.releaseAll() });
 		}
 		if (url.pathname === "/__workers-ai/requests") return json(200, requests);
 		if (url.pathname.startsWith("/workers-binding.ai/")) {
@@ -126,10 +129,17 @@ export function fakeWorkersAi() {
 				said: saidIn(body.messages),
 			});
 			const account = (metadata as { dittoAccount?: unknown } | null)?.dittoAccount;
+			const state = typeof account === "string" ? accounts.get(account) : undefined;
+			// A turn can ask again after its test releases a held reply.
+			if (state === "retired") {
+				stream(res, chatEvents(body.model, { deltas: ["pong"] }, USAGE))();
+				return true;
+			}
+			const matchesAccount = (billed?: string) =>
+				billed === account || (billed === undefined && state !== "scoped");
 			const fault = faults.findIndex(
 				(each) =>
-					(each.model === undefined || each.model === body.model) &&
-					(each.account === undefined || each.account === account),
+					(each.model === undefined || each.model === body.model) && matchesAccount(each.account),
 			);
 			if (fault >= 0) {
 				const [{ status, body: answer }] = faults.splice(fault, 1) as [WorkersAiFault];
@@ -140,7 +150,7 @@ export function fakeWorkersAi() {
 				({ match, bot, account: billed }) =>
 					(match === undefined || said.some(({ text }) => text.includes(match))) &&
 					(bot === undefined || isBot(said, bot)) &&
-					(billed === undefined || billed === account),
+					matchesAccount(billed),
 			);
 			const reply = replies.splice(next, next < 0 ? 0 : 1)[0] ?? unscripted(body.messages, tools);
 			const finish = stream(res, chatEvents(body.model, reply, USAGE));
