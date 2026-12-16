@@ -63,6 +63,7 @@ export function SiteRequest({
 	onAnswer,
 	onUndo,
 	onReadList,
+	bare = false,
 }: {
 	request: SiteRequestState;
 	/** What the owner asked for, which the request is needed to finish. */
@@ -74,6 +75,8 @@ export function SiteRequest({
 	onUndo: () => Promise<string | undefined>;
 	/** Has the bot read the owner's pasted words: the sites it read, or why it couldn't. */
 	onReadList: (text: string) => Promise<ReadSiteList | string>;
+	/** Just the card, without the bot's line, for a page that names the request itself. */
+	bare?: boolean;
 }) {
 	const { host } = request;
 	const [choice, setChoice] = useState<Choice | null>(initialChoice ?? null);
@@ -119,6 +122,46 @@ export function SiteRequest({
 
 	// On a phone the choice opens in a sheet, so the card itself stays on the request.
 	const variant = answered ? request.status : !narrow && choice ? choice : "waiting";
+	const card = (
+		<Card className="w-full" role="region" aria-label={`Site request for ${host}`}>
+			<CardPanel className="gap-0 py-0">
+				<Morph id={variant}>
+					{answered ? (
+						<SettledStep
+							request={request}
+							sets={sets}
+							undoing={busy === "undo"}
+							onUndo={() => void change("undo", onUndo)}
+						/>
+					) : variant === "waiting" ? (
+						<WaitingStep
+							host={host}
+							narrow={narrow}
+							busy={busy}
+							onAllowSite={() => decide({ kind: "site" })}
+							onNotNow={() => decide({ kind: "not-now" })}
+							onChoose={setChoice}
+						/>
+					) : (
+						choiceStep(false)
+					)}
+				</Morph>
+			</CardPanel>
+		</Card>
+	);
+	const drawer = narrow && (
+		<Drawer open={!answered && choice !== null} onOpenChange={(open) => !open && back()}>
+			<DrawerContent>{choiceStep(true)}</DrawerContent>
+		</Drawer>
+	);
+	if (bare) {
+		return (
+			<>
+				{card}
+				{drawer}
+			</>
+		);
+	}
 
 	return (
 		<>
@@ -129,38 +172,8 @@ export function SiteRequest({
 				</ConversationContent>
 			</ConversationBubble>
 			{/* The prompt rides under the message as an attachment, so it reads as Ditto speaking. */}
-			<ConversationBubble className="w-full max-w-md">
-				<Card className="w-full" role="region" aria-label={`Site request for ${host}`}>
-					<CardPanel className="gap-0 py-0">
-						<Morph id={variant}>
-							{answered ? (
-								<SettledStep
-									request={request}
-									sets={sets}
-									undoing={busy === "undo"}
-									onUndo={() => void change("undo", onUndo)}
-								/>
-							) : variant === "waiting" ? (
-								<WaitingStep
-									host={host}
-									narrow={narrow}
-									busy={busy}
-									onAllowSite={() => decide({ kind: "site" })}
-									onNotNow={() => decide({ kind: "not-now" })}
-									onChoose={setChoice}
-								/>
-							) : (
-								choiceStep(false)
-							)}
-						</Morph>
-					</CardPanel>
-				</Card>
-			</ConversationBubble>
-			{narrow && (
-				<Drawer open={!answered && choice !== null} onOpenChange={(open) => !open && back()}>
-					<DrawerContent>{choiceStep(true)}</DrawerContent>
-				</Drawer>
-			)}
+			<ConversationBubble className="w-full max-w-md">{card}</ConversationBubble>
+			{drawer}
 		</>
 	);
 }
