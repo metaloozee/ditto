@@ -216,6 +216,12 @@ function said(entries: readonly EntryRecord[], after: number): string {
 const STEER_ENTRY = "ditto.steer";
 
 /**
+ * Pi's operation for steered message `id`. Not `id` itself: a steer Pi never read runs later as a
+ * turn under `id`, which Pi would take for the steer submitted again.
+ */
+const steerOperation = (id: string) => `steer:${id}`;
+
+/**
  * The steered messages placed in `entries` after entry `after`, each with how much the model had
  * said in that run before it.
  */
@@ -832,8 +838,18 @@ export class Conversation {
 				? submitted.operationId
 				: (await session.continue({ operationId: crypto.randomUUID() })).operationId;
 			if (signal.aborted) stop();
-			const settled = await session.wait(operation);
-			const entries = await session.messages();
+			let settled = await session.wait(operation);
+			let entries = await session.messages();
+			// A steer Pi read only once the model had answered starts a run of its own: the turn
+			// carries on through it, so its answer is this turn's too.
+			const waited = new Set<string>();
+			for (;;) {
+				const next = steersIn(entries, start).find(({ id }) => !waited.has(id));
+				if (!next || signal.aborted) break;
+				waited.add(next.id);
+				settled = await session.wait(steerOperation(next.id));
+				entries = await session.messages();
+			}
 			show(said(entries, start));
 			await steered(entries);
 			if (settled.status === "done") {
@@ -865,7 +881,7 @@ export class Conversation {
 		return this.harness
 			.session()
 			.submit(message, {
-				operationId: id,
+				operationId: steerOperation(id),
 				whenBusy: "steer",
 				whenIdle: "reject",
 				entry: { kind: STEER_ENTRY, data: { id } },
@@ -876,11 +892,17 @@ export class Conversation {
 			);
 	}
 
+	/** Whether Pi placed steered message `id` in the conversation. */
+	async read(id: string): Promise<boolean> {
+		const entries = await this.harness.session().messages();
+		return steersIn(entries, 0).some((steer) => steer.id === id);
+	}
+
 	/** Takes steered message `id` back from Pi, if it hasn't read it. */
 	async withdraw(id: string): Promise<void> {
 		await this.harness
 			.session()
-			.abort(id)
+			.abort(steerOperation(id))
 			.catch(() => false);
 	}
 

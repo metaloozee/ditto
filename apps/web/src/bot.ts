@@ -913,11 +913,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#broadcast({ type: "turn", turn });
 	}
 
-	/** Takes back from Pi what was steered into turn `turnId` and never read: it runs in order. */
+	/**
+	 * Takes back from Pi what was steered into turn `turnId` and never read: it runs in order.
+	 * What Pi read before the turn was cut off joins that turn, at the end of its reply.
+	 */
 	async #unsteer(turnId?: string): Promise<void> {
 		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 		for (const queued of queue) {
 			if (!queued.steering || (turnId && queued.steering !== turnId)) continue;
+			const turn = await this.ctx.storage.get<Turn>(`turn:${queued.steering}`);
+			if (turn && (await this.#conversation.read(queued.id))) {
+				await this.#steered(turn, queued.id, turn.reply.length);
+				continue;
+			}
 			await this.#conversation.withdraw(queued.id);
 			await this.#markSteering(queued.id, undefined);
 		}

@@ -50,10 +50,14 @@ async function storedOf(page: Page, workspaceId: string, botId: string) {
 	return { turns, queue: (stored.queue as Queued[] | undefined) ?? [] };
 }
 
-/** Types `text` and steers it with ⌘/Ctrl+Enter. */
+/** Types `text` and steers it with ⌘/Ctrl+Enter, settling once the bot has taken it. */
 async function steer(page: Page, text: string) {
+	const taken = page.waitForResponse(
+		(response) => response.request().method() === "POST" && response.url().endsWith("/turns"),
+	);
 	await composer(page).fill(text);
 	await composer(page).press("ControlOrMeta+Enter");
+	await taken;
 }
 
 /** How many of a conversation's messages say `text`, whoever said them. */
@@ -134,6 +138,33 @@ describe("a steered message", () => {
 		await messages(page).getByText(STEERED).waitFor();
 		await expect(order()).resolves.toEqual(["Starting.", STEER, "Switched to pnpm."]);
 		await expect(messages(page).getByText("Queued", { exact: true }).count()).resolves.toBe(0);
+	}, 60_000);
+});
+
+describe("a message steered while the bot writes its last answer", () => {
+	it("is read once that answer ends, and answered in the same turn", async () => {
+		const { page, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+		await replyToNextWorkersAiTurn({ deltas: [" Switched to pnpm."], account: accountId });
+
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		await steer(page, STEER);
+		await releaseWorkersAiTurn(accountId);
+		await messages(page).getByText("Switched to pnpm.").waitFor({ timeout: 15_000 });
+
+		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
+			"completed",
+		);
+		const { turns, queue } = await storedOf(page, workspaceId, botId);
+		expect(queue).toEqual([]);
+		expect(turns).toHaveLength(1);
+		expect(turns[0]).toMatchObject({
+			reply: "Starting. Switched to pnpm.",
+			steered: [expect.objectContaining({ message: STEER, at: "Starting.".length })],
+		});
+		const asked = await workersAiConversations(accountId);
+		expect(asked.map((said) => saying(said, STEER))).toEqual([0, 1]);
 	}, 60_000);
 });
 
