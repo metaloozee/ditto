@@ -43,18 +43,20 @@ function useTimeline(workspaceId: string): TimelineRecord[] | undefined {
 
 /**
  * The workspace's team timeline, each bot as `team` shows it. A bot no longer on the team keeps
- * the name it had. Opening a message's place opens that bot's conversation.
+ * the name it had. Opening a message's place opens that bot's conversation or that thread.
  */
 export function LiveTimeline({
 	workspaceId,
 	owner,
 	team,
 	onOpenBot,
+	onOpenThread,
 }: {
 	workspaceId: string;
 	owner: Account;
 	team: readonly TeamBot[];
 	onOpenBot: (id: string) => void;
+	onOpenThread: (id: string) => void;
 }) {
 	const records = useTimeline(workspaceId);
 	if (!records) return null;
@@ -71,6 +73,7 @@ export function LiveTimeline({
 			owner={owner}
 			onOpen={(place) => {
 				if (place.kind === "direct") onOpenBot(place.bot.id);
+				else onOpenThread(place.thread.id);
 			}}
 		/>
 	);

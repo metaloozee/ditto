@@ -1,3 +1,4 @@
+import type { Page } from "playwright";
 // Group threads (#117): the owner and the bots they chose, each message attributed by the
 // Workspace's record, carried to every other bot in order through the Workspace's outbox and
 // recorded on the team timeline. Another bot's message is never the owner's instruction.
@@ -11,6 +12,7 @@ import type {
 	TimelineRecord,
 } from "../../src/workspace-rpc.ts";
 import type { Said } from "../auth/fake-model.ts";
+import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
 import { addSpecialist, owner } from "./owner.ts";
 import {
@@ -291,7 +293,72 @@ describe("group threads (#117)", () => {
 			await stop(context, workspaceId);
 		}
 	}, 120_000);
+	it("lets the owner start a thread from the sidebar, and shows each page the same messages in the same order, after a reload too", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		await addSpecialist(context, workspaceId, "Writer");
+		await addSpecialist(context, workspaceId, "Analyst");
+		await says(signedIn, "Writer", "Writer here: outline first.");
+		await says(signedIn, "Analyst", "Analyst here: numbers first.");
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Analyst", "");
+
+		const page = await context.newPage();
+		await open(page, "/");
+		await page.getByRole("button", { name: "New thread" }).first().click();
+		const dialog = page.getByRole("dialog", { name: "New thread" });
+		await dialog.getByRole("checkbox", { name: /Writer/ }).click();
+		await dialog.getByRole("checkbox", { name: /Analyst/ }).click();
+		await dialog.getByRole("textbox", { name: "Name (optional)" }).fill("Launch");
+		await dialog.getByRole("button", { name: "Start thread" }).click();
+		await page.getByRole("region", { name: "Conversation with Launch" }).waitFor();
+		await page.getByText("You started this thread with Writer and Analyst.").waitFor();
+		await page.getByRole("textbox", { name: "Message Launch" }).fill("Plan the launch post");
+		await page.getByRole("button", { name: "Send" }).click();
+		await page
+			.getByRole("article", { name: /^Writer, / })
+			.getByText("Writer here")
+			.waitFor();
+		await page
+			.getByRole("article", { name: /^Analyst, / })
+			.getByText("Analyst here")
+			.waitFor();
+
+		// Another device of the owner's reads the same thread in the same order.
+		const other = await owner({ user: signedIn.user });
+		const second = await other.context.newPage();
+		await open(second, "/");
+		await second.getByRole("button", { name: "Launch, with Writer and Analyst" }).click();
+		await second.getByText("Plan the launch post").waitFor();
+		const shown = await bubbles(page);
+		expect(shown).toHaveLength(3);
+		expect(shown[0]).toBe("Plan the launch post");
+		expect(await bubbles(second)).toEqual(shown);
+		await second.reload();
+		await second.getByRole("button", { name: "Launch, with Writer and Analyst" }).click();
+		await second.getByText("Plan the launch post").waitFor();
+		expect(await bubbles(second)).toEqual(shown);
+
+		// Only the owner's own message is a sent bubble: each bot's reads as that bot's.
+		const sent = page.locator('[data-slot=conversation-bubble][data-variant="sent"]');
+		expect(await sent.allInnerTexts()).toEqual(["Plan the launch post"]);
+
+		// Members, from the thread's bot panel.
+		await page.getByRole("button", { name: "Launch", exact: true }).click();
+		await page.getByRole("button", { name: "Launch members" }).click();
+		const sheet = page.getByRole("dialog", { name: "Launch members" });
+		await sheet.getByRole("button", { name: "Remove Analyst" }).click();
+		await page.getByText("You removed Analyst. Analyst won’t see new messages here.").waitFor();
+		await second.getByText("You removed Analyst. Analyst won’t see new messages here.").waitFor();
+	}, 120_000);
 });
+
+/** The thread's messages on `page`, top to bottom. */
+const bubbles = (page: Page) =>
+	page
+		.getByRole("region", { name: "Conversation with Launch" })
+		.locator("[data-slot=conversation-bubble]")
+		.allInnerTexts();
 
 async function approvals({ context, workspaceId }: Owner) {
 	const response = await context.request.get(at(workspaceId, "/approvals"));
