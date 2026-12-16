@@ -47,7 +47,7 @@ describe("an expired ChatGPT plan token", () => {
 		const turns = bots.map((botId) => post(context, workspaceId, botId, "Draft the update."));
 		await expect.poll(() => rotationCount(credential.refresh)).toBe(1);
 		await expect.poll(() => chatgptState(context)).toBe("Refreshing");
-		// Both bots are waiting now; the second joins the rotation in flight.
+		// Give the other bot time to reach the grant while the response is held.
 		await pause(1000);
 		await releaseRefresh();
 
@@ -69,7 +69,7 @@ describe("an expired ChatGPT plan token", () => {
 		await expect(rotationCount(credential.refresh)).resolves.toBe(1);
 	});
 
-	it("saves the replacement before answering either bot, so an eviction between the two loses nothing", async () => {
+	it("saves the replacement before answering either bot, so eviction before the response loses nothing", async () => {
 		const { context, workspaceId, bots } = await ownerOfTwo();
 		const credential = await importExpired(context);
 		const evicting = await context.request.post("/api/models/__test/evict-after-rotation");
@@ -116,4 +116,43 @@ describe("an expired ChatGPT plan token", () => {
 			}
 		}
 	});
+});
+
+describe("a held ChatGPT rotation", () => {
+	it.each(["disconnect", "replace"] as const)(
+		"honors an owner action during rotation: %s",
+		async (action) => {
+			const { context, workspaceId, botId } = await owner();
+			const original = await importExpired(context);
+			const newer = action === "replace" ? await chatgptCredential() : undefined;
+			await planNextRefresh({ hold: true });
+
+			const pending = post(context, workspaceId, botId, "Draft the update.");
+			await expect.poll(() => rotationCount(original.refresh)).toBe(1);
+			const [rotation] = await chatgptRefreshes(original.refresh);
+			const rotatedAccess = rotation?.issued?.access;
+			expect(rotatedAccess).toBeDefined();
+			try {
+				const changed = newer
+					? await context.request.post("/api/models/chatgpt", { data: { credential: newer } })
+					: await context.request.delete("/api/models/chatgpt");
+				expect(changed.status()).toBe(204);
+			} finally {
+				await releaseRefresh();
+			}
+
+			const turn = await pending;
+			await expect(chatgptRequests(rotatedAccess)).resolves.toEqual([]);
+			if (newer) {
+				expect(turn.status).toBe(200);
+				expect(turn.body).toContain('"status":"completed"');
+				await expect(chatgptRequests(newer.access)).resolves.toHaveLength(1);
+				expect((await post(context, workspaceId, botId, "And again.")).status).toBe(200);
+				await expect(chatgptRequests(newer.access)).resolves.toHaveLength(2);
+			} else {
+				expect(turn.status).toBe(409);
+				await expect(chatgptState(context)).resolves.toBeUndefined();
+			}
+		},
+	);
 });

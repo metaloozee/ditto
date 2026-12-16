@@ -59,4 +59,22 @@ describe("a bot's pair", () => {
 		await expect(turnModels(key)).resolves.toHaveLength(5);
 		expect((await turnModels(key)).at(-1)).toBe("glm-5.3");
 	});
+	it("keeps one account's override from another account", async () => {
+		const alice = await owner();
+		const bob = await owner();
+		await Promise.all([connectKey(alice.context), connectKey(bob.context)]);
+		const pinned = { connectionId: "opencode", model: "glm-5.3-flash" };
+		expect(await setOverride(alice.context, alice.workspaceId, alice.botId, pinned)).toBe(204);
+
+		for (const workspaceId of [alice.workspaceId, bob.workspaceId]) {
+			await expect(override(bob.context, workspaceId, alice.botId)).resolves.toMatchObject({
+				status: 404,
+			});
+			await expect(setOverride(bob.context, workspaceId, alice.botId, null)).resolves.toBe(404);
+		}
+		await expect(override(alice.context, alice.workspaceId, alice.botId)).resolves.toEqual({
+			status: 200,
+			body: { override: pinned },
+		});
+	});
 });
