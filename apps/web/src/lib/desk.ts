@@ -1,14 +1,26 @@
-// The page's side of the Desk's live feed: every bot's approval requests, whole on each change.
+// The page's side of the Desk's live feed: every bot's approval requests, site requests and the
+// tasks with an uncertain action, whole on each change.
 import * as z from "zod/mini";
 
-import type { DeskApproval } from "#/workspace-rpc.ts";
+import type { DeskApproval, DeskSite, TaskView } from "#/workspace-rpc.ts";
 
 import { approvalSchema } from "./approvals.ts";
+import { siteRequestSchema } from "./site-requests.ts";
+import { taskViewSchema } from "./tasks.ts";
 
 const frameSchema = z.object({
 	type: z.literal("desk"),
 	requests: z.array(z.object({ approval: approvalSchema, title: z.string() })),
+	sites: z.array(z.object({ site: siteRequestSchema, title: z.string() })),
+	tasks: z.array(taskViewSchema),
 });
+
+/** Everything the Desk lists, as one frame of the feed carries it. */
+export interface DeskFrame {
+	requests: DeskApproval[];
+	sites: DeskSite[];
+	tasks: TaskView[];
+}
 
 /** The first wait before joining again; each failed try doubles it, up to `RETRY_MAX_MS`. */
 const RETRY_MS = 500;
@@ -18,10 +30,7 @@ const RETRY_MAX_MS = 5000;
  * Holds the page's Desk socket and joins again whenever it drops. Each frame carries every
  * request as it stands, so a rejoin needs nothing more. Answers a function that closes it.
  */
-export function followDesk(
-	workspaceId: string,
-	onRequests: (requests: DeskApproval[]) => void,
-): () => void {
+export function followDesk(workspaceId: string, onFrame: (frame: DeskFrame) => void): () => void {
 	let socket: WebSocket | null = null;
 	let closed = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -43,7 +52,7 @@ export function followDesk(
 			const frame = frameSchema.safeParse(sent).data;
 			if (!frame) return;
 			delay = RETRY_MS;
-			onRequests(frame.requests);
+			onFrame(frame);
 		});
 		current.addEventListener("close", () => {
 			if (closed || socket !== current) return;

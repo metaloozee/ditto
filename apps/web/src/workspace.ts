@@ -1013,12 +1013,22 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#tasks = new Tasks(ctx.storage, this.#timeline);
 		this.#threads = new Threads(ctx.storage, this.#timeline);
 		this.#dispatches = new Dispatches(ctx.storage);
-		this.#desk = new DeskFeed(
-			ctx,
-			env.BOT,
-			() => this.#approvals(),
-			(task) => this.#tasks.get(task)?.title,
-		);
+		this.#desk = new DeskFeed(ctx, env.BOT, {
+			approvals: () => this.#approvals(),
+			sites: () =>
+				[...ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })].flatMap(([, site]) =>
+					site.kind === "navigation" ? [site] : [],
+				),
+			tasks: () => {
+				const chiefOfStaff = ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff");
+				if (!chiefOfStaff) return [];
+				return this.tasksOf(chiefOfStaff.id).filter(({ actions }) =>
+					actions.some(({ outcome }) => outcome === "unknown"),
+				);
+			},
+			taskTitle: (task) => this.#tasks.get(task)?.title,
+			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
+		});
 		// The library's own idle timer: only use of the instance renews it, never a status read.
 		this.sleepAfter = Number(env.COMPUTER_IDLE_SECONDS ?? IDLE_SECONDS);
 		const container = () => {
@@ -1610,6 +1620,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** Sends the news a task's change left due; what can't be sent now goes later. */
 	#spread(): void {
+		// A task's change can settle or end an uncertain action the Desk lists.
+		this.#desk.changed();
 		this.ctx.waitUntil(
 			this.#deliver().then((all) => (all ? undefined : this.#tellLater()), console.error),
 		);
@@ -2124,7 +2136,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	#recovered(sent: Dispatch, job: string): void {
-		const { answer: _, answeredAt: __, lostAt: ___, ...found } = sent;
+		const { answer: _, answeredAt: __, lostAt: ___, answeredVia: ____, ...found } = sent;
 		this.#started(found, job, { recovered: true });
 	}
 
@@ -2139,6 +2151,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const waitsFor = this.#tasks.get(task)?.waitsFor;
 			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
 		});
+		// Found after all, it is no longer a question for the owner.
+		if (sent.status === "unknown") this.#desk.changed();
 	}
 
 	/**
@@ -2146,7 +2160,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * which may not be the one that sent it, is told the answer.
 	 */
 	#lost(sent: Dispatch, turn: string): GatedOutcome {
-		const { answer: _, answeredAt: __, ...asked } = sent;
+		const { answer: _, answeredAt: __, answeredVia: ___, ...asked } = sent;
 		this.ctx.storage.transactionSync(() => {
 			this.#dispatches.update(asked, {
 				turn,
@@ -2503,22 +2517,35 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * action still waiting for one takes it, while its task is open.
 	 */
 	async #answerUncertain(task: string, id: string, body: unknown): Promise<Response> {
-		const { answer } = (body ?? {}) as Record<string, unknown>;
-		if (answer !== "once" && answer !== "declined") {
-			return Response.json({ error: "Send { answer: once | declined }" }, { status: 400 });
+		const { answer, via = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		if (
+			(answer !== "once" && answer !== "declined") ||
+			(via !== "desk" && via !== "conversation")
+		) {
+			return Response.json(
+				{ error: "Send { answer: once | declined, via?: desk | conversation }" },
+				{ status: 400 },
+			);
 		}
 		await this.#tellLater();
 		const delegated = this.#tasks.get(task);
 		const sent = this.#dispatches.get(task, id);
 		if (!delegated || !sent) return Response.json({ error: "No such action" }, { status: 404 });
-		if (sent.status !== "unknown" || sent.answer) {
-			return Response.json({ error: "This was already settled" }, { status: 409 });
-		}
-		if (isFinal(delegated)) return Response.json({ error: "This task is over" }, { status: 409 });
+		// The answer that came first, if any, is sent back, so the owner sees what counted.
+		const settled = (error: string) => {
+			const action = this.#dispatches.effects(task).find((each) => each.id === id);
+			return Response.json({ error, ...(action ? { action } : {}) }, { status: 409 });
+		};
+		if (sent.status !== "unknown" || sent.answer) return settled("This was already settled");
+		if (isFinal(delegated)) return settled("This task is over");
 		const { bot, turn, action } = sent;
 		const told: AnsweredAction = { id, bot, turn, command: action.command, answer };
 		this.ctx.storage.transactionSync(() => {
-			this.#dispatches.update(sent, { answer, answeredAt: new Date().toISOString() });
+			this.#dispatches.update(sent, {
+				answer,
+				answeredAt: new Date().toISOString(),
+				answeredVia: via satisfies AnsweredVia,
+			});
 			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
 			const { waitsFor } = delegated;
 			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
@@ -2526,7 +2553,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#spread();
 		await this.#toldUncertain(told);
-		return Response.json(told);
+		const answered = this.#dispatches.effects(task).find((each) => each.id === id);
+		return Response.json({ ...told, ...(answered ? { action: answered } : {}) });
 	}
 
 	/** Tells the bot that waits for `answered`. False when the bot couldn't be reached. */
@@ -3319,6 +3347,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			kv.put<RefusalCursor>("refusalCursor", read.cursor);
 			kv.delete(LOADING);
 		});
+		if (touched.size > 0) this.#desk.changed();
 		return [...touched.values()];
 	}
 
@@ -3380,11 +3409,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #answer(task: string, host: string, body: unknown): Promise<Response> {
 		const found = await this.#siteRequest(task, host);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
+		// The answer that came first is sent back, so the owner sees what counted.
 		if (found.request.status !== "pending") {
-			return Response.json({ error: "This request is answered already" }, { status: 409 });
+			return Response.json(
+				{ error: "This request is answered already", request: found.request },
+				{ status: 409 },
+			);
 		}
 		const answer = parseAnswer(body);
 		if (typeof answer === "string") return Response.json({ error: answer }, { status: 400 });
+		const { via = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		if (via !== "desk" && via !== "conversation") {
+			return Response.json({ error: "Send via: desk | conversation" }, { status: 400 });
+		}
 
 		const { hosts, everySite } = this.#sites();
 		const chosen = this.#chosenSets();
@@ -3417,6 +3454,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			status: answer.kind === "not-now" ? "declined" : "allowed",
 			answer,
 			added,
+			answeredAt: new Date().toISOString(),
+			answeredVia: via satisfies AnsweredVia,
 		};
 		// One write with no wait before it, so a second answer from another device finds this one.
 		// The outbox entry in it tells the bot, again later if it can't be reached now.
@@ -3430,6 +3469,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			},
 			revision,
 		);
+		this.#desk.changed();
 		const delegated = this.#tasks.ofTurn(answered.bot, task);
 		if (delegated?.waitsFor?.kind === "site") {
 			// One load can be refused more than one site: the task waits while any is unanswered.
@@ -3518,7 +3558,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				added: { ...next.request.added, restricted },
 			};
 		}
-		const { answer: _, added: __, ...asked } = request;
+		const { answer: _, added: __, answeredAt: ___, answeredVia: ____, ...asked } = request;
 		const waiting: BlockedSite = { ...asked, status: "pending" };
 		await this.#saveSites({
 			...changed,
@@ -3528,6 +3568,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			[found.key]: waiting,
 			[tellKey(waiting)]: waiting,
 		});
+		this.#desk.changed();
 		await this.#tellBot(waiting);
 		return Response.json(waiting);
 	}

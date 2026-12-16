@@ -805,13 +805,6 @@ function Home() {
 	const keepApprovals = useCallback((...kept: ActionApproval[]) => {
 		setApprovals((all) => ({ ...all, ...Object.fromEntries(kept.map((each) => [each.id, each])) }));
 	}, []);
-	const desk = useDesk({
-		workspaceId,
-		approvals,
-		keepApprovals,
-		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
-		onOpenConversation: (bot) => select(team.find((member) => member.name === bot)?.id),
-	});
 	// The tasks Ditto handed on, oldest first, kept as its socket sends them. Their approval
 	// requests are answered here as well as in the specialist's own conversation.
 	const [tasks, setTasks] = useState<TaskView[]>([]);
@@ -839,6 +832,17 @@ function Home() {
 		},
 		[keepApprovals, joinTeam],
 	);
+	const desk = useDesk({
+		workspaceId,
+		approvals,
+		keepApprovals,
+		siteRequests,
+		keepSiteRequests,
+		tasks,
+		keepTasks,
+		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
+		onOpenConversation: (bot) => select(team.find((member) => member.name === bot)?.id),
+	});
 	useEffect(() => {
 		if (!ready) return;
 		const id = botId;
@@ -892,10 +896,9 @@ function Home() {
 	]);
 
 	const changeRequest = async (request: BlockedSite, made: SiteAnswer | "undo") => {
-		const changed = await changeSiteRequest(workspaceId, request, made);
-		if (typeof changed === "string") return changed;
-		keepSiteRequests(changed);
-		return undefined;
+		const changed = await changeSiteRequest(workspaceId, request, made, "conversation");
+		if (changed.request) keepSiteRequests(changed.request);
+		return "refused" in changed ? changed.refused : undefined;
 	};
 
 	/**
@@ -939,7 +942,15 @@ function Home() {
 	const settleAction = async (id: string, answer: UncertainAnswer) => {
 		const view = tasks.find((task) => task.id === id);
 		const action = view && unsettledIn(view);
-		return action ? answerUncertain(workspaceId, action, answer) : "This was already settled";
+		if (!view || !action) return "This was already settled";
+		const settled = await answerUncertain(workspaceId, action, answer, "conversation");
+		if (settled.action) {
+			const { action: now } = settled;
+			keepTasks([
+				{ ...view, actions: view.actions.map((each) => (each.id === now.id ? now : each)) },
+			]);
+		}
+		return "refused" in settled ? settled.refused : undefined;
 	};
 
 	const cancel = async (id: string) => {
