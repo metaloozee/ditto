@@ -162,6 +162,14 @@ function isThreadReply(payload: unknown): payload is ThreadReply {
 
 /** Why the Workspace's look after a task aborted its silent turn: to carry it on, or to end it. */
 const CUT_OFF = "cut off to carry on";
+
+/** `queued` as a message that only waits in the queue, steered into no turn. */
+const unsteered = ({ id, message, queuedAt, key }: Queued): Queued => ({
+	id,
+	message,
+	queuedAt,
+	...(key ? { key } : {}),
+});
 const GIVEN_UP = "given up";
 
 /** What another bot sent this one, waiting in its inbox: a task, or the result of one. */
@@ -755,13 +763,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		accountId: string,
 		message: string,
 		key?: string,
+		steer?: boolean,
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	> {
 		await this.#open();
 		// Storage reads hold other calls back, so a second send can't slip in before the claim.
 		const waiting = this.#draining || (await this.#waiting());
-		if (!waiting && (this.#running || this.#reading)) return { refused: "busy" };
+		if (!waiting && this.#reading) return { refused: "busy" };
+		// A running turn holds a model already: the message waits behind it, or steers it.
+		if (this.#running) {
+			const queued = await this.#enqueue(accountId, message, key);
+			if (steer) await this.steer(queued.queued);
+			return queued;
+		}
 		// Claimed before the first call out, so a second send can't start beside this one.
 		const running = waiting ? null : { id: crypto.randomUUID(), controller: new AbortController() };
 		if (running) {
@@ -898,10 +913,83 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return { messages: this.#log.search(query, FOUND_LIMIT) };
 	}
 
-	stop(): boolean {
-		if (!this.#running) return false;
-		this.#running.controller.abort();
+	async steer(id: string): Promise<boolean> {
+		const turn = this.#turn;
+		if (!turn || this.#running?.id !== turn.id) return false;
+		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+		const queued = queue.find((each) => each.id === id);
+		if (!queued) return false;
+		if (queued.steering === turn.id) return true;
+		// Marked before Pi has it, so a run that ends first finds it to take back.
+		if (!(await this.#markSteering(id, turn.id))) return false;
+		if (await this.#conversation.steer(id, queued.message)) return true;
+		await this.#markSteering(id, undefined);
+		return false;
+	}
+
+	/** Marks queued message `id` as steered into turn `turnId`, or as only queued. Whether it waits. */
+	async #markSteering(id: string, turnId: string | undefined): Promise<boolean> {
+		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+		const queued = queue.find((each) => each.id === id);
+		if (!queued) return false;
+		const marked: Queued = turnId ? { ...queued, steering: turnId } : unsteered(queued);
+		await this.ctx.storage.put(
+			"queue",
+			queue.map((each) => (each.id === id ? marked : each)),
+		);
+		this.#broadcast({ type: "queued", queued: marked });
 		return true;
+	}
+
+	/**
+	 * The running turn read steered message `id`, after `at` characters of its reply: it leaves
+	 * the queue and joins the turn in one write, unless Stop took it back first.
+	 */
+	async #steered(turn: Turn, id: string, at: number): Promise<void> {
+		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+		const queued = queue.find((each) => each.id === id);
+		if (!queued) return;
+		turn.steered = [...(turn.steered ?? []), { id, message: queued.message, at }];
+		await this.ctx.storage.put({
+			queue: queue.filter((each) => each.id !== id),
+			[`turn:${turn.id}`]: turn,
+		});
+		this.#broadcast({ type: "turn", turn });
+	}
+
+	/**
+	 * Takes back from Pi what was steered into turn `turnId` and never read: it runs in order.
+	 * What Pi read before the turn was cut off joins that turn, at the end of its reply.
+	 */
+	async #unsteer(turnId?: string): Promise<void> {
+		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+		for (const queued of queue) {
+			if (!queued.steering || (turnId && queued.steering !== turnId)) continue;
+			const turn = await this.ctx.storage.get<Turn>(`turn:${queued.steering}`);
+			if (turn && (await this.#conversation.read(queued.id))) {
+				await this.#steered(turn, queued.id, turn.reply.length);
+				continue;
+			}
+			await this.#conversation.withdraw(queued.id);
+			await this.#markSteering(queued.id, undefined);
+		}
+	}
+
+	async stop(): Promise<Queued[] | null> {
+		const running = this.#running;
+		if (!running) return null;
+		// Taken before the abort, so nothing the drain reads next runs it.
+		const unsent = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+		if (unsent.length) {
+			await this.ctx.storage.put("queue", []);
+			this.#broadcast({ type: "unsent", ids: unsent.map((each) => each.id) });
+		}
+		running.controller.abort();
+		// Pi takes back what it hadn't read as the run aborts; these make sure.
+		for (const queued of unsent) {
+			if (queued.steering) await this.#conversation.withdraw(queued.id);
+		}
+		return unsent.map(unsteered);
 	}
 
 	async override(): Promise<Pair | null> {
@@ -2159,6 +2247,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			.exec<{ turn_id: string }>("SELECT turn_id FROM ditto_live_turns")
 			.toArray();
 		if (live.length === 0) return;
+		// What was steered into a cut-off turn and not read yet runs in order instead.
+		await this.#unsteer();
 		const unfinished = await this.ctx.storage.get<string>("unfinished");
 		for (const { turn_id: id } of live) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
@@ -2475,6 +2565,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	): Promise<Ended> {
 		// What this run adds to the reply goes to Ditto's log on its own.
 		const from = turn.logged ?? (note === undefined ? 0 : turn.reply.length);
+		// Where this run's reply starts, which a steered message's place counts from.
+		const base = turn.reply.length;
 		let status: Ended;
 		let fault: Fault | null = null;
 		// The provider's last answer, which says whether a failed call met a limit, an outage or
@@ -2532,6 +2624,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 							emit({ type: "delta", text });
 							this.#broadcast({ type: "delta", turnId: turn.id, at, text });
 						},
+						(id, at) => this.#steered(turn, id, base + at),
 					);
 			const failed = outcome.ended === "failed" ? outcome.error : null;
 			if (failed !== null && !signal.aborted) fault = faultFrom(failed);
@@ -2559,6 +2652,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			fault = null;
 		}
 		if (fault) turn.interruption = fault.state;
+		// Whatever the run didn't read waits in the queue as it did, never in Pi's too.
+		await this.#unsteer(turn.id);
 		// The request's card shows whatever way the run ended; only a turn that ended on it waits.
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
 		if (turn.waitsForApproval) {

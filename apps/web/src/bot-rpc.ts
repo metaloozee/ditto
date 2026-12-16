@@ -32,6 +32,13 @@ export interface TurnApproval {
 	at: number;
 }
 
+/** An owner's message steered into a running turn, and where in the reply the bot read it. */
+export interface TurnSteer {
+	id: string;
+	message: string;
+	at: number;
+}
+
 /** A file a turn published: its name, its size in bytes, and the owner's link to it. */
 export interface TurnPublication {
 	name: string;
@@ -81,6 +88,8 @@ export interface Turn {
 	waitsForApproval?: string;
 	/** The approval requests it raised, in order. The Workspace keeps each one's state. */
 	approvals?: TurnApproval[];
+	/** The owner's messages it read mid-reply, in the order it read them (#112). */
+	steered?: TurnSteer[];
 	/** The files it published (#91), in order: only those whose upload succeeded. */
 	publications?: TurnPublication[];
 	/**
@@ -127,13 +136,18 @@ export interface Followed {
 	how: string;
 }
 
-/** An owner's message waiting behind an interrupted turn. Its turn takes the same ID. */
+/** An owner's message waiting behind a turn. Its turn takes the same ID. */
 export interface Queued {
 	id: string;
 	message: string;
 	queuedAt: string;
 	/** What the sending page called it before it had an ID. */
 	key?: string;
+	/**
+	 * The running turn it was steered into, which hasn't read it yet. It stays queued until that
+	 * turn reads it, so a turn that ends first leaves it to run in order.
+	 */
+	steering?: string;
 }
 
 /** The turns a page asked after, with what still waits: the unfinished turn and the queue. */
@@ -313,6 +327,8 @@ export type ConversationEvent =
 	| { type: "turn"; turn: Turn; key?: string }
 	| { type: "delta"; turnId: string; at: number; text: string }
 	| { type: "queued"; queued: Queued; key?: string }
+	/** Stop took these queued messages back to the owner's field: none of them runs. */
+	| { type: "unsent"; ids: string[] }
 	| { type: "site"; request: BlockedSite }
 	/** One of the bot's approval requests was raised or answered (ADR-0015). */
 	| { type: "approval"; approval: ActionApproval }
@@ -321,7 +337,7 @@ export type ConversationEvent =
 	/** The bot created `bot`, which joins the team the page lists. */
 	| { type: "member"; bot: Member };
 
-/** Why a turn didn't start: no usable model for the account, or a turn already running. */
+/** Why a turn didn't start: no usable model for the account, or a pasted list being read. */
 export type TurnRefusal = "no-model" | "busy";
 
 /**
@@ -335,13 +351,15 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * Starts a turn on the bot's override, or else `accountId`'s default pair, and answers its
 	 * SSE stream of `TurnEvent`s. Open pages see it on the conversation socket, under `key`.
 	 * Refuses before any upstream call when the bot's pair names no usable connection, even
-	 * behind waiting work. Otherwise queues the message while a turn waits on its connection, or
-	 * its connection has a fault.
+	 * behind waiting work. Otherwise queues the message while a turn runs or waits on its
+	 * connection, or its connection has a fault. With `steer`, a message queued behind a running
+	 * turn is steered into it as `steer()` does.
 	 */
 	send(
 		accountId: string,
 		message: string,
 		key?: string,
+		steer?: boolean,
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	>;
@@ -364,8 +382,17 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	history(before: number | null, reach?: number): Promise<History>;
 	/** The messages of the bot's own conversation, as first written, that hold `query`. */
 	search(query: string): Promise<Found>;
-	/** Stops the running turn and aborts its upstream request. False when none runs. */
-	stop(): boolean;
+	/**
+	 * Hands queued message `id` to the running turn, which reads it at its next step. It stays
+	 * queued until then. False when no turn runs, or no such message waits.
+	 */
+	steer(id: string): Promise<boolean>;
+	/**
+	 * Stops the running turn and aborts its upstream request. Every message still queued, steered
+	 * ones the turn hasn't read included, leaves the queue and is answered, so the owner sends it
+	 * again if they want it: nothing runs by itself after a Stop. Null when no turn runs.
+	 */
+	stop(): Promise<Queued[] | null>;
 	/** The pair this bot uses in place of the account default, or null when it inherits it. */
 	override(): Promise<Pair | null>;
 	/**
