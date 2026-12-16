@@ -20,6 +20,7 @@ import {
 	sayInThread,
 	startThread,
 	threadItems,
+	threadStop,
 } from "#/lib/threads.ts";
 import type { GroupThreadRecord, Member, ThreadView } from "#/workspace-rpc.ts";
 
@@ -123,7 +124,10 @@ export function useGroupThreads({
 	if (thread) {
 		messages = (
 			<MessageScrollerItem messageId={thread.id}>
-				<GroupThreadMessages items={open ? threadItems(open.entries, botOf) : []} />
+				<GroupThreadMessages
+					items={open ? threadItems(open.entries, botOf) : []}
+					{...(open?.stop ? { stop: threadStop(open.stop, botOf) } : {})}
+				/>
 			</MessageScrollerItem>
 		);
 	}

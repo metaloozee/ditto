@@ -420,9 +420,22 @@ describe("thread limits (#118)", () => {
 			(await given(signedIn, "Writer")).length + (await given(signedIn, "Analyst")).length,
 		).toBe(turns);
 
+		// The thread shows who stopped it and why.
+		const page = await context.newPage();
+		await open(page, "/");
+		await page.getByRole("button", { name: "Launch, with Writer and Analyst" }).click();
+		const stopped = page.getByRole("status").filter({ hasText: "stopped the thread" });
+		await stopped
+			.getByText(
+				`sent ${MAX_THREAD_HOPS} messages back and forth without you. Reply to let them continue.`,
+			)
+			.waitFor();
+
 		// The owner's reply clears the stop and reaches both bots.
 		for (const bot of ["Writer", "Analyst", "Writer", "Analyst"]) await says(signedIn, bot, "");
-		await say(signedIn, thread.id, "Enough, Writer decides");
+		await page.getByRole("textbox", { name: "Message Launch" }).fill("Enough, Writer decides");
+		await page.getByRole("button", { name: "Send" }).click();
+		await stopped.waitFor({ state: "detached" });
 		expect((await readThread(signedIn, thread.id)).stop).toBeUndefined();
 		for (const bot of ["Writer", "Analyst"]) {
 			await poll(async () =>
