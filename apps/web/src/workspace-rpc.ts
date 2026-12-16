@@ -290,7 +290,8 @@ export interface ActionApproval {
 }
 
 /** Where the owner answered a request: on the Desk, or on its card in the conversation. */
-export type AnsweredVia = "desk" | "conversation";
+export const answeredViaSchema = z.enum(["desk", "conversation"]);
+export type AnsweredVia = z.infer<typeof answeredViaSchema>;
 
 /** An approval request as the Desk lists it, with the title of what it is needed for. */
 export interface DeskApproval {

@@ -5,6 +5,7 @@ import type { TurnPublication } from "#/bot-rpc.ts";
 import {
 	type ActionApproval,
 	type AnsweredVia,
+	answeredViaSchema,
 	type TaskAction,
 	type TaskState,
 	type TaskView,
@@ -171,7 +172,7 @@ const actionSchema: z.ZodMiniType<TaskAction> = z.object({
 	lostAt: z.optional(z.string()),
 	answer: z.optional(z.enum(["once", "declined"])),
 	answeredAt: z.optional(z.string()),
-	answeredVia: z.optional(z.enum(["desk", "conversation"])),
+	answeredVia: z.optional(answeredViaSchema),
 });
 
 export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({

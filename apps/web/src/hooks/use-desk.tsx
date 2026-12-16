@@ -12,6 +12,7 @@ import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-reques
 import { answerUncertain, type UncertainAction, uncertainOf } from "#/lib/tasks.ts";
 import type {
 	ActionApproval,
+	AnsweredVia,
 	BlockedSite,
 	SiteAnswer,
 	TaskAction,
@@ -122,7 +123,7 @@ export function useDesk({
 	}, [open]);
 
 	/** How a request was settled, unless it waits: `at` is when, `via` where. */
-	const answeredOf = (id: string, label: string, at: string, via?: "desk" | "conversation") => ({
+	const answeredOf = (id: string, label: string, at: string, via?: AnsweredVia) => ({
 		answered: {
 			label,
 			where: via ?? "conversation",

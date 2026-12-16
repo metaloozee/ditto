@@ -18,6 +18,7 @@ import { Threads } from "./threads.ts";
 import { Timeline } from "./timeline.ts";
 import {
 	type ActedOnScreen,
+	answeredViaSchema,
 	BOT_NAME_LENGTH,
 	THREAD_NAME_LENGTH,
 	BOT_ROLE_LENGTH,
@@ -38,7 +39,6 @@ import type {
 	ActionApproval,
 	ActionRule,
 	AnsweredAction,
-	AnsweredVia,
 	AssignOrder,
 	BlockedKind,
 	BlockedSite,
@@ -2445,13 +2445,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * (ADR-0009). Only a pending request takes one, and only for that version.
 	 */
 	async #decide(id: string, body: unknown): Promise<Response> {
-		const { decision, digest, via = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const {
+			decision,
+			digest,
+			via: sentVia = "conversation",
+		} = (body ?? {}) as Record<string, unknown>;
 		const answers = ["approve", "always", "decline"];
+		const via = answeredViaSchema.safeParse(sentVia).data;
 		if (
 			typeof decision !== "string" ||
 			!answers.includes(decision) ||
 			typeof digest !== "string" ||
-			(via !== "desk" && via !== "conversation")
+			!via
 		) {
 			return Response.json(
 				{
@@ -2494,7 +2499,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			// An approval stands for its own while, however long the owner took to give it.
 			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
 			...(decision === "always" ? { always: true } : {}),
-			answeredVia: via satisfies AnsweredVia,
+			answeredVia: via,
 		};
 		this.ctx.storage.kv.put(`approval:${id}`, answered);
 		this.#desk.changed();
@@ -2518,11 +2523,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * action still waiting for one takes it, while its task is open.
 	 */
 	async #answerUncertain(task: string, id: string, body: unknown): Promise<Response> {
-		const { answer, via = "conversation" } = (body ?? {}) as Record<string, unknown>;
-		if (
-			(answer !== "once" && answer !== "declined") ||
-			(via !== "desk" && via !== "conversation")
-		) {
+		const { answer, via: sentVia = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const via = answeredViaSchema.safeParse(sentVia).data;
+		if ((answer !== "once" && answer !== "declined") || !via) {
 			return Response.json(
 				{ error: "Send { answer: once | declined, via?: desk | conversation }" },
 				{ status: 400 },
@@ -2545,7 +2548,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#dispatches.update(sent, {
 				answer,
 				answeredAt: new Date().toISOString(),
-				answeredVia: via satisfies AnsweredVia,
+				answeredVia: via,
 			});
 			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
 			const { waitsFor } = delegated;
@@ -3419,8 +3422,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const answer = parseAnswer(body);
 		if (typeof answer === "string") return Response.json({ error: answer }, { status: 400 });
-		const { via = "conversation" } = (body ?? {}) as Record<string, unknown>;
-		if (via !== "desk" && via !== "conversation") {
+		const { via: sentVia = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const via = answeredViaSchema.safeParse(sentVia).data;
+		if (!via) {
 			return Response.json({ error: "Send via: desk | conversation" }, { status: 400 });
 		}
 
@@ -3456,7 +3460,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			answer,
 			added,
 			answeredAt: new Date().toISOString(),
-			answeredVia: via satisfies AnsweredVia,
+			answeredVia: via,
 		};
 		// One write with no wait before it, so a second answer from another device finds this one.
 		// The outbox entry in it tells the bot, again later if it can't be reached now.

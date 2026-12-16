@@ -2,7 +2,13 @@
 // answering, undoing and having the bot read a pasted list, all through the Worker.
 import * as z from "zod/mini";
 
-import type { AnsweredVia, BlockedSite, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
+import {
+	type AnsweredVia,
+	answeredViaSchema,
+	type BlockedSite,
+	type ReadSiteList,
+	type SiteAnswer,
+} from "#/workspace-rpc.ts";
 
 import { fetchParsed } from "./fetch-parsed.ts";
 import { refusalSchema } from "./model-access-api.ts";
@@ -26,7 +32,7 @@ export const siteRequestSchema: z.ZodMiniType<BlockedSite> = z.object({
 		z.object({ hosts: z.array(z.string()), sets: z.array(z.string()), everySite: z.boolean() }),
 	),
 	answeredAt: z.optional(z.string()),
-	answeredVia: z.optional(z.enum(["desk", "conversation"])),
+	answeredVia: z.optional(answeredViaSchema),
 	firstAt: z.string(),
 	lastAt: z.string(),
 });

@@ -18,13 +18,13 @@ import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
-import type { ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
+import type { AnsweredVia, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
 
 /** How a request was settled, and where the answer that counted came from. */
 export interface DeskAnswer {
 	/** What was decided, as its card says it: "Allowed once", "docs.stripe.com allowed". */
 	label: string;
-	where: "desk" | "conversation";
+	where: AnsweredVia;
 	at: string;
 	/** What the owner pressed on the Desk, when another answer reached the Workspace first. */
 	lost?: string;
