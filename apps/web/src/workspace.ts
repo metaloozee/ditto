@@ -23,6 +23,7 @@ import {
 	BOT_ROLE_LENGTH,
 	type BotOrder,
 	MAX_REVIVALS,
+	MAX_TASK_DEPTH,
 	MAX_SPECIALISTS,
 	MISSING_LENGTH,
 	oneLine,
@@ -1284,8 +1285,32 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		};
 		const why =
 			this.#tasks.whyNot(draft) ?? (draft.bot && (await this.#whyNoTasks(draft.bot.id, owner)));
-		if (why) return { refused: why };
+		if (why) {
+			this.#stopTooDeep(self, order, turn);
+			return { refused: why };
+		}
 		return this.#deliverAfter(() => this.#tasks.assign(draft));
+	}
+
+	/**
+	 * Stops the group thread that work came from when `requester` tried to hand it on past
+	 * `MAX_TASK_DEPTH`, so the owner reads why there.
+	 */
+	#stopTooDeep(requester: Member, order: AssignOrder, turn: OrderingTurn): void {
+		if (!("task" in turn)) return;
+		const parent = this.#tasks.ofTurn(requester.id, turn.id);
+		if (!parent || parent.id !== turn.task || parent.depth < MAX_TASK_DEPTH) return;
+		const { bot, turn: started } = parent.authority;
+		const thread = this.#threads.threadOf(bot, started);
+		if (!thread) return;
+		const { id, name } = requester;
+		this.#threads.stop(thread, {
+			kind: "depth",
+			bot: { id, name },
+			task: order.title.trim(),
+			max: MAX_TASK_DEPTH,
+			at: new Date().toISOString(),
+		});
 	}
 
 	async retryTask(

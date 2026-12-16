@@ -4,19 +4,24 @@ import type { Page } from "playwright";
 // recorded on the team timeline. Another bot's message is never the owner's instruction.
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
+import type { Turn } from "../../src/bot-rpc.ts";
 import type {
 	ActionApproval,
+	AssignOrder,
+	DelegatedTask,
 	GroupThreadRecord,
+	OrderingTurn,
 	ThreadEntry,
 	ThreadView,
 	TimelineRecord,
 } from "../../src/workspace-rpc.ts";
-import { MAX_THREAD_HOPS, MAX_THREAD_RATE } from "../../src/workspace-rpc.ts";
+import { MAX_TASK_DEPTH, MAX_THREAD_HOPS, MAX_THREAD_RATE } from "../../src/workspace-rpc.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { addSpecialist, owner } from "./owner.ts";
+import { addSpecialist, botStored, owner } from "./owner.ts";
 import {
+	releaseWorkersAiTurn,
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	retireWorkersAiAccount,
@@ -448,4 +453,75 @@ describe("thread limits (#118)", () => {
 		const { stop } = await readThread(signedIn, thread.id);
 		expect(stop).toMatchObject({ kind: "rate", count: MAX_THREAD_RATE });
 	}, 120_000);
+	it("refuses a hand-off from a thread past the depth cap, and tells the owner there", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
+		await addSpecialist(context, workspaceId, "Editor");
+		await says(signedIn, "Ditto", "");
+		const thread = await startThread(signedIn, [botId], "Vendors");
+		await say(signedIn, thread.id, "Compare vendors");
+		await poll(async () => (await given(signedIn, "Ditto")).length).toBe(1);
+		const asked = (await readThread(signedIn, thread.id)).entries.find(
+			(entry) => entry.kind === "message",
+		);
+		if (!asked) throw new Error("No owner message");
+
+		// Ditto hands the owner's thread message on, and it goes as deep as it may.
+		const held = (bot: string) =>
+			replyToNextTurnOf(bot, { deltas: ["On it."], hold: true }, accountId);
+		await held("Writer");
+		await held("Checker");
+		onTestFinished(() => releaseWorkersAiTurn(accountId));
+		await order(signedIn, botId, "Writer", "Compare vendors", {
+			id: asked.id,
+			message: "Compare vendors",
+		});
+		const writing = await running(signedIn, writer);
+		await order(signedIn, writer, "Checker", "Check the list", writing);
+		const checking = await running(signedIn, checker);
+		const refused = await order(signedIn, checker, "Editor", "Tidy the list", checking);
+		expect(refused.refused).toMatch(/as far as/);
+
+		expect((await readThread(signedIn, thread.id)).stop).toMatchObject({
+			kind: "depth",
+			bot: { name: "Checker" },
+			task: "Tidy the list",
+			max: MAX_TASK_DEPTH,
+		});
+	}, 120_000);
 });
+
+/** Gives the Workspace an order as `requester` would, whatever it claims. */
+async function order(
+	{ context, workspaceId }: Owner,
+	requester: string,
+	to: string,
+	title: string,
+	turn: OrderingTurn,
+) {
+	const sent: AssignOrder = {
+		operation: crypto.randomUUID(),
+		bot: to,
+		title,
+		brief: "List three.",
+	};
+	const response = await context.request.post(at(workspaceId, "/__test/orders/assign"), {
+		data: { requester, order: sent, turn },
+	});
+	expect(response.status()).toBe(200);
+	return (await response.json()) as { assigned?: DelegatedTask; refused?: string };
+}
+
+/** `bot`'s one turn, once it runs on the task it was assigned. */
+async function running({ context, workspaceId }: Owner, bot: string) {
+	const turns = async () =>
+		Object.entries(await botStored(context, workspaceId, bot)).flatMap(([name, value]) =>
+			name.startsWith("turn:") ? [value as Turn] : [],
+		);
+	await poll(async () => (await turns()).map(({ status }) => status)).toEqual(["running"]);
+	const [turn] = await turns();
+	if (!turn?.assignment) throw new Error("No assigned turn");
+	return { id: turn.id, task: turn.assignment.task };
+}
