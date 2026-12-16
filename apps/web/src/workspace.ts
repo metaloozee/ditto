@@ -2730,6 +2730,24 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				this.#desk.changed();
 				return new Response(null, { status: 204 });
 			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/pass-time") {
+				// As if `ms` had passed since every request was asked and answered.
+				const sent: unknown = await request.json().catch(() => null);
+				const ms = typeof sent === "object" && sent !== null && "ms" in sent ? sent.ms : null;
+				if (typeof ms !== "number") return Response.json({ error: "Send { ms }" }, { status: 400 });
+				const back = (at: string) => new Date(Date.parse(at) - ms).toISOString();
+				const { kv } = this.ctx.storage;
+				for (const [key, each] of kv.list<ActionApproval>({ prefix: "approval:" })) {
+					const moved = { ...each, askedAt: back(each.askedAt) };
+					for (const field of ["answeredAt", "expiresAt", "usedAt"] as const) {
+						const at = each[field];
+						if (at !== undefined) moved[field] = back(at);
+					}
+					kv.put(key, moved);
+				}
+				this.#desk.changed();
+				return new Response(null, { status: 204 });
+			}
 			const control = /^\/__test\/computer\/control(\/.*)$/.exec(url.pathname)?.[1];
 			if (this.env.TEST_HOOKS === "on" && control) {
 				if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
