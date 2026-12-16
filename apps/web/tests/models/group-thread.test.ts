@@ -11,6 +11,7 @@ import type {
 	ThreadView,
 	TimelineRecord,
 } from "../../src/workspace-rpc.ts";
+import { MAX_THREAD_HOPS } from "../../src/workspace-rpc.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
@@ -378,3 +379,49 @@ async function decide({ context, workspaceId }: Owner, approval: ActionApproval,
 	});
 	expect(response.status(), await response.text()).toBe(200);
 }
+
+describe("thread limits (#118)", () => {
+	/** How many of the thread's messages came from bots. */
+	const fromBots = (entries: readonly ThreadEntry[]) =>
+		entries.filter((entry) => entry.kind === "message" && entry.from !== "owner").length;
+
+	it("stops bots replying to each other past the hop limit, says why, and lets the owner's reply through", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		for (let each = 1; each <= 5; each++) {
+			await says(signedIn, "Writer", `Writer, round ${each}.`);
+			await says(signedIn, "Analyst", `Analyst, round ${each}.`);
+		}
+		const thread = await startThread(signedIn, [writer, analyst], "Launch");
+		await say(signedIn, thread.id, "Argue it out");
+
+		await poll(async () => (await readThread(signedIn, thread.id)).stop?.kind).toBe("hops");
+		const { stop } = await readThread(signedIn, thread.id);
+		expect(stop).toMatchObject({ count: MAX_THREAD_HOPS });
+		if (stop?.kind !== "hops") throw new Error("No hop stop");
+		expect([stop.bot.name, stop.with.name].sort()).toEqual(["Analyst", "Writer"]);
+		// What was already on its way is answered, but nobody is told of it.
+		await new Promise((done) => setTimeout(done, 3_000));
+		const turns =
+			(await given(signedIn, "Writer")).length + (await given(signedIn, "Analyst")).length;
+		expect(fromBots((await readThread(signedIn, thread.id)).entries)).toBeLessThanOrEqual(
+			MAX_THREAD_HOPS + 1,
+		);
+		await new Promise((done) => setTimeout(done, 3_000));
+		expect(
+			(await given(signedIn, "Writer")).length + (await given(signedIn, "Analyst")).length,
+		).toBe(turns);
+
+		// The owner's reply clears the stop and reaches both bots.
+		for (const bot of ["Writer", "Analyst", "Writer", "Analyst"]) await says(signedIn, bot, "");
+		await say(signedIn, thread.id, "Enough, Writer decides");
+		expect((await readThread(signedIn, thread.id)).stop).toBeUndefined();
+		for (const bot of ["Writer", "Analyst"]) {
+			await poll(async () =>
+				(await given(signedIn, bot)).some((text) => text.includes("Enough, Writer decides")),
+			).toBe(true);
+		}
+	}, 120_000);
+});

@@ -603,7 +603,20 @@ export interface GroupThreadRecord extends ThreadRef {
 	createdAt: string;
 	/** Its latest message, for the sidebar. */
 	last?: { from: ThreadSender; text: string };
+	/** Why a bot stopped the thread, until the owner writes there again. */
+	stop?: ThreadStopRecord;
 }
+
+/**
+ * A bot hit a thread limit: bots answering each other `MAX_THREAD_HOPS` times without the owner,
+ * `MAX_THREAD_RATE` bot-to-bot messages within a minute, or work from the thread handed on past
+ * `MAX_TASK_DEPTH`. Nothing bots say there reaches another bot until the owner writes again.
+ */
+export type ThreadStopRecord = { bot: Member; at: string } & (
+	| { kind: "hops"; with: Member; count: number }
+	| { kind: "rate"; count: number }
+	| { kind: "depth"; task: string; max: number }
+);
 
 /** What a group thread records, in order: a message, or the owner changing who is in it. */
 export type ThreadEntry = { id: string; seq: number; at: string } & (
@@ -805,6 +818,11 @@ export const BOT_ROLE_LENGTH = 80;
 /** The longest a group thread's name and one message in it may be, in characters. */
 export const THREAD_NAME_LENGTH = 80;
 export const THREAD_MESSAGE_LENGTH = 8_000;
+/** The most bot messages in a group thread since the owner last wrote there. */
+export const MAX_THREAD_HOPS = 8;
+/** The most bot-to-bot messages in a group thread within `THREAD_RATE_WINDOW_MS`. */
+export const MAX_THREAD_RATE = 20;
+export const THREAD_RATE_WINDOW_MS = 60_000;
 /** A bot's name or role as Workspace keeps it, and checks against those limits: one line, its spaces collapsed. */
 export const oneLine = (text: string) => text.trim().replace(/\s+/g, " ");
 export const TASK_TITLE_LENGTH = 120;
