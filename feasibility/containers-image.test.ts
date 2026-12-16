@@ -159,19 +159,21 @@ beforeAll(async () => {
 }, 900_000);
 
 describe("as Cloudflare starts it: no extra capabilities", () => {
+	const name = `ditto-containers-test-${checkout}`;
+	const peer = "revocation.test";
 	let tab: Tab;
 	let control: string;
 	let policy: string;
 
 	beforeAll(async () => {
-		const started = await start(`ditto-containers-test-${checkout}`);
+		const started = await start(name, "--add-host", `${peer}:127.0.0.1`);
 		({ control, policy } = started);
 		tab = await Tab.open(started.devtools);
 	}, 120_000);
 
 	afterAll(async () => {
 		tab?.close();
-		await docker("rm", "-f", `ditto-containers-test-${checkout}`);
+		await docker("rm", "-f", name);
 	});
 
 	it("loads an approved destination and logs the allow with the workspace it was given", async () => {
@@ -293,6 +295,73 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 				decided: ["deny"],
 			});
 		}, 60_000);
+
+		it("closes a WebSocket that is already open to a site it removes", async () => {
+			// Keep the upgraded connection open until the filter disconnects it.
+			await docker(
+				"exec",
+				"-d",
+				"-u",
+				"browser",
+				name,
+				"timeout",
+				"50",
+				"/usr/local/bin/python3",
+				"-c",
+				`from base64 import b64encode
+from hashlib import sha1
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Peer(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        key = self.headers.get("Sec-WebSocket-Key")
+        if key is None:
+            self.send_response(204)
+            self.end_headers()
+            return
+        accept = sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", b64encode(accept).decode())
+        self.end_headers()
+        self.connection.recv(1)
+        self.close_connection = True
+
+HTTPServer(("127.0.0.1", 8765), Peer).serve_forever()`,
+			);
+			await expect
+				.poll(() => docker("exec", name, "curl", "-fsS", "http://127.0.0.1:8765"), {
+					timeout: 5_000,
+				})
+				.toBe("");
+
+			try {
+				const added = await push(policy, { workspace, hosts: [...baked, peer], everySite: false });
+				expect(added.status).toBe(200);
+				await tab.goto("about:blank");
+				await expect(
+					tab.evaluate(`new Promise((resolve, reject) => {
+						window.socket = new WebSocket("ws://${peer}:8765/");
+						window.socket.onopen = () => resolve(window.socket.readyState);
+						window.socket.onerror = () => reject(new Error("The socket did not open"));
+					})`),
+				).resolves.toBe(WebSocket.OPEN);
+				expect(await decisions(control)).toContainEqual(
+					expect.objectContaining({ host: peer, method: "WEBSOCKET", decision: "allow" }),
+				);
+
+				const removed = await push(policy, { workspace, hosts: baked, everySite: false });
+				expect(removed.status).toBe(200);
+				await expect
+					.poll(() => tab.evaluate("window.socket.readyState"), { timeout: 5_000 })
+					.toBe(WebSocket.CLOSED);
+			} finally {
+				await push(policy, { workspace, hosts: baked, everySite: false });
+			}
+		}, 40_000);
 
 		it("refuses a policy for another workspace, or one it cannot read exactly", async () => {
 			const refused = [
