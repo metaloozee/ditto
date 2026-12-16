@@ -11,6 +11,7 @@ import {
 	clearOpenCodeFault,
 	openCodeAsked,
 	openCodeConversations,
+	openCodeRequests,
 	releaseOpenCodeTurn,
 	replyToNextOpenCodeTurn,
 } from "./opencode.ts";
@@ -274,5 +275,44 @@ describe("a steered message whose turn is interrupted before its next step", () 
 		// Neither lost nor read twice: only its own turn's request holds it.
 		const conversations = await openCodeConversations(key);
 		expect(conversations.slice(-3).map((said) => saying(said, STEER))).toEqual([0, 0, 1]);
+	}, 60_000);
+});
+
+describe("a steered turn whose bot moves to another pair meanwhile", () => {
+	it("keeps the pair it started on, before the steer and after it", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const page = await context.newPage();
+		const key = await connectKey(context, "deepseek-v4.1-flash");
+		await open(page, "/");
+		await replyToNextOpenCodeTurn({
+			deltas: ["Starting."],
+			calls: [{ name: "current_time" }],
+			hold: true,
+		});
+		await replyToNextOpenCodeTurn({ deltas: [" Switched to pnpm."] });
+
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		const pinned = { connectionId: "opencode", model: "glm-5.3-flash" };
+		const changed = await context.request.put(`${botPath(workspaceId, botId)}/model`, {
+			data: { override: pinned },
+		});
+		expect(changed.status()).toBe(204);
+		await steer(page, STEER);
+		await releaseOpenCodeTurn(key);
+		await messages(page).getByText(STEERED).waitFor({ timeout: 15_000 });
+		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
+			"completed",
+		);
+
+		const { turns } = await storedOf(page, workspaceId, botId);
+		expect(turns).toHaveLength(1);
+		expect(turns[0]).toMatchObject({
+			pair: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
+			steered: [expect.objectContaining({ message: STEER })],
+		});
+		// Both of the turn's requests went to its own model; only the next turn takes the new one.
+		const models = (await openCodeRequests(key)).slice(1).map(({ model }) => model);
+		expect(models).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash"]);
 	}, 60_000);
 });
