@@ -1318,13 +1318,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		task: string,
 	): Promise<{ retried: DelegatedTask } | { refused: string }> {
 		const owner = await this.ctx.storage.get<string>("owner");
+		const team = await this.team(requester);
+		if (!team) return { refused: "This bot is not a member of the workspace." };
 		const kept = this.#tasks.get(task);
 		// Only stalled work starts again on its bot. A result nobody checked goes back to its
 		// requester alone, whatever its bot can do now.
 		const restarts = kept?.state === "stalled";
 		const why = owner && restarts && (await this.#whyNoTasks(kept.bot.id, owner));
 		if (why) return { refused: why };
-		return this.#deliverAfter(() => this.#tasks.retry(requester, task));
+		return this.#deliverAfter(() => this.#tasks.retry(requester, task, team.chiefOfStaff.id));
 	}
 
 	/** Why bot `id` can't take a task of `owner`'s, or undefined. */

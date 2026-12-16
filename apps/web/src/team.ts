@@ -75,8 +75,7 @@ function stalledPrompt({
 			? `${from.name} stopped again without a result for a task you assigned, "${title}" (${task}). It can't be tried again, so that task failed.`
 			: `${from.name} stopped without a result for a task you assigned, "${title}" (${task}). Nobody works on it now.`;
 	if (assignment) {
-		const way = stalled === "over" ? "Do" : `If it's worth another try, ${again}. Otherwise do`;
-		return `${happened}\n\nIt was part of your own task from ${assignment.from.name}: ${assignment.title}. ${way} that part yourself, or go on without it and say so. When your task is done, call propose_result with what you found or made, which ${assignment.from.name} checks.`;
+		return `${happened}\n\nIt was part of your own task from ${assignment.from.name}: ${assignment.title}. Only Ditto gives a stalled task back, so do that part yourself, or go on without it and say so. When your task is done, call propose_result with what you found or made, which ${assignment.from.name} checks.`;
 	}
 	const way =
 		stalled === "over"

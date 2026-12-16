@@ -11,6 +11,7 @@ import type {
 	DelegatedTask,
 	GroupThreadRecord,
 	OrderingTurn,
+	TaskView,
 	ThreadEntry,
 	ThreadView,
 	TimelineRecord,
@@ -491,6 +492,42 @@ describe("thread limits (#118)", () => {
 			max: MAX_TASK_DEPTH,
 		});
 	}, 120_000);
+
+	it("lets only Ditto give a stalled task back to its specialist", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await addSpecialist(context, workspaceId, "Checker");
+		await addSpecialist(context, workspaceId, "Analyst");
+		const owners: OrderingTurn = { id: "turn-of-the-owner", message: "Compare vendors" };
+		onTestFinished(() => releaseWorkersAiTurn(accountId));
+
+		// Writer hands part of its task on, and Checker stops without a result.
+		await replyToNextTurnOf("Writer", { deltas: ["On it."], hold: true }, accountId);
+		await says(signedIn, "Checker", "");
+		await order(signedIn, botId, "Writer", "Compare vendors", owners);
+		const turn = await running(signedIn, writer);
+		const { assigned: checking } = await order(signedIn, writer, "Checker", "Check it", turn);
+		await poll(async () => (await tasks(signedIn))[0]?.subtasks[0]?.state).toBe("stalled");
+		expect((await retry(signedIn, writer, checking?.id ?? "")).refused).toMatch(/Only Ditto/);
+		expect((await tasks(signedIn))[0]?.subtasks[0]?.state).toBe("stalled");
+
+		// Analyst stops without a result on a task of Ditto's, and Ditto gives it back.
+		await says(signedIn, "Analyst", "");
+		await says(signedIn, "Ditto", "");
+		const { assigned: analysing } = await order(signedIn, botId, "Analyst", "Sum it up", {
+			...owners,
+			id: "another-turn-of-the-owner",
+		});
+		const stalled = async () =>
+			(await tasks(signedIn)).find(({ id }) => id === analysing?.id)?.state;
+		await poll(stalled).toBe("stalled");
+		await replyToNextTurnOf("Analyst", { deltas: ["Again."], hold: true }, accountId);
+		expect((await retry(signedIn, botId, analysing?.id ?? "")).retried).toMatchObject({
+			bot: { name: "Analyst" },
+		});
+		expect(await stalled()).not.toBe("stalled");
+	}, 120_000);
 });
 
 /** Gives the Workspace an order as `requester` would, whatever it claims. */
@@ -524,4 +561,19 @@ async function running({ context, workspaceId }: Owner, bot: string) {
 	const [turn] = await turns();
 	if (!turn?.assignment) throw new Error("No assigned turn");
 	return { id: turn.id, task: turn.assignment.task };
+}
+
+/** Gives task `task` back as `requester` would, whatever it claims. */
+async function retry({ context, workspaceId }: Owner, requester: string, task: string) {
+	const response = await context.request.post(at(workspaceId, "/__test/orders/retry"), {
+		data: { requester, task },
+	});
+	expect(response.status()).toBe(200);
+	return (await response.json()) as { retried?: DelegatedTask; refused?: string };
+}
+
+async function tasks({ context, workspaceId }: Owner) {
+	const response = await context.request.get(at(workspaceId, "/tasks"));
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as { tasks: TaskView[] }).tasks;
 }
