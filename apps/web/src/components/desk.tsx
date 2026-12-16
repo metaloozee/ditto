@@ -32,7 +32,7 @@ export interface DeskAnswer {
 
 interface Base {
 	id: string;
-	bot: { name: string; face: React.ReactNode };
+	bot: { id: string; name: string; face: React.ReactNode };
 	/** What the owner asked for, which the request is needed to finish. */
 	task: string;
 	/** Minutes it has waited, or waited before it was answered. */
@@ -58,7 +58,7 @@ export interface DeskHandlers {
 	onAnswer: (id: string, decision: DeskDecision) => Promise<string | undefined>;
 	/** Has the bot of site request `id` read the owner's pasted list. */
 	onReadList: (text: string, id: string) => Promise<ReadSiteList | string>;
-	/** Opens the bot's conversation, where the request also sits. */
+	/** Opens the conversation of the bot with this ID, where the request also sits. */
 	onOpenConversation: (bot: string) => void;
 }
 
@@ -82,15 +82,21 @@ const allowed = (request: DeskRequest) =>
 			? request.site.status === "allowed"
 			: request.uncertain.status === "once";
 
-function OpenConversation({ bot, onOpen }: { bot: string; onOpen: (bot: string) => void }) {
+function OpenConversation({
+	bot,
+	onOpen,
+}: {
+	bot: DeskRequest["bot"];
+	onOpen: (bot: string) => void;
+}) {
 	return (
 		<Button
 			variant="link"
 			size="xs"
-			onClick={() => onOpen(bot)}
+			onClick={() => onOpen(bot.id)}
 			className="h-auto w-fit shrink-0 touch-manipulation px-0 has-data-[icon=inline-end]:pr-0"
 		>
-			Open {conversationOf(bot)}
+			Open {conversationOf(bot.name)}
 			<HugeiconsIcon icon={ArrowRight01Icon} aria-hidden data-icon="inline-end" />
 		</Button>
 	);
@@ -202,7 +208,7 @@ function AnsweredLine({
 					Answered {whereOf(request)} · {answered.at}
 				</p>
 				<span className="pt-1">
-					<OpenConversation bot={request.bot.name} onOpen={onOpen} />
+					<OpenConversation bot={request.bot} onOpen={onOpen} />
 				</span>
 			</div>
 		</li>
@@ -263,7 +269,7 @@ export function Desk({
 	const waiting = shown.filter((request) => !request.answered).length;
 	// Bots in the order of their longest wait, and each bot's requests oldest first.
 	const oldest = [...shown].sort((a, b) => b.waited - a.waited);
-	const bots = [...new Set(oldest.map((request) => request.bot.name))];
+	const bots = [...new Set(oldest.map((request) => request.bot.id))];
 	return (
 		<div className="h-full overflow-y-auto overscroll-contain">
 			<div className="mx-auto flex w-full max-w-2xl flex-col gap-10 px-4 pt-14 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-10">
@@ -275,12 +281,14 @@ export function Desk({
 							: `${plural(waiting, "request")} from your bots ${waiting === 1 ? "is" : "are"} waiting for you. Nothing runs until you answer.`}
 					</p>
 				</header>
-				{bots.map((name) => {
-					const own = oldest.filter((request) => request.bot.name === name);
-					const face = own[0]?.bot.face;
-					const id = `desk-${name.toLowerCase().replaceAll(/\W+/g, "-")}`;
+				{bots.map((botId) => {
+					const own = oldest.filter((request) => request.bot.id === botId);
+					const bot = own[0]?.bot;
+					if (!bot) return null;
+					const { name, face } = bot;
+					const id = `desk-${botId}`;
 					return (
-						<section key={name} aria-labelledby={id} className="flex flex-col gap-4">
+						<section key={botId} aria-labelledby={id} className="flex flex-col gap-4">
 							<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 								<span className="size-8 shrink-0 *:size-full!">{face}</span>
 								<span className="min-w-0 flex-1">
@@ -288,7 +296,7 @@ export function Desk({
 										{name}
 									</Heading>
 								</span>
-								<OpenConversation bot={name} onOpen={handlers.onOpenConversation} />
+								<OpenConversation bot={bot} onOpen={handlers.onOpenConversation} />
 							</div>
 							<ul className="ms-4 flex flex-col gap-8 border-s border-border ps-4">
 								{own.map((request) => (

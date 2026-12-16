@@ -583,10 +583,7 @@ function Home() {
 		workspaceId,
 		owner: account,
 		team: everyone,
-		onOpen: () => {
-			desk.close();
-			if (page === "timeline") void navigate({ to: "/", search: {} });
-		},
+		onOpen: () => show("thread"),
 	});
 	const inThread = threads.thread !== undefined;
 
@@ -841,8 +838,17 @@ function Home() {
 		tasks,
 		keepTasks,
 		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
-		onOpenConversation: (bot) => select(team.find((member) => member.name === bot)?.id),
+		onOpenConversation: select,
 	});
+	/** Shows `view` in the main pane, leaving whatever it showed: the Desk, the timeline, a thread. */
+	const show = (view: "desk" | "timeline" | "thread" | { bot: string | undefined }) => {
+		if (view !== "desk") desk.close();
+		if (view !== "thread") threads.close();
+		if (view === "timeline") void navigate({ to: "/", search: { view: "timeline" } });
+		else if (page === "timeline") void navigate({ to: "/", search: {} });
+		if (view === "desk") desk.link.onOpen();
+		else if (typeof view === "object") select(view.bot);
+	};
 	useEffect(() => {
 		if (!ready) return;
 		const id = botId;
@@ -1255,40 +1261,21 @@ function Home() {
 			onSignOut={() => void signOut()}
 			bots={bots}
 			activeBot={specialist?.id}
-			onSelectBot={(id) => {
-				desk.close();
-				if (page === "timeline") void navigate({ to: "/", search: {} });
-				threads.close();
-				select(id);
-			}}
+			onSelectBot={(id) => show({ bot: id })}
 			threads={threads.links}
 			desk={{
 				...desk.link,
 				open: desk.link.open && page !== "timeline",
-				onOpen: () => {
-					if (page === "timeline") void navigate({ to: "/", search: {} });
-					threads.close();
-					desk.link.onOpen();
-				},
+				onOpen: () => show("desk"),
 			}}
-			timeline={{
-				open: page === "timeline",
-				onOpen: () => {
-					desk.close();
-					void navigate({ to: "/", search: { view: "timeline" } });
-				},
-			}}
+			timeline={{ open: page === "timeline", onOpen: () => show("timeline") }}
 			main={
 				page === "timeline" ? (
 					<LiveTimeline
 						workspaceId={workspaceId}
 						owner={account}
 						team={everyone}
-						onOpenBot={(id) => {
-							void navigate({ to: "/", search: {} });
-							threads.close();
-							select(id);
-						}}
+						onOpenBot={(id) => show({ bot: id })}
 						onOpenThread={threads.links.onSelect}
 					/>
 				) : (
