@@ -40,7 +40,8 @@ const LICENSE = "AGPL-3.0-only";
 
 describe("a self-deployed Ditto", () => {
 	it("doesn't offer the ChatGPT plan until its license is recorded, and refuses the import", async () => {
-		const { page, context } = await owner();
+		const { context } = await owner();
+		const page = await context.newPage();
 		await deployAs(context, { mode: "self-deployed" });
 
 		await expectNotOffered(page);
@@ -52,7 +53,8 @@ describe("a self-deployed Ditto", () => {
 
 describe("a hosted Ditto", () => {
 	it("doesn't offer the plan on the license alone, even after a successful Responses call", async () => {
-		const { page, context, workspaceId, botId } = await owner();
+		const { context, workspaceId, botId } = await owner();
+		const page = await context.newPage();
 		// The plan works on this stage: a turn reaches the Responses API and succeeds.
 		await deployAs(context, { mode: "self-deployed", license: LICENSE });
 		const credential = await chatgptCredential();

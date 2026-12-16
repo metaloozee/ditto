@@ -14,7 +14,8 @@ const turnsAsked = async (key: string) =>
 
 describe("an interrupted turn and its queue", () => {
 	it("survive the Bot object's eviction, then resume when the limit lifts", async () => {
-		const { page, context, workspaceId, botId } = await owner();
+		const { context, workspaceId, botId } = await owner();
+		const page = await context.newPage();
 		const key = await connectKey(context);
 		await replyToNextOpenCodeTurn({ deltas: ["Half done."], limited: true });
 

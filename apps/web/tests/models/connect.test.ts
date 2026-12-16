@@ -25,7 +25,8 @@ const NOTHING = { connections: [], defaultPair: null };
 
 describe("the stored key", () => {
 	it("is encrypted at rest and appears in no answer to a browser and no log line", async () => {
-		const { page, context } = await owner();
+		const { context } = await owner();
+		const page = await context.newPage();
 		const key = await openCodeKey();
 		const answers: Promise<string>[] = [];
 		page.on("response", (response) => answers.push(response.text().catch(() => "")));
@@ -61,10 +62,9 @@ describe("the stored key", () => {
 			data: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
 		});
 		expect(borrowed.status()).toBe(404);
-		await open(bob.page, "/settings");
-		await modelAccess(bob.page)
-			.getByRole("button", { name: "Connect an OpenCode API key" })
-			.waitFor();
+		const page = await bob.context.newPage();
+		await open(page, "/settings");
+		await modelAccess(page).getByRole("button", { name: "Connect an OpenCode API key" }).waitFor();
 
 		await expect(openCodeRequests(key)).resolves.toHaveLength(1);
 		await expect(view(alice.context)).resolves.toMatchObject({

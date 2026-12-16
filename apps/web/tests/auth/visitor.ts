@@ -22,11 +22,10 @@ afterAll(async () => {
 });
 
 /**
- * A fresh browser — its own cookies and client address, like a separate
- * device — with one page open. Distinct addresses keep tests from sharing
- * rate limits.
+ * A fresh browser context with its own cookies and client address.
+ * Distinct addresses keep tests from sharing rate limits.
  */
-export async function newVisitor(options: BrowserContextOptions = {}) {
+export async function newVisitorContext(options: BrowserContextOptions = {}) {
 	const context = await browser.newContext({
 		baseURL: appUrl,
 		...options,
@@ -35,6 +34,11 @@ export async function newVisitor(options: BrowserContextOptions = {}) {
 		},
 	});
 	onTestFinished(() => context.close());
+	return context;
+}
+
+export async function newVisitor(options: BrowserContextOptions = {}) {
+	const context = await newVisitorContext(options);
 	const page = await context.newPage();
 	return { context, page };
 }

@@ -21,7 +21,8 @@ const NOTHING = { connections: [], defaultPair: null };
 
 describe("disconnecting OpenCode in Settings", () => {
 	it("asks first, then shows no connection and forgets the stored key", async () => {
-		const { page, context } = await owner();
+		const { context } = await owner();
+		const page = await context.newPage();
 		const key = await connectKey(context);
 
 		await disconnectInSettings(page);

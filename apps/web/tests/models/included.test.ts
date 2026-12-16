@@ -42,7 +42,8 @@ const toolTurn = (model: string, accountId: string) =>
 
 describe("the included model", () => {
 	it("runs a turn that calls a tool for an owner with no connection, billed to their account", async () => {
-		const { page, context, accountId } = await owner();
+		const { context, accountId } = await owner();
+		const page = await context.newPage();
 		await useIncluded(context);
 
 		await open(page, "/");
@@ -56,7 +57,8 @@ describe("the included model", () => {
 
 describe("an included model the owner hasn't chosen", () => {
 	it("is no default, so a bot is refused rather than moved to it, after a disconnect too", async () => {
-		const { page, context, accountId, workspaceId, botId } = await owner();
+		const { context, accountId, workspaceId, botId } = await owner();
+		const page = await context.newPage();
 		await offerIncluded(context, true);
 		const view = async () => (await context.request.get("/api/models")).json() as Promise<unknown>;
 		await expect(view()).resolves.toMatchObject({

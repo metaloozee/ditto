@@ -88,7 +88,8 @@ describe("a turn on the ChatGPT plan", () => {
 	});
 
 	it("keeps the refresh token out of every answer, log line and the Bot's storage", async () => {
-		const { page, context } = await owner();
+		const { context } = await owner();
+		const page = await context.newPage();
 		const { workspaceId, botId } = await openWorkspace(context);
 		const credential = await chatgptCredential();
 		const answers: Promise<string>[] = [];

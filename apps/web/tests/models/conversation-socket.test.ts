@@ -52,7 +52,8 @@ async function storedTurns(page: Page, workspaceId: string, botId: string) {
 
 describe("a page that loses its connection mid-reply", () => {
 	it("shows everything written meanwhile once it is back, once, with no second turn", async () => {
-		const { page, context, workspaceId, botId } = await owner();
+		const { context, workspaceId, botId } = await owner();
+		const page = await context.newPage();
 		const key = await connectKey(context);
 		const link = await cuttable(page);
 		await open(page, "/");

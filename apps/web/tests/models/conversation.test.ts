@@ -98,7 +98,8 @@ describe("a bot's lifetime conversation", () => {
 
 describe("a turn an eviction cuts off", () => {
 	it("ends with its reply so far, which the model sees, and the owner can send again", async () => {
-		const { page, context, workspaceId, botId } = await owner();
+		const { context, workspaceId, botId } = await owner();
+		const page = await context.newPage();
 		const key = await connectKey(context);
 		await replyToNextOpenCodeTurn({ deltas: ["Reading the notes now."], hold: true });
 

@@ -61,10 +61,10 @@ async function settledTurn(signedIn: Owner, message = TASK, status?: Turn["statu
 }
 
 /** Sends `TASK` from the page, whose model opens `url`, and waits for the card. */
-async function blockedOnPage(signedIn: Owner) {
+async function blockedOnPage(signedIn: Owner, page: Page) {
 	await opensPage(`https://${HOST}/`);
-	await open(signedIn.page, "/");
-	await send(signedIn.page, TASK);
+	await open(page, "/");
+	await send(page, TASK);
 	return settledTurn(signedIn);
 }
 
@@ -122,9 +122,10 @@ async function lastAsked(accountId: string) {
 describe("a site request in the conversation", () => {
 	it("allows only the blocked site on Allow this site, then loads the page again and carries on", async () => {
 		const signedIn = await setUp();
-		const { page, context, workspaceId, accountId } = signedIn;
+		const { context, workspaceId, accountId } = signedIn;
+		const page = await context.newPage();
 		try {
-			await blockedOnPage(signedIn);
+			await blockedOnPage(signedIn, page);
 			await replyToNextWorkersAiTurn({ deltas: ["Here are today’s top stories."] });
 
 			await card(page)

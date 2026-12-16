@@ -6,7 +6,7 @@ import { expect } from "vite-plus/test";
 import type { LoggedMessage } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
 import type { GitHubIdentity } from "../auth/fake-upstream.ts";
-import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitorContext } from "../auth/visitor.ts";
 import { openCodeKey } from "./opencode.ts";
 
 /**
@@ -17,18 +17,18 @@ export async function owner({
 	user = gitHubUser(),
 	...options
 }: BrowserContextOptions & { user?: GitHubIdentity } = {}) {
-	const visitor = await newVisitor(options);
-	await signInWithGitHub(visitor.context, user);
-	keepSignedIn(visitor.context);
-	const opened = await visitor.context.request.post("/api/workspaces/open");
+	const context = await newVisitorContext(options);
+	await signInWithGitHub(context, user);
+	keepSignedIn(context);
+	const opened = await context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
 	const { workspaceId, chiefOfStaff } = (await opened.json()) as {
 		workspaceId: string;
 		chiefOfStaff: { id: string };
 	};
-	const session = await visitor.context.request.get("/api/auth/get-session");
+	const session = await context.request.get("/api/auth/get-session");
 	const { user: account } = (await session.json()) as { user: { id: string } };
-	return { ...visitor, user, accountId: account.id, workspaceId, botId: chiefOfStaff.id };
+	return { context, user, accountId: account.id, workspaceId, botId: chiefOfStaff.id };
 }
 
 /** What every Credentials probe asks, and the key check on connect too. */

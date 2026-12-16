@@ -64,7 +64,8 @@ async function switchPair(context: BrowserContext, workspaceId: string, botId: s
 
 describe("a turn on the default pair", () => {
 	it("streams the reply in, from one upstream request carrying the account's key", async () => {
-		const { page, context } = await owner();
+		const { context } = await owner();
+		const page = await context.newPage();
 		const key = await connectKey(context, "glm-5.3");
 		await replyToNextOpenCodeTurn({ deltas: ["Here is ", "the weekly ", "update."] });
 
@@ -82,7 +83,8 @@ describe("a turn on the default pair", () => {
 	});
 
 	it("keeps no key in the Bot's storage or its answers", async () => {
-		const { page, context, workspaceId, botId } = await owner();
+		const { context, workspaceId, botId } = await owner();
+		const page = await context.newPage();
 		const key = await connectKey(context);
 		const answers: Promise<string>[] = [];
 		page.on("response", (response) => answers.push(response.text().catch(() => "")));
@@ -241,7 +243,8 @@ describe("overlapping turns with distinct grants", () => {
 
 describe("stopping a turn", () => {
 	it("ends the stream and aborts the upstream request", async () => {
-		const { page, context, workspaceId, botId } = await owner();
+		const { context, workspaceId, botId } = await owner();
+		const page = await context.newPage();
 		const key = await connectKey(context);
 		await replyToNextOpenCodeTurn({ deltas: ["Reading the notes now."], hold: true });
 
