@@ -950,7 +950,7 @@ function Home() {
 				{ ...view, actions: view.actions.map((each) => (each.id === now.id ? now : each)) },
 			]);
 		}
-		return "refused" in settled ? settled.refused : undefined;
+		return settled.ok ? undefined : settled.refused;
 	};
 
 	const cancel = async (id: string) => {

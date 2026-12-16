@@ -213,7 +213,7 @@ export function useDesk({
 		if (!found) return "This was already settled";
 		const settled = await answerUncertain(workspaceId, found.action, decision.decision, "desk");
 		if (settled.action) keepTasks([withAction(found.view, settled.action)]);
-		if (!("refused" in settled)) return undefined;
+		if (settled.ok) return undefined;
 		if (settled.action?.answer) {
 			setLost((all) => ({ ...all, [id]: TRIED[decision.decision] }));
 			return undefined;

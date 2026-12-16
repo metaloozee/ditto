@@ -87,6 +87,7 @@ import type {
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
+import { saidToBotSchema, threadReplySchema } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
 type Ended = Exclude<TurnStatus, "running">;
@@ -145,23 +146,12 @@ const TASK_ENDED = "task-ended";
 /** The job function that records an owner's direct message on the team timeline. */
 const SAID = "said";
 
-function isSaid(payload: unknown): payload is SaidToBot {
-	if (typeof payload !== "object" || payload === null) return false;
-	const { id, text, at } = payload as Partial<Record<keyof SaidToBot, unknown>>;
-	return typeof id === "string" && typeof text === "string" && typeof at === "string";
-}
-
 /** The job function that gives the Workspace a bot's reply in a group thread. */
 const THREAD_REPLY = "thread-reply";
 
-function isThreadReply(payload: unknown): payload is ThreadReply {
-	if (typeof payload !== "object" || payload === null) return false;
-	const { thread, turn, text } = payload as Partial<Record<keyof ThreadReply, unknown>>;
-	return typeof thread === "string" && typeof turn === "string" && typeof text === "string";
-}
-
 /** Why the Workspace's look after a task aborted its silent turn: to carry it on, or to end it. */
 const CUT_OFF = "cut off to carry on";
+const GIVEN_UP = "given up";
 
 /** `queued` as a message that only waits in the queue, steered into no turn. */
 const unsteered = ({ id, message, queuedAt, key }: Queued): Queued => ({
@@ -170,7 +160,6 @@ const unsteered = ({ id, message, queuedAt, key }: Queued): Queued => ({
 	queuedAt,
 	...(key ? { key } : {}),
 });
-const GIVEN_UP = "given up";
 
 /** What another bot sent this one, waiting in its inbox: a task, or the result of one. */
 type Received = { accountId: string } & (
@@ -742,9 +731,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === INBOX) return this.#openInbox(payload);
 		if (job.fn === TASK_STARTED) return this.#tellStarted(job.id);
 		if (job.fn === TASK_ENDED) return this.#tellEnded(job.id);
-		if (job.fn === SAID) return isSaid(payload) ? this.#tellSaid(payload) : undefined;
+		if (job.fn === SAID) {
+			const said = saidToBotSchema.safeParse(payload);
+			return said.success ? this.#tellSaid(said.data) : undefined;
+		}
 		if (job.fn === THREAD_REPLY) {
-			return isThreadReply(payload) ? this.#tellThread(payload) : undefined;
+			const reply = threadReplySchema.safeParse(payload);
+			return reply.success ? this.#tellThread(reply.data) : undefined;
 		}
 		if (job.fn !== IDLE_TIDY) return undefined;
 		const accountId =

@@ -13,7 +13,7 @@ import {
 	type ThreadDelivery,
 	type ThreadEntry,
 	type ThreadPost,
-	type ThreadSender,
+	type Sender,
 	type ThreadView,
 } from "./workspace-rpc.ts";
 
@@ -90,7 +90,7 @@ export class Threads {
 	 * it, and while it is stopped no bot's message goes on to another. The owner's clears the stop.
 	 * Undefined when there is no such thread.
 	 */
-	say(id: string, from: ThreadSender, operation: string, text: string): ThreadEntry | undefined {
+	say(id: string, from: Sender, operation: string, text: string): ThreadEntry | undefined {
 		const by = from === "owner" ? "owner" : from.id;
 		const seen = `threadPost:${id}:${by}:${operation}`;
 		const before = this.#kv.get<string>(seen);

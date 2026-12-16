@@ -65,6 +65,7 @@ import type {
 	SaidToBot,
 	GroupThreadRecord,
 	ThreadEntry,
+	ThreadRefused,
 	ThreadReply,
 	ThreadView,
 	TimelineRecord,
@@ -1402,28 +1403,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async sayInThread(
 		id: string,
 		{ operation, text }: { operation: string; text: string },
-	): Promise<{ said: ThreadEntry } | { refused: string }> {
+	): Promise<{ said: ThreadEntry } | ThreadRefused> {
 		if (!text.trim()) return { refused: "Write something to send." };
 		const said = await this.#postAfter(() => this.#threads.say(id, "owner", operation, text));
-		return said ? { said } : { refused: "No such thread" };
+		return said ? { said } : { missing: true };
 	}
 
 	async changeThread(
 		id: string,
 		change: { add: string } | { remove: string },
-	): Promise<{ changed: ThreadView } | { refused: string }> {
+	): Promise<{ changed: ThreadView } | ThreadRefused> {
 		const thread = this.#threads.get(id);
-		if (!thread) return { refused: "No such thread" };
+		if (!thread) return { missing: true };
 		if ("remove" in change) {
 			const only = thread.members.length === 1 && thread.members[0]?.id === change.remove;
 			if (only) return { refused: "A thread needs at least one bot." };
 			const changed = this.#threads.remove(id, change.remove);
-			return changed ? { changed } : { refused: "No such thread" };
+			return changed ? { changed } : { missing: true };
 		}
 		const bot = (await this.members()).find(({ id: each }) => each === change.add);
 		if (!bot) return { refused: "That bot isn't on your team." };
 		const changed = this.#threads.add(id, bot);
-		return changed ? { changed } : { refused: "No such thread" };
+		return changed ? { changed } : { missing: true };
 	}
 
 	async replyInThread(bot: string, { thread, turn, text }: ThreadReply): Promise<void> {
