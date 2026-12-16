@@ -11,7 +11,8 @@ import {
 } from "#/components/team.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { toast } from "#/components/ui/toast.tsx";
-import { type GroupThread, MonogramFace, type TeamBot } from "#/components/workspace.tsx";
+import { type GroupThread, type TeamBot, teamBotOf } from "#/components/workspace.tsx";
+import { UNREACHABLE } from "#/lib/model-access-api.ts";
 import {
 	addToThread,
 	listThreads,
@@ -22,12 +23,10 @@ import {
 	threadItems,
 	threadStop,
 } from "#/lib/threads.ts";
-import type { GroupThreadRecord, Member, ThreadView } from "#/workspace-rpc.ts";
+import type { GroupThreadRecord, ThreadView } from "#/workspace-rpc.ts";
 
 /** How often the thread list, and the open thread, are read again. */
 const FOLLOW_MS = 2000;
-
-const NOT_REACHED = "Ditto couldn’t be reached. Check your connection and try again.";
 
 /**
  * The workspace's group threads, each bot as `team` shows it, Ditto first. `onOpen` runs when the
@@ -70,13 +69,7 @@ export function useGroupThreads({
 		};
 	}, [refresh]);
 
-	const botOf = ({ id, name }: Member): TeamBot =>
-		team.find((bot) => bot.id === id) ?? {
-			id,
-			name,
-			role: "Specialist",
-			face: <MonogramFace letter={Array.from(name)[0]?.toUpperCase() ?? "?"} />,
-		};
+	const botOf = teamBotOf(team);
 	const shown = (record: GroupThreadRecord): GroupThread => ({
 		id: record.id,
 		...(record.name ? { name: record.name } : {}),
@@ -104,7 +97,7 @@ export function useGroupThreads({
 	const changed = (made: ThreadView | { refused: string } | null) => {
 		if (made && "refused" in made) toast({ state: "error", message: made.refused });
 		else if (!made)
-			toast({ state: "error", message: "Members didn’t change", description: NOT_REACHED });
+			toast({ state: "error", message: "Members didn’t change", description: UNREACHABLE });
 		else setView(made);
 	};
 
@@ -116,7 +109,7 @@ export function useGroupThreads({
 		});
 		if (said && "refused" in said) toast({ state: "error", message: said.refused });
 		else if (!said)
-			toast({ state: "error", message: "Your message didn’t send", description: NOT_REACHED });
+			toast({ state: "error", message: "Your message didn’t send", description: UNREACHABLE });
 		await refresh();
 	};
 
@@ -155,7 +148,7 @@ export function useGroupThreads({
 						members: members.map(({ id }) => id),
 						...(name ? { name } : {}),
 					});
-					if (!made) return NOT_REACHED;
+					if (!made) return UNREACHABLE;
 					if ("refused" in made) return made.refused;
 					setRecords((was) => [made, ...was.filter(({ id }) => id !== made.id)]);
 					select(made.id);

@@ -7,10 +7,7 @@ import type { TeamBot } from "#/components/workspace.tsx";
 import type { Member, TimelineRecord } from "#/workspace-rpc.ts";
 
 import { fetchParsed } from "./fetch-parsed.ts";
-import { stopSchema, threadStop } from "./threads.ts";
-
-const memberSchema = z.object({ id: z.string(), name: z.string() });
-const senderSchema = z.union([z.literal("owner"), memberSchema]);
+import { memberSchema, senderSchema, stopSchema, threadRefSchema, threadStop } from "./threads.ts";
 
 const recordSchema: z.ZodMiniType<TimelineRecord> = z.union([
 	z.object({
@@ -47,22 +44,14 @@ const recordSchema: z.ZodMiniType<TimelineRecord> = z.union([
 		kind: z.literal("thread-message"),
 		from: senderSchema,
 		to: z.array(senderSchema),
-		thread: z.object({
-			id: z.string(),
-			name: z.optional(z.string()),
-			members: z.array(memberSchema),
-		}),
+		thread: threadRefSchema,
 		text: z.string(),
 	}),
 	z.object({
 		id: z.string(),
 		at: z.string(),
 		kind: z.literal("thread-stopped"),
-		thread: z.object({
-			id: z.string(),
-			name: z.optional(z.string()),
-			members: z.array(memberSchema),
-		}),
+		thread: threadRefSchema,
 		stop: stopSchema,
 	}),
 ]);
