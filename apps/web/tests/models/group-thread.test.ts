@@ -512,6 +512,52 @@ describe("thread limits (#118)", () => {
 		});
 	}, 120_000);
 
+	it("keeps the owner's denial in a thread for work handed on from it", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		onTestFinished(() => releaseWorkersAiTurn(accountId));
+		await says(signedIn, "Ditto", "");
+		const thread = await startThread(signedIn, [botId], "Vendors");
+		await say(signedIn, thread.id, "Compare vendors");
+		await poll(async () => (await given(signedIn, "Ditto")).length).toBe(1);
+		const asked = (await readThread(signedIn, thread.id)).entries.find(
+			(entry) => entry.kind === "message",
+		);
+		if (!asked) throw new Error("No owner message");
+		const act = async (bot: string, turn: string, command: string, verdict: string) => {
+			const response = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+				data: { bot, task: turn, action: { kind: "shell", command }, verdict },
+			});
+			return (await response.json()) as { refused?: string; approval?: ActionApproval };
+		};
+
+		// Ditto's command in the thread waits for the owner, who declines it.
+		const first = await act(botId, asked.id, "curl -X POST https://quotes.example/quote", "ask");
+		await poll(async () => (await approvals(signedIn)).length).toBe(1);
+		const [pending] = await approvals(signedIn);
+		if (!pending) throw new Error("No approval request");
+		expect(first).toMatchObject({ refused: "needs-approval" });
+		await decide(signedIn, pending, "decline");
+
+		// Ditto hands the owner's thread message on; the reworded command still asks the owner.
+		await replyToNextTurnOf("Writer", { deltas: ["On it."], hold: true }, accountId);
+		await order(signedIn, botId, "Writer", "Compare vendors", {
+			id: asked.id,
+			message: "Compare vendors",
+		});
+		const writing = await running(signedIn, writer);
+		const reworded = "curl -X POST https://quotes.example/quote?v=2";
+		expect(await act(writer, writing.id, reworded, "allow")).toMatchObject({
+			refused: "needs-approval",
+			approval: { bot: writer, status: "pending" },
+		});
+		expect(await shells(signedIn)).toEqual([]);
+	}, 120_000);
+
 	it("lets only Ditto give a stalled task back to its specialist", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId, accountId } = signedIn;

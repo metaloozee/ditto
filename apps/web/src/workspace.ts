@@ -1982,8 +1982,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// What the owner decides holds for the whole delegated task, across the turns it takes.
 		const delegated = this.#tasks.ofTurn(bot, turn);
 		// In a group thread, until the owner writes there again.
-		const task = delegated?.id ?? this.#threads.taskOf(bot, turn) ?? turn;
-		const digest = await digestOf(bot, task, action);
+		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
+		const digest = await digestOf(bot, scope, action);
 		// Check and spend each approval once, even when two identical requests race.
 		return this.#inLine(
 			async (): Promise<GatedOutcome> => {
@@ -1992,19 +1992,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// the reviewer.
 				const rule = ruleFor(this.#rules(), action);
 				if (rule?.effect === "deny") return { refused: "denied", rule };
-				const sentBefore = this.#dispatches.latest(task, digest);
+				const sentBefore = this.#dispatches.latest(scope, digest);
 				const unheard = sentBefore && (await this.#unheard(sentBefore, turn));
 				if (unheard) return unheard;
 				// A reworded try never slips past one whose outcome the owner still has to settle.
-				for (const open of this.#dispatches.open(task)) {
+				for (const open of this.#dispatches.open(scope)) {
 					const earlier = await this.#unheard(open, turn);
 					if (delegated && earlier && "refused" in earlier) return earlier;
 				}
 				// The owner may have cancelled while the computer was asked.
 				if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
-				const send = { bot, task, turn, call, digest, action };
+				const send = { bot, task: scope, turn, call, digest, action };
 				if (sentBefore?.status === "unknown") return await this.#run(send, { retry: sentBefore });
-				const latest = this.#approvalOf(bot, task, digest);
+				const latest = this.#approvalOf(bot, scope, digest);
 				if (latest?.status === "declined" || latest?.status === "expired") {
 					return { refused: latest.status, approval: latest };
 				}
@@ -2013,9 +2013,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// Once the owner denied something in this task, or in one it was handed on from, or
 				// something in it may have happened already, they decide the rest of it themselves, so
 				// a reworded try neither meets the reviewer nor an Allow rule.
-				const line = delegated ? this.#tasks.lineOf(task) : [task];
+				const line = delegated ? this.#tasks.lineOf(scope, this.#scopeOf) : [scope];
 				const denied =
-					this.#dispatches.unsettled(task) ||
+					this.#dispatches.unsettled(scope) ||
 					this.#approvals().some((each) => line.includes(each.task) && each.status === "declined");
 				if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
 				if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
@@ -2024,7 +2024,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const asked: ActionApproval = {
 					id: `approval-${crypto.randomUUID()}`,
 					bot,
-					task,
+					task: scope,
 					turn,
 					action,
 					digest,
@@ -2044,6 +2044,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			() => (this.#tasks.isCancelled(bot, turn) ? this.#spread() : undefined),
 		);
 	}
+
+	/** What the owner's decisions on `bot`'s actions in its turn `turn` hold for, outside a task. */
+	#scopeOf = (bot: string, turn: string): string => this.#threads.scopeOf(bot, turn) ?? turn;
 
 	/** Runs `work` after every action on the computer queued before it, then `after`. */
 	#inLine<T>(work: () => Promise<T>, after?: () => void): Promise<T> {

@@ -155,13 +155,16 @@ export class Tasks {
 		return task && whole(task);
 	}
 
-	/** `id`, each task it was handed on from, then the turn of the owner's message behind them. */
-	lineOf(id: string): string[] {
+	/**
+	 * `id`, each task it was handed on from, then what the owner's decisions in the turn of the
+	 * owner's message behind them hold for: `scopeOf` that bot and turn.
+	 */
+	lineOf(id: string, scopeOf: (bot: string, turn: string) => string): string[] {
 		const line: string[] = [];
 		let task = this.#kept(id);
 		for (; task; task = task.parent ? this.#kept(task.parent) : undefined) {
 			line.push(task.id);
-			if (!task.parent) line.push(task.authority.turn);
+			if (!task.parent) line.push(scopeOf(task.authority.bot, task.authority.turn));
 		}
 		return line;
 	}
