@@ -567,7 +567,72 @@ export type TimelineRecord = { id: string; at: string } & (
 			/** What the bot that asked for the work made of it, once it ruled. */
 			verdict?: { kind: "verified" | "returned"; note: string };
 	  }
+	| {
+			kind: "thread-message";
+			from: TimelineSender;
+			/** Everyone else in the thread when it was said. */
+			to: TimelineSender[];
+			thread: ThreadRef;
+			text: string;
+	  }
 );
+
+/** Who said something in a group thread, by the Workspace's record, never by what it says. */
+export type ThreadSender = "owner" | Member;
+
+/** A group thread as a message in it names it: its name, and its bots when it was said. */
+export interface ThreadRef {
+	id: string;
+	name?: string;
+	members: Member[];
+}
+
+/** A conversation between the owner and the bots they chose for it. */
+export interface GroupThreadRecord extends ThreadRef {
+	createdAt: string;
+	/** Its latest message, for the sidebar. */
+	last?: { from: ThreadSender; text: string };
+}
+
+/** What a group thread records, in order: a message, or the owner changing who is in it. */
+export type ThreadEntry = { id: string; seq: number; at: string } & (
+	| { kind: "message"; from: ThreadSender; text: string }
+	| { kind: "started"; members: Member[] }
+	| { kind: "added"; bot: Member }
+	| { kind: "removed"; bot: Member }
+);
+
+/** A group thread with everything said in it, oldest first. */
+export interface ThreadView extends GroupThreadRecord {
+	entries: ThreadEntry[];
+}
+
+/** A message said in a group thread, as a bot reads it. */
+export interface ThreadPost {
+	id: string;
+	from: ThreadSender;
+	text: string;
+	at: string;
+}
+
+/**
+ * One group thread message on its way to one of the thread's bots, through the Workspace's
+ * outbox. Its ID is the message's, which the bot's turn takes, so a retried delivery is one turn.
+ */
+export interface ThreadDelivery extends ThreadPost {
+	thread: ThreadRef;
+	/** What was said before it that the bot hasn't read yet, such as before it joined. Oldest first. */
+	earlier: ThreadPost[];
+	/** The owner's latest words in the thread up to it: all that authorises anything there. */
+	owner?: string;
+}
+
+/** A bot's reply in a group thread, as it reports it: once by its turn. */
+export interface ThreadReply {
+	thread: string;
+	turn: string;
+	text: string;
+}
 
 /** An owner's direct message to a bot, as that bot reports it to the timeline. */
 export interface SaidToBot {
@@ -726,6 +791,9 @@ export const MAX_SPECIALISTS = 10;
 /** The longest a bot's name and role, a task's title and its brief may be, in characters. */
 export const BOT_NAME_LENGTH = 40;
 export const BOT_ROLE_LENGTH = 80;
+/** The longest a group thread's name and one message in it may be, in characters. */
+export const THREAD_NAME_LENGTH = 80;
+export const THREAD_MESSAGE_LENGTH = 8_000;
 /** A bot's name or role as Workspace keeps it, and checks against those limits: one line, its spaces collapsed. */
 export const oneLine = (text: string) => text.trim().replace(/\s+/g, " ");
 export const TASK_TITLE_LENGTH = 120;
@@ -806,6 +874,28 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
 	/** The team timeline, oldest first. Only the owner reads it, through the gateway. */
 	timeline(): Promise<TimelineRecord[]>;
+	/** The group threads, newest first. Only the owner reads them, through the gateway. */
+	threads(): Promise<GroupThreadRecord[]>;
+	/** Group thread `id` with everything said in it, or null when there is none. */
+	thread(id: string): Promise<ThreadView | null>;
+	/** The owner starts a group thread with bots `members`, once by `operation`. */
+	startThread(order: {
+		operation: string;
+		members: string[];
+		name?: string;
+	}): Promise<{ started: GroupThreadRecord } | { refused: string }>;
+	/** The owner says `text` in thread `id`, once by `operation`. Each of its bots is told. */
+	sayInThread(
+		id: string,
+		said: { operation: string; text: string },
+	): Promise<{ said: ThreadEntry } | { refused: string }>;
+	/** The owner adds `bot` to thread `id`, or removes it. A removed bot is told nothing more. */
+	changeThread(
+		id: string,
+		change: { add: string } | { remove: string },
+	): Promise<{ changed: ThreadView } | { refused: string }>;
+	/** `bot` replied in a thread with turn `reply.turn`: kept once, unless `bot` has left it. */
+	replyInThread(bot: string, reply: ThreadReply): Promise<void>;
 	/**
 	 * `bot`'s turn `turn` ended, on its task with nothing to propose, or on a result it read. A file
 	 * it published for its task is proposed all the same; without one the task stalls, and the bot

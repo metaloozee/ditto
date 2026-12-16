@@ -81,6 +81,8 @@ import type {
 	ShellJob,
 	TaskView,
 	Team,
+	ThreadDelivery,
+	ThreadReply,
 	TurnStanding,
 	Verdict,
 	WorkspaceRpc,
@@ -149,19 +151,48 @@ function isSaid(payload: unknown): payload is SaidToBot {
 	return typeof id === "string" && typeof text === "string" && typeof at === "string";
 }
 
+/** The job function that gives the Workspace a bot's reply in a group thread. */
+const THREAD_REPLY = "thread-reply";
+
+function isThreadReply(payload: unknown): payload is ThreadReply {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { thread, turn, text } = payload as Partial<Record<keyof ThreadReply, unknown>>;
+	return typeof thread === "string" && typeof turn === "string" && typeof text === "string";
+}
+
 /** Why the Workspace's look after a task aborted its silent turn: to carry it on, or to end it. */
 const CUT_OFF = "cut off to carry on";
 const GIVEN_UP = "given up";
 
 /** What another bot sent this one, waiting in its inbox: a task, or the result of one. */
-type Received = { accountId: string } & ({ assignment: Assignment } | { result: ReturnedResult });
+type Received = { accountId: string } & (
+	| { assignment: Assignment }
+	| { result: ReturnedResult }
+	| { thread: ThreadDelivery }
+);
 
 /** The ID `received` was delivered under, which its turn takes. */
 const receivedId = (received: Received) =>
-	"result" in received ? received.result.id : received.assignment.id;
+	"result" in received
+		? received.result.id
+		: "thread" in received
+			? received.thread.id
+			: received.assignment.id;
 
 /** What the turn that answers `received` starts from. Its words are another bot's, never the owner's. */
-function openingOf(received: Received): Pick<Turn, "message" | "assignment" | "result" | "read"> {
+function openingOf(
+	received: Received,
+): Pick<Turn, "message" | "assignment" | "result" | "thread" | "read"> {
+	if ("thread" in received) {
+		const { id: _, text, at: __, thread: where, ...thread } = received.thread;
+		// Another bot's words, now or before, are never the owner's.
+		const bot = [...thread.earlier, thread].find(({ from }) => from !== "owner")?.from;
+		return {
+			message: text,
+			thread: { ...where, ...thread },
+			...(bot && bot !== "owner" ? { read: { kind: "bot", bot: bot.name } } : {}),
+		};
+	}
 	if ("result" in received) {
 		const { id: _, text, within, ...result } = received.result;
 		return {
@@ -191,6 +222,9 @@ interface Resumption {
 	/** Read once the grant is in: how the turn carries on with what came, or the job's outcome without it. */
 	ready: () => Promise<Carry | { outcome: LifecycleJobOutcome }>;
 }
+
+/** What the reviewer is told the owner said in a group thread where they have said nothing yet. */
+const NO_OWNER_WORDS = "(The owner hasn't written in this group thread yet.)";
 
 /** A refusal as the model is told it: why, then the refuser's own detail when it gave one. */
 function refusal(why: string | undefined, detail: string | undefined): string {
@@ -225,9 +259,16 @@ const ownerMessage = (id: string, text: string, at: string): LoggedMessage => ({
 });
 
 /** What `turn` answers, as the log keeps it: the owner's message, or another bot's words. */
-const openingMessage = ({ id, message, startedAt, assignment, result }: Turn): LoggedMessage => ({
+const openingMessage = ({
+	id,
+	message,
+	startedAt,
+	assignment,
+	result,
+	thread,
+}: Turn): LoggedMessage => ({
 	...ownerMessage(id, message, startedAt),
-	...(assignment || result ? { speaker: "requester" } : {}),
+	...(assignment || result || (thread && thread.from !== "owner") ? { speaker: "requester" } : {}),
 });
 
 const NOT_OPENED: Record<Extract<OpenedPage, { refused: unknown }>["refused"], string> = {
@@ -694,6 +735,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === TASK_STARTED) return this.#tellStarted(job.id);
 		if (job.fn === TASK_ENDED) return this.#tellEnded(job.id);
 		if (job.fn === SAID) return isSaid(payload) ? this.#tellSaid(payload) : undefined;
+		if (job.fn === THREAD_REPLY) {
+			return isThreadReply(payload) ? this.#tellThread(payload) : undefined;
+		}
 		if (job.fn !== IDLE_TIDY) return undefined;
 		const accountId =
 			typeof payload === "object" && payload !== null && "accountId" in payload
@@ -974,6 +1018,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#receive({ accountId, result });
 	}
 
+	threadMessage(accountId: string, delivery: ThreadDelivery): Promise<void> {
+		return this.#receive({ accountId, thread: delivery });
+	}
+
 	/** Takes `received` into the inbox, unless it came before. */
 	async #receive(received: Received): Promise<void> {
 		await this.#open();
@@ -1199,11 +1247,31 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * result. The job is kept before the write, so an eviction between the two still leaves the
 	 * Workspace to be told.
 	 */
-	async #ending({ id, assignment, result }: Turn, write: () => Promise<unknown>): Promise<void> {
+	async #ending(turn: Turn, write: () => Promise<unknown>): Promise<void> {
+		const { id, assignment, result } = turn;
 		const tells = assignment || result;
 		if (tells) await this.#tellEnd(id, Date.now() + CARRY_ON_BUSY_MS);
+		const reply = turn.thread && turn.reply.trim();
+		const said: ThreadReply | undefined =
+			turn.thread && reply ? { thread: turn.thread.id, turn: id, text: reply } : undefined;
+		const job = said && { id: `${THREAD_REPLY}:${id}`, fn: THREAD_REPLY, payload: said };
+		if (job) await this.#lifecycle.jobs.push({ ...job, time: Date.now() + CARRY_ON_BUSY_MS });
 		await write();
 		if (tells) await this.#tellEnd(id);
+		if (said && job && (await this.#tellThread(said)) === undefined) {
+			await this.#lifecycle.jobs.cancel(job.id);
+		}
+	}
+
+	/** Gives the Workspace this bot's reply in a group thread, which keeps it once. */
+	async #tellThread(said: ThreadReply): Promise<LifecycleJobOutcome> {
+		try {
+			await (await this.#workspace())?.replyInThread(this.#botId, said);
+			return undefined;
+		} catch (error) {
+			console.error("A group thread didn't get a bot's reply:", error);
+			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		}
 	}
 
 	/**
@@ -1213,8 +1281,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#ordering(): OrderingTurn | null {
 		const turn = this.#turn;
 		if (!turn) return null;
-		const { id, message, assignment, result } = turn;
+		const { id, message, assignment, result, thread } = turn;
 		if (assignment) return { id, task: assignment.task };
+		// Another bot's message in a group thread orders nothing.
+		if (thread && thread.from !== "owner") return null;
 		return result ? { id, result: true } : { id, message };
 	}
 
@@ -1826,10 +1896,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!turn) return "ask";
 		// The bot whose words opened the turn, when they weren't the owner's.
 		const opened = turn.result ?? turn.assignment;
+		// In a group thread only the owner's own latest words there authorise anything.
+		const thread = turn.thread;
+		const bot = thread && thread.from !== "owner" ? thread.from : undefined;
+		const owner = thread ? (thread.owner ?? NO_OWNER_WORDS) : turn.message;
 		try {
 			const prompt = reviewPrompt({
-				message: opened?.authority.message ?? turn.message,
-				...(opened ? { brief: { from: opened.from.name, text: turn.message } } : {}),
+				message: opened?.authority.message ?? owner,
+				...(opened
+					? { brief: { from: opened.from.name, text: turn.message } }
+					: bot
+						? { brief: { from: bot.name, text: turn.message } }
+						: {}),
 				action,
 				folder: `/work/${this.#botId}`,
 				readFrom: turn.read ? refOf(turn.read) : null,

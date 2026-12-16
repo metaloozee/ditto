@@ -11,6 +11,7 @@
     "src/shared-profile.ts",
     "src/dispatches.ts",
     "src/tasks.ts",
+    "src/threads.ts",
     "src/timeline.ts",
     "src/team.ts"
   ],

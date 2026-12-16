@@ -9,6 +9,8 @@ import type {
 	SaidToBot,
 	TaskResult,
 	TaskVerdict,
+	ThreadPost,
+	ThreadRef,
 	TimelineRecord,
 } from "./workspace-rpc.ts";
 
@@ -34,6 +36,23 @@ export class Timeline {
 		const to = member(bot);
 		const place = { kind: "direct", bot: to } as const;
 		this.#add({ kind: "message", id: `message:${id}`, at, from: "owner", to, place, text });
+	}
+
+	/** `post`, said in `thread` to everyone else in it. */
+	threadSaid(thread: ThreadRef, { id, from, text, at }: ThreadPost): void {
+		const sender = from === "owner" ? from : member(from);
+		const bots = thread.members.map(member).filter((bot) => from === "owner" || bot.id !== from.id);
+		const to = from === "owner" ? bots : (["owner", ...bots] as const);
+		const place = { ...thread, members: thread.members.map(member) };
+		this.#add({
+			kind: "thread-message",
+			id: `thread:${id}`,
+			at,
+			from: sender,
+			to: [...to],
+			thread: place,
+			text,
+		});
 	}
 
 	/** `task`, as its requester handed it to its bot. */
