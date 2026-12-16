@@ -22,6 +22,7 @@ import { Route as DesignDeskRouteImport } from './routes/design_.desk'
 import { Route as DesignModelsRouteImport } from './routes/design_.models'
 import { Route as DesignSiteRequestRouteImport } from './routes/design_.site-request'
 import { Route as DesignTasksRouteImport } from './routes/design_.tasks'
+import { Route as DesignTeamRouteImport } from './routes/design_.team'
 import { Route as DesignWorkspaceRouteImport } from './routes/design_.workspace'
 import { Route as AccountSettingsVerifyEmailRouteImport } from './routes/_account/settings_.verify-email'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -90,6 +91,11 @@ const DesignTasksRoute = DesignTasksRouteImport.update({
   path: '/design/tasks',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DesignTeamRoute = DesignTeamRouteImport.update({
+  id: '/design_/team',
+  path: '/design/team',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DesignWorkspaceRoute = DesignWorkspaceRouteImport.update({
   id: '/design_/workspace',
   path: '/design/workspace',
@@ -120,6 +126,7 @@ export interface FileRoutesByFullPath {
   '/design/models': typeof DesignModelsRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/tasks': typeof DesignTasksRoute
+  '/design/team': typeof DesignTeamRoute
   '/design/workspace': typeof DesignWorkspaceRoute
   '/settings/verify-email': typeof AccountSettingsVerifyEmailRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -136,6 +143,7 @@ export interface FileRoutesByTo {
   '/design/models': typeof DesignModelsRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/tasks': typeof DesignTasksRoute
+  '/design/team': typeof DesignTeamRoute
   '/design/workspace': typeof DesignWorkspaceRoute
   '/': typeof AccountIndexRoute
   '/settings/verify-email': typeof AccountSettingsVerifyEmailRoute
@@ -155,6 +163,7 @@ export interface FileRoutesById {
   '/design_/models': typeof DesignModelsRoute
   '/design_/site-request': typeof DesignSiteRequestRoute
   '/design_/tasks': typeof DesignTasksRoute
+  '/design_/team': typeof DesignTeamRoute
   '/design_/workspace': typeof DesignWorkspaceRoute
   '/_account/': typeof AccountIndexRoute
   '/_account/settings_/verify-email': typeof AccountSettingsVerifyEmailRoute
@@ -175,6 +184,7 @@ export interface FileRouteTypes {
     | '/design/models'
     | '/design/site-request'
     | '/design/tasks'
+    | '/design/team'
     | '/design/workspace'
     | '/settings/verify-email'
     | '/api/auth/$'
@@ -191,6 +201,7 @@ export interface FileRouteTypes {
     | '/design/models'
     | '/design/site-request'
     | '/design/tasks'
+    | '/design/team'
     | '/design/workspace'
     | '/'
     | '/settings/verify-email'
@@ -209,6 +220,7 @@ export interface FileRouteTypes {
     | '/design_/models'
     | '/design_/site-request'
     | '/design_/tasks'
+    | '/design_/team'
     | '/design_/workspace'
     | '/_account/'
     | '/_account/settings_/verify-email'
@@ -227,6 +239,7 @@ export interface RootRouteChildren {
   DesignModelsRoute: typeof DesignModelsRoute
   DesignSiteRequestRoute: typeof DesignSiteRequestRoute
   DesignTasksRoute: typeof DesignTasksRoute
+  DesignTeamRoute: typeof DesignTeamRoute
   DesignWorkspaceRoute: typeof DesignWorkspaceRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
@@ -324,6 +337,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DesignTasksRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/design_/team': {
+      id: '/design_/team'
+      path: '/design/team'
+      fullPath: '/design/team'
+      preLoaderRoute: typeof DesignTeamRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/design_/workspace': {
       id: '/design_/workspace'
       path: '/design/workspace'
@@ -375,6 +395,7 @@ const rootRouteChildren: RootRouteChildren = {
   DesignModelsRoute: DesignModelsRoute,
   DesignSiteRequestRoute: DesignSiteRequestRoute,
   DesignTasksRoute: DesignTasksRoute,
+  DesignTeamRoute: DesignTeamRoute,
   DesignWorkspaceRoute: DesignWorkspaceRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }
