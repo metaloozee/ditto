@@ -534,6 +534,49 @@ export interface TaskResult extends ProposedResult {
 	delivery: string;
 }
 
+/** Who said or did something on the team timeline: the owner, or one of the workspace's bots. */
+export type TimelineSender = "owner" | Member;
+
+/**
+ * One entry on the team timeline, as the Workspace records it: who sent what to whom, never
+ * edited after. A bot's brief is recorded as that bot's, whatever it claims.
+ */
+export type TimelineRecord = { id: string; at: string } & (
+	| {
+			kind: "message";
+			from: TimelineSender;
+			to: TimelineSender;
+			/** Where it was said: a bot's own conversation with the owner. */
+			place: { kind: "direct"; bot: Member };
+			text: string;
+	  }
+	| {
+			kind: "assigned";
+			from: Member;
+			to: Member;
+			task: string;
+			/** A specialist handing part of its own task on, rather than Ditto assigning one. */
+			subtask: boolean;
+	  }
+	| {
+			kind: "result";
+			from: Member;
+			to: Member;
+			task: string;
+			files: string[];
+			/** What the bot that asked for the work made of it, once it ruled. */
+			verdict?: { kind: "verified" | "returned"; note: string };
+	  }
+);
+
+/** An owner's direct message to a bot, as that bot reports it to the timeline. */
+export interface SaidToBot {
+	/** The message's ID in the bot's conversation, which records it once. */
+	id: string;
+	text: string;
+	at: string;
+}
+
 /** A piece of work one bot handed another, as the Workspace keeps it. */
 export interface DelegatedTask {
 	id: string;
@@ -759,6 +802,10 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * over, or one whose result already waits to be checked, changes nothing.
 	 */
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
+	/** Records the owner's direct message `said` to `bot` on the team timeline, once by its ID. */
+	recordMessage(bot: string, said: SaidToBot): Promise<void>;
+	/** The team timeline, oldest first. Only the owner reads it, through the gateway. */
+	timeline(): Promise<TimelineRecord[]>;
 	/**
 	 * `bot`'s turn `turn` ended, on its task with nothing to propose, or on a result it read. A file
 	 * it published for its task is proposed all the same; without one the task stalls, and the bot

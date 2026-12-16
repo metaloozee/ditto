@@ -325,6 +325,13 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 		return serveFile(admitted.workspaceId, rest.slice(FILES.length));
 	}
 	if (rest === "/bindings" && method === "GET") return Response.json(await bindings(admitted));
+	// Read-only: nothing edits or deletes an entry through it.
+	if (rest === "/timeline" || rest.startsWith("/timeline/")) {
+		if (rest !== "/timeline" || method !== "GET") {
+			return Response.json({ error: "The team timeline can't be changed" }, { status: 405 });
+		}
+		return Response.json({ entries: await admitted.workspace.timeline() });
+	}
 	const toProfile = await profileRoute(request, admitted, rest);
 	if (toProfile) return toProfile;
 	const toBot = await botRoute(request, admitted, rest);
