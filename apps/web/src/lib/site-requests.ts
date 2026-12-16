@@ -2,7 +2,7 @@
 // answering, undoing and having the bot read a pasted list, all through the Worker.
 import * as z from "zod/mini";
 
-import type { BlockedSite, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
+import type { AnsweredVia, BlockedSite, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
 
 import { fetchParsed } from "./fetch-parsed.ts";
 import { refusalSchema } from "./model-access-api.ts";
@@ -25,9 +25,16 @@ export const siteRequestSchema: z.ZodMiniType<BlockedSite> = z.object({
 	added: z.optional(
 		z.object({ hosts: z.array(z.string()), sets: z.array(z.string()), everySite: z.boolean() }),
 	),
+	answeredAt: z.optional(z.string()),
+	answeredVia: z.optional(z.enum(["desk", "conversation"])),
 	firstAt: z.string(),
 	lastAt: z.string(),
 });
+
+const refusedSchema = z.object({ error: z.string(), request: z.optional(siteRequestSchema) });
+
+/** The request as the owner's change left it, or why it wasn't made, with the answer that was. */
+export type Changed = { request: BlockedSite } | { refused: string; request?: BlockedSite };
 
 const listSchema = z.object({ requests: z.array(siteRequestSchema) });
 const readSchema: z.ZodMiniType<ReadSiteList> = z.object({
@@ -56,20 +63,29 @@ export async function getSiteRequests(
 	return (await fetchParsed(url, { cache: "no-store" }, listSchema))?.requests ?? null;
 }
 
-/** Answers `request`, or undoes its answer: the request as it now stands, or why not. */
+/**
+ * Answers `request` from `via`, or undoes its answer: the request as it now stands, or why not,
+ * with the answer that came first when another did.
+ */
 export async function changeSiteRequest(
 	workspaceId: string,
 	request: BlockedSite,
 	change: SiteAnswer | "undo",
-): Promise<BlockedSite | string> {
+	via: AnsweredVia,
+): Promise<Changed> {
 	const undo = change === "undo";
 	const response = await fetch(`${requestPath(workspaceId, request)}${undo ? "/undo" : ""}`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify(undo ? {} : change),
+		body: JSON.stringify(undo ? {} : { ...change, via }),
 	}).catch(() => null);
-	if (!response?.ok) return refused(response);
-	return siteRequestSchema.safeParse(await response.json().catch(() => null)).data ?? request;
+	if (!response?.ok) {
+		const answer = refusedSchema.safeParse(await response?.json().catch(() => null)).data;
+		const refused = answer?.error ?? "Ditto couldn’t be reached";
+		return answer?.request ? { refused, request: answer.request } : { refused };
+	}
+	const changed = siteRequestSchema.safeParse(await response.json().catch(() => null)).data;
+	return { request: changed ?? request };
 }
 
 /** The bot's reading of the owner's pasted `text` as sites, or why it couldn't read it. */

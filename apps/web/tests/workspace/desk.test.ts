@@ -1,11 +1,12 @@
-// The Desk: every bot's pending shell approval in one place, live, each the same request as the
-// card in its conversation (#113, ADR-0009, ADR-0015).
+// The Desk: every bot's pending shell approval, site request and uncertain action in one place,
+// live, each the same request as the card in its conversation (#113, #114, ADR-0009, ADR-0014,
+// ADR-0015).
 import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
-import type { ActionApproval } from "../../src/workspace-rpc.ts";
-import { at, computer, start, stop } from "../models/computer.ts";
+import type { ActionApproval, TaskAction, TaskView } from "../../src/workspace-rpc.ts";
+import { at, blockedSites, computer, start, stop } from "../models/computer.ts";
 import { addSpecialist, botStored, owner, post } from "../models/owner.ts";
 import {
 	replyToNextTurnOf,
@@ -370,4 +371,122 @@ describe("the Desk (#113)", () => {
 		expect(removed.status()).toBe(204);
 		expect(await rules()).toEqual([]);
 	});
+});
+
+const HOST = "news.ycombinator.com";
+const QUOTE = "curl -X POST https://forms.example/quote";
+
+/** Every task the owner can see, oldest first, as Ditto's conversation reads them. */
+async function tasks({ context, workspaceId }: Owner) {
+	const response = await context.request.get(at(workspaceId, "/tasks"));
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as { tasks: TaskView[] }).tasks;
+}
+
+/** Has Ditto's next turn finish, once it has ended. */
+async function completes(signedIn: Owner, message: string) {
+	await post(signedIn.context, signedIn.workspaceId, signedIn.botId, message);
+	await poll(async () => (await turnFor(signedIn, signedIn.botId, message))?.status).toBe(
+		"completed",
+	);
+}
+
+/**
+ * Has Ditto hand Writer a quote request, whose command reaches the computer but whose answer is
+ * lost, so nobody can tell whether it ran: Writer's task waits for the owner.
+ */
+async function uncertainQuote(signedIn: Owner) {
+	const { accountId } = signedIn;
+	await computer(
+		signedIn.context,
+		signedIn.workspaceId,
+		[{ host: HOST, kind: "navigation" }],
+		undefined,
+		"unrecorded",
+	);
+	await replyToNextTurnOf(
+		"Ditto",
+		{
+			calls: [
+				{
+					name: "assign_task",
+					arguments: { bot: "Writer", title: "Request a quote", brief: "Ask Acme." },
+				},
+			],
+		},
+		accountId,
+	);
+	await says(signedIn, "Ditto", "Writer is on it.");
+	await replyToNextTurnOf(
+		"Writer",
+		{ calls: [{ name: "shell", arguments: { command: QUOTE } }] },
+		accountId,
+	);
+	await replyToNextWorkersAiTurn({
+		deltas: ['{"verdict": "allow"}'],
+		match: "You review one action",
+		account: accountId,
+	});
+	await completes(signedIn, "Request a quote from Acme");
+	let action: TaskAction | undefined;
+	await poll(async () => {
+		const [task] = await tasks(signedIn);
+		action = task?.actions.find(({ outcome }) => outcome === "unknown");
+		return task?.waitsFor?.kind;
+	}).toBe("uncertain");
+	if (!action) throw new Error("No uncertain action");
+	return action;
+}
+
+/** Sends Ditto `message`, whose model opens a page the filter refuses, and waits for the request. */
+async function blockedOn(signedIn: Owner, message: string) {
+	await replyToNextTurnOf(
+		"Ditto",
+		{
+			deltas: ["On it."],
+			calls: [{ name: "open_page", arguments: { url: `https://${HOST}/` }, id: "call_open" }],
+		},
+		signedIn.accountId,
+	);
+	await post(signedIn.context, signedIn.workspaceId, signedIn.botId, message);
+	await poll(async () => (await turnFor(signedIn, signedIn.botId, message))?.status).toBe("paused");
+	const asked = (await blockedSites(signedIn.context, signedIn.workspaceId)).find(
+		(each) => each.host === HOST && each.kind === "navigation",
+	);
+	if (!asked) throw new Error(`No site request for ${HOST}`);
+	return asked;
+}
+
+describe("site requests and uncertain actions on the Desk (#114)", () => {
+	it(
+		"lists a site request and an uncertain action from two bots beside an approval, live",
+		{ timeout: 90_000 },
+		async () => {
+			const signedIn = await setUp();
+			await pausedOn(signedIn, [signedIn.botId, "Ditto"], "Build the site", "pnpm build");
+			const page = await home(signedIn);
+			await openDesk(page);
+			await expect
+				.poll(() => deskRow(page).getAttribute("aria-label"))
+				.toBe("Desk, 1 request waiting");
+
+			// Raised while the page is open: the count and the Desk follow without a reload.
+			await uncertainQuote(signedIn);
+			await blockedOn(signedIn, "Summarise the front page");
+			await expect
+				.poll(() => deskRow(page).getAttribute("aria-label"))
+				.toBe("Desk, 3 requests waiting");
+			const quote = entry(page, "Writer", "Request a quote");
+			await expect.poll(() => quote.getByText(QUOTE).isVisible()).toBe(true);
+			await expect
+				.poll(() => quote.getByRole("button", { name: "Try once more" }).isVisible())
+				.toBe(true);
+			const site = entry(page, "Ditto", "Summarise the front page");
+			await expect
+				.poll(() => site.getByRole("button", { name: `Allow ${HOST}` }).isVisible())
+				.toBe(true);
+			await expect.poll(() => site.getByText(/^Waiting \d+ min$/).isVisible()).toBe(true);
+			await expect.poll(() => entry(page, "Ditto", "Build the site").isVisible()).toBe(true);
+		},
+	);
 });
