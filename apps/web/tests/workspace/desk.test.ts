@@ -32,13 +32,21 @@ async function setUp() {
 	return { ...signedIn, writer };
 }
 
-/** Scripts `bot`'s next turn to run `command`, which the reviewer can't settle. */
-async function asks({ accountId }: Owner, bot: string, command: string) {
-	await replyToNextTurnOf(
+/** Scripts `bot`'s next model request to run `command`. */
+const runs = ({ accountId }: Owner, bot: string, command: string) =>
+	replyToNextTurnOf(
 		bot,
 		{ deltas: ["On it."], calls: [{ name: "shell", arguments: { command }, id: "call_shell" }] },
 		accountId,
 	);
+
+const says = ({ accountId }: Owner, bot: string, text: string) =>
+	replyToNextTurnOf(bot, { deltas: [text] }, accountId);
+
+/** Scripts `bot`'s next turn to run `command`, which the reviewer can't settle. */
+async function asks(signedIn: Owner, bot: string, command: string) {
+	const { accountId } = signedIn;
+	await runs(signedIn, bot, command);
 	await replyToNextWorkersAiTurn({
 		deltas: ["I'm not sure."],
 		match: "You review one action",
@@ -51,6 +59,22 @@ async function turnFor({ context, workspaceId }: Owner, bot: string, message: st
 	return Object.entries(stored)
 		.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
 		.find((turn) => turn.message === message);
+}
+
+/** The owner's answer to `approval`, as a page sends it from `via`. */
+async function answer(
+	{ context, workspaceId }: Owner,
+	approval: ActionApproval,
+	decision: string,
+	via: string,
+) {
+	const response = await context.request.post(at(workspaceId, `/approvals/${approval.id}`), {
+		data: { decision, digest: approval.digest, via },
+	});
+	return {
+		status: response.status(),
+		body: (await response.json()) as ActionApproval & { error?: string; approval?: ActionApproval },
+	};
 }
 
 async function approvals({ context, workspaceId }: Owner) {
@@ -87,6 +111,10 @@ async function home({ context }: Owner) {
 	await page.goto("/", { waitUntil: "networkidle" });
 	return page;
 }
+
+/** A request's card in the conversation in view. */
+const card = (page: Page) =>
+	page.getByLabel("Messages", { exact: true }).getByRole("region", { name: "Approval request" });
 
 const deskRow = (page: Page) => page.getByRole("button", { name: /^Desk, / });
 
@@ -133,5 +161,213 @@ describe("the Desk (#113)", () => {
 			.toBe(1);
 		await expect.poll(() => conversation.getByText("git push origin main").isVisible()).toBe(true);
 		expect(await shells(signedIn)).toEqual([]);
+	});
+
+	it("answers nothing from chat, and runs a request approved on the Desk once, whatever its card says after", async () => {
+		const signedIn = await setUp();
+		const build = await pausedOn(
+			signedIn,
+			[signedIn.botId, "Ditto"],
+			"Build the site",
+			"pnpm build",
+		);
+		await pausedOn(
+			signedIn,
+			[signedIn.writer, "Writer"],
+			"Ship the launch post",
+			"git push origin main",
+		);
+
+		// Free-form chat is a new message for each bot, never an answer to its request.
+		for (const [bot, name] of [
+			[signedIn.botId, "Ditto"],
+			[signedIn.writer, "Writer"],
+		] as const) {
+			await says(signedIn, name, "Okay.");
+			await post(signedIn.context, signedIn.workspaceId, bot, "looks good");
+			await poll(async () => (await turnFor(signedIn, bot, "looks good"))?.status).toBe(
+				"completed",
+			);
+		}
+		expect(await shells(signedIn)).toEqual([]);
+		expect((await approvals(signedIn)).map(({ status }) => status)).toEqual(["pending", "pending"]);
+
+		const page = await home(signedIn);
+		await openDesk(page);
+		const entryOf = entry(page, "Ditto", "Build the site");
+		// Carried on, Ditto runs it again; the approval lets it, once.
+		await runs(signedIn, "Ditto", "pnpm build");
+		await says(signedIn, "Ditto", "Built.");
+		await entryOf.getByRole("button", { name: "Allow once" }).click();
+		await poll(
+			async () => (await turnFor(signedIn, signedIn.botId, "Build the site"))?.status,
+		).toBe("completed");
+		expect(await shells(signedIn)).toEqual(["pnpm build"]);
+		const spent = (await approvals(signedIn)).find(({ id }) => id === build.id);
+		expect(spent).toMatchObject({ status: "used", answeredVia: "desk" });
+		await expect.poll(() => entryOf.getByText(/^Answered on the Desk · /).isVisible()).toBe(true);
+		await expect
+			.poll(() => deskRow(page).getAttribute("aria-label"))
+			.toBe("Desk, 1 request waiting");
+
+		// Its conversation's card shows the same answer and offers no other.
+		await page.getByRole("button", { name: "Open Ditto’s conversation" }).first().click();
+		await expect.poll(() => card(page).getByText("Allowed once").isVisible()).toBe(true);
+		expect(await card(page).getByRole("button", { name: "Allow once" }).count()).toBe(0);
+		// A card still showing it waiting, on another page, answers nothing more.
+		const late = await answer(signedIn, build, "approve", "conversation");
+		expect(late.status).toBe(409);
+		expect(late.body.approval).toMatchObject({ id: build.id, status: "used" });
+		expect(await shells(signedIn)).toEqual(["pnpm build"]);
+	});
+
+	it(
+		"takes one of two racing answers, and shows the loser the answer that won",
+		{ timeout: 60_000 },
+		async () => {
+			const signedIn = await setUp();
+			const build = await pausedOn(
+				signedIn,
+				[signedIn.botId, "Ditto"],
+				"Build the site",
+				"pnpm build",
+			);
+			const page = await home(signedIn);
+			// The page stops hearing from the Workspace and the bot, so the owner's press on the Desk
+			// races an answer it missed.
+			let live = true;
+			await page.routeWebSocket(/\/(desk|socket)(\?.*)?$/, (socket) => {
+				const server = socket.connectToServer();
+				server.onMessage((message) => {
+					if (live) socket.send(message);
+				});
+			});
+			await page.reload({ waitUntil: "networkidle" });
+			await openDesk(page);
+			const entryOf = entry(page, "Ditto", "Build the site");
+			await entryOf.getByRole("button", { name: "Allow once" }).waitFor();
+			live = false;
+
+			await says(signedIn, "Ditto", "Understood, I won't build it.");
+			expect((await answer(signedIn, build, "decline", "conversation")).status).toBe(200);
+			await entryOf.getByRole("button", { name: "Allow once" }).click();
+			await expect.poll(() => page.getByText("Already answered").isVisible()).toBe(true);
+			await expect
+				.poll(() =>
+					page
+						.getByText(
+							"Denied in Ditto’s conversation came first, so your “Allowed once” didn’t count.",
+						)
+						.isVisible(),
+				)
+				.toBe(true);
+			await expect.poll(() => entryOf.getByText("Denied", { exact: true }).isVisible()).toBe(true);
+			await poll(
+				async () => (await turnFor(signedIn, signedIn.botId, "Build the site"))?.status,
+			).toBe("completed");
+			expect(await shells(signedIn)).toEqual([]);
+
+			// Two answers at once, then the winner's again: one is taken, and nothing more runs.
+			const push = await pausedOn(
+				signedIn,
+				[signedIn.writer, "Writer"],
+				"Ship the launch post",
+				"git push origin main",
+			);
+			await runs(signedIn, "Writer", "git push origin main");
+			await says(signedIn, "Writer", "Done.");
+			const raced = await Promise.all([
+				answer(signedIn, push, "approve", "desk"),
+				answer(signedIn, push, "decline", "conversation"),
+			]);
+			expect(raced.map(({ status }) => status).sort((a, b) => a - b)).toEqual([200, 409]);
+			const won = raced.find(({ status }) => status === 200)?.body;
+			const lost = raced.find(({ status }) => status === 409)?.body;
+			expect(lost?.approval?.status).toBe(won?.status);
+			const again = await answer(
+				signedIn,
+				push,
+				won?.status === "declined" ? "decline" : "approve",
+				"desk",
+			);
+			expect(again.status).toBe(409);
+			await poll(
+				async () => (await turnFor(signedIn, signedIn.writer, "Ship the launch post"))?.status,
+			).toBe("completed");
+			expect(await shells(signedIn)).toEqual(
+				won?.status === "declined" ? [] : ["git push origin main"],
+			);
+		},
+	);
+
+	it("lets no other owner read or answer the requests", async () => {
+		const signedIn = await setUp();
+		const build = await pausedOn(
+			signedIn,
+			[signedIn.botId, "Ditto"],
+			"Build the site",
+			"pnpm build",
+		);
+		const other = await owner();
+		const read = await other.context.request.get(at(signedIn.workspaceId, "/approvals"));
+		expect(read.status()).toBe(404);
+		const answered = await answer(other, build, "approve", "desk");
+		expect(answered.status).toBe(404);
+		// Nor can their page follow the Desk, as the owner's own can.
+		const follows = async ({ context }: Owner) => {
+			const page = await context.newPage();
+			await page.goto("/", { waitUntil: "networkidle" });
+			return page.evaluate(
+				(path) =>
+					new Promise<boolean>((done) => {
+						const socket = new WebSocket(new URL(path, location.href.replace(/^http/, "ws")));
+						socket.addEventListener("message", () => done(true));
+						socket.addEventListener("close", () => done(false));
+					}),
+				at(signedIn.workspaceId, "/desk"),
+			);
+		};
+		expect(await follows(other)).toBe(false);
+		expect(await follows(signedIn)).toBe(true);
+		expect(await approvals(signedIn)).toMatchObject([{ id: build.id, status: "pending" }]);
+		expect(await shells(signedIn)).toEqual([]);
+	});
+
+	it("keeps ADR-0015's approvals: the exact action, and Always allow as a rule the owner can remove", async () => {
+		const signedIn = await setUp();
+		const build = await pausedOn(
+			signedIn,
+			[signedIn.botId, "Ditto"],
+			"Build the site",
+			"pnpm build",
+		);
+		// An answer for another version of the action is no answer to this one.
+		const changed = await answer(signedIn, { ...build, digest: "changed" }, "approve", "desk");
+		expect(changed.status).toBe(409);
+		expect((await approvals(signedIn))[0]?.status).toBe("pending");
+
+		const page = await home(signedIn);
+		await openDesk(page);
+		await runs(signedIn, "Ditto", "pnpm build");
+		await says(signedIn, "Ditto", "Built.");
+		await entry(page, "Ditto", "Build the site")
+			.getByRole("button", { name: "Always allow" })
+			.click();
+		await poll(
+			async () => (await turnFor(signedIn, signedIn.botId, "Build the site"))?.status,
+		).toBe("completed");
+		expect(await shells(signedIn)).toEqual(["pnpm build"]);
+		expect((await approvals(signedIn))[0]).toMatchObject({ status: "used", always: true });
+		const rules = async () => {
+			const response = await signedIn.context.request.get(at(signedIn.workspaceId, "/rules"));
+			return ((await response.json()) as { rules: { id: string; pattern: string }[] }).rules;
+		};
+		const [rule] = await rules();
+		expect(rule).toMatchObject({ effect: "allow", kind: "shell", pattern: "pnpm build" });
+		const removed = await signedIn.context.request.delete(
+			at(signedIn.workspaceId, `/rules/${rule?.id}`),
+		);
+		expect(removed.status()).toBe(204);
+		expect(await rules()).toEqual([]);
 	});
 });
