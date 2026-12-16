@@ -10,7 +10,12 @@ import type { TaskView } from "../../src/workspace-rpc.ts";
 import { SESSION_EXPIRES_IN } from "../auth/setup.ts";
 import { appUrl, signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
 import { addSpecialist, botStored, owner as botOwner } from "../models/owner.ts";
-import { forgetModelWork, replyToNextTurnOf, useIncluded } from "../models/workers-ai.ts";
+import {
+	retireWorkersAiAccount,
+	replyToNextTurnOf,
+	scopeWorkersAiAccount,
+	useIncluded,
+} from "../models/workers-ai.ts";
 import { fenced } from "./fence.ts";
 
 interface WorkspaceAnswer {
@@ -590,6 +595,7 @@ describe("cancelling a task (#104)", () => {
 	it("keeps what happened apart from what may have, and sends nothing more, even after a restart", async () => {
 		const { context, workspaceId, botId, accountId } = await botOwner();
 		const bob = await owner();
+		await scopeWorkersAiAccount(accountId);
 		await useIncluded(context);
 		const writer = await addSpecialist(context, workspaceId, "Writer");
 		// Billed to this account alone, so another test's Writer never takes it.
@@ -661,7 +667,7 @@ describe("cancelling a task (#104)", () => {
 			expect(await tasks()).toMatchObject([{ state: "cancelled", actions: effects }]);
 		} finally {
 			// Cleared before a script is claimed too: the assignment may have failed first.
-			await forgetModelWork().catch(() => {});
+			await retireWorkersAiAccount(accountId).catch(() => {});
 			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
 		}
 	}, 60_000);

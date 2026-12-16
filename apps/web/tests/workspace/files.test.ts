@@ -1,10 +1,12 @@
 import type { BrowserContext } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
 import { botConversation, owner as botOwner, post } from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
 	useIncluded,
 	workersAiConversations,
 } from "../models/workers-ai.ts";
@@ -129,6 +131,8 @@ describe("a workspace's private files", () => {
 
 	it("publishes a bot's task file only once its upload succeeds, and serves it to its owner alone after the computer stops", async () => {
 		const { context, workspaceId, botId, accountId } = await botOwner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
 		await useIncluded(context);
 		const report = "region,total\nnorth,6620\nsouth,4127\n";
 		try {
@@ -136,14 +140,22 @@ describe("a workspace's private files", () => {
 			await failUploads(context, workspaceId, 1);
 			// The task's output, written by the bot's own command on the computer.
 			const command = `printf 'region,total\\nnorth,6620\\nsouth,4127\\n' > report.csv`;
-			await replyToNextWorkersAiTurn({ calls: [{ name: "shell", arguments: { command } }] });
 			await replyToNextWorkersAiTurn({
+				account: accountId,
+				calls: [{ name: "shell", arguments: { command } }],
+			});
+			await replyToNextWorkersAiTurn({
+				account: accountId,
 				deltas: ['{"verdict": "allow", "reason": "It writes a file in its own folder."}'],
 			});
 			await replyToNextWorkersAiTurn({
+				account: accountId,
 				calls: [{ name: "publish_file", arguments: { path: "report.csv" } }],
 			});
-			await replyToNextWorkersAiTurn({ deltas: ["The upload failed, so there is no link yet."] });
+			await replyToNextWorkersAiTurn({
+				account: accountId,
+				deltas: ["The upload failed, so there is no link yet."],
+			});
 			await post(context, workspaceId, botId, "Total the regions into report.csv and publish it.");
 
 			// The failed upload acknowledged nothing: the model has no link, so neither has the owner.
@@ -155,9 +167,12 @@ describe("a workspace's private files", () => {
 
 			// Publishing reads only what the bot's own commands could: root's files stay out.
 			for (const path of ["/etc/shadow", "report.csv"]) {
-				await replyToNextWorkersAiTurn({ calls: [{ name: "publish_file", arguments: { path } }] });
+				await replyToNextWorkersAiTurn({
+					account: accountId,
+					calls: [{ name: "publish_file", arguments: { path } }],
+				});
 			}
-			await replyToNextWorkersAiTurn({ deltas: ["Published."] });
+			await replyToNextWorkersAiTurn({ account: accountId, deltas: ["Published."] });
 			await post(context, workspaceId, botId, "Try publishing it again.");
 			const retried = await lastToldModel(accountId);
 			expect(retried).toContain("There is no file you can read at /etc/shadow.");
@@ -184,6 +199,8 @@ describe("a workspace's private files", () => {
 
 	it("publishes nothing from outside the bot's own folder, by traversal, absolute path or symlink", async () => {
 		const { context, workspaceId, botId, accountId } = await botOwner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
 		await useIncluded(context);
 		try {
 			await start(context, workspaceId);
@@ -194,15 +211,25 @@ describe("a workspace's private files", () => {
 				"printf 'tmp file' > /tmp/secret.txt",
 				"ln -s ../other-bot/secret.txt link.txt",
 			].join(" && ");
-			await replyToNextWorkersAiTurn({ calls: [{ name: "shell", arguments: { command } }] });
 			await replyToNextWorkersAiTurn({
+				account: accountId,
+				calls: [{ name: "shell", arguments: { command } }],
+			});
+			await replyToNextWorkersAiTurn({
+				account: accountId,
 				deltas: ['{"verdict": "allow", "reason": "It writes files for the task."}'],
 			});
 			const outside = ["../other-bot/secret.txt", "/tmp/secret.txt", "link.txt"];
 			for (const path of outside) {
-				await replyToNextWorkersAiTurn({ calls: [{ name: "publish_file", arguments: { path } }] });
+				await replyToNextWorkersAiTurn({
+					account: accountId,
+					calls: [{ name: "publish_file", arguments: { path } }],
+				});
 			}
-			await replyToNextWorkersAiTurn({ deltas: ["None of them could be published."] });
+			await replyToNextWorkersAiTurn({
+				account: accountId,
+				deltas: ["None of them could be published."],
+			});
 			await post(context, workspaceId, botId, "Publish those three files.");
 
 			const told = await lastToldModel(accountId);

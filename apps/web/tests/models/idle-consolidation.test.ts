@@ -3,13 +3,19 @@
 // the owner opts in for the account. The due time is read from the bot and then brought
 // forward, so no test waits an hour; upstream request counts show what each idle period cost.
 import type { BrowserContext } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Fact } from "../../src/bot-rpc.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
 import { botPath, connectKey, evictBot, owner, post, streamedReply } from "./owner.ts";
-import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
+import {
+	replyToNextWorkersAiTurn,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
+	useIncluded,
+	workersAiConversations,
+} from "./workers-ai.ts";
 
 const HOUR = 60 * 60_000;
 
@@ -31,9 +37,12 @@ async function memory({ context, workspaceId, botId }: SignedIn) {
 }
 
 /** A turn of the owner's in which the model saves `text`, then answers "Noted.". */
-async function tellToRemember({ context, workspaceId, botId }: SignedIn, text: string) {
-	await replyToNextWorkersAiTurn({ calls: [{ name: "remember", arguments: { text } }] });
-	await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
+async function tellToRemember({ context, workspaceId, botId, accountId }: SignedIn, text: string) {
+	await replyToNextWorkersAiTurn({
+		account: accountId,
+		calls: [{ name: "remember", arguments: { text } }],
+	});
+	await replyToNextWorkersAiTurn({ account: accountId, deltas: ["Noted."] });
 	const turn = await post(context, workspaceId, botId, `Remember this: ${text}`);
 	expect(streamedReply(turn.body)).toBe("Noted.");
 }
@@ -93,6 +102,8 @@ async function idleRunDone(signedIn: SignedIn) {
  */
 async function rememberingOwner() {
 	const signedIn = await owner();
+	onTestFinished(() => retireWorkersAiAccount(signedIn.accountId));
+	await scopeWorkersAiAccount(signedIn.accountId);
 	await useIncluded(signedIn.context);
 	for (const text of [UNDER_150, PLAIN, REPORT]) await tellToRemember(signedIn, text);
 	const key = await connectKey(signedIn.context);

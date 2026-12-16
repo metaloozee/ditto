@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { BrowserContext } from "playwright";
-import { afterEach, describe, expect, inject, it } from "vite-plus/test";
+import { describe, expect, inject, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
@@ -24,8 +24,9 @@ import {
 } from "./owner.ts";
 import {
 	failNextWorkersAiRequest,
-	forgetModelWork,
+	retireWorkersAiAccount,
 	replyToNextTurnOf,
+	scopeWorkersAiAccount,
 	useIncluded,
 } from "./workers-ai.ts";
 
@@ -207,11 +208,10 @@ describe("three bots interrupted at a limit", () => {
 });
 
 describe("a specialist's turn its connection interrupts (#100)", () => {
-	// Whether or not the test got that far: what it scripted or held never reaches the next.
-	afterEach(forgetModelWork);
-
 	it("proposes its result once, after it resumes", async () => {
-		const { context, workspaceId, botId } = await owner();
+		const { context, workspaceId, botId, accountId } = await owner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
 		await useIncluded(context);
 		const writer = await addSpecialist(context, workspaceId, "Writer");
 		const path = `/api/workspaces/${workspaceId}`;
@@ -219,9 +219,9 @@ describe("a specialist's turn its connection interrupts (#100)", () => {
 			const response = await context.request.get(`${path}/tasks`);
 			return ((await response.json()) as { tasks: TaskView[] }).tasks[0];
 		};
-		await failNextWorkersAiRequest({ status: 429 });
-		await replyToNextTurnOf("Writer", { deltas: ["Acme is the cheapest."] });
-		await replyToNextTurnOf("Ditto", { deltas: ["Not checked yet."] });
+		await failNextWorkersAiRequest({ status: 429, account: accountId });
+		await replyToNextTurnOf("Writer", { deltas: ["Acme is the cheapest."] }, accountId);
+		await replyToNextTurnOf("Ditto", { deltas: ["Not checked yet."] }, accountId);
 		const order = { operation: "o-1", bot: "Writer", title: "Compare vendors", brief: "Three." };
 		await context.request.post(`${path}/__test/orders/assign`, {
 			data: { requester: botId, order, turn: { id: "t-1", message: "Compare vendors" } },

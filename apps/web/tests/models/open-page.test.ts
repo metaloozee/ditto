@@ -4,30 +4,35 @@
 // refuses the hosts each test scripts; the real filter's side is in feasibility/egress.test.ts and
 // feasibility/containers-image.test.ts.
 import type { BrowserContext } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import { at, type Block, blockedSites, computer, start, stop } from "./computer.ts";
 import { botStored, owner, post, streamedReply } from "./owner.ts";
-import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
+import {
+	replyToNextWorkersAiTurn,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
+	useIncluded,
+	workersAiConversations,
+} from "./workers-ai.ts";
 
 /**
  * Runs one turn whose model opens each of `urls` in turn, then answers, unless a refused page
  * load pauses it first. Returns the turn's ID.
  */
 async function openPages(
-	context: BrowserContext,
-	workspaceId: string,
-	botId: string,
+	{ context, workspaceId, botId, accountId }: Awaited<ReturnType<typeof signedInOwner>>,
 	urls: string[],
 	{ pauses = false } = {},
 ) {
 	for (const [index, url] of urls.entries()) {
 		await replyToNextWorkersAiTurn({
+			account: accountId,
 			calls: [{ name: "open_page", arguments: { url }, id: `call_open_${index}` }],
 		});
 	}
-	if (!pauses) await replyToNextWorkersAiTurn({ deltas: ["Done."] });
+	if (!pauses) await replyToNextWorkersAiTurn({ account: accountId, deltas: ["Done."] });
 	const turn = await post(context, workspaceId, botId, "Open the page.");
 	expect(streamedReply(turn.body)).toBe(pauses ? "" : "Done.");
 	const turnId = /"turnId":"([^"]+)"/.exec(turn.body)?.[1];
@@ -73,10 +78,17 @@ async function toolResults(accountId: string) {
 	return last.filter((said) => said.role === "tool").map((said) => said.text);
 }
 
+async function signedInOwner() {
+	const signedIn = await owner();
+	onTestFinished(() => retireWorkersAiAccount(signedIn.accountId));
+	await scopeWorkersAiAccount(signedIn.accountId);
+	await useIncluded(signedIn.context);
+	return signedIn;
+}
+
 /** A signed-in owner on the included model, whose computer runs and refuses `blocks`. */
 async function setUp(blocks: Block[]) {
-	const signedIn = await owner();
-	await useIncluded(signedIn.context);
+	const signedIn = await signedInOwner();
 	await computer(signedIn.context, signedIn.workspaceId, blocks);
 	await start(signedIn.context, signedIn.workspaceId);
 	return signedIn;
@@ -84,11 +96,10 @@ async function setUp(blocks: Block[]) {
 
 describe("a bot opening a page on the shared computer", () => {
 	it("records a refused page load as one pending site request for its turn, pauses, and tells the model", async () => {
-		const { context, workspaceId, botId, accountId } = await setUp([
-			{ host: "example.org", kind: "navigation" },
-		]);
+		const signedIn = await setUp([{ host: "example.org", kind: "navigation" }]);
+		const { context, workspaceId, botId, accountId } = signedIn;
 		try {
-			const turnId = await openPages(context, workspaceId, botId, ["https://example.org/inbox"], {
+			const turnId = await openPages(signedIn, ["https://example.org/inbox"], {
 				pauses: true,
 			});
 
@@ -106,7 +117,7 @@ describe("a bot opening a page on the shared computer", () => {
 				},
 			]);
 			// The model reads what the tool said once the turn carries on.
-			await replyToNextWorkersAiTurn({ deltas: ["I'll go on without it."] });
+			await replyToNextWorkersAiTurn({ account: accountId, deltas: ["I'll go on without it."] });
 			await notNow(context, workspaceId, botId, turnId, "example.org");
 			const [answer] = await toolResults(accountId);
 			expect(answer).toMatch(/blocked/i);
@@ -118,9 +129,10 @@ describe("a bot opening a page on the shared computer", () => {
 	});
 
 	it("loads the whole page the bot asked for, path and query included, over https, and never another port's page", async () => {
-		const { context, workspaceId, botId } = await setUp([]);
+		const signedIn = await setUp([]);
+		const { context, workspaceId } = signedIn;
 		try {
-			await openPages(context, workspaceId, botId, [
+			await openPages(signedIn, [
 				"https://example.com/pricing?plan=team",
 				"http://example.org/docs",
 				"https://example.net:8443/inbox",
@@ -138,11 +150,10 @@ describe("a bot opening a page on the shared computer", () => {
 
 	it("records the host the filter refused, not the one the bot asked for", async () => {
 		// A sign-in redirect: the page the bot named loads, and sends Chrome to another host.
-		const { context, workspaceId, botId } = await setUp([
-			{ host: "accounts.example.com", kind: "navigation" },
-		]);
+		const signedIn = await setUp([{ host: "accounts.example.com", kind: "navigation" }]);
+		const { context, workspaceId } = signedIn;
 		try {
-			await openPages(context, workspaceId, botId, ["https://mail.example.com/"], { pauses: true });
+			await openPages(signedIn, ["https://mail.example.com/"], { pauses: true });
 
 			const sites = await blockedSites(context, workspaceId);
 			expect(sites.map((site) => site.host)).toEqual(["accounts.example.com"]);
@@ -152,14 +163,14 @@ describe("a bot opening a page on the shared computer", () => {
 	});
 
 	it("starts a stopped computer only for a valid page and uses the workspace's filter", async () => {
-		const { context, workspaceId, botId } = await owner();
-		await useIncluded(context);
+		const signedIn = await signedInOwner();
+		const { context, workspaceId } = signedIn;
 		await computer(context, workspaceId, [{ host: "example.org", kind: "navigation" }]);
 		const state = async () => (await context.request.get(at(workspaceId, "/computer"))).json();
 		try {
-			await openPages(context, workspaceId, botId, ["file:///etc/hosts"]);
+			await openPages(signedIn, ["file:///etc/hosts"]);
 			await expect(state()).resolves.toMatchObject({ computer: "stopped" });
-			await openPages(context, workspaceId, botId, ["https://example.org/"], { pauses: true });
+			await openPages(signedIn, ["https://example.org/"], { pauses: true });
 			await expect(state()).resolves.toMatchObject({ computer: "running" });
 			expect(await blockedSites(context, workspaceId)).toMatchObject([
 				{ host: "example.org", status: "pending" },
