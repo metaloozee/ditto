@@ -77,6 +77,7 @@ import type {
 	PublishOutcome,
 	ReadSiteList,
 	ReturnedResult,
+	SaidToBot,
 	ShellJob,
 	TaskView,
 	Team,
@@ -138,6 +139,15 @@ const TASK_STARTED = "task-started";
 
 /** The job function that tells the Workspace how an assigned turn ended. */
 const TASK_ENDED = "task-ended";
+
+/** The job function that records an owner's direct message on the team timeline. */
+const SAID = "said";
+
+function isSaid(payload: unknown): payload is SaidToBot {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { id, text, at } = payload as Partial<Record<keyof SaidToBot, unknown>>;
+	return typeof id === "string" && typeof text === "string" && typeof at === "string";
+}
 
 /** Why the Workspace's look after a task aborted its silent turn: to carry it on, or to end it. */
 const CUT_OFF = "cut off to carry on";
@@ -691,6 +701,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === INBOX) return this.#openInbox(payload);
 		if (job.fn === TASK_STARTED) return this.#tellStarted(job.id);
 		if (job.fn === TASK_ENDED) return this.#tellEnded(job.id);
+		if (job.fn === SAID) return isSaid(payload) ? this.#tellSaid(payload) : undefined;
 		if (job.fn !== IDLE_TIDY) return undefined;
 		const accountId =
 			typeof payload === "object" && payload !== null && "accountId" in payload
@@ -749,6 +760,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		};
 		await this.#begin(turn, {}, key);
 		this.#log.append(ownerMessage(turn.id, message, turn.startedAt));
+		await this.#recordSaid({ id: turn.id, text: message, at: turn.startedAt });
 
 		const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
 		const writer = writable.getWriter();
@@ -1224,6 +1236,31 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		} catch (error) {
 			console.error("The Workspace wasn't told how a task's turn ended:", error);
 			return again;
+		}
+	}
+
+	/**
+	 * Records the owner's message `said` on the team timeline before anything it starts can reach
+	 * it, and keeps a job that tries again until the Workspace hears. It records a message once.
+	 */
+	async #recordSaid(said: SaidToBot): Promise<void> {
+		const id = `${SAID}:${said.id}`;
+		await this.#lifecycle.jobs.push({
+			id,
+			fn: SAID,
+			time: Date.now() + CARRY_ON_BUSY_MS,
+			payload: said,
+		});
+		if ((await this.#tellSaid(said)) === undefined) await this.#lifecycle.jobs.cancel(id);
+	}
+
+	async #tellSaid(said: SaidToBot): Promise<LifecycleJobOutcome> {
+		try {
+			await (await this.#workspace())?.recordMessage(this.#botId, said);
+			return undefined;
+		} catch (error) {
+			console.error("The team timeline didn't record a message:", error);
+			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		}
 	}
 
@@ -2255,6 +2292,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 		await this.ctx.storage.put("queue", [...queue, queued]);
 		this.#log.append(ownerMessage(queued.id, message, queued.queuedAt));
+		await this.#recordSaid({ id: queued.id, text: message, at: queued.queuedAt });
 		this.#broadcast({ type: "queued", queued, key });
 		void this.recover(accountId);
 		return { queued: queued.id };
