@@ -6,6 +6,7 @@ import {
 	FACT_LENGTH,
 	type FactEdit,
 	type MemoryMatch,
+	type Queued,
 	type Untrusted,
 } from "../bot-rpc.ts";
 import type { BlockedSite, Member } from "../workspace-rpc.ts";
@@ -14,6 +15,7 @@ import type { Admitted } from "./workspace-gateway.server.ts";
 
 const BOT = /^\/bots\/([a-z0-9-]+)(\/.*)$/;
 const RESUME = /^\/turns\/([a-z0-9-]+)\/resume$/;
+const STEER = /^\/queue\/([a-z0-9-]+)\/steer$/;
 const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
 
@@ -27,7 +29,7 @@ const QUERY_LIMIT = 500;
 
 const REFUSED = {
 	"no-model": { status: 409, error: "Connect a model in Settings first" },
-	busy: { status: 409, error: "A turn is already running" },
+	busy: { status: 409, error: "The bot is reading a pasted list. Try again once it ends." },
 } as const;
 
 // A bot outside this workspace and an unknown one answer alike.
@@ -94,7 +96,8 @@ export async function memberBot(admitted: Admitted, botId: string) {
  * or a queued message (202), what still waits (`GET /turns`), the site requests its turns
  * raised (`GET /site-requests`), a page of the conversation
  * (`GET /history`), a search of its messages (`GET /search?q=`), Resume on a new pair
- * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`), the bot's own pair (`GET` and
+ * (`POST /turns/<turnId>/resume`), steering a queued message into the running turn
+ * (`POST /queue/<queuedId>/steer`), Stop (`POST /stop`, answering what was still queued), the bot's own pair (`GET` and
  * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`,
  * `POST /memory/undo`, a search of its facts and files, `GET /memory/search?q=`, and the owner's
  * Share again on a turn's card, `POST /memory/<factId>/share`). Reaches the
@@ -125,16 +128,20 @@ export async function botRoute(
 			typeof sent === "object" && sent !== null && "key" in sent && typeof sent.key === "string"
 				? sent.key.slice(0, KEY_LIMIT)
 				: undefined;
+		// Steered into the running turn rather than queued behind it, when one runs.
+		const steer =
+			typeof sent === "object" && sent !== null && "steer" in sent && sent.steer === true;
 		const started: Awaited<ReturnType<BotRpc["send"]>> = await bot.send(
 			admitted.accountId,
 			message.trim(),
 			key,
+			steer,
 		);
 		if ("refused" in started) {
 			const { status, error } = REFUSED[started.refused];
 			return Response.json({ error }, { status });
 		}
-		// Waiting behind an interrupted turn: the message runs once its connection recovers.
+		// Waiting behind a running or interrupted turn: the message runs once it may.
 		if ("queued" in started) return Response.json({ queued: started.queued }, { status: 202 });
 		return new Response(started.stream, {
 			headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
@@ -203,9 +210,19 @@ export async function botRoute(
 		}
 		return new Response(null, { status: 204 });
 	}
+	const steering = STEER.exec(path ?? "");
+	if (steering && method === "POST") {
+		const steered: boolean = await bot.steer(steering[1] ?? "");
+		return steered
+			? new Response(null, { status: 204 })
+			: Response.json({ error: "No turn runs to read it" }, { status: 409 });
+	}
 	if (path === "/stop" && method === "POST") {
-		const stopped: boolean = await bot.stop();
-		return new Response(null, { status: stopped ? 204 : 409 });
+		// What was still queued goes back to the owner, who sends it again if they want it.
+		const unsent: Queued[] | null = await bot.stop();
+		return unsent
+			? Response.json({ unsent }, { headers: { "cache-control": "no-store" } })
+			: new Response(null, { status: 409 });
 	}
 	if (path === "/model" && method === "GET") {
 		const override: Pair | null = await bot.override();
