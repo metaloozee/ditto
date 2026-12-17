@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import * as z from "zod/mini";
 
 import {
 	type BotRpc,
@@ -18,6 +19,7 @@ const RESUME = /^\/turns\/([a-z0-9-]+)\/resume$/;
 const STEER = /^\/queue\/([a-z0-9-]+)\/steer$/;
 const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
+const receivedSchema = z.object({ ids: z.array(z.string()) });
 
 /** The most an owner's message may hold, so one request can't fill the turn record. */
 const MESSAGE_LIMIT = 32_000;
@@ -97,7 +99,7 @@ export async function memberBot(admitted: Admitted, botId: string) {
  * raised (`GET /site-requests`), a page of the conversation
  * (`GET /history`), a search of its messages (`GET /search?q=`), Resume on a new pair
  * (`POST /turns/<turnId>/resume`), steering a queued message into the running turn
- * (`POST /queue/<queuedId>/steer`), Stop (`POST /stop`, answering what was still queued), the bot's own pair (`GET` and
+ * (`POST /queue/<queuedId>/steer`), Stop (`POST /stop`, answering what was still queued, until `POST /unsent/received` says the page has it), the bot's own pair (`GET` and
  * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`,
  * `POST /memory/undo`, a search of its facts and files, `GET /memory/search?q=`, and the owner's
  * Share again on a turn's card, `POST /memory/<factId>/share`). Reaches the
@@ -223,6 +225,14 @@ export async function botRoute(
 		return unsent
 			? Response.json({ unsent }, { headers: { "cache-control": "no-store" } })
 			: new Response(null, { status: 409 });
+	}
+	if (path === "/unsent/received" && method === "POST") {
+		const sent = receivedSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) {
+			return Response.json({ error: "Name the messages the page took back" }, { status: 400 });
+		}
+		await bot.receivedUnsent(sent.data.ids);
+		return new Response(null, { status: 204 });
 	}
 	if (path === "/model" && method === "GET") {
 		const override: Pair | null = await bot.override();

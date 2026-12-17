@@ -246,10 +246,10 @@ function pageOf(url: string): string {
 	return `${hostname}${pathname.replace(/\/+$/, "")}`;
 }
 
-/** The owner's message that turn `id` answers, as Ditto's log keeps it. */
-const ownerMessage = (id: string, text: string, at: string): LoggedMessage => ({
+/** The owner's message `id`, in turn `turnId`, as Ditto's log keeps it: its own, or one it was steered into. */
+const ownerMessage = (id: string, text: string, at: string, turnId = id): LoggedMessage => ({
 	id,
-	turnId: id,
+	turnId,
 	speaker: "owner",
 	text,
 	at,
@@ -892,7 +892,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async history(before: number | null, reach?: number): Promise<History> {
 		await this.#open();
-		const { turnIds, earlier } = this.#log.turns(before, HISTORY_PAGE, reach);
+		const { turnIds: logged, earlier } = this.#log.turns(before, HISTORY_PAGE, reach);
+		// A steered message is logged under the turn it joined, which the page holds once.
+		const turnIds = [...new Set(logged)];
 		const turns: Turn[] = [];
 		// Reaching far back reads more turns than storage gives in one `get`.
 		for (let at = 0; at < turnIds.length; at += PENDING_LIMIT) {
@@ -959,7 +961,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		turn.steered = [...(turn.steered ?? []), { id: queued.id, message: queued.message, at }];
 		await this.ctx.storage.put({ queue, [`turn:${turn.id}`]: turn });
 		this.#broadcast({ type: "turn", turn });
-		await this.#reached(queued);
+		await this.#reached(queued, turn.id);
 	}
 
 	/** Runs `work` once the queue's earlier taker is done with it. */
@@ -989,12 +991,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async stop(): Promise<Queued[] | null> {
 		const running = this.#running;
-		if (!running) return null;
+		// A Stop whose answer was lost, asked again: what it gave back is still kept.
+		if (!running) {
+			const unsent = await this.#unsent();
+			return unsent.length ? unsent : null;
+		}
 		const turn = this.#turn?.id === running.id ? this.#turn : null;
-		// Taken before the abort, so nothing the drain reads next runs it.
+		// Moved out of the queue before the abort, so nothing the drain reads next runs it, and
+		// kept in the same write until the owner's page has it.
 		const taken = await this.#inQueue(async () => {
 			const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
-			if (queue.length) await this.ctx.storage.put("queue", []);
+			if (queue.length) {
+				const kept = await this.#unsent();
+				await this.ctx.storage.put({ queue: [], unsent: [...kept, ...queue.map(unsteered)] });
+			}
 			return queue;
 		});
 		running.controller.abort();
@@ -1008,6 +1018,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					await this.#inQueue(async () => {
 						const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 						await this.#joinSteer(turn, queued, turn.reply.length, queue);
+						await this.#forgetUnsent([queued.id]);
 					});
 					continue;
 				}
@@ -1015,7 +1026,24 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			unsent.push(queued);
 		}
 		if (unsent.length) this.#broadcast({ type: "unsent", ids: unsent.map((each) => each.id) });
-		return unsent.map(unsteered);
+		return this.#inQueue(() => this.#unsent());
+	}
+
+	async receivedUnsent(ids: string[]): Promise<void> {
+		await this.#inQueue(() => this.#forgetUnsent(ids));
+	}
+
+	/** What Stop gave back that the owner's page hasn't said it has. */
+	async #unsent(): Promise<Queued[]> {
+		return (await this.ctx.storage.get<Queued[]>("unsent")) ?? [];
+	}
+
+	async #forgetUnsent(ids: string[]): Promise<void> {
+		const kept = await this.#unsent();
+		const left = kept.filter((each) => !ids.includes(each.id));
+		if (left.length === kept.length) return;
+		if (left.length) await this.ctx.storage.put("unsent", left);
+		else await this.ctx.storage.delete("unsent");
 	}
 
 	async override(): Promise<Pair | null> {
@@ -1337,21 +1365,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Queued message `queued` reached the bot, as a turn of its own or steered into one: from now
-	 * its log and the team timeline have it. Until then Stop can still give it back unsent.
+	 * Queued message `queued` reached the bot, as a turn of its own or steered into turn `turnId`:
+	 * from now its log and the team timeline have it. Until then Stop can still give it back unsent.
 	 */
-	async #reached({ id, message, queuedAt }: Queued): Promise<void> {
-		this.#log.append(ownerMessage(id, message, queuedAt));
+	async #reached({ id, message, queuedAt }: Queued, turnId = id): Promise<void> {
+		this.#log.append(ownerMessage(id, message, queuedAt, turnId));
 		await this.#recordSaid({ id, text: message, at: queuedAt });
 	}
 
 	async #tellSaid(said: SaidToBot): Promise<LifecycleJobOutcome> {
+		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		try {
-			await (await this.#workspace())?.recordMessage(this.#botId, said);
+			// A projection missing its row is rebuilt once the workspace opens: tried again until then.
+			const workspace = await this.#workspace();
+			if (!workspace) return again;
+			await workspace.recordMessage(this.#botId, said);
 			return undefined;
 		} catch (error) {
 			console.error("The team timeline didn't record a message:", error);
-			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+			return again;
 		}
 	}
 
@@ -1388,12 +1420,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	/** Gives the Workspace this bot's reply in a group thread, which keeps it once. */
 	async #tellThread(said: ThreadReply): Promise<LifecycleJobOutcome> {
+		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		try {
-			await (await this.#workspace())?.replyInThread(this.#botId, said);
+			const workspace = await this.#workspace();
+			if (!workspace) return again;
+			await workspace.replyInThread(this.#botId, said);
 			return undefined;
 		} catch (error) {
 			console.error("A group thread didn't get a bot's reply:", error);
-			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+			return again;
 		}
 	}
 
@@ -1611,17 +1646,27 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests, approvals, tasks, members] = await Promise.all([
+			const [page, pending, siteRequests, approvals, tasks, members, unsent] = await Promise.all([
 				this.history(null, reach),
 				this.pending(ids),
 				this.#siteRequests(),
 				this.#approvals(),
 				this.#handedOn(),
 				this.#members(),
+				this.#unsent(),
 			]);
 			const more = pending.turns.filter((turn) => !page.turns.some((each) => each.id === turn.id));
 			const turns = [...page.turns, ...more];
-			synced = { type: "sync", ...pending, turns, members, siteRequests, approvals, tasks };
+			synced = {
+				type: "sync",
+				...pending,
+				turns,
+				members,
+				siteRequests,
+				approvals,
+				tasks,
+				...(unsent.length ? { unsent } : {}),
+			};
 		} while (seen !== this.#changes && ++tries < SYNC_TRIES);
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.ctx.acceptWebSocket(server, [SOCKET]);

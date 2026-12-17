@@ -73,14 +73,27 @@ async function saidOnTimeline(page: Page, workspaceId: string) {
 	);
 }
 
-/** The texts of the bot's own messages that a search of its conversation for `query` finds. */
-async function found(page: Page, workspaceId: string, botId: string, query: string) {
+/** The bot's own messages that a search of its conversation for `query` finds, and their turns. */
+async function hits(page: Page, workspaceId: string, botId: string, query: string) {
 	const response = await page
 		.context()
 		.request.get(`${botPath(workspaceId, botId)}/search?q=${encodeURIComponent(query)}`);
 	expect(response.status()).toBe(200);
-	const { messages: hits } = (await response.json()) as { messages: { text: string }[] };
-	return hits.map(({ text }) => text);
+	const { messages: matched } = (await response.json()) as {
+		messages: { text: string; turnId: string }[];
+	};
+	return matched;
+}
+
+/** The texts of the bot's own messages that a search of its conversation for `query` finds. */
+async function found(page: Page, workspaceId: string, botId: string, query: string) {
+	return (await hits(page, workspaceId, botId, query)).map(({ text }) => text);
+}
+
+/** What Stop gave back that the bot still keeps for the owner's page. */
+async function keptUnsent(page: Page, workspaceId: string, botId: string) {
+	const stored = await botStored(page.context(), workspaceId, botId);
+	return ((stored.unsent as Queued[] | undefined) ?? []).map(({ message }) => message);
 }
 
 /** How many of a conversation's messages say `text`, whoever said them. */
@@ -152,6 +165,11 @@ describe("a steered message", () => {
 		expect(asked.map((said) => saying(said, STEER))).toEqual([0, 1]);
 		expect(asked[1]?.at(-1)).toMatchObject({ role: "user", text: STEER });
 		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK, STEER]);
+		// Find opens the turn that read it, not an exchange of its own.
+		const steeredHit = (await hits(page, workspaceId, botId, "not npm")).find(
+			({ text }) => text === STEER,
+		);
+		expect(steeredHit?.turnId).toBe(turns[0]?.id);
 
 		// The reply reads in two halves around it, once, as it did live.
 		const order = async () =>
@@ -227,11 +245,70 @@ describe("Stop with messages waiting", () => {
 		await expect(found(page, workspaceId, botId, "pnpm")).resolves.toEqual([]);
 		await expect(found(page, workspaceId, botId, "changelog")).resolves.toEqual([]);
 
-		// After a reload they stay gone: only the field had them.
+		// After a reload they stay gone: only the field had them, once the bot let go.
+		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
 		await page.reload();
 		await messages(page).getByText("Starting.").waitFor();
 		await expect(messages(page).getByText(STEER).count()).resolves.toBe(0);
 		await expect(messages(page).getByText(LATER).count()).resolves.toBe(0);
+	}, 60_000);
+});
+
+describe("Stop whose answers never reach the page", () => {
+	it("keeps the messages until a page has them, then lets go, and still runs none", async () => {
+		const { page, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		await send(page, STEER);
+		await messages(page).getByText("Queued", { exact: true }).waitFor();
+
+		// The bot stops, but every answer, a repeated Stop's too, is lost on the way back.
+		let stops = 0;
+		await page.route("**/stop", async (route) => {
+			stops += 1;
+			await route.fetch();
+			await route.abort();
+		});
+		await page.getByRole("button", { name: "Stop", exact: true }).click();
+		await expect.poll(() => stops, { timeout: 15_000 }).toBe(2);
+		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
+			"stopped",
+		);
+		await expect(composer(page).inputValue()).resolves.toBe("");
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
+
+		await page.unroute("**/stop");
+		await page.reload();
+		await messages(page).getByText("Starting.").waitFor();
+		await expect.poll(() => composer(page).inputValue()).toBe(STEER);
+		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
+
+		await releaseWorkersAiTurn(accountId);
+		await new Promise((done) => setTimeout(done, 2_000));
+		const { turns, queue } = await storedOf(page, workspaceId, botId);
+		expect(queue).toEqual([]);
+		expect(turns).toHaveLength(1);
+		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([ASK]);
+	}, 60_000);
+});
+
+describe("an owner's message while the bot list misses the bot", () => {
+	it("reaches the team timeline once the list is repaired", async () => {
+		const { page, accountId, workspaceId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		const damaged = await page.context().request.delete(at(workspaceId, "/__test/bot-list"));
+		expect(damaged.status()).toBe(204);
+
+		await send(page, ASK);
+		await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
+		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([]);
+
+		// Opening the workspace rebuilds the list; the bot's record of the message tries again.
+		const opened = await page.context().request.post("/api/workspaces/open");
+		expect(opened.status()).toBe(200);
+		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK]);
 	}, 60_000);
 });
 

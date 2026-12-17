@@ -114,6 +114,7 @@ import {
 } from "#/lib/tasks.ts";
 import {
 	historyTurns,
+	receivedUnsent,
 	resumeTurn,
 	searchHistory,
 	startTurn,
@@ -831,6 +832,7 @@ function Home() {
 	);
 	const desk = useDesk({
 		workspaceId,
+		ditto: ditto.id,
 		approvals,
 		keepApprovals,
 		siteRequests,
@@ -849,6 +851,33 @@ function Home() {
 		if (view === "desk") desk.link.onOpen();
 		else if (typeof view === "object") select(view.bot);
 	};
+	// Messages Stop put back in a bot's field: how many, until the owner sends or dismisses them.
+	const [unsent, setUnsent] = useState<{ bot: string; count: number }>();
+	// The text each bot's field takes back, by bot, so a late Stop answer lands only in its own.
+	const [drafts, setDrafts] = useState<Record<string, string>>({});
+	// What this page already put back, so a sync that repeats it before the bot let go adds nothing.
+	const takenBack = useRef(new Set<string>());
+	const takeBack = useCallback(
+		(bot: string, back: Queued[]) => {
+			if (!back.length) return;
+			const fresh = back.filter((queued) => !takenBack.current.has(queued.id));
+			if (fresh.length) {
+				for (const queued of fresh) takenBack.current.add(queued.id);
+				changeExchanges(bot, (all) =>
+					all.filter((exchange) => !fresh.some((queued) => queued.id === exchange.id)),
+				);
+				setDrafts((all) => ({ ...all, [bot]: fresh.map((queued) => queued.message).join("\n") }));
+				setUnsent({ bot, count: fresh.length });
+			}
+			// The bot keeps them until the page has them in its field.
+			void receivedUnsent(
+				workspaceId,
+				bot,
+				back.map((queued) => queued.id),
+			);
+		},
+		[workspaceId, changeExchanges],
+	);
 	useEffect(() => {
 		if (!ready) return;
 		const id = botId;
@@ -865,6 +894,8 @@ function Home() {
 				if (event.type === "task") keepTasks([event.task]);
 				if (event.type === "sync" && event.tasks) keepTasks(event.tasks);
 				if (event.type === "member") joinTeam(event.bot);
+				// A Stop whose answer this page or another never read: its messages come back here.
+				if (event.type === "sync" && event.unsent) takeBack(id, event.unsent);
 				changeExchanges(id, (all) => apply(all, event));
 				// A turn that ended, or one that may have ended while the page was away or looked at
 				// another bot, may have saved something to memory or shared it. Only a join right
@@ -898,6 +929,7 @@ function Home() {
 		keepSiteRequests,
 		keepApprovals,
 		keepTasks,
+		takeBack,
 		joinTeam,
 	]);
 
@@ -952,9 +984,14 @@ function Home() {
 		const settled = await answerUncertain(workspaceId, action, answer, "conversation");
 		if (settled.action) {
 			const { action: now } = settled;
-			keepTasks([
-				{ ...view, actions: view.actions.map((each) => (each.id === now.id ? now : each)) },
-			]);
+			// Applied to the task as it stands now, which the socket may have moved on meanwhile.
+			setTasks((all) =>
+				all.map((task) =>
+					task.id === id
+						? { ...task, actions: task.actions.map((each) => (each.id === now.id ? now : each)) }
+						: task,
+				),
+			);
 		}
 		return settled.ok ? undefined : settled.refused;
 	};
@@ -982,18 +1019,9 @@ function Home() {
 		};
 	}, [waiting]);
 
-	// Messages Stop put back in the field: how many, until the owner sends or dismisses them.
-	const [unsent, setUnsent] = useState<{ bot: string; count: number }>();
-	const [draft, setDraft] = useState<string>();
 	const stopAndTakeBack = async () => {
 		const id = botId;
-		const back = await stopTurn(workspaceId, id);
-		if (!back.length) return;
-		changeExchanges(id, (all) =>
-			all.filter((exchange) => !back.some((queued) => queued.id === exchange.id)),
-		);
-		setDraft(back.map((queued) => queued.message).join("\n"));
-		setUnsent({ bot: id, count: back.length });
+		takeBack(id, await stopTurn(workspaceId, id));
 	};
 
 	const send = async (message: string, steer = false) => {
@@ -1002,7 +1030,10 @@ function Home() {
 		const at = new Date().toISOString();
 		setUnsent(undefined);
 		// Sent, so the field doesn't take it back if the composer mounts again.
-		setDraft(undefined);
+		setDrafts((all) => {
+			const { [id]: _, ...rest } = all;
+			return rest;
+		});
 		changeExchanges(id, (all) => [
 			...all,
 			{ key, message, reply: "", status: "running", at, shares: [] },
@@ -1290,7 +1321,7 @@ function Home() {
 			composer={inThread ? "ready" : composer}
 			onSend={(message) => void (inThread ? threads.send(message) : send(message))}
 			onSteer={inThread ? undefined : (message) => void send(message, true)}
-			draft={inThread ? undefined : draft}
+			draft={inThread ? threads.draft : drafts[botId]}
 			onStop={() => void stopAndTakeBack()}
 			// A thread's panel has its members, and no settings of a bot's.
 			onOpenBotSettings={inThread ? undefined : () => setSettingsOpen(botId)}

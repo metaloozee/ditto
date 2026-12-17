@@ -2,6 +2,7 @@ import * as z from "zod/mini";
 
 import type { Found, History, Queued, Turn, TurnEvent, TurnPublication } from "#/bot-rpc.ts";
 
+import { memberSchema } from "./bots.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
 import type { Pair } from "./model-access.ts";
@@ -59,12 +60,26 @@ const resultSchema = z.object({
 	stalled: z.optional(z.enum(["open", "over"])),
 });
 
+const senderSchema = z.union([z.literal("owner"), memberSchema]);
+
+const threadSchema = z.object({
+	id: z.string(),
+	name: z.optional(z.string()),
+	members: z.array(memberSchema),
+	from: senderSchema,
+	earlier: z.array(
+		z.object({ id: z.string(), from: senderSchema, text: z.string(), at: z.string() }),
+	),
+	owner: z.optional(z.string()),
+});
+
 export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	id: z.string(),
 	pair: pairSchema,
 	message: z.string(),
 	assignment: z.optional(assignmentSchema),
 	result: z.optional(resultSchema),
+	thread: z.optional(threadSchema),
 	reply: z.string(),
 	status: z.enum(["running", ...ENDED]),
 	interruption: z.optional(z.enum(["Throttled", "Unavailable", "ReconnectNeeded"])),
@@ -152,14 +167,35 @@ export async function startTurn(
 
 /**
  * Asks the bot to stop its running turn; the turn's stream then ends as "stopped". Settles with
- * the messages that were still queued, which the bot no longer runs.
+ * the messages that were still queued, which the bot no longer runs and keeps until
+ * `receivedUnsent` says the page has them. An answer that doesn't arrive is asked for once more:
+ * the bot answers a repeated Stop with what it kept.
  */
 export async function stopTurn(workspaceId: string, botId: string): Promise<Queued[]> {
-	const response = await fetch(`${botPath(workspaceId, botId)}/stop`, { method: "POST" }).catch(
-		() => null,
-	);
-	if (!response?.ok) return [];
-	return unsentAnswer.safeParse(await response.json().catch(() => null)).data?.unsent ?? [];
+	for (let tries = 0; tries < 2; tries += 1) {
+		const response = await fetch(`${botPath(workspaceId, botId)}/stop`, { method: "POST" }).catch(
+			() => null,
+		);
+		// Nothing runs and nothing was kept.
+		if (response?.status === 409) return [];
+		if (!response?.ok) continue;
+		const answer = unsentAnswer.safeParse(await response.json().catch(() => null));
+		if (answer.success) return answer.data.unsent;
+	}
+	return [];
+}
+
+/** Tells the bot the page put messages `ids` that Stop gave back in the owner's field. */
+export async function receivedUnsent(
+	workspaceId: string,
+	botId: string,
+	ids: string[],
+): Promise<void> {
+	await fetch(`${botPath(workspaceId, botId)}/unsent/received`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ ids }),
+	}).catch(() => null);
 }
 
 /** Hands queued message `id` to the running turn, to read at its next step. Whether it took it. */

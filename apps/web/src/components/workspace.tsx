@@ -1081,9 +1081,12 @@ function Composer({
 	const field = React.useRef<HTMLTextAreaElement>(null);
 	const [typed, setTyped] = React.useState(false);
 	React.useEffect(() => {
-		if (draft === undefined || !field.current) return;
-		field.current.value = draft;
-		setTyped(draft.trim() !== "");
+		if (!draft || !field.current) return;
+		// Text given back joins what the owner typed meanwhile; a remount adds it only once.
+		const typed = field.current.value;
+		if (typed.includes(draft)) return;
+		field.current.value = typed.trim() ? `${typed.trimEnd()}\n${draft}` : draft;
+		setTyped(field.current.value.trim() !== "");
 	}, [draft]);
 	const take = () => {
 		const message = field.current?.value.trim();
