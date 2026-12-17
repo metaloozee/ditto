@@ -116,6 +116,25 @@ const saying = (said: { text: string }[], text: string) =>
 	said.filter((each) => each.text.includes(text)).length;
 
 describe("a message to a busy bot", () => {
+	it("runs the queue after eviction cuts off the running direct turn", async () => {
+		const { page, context, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		expect((await post(context, workspaceId, botId, LATER)).status).toBe(202);
+		await page.close();
+		await evictBot(context, workspaceId, botId);
+
+		// No page reconnect or new send to wake the queue.
+		await poll(async () =>
+			(await workersAiConversations(accountId)).map((said) => saying(said, LATER)),
+		).toEqual([0, 1]);
+		await poll(async () =>
+			(await storedOf(page, workspaceId, botId)).turns.map(({ status }) => status),
+		).toEqual(["failed", "completed"]);
+	}, 60_000);
+
 	it("queues behind the running turn and runs after it, as a turn of its own", async () => {
 		const { page, accountId, workspaceId, botId } = await setUp();
 		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });

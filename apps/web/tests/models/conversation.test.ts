@@ -210,11 +210,12 @@ describe("a conversation stored before the bot kept one", () => {
 		}
 		const sent = await post(context, workspaceId, botId, "Anything else?");
 		expect(sent.status).toBe(202);
+		// The previous turn can finish before the last queued message reaches the log.
 		await expect
-			.poll(async () => (await history(context, workspaceId, botId)).turns.at(-1)?.status, {
+			.poll(async () => (await history(context, workspaceId, botId)).turns.at(-1), {
 				timeout: 20_000,
 			})
-			.toBe("completed");
+			.toMatchObject({ message: "Anything else?", status: "completed" });
 
 		const after = await history(context, workspaceId, botId);
 		expect(

@@ -135,7 +135,7 @@ const CARRY_ON_BUSY_MS = 5_000;
  */
 const CARRY_ON_FALLBACK_MS = 60 * 60_000;
 
-/** The job, and its function, that starts what other bots assigned this one, once it is free. */
+/** The job that wakes the owner’s queue and the inbox when the bot is free. */
 const INBOX = "inbox";
 
 /** The job function that tells the Workspace this bot began an assigned task. */
@@ -1501,15 +1501,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Starts what waits in the inbox once the bot is free, after the owner's own messages. It comes
-	 * round while a turn runs, so a task an eviction cut off is carried on by the next instance.
+	 * Keep waking while a turn runs. After a reset, recover the unfinished turn, the owner's
+	 * queue and then the inbox, even if nothing else calls the bot.
 	 */
 	async #openInbox(payload: unknown): Promise<LifecycleJobOutcome> {
 		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		if (this.#running || this.#draining || this.#reading) return again;
 		const [next] = await this.#inbox();
 		const waiting =
-			(await this.ctx.storage.get<string>("unfinished")) ?? (next && receivedId(next));
+			(await this.ctx.storage.get<string>("unfinished")) ??
+			(await this.ctx.storage.get<Queued[]>("queue"))?.[0]?.id ??
+			(next && receivedId(next));
 		const { accountId = next?.accountId } = (payload ?? {}) as { accountId?: unknown };
 		if (!waiting || typeof accountId !== "string") return undefined;
 		// Tried already and still here: it waits for its connection or a model, not for this.
@@ -2769,7 +2771,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const taking = await this.#taking(takes);
 		const sent = this.#sentAlready(message, takes, taking, queued.id);
 		if (sent) return { queued: sent };
-		await this.ctx.storage.put({ queue: [...queue, queued], ...taking.write });
+		// The immediate recovery can only set #recoverAfter while busy. Keep a wake across resets.
+		await Promise.all([
+			this.#inboxLater(accountId),
+			this.ctx.storage.put({ queue: [...queue, queued], ...taking.write }),
+		]);
 		this.#broadcast({ type: "queued", queued, key });
 		this.#letGo(taking.taken);
 		void this.recover(accountId);
