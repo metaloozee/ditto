@@ -760,9 +760,10 @@ export class Conversation {
 	/**
 	 * Runs `turn` through `transport` and calls `onText` with each piece of the reply as Pi
 	 * commits it, and `onSteered` with each steered message the run read, and how much of this
-	 * run's reply came before it. A turn interrupted before it answered carries on from
-	 * `turn.reply`. A paused turn carries on as its own `operation`, with `message` saying what
-	 * the owner answered. Settles once Pi settles the turn's operation; aborting `signal` stops it.
+	 * run's reply came before it, and `onStarted` once Pi has the turn and takes steers for it. A
+	 * turn interrupted before it answered carries on from `turn.reply`. A paused turn carries on as
+	 * its own `operation`, with `message` saying what the owner answered. Settles once Pi settles
+	 * the turn's operation; aborting `signal` stops it.
 	 */
 	async run(
 		turn: { id: string; message: string; reply: string; operation?: string },
@@ -770,6 +771,7 @@ export class Conversation {
 		signal: AbortSignal,
 		onText: (text: string) => void,
 		onSteered: (id: string, at: number) => Promise<void> = async () => {},
+		onStarted: () => Promise<void> = async () => {},
 	): Promise<Outcome> {
 		const session = this.harness.session();
 		// A new turn, or a paused one carrying on: what the last run took in that isn't the
@@ -837,6 +839,7 @@ export class Conversation {
 			const operation = submitted.accepted
 				? submitted.operationId
 				: (await session.continue({ operationId: crypto.randomUUID() })).operationId;
+			await onStarted();
 			if (signal.aborted) stop();
 			let settled = await session.wait(operation);
 			let entries = await session.messages();

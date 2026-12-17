@@ -144,8 +144,9 @@ export interface Queued {
 	/** What the sending page called it before it had an ID. */
 	key?: string;
 	/**
-	 * The running turn it was steered into, which hasn't read it yet. It stays queued until that
-	 * turn reads it, so a turn that ends first leaves it to run in order.
+	 * The running turn it was steered into, which hasn't read it yet, or the turn still starting
+	 * that it reaches once the turn does. It stays queued until that turn reads it, so a turn that
+	 * ends or never starts first leaves it to run in order.
 	 */
 	steering?: string;
 }
@@ -395,8 +396,9 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	/** The messages of the bot's own conversation, as first written, that hold `query`. */
 	search(query: string): Promise<Found>;
 	/**
-	 * Hands queued message `id` to the running turn, which reads it at its next step. It stays
-	 * queued until then. False when no turn runs, or no such message waits.
+	 * Hands queued message `id` to the running turn, which reads it at its next step, or to the
+	 * turn still starting, once it does. It stays queued until then. False when no turn runs or
+	 * starts, its turn is ending, or no such message waits.
 	 */
 	steer(id: string): Promise<boolean>;
 	/**

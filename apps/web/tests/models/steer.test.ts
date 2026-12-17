@@ -6,7 +6,13 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import { MESSAGE_LENGTH, type Queued, type Turn } from "../../src/bot-rpc.ts";
 import type { GroupThreadRecord, TimelineRecord } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
-import { chatgptCredential, chatgptRefreshes, planNextRefresh, releaseRefresh } from "./chatgpt.ts";
+import {
+	chatgptCredential,
+	chatgptRefreshes,
+	chatgptRequests,
+	planNextRefresh,
+	releaseRefresh,
+} from "./chatgpt.ts";
 import { at } from "./computer.ts";
 import {
 	clearOpenCodeFault,
@@ -717,6 +723,142 @@ describe("Stop sent while the turn waits for its model", () => {
 		},
 		60_000,
 	);
+});
+
+/**
+ * An owner on an expired ChatGPT sign-in whose refresh is held, who sends `ask`: the bot claims
+ * the turn, but it has no model yet. Settles once the refresh is held.
+ */
+async function startingTurn(ask: string, plan: { fail?: boolean } = {}) {
+	const signedIn = await owner();
+	const credential = await chatgptCredential({ expired: true });
+	const imported = await signedIn.context.request.post("/api/models/chatgpt", {
+		data: { credential },
+	});
+	expect(imported.status()).toBe(204);
+	await planNextRefresh({ hold: true, ...plan });
+	const path = botPath(signedIn.workspaceId, signedIn.botId);
+	const key = crypto.randomUUID();
+	const turn = signedIn.context.request.post(`${path}/turns`, { data: { message: ask, key } });
+	await poll(() => chatgptRefreshes(credential.refresh).then((all) => all.length)).toBe(1);
+	const post = (message: string, steer = false) =>
+		signedIn.context.request.post(`${path}/turns`, { data: { message, steer } });
+	return { ...signedIn, path, key, turn, post };
+}
+
+/** What the bot stored: its turns, oldest first, its queue, and what Stop gave back. */
+async function keptBy({ context, workspaceId, botId }: Awaited<ReturnType<typeof owner>>) {
+	const stored = await botStored(context, workspaceId, botId);
+	const turns = Object.entries(stored)
+		.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
+		.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+	return {
+		turns,
+		queue: (stored.queue as Queued[] | undefined) ?? [],
+		unsent: (stored.unsent as Queued[] | undefined) ?? [],
+	};
+}
+
+describe("a message steered while its turn starts", () => {
+	it("reaches that turn once it has its model, and runs no turn of its own", async () => {
+		const ask = `${ASK} ${crypto.randomUUID()}`;
+		const steer = `${STEER} ${crypto.randomUUID()}`;
+		const later = `${LATER} ${crypto.randomUUID()}`;
+		const signedIn = await startingTurn(ask);
+		try {
+			expect((await signedIn.post(steer, true)).status()).toBe(202);
+			expect((await signedIn.post(later, true)).status()).toBe(202);
+			// Marked for the turn under way, though nothing reached the model yet.
+			const { queue } = await keptBy(signedIn);
+			expect(queue).toEqual([
+				expect.objectContaining({ message: steer, steering: expect.any(String) }),
+				expect.objectContaining({ message: later, steering: queue[0]?.steering }),
+			]);
+		} finally {
+			await releaseRefresh();
+		}
+
+		await expect((await signedIn.turn).text()).resolves.toContain('"status":"completed"');
+		const { turns, queue } = await keptBy(signedIn);
+		expect(queue).toEqual([]);
+		expect(turns).toHaveLength(1);
+		expect(turns[0]).toMatchObject({
+			message: ask,
+			status: "completed",
+			pair: { connectionId: "chatgpt" },
+			steered: [
+				expect.objectContaining({ message: steer }),
+				expect.objectContaining({ message: later }),
+			],
+		});
+		// Each read once, in order, by the turn they were steered into.
+		const asked = (await chatgptRequests()).filter(({ said }) =>
+			said.some(({ text }) => text.includes(ask)),
+		);
+		const last = asked.at(-1)?.said.map(({ text }) => text) ?? [];
+		expect([
+			saying(asked.at(-1)?.said ?? [], steer),
+			saying(asked.at(-1)?.said ?? [], later),
+		]).toEqual([1, 1]);
+		expect(last.findIndex((text) => text.includes(steer))).toBeLessThan(
+			last.findIndex((text) => text.includes(later)),
+		);
+		expect(asked.every(({ said }) => saying(said, steer) <= 1 && saying(said, later) <= 1)).toBe(
+			true,
+		);
+	}, 60_000);
+
+	it("waits in order behind it when its turn gets no model", async () => {
+		const ask = `${ASK} ${crypto.randomUUID()}`;
+		const steer = `${STEER} ${crypto.randomUUID()}`;
+		const signedIn = await startingTurn(ask, { fail: true });
+		try {
+			expect((await signedIn.post(steer, true)).status()).toBe(202);
+		} finally {
+			await releaseRefresh();
+		}
+
+		expect((await signedIn.turn).status()).toBe(202);
+		const { turns, queue } = await keptBy(signedIn);
+		expect(turns).toEqual([]);
+		// Nothing runs it into a turn it never reached, and the turn's own message stays first.
+		expect(queue.map(({ message, steering }) => ({ message, steering }))).toEqual([
+			{ message: ask, steering: undefined },
+			{ message: steer, steering: undefined },
+		]);
+		await writeBotStored(signedIn.context, signedIn.workspaceId, signedIn.botId, { queue: [] });
+	}, 60_000);
+
+	it("goes back to the field with Stop, and never reaches the model", async () => {
+		const ask = `${ASK} ${crypto.randomUUID()}`;
+		const steer = `${STEER} ${crypto.randomUUID()}`;
+		const signedIn = await startingTurn(ask);
+		const stop = () =>
+			signedIn.context.request.post(`${signedIn.path}/stop`, { data: { turn: signedIn.key } });
+		try {
+			expect((await signedIn.post(steer, true)).status()).toBe(202);
+			const stopped = await stop();
+			expect(stopped.status()).toBe(200);
+			const { unsent } = (await stopped.json()) as { unsent: Queued[] };
+			expect(unsent.map(({ message, steering }) => ({ message, steering }))).toEqual([
+				{ message: steer, steering: undefined },
+			]);
+		} finally {
+			await releaseRefresh();
+		}
+
+		await expect((await signedIn.turn).text()).resolves.toContain('"status":"stopped"');
+		const { turns, queue, unsent } = await keptBy(signedIn);
+		expect(turns.map(({ status, steered }) => ({ status, steered }))).toEqual([
+			{ status: "stopped", steered: undefined },
+		]);
+		expect(queue).toEqual([]);
+		expect(unsent.map(({ message }) => message)).toEqual([steer]);
+		const asked = (await chatgptRequests()).filter(({ said }) =>
+			said.some(({ text }) => text.includes(steer) || text.includes(ask)),
+		);
+		expect(asked).toEqual([]);
+	}, 60_000);
 });
 
 describe("a Stop asked again after another page started a turn", () => {
