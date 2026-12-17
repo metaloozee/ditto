@@ -354,7 +354,7 @@ describe("group threads (#117)", () => {
 		expect(turns[0]).toContain("Discuss");
 	}, 90_000);
 
-	it("lets a bot taken out after it may start from a message, but before it kept that turn, read the message once added back", async () => {
+	it("starts no turn from a message a bot was taken out before it kept, and lets it read that message once added back", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
 		const writer = await addSpecialist(context, workspaceId, "Writer");
@@ -379,6 +379,11 @@ describe("group threads (#117)", () => {
 		const members = at(workspaceId, `/threads/${thread.id}/members`);
 		expect((await context.request.delete(`${members}/${writer}`)).status()).toBe(200);
 		expect((await context.request.post(members, { data: { bot: writer } })).status()).toBe(200);
+		const started = await context.request.post(
+			at(workspaceId, "/__test/computer/thread-post-started"),
+			{ data: { bot: writer, post: fact.id } },
+		);
+		expect(await started.json()).toEqual({ started: false });
 		await releaseWorkersAiTurn(accountId);
 		await poll(async () => (await botStored(context, workspaceId, writer)).inbox ?? []).toEqual([]);
 
@@ -391,7 +396,7 @@ describe("group threads (#117)", () => {
 		expect(back).toContain("What next?");
 	}, 90_000);
 
-	it("starts no turn from a message a bot may start from but put off behind the owner's, once the thread stops", async () => {
+	it("keeps a turn a bot kept from a message before it was taken out, and never tells it that message again", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
 		const writer = await addSpecialist(context, workspaceId, "Writer");
@@ -408,13 +413,56 @@ describe("group threads (#117)", () => {
 		);
 		if (!fact) throw new Error("No message from Analyst");
 
-		// Writer was told it may start from Analyst's message, put it off, and the thread stopped.
+		// Writer kept the turn from Analyst's message, then was taken out and added back.
+		const hook = (path: string) =>
+			context.request.post(at(workspaceId, `/__test/computer/${path}`), {
+				data: { bot: writer, post: fact.id },
+			});
+		expect(await (await hook("thread-post-started")).json()).toEqual({ started: true });
+		const members = at(workspaceId, `/threads/${thread.id}/members`);
+		expect((await context.request.delete(`${members}/${writer}`)).status()).toBe(200);
+		expect((await context.request.post(members, { data: { bot: writer } })).status()).toBe(200);
+		expect(await (await hook("thread-post-started")).json()).toEqual({ started: true });
+		await says(signedIn, "Writer", "");
+		await releaseWorkersAiTurn(accountId);
+		await poll(async () => (await given(signedIn, "Writer")).length).toBe(2);
+		expect((await given(signedIn, "Writer"))[1]).toContain("Fact one.");
+
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Analyst", "");
+		await say(signedIn, thread.id, "What next?");
+		await poll(async () => (await given(signedIn, "Writer")).length).toBe(3);
+		const [, , next] = await given(signedIn, "Writer");
+		expect(next).toContain("What next?");
+		expect(next).not.toContain("Fact one.");
+	}, 90_000);
+
+	it("starts no turn from a bot's message that was live, once its thread stops before the bot commits to it", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		await replyToNextTurnOf("Writer", { deltas: [], hold: true }, accountId);
+		await says(signedIn, "Analyst", "Fact one.");
+		const thread = await startThread(signedIn, [writer, analyst]);
+		await say(signedIn, thread.id, "Discuss");
+		await poll(async () =>
+			JSON.stringify((await botStored(context, workspaceId, writer)).inbox ?? []),
+		).toContain("Fact one.");
+		const fact = (await readThread(signedIn, thread.id)).entries.find(
+			(entry) => entry.kind === "message" && entry.from !== "owner",
+		);
+		if (!fact) throw new Error("No message from Analyst");
+
+		// Writer was told it may start from Analyst's message, then the thread stopped before it committed.
 		const hook = (path: string) =>
 			context.request.post(at(workspaceId, `/__test/computer/${path}`), {
 				data: { bot: writer, post: fact.id },
 			});
 		expect(await (await hook("thread-post-live")).json()).toEqual({ live: true });
-		expect((await hook("thread-post-put-off")).status()).toBe(204);
+		expect((await hook("thread-post-stop")).status()).toBe(204);
+		expect(await (await hook("thread-post-started")).json()).toEqual({ started: false });
+		expect(await (await hook("thread-post-live")).json()).toEqual({ live: false });
 		await releaseWorkersAiTurn(accountId);
 
 		await poll(async () => (await botStored(context, workspaceId, writer)).inbox ?? []).toEqual([]);

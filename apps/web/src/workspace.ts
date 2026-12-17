@@ -1487,12 +1487,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#threads.live(bot, post);
 	}
 
-	async threadPostStarted(bot: string, post: string): Promise<void> {
-		this.#threads.started(bot, post);
+	async threadPostStarted(bot: string, post: string): Promise<boolean> {
+		return this.#threads.started(bot, post);
 	}
 
-	async threadPostReleased(bot: string, post: string, dropped: boolean): Promise<void> {
-		this.#threads.released(bot, post, dropped);
+	async threadPostReleased(bot: string, post: string): Promise<void> {
+		this.#threads.released(bot, post);
 	}
 
 	/** Keeps a thread message with `change`, then tells the bots it owes, retrying until they hear. */
@@ -2965,9 +2965,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				}
 				return Response.json({ live: await this.threadPostLive(bot, post) });
 			}
-			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/thread-post-put-off") {
-				// As a bot that put the post off behind the owner's message, then a limit that stops
-				// its thread before the bot asks again.
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/thread-post-started") {
+				// As a bot asks right before it stores the turn it starts from a thread message.
+				const sent: unknown = await request.json().catch(() => null);
+				const { bot, post } = (sent ?? {}) as Record<string, unknown>;
+				if (typeof bot !== "string" || typeof post !== "string") {
+					return Response.json({ error: "Send { bot, post }" }, { status: 400 });
+				}
+				return Response.json({ started: await this.threadPostStarted(bot, post) });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/thread-post-stop") {
+				// As a limit that stops the thread of a post `bot` may start from, before it commits.
 				const sent: unknown = await request.json().catch(() => null);
 				const { bot, post } = (sent ?? {}) as Record<string, unknown>;
 				const thread =
@@ -2975,7 +2983,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (typeof bot !== "string" || typeof post !== "string" || !thread) {
 					return Response.json({ error: "Send { bot, post } of a thread post" }, { status: 400 });
 				}
-				await this.threadPostReleased(bot, post, false);
 				const at = new Date().toISOString();
 				this.#threads.stop(thread, { kind: "rate", bot: { id: bot, name: bot }, at, count: 0 });
 				return new Response(null, { status: 204 });

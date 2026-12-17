@@ -955,23 +955,23 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	/** `bot` replied in a thread with turn `reply.turn`: kept once, unless `bot` has left it. */
 	replyInThread(bot: string, reply: ThreadReply): Promise<void>;
 	/**
-	 * Whether `bot` may start a turn from thread message `post` now: it has been in the thread since
-	 * that message, and no stop or removal took the message back while it waited. Ask right before
-	 * the turn starts; once true, it stays true while the bot stays in the thread.
+	 * Whether `bot` may start a turn from thread message `post` now: it started it already, or it has
+	 * been in the thread since that message and no stop or removal took the message back. Asking
+	 * changes nothing; `threadPostStarted` decides.
 	 */
 	threadPostLive(bot: string, post: string): Promise<boolean>;
 	/**
-	 * `bot` stored the turn it starts from thread message `post`. Until then a removal takes the
-	 * message back, for the bot to read once added again; after, nothing does. Telling it again,
-	 * or after a removal, changes nothing.
+	 * Whether `bot` starts its turn from thread message `post`: ask before storing the turn, and
+	 * start it only on true. True holds the message for the turn, so no stop or removal takes it
+	 * back after, and asking again answers true. False leaves the message as for one never
+	 * delivered: unread, once the bot is added back, or dropped by the thread's stop.
 	 */
-	threadPostStarted(bot: string, post: string): Promise<void>;
+	threadPostStarted(bot: string, post: string): Promise<boolean>;
 	/**
-	 * `bot` didn't start the turn `threadPostLive` let it start from thread message `post`: put off
-	 * behind the owner's message, after which a stop can take it back until `threadPostLive` is
-	 * asked again, or `dropped`, which takes it back now. Changes nothing after `threadPostStarted`.
+	 * `bot` gave up thread message `post` without starting it: it is taken back now, for the bot to
+	 * read with the next message it is sent. Changes nothing after `threadPostStarted` answered true.
 	 */
-	threadPostReleased(bot: string, post: string, dropped: boolean): Promise<void>;
+	threadPostReleased(bot: string, post: string): Promise<void>;
 	/**
 	 * `bot`'s turn `turn` ended, on its task with nothing to propose, or on a result it read. A file
 	 * it published for its task is proposed all the same; without one the task stalls, and the bot

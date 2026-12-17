@@ -189,8 +189,7 @@ export class Threads {
 
 	/**
 	 * Records `thread`'s `stop`, and drops every bot's message there whose turn hasn't started on
-	 * another bot, which reads it with the next message it is sent instead. The owner's still go,
-	 * and so does one its bot was already told it may start from.
+	 * another bot, which reads it with the next message it is sent instead. The owner's still go.
 	 */
 	#halt(thread: GroupThreadRecord, stop: ThreadStopRecord): void {
 		const { id } = thread;
@@ -198,7 +197,6 @@ export class Threads {
 		const seqs = this.#seqs(id);
 		for (const { key, bot, delivery } of this.#unstarted()) {
 			if (delivery.thread.id !== id || delivery.from === "owner") continue;
-			if (this.#kv.get(`threadLive:${bot}:${delivery.id}`)) continue;
 			this.#kv.delete(key);
 			this.#unsend(id, bot, delivery, seqs);
 		}
@@ -245,52 +243,53 @@ export class Threads {
 	}
 
 	/**
-	 * Whether `bot` may start a turn from thread message `post` now: it is in the thread and has
-	 * been since that message, and no stop or removal took the message back. Once it may, a later
-	 * stop leaves that turn alone, so asking again answers the same. Until `started` says the bot
-	 * kept the turn, a removal still takes the message back, for it to read once added again.
+	 * Whether `bot` may start a turn from thread message `post` now: it started it already, or it
+	 * may still. Asking changes nothing; only `started` decides.
 	 */
 	live(bot: string, post: string): boolean {
+		return Boolean(this.#kv.get(`threadBegun:${bot}:${post}`)) || this.#may(bot, post);
+	}
+
+	/**
+	 * Whether `bot` starts its turn from thread message `post`, decided once: yes while it has been
+	 * in the thread since that message, nothing took the message back, and, for a bot's message,
+	 * the thread isn't stopped. After a yes no stop or removal takes the message back, and asking
+	 * again answers yes. After a no the bot reads the message with the next one it is sent, unless
+	 * a stop dropped it.
+	 */
+	started(bot: string, post: string): boolean {
+		const begun = `threadBegun:${bot}:${post}`;
+		return this.#storage.transactionSync(() => {
+			if (this.#kv.get(begun)) return true;
+			const may = this.#may(bot, post);
+			if (may) this.#kv.put(begun, true);
+			for (const { key, delivery } of this.#unstarted(bot)) {
+				if (delivery.id !== post) continue;
+				this.#kv.delete(key);
+				if (!may) this.#unsend(delivery.thread.id, bot, delivery, this.#seqs(delivery.thread.id));
+			}
+			return may;
+		});
+	}
+
+	/** Whether `bot` may still start from thread message `post`, which it hasn't started from yet. */
+	#may(bot: string, post: string): boolean {
 		const id = this.threadOf(bot, post);
 		const thread = id && this.get(id);
 		if (!thread || this.#kv.get(`threadCancelled:${bot}:${post}`)) return false;
 		if (!this.#answers(thread, bot, post)) return false;
-		this.#storage.transactionSync(() => {
-			// Its delivery may not have heard back yet; the bot holds it all the same.
-			for (const { key, delivery } of this.outgoing(bot)) {
-				if (delivery.id !== post) continue;
-				this.#kv.delete(key);
-				this.#kv.put(`threadAccepted:${bot}:${post}`, delivery);
-			}
-			this.#kv.put(`threadLive:${bot}:${post}`, true);
-		});
-		return true;
+		if (!thread.stop) return true;
+		const entry = this.#entries(thread.id).find(({ id: each }) => each === post);
+		return entry?.kind === "message" && entry.from === "owner";
 	}
 
 	/**
-	 * `bot` kept the turn it starts from thread message `post`, so nothing takes the message back
-	 * any more. Nothing changes when a removal already did.
+	 * `bot` gave up thread message `post` without starting it: it is taken back now, for the bot to
+	 * read with the next message it is sent. Nothing changes once the turn started, or a stop or
+	 * removal took the message back.
 	 */
-	started(bot: string, post: string): void {
+	released(bot: string, post: string): void {
 		this.#storage.transactionSync(() => {
-			this.#kv.delete(`threadAccepted:${bot}:${post}`);
-			this.#kv.delete(`threadLive:${bot}:${post}`);
-			for (const { key, delivery } of this.outgoing(bot)) {
-				if (delivery.id === post) this.#kv.delete(key);
-			}
-		});
-	}
-
-	/**
-	 * `bot` didn't start the turn `live` let it start from thread message `post`. Put off, a stop
-	 * can take the message back again until `live` is asked once more; `dropped`, it is taken back
-	 * now, for the bot to read with the next message it is sent. Nothing changes once the turn
-	 * started, or a stop or removal took the message back.
-	 */
-	released(bot: string, post: string, dropped: boolean): void {
-		this.#storage.transactionSync(() => {
-			this.#kv.delete(`threadLive:${bot}:${post}`);
-			if (!dropped) return;
 			for (const { key, delivery } of this.#unstarted(bot)) {
 				if (delivery.id !== post) continue;
 				this.#kv.delete(key);
@@ -331,7 +330,6 @@ export class Threads {
 			for (const { key, delivery } of this.#unstarted(bot)) {
 				if (delivery.thread.id !== id) continue;
 				this.#kv.delete(key);
-				this.#kv.delete(`threadLive:${bot}:${delivery.id}`);
 				// Added back, it reads them with the next message it is sent.
 				this.#unsend(id, bot, delivery, seqs);
 			}
@@ -374,7 +372,7 @@ export class Threads {
 
 	/**
 	 * `bot` holds delivery `key` now. Until its turn starts, a stop or removal can still take it
-	 * back. Nothing changes when one already did, or `live` already moved it.
+	 * back. Nothing changes when one already did, or the turn already started.
 	 */
 	accepted(key: string, bot: string): void {
 		const delivery = this.#kv.get<ThreadDelivery>(key);
