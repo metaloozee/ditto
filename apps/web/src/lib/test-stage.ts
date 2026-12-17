@@ -32,7 +32,7 @@ export const testScreenshot: ToolRegistration = {
 };
 
 /** What a task's bots and the Workspace tell each other, whose acknowledgement may be lost. */
-export type LostAck = "assignment" | "proposal" | "result";
+export type LostAck = "assignment" | "proposal" | "result" | "thread";
 
 export interface WorkspaceTestRpc {
 	/** Test stage only: adds `member` to membership under its own ID. False when it can't be added. */

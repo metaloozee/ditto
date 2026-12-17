@@ -94,9 +94,12 @@ async function onScreen(context: BrowserContext, workspaceId: string) {
 	return (await response.json()) as { url: string; title: string };
 }
 
-/** Has the bot's next model reply call `use_screen` with `action`. */
-function useScreen(action: Record<string, unknown>) {
-	return replyToNextWorkersAiTurn({ calls: [{ name: "use_screen", arguments: action }] });
+/**
+ * Has the bot's next model reply call `use_screen` with `action`; with `account`, only a request
+ * billed to that account.
+ */
+function useScreen(action: Record<string, unknown>, account?: string) {
+	return replyToNextWorkersAiTurn({ calls: [{ name: "use_screen", arguments: action }], account });
 }
 
 /** What the tools answered the model, in order, in the account's last request. */
@@ -307,13 +310,19 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 		].join(" && ");
 		try {
 			await expect(status(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
-			await replyToNextWorkersAiTurn({ calls: [{ name: "shell", arguments: { command } }] });
+			// Billed to this account alone, so another account's request never takes one.
+			const account = accountId;
+			await replyToNextWorkersAiTurn({
+				calls: [{ name: "shell", arguments: { command } }],
+				account,
+			});
 			await replyToNextWorkersAiTurn({
 				deltas: ['{"verdict":"allow","reason":"Run a local fixture."}'],
+				account,
 			});
-			await useScreen({ action: "navigate", url });
-			await useScreen({ action: "read" });
-			await replyToNextWorkersAiTurn({ deltas: ["I reproduced the missing total."] });
+			await useScreen({ action: "navigate", url }, account);
+			await useScreen({ action: "read" }, account);
+			await replyToNextWorkersAiTurn({ deltas: ["I reproduced the missing total."], account });
 			const response = await context.request.post(`${botPath(workspaceId, botId)}/turns`, {
 				data: { message: "Reproduce the checkout issue in the local repository." },
 				timeout: 180_000,

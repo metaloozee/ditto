@@ -9,6 +9,7 @@ import type { AssignOrder, Member, OrderingTurn } from "../workspace-rpc.ts";
 import { auth } from "./auth.server.ts";
 import { botRoute, factEdit, malformed } from "./bot-gateway.server.ts";
 import type { LostAck } from "./test-stage.ts";
+import { threadRoute } from "./thread-gateway.server.ts";
 import { noSuchFile, serveFile } from "./workspace-files.server.ts";
 import { requestedFileKey } from "./workspace-files.ts";
 
@@ -144,6 +145,13 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 				: await workspace.createBot({ bot: requester, turn }, order),
 		);
 	}
+	if (hook === "orders/retry" && method === "POST") {
+		// A retry sent as any bot would send it.
+		const sent = retrySchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		const { requester, task } = sent.data;
+		return Response.json(await admitted.workspace.retryTask(requester, task));
+	}
 	if (hook === "bot-list" && (method === "POST" || method === "DELETE")) {
 		// Writes the D1 bot list behind the object's back, as a failed or stray write would.
 		const db = drizzle(env.DB);
@@ -232,6 +240,8 @@ async function bindings(admitted: Admitted) {
 	);
 	return Object.fromEntries(results);
 }
+
+const retrySchema = z.object({ requester: z.string(), task: z.string() });
 
 const botOrderSchema = z.object({
 	operation: z.string().check(z.minLength(1), z.maxLength(100)),
@@ -325,6 +335,15 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 		return serveFile(admitted.workspaceId, rest.slice(FILES.length));
 	}
 	if (rest === "/bindings" && method === "GET") return Response.json(await bindings(admitted));
+	// Read-only: nothing edits or deletes an entry through it.
+	if (rest === "/timeline" || rest.startsWith("/timeline/")) {
+		if (rest !== "/timeline" || method !== "GET") {
+			return Response.json({ error: "The team timeline can't be changed" }, { status: 405 });
+		}
+		return Response.json({ entries: await admitted.workspace.timeline() });
+	}
+	const toThread = await threadRoute(request, admitted, rest);
+	if (toThread) return toThread;
 	const toProfile = await profileRoute(request, admitted, rest);
 	if (toProfile) return toProfile;
 	const toBot = await botRoute(request, admitted, rest);

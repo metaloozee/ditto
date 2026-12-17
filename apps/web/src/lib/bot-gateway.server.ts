@@ -1,11 +1,14 @@
 import { env } from "cloudflare:workers";
+import * as z from "zod/mini";
 
 import {
 	type BotRpc,
 	type Fact,
 	FACT_LENGTH,
 	type FactEdit,
+	MESSAGE_LENGTH,
 	type MemoryMatch,
+	type Queued,
 	type Untrusted,
 } from "../bot-rpc.ts";
 import type { BlockedSite, Member } from "../workspace-rpc.ts";
@@ -14,11 +17,11 @@ import type { Admitted } from "./workspace-gateway.server.ts";
 
 const BOT = /^\/bots\/([a-z0-9-]+)(\/.*)$/;
 const RESUME = /^\/turns\/([a-z0-9-]+)\/resume$/;
+const STEER = /^\/queue\/([a-z0-9-]+)\/steer$/;
 const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
-
-/** The most an owner's message may hold, so one request can't fill the turn record. */
-const MESSAGE_LIMIT = 32_000;
+const stopSchema = z.object({ turn: z.string() });
+const discardSchema = z.object({ ids: z.array(z.string()) });
 /** The most of a page's own name for a message the bot repeats back to open pages. */
 const KEY_LIMIT = 64;
 
@@ -27,7 +30,7 @@ const QUERY_LIMIT = 500;
 
 const REFUSED = {
 	"no-model": { status: 409, error: "Connect a model in Settings first" },
-	busy: { status: 409, error: "A turn is already running" },
+	busy: { status: 409, error: "The bot is reading a pasted list. Try again once it ends." },
 } as const;
 
 // A bot outside this workspace and an unknown one answer alike.
@@ -94,7 +97,10 @@ export async function memberBot(admitted: Admitted, botId: string) {
  * or a queued message (202), what still waits (`GET /turns`), the site requests its turns
  * raised (`GET /site-requests`), a page of the conversation
  * (`GET /history`), a search of its messages (`GET /search?q=`), Resume on a new pair
- * (`POST /turns/<turnId>/resume`), Stop (`POST /stop`), the bot's own pair (`GET` and
+ * (`POST /turns/<turnId>/resume`), steering a queued message into the running turn
+ * (`POST /queue/<queuedId>/steer`), Stop (`POST /stop` naming its turn, answering what was still
+ * queued until the owner sends from the field it went back to or discards it with
+ * `POST /unsent/discard`), the bot's own pair (`GET` and
  * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`,
  * `POST /memory/undo`, a search of its facts and files, `GET /memory/search?q=`, and the owner's
  * Share again on a turn's card, `POST /memory/<factId>/share`). Reaches the
@@ -117,7 +123,7 @@ export async function botRoute(
 		const sent: unknown = await request.json().catch(() => null);
 		const message =
 			typeof sent === "object" && sent !== null && "message" in sent ? sent.message : null;
-		if (typeof message !== "string" || !message.trim() || message.length > MESSAGE_LIMIT) {
+		if (typeof message !== "string" || !message.trim() || message.length > MESSAGE_LENGTH) {
 			return Response.json({ error: "Malformed request" }, { status: 400 });
 		}
 		// What the sending page calls the message until it has an ID.
@@ -125,16 +131,27 @@ export async function botRoute(
 			typeof sent === "object" && sent !== null && "key" in sent && typeof sent.key === "string"
 				? sent.key.slice(0, KEY_LIMIT)
 				: undefined;
+		// Steered into the running turn rather than queued behind it, when one runs.
+		const steer =
+			typeof sent === "object" && sent !== null && "steer" in sent && sent.steer === true;
+		// The messages Stop gave back that the field held when the owner sent this: all of them,
+		// however many Stop gave back.
+		const takes =
+			typeof sent === "object" && sent !== null && "takes" in sent && Array.isArray(sent.takes)
+				? sent.takes.filter((each): each is string => typeof each === "string")
+				: undefined;
 		const started: Awaited<ReturnType<BotRpc["send"]>> = await bot.send(
 			admitted.accountId,
 			message.trim(),
 			key,
+			steer,
+			takes,
 		);
 		if ("refused" in started) {
 			const { status, error } = REFUSED[started.refused];
 			return Response.json({ error }, { status });
 		}
-		// Waiting behind an interrupted turn: the message runs once its connection recovers.
+		// Waiting behind a running or interrupted turn: the message runs once it may.
 		if ("queued" in started) return Response.json({ queued: started.queued }, { status: 202 });
 		return new Response(started.stream, {
 			headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
@@ -203,9 +220,25 @@ export async function botRoute(
 		}
 		return new Response(null, { status: 204 });
 	}
+	const steering = STEER.exec(path ?? "");
+	if (steering && method === "POST") {
+		const steered: boolean = await bot.steer(steering[1] ?? "");
+		return steered
+			? new Response(null, { status: 204 })
+			: Response.json({ error: "No turn runs to read it" }, { status: 409 });
+	}
 	if (path === "/stop" && method === "POST") {
-		const stopped: boolean = await bot.stop();
-		return new Response(null, { status: stopped ? 204 : 409 });
+		const sent = stopSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		// What was still queued goes back to the owner, who sends it again if they want it.
+		const unsent: Queued[] = await bot.stop(sent.data.turn.slice(0, KEY_LIMIT));
+		return Response.json({ unsent }, { headers: { "cache-control": "no-store" } });
+	}
+	if (path === "/unsent/discard" && method === "POST") {
+		const sent = discardSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		await bot.discardUnsent(sent.data.ids);
+		return new Response(null, { status: 204 });
 	}
 	if (path === "/model" && method === "GET") {
 		const override: Pair | null = await bot.override();

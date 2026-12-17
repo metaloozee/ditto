@@ -2,6 +2,7 @@ import * as z from "zod/mini";
 
 import type { Found, History, Queued, Turn, TurnEvent, TurnPublication } from "#/bot-rpc.ts";
 
+import { memberSchema } from "./bots.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
 import type { Pair } from "./model-access.ts";
@@ -24,7 +25,10 @@ export const queuedSchema: z.ZodMiniType<Queued> = z.object({
 	message: z.string(),
 	queuedAt: z.string(),
 	key: z.optional(z.string()),
+	steering: z.optional(z.string()),
 });
+
+const unsentAnswer = z.object({ unsent: z.array(queuedSchema) });
 
 const shareSchema = z.object({
 	factId: z.string(),
@@ -56,12 +60,26 @@ const resultSchema = z.object({
 	stalled: z.optional(z.enum(["open", "over"])),
 });
 
+const senderSchema = z.union([z.literal("owner"), memberSchema]);
+
+const threadSchema = z.object({
+	id: z.string(),
+	name: z.optional(z.string()),
+	members: z.array(memberSchema),
+	from: senderSchema,
+	earlier: z.array(
+		z.object({ id: z.string(), from: senderSchema, text: z.string(), at: z.string() }),
+	),
+	owner: z.optional(z.string()),
+});
+
 export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	id: z.string(),
 	pair: pairSchema,
 	message: z.string(),
 	assignment: z.optional(assignmentSchema),
 	result: z.optional(resultSchema),
+	thread: z.optional(threadSchema),
 	reply: z.string(),
 	status: z.enum(["running", ...ENDED]),
 	interruption: z.optional(z.enum(["Throttled", "Unavailable", "ReconnectNeeded"])),
@@ -69,6 +87,7 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 		z.array(z.object({ host: z.string(), url: z.string(), at: z.number() })),
 	),
 	approvals: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
+	steered: z.optional(z.array(z.object({ id: z.string(), message: z.string(), at: z.number() }))),
 	publications: z.optional(z.array(publicationSchema)),
 	startedAt: z.string(),
 	endedAt: z.optional(z.string()),
@@ -88,7 +107,7 @@ const foundSchema: z.ZodMiniType<Found> = z.object({
 		z.object({
 			id: z.string(),
 			turnId: z.string(),
-			speaker: z.enum(["owner", "requester", "bot"]),
+			speaker: z.enum(["owner", "requester", "member", "bot"]),
 			text: z.string(),
 			at: z.string(),
 			position: z.number(),
@@ -99,7 +118,9 @@ const foundSchema: z.ZodMiniType<Found> = z.object({
 /**
  * Sends `message` to the bot, which open pages see under `key` until it has an ID. Settles once
  * the bot took it, with its turn's ID (a queued message's turn takes the same one), and whether
- * it waits behind an interrupted turn; null when it was never sent. The reply reaches the page
+ * it waits behind another turn; null when it was never sent. With `steer`, a message that would
+ * wait behind the running turn is steered into it. `takes` names the messages Stop gave back
+ * that the field held: the bot lets them go once it took this one. The reply reaches the page
  * through the conversation socket, not this request.
  */
 export async function startTurn(
@@ -107,11 +128,18 @@ export async function startTurn(
 	botId: string,
 	message: string,
 	key: string,
+	steer = false,
+	takes: string[] = [],
 ): Promise<{ id?: string; queued: boolean } | null> {
 	const response = await fetch(`${botPath(workspaceId, botId)}/turns`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ message, key }),
+		body: JSON.stringify({
+			message,
+			key,
+			...(steer ? { steer } : {}),
+			...(takes.length ? { takes } : {}),
+		}),
 	}).catch(() => null);
 	if (response?.status === 202) {
 		// The bot took the message, so it is queued even when its ID can't be read.
@@ -144,9 +172,54 @@ export async function startTurn(
 	}
 }
 
-/** Asks the bot to stop its running turn; the turn's stream then ends as "stopped". */
-export async function stopTurn(workspaceId: string, botId: string): Promise<void> {
-	await fetch(`${botPath(workspaceId, botId)}/stop`, { method: "POST" }).catch(() => null);
+/**
+ * Asks the bot to stop turn `turn` (its ID, or the page's key for it) if it still runs; its
+ * stream then ends as "stopped". Settles with the messages Stop gave back, which the bot no
+ * longer runs and keeps until the owner sends from the field they went back to. An answer that
+ * doesn't arrive is asked for once more, for the same turn: a turn started since never stops.
+ */
+export async function stopTurn(
+	workspaceId: string,
+	botId: string,
+	turn: string,
+): Promise<Queued[]> {
+	for (let tries = 0; tries < 2; tries += 1) {
+		const response = await fetch(`${botPath(workspaceId, botId)}/stop`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ turn }),
+		}).catch(() => null);
+		if (!response?.ok) continue;
+		const answer = unsentAnswer.safeParse(await response.json().catch(() => null));
+		if (answer.success) return answer.data.unsent;
+	}
+	return [];
+}
+
+/** Tells the bot the owner discarded messages `ids` Stop gave back. Whether the bot heard. */
+export async function discardUnsent(
+	workspaceId: string,
+	botId: string,
+	ids: string[],
+): Promise<boolean> {
+	const response = await fetch(`${botPath(workspaceId, botId)}/unsent/discard`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ ids }),
+	}).catch(() => null);
+	return response?.ok ?? false;
+}
+
+/** Hands queued message `id` to the running turn, to read at its next step. Whether it took it. */
+export async function steerQueued(
+	workspaceId: string,
+	botId: string,
+	id: string,
+): Promise<boolean> {
+	const response = await fetch(`${botPath(workspaceId, botId)}/queue/${id}/steer`, {
+		method: "POST",
+	}).catch(() => null);
+	return Boolean(response?.ok);
 }
 
 /** Moves the interrupted turn onto `pair` and resumes it there. Resolves to why not, or undefined. */

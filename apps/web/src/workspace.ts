@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
+import { DeskFeed } from "./desk-feed.ts";
 import { type Dispatch, Dispatches } from "./dispatches.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
@@ -13,12 +14,17 @@ import { fileKey, requestedFileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
+import { Threads } from "./threads.ts";
+import { Timeline } from "./timeline.ts";
 import {
 	type ActedOnScreen,
+	answeredViaSchema,
 	BOT_NAME_LENGTH,
+	THREAD_NAME_LENGTH,
 	BOT_ROLE_LENGTH,
 	type BotOrder,
 	MAX_REVIVALS,
+	MAX_TASK_DEPTH,
 	MAX_SPECIALISTS,
 	MISSING_LENGTH,
 	oneLine,
@@ -56,6 +62,13 @@ import type {
 	OpenedWorkspace,
 	OrderingTurn,
 	ProposedResult,
+	SaidToBot,
+	GroupThreadRecord,
+	ThreadEntry,
+	ThreadRefused,
+	ThreadReply,
+	ThreadView,
+	TimelineRecord,
 	IsolationFailure,
 	NetworkStatus,
 	PublishOutcome,
@@ -807,8 +820,56 @@ function nextRestriction(standing: Map<string, BlockedSite>, revision: number) {
 	return next;
 }
 
+/**
+ * Where `bot`'s record of `host` refused in its turn `task` is kept. Each bot has its own: a
+ * thread message starts a turn with the same ID on every bot it reaches.
+ */
+const blockedKey = ({ task, host, bot }: Pick<BlockedSite, "task" | "host" | "bot">) =>
+	`blocked:${task}:${host}:${bot}`;
+
 /** Where the outbox keeps a site-request change its bot hasn't been told yet. */
-const tellKey = ({ task, host }: Pick<BlockedSite, "task" | "host">) => `tell:${task}:${host}`;
+const tellKey = ({ task, host, bot }: Pick<BlockedSite, "task" | "host" | "bot">) =>
+	`tell:${task}:${host}:${bot}`;
+
+/** Set once the site requests kept before each bot had its own key were moved to theirs. */
+const SITES_KEYED_BY_BOT = "sitesKeyedByBot";
+
+/**
+ * Moves each site request, and each change its bot hasn't been told yet, kept under its turn and
+ * host alone (`blocked:<turn>:<host>`, `tell:<turn>:<host>`) to its bot's own key, once. Matched
+ * by the record's own fields, as a host can hold a colon. A change already kept under the new key
+ * is the later one, so the old one goes.
+ */
+function keySitesByBot(storage: DurableObjectStorage): void {
+	const { kv } = storage;
+	if (kv.get(SITES_KEYED_BY_BOT)) return;
+	storage.transactionSync(() => {
+		const requests = [...kv.list<BlockedSite>({ prefix: "blocked:" })];
+		const moved = new Map(
+			requests.flatMap(([key, site]) =>
+				key === `blocked:${site.task}:${site.host}` ? [[key, blockedKey(site)] as const] : [],
+			),
+		);
+		for (const [key, site] of requests) {
+			const to = moved.get(key) ?? key;
+			if (to !== key) {
+				kv.delete(key);
+				if (kv.get(to) !== undefined) continue;
+			}
+			// An answer that restricted every site names the grants it narrowed by their keys.
+			const { added } = site;
+			const restricted = added?.restricted?.map((each) => moved.get(each) ?? each);
+			kv.put(to, added && restricted ? { ...site, added: { ...added, restricted } } : site);
+		}
+		const tells = [...kv.list<BlockedSite>({ prefix: "tell:" })];
+		for (const [key, site] of tells) {
+			if (key !== `tell:${site.task}:${site.host}`) continue;
+			kv.delete(key);
+			if (kv.get(tellKey(site)) === undefined) kv.put(tellKey(site), site);
+		}
+		kv.put(SITES_KEYED_BY_BOT, true);
+	});
+}
 
 /** How long a bot that couldn't be told about its site request waits to be told again. */
 const TELL_AGAIN_MS = 30_000;
@@ -975,8 +1036,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #unsharing = new Set<string>();
 	/** The work bots hand each other. */
 	readonly #tasks: Tasks;
+	/** Who said what to whom. */
+	readonly #timeline: Timeline;
+	/** The group threads and what they owe their bots. */
+	readonly #threads: Threads;
+	/** Thread messages go out in one line, so each bot is told them in the order they were said. */
+	#posting: Promise<unknown> = Promise.resolve();
 	/** Every reviewed command sent to the computer. */
 	readonly #dispatches: Dispatches;
+	/** Every open Desk, told of each change to a request. */
+	readonly #desk: DeskFeed;
 	/** What the tasks owe their bots goes out in one line, so the last news sent is the latest. */
 	#delivering: Promise<unknown> = Promise.resolve();
 	/** The bot list is projected one update at a time, so the last one has every member. */
@@ -989,8 +1058,27 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
 		super(ctx, env);
 		this.#profile = new SharedProfile(ctx.storage.sql);
-		this.#tasks = new Tasks(ctx.storage);
+		this.#timeline = new Timeline(ctx.storage);
+		this.#tasks = new Tasks(ctx.storage, this.#timeline);
+		this.#threads = new Threads(ctx.storage, this.#timeline);
 		this.#dispatches = new Dispatches(ctx.storage);
+		keySitesByBot(ctx.storage);
+		this.#desk = new DeskFeed(ctx, env.BOT, {
+			approvals: () => this.#approvals(),
+			sites: () =>
+				[...ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })].flatMap(([, site]) =>
+					site.kind === "navigation" ? [site] : [],
+				),
+			tasks: () => {
+				const chiefOfStaff = ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff");
+				if (!chiefOfStaff) return [];
+				return this.tasksOf(chiefOfStaff.id).filter(({ actions }) =>
+					actions.some(({ outcome }) => outcome === "unknown"),
+				);
+			},
+			taskTitle: (task) => this.#tasks.get(task)?.title,
+			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
+		});
 		// The library's own idle timer: only use of the instance renews it, never a status read.
 		this.sleepAfter = Number(env.COMPUTER_IDLE_SECONDS ?? IDLE_SECONDS);
 		const container = () => {
@@ -1151,7 +1239,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			console.error("The bot-list projection update failed", error);
 		}
 		// A reset can lose the retry that still owed a bot its task.
-		if (this.#tasks.deliveries().length > 0) await this.#tellLater();
+		if (this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
+			await this.#tellLater();
+		}
 		await this.#watch();
 
 		return {
@@ -1255,8 +1345,32 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		};
 		const why =
 			this.#tasks.whyNot(draft) ?? (draft.bot && (await this.#whyNoTasks(draft.bot.id, owner)));
-		if (why) return { refused: why };
+		if (why) {
+			this.#stopTooDeep(self, order, turn);
+			return { refused: why };
+		}
 		return this.#deliverAfter(() => this.#tasks.assign(draft));
+	}
+
+	/**
+	 * Stops the group thread that work came from when `requester` tried to hand it on past
+	 * `MAX_TASK_DEPTH`, so the owner reads why there.
+	 */
+	#stopTooDeep(requester: Member, order: AssignOrder, turn: OrderingTurn): void {
+		if (!("task" in turn)) return;
+		const parent = this.#tasks.ofTurn(requester.id, turn.id);
+		if (!parent || parent.id !== turn.task || parent.depth < MAX_TASK_DEPTH) return;
+		const { bot, turn: started } = parent.authority;
+		const thread = this.#threads.threadOf(bot, started);
+		if (!thread) return;
+		const { id, name } = requester;
+		this.#threads.stop(thread, {
+			kind: "depth",
+			bot: { id, name },
+			task: order.title.trim(),
+			max: MAX_TASK_DEPTH,
+			at: new Date().toISOString(),
+		});
 	}
 
 	async retryTask(
@@ -1264,13 +1378,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		task: string,
 	): Promise<{ retried: DelegatedTask } | { refused: string }> {
 		const owner = await this.ctx.storage.get<string>("owner");
+		const team = await this.team(requester);
+		if (!team) return { refused: "This bot is not a member of the workspace." };
 		const kept = this.#tasks.get(task);
 		// Only stalled work starts again on its bot. A result nobody checked goes back to its
 		// requester alone, whatever its bot can do now.
 		const restarts = kept?.state === "stalled";
 		const why = owner && restarts && (await this.#whyNoTasks(kept.bot.id, owner));
 		if (why) return { refused: why };
-		return this.#deliverAfter(() => this.#tasks.retry(requester, task));
+		return this.#deliverAfter(() => this.#tasks.retry(requester, task, team.chiefOfStaff.id));
 	}
 
 	/** Why bot `id` can't take a task of `owner`'s, or undefined. */
@@ -1297,6 +1413,131 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async proposeResult(bot: string, result: ProposedResult): Promise<void> {
 		await this.#deliverAfter(() => this.#tasks.proposeResult(bot, result));
 		this.#acknowledge("proposal");
+	}
+
+	async recordMessage(bot: string, said: SaidToBot): Promise<void> {
+		const member = (await this.members()).find(({ id }) => id === bot);
+		if (member) this.#timeline.said(member, said);
+	}
+
+	async timeline(): Promise<TimelineRecord[]> {
+		return this.#timeline.entries();
+	}
+
+	async threads(): Promise<GroupThreadRecord[]> {
+		return this.#threads.list();
+	}
+
+	async thread(id: string): Promise<ThreadView | null> {
+		return this.#threads.view(id);
+	}
+
+	async startThread(order: {
+		operation: string;
+		members: string[];
+		name?: string;
+	}): Promise<{ started: GroupThreadRecord } | { refused: string }> {
+		const team = await this.members();
+		const members = team.filter(({ id }) => order.members.includes(id));
+		if (members.length === 0 || members.length !== new Set(order.members).size) {
+			return { refused: "Pick at least one bot from your team." };
+		}
+		const name = oneLine(order.name ?? "");
+		if (name.length > THREAD_NAME_LENGTH) {
+			return { refused: `Give the thread a name of up to ${THREAD_NAME_LENGTH} characters.` };
+		}
+		return { started: this.#threads.start(order.operation, members, name || undefined) };
+	}
+
+	async sayInThread(
+		id: string,
+		{ operation, text }: { operation: string; text: string },
+	): Promise<{ said: ThreadEntry } | ThreadRefused> {
+		if (!text.trim()) return { refused: "Write something to send." };
+		const said = await this.#postAfter(() => this.#threads.say(id, "owner", operation, text));
+		return said ? { said } : { missing: true };
+	}
+
+	async changeThread(
+		id: string,
+		change: { add: string } | { remove: string },
+	): Promise<{ changed: ThreadView } | ThreadRefused> {
+		const thread = this.#threads.get(id);
+		if (!thread) return { missing: true };
+		if ("remove" in change) {
+			const only = thread.members.length === 1 && thread.members[0]?.id === change.remove;
+			if (only) return { refused: "A thread needs at least one bot." };
+			const changed = this.#threads.remove(id, change.remove);
+			return changed ? { changed } : { missing: true };
+		}
+		const bot = (await this.members()).find(({ id: each }) => each === change.add);
+		if (!bot) return { refused: "That bot isn't on your team." };
+		const changed = this.#threads.add(id, bot);
+		return changed ? { changed } : { missing: true };
+	}
+
+	async replyInThread(bot: string, { thread, turn, text }: ThreadReply): Promise<void> {
+		const from = (await this.members()).find(({ id }) => id === bot);
+		if (!from || !text.trim()) return;
+		await this.#postAfter(() => this.#threads.say(thread, from, turn, text));
+		this.#acknowledge("thread");
+	}
+
+	async threadPostLive(bot: string, post: string): Promise<boolean> {
+		return this.#threads.live(bot, post);
+	}
+
+	async threadPostStarted(bot: string, post: string): Promise<boolean> {
+		return this.#threads.started(bot, post);
+	}
+
+	async threadPostReleased(bot: string, post: string): Promise<void> {
+		this.#threads.released(bot, post);
+	}
+
+	/** Keeps a thread message with `change`, then tells the bots it owes, retrying until they hear. */
+	async #postAfter<T>(change: () => T): Promise<T> {
+		await this.#tellLater();
+		const changed = change();
+		this.ctx.waitUntil(
+			this.#post().then((all) => (all ? undefined : this.#tellLater()), console.error),
+		);
+		return changed;
+	}
+
+	/**
+	 * Tells each bot the thread messages it is owed, in the order they were said: a bot that
+	 * can't be reached gets none after the one it missed until it hears that one. A bot that left
+	 * the thread is told nothing more. False when some has to go again later.
+	 */
+	#post(): Promise<boolean> {
+		const sent = this.#posting.then(async () => {
+			const owner = await this.ctx.storage.get<string>("owner");
+			const missed = new Set<string>();
+			for (const { key, bot, delivery } of this.#threads.outgoing()) {
+				if (missed.has(bot)) continue;
+				// Read again after each await: a stop or a removal meanwhile may have taken it back.
+				if (!owner || !this.#threads.waiting(key) || !this.#threads.isIn(delivery.thread.id, bot)) {
+					this.#threads.delivered(key);
+					continue;
+				}
+				try {
+					if (this.#tellFails > 0) {
+						this.#tellFails--;
+						throw new Error("The test stage made the bot unreachable");
+					}
+					await this.env.BOT.getByName(bot).threadMessage(owner, delivery);
+					this.#acknowledge("thread");
+					this.#threads.accepted(key, bot);
+				} catch (error) {
+					console.error("A bot wasn't told a thread message:", error);
+					missed.add(bot);
+				}
+			}
+			return missed.size === 0;
+		});
+		this.#posting = sent.catch(() => {});
+		return sent;
 	}
 
 	async endedWithoutResult(bot: string, turn: string): Promise<void> {
@@ -1441,6 +1682,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** Sends the news a task's change left due; what can't be sent now goes later. */
 	#spread(): void {
+		// A task's change can settle or end an uncertain action the Desk lists.
+		this.#desk.changed();
 		this.ctx.waitUntil(
 			this.#deliver().then((all) => (all ? undefined : this.#tellLater()), console.error),
 		);
@@ -1595,7 +1838,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const assignment = this.#tasks.assignment(id, taskId);
 		if (!assignment) return;
-		await this.env.BOT.getByName(task.bot.id).assigned(owner, assignment);
+		const { bot, turn } = assignment.authority;
+		const fromThread = this.#threads.threadOf(bot, turn) !== undefined;
+		await this.env.BOT.getByName(task.bot.id).assigned(owner, {
+			...assignment,
+			...(fromThread ? { fromThread: true } : {}),
+		});
 		this.#acknowledge("assignment");
 		this.#tasks.move(task.id, "assigned");
 	}
@@ -1799,8 +2047,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		// What the owner decides holds for the whole delegated task, across the turns it takes.
 		const delegated = this.#tasks.ofTurn(bot, turn);
-		const task = delegated?.id ?? turn;
-		const digest = await digestOf(bot, task, action);
+		// In a group thread, until the owner writes there again.
+		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
+		// Outside a task, what was sent is its own bot's and its own turn's, as no task can settle a
+		// command nobody can tell ran: a later turn starts afresh, even in the same thread.
+		const sentIn = delegated?.id ?? turn;
+		const of = delegated ? undefined : bot;
+		const digest = await digestOf(bot, scope, action);
 		// Check and spend each approval once, even when two identical requests race.
 		return this.#inLine(
 			async (): Promise<GatedOutcome> => {
@@ -1809,32 +2062,31 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// the reviewer.
 				const rule = ruleFor(this.#rules(), action);
 				if (rule?.effect === "deny") return { refused: "denied", rule };
-				const sentBefore = this.#dispatches.latest(task, digest);
+				const sentBefore = this.#dispatches.latest(sentIn, digest);
 				const unheard = sentBefore && (await this.#unheard(sentBefore, turn));
 				if (unheard) return unheard;
 				// A reworded try never slips past one whose outcome the owner still has to settle.
-				for (const open of this.#dispatches.open(task)) {
+				for (const open of this.#dispatches.open(sentIn, of)) {
 					const earlier = await this.#unheard(open, turn);
 					if (delegated && earlier && "refused" in earlier) return earlier;
 				}
 				// The owner may have cancelled while the computer was asked.
 				if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
-				const send = { bot, task, turn, call, digest, action };
+				const send = { bot, task: sentIn, turn, call, digest, action };
 				if (sentBefore?.status === "unknown") return await this.#run(send, { retry: sentBefore });
-				const latest = this.#approvalOf(bot, task, digest);
+				const latest = this.#approvalOf(scope, send);
 				if (latest?.status === "declined" || latest?.status === "expired") {
 					return { refused: latest.status, approval: latest };
 				}
 				if (latest?.status === "pending") return { refused: "awaiting-approval", approval: latest };
 				if (latest?.status === "approved") return await this.#run(send, { approval: latest });
-				// Once the owner denied something in this task, or something in it may have happened
-				// already, they decide the rest of it themselves, so a reworded try neither meets the
-				// reviewer nor an Allow rule.
+				// Once the owner denied something in this task, or in one it was handed on from, or
+				// something in it may have happened already, they decide the rest of it themselves, so
+				// a reworded try neither meets the reviewer nor an Allow rule.
+				const line = delegated ? this.#tasks.lineOf(scope, this.#scopeOf) : [scope];
 				const denied =
-					this.#dispatches.unsettled(task) ||
-					this.#approvals().some(
-						(each) => each.bot === bot && each.task === task && each.status === "declined",
-					);
+					this.#dispatches.unsettled(sentIn, of) ||
+					this.#approvals().some((each) => line.includes(each.task) && each.status === "declined");
 				if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
 				if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
 				if (!denied && !rule && verdict === "unreviewed") return { refused: "needs-review" };
@@ -1842,7 +2094,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const asked: ActionApproval = {
 					id: `approval-${crypto.randomUUID()}`,
 					bot,
-					task,
+					task: scope,
 					turn,
 					action,
 					digest,
@@ -1850,6 +2102,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					askedAt: new Date(now).toISOString(),
 				};
 				this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
+				this.#desk.changed();
 				if (delegated) {
 					const waitsFor = { kind: "approval", id: asked.id } as const;
 					this.#tasks.move(delegated.id, "waiting", { waitsFor });
@@ -1862,6 +2115,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		);
 	}
 
+	/** What the owner's decisions on `bot`'s actions in its turn `turn` hold for, outside a task. */
+	#scopeOf = (bot: string, turn: string): string => this.#threads.scopeOf(bot, turn) ?? turn;
+
 	/** Runs `work` after every action on the computer queued before it, then `after`. */
 	#inLine<T>(work: () => Promise<T>, after?: () => void): Promise<T> {
 		const done = this.#acting.then(work);
@@ -1870,6 +2126,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null> {
+		// Where `gated` kept it.
 		const task = this.#tasks.ofTurn(bot, turn)?.id ?? turn;
 		// Behind whatever is still being sent, so it is settled first.
 		return this.#inLine(async () => {
@@ -1954,7 +2211,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	#recovered(sent: Dispatch, job: string): void {
-		const { answer: _, answeredAt: __, lostAt: ___, ...found } = sent;
+		const { answer: _, answeredAt: __, lostAt: ___, answeredVia: ____, ...found } = sent;
 		this.#started(found, job, { recovered: true });
 	}
 
@@ -1969,6 +2226,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const waitsFor = this.#tasks.get(task)?.waitsFor;
 			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
 		});
+		// Found after all, it is no longer a question for the owner.
+		if (sent.status === "unknown") this.#desk.changed();
 	}
 
 	/**
@@ -1976,7 +2235,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * which may not be the one that sent it, is told the answer.
 	 */
 	#lost(sent: Dispatch, turn: string): GatedOutcome {
-		const { answer: _, answeredAt: __, ...asked } = sent;
+		const { answer: _, answeredAt: __, answeredVia: ___, ...asked } = sent;
 		this.ctx.storage.transactionSync(() => {
 			this.#dispatches.update(asked, {
 				turn,
@@ -2019,6 +2278,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Spent and written down before dispatch: no reply from the untrusted computer, and no
 		// reset before one, can renew an approval or hide that the command went out.
 		const dispatch = await this.#dispatches.begin({ ...sent, by, cursor }, used);
+		if (used) this.#desk.changed();
 		if (cancelled()) {
 			this.#dispatches.update(dispatch, { status: "refused" });
 			return { refused: "cancelled" };
@@ -2247,11 +2507,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return kept;
 	}
 
-	/** The latest request for the action `digest` names in `bot`'s `task`, if any. */
-	#approvalOf(bot: string, task: string, digest: string): ActionApproval | undefined {
-		return this.#approvals()
-			.filter((each) => each.bot === bot && each.task === task && each.digest === digest)
-			.at(-1);
+	/**
+	 * Refusal and expiry hold across a thread. Only the requesting turn can wait for or spend
+	 * its approval, unless it belongs to a delegated task that spans turns.
+	 */
+	#approvalOf(
+		scope: string,
+		sent: Pick<Dispatch, "bot" | "task" | "digest">,
+	): ActionApproval | undefined {
+		let latest: ActionApproval | undefined;
+		for (const each of this.#approvals()) {
+			if (each.bot !== sent.bot || each.task !== scope || each.digest !== sent.digest) continue;
+			if (each.status === "declined" || each.status === "expired") return each;
+			if (scope === sent.task || each.turn === sent.task) latest = each;
+		}
+		return latest;
 	}
 
 	/**
@@ -2259,11 +2529,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * (ADR-0009). Only a pending request takes one, and only for that version.
 	 */
 	async #decide(id: string, body: unknown): Promise<Response> {
-		const { decision, digest } = (body ?? {}) as Record<string, unknown>;
+		const {
+			decision,
+			digest,
+			via: sentVia = "conversation",
+		} = (body ?? {}) as Record<string, unknown>;
 		const answers = ["approve", "always", "decline"];
-		if (typeof decision !== "string" || !answers.includes(decision) || typeof digest !== "string") {
+		const via = answeredViaSchema.safeParse(sentVia).data;
+		if (
+			typeof decision !== "string" ||
+			!answers.includes(decision) ||
+			typeof digest !== "string" ||
+			!via
+		) {
 			return Response.json(
-				{ error: "Send { decision: approve | always | decline, digest }" },
+				{
+					error: "Send { decision: approve | always | decline, digest, via?: desk | conversation }",
+				},
 				{ status: 400 },
 			);
 		}
@@ -2271,8 +2553,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!kept || kept.action.kind !== "shell")
 			return Response.json({ error: "No such request" }, { status: 404 });
 		const request = asOfNow(kept);
+		// The answer that came first is sent back, so the owner sees what counted.
 		if (request.status !== "pending") {
-			return Response.json({ error: `This request is ${request.status}` }, { status: 409 });
+			return Response.json(
+				{ error: `This request is ${request.status}`, approval: request },
+				{ status: 409 },
+			);
 		}
 		if (digest !== request.digest) {
 			return Response.json(
@@ -2297,8 +2583,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			// An approval stands for its own while, however long the owner took to give it.
 			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
 			...(decision === "always" ? { always: true } : {}),
+			answeredVia: via,
 		};
 		this.ctx.storage.kv.put(`approval:${id}`, answered);
+		this.#desk.changed();
 		// Its bot's task may be paused on it: told from the outbox, so the answer outlives a reset.
 		this.ctx.storage.kv.put(`tellApproval:${id}`, answered);
 		const delegated = this.#tasks.get(request.task);
@@ -2319,22 +2607,33 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * action still waiting for one takes it, while its task is open.
 	 */
 	async #answerUncertain(task: string, id: string, body: unknown): Promise<Response> {
-		const { answer } = (body ?? {}) as Record<string, unknown>;
-		if (answer !== "once" && answer !== "declined") {
-			return Response.json({ error: "Send { answer: once | declined }" }, { status: 400 });
+		const { answer, via: sentVia = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const via = answeredViaSchema.safeParse(sentVia).data;
+		if ((answer !== "once" && answer !== "declined") || !via) {
+			return Response.json(
+				{ error: "Send { answer: once | declined, via?: desk | conversation }" },
+				{ status: 400 },
+			);
 		}
 		await this.#tellLater();
 		const delegated = this.#tasks.get(task);
 		const sent = this.#dispatches.get(task, id);
 		if (!delegated || !sent) return Response.json({ error: "No such action" }, { status: 404 });
-		if (sent.status !== "unknown" || sent.answer) {
-			return Response.json({ error: "This was already settled" }, { status: 409 });
-		}
-		if (isFinal(delegated)) return Response.json({ error: "This task is over" }, { status: 409 });
+		// The answer that came first, if any, is sent back, so the owner sees what counted.
+		const settled = (error: string) => {
+			const action = this.#dispatches.effects(task).find((each) => each.id === id);
+			return Response.json({ error, ...(action ? { action } : {}) }, { status: 409 });
+		};
+		if (sent.status !== "unknown" || sent.answer) return settled("This was already settled");
+		if (isFinal(delegated)) return settled("This task is over");
 		const { bot, turn, action } = sent;
 		const told: AnsweredAction = { id, bot, turn, command: action.command, answer };
 		this.ctx.storage.transactionSync(() => {
-			this.#dispatches.update(sent, { answer, answeredAt: new Date().toISOString() });
+			this.#dispatches.update(sent, {
+				answer,
+				answeredAt: new Date().toISOString(),
+				answeredVia: via,
+			});
 			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
 			const { waitsFor } = delegated;
 			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
@@ -2342,7 +2641,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#spread();
 		await this.#toldUncertain(told);
-		return Response.json(told);
+		const answered = this.#dispatches.effects(task).find((each) => each.id === id);
+		return Response.json({ ...told, ...(answered ? { action: answered } : {}) });
 	}
 
 	/** Tells the bot that waits for `answered`. False when the bot couldn't be reached. */
@@ -2413,6 +2713,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				});
 		});
 		this.#spread();
+		if (withdrawn.length) this.#desk.changed();
 		this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
 		return Response.json({ cancelled: id });
 	}
@@ -2485,6 +2786,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
 			return this.#instance.view();
 		}
+		if (upgrading && url.pathname === "/desk") return this.#desk.join();
 		if (upgrading) {
 			if (url.pathname !== "/") return new Response("Not found", { status: 404 });
 			const { 0: client, 1: server } = new WebSocketPair();
@@ -2547,10 +2849,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const siteRequest = SITE_REQUEST.exec(url.pathname);
 			if (siteRequest && request.method === "POST") {
 				const [, task = "", host = "", action] = siteRequest;
+				// Several bots' turns can share an ID, so a page names whose request it means.
+				const bot = url.searchParams.get("bot") ?? undefined;
 				const body: unknown = await request.json().catch(() => null);
-				if (action === "/undo") return await this.#undoAnswer(task, host);
-				if (action === "/read-list") return await this.#readList(task, host, body);
-				return await this.#answer(task, host, body);
+				if (action === "/undo") return await this.#undoAnswer(task, host, bot);
+				if (action === "/read-list") return await this.#readList(task, host, bot, body);
+				return await this.#answer(task, host, bot, body);
 			}
 			if (route === "GET /tasks") {
 				const chiefOfStaff = await this.ctx.storage.get<ChiefOfStaff>("chiefOfStaff");
@@ -2667,6 +2971,37 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const reviewed = verdict === "allow" || verdict === "ask" ? verdict : undefined;
 				return Response.json(await this.gated(bot, task, action, reviewed));
 			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/thread-post-live") {
+				// As a bot asks right before it starts a turn from a thread message.
+				const sent: unknown = await request.json().catch(() => null);
+				const { bot, post } = (sent ?? {}) as Record<string, unknown>;
+				if (typeof bot !== "string" || typeof post !== "string") {
+					return Response.json({ error: "Send { bot, post }" }, { status: 400 });
+				}
+				return Response.json({ live: await this.threadPostLive(bot, post) });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/thread-post-started") {
+				// As a bot asks right before it stores the turn it starts from a thread message.
+				const sent: unknown = await request.json().catch(() => null);
+				const { bot, post } = (sent ?? {}) as Record<string, unknown>;
+				if (typeof bot !== "string" || typeof post !== "string") {
+					return Response.json({ error: "Send { bot, post }" }, { status: 400 });
+				}
+				return Response.json({ started: await this.threadPostStarted(bot, post) });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/thread-post-stop") {
+				// As a limit that stops the thread of a post `bot` may start from, before it commits.
+				const sent: unknown = await request.json().catch(() => null);
+				const { bot, post } = (sent ?? {}) as Record<string, unknown>;
+				const thread =
+					typeof bot === "string" && typeof post === "string" && this.#threads.threadOf(bot, post);
+				if (typeof bot !== "string" || typeof post !== "string" || !thread) {
+					return Response.json({ error: "Send { bot, post } of a thread post" }, { status: 400 });
+				}
+				const at = new Date().toISOString();
+				this.#threads.stop(thread, { kind: "rate", bot: { id: bot, name: bot }, at, count: 0 });
+				return new Response(null, { status: 204 });
+			}
 			if (this.env.TEST_HOOKS === "on" && route === "GET /__test/computer/job") {
 				const job = await this.job(
 					url.searchParams.get("bot") ?? "",
@@ -2679,12 +3014,46 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const prefix = url.searchParams.get("prefix") ?? "";
 				return Response.json(Object.fromEntries(this.ctx.storage.kv.list({ prefix })));
 			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/legacy-sites") {
+				// As if kept before each bot had its own key, each with a change its bot wasn't told,
+				// then opened again after the upgrade.
+				const { kv } = this.ctx.storage;
+				const requests = [...kv.list<BlockedSite>({ prefix: "blocked:" })];
+				for (const [key, site] of requests) {
+					kv.delete(key);
+					kv.put(`blocked:${site.task}:${site.host}`, site);
+					kv.put(`tell:${site.task}:${site.host}`, site);
+				}
+				kv.delete(SITES_KEYED_BY_BOT);
+				keySitesByBot(this.ctx.storage);
+				await this.#tellLater();
+				return new Response(null, { status: 204 });
+			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-approvals") {
 				const { kv } = this.ctx.storage;
 				const now = new Date().toISOString();
 				for (const [key, each] of kv.list<ActionApproval>({ prefix: "approval:" })) {
 					if (each.expiresAt) kv.put(key, { ...each, expiresAt: now });
 				}
+				this.#desk.changed();
+				return new Response(null, { status: 204 });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/pass-time") {
+				// As if `ms` had passed since every request was asked and answered.
+				const sent: unknown = await request.json().catch(() => null);
+				const ms = typeof sent === "object" && sent !== null && "ms" in sent ? sent.ms : null;
+				if (typeof ms !== "number") return Response.json({ error: "Send { ms }" }, { status: 400 });
+				const back = (at: string) => new Date(Date.parse(at) - ms).toISOString();
+				const { kv } = this.ctx.storage;
+				for (const [key, each] of kv.list<ActionApproval>({ prefix: "approval:" })) {
+					const moved = { ...each, askedAt: back(each.askedAt) };
+					for (const field of ["answeredAt", "expiresAt", "usedAt"] as const) {
+						const at = each[field];
+						if (at !== undefined) moved[field] = back(at);
+					}
+					kv.put(key, moved);
+				}
+				this.#desk.changed();
 				return new Response(null, { status: 204 });
 			}
 			const control = /^\/__test\/computer\/control(\/.*)$/.exec(url.pathname)?.[1];
@@ -3114,6 +3483,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			kv.put<RefusalCursor>("refusalCursor", read.cursor);
 			kv.delete(LOADING);
 		});
+		if (touched.size > 0) this.#desk.changed();
 		return [...touched.values()];
 	}
 
@@ -3143,7 +3513,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const touched = new Map<string, BlockedSite>();
 		for (const { host, kind, at, screen } of refusals) {
 			if (screen !== "load") continue;
-			const key = `blocked:${task}:${host}`;
+			const key = blockedKey({ task, host, bot });
 			const kept = touched.get(key) ?? this.ctx.storage.kv.get<BlockedSite>(key);
 			touched.set(
 				key,
@@ -3160,11 +3530,24 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return [...sites.values()].filter((site) => site.kind === "navigation" && site.bot === bot);
 	}
 
-	/** The site request for `host` in task `task`, under its storage key, if there is one. */
-	async #siteRequest(task: string, host: string) {
-		const key = `blocked:${task}:${host}`;
-		const request = await this.ctx.storage.get<BlockedSite>(key);
-		return request?.kind === "navigation" ? { key, request } : null;
+	/**
+	 * The site request for `host` in `bot`'s task `task`, under its storage key, if there is one.
+	 * Without `bot`, only when one bot's turn of that ID asked.
+	 */
+	async #siteRequest(task: string, host: string, bot?: string) {
+		if (bot !== undefined) {
+			const key = blockedKey({ task, host, bot });
+			const request = await this.ctx.storage.get<BlockedSite>(key);
+			return request?.kind === "navigation" ? { key, request } : null;
+		}
+		const found = [
+			...this.ctx.storage.kv.list<BlockedSite>({ prefix: `blocked:${task}:${host}:` }),
+		].flatMap(([key, request]) =>
+			request.kind === "navigation" && request.task === task && request.host === host
+				? [{ key, request }]
+				: [],
+		);
+		return found.length === 1 ? (found[0] ?? null) : null;
 	}
 
 	/**
@@ -3172,14 +3555,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * answer asks for to the approved sites, records what it added for Undo, sends the sites to a
 	 * running computer and tells the bot, whose paused task carries on. Not now adds nothing.
 	 */
-	async #answer(task: string, host: string, body: unknown): Promise<Response> {
-		const found = await this.#siteRequest(task, host);
+	async #answer(
+		task: string,
+		host: string,
+		bot: string | undefined,
+		body: unknown,
+	): Promise<Response> {
+		const found = await this.#siteRequest(task, host, bot);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
+		// The answer that came first is sent back, so the owner sees what counted.
 		if (found.request.status !== "pending") {
-			return Response.json({ error: "This request is answered already" }, { status: 409 });
+			return Response.json(
+				{ error: "This request is answered already", request: found.request },
+				{ status: 409 },
+			);
 		}
 		const answer = parseAnswer(body);
 		if (typeof answer === "string") return Response.json({ error: answer }, { status: 400 });
+		const { via: sentVia = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const via = answeredViaSchema.safeParse(sentVia).data;
+		if (!via) {
+			return Response.json({ error: "Send via: desk | conversation" }, { status: 400 });
+		}
 
 		const { hosts, everySite } = this.#sites();
 		const chosen = this.#chosenSets();
@@ -3212,6 +3609,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			status: answer.kind === "not-now" ? "declined" : "allowed",
 			answer,
 			added,
+			answeredAt: new Date().toISOString(),
+			answeredVia: via,
 		};
 		// One write with no wait before it, so a second answer from another device finds this one.
 		// The outbox entry in it tells the bot, again later if it can't be reached now.
@@ -3225,6 +3624,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			},
 			revision,
 		);
+		this.#desk.changed();
 		const delegated = this.#tasks.ofTurn(answered.bot, task);
 		if (delegated?.waitsFor?.kind === "site") {
 			// One load can be refused more than one site: the task waits while any is unanswered.
@@ -3246,8 +3646,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * later answer still stands on: a site another standing answer asked for stays, as that
 	 * answer's own, so its Undo takes it away. The request waits for the owner again.
 	 */
-	async #undoAnswer(task: string, host: string): Promise<Response> {
-		const found = await this.#siteRequest(task, host);
+	async #undoAnswer(task: string, host: string, bot?: string): Promise<Response> {
+		const found = await this.#siteRequest(task, host, bot);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
 		const { request } = found;
 		if (request.status === "pending") {
@@ -3313,7 +3713,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				added: { ...next.request.added, restricted },
 			};
 		}
-		const { answer: _, added: __, ...asked } = request;
+		const { answer: _, added: __, answeredAt: ___, answeredVia: ____, ...asked } = request;
 		const waiting: BlockedSite = { ...asked, status: "pending" };
 		await this.#saveSites({
 			...changed,
@@ -3323,13 +3723,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			[found.key]: waiting,
 			[tellKey(waiting)]: waiting,
 		});
+		this.#desk.changed();
 		await this.#tellBot(waiting);
 		return Response.json(waiting);
 	}
 
 	/** Has the bot whose task raised the request read the owner's pasted `text` into sites. */
-	async #readList(task: string, host: string, body: unknown): Promise<Response> {
-		const found = await this.#siteRequest(task, host);
+	async #readList(
+		task: string,
+		host: string,
+		bot: string | undefined,
+		body: unknown,
+	): Promise<Response> {
+		const found = await this.#siteRequest(task, host, bot);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
 		const text = (body as { text?: unknown } | null)?.text;
 		if (typeof text !== "string" || !text.trim() || text.length > PASTED_LIMIT) {
@@ -3372,9 +3778,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
 		missed = !(await this.#deliver()) || missed;
+		missed = !(await this.#post()) || missed;
 		await this.#watch();
 		// A task kept while this ran found the schedule that is ending now.
-		if (missed || this.#tasks.deliveries().length > 0) await this.#tellAgainLater();
+		if (missed || this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
+			await this.#tellAgainLater();
+		}
 	}
 
 	/** Has the bots told again later, unless that is scheduled already. */
@@ -3419,7 +3828,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const delegated = this.#tasks.ofTurn(bot, task);
 		if (!waits || request.status !== "pending" || delegated?.state !== "running") return;
 		// The owner may have answered again meanwhile.
-		if ((await this.#siteRequest(task, host))?.request.status !== "pending") return;
+		if ((await this.#siteRequest(task, host, bot))?.request.status !== "pending") return;
 		this.#tasks.move(delegated.id, "waiting", { waitsFor: { kind: "site", host } });
 		this.#spread();
 	}

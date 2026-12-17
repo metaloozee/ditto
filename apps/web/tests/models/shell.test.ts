@@ -1,4 +1,5 @@
 // A bot's shell command on the shared computer, reviewed before it runs (ADR-0015).
+import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
@@ -187,6 +188,79 @@ describe("a bot's shell command (ADR-0015)", () => {
 			expect(all).toHaveLength(2);
 			expect(all[1]).toContain("never allow");
 			expect(await shells(signedIn)).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+});
+
+/** The home page, signed in, with the Desk open. */
+async function desk({ context }: Owner) {
+	const page = await context.newPage();
+	await page.goto("/", { waitUntil: "networkidle" });
+	await page.getByRole("button", { name: /^Desk, / }).click();
+	await page.getByRole("heading", { name: "Desk", level: 2 }).waitFor();
+	return page;
+}
+
+/** The approval card in the conversation in view. */
+const card = (page: Page) =>
+	page.getByLabel("Messages", { exact: true }).getByRole("region", { name: "Approval request" });
+
+describe("a request nobody answers (#115)", () => {
+	it("stays pending past 15 minutes and across a restart, on the Desk and in its conversation, and nothing runs", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const message = "Clear out the old build";
+		try {
+			const asked = await pausedOn(signedIn, message, "rm -rf build");
+
+			// Sixteen minutes of silence, a sweep for lapsed approvals, then both objects restart.
+			const passed = await context.request.post(at(workspaceId, "/__test/computer/pass-time"), {
+				data: { ms: 16 * 60_000 },
+			});
+			expect(passed.status()).toBe(204);
+			const swept = await context.request.post(
+				at(workspaceId, "/__test/computer/expire-approvals"),
+			);
+			expect(swept.status()).toBe(204);
+			await evictBot(context, workspaceId, botId);
+			const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
+			expect(evicted.status()).toBe(204);
+			await computer(context, workspaceId, []);
+			await start(context, workspaceId);
+
+			const [still] = await approvals(signedIn);
+			expect(still).toMatchObject({ id: asked.id, status: "pending" });
+			expect(still?.expiresAt).toBeUndefined();
+			expect(await turnFor(signedIn, message)).toMatchObject({
+				status: "paused",
+				waitsForApproval: asked.id,
+			});
+			// The same command again, even with the reviewer's leave, still waits for the owner.
+			const again = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+				data: { bot: botId, task: asked.task, action: asked.action, verdict: "allow" },
+			});
+			expect(await again.json()).toMatchObject({
+				refused: "awaiting-approval",
+				approval: { id: asked.id },
+			});
+
+			const page = await desk(signedIn);
+			await expect
+				.poll(() => page.getByRole("button", { name: /^Desk, / }).getAttribute("aria-label"))
+				.toBe("Desk, 1 request waiting");
+			const entry = page.getByRole("listitem", { name: `Ditto, for “${message}”` });
+			await expect.poll(() => entry.getByText("Waiting 16 min").isVisible()).toBe(true);
+			await page.getByRole("button", { name: "Open Ditto’s conversation" }).first().click();
+			await expect.poll(() => card(page).getByText("rm -rf build").isVisible()).toBe(true);
+			expect(await card(page).getByRole("button", { name: "Allow once" }).count()).toBe(1);
+
+			expect(await shells(signedIn)).toEqual([]);
+			const sent = await context.request.get(
+				at(workspaceId, "/__test/computer/stored?prefix=dispatch:"),
+			);
+			expect(await sent.json()).toEqual({});
 		} finally {
 			await stop(context, workspaceId);
 		}

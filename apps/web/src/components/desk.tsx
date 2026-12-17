@@ -18,21 +18,32 @@ import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
-import type { ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
+import type { AnsweredVia, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
 
 /** How a request was settled, and where the answer that counted came from. */
 export interface DeskAnswer {
 	/** What was decided, as its card says it: "Allowed once", "docs.stripe.com allowed". */
 	label: string;
-	where: "desk" | "conversation";
+	where: AnsweredVia;
 	at: string;
 	/** What the owner pressed on the Desk, when another answer reached the Workspace first. */
 	lost?: string;
 }
 
+/** A bot's conversation, by the bot's ID and name. */
+interface Conversation {
+	id: string;
+	name: string;
+}
+
 interface Base {
 	id: string;
-	bot: { name: string; face: React.ReactNode };
+	bot: { id: string; name: string; face: React.ReactNode };
+	/**
+	 * The bot whose conversation shows the request's card, when that isn't its own bot's: a
+	 * specialist's uncertain action is answered in Ditto's task pill.
+	 */
+	conversation?: Conversation;
 	/** What the owner asked for, which the request is needed to finish. */
 	task: string;
 	/** Minutes it has waited, or waited before it was answered. */
@@ -56,8 +67,9 @@ export type DeskDecision =
 export interface DeskHandlers {
 	/** Answers a request; resolves to why it wasn't, or undefined. */
 	onAnswer: (id: string, decision: DeskDecision) => Promise<string | undefined>;
-	onReadList: (text: string) => Promise<ReadSiteList | string>;
-	/** Opens the bot's conversation, where the request also sits. */
+	/** Has the bot of site request `id` read the owner's pasted list. */
+	onReadList: (text: string, id: string) => Promise<ReadSiteList | string>;
+	/** Opens the conversation of the bot with this ID, where the request also sits. */
 	onOpenConversation: (bot: string) => void;
 }
 
@@ -70,26 +82,29 @@ const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "
 
 const conversationOf = (bot: string) => `${bot}’s conversation`;
 
+/** The conversation that shows `request`'s card. */
+const cardIn = (request: DeskRequest): Conversation => request.conversation ?? request.bot;
+
 const whereOf = (request: DeskRequest) =>
-	request.answered?.where === "desk" ? "on the Desk" : `in ${conversationOf(request.bot.name)}`;
+	request.answered?.where === "desk" ? "on the Desk" : `in ${conversationOf(cardIn(request).name)}`;
 
 /** Whether the answer let the action go ahead. */
 const allowed = (request: DeskRequest) =>
 	request.kind === "approval"
-		? request.approval.status === "used"
+		? request.approval.status === "used" || request.approval.status === "approved"
 		: request.kind === "site"
 			? request.site.status === "allowed"
 			: request.uncertain.status === "once";
 
-function OpenConversation({ bot, onOpen }: { bot: string; onOpen: (bot: string) => void }) {
+function OpenConversation({ bot, onOpen }: { bot: Conversation; onOpen: (bot: string) => void }) {
 	return (
 		<Button
 			variant="link"
 			size="xs"
-			onClick={() => onOpen(bot)}
+			onClick={() => onOpen(bot.id)}
 			className="h-auto w-fit shrink-0 touch-manipulation px-0 has-data-[icon=inline-end]:pr-0"
 		>
-			Open {conversationOf(bot)}
+			Open {conversationOf(bot.name)}
 			<HugeiconsIcon icon={ArrowRight01Icon} aria-hidden data-icon="inline-end" />
 		</Button>
 	);
@@ -119,7 +134,7 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 				sets={SITE_SET_CHOICES}
 				onAnswer={(given) => answer({ kind: "site", answer: given })}
 				onUndo={() => answer({ kind: "undo-site" })}
-				onReadList={handlers.onReadList}
+				onReadList={(text) => handlers.onReadList(text, request.id)}
 			/>
 		);
 	}
@@ -165,6 +180,9 @@ function Entry({ request, handlers }: { request: DeskRequest; handlers: DeskHand
 				</span>
 			</p>
 			<RequestCard request={request} handlers={handlers} />
+			{request.conversation && (
+				<OpenConversation bot={request.conversation} onOpen={handlers.onOpenConversation} />
+			)}
 		</li>
 	);
 }
@@ -201,7 +219,7 @@ function AnsweredLine({
 					Answered {whereOf(request)} · {answered.at}
 				</p>
 				<span className="pt-1">
-					<OpenConversation bot={request.bot.name} onOpen={onOpen} />
+					<OpenConversation bot={cardIn(request)} onOpen={onOpen} />
 				</span>
 			</div>
 		</li>
@@ -262,7 +280,7 @@ export function Desk({
 	const waiting = shown.filter((request) => !request.answered).length;
 	// Bots in the order of their longest wait, and each bot's requests oldest first.
 	const oldest = [...shown].sort((a, b) => b.waited - a.waited);
-	const bots = [...new Set(oldest.map((request) => request.bot.name))];
+	const bots = [...new Set(oldest.map((request) => request.bot.id))];
 	return (
 		<div className="h-full overflow-y-auto overscroll-contain">
 			<div className="mx-auto flex w-full max-w-2xl flex-col gap-10 px-4 pt-14 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-10">
@@ -274,12 +292,14 @@ export function Desk({
 							: `${plural(waiting, "request")} from your bots ${waiting === 1 ? "is" : "are"} waiting for you. Nothing runs until you answer.`}
 					</p>
 				</header>
-				{bots.map((name) => {
-					const own = oldest.filter((request) => request.bot.name === name);
-					const face = own[0]?.bot.face;
-					const id = `desk-${name.toLowerCase().replaceAll(/\W+/g, "-")}`;
+				{bots.map((botId) => {
+					const own = oldest.filter((request) => request.bot.id === botId);
+					const bot = own[0]?.bot;
+					if (!bot) return null;
+					const { name, face } = bot;
+					const id = `desk-${botId}`;
 					return (
-						<section key={name} aria-labelledby={id} className="flex flex-col gap-4">
+						<section key={botId} aria-labelledby={id} className="flex flex-col gap-4">
 							<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 								<span className="size-8 shrink-0 *:size-full!">{face}</span>
 								<span className="min-w-0 flex-1">
@@ -287,7 +307,7 @@ export function Desk({
 										{name}
 									</Heading>
 								</span>
-								<OpenConversation bot={name} onOpen={handlers.onOpenConversation} />
+								<OpenConversation bot={bot} onOpen={handlers.onOpenConversation} />
 							</div>
 							<ul className="ms-4 flex flex-col gap-8 border-s border-border ps-4">
 								{own.map((request) => (

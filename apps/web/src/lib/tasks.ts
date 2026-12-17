@@ -4,6 +4,8 @@ import * as z from "zod/mini";
 import type { TurnPublication } from "#/bot-rpc.ts";
 import {
 	type ActionApproval,
+	type AnsweredVia,
+	answeredViaSchema,
 	type TaskAction,
 	type TaskState,
 	type TaskView,
@@ -170,6 +172,7 @@ const actionSchema: z.ZodMiniType<TaskAction> = z.object({
 	lostAt: z.optional(z.string()),
 	answer: z.optional(z.enum(["once", "declined"])),
 	answeredAt: z.optional(z.string()),
+	answeredVia: z.optional(answeredViaSchema),
 });
 
 export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({
@@ -242,7 +245,7 @@ const timeOf = (at: string) =>
 	new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
 /** Uncertain `action` of a task of `view`, as it stands: unanswered when its task ended, it expired. */
-function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
+export function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
 	const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
 	const time = timeOf(action.sentAt);
 	return {
@@ -403,29 +406,46 @@ export function updatesOf(
 	].sort((a, b) => a.at.localeCompare(b.at));
 }
 
-/** Has the Workspace change a task: undefined once it did, or why it didn't. */
-async function change(
-	workspaceId: string,
-	path: string,
-	body?: Record<string, string>,
-): Promise<string | undefined> {
-	const response = await fetch(`/api/workspaces/${workspaceId}/tasks/${path}`, {
+/** Cancels task `id` and everything unfinished under it: undefined once it is, or why it wasn't. */
+export async function cancelTask(workspaceId: string, id: string): Promise<string | undefined> {
+	const response = await fetch(`/api/workspaces/${workspaceId}/tasks/${id}/cancel`, {
 		method: "POST",
-		...(body
-			? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
-			: {}),
 	}).catch(() => null);
 	if (response?.ok) return undefined;
 	const refused = refusalSchema.safeParse(await response?.json().catch(() => null));
 	return refused.data?.error ?? "Ditto couldn’t be reached";
 }
 
-/** Cancels task `id` and everything unfinished under it. */
-export const cancelTask = (workspaceId: string, id: string) => change(workspaceId, `${id}/cancel`);
+const settledSchema = z.object({ error: z.string(), action: z.optional(actionSchema) });
 
-/** Settles `action`, which nobody could confirm: undefined once it is, or why it wasn't. */
-export const answerUncertain = (
+/** The action as the owner's answer left it, or why it wasn't taken, with the answer that was. */
+export type Settled =
+	| { ok: true; action?: TaskAction }
+	| { ok: false; refused: string; action?: TaskAction };
+
+/**
+ * Settles `action`, which nobody could confirm, from `via`: the action as it now stands, or why
+ * not, with the answer that came first when another did.
+ */
+export async function answerUncertain(
 	workspaceId: string,
 	{ task, id }: Pick<TaskAction, "task" | "id">,
 	answer: UncertainAnswer,
-) => change(workspaceId, `${task}/actions/${id}`, { answer });
+	via: AnsweredVia,
+): Promise<Settled> {
+	const response = await fetch(`/api/workspaces/${workspaceId}/tasks/${task}/actions/${id}`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ answer, via }),
+	}).catch(() => null);
+	const sent: unknown = await response?.json().catch(() => null);
+	if (response?.ok) {
+		const action = z.object({ action: z.optional(actionSchema) }).safeParse(sent).data?.action;
+		return action ? { ok: true, action } : { ok: true };
+	}
+	const refused = settledSchema.safeParse(sent).data;
+	const error = refused?.error ?? "Ditto couldn’t be reached";
+	return refused?.action
+		? { ok: false, refused: error, action: refused.action }
+		: { ok: false, refused: error };
+}

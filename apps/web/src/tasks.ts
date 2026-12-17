@@ -2,7 +2,9 @@
 // its bot still has to be told, and what the owner was shown of it. Every change of state goes
 // through `move`, and every result comes in through `proposeResult`.
 import type { TurnPublication } from "./bot-rpc.ts";
+import { withSteers } from "./lib/action-review.ts";
 import { whyNotRequired } from "./task-check.ts";
+import type { Timeline } from "./timeline.ts";
 import {
 	type ActionApproval,
 	type Assignment,
@@ -131,8 +133,11 @@ const whole = (task: Kept): Kept => ({
 export class Tasks {
 	readonly #storage: DurableObjectStorage;
 
-	constructor(storage: DurableObjectStorage) {
+	readonly #timeline: Timeline;
+
+	constructor(storage: DurableObjectStorage, timeline: Timeline) {
 		this.#storage = storage;
+		this.#timeline = timeline;
 	}
 
 	/** Every task, in the order they were assigned. */
@@ -149,6 +154,20 @@ export class Tasks {
 	#kept(id: string): Kept | undefined {
 		const task = this.#storage.kv.get<Kept>(`task:${id}`);
 		return task && whole(task);
+	}
+
+	/**
+	 * `id`, each task it was handed on from, then what the owner's decisions in the turn of the
+	 * owner's message behind them hold for: `scopeOf` that bot and turn.
+	 */
+	lineOf(id: string, scopeOf: (bot: string, turn: string) => string): string[] {
+		const line: string[] = [];
+		let task = this.#kept(id);
+		for (; task; task = task.parent ? this.#kept(task.parent) : undefined) {
+			line.push(task.id);
+			if (!task.parent) line.push(scopeOf(task.authority.bot, task.authority.turn));
+		}
+		return line;
 	}
 
 	/** The task `bot` works on in turn `turn`, if another bot started that turn. */
@@ -196,6 +215,8 @@ export class Tasks {
 		if (unchecked) return { refused: unchecked };
 		let parent: Kept | undefined;
 		let authority: TaskAuthority;
+		const source = this.#storage.kv.get<string>(`taskWoke:${turn.id}`);
+		const woke = source ? this.#kept(source) : undefined;
 		if ("task" in turn) {
 			parent = this.#ofTurn(requester.id, turn.id);
 			if (!parent || parent.id !== turn.task) {
@@ -208,7 +229,8 @@ export class Tasks {
 						"This work was already handed on as far as it may go. Do it yourself, or say what you need.",
 				};
 			}
-			authority = parent.authority;
+			// A subtask's result can carry a steer the parent read before handing it on.
+			authority = woke?.parent === parent.id ? woke.authority : parent.authority;
 		} else {
 			if (requester.id !== chiefOfStaff) {
 				return { refused: "Only Ditto starts a task. Ask the owner to give this one to Ditto." };
@@ -216,8 +238,8 @@ export class Tasks {
 			if ("message" in turn) {
 				authority = { bot: requester.id, turn: turn.id, message: turn.message };
 			} else {
-				const woke = this.#kept(this.#storage.kv.get<string>(`taskWoke:${turn.id}`) ?? "");
-				if (!woke) return { refused: "No result woke this turn, so it starts no task." };
+				if (!woke || woke.parent)
+					return { refused: "No result woke this turn, so it starts no task." };
 				if (woke.state === "cancelled") {
 					return { refused: "The owner cancelled that work, so nothing follows from it." };
 				}
@@ -239,6 +261,9 @@ export class Tasks {
 			}
 		}
 		if (!bot) return { refused: `There is no bot named ${order.bot} on the team.` };
+		if (turn.steered?.length) {
+			authority = { ...authority, message: withSteers(authority.message, turn.steered) };
+		}
 		return { bot, parent, authority };
 	}
 
@@ -282,6 +307,7 @@ export class Tasks {
 		};
 		this.#storage.transactionSync(() => {
 			this.#keep({ ...task, turn: this.#hand(id), notices: noticed(task) });
+			this.#timeline.assigned(task);
 		});
 		return { assigned: task };
 	}
@@ -296,9 +322,14 @@ export class Tasks {
 
 	/**
 	 * Gives stalled task `id`, which `requester` handed on, back to its bot in a new turn, or makes
-	 * its unchecked result due at `requester` again. Answers why not.
+	 * its unchecked result due at `requester` again. Only Ditto, `chiefOfStaff`, gives stalled work
+	 * back. Answers why not.
 	 */
-	retry(requester: string, id: string): { retried: DelegatedTask } | { refused: string } {
+	retry(
+		requester: string,
+		id: string,
+		chiefOfStaff: string,
+	): { retried: DelegatedTask } | { refused: string } {
 		const task = this.#kept(id);
 		if (task?.requester.id !== requester) return { refused: "You assigned no task with that ID." };
 		const parent = task.parent ? this.#kept(task.parent) : undefined;
@@ -306,6 +337,12 @@ export class Tasks {
 		const unchecked = isProposed(task) && isOverdue(task);
 		if (task.state !== "stalled" && !unchecked) {
 			return { refused: `${task.bot.name} hasn't stopped working on that task.` };
+		}
+		if (!unchecked && requester !== chiefOfStaff) {
+			return {
+				refused:
+					"Only Ditto gives a stalled task back. Do that part yourself, or go on without it and say so.",
+			};
 		}
 		const retries = (task.retries ?? 0) + 1;
 		if (retries > MAX_RETRIES) {
@@ -482,6 +519,7 @@ export class Tasks {
 		this.#storage.transactionSync(() => {
 			const verdict = { delivery, outcome: "accepted" as const, at, findings };
 			this.#storage.kv.put<Kept>(`task:${id}`, { ...task, verdict });
+			if (task.result) this.#timeline.ruled(task.result, verdict);
 			this.move(id, "completed");
 		});
 		return true;
@@ -500,6 +538,7 @@ export class Tasks {
 		const outcome = task.returns < MAX_RETURNS ? "returned" : "failed";
 		const verdict = { delivery, outcome, at: new Date().toISOString(), missing } as const;
 		this.#storage.transactionSync(() => {
+			if (task.result) this.#timeline.ruled(task.result, verdict);
 			if (outcome === "failed") {
 				this.#storage.kv.put<Kept>(`task:${id}`, { ...task, verdict });
 				this.move(id, "failed");
@@ -546,6 +585,7 @@ export class Tasks {
 			const delivery = this.#toRequester(task);
 			const result = { operation, turn, text: said, files, at, delivery };
 			this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, result });
+			this.#timeline.proposed(task, result);
 			this.move(task.id, "waiting", { waitsFor: { kind: "check" } });
 		});
 	}
@@ -555,7 +595,7 @@ export class Tasks {
 		const delivery = crypto.randomUUID();
 		// The requester reads it in a turn on its own task, when this was a part of one.
 		if (task.parent) this.#storage.kv.put(`taskTurn:${delivery}`, task.parent);
-		else this.#storage.kv.put(`taskWoke:${delivery}`, task.id);
+		this.#storage.kv.put(`taskWoke:${delivery}`, task.id);
 		this.#due({ id: delivery, task: task.id, kind: "result" });
 		return delivery;
 	}

@@ -184,8 +184,6 @@ describe("a conversation stored before the bot kept one", () => {
 			{ id: "t-2", speaker: "owner", text: "Now the budget." },
 			{ id: "t-2:reply", speaker: "bot", text: "Starting the bud" },
 			{ id: "t-3", speaker: "owner", text: "And the timeline." },
-			{ id: "q-1", speaker: "owner", text: "Add the risks." },
-			{ id: "q-2", speaker: "owner", text: "Send it to Sam." },
 		]);
 		// The unfinished turn reaches the model when it resumes, with its reply so far.
 		expect(carried.transcript).toEqual([
@@ -212,11 +210,12 @@ describe("a conversation stored before the bot kept one", () => {
 		}
 		const sent = await post(context, workspaceId, botId, "Anything else?");
 		expect(sent.status).toBe(202);
+		// The previous turn can finish before the last queued message reaches the log.
 		await expect
-			.poll(async () => (await history(context, workspaceId, botId)).turns.at(-1)?.status, {
+			.poll(async () => (await history(context, workspaceId, botId)).turns.at(-1), {
 				timeout: 20_000,
 			})
-			.toBe("completed");
+			.toMatchObject({ message: "Anything else?", status: "completed" });
 
 		const after = await history(context, workspaceId, botId);
 		expect(
@@ -236,7 +235,14 @@ describe("a conversation stored before the bot kept one", () => {
 		]);
 		expect(after.turns[2]).toMatchObject({ pair: OPENCODE, interruption: "Throttled" });
 		// From now on the model sees the carried-on reply whole.
-		const { transcript } = await kept(context, workspaceId, botId);
+		const { transcript, log } = await kept(context, workspaceId, botId);
+		// Queued messages reach the log once, when they run.
+		expect(
+			log.filter(({ id }) => id === "q-1" || id === "q-2").map(({ id, text }) => ({ id, text })),
+		).toEqual([
+			{ id: "q-1", text: "Add the risks." },
+			{ id: "q-2", text: "Send it to Sam." },
+		]);
 		expect(transcript.slice(4, 6)).toEqual([
 			{ role: "user", text: "And the timeline." },
 			{ role: "assistant", text: "Half done. Done." },

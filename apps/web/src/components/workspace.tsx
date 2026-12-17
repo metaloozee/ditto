@@ -21,6 +21,7 @@ import * as React from "react";
 
 import type { Account } from "#/components/account.tsx";
 import { DittoMark, DittoStage } from "#/components/ditto-mark.tsx";
+import { shake } from "#/components/form.tsx";
 import {
 	COMPOSER_PLACEHOLDERS,
 	type ComposerMode,
@@ -81,7 +82,7 @@ import {
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
-import { MAX_SPECIALISTS } from "#/workspace-rpc.ts";
+import { MAX_SPECIALISTS, type Member } from "#/workspace-rpc.ts";
 
 const PANEL_ID = "workspace-panel";
 
@@ -134,6 +135,14 @@ function initials(name: string): string {
 	return picked.map(first).join("").toUpperCase();
 }
 
+/** A message the composer's field takes back once, by its ID. */
+export interface Draft {
+	id: string;
+	message: string;
+	/** Goes ahead of what the owner typed, as a send that didn't go does. */
+	ahead?: boolean;
+}
+
 /** A specialist on the team: its face, name and role, as the sidebar and its conversation show it. */
 export interface TeamBot {
 	id: string;
@@ -156,6 +165,17 @@ export function MonogramFace({ letter }: { letter: string }) {
 		</span>
 	);
 }
+
+/** `member` as `team` shows it; a bot no longer on the team keeps its name, as a specialist. */
+export const teamBotOf =
+	(team: readonly TeamBot[]) =>
+	({ id, name }: Member): TeamBot =>
+		team.find((bot) => bot.id === id) ?? {
+			id,
+			name,
+			role: "Specialist",
+			face: <MonogramFace letter={Array.from(name)[0]?.toUpperCase() ?? "?"} />,
+		};
 
 /** The owner's face: their initials, as the account menu shows them. */
 export function OwnerFace({ account, className }: { account: Account; className?: string }) {
@@ -264,6 +284,8 @@ export function WorkspaceView({
 	desk,
 	onSteer,
 	draft,
+	onDiscard,
+	maxLength,
 	threads,
 	timeline,
 }: {
@@ -276,7 +298,10 @@ export function WorkspaceView({
 	messages?: React.ReactNode;
 	onSignOut: () => void;
 	composer?: ComposerMode;
-	/** Called with the trimmed message when the owner sends one in `ready` mode. */
+	/**
+	 * Called with the trimmed message when the owner sends one in `ready` mode. Text the bot
+	 * refuses comes back through `draft`.
+	 */
 	onSend?: (message: string) => void;
 	/** Called when the owner presses Stop in `running` mode. */
 	onStop?: () => void;
@@ -308,8 +333,16 @@ export function WorkspaceView({
 	 * ⌘/Ctrl+Enter steers it into the turn instead, with this.
 	 */
 	onSteer?: (message: string) => void;
-	/** Puts this text in the composer's field whenever it changes, such as unsent messages. */
-	draft?: string;
+	/**
+	 * Text the composer's field takes back after what the owner typed, such as unsent messages:
+	 * each message once, by its ID; plain text whenever it changes. A message that leaves the list
+	 * leaves the field too, while the owner hasn't changed what the field took back.
+	 */
+	draft?: string | readonly Draft[];
+	/** The owner emptied the field while it held messages `ids` from the draft list. */
+	onDiscard?: (ids: string[]) => void;
+	/** The most a message may hold, in characters. */
+	maxLength?: number;
 	/** Group threads, under Threads in the sidebar; the active one's conversation is open. */
 	threads?: ThreadLinks;
 	/** The team timeline's row in the sidebar. */
@@ -344,6 +377,8 @@ export function WorkspaceView({
 			desk={desk}
 			onSteer={onSteer}
 			draft={draft}
+			onDiscard={onDiscard}
+			maxLength={maxLength}
 		/>
 	);
 	const panel = (
@@ -720,6 +755,8 @@ function ConversationPane({
 	desk,
 	onSteer,
 	draft,
+	onDiscard,
+	maxLength,
 	header,
 }: {
 	name: string;
@@ -737,7 +774,9 @@ function ConversationPane({
 	dock?: React.ReactNode;
 	desk?: DeskLink;
 	onSteer?: (message: string) => void;
-	draft?: string;
+	draft?: string | readonly Draft[];
+	onDiscard?: (ids: string[]) => void;
+	maxLength?: number;
 }) {
 	return (
 		// A sent turn rises to the top of the view with no peek of the turn before, so the
@@ -821,6 +860,8 @@ function ConversationPane({
 					dock={dock}
 					onSteer={onSteer}
 					draft={draft}
+					onDiscard={onDiscard}
+					maxLength={maxLength}
 					jump={
 						<div className="absolute inset-x-0 -top-2 flex justify-center group-has-data-[slot=task-pill]/composer:-top-13">
 							<MessageScrollerButton className="pointer-events-auto" />
@@ -1044,6 +1085,12 @@ function PhoneTrigger({ desk }: { desk?: DeskLink }) {
 	);
 }
 
+/** Why `message` can't send under `maxLength`, if it can't. */
+function lengthNote(message: string, maxLength: number | undefined): string | undefined {
+	if (maxLength === undefined || message.length <= maxLength) return undefined;
+	return `Use ${maxLength.toLocaleString()} characters or fewer. This has ${message.length.toLocaleString()}.`;
+}
+
 function Composer({
 	name,
 	mode,
@@ -1053,6 +1100,8 @@ function Composer({
 	dock,
 	onSteer,
 	draft,
+	onDiscard,
+	maxLength,
 }: {
 	name: string;
 	mode: ComposerMode;
@@ -1062,33 +1111,86 @@ function Composer({
 	jump?: React.ReactNode;
 	dock?: React.ReactNode;
 	onSteer?: (message: string) => void;
-	draft?: string;
+	draft?: string | readonly Draft[];
+	onDiscard?: (ids: string[]) => void;
+	/** Typing stops here; text given back past it stays in the field, which says so, unsent. */
+	maxLength?: number;
 }) {
 	const off = mode === "soon" || mode === "opening" || mode === "no-model";
 	// A running turn takes messages only when the owner can steer it; they queue behind it.
 	const takes = mode === "ready" || (mode === "running" && onSteer !== undefined);
 	const field = React.useRef<HTMLTextAreaElement>(null);
 	const [typed, setTyped] = React.useState(false);
+	// The messages this field took back, so a draft that grows adds only what's new.
+	const applied = React.useRef(new Set<string>());
+	// The field as it last filled it from the list: what the owner had typed, the messages after
+	// it, and the whole text, which stays the same only while the owner leaves it alone.
+	const filled = React.useRef<{ before: string; drafts: Draft[]; value: string } | null>(null);
+	// Why the field's text didn't send, shown beside it until the owner changes the text or it fits.
+	const [tooLong, setTooLong] = React.useState<string>();
+	const errorId = React.useId();
+	const pill = React.useRef<HTMLDivElement>(null);
 	React.useEffect(() => {
-		if (draft === undefined || !field.current) return;
-		field.current.value = draft;
-		setTyped(draft.trim() !== "");
+		const input = field.current;
+		if (!input) return;
+		if (typeof draft === "string") {
+			// Plain text the field shows already isn't added again, as when the composer mounts again.
+			if (!draft || input.value.includes(draft)) return;
+			input.value = joined(input.value, [draft]);
+			setTyped(input.value.trim() !== "");
+			return;
+		}
+		const list = draft ?? [];
+		const was = filled.current?.value === input.value ? filled.current : null;
+		const kept = was ? was.drafts.filter((each) => list.some(({ id }) => id === each.id)) : [];
+		const fresh = list.filter(({ id }) => !applied.current.has(id));
+		for (const { id } of fresh) applied.current.add(id);
+		if (!fresh.length && (!was || kept.length === was.drafts.length)) return;
+		// Text given back joins what the owner typed meanwhile; what was sent or discarded, here or
+		// on another page, leaves it unless the owner changed it.
+		const before = was?.before ?? input.value;
+		// In the list's order, so one that comes back late lands where it was.
+		const drafts = list.filter(
+			({ id }) => kept.some((each) => each.id === id) || fresh.some((each) => each.id === id),
+		);
+		const text = (ahead: boolean) =>
+			drafts.flatMap((each) => (Boolean(each.ahead) === ahead ? [each.message] : []));
+		input.value = joined(
+			joined("", [...text(true), ...(before.trim() ? [before] : [])]),
+			text(false),
+		);
+		filled.current = { before, drafts, value: input.value };
+		setTyped(input.value.trim() !== "");
 	}, [draft]);
-	const take = () => {
-		const message = field.current?.value.trim();
-		if (!message || !field.current) return undefined;
-		field.current.value = "";
+	// What the field said about its length holds while the text it ends up with is still too long.
+	React.useEffect(() => {
+		const input = field.current;
+		if (input) setTooLong((shown) => shown && lengthNote(input.value.trim(), maxLength));
+	}, [draft, maxLength]);
+	// Empties the field into `to`, which gives back through `draft` what didn't go. Text past
+	// `maxLength` stays, unsent, and the field says why.
+	const sendWith = (to: ((message: string) => void) | undefined) => {
+		const input = field.current;
+		const message = input?.value.trim();
+		if (!input || !message || !to) return;
+		const note = lengthNote(message, maxLength);
+		if (note) {
+			setTooLong(note);
+			if (pill.current) shake(pill.current);
+			input.focus();
+			return;
+		}
+		input.value = "";
 		setTyped(false);
-		return message;
+		to(message);
 	};
 	return (
 		<form
+			noValidate
 			className="group/composer pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (!takes) return;
-				const message = take();
-				if (message) onSend?.(message);
+				if (takes) sendWith(onSend);
 			}}
 		>
 			<ProgressiveBlur side="bottom" className="h-full" />
@@ -1099,7 +1201,22 @@ function Composer({
 					<div className="absolute inset-x-0 bottom-2 flex justify-center">{dock}</div>
 				</div>
 			)}
-			<div className="pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-3xl bg-popover p-1.5 shadow-lg ring-1 ring-foreground/10 transition-shadow focus-within:ring-ring/60">
+			{tooLong && (
+				<p
+					id={errorId}
+					role="alert"
+					className="pointer-events-auto relative mx-auto mb-2 w-full max-w-2xl px-4 text-caption text-destructive"
+				>
+					{tooLong}
+				</p>
+			)}
+			<div
+				ref={pill}
+				className={cn(
+					"pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-3xl bg-popover p-1.5 shadow-lg ring-1 transition-shadow",
+					tooLong ? "ring-destructive/60" : "ring-foreground/10 focus-within:ring-ring/60",
+				)}
+			>
 				<Button
 					type="button"
 					variant="ghost"
@@ -1117,15 +1234,25 @@ function Composer({
 					placeholder={COMPOSER_PLACEHOLDERS[mode](name)}
 					rows={1}
 					disabled={off}
-					onInput={(event) => setTyped(event.currentTarget.value.trim() !== "")}
+					maxLength={maxLength}
+					aria-invalid={tooLong ? true : undefined}
+					aria-describedby={tooLong ? errorId : undefined}
+					onInput={(event) => {
+						setTooLong(undefined);
+						const empty = event.currentTarget.value.trim() === "";
+						setTyped(!empty);
+						if (!empty || typeof draft === "string" || !draft) return;
+						// Emptied while it held messages Stop gave back: the owner discards them.
+						const held = draft.filter(({ id }) => applied.current.has(id));
+						if (held.length) onDiscard?.(held.map(({ id }) => id));
+					}}
 					onKeyDown={(event) => {
 						// Enter sends; Shift+Enter, or Enter while composing with an IME, breaks the line.
 						if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
 						event.preventDefault();
-						if (mode === "running" && onSteer && (event.metaKey || event.ctrlKey)) {
-							const message = take();
-							if (message) onSteer(message);
-						} else event.currentTarget.form?.requestSubmit();
+						if (mode === "running" && onSteer && (event.metaKey || event.ctrlKey))
+							sendWith(onSteer);
+						else event.currentTarget.form?.requestSubmit();
 					}}
 					className="field-sizing-content max-h-40 min-h-8 flex-1 resize-none bg-transparent px-1 py-1.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed md:text-sm"
 				/>
@@ -1137,6 +1264,13 @@ function Composer({
 			</div>
 		</form>
 	);
+}
+
+/** `before`, what the owner typed, with `added` on the lines after it. */
+function joined(before: string, added: string[]): string {
+	if (!added.length) return before;
+	const text = added.join("\n");
+	return before.trim() ? `${before.trimEnd()}\n${text}` : text;
 }
 
 const CONTROLS = [

@@ -1,12 +1,21 @@
 // Every reviewed command the Workspace sent to the shared computer, written down before it is sent,
 // so one whose answer is lost is found again or asked about, never sent twice on its own.
-import type { ActionApproval, GatedAction, TaskAction, UncertainAnswer } from "./workspace-rpc.ts";
+import type {
+	ActionApproval,
+	AnsweredVia,
+	GatedAction,
+	TaskAction,
+	UncertainAnswer,
+} from "./workspace-rpc.ts";
 
 /** One command on its way to the computer, or sent. `id` also names it to the computer's runner. */
 export interface Dispatch {
 	id: string;
 	bot: string;
-	/** The delegated task, or else the turn, whose approvals and refusals it falls under. */
+	/**
+	 * The delegated task it was sent in, else its turn. A turn's ID can be another bot's too, when
+	 * one thread message started both.
+	 */
 	task: string;
 	turn: string;
 	action: GatedAction;
@@ -36,6 +45,7 @@ export interface Dispatch {
 	lostAt?: string;
 	answer?: UncertainAnswer;
 	answeredAt?: string;
+	answeredVia?: AnsweredVia;
 }
 
 /** Names each dispatch still `sent`, so a new instance finds them without reading every one. */
@@ -75,16 +85,29 @@ export class Dispatches {
 			.at(-1);
 	}
 
-	/** What was sent in `task` with no answer yet: the computer's, or the owner's once it was lost. */
-	open(task: string): Dispatch[] {
+	/**
+	 * What was sent in `task`, by `bot` when it is given, with no answer yet: the computer's, or the
+	 * owner's once it was lost.
+	 */
+	open(task: string, bot?: string): Dispatch[] {
 		return this.of(task).filter(
-			({ status, answer }) => status === "sent" || (status === "unknown" && !answer),
+			(each) =>
+				(bot === undefined || each.bot === bot) &&
+				(each.status === "sent" || (each.status === "unknown" && !each.answer)),
 		);
 	}
 
-	/** Whether something in `task` may have happened and the owner hasn't let it be tried again. */
-	unsettled(task: string): boolean {
-		return this.of(task).some((each) => each.status === "unknown" && each.answer !== "once");
+	/**
+	 * Whether something in `task`, by `bot` when it is given, may have happened and the owner hasn't
+	 * let it be tried again.
+	 */
+	unsettled(task: string, bot?: string): boolean {
+		return this.of(task).some(
+			(each) =>
+				(bot === undefined || each.bot === bot) &&
+				each.status === "unknown" &&
+				each.answer !== "once",
+		);
 	}
 
 	/** Writes `sent` down with the approval it spends, in one write, before the command goes out. */
@@ -121,8 +144,7 @@ export class Dispatches {
 	 */
 	effects(task: string): TaskAction[] {
 		return this.of(task).flatMap((each) => {
-			const { id, action, sentAt, status, by, recovered, stopped, lostAt, answer, answeredAt } =
-				each;
+			const { id, action, sentAt, status, by, recovered, stopped, lostAt, answer } = each;
 			const counts =
 				status === "unknown" || (status === "started" && (by !== "review" || recovered || stopped));
 			if (!counts) return [];
@@ -136,7 +158,8 @@ export class Dispatches {
 					started: each.job !== undefined,
 					...(each.exit === undefined ? {} : { exit: each.exit }),
 					...(lostAt ? { lostAt } : {}),
-					...(answer ? { answer, answeredAt } : {}),
+					...(answer ? { answer, answeredAt: each.answeredAt } : {}),
+					...(each.answeredVia ? { answeredVia: each.answeredVia } : {}),
 				} satisfies TaskAction,
 			];
 		});

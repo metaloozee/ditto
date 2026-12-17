@@ -6,6 +6,7 @@ import {
 	useCallback,
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
 } from "react";
@@ -24,8 +25,9 @@ import type {
 	TurnShare,
 	TurnSiteRequest,
 	TurnStatus,
+	TurnSteer,
 } from "#/bot-rpc.ts";
-import { searched, sharesOf } from "#/bot-rpc.ts";
+import { MESSAGE_LENGTH, searched, sharesOf } from "#/bot-rpc.ts";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
@@ -42,6 +44,8 @@ import {
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { LiveScreen, useLiveScreen } from "#/components/live-screen.tsx";
+import { useGroupThreads } from "#/components/live-threads.tsx";
+import { LiveTimeline } from "#/components/live-timeline.tsx";
 import {
 	MemoryReceipt,
 	ProfileCaption,
@@ -52,6 +56,8 @@ import {
 	BotSettings,
 	InterruptionCard,
 	QueuedBubble,
+	SteeredBubble,
+	UnsentNotice,
 	type ComposerMode,
 } from "#/components/model-access.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
@@ -68,6 +74,8 @@ import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import {
 	DOCKED,
+	type Draft,
+	listNames,
 	MonogramFace,
 	type TeamBot,
 	WorkspaceFailed,
@@ -75,6 +83,7 @@ import {
 	WorkspaceView,
 } from "#/components/workspace.tsx";
 import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/use-bot-memory.ts";
+import { useDesk } from "#/hooks/use-desk.tsx";
 import { answerApproval } from "#/lib/approvals.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
@@ -105,15 +114,33 @@ import {
 	unsettledIn,
 	updatesOf,
 } from "#/lib/tasks.ts";
-import { historyTurns, resumeTurn, searchHistory, startTurn, stopTurn } from "#/lib/turn.ts";
+import {
+	discardUnsent,
+	historyTurns,
+	resumeTurn,
+	searchHistory,
+	startTurn,
+	steerQueued,
+	stopTurn,
+} from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
-import type { ActionApproval, BlockedSite, Member, SiteAnswer, TaskView } from "#/workspace-rpc.ts";
+import {
+	type ActionApproval,
+	type BlockedSite,
+	type Member,
+	type SiteAnswer,
+	type TaskView,
+	THREAD_MESSAGE_LENGTH,
+} from "#/workspace-rpc.ts";
 
-type HomeSearch = { panel?: "computer" };
+// `view: "timeline"` is the team timeline, which the router shows at `/timeline`.
+type HomeSearch = { panel?: "computer"; view?: "timeline" };
 
 export const Route = createFileRoute("/_account/")({
-	validateSearch: (search): HomeSearch =>
-		search.panel === "computer" ? { panel: "computer" } : {},
+	validateSearch: (search): HomeSearch => ({
+		...(search.panel === "computer" && { panel: "computer" }),
+		...(search.view === "timeline" && { view: "timeline" }),
+	}),
 	// The open runs when the owner arrives; toggling the panel only changes the search.
 	shouldReload: false,
 	// The conversation's newest page is part of the open, so the first paint has it and a read
@@ -154,6 +181,8 @@ interface Exchange {
 	assignment?: Turn["assignment"];
 	/** The result it reads, when work the bot handed on came back. */
 	result?: Turn["result"];
+	/** The group thread it answers, when a message there started it. */
+	thread?: Turn["thread"];
 	reply: string;
 	status: TurnStatus | "refused" | "queued";
 	/** When the owner sent it. */
@@ -164,6 +193,9 @@ interface Exchange {
 	followed?: Followed[];
 	siteRequests?: Turn["siteRequests"];
 	approvals?: Turn["approvals"];
+	steered?: Turn["steered"];
+	/** A queued message steered into the running turn, which hasn't read it yet. */
+	steering?: boolean;
 	publications?: Turn["publications"];
 }
 
@@ -203,6 +235,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	message: turn.message,
 	assignment: turn.assignment,
 	result: turn.result,
+	thread: turn.thread,
 	reply: turn.reply,
 	status: turn.status,
 	at: turn.startedAt,
@@ -212,6 +245,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	followed: turn.followed,
 	siteRequests: turn.siteRequests,
 	approvals: turn.approvals,
+	steered: turn.steered,
 	publications: turn.publications,
 });
 
@@ -219,11 +253,15 @@ const fromTurn = (turn: Turn): Exchange => ({
 const subjectOf = ({ result, assignment, message }: Exchange) =>
 	(result ?? assignment)?.title ?? message;
 
-/** Whose words start `exchange`, when they aren't the owner's. */
-const captionOf = ({ result, assignment }: Exchange) =>
-	result
-		? `${result.stalled ? "Update" : "Result"} from ${result.from.name}`
-		: assignment && `Task from ${assignment.from.name}`;
+/** Whose words start `exchange`, when they aren't the owner's, or where they were said. */
+function captionOf({ result, assignment, thread }: Exchange): string | undefined {
+	if (result) return `${result.stalled ? "Update" : "Result"} from ${result.from.name}`;
+	if (assignment) return `Task from ${assignment.from.name}`;
+	if (!thread) return undefined;
+	const where = thread.name ?? listNames(thread.members.map(({ name }) => name));
+	if (thread.catchUpFor) return `Earlier in ${where}`;
+	return `${thread.from === "owner" ? "You" : thread.from.name} in ${where}`;
+}
 
 /** A message waiting in the bot's queue. */
 const fromQueued = (queued: Queued): Exchange => ({
@@ -235,6 +273,7 @@ const fromQueued = (queued: Queued): Exchange => ({
 	status: "queued",
 	at: queued.queuedAt,
 	shares: [],
+	steering: Boolean(queued.steering),
 });
 
 /**
@@ -284,10 +323,20 @@ function place(exchanges: Exchange[], exchange: Exchange, key?: string): Exchang
 /** The conversation with one frame of the bot's socket applied. */
 function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 	switch (event.type) {
-		case "turn":
-			return place(exchanges, fromTurn(event.turn), event.key);
+		case "turn": {
+			// A steered message is read in the turn now, no longer queued after it.
+			const read = new Set(event.turn.steered?.map(({ id }) => id));
+			const queued = exchanges.filter(
+				(exchange) => !(exchange.status === "queued" && exchange.id && read.has(exchange.id)),
+			);
+			return place(queued, fromTurn(event.turn), event.key);
+		}
 		case "queued":
 			return place(exchanges, fromQueued(event.queued), event.key);
+		case "unsent":
+			return exchanges.filter(
+				(exchange) => !event.unsent.some((queued) => queued.id === exchange.id),
+			);
 		case "delta":
 			return exchanges.map((exchange) =>
 				// A piece already shown, or one past a gap, changes nothing.
@@ -300,9 +349,11 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 		case "sync": {
 			// Everything shown takes what the bot stored; what this page never saw goes last.
 			const stored = [...event.turns.map(fromTurn), ...event.queue.map(fromQueued)];
-			const shown = exchanges.map((exchange) => {
+			const shown = exchanges.flatMap((exchange) => {
 				const found = stored.find((each) => isShown(exchange, each));
-				return found ? { ...found, key: exchange.key } : exchange;
+				// A queued message the bot no longer holds was steered into a turn, or Stop took it back.
+				if (!found && exchange.status === "queued" && exchange.id) return [];
+				return [found ? { ...found, key: exchange.key } : exchange];
 			});
 			const added = stored
 				.filter((each) => !exchanges.some((exchange) => isShown(exchange, each)))
@@ -315,6 +366,7 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 		case "approval":
 		case "task":
 		case "member":
+		case "unsentTaken":
 			return exchanges;
 	}
 }
@@ -394,10 +446,13 @@ function FindJumper({ stop }: { stop?: { key: string; at: number } }) {
 /** A specialist's initial, for its stand-in face. */
 const initial = (name: string) => Array.from(name.trim())[0]?.toUpperCase() ?? "?";
 
+/** A send a bot refused, which goes back into its field whole, and the messages from Stop it held. */
+type Refused = Draft & { takes: string[] };
+
 function Home() {
 	const { account } = Route.useRouteContext();
 	const { workspace, access: loaded, bot: first, sidebarPinned } = Route.useLoaderData();
-	const { panel } = Route.useSearch();
+	const { panel, view: page } = Route.useSearch();
 	const navigate = useNavigate();
 	const signOut = useSignOut();
 	const { workspaceId, chiefOfStaff: ditto } = workspace;
@@ -540,6 +595,14 @@ function Home() {
 	// Where the owner was reading each conversation, by the first exchange in view.
 	const places = useRef(new Map<string, string>());
 	const select = (id: string | undefined) => setActiveBot(id === ditto.id ? undefined : id);
+	const everyone = [{ ...ditto, role: "Chief of Staff", face: <DittoMark still /> }, ...bots];
+	const threads = useGroupThreads({
+		workspaceId,
+		owner: account,
+		team: everyone,
+		onOpen: () => show("thread"),
+	});
+	const inThread = threads.thread !== undefined;
 
 	// The exchange a fact came from, opened from memory: rung for a moment once it has loaded,
 	// in the conversation of the bot the owner said it to.
@@ -783,6 +846,136 @@ function Home() {
 		},
 		[keepApprovals, joinTeam],
 	);
+	const desk = useDesk({
+		workspaceId,
+		ditto: ditto.id,
+		approvals,
+		keepApprovals,
+		siteRequests,
+		keepSiteRequests,
+		tasks,
+		keepTasks,
+		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
+		onOpenConversation: select,
+	});
+	/** Shows `view` in the main pane, leaving whatever it showed: the Desk, the timeline, a thread. */
+	const show = (view: "desk" | "timeline" | "thread" | { bot: string | undefined }) => {
+		if (view !== "desk") desk.close();
+		if (view !== "thread") threads.close();
+		if (view === "timeline") void navigate({ to: "/", search: { view: "timeline" } });
+		else if (page === "timeline") void navigate({ to: "/", search: {} });
+		if (view === "desk") desk.link.onOpen();
+		else if (typeof view === "object") select(view.bot);
+	};
+	// The bots whose field Stop put messages back in, each noticed until the owner sends from it,
+	// discards them or dismisses its notice.
+	const [noticed, setNoticed] = useState<ReadonlySet<string>>(() => new Set());
+	const notice = useCallback(
+		(bot: string, on: boolean) =>
+			setNoticed((was) => {
+				if (was.has(bot) === on) return was;
+				const next = new Set(was);
+				if (on) next.add(bot);
+				else next.delete(bot);
+				return next;
+			}),
+		[],
+	);
+	// What a bot refused of a send that took messages back from Stop, by bot: the whole text, which
+	// goes back into that bot's field ahead of anything typed since, wherever the owner is by then.
+	// `takes` are the messages it held, which the bot still keeps. Once one of them is sent or
+	// discarded, or the bot shows it took the send after all, the text leaves the field as those
+	// messages do: only while the owner hasn't changed it.
+	const [failed, setFailed] = useState<Record<string, Refused>>({});
+	// The same as it stands between renders, for the socket's events.
+	const refused = useRef<Record<string, Refused>>({});
+	const fail = useCallback((bot: string, text?: Refused) => {
+		const { [bot]: _, ...rest } = refused.current;
+		refused.current = text ? { ...rest, [bot]: text } : rest;
+		setFailed(refused.current);
+	}, []);
+	// What Stop gave back to each bot's field, by bot, so a late answer lands only in its own. The
+	// bot keeps them too, until the owner sends from that field or discards them.
+	const [drafts, setDrafts] = useState<Record<string, Queued[]>>({});
+	// The same as it stands between renders, for the answers that change it.
+	const held = useRef<Record<string, Queued[]>>({});
+	const hold = useCallback((bot: string, kept: Queued[]) => {
+		const { [bot]: _, ...rest } = held.current;
+		held.current = kept.length ? { ...rest, [bot]: kept } : rest;
+		setDrafts(held.current);
+	}, []);
+	// What the bot let go of, which no late answer brings back, and what a send from this page
+	// carries now, which a sync from before the bot took it doesn't bring back either.
+	const gone = useRef(new Set<string>());
+	const sending = useRef(new Set<string>());
+	// The keys of this page's sends still waiting for their answer, and whether the bot's socket
+	// showed the bot took each.
+	const acked = useRef(new Map<string, boolean>());
+	const takeBack = useCallback(
+		(bot: string, back: Queued[]) => {
+			const shown = held.current[bot] ?? [];
+			const fresh = back.filter(
+				({ id }) =>
+					!gone.current.has(id) &&
+					!sending.current.has(id) &&
+					!shown.some((queued) => queued.id === id),
+			);
+			if (!fresh.length) return;
+			changeExchanges(bot, (all) =>
+				all.filter((exchange) => !fresh.some((queued) => queued.id === exchange.id)),
+			);
+			// Each goes before the next one `back` has that the field shows: a steer Stop settled
+			// late comes back where it was queued.
+			const merged = [...shown];
+			for (const queued of fresh) {
+				const after = back.slice(back.indexOf(queued) + 1);
+				const at = merged.findIndex((each) => after.some(({ id }) => id === each.id));
+				merged.splice(at === -1 ? merged.length : at, 0, queued);
+			}
+			hold(bot, merged);
+			notice(bot, true);
+		},
+		[changeExchanges, hold, notice],
+	);
+	// Sent or discarded (`taken`), from this page or another, or missing from the bot when the page
+	// joined: the bot's field no longer holds them.
+	const letGo = useCallback(
+		(bot: string, ids: string[], taken = true) => {
+			if (taken) for (const id of ids) gone.current.add(id);
+			// A refused send that held one of them would send it twice.
+			if (refused.current[bot]?.takes.some((id) => ids.includes(id))) fail(bot);
+			const shown = held.current[bot] ?? [];
+			const left = shown.filter((queued) => !ids.includes(queued.id));
+			if (left.length < shown.length) hold(bot, left);
+		},
+		[fail, hold],
+	);
+	// The bot's field as the bot keeps it when the page joins: what this page missed while away,
+	// or while it showed another bot, comes and goes. One neither kept nor queued was sent or
+	// discarded, so no late Stop answer brings it back; one still queued may yet come back.
+	const takeStock = useCallback(
+		(bot: string, kept: Queued[], queue: Queued[]) => {
+			const missing = (held.current[bot] ?? []).filter(
+				(queued) => !kept.some((each) => each.id === queued.id),
+			);
+			const queued = (id: string) => queue.some((each) => each.id === id);
+			letGo(
+				bot,
+				missing.flatMap(({ id }) => (queued(id) ? [] : [id])),
+			);
+			letGo(
+				bot,
+				missing.flatMap(({ id }) => (queued(id) ? [id] : [])),
+				false,
+			);
+			takeBack(bot, kept);
+		},
+		[letGo, takeBack],
+	);
+	// Kept on a failure: the bot gives them back on the next join, and a send still lets them go.
+	const discard = async (bot: string, ids: string[]) => {
+		if (ids.length && (await discardUnsent(workspaceId, bot, ids))) letGo(bot, ids);
+	};
 	useEffect(() => {
 		if (!ready) return;
 		const id = botId;
@@ -799,6 +992,17 @@ function Home() {
 				if (event.type === "task") keepTasks([event.task]);
 				if (event.type === "sync" && event.tasks) keepTasks(event.tasks);
 				if (event.type === "member") joinTeam(event.bot);
+				// What Stop gave back, from this page or another, whether or not its answer came.
+				if (event.type === "sync") takeStock(id, event.unsent ?? [], event.queue);
+				if (event.type === "unsent") takeBack(id, event.unsent);
+				if (event.type === "unsentTaken") letGo(id, event.ids);
+				const acking = (event.type === "turn" || event.type === "queued") && event.key;
+				if (acking && acked.current.has(acking)) acked.current.set(acking, true);
+				else if (acking && refused.current[id]?.id === acking) {
+					// Refused, by its answer, but the bot took it: what it held is gone, as sent.
+					letGo(id, refused.current[id].takes);
+					fail(id);
+				}
 				changeExchanges(id, (all) => apply(all, event));
 				// A turn that ended, or one that may have ended while the page was away or looked at
 				// another bot, may have saved something to memory or shared it. Only a join right
@@ -832,14 +1036,17 @@ function Home() {
 		keepSiteRequests,
 		keepApprovals,
 		keepTasks,
+		takeStock,
+		takeBack,
+		letGo,
+		fail,
 		joinTeam,
 	]);
 
 	const changeRequest = async (request: BlockedSite, made: SiteAnswer | "undo") => {
-		const changed = await changeSiteRequest(workspaceId, request, made);
-		if (typeof changed === "string") return changed;
-		keepSiteRequests(changed);
-		return undefined;
+		const changed = await changeSiteRequest(workspaceId, request, made, "conversation");
+		if (changed.request) keepSiteRequests(changed.request);
+		return "refused" in changed ? changed.refused : undefined;
 	};
 
 	/**
@@ -848,7 +1055,7 @@ function Home() {
 	 */
 	const siteRequestCard = (exchange: Exchange, asked: TurnSiteRequest) => {
 		const request =
-			exchange.id && siteRequests[requestKey({ task: exchange.id, host: asked.host })];
+			exchange.id && siteRequests[requestKey({ bot: botId, task: exchange.id, host: asked.host })];
 		if (!request) return null;
 		return (
 			<SiteRequest
@@ -871,10 +1078,9 @@ function Home() {
 				approval={approval}
 				task={task}
 				onAnswer={async (decision) => {
-					const answered = await answerApproval(workspaceId, approval, decision);
-					if (typeof answered === "string") return answered;
-					keepApprovals(answered);
-					return undefined;
+					const answered = await answerApproval(workspaceId, approval, decision, "conversation");
+					if (answered.approval) keepApprovals(answered.approval);
+					return "refused" in answered ? answered.refused : undefined;
 				}}
 			/>
 		);
@@ -884,7 +1090,20 @@ function Home() {
 	const settleAction = async (id: string, answer: UncertainAnswer) => {
 		const view = tasks.find((task) => task.id === id);
 		const action = view && unsettledIn(view);
-		return action ? answerUncertain(workspaceId, action, answer) : "This was already settled";
+		if (!view || !action) return "This was already settled";
+		const settled = await answerUncertain(workspaceId, action, answer, "conversation");
+		if (settled.action) {
+			const { action: now } = settled;
+			// Applied to the task as it stands now, which the socket may have moved on meanwhile.
+			setTasks((all) =>
+				all.map((task) =>
+					task.id === id
+						? { ...task, actions: task.actions.map((each) => (each.id === now.id ? now : each)) }
+						: task,
+				),
+			);
+		}
+		return settled.ok ? undefined : settled.refused;
 	};
 
 	const cancel = async (id: string) => {
@@ -910,16 +1129,50 @@ function Home() {
 		};
 	}, [waiting]);
 
-	const send = async (message: string) => {
+	const stopAndTakeBack = async () => {
+		const id = botId;
+		// The turn this page shows running, so a Stop that lands late stops no turn started since.
+		// One the bot named already is the bot's; one without an ID only just went.
+		const shown = exchanges.filter((exchange) => exchange.status === "running");
+		const turn = shown.filter((exchange) => exchange.id).at(-1) ?? shown.at(-1);
+		const named = turn?.id ?? turn?.key;
+		if (!named) return;
+		takeBack(id, await stopTurn(workspaceId, id, named));
+	};
+
+	/**
+	 * Sends `message` to the bot in view. A refused send that took messages back from Stop goes
+	 * back into that bot's field, ahead of anything typed since; another shows as not sent.
+	 */
+	const send = async (message: string, steer = false) => {
 		const id = botId;
 		const key = crypto.randomUUID();
 		const at = new Date().toISOString();
+		// The field held what Stop gave back: the bot lets go of it once it takes this message.
+		const taking = held.current[id] ?? [];
+		const takes = taking.map((queued) => queued.id);
+		for (const each of takes) sending.current.add(each);
+		notice(id, false);
+		// Sent, so the field doesn't take it back if the composer mounts again.
+		hold(id, []);
+		fail(id);
 		changeExchanges(id, (all) => [
 			...all,
 			{ key, message, reply: "", status: "running", at, shares: [] },
 		]);
-		const started = await startTurn(workspaceId, id, message, key);
+		acked.current.set(key, false);
+		const started = await startTurn(workspaceId, id, message, key, steer, takes);
+		// An answer lost on the way back doesn't undo a send the socket saw the bot take.
+		const took = Boolean(started) || acked.current.get(key) === true;
+		acked.current.delete(key);
+		for (const each of takes) {
+			sending.current.delete(each);
+			if (took) gone.current.add(each);
+		}
+		// Refused with what Stop gave back, the text goes back to the field, so it isn't shown twice.
+		const restored = !took && taking.length > 0;
 		changeExchanges(id, (all) => {
+			if (restored) return all.filter((exchange) => exchange.key !== key);
 			// The socket may have shown the turn already, and it knows best.
 			if (all.some((exchange) => exchange.key === key && exchange.id)) return all;
 			const turnId = started?.id;
@@ -935,6 +1188,16 @@ function Home() {
 						: { ...exchange, id: turnId, status: started.queued ? "queued" : exchange.status },
 			);
 		});
+		if (!restored) return;
+		// Refused: the bot still keeps what the field held, so the field keeps it too, inside the
+		// text the owner sent.
+		const back = taking.filter((queued) => !gone.current.has(queued.id));
+		const since = (held.current[id] ?? []).filter(
+			(queued) => !back.some((each) => each.id === queued.id),
+		);
+		hold(id, [...back, ...since]);
+		fail(id, { id: key, message, ahead: true, takes: back.map((queued) => queued.id) });
+		if (back.length) notice(id, true);
 	};
 
 	const resume = async (exchange: Exchange, pair: Pair) => {
@@ -1040,6 +1303,21 @@ function Home() {
 							.at(-1)?.key,
 					}))
 			: [];
+	// The notice stays while the bot's field still holds what Stop gave back; a thread's field
+	// never holds it.
+	const shownUnsent = !inThread && noticed.has(botId) ? drafts[botId]?.length : undefined;
+	// The bot's field takes back a refused send whole, and what Stop gave back that it didn't hold.
+	const botFailed = failed[botId];
+	const botDraft = useMemo(
+		() =>
+			botFailed
+				? [
+						botFailed,
+						...(drafts[botId] ?? []).filter((queued) => !botFailed.takes.includes(queued.id)),
+					]
+				: drafts[botId],
+		[botFailed, drafts, botId],
+	);
 	const openTasks =
 		botId === ditto.id
 			? tasks.map(taskOf).filter(
@@ -1138,7 +1416,15 @@ function Home() {
 					.map((exchange) => (
 						<MessageScrollerItem key={exchange.key} messageId={exchange.key} scrollAnchor>
 							<Conversation>
-								<QueuedBubble>{exchange.message}</QueuedBubble>
+								<QueuedBubble
+									onSteer={
+										running && exchange.id && !exchange.steering
+											? () => void steerQueued(workspaceId, botId, exchange.id ?? "")
+											: undefined
+									}
+								>
+									{exchange.message}
+								</QueuedBubble>
 							</Conversation>
 						</MessageScrollerItem>
 					))}
@@ -1164,16 +1450,54 @@ function Home() {
 			onSignOut={() => void signOut()}
 			bots={bots}
 			activeBot={specialist?.id}
-			onSelectBot={select}
+			onSelectBot={(id) => show({ bot: id })}
+			threads={threads.links}
+			desk={{
+				...desk.link,
+				open: desk.link.open && page !== "timeline",
+				onOpen: () => show("desk"),
+			}}
+			timeline={{ open: page === "timeline", onOpen: () => show("timeline") }}
+			main={
+				page === "timeline" ? (
+					<LiveTimeline
+						workspaceId={workspaceId}
+						owner={account}
+						team={everyone}
+						onOpenBot={(id) => show({ bot: id })}
+						onOpenThread={threads.links.onSelect}
+					/>
+				) : (
+					desk.main
+				)
+			}
 			onCreateBot={async (order) => {
 				const made = await createBot(workspaceId, order);
 				if (made && "id" in made) joinTeam(made);
 				return made;
 			}}
-			composer={composer}
-			onSend={(message) => void send(message)}
-			onStop={() => void stopTurn(workspaceId, botId)}
-			onOpenBotSettings={() => setSettingsOpen(botId)}
+			composer={inThread ? "ready" : composer}
+			onSend={(message) => void (inThread ? threads.send(message) : send(message))}
+			onSteer={inThread ? undefined : (message) => void send(message, true)}
+			draft={inThread ? threads.draft : botDraft}
+			maxLength={inThread ? THREAD_MESSAGE_LENGTH : MESSAGE_LENGTH}
+			onDiscard={
+				inThread
+					? undefined
+					: (ids) => {
+							notice(botId, false);
+							// Emptied while it held a refused send: what that send held goes too.
+							const emptied = botFailed && ids.includes(botFailed.id) ? botFailed : undefined;
+							if (emptied) fail(botId);
+							void discard(botId, [
+								...ids.filter((each) => each !== emptied?.id),
+								...(emptied?.takes ?? []),
+							]);
+						}
+			}
+			onStop={() => void stopAndTakeBack()}
+			// A thread's panel has its members, and no settings of a bot's.
+			onOpenBotSettings={inThread ? undefined : () => setSettingsOpen(botId)}
 			botSettings={
 				<>
 					<BotSettings
@@ -1197,10 +1521,14 @@ function Home() {
 						open={sheet.open}
 						onOpenChange={(open) => setSheet((was) => ({ ...was, open }))}
 					/>
+					{threads.sheets}
 				</>
 			}
-			panelActions={<MemoryButton name={name} onClick={() => openSheet(botId)} />}
+			panelActions={
+				threads.panelActions ?? <MemoryButton name={name} onClick={() => openSheet(botId)} />
+			}
 			overlay={
+				!inThread &&
 				exchanges.length > 0 && (
 					<>
 						<FindJumper stop={stop} />
@@ -1218,32 +1546,52 @@ function Home() {
 				)
 			}
 			dock={
-				openTasks.length > 0 ? (
-					<TaskPill
-						tasks={openTasks}
-						open={tasksOpen}
-						onOpenChange={(open) => {
-							if (open) setCancelled([]);
-							// Closed again, the owner has looked at what failed: it goes.
-							const failed = openTasks.filter(({ phase }) => phase === "failed");
-							if (!open && failed.length) {
-								setSeenOpen((all) => all.filter((id) => !failed.some((task) => task.id === id)));
-							}
-							setTasksOpen(open);
-						}}
-						onCancel={cancel}
-						onAnswer={settleAction}
-					/>
+				shownUnsent || openTasks.length > 0 ? (
+					<div className="flex flex-col items-center gap-2">
+						{shownUnsent && (
+							<UnsentNotice
+								name={name}
+								count={shownUnsent}
+								onDismiss={() => {
+									notice(botId, false);
+									void discard(
+										botId,
+										(drafts[botId] ?? []).map((queued) => queued.id),
+									);
+								}}
+							/>
+						)}
+						{openTasks.length > 0 && (
+							<TaskPill
+								tasks={openTasks}
+								open={tasksOpen}
+								onOpenChange={(open) => {
+									if (open) setCancelled([]);
+									// Closed again, the owner has looked at what failed: it goes.
+									const failed = openTasks.filter(({ phase }) => phase === "failed");
+									if (!open && failed.length) {
+										setSeenOpen((all) =>
+											all.filter((id) => !failed.some((task) => task.id === id)),
+										);
+									}
+									setTasksOpen(open);
+								}}
+								onCancel={cancel}
+								onAnswer={settleAction}
+							/>
+						)}
+					</div>
 				) : undefined
 			}
-			messages={messages}
+			messages={threads.messages ?? messages}
 		/>
 	);
 }
 
 /**
  * What follows the owner's message in an exchange: the reply, how it ended, its interruption.
- * Each site request the turn raised sits in the reply where it was asked, so what the bot said
+ * Each message the owner steered in sits in the reply where the bot read it, and each site
+ * request the turn raised where it was asked, so what the bot said
  * after the owner answered follows its card. A running reply this page lost the socket to says
  * so under it.
  */
@@ -1267,7 +1615,7 @@ function ExchangeAfter({
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
 	/** The card of an approval request the turn raised. */
 	approval: (asked: TurnApproval) => ReactNode;
-	/** The bot's name, for the receipt of what the turn saved and a lost reply's caption. */
+	/** The bot's name, for the receipt of what the turn saved, a lost reply's and a steer's caption. */
 	name: string;
 	/** Opens the bot's memory; given only when the turn saved something to it. */
 	onViewMemory?: () => void;
@@ -1297,6 +1645,12 @@ function ExchangeAfter({
 			at: each.at,
 			key: `approval:${each.id}`,
 			card: () => approval(each),
+		})),
+		// Each message the owner steered in, where the bot read it.
+		...(exchange.steered ?? []).map((each: TurnSteer) => ({
+			at: each.at,
+			key: `steer:${each.id}`,
+			card: () => <SteeredBubble name={name}>{each.message}</SteeredBubble>,
 		})),
 	].sort((a, b) => a.at - b.at);
 	// The reply up to each request, then the rest after the last.

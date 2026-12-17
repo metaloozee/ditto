@@ -1,7 +1,16 @@
 // The Workspace object's RPC surface, kept free of Worker imports so the browser-side
 // program can type its binding without loading the class.
 
-import type { Fact, FactChange, FactEdit, MovedFact, TurnPublication } from "./bot-rpc.ts";
+import * as z from "zod/mini";
+
+import type {
+	Fact,
+	FactChange,
+	FactEdit,
+	MovedFact,
+	TurnPublication,
+	TurnSteer,
+} from "./bot-rpc.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
 export interface ChiefOfStaff {
@@ -169,6 +178,9 @@ export interface BlockedSite {
 	/** The owner's answer and what it added, while it stands. */
 	answer?: SiteAnswer;
 	added?: SitesAdded;
+	/** When and where the owner gave the answer that stands. */
+	answeredAt?: string;
+	answeredVia?: AnsweredVia;
 	/** When the filter first and last refused the host in this task. */
 	firstAt: string;
 	lastAt: string;
@@ -280,6 +292,24 @@ export interface ActionApproval {
 	/** Approved with Always allow, which also kept a rule allowing the action. */
 	always?: boolean;
 	usedAt?: string;
+	/** Where the owner gave the answer that counted. */
+	answeredVia?: AnsweredVia;
+}
+
+/** Where the owner answered a request: on the Desk, or on its card in the conversation. */
+export const answeredViaSchema = z.enum(["desk", "conversation"]);
+export type AnsweredVia = z.infer<typeof answeredViaSchema>;
+
+/** An approval request as the Desk lists it, with the title of what it is needed for. */
+export interface DeskApproval {
+	approval: ActionApproval;
+	title: string;
+}
+
+/** A site request as the Desk lists it, with the title of what its turn worked for. */
+export interface DeskSite {
+	site: BlockedSite;
+	title: string;
 }
 
 /**
@@ -487,6 +517,7 @@ export interface TaskAction {
 	lostAt?: string;
 	answer?: UncertainAnswer;
 	answeredAt?: string;
+	answeredVia?: AnsweredVia;
 }
 
 /** The owner's answer about uncertain action `id`, as the bot whose `turn` waits for it is told. */
@@ -500,7 +531,7 @@ export interface AnsweredAction {
 
 /**
  * What a task may act on: the owner's own `message`, in turn `turn` of bot `bot`, which led to
- * it. A subtask carries its parent's, never one of its own.
+ * it. A subtask inherits this origin. Only steers read from the owner can add to its words.
  */
 export interface TaskAuthority {
 	bot: string;
@@ -533,6 +564,151 @@ export interface TaskResult extends ProposedResult {
 	/** The delivery to the requester, and the turn it reads the result in. */
 	delivery: string;
 }
+
+/**
+ * Who said something, by the Workspace's record, never by what it says: the owner, or one of the
+ * workspace's bots.
+ */
+export type Sender = "owner" | Member;
+
+/**
+ * One entry on the team timeline, as the Workspace records it: who sent what to whom, never
+ * edited after. A bot's brief is recorded as that bot's, whatever it claims.
+ */
+export type TimelineRecord = { id: string; at: string } & (
+	| {
+			kind: "message";
+			from: Sender;
+			to: Sender;
+			/** Where it was said: a bot's own conversation with the owner. */
+			place: { kind: "direct"; bot: Member };
+			text: string;
+	  }
+	| {
+			kind: "assigned";
+			from: Member;
+			to: Member;
+			task: string;
+			/** A specialist handing part of its own task on, rather than Ditto assigning one. */
+			subtask: boolean;
+	  }
+	| {
+			kind: "result";
+			from: Member;
+			to: Member;
+			task: string;
+			files: string[];
+			/** What the bot that asked for the work made of it, once it ruled. */
+			verdict?: { kind: "verified" | "returned"; note: string };
+	  }
+	| {
+			kind: "thread-message";
+			from: Sender;
+			/** Everyone else in the thread when it was said. */
+			to: Sender[];
+			thread: ThreadRef;
+			text: string;
+	  }
+	| { kind: "thread-stopped"; thread: ThreadRef; stop: ThreadStopRecord }
+);
+
+/** A group thread as a message in it names it: its name, and its bots when it was said. */
+export interface ThreadRef {
+	id: string;
+	name?: string;
+	members: Member[];
+}
+
+/** A conversation between the owner and the bots they chose for it. */
+export interface GroupThreadRecord extends ThreadRef {
+	createdAt: string;
+	/** Its latest message, for the sidebar. */
+	last?: { from: Sender; text: string };
+	/** Why a bot stopped the thread, until the owner writes there again. */
+	stop?: ThreadStopRecord;
+}
+
+/**
+ * A bot hit a thread limit: bots answering each other `MAX_THREAD_HOPS` times without the owner,
+ * `MAX_THREAD_RATE` bot-to-bot messages within a minute, or work from the thread handed on past
+ * `MAX_TASK_DEPTH`. Nothing bots say there reaches another bot until the owner writes again.
+ */
+export type ThreadStopRecord = { bot: Member; at: string } & (
+	| { kind: "hops"; with: Member; count: number }
+	| { kind: "rate"; count: number }
+	| { kind: "depth"; task: string; max: number }
+);
+
+/** What a group thread records, in order: a message, or the owner changing who is in it. */
+export type ThreadEntry = { id: string; seq: number; at: string } & (
+	| { kind: "message"; from: Sender; text: string }
+	| { kind: "started"; members: Member[] }
+	| { kind: "added"; bot: Member }
+	| { kind: "removed"; bot: Member }
+);
+
+/** A group thread with everything said in it, oldest first. */
+export interface ThreadView extends GroupThreadRecord {
+	entries: ThreadEntry[];
+}
+
+/** A message said in a group thread, as a bot reads it. */
+export interface ThreadPost {
+	id: string;
+	from: Sender;
+	text: string;
+	at: string;
+}
+
+/**
+ * One group thread message on its way to one of the thread's bots, through the Workspace's
+ * outbox. Its ID is the message's, which the bot's turn takes, so a retried delivery is one turn.
+ */
+export interface ThreadDelivery extends ThreadPost {
+	thread: ThreadRef;
+	/** What was said before it that the bot hasn't read yet, such as before it joined. Oldest first. */
+	earlier: ThreadPost[];
+	/** The owner's latest words in the thread up to it: all that authorises anything there. */
+	owner?: string;
+	/**
+	 * Set on a delivery that only catches the bot up, ahead of thread message `catchUpFor`: more
+	 * was unread before that message than one delivery carries. It holds no message of its own
+	 * (its sender and time are that message's) and starts no reply.
+	 */
+	catchUpFor?: string;
+	/** How many unread messages before `earlier` went ahead of it to catch the bot up. */
+	caughtUp?: number;
+}
+
+/** A bot's reply in a group thread, as it reports it: once by its turn. */
+/** Why the owner's change to a thread didn't happen: there is no such thread, or why not. */
+export type ThreadRefused = { missing: true } | { refused: string };
+
+export interface ThreadReply {
+	thread: string;
+	turn: string;
+	text: string;
+}
+
+export const threadReplySchema: z.ZodMiniType<ThreadReply> = z.object({
+	thread: z.string(),
+	turn: z.string(),
+	text: z.string(),
+});
+
+/** An owner's direct message to a bot, as that bot reports it to the timeline. */
+export interface SaidToBot {
+	/** The message's ID in the bot's conversation, which records it once. */
+	id: string;
+	text: string;
+	at: string;
+}
+
+export const saidToBotSchema: z.ZodMiniType<SaidToBot> = z.object({
+	id: z.string(),
+	text: z.string(),
+	at: z.string(),
+});
 
 /** A piece of work one bot handed another, as the Workspace keeps it. */
 export interface DelegatedTask {
@@ -603,6 +779,11 @@ export interface Assignment {
 	requires?: Requirements;
 	/** Set when it comes back because its result lacked something, which the brief then ends with. */
 	returned?: true;
+	/**
+	 * Set when the owner's message behind it was said in a group thread, which a hand-off past
+	 * `MAX_TASK_DEPTH` stops.
+	 */
+	fromThread?: true;
 }
 
 /**
@@ -635,7 +816,7 @@ export interface ReturnedResult {
  * The turn a bot gives an order in: one the owner's `message` started, one on task `task`, or one
  * that word of a task woke, its result or its stall, whose authority the Workspace looks up.
  */
-export type OrderingTurn = { id: string } & (
+export type OrderingTurn = { id: string; steered?: TurnSteer[] } & (
 	| { message: string }
 	| { task: string }
 	| { result: true }
@@ -683,6 +864,14 @@ export const MAX_SPECIALISTS = 10;
 /** The longest a bot's name and role, a task's title and its brief may be, in characters. */
 export const BOT_NAME_LENGTH = 40;
 export const BOT_ROLE_LENGTH = 80;
+/** The longest a group thread's name and one message in it may be, in characters. */
+export const THREAD_NAME_LENGTH = 80;
+export const THREAD_MESSAGE_LENGTH = 8_000;
+/** The most bot messages in a group thread since the owner last wrote there. */
+export const MAX_THREAD_HOPS = 8;
+/** The most bot-to-bot messages in a group thread within `THREAD_RATE_WINDOW_MS`. */
+export const MAX_THREAD_RATE = 20;
+export const THREAD_RATE_WINDOW_MS = 60_000;
 /** A bot's name or role as Workspace keeps it, and checks against those limits: one line, its spaces collapsed. */
 export const oneLine = (text: string) => text.trim().replace(/\s+/g, " ");
 export const TASK_TITLE_LENGTH = 120;
@@ -759,6 +948,50 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * over, or one whose result already waits to be checked, changes nothing.
 	 */
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
+	/** Records the owner's direct message `said` to `bot` on the team timeline, once by its ID. */
+	recordMessage(bot: string, said: SaidToBot): Promise<void>;
+	/** The team timeline, oldest first. Only the owner reads it, through the gateway. */
+	timeline(): Promise<TimelineRecord[]>;
+	/** The group threads, newest first. Only the owner reads them, through the gateway. */
+	threads(): Promise<GroupThreadRecord[]>;
+	/** Group thread `id` with everything said in it, or null when there is none. */
+	thread(id: string): Promise<ThreadView | null>;
+	/** The owner starts a group thread with bots `members`, once by `operation`. */
+	startThread(order: {
+		operation: string;
+		members: string[];
+		name?: string;
+	}): Promise<{ started: GroupThreadRecord } | { refused: string }>;
+	/** The owner says `text` in thread `id`, once by `operation`. Each of its bots is told. */
+	sayInThread(
+		id: string,
+		said: { operation: string; text: string },
+	): Promise<{ said: ThreadEntry } | ThreadRefused>;
+	/** The owner adds `bot` to thread `id`, or removes it. A removed bot is told nothing more. */
+	changeThread(
+		id: string,
+		change: { add: string } | { remove: string },
+	): Promise<{ changed: ThreadView } | ThreadRefused>;
+	/** `bot` replied in a thread with turn `reply.turn`: kept once, unless `bot` has left it. */
+	replyInThread(bot: string, reply: ThreadReply): Promise<void>;
+	/**
+	 * Whether `bot` may start a turn from thread message `post` now: it started it already, or it has
+	 * been in the thread since that message and no stop or removal took the message back. Asking
+	 * changes nothing; `threadPostStarted` decides.
+	 */
+	threadPostLive(bot: string, post: string): Promise<boolean>;
+	/**
+	 * Whether `bot` starts its turn from thread message `post`: ask before storing the turn, and
+	 * start it only on true. True holds the message for the turn, so no stop or removal takes it
+	 * back after, and asking again answers true. False leaves the message as for one never
+	 * delivered: unread, once the bot is added back, or dropped by the thread's stop.
+	 */
+	threadPostStarted(bot: string, post: string): Promise<boolean>;
+	/**
+	 * `bot` gave up thread message `post` without starting it: it is taken back now, for the bot to
+	 * read with the next message it is sent. Changes nothing after `threadPostStarted` answered true.
+	 */
+	threadPostReleased(bot: string, post: string): Promise<void>;
 	/**
 	 * `bot`'s turn `turn` ended, on its task with nothing to propose, or on a result it read. A file
 	 * it published for its task is proposed all the same; without one the task stalls, and the bot

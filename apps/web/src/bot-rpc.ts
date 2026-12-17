@@ -14,6 +14,8 @@ import type {
 	ReadSiteList,
 	ReturnedResult,
 	TaskView,
+	ThreadDelivery,
+	ThreadRef,
 	TurnStanding,
 } from "./workspace-rpc.ts";
 
@@ -27,6 +29,13 @@ export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "inter
 /** An approval request a turn's action raised (ADR-0015), and where in the reply it was made. */
 export interface TurnApproval {
 	id: string;
+	at: number;
+}
+
+/** An owner's message steered into a running turn, and where in the reply the bot read it. */
+export interface TurnSteer {
+	id: string;
+	message: string;
 	at: number;
 }
 
@@ -57,6 +66,12 @@ export interface Turn {
 	assignment?: Omit<Assignment, "id" | "brief">;
 	/** The result it reads, when work this bot handed on came back. Its `message` is that bot's. */
 	result?: Omit<ReturnedResult, "id" | "text" | "within">;
+	/**
+	 * The group thread it answers, when a message there started it: who said `message`, by the
+	 * Workspace's record. Its reply goes to the thread.
+	 */
+	thread?: ThreadRef &
+		Pick<ThreadDelivery, "from" | "earlier" | "owner" | "catchUpFor" | "caughtUp">;
 	/** What it proposed as the result of its task, in place of its whole reply. */
 	proposed?: string;
 	reply: string;
@@ -74,6 +89,8 @@ export interface Turn {
 	waitsForApproval?: string;
 	/** The approval requests it raised, in order. The Workspace keeps each one's state. */
 	approvals?: TurnApproval[];
+	/** The owner's messages it read mid-reply, in the order it read them (#112). */
+	steered?: TurnSteer[];
 	/** The files it published (#91), in order: only those whose upload succeeded. */
 	publications?: TurnPublication[];
 	/**
@@ -120,13 +137,19 @@ export interface Followed {
 	how: string;
 }
 
-/** An owner's message waiting behind an interrupted turn. Its turn takes the same ID. */
+/** An owner's message waiting behind a turn. Its turn takes the same ID. */
 export interface Queued {
 	id: string;
 	message: string;
 	queuedAt: string;
 	/** What the sending page called it before it had an ID. */
 	key?: string;
+	/**
+	 * The running turn it was steered into, which hasn't read it yet, or the turn still starting
+	 * that it reaches once the turn does. It stays queued until that turn reads it, so a turn that
+	 * ends or never starts first leaves it to run in order.
+	 */
+	steering?: string;
 }
 
 /** The turns a page asked after, with what still waits: the unfinished turn and the queue. */
@@ -150,8 +173,11 @@ export interface History {
 export interface LoggedMessage {
 	id: string;
 	turnId: string;
-	/** `requester` is another bot: one that assigned this one a task, or returned a result. */
-	speaker: "owner" | "requester" | "bot";
+	/**
+	 * `requester` is another bot: one that assigned this one a task, or returned a result. `member`
+	 * is another bot that wrote in a group thread with this one.
+	 */
+	speaker: "owner" | "requester" | "member" | "bot";
 	text: string;
 	at: string;
 }
@@ -181,6 +207,9 @@ export const FACT_LIMIT = 40;
 
 /** The longest one fact may be, in characters. */
 export const FACT_LENGTH = 400;
+
+/** The most an owner's message to a bot may hold, so one request can't fill the turn record. */
+export const MESSAGE_LENGTH = 32_000;
 
 /** Content received from outside the owner's messages. */
 export type Untrusted =
@@ -302,10 +331,16 @@ export type ConversationEvent =
 			siteRequests?: BlockedSite[];
 			approvals?: ActionApproval[];
 			tasks?: TaskView[];
+			/** What Stop gave back that the owner hasn't sent from the bot's field yet. */
+			unsent?: Queued[];
 	  } & Pending)
 	| { type: "turn"; turn: Turn; key?: string }
 	| { type: "delta"; turnId: string; at: number; text: string }
 	| { type: "queued"; queued: Queued; key?: string }
+	/** Stop took these queued messages back to the owner's field: none of them runs. */
+	| { type: "unsent"; unsent: Queued[] }
+	/** The owner sent or discarded these messages Stop gave back: no field should hold them now. */
+	| { type: "unsentTaken"; ids: string[] }
 	| { type: "site"; request: BlockedSite }
 	/** One of the bot's approval requests was raised or answered (ADR-0015). */
 	| { type: "approval"; approval: ActionApproval }
@@ -314,7 +349,7 @@ export type ConversationEvent =
 	/** The bot created `bot`, which joins the team the page lists. */
 	| { type: "member"; bot: Member };
 
-/** Why a turn didn't start: no usable model for the account, or a turn already running. */
+/** Why a turn didn't start: no usable model for the account, or a pasted list being read. */
 export type TurnRefusal = "no-model" | "busy";
 
 /**
@@ -328,13 +363,17 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * Starts a turn on the bot's override, or else `accountId`'s default pair, and answers its
 	 * SSE stream of `TurnEvent`s. Open pages see it on the conversation socket, under `key`.
 	 * Refuses before any upstream call when the bot's pair names no usable connection, even
-	 * behind waiting work. Otherwise queues the message while a turn waits on its connection, or
-	 * its connection has a fault.
+	 * behind waiting work. Otherwise queues the message while a turn runs or waits on its
+	 * connection, or its connection has a fault. With `steer`, a message queued behind a running
+	 * turn is steered into it as `steer()` does. `takes` names the messages Stop gave back that the
+	 * owner's field held when they sent it: the bot lets them go in the same write that takes it.
 	 */
 	send(
 		accountId: string,
 		message: string,
 		key?: string,
+		steer?: boolean,
+		takes?: string[],
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	>;
@@ -357,8 +396,23 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	history(before: number | null, reach?: number): Promise<History>;
 	/** The messages of the bot's own conversation, as first written, that hold `query`. */
 	search(query: string): Promise<Found>;
-	/** Stops the running turn and aborts its upstream request. False when none runs. */
-	stop(): boolean;
+	/**
+	 * Hands queued message `id` to the running turn, which reads it at its next step, or to the
+	 * turn still starting, once it does. It stays queued until then. False when no turn runs or
+	 * starts, its turn is ending, or no such message waits.
+	 */
+	steer(id: string): Promise<boolean>;
+	/**
+	 * Stops turn `turnId` (its ID, or the sending page's key for it) when it is the one running,
+	 * and aborts its upstream request. Every message still queued, steered ones the turn hasn't
+	 * read included, leaves the queue, so the owner sends it again if they want it: nothing runs
+	 * by itself after a Stop. Answers every message Stop gave back that the owner hasn't sent from
+	 * the bot's field since, so a Stop asked again once its turn is over stops nothing and still
+	 * answers them.
+	 */
+	stop(turnId: string): Promise<Queued[]>;
+	/** The owner discarded messages `ids` Stop gave back: the bot lets them go, and no page keeps them. */
+	discardUnsent(ids: string[]): Promise<void>;
 	/** The pair this bot uses in place of the account default, or null when it inherits it. */
 	override(): Promise<Pair | null>;
 	/**
@@ -402,6 +456,8 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	assigned(accountId: string, assignment: Assignment): Promise<void>;
 	/** Takes `result`, of a task this bot handed on, into its inbox as `assigned` does. */
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;
+	/** Takes a group thread message into the inbox as `assigned` does. Taken again, it changes nothing. */
+	threadMessage(accountId: string, delivery: ThreadDelivery): Promise<void>;
 	/**
 	 * The owner cancelled the tasks this bot had `turns` for: none of them begins, goes on or
 	 * carries on again. That includes a turn checking a result of the task, which stops as its

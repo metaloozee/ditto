@@ -43,7 +43,7 @@ export const getChatGPTOffered = createServerFn({ method: "GET" }).handler(
 	},
 );
 
-const UNREACHABLE = "Ditto couldn’t be reached. Check your connection and try again.";
+export const UNREACHABLE = "Ditto couldn’t be reached. Check your connection and try again.";
 
 /** A refusal's body, as every gateway route sends it. */
 export const refusalSchema = z.object({ error: z.string() });

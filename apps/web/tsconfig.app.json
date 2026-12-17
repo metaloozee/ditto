@@ -14,7 +14,10 @@
     "src/memory-files.ts",
     "src/shared-profile.ts",
     "src/dispatches.ts",
+    "src/desk-feed.ts",
     "src/tasks.ts",
+    "src/threads.ts",
+    "src/timeline.ts",
     "src/team.ts"
   ],
   "compilerOptions": {
