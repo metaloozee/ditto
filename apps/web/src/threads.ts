@@ -17,7 +17,7 @@ import {
 	type ThreadView,
 } from "./workspace-rpc.ts";
 
-/** The most of what a bot hasn't read yet that one delivery carries: the newest. */
+/** The most of what a bot hasn't read yet that one delivery carries: the oldest. */
 const EARLIER_TOLD = 100;
 
 const pad = (seq: number) => String(seq).padStart(12, "0");
@@ -88,7 +88,7 @@ export class Threads {
 	 * `text`, said in thread `id` by `from`, once by `operation`: on the team timeline, and on its
 	 * way to every other bot in the thread. A bot's message that takes the thread past a limit stops
 	 * it, and while it is stopped no bot's message goes on to another. The owner's clears the stop.
-	 * Undefined when there is no such thread.
+	 * Undefined when there is no such thread, or `from` is a bot that may not answer there.
 	 */
 	say(id: string, from: Sender, operation: string, text: string): ThreadEntry | undefined {
 		const by = from === "owner" ? "owner" : from.id;
@@ -97,6 +97,7 @@ export class Threads {
 		if (before) return this.#kv.get<ThreadEntry>(before);
 		const thread = this.get(id);
 		if (!thread) return undefined;
+		if (from !== "owner" && !this.#answers(thread, from.id, operation)) return undefined;
 		const at = new Date().toISOString();
 		const sender = from === "owner" ? from : member(from);
 		return this.#storage.transactionSync(() => {
@@ -114,8 +115,7 @@ export class Threads {
 			if (from === "owner") {
 				this.#kv.put<OwnerSaid>(`threadOwnerSaid:${id}`, { id: entry.id, text });
 				if (thread.stop) this.#kv.put(`threadCleared:${id}`, at);
-				// Anything said meanwhile that it wasn't told comes with the next message it is sent.
-			} else if (!stop) this.#kv.put(`threadRead:${id}:${from.id}`, entry.seq);
+			}
 			this.#timeline.threadSaid(thread, post);
 			if (stop) {
 				if (!thread.stop) this.#halt(thread, stop);
@@ -127,6 +127,22 @@ export class Threads {
 			}
 			return entry;
 		});
+	}
+
+	/**
+	 * Whether `bot` may answer in `thread` from its turn `turn`: it is in the thread now, and has been
+	 * since the message there that started that turn. A bot taken out keeps none of its earlier
+	 * turns there, even once it is added back.
+	 */
+	#answers(thread: GroupThreadRecord, bot: string, turn: string): boolean {
+		if (!thread.members.some(({ id }) => id === bot)) return false;
+		let joined = 0;
+		let started: number | undefined;
+		for (const entry of this.#entries(thread.id)) {
+			if (entry.kind === "added" && entry.bot.id === bot) joined = entry.seq;
+			if (entry.id === turn) started = entry.seq;
+		}
+		return started !== undefined && started > joined;
 	}
 
 	/**
@@ -178,14 +194,35 @@ export class Threads {
 	#halt(thread: GroupThreadRecord, stop: ThreadStopRecord): void {
 		const { id } = thread;
 		this.#timeline.threadStopped(thread, stop);
-		const seqs = new Map(this.#entries(id).map((entry) => [entry.id, entry.seq]));
+		const seqs = this.#seqs(id);
 		for (const { key, bot, delivery } of this.outgoing()) {
 			if (delivery.thread.id !== id || delivery.from === "owner") continue;
 			this.#kv.delete(key);
-			const read = `threadRead:${id}:${bot}`;
-			const before = (seqs.get(delivery.id) ?? 1) - 1;
-			this.#kv.put(read, Math.min(this.#kv.get<number>(read) ?? 0, before));
+			this.#unsend(id, bot, delivery, seqs);
 		}
+		// The owner's messages still go, so the next message doesn't tell them again.
+		for (const { bot, delivery } of this.outgoing()) {
+			const seq = seqs.get(delivery.id);
+			if (delivery.thread.id !== id || seq === undefined) continue;
+			const heldKey = `threadHeld:${id}:${bot}`;
+			const held = this.#kv.get<number[]>(heldKey) ?? [];
+			const read = this.#kv.get<number>(`threadRead:${id}:${bot}`) ?? 0;
+			if (seq > read && !held.includes(seq)) this.#kv.put(heldKey, [...held, seq]);
+		}
+	}
+
+	/** Leaves unread for `bot` everything `delivery`, taken out of the outbox, would have told it. */
+	#unsend(id: string, bot: string, delivery: ThreadDelivery, seqs: Map<string, number>): void {
+		const read = `threadRead:${id}:${bot}`;
+		const first = seqs.get(delivery.earlier[0]?.id ?? delivery.id) ?? 1;
+		this.#kv.put(read, Math.min(this.#kv.get<number>(read) ?? 0, first - 1));
+		const heldKey = `threadHeld:${id}:${bot}`;
+		const held = this.#kv.get<number[]>(heldKey);
+		if (held)
+			this.#kv.put(
+				heldKey,
+				held.filter((seq) => seq !== seqs.get(delivery.id)),
+			);
 	}
 
 	/** The thread whose message started `bot`'s turn `turn`, if one did. */
@@ -216,8 +253,12 @@ export class Threads {
 			const members = thread.members.filter(({ id: each }) => each !== bot);
 			this.#kv.put<GroupThreadRecord>(`thread:${id}`, { ...thread, members });
 			this.#append(id, { kind: "removed", bot: gone }, new Date().toISOString());
+			const seqs = this.#seqs(id);
 			for (const { key, delivery } of this.outgoing(bot)) {
-				if (delivery.thread.id === id) this.#kv.delete(key);
+				if (delivery.thread.id !== id) continue;
+				this.#kv.delete(key);
+				// Added back, it reads them with the next message it is sent.
+				this.#unsend(id, bot, delivery, seqs);
 			}
 		});
 		return this.view(id);
@@ -247,6 +288,11 @@ export class Threads {
 		}));
 	}
 
+	/** Whether delivery `key` still waits in the outbox. */
+	waiting(key: string): boolean {
+		return this.#kv.get(key) !== undefined;
+	}
+
 	delivered(key: string): void {
 		this.#kv.delete(key);
 	}
@@ -256,6 +302,8 @@ export class Threads {
 			([, entry]) => entry,
 		);
 	}
+
+	#seqs = (id: string) => new Map(this.#entries(id).map((entry) => [entry.id, entry.seq]));
 
 	#entryKey = (id: string, seq: number) => `threadEntry:${id}:${pad(seq)}`;
 
@@ -271,19 +319,27 @@ export class Threads {
 	/**
 	 * Puts `post`, entry `seq` of `thread`, in the outbox for `bot`, with whatever was said before it
 	 * that `bot` hasn't read: everything before it joined, the first time.
+	 *
+	 * `threadRead` is how far `bot` has read everything; it never passes what `bot` wasn't sent.
+	 * When more is unread than one delivery carries, the oldest goes now and the rest with the next
+	 * messages, and `threadHeld` keeps the messages sent meanwhile beyond `threadRead`, so none of
+	 * them comes twice.
 	 */
 	#send(thread: GroupThreadRecord, bot: string, post: ThreadPost, seq: number): void {
-		const read = this.#kv.get<number>(`threadRead:${thread.id}:${bot}`) ?? 0;
-		const earlier = this.#entries(thread.id)
-			.filter(
-				(entry): entry is Extract<ThreadEntry, { kind: "message" }> =>
-					entry.kind === "message" &&
-					entry.seq > read &&
-					entry.seq < seq &&
-					(entry.from === "owner" || entry.from.id !== bot),
-			)
-			.slice(-EARLIER_TOLD)
-			.map(({ id, from, text, at }) => ({ id, from, text, at }));
+		const readKey = `threadRead:${thread.id}:${bot}`;
+		const heldKey = `threadHeld:${thread.id}:${bot}`;
+		const read = this.#kv.get<number>(readKey) ?? 0;
+		const held = this.#kv.get<number[]>(heldKey) ?? [];
+		const unread = this.#entries(thread.id).filter(
+			(entry): entry is Extract<ThreadEntry, { kind: "message" }> =>
+				entry.kind === "message" &&
+				entry.seq > read &&
+				entry.seq < seq &&
+				!held.includes(entry.seq) &&
+				(entry.from === "owner" || entry.from.id !== bot),
+		);
+		const told = unread.slice(0, EARLIER_TOLD);
+		const earlier = told.map(({ id, from, text, at }) => ({ id, from, text, at }));
 		const owner = this.#kv.get<OwnerSaid>(`threadOwnerSaid:${thread.id}`);
 		const { id, name, members } = thread;
 		const delivery: ThreadDelivery = {
@@ -296,7 +352,14 @@ export class Threads {
 		const next = (this.#kv.get<number>("threadDeliverySeq") ?? 0) + 1;
 		this.#kv.put("threadDeliverySeq", next);
 		this.#kv.put(`threadDelivery:${bot}:${pad(next)}`, delivery);
-		this.#kv.put(`threadRead:${thread.id}:${bot}`, seq);
+		const behind = told.at(-1)?.seq;
+		if (told.length < unread.length && behind !== undefined) {
+			this.#kv.put(readKey, behind);
+			this.#kv.put(heldKey, [...held.filter((each) => each > behind), seq]);
+		} else {
+			this.#kv.put(readKey, seq);
+			this.#kv.delete(heldKey);
+		}
 	}
 }
 

@@ -12,7 +12,10 @@ import type {
 export interface Dispatch {
 	id: string;
 	bot: string;
-	/** The delegated task, or else the turn, whose approvals and refusals it falls under. */
+	/**
+	 * The delegated task, else the group thread scope, else the turn, whose approvals and refusals
+	 * it falls under.
+	 */
 	task: string;
 	turn: string;
 	action: GatedAction;

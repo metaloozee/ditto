@@ -238,6 +238,39 @@ describe("group threads (#117)", () => {
 		]);
 	}, 90_000);
 
+	it("lets a bot taken out before a message reached it read that message once it is added back", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		const thread = await startThread(signedIn, [analyst, writer]);
+		const failing = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+			data: { count: 1_000 },
+		});
+		expect(failing.status()).toBe(204);
+		await say(signedIn, thread.id, "The deadline is Friday");
+
+		const members = at(workspaceId, `/threads/${thread.id}/members`);
+		expect((await context.request.delete(`${members}/${analyst}`)).status()).toBe(200);
+		expect((await context.request.post(members, { data: { bot: analyst } })).status()).toBe(200);
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Analyst", "");
+		const reachable = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+			data: { count: 0 },
+		});
+		expect(reachable.status()).toBe(204);
+		await say(signedIn, thread.id, "What do we do first?");
+
+		await poll(async () => (await given(signedIn, "Analyst")).length).toBe(1);
+		const [back] = await given(signedIn, "Analyst");
+		expect(back).toContain("The deadline is Friday");
+		expect(back).toContain("What do we do first?");
+		await poll(async () => (await given(signedIn, "Writer")).length).toBe(2);
+		await new Promise((done) => setTimeout(done, 3_000));
+		expect(await given(signedIn, "Analyst")).toHaveLength(1);
+	}, 90_000);
+
 	it("shows a bot's claim to be the owner as that bot's, and lets it authorise nothing", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;

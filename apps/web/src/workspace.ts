@@ -1429,8 +1429,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async replyInThread(bot: string, { thread, turn, text }: ThreadReply): Promise<void> {
 		const from = (await this.members()).find(({ id }) => id === bot);
-		// A bot taken out of the thread meanwhile says nothing more there.
-		if (!from || !text.trim() || !this.#threads.isIn(thread, bot)) return;
+		if (!from || !text.trim()) return;
 		await this.#postAfter(() => this.#threads.say(thread, from, turn, text));
 		this.#acknowledge("thread");
 	}
@@ -1456,7 +1455,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const missed = new Set<string>();
 			for (const { key, bot, delivery } of this.#threads.outgoing()) {
 				if (missed.has(bot)) continue;
-				if (!owner || !this.#threads.isIn(delivery.thread.id, bot)) {
+				// Read again after each await: a stop or a removal meanwhile may have taken it back.
+				if (!owner || !this.#threads.waiting(key) || !this.#threads.isIn(delivery.thread.id, bot)) {
 					this.#threads.delivered(key);
 					continue;
 				}
@@ -2056,7 +2056,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null> {
-		const task = this.#tasks.ofTurn(bot, turn)?.id ?? turn;
+		// Where `gated` kept it.
+		const task = this.#tasks.ofTurn(bot, turn)?.id ?? this.#scopeOf(bot, turn);
 		// Behind whatever is still being sent, so it is settled first.
 		return this.#inLine(async () => {
 			const dispatch = this.#dispatches
@@ -2705,7 +2706,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
 			return this.#instance.view();
 		}
-		if (upgrading && url.pathname === "/desk") return await this.#desk.join();
+		if (upgrading && url.pathname === "/desk") return this.#desk.join();
 		if (upgrading) {
 			if (url.pathname !== "/") return new Response("Not found", { status: 404 });
 			const { 0: client, 1: server } = new WebSocketPair();
