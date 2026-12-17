@@ -1085,6 +1085,12 @@ function PhoneTrigger({ desk }: { desk?: DeskLink }) {
 	);
 }
 
+/** Why `message` can't send under `maxLength`, if it can't. */
+function lengthNote(message: string, maxLength: number | undefined): string | undefined {
+	if (maxLength === undefined || message.length <= maxLength) return undefined;
+	return `Use ${maxLength.toLocaleString()} characters or fewer. This has ${message.length.toLocaleString()}.`;
+}
+
 function Composer({
 	name,
 	mode,
@@ -1120,15 +1126,13 @@ function Composer({
 	// The field as it last filled it from the list: what the owner had typed, the messages after
 	// it, and the whole text, which stays the same only while the owner leaves it alone.
 	const filled = React.useRef<{ before: string; drafts: Draft[]; value: string } | null>(null);
-	// Why the field's text didn't send, shown beside it until the owner changes the text.
+	// Why the field's text didn't send, shown beside it until the owner changes the text or it fits.
 	const [tooLong, setTooLong] = React.useState<string>();
 	const errorId = React.useId();
 	const pill = React.useRef<HTMLDivElement>(null);
 	React.useEffect(() => {
 		const input = field.current;
 		if (!input) return;
-		// What the field said about its length was about text this changes.
-		setTooLong(undefined);
 		if (typeof draft === "string") {
 			// Plain text the field shows already isn't added again, as when the composer mounts again.
 			if (!draft || input.value.includes(draft)) return;
@@ -1158,16 +1162,20 @@ function Composer({
 		filled.current = { before, drafts, value: input.value };
 		setTyped(input.value.trim() !== "");
 	}, [draft]);
+	// What the field said about its length holds while the text it ends up with is still too long.
+	React.useEffect(() => {
+		const input = field.current;
+		if (input) setTooLong((shown) => shown && lengthNote(input.value.trim(), maxLength));
+	}, [draft, maxLength]);
 	// Empties the field into `to`, which gives back through `draft` what didn't go. Text past
 	// `maxLength` stays, unsent, and the field says why.
 	const sendWith = (to: ((message: string) => void) | undefined) => {
 		const input = field.current;
 		const message = input?.value.trim();
 		if (!input || !message || !to) return;
-		if (maxLength !== undefined && message.length > maxLength) {
-			setTooLong(
-				`Use ${maxLength.toLocaleString()} characters or fewer. This has ${message.length.toLocaleString()}.`,
-			);
+		const note = lengthNote(message, maxLength);
+		if (note) {
+			setTooLong(note);
 			if (pill.current) shake(pill.current);
 			input.focus();
 			return;

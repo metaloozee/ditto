@@ -2812,9 +2812,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const begins = unfinished?.id ?? (received && receivedId(received));
 			if (begins && this.#isWithdrawn(begins)) continue;
 			let turn: Turn;
+			// What stores the turn as running and tells the pages, which it does only once claimed.
+			let begin: () => Promise<void>;
 			if (unfinished) {
 				turn = { ...unfinished, status: "running" };
-				await this.#begin(turn);
+				begin = () => this.#begin(turn);
 			} else if (next) {
 				turn = {
 					id: next.id,
@@ -2825,14 +2827,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					startedAt: new Date().toISOString(),
 					...(next.key ? { key: next.key } : {}),
 				};
-				// Read again: a message may have been queued while the grant was out.
-				const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
-				await this.#begin(
-					turn,
-					{ unfinished: turn.id, queue: queue.filter((queued) => queued.id !== next.id) },
-					{ said: saidOf(next) },
-				);
-				await this.#reached(next);
+				begin = async () => {
+					// Read again: a message may have been queued while the grant was out.
+					const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+					await this.#begin(
+						turn,
+						{ unfinished: turn.id, queue: queue.filter((queued) => queued.id !== next.id) },
+						{ said: saidOf(next) },
+					);
+					await this.#reached(next);
+				};
 			} else if (received) {
 				// The owner wrote while the grant was out: their message goes first.
 				if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
@@ -2877,24 +2881,33 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					status: "running",
 					startedAt: new Date().toISOString(),
 				};
-				if (turn.assignment || turn.result) {
-					await this.#lifecycle.jobs.push({
-						id: `${TASK_STARTED}:${id}`,
-						fn: TASK_STARTED,
-						time: Date.now(),
-						payload: {},
+				begin = async () => {
+					if (turn.assignment || turn.result) {
+						await this.#lifecycle.jobs.push({
+							id: `${TASK_STARTED}:${id}`,
+							fn: TASK_STARTED,
+							time: Date.now(),
+							payload: {},
+						});
+					}
+					await this.#begin(turn, {
+						unfinished: id,
+						inbox: inbox.filter((each) => receivedId(each) !== id),
 					});
-				}
-				await this.#begin(turn, {
-					unfinished: id,
-					inbox: inbox.filter((each) => receivedId(each) !== id),
-				});
-				this.#log.append(openingMessage(turn));
+					this.#log.append(openingMessage(turn));
+				};
 			} else return;
 
-			const running = { id: turn.id, controller: new AbortController() };
+			// Claimed before the pages see it run, so a Stop from then on, by its ID or its sender's
+			// key, stops it before its model call.
+			const running = {
+				id: turn.id,
+				controller: new AbortController(),
+				...(turn.key ? { key: turn.key } : {}),
+			};
 			this.#running = running;
 			try {
+				await begin();
 				await this.#yieldTidy();
 				const status = await this.#run(accountId, turn, grant, running.controller.signal, () => {});
 				if (status === "interrupted") return;
@@ -3021,24 +3034,26 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				}
 			};
 			// The owner may have cancelled its task while it was being carried on.
-			const outcome: Outcome = this.#isWithdrawn(turn.id)
-				? { ended: "stopped" }
-				: await this.#conversation.run(
-						note === undefined
-							? { id: turn.id, message: openingPrompt(turn), reply: turn.reply }
-							: { id: turn.id, message: note, reply: "", operation: crypto.randomUUID() },
-						{ ...transport, fetch: observed },
-						signal,
-						(text) => {
-							const at = turn.reply.length;
-							this.#movedAt = Date.now();
-							turn.reply += text;
-							void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
-							emit({ type: "delta", text });
-							this.#broadcast({ type: "delta", turnId: turn.id, at, text });
-						},
-						(id, at) => this.#steered(turn, id, base + at),
-					);
+			// Or the owner stopped it before it reached the model.
+			const outcome: Outcome =
+				this.#isWithdrawn(turn.id) || signal.aborted
+					? { ended: "stopped" }
+					: await this.#conversation.run(
+							note === undefined
+								? { id: turn.id, message: openingPrompt(turn), reply: turn.reply }
+								: { id: turn.id, message: note, reply: "", operation: crypto.randomUUID() },
+							{ ...transport, fetch: observed },
+							signal,
+							(text) => {
+								const at = turn.reply.length;
+								this.#movedAt = Date.now();
+								turn.reply += text;
+								void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
+								emit({ type: "delta", text });
+								this.#broadcast({ type: "delta", turnId: turn.id, at, text });
+							},
+							(id, at) => this.#steered(turn, id, base + at),
+						);
 			const failed = outcome.ended === "failed" ? outcome.error : null;
 			if (failed !== null && !signal.aborted) fault = faultFrom(failed);
 			status =
