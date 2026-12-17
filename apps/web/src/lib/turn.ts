@@ -107,7 +107,7 @@ const foundSchema: z.ZodMiniType<Found> = z.object({
 		z.object({
 			id: z.string(),
 			turnId: z.string(),
-			speaker: z.enum(["owner", "requester", "bot"]),
+			speaker: z.enum(["owner", "requester", "member", "bot"]),
 			text: z.string(),
 			at: z.string(),
 			position: z.number(),

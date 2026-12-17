@@ -140,6 +140,9 @@ export interface Draft {
 	message: string;
 }
 
+/** What sending a message gives the composer: false, in time, when the message didn't go. */
+type Sent = void | Promise<boolean>;
+
 /** A specialist on the team: its face, name and role, as the sidebar and its conversation show it. */
 export interface TeamBot {
 	id: string;
@@ -282,6 +285,7 @@ export function WorkspaceView({
 	onSteer,
 	draft,
 	onDiscard,
+	maxLength,
 	threads,
 	timeline,
 }: {
@@ -294,8 +298,11 @@ export function WorkspaceView({
 	messages?: React.ReactNode;
 	onSignOut: () => void;
 	composer?: ComposerMode;
-	/** Called with the trimmed message when the owner sends one in `ready` mode. */
-	onSend?: (message: string) => void;
+	/**
+	 * Called with the trimmed message when the owner sends one in `ready` mode. Resolving false
+	 * gives the message back to the field, ahead of anything typed meanwhile.
+	 */
+	onSend?: (message: string) => Sent;
 	/** Called when the owner presses Stop in `running` mode. */
 	onStop?: () => void;
 	/** Shows the gear in the bot panel; the caller renders `botSettings` and opens it. */
@@ -325,7 +332,7 @@ export function WorkspaceView({
 	 * Lets the owner send while a turn runs: Send queues the message behind the turn, and
 	 * ⌘/Ctrl+Enter steers it into the turn instead, with this.
 	 */
-	onSteer?: (message: string) => void;
+	onSteer?: (message: string) => Sent;
 	/**
 	 * Text the composer's field takes back after what the owner typed, such as unsent messages:
 	 * each message once, by its ID; plain text whenever it changes. A message that leaves the list
@@ -334,6 +341,8 @@ export function WorkspaceView({
 	draft?: string | readonly Draft[];
 	/** The owner emptied the field while it held messages `ids` from the draft list. */
 	onDiscard?: (ids: string[]) => void;
+	/** The most a message may hold, in characters. */
+	maxLength?: number;
 	/** Group threads, under Threads in the sidebar; the active one's conversation is open. */
 	threads?: ThreadLinks;
 	/** The team timeline's row in the sidebar. */
@@ -369,6 +378,7 @@ export function WorkspaceView({
 			onSteer={onSteer}
 			draft={draft}
 			onDiscard={onDiscard}
+			maxLength={maxLength}
 		/>
 	);
 	const panel = (
@@ -746,6 +756,7 @@ function ConversationPane({
 	onSteer,
 	draft,
 	onDiscard,
+	maxLength,
 	header,
 }: {
 	name: string;
@@ -757,14 +768,15 @@ function ConversationPane({
 	onPanelOpenChange: (open: boolean) => void;
 	messages?: React.ReactNode;
 	composer: ComposerMode;
-	onSend?: (message: string) => void;
+	onSend?: (message: string) => Sent;
 	onStop?: () => void;
 	overlay?: React.ReactNode;
 	dock?: React.ReactNode;
 	desk?: DeskLink;
-	onSteer?: (message: string) => void;
+	onSteer?: (message: string) => Sent;
 	draft?: string | readonly Draft[];
 	onDiscard?: (ids: string[]) => void;
+	maxLength?: number;
 }) {
 	return (
 		// A sent turn rises to the top of the view with no peek of the turn before, so the
@@ -849,6 +861,7 @@ function ConversationPane({
 					onSteer={onSteer}
 					draft={draft}
 					onDiscard={onDiscard}
+					maxLength={maxLength}
 					jump={
 						<div className="absolute inset-x-0 -top-2 flex justify-center group-has-data-[slot=task-pill]/composer:-top-13">
 							<MessageScrollerButton className="pointer-events-auto" />
@@ -1082,17 +1095,20 @@ function Composer({
 	onSteer,
 	draft,
 	onDiscard,
+	maxLength,
 }: {
 	name: string;
 	mode: ComposerMode;
-	onSend?: (message: string) => void;
+	onSend?: (message: string) => Sent;
 	onStop?: () => void;
 	/** Sits just above the field. */
 	jump?: React.ReactNode;
 	dock?: React.ReactNode;
-	onSteer?: (message: string) => void;
+	onSteer?: (message: string) => Sent;
 	draft?: string | readonly Draft[];
 	onDiscard?: (ids: string[]) => void;
+	/** Typing stops here; text given back past it stays in the field, which says so, unsent. */
+	maxLength?: number;
 }) {
 	const off = mode === "soon" || mode === "opening" || mode === "no-model";
 	// A running turn takes messages only when the owner can steer it; they queue behind it.
@@ -1107,6 +1123,8 @@ function Composer({
 	React.useEffect(() => {
 		const input = field.current;
 		if (!input) return;
+		// What the field said about its length was about text this changes.
+		input.setCustomValidity("");
 		if (typeof draft === "string") {
 			// Plain text the field shows already isn't added again, as when the composer mounts again.
 			if (!draft || input.value.includes(draft)) return;
@@ -1131,21 +1149,34 @@ function Composer({
 		filled.current = { before, drafts, value: input.value };
 		setTyped(input.value.trim() !== "");
 	}, [draft]);
-	const take = () => {
-		const message = field.current?.value.trim();
-		if (!message || !field.current) return undefined;
-		field.current.value = "";
+	// Empties the field into `to`; what didn't go comes back as it was, before anything typed since.
+	const sendWith = (to: ((message: string) => Sent) | undefined) => {
+		const input = field.current;
+		const message = input?.value.trim();
+		if (!input || !message || !to) return;
+		if (maxLength !== undefined && message.length > maxLength) {
+			input.setCustomValidity(
+				`Use ${maxLength.toLocaleString()} characters or fewer. This has ${message.length.toLocaleString()}.`,
+			);
+			input.reportValidity();
+			return;
+		}
+		const was = input.value;
+		input.value = "";
 		setTyped(false);
-		return message;
+		void Promise.resolve(to(message)).then((sent) => {
+			if (sent !== false || !field.current) return;
+			const now = field.current.value;
+			field.current.value = now.trim() ? `${was.trimEnd()}\n${now}` : was;
+			setTyped(true);
+		});
 	};
 	return (
 		<form
 			className="group/composer pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (!takes) return;
-				const message = take();
-				if (message) onSend?.(message);
+				if (takes) sendWith(onSend);
 			}}
 		>
 			<ProgressiveBlur side="bottom" className="h-full" />
@@ -1174,7 +1205,9 @@ function Composer({
 					placeholder={COMPOSER_PLACEHOLDERS[mode](name)}
 					rows={1}
 					disabled={off}
+					maxLength={maxLength}
 					onInput={(event) => {
+						event.currentTarget.setCustomValidity("");
 						const empty = event.currentTarget.value.trim() === "";
 						setTyped(!empty);
 						if (!empty || typeof draft === "string" || !draft) return;
@@ -1186,10 +1219,9 @@ function Composer({
 						// Enter sends; Shift+Enter, or Enter while composing with an IME, breaks the line.
 						if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
 						event.preventDefault();
-						if (mode === "running" && onSteer && (event.metaKey || event.ctrlKey)) {
-							const message = take();
-							if (message) onSteer(message);
-						} else event.currentTarget.form?.requestSubmit();
+						if (mode === "running" && onSteer && (event.metaKey || event.ctrlKey))
+							sendWith(onSteer);
+						else event.currentTarget.form?.requestSubmit();
 					}}
 					className="field-sizing-content max-h-40 min-h-8 flex-1 resize-none bg-transparent px-1 py-1.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed md:text-sm"
 				/>

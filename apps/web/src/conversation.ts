@@ -1204,9 +1204,10 @@ const answerOf = (text: string, timestamp = Date.now()): AssistantMessage => ({
 });
 
 /**
- * Ditto's append-only record of the bot's conversation, beside Pi's: each message the owner or
- * an assigning bot sent, in the order the bot took them, and each reply once its turn ended. Nothing in it
- * changes once written, and a message written twice is kept once.
+ * Ditto's append-only record of the bot's conversation, beside Pi's: each message the owner sent,
+ * or another bot that assigned it work or returned a result (`requester`) or wrote in a group
+ * thread with it (`member`), in the order the bot took them, and each reply once its turn ended.
+ * Nothing in it changes once written, and a message written twice is kept once.
  */
 export class MessageLog {
 	readonly #sql: SqlStorage;

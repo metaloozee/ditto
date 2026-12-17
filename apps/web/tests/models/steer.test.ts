@@ -3,8 +3,8 @@
 import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
-import type { Queued, Turn } from "../../src/bot-rpc.ts";
-import type { TimelineRecord } from "../../src/workspace-rpc.ts";
+import { MESSAGE_LENGTH, type Queued, type Turn } from "../../src/bot-rpc.ts";
+import type { GroupThreadRecord, TimelineRecord } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { chatgptCredential, chatgptRefreshes, planNextRefresh, releaseRefresh } from "./chatgpt.ts";
 import { at } from "./computer.ts";
@@ -17,6 +17,7 @@ import {
 	replyToNextOpenCodeTurn,
 } from "./opencode.ts";
 import {
+	addSpecialist,
 	botPath,
 	botStored,
 	composer,
@@ -233,7 +234,7 @@ describe("Stop with messages waiting", () => {
 		await messages(page).getByText("Starting.").waitFor();
 		await send(page, STEER);
 		await steer(page, LATER);
-		await expect.poll(() => messages(page).getByText("Queued", { exact: true }).count()).toBe(2);
+		await poll(async () => messages(page).getByText("Queued", { exact: true }).count()).toBe(2);
 
 		await page.getByRole("button", { name: "Stop", exact: true }).click();
 		await page
@@ -262,7 +263,7 @@ describe("Stop with messages waiting", () => {
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER, LATER]);
 		await page.reload();
 		await messages(page).getByText("Starting.").waitFor();
-		await expect.poll(() => composer(page).inputValue()).toBe(`${STEER}\n${LATER}`);
+		await poll(async () => composer(page).inputValue()).toBe(`${STEER}\n${LATER}`);
 		await expect(messages(page).getByText(STEER).count()).resolves.toBe(0);
 
 		// Sent, they go with the message they became, and a reload brings nothing back.
@@ -300,13 +301,14 @@ describe("Stop whose answers never reach the page", () => {
 		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
 			"stopped",
 		);
-		await expect(composer(page).inputValue()).resolves.toBe("");
+		// The socket gives them back all the same.
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
 
 		await page.unroute("**/stop");
 		await page.reload();
 		await messages(page).getByText("Starting.").waitFor();
-		await expect.poll(() => composer(page).inputValue()).toBe(STEER);
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
 
 		await releaseWorkersAiTurn(accountId);
@@ -328,7 +330,7 @@ async function stopWithOneQueued() {
 	await send(page, STEER);
 	await messages(page).getByText("Queued", { exact: true }).waitFor();
 	await page.getByRole("button", { name: "Stop", exact: true }).click();
-	await expect.poll(() => composer(page).inputValue()).toBe(STEER);
+	await poll(async () => composer(page).inputValue()).toBe(STEER);
 	await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
 		"stopped",
 	);
@@ -347,7 +349,7 @@ describe("dismissing what Stop gave back", () => {
 		await unsentNotice(page).getByRole("button", { name: "Dismiss" }).click();
 		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
 		// The owner left the field as it was given back, so it lets the message go too.
-		await expect.poll(() => composer(page).inputValue()).toBe("");
+		await poll(async () => composer(page).inputValue()).toBe("");
 
 		await page.reload();
 		await messages(page).getByText("Starting.").waitFor();
@@ -365,8 +367,8 @@ describe("what Stop gave back, open on several pages", () => {
 		const edited = await context.newPage();
 		await open(edited, "/");
 		// Each page opened since the Stop puts it back in its own field.
-		await expect.poll(() => composer(kept).inputValue()).toBe(STEER);
-		await expect.poll(() => composer(edited).inputValue()).toBe(STEER);
+		await poll(async () => composer(kept).inputValue()).toBe(STEER);
+		await poll(async () => composer(edited).inputValue()).toBe(STEER);
 		await composer(edited).fill(`${STEER} Keep the lockfile.`);
 
 		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
@@ -374,13 +376,152 @@ describe("what Stop gave back, open on several pages", () => {
 		await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
 		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
 
-		await expect.poll(() => composer(kept).inputValue()).toBe("");
+		await poll(async () => composer(kept).inputValue()).toBe("");
 		await expect(unsentNotice(kept).count()).resolves.toBe(0);
 		await messages(edited).getByText("Noted.").waitFor();
 		await expect(composer(edited).inputValue()).resolves.toBe(`${STEER} Keep the lockfile.`);
 		await expect(composer(page).inputValue()).resolves.toBe("");
 		const { turns } = await storedOf(page, workspaceId, botId);
 		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
+	}, 60_000);
+});
+
+describe("what Stop gave back, sent from two pages before either heard", () => {
+	it("runs once: the second copy answers with the turn the first became", async () => {
+		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
+		const [kept] = ((await botStored(page.context(), workspaceId, botId)).unsent ?? []) as Queued[];
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		const sendKept = () =>
+			page.context().request.post(`${botPath(workspaceId, botId)}/turns`, {
+				data: { message: STEER, takes: [kept?.id] },
+			});
+
+		const first = await sendKept();
+		const started = /"turnId":"([^"]+)"/.exec(await first.text())?.[1];
+		const second = await sendKept();
+		expect(second.status()).toBe(202);
+		await expect(second.json()).resolves.toEqual({ queued: started });
+		const { turns, queue } = await storedOf(page, workspaceId, botId);
+		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
+		expect(queue).toEqual([]);
+	}, 60_000);
+});
+
+describe("a send of what Stop gave back that doesn't go", () => {
+	it("gives the text back to the field, still taken from the bot's messages", async () => {
+		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
+
+		// Too long once joined, as text given back can be: it stays in the field, which says why,
+		// and never leaves the page.
+		const long = `${STEER}\n${"x".repeat(MESSAGE_LENGTH)}`;
+		await composer(page).evaluate((field: HTMLTextAreaElement, text) => {
+			field.value = text;
+		}, long);
+		await composer(page).press("Enter");
+		await expect
+			.poll(() => composer(page).evaluate((field: HTMLTextAreaElement) => field.validationMessage))
+			.toBe(`Use 32,000 characters or fewer. This has ${long.length.toLocaleString("en-US")}.`);
+		await expect(composer(page).inputValue()).resolves.toBe(long);
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
+
+		// Refused by the bot: the field gets it back, and the bot still keeps what it came from.
+		await composer(page).fill(STEER);
+		await page.route("**/turns", (route) =>
+			route.request().method() === "POST"
+				? route.fulfill({ status: 409, json: { error: "Busy" } })
+				: route.continue(),
+		);
+		await composer(page).press("Enter");
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
+		await unsentNotice(page).waitFor();
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
+		// The field holds it, so no "Not sent" bubble shows it twice.
+		await expect(messages(page).getByText("Not sent", { exact: true }).count()).resolves.toBe(0);
+
+		// Sent again, it takes them: the bot lets them go and a reload brings nothing back.
+		await page.unroute("**/turns");
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		await composer(page).press("Enter");
+		await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
+		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
+		await page.reload();
+		await messages(page).getByText("Noted.").waitFor();
+		await expect(composer(page).inputValue()).resolves.toBe("");
+	}, 60_000);
+});
+
+describe("what Stop gave back, discarded while the page shows another bot", () => {
+	it("leaves the field once the page is back on the bot", async () => {
+		const { page, context, workspaceId, botId } = await stopWithOneQueued();
+		const researcher = await addSpecialist(context, workspaceId);
+		await page.reload();
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
+		const [kept] = ((await botStored(context, workspaceId, botId)).unsent ?? []) as Queued[];
+
+		await page.locator(`[data-bot="${researcher}"]`).click();
+		await page.getByRole("textbox", { name: "Message Researcher" }).waitFor();
+		const discarded = await context.request.post(`${botPath(workspaceId, botId)}/unsent/discard`, {
+			data: { ids: [kept?.id] },
+		});
+		expect(discarded.status()).toBe(204);
+
+		await page.getByText("Chief of Staff").first().click();
+		await poll(async () => composer(page).inputValue()).toBe("");
+		await expect(unsentNotice(page).count()).resolves.toBe(0);
+	}, 60_000);
+});
+
+describe("what Stop gave back, with a group thread open", () => {
+	it("shows no notice there, so nothing in the thread discards it", async () => {
+		const { page, context, workspaceId, botId } = await stopWithOneQueued();
+		await unsentNotice(page).waitFor();
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const made = await context.request.post(at(workspaceId, "/threads"), {
+			data: { operation: crypto.randomUUID(), members: [writer], name: "Launch" },
+		});
+		expect(made.status()).toBe(201);
+		const thread = (await made.json()) as GroupThreadRecord;
+		await page.reload();
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
+
+		await page
+			.getByRole("button", { name: `${thread.name ?? "Launch"}, with Writer`, exact: true })
+			.click();
+		await page.getByRole("textbox", { name: "Message Launch" }).waitFor();
+		await expect(unsentNotice(page).count()).resolves.toBe(0);
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
+	}, 60_000);
+});
+
+describe("a Stop asked again while its turn still ends", () => {
+	it("gives back only what waited before the first Stop, and keeps what came after", async () => {
+		const { context, workspaceId, botId } = await owner();
+		// An expired plan sign-in, whose held refresh keeps the stopped turn from ending.
+		const credential = await chatgptCredential({ expired: true });
+		const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
+		expect(imported.status()).toBe(204);
+		await planNextRefresh({ hold: true });
+		const path = botPath(workspaceId, botId);
+		const key = crypto.randomUUID();
+		const turn = context.request.post(`${path}/turns`, { data: { message: ASK, key } });
+		await poll(() => chatgptRefreshes(credential.refresh).then((all) => all.length)).toBe(1);
+		const queue = (message: string) => context.request.post(`${path}/turns`, { data: { message } });
+		const stop = () => context.request.post(`${path}/stop`, { data: { turn: key } });
+		const backFrom = async (answer: Awaited<ReturnType<typeof stop>>) =>
+			((await answer.json()) as { unsent: Queued[] }).unsent.map(({ message }) => message);
+
+		expect((await queue(STEER)).status()).toBe(202);
+		await expect(stop().then(backFrom)).resolves.toEqual([STEER]);
+		expect((await queue(LATER)).status()).toBe(202);
+		await expect(stop().then(backFrom)).resolves.toEqual([STEER]);
+
+		const stored = await botStored(context, workspaceId, botId);
+		expect(((stored.queue ?? []) as Queued[]).map(({ message }) => message)).toEqual([LATER]);
+		expect(((stored.unsent ?? []) as Queued[]).map(({ message }) => message)).toEqual([STEER]);
+		// Nothing scripted answers it, so it doesn't run once the turn ends.
+		await writeBotStored(context, workspaceId, botId, { queue: [] });
+		await releaseRefresh();
+		await expect((await turn).text()).resolves.toContain('"status":"stopped"');
 	}, 60_000);
 });
 
@@ -522,7 +663,7 @@ describe("a steered message Stop kept before an eviction cut it short", () => {
 		await evictBot(page.context(), workspaceId, botId);
 		await page.reload();
 		await messages(page).getByText("Done.").waitFor();
-		await expect.poll(() => composer(page).inputValue()).toBe(STEER);
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
 		const stored = await botStored(page.context(), workspaceId, botId);
 		expect(stored.unsent).toEqual([kept]);
 		expect((await storedOf(page, workspaceId, botId)).turns[0]?.steered).toBeUndefined();

@@ -24,7 +24,7 @@ import {
 	threadItems,
 	threadStop,
 } from "#/lib/threads.ts";
-import { type GroupThreadRecord, THREAD_MESSAGE_LENGTH, type ThreadView } from "#/workspace-rpc.ts";
+import type { GroupThreadRecord, ThreadView } from "#/workspace-rpc.ts";
 
 /** How often the thread list, and the open thread, are read again. */
 const FOLLOW_MS = 2000;
@@ -143,15 +143,6 @@ export function useGroupThreads({
 		// The composer fills its field only when the draft changes, so it has to see the draft gone
 		// before the same text comes back.
 		flushSync(() => draft(id, undefined));
-		if (text.length > THREAD_MESSAGE_LENGTH) {
-			draft(id, text);
-			toast({
-				state: "error",
-				message: "Your message is too long",
-				description: `Use ${THREAD_MESSAGE_LENGTH.toLocaleString()} characters or fewer.`,
-			});
-			return;
-		}
 		const operation = operationFor(said, `${id}\n${text}`);
 		const answer = await sayInThread(workspaceId, id, { operation, text });
 		if (answer) said.current = undefined;

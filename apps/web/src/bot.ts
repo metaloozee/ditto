@@ -137,14 +137,23 @@ const CARRY_ON_FALLBACK_MS = 60 * 60_000;
 /** The job, and its function, that starts what other bots assigned this one, once it is free. */
 const INBOX = "inbox";
 
-/** The job function that tells the Workspace this bot began an assigned task. */
-const TASK_STARTED = "task-started";
+/** The job function that tells the Workspace this bot began a turn on an assigned task or a thread post. */
+const TURN_STARTED = "turn-started";
+
+/**
+ * The job function that tells the Workspace a thread post it said this bot may start from didn't
+ * start now: put off behind the owner's message, or dropped.
+ */
+const THREAD_RELEASED = "thread-released";
 
 /** The job function that tells the Workspace how an assigned turn ended. */
 const TASK_ENDED = "task-ended";
 
 /** The job, and its function, that settles again what a Stop kept and couldn't settle. */
 const SETTLE_KEPT = "settle-kept";
+
+/** How long the bot knows which message took what Stop gave back, to tell a second page's copy. */
+const TAKEN_MS = 60_000;
 
 /** The job function that records an owner's direct message on the team timeline. */
 const SAID = "said";
@@ -258,7 +267,10 @@ const ownerMessage = (id: string, text: string, at: string, turnId = id): Logged
 	at,
 });
 
-/** What `turn` answers, as the log keeps it: the owner's message, or another bot's words. */
+/**
+ * What `turn` answers, as the log keeps it: the owner's message, or another bot's words, which
+ * Ditto's conversation shows when they were said in a thread and not when they were a result.
+ */
 const openingMessage = ({
 	id,
 	message,
@@ -268,7 +280,11 @@ const openingMessage = ({
 	thread,
 }: Turn): LoggedMessage => ({
 	...ownerMessage(id, message, startedAt),
-	...(assignment || result || (thread && thread.from !== "owner") ? { speaker: "requester" } : {}),
+	...(assignment || result
+		? { speaker: "requester" }
+		: thread && thread.from !== "owner"
+			? { speaker: "member" }
+			: {}),
 });
 
 const NOT_OPENED: Record<Extract<OpenedPage, { refused: unknown }>["refused"], string> = {
@@ -679,8 +695,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #files: MemoryFiles;
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
-	/** The turn running here, under the key its sender's page knows it by until it has its ID. */
-	#running: { id: string; key?: string; controller: AbortController } | null = null;
+	/**
+	 * The turn running here, under the key its sender's page knows it by until it has its ID, and
+	 * the Stop that took its queue, which a repeated Stop waits for instead of taking it again.
+	 */
+	#running: {
+		id: string;
+		key?: string;
+		controller: AbortController;
+		stopping?: Promise<void>;
+	} | null = null;
 	/** When this instance's work last got further, in epoch milliseconds. */
 	#movedAt = 0;
 	/** The record of the turn running now, which its tools note things on as it runs. */
@@ -689,6 +713,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#queueing: Promise<unknown> = Promise.resolve();
 	/** Settles once every Stop under way here knows which of its steers Pi read. */
 	#stopping: Promise<unknown> = Promise.resolve();
+	/** What Stop gave back that a message took lately, by ID: that message, and its turn's ID. */
+	readonly #taken = new Map<string, { message: string; turnId: string; at: number }>();
 	/** Set while the bot resumes its unfinished turn and runs its queue. */
 	#draining = false;
 	/** A recovery that arrived while a live turn ran, started once it ends. */
@@ -737,7 +763,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return isUncertainBack(payload) ? this.#uncertainBack(payload) : undefined;
 		}
 		if (job.fn === INBOX) return this.#openInbox(payload);
-		if (job.fn === TASK_STARTED) return this.#tellStarted(job.id);
+		if (job.fn === TURN_STARTED) return this.#tellStarted(job.id);
+		if (job.fn === THREAD_RELEASED) {
+			const { dropped } = (payload ?? {}) as { dropped?: unknown };
+			return this.#tellReleased(job.id, dropped === true);
+		}
 		if (job.fn === TASK_ENDED) return this.#tellEnded(job.id);
 		if (job.fn === SETTLE_KEPT) return this.#settleKeptAgain();
 		if (job.fn === SAID) {
@@ -808,6 +838,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			...(key ? { key } : {}),
 		};
 		const taking = await this.#taking(takes);
+		const sent = this.#sentAlready(message, takes, taking, turn.id);
+		if (sent) {
+			if (this.#running === running) this.#running = null;
+			this.#next();
+			return { queued: sent };
+		}
 		await this.#begin(turn, taking.write, key);
 		this.#letGo(taking.taken);
 		this.#log.append(ownerMessage(turn.id, message, turn.startedAt));
@@ -1053,7 +1089,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const turn = running && this.#turn?.id === running.id ? this.#turn : null;
 		// Only the turn the owner's page saw stops: a repeated Stop, its turn over, stops no other.
 		if (running && [running.id, running.key, turn?.key].includes(turnId)) {
-			const stopping = this.#stopRunning(running, turn);
+			// Once per turn: what was queued after the first Stop waits for the next turn.
+			running.stopping ??= this.#stopRunning(running, turn).catch((error: unknown) => {
+				// The queue stays put until the abort, so a Stop that failed before it may try again;
+				// after it, the queue is taken, and a Stop again answers with what came back.
+				running.stopping = running.controller.signal.aborted ? Promise.resolve() : undefined;
+				throw error;
+			});
+			const stopping = running.stopping;
 			this.#stopping = Promise.all([this.#stopping, stopping]).catch(() => {});
 			await stopping;
 		}
@@ -1077,6 +1120,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return queue;
 		});
 		running.controller.abort();
+		const plain = taken.filter((queued) => !queued.steering);
+		if (plain.length) this.#broadcast({ type: "unsent", unsent: plain });
 		const steered = taken.filter((queued) => queued.steering);
 		// Kept until each steer is settled, so one whose settling fails doesn't stay hidden.
 		if (steered.length) {
@@ -1087,13 +1132,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				payload: {},
 			});
 		}
-		for (const queued of steered) await this.#settleKept(queued.id, turn);
+		for (const queued of steered) await this.#settleAndGiveBack(queued.id, turn);
 		if (steered.length && !(await this.#kept()).some((each) => each.steering)) {
 			await this.#lifecycle.jobs.cancel(SETTLE_KEPT);
 		}
-		const kept = await this.#unsent();
-		const back = taken.filter((queued) => kept.some((each) => each.id === queued.id));
-		if (back.length) this.#broadcast({ type: "unsent", ids: back.map((each) => each.id) });
+	}
+
+	/** Settles steered message `id` Stop kept, and gives it to every open page if `turn` never read it. */
+	async #settleAndGiveBack(id: string, turn: Turn | null | undefined): Promise<void> {
+		await this.#settleKept(id, turn);
+		const back = (await this.#unsent()).find((each) => each.id === id);
+		if (back) this.#broadcast({ type: "unsent", unsent: [back] });
 	}
 
 	/** Settles every steer Stop kept and couldn't settle, again until it can. */
@@ -1106,10 +1155,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					this.#turn?.id === queued.steering
 						? this.#turn
 						: await this.ctx.storage.get<Turn>(`turn:${queued.steering}`);
-				await this.#settleKept(queued.id, turn);
-				if ((await this.#unsent()).some((each) => each.id === queued.id)) {
-					this.#broadcast({ type: "unsent", ids: [queued.id] });
-				}
+				await this.#settleAndGiveBack(queued.id, turn);
 			}
 			return undefined;
 		} catch (error) {
@@ -1140,7 +1186,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	): Promise<{ write: { unsent?: Queued[] }; taken: string[] }> {
 		if (!takes?.length) return { write: {}, taken: [] };
 		const kept = await this.#kept();
-		const left = kept.filter((each) => each.steering || !takes.includes(each.id));
+		const taking = new Set(takes);
+		const left = kept.filter((each) => each.steering || !taking.has(each.id));
 		const taken = kept.filter((each) => !left.includes(each)).map((each) => each.id);
 		return { write: taken.length ? { unsent: left } : {}, taken };
 	}
@@ -1148,6 +1195,31 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	/** Tells every open page that messages `ids` Stop gave back are gone from the bot's fields. */
 	#letGo(ids: string[]): void {
 		if (ids.length) this.#broadcast({ type: "unsentTaken", ids });
+	}
+
+	/**
+	 * The turn `message`, which takes messages `takes` Stop gave back, already became, when another
+	 * page sent the same text from the same field moments ago. Otherwise it becomes turn `turnId`
+	 * with `taking`, which a later copy finds. Called between reading what `unsent` holds and
+	 * writing it, with no call out, so of two copies of one send the second sees the first.
+	 * Edited, a copy is a message of its own.
+	 */
+	#sentAlready(
+		message: string,
+		takes: string[] | undefined,
+		{ taken: held }: { taken: string[] },
+		turnId: string,
+	): string | undefined {
+		if (!takes?.length) return undefined;
+		const now = Date.now();
+		for (const [id, taken] of this.#taken) if (now - taken.at > TAKEN_MS) this.#taken.delete(id);
+		const taken = takes.map((id) => this.#taken.get(id));
+		const first = taken[0];
+		if (first && taken.every((each) => each?.turnId === first.turnId && each.message === message)) {
+			return first.turnId;
+		}
+		for (const id of held) this.#taken.set(id, { message, turnId, at: now });
+		return undefined;
 	}
 
 	async discardUnsent(ids: string[]): Promise<void> {
@@ -1387,7 +1459,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (this.#running?.id === turnId) return this.#running.controller.abort(GIVEN_UP);
 		const inbox = await this.#inbox();
 		const left = inbox.filter((each) => receivedId(each) !== turnId);
-		if (left.length < inbox.length) await this.ctx.storage.put("inbox", left);
+		if (left.length === inbox.length) return;
+		await this.ctx.storage.put("inbox", left);
+		if (inbox.some((each) => "thread" in each && receivedId(each) === turnId)) {
+			await this.#release(turnId, true);
+		}
 	}
 
 	taskChanged(task: TaskView): void {
@@ -1444,19 +1520,57 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 	}
 
-	/** Tells the Workspace the assigned turn job `id` names has begun, again until it hears. */
+	/**
+	 * Tells the Workspace the turn job `id` names has begun, on an assigned task or a thread post,
+	 * again until it hears.
+	 */
 	async #tellStarted(id: string): Promise<LifecycleJobOutcome> {
-		const turnId = id.slice(TASK_STARTED.length + 1);
+		const turnId = id.slice(TURN_STARTED.length + 1);
 		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
-		if (!(await this.ctx.storage.get(`turn:${turnId}`))) {
+		const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+		if (!turn) {
 			const waits = (await this.#inbox()).some((each) => receivedId(each) === turnId);
 			return waits ? again : undefined;
 		}
 		try {
-			await (await this.#workspace())?.taskStarted(this.#botId, turnId);
+			const workspace = await this.#workspace();
+			// The Workspace keeps the post answerable until it hears, so it hears once it can.
+			if (turn.thread) {
+				if (!workspace) return again;
+				await workspace.threadPostStarted(this.#botId, turnId);
+			} else await workspace?.taskStarted(this.#botId, turnId);
 			return undefined;
 		} catch (error) {
-			console.error("The Workspace wasn't told a task began:", error);
+			console.error("The Workspace wasn't told a turn began:", error);
+			return again;
+		}
+	}
+
+	/**
+	 * Tells the Workspace thread post `postId`, which it said this bot may start from, didn't start:
+	 * `dropped`, or put off, so a stop can take it back again. A job tries again until it hears.
+	 */
+	async #release(postId: string, dropped: boolean): Promise<void> {
+		const id = `${THREAD_RELEASED}:${postId}`;
+		const time = Date.now() + CARRY_ON_BUSY_MS;
+		await this.#lifecycle.jobs.push({ id, fn: THREAD_RELEASED, time, payload: { dropped } });
+		if ((await this.#tellReleased(id, dropped)) === undefined)
+			await this.#lifecycle.jobs.cancel(id);
+	}
+
+	async #tellReleased(id: string, dropped: boolean): Promise<LifecycleJobOutcome> {
+		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return again;
+			await workspace.threadPostReleased(
+				this.#botId,
+				id.slice(THREAD_RELEASED.length + 1),
+				dropped,
+			);
+			return undefined;
+		} catch (error) {
+			console.error("The Workspace wasn't told a thread post didn't start:", error);
 			return again;
 		}
 	}
@@ -2599,6 +2713,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		};
 		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 		const taking = await this.#taking(takes);
+		const sent = this.#sentAlready(message, takes, taking, queued.id);
+		if (sent) return { queued: sent };
 		await this.ctx.storage.put({ queue: [...queue, queued], ...taking.write });
 		this.#broadcast({ type: "queued", queued, key });
 		this.#letGo(taking.taken);
@@ -2677,6 +2793,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
 				const id = receivedId(received);
 				if ("thread" in received) {
+					// Put off before: the Workspace hears that first, so a stop since then counts.
+					const putOff = this.#lifecycle.jobs.get(`${THREAD_RELEASED}:${id}`);
+					if (putOff) {
+						if ((await this.#tellReleased(putOff.id, false)) !== undefined) {
+							return this.#inboxLater(accountId);
+						}
+						await this.#lifecycle.jobs.cancel(putOff.id);
+					}
 					// A post its thread stopped, or one sent before the bot left, starts nothing.
 					const live = await this.#threadPostLive(id);
 					if (live === undefined) return this.#inboxLater(accountId);
@@ -2688,10 +2812,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 						);
 						continue;
 					}
+					// The owner wrote while the Workspace answered: theirs goes first, and the post asks again.
+					if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) {
+						await this.#release(id, false);
+						continue;
+					}
 				}
 				// Read again: the watchdog may have given it up while the grant was out.
 				const inbox = await this.#inbox();
-				if (!inbox.some((each) => receivedId(each) === id)) continue;
+				if (!inbox.some((each) => receivedId(each) === id)) {
+					if ("thread" in received) await this.#release(id, true);
+					continue;
+				}
 				turn = {
 					id,
 					pair: grant.pair,
@@ -2700,10 +2832,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					status: "running",
 					startedAt: new Date().toISOString(),
 				};
-				if (turn.assignment || turn.result) {
+				if (turn.assignment || turn.result || turn.thread) {
 					await this.#lifecycle.jobs.push({
-						id: `${TASK_STARTED}:${id}`,
-						fn: TASK_STARTED,
+						id: `${TURN_STARTED}:${id}`,
+						fn: TURN_STARTED,
 						time: Date.now(),
 						payload: {},
 					});

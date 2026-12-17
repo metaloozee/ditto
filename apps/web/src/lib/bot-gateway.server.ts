@@ -6,6 +6,7 @@ import {
 	type Fact,
 	FACT_LENGTH,
 	type FactEdit,
+	MESSAGE_LENGTH,
 	type MemoryMatch,
 	type Queued,
 	type Untrusted,
@@ -21,11 +22,6 @@ const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
 const stopSchema = z.object({ turn: z.string() });
 const discardSchema = z.object({ ids: z.array(z.string()) });
-/** The most messages Stop gave back that one owner's message may say it was written from. */
-const TAKES_LIMIT = 100;
-
-/** The most an owner's message may hold, so one request can't fill the turn record. */
-const MESSAGE_LIMIT = 32_000;
 /** The most of a page's own name for a message the bot repeats back to open pages. */
 const KEY_LIMIT = 64;
 
@@ -127,7 +123,7 @@ export async function botRoute(
 		const sent: unknown = await request.json().catch(() => null);
 		const message =
 			typeof sent === "object" && sent !== null && "message" in sent ? sent.message : null;
-		if (typeof message !== "string" || !message.trim() || message.length > MESSAGE_LIMIT) {
+		if (typeof message !== "string" || !message.trim() || message.length > MESSAGE_LENGTH) {
 			return Response.json({ error: "Malformed request" }, { status: 400 });
 		}
 		// What the sending page calls the message until it has an ID.
@@ -138,12 +134,11 @@ export async function botRoute(
 		// Steered into the running turn rather than queued behind it, when one runs.
 		const steer =
 			typeof sent === "object" && sent !== null && "steer" in sent && sent.steer === true;
-		// The messages Stop gave back that the field held when the owner sent this.
+		// The messages Stop gave back that the field held when the owner sent this: all of them,
+		// however many Stop gave back.
 		const takes =
 			typeof sent === "object" && sent !== null && "takes" in sent && Array.isArray(sent.takes)
-				? sent.takes
-						.filter((each): each is string => typeof each === "string")
-						.slice(0, TAKES_LIMIT)
+				? sent.takes.filter((each): each is string => typeof each === "string")
 				: undefined;
 		const started: Awaited<ReturnType<BotRpc["send"]>> = await bot.send(
 			admitted.accountId,
@@ -242,7 +237,7 @@ export async function botRoute(
 	if (path === "/unsent/discard" && method === "POST") {
 		const sent = discardSchema.safeParse(await request.json().catch(() => null));
 		if (!sent.success) return malformed();
-		await bot.discardUnsent(sent.data.ids.slice(0, TAKES_LIMIT));
+		await bot.discardUnsent(sent.data.ids);
 		return new Response(null, { status: 204 });
 	}
 	if (path === "/model" && method === "GET") {

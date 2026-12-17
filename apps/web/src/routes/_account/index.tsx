@@ -26,7 +26,7 @@ import type {
 	TurnStatus,
 	TurnSteer,
 } from "#/bot-rpc.ts";
-import { searched, sharesOf } from "#/bot-rpc.ts";
+import { MESSAGE_LENGTH, searched, sharesOf } from "#/bot-rpc.ts";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
@@ -122,7 +122,14 @@ import {
 	stopTurn,
 } from "#/lib/turn.ts";
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
-import type { ActionApproval, BlockedSite, Member, SiteAnswer, TaskView } from "#/workspace-rpc.ts";
+import {
+	type ActionApproval,
+	type BlockedSite,
+	type Member,
+	type SiteAnswer,
+	type TaskView,
+	THREAD_MESSAGE_LENGTH,
+} from "#/workspace-rpc.ts";
 
 // `view: "timeline"` is the team timeline, which the router shows at `/timeline`.
 type HomeSearch = { panel?: "computer"; view?: "timeline" };
@@ -324,7 +331,9 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 		case "queued":
 			return place(exchanges, fromQueued(event.queued), event.key);
 		case "unsent":
-			return exchanges.filter((exchange) => !exchange.id || !event.ids.includes(exchange.id));
+			return exchanges.filter(
+				(exchange) => !event.unsent.some((queued) => queued.id === exchange.id),
+			);
 		case "delta":
 			return exchanges.map((exchange) =>
 				// A piece already shown, or one past a gap, changes nothing.
@@ -852,34 +861,74 @@ function Home() {
 		if (view === "desk") desk.link.onOpen();
 		else if (typeof view === "object") select(view.bot);
 	};
-	// Messages Stop put back in a bot's field: how many, until the owner sends or discards them.
-	const [unsent, setUnsent] = useState<{ bot: string; count: number }>();
+	// The bot whose field Stop last put messages back in, noticed until the owner sends or
+	// discards them.
+	const [unsent, setUnsent] = useState<string>();
 	// What Stop gave back to each bot's field, by bot, so a late answer lands only in its own. The
 	// bot keeps them too, until the owner sends from that field or discards them.
 	const [drafts, setDrafts] = useState<Record<string, Queued[]>>({});
-	// What this page already put back, so a sync that repeats it before the bot let go adds nothing.
-	const takenBack = useRef(new Set<string>());
+	// The same as it stands between renders, for the answers that change it.
+	const held = useRef<Record<string, Queued[]>>({});
+	const hold = useCallback((bot: string, kept: Queued[]) => {
+		const { [bot]: _, ...rest } = held.current;
+		held.current = kept.length ? { ...rest, [bot]: kept } : rest;
+		setDrafts(held.current);
+	}, []);
+	// What the bot let go of, which no late answer brings back, and what a send from this page
+	// carries now, which a sync from before the bot took it doesn't bring back either.
+	const gone = useRef(new Set<string>());
+	const sending = useRef(new Set<string>());
 	const takeBack = useCallback(
 		(bot: string, back: Queued[]) => {
-			const fresh = back.filter((queued) => !takenBack.current.has(queued.id));
+			const shown = held.current[bot] ?? [];
+			const fresh = back.filter(
+				({ id }) =>
+					!gone.current.has(id) &&
+					!sending.current.has(id) &&
+					!shown.some((queued) => queued.id === id),
+			);
 			if (!fresh.length) return;
-			for (const queued of fresh) takenBack.current.add(queued.id);
 			changeExchanges(bot, (all) =>
 				all.filter((exchange) => !fresh.some((queued) => queued.id === exchange.id)),
 			);
-			setDrafts((all) => ({ ...all, [bot]: [...(all[bot] ?? []), ...fresh] }));
-			setUnsent({ bot, count: fresh.length });
+			hold(bot, [...shown, ...fresh]);
+			setUnsent(bot);
 		},
-		[changeExchanges],
+		[changeExchanges, hold],
 	);
-	// Sent or discarded, from this page or another: the bot's field no longer holds them.
-	const letGo = useCallback((bot: string, ids: string[]) => {
-		setDrafts((all) => {
-			const left = (all[bot] ?? []).filter((queued) => !ids.includes(queued.id));
-			const { [bot]: _, ...rest } = all;
-			return left.length ? { ...rest, [bot]: left } : rest;
-		});
-	}, []);
+	// Sent or discarded (`taken`), from this page or another, or missing from the bot when the page
+	// joined: the bot's field no longer holds them.
+	const letGo = useCallback(
+		(bot: string, ids: string[], taken = true) => {
+			if (taken) for (const id of ids) gone.current.add(id);
+			const shown = held.current[bot] ?? [];
+			const left = shown.filter((queued) => !ids.includes(queued.id));
+			if (left.length < shown.length) hold(bot, left);
+		},
+		[hold],
+	);
+	// The bot's field as the bot keeps it when the page joins: what this page missed while away,
+	// or while it showed another bot, comes and goes. One neither kept nor queued was sent or
+	// discarded, so no late Stop answer brings it back; one still queued may yet come back.
+	const takeStock = useCallback(
+		(bot: string, kept: Queued[], queue: Queued[]) => {
+			const missing = (held.current[bot] ?? []).filter(
+				(queued) => !kept.some((each) => each.id === queued.id),
+			);
+			const queued = (id: string) => queue.some((each) => each.id === id);
+			letGo(
+				bot,
+				missing.flatMap(({ id }) => (queued(id) ? [] : [id])),
+			);
+			letGo(
+				bot,
+				missing.flatMap(({ id }) => (queued(id) ? [id] : [])),
+				false,
+			);
+			takeBack(bot, kept);
+		},
+		[letGo, takeBack],
+	);
 	// Kept on a failure: the bot gives them back on the next join, and a send still lets them go.
 	const discard = async (bot: string, ids: string[]) => {
 		if (ids.length && (await discardUnsent(workspaceId, bot, ids))) letGo(bot, ids);
@@ -900,8 +949,9 @@ function Home() {
 				if (event.type === "task") keepTasks([event.task]);
 				if (event.type === "sync" && event.tasks) keepTasks(event.tasks);
 				if (event.type === "member") joinTeam(event.bot);
-				// A Stop whose answer this page or another never read: its messages come back here.
-				if (event.type === "sync" && event.unsent) takeBack(id, event.unsent);
+				// What Stop gave back, from this page or another, whether or not its answer came.
+				if (event.type === "sync") takeStock(id, event.unsent ?? [], event.queue);
+				if (event.type === "unsent") takeBack(id, event.unsent);
 				if (event.type === "unsentTaken") letGo(id, event.ids);
 				changeExchanges(id, (all) => apply(all, event));
 				// A turn that ended, or one that may have ended while the page was away or looked at
@@ -936,6 +986,7 @@ function Home() {
 		keepSiteRequests,
 		keepApprovals,
 		keepTasks,
+		takeStock,
 		takeBack,
 		letGo,
 		joinTeam,
@@ -1038,24 +1089,31 @@ function Home() {
 		takeBack(id, await stopTurn(workspaceId, id, named));
 	};
 
-	const send = async (message: string, steer = false) => {
+	/** Sends `message` to the bot in view. False when it didn't go, and the field takes it back. */
+	const send = async (message: string, steer = false): Promise<boolean> => {
 		const id = botId;
 		const key = crypto.randomUUID();
 		const at = new Date().toISOString();
 		// The field held what Stop gave back: the bot lets go of it once it takes this message.
-		const takes = (drafts[id] ?? []).map((queued) => queued.id);
+		const taking = held.current[id] ?? [];
+		const takes = taking.map((queued) => queued.id);
+		for (const each of takes) sending.current.add(each);
 		setUnsent(undefined);
 		// Sent, so the field doesn't take it back if the composer mounts again.
-		setDrafts((all) => {
-			const { [id]: _, ...rest } = all;
-			return rest;
-		});
+		hold(id, []);
 		changeExchanges(id, (all) => [
 			...all,
 			{ key, message, reply: "", status: "running", at, shares: [] },
 		]);
 		const started = await startTurn(workspaceId, id, message, key, steer, takes);
+		for (const each of takes) {
+			sending.current.delete(each);
+			if (started) gone.current.add(each);
+		}
+		// Refused with what Stop gave back, the text goes back to the field, so it isn't shown twice.
+		const restored = !started && taking.length > 0;
 		changeExchanges(id, (all) => {
+			if (restored) return all.filter((exchange) => exchange.key !== key);
 			// The socket may have shown the turn already, and it knows best.
 			if (all.some((exchange) => exchange.key === key && exchange.id)) return all;
 			const turnId = started?.id;
@@ -1071,6 +1129,15 @@ function Home() {
 						: { ...exchange, id: turnId, status: started.queued ? "queued" : exchange.status },
 			);
 		});
+		if (!restored) return true;
+		// Refused: the bot still keeps what the field held, so the field keeps it too.
+		const back = taking.filter((queued) => !gone.current.has(queued.id));
+		const since = (held.current[id] ?? []).filter(
+			(queued) => !back.some((each) => each.id === queued.id),
+		);
+		hold(id, [...back, ...since]);
+		if (back.length) setUnsent(id);
+		return false;
 	};
 
 	const resume = async (exchange: Exchange, pair: Pair) => {
@@ -1176,8 +1243,9 @@ function Home() {
 							.at(-1)?.key,
 					}))
 			: [];
-	// The notice stays while the bot's field still holds what Stop gave back.
-	const shownUnsent = unsent?.bot === botId && drafts[botId]?.length ? unsent : undefined;
+	// The notice stays while the bot's field still holds what Stop gave back; a thread's field
+	// never holds it.
+	const shownUnsent = !inThread && unsent === botId ? drafts[botId]?.length : undefined;
 	const openTasks =
 		botId === ditto.id
 			? tasks.map(taskOf).filter(
@@ -1337,9 +1405,10 @@ function Home() {
 				return made;
 			}}
 			composer={inThread ? "ready" : composer}
-			onSend={(message) => void (inThread ? threads.send(message) : send(message))}
-			onSteer={inThread ? undefined : (message) => void send(message, true)}
+			onSend={(message) => (inThread ? void threads.send(message) : send(message))}
+			onSteer={inThread ? undefined : (message) => send(message, true)}
 			draft={inThread ? threads.draft : drafts[botId]}
+			maxLength={inThread ? THREAD_MESSAGE_LENGTH : MESSAGE_LENGTH}
 			onDiscard={
 				inThread
 					? undefined
@@ -1404,7 +1473,7 @@ function Home() {
 						{shownUnsent && (
 							<UnsentNotice
 								name={name}
-								count={shownUnsent.count}
+								count={shownUnsent}
 								onDismiss={() => {
 									setUnsent(undefined);
 									void discard(

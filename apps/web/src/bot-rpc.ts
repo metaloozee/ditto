@@ -171,8 +171,11 @@ export interface History {
 export interface LoggedMessage {
 	id: string;
 	turnId: string;
-	/** `requester` is another bot: one that assigned this one a task, or returned a result. */
-	speaker: "owner" | "requester" | "bot";
+	/**
+	 * `requester` is another bot: one that assigned this one a task, or returned a result. `member`
+	 * is another bot that wrote in a group thread with this one.
+	 */
+	speaker: "owner" | "requester" | "member" | "bot";
 	text: string;
 	at: string;
 }
@@ -202,6 +205,9 @@ export const FACT_LIMIT = 40;
 
 /** The longest one fact may be, in characters. */
 export const FACT_LENGTH = 400;
+
+/** The most an owner's message to a bot may hold, so one request can't fill the turn record. */
+export const MESSAGE_LENGTH = 32_000;
 
 /** Content received from outside the owner's messages. */
 export type Untrusted =
@@ -330,7 +336,7 @@ export type ConversationEvent =
 	| { type: "delta"; turnId: string; at: number; text: string }
 	| { type: "queued"; queued: Queued; key?: string }
 	/** Stop took these queued messages back to the owner's field: none of them runs. */
-	| { type: "unsent"; ids: string[] }
+	| { type: "unsent"; unsent: Queued[] }
 	/** The owner sent or discarded these messages Stop gave back: no field should hold them now. */
 	| { type: "unsentTaken"; ids: string[] }
 	| { type: "site"; request: BlockedSite }
