@@ -18,11 +18,17 @@ function useTimeline(workspaceId: string): TimelineRecord[] | undefined {
 	useEffect(() => {
 		let live = true;
 		let warned = false;
+		// Reads are numbered as they start, so one that comes back after a later one is dropped.
+		let asked = 0;
+		let shown = 0;
 		const read = async () => {
+			const at = ++asked;
 			const entries = await readTimeline(workspaceId);
-			if (!live) return;
-			if (entries) setRecords(entries);
-			else if (!warned) {
+			if (!live || at < shown) return;
+			if (entries) {
+				shown = at;
+				setRecords(entries);
+			} else if (!warned) {
 				warned = true;
 				toast({
 					id: "notice-timeline",
