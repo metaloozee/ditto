@@ -2069,7 +2069,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
 				const send = { bot, task: sentIn, turn, call, digest, action };
 				if (sentBefore?.status === "unknown") return await this.#run(send, { retry: sentBefore });
-				const latest = this.#approvalOf(bot, scope, digest);
+				const latest = this.#approvalOf(scope, send);
 				if (latest?.status === "declined" || latest?.status === "expired") {
 					return { refused: latest.status, approval: latest };
 				}
@@ -2502,11 +2502,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return kept;
 	}
 
-	/** The latest request for the action `digest` names in `bot`'s `task`, if any. */
-	#approvalOf(bot: string, task: string, digest: string): ActionApproval | undefined {
-		return this.#approvals()
-			.filter((each) => each.bot === bot && each.task === task && each.digest === digest)
-			.at(-1);
+	/**
+	 * Refusal and expiry hold across a thread. Only the requesting turn can wait for or spend
+	 * its approval, unless it belongs to a delegated task that spans turns.
+	 */
+	#approvalOf(
+		scope: string,
+		sent: Pick<Dispatch, "bot" | "task" | "digest">,
+	): ActionApproval | undefined {
+		let latest: ActionApproval | undefined;
+		for (const each of this.#approvals()) {
+			if (each.bot !== sent.bot || each.task !== scope || each.digest !== sent.digest) continue;
+			if (each.status === "declined" || each.status === "expired") return each;
+			if (scope === sent.task || each.turn === sent.task) latest = each;
+		}
+		return latest;
 	}
 
 	/**

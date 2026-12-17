@@ -535,6 +535,47 @@ describe("group threads (#117)", () => {
 		await poll(() => turn(analyst)).toBe("completed");
 	}, 120_000);
 
+	it("binds pending and unspent approvals to one turn but shares denials in the thread", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Analyst", "Noted.");
+		const thread = await startThread(signedIn, [writer, analyst]);
+		await say(signedIn, thread.id, "Prepare the draft");
+		await poll(async () => (await given(signedIn, "Writer")).length).toBe(2);
+		const [first, second] = (await readThread(signedIn, thread.id)).entries.filter(
+			(entry) => entry.kind === "message",
+		);
+		if (!first || !second) throw new Error("No messages");
+		const ask = async (task: string, command: string) => {
+			const response = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+				data: { bot: writer, task, action: { kind: "shell", command }, verdict: "ask" },
+			});
+			expect(response.status()).toBe(200);
+			return (await response.json()) as { refused: string; approval: ActionApproval };
+		};
+		const pending = await ask(first.id, "touch draft");
+		const other = await ask(second.id, "touch draft");
+		expect(other).toMatchObject({ refused: "needs-approval", approval: { turn: second.id } });
+		expect(other.approval.id).not.toBe(pending.approval.id);
+		expect(await ask(first.id, "touch draft")).toMatchObject({
+			refused: "awaiting-approval",
+			approval: { id: pending.approval.id },
+		});
+		await decide(signedIn, other.approval, "decline");
+		expect(await ask(first.id, "touch draft")).toMatchObject({ refused: "declined" });
+
+		const allowed = await ask(first.id, "touch notes");
+		await decide(signedIn, allowed.approval, "approve");
+		expect(await ask(second.id, "touch notes")).toMatchObject({
+			refused: "needs-approval",
+			approval: { turn: second.id },
+		});
+	}, 90_000);
+
 	it("keeps a command nobody can tell ran in a thread its own bot's and its own turn's", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId } = signedIn;
