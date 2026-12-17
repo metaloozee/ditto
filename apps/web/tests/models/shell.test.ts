@@ -220,7 +220,10 @@ describe("a request nobody answers (#115)", () => {
 				data: { ms: 16 * 60_000 },
 			});
 			expect(passed.status()).toBe(204);
-			await context.request.post(at(workspaceId, "/__test/computer/expire-approvals"));
+			const swept = await context.request.post(
+				at(workspaceId, "/__test/computer/expire-approvals"),
+			);
+			expect(swept.status()).toBe(204);
 			await evictBot(context, workspaceId, botId);
 			const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
 			expect(evicted.status()).toBe(204);
