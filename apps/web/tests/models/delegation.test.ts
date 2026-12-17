@@ -319,7 +319,19 @@ describe("subtasks (#115)", () => {
 		const owners = { bot: botId, turn: OWNER_TURN.id, message: OWNER_TURN.message };
 		expect(writing.assignment).toMatchObject({ depth: 1, authority: owners });
 		expect(checking.assignment).toMatchObject({ depth: 2, authority: owners });
-		// Handed on as far as it may go, the work goes no further.
+		// Handed on as far as it may go, the work goes no further, and outside a group thread its
+		// model isn't offered a hand-off at all.
+		const [requests, said] = await Promise.all([
+			workersAiRequests(accountId),
+			workersAiConversations(accountId),
+		]);
+		const checkers = requests.filter((_, index) =>
+			said[index]?.some(
+				({ role, text }) => role === "system" && text.startsWith("You are Checker,"),
+			),
+		);
+		expect(checkers.map(({ tools }) => tools.includes("assign_task"))).toEqual([false]);
+		expect(checkers[0]?.tools).toContain("propose_result");
 		expect((await order(signedIn, checker, "Editor", checking)).refused).toMatch(/as far as/);
 		expect(await tasks(signedIn)).toMatchObject([{ subtasks: [{ title: "Check the note" }] }]);
 		expect((await tasks(signedIn))[0]?.subtasks).toHaveLength(1);

@@ -1838,7 +1838,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const assignment = this.#tasks.assignment(id, taskId);
 		if (!assignment) return;
-		await this.env.BOT.getByName(task.bot.id).assigned(owner, assignment);
+		const { bot, turn } = assignment.authority;
+		const fromThread = this.#threads.threadOf(bot, turn) !== undefined;
+		await this.env.BOT.getByName(task.bot.id).assigned(owner, {
+			...assignment,
+			...(fromThread ? { fromThread: true } : {}),
+		});
 		this.#acknowledge("assignment");
 		this.#tasks.move(task.id, "assigned");
 	}

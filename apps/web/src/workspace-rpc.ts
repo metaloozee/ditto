@@ -771,6 +771,11 @@ export interface Assignment {
 	requires?: Requirements;
 	/** Set when it comes back because its result lacked something, which the brief then ends with. */
 	returned?: true;
+	/**
+	 * Set when the owner's message behind it was said in a group thread, which a hand-off past
+	 * `MAX_TASK_DEPTH` stops.
+	 */
+	fromThread?: true;
 }
 
 /**

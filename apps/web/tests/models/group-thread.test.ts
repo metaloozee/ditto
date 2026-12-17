@@ -848,43 +848,85 @@ describe("thread limits (#118)", () => {
 		const { stop } = await readThread(signedIn, thread.id);
 		expect(stop).toMatchObject({ kind: "rate", count: MAX_THREAD_RATE });
 	}, 120_000);
-	it("refuses a hand-off from a thread past the depth cap, and tells the owner there", async () => {
+	it("refuses a hand-off a bot's model tries from a thread past the depth cap, tells the owner there, and lets their reply through", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId, accountId } = signedIn;
-		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await addSpecialist(context, workspaceId, "Writer");
 		const checker = await addSpecialist(context, workspaceId, "Checker");
 		await addSpecialist(context, workspaceId, "Editor");
-		await says(signedIn, "Ditto", "");
+		onTestFinished(() => releaseWorkersAiTurn(accountId));
+		const handsOn = (bot: string, to: string, title: string) =>
+			replyToNextTurnOf(
+				bot,
+				{
+					calls: [
+						{ name: "assign_task", arguments: { bot: to, title, brief: `Please: ${title}` } },
+					],
+				},
+				accountId,
+			);
+		// Ditto hands the owner's thread message on, and each bot below it tries to go one deeper.
+		await handsOn("Ditto", "Writer", "Compare vendors");
+		await says(signedIn, "Ditto", "Writer has it.");
+		await handsOn("Writer", "Checker", "Check the list");
+		await replyToNextTurnOf("Writer", { deltas: ["Checker has it."], hold: true }, accountId);
+		await handsOn("Checker", "Editor", "Tidy the list");
+		await replyToNextTurnOf("Checker", { deltas: ["Tidying it myself."], hold: true }, accountId);
 		const thread = await startThread(signedIn, [botId], "Vendors");
 		await say(signedIn, thread.id, "Compare vendors");
-		await poll(async () => (await given(signedIn, "Ditto")).length).toBe(1);
-		const asked = (await readThread(signedIn, thread.id)).entries.find(
-			(entry) => entry.kind === "message",
-		);
-		if (!asked) throw new Error("No owner message");
 
-		// Ditto hands the owner's thread message on, and it goes as deep as it may.
-		const held = (bot: string) =>
-			replyToNextTurnOf(bot, { deltas: ["On it."], hold: true }, accountId);
-		await held("Writer");
-		await held("Checker");
-		onTestFinished(() => releaseWorkersAiTurn(accountId));
-		await order(signedIn, botId, "Writer", "Compare vendors", {
-			id: asked.id,
-			message: "Compare vendors",
-		});
-		const writing = await running(signedIn, writer);
-		await order(signedIn, writer, "Checker", "Check the list", writing);
-		const checking = await running(signedIn, checker);
-		const refused = await order(signedIn, checker, "Editor", "Tidy the list", checking);
-		expect(refused.refused).toMatch(/as far as/);
-
-		expect((await readThread(signedIn, thread.id)).stop).toMatchObject({
+		await poll(async () => (await readThread(signedIn, thread.id)).stop?.kind).toBe("depth");
+		const { stop } = await readThread(signedIn, thread.id);
+		expect(stop).toMatchObject({
 			kind: "depth",
-			bot: { name: "Checker" },
+			bot: { id: checker, name: "Checker" },
 			task: "Tidy the list",
 			max: MAX_TASK_DEPTH,
 		});
+		// Checker's model hears the refusal, and nothing starts for Editor.
+		const told = async () =>
+			(await workersAiConversations(accountId))
+				.filter((request) => isBot(request, "Checker"))
+				.flatMap((request) =>
+					request.filter(({ role }) => role === "tool").map(({ text }) => text),
+				);
+		await poll(told).toEqual([expect.stringMatching(/as far as it may go/)]);
+		expect(await given(signedIn, "Editor")).toEqual([]);
+		expect(
+			(await tasks(signedIn)).map(({ title, subtasks }) => [
+				title,
+				subtasks.map((each) => each.title),
+			]),
+		).toEqual([["Compare vendors", ["Check the list"]]]);
+		// The team timeline records the stop, once.
+		const stops = (await timeline(signedIn)).filter((each) => each.kind === "thread-stopped");
+		expect(stops).toEqual([
+			expect.objectContaining({ thread: expect.objectContaining({ id: thread.id }), stop }),
+		]);
+
+		// The thread shows who stopped it and why.
+		const page = await context.newPage();
+		await open(page, "/");
+		await page.getByRole("button", { name: "Vendors, with Ditto" }).click();
+		const stopped = page.getByRole("status").filter({ hasText: "stopped the thread" });
+		await stopped
+			.getByText(
+				`Checker tried to hand “Tidy the list” on as a subtask, but subtasks can only go ${MAX_TASK_DEPTH} levels deep.`,
+			)
+			.waitFor();
+
+		// The owner's reply clears the stop and reaches Ditto.
+		await says(signedIn, "Ditto", "Noted.");
+		await page.getByRole("textbox", { name: "Message Vendors" }).fill("Checker tidies it");
+		await page.getByRole("button", { name: "Send" }).click();
+		await stopped.waitFor({ state: "detached" });
+		expect((await readThread(signedIn, thread.id)).stop).toBeUndefined();
+		await poll(async () =>
+			(await given(signedIn, "Ditto")).some((text) => text.includes("Checker tidies it")),
+		).toBe(true);
+		expect(
+			(await timeline(signedIn)).filter((each) => each.kind === "thread-stopped"),
+		).toHaveLength(1);
 	}, 120_000);
 
 	it("keeps the owner's denial in a thread for work handed on from it", async () => {

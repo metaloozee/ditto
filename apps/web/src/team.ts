@@ -216,7 +216,9 @@ const answer = (outcome: { text: string } | { refused: string }) =>
  * specialist hands on part of a task it was given, while that may still go deeper, and proposes
  * its result. A result that wakes a bot is its to check, unless its task is over, and word that a
  * task stalled lets its requester try that one again. Either may lead Ditto to assign what the
- * owner's message still needs, but not to create a bot.
+ * owner's message still needs, but not to create a bot. Work from a group thread can still try a
+ * hand-off past the depth cap: the Workspace refuses it and stops the thread, so the owner reads
+ * why there.
  */
 export function teamTools(
 	team: Team | null,
@@ -227,13 +229,18 @@ export function teamTools(
 	const { assignment, result } = turn;
 	const owners = !assignment && !result;
 	const handsOn = assignment ? assignment.depth < MAX_TASK_DEPTH : isDitto(team);
+	const triesDeeper = !handsOn && assignment?.fromThread === true;
 	return [
 		...(result && !result.failed && !result.stalled
 			? [readResultFile(orders), checkResult(orders)]
 			: []),
 		...(handsOn ? [listTeam(orders)] : []),
 		...(owners && isDitto(team) ? [createBot(orders)] : []),
-		...(handsOn ? [assignTask(orders), retryTask(orders)] : []),
+		...(handsOn
+			? [assignTask(orders), retryTask(orders)]
+			: triesDeeper
+				? [assignTask(orders)]
+				: []),
 		...(assignment ? [proposeResult(orders)] : []),
 	];
 }
