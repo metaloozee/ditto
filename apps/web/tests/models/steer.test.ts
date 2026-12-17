@@ -33,6 +33,7 @@ import {
 import {
 	INCLUDED_PAIR,
 	releaseWorkersAiTurn,
+	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	retireWorkersAiAccount,
 	scopeWorkersAiAccount,
@@ -144,6 +145,76 @@ describe("a message to a busy bot", () => {
 });
 
 describe("a steered message", () => {
+	it.each(["Ditto", "Writer"])(
+		"reviews %s's later command against the instructions read so far, in order",
+		async (bot) => {
+			const { page, accountId, context, workspaceId } = await setUp();
+			if (bot === "Writer") await addSpecialist(context, workspaceId, bot);
+			await replyToNextWorkersAiTurn({
+				deltas: ["Starting."],
+				calls: [{ name: "current_time" }],
+				hold: true,
+				account: accountId,
+			});
+			// Pi places one steer per step. Give it a second step before proposing the command.
+			await replyToNextWorkersAiTurn({
+				deltas: [],
+				calls: [{ name: "current_time" }],
+				account: accountId,
+			});
+			if (bot === "Writer") {
+				await replyToNextTurnOf(
+					"Ditto",
+					{
+						calls: [
+							{
+								name: "assign_task",
+								arguments: { bot, title: "Draft", brief: "Work on the draft." },
+							},
+						],
+					},
+					accountId,
+				);
+				await replyToNextTurnOf("Ditto", { deltas: ["Writer is on it."] }, accountId);
+			}
+			await replyToNextTurnOf(
+				bot,
+				{
+					calls: [{ name: "shell", arguments: { command: "touch draft" } }],
+				},
+				accountId,
+			);
+			await replyToNextTurnOf("Ditto", { deltas: ["Linked."] }, accountId);
+			await replyToNextWorkersAiTurn({
+				deltas: ['{"verdict":"ask"}'],
+				match: "You review one action",
+				account: accountId,
+			});
+			await send(page, ASK);
+			await messages(page).getByText("Starting.").waitFor();
+			await steer(page, STEER);
+			const last = "Only inspect the files.";
+			await steer(page, last);
+			await send(page, LATER);
+			await poll(async () => messages(page).getByText("Queued", { exact: true }).count()).toBe(3);
+			await releaseWorkersAiTurn(accountId);
+			const review = async () =>
+				(await workersAiConversations(accountId))
+					.find((said) => said.some(({ text }) => text.includes("You review one action")))
+					?.map(({ text }) => text)
+					.join("\n");
+			await poll(review).toContain("touch draft");
+			const prompt = await review();
+			if (!prompt) throw new Error("No review");
+			expect(prompt).toContain(ASK);
+			expect(prompt).toContain(STEER);
+			expect(prompt).toContain(last);
+			expect(prompt.indexOf(STEER)).toBeLessThan(prompt.indexOf(last));
+			expect(prompt).not.toContain(LATER);
+		},
+		60_000,
+	);
+
 	it("reaches the running turn at its next step, marked where it arrived, after a reload too", async () => {
 		const { page, accountId, workspaceId, botId } = await setUp();
 		await replyToNextWorkersAiTurn({

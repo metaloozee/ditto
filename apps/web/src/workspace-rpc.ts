@@ -3,7 +3,14 @@
 
 import * as z from "zod/mini";
 
-import type { Fact, FactChange, FactEdit, MovedFact, TurnPublication } from "./bot-rpc.ts";
+import type {
+	Fact,
+	FactChange,
+	FactEdit,
+	MovedFact,
+	TurnPublication,
+	TurnSteer,
+} from "./bot-rpc.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
 export interface ChiefOfStaff {
@@ -524,7 +531,7 @@ export interface AnsweredAction {
 
 /**
  * What a task may act on: the owner's own `message`, in turn `turn` of bot `bot`, which led to
- * it. A subtask carries its parent's, never one of its own.
+ * it. A subtask inherits this origin. Only steers read from the owner can add to its words.
  */
 export interface TaskAuthority {
 	bot: string;
@@ -796,7 +803,7 @@ export interface ReturnedResult {
  * The turn a bot gives an order in: one the owner's `message` started, one on task `task`, or one
  * that word of a task woke, its result or its stall, whose authority the Workspace looks up.
  */
-export type OrderingTurn = { id: string } & (
+export type OrderingTurn = { id: string; steered?: TurnSteer[] } & (
 	| { message: string }
 	| { task: string }
 	| { result: true }

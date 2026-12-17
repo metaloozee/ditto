@@ -38,7 +38,7 @@ import {
 import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
 import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
-import { readVerdict, REVIEW_ACTION, reviewPrompt } from "./lib/action-review.ts";
+import { readVerdict, REVIEW_ACTION, reviewPrompt, withSteers } from "./lib/action-review.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
@@ -1731,11 +1731,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#ordering(): OrderingTurn | null {
 		const turn = this.#turn;
 		if (!turn) return null;
-		const { id, message, assignment, result, thread } = turn;
-		if (assignment) return { id, task: assignment.task };
+		const { id, message, assignment, result, thread, steered } = turn;
+		const origin = { id, ...(steered ? { steered } : {}) };
+		if (assignment) return { ...origin, task: assignment.task };
 		// Another bot's message in a group thread orders nothing.
 		if (thread && thread.from !== "owner") return null;
-		return result ? { id, result: true } : { id, message };
+		return result ? { ...origin, result: true } : { ...origin, message };
 	}
 
 	async readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }> {
@@ -2349,8 +2350,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * The reviewer's verdict on `action` in turn `turnId`, from the owner's own message, which for
-	 * an assigned task is the one that led to it: `ask` when it gives none, or fails.
+	 * Review against the owner's original request and the steers the turn has already read.
+	 * A missing or failed review asks the owner.
 	 */
 	async #review(turnId: string, action: GatedAction): Promise<Verdict> {
 		const turn =
@@ -2364,7 +2365,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const owner = thread ? (thread.owner ?? NO_OWNER_WORDS) : turn.message;
 		try {
 			const prompt = reviewPrompt({
-				message: opened?.authority.message ?? owner,
+				message: withSteers(opened?.authority.message ?? owner, turn.steered),
 				...(opened
 					? { brief: { from: opened.from.name, text: turn.message } }
 					: bot

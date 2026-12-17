@@ -2,6 +2,7 @@
 // its bot still has to be told, and what the owner was shown of it. Every change of state goes
 // through `move`, and every result comes in through `proposeResult`.
 import type { TurnPublication } from "./bot-rpc.ts";
+import { withSteers } from "./lib/action-review.ts";
 import { whyNotRequired } from "./task-check.ts";
 import type { Timeline } from "./timeline.ts";
 import {
@@ -214,6 +215,8 @@ export class Tasks {
 		if (unchecked) return { refused: unchecked };
 		let parent: Kept | undefined;
 		let authority: TaskAuthority;
+		const source = this.#storage.kv.get<string>(`taskWoke:${turn.id}`);
+		const woke = source ? this.#kept(source) : undefined;
 		if ("task" in turn) {
 			parent = this.#ofTurn(requester.id, turn.id);
 			if (!parent || parent.id !== turn.task) {
@@ -226,7 +229,8 @@ export class Tasks {
 						"This work was already handed on as far as it may go. Do it yourself, or say what you need.",
 				};
 			}
-			authority = parent.authority;
+			// A subtask's result can carry a steer the parent read before handing it on.
+			authority = woke?.parent === parent.id ? woke.authority : parent.authority;
 		} else {
 			if (requester.id !== chiefOfStaff) {
 				return { refused: "Only Ditto starts a task. Ask the owner to give this one to Ditto." };
@@ -234,8 +238,8 @@ export class Tasks {
 			if ("message" in turn) {
 				authority = { bot: requester.id, turn: turn.id, message: turn.message };
 			} else {
-				const woke = this.#kept(this.#storage.kv.get<string>(`taskWoke:${turn.id}`) ?? "");
-				if (!woke) return { refused: "No result woke this turn, so it starts no task." };
+				if (!woke || woke.parent)
+					return { refused: "No result woke this turn, so it starts no task." };
 				if (woke.state === "cancelled") {
 					return { refused: "The owner cancelled that work, so nothing follows from it." };
 				}
@@ -257,6 +261,9 @@ export class Tasks {
 			}
 		}
 		if (!bot) return { refused: `There is no bot named ${order.bot} on the team.` };
+		if (turn.steered?.length) {
+			authority = { ...authority, message: withSteers(authority.message, turn.steered) };
+		}
 		return { bot, parent, authority };
 	}
 
@@ -588,7 +595,7 @@ export class Tasks {
 		const delivery = crypto.randomUUID();
 		// The requester reads it in a turn on its own task, when this was a part of one.
 		if (task.parent) this.#storage.kv.put(`taskTurn:${delivery}`, task.parent);
-		else this.#storage.kv.put(`taskWoke:${delivery}`, task.id);
+		this.#storage.kv.put(`taskWoke:${delivery}`, task.id);
 		this.#due({ id: delivery, task: task.id, kind: "result" });
 		return delivery;
 	}
