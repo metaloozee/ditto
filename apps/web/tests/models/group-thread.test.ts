@@ -354,6 +354,76 @@ describe("group threads (#117)", () => {
 		expect(turns[0]).toContain("Discuss");
 	}, 90_000);
 
+	it("lets a bot taken out after it may start from a message, but before it kept that turn, read the message once added back", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		await replyToNextTurnOf("Writer", { deltas: [], hold: true }, accountId);
+		await says(signedIn, "Analyst", "Fact one.");
+		const thread = await startThread(signedIn, [writer, analyst]);
+		await say(signedIn, thread.id, "Discuss");
+		await poll(async () =>
+			JSON.stringify((await botStored(context, workspaceId, writer)).inbox ?? []),
+		).toContain("Fact one.");
+		const fact = (await readThread(signedIn, thread.id)).entries.find(
+			(entry) => entry.kind === "message" && entry.from !== "owner",
+		);
+		if (!fact) throw new Error("No message from Analyst");
+
+		// Writer was told it may start from Analyst's message, then reset before it kept the turn.
+		const live = await context.request.post(at(workspaceId, "/__test/computer/thread-post-live"), {
+			data: { bot: writer, post: fact.id },
+		});
+		expect(await live.json()).toEqual({ live: true });
+		const members = at(workspaceId, `/threads/${thread.id}/members`);
+		expect((await context.request.delete(`${members}/${writer}`)).status()).toBe(200);
+		expect((await context.request.post(members, { data: { bot: writer } })).status()).toBe(200);
+		await releaseWorkersAiTurn(accountId);
+		await poll(async () => (await botStored(context, workspaceId, writer)).inbox ?? []).toEqual([]);
+
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Analyst", "");
+		await say(signedIn, thread.id, "What next?");
+		await poll(async () => (await given(signedIn, "Writer")).length).toBe(2);
+		const [, back] = await given(signedIn, "Writer");
+		expect(back).toContain("Fact one.");
+		expect(back).toContain("What next?");
+	}, 90_000);
+
+	it("starts no turn from a message a bot may start from but put off behind the owner's, once the thread stops", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		await replyToNextTurnOf("Writer", { deltas: [], hold: true }, accountId);
+		await says(signedIn, "Analyst", "Fact one.");
+		const thread = await startThread(signedIn, [writer, analyst]);
+		await say(signedIn, thread.id, "Discuss");
+		await poll(async () =>
+			JSON.stringify((await botStored(context, workspaceId, writer)).inbox ?? []),
+		).toContain("Fact one.");
+		const fact = (await readThread(signedIn, thread.id)).entries.find(
+			(entry) => entry.kind === "message" && entry.from !== "owner",
+		);
+		if (!fact) throw new Error("No message from Analyst");
+
+		// Writer was told it may start from Analyst's message, put it off, and the thread stopped.
+		const hook = (path: string) =>
+			context.request.post(at(workspaceId, `/__test/computer/${path}`), {
+				data: { bot: writer, post: fact.id },
+			});
+		expect(await (await hook("thread-post-live")).json()).toEqual({ live: true });
+		expect((await hook("thread-post-put-off")).status()).toBe(204);
+		await releaseWorkersAiTurn(accountId);
+
+		await poll(async () => (await botStored(context, workspaceId, writer)).inbox ?? []).toEqual([]);
+		await new Promise((done) => setTimeout(done, 3_000));
+		const turns = await given(signedIn, "Writer");
+		expect(turns).toHaveLength(1);
+		expect(turns[0]).toContain("Discuss");
+	}, 90_000);
+
 	it("keeps each bot's own site request when one thread message blocks both on the same site", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
@@ -402,7 +472,7 @@ describe("group threads (#117)", () => {
 		await poll(() => turn(analyst)).toBe("completed");
 	}, 120_000);
 
-	it("keeps a command nobody can tell ran in a thread its own bot's, not every bot's there", async () => {
+	it("keeps a command nobody can tell ran in a thread its own bot's and its own turn's", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId } = signedIn;
 		const writer = await addSpecialist(context, workspaceId, "Writer");
@@ -411,16 +481,20 @@ describe("group threads (#117)", () => {
 		await start(context, workspaceId);
 		onTestFinished(() => stop(context, workspaceId));
 		await says(signedIn, "Writer", "");
-		await says(signedIn, "Analyst", "");
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Analyst", "Noted.");
 		const thread = await startThread(signedIn, [writer, analyst]);
 		await say(signedIn, thread.id, "Tidy the folder");
-		const post = (await readThread(signedIn, thread.id)).entries.find(
+		await poll(async () => said((await readThread(signedIn, thread.id)).entries)).toContain(
+			"Analyst: Noted.",
+		);
+		const [post, noted] = (await readThread(signedIn, thread.id)).entries.filter(
 			(entry) => entry.kind === "message",
 		);
-		if (!post) throw new Error("No owner message");
-		const act = async (bot: string, command: string) => {
+		if (!post || !noted) throw new Error("No messages");
+		const act = async (bot: string, command: string, turn = post.id) => {
 			const response = await context.request.post(at(workspaceId, "/__test/computer/action"), {
-				data: { bot, task: post.id, action: { kind: "shell", command }, verdict: "allow" },
+				data: { bot, task: turn, action: { kind: "shell", command }, verdict: "allow" },
 			});
 			return (await response.json()) as { refused?: string; ran?: unknown };
 		};
@@ -431,6 +505,8 @@ describe("group threads (#117)", () => {
 		expect(await shells(signedIn)).toContain("ls");
 		// Writer's reworded command waits for the owner, as its own unsettled one is still open.
 		expect(await act(writer, "rm -rf build/")).toMatchObject({ refused: "needs-approval" });
+		// Writer's turn from Analyst's message, before the owner writes again, starts afresh.
+		expect(await act(writer, "rm -rf build/*", noted.id)).toMatchObject({ ran: { status: 201 } });
 	}, 90_000);
 
 	it("shows a bot's claim to be the owner as that bot's, and lets it authorise nothing", async () => {

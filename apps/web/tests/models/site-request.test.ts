@@ -270,6 +270,32 @@ describe("a site request in the conversation", () => {
 		}
 	});
 
+	it("answers a request kept before each bot had its own key, and tells its bot once", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const stored = async (prefix: string) => {
+			const response = await context.request.get(
+				at(workspaceId, `/__test/computer/stored?prefix=${prefix}`),
+			);
+			return Object.keys((await response.json()) as Record<string, unknown>);
+		};
+		try {
+			const turn = await blocked(signedIn, TASK);
+			const upgraded = await context.request.post(at(workspaceId, "/__test/computer/legacy-sites"));
+			expect(upgraded.status()).toBe(204);
+			expect(await stored("blocked:")).toEqual([`blocked:${turn.id}:${HOST}:${botId}`]);
+			// The change kept under the old key is told once, then no more.
+			await poll(() => stored("tell:")).toEqual([]);
+
+			await replyToNextWorkersAiTurn({ deltas: ["Here are today’s top stories."] });
+			expect((await answer(signedIn, turn, HOST, { kind: "site" })).status).toBe(200);
+			await settledTurn(signedIn, TASK, "completed");
+			expect(await stored("tell:")).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("refuses another account's answer, Undo and list reading alike", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId } = signedIn;

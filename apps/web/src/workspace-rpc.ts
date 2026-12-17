@@ -961,6 +961,18 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 */
 	threadPostLive(bot: string, post: string): Promise<boolean>;
 	/**
+	 * `bot` stored the turn it starts from thread message `post`. Until then a removal takes the
+	 * message back, for the bot to read once added again; after, nothing does. Telling it again,
+	 * or after a removal, changes nothing.
+	 */
+	threadPostStarted(bot: string, post: string): Promise<void>;
+	/**
+	 * `bot` didn't start the turn `threadPostLive` let it start from thread message `post`: put off
+	 * behind the owner's message, after which a stop can take it back until `threadPostLive` is
+	 * asked again, or `dropped`, which takes it back now. Changes nothing after `threadPostStarted`.
+	 */
+	threadPostReleased(bot: string, post: string, dropped: boolean): Promise<void>;
+	/**
 	 * `bot`'s turn `turn` ended, on its task with nothing to propose, or on a result it read. A file
 	 * it published for its task is proposed all the same; without one the task stalls, and the bot
 	 * that asked for the work is told.

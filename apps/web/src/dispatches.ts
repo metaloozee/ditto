@@ -13,8 +13,8 @@ export interface Dispatch {
 	id: string;
 	bot: string;
 	/**
-	 * The delegated task, else the group thread scope, else the turn, whose approvals and refusals
-	 * it falls under.
+	 * The delegated task it was sent in, else its turn. A turn's ID can be another bot's too, when
+	 * one thread message started both.
 	 */
 	task: string;
 	turn: string;
