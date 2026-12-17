@@ -149,6 +149,17 @@ describe("group threads (#117)", () => {
 			]),
 		);
 		expect(recorded).toHaveLength(3);
+
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Analyst", "");
+		await say(signedIn, thread.id, "What’s next?");
+		await poll(async () => (await given(signedIn, "Writer")).length).toBe(3);
+		const latest = (await workersAiConversations(signedIn.accountId))
+			.filter((request) => isBot(request, "Writer"))
+			.at(-1);
+		expect(latest?.map(({ text }) => text).join("\n")).not.toContain(
+			"Pulling last quarter's numbers.",
+		);
 	}, 90_000);
 
 	it("tells each bot every message once and in order, even when the outbox has to try again", async () => {
@@ -225,6 +236,10 @@ describe("group threads (#117)", () => {
 		await says(signedIn, "Analyst", "");
 		await say(signedIn, thread.id, "Only the analyst hears this");
 		await poll(async () => (await given(signedIn, "Analyst")).length).toBe(2);
+		const latest = (await workersAiConversations(signedIn.accountId))
+			.filter((request) => isBot(request, "Analyst"))
+			.at(-1);
+		expect(latest?.map(({ text }) => text).join("\n")).not.toContain("Noted the budget.");
 		await new Promise((done) => setTimeout(done, 3_000));
 		const writerTurns = await given(signedIn, "Writer");
 		expect(writerTurns.some((text) => text.includes("Only the analyst hears this"))).toBe(false);

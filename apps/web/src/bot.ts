@@ -56,12 +56,13 @@ import {
 } from "./memory-files.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
-	bringsResult,
+	bringsBotWords,
 	instructions,
 	openingPrompt,
 	type Orders,
 	READ_RESULT_FILE,
 	teamTools,
+	threadSource,
 } from "./team.ts";
 import type {
 	ActedOnScreen,
@@ -195,11 +196,12 @@ function openingOf(
 	if ("thread" in received) {
 		const { id: _, text, at: __, thread: where, ...thread } = received.thread;
 		// Another bot's words, now or before, are never the owner's.
-		const bot = [...thread.earlier, thread].find(({ from }) => from !== "owner")?.from;
+		const post = { ...where, ...thread };
+		const bot = threadSource(post);
 		return {
 			message: text,
-			thread: { ...where, ...thread },
-			...(bot && bot !== "owner" ? { read: { kind: "bot", bot: bot.name } } : {}),
+			thread: post,
+			...(bot ? { read: { kind: "bot", bot: bot.name } } : {}),
 		};
 	}
 	if ("result" in received) {
@@ -615,11 +617,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				memorySection(() => this.#memory),
 				sharedProfileSection(() => this.#sharedPreferences()),
 			],
-			// An untrusted result must not become trusted input on the next turn or after compaction.
+			// Another bot's words must not become trusted input on the next turn or after compaction.
 			untrusted: (message) =>
 				quotesUnverified(message) ||
 				quotesUntrustedTurn(message) ||
-				bringsResult(message) ||
+				bringsBotWords(message) ||
 				(message.role === "toolResult" &&
 					["shell", "use_screen", READ_RESULT_FILE].includes(message.toolName)),
 		},
