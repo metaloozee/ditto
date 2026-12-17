@@ -834,10 +834,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		// The pair is resolved once, here: a change to it from now on reaches only the next turn.
 		const override = (await this.ctx.storage.get<Pair>("override")) ?? null;
 		const grant = await this.#grant(accountId, override);
-		if (!running || "refused" in grant) {
+		if ("refused" in grant && grant.refused === "no-model") {
 			if (running) this.#running = null;
-			// No model could ever run it, so it is refused even behind waiting work.
-			if ("refused" in grant && grant.refused === "no-model") return { refused: "no-model" };
+			return { refused: "no-model" };
+		}
+		// Stop may have caught this claim while the model connection was being refreshed.
+		if (!running || ("refused" in grant && !running.controller.signal.aborted)) {
+			if (running) this.#running = null;
 			return this.#enqueue(accountId, message, key, takes);
 		}
 		const turn: Turn = {
@@ -869,7 +872,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			writer.write(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)).catch(() => {});
 		};
 		emit({ type: "start", turnId: turn.id, pair: turn.pair });
-		void this.#run(accountId, turn, grant, running.controller.signal, emit).finally(() => {
+		const done =
+			"refused" in grant
+				? this.#finish(accountId, turn, "stopped", emit, 0, null)
+				: this.#run(accountId, turn, grant, running.controller.signal, emit);
+		void done.finally(() => {
 			if (this.#running === running) this.#running = null;
 			writer.close().catch(() => {});
 			this.#next();
@@ -3077,6 +3084,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		// Silent too long, it carries on from here; given up, it failed. An answer that came in time counts.
 		if (status === "stopped" && signal.reason === CUT_OFF) status = "interrupted";
 		if (status === "stopped" && signal.reason === GIVEN_UP) status = "failed";
+		return this.#finish(accountId, turn, status, emit, from, fault);
+	}
+
+	async #finish(
+		accountId: string,
+		turn: Turn,
+		status: Ended,
+		emit: (event: TurnEvent) => void,
+		from: number,
+		fault: Fault | null,
+	): Promise<Ended> {
 		// However it ended, a turn whose task the owner cancelled meanwhile never carries on.
 		if (this.#isWithdrawn(turn.id)) {
 			status = "stopped";

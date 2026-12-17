@@ -664,35 +664,40 @@ describe("a Stop asked again while its turn still ends", () => {
 });
 
 describe("Stop sent while the turn waits for its model", () => {
-	it("stops the turn the page knows only by its key", async () => {
-		const { context, workspaceId, botId } = await owner();
-		// An expired plan sign-in, whose held refresh keeps the turn waiting for its grant.
-		const credential = await chatgptCredential({ expired: true });
-		const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
-		expect(imported.status()).toBe(204);
-		await planNextRefresh({ hold: true });
+	it.each([false, true])(
+		"stops the turn known only by its key (refresh fails: %s)",
+		async (fail) => {
+			const { context, workspaceId, botId } = await owner();
+			// An expired plan sign-in, whose held refresh keeps the turn waiting for its grant.
+			const credential = await chatgptCredential({ expired: true });
+			const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
+			expect(imported.status()).toBe(204);
+			await planNextRefresh({ hold: true, fail });
 
-		const key = crypto.randomUUID();
-		const turn = context.request.post(`${botPath(workspaceId, botId)}/turns`, {
-			data: { message: ASK, key },
-		});
-		await poll(() => chatgptRefreshes(credential.refresh).then((all) => all.length)).toBe(1);
-		try {
-			const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
-				data: { turn: key },
+			const key = crypto.randomUUID();
+			const turn = context.request.post(`${botPath(workspaceId, botId)}/turns`, {
+				data: { message: ASK, key },
 			});
-			expect(stopped.status()).toBe(200);
-		} finally {
-			await releaseRefresh();
-		}
+			await poll(() => chatgptRefreshes(credential.refresh).then((all) => all.length)).toBe(1);
+			try {
+				const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+					data: { turn: key },
+				});
+				expect(stopped.status()).toBe(200);
+			} finally {
+				await releaseRefresh();
+			}
 
-		await expect((await turn).text()).resolves.toContain('"status":"stopped"');
-		const stored = await botStored(context, workspaceId, botId);
-		const turns = Object.entries(stored).flatMap(([name, value]) =>
-			name.startsWith("turn:") ? [value as Turn] : [],
-		);
-		expect(turns.map(({ status }) => status)).toEqual(["stopped"]);
-	}, 60_000);
+			await expect((await turn).text()).resolves.toContain('"status":"stopped"');
+			const stored = await botStored(context, workspaceId, botId);
+			expect(stored.queue ?? []).toEqual([]);
+			const turns = Object.entries(stored).flatMap(([name, value]) =>
+				name.startsWith("turn:") ? [value as Turn] : [],
+			);
+			expect(turns.map(({ status }) => status)).toEqual(["stopped"]);
+		},
+		60_000,
+	);
 });
 
 describe("a Stop asked again after another page started a turn", () => {

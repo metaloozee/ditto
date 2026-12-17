@@ -132,7 +132,9 @@ export type ChatGPTTokens = { access: string; refresh: string };
  * answers once released; a lost one drops the connection without an answer, and the old
  * refresh token keeps working only if `oldStillAccepted`.
  */
-export type ChatGPTRefreshPlan = { hold: true } | { lose: true; oldStillAccepted?: boolean };
+export type ChatGPTRefreshPlan =
+	| { hold: true; fail?: boolean }
+	| { lose: true; oldStillAccepted?: boolean };
 
 /** What every refresh meets until it ends: this status, with `retry-after` in seconds if set. */
 export type ChatGPTRefreshFault = { status: number; retryAfter?: number };
@@ -476,6 +478,9 @@ export async function startFakeUpstream() {
 				return json(400, { error: "invalid_grant" });
 			}
 			const plan = chatgptRefreshPlans.shift();
+			if (plan && "hold" in plan && plan.fail) {
+				return void chatgptHeldRefreshes.push(() => json(400, { error: "invalid_grant" }));
+			}
 			const issued = { access: `at-MARKER-${randomUUID()}`, refresh: `rt-MARKER-${randomUUID()}` };
 			const keepOld = plan && "lose" in plan && plan.oldStillAccepted;
 			chatgptTokens.splice(index, keepOld ? 0 : 1, issued);
