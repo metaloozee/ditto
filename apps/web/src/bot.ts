@@ -143,6 +143,9 @@ const TASK_STARTED = "task-started";
 /** The job function that tells the Workspace how an assigned turn ended. */
 const TASK_ENDED = "task-ended";
 
+/** The job, and its function, that settles again what a Stop kept and couldn't settle. */
+const SETTLE_KEPT = "settle-kept";
+
 /** The job function that records an owner's direct message on the team timeline. */
 const SAID = "said";
 
@@ -676,13 +679,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #files: MemoryFiles;
 	/** Settles once what an earlier version stored is carried forward. */
 	#opened: Promise<void> | null = null;
-	#running: { id: string; controller: AbortController } | null = null;
+	/** The turn running here, under the key its sender's page knows it by until it has its ID. */
+	#running: { id: string; key?: string; controller: AbortController } | null = null;
 	/** When this instance's work last got further, in epoch milliseconds. */
 	#movedAt = 0;
 	/** The record of the turn running now, which its tools note things on as it runs. */
 	#turn: Turn | null = null;
 	/** Where Stop and a steer the turn read take the queue in turn, so neither writes over the other. */
 	#queueing: Promise<unknown> = Promise.resolve();
+	/** Settles once every Stop under way here knows which of its steers Pi read. */
+	#stopping: Promise<unknown> = Promise.resolve();
 	/** Set while the bot resumes its unfinished turn and runs its queue. */
 	#draining = false;
 	/** A recovery that arrived while a live turn ran, started once it ends. */
@@ -733,6 +739,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === INBOX) return this.#openInbox(payload);
 		if (job.fn === TASK_STARTED) return this.#tellStarted(job.id);
 		if (job.fn === TASK_ENDED) return this.#tellEnded(job.id);
+		if (job.fn === SETTLE_KEPT) return this.#settleKeptAgain();
 		if (job.fn === SAID) {
 			const said = saidToBotSchema.safeParse(payload);
 			return said.success ? this.#tellSaid(said.data) : undefined;
@@ -759,6 +766,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		message: string,
 		key?: string,
 		steer?: boolean,
+		takes?: string[],
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	> {
@@ -768,12 +776,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!waiting && this.#reading) return { refused: "busy" };
 		// A running turn holds a model already: the message waits behind it, or steers it.
 		if (this.#running) {
-			const queued = await this.#enqueue(accountId, message, key);
+			const queued = await this.#enqueue(accountId, message, key, takes);
 			if (steer) await this.steer(queued.queued);
 			return queued;
 		}
 		// Claimed before the first call out, so a second send can't start beside this one.
-		const running = waiting ? null : { id: crypto.randomUUID(), controller: new AbortController() };
+		const running = waiting
+			? null
+			: { id: crypto.randomUUID(), controller: new AbortController(), ...(key ? { key } : {}) };
 		if (running) {
 			this.#running = running;
 			// The owner is back: an idle tidy-up gives way to their turn.
@@ -786,7 +796,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (running) this.#running = null;
 			// No model could ever run it, so it is refused even behind waiting work.
 			if ("refused" in grant && grant.refused === "no-model") return { refused: "no-model" };
-			return this.#enqueue(accountId, message, key);
+			return this.#enqueue(accountId, message, key, takes);
 		}
 		const turn: Turn = {
 			id: running.id,
@@ -797,7 +807,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			startedAt: new Date().toISOString(),
 			...(key ? { key } : {}),
 		};
-		await this.#begin(turn, {}, key);
+		const taking = await this.#taking(takes);
+		await this.#begin(turn, taking.write, key);
+		this.#letGo(taking.taken);
 		this.#log.append(ownerMessage(turn.id, message, turn.startedAt));
 		await this.#recordSaid({ id: turn.id, text: message, at: turn.startedAt });
 
@@ -940,26 +952,39 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	/**
 	 * The running turn read steered message `id`, after `at` characters of its reply: it leaves
-	 * the queue and joins the turn in one write, unless Stop took it back first.
+	 * the queue, or what Stop kept before it knew, and joins the turn in one write.
 	 */
 	async #steered(turn: Turn, id: string, at: number): Promise<void> {
 		await this.#inQueue(async () => {
 			const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 			const queued = queue.find((each) => each.id === id);
-			if (!queued) return;
-			await this.#joinSteer(
-				turn,
-				queued,
-				at,
-				queue.filter((each) => each.id !== id),
-			);
+			if (queued) {
+				await this.#joinSteer(turn, queued, at, {
+					queue: queue.filter((each) => each.id !== id),
+				});
+				return;
+			}
+			const kept = await this.#kept();
+			const stopped = kept.find((each) => each.id === id && each.steering === turn.id);
+			if (!stopped) return;
+			await this.#joinSteer(turn, stopped, at, {
+				unsent: kept.filter((each) => each.id !== id),
+			});
 		});
 	}
 
-	/** Steered message `queued` joins `turn` after `at` characters of its reply; `queue` is what waits. */
-	async #joinSteer(turn: Turn, queued: Queued, at: number, queue: Queued[]): Promise<void> {
+	/**
+	 * Steered message `queued` joins `turn` after `at` characters of its reply, in the same write
+	 * as `left`: the queue or the unsent list without it.
+	 */
+	async #joinSteer(
+		turn: Turn,
+		queued: Queued,
+		at: number,
+		left: { queue: Queued[] } | { unsent: Queued[] },
+	): Promise<void> {
 		turn.steered = [...(turn.steered ?? []), { id: queued.id, message: queued.message, at }];
-		await this.ctx.storage.put({ queue, [`turn:${turn.id}`]: turn });
+		await this.ctx.storage.put({ ...left, [`turn:${turn.id}`]: turn });
 		this.#broadcast({ type: "turn", turn });
 		await this.#reached(queued, turn.id);
 	}
@@ -972,14 +997,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Takes back from Pi what was steered into turn `turnId` and never read: it runs in order.
-	 * What Pi read before the turn was cut off joins that turn, at the end of its reply.
+	 * Takes back from Pi what was steered into turn `ended`, or any turn without it, and never
+	 * read: a queued one runs in order, one Stop kept goes back to the owner. What Pi read before
+	 * the turn ended joins that turn, at the end of its reply.
 	 */
-	async #unsteer(turnId?: string): Promise<void> {
+	async #unsteer(ended?: Turn): Promise<void> {
+		// The turn still running here keeps its own record, which a stored copy would write over.
+		const turnOf = async (id: string) =>
+			ended?.id === id ? ended : await this.ctx.storage.get<Turn>(`turn:${id}`);
+		const ours = (queued: Queued): queued is Queued & { steering: string } =>
+			Boolean(queued.steering) && (!ended || queued.steering === ended.id);
 		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
-		for (const queued of queue) {
-			if (!queued.steering || (turnId && queued.steering !== turnId)) continue;
-			const turn = await this.ctx.storage.get<Turn>(`turn:${queued.steering}`);
+		for (const queued of queue.filter(ours)) {
+			const turn = await turnOf(queued.steering);
 			if (turn && (await this.#conversation.read(queued.id))) {
 				await this.#steered(turn, queued.id, turn.reply.length);
 				continue;
@@ -987,63 +1017,147 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			await this.#conversation.withdraw(queued.id);
 			await this.#markSteering(queued.id, undefined);
 		}
+		for (const queued of (await this.#kept()).filter(ours)) {
+			await this.#settleKept(queued.id, await turnOf(queued.steering));
+		}
 	}
 
-	async stop(): Promise<Queued[] | null> {
+	/**
+	 * Settles steered message `id`, which Stop kept before it knew whether `turn` read it: one Pi
+	 * read joins the turn, and only one it never read can go back to the owner.
+	 */
+	async #settleKept(id: string, turn: Turn | null | undefined): Promise<void> {
+		await this.#conversation.withdraw(id);
+		const read = await this.#conversation.read(id);
+		await this.#inQueue(async () => {
+			const kept = await this.#kept();
+			const queued = kept.find((each) => each.id === id && each.steering);
+			// The turn's own run placed it meanwhile.
+			if (!queued) return;
+			if (read && turn) {
+				await this.#joinSteer(turn, queued, turn.reply.length, {
+					unsent: kept.filter((each) => each.id !== id),
+				});
+				return;
+			}
+			await this.ctx.storage.put(
+				"unsent",
+				kept.map((each) => (each.id === id ? unsteered(each) : each)),
+			);
+		});
+	}
+
+	async stop(turnId: string): Promise<Queued[]> {
+		await this.#open();
 		const running = this.#running;
-		// A Stop whose answer was lost, asked again: what it gave back is still kept.
-		if (!running) {
-			const unsent = await this.#unsent();
-			return unsent.length ? unsent : null;
+		const turn = running && this.#turn?.id === running.id ? this.#turn : null;
+		// Only the turn the owner's page saw stops: a repeated Stop, its turn over, stops no other.
+		if (running && [running.id, running.key, turn?.key].includes(turnId)) {
+			const stopping = this.#stopRunning(running, turn);
+			this.#stopping = Promise.all([this.#stopping, stopping]).catch(() => {});
+			await stopping;
 		}
-		const turn = this.#turn?.id === running.id ? this.#turn : null;
-		// Moved out of the queue before the abort, so nothing the drain reads next runs it, and
-		// kept in the same write until the owner's page has it.
+		// An overlapping Stop answers once whether Pi read each steer is settled.
+		await this.#stopping;
+		return this.#inQueue(() => this.#unsent());
+	}
+
+	/**
+	 * Stops `running`, whose record is `turn`. Every message still queued leaves the queue for
+	 * `unsent` in one write, before the abort, so nothing the drain reads next runs it. A steered
+	 * one stays marked there until whether Pi read it is settled: one it read joins the turn, as
+	 * if the turn had recorded it, and only what never reached the bot goes back.
+	 */
+	async #stopRunning(running: { controller: AbortController }, turn: Turn | null): Promise<void> {
 		const taken = await this.#inQueue(async () => {
 			const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 			if (queue.length) {
-				const kept = await this.#unsent();
-				await this.ctx.storage.put({ queue: [], unsent: [...kept, ...queue.map(unsteered)] });
+				await this.ctx.storage.put({ queue: [], unsent: [...(await this.#kept()), ...queue] });
 			}
 			return queue;
 		});
 		running.controller.abort();
-		// A steer is taken back from Pi first, so whether Pi read it is settled: one it read joins
-		// the turn, as if the turn had recorded it, and only what never reached the bot goes back.
-		const unsent: Queued[] = [];
-		for (const queued of taken) {
-			if (queued.steering) {
-				await this.#conversation.withdraw(queued.id);
-				if (turn && (await this.#conversation.read(queued.id))) {
-					await this.#inQueue(async () => {
-						const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
-						await this.#joinSteer(turn, queued, turn.reply.length, queue);
-						await this.#forgetUnsent([queued.id]);
-					});
-					continue;
+		const steered = taken.filter((queued) => queued.steering);
+		// Kept until each steer is settled, so one whose settling fails doesn't stay hidden.
+		if (steered.length) {
+			await this.#lifecycle.jobs.push({
+				id: SETTLE_KEPT,
+				fn: SETTLE_KEPT,
+				time: Date.now() + CARRY_ON_BUSY_MS,
+				payload: {},
+			});
+		}
+		for (const queued of steered) await this.#settleKept(queued.id, turn);
+		if (steered.length && !(await this.#kept()).some((each) => each.steering)) {
+			await this.#lifecycle.jobs.cancel(SETTLE_KEPT);
+		}
+		const kept = await this.#unsent();
+		const back = taken.filter((queued) => kept.some((each) => each.id === queued.id));
+		if (back.length) this.#broadcast({ type: "unsent", ids: back.map((each) => each.id) });
+	}
+
+	/** Settles every steer Stop kept and couldn't settle, again until it can. */
+	async #settleKeptAgain(): Promise<LifecycleJobOutcome> {
+		try {
+			await this.#open();
+			for (const queued of await this.#kept()) {
+				if (!queued.steering) continue;
+				const turn =
+					this.#turn?.id === queued.steering
+						? this.#turn
+						: await this.ctx.storage.get<Turn>(`turn:${queued.steering}`);
+				await this.#settleKept(queued.id, turn);
+				if ((await this.#unsent()).some((each) => each.id === queued.id)) {
+					this.#broadcast({ type: "unsent", ids: [queued.id] });
 				}
 			}
-			unsent.push(queued);
+			return undefined;
+		} catch (error) {
+			console.error("A steer Stop kept wasn't settled:", error);
+			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		}
-		if (unsent.length) this.#broadcast({ type: "unsent", ids: unsent.map((each) => each.id) });
-		return this.#inQueue(() => this.#unsent());
 	}
 
-	async receivedUnsent(ids: string[]): Promise<void> {
-		await this.#inQueue(() => this.#forgetUnsent(ids));
-	}
-
-	/** What Stop gave back that the owner's page hasn't said it has. */
-	async #unsent(): Promise<Queued[]> {
+	/**
+	 * Everything Stop gave back, kept until the owner sends from the bot's field: a steered message
+	 * still marked is one whose read Stop hasn't settled yet.
+	 */
+	async #kept(): Promise<Queued[]> {
 		return (await this.ctx.storage.get<Queued[]>("unsent")) ?? [];
 	}
 
-	async #forgetUnsent(ids: string[]): Promise<void> {
-		const kept = await this.#unsent();
-		const left = kept.filter((each) => !ids.includes(each.id));
-		if (left.length === kept.length) return;
-		if (left.length) await this.ctx.storage.put("unsent", left);
-		else await this.ctx.storage.delete("unsent");
+	/** What Stop gave back that the bot never read, for the owner's field. */
+	async #unsent(): Promise<Queued[]> {
+		return (await this.#kept()).filter((each) => !each.steering);
+	}
+
+	/**
+	 * What `unsent` holds without messages `takes`, to write in the same write that takes the
+	 * owner's message, so they go only once it is sure to run; and which of them it held.
+	 */
+	async #taking(
+		takes: string[] | undefined,
+	): Promise<{ write: { unsent?: Queued[] }; taken: string[] }> {
+		if (!takes?.length) return { write: {}, taken: [] };
+		const kept = await this.#kept();
+		const left = kept.filter((each) => each.steering || !takes.includes(each.id));
+		const taken = kept.filter((each) => !left.includes(each)).map((each) => each.id);
+		return { write: taken.length ? { unsent: left } : {}, taken };
+	}
+
+	/** Tells every open page that messages `ids` Stop gave back are gone from the bot's fields. */
+	#letGo(ids: string[]): void {
+		if (ids.length) this.#broadcast({ type: "unsentTaken", ids });
+	}
+
+	async discardUnsent(ids: string[]): Promise<void> {
+		await this.#open();
+		const { taken } = await this.#inQueue(async () => {
+			const taking = await this.#taking(ids);
+			if (taking.taken.length) await this.ctx.storage.put(taking.write);
+			return taking;
+		});
+		this.#letGo(taken);
 	}
 
 	async override(): Promise<Pair | null> {
@@ -1303,6 +1417,31 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		// Turns run far longer than a job should hold the alarm.
 		this.ctx.waitUntil(this.recover(accountId));
 		return again;
+	}
+
+	/**
+	 * Whether the Workspace still lets this bot answer thread post `postId` now; undefined when the
+	 * Workspace can't say, so the post waits.
+	 */
+	async #threadPostLive(postId: string): Promise<boolean | undefined> {
+		try {
+			const workspace = await this.#workspace();
+			return workspace ? await workspace.threadPostLive(this.#botId, postId) : undefined;
+		} catch (error) {
+			console.error("The Workspace didn't say whether a thread post still stands:", error);
+			return undefined;
+		}
+	}
+
+	/** Looks at the inbox again soon, not after the long wait for a connection or a model. */
+	async #inboxLater(accountId: string): Promise<void> {
+		this.#inboxTried = null;
+		await this.#lifecycle.jobs.push({
+			id: INBOX,
+			fn: INBOX,
+			time: Date.now() + CARRY_ON_BUSY_MS,
+			payload: { accountId },
+		});
 	}
 
 	/** Tells the Workspace the assigned turn job `id` names has begun, again until it hears. */
@@ -1637,6 +1776,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * that can't be read fails the join, which the page tries again.
 	 */
 	async #join(request: Request): Promise<Response> {
+		// Settled first: what a cut-off Stop kept is the owner's only once its read is known.
+		await this.#open();
 		const params = new URL(request.url).searchParams;
 		const ids = params.get("ids")?.split(",").filter(Boolean) ?? [];
 		const after = params.get("after");
@@ -2323,12 +2464,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * on again. An approval already shown to the owner still waits for that owner's answer.
 	 */
 	async #settle(): Promise<void> {
+		// What was steered into a cut-off turn and not read yet runs in order instead, and what a
+		// cut-off Stop kept unsettled is settled now.
+		await this.#unsteer();
 		const live = this.ctx.storage.sql
 			.exec<{ turn_id: string }>("SELECT turn_id FROM ditto_live_turns")
 			.toArray();
 		if (live.length === 0) return;
-		// What was steered into a cut-off turn and not read yet runs in order instead.
-		await this.#unsteer();
 		const unfinished = await this.ctx.storage.get<string>("unfinished");
 		for (const { turn_id: id } of live) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
@@ -2443,7 +2585,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * Queues `message` behind the waiting work, then tries to recover: that registers the bot
 	 * with Credentials while the connection still has a fault, and runs the work once it has none.
 	 */
-	async #enqueue(accountId: string, message: string, key?: string): Promise<{ queued: string }> {
+	async #enqueue(
+		accountId: string,
+		message: string,
+		key?: string,
+		takes?: string[],
+	): Promise<{ queued: string }> {
 		const queued: Queued = {
 			id: crypto.randomUUID(),
 			message,
@@ -2451,8 +2598,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			...(key ? { key } : {}),
 		};
 		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
-		await this.ctx.storage.put("queue", [...queue, queued]);
+		const taking = await this.#taking(takes);
+		await this.ctx.storage.put({ queue: [...queue, queued], ...taking.write });
 		this.#broadcast({ type: "queued", queued, key });
+		this.#letGo(taking.taken);
 		void this.recover(accountId);
 		return { queued: queued.id };
 	}
@@ -2527,6 +2676,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				// The owner wrote while the grant was out: their message goes first.
 				if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
 				const id = receivedId(received);
+				if ("thread" in received) {
+					// A post its thread stopped, or one sent before the bot left, starts nothing.
+					const live = await this.#threadPostLive(id);
+					if (live === undefined) return this.#inboxLater(accountId);
+					if (!live) {
+						const inbox = await this.#inbox();
+						await this.ctx.storage.put(
+							"inbox",
+							inbox.filter((each) => receivedId(each) !== id),
+						);
+						continue;
+					}
+				}
 				// Read again: the watchdog may have given it up while the grant was out.
 				const inbox = await this.#inbox();
 				if (!inbox.some((each) => receivedId(each) === id)) continue;
@@ -2727,7 +2889,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if (fault) turn.interruption = fault.state;
 		// Whatever the run didn't read waits in the queue as it did, never in Pi's too.
-		await this.#unsteer(turn.id);
+		await this.#unsteer(turn);
 		// The request's card shows whatever way the run ended; only a turn that ended on it waits.
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
 		if (turn.waitsForApproval) {

@@ -323,7 +323,7 @@ export type ConversationEvent =
 			siteRequests?: BlockedSite[];
 			approvals?: ActionApproval[];
 			tasks?: TaskView[];
-			/** What Stop gave back that no page has said it put in the owner's field yet. */
+			/** What Stop gave back that the owner hasn't sent from the bot's field yet. */
 			unsent?: Queued[];
 	  } & Pending)
 	| { type: "turn"; turn: Turn; key?: string }
@@ -331,6 +331,8 @@ export type ConversationEvent =
 	| { type: "queued"; queued: Queued; key?: string }
 	/** Stop took these queued messages back to the owner's field: none of them runs. */
 	| { type: "unsent"; ids: string[] }
+	/** The owner sent or discarded these messages Stop gave back: no field should hold them now. */
+	| { type: "unsentTaken"; ids: string[] }
 	| { type: "site"; request: BlockedSite }
 	/** One of the bot's approval requests was raised or answered (ADR-0015). */
 	| { type: "approval"; approval: ActionApproval }
@@ -355,13 +357,15 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * Refuses before any upstream call when the bot's pair names no usable connection, even
 	 * behind waiting work. Otherwise queues the message while a turn runs or waits on its
 	 * connection, or its connection has a fault. With `steer`, a message queued behind a running
-	 * turn is steered into it as `steer()` does.
+	 * turn is steered into it as `steer()` does. `takes` names the messages Stop gave back that the
+	 * owner's field held when they sent it: the bot lets them go in the same write that takes it.
 	 */
 	send(
 		accountId: string,
 		message: string,
 		key?: string,
 		steer?: boolean,
+		takes?: string[],
 	): Promise<
 		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
 	>;
@@ -390,15 +394,16 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 */
 	steer(id: string): Promise<boolean>;
 	/**
-	 * Stops the running turn and aborts its upstream request. Every message still queued, steered
-	 * ones the turn hasn't read included, leaves the queue and is answered, so the owner sends it
-	 * again if they want it: nothing runs by itself after a Stop. The answer holds every message
-	 * Stop gave back that the owner's page hasn't confirmed with `receivedUnsent`, so a Stop asked
-	 * again once no turn runs answers them too. Null when no turn runs and nothing waits.
+	 * Stops turn `turnId` (its ID, or the sending page's key for it) when it is the one running,
+	 * and aborts its upstream request. Every message still queued, steered ones the turn hasn't
+	 * read included, leaves the queue, so the owner sends it again if they want it: nothing runs
+	 * by itself after a Stop. Answers every message Stop gave back that the owner hasn't sent from
+	 * the bot's field since, so a Stop asked again once its turn is over stops nothing and still
+	 * answers them.
 	 */
-	stop(): Promise<Queued[] | null>;
-	/** The owner's page put messages `ids` that Stop gave back in its field: the bot lets them go. */
-	receivedUnsent(ids: string[]): Promise<void>;
+	stop(turnId: string): Promise<Queued[]>;
+	/** The owner discarded messages `ids` Stop gave back: the bot lets them go, and no page keeps them. */
+	discardUnsent(ids: string[]): Promise<void>;
 	/** The pair this bot uses in place of the account default, or null when it inherits it. */
 	override(): Promise<Pair | null>;
 	/**

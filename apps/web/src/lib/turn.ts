@@ -119,8 +119,9 @@ const foundSchema: z.ZodMiniType<Found> = z.object({
  * Sends `message` to the bot, which open pages see under `key` until it has an ID. Settles once
  * the bot took it, with its turn's ID (a queued message's turn takes the same one), and whether
  * it waits behind another turn; null when it was never sent. With `steer`, a message that would
- * wait behind the running turn is steered into it. The reply reaches the page through the
- * conversation socket, not this request.
+ * wait behind the running turn is steered into it. `takes` names the messages Stop gave back
+ * that the field held: the bot lets them go once it took this one. The reply reaches the page
+ * through the conversation socket, not this request.
  */
 export async function startTurn(
 	workspaceId: string,
@@ -128,11 +129,17 @@ export async function startTurn(
 	message: string,
 	key: string,
 	steer = false,
+	takes: string[] = [],
 ): Promise<{ id?: string; queued: boolean } | null> {
 	const response = await fetch(`${botPath(workspaceId, botId)}/turns`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify(steer ? { message, key, steer } : { message, key }),
+		body: JSON.stringify({
+			message,
+			key,
+			...(steer ? { steer } : {}),
+			...(takes.length ? { takes } : {}),
+		}),
 	}).catch(() => null);
 	if (response?.status === 202) {
 		// The bot took the message, so it is queued even when its ID can't be read.
@@ -166,18 +173,22 @@ export async function startTurn(
 }
 
 /**
- * Asks the bot to stop its running turn; the turn's stream then ends as "stopped". Settles with
- * the messages that were still queued, which the bot no longer runs and keeps until
- * `receivedUnsent` says the page has them. An answer that doesn't arrive is asked for once more:
- * the bot answers a repeated Stop with what it kept.
+ * Asks the bot to stop turn `turn` (its ID, or the page's key for it) if it still runs; its
+ * stream then ends as "stopped". Settles with the messages Stop gave back, which the bot no
+ * longer runs and keeps until the owner sends from the field they went back to. An answer that
+ * doesn't arrive is asked for once more, for the same turn: a turn started since never stops.
  */
-export async function stopTurn(workspaceId: string, botId: string): Promise<Queued[]> {
+export async function stopTurn(
+	workspaceId: string,
+	botId: string,
+	turn: string,
+): Promise<Queued[]> {
 	for (let tries = 0; tries < 2; tries += 1) {
-		const response = await fetch(`${botPath(workspaceId, botId)}/stop`, { method: "POST" }).catch(
-			() => null,
-		);
-		// Nothing runs and nothing was kept.
-		if (response?.status === 409) return [];
+		const response = await fetch(`${botPath(workspaceId, botId)}/stop`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ turn }),
+		}).catch(() => null);
 		if (!response?.ok) continue;
 		const answer = unsentAnswer.safeParse(await response.json().catch(() => null));
 		if (answer.success) return answer.data.unsent;
@@ -185,17 +196,18 @@ export async function stopTurn(workspaceId: string, botId: string): Promise<Queu
 	return [];
 }
 
-/** Tells the bot the page put messages `ids` that Stop gave back in the owner's field. */
-export async function receivedUnsent(
+/** Tells the bot the owner discarded messages `ids` Stop gave back. Whether the bot heard. */
+export async function discardUnsent(
 	workspaceId: string,
 	botId: string,
 	ids: string[],
-): Promise<void> {
-	await fetch(`${botPath(workspaceId, botId)}/unsent/received`, {
+): Promise<boolean> {
+	const response = await fetch(`${botPath(workspaceId, botId)}/unsent/discard`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ ids }),
 	}).catch(() => null);
+	return response?.ok ?? false;
 }
 
 /** Hands queued message `id` to the running turn, to read at its next step. Whether it took it. */

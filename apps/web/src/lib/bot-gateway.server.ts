@@ -19,7 +19,10 @@ const RESUME = /^\/turns\/([a-z0-9-]+)\/resume$/;
 const STEER = /^\/queue\/([a-z0-9-]+)\/steer$/;
 const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
-const receivedSchema = z.object({ ids: z.array(z.string()) });
+const stopSchema = z.object({ turn: z.string() });
+const discardSchema = z.object({ ids: z.array(z.string()) });
+/** The most messages Stop gave back that one owner's message may say it was written from. */
+const TAKES_LIMIT = 100;
 
 /** The most an owner's message may hold, so one request can't fill the turn record. */
 const MESSAGE_LIMIT = 32_000;
@@ -99,7 +102,9 @@ export async function memberBot(admitted: Admitted, botId: string) {
  * raised (`GET /site-requests`), a page of the conversation
  * (`GET /history`), a search of its messages (`GET /search?q=`), Resume on a new pair
  * (`POST /turns/<turnId>/resume`), steering a queued message into the running turn
- * (`POST /queue/<queuedId>/steer`), Stop (`POST /stop`, answering what was still queued, until `POST /unsent/received` says the page has it), the bot's own pair (`GET` and
+ * (`POST /queue/<queuedId>/steer`), Stop (`POST /stop` naming its turn, answering what was still
+ * queued until the owner sends from the field it went back to or discards it with
+ * `POST /unsent/discard`), the bot's own pair (`GET` and
  * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`,
  * `POST /memory/undo`, a search of its facts and files, `GET /memory/search?q=`, and the owner's
  * Share again on a turn's card, `POST /memory/<factId>/share`). Reaches the
@@ -133,11 +138,19 @@ export async function botRoute(
 		// Steered into the running turn rather than queued behind it, when one runs.
 		const steer =
 			typeof sent === "object" && sent !== null && "steer" in sent && sent.steer === true;
+		// The messages Stop gave back that the field held when the owner sent this.
+		const takes =
+			typeof sent === "object" && sent !== null && "takes" in sent && Array.isArray(sent.takes)
+				? sent.takes
+						.filter((each): each is string => typeof each === "string")
+						.slice(0, TAKES_LIMIT)
+				: undefined;
 		const started: Awaited<ReturnType<BotRpc["send"]>> = await bot.send(
 			admitted.accountId,
 			message.trim(),
 			key,
 			steer,
+			takes,
 		);
 		if ("refused" in started) {
 			const { status, error } = REFUSED[started.refused];
@@ -220,18 +233,16 @@ export async function botRoute(
 			: Response.json({ error: "No turn runs to read it" }, { status: 409 });
 	}
 	if (path === "/stop" && method === "POST") {
+		const sent = stopSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
 		// What was still queued goes back to the owner, who sends it again if they want it.
-		const unsent: Queued[] | null = await bot.stop();
-		return unsent
-			? Response.json({ unsent }, { headers: { "cache-control": "no-store" } })
-			: new Response(null, { status: 409 });
+		const unsent: Queued[] = await bot.stop(sent.data.turn.slice(0, KEY_LIMIT));
+		return Response.json({ unsent }, { headers: { "cache-control": "no-store" } });
 	}
-	if (path === "/unsent/received" && method === "POST") {
-		const sent = receivedSchema.safeParse(await request.json().catch(() => null));
-		if (!sent.success) {
-			return Response.json({ error: "Name the messages the page took back" }, { status: 400 });
-		}
-		await bot.receivedUnsent(sent.data.ids);
+	if (path === "/unsent/discard" && method === "POST") {
+		const sent = discardSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		await bot.discardUnsent(sent.data.ids.slice(0, TAKES_LIMIT));
 		return new Response(null, { status: 204 });
 	}
 	if (path === "/model" && method === "GET") {

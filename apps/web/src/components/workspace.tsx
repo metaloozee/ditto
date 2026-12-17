@@ -134,6 +134,12 @@ function initials(name: string): string {
 	return picked.map(first).join("").toUpperCase();
 }
 
+/** A message the composer's field takes back once, by its ID. */
+export interface Draft {
+	id: string;
+	message: string;
+}
+
 /** A specialist on the team: its face, name and role, as the sidebar and its conversation show it. */
 export interface TeamBot {
 	id: string;
@@ -275,6 +281,7 @@ export function WorkspaceView({
 	desk,
 	onSteer,
 	draft,
+	onDiscard,
 	threads,
 	timeline,
 }: {
@@ -319,8 +326,14 @@ export function WorkspaceView({
 	 * ⌘/Ctrl+Enter steers it into the turn instead, with this.
 	 */
 	onSteer?: (message: string) => void;
-	/** Puts this text in the composer's field whenever it changes, such as unsent messages. */
-	draft?: string;
+	/**
+	 * Text the composer's field takes back after what the owner typed, such as unsent messages:
+	 * each message once, by its ID; plain text whenever it changes. A message that leaves the list
+	 * leaves the field too, while the owner hasn't changed what the field took back.
+	 */
+	draft?: string | readonly Draft[];
+	/** The owner emptied the field while it held messages `ids` from the draft list. */
+	onDiscard?: (ids: string[]) => void;
 	/** Group threads, under Threads in the sidebar; the active one's conversation is open. */
 	threads?: ThreadLinks;
 	/** The team timeline's row in the sidebar. */
@@ -355,6 +368,7 @@ export function WorkspaceView({
 			desk={desk}
 			onSteer={onSteer}
 			draft={draft}
+			onDiscard={onDiscard}
 		/>
 	);
 	const panel = (
@@ -731,6 +745,7 @@ function ConversationPane({
 	desk,
 	onSteer,
 	draft,
+	onDiscard,
 	header,
 }: {
 	name: string;
@@ -748,7 +763,8 @@ function ConversationPane({
 	dock?: React.ReactNode;
 	desk?: DeskLink;
 	onSteer?: (message: string) => void;
-	draft?: string;
+	draft?: string | readonly Draft[];
+	onDiscard?: (ids: string[]) => void;
 }) {
 	return (
 		// A sent turn rises to the top of the view with no peek of the turn before, so the
@@ -832,6 +848,7 @@ function ConversationPane({
 					dock={dock}
 					onSteer={onSteer}
 					draft={draft}
+					onDiscard={onDiscard}
 					jump={
 						<div className="absolute inset-x-0 -top-2 flex justify-center group-has-data-[slot=task-pill]/composer:-top-13">
 							<MessageScrollerButton className="pointer-events-auto" />
@@ -1064,6 +1081,7 @@ function Composer({
 	dock,
 	onSteer,
 	draft,
+	onDiscard,
 }: {
 	name: string;
 	mode: ComposerMode;
@@ -1073,20 +1091,45 @@ function Composer({
 	jump?: React.ReactNode;
 	dock?: React.ReactNode;
 	onSteer?: (message: string) => void;
-	draft?: string;
+	draft?: string | readonly Draft[];
+	onDiscard?: (ids: string[]) => void;
 }) {
 	const off = mode === "soon" || mode === "opening" || mode === "no-model";
 	// A running turn takes messages only when the owner can steer it; they queue behind it.
 	const takes = mode === "ready" || (mode === "running" && onSteer !== undefined);
 	const field = React.useRef<HTMLTextAreaElement>(null);
 	const [typed, setTyped] = React.useState(false);
+	// The messages this field took back, so a draft that grows adds only what's new.
+	const applied = React.useRef(new Set<string>());
+	// The field as it last filled it from the list: what the owner had typed, the messages after
+	// it, and the whole text, which stays the same only while the owner leaves it alone.
+	const filled = React.useRef<{ before: string; drafts: Draft[]; value: string } | null>(null);
 	React.useEffect(() => {
-		if (!draft || !field.current) return;
-		// Text given back joins what the owner typed meanwhile; a remount adds it only once.
-		const typed = field.current.value;
-		if (typed.includes(draft)) return;
-		field.current.value = typed.trim() ? `${typed.trimEnd()}\n${draft}` : draft;
-		setTyped(field.current.value.trim() !== "");
+		const input = field.current;
+		if (!input) return;
+		if (typeof draft === "string") {
+			// Plain text the field shows already isn't added again, as when the composer mounts again.
+			if (!draft || input.value.includes(draft)) return;
+			input.value = joined(input.value, [draft]);
+			setTyped(input.value.trim() !== "");
+			return;
+		}
+		const list = draft ?? [];
+		const was = filled.current?.value === input.value ? filled.current : null;
+		const kept = was ? was.drafts.filter((each) => list.some(({ id }) => id === each.id)) : [];
+		const fresh = list.filter(({ id }) => !applied.current.has(id));
+		for (const { id } of fresh) applied.current.add(id);
+		if (!fresh.length && (!was || kept.length === was.drafts.length)) return;
+		// Text given back joins what the owner typed meanwhile; what was sent or discarded, here or
+		// on another page, leaves it unless the owner changed it.
+		const before = was?.before ?? input.value;
+		const drafts = [...kept, ...fresh];
+		input.value = joined(
+			before,
+			drafts.map(({ message }) => message),
+		);
+		filled.current = { before, drafts, value: input.value };
+		setTyped(input.value.trim() !== "");
 	}, [draft]);
 	const take = () => {
 		const message = field.current?.value.trim();
@@ -1131,7 +1174,14 @@ function Composer({
 					placeholder={COMPOSER_PLACEHOLDERS[mode](name)}
 					rows={1}
 					disabled={off}
-					onInput={(event) => setTyped(event.currentTarget.value.trim() !== "")}
+					onInput={(event) => {
+						const empty = event.currentTarget.value.trim() === "";
+						setTyped(!empty);
+						if (!empty || typeof draft === "string" || !draft) return;
+						// Emptied while it held messages Stop gave back: the owner discards them.
+						const held = draft.filter(({ id }) => applied.current.has(id));
+						if (held.length) onDiscard?.(held.map(({ id }) => id));
+					}}
 					onKeyDown={(event) => {
 						// Enter sends; Shift+Enter, or Enter while composing with an IME, breaks the line.
 						if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -1151,6 +1201,13 @@ function Composer({
 			</div>
 		</form>
 	);
+}
+
+/** `before`, what the owner typed, with `added` on the lines after it. */
+function joined(before: string, added: string[]): string {
+	if (!added.length) return before;
+	const text = added.join("\n");
+	return before.trim() ? `${before.trimEnd()}\n${text}` : text;
 }
 
 const CONTROLS = [
