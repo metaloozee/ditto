@@ -21,6 +21,7 @@ import * as React from "react";
 
 import type { Account } from "#/components/account.tsx";
 import { DittoMark, DittoStage } from "#/components/ditto-mark.tsx";
+import { shake } from "#/components/form.tsx";
 import {
 	COMPOSER_PLACEHOLDERS,
 	type ComposerMode,
@@ -138,10 +139,9 @@ function initials(name: string): string {
 export interface Draft {
 	id: string;
 	message: string;
+	/** Goes ahead of what the owner typed, as a send that didn't go does. */
+	ahead?: boolean;
 }
-
-/** What sending a message gives the composer: false, in time, when the message didn't go. */
-type Sent = void | Promise<boolean>;
 
 /** A specialist on the team: its face, name and role, as the sidebar and its conversation show it. */
 export interface TeamBot {
@@ -299,10 +299,10 @@ export function WorkspaceView({
 	onSignOut: () => void;
 	composer?: ComposerMode;
 	/**
-	 * Called with the trimmed message when the owner sends one in `ready` mode. Resolving false
-	 * gives the message back to the field, ahead of anything typed meanwhile.
+	 * Called with the trimmed message when the owner sends one in `ready` mode. Text the bot
+	 * refuses comes back through `draft`.
 	 */
-	onSend?: (message: string) => Sent;
+	onSend?: (message: string) => void;
 	/** Called when the owner presses Stop in `running` mode. */
 	onStop?: () => void;
 	/** Shows the gear in the bot panel; the caller renders `botSettings` and opens it. */
@@ -332,7 +332,7 @@ export function WorkspaceView({
 	 * Lets the owner send while a turn runs: Send queues the message behind the turn, and
 	 * ⌘/Ctrl+Enter steers it into the turn instead, with this.
 	 */
-	onSteer?: (message: string) => Sent;
+	onSteer?: (message: string) => void;
 	/**
 	 * Text the composer's field takes back after what the owner typed, such as unsent messages:
 	 * each message once, by its ID; plain text whenever it changes. A message that leaves the list
@@ -768,12 +768,12 @@ function ConversationPane({
 	onPanelOpenChange: (open: boolean) => void;
 	messages?: React.ReactNode;
 	composer: ComposerMode;
-	onSend?: (message: string) => Sent;
+	onSend?: (message: string) => void;
 	onStop?: () => void;
 	overlay?: React.ReactNode;
 	dock?: React.ReactNode;
 	desk?: DeskLink;
-	onSteer?: (message: string) => Sent;
+	onSteer?: (message: string) => void;
 	draft?: string | readonly Draft[];
 	onDiscard?: (ids: string[]) => void;
 	maxLength?: number;
@@ -1099,12 +1099,12 @@ function Composer({
 }: {
 	name: string;
 	mode: ComposerMode;
-	onSend?: (message: string) => Sent;
+	onSend?: (message: string) => void;
 	onStop?: () => void;
 	/** Sits just above the field. */
 	jump?: React.ReactNode;
 	dock?: React.ReactNode;
-	onSteer?: (message: string) => Sent;
+	onSteer?: (message: string) => void;
 	draft?: string | readonly Draft[];
 	onDiscard?: (ids: string[]) => void;
 	/** Typing stops here; text given back past it stays in the field, which says so, unsent. */
@@ -1120,11 +1120,15 @@ function Composer({
 	// The field as it last filled it from the list: what the owner had typed, the messages after
 	// it, and the whole text, which stays the same only while the owner leaves it alone.
 	const filled = React.useRef<{ before: string; drafts: Draft[]; value: string } | null>(null);
+	// Why the field's text didn't send, shown beside it until the owner changes the text.
+	const [tooLong, setTooLong] = React.useState<string>();
+	const errorId = React.useId();
+	const pill = React.useRef<HTMLDivElement>(null);
 	React.useEffect(() => {
 		const input = field.current;
 		if (!input) return;
 		// What the field said about its length was about text this changes.
-		input.setCustomValidity("");
+		setTooLong(undefined);
 		if (typeof draft === "string") {
 			// Plain text the field shows already isn't added again, as when the composer mounts again.
 			if (!draft || input.value.includes(draft)) return;
@@ -1141,38 +1145,40 @@ function Composer({
 		// Text given back joins what the owner typed meanwhile; what was sent or discarded, here or
 		// on another page, leaves it unless the owner changed it.
 		const before = was?.before ?? input.value;
-		const drafts = [...kept, ...fresh];
+		// In the list's order, so one that comes back late lands where it was.
+		const drafts = list.filter(
+			({ id }) => kept.some((each) => each.id === id) || fresh.some((each) => each.id === id),
+		);
+		const text = (ahead: boolean) =>
+			drafts.flatMap((each) => (Boolean(each.ahead) === ahead ? [each.message] : []));
 		input.value = joined(
-			before,
-			drafts.map(({ message }) => message),
+			joined("", [...text(true), ...(before.trim() ? [before] : [])]),
+			text(false),
 		);
 		filled.current = { before, drafts, value: input.value };
 		setTyped(input.value.trim() !== "");
 	}, [draft]);
-	// Empties the field into `to`; what didn't go comes back as it was, before anything typed since.
-	const sendWith = (to: ((message: string) => Sent) | undefined) => {
+	// Empties the field into `to`, which gives back through `draft` what didn't go. Text past
+	// `maxLength` stays, unsent, and the field says why.
+	const sendWith = (to: ((message: string) => void) | undefined) => {
 		const input = field.current;
 		const message = input?.value.trim();
 		if (!input || !message || !to) return;
 		if (maxLength !== undefined && message.length > maxLength) {
-			input.setCustomValidity(
+			setTooLong(
 				`Use ${maxLength.toLocaleString()} characters or fewer. This has ${message.length.toLocaleString()}.`,
 			);
-			input.reportValidity();
+			if (pill.current) shake(pill.current);
+			input.focus();
 			return;
 		}
-		const was = input.value;
 		input.value = "";
 		setTyped(false);
-		void Promise.resolve(to(message)).then((sent) => {
-			if (sent !== false || !field.current) return;
-			const now = field.current.value;
-			field.current.value = now.trim() ? `${was.trimEnd()}\n${now}` : was;
-			setTyped(true);
-		});
+		to(message);
 	};
 	return (
 		<form
+			noValidate
 			className="group/composer pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
 			onSubmit={(event) => {
 				event.preventDefault();
@@ -1187,7 +1193,22 @@ function Composer({
 					<div className="absolute inset-x-0 bottom-2 flex justify-center">{dock}</div>
 				</div>
 			)}
-			<div className="pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-3xl bg-popover p-1.5 shadow-lg ring-1 ring-foreground/10 transition-shadow focus-within:ring-ring/60">
+			{tooLong && (
+				<p
+					id={errorId}
+					role="alert"
+					className="pointer-events-auto relative mx-auto mb-2 w-full max-w-2xl px-4 text-caption text-destructive"
+				>
+					{tooLong}
+				</p>
+			)}
+			<div
+				ref={pill}
+				className={cn(
+					"pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-3xl bg-popover p-1.5 shadow-lg ring-1 transition-shadow",
+					tooLong ? "ring-destructive/60" : "ring-foreground/10 focus-within:ring-ring/60",
+				)}
+			>
 				<Button
 					type="button"
 					variant="ghost"
@@ -1206,8 +1227,10 @@ function Composer({
 					rows={1}
 					disabled={off}
 					maxLength={maxLength}
+					aria-invalid={tooLong ? true : undefined}
+					aria-describedby={tooLong ? errorId : undefined}
 					onInput={(event) => {
-						event.currentTarget.setCustomValidity("");
+						setTooLong(undefined);
 						const empty = event.currentTarget.value.trim() === "";
 						setTyped(!empty);
 						if (!empty || typeof draft === "string" || !draft) return;

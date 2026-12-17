@@ -6,6 +6,7 @@ import {
 	useCallback,
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
 } from "react";
@@ -73,6 +74,7 @@ import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import {
 	DOCKED,
+	type Draft,
 	listNames,
 	MonogramFace,
 	type TeamBot,
@@ -442,6 +444,9 @@ function FindJumper({ stop }: { stop?: { key: string; at: number } }) {
 
 /** A specialist's initial, for its stand-in face. */
 const initial = (name: string) => Array.from(name.trim())[0]?.toUpperCase() ?? "?";
+
+/** A send a bot refused, which goes back into its field whole, and the messages from Stop it held. */
+type Refused = Draft & { takes: string[] };
 
 function Home() {
 	const { account } = Route.useRouteContext();
@@ -861,9 +866,33 @@ function Home() {
 		if (view === "desk") desk.link.onOpen();
 		else if (typeof view === "object") select(view.bot);
 	};
-	// The bot whose field Stop last put messages back in, noticed until the owner sends or
-	// discards them.
-	const [unsent, setUnsent] = useState<string>();
+	// The bots whose field Stop put messages back in, each noticed until the owner sends from it,
+	// discards them or dismisses its notice.
+	const [noticed, setNoticed] = useState<ReadonlySet<string>>(() => new Set());
+	const notice = useCallback(
+		(bot: string, on: boolean) =>
+			setNoticed((was) => {
+				if (was.has(bot) === on) return was;
+				const next = new Set(was);
+				if (on) next.add(bot);
+				else next.delete(bot);
+				return next;
+			}),
+		[],
+	);
+	// What a bot refused of a send that took messages back from Stop, by bot: the whole text, which
+	// goes back into that bot's field ahead of anything typed since, wherever the owner is by then.
+	// `takes` are the messages it held, which the bot still keeps. Once one of them is sent or
+	// discarded, or the bot shows it took the send after all, the text leaves the field as those
+	// messages do: only while the owner hasn't changed it.
+	const [failed, setFailed] = useState<Record<string, Refused>>({});
+	// The same as it stands between renders, for the socket's events.
+	const refused = useRef<Record<string, Refused>>({});
+	const fail = useCallback((bot: string, text?: Refused) => {
+		const { [bot]: _, ...rest } = refused.current;
+		refused.current = text ? { ...rest, [bot]: text } : rest;
+		setFailed(refused.current);
+	}, []);
 	// What Stop gave back to each bot's field, by bot, so a late answer lands only in its own. The
 	// bot keeps them too, until the owner sends from that field or discards them.
 	const [drafts, setDrafts] = useState<Record<string, Queued[]>>({});
@@ -878,6 +907,9 @@ function Home() {
 	// carries now, which a sync from before the bot took it doesn't bring back either.
 	const gone = useRef(new Set<string>());
 	const sending = useRef(new Set<string>());
+	// The keys of this page's sends still waiting for their answer, and whether the bot's socket
+	// showed the bot took each.
+	const acked = useRef(new Map<string, boolean>());
 	const takeBack = useCallback(
 		(bot: string, back: Queued[]) => {
 			const shown = held.current[bot] ?? [];
@@ -891,21 +923,31 @@ function Home() {
 			changeExchanges(bot, (all) =>
 				all.filter((exchange) => !fresh.some((queued) => queued.id === exchange.id)),
 			);
-			hold(bot, [...shown, ...fresh]);
-			setUnsent(bot);
+			// Each goes before the next one `back` has that the field shows: a steer Stop settled
+			// late comes back where it was queued.
+			const merged = [...shown];
+			for (const queued of fresh) {
+				const after = back.slice(back.indexOf(queued) + 1);
+				const at = merged.findIndex((each) => after.some(({ id }) => id === each.id));
+				merged.splice(at === -1 ? merged.length : at, 0, queued);
+			}
+			hold(bot, merged);
+			notice(bot, true);
 		},
-		[changeExchanges, hold],
+		[changeExchanges, hold, notice],
 	);
 	// Sent or discarded (`taken`), from this page or another, or missing from the bot when the page
 	// joined: the bot's field no longer holds them.
 	const letGo = useCallback(
 		(bot: string, ids: string[], taken = true) => {
 			if (taken) for (const id of ids) gone.current.add(id);
+			// A refused send that held one of them would send it twice.
+			if (refused.current[bot]?.takes.some((id) => ids.includes(id))) fail(bot);
 			const shown = held.current[bot] ?? [];
 			const left = shown.filter((queued) => !ids.includes(queued.id));
 			if (left.length < shown.length) hold(bot, left);
 		},
-		[hold],
+		[fail, hold],
 	);
 	// The bot's field as the bot keeps it when the page joins: what this page missed while away,
 	// or while it showed another bot, comes and goes. One neither kept nor queued was sent or
@@ -953,6 +995,13 @@ function Home() {
 				if (event.type === "sync") takeStock(id, event.unsent ?? [], event.queue);
 				if (event.type === "unsent") takeBack(id, event.unsent);
 				if (event.type === "unsentTaken") letGo(id, event.ids);
+				const acking = (event.type === "turn" || event.type === "queued") && event.key;
+				if (acking && acked.current.has(acking)) acked.current.set(acking, true);
+				else if (acking && refused.current[id]?.id === acking) {
+					// Refused, by its answer, but the bot took it: what it held is gone, as sent.
+					letGo(id, refused.current[id].takes);
+					fail(id);
+				}
 				changeExchanges(id, (all) => apply(all, event));
 				// A turn that ended, or one that may have ended while the page was away or looked at
 				// another bot, may have saved something to memory or shared it. Only a join right
@@ -989,6 +1038,7 @@ function Home() {
 		takeStock,
 		takeBack,
 		letGo,
+		fail,
 		joinTeam,
 	]);
 
@@ -1089,8 +1139,11 @@ function Home() {
 		takeBack(id, await stopTurn(workspaceId, id, named));
 	};
 
-	/** Sends `message` to the bot in view. False when it didn't go, and the field takes it back. */
-	const send = async (message: string, steer = false): Promise<boolean> => {
+	/**
+	 * Sends `message` to the bot in view. A refused send that took messages back from Stop goes
+	 * back into that bot's field, ahead of anything typed since; another shows as not sent.
+	 */
+	const send = async (message: string, steer = false) => {
 		const id = botId;
 		const key = crypto.randomUUID();
 		const at = new Date().toISOString();
@@ -1098,20 +1151,25 @@ function Home() {
 		const taking = held.current[id] ?? [];
 		const takes = taking.map((queued) => queued.id);
 		for (const each of takes) sending.current.add(each);
-		setUnsent(undefined);
+		notice(id, false);
 		// Sent, so the field doesn't take it back if the composer mounts again.
 		hold(id, []);
+		fail(id);
 		changeExchanges(id, (all) => [
 			...all,
 			{ key, message, reply: "", status: "running", at, shares: [] },
 		]);
+		acked.current.set(key, false);
 		const started = await startTurn(workspaceId, id, message, key, steer, takes);
+		// An answer lost on the way back doesn't undo a send the socket saw the bot take.
+		const took = Boolean(started) || acked.current.get(key) === true;
+		acked.current.delete(key);
 		for (const each of takes) {
 			sending.current.delete(each);
-			if (started) gone.current.add(each);
+			if (took) gone.current.add(each);
 		}
 		// Refused with what Stop gave back, the text goes back to the field, so it isn't shown twice.
-		const restored = !started && taking.length > 0;
+		const restored = !took && taking.length > 0;
 		changeExchanges(id, (all) => {
 			if (restored) return all.filter((exchange) => exchange.key !== key);
 			// The socket may have shown the turn already, and it knows best.
@@ -1129,15 +1187,16 @@ function Home() {
 						: { ...exchange, id: turnId, status: started.queued ? "queued" : exchange.status },
 			);
 		});
-		if (!restored) return true;
-		// Refused: the bot still keeps what the field held, so the field keeps it too.
+		if (!restored) return;
+		// Refused: the bot still keeps what the field held, so the field keeps it too, inside the
+		// text the owner sent.
 		const back = taking.filter((queued) => !gone.current.has(queued.id));
 		const since = (held.current[id] ?? []).filter(
 			(queued) => !back.some((each) => each.id === queued.id),
 		);
 		hold(id, [...back, ...since]);
-		if (back.length) setUnsent(id);
-		return false;
+		fail(id, { id: key, message, ahead: true, takes: back.map((queued) => queued.id) });
+		if (back.length) notice(id, true);
 	};
 
 	const resume = async (exchange: Exchange, pair: Pair) => {
@@ -1245,7 +1304,19 @@ function Home() {
 			: [];
 	// The notice stays while the bot's field still holds what Stop gave back; a thread's field
 	// never holds it.
-	const shownUnsent = !inThread && unsent === botId ? drafts[botId]?.length : undefined;
+	const shownUnsent = !inThread && noticed.has(botId) ? drafts[botId]?.length : undefined;
+	// The bot's field takes back a refused send whole, and what Stop gave back that it didn't hold.
+	const botFailed = failed[botId];
+	const botDraft = useMemo(
+		() =>
+			botFailed
+				? [
+						botFailed,
+						...(drafts[botId] ?? []).filter((queued) => !botFailed.takes.includes(queued.id)),
+					]
+				: drafts[botId],
+		[botFailed, drafts, botId],
+	);
 	const openTasks =
 		botId === ditto.id
 			? tasks.map(taskOf).filter(
@@ -1405,16 +1476,22 @@ function Home() {
 				return made;
 			}}
 			composer={inThread ? "ready" : composer}
-			onSend={(message) => (inThread ? void threads.send(message) : send(message))}
-			onSteer={inThread ? undefined : (message) => send(message, true)}
-			draft={inThread ? threads.draft : drafts[botId]}
+			onSend={(message) => void (inThread ? threads.send(message) : send(message))}
+			onSteer={inThread ? undefined : (message) => void send(message, true)}
+			draft={inThread ? threads.draft : botDraft}
 			maxLength={inThread ? THREAD_MESSAGE_LENGTH : MESSAGE_LENGTH}
 			onDiscard={
 				inThread
 					? undefined
 					: (ids) => {
-							setUnsent(undefined);
-							void discard(botId, ids);
+							notice(botId, false);
+							// Emptied while it held a refused send: what that send held goes too.
+							const emptied = botFailed && ids.includes(botFailed.id) ? botFailed : undefined;
+							if (emptied) fail(botId);
+							void discard(botId, [
+								...ids.filter((each) => each !== emptied?.id),
+								...(emptied?.takes ?? []),
+							]);
 						}
 			}
 			onStop={() => void stopAndTakeBack()}
@@ -1475,7 +1552,7 @@ function Home() {
 								name={name}
 								count={shownUnsent}
 								onDismiss={() => {
-									setUnsent(undefined);
+									notice(botId, false);
 									void discard(
 										botId,
 										(drafts[botId] ?? []).map((queued) => queued.id),

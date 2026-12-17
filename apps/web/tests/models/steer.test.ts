@@ -405,6 +405,38 @@ describe("what Stop gave back, sent from two pages before either heard", () => {
 		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
 		expect(queue).toEqual([]);
 	}, 60_000);
+
+	it("runs once while the first copy's turn still runs: the second queues nothing", async () => {
+		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
+		const [kept] = ((await botStored(page.context(), workspaceId, botId)).unsent ?? []) as Queued[];
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], hold: true, account: accountId });
+		const sendKept = () =>
+			page.context().request.post(`${botPath(workspaceId, botId)}/turns`, {
+				data: { message: STEER, takes: [kept?.id] },
+			});
+
+		// Its stream stays open while the model's answer is held.
+		const first = sendKept();
+		try {
+			await poll(async () =>
+				(await storedOf(page, workspaceId, botId)).turns.find(({ message }) => message === STEER),
+			).toMatchObject({ status: "running" });
+			const started = (await storedOf(page, workspaceId, botId)).turns.find(
+				({ message }) => message === STEER,
+			)?.id;
+			expect(started).toBeTruthy();
+
+			const second = await sendKept();
+			expect(second.status()).toBe(202);
+			await expect(second.json()).resolves.toEqual({ queued: started });
+			await expect(storedOf(page, workspaceId, botId)).resolves.toMatchObject({ queue: [] });
+		} finally {
+			await releaseWorkersAiTurn(accountId);
+		}
+		expect((await first).status()).toBe(200);
+		const { turns } = await storedOf(page, workspaceId, botId);
+		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
+	}, 60_000);
 });
 
 describe("a send of what Stop gave back that doesn't go", () => {
@@ -418,9 +450,20 @@ describe("a send of what Stop gave back that doesn't go", () => {
 			field.value = text;
 		}, long);
 		await composer(page).press("Enter");
-		await expect
-			.poll(() => composer(page).evaluate((field: HTMLTextAreaElement) => field.validationMessage))
-			.toBe(`Use 32,000 characters or fewer. This has ${long.length.toLocaleString("en-US")}.`);
+		// Said beside the field and tied to it, never in the browser's own bubble.
+		await poll(() =>
+			composer(page).evaluate(
+				(field: HTMLTextAreaElement) =>
+					document.getElementById(field.getAttribute("aria-describedby") ?? "")?.textContent,
+			),
+		).toBe(`Use 32,000 characters or fewer. This has ${long.length.toLocaleString("en-US")}.`);
+		await expect(
+			page.getByRole("alert").filter({ hasText: "characters or fewer" }).count(),
+		).resolves.toBe(1);
+		await expect(composer(page).getAttribute("aria-invalid")).resolves.toBe("true");
+		await expect(
+			composer(page).evaluate((field: HTMLTextAreaElement) => field.validationMessage),
+		).resolves.toBe("");
 		await expect(composer(page).inputValue()).resolves.toBe(long);
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
 
@@ -447,6 +490,27 @@ describe("a send of what Stop gave back that doesn't go", () => {
 		await page.reload();
 		await messages(page).getByText("Noted.").waitFor();
 		await expect(composer(page).inputValue()).resolves.toBe("");
+	}, 60_000);
+
+	it("leaves the field once what it held is sent from elsewhere, so a resend can't send it twice", async () => {
+		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
+		await page.route("**/turns", (route) =>
+			route.request().method() === "POST"
+				? route.fulfill({ status: 409, json: { error: "Busy" } })
+				: route.continue(),
+		);
+		await composer(page).press("Enter");
+		await unsentNotice(page).waitFor();
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
+
+		const [kept] = ((await botStored(page.context(), workspaceId, botId)).unsent ?? []) as Queued[];
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		const elsewhere = await page.context().request.post(`${botPath(workspaceId, botId)}/turns`, {
+			data: { message: STEER, takes: [kept?.id] },
+		});
+		expect(elsewhere.status()).toBe(200);
+		await poll(async () => composer(page).inputValue()).toBe("");
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
 	}, 60_000);
 });
 
@@ -510,17 +574,20 @@ describe("a Stop asked again while its turn still ends", () => {
 		const backFrom = async (answer: Awaited<ReturnType<typeof stop>>) =>
 			((await answer.json()) as { unsent: Queued[] }).unsent.map(({ message }) => message);
 
-		expect((await queue(STEER)).status()).toBe(202);
-		await expect(stop().then(backFrom)).resolves.toEqual([STEER]);
-		expect((await queue(LATER)).status()).toBe(202);
-		await expect(stop().then(backFrom)).resolves.toEqual([STEER]);
+		try {
+			expect((await queue(STEER)).status()).toBe(202);
+			await expect(stop().then(backFrom)).resolves.toEqual([STEER]);
+			expect((await queue(LATER)).status()).toBe(202);
+			await expect(stop().then(backFrom)).resolves.toEqual([STEER]);
 
-		const stored = await botStored(context, workspaceId, botId);
-		expect(((stored.queue ?? []) as Queued[]).map(({ message }) => message)).toEqual([LATER]);
-		expect(((stored.unsent ?? []) as Queued[]).map(({ message }) => message)).toEqual([STEER]);
-		// Nothing scripted answers it, so it doesn't run once the turn ends.
-		await writeBotStored(context, workspaceId, botId, { queue: [] });
-		await releaseRefresh();
+			const stored = await botStored(context, workspaceId, botId);
+			expect(((stored.queue ?? []) as Queued[]).map(({ message }) => message)).toEqual([LATER]);
+			expect(((stored.unsent ?? []) as Queued[]).map(({ message }) => message)).toEqual([STEER]);
+			// Nothing scripted answers it, so it doesn't run once the turn ends.
+			await writeBotStored(context, workspaceId, botId, { queue: [] });
+		} finally {
+			await releaseRefresh();
+		}
 		await expect((await turn).text()).resolves.toContain('"status":"stopped"');
 	}, 60_000);
 });
@@ -539,11 +606,14 @@ describe("Stop sent while the turn waits for its model", () => {
 			data: { message: ASK, key },
 		});
 		await poll(() => chatgptRefreshes(credential.refresh).then((all) => all.length)).toBe(1);
-		const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
-			data: { turn: key },
-		});
-		expect(stopped.status()).toBe(200);
-		await releaseRefresh();
+		try {
+			const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+				data: { turn: key },
+			});
+			expect(stopped.status()).toBe(200);
+		} finally {
+			await releaseRefresh();
+		}
 
 		await expect((await turn).text()).resolves.toContain('"status":"stopped"');
 		const stored = await botStored(context, workspaceId, botId);

@@ -20,7 +20,16 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { MonogramFace, type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
 
-const STATES = ["steer", "steered", "stopped", "desk", "answered", "race", "empty"] as const;
+const STATES = [
+	"steer",
+	"steered",
+	"stopped",
+	"too-long",
+	"desk",
+	"answered",
+	"race",
+	"empty",
+] as const;
 type State = (typeof STATES)[number];
 
 const workspace: Workspace = {
@@ -260,6 +269,8 @@ const ASK = "Build the launch post and publish it to the blog.";
 const BEFORE = "On it. Installing the site’s dependencies with npm, then I’ll build it.";
 const STEER = "Use pnpm, not npm. The lockfile is pnpm’s.";
 const LATER = "Also add a link to the changelog at the end.";
+/** The too-long state's limit, short enough that what Stop gave back runs past it. */
+const TOO_LONG_LIMIT = 60;
 const replyTo = (message: string) =>
 	message === STEER
 		? "Got it. Switching to pnpm: removing package-lock.json and running pnpm install."
@@ -330,9 +341,15 @@ function Preview({ state }: { state: State }) {
 	);
 	const [queued, setQueued] = useState<readonly string[]>([]);
 	const [mode, setMode] = useState<ComposerMode>(state === "steer" ? "running" : "ready");
-	const [stopped, setStopped] = useState(state === "stopped");
-	const [draft, setDraft] = useState(state === "stopped" ? `${STEER}\n${LATER}` : undefined);
-	const [unsent, setUnsent] = useState(state === "stopped" ? 2 : 0);
+	const backed = state === "stopped" || state === "too-long";
+	const [stopped, setStopped] = useState(backed);
+	const [draft, setDraft] = useState(backed ? `${STEER}\n${LATER}` : undefined);
+	const [unsent, setUnsent] = useState(backed ? 2 : 0);
+	// The too-long state: what Stop gave back runs past the field's limit, and the owner sends it.
+	useEffect(() => {
+		if (state !== "too-long") return;
+		document.querySelector<HTMLTextAreaElement>("textarea[maxlength]")?.form?.requestSubmit();
+	}, [state]);
 	const [sent, setSent] = useState<readonly { message: string; reply?: string }[]>([]);
 
 	const steer = (message: string) => {
@@ -418,6 +435,7 @@ function Preview({ state }: { state: State }) {
 				else send(message);
 			}}
 			draft={draft}
+			maxLength={state === "too-long" ? TOO_LONG_LIMIT : undefined}
 			dock={
 				unsent > 0 ? (
 					<UnsentNotice name={name} count={unsent} onDismiss={() => setUnsent(0)} />
