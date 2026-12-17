@@ -30,9 +30,20 @@ export interface DeskAnswer {
 	lost?: string;
 }
 
+/** A bot's conversation, by the bot's ID and name. */
+interface Conversation {
+	id: string;
+	name: string;
+}
+
 interface Base {
 	id: string;
 	bot: { id: string; name: string; face: React.ReactNode };
+	/**
+	 * The bot whose conversation shows the request's card, when that isn't its own bot's: a
+	 * specialist's uncertain action is answered in Ditto's task pill.
+	 */
+	conversation?: Conversation;
 	/** What the owner asked for, which the request is needed to finish. */
 	task: string;
 	/** Minutes it has waited, or waited before it was answered. */
@@ -71,8 +82,11 @@ const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "
 
 const conversationOf = (bot: string) => `${bot}’s conversation`;
 
+/** The conversation that shows `request`'s card. */
+const cardIn = (request: DeskRequest): Conversation => request.conversation ?? request.bot;
+
 const whereOf = (request: DeskRequest) =>
-	request.answered?.where === "desk" ? "on the Desk" : `in ${conversationOf(request.bot.name)}`;
+	request.answered?.where === "desk" ? "on the Desk" : `in ${conversationOf(cardIn(request).name)}`;
 
 /** Whether the answer let the action go ahead. */
 const allowed = (request: DeskRequest) =>
@@ -82,13 +96,7 @@ const allowed = (request: DeskRequest) =>
 			? request.site.status === "allowed"
 			: request.uncertain.status === "once";
 
-function OpenConversation({
-	bot,
-	onOpen,
-}: {
-	bot: DeskRequest["bot"];
-	onOpen: (bot: string) => void;
-}) {
+function OpenConversation({ bot, onOpen }: { bot: Conversation; onOpen: (bot: string) => void }) {
 	return (
 		<Button
 			variant="link"
@@ -172,6 +180,9 @@ function Entry({ request, handlers }: { request: DeskRequest; handlers: DeskHand
 				</span>
 			</p>
 			<RequestCard request={request} handlers={handlers} />
+			{request.conversation && (
+				<OpenConversation bot={request.conversation} onOpen={handlers.onOpenConversation} />
+			)}
 		</li>
 	);
 }
@@ -208,7 +219,7 @@ function AnsweredLine({
 					Answered {whereOf(request)} · {answered.at}
 				</p>
 				<span className="pt-1">
-					<OpenConversation bot={request.bot} onOpen={onOpen} />
+					<OpenConversation bot={cardIn(request)} onOpen={onOpen} />
 				</span>
 			</div>
 		</li>

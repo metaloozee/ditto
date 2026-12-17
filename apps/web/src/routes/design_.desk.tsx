@@ -67,6 +67,7 @@ const REQUESTS: readonly DeskRequest[] = [
 		id: "quote",
 		bot: face("Analyst"),
 		task: "Get Acme’s quote for 40 seats",
+		conversation: { id: DITTO.id, name: DITTO.name },
 		waited: 26,
 		kind: "uncertain",
 		uncertain: {
@@ -135,6 +136,7 @@ const REQUESTS: readonly DeskRequest[] = [
 		id: "invoices",
 		bot: face("Analyst"),
 		task: "Pull last quarter’s invoices",
+		conversation: { id: DITTO.id, name: DITTO.name },
 		waited: 14,
 		kind: "uncertain",
 		uncertain: {

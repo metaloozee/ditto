@@ -1,7 +1,7 @@
 // The live Desk for the home page: every bot's approval requests, site requests and uncertain
 // actions from the Workspace's feed, kept in the page's one record of each, so the Desk and each
 // conversation's card settle together.
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { sentAt } from "#/components/conversation-history.tsx";
 import { type DeskDecision, type DeskRequest, Desk } from "#/components/desk.tsx";
@@ -78,6 +78,7 @@ export function useDesk({
 	keepSiteRequests,
 	tasks,
 	keepTasks,
+	ditto,
 	bot,
 	onOpenConversation,
 }: {
@@ -91,6 +92,8 @@ export function useDesk({
 	/** The page's tasks, whose uncertain actions Ditto's conversation shows too. */
 	tasks: readonly TaskView[];
 	keepTasks: (kept: TaskView[]) => void;
+	/** Ditto's ID: every uncertain action's card sits in its conversation, in the task pill. */
+	ditto: string;
 	/** A bot's name and face, by its ID. */
 	bot: (id: string) => { name: string; face: ReactNode };
 	/** Opens the conversation of the bot with this ID. */
@@ -100,18 +103,31 @@ export function useDesk({
 	// The approvals and site requests the feed lists, in its order, with what each is for.
 	const [listed, setListed] = useState<readonly { id: string; title: string }[]>([]);
 	const [sites, setSites] = useState<readonly { id: string; title: string }[]>([]);
+	// The tasks the feed lists for an uncertain action: one that recovered leaves the feed, and the
+	// page's record of it may only hear so from Ditto's socket.
+	const [uncertainTasks, setUncertainTasks] = useState<readonly string[]>([]);
 	// What the owner pressed on the Desk, by request, when another answer came first.
 	const [lost, setLost] = useState<Record<string, string>>({});
 	const [now, setNow] = useState(() => Date.now());
+	// Frames seen so far. An answer's response that crossed one is older than the feed, which
+	// always follows the answer with a frame of its own, so only the feed's state is kept.
+	const frames = useRef(0);
+	// The page's tasks as last rendered, so an answer's response lands on the task as it is now.
+	const latestTasks = useRef(tasks);
+	useEffect(() => {
+		latestTasks.current = tasks;
+	}, [tasks]);
 
 	useEffect(
 		() =>
 			followDesk(workspaceId, (frame) => {
+				frames.current += 1;
 				keepApprovals(...frame.requests.map(({ approval }) => approval));
 				keepSiteRequests(...frame.sites.map(({ site }) => site));
 				if (frame.tasks.length) keepTasks(frame.tasks);
 				setListed(frame.requests.map(({ approval, title }) => ({ id: approval.id, title })));
 				setSites(frame.sites.map(({ site, title }) => ({ id: requestKey(site), title })));
+				setUncertainTasks(frame.tasks.map(({ id }) => id));
 			}),
 		[workspaceId, keepApprovals, keepSiteRequests, keepTasks],
 	);
@@ -166,29 +182,35 @@ export function useDesk({
 			},
 		];
 	});
-	const uncertainEntries = uncertainIn(tasks).map(({ view, action, task }): DeskRequest => {
-		const uncertain = uncertainOf(view, action);
-		const waiting = uncertain.status === "waiting";
-		const asked = action.lostAt ?? action.sentAt;
-		const at = action.answeredAt ?? asked;
-		return {
-			id: action.id,
-			bot: { id: task.bot.id, ...bot(task.bot.id) },
-			task: task.title,
-			waited: minutes(asked, waiting ? now : Date.parse(at)),
-			kind: "uncertain",
-			uncertain,
-			...(waiting ? {} : answeredOf(action.id, uncertainLabel(uncertain), at, action.answeredVia)),
-		};
-	});
+	const uncertainEntries = uncertainIn(tasks.filter(({ id }) => uncertainTasks.includes(id))).map(
+		({ view, action, task }): DeskRequest => {
+			const uncertain = uncertainOf(view, action);
+			const waiting = uncertain.status === "waiting";
+			const asked = action.lostAt ?? action.sentAt;
+			const at = action.answeredAt ?? asked;
+			return {
+				id: action.id,
+				bot: { id: task.bot.id, ...bot(task.bot.id) },
+				...(task.bot.id === ditto ? {} : { conversation: { id: ditto, name: bot(ditto).name } }),
+				task: task.title,
+				waited: minutes(asked, waiting ? now : Date.parse(at)),
+				kind: "uncertain",
+				uncertain,
+				...(waiting
+					? {}
+					: answeredOf(action.id, uncertainLabel(uncertain), at, action.answeredVia)),
+			};
+		},
+	);
 	const requests = [...approvalRequests, ...siteEntries, ...uncertainEntries];
 
 	const answer = async (id: string, decision: DeskDecision) => {
 		if (decision.kind === "approval") {
 			const approval = approvals[id];
 			if (!approval) return "This request can’t be answered here";
+			const seen = frames.current;
 			const answered = await answerApproval(workspaceId, approval, decision.decision, "desk");
-			if (answered.approval) keepApprovals(answered.approval);
+			if (answered.approval && frames.current === seen) keepApprovals(answered.approval);
 			if (!("refused" in answered)) return undefined;
 			// Another answer came first: the card settles on it, and the Desk says so.
 			if (answered.approval && answered.approval.status !== "pending") {
@@ -201,8 +223,9 @@ export function useDesk({
 			const site = siteRequests[id];
 			if (!site) return "This request can’t be answered here";
 			const given = decision.kind === "site" ? decision.answer : "undo";
+			const seen = frames.current;
 			const changed = await changeSiteRequest(workspaceId, site, given, "desk");
-			if (changed.request) keepSiteRequests(changed.request);
+			if (changed.request && frames.current === seen) keepSiteRequests(changed.request);
 			if (!("refused" in changed)) return undefined;
 			if (given !== "undo" && changed.request && changed.request.status !== "pending") {
 				setLost((all) => ({ ...all, [id]: siteLabel(site.host, given) }));
@@ -212,8 +235,12 @@ export function useDesk({
 		}
 		const found = uncertainIn(tasks).find(({ action }) => action.id === id);
 		if (!found) return "This was already settled";
+		const seen = frames.current;
 		const settled = await answerUncertain(workspaceId, found.action, decision.decision, "desk");
-		if (settled.action) keepTasks([withAction(found.view, settled.action)]);
+		const view = latestTasks.current.find(({ id }) => id === found.view.id);
+		if (settled.action && view && frames.current === seen) {
+			keepTasks([withAction(view, settled.action)]);
+		}
 		if (settled.ok) return undefined;
 		if (settled.action?.answer) {
 			setLost((all) => ({ ...all, [id]: TRIED[decision.decision] }));

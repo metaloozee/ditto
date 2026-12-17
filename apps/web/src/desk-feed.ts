@@ -44,29 +44,39 @@ export class DeskFeed {
 		this.#sources = sources;
 	}
 
-	/** Accepts a page's Desk socket and sends it where things stand. */
-	async join(): Promise<Response> {
-		const frame = await this.#frame();
+	/**
+	 * Accepts a page's Desk socket and sends it where things stand. Its first frame waits its turn
+	 * behind any already going out, and every change from now on reaches it too.
+	 */
+	join(): Response {
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.#ctx.acceptWebSocket(server, [TAG]);
-		server.send(frame);
+		this.#send(() => [server]);
 		return new Response(null, { status: 101, webSocket: client });
 	}
 
 	/** Tells every open Desk that a request changed. */
 	changed(): void {
 		if (this.#ctx.getWebSockets(TAG).length === 0) return;
-		this.#sending = this.#sending.then(async () => {
-			const frame = await this.#frame();
-			for (const socket of this.#ctx.getWebSockets(TAG)) {
-				try {
-					socket.send(frame);
-				} catch {
-					// A page that left: its close needs nothing more.
+		this.#send(() => this.#ctx.getWebSockets(TAG));
+	}
+
+	/** Sends the latest frame to `to`'s sockets once every frame before it has gone out. */
+	#send(to: () => WebSocket[]): void {
+		this.#sending = this.#sending
+			.then(async () => {
+				const frame = await this.#frame();
+				for (const socket of to()) {
+					try {
+						socket.send(frame);
+					} catch {
+						// A page that left: its close needs nothing more.
+					}
 				}
-			}
-		});
-		this.#ctx.waitUntil(this.#sending.catch(console.error));
+			})
+			// One frame that fails never holds back the next.
+			.catch(console.error);
+		this.#ctx.waitUntil(this.#sending);
 	}
 
 	async #frame(): Promise<string> {
