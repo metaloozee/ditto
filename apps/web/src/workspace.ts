@@ -821,7 +821,8 @@ function nextRestriction(standing: Map<string, BlockedSite>, revision: number) {
 }
 
 /** Where the outbox keeps a site-request change its bot hasn't been told yet. */
-const tellKey = ({ task, host }: Pick<BlockedSite, "task" | "host">) => `tell:${task}:${host}`;
+const tellKey = ({ task, host, bot }: Pick<BlockedSite, "task" | "host" | "bot">) =>
+	`tell:${task}:${host}:${bot}`;
 
 /** How long a bot that couldn't be told about its site request waits to be told again. */
 const TELL_AGAIN_MS = 30_000;
@@ -1434,6 +1435,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#acknowledge("thread");
 	}
 
+	async threadPostLive(bot: string, post: string): Promise<boolean> {
+		return this.#threads.live(bot, post);
+	}
+
 	/** Keeps a thread message with `change`, then tells the bots it owes, retrying until they hear. */
 	async #postAfter<T>(change: () => T): Promise<T> {
 		await this.#tellLater();
@@ -1467,7 +1472,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					}
 					await this.env.BOT.getByName(bot).threadMessage(owner, delivery);
 					this.#acknowledge("thread");
-					this.#threads.delivered(key);
+					this.#threads.accepted(key, bot);
 				} catch (error) {
 					console.error("A bot wasn't told a thread message:", error);
 					missed.add(bot);
@@ -1983,6 +1988,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const delegated = this.#tasks.ofTurn(bot, turn);
 		// In a group thread, until the owner writes there again.
 		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
+		// Outside a task, a command nobody can tell ran is its own bot's, as no task can settle it.
+		const of = delegated ? undefined : bot;
 		const digest = await digestOf(bot, scope, action);
 		// Check and spend each approval once, even when two identical requests race.
 		return this.#inLine(
@@ -1996,7 +2003,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const unheard = sentBefore && (await this.#unheard(sentBefore, turn));
 				if (unheard) return unheard;
 				// A reworded try never slips past one whose outcome the owner still has to settle.
-				for (const open of this.#dispatches.open(scope)) {
+				for (const open of this.#dispatches.open(scope, of)) {
 					const earlier = await this.#unheard(open, turn);
 					if (delegated && earlier && "refused" in earlier) return earlier;
 				}
@@ -2015,7 +2022,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// a reworded try neither meets the reviewer nor an Allow rule.
 				const line = delegated ? this.#tasks.lineOf(scope, this.#scopeOf) : [scope];
 				const denied =
-					this.#dispatches.unsettled(scope) ||
+					this.#dispatches.unsettled(scope, of) ||
 					this.#approvals().some((each) => line.includes(each.task) && each.status === "declined");
 				if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
 				if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
@@ -2769,10 +2776,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const siteRequest = SITE_REQUEST.exec(url.pathname);
 			if (siteRequest && request.method === "POST") {
 				const [, task = "", host = "", action] = siteRequest;
+				// Several bots' turns can share an ID, so a page names whose request it means.
+				const bot = url.searchParams.get("bot") ?? undefined;
 				const body: unknown = await request.json().catch(() => null);
-				if (action === "/undo") return await this.#undoAnswer(task, host);
-				if (action === "/read-list") return await this.#readList(task, host, body);
-				return await this.#answer(task, host, body);
+				if (action === "/undo") return await this.#undoAnswer(task, host, bot);
+				if (action === "/read-list") return await this.#readList(task, host, bot, body);
+				return await this.#answer(task, host, bot, body);
 			}
 			if (route === "GET /tasks") {
 				const chiefOfStaff = await this.ctx.storage.get<ChiefOfStaff>("chiefOfStaff");
@@ -3385,7 +3394,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const touched = new Map<string, BlockedSite>();
 		for (const { host, kind, at, screen } of refusals) {
 			if (screen !== "load") continue;
-			const key = `blocked:${task}:${host}`;
+			const key = this.#blockedKey(task, host, bot);
 			const kept = touched.get(key) ?? this.ctx.storage.kv.get<BlockedSite>(key);
 			touched.set(
 				key,
@@ -3402,11 +3411,32 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return [...sites.values()].filter((site) => site.kind === "navigation" && site.bot === bot);
 	}
 
-	/** The site request for `host` in task `task`, under its storage key, if there is one. */
-	async #siteRequest(task: string, host: string) {
-		const key = `blocked:${task}:${host}`;
-		const request = await this.ctx.storage.get<BlockedSite>(key);
-		return request?.kind === "navigation" ? { key, request } : null;
+	/**
+	 * Where `bot`'s record of `host` refused in its turn `task` is kept. Each bot has its own: a
+	 * thread message starts a turn with the same ID on every bot it reaches.
+	 */
+	#blockedKey(task: string, host: string, bot: string): string {
+		return `blocked:${task}:${host}:${bot}`;
+	}
+
+	/**
+	 * The site request for `host` in `bot`'s task `task`, under its storage key, if there is one.
+	 * Without `bot`, only when one bot's turn of that ID asked.
+	 */
+	async #siteRequest(task: string, host: string, bot?: string) {
+		if (bot !== undefined) {
+			const key = this.#blockedKey(task, host, bot);
+			const request = await this.ctx.storage.get<BlockedSite>(key);
+			return request?.kind === "navigation" ? { key, request } : null;
+		}
+		const found = [
+			...this.ctx.storage.kv.list<BlockedSite>({ prefix: `blocked:${task}:${host}:` }),
+		].flatMap(([key, request]) =>
+			request.kind === "navigation" && request.task === task && request.host === host
+				? [{ key, request }]
+				: [],
+		);
+		return found.length === 1 ? (found[0] ?? null) : null;
 	}
 
 	/**
@@ -3414,8 +3444,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * answer asks for to the approved sites, records what it added for Undo, sends the sites to a
 	 * running computer and tells the bot, whose paused task carries on. Not now adds nothing.
 	 */
-	async #answer(task: string, host: string, body: unknown): Promise<Response> {
-		const found = await this.#siteRequest(task, host);
+	async #answer(
+		task: string,
+		host: string,
+		bot: string | undefined,
+		body: unknown,
+	): Promise<Response> {
+		const found = await this.#siteRequest(task, host, bot);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
 		// The answer that came first is sent back, so the owner sees what counted.
 		if (found.request.status !== "pending") {
@@ -3500,8 +3535,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * later answer still stands on: a site another standing answer asked for stays, as that
 	 * answer's own, so its Undo takes it away. The request waits for the owner again.
 	 */
-	async #undoAnswer(task: string, host: string): Promise<Response> {
-		const found = await this.#siteRequest(task, host);
+	async #undoAnswer(task: string, host: string, bot?: string): Promise<Response> {
+		const found = await this.#siteRequest(task, host, bot);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
 		const { request } = found;
 		if (request.status === "pending") {
@@ -3583,8 +3618,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/** Has the bot whose task raised the request read the owner's pasted `text` into sites. */
-	async #readList(task: string, host: string, body: unknown): Promise<Response> {
-		const found = await this.#siteRequest(task, host);
+	async #readList(
+		task: string,
+		host: string,
+		bot: string | undefined,
+		body: unknown,
+	): Promise<Response> {
+		const found = await this.#siteRequest(task, host, bot);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
 		const text = (body as { text?: unknown } | null)?.text;
 		if (typeof text !== "string" || !text.trim() || text.length > PASTED_LIMIT) {
@@ -3677,7 +3717,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const delegated = this.#tasks.ofTurn(bot, task);
 		if (!waits || request.status !== "pending" || delegated?.state !== "running") return;
 		// The owner may have answered again meanwhile.
-		if ((await this.#siteRequest(task, host))?.request.status !== "pending") return;
+		if ((await this.#siteRequest(task, host, bot))?.request.status !== "pending") return;
 		this.#tasks.move(delegated.id, "waiting", { waitsFor: { kind: "site", host } });
 		this.#spread();
 	}

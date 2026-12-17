@@ -188,41 +188,78 @@ export class Threads {
 	}
 
 	/**
-	 * Records `thread`'s `stop`, and drops every bot's message there still on its way to another
-	 * bot, which reads it with the next message it is sent instead.
+	 * Records `thread`'s `stop`, and drops every bot's message there whose turn hasn't started on
+	 * another bot, which reads it with the next message it is sent instead. The owner's still go.
 	 */
 	#halt(thread: GroupThreadRecord, stop: ThreadStopRecord): void {
 		const { id } = thread;
 		this.#timeline.threadStopped(thread, stop);
 		const seqs = this.#seqs(id);
-		for (const { key, bot, delivery } of this.outgoing()) {
+		for (const { key, bot, delivery } of this.#unstarted()) {
 			if (delivery.thread.id !== id || delivery.from === "owner") continue;
 			this.#kv.delete(key);
 			this.#unsend(id, bot, delivery, seqs);
 		}
-		// The owner's messages still go, so the next message doesn't tell them again.
-		for (const { bot, delivery } of this.outgoing()) {
-			const seq = seqs.get(delivery.id);
-			if (delivery.thread.id !== id || seq === undefined) continue;
-			const heldKey = `threadHeld:${id}:${bot}`;
-			const held = this.#kv.get<number[]>(heldKey) ?? [];
-			const read = this.#kv.get<number>(`threadRead:${id}:${bot}`) ?? 0;
-			if (seq > read && !held.includes(seq)) this.#kv.put(heldKey, [...held, seq]);
-		}
 	}
 
-	/** Leaves unread for `bot` everything `delivery`, taken out of the outbox, would have told it. */
+	/**
+	 * Leaves unread for `bot` everything `delivery`, which won't start a turn, would have told it,
+	 * and nothing any other delivery told it: those stay in `threadHeld` when `threadRead` moves
+	 * back. The bot then never starts a turn from it, even if it already holds it.
+	 */
 	#unsend(id: string, bot: string, delivery: ThreadDelivery, seqs: Map<string, number>): void {
-		const read = `threadRead:${id}:${bot}`;
-		const first = seqs.get(delivery.earlier[0]?.id ?? delivery.id) ?? 1;
-		this.#kv.put(read, Math.min(this.#kv.get<number>(read) ?? 0, first - 1));
+		const readKey = `threadRead:${id}:${bot}`;
 		const heldKey = `threadHeld:${id}:${bot}`;
-		const held = this.#kv.get<number[]>(heldKey);
-		if (held)
-			this.#kv.put(
-				heldKey,
-				held.filter((seq) => seq !== seqs.get(delivery.id)),
-			);
+		const read = this.#kv.get<number>(readKey) ?? 0;
+		const held = this.#kv.get<number[]>(heldKey) ?? [];
+		const covered = new Set(
+			[...delivery.earlier, delivery].flatMap(({ id: each }) => seqs.get(each) ?? []),
+		);
+		const back = Math.min(read, Math.min(...covered) - 1);
+		const told = this.#entries(id).flatMap((entry) =>
+			entry.kind === "message" &&
+			(entry.from === "owner" || entry.from.id !== bot) &&
+			entry.seq > back &&
+			(entry.seq <= read || held.includes(entry.seq)) &&
+			!covered.has(entry.seq)
+				? [entry.seq]
+				: [],
+		);
+		this.#kv.put(readKey, back);
+		if (told.length > 0) this.#kv.put(heldKey, told);
+		else this.#kv.delete(heldKey);
+		this.#kv.put(`threadCancelled:${bot}:${delivery.id}`, true);
+	}
+
+	/** What waits to be delivered, and what was delivered but has started no turn yet. */
+	#unstarted(bot?: string): Outgoing[] {
+		const prefix = bot === undefined ? "threadAccepted:" : `threadAccepted:${bot}:`;
+		const accepted = [...this.#kv.list<ThreadDelivery>({ prefix })].map(([key, delivery]) => ({
+			key,
+			bot: key.split(":")[1] ?? "",
+			delivery,
+		}));
+		return [...this.outgoing(bot), ...accepted];
+	}
+
+	/**
+	 * Whether `bot` may start a turn from thread message `post` now: it is in the thread and has
+	 * been since that message, and no stop or removal took the message back. Once it may, a later
+	 * stop leaves that turn alone, so asking again answers the same.
+	 */
+	live(bot: string, post: string): boolean {
+		const id = this.threadOf(bot, post);
+		const thread = id && this.get(id);
+		if (!thread || this.#kv.get(`threadCancelled:${bot}:${post}`)) return false;
+		if (!this.#answers(thread, bot, post)) return false;
+		this.#storage.transactionSync(() => {
+			this.#kv.delete(`threadAccepted:${bot}:${post}`);
+			// Its delivery may not have heard back yet; the turn has started all the same.
+			for (const { key, delivery } of this.outgoing(bot)) {
+				if (delivery.id === post) this.#kv.delete(key);
+			}
+		});
+		return true;
 	}
 
 	/** The thread whose message started `bot`'s turn `turn`, if one did. */
@@ -254,7 +291,7 @@ export class Threads {
 			this.#kv.put<GroupThreadRecord>(`thread:${id}`, { ...thread, members });
 			this.#append(id, { kind: "removed", bot: gone }, new Date().toISOString());
 			const seqs = this.#seqs(id);
-			for (const { key, delivery } of this.outgoing(bot)) {
+			for (const { key, delivery } of this.#unstarted(bot)) {
 				if (delivery.thread.id !== id) continue;
 				this.#kv.delete(key);
 				// Added back, it reads them with the next message it is sent.
@@ -295,6 +332,19 @@ export class Threads {
 
 	delivered(key: string): void {
 		this.#kv.delete(key);
+	}
+
+	/**
+	 * `bot` holds delivery `key` now. Until its turn starts, a stop or removal can still take it
+	 * back. Nothing changes when one already did, or the turn already started.
+	 */
+	accepted(key: string, bot: string): void {
+		const delivery = this.#kv.get<ThreadDelivery>(key);
+		if (!delivery) return;
+		this.#storage.transactionSync(() => {
+			this.#kv.delete(key);
+			this.#kv.put(`threadAccepted:${bot}:${delivery.id}`, delivery);
+		});
 	}
 
 	#entries(id: string): ThreadEntry[] {

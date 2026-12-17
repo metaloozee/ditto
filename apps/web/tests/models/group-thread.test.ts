@@ -8,6 +8,7 @@ import type { Turn } from "../../src/bot-rpc.ts";
 import type {
 	ActionApproval,
 	AssignOrder,
+	BlockedSite,
 	DelegatedTask,
 	GroupThreadRecord,
 	OrderingTurn,
@@ -269,6 +270,167 @@ describe("group threads (#117)", () => {
 		await poll(async () => (await given(signedIn, "Writer")).length).toBe(2);
 		await new Promise((done) => setTimeout(done, 3_000));
 		expect(await given(signedIn, "Analyst")).toHaveLength(1);
+	}, 90_000);
+
+	it("never tells a bot again what it heard, when a later message that hadn't reached it is taken back", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		const thread = await startThread(signedIn, [writer, analyst]);
+		const members = at(workspaceId, `/threads/${thread.id}/members`);
+		const reachable = async (yes: boolean) => {
+			const response = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+				data: { count: yes ? 0 : 1_000_000 },
+			});
+			expect(response.status()).toBe(204);
+		};
+		const change = async (bot: string, add: boolean) => {
+			const response = add
+				? await context.request.post(members, { data: { bot } })
+				: await context.request.delete(`${members}/${bot}`);
+			expect(response.status()).toBe(200);
+		};
+
+		// More is said before Analyst is back than one message carries; Writer leaves unreached.
+		await change(analyst, false);
+		await reachable(false);
+		const notes = Array.from({ length: 101 }, (_, at) => `Note-${String(at + 1).padStart(3, "0")}`);
+		for (const note of notes) await say(signedIn, thread.id, note);
+		await change(analyst, true);
+		await change(writer, false);
+		await reachable(true);
+		await says(signedIn, "Analyst", "");
+		await say(signedIn, thread.id, "Fifth cue");
+		await poll(async () => (await given(signedIn, "Analyst")).length).toBe(1);
+		const [first] = await given(signedIn, "Analyst");
+		expect(first).toContain("Note-100");
+		expect(first).not.toContain("Note-101");
+		expect(first).toContain("Fifth cue");
+
+		// The rest goes with the next message, which is taken back before it reaches Analyst.
+		await reachable(false);
+		await say(signedIn, thread.id, "Sixth cue");
+		await change(writer, true);
+		await change(analyst, false);
+		await change(analyst, true);
+		await says(signedIn, "Analyst", "");
+		await says(signedIn, "Writer", "");
+		await reachable(true);
+		await say(signedIn, thread.id, "Last cue");
+
+		await poll(async () => (await given(signedIn, "Analyst")).length).toBe(2);
+		const [, back] = await given(signedIn, "Analyst");
+		expect(back).toContain("Note-101");
+		expect(back).toContain("Sixth cue");
+		expect(back).toContain("Last cue");
+		expect(back).not.toContain("Fifth cue");
+	}, 180_000);
+
+	it("starts no turn from a message a bot holds once it is taken out of the thread", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		// Writer is busy when Analyst's message reaches it, so the message waits in its inbox.
+		await replyToNextTurnOf("Writer", { deltas: [], hold: true }, accountId);
+		await says(signedIn, "Analyst", "Fact one.");
+		const thread = await startThread(signedIn, [writer, analyst]);
+		await say(signedIn, thread.id, "Discuss");
+		await poll(async () =>
+			JSON.stringify((await botStored(context, workspaceId, writer)).inbox ?? []),
+		).toContain("Fact one.");
+
+		const removed = await context.request.delete(
+			at(workspaceId, `/threads/${thread.id}/members/${writer}`),
+		);
+		expect(removed.status()).toBe(200);
+		await releaseWorkersAiTurn(accountId);
+
+		await poll(async () => (await botStored(context, workspaceId, writer)).inbox ?? []).toEqual([]);
+		await new Promise((done) => setTimeout(done, 3_000));
+		const turns = await given(signedIn, "Writer");
+		expect(turns).toHaveLength(1);
+		expect(turns[0]).toContain("Discuss");
+	}, 90_000);
+
+	it("keeps each bot's own site request when one thread message blocks both on the same site", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const host = "news.ycombinator.com";
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		await computer(context, workspaceId, [{ host, kind: "navigation" }]);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		for (const bot of ["Writer", "Analyst"]) {
+			const open = { name: "open_page", arguments: { url: `https://${host}/` } };
+			await replyToNextTurnOf(bot, { calls: [open] }, accountId);
+			await replyToNextTurnOf(bot, { deltas: [] }, accountId);
+		}
+		const thread = await startThread(signedIn, [writer, analyst]);
+		await say(signedIn, thread.id, "Read the front page");
+		const post = (await readThread(signedIn, thread.id)).entries.find(
+			(entry) => entry.kind === "message",
+		);
+		if (!post) throw new Error("No owner message");
+		const requests = async (bot: string) => {
+			const response = await context.request.get(at(workspaceId, `/bots/${bot}/site-requests`));
+			expect(response.status()).toBe(200);
+			return ((await response.json()) as { requests: BlockedSite[] }).requests.map(
+				({ bot: by, task, status }) => ({ bot: by, task, status }),
+			);
+		};
+		const turn = async (bot: string) =>
+			((await botStored(context, workspaceId, bot))[`turn:${post.id}`] as Turn | undefined)?.status;
+
+		await poll(async () => [await turn(writer), await turn(analyst)]).toEqual(["paused", "paused"]);
+		expect(await requests(writer)).toEqual([{ bot: writer, task: post.id, status: "pending" }]);
+		expect(await requests(analyst)).toEqual([{ bot: analyst, task: post.id, status: "pending" }]);
+
+		// Answering one bot's request carries that bot on, and leaves the other's waiting.
+		const answer = (bot: string) =>
+			context.request.post(
+				at(workspaceId, `/site-requests/${post.id}/${host}?${new URLSearchParams({ bot })}`),
+				{ data: { kind: "site" } },
+			);
+		expect((await answer(writer)).status()).toBe(200);
+		await poll(() => turn(writer)).toBe("completed");
+		expect(await turn(analyst)).toBe("paused");
+		expect(await requests(analyst)).toEqual([{ bot: analyst, task: post.id, status: "pending" }]);
+		expect((await answer(analyst)).status()).toBe(200);
+		await poll(() => turn(analyst)).toBe("completed");
+	}, 120_000);
+
+	it("keeps a command nobody can tell ran in a thread its own bot's, not every bot's there", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		await computer(context, workspaceId, [], undefined, "unrecorded");
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Analyst", "");
+		const thread = await startThread(signedIn, [writer, analyst]);
+		await say(signedIn, thread.id, "Tidy the folder");
+		const post = (await readThread(signedIn, thread.id)).entries.find(
+			(entry) => entry.kind === "message",
+		);
+		if (!post) throw new Error("No owner message");
+		const act = async (bot: string, command: string) => {
+			const response = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+				data: { bot, task: post.id, action: { kind: "shell", command }, verdict: "allow" },
+			});
+			return (await response.json()) as { refused?: string; ran?: unknown };
+		};
+
+		expect(await act(writer, "rm -rf build")).toMatchObject({ refused: "uncertain" });
+		// Analyst's own command still meets the reviewer, which lets it through.
+		expect(await act(analyst, "ls")).toMatchObject({ ran: { status: 201 } });
+		expect(await shells(signedIn)).toContain("ls");
+		// Writer's reworded command waits for the owner, as its own unsettled one is still open.
+		expect(await act(writer, "rm -rf build/")).toMatchObject({ refused: "needs-approval" });
 	}, 90_000);
 
 	it("shows a bot's claim to be the owner as that bot's, and lets it authorise nothing", async () => {

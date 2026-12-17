@@ -85,16 +85,29 @@ export class Dispatches {
 			.at(-1);
 	}
 
-	/** What was sent in `task` with no answer yet: the computer's, or the owner's once it was lost. */
-	open(task: string): Dispatch[] {
+	/**
+	 * What was sent in `task`, by `bot` when it is given, with no answer yet: the computer's, or the
+	 * owner's once it was lost.
+	 */
+	open(task: string, bot?: string): Dispatch[] {
 		return this.of(task).filter(
-			({ status, answer }) => status === "sent" || (status === "unknown" && !answer),
+			(each) =>
+				(bot === undefined || each.bot === bot) &&
+				(each.status === "sent" || (each.status === "unknown" && !each.answer)),
 		);
 	}
 
-	/** Whether something in `task` may have happened and the owner hasn't let it be tried again. */
-	unsettled(task: string): boolean {
-		return this.of(task).some((each) => each.status === "unknown" && each.answer !== "once");
+	/**
+	 * Whether something in `task`, by `bot` when it is given, may have happened and the owner hasn't
+	 * let it be tried again.
+	 */
+	unsettled(task: string, bot?: string): boolean {
+		return this.of(task).some(
+			(each) =>
+				(bot === undefined || each.bot === bot) &&
+				each.status === "unknown" &&
+				each.answer !== "once",
+		);
 	}
 
 	/** Writes `sent` down with the approval it spends, in one write, before the command goes out. */

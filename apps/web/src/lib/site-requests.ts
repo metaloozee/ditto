@@ -48,11 +48,16 @@ const readSchema: z.ZodMiniType<ReadSiteList> = z.object({
 	unread: z.array(z.string()),
 });
 
-/** One request's key, as a page and the Workspace both name it: its task and its host. */
-export const requestKey = ({ task, host }: Pick<BlockedSite, "task" | "host">) => `${task}:${host}`;
+type RequestId = Pick<BlockedSite, "task" | "host" | "bot">;
 
-const requestPath = (workspaceId: string, { task, host }: Pick<BlockedSite, "task" | "host">) =>
-	`/api/workspaces/${workspaceId}/site-requests/${task}/${host}`;
+/**
+ * One request's key, as a page and the Workspace both name it: its bot, task and host. One thread
+ * message starts a turn with the same ID on each bot it reaches.
+ */
+export const requestKey = ({ task, host, bot }: RequestId) => `${bot}:${task}:${host}`;
+
+const requestPath = (workspaceId: string, { task, host, bot }: RequestId, action = "") =>
+	`/api/workspaces/${workspaceId}/site-requests/${task}/${host}${action}?${new URLSearchParams({ bot })}`;
 
 /** Why a request was refused, in the Worker's words. */
 async function refused(response: Response | null) {
@@ -80,7 +85,7 @@ export async function changeSiteRequest(
 	via: AnsweredVia,
 ): Promise<Changed> {
 	const undo = change === "undo";
-	const response = await fetch(`${requestPath(workspaceId, request)}${undo ? "/undo" : ""}`, {
+	const response = await fetch(requestPath(workspaceId, request, undo ? "/undo" : ""), {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify(undo ? {} : { ...change, via }),
@@ -100,7 +105,7 @@ export async function readPastedList(
 	request: BlockedSite,
 	text: string,
 ): Promise<ReadSiteList | string> {
-	const response = await fetch(`${requestPath(workspaceId, request)}/read-list`, {
+	const response = await fetch(requestPath(workspaceId, request, "/read-list"), {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ text }),

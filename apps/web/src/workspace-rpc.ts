@@ -955,6 +955,12 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	/** `bot` replied in a thread with turn `reply.turn`: kept once, unless `bot` has left it. */
 	replyInThread(bot: string, reply: ThreadReply): Promise<void>;
 	/**
+	 * Whether `bot` may start a turn from thread message `post` now: it has been in the thread since
+	 * that message, and no stop or removal took the message back while it waited. Ask right before
+	 * the turn starts; once true, it stays true while the bot stays in the thread.
+	 */
+	threadPostLive(bot: string, post: string): Promise<boolean>;
+	/**
 	 * `bot`'s turn `turn` ended, on its task with nothing to propose, or on a result it read. A file
 	 * it published for its task is proposed all the same; without one the task stalls, and the bot
 	 * that asked for the work is told.
