@@ -670,6 +670,14 @@ export interface ThreadDelivery extends ThreadPost {
 	earlier: ThreadPost[];
 	/** The owner's latest words in the thread up to it: all that authorises anything there. */
 	owner?: string;
+	/**
+	 * Set on a delivery that only catches the bot up, ahead of thread message `catchUpFor`: more
+	 * was unread before that message than one delivery carries. It holds no message of its own
+	 * (its sender and time are that message's) and starts no reply.
+	 */
+	catchUpFor?: string;
+	/** How many unread messages before `earlier` went ahead of it to catch the bot up. */
+	caughtUp?: number;
 }
 
 /** A bot's reply in a group thread, as it reports it: once by its turn. */

@@ -259,6 +259,7 @@ function captionOf({ result, assignment, thread }: Exchange): string | undefined
 	if (assignment) return `Task from ${assignment.from.name}`;
 	if (!thread) return undefined;
 	const where = thread.name ?? listNames(thread.members.map(({ name }) => name));
+	if (thread.catchUpFor) return `Earlier in ${where}`;
 	return `${thread.from === "owner" ? "You" : thread.from.name} in ${where}`;
 }
 

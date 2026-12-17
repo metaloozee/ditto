@@ -17,10 +17,16 @@ import {
 	type ThreadView,
 } from "./workspace-rpc.ts";
 
-/** The most of what a bot hasn't read yet that one delivery carries: the oldest. */
+/** The most of what a bot hasn't read yet that one delivery carries. */
 const EARLIER_TOLD = 100;
 
 const pad = (seq: number) => String(seq).padStart(12, "0");
+
+/** What a catch-up's ID adds to that of the thread message it goes ahead of. */
+const CAUGHT_UP = ":earlier:";
+
+/** The thread message whose turn delivery `id` is part of: a catch-up names the one it precedes. */
+const postOf = (id: string) => id.split(CAUGHT_UP)[0] ?? id;
 const member = ({ id, name }: Member): Member => ({ id, name });
 
 /** The owner's latest message in a thread. */
@@ -272,14 +278,18 @@ export class Threads {
 		});
 	}
 
-	/** Whether `bot` may still start from thread message `post`, which it hasn't started from yet. */
+	/**
+	 * Whether `bot` may still start from thread message `post`, which it hasn't started from yet.
+	 * A catch-up ahead of a message may start as that message may.
+	 */
 	#may(bot: string, post: string): boolean {
 		const id = this.threadOf(bot, post);
 		const thread = id && this.get(id);
 		if (!thread || this.#kv.get(`threadCancelled:${bot}:${post}`)) return false;
-		if (!this.#answers(thread, bot, post)) return false;
+		const message = postOf(post);
+		if (!this.#answers(thread, bot, message)) return false;
 		if (!thread.stop) return true;
-		const entry = this.#entries(thread.id).find(({ id: each }) => each === post);
+		const entry = this.#entries(thread.id).find(({ id: each }) => each === message);
 		return entry?.kind === "message" && entry.from === "owner";
 	}
 
@@ -404,48 +414,58 @@ export class Threads {
 
 	/**
 	 * Puts `post`, entry `seq` of `thread`, in the outbox for `bot`, with whatever was said before it
-	 * that `bot` hasn't read: everything before it joined, the first time.
+	 * that `bot` hasn't read: everything before it joined, the first time. When more is unread than
+	 * one delivery carries, the newest of it goes with `post`, and catch-ups go ahead of it with
+	 * the rest, oldest first, so the bot is told everything once and in order.
 	 *
 	 * `threadRead` is how far `bot` has read everything; it never passes what `bot` wasn't sent.
-	 * When more is unread than one delivery carries, the oldest goes now and the rest with the next
-	 * messages, and `threadHeld` keeps the messages sent meanwhile beyond `threadRead`, so none of
-	 * them comes twice.
+	 * `threadHeld` keeps what deliveries still on their way told it beyond `threadRead`, once one
+	 * of them was taken back, so none of it comes twice.
 	 */
 	#send(thread: GroupThreadRecord, bot: string, post: ThreadPost, seq: number): void {
 		const readKey = `threadRead:${thread.id}:${bot}`;
 		const heldKey = `threadHeld:${thread.id}:${bot}`;
 		const read = this.#kv.get<number>(readKey) ?? 0;
 		const held = this.#kv.get<number[]>(heldKey) ?? [];
-		const unread = this.#entries(thread.id).filter(
-			(entry): entry is Extract<ThreadEntry, { kind: "message" }> =>
-				entry.kind === "message" &&
-				entry.seq > read &&
-				entry.seq < seq &&
-				!held.includes(entry.seq) &&
-				(entry.from === "owner" || entry.from.id !== bot),
+		const unread = this.#entries(thread.id).flatMap((entry): ThreadPost[] =>
+			entry.kind === "message" &&
+			entry.seq > read &&
+			entry.seq < seq &&
+			!held.includes(entry.seq) &&
+			(entry.from === "owner" || entry.from.id !== bot)
+				? [{ id: entry.id, from: entry.from, text: entry.text, at: entry.at }]
+				: [],
 		);
-		const told = unread.slice(0, EARLIER_TOLD);
-		const earlier = told.map(({ id, from, text, at }) => ({ id, from, text, at }));
+		const ahead = unread.slice(0, Math.max(0, unread.length - EARLIER_TOLD));
 		const owner = this.#kv.get<OwnerSaid>(`threadOwnerSaid:${thread.id}`);
 		const { id, name, members } = thread;
-		const delivery: ThreadDelivery = {
-			...post,
-			thread: { id, ...(name ? { name } : {}), members },
-			earlier,
-			...(owner === undefined ? {} : { owner: owner.text }),
+		const ref = { id, ...(name ? { name } : {}), members };
+		const scope = `thread:${thread.id}:${owner?.id ?? "start"}`;
+		const queue = (delivery: ThreadDelivery) => {
+			this.#kv.put(`threadTurn:${bot}:${delivery.id}`, scope);
+			const next = (this.#kv.get<number>("threadDeliverySeq") ?? 0) + 1;
+			this.#kv.put("threadDeliverySeq", next);
+			this.#kv.put(`threadDelivery:${bot}:${pad(next)}`, delivery);
 		};
-		this.#kv.put(`threadTurn:${bot}:${post.id}`, `thread:${thread.id}:${owner?.id ?? "start"}`);
-		const next = (this.#kv.get<number>("threadDeliverySeq") ?? 0) + 1;
-		this.#kv.put("threadDeliverySeq", next);
-		this.#kv.put(`threadDelivery:${bot}:${pad(next)}`, delivery);
-		const behind = told.at(-1)?.seq;
-		if (told.length < unread.length && behind !== undefined) {
-			this.#kv.put(readKey, behind);
-			this.#kv.put(heldKey, [...held.filter((each) => each > behind), seq]);
-		} else {
-			this.#kv.put(readKey, seq);
-			this.#kv.delete(heldKey);
+		for (let from = 0; from < ahead.length; from += EARLIER_TOLD) {
+			queue({
+				...post,
+				id: `${post.id}${CAUGHT_UP}${from / EARLIER_TOLD + 1}`,
+				text: "",
+				thread: ref,
+				earlier: ahead.slice(from, from + EARLIER_TOLD),
+				catchUpFor: post.id,
+			});
 		}
+		queue({
+			...post,
+			thread: ref,
+			earlier: unread.slice(ahead.length),
+			...(owner === undefined ? {} : { owner: owner.text }),
+			...(ahead.length ? { caughtUp: ahead.length } : {}),
+		});
+		this.#kv.put(readKey, seq);
+		this.#kv.delete(heldKey);
 	}
 }
 

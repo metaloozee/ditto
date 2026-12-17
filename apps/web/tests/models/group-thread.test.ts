@@ -21,7 +21,7 @@ import { MAX_TASK_DEPTH, MAX_THREAD_HOPS, MAX_THREAD_RATE } from "../../src/work
 import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { addSpecialist, botStored, owner } from "./owner.ts";
+import { addSpecialist, botStored, evictBot, owner } from "./owner.ts";
 import {
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
@@ -286,61 +286,6 @@ describe("group threads (#117)", () => {
 		await new Promise((done) => setTimeout(done, 3_000));
 		expect(await given(signedIn, "Analyst")).toHaveLength(1);
 	}, 90_000);
-
-	it("never tells a bot again what it heard, when a later message that hadn't reached it is taken back", async () => {
-		const signedIn = await setUp();
-		const { context, workspaceId } = signedIn;
-		const writer = await addSpecialist(context, workspaceId, "Writer");
-		const analyst = await addSpecialist(context, workspaceId, "Analyst");
-		const thread = await startThread(signedIn, [writer, analyst]);
-		const members = at(workspaceId, `/threads/${thread.id}/members`);
-		const reachable = async (yes: boolean) => {
-			const response = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
-				data: { count: yes ? 0 : 1_000_000 },
-			});
-			expect(response.status()).toBe(204);
-		};
-		const change = async (bot: string, add: boolean) => {
-			const response = add
-				? await context.request.post(members, { data: { bot } })
-				: await context.request.delete(`${members}/${bot}`);
-			expect(response.status()).toBe(200);
-		};
-
-		// More is said before Analyst is back than one message carries; Writer leaves unreached.
-		await change(analyst, false);
-		await reachable(false);
-		const notes = Array.from({ length: 101 }, (_, at) => `Note-${String(at + 1).padStart(3, "0")}`);
-		for (const note of notes) await say(signedIn, thread.id, note);
-		await change(analyst, true);
-		await change(writer, false);
-		await reachable(true);
-		await says(signedIn, "Analyst", "");
-		await say(signedIn, thread.id, "Fifth cue");
-		await poll(async () => (await given(signedIn, "Analyst")).length).toBe(1);
-		const [first] = await given(signedIn, "Analyst");
-		expect(first).toContain("Note-100");
-		expect(first).not.toContain("Note-101");
-		expect(first).toContain("Fifth cue");
-
-		// The rest goes with the next message, which is taken back before it reaches Analyst.
-		await reachable(false);
-		await say(signedIn, thread.id, "Sixth cue");
-		await change(writer, true);
-		await change(analyst, false);
-		await change(analyst, true);
-		await says(signedIn, "Analyst", "");
-		await says(signedIn, "Writer", "");
-		await reachable(true);
-		await say(signedIn, thread.id, "Last cue");
-
-		await poll(async () => (await given(signedIn, "Analyst")).length).toBe(2);
-		const [, back] = await given(signedIn, "Analyst");
-		expect(back).toContain("Note-101");
-		expect(back).toContain("Sixth cue");
-		expect(back).toContain("Last cue");
-		expect(back).not.toContain("Fifth cue");
-	}, 180_000);
 
 	it("starts no turn from a message a bot holds once it is taken out of the thread", async () => {
 		const signedIn = await setUp();
@@ -761,6 +706,162 @@ async function decide({ context, workspaceId }: Owner, approval: ActionApproval,
 	});
 	expect(response.status(), await response.text()).toBe(200);
 }
+
+/** `bot`'s turns, in the order it took them: a catch-up before the turn it goes ahead of. */
+async function turnsOf({ context, workspaceId }: Owner, bot: string) {
+	const stored = await botStored(context, workspaceId, bot);
+	const part = (turn: Turn) =>
+		turn.thread?.catchUpFor ? Number(turn.id.split(":").at(-1)) : Number.POSITIVE_INFINITY;
+	return Object.entries(stored)
+		.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
+		.sort((a, b) => a.startedAt.localeCompare(b.startedAt) || part(a) - part(b));
+}
+
+/** Every thread message `turns` told their bot, in order: what each had unread, then its own. */
+const told = (turns: readonly Turn[]) =>
+	turns.flatMap(({ thread, message }) =>
+		thread
+			? [...thread.earlier.map(({ text }) => text), ...(thread.catchUpFor ? [] : [message])]
+			: [],
+	);
+
+const caughtUp = (turns: readonly Turn[]) => turns.filter((turn) => turn.thread?.catchUpFor);
+const answered = (turns: readonly Turn[]) => turns.filter((turn) => !turn.thread?.catchUpFor);
+
+describe("a bot behind on more than one delivery holds (#117)", () => {
+	/**
+	 * Writer and Analyst in a thread. Analyst leaves; Writer answers the owner's kickoff, then
+	 * misses `count - 2` notes of the owner's; then Writer leaves and Analyst is back, `count`
+	 * messages behind, Writer's among them. Every bot is reachable again at the end.
+	 */
+	async function behind(count: number) {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		const thread = await startThread(signedIn, [writer, analyst], "Launch");
+		const members = at(workspaceId, `/threads/${thread.id}/members`);
+		const fails = async (count: number) => {
+			const response = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+				data: { count },
+			});
+			expect(response.status()).toBe(204);
+		};
+		const change = async (bot: string, add: boolean) => {
+			const response = add
+				? await context.request.post(members, { data: { bot } })
+				: await context.request.delete(`${members}/${bot}`);
+			expect(response.status()).toBe(200);
+		};
+
+		await change(analyst, false);
+		await says(signedIn, "Writer", "Writer's take.");
+		await say(signedIn, thread.id, "Kickoff");
+		await poll(async () => said((await readThread(signedIn, thread.id)).entries)).toContain(
+			"Writer: Writer's take.",
+		);
+		await fails(1_000_000);
+		const notes = Array.from(
+			{ length: count - 2 },
+			(_, at) => `Note-${String(at + 1).padStart(3, "0")}`,
+		);
+		for (const note of notes) await say(signedIn, thread.id, note);
+		await change(analyst, true);
+		await change(writer, false);
+		await fails(0);
+		await says(signedIn, "Analyst", "");
+		return {
+			...signedIn,
+			thread,
+			analyst,
+			writer,
+			fails,
+			change,
+			backlog: ["Kickoff", "Writer's take.", ...notes],
+		};
+	}
+
+	/** Settles once Analyst answered exactly `messages`, its turns then. */
+	async function answeredBy(signedIn: Awaited<ReturnType<typeof behind>>, messages: string[]) {
+		await poll(async () =>
+			answered(await turnsOf(signedIn, signedIn.analyst)).map(({ message, status }) => ({
+				message,
+				status,
+			})),
+		).toEqual(messages.map((message) => ({ message, status: "completed" })));
+		return turnsOf(signedIn, signedIn.analyst);
+	}
+
+	it.each([
+		[100, []],
+		[101, [1]],
+		[250, [100, 50]],
+	])(
+		"tells a bot %i messages behind each of them once, oldest first, before the new one, and answers only that",
+		async (count, parts) => {
+			const signedIn = await behind(count);
+			await say(signedIn, signedIn.thread.id, "Cue");
+
+			const turns = await answeredBy(signedIn, ["Cue"]);
+			expect(told(turns)).toEqual([...signedIn.backlog, "Cue"]);
+			expect(caughtUp(turns).map(({ thread }) => thread?.earlier.length)).toEqual(parts);
+			// A catch-up is read, not answered: no model call, no reply, nothing said in the thread.
+			for (const turn of caughtUp(turns))
+				expect(turn).toMatchObject({ status: "completed", reply: "" });
+			const [asked, ...more] = await given(signedIn, "Analyst");
+			expect(more).toEqual([]);
+			expect(asked).toContain(signedIn.backlog.at(-1));
+			expect(asked).toContain("Cue");
+			const ahead = parts.reduce((sum, each) => sum + each, 0);
+			if (ahead) {
+				expect(asked).toContain(`Before these, ${ahead} older`);
+				expect(asked).not.toContain(`"""\nKickoff\n"""`);
+			}
+			expect(said((await readThread(signedIn, signedIn.thread.id)).entries)).not.toContainEqual(
+				expect.stringMatching(/^Analyst:/),
+			);
+			// Whatever holds Writer's words took in another bot's words, never the owner's.
+			for (const turn of turns.filter((each) => told([each]).includes("Writer's take."))) {
+				expect(turn.read).toEqual({ kind: "bot", bot: "Writer" });
+			}
+		},
+		240_000,
+	);
+
+	it("tells each message once and in order when a delivery fails and the Workspace and bot restart", async () => {
+		const signedIn = await behind(101);
+		const { context, workspaceId, analyst } = signedIn;
+		await signedIn.fails(1);
+		await say(signedIn, signedIn.thread.id, "Cue");
+		const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
+		expect(evicted.status()).toBe(204);
+		await evictBot(context, workspaceId, analyst);
+
+		const turns = await answeredBy(signedIn, ["Cue"]);
+		expect(told(turns)).toEqual([...signedIn.backlog, "Cue"]);
+		expect(caughtUp(turns)).toHaveLength(1);
+		expect(await given(signedIn, "Analyst")).toHaveLength(1);
+	}, 180_000);
+
+	it("catches a bot up again from where it was when it leaves and comes back meanwhile", async () => {
+		const signedIn = await behind(101);
+		const { analyst, writer } = signedIn;
+		// The catch-up and its message are on their way when Analyst leaves and comes back.
+		await signedIn.fails(1_000_000);
+		await say(signedIn, signedIn.thread.id, "Fifth cue");
+		await signedIn.change(writer, true);
+		await signedIn.change(analyst, false);
+		await signedIn.change(analyst, true);
+		await says(signedIn, "Writer", "");
+		await signedIn.fails(0);
+		await say(signedIn, signedIn.thread.id, "Last cue");
+
+		const turns = await answeredBy(signedIn, ["Last cue"]);
+		expect(told(turns)).toEqual([...signedIn.backlog, "Fifth cue", "Last cue"]);
+		expect(caughtUp(turns).map(({ thread }) => thread?.earlier.length)).toEqual([2]);
+		expect(await given(signedIn, "Analyst")).toHaveLength(1);
+	}, 180_000);
+});
 
 describe("thread limits (#118)", () => {
 	/** How many of the thread's messages came from bots. */

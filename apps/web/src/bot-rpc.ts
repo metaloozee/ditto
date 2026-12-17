@@ -70,7 +70,8 @@ export interface Turn {
 	 * The group thread it answers, when a message there started it: who said `message`, by the
 	 * Workspace's record. Its reply goes to the thread.
 	 */
-	thread?: ThreadRef & Pick<ThreadDelivery, "from" | "earlier" | "owner">;
+	thread?: ThreadRef &
+		Pick<ThreadDelivery, "from" | "earlier" | "owner" | "catchUpFor" | "caughtUp">;
 	/** What it proposed as the result of its task, in place of its whole reply. */
 	proposed?: string;
 	reply: string;

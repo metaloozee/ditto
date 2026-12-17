@@ -83,6 +83,7 @@ import type {
 	TaskView,
 	Team,
 	ThreadDelivery,
+	ThreadPost,
 	ThreadReply,
 	TurnStanding,
 	Verdict,
@@ -214,7 +215,8 @@ function openingOf(
 		const post = { ...where, ...thread };
 		const bot = threadSource(post);
 		return {
-			message: text,
+			// A catch-up has no message of its own: what it holds is what the bot read.
+			message: thread.catchUpFor ? caughtUpText(thread.earlier) : text,
 			thread: post,
 			...(bot ? { read: { kind: "bot", bot: bot.name } } : {}),
 		};
@@ -306,10 +308,16 @@ const openingMessage = ({
 	...ownerMessage(id, message, startedAt),
 	...(assignment || result
 		? { speaker: "requester" }
-		: thread && thread.from !== "owner"
+		: thread && (thread.catchUpFor ? threadSource(thread) : thread.from !== "owner")
 			? { speaker: "member" }
 			: {}),
 });
+
+/** What a group thread catch-up told the bot, as its conversation keeps it: each message by its sender. */
+const caughtUpText = (earlier: ThreadPost[]) =>
+	earlier
+		.map(({ from, text }) => `${from === "owner" ? "The owner" : from.name} wrote: ${text}`)
+		.join("\n\n");
 
 const NOT_OPENED: Record<Extract<OpenedPage, { refused: unknown }>["refused"], string> = {
 	stopped: "The shared computer is stopped, so no page was opened.",
@@ -2949,6 +2957,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				// Given up while the Workspace answered, it starts nothing. Committed by then, the post
 				// is neither answered nor read again: that is what giving it up means.
 				if (!inbox.some((each) => receivedId(each) === id)) continue;
+				if ("thread" in received && received.thread.catchUpFor) {
+					await this.#catchUp(
+						received.thread,
+						grant.pair,
+						inbox.filter((each) => receivedId(each) !== id),
+					);
+					continue;
+				}
 				turn = {
 					id,
 					pair: grant.pair,
@@ -2993,6 +3009,27 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				});
 			}
 		}
+	}
+
+	/**
+	 * Keeps `delivery`, which only catches the bot up on a group thread, as a turn that read it and
+	 * is over, in the same write that takes it from the inbox, which is `inbox` without it. Nothing
+	 * is asked of the model and nothing answers it: the bot finds it in its history.
+	 */
+	async #catchUp(delivery: ThreadDelivery, pair: Pair, inbox: Received[]): Promise<void> {
+		const at = new Date().toISOString();
+		const turn: Turn = {
+			id: delivery.id,
+			pair,
+			...openingOf({ accountId: "", thread: delivery }),
+			reply: "",
+			status: "completed",
+			startedAt: at,
+			endedAt: at,
+		};
+		await this.ctx.storage.put({ [`turn:${turn.id}`]: turn, inbox });
+		this.#log.append(openingMessage(turn));
+		this.#broadcast({ type: "turn", turn });
 	}
 
 	/**
