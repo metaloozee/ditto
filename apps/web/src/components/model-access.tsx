@@ -23,6 +23,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { BrandIcon } from "#/components/brand-icons.tsx";
 import { shake } from "#/components/form.tsx";
+import { HoodieSetting } from "#/components/hoodie.tsx";
 import { Actions, Morph, Step } from "#/components/site-request.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
@@ -925,8 +926,7 @@ function FormActions({ children }: { children: React.ReactNode }) {
  * A bot's own settings, opened from the gear in its bot panel. A floating sheet from the inline
  * end on wider screens, over a dimmed workspace that it never moves; the bottom drawer
  * on phones. Each setting is its own section in a body that scrolls, so the sheet has room to
- * grow. For now one section: the model, either the owner's default or a pair chosen for this
- * bot. Changes apply from the next turn, so there's no Save.
+ * grow. Hoodies change immediately and the selected model applies from the next turn.
  */
 export function BotSettings({
 	name,
@@ -969,13 +969,16 @@ export function BotSettings({
 		</div>
 	);
 	const body = (
-		<ModelSetting
-			name={name}
-			access={access}
-			defaultPair={defaultPair}
-			override={override}
-			onOverrideChange={onOverrideChange}
-		/>
+		<div className="flex flex-col gap-6">
+			<HoodieSetting key={name} name={name} />
+			<ModelSetting
+				name={name}
+				access={access}
+				defaultPair={defaultPair}
+				override={override}
+				onOverrideChange={onOverrideChange}
+			/>
+		</div>
 	);
 	return (
 		<Drawer open={open} onOpenChange={onOpenChange} swipeDirection={narrow ? "down" : "right"}>

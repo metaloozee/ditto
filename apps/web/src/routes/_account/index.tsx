@@ -76,7 +76,6 @@ import {
 	DOCKED,
 	type Draft,
 	listNames,
-	MonogramFace,
 	type TeamBot,
 	WorkspaceFailed,
 	WorkspacePending,
@@ -443,9 +442,6 @@ function FindJumper({ stop }: { stop?: { key: string; at: number } }) {
 	return null;
 }
 
-/** A specialist's initial, for its stand-in face. */
-const initial = (name: string) => Array.from(name.trim())[0]?.toUpperCase() ?? "?";
-
 /** A send a bot refused, which goes back into its field whole, and the messages from Stop it held. */
 type Refused = Draft & { takes: string[] };
 
@@ -483,9 +479,10 @@ function Home() {
 			id: member.id,
 			name: member.name,
 			role: member.role ?? "Specialist",
-			face: <MonogramFace letter={initial(member.name)} />,
+			face: <DittoMark bot={member.name} still />,
 		}));
-	const faceOf = (id: string) => bots.find((bot) => bot.id === id)?.face ?? <DittoMark still />;
+	const faceOf = (id: string) =>
+		bots.find((bot) => bot.id === id)?.face ?? <DittoMark bot={ditto.name} still />;
 	const nameOf = (id: string) => team.find((member) => member.id === id)?.name ?? ditto.name;
 	// A specialist's ID, or none for Ditto.
 	const [activeBot, setActiveBot] = useState<string>();
@@ -595,7 +592,10 @@ function Home() {
 	// Where the owner was reading each conversation, by the first exchange in view.
 	const places = useRef(new Map<string, string>());
 	const select = (id: string | undefined) => setActiveBot(id === ditto.id ? undefined : id);
-	const everyone = [{ ...ditto, role: "Chief of Staff", face: <DittoMark still /> }, ...bots];
+	const everyone = [
+		{ ...ditto, role: "Chief of Staff", face: <DittoMark bot={ditto.name} still /> },
+		...bots,
+	];
 	const threads = useGroupThreads({
 		workspaceId,
 		owner: account,

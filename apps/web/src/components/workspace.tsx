@@ -20,8 +20,9 @@ import { cn } from "cn";
 import * as React from "react";
 
 import type { Account } from "#/components/account.tsx";
-import { DittoMark, DittoStage } from "#/components/ditto-mark.tsx";
+import { DittoMark } from "#/components/ditto-mark.tsx";
 import { shake } from "#/components/form.tsx";
+import { FaceWorkspace, workspaceFaces } from "#/components/hoodie.tsx";
 import {
 	COMPOSER_PLACEHOLDERS,
 	type ComposerMode,
@@ -151,21 +152,6 @@ export interface TeamBot {
 	face: React.ReactNode;
 }
 
-/**
- * A specialist's face until specialist faces are designed: its initial on a raised tile. A
- * stand-in only, so the team has faces to tell apart.
- */
-export function MonogramFace({ letter }: { letter: string }) {
-	return (
-		<span
-			aria-hidden
-			className="grid aspect-square place-items-center rounded-[30%] bg-linear-to-b from-muted to-card font-semibold text-muted-foreground ring-1 ring-foreground/10 [container-type:inline-size] *:text-[45cqi]"
-		>
-			<span>{letter}</span>
-		</span>
-	);
-}
-
 /** `member` as `team` shows it; a bot no longer on the team keeps its name, as a specialist. */
 export const teamBotOf =
 	(team: readonly TeamBot[]) =>
@@ -174,7 +160,7 @@ export const teamBotOf =
 			id,
 			name,
 			role: "Specialist",
-			face: <MonogramFace letter={Array.from(name)[0]?.toUpperCase() ?? "?"} />,
+			face: <DittoMark bot={name} still />,
 		};
 
 /** The owner's face: their initials, as the account menu shows them. */
@@ -348,6 +334,7 @@ export function WorkspaceView({
 	/** The team timeline's row in the sidebar. */
 	timeline?: TimelineLink;
 }) {
+	const faces = React.useMemo(() => workspaceFaces(workspace.workspaceId), [workspace.workspaceId]);
 	const docked = useDocked();
 	const thread = threads?.list.find((one) => one.id === threads.active);
 	const specialist = thread ? undefined : bots?.find((bot) => bot.id === activeBot);
@@ -356,7 +343,6 @@ export function WorkspaceView({
 		<ConversationPane
 			key={thread?.id ?? specialist?.id ?? "ditto"}
 			name={name}
-			face={specialist?.face}
 			header={
 				thread && (
 					<ThreadStage
@@ -391,57 +377,59 @@ export function WorkspaceView({
 		/>
 	);
 	return (
-		<SidebarProvider defaultOpen={sidebarPinned} style={SIDEBAR_STYLE}>
-			<WorkspaceSidebar
-				account={account}
-				name={workspace.chiefOfStaff.name}
-				bots={bots}
-				activeBot={specialist?.id}
-				onSelectBot={onSelectBot}
-				onCreateBot={onCreateBot}
-				onSignOut={onSignOut}
-				desk={desk}
-				threads={threads}
-				timeline={timeline}
-				away={Boolean(thread || desk?.open || timeline?.open)}
-			/>
-			<SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
-				<h1 className="sr-only">
-					{account.displayName ? `Welcome back, ${account.displayName}` : "Welcome back"}
-				</h1>
-				{main ? (
-					<div className="relative h-full min-h-0">
-						<PhoneTrigger desk={desk} />
-						{main}
-					</div>
-				) : docked && panelOpen ? (
-					<ResizablePanelGroup orientation="horizontal">
-						<ResizablePanel minSize={360}>{conversation}</ResizablePanel>
-						<ResizableHandle withHandle />
-						<ResizablePanel defaultSize={384} minSize={300} maxSize="55%">
-							<aside
-								id={PANEL_ID}
-								aria-label="Computer"
-								className="panel-in h-full overflow-y-auto overscroll-contain p-4"
-							>
-								{panel}
-							</aside>
-						</ResizablePanel>
-					</ResizablePanelGroup>
-				) : (
-					conversation
+		<FaceWorkspace value={faces}>
+			<SidebarProvider defaultOpen={sidebarPinned} style={SIDEBAR_STYLE}>
+				<WorkspaceSidebar
+					account={account}
+					name={workspace.chiefOfStaff.name}
+					bots={bots}
+					activeBot={specialist?.id}
+					onSelectBot={onSelectBot}
+					onCreateBot={onCreateBot}
+					onSignOut={onSignOut}
+					desk={desk}
+					threads={threads}
+					timeline={timeline}
+					away={Boolean(thread || desk?.open || timeline?.open)}
+				/>
+				<SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
+					<h1 className="sr-only">
+						{account.displayName ? `Welcome back, ${account.displayName}` : "Welcome back"}
+					</h1>
+					{main ? (
+						<div className="relative h-full min-h-0">
+							<PhoneTrigger desk={desk} />
+							{main}
+						</div>
+					) : docked && panelOpen ? (
+						<ResizablePanelGroup orientation="horizontal">
+							<ResizablePanel minSize={360}>{conversation}</ResizablePanel>
+							<ResizableHandle withHandle />
+							<ResizablePanel defaultSize={384} minSize={300} maxSize="55%">
+								<aside
+									id={PANEL_ID}
+									aria-label="Computer"
+									className="panel-in h-full overflow-y-auto overscroll-contain p-4"
+								>
+									{panel}
+								</aside>
+							</ResizablePanel>
+						</ResizablePanelGroup>
+					) : (
+						conversation
+					)}
+				</SidebarInset>
+				{docked ? null : (
+					<Drawer open={panelOpen} onOpenChange={onPanelOpenChange}>
+						<DrawerContent id={PANEL_ID}>
+							<DrawerTitle className="sr-only">Computer</DrawerTitle>
+							{panel}
+						</DrawerContent>
+					</Drawer>
 				)}
-			</SidebarInset>
-			{docked ? null : (
-				<Drawer open={panelOpen} onOpenChange={onPanelOpenChange}>
-					<DrawerContent id={PANEL_ID}>
-						<DrawerTitle className="sr-only">Computer</DrawerTitle>
-						{panel}
-					</DrawerContent>
-				</Drawer>
-			)}
-			{botSettings}
-		</SidebarProvider>
+				{botSettings}
+			</SidebarProvider>
+		</FaceWorkspace>
 	);
 }
 
@@ -537,7 +525,7 @@ function WorkspaceSidebar({
 							className={cn(FACE_ROW, "group-has-data-[sidebar=menu-action]/menu-item:pe-14")}
 							render={<Link to="/" />}
 						>
-							<DittoMark still className="size-10 shrink-0 *:size-full!" />
+							<DittoMark bot={name} still className="size-10 shrink-0 *:size-full!" />
 							<span className="grid min-w-0 flex-1 leading-tight">
 								<span className="truncate font-medium">{name}</span>
 								<span className="truncate text-caption text-muted-foreground">Chief of Staff</span>
@@ -743,7 +731,6 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 
 function ConversationPane({
 	name,
-	face,
 	panelOpen,
 	onPanelOpenChange,
 	messages,
@@ -760,8 +747,6 @@ function ConversationPane({
 	header,
 }: {
 	name: string;
-	/** A specialist's face, shown at the stage's size; Ditto has its own stage. */
-	face?: React.ReactNode;
 	/** Replaces the face and name, such as a group thread's tile and name. */
 	header?: React.ReactNode;
 	panelOpen: boolean;
@@ -824,18 +809,14 @@ function ConversationPane({
 				<header className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center px-4 pt-8 *:pointer-events-auto">
 					{header ?? (
 						<>
-							{face ? (
-								<span className="bot-in size-24 *:size-full!">{face}</span>
-							) : (
-								<DittoStage className="bot-in size-24" />
-							)}
+							<DittoMark bot={name} className="bot-in size-24" />
 							<Tooltip>
 								<TooltipTrigger
 									render={
 										<Button
 											variant="secondary"
 											size="sm"
-											className="bot-name-in relative -mt-3.5 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
+											className="bot-name-in relative mt-1 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
 											aria-expanded={panelOpen}
 											aria-controls={PANEL_ID}
 											onClick={() => onPanelOpenChange(!panelOpen)}
@@ -1051,7 +1032,7 @@ function ThreadStage({
 						<Button
 							variant="secondary"
 							size="sm"
-							className="bot-name-in relative -mt-3.5 h-8 max-w-[calc(100vw-6rem)] rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
+							className="bot-name-in relative mt-1 h-8 max-w-[calc(100vw-6rem)] rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
 							aria-expanded={panelOpen}
 							aria-controls={PANEL_ID}
 							onClick={() => onPanelOpenChange(!panelOpen)}

@@ -21,7 +21,6 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import {
 	type GroupThread,
 	listNames,
-	MonogramFace,
 	type TeamBot,
 	WorkspaceView,
 } from "#/components/workspace.tsx";
@@ -40,13 +39,13 @@ const DITTO: TeamBot = {
 	id: "ditto",
 	name: "Ditto",
 	role: "Chief of Staff",
-	face: <DittoMark still className="*:size-full!" />,
+	face: <DittoMark bot="Ditto" still className="*:size-full!" />,
 };
 const specialist = (name: string, role: string): TeamBot => ({
 	id: name.toLowerCase(),
 	name,
 	role,
-	face: <MonogramFace letter={name.charAt(0)} />,
+	face: <DittoMark bot={name} still />,
 });
 const WRITER = specialist("Writer", "Drafts and ships posts");
 const RESEARCHER = specialist("Researcher", "Reads vendor sites");

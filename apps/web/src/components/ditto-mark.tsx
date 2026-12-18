@@ -1,8 +1,8 @@
 import { cn } from "cn";
 import { useAtom } from "jotai";
-import { atomWithStorage } from "jotai/utils";
-import { motion, useMotionValue, useSpring, useTransform } from "motion/react";
 import * as React from "react";
+
+import { Hoodie, useFace } from "./hoodie.tsx";
 
 // Path data mirrors public/logo.svg; keep the two in sync.
 const SHADOW =
@@ -41,11 +41,8 @@ type Mood = keyof typeof MOODS;
 const ORDER = Object.keys(MOODS) as Mood[];
 const isMood = (m: string): m is Mood => Object.hasOwn(MOODS, m);
 
-// Shared by every mark on the page and kept per browser. The server renders
-// "neutral"; the stored mood takes over after hydration.
-const moodAtom = atomWithStorage<string>("ditto-mood", "neutral");
-
 const FACE_CENTER = { x: 50, y: 49.3 };
+const VISOR_CENTER = { x: 50, y: (25 / 48) * 100 };
 // A blink shuts fast, rests shut for a beat, then opens slower than it closed.
 const BLINK = { close: 90, hold: 50, open: 140 };
 const BLINK_MS = BLINK.close + BLINK.hold + BLINK.open;
@@ -216,14 +213,16 @@ function Eyes({ mood, width, stroke }: { mood: Mood; width: number; stroke: stri
 }
 
 /**
- * The Ditto character. `still` draws it at rest as a picture, for places such as the
+ * The brand mark or a workspace bot in its hoodie. `still` draws it at rest as a picture, for places such as the
  * sidebar where it shouldn't follow the pointer or take a click.
  */
 function DittoMark({
+	bot,
 	still = false,
 	className,
 	...props
-}: Omit<React.ComponentProps<"button">, "onClick"> & { still?: boolean }) {
+}: Omit<React.ComponentProps<"button">, "onClick"> & { still?: boolean; bot?: string }) {
+	const { look, mood: moodAtom } = useFace(bot ?? "Ditto");
 	const [stored, setMood] = useAtom(moodAtom);
 	const mood = isMood(stored) ? stored : "neutral";
 	const button = React.useRef<HTMLButtonElement>(null);
@@ -247,7 +246,7 @@ function DittoMark({
 			const dt = Math.min((now - last) / 1000, 0.064);
 			last = now;
 			const { eyes: e, body: b } = d.step(now, dt);
-			const { x: cx, y: cy } = FACE_CENTER;
+			const { x: cx, y: cy } = bot ? VISOR_CENTER : FACE_CENTER;
 			const eyeTransform = `translate(${e.x} ${e.y}) translate(${cx} ${cy}) scale(${e.sx} ${e.sy}) translate(${-cx} ${-cy})`;
 			eyes.current?.setAttribute("transform", eyeTransform);
 			bloom.current?.setAttribute("transform", eyeTransform);
@@ -292,13 +291,15 @@ function DittoMark({
 			document.documentElement.removeEventListener("pointerleave", onLeave);
 			ditto.current = undefined;
 		};
-	}, [still]);
+	}, [still, bot]);
 
 	// useId can contain characters that break url(#…) references.
 	const id = `ditto-${React.useId().replace(/[^\w-]/g, "")}`;
 	const url = (name: string) => `url(#${id}-${name})`;
 
-	const face = (
+	const face = bot ? (
+		<Hoodie look={look} body={body} eyes={eyes} expression={ORDER.indexOf(mood)} />
+	) : (
 		<svg viewBox="0 0 100 100" overflow="visible" className="size-full" aria-hidden>
 			<defs>
 				<linearGradient id={`${id}-plate`} x1="0" y1="0" x2="0" y2="1">
@@ -364,7 +365,7 @@ function DittoMark({
 		<button
 			ref={button}
 			type="button"
-			aria-label={`Ditto, feeling ${mood}. Change mood`}
+			aria-label={`${bot ?? "Ditto"}, feeling ${mood}. Change mood`}
 			onPointerDown={() => ditto.current?.press()}
 			// The mood swaps while the eyes are shut, mid-blink.
 			onClick={() => {
@@ -373,6 +374,7 @@ function DittoMark({
 				else nextMood();
 			}}
 			onPointerLeave={() => ditto.current?.cancel()}
+			onPointerCancel={() => ditto.current?.cancel()}
 			className={cn(
 				"cursor-pointer touch-manipulation rounded-[28%] outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
 				className,
@@ -384,80 +386,4 @@ function DittoMark({
 	);
 }
 
-/**
- * Ditto in the conversation header: the character on a raised plate cut to its own outline.
- * The plate leans toward the pointer on a softer, later spring than the body, so the two
- * read as layers at different depths. Touch pointers and reduced motion leave it still.
- */
-function DittoStage({ className }: { className?: string }) {
-	const stage = React.useRef<HTMLDivElement>(null);
-	const gazeX = useMotionValue(0);
-	const gazeY = useMotionValue(0);
-	const leanX = useSpring(gazeX, { stiffness: 160, damping: 22 });
-	const leanY = useSpring(gazeY, { stiffness: 160, damping: 22 });
-	const x = useTransform(leanX, (v) => v * 3);
-	const y = useTransform(leanY, (v) => v * 2);
-	const rotate = useTransform(leanX, (v) => v * 2.5);
-
-	React.useEffect(() => {
-		if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-		const onMove = (event: PointerEvent) => {
-			const el = stage.current;
-			if (!el || event.pointerType === "touch") return;
-			const box = el.getBoundingClientRect();
-			const clamp = (v: number) => Math.max(-1, Math.min(1, v));
-			gazeX.set(clamp((event.clientX - (box.left + box.width / 2)) / 480));
-			gazeY.set(clamp((event.clientY - (box.top + box.height / 2)) / 480));
-		};
-		const onLeave = () => {
-			gazeX.set(0);
-			gazeY.set(0);
-		};
-		window.addEventListener("pointermove", onMove, { passive: true });
-		document.documentElement.addEventListener("pointerleave", onLeave);
-		return () => {
-			window.removeEventListener("pointermove", onMove);
-			document.documentElement.removeEventListener("pointerleave", onLeave);
-		};
-	}, [gazeX, gazeY]);
-
-	const id = `ditto-stage-${React.useId().replace(/[^\w-]/g, "")}`;
-	return (
-		<div ref={stage} className={cn("relative grid place-items-center", className)}>
-			<motion.svg
-				aria-hidden
-				viewBox="0 0 100 100"
-				overflow="visible"
-				style={{ x, y, rotate }}
-				// Lit like a raised button: a tight contact shadow under a faint ambient one.
-				className="absolute inset-0 size-full [filter:var(--stage-drop)]"
-			>
-				<defs>
-					<linearGradient id={`${id}-fill`} x1="0" y1="0" x2="0" y2="1">
-						<stop offset="0" stopColor="var(--raised-top)" />
-						<stop offset="1" stopColor="var(--raised)" />
-					</linearGradient>
-					{/* The top edge catches the light and the sides lose it. */}
-					<linearGradient id={`${id}-lit`} x1="0" y1="0" x2="0" y2="1">
-						<stop offset="0" stopColor="white" />
-						<stop offset=".35" stopColor="white" stopOpacity="0" />
-					</linearGradient>
-					<mask id={`${id}-top`} maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
-						<rect width="100" height="100" fill={`url(#${id}-lit)`} />
-					</mask>
-				</defs>
-				<path d={PLATE} fill={`url(#${id}-fill)`} stroke="var(--raised-edge)" strokeWidth="0.8" />
-				<path
-					d={RIM}
-					fill="none"
-					stroke="var(--raised-highlight)"
-					strokeWidth="1"
-					mask={`url(#${id}-top)`}
-				/>
-			</motion.svg>
-			<DittoMark className="relative size-[66%]" />
-		</div>
-	);
-}
-
-export { DittoMark, DittoStage };
+export { DittoMark };

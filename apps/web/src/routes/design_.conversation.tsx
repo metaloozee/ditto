@@ -33,7 +33,7 @@ import {
 	QueuedBubble,
 } from "#/components/model-access.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
-import { MonogramFace, type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
+import { type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
 import type { MemoryChange, RememberedFact } from "#/lib/memory.ts";
 import type { ModelAccess, Pair } from "#/lib/model-access.ts";
 import type { Workspace } from "#/lib/workspace.ts";
@@ -520,7 +520,7 @@ function Prototype({ state }: { state: State }) {
 						<BotSettings
 							name="Ditto"
 							role="Chief of Staff"
-							face={<DittoMark still />}
+							face={<DittoMark bot="Ditto" still />}
 							access={connected}
 							defaultPair={PAIR}
 							override={undefined}
@@ -530,7 +530,7 @@ function Prototype({ state }: { state: State }) {
 						/>
 						<BotMemorySheet
 							name="Ditto"
-							face={<DittoMark still />}
+							face={<DittoMark bot="Ditto" still />}
 							memory={memory}
 							onShowSource={showSource}
 							editing={state === "memory-edit" ? "soc2" : undefined}
@@ -740,12 +740,17 @@ const TEAM_FACTS: readonly RememberedFact[] = [
 ];
 
 const TEAM: readonly TeamBot[] = [
-	{ id: "writer", name: "Writer", role: "Drafts and edits", face: <MonogramFace letter="W" /> },
+	{
+		id: "writer",
+		name: "Writer",
+		role: "Drafts and edits",
+		face: <DittoMark bot="Writer" still />,
+	},
 	{
 		id: "researcher",
 		name: "Researcher",
 		role: "Finds and checks",
-		face: <MonogramFace letter="R" />,
+		face: <DittoMark bot="Researcher" still />,
 	},
 ];
 
@@ -886,7 +891,7 @@ function SharePrototype({ state }: { state: State }) {
 			botSettings={
 				<BotMemorySheet
 					name={sheetBot?.name ?? "Ditto"}
-					face={sheetBot?.face ?? <DittoMark still />}
+					face={sheetBot?.face ?? <DittoMark bot="Ditto" still />}
 					memory={sheetMemory}
 					shared={withShared ? team : undefined}
 					onShowSource={showSource}

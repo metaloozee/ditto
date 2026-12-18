@@ -310,7 +310,7 @@ function WorkspacePrototype({ state }: { state: State }) {
 				<BotSettings
 					name="Ditto"
 					role="Chief of Staff"
-					face={<DittoMark still />}
+					face={<DittoMark bot="Ditto" still />}
 					access={access}
 					defaultPair={PAIR_A}
 					override={override}

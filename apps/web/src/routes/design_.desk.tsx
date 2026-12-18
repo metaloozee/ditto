@@ -17,7 +17,7 @@ import {
 	ConversationContent,
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
-import { MonogramFace, type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
+import { type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
 
 const STATES = [
@@ -42,7 +42,7 @@ const teamBot = (name: string, role: string): TeamBot => ({
 	id: name,
 	name,
 	role,
-	face: <MonogramFace letter={name.charAt(0)} />,
+	face: <DittoMark bot={name} still />,
 });
 const TEAM = [
 	teamBot("Writer", "Drafts and ships posts"),
@@ -54,7 +54,11 @@ const face = (name: string) => ({
 	name,
 	face: TEAM.find((bot) => bot.name === name)?.face,
 });
-const DITTO = { id: workspace.chiefOfStaff.id, name: "Ditto", face: <DittoMark still /> };
+const DITTO = {
+	id: workspace.chiefOfStaff.id,
+	name: "Ditto",
+	face: <DittoMark bot="Ditto" still />,
+};
 
 const shell = (bot: string, command: string) => ({
 	bot: `bot-${bot.toLowerCase()}`,
