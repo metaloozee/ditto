@@ -1534,12 +1534,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const missed = new Set<string>();
 			for (const { key, bot, delivery } of this.#threads.outgoing()) {
 				if (missed.has(bot)) continue;
-				// Read again after each await: a stop or a removal meanwhile may have taken it back.
-				if (!owner || !this.#threads.waiting(key) || !this.#threads.isIn(delivery.thread.id, bot)) {
-					this.#threads.delivered(key);
-					continue;
-				}
 				try {
+					await this.#repairBotList();
+					// Read again after each await: a stop or a removal meanwhile may have taken it back.
+					if (
+						!owner ||
+						!this.#threads.waiting(key) ||
+						!this.#threads.isIn(delivery.thread.id, bot)
+					) {
+						this.#threads.delivered(key);
+						continue;
+					}
 					if (this.#tellFails > 0) {
 						this.#tellFails--;
 						throw new Error("The test stage made the bot unreachable");
@@ -1839,9 +1844,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			throw new Error("The test stage made the bot unreachable");
 		}
 		if (kind === "stop") return this.#stopWork(task.id);
-		// The bot finds its workspace through the list, which its creation may have failed to update.
-		const listed = (await this.members()).length;
-		if ((await this.ctx.storage.get<number>("listed")) !== listed) await this.reconcileBotList();
+		await this.#repairBotList();
 		if (returned && !returned.failed && !returned.stalled) {
 			// What code can tell is missing goes straight back to the specialist, and wakes nobody.
 			const missing = await this.#unmet(task);
@@ -1904,6 +1907,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const updated = this.#listing.then(() => this.#listBots());
 		this.#listing = updated.catch(() => {});
 		return updated;
+	}
+
+	/**
+	 * Brings the bot list in line before a bot is handed work: the bot finds its workspace through
+	 * the list, which its creation may have failed to update.
+	 */
+	async #repairBotList(): Promise<void> {
+		const listed = (await this.members()).length;
+		if ((await this.ctx.storage.get<number>("listed")) !== listed) await this.reconcileBotList();
 	}
 
 	async #listBots(): Promise<void> {
