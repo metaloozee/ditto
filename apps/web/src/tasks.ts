@@ -175,6 +175,12 @@ export class Tasks {
 		return this.#ofTurn(bot, turn);
 	}
 
+	/** The task `bot` works on in turn `turn`, unless a later turn has taken it over. */
+	stillIn(bot: string, turn: string): DelegatedTask | undefined {
+		const task = this.#ofTurn(bot, turn);
+		return task?.turn === undefined || task.turn === turn ? task : undefined;
+	}
+
 	#ofTurn(bot: string, turn: string): Kept | undefined {
 		const id = this.#storage.kv.get<string>(`taskTurn:${turn}`);
 		const task = id ? this.#kept(id) : undefined;

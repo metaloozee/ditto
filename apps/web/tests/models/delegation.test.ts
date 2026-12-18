@@ -560,6 +560,50 @@ describe("interrupted actions (#103)", () => {
 		await releaseWorkersAiTurn(signedIn.accountId);
 	}, 60_000);
 
+	it("keeps a retried task waiting for its own site when its first turn's request is answered", async () => {
+		const [first, second] = ["first.example", "second.example"];
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const opens = async (host: string) => {
+			await computer(context, workspaceId, [{ host, kind: "navigation" }]);
+			await replyToNextTurnOf(signedIn, "Writer", {
+				calls: [{ name: "open_page", arguments: { url: `https://${host}/` } }],
+			});
+		};
+		const task = async () => (await tasks(signedIn))[0];
+		await opens(first);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		const { assigned } = await order(signedIn, botId, "Writer");
+		await poll(async () => (await task())?.waitsFor).toEqual({ kind: "site", host: first });
+		await poll(statuses({ ...signedIn, writer })).toEqual(["paused"]);
+		const [turn] = await turns(signedIn, writer);
+		const answers = async (path: string, data?: object) => {
+			const sent = at(workspaceId, `/site-requests/${turn?.id}/${first}${path}`);
+			expect((await context.request.post(sent, { data })).status()).toBe(200);
+		};
+
+		// Refused, the first turn ends with nothing, and Ditto gives the task back.
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Ditto", "");
+		await answers("", { kind: "not-now" });
+		await poll(async () => (await task())?.state).toBe("stalled");
+		await opens(second);
+		const retried = await context.request.post(at(workspaceId, "/__test/orders/retry"), {
+			data: { requester: botId, task: assigned?.id },
+		});
+		expect(retried.status()).toBe(200);
+		await poll(async () => (await task())?.waitsFor).toEqual({ kind: "site", host: second });
+
+		await answers("/undo");
+		await answers("", { kind: "site" });
+		expect(await task()).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "site", host: second },
+		});
+	}, 60_000);
+
 	it("keeps one approval request across restarts, and spends it once", async () => {
 		const signedIn = await delegated("Not sure.");
 		const { context, workspaceId, writer } = signedIn;

@@ -3689,7 +3689,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/** Moves the delegated task `bot` works on in turn `task` on, or on to its next unanswered site. */
 	async #moveTaskOn({ bot, task }: BlockedSite): Promise<void> {
 		const asked = await this.siteRequests(bot);
-		const delegated = this.#tasks.ofTurn(bot, task);
+		const delegated = this.#tasks.stillIn(bot, task);
 		if (delegated?.waitsFor?.kind !== "site") return;
 		// One load can be refused more than one site: the task waits while any is unanswered.
 		const still = asked.find((each) => each.task === task && each.status === "pending");
@@ -3888,10 +3888,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #told(changed: BlockedSite): Promise<boolean> {
 		const { kv } = this.ctx.storage;
 		const owner = await this.ctx.storage.get<string>("owner");
-		if (changed.status !== "pending") await this.#moveTaskOn(changed);
+		const standing = () => kv.get<BlockedSite>(blockedKey(changed)) ?? changed;
+		if (standing().status !== "pending") await this.#moveTaskOn(changed);
 		const key = tellKey(changed);
 		const queued = kv.get<BlockedSite>(key);
-		const request = kv.get<BlockedSite>(blockedKey(changed)) ?? changed;
+		const request = standing();
 		if (owner) {
 			try {
 				if (this.#tellFails > 0) {
@@ -3912,7 +3913,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/** An undone answer whose turn hadn't carried on yet leaves its task waiting for the site again. */
 	async #waitsAgain(request: BlockedSite, waits: boolean): Promise<void> {
 		const { task, host, bot } = request;
-		const delegated = this.#tasks.ofTurn(bot, task);
+		const delegated = this.#tasks.stillIn(bot, task);
 		if (!waits || request.status !== "pending" || delegated?.state !== "running") return;
 		// The owner may have answered again meanwhile.
 		if ((await this.#siteRequest(task, host, bot))?.request.status !== "pending") return;
