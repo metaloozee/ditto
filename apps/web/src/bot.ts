@@ -864,14 +864,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Turn `turnId` never ran: saved already, it ends as failed, and the same text sent again is a
-	 * message of its own.
+	 * Turn `turnId` never ran. Saved already, it ends as failed, with the owner's message in the
+	 * conversation; not saved, the team timeline never hears of it. Either way the same text sent
+	 * again is a message of its own.
 	 */
 	async #failStart(turnId: string): Promise<void> {
 		this.#forgetSent(turnId);
 		try {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
-			if (turn?.status === "running") await this.#fail(turn);
+			if (!turn) await this.#upkeep(this.#lifecycle.jobs.cancel(`${SAID}:${turnId}`));
+			if (turn?.status === "running") {
+				this.#log.append(ownerMessage(turn.id, turn.message, turn.startedAt));
+				await this.#fail(turn);
+			}
 			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turnId);
 		} catch (error) {
 			console.error("A turn that never ran wasn't ended:", error);
@@ -2796,13 +2801,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		also: Record<string, unknown> = {},
 		{ key, said }: { key?: string; said?: SaidToBot } = {},
 	): Promise<void> {
-		this.#failIfAsked("turns");
 		this.ctx.storage.sql.exec(
 			"INSERT OR IGNORE INTO ditto_live_turns (turn_id) VALUES (?)",
 			turn.id,
 		);
 		const keeping = said && this.#upkeep(this.#keepSaid(said));
 		this.#movedAt = Date.now();
+		this.#failIfAsked("turns");
 		await this.ctx.storage.put({ [`turn:${turn.id}`]: turn, ...also });
 		await keeping;
 		this.#broadcast({ type: "turn", turn, key });

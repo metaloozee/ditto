@@ -228,6 +228,8 @@ describe("a send that fails once its turn is saved", () => {
 		const statuses = async () =>
 			(await storedOf(page, workspaceId, botId)).turns.map(({ status }) => status);
 		await expect(statuses()).resolves.toEqual(["failed"]);
+		await page.reload();
+		await messages(page).getByText(ASK).waitFor();
 
 		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
 		expect((await post(context, workspaceId, botId, LATER)).status).toBe(200);
@@ -625,10 +627,27 @@ describe("a send of what Stop gave back whose turn can't be saved", () => {
 		const { turns } = await storedOf(page, workspaceId, botId);
 		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
+		// Past when the job kept for the send that wasn't saved would tell the timeline of it too.
+		await new Promise((done) => setTimeout(done, 7_000));
+		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([ASK, STEER]);
 	}, 60_000);
 });
 
 describe("a Stop whose alarm write fails", () => {
+	it("still stops the model", async () => {
+		const { page, context, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		await failNext(context, workspaceId, botId, { alarms: 1 });
+		await page.getByRole("button", { name: "Stop", exact: true }).click();
+		// The model's answer is still held, so only the Stop can end the turn.
+		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
+			"stopped",
+		);
+		await releaseWorkersAiTurn(accountId);
+	}, 60_000);
+
 	it("still answers with the steered message, for the field", async () => {
 		const { page, context, accountId, workspaceId, botId } = await setUp();
 		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
