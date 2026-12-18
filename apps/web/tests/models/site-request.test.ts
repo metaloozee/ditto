@@ -84,9 +84,16 @@ async function answer({ context, workspaceId }: Owner, turn: Turn, host: string,
 	return { status: response.status(), body: await response.text() };
 }
 
-async function undo({ context, workspaceId }: Owner, turn: Turn, host: string) {
+/** Takes the answer back: the one given at `answeredAt`, as a page shows it, or whichever stands. */
+async function undo(
+	{ context, workspaceId }: Owner,
+	turn: Turn,
+	host: string,
+	answeredAt?: string,
+) {
 	const response = await context.request.post(
 		at(workspaceId, `/site-requests/${turn.id}/${host}/undo`),
+		{ data: { answeredAt } },
 	);
 	return { status: response.status(), body: await response.text() };
 }
@@ -312,6 +319,30 @@ describe("a site request in the conversation", () => {
 			expect(await sites(signedIn)).toEqual({ hosts: [other], everySite: false });
 			const asked = await siteRequests(signedIn);
 			expect(asked.find(({ task }) => task === declined.id)?.status).toBe("pending");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
+
+	it("refuses Undo from a card whose answer another one has replaced", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const answeredAt = async (turn: Turn) =>
+			(await siteRequests(signedIn)).find(({ task }) => task === turn.id)?.answeredAt;
+		try {
+			const first = await blocked(signedIn, "Read the front page.");
+			const second = await blocked(signedIn, "Count the stories.");
+			expect((await answer(signedIn, first, HOST, { kind: "site" })).status).toBe(200);
+			const shown = await answeredAt(first);
+			expect((await undo(signedIn, first, HOST)).status).toBe(200);
+			expect((await answer(signedIn, second, HOST, { kind: "site" })).status).toBe(200);
+
+			const stale = await undo(signedIn, first, HOST, shown);
+			expect(stale.status).toBe(409);
+			expect(JSON.parse(stale.body)).toMatchObject({ request: { status: "allowed" } });
+			expect((await sites(signedIn)).hosts).toEqual([HOST]);
+			expect((await undo(signedIn, first, HOST, await answeredAt(first))).status).toBe(200);
+			expect((await sites(signedIn)).hosts).toEqual([]);
 		} finally {
 			await stop(context, workspaceId);
 		}

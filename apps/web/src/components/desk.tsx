@@ -25,6 +25,8 @@ export interface DeskAnswer {
 	/** What was decided, as its card says it: "Allowed once", "docs.stripe.com allowed". */
 	label: string;
 	where: AnsweredVia;
+	/** The bot in whose conversation it was answered, when the request's card is in another's. */
+	bot?: string;
 	at: string;
 	/** What the owner pressed on the Desk, when another answer reached the Workspace first. */
 	lost?: string;
@@ -86,7 +88,9 @@ const conversationOf = (bot: string) => `${bot}’s conversation`;
 const cardIn = (request: DeskRequest): Conversation => request.conversation ?? request.bot;
 
 const whereOf = (request: DeskRequest) =>
-	request.answered?.where === "desk" ? "on the Desk" : `in ${conversationOf(cardIn(request).name)}`;
+	request.answered?.where === "desk"
+		? "on the Desk"
+		: `in ${conversationOf(request.answered?.bot ?? cardIn(request).name)}`;
 
 /** Whether the answer let the action go ahead. */
 const allowed = (request: DeskRequest) =>

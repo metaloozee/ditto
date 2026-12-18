@@ -179,10 +179,10 @@ export interface BlockedSite {
 	answer?: SiteAnswer;
 	added?: SitesAdded;
 	/**
-	 * The storage key of the request the owner answered, when that answer settled this one too.
-	 * All it settled share that one answer, so Undo on any of them takes it back for all.
+	 * The request the owner answered, when that answer settled this one too. All it settled share
+	 * that one answer, so Undo on any of them takes it back for all.
 	 */
-	settledBy?: string;
+	settledBy?: { task: string; host: string; bot: string };
 	/** When and where the owner gave the answer that stands. */
 	answeredAt?: string;
 	answeredVia?: AnsweredVia;

@@ -599,6 +599,31 @@ describe("site requests and uncertain actions on the Desk (#114)", () => {
 		},
 	);
 	it(
+		"names the conversation the owner answered in for every request that answer settled",
+		{ timeout: 60_000 },
+		async () => {
+			const signedIn = await setUp();
+			const { context, workspaceId, writer } = signedIn;
+			await computer(context, workspaceId, [{ host: HOST, kind: "navigation" }]);
+			const site = await blockedOn(signedIn, "Summarise the front page");
+			await blockedOn(signedIn, "Draft a reply", [writer, "Writer"]);
+			const answered = await context.request.post(
+				at(workspaceId, `/site-requests/${site.task}/${HOST}`),
+				{ data: { kind: "site", via: "conversation" } },
+			);
+			expect(answered.status()).toBe(200);
+
+			const page = await home(signedIn);
+			await openDesk(page);
+			const list = page.getByRole("region", { name: /^Answered/ });
+			await poll(() => list.getByText(/^Answered in Ditto’s conversation · /).count()).toBe(2);
+			// Writer's own card is still in Writer's conversation.
+			await poll(() =>
+				list.getByRole("button", { name: "Open Writer’s conversation" }).isVisible(),
+			).toBe(true);
+		},
+	);
+	it(
 		"answers both on the Desk, settles their conversation, tries again once, and lists them as answered",
 		{ timeout: 90_000 },
 		async () => {
