@@ -30,3 +30,8 @@ export const openWorkspace = createServerFn({ method: "POST" }).handler(
 export const getSidebarPinned = createIsomorphicFn()
 	.server(() => getCookie("sidebar_state") !== "false")
 	.client(() => !document.cookie.split("; ").includes("sidebar_state=false"));
+
+/** Whether a sidebar section is open, from the cookie it writes. Open until the owner closes it. */
+export const getSectionOpen = createIsomorphicFn()
+	.server((section: string) => getCookie(`sidebar_${section}`) !== "false")
+	.client((section: string) => !document.cookie.split("; ").includes(`sidebar_${section}=false`));

@@ -281,6 +281,33 @@ describe.each([
 		await dialog.waitFor({ state: "hidden" });
 	});
 
+	it("closes a sidebar section from the keyboard, keeps it closed after reload, and opens it to add", async () => {
+		const page = await preview("thread");
+		await showSidebar(page);
+		const heading = page.getByRole("button", { name: "Threads", exact: true });
+		const thread = page.getByRole("button", { name: "Launch post, with Writer and Researcher" });
+		const bot = page.getByRole("button", { name: /^Writer/ }).first();
+		await thread.waitFor();
+		await heading.focus();
+		await page.keyboard.press("Enter");
+		await thread.waitFor({ state: "detached" });
+		expect(await heading.getAttribute("aria-expanded")).toBe("false");
+		await bot.waitFor();
+
+		await page.reload({ waitUntil: "networkidle" });
+		await showSidebar(page);
+		await bot.waitFor();
+		expect(await heading.getAttribute("aria-expanded")).toBe("false");
+		expect(await thread.count()).toBe(0);
+
+		await page.getByRole("button", { name: "New thread" }).click();
+		await page.getByRole("dialog", { name: "New thread" }).waitFor();
+		await page.keyboard.press("Escape");
+		await page.getByRole("dialog", { name: "New thread" }).waitFor({ state: "hidden" });
+		await showSidebar(page);
+		await thread.waitFor();
+	});
+
 	it("opens a thread's members from its bot panel, as Memory opens for one bot", async () => {
 		const page = await preview("thread");
 		const name = page.getByRole("button", { name: "Launch post", exact: true });

@@ -1,6 +1,8 @@
+import { Collapsible } from "@base-ui/react/collapsible";
 import {
 	Add01Icon,
 	Alert02Icon,
+	ArrowDown01Icon,
 	ComputerIcon,
 	ComputerTerminal01Icon,
 	Folder01Icon,
@@ -82,7 +84,7 @@ import {
 } from "#/components/ui/sidebar.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
-import type { Workspace } from "#/lib/workspace.ts";
+import { getSectionOpen, type Workspace } from "#/lib/workspace.ts";
 import { MAX_SPECIALISTS, type Member } from "#/workspace-rpc.ts";
 
 const PANEL_ID = "workspace-panel";
@@ -574,8 +576,17 @@ function WorkspaceSidebar({
 						}
 					/>
 				)}
-				<SidebarGroup>
-					<SidebarGroupLabel>Bots</SidebarGroupLabel>
+				<SidebarSection
+					id="bots"
+					label="Bots"
+					action={
+						onCreateBot && {
+							label: "New bot",
+							why: full ? fullWhy : undefined,
+							onClick: newBot.openForm,
+						}
+					}
+				>
 					<SidebarMenu ref={botRows}>
 						{bots?.map((bot) => (
 							<SidebarMenuItem key={bot.id}>
@@ -595,39 +606,15 @@ function WorkspaceSidebar({
 								</SidebarMenuButton>
 							</SidebarMenuItem>
 						))}
-						{onCreateBot && (
-							<SidebarMenuItem>
-								<SidebarMenuButton
-									size="lg"
-									// Not `disabled`, so the keyboard still reaches the row that says why.
-									aria-disabled={full || undefined}
-									aria-haspopup="dialog"
-									tooltip={full ? `New bot · ${fullWhy}` : "New bot"}
-									// Only the action dims: the reason has to stay readable.
-									className={cn(FACE_ROW, "aria-disabled:opacity-100")}
-									onClick={() => !full && newBot.openForm()}
-								>
-									<span
-										className={cn(
-											"grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground",
-											full && "opacity-50",
-										)}
-									>
-										<HugeiconsIcon icon={Add01Icon} />
-									</span>
-									<span className="grid min-w-0 flex-1 leading-tight">
-										<span className={cn("truncate font-medium", full && "opacity-50")}>
-											New bot
-										</span>
-										{full && (
-											<span className="truncate text-caption text-muted-foreground">{fullWhy}</span>
-										)}
-									</span>
-								</SidebarMenuButton>
-							</SidebarMenuItem>
+						{!bots?.length && onCreateBot && (
+							<NewRow
+								label="New bot"
+								caption="Ditto can assign it work"
+								onClick={newBot.openForm}
+							/>
 						)}
 					</SidebarMenu>
-				</SidebarGroup>
+				</SidebarSection>
 			</SidebarContent>
 			<SidebarFooter>
 				<AccountMenu account={account} onSignOut={onSignOut} />
@@ -901,20 +888,21 @@ function DeskRow({ pending, open, onOpen }: DeskLink) {
 						onClick={onOpen}
 						className={cn(FACE_ROW, "group-has-data-[sidebar=menu-badge]/menu-item:pe-10")}
 					>
-						<span className="relative grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+						<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
 							<HugeiconsIcon icon={InboxIcon} className="size-5" />
-							{pending > 0 && (
-								<PendingCount
-									count={pending}
-									className="absolute -end-1 -top-1 hidden ring-2 ring-sidebar group-data-[collapsible=icon]:grid"
-								/>
-							)}
 						</span>
 						<span className="grid min-w-0 flex-1 leading-tight">
 							<span className="truncate font-medium">Desk</span>
 							<span className="truncate text-caption text-muted-foreground">{waiting}</span>
 						</span>
 					</SidebarMenuButton>
+					{/* Beside the button, which clips what hangs over its corner. */}
+					{pending > 0 && (
+						<PendingCount
+							count={pending}
+							className="pointer-events-none absolute -end-1 -top-1 hidden ring-2 ring-sidebar group-data-[collapsible=icon]:grid"
+						/>
+					)}
 					{pending > 0 && (
 						<SidebarMenuBadge className="end-3 top-1/2! -translate-y-1/2 rounded-full bg-foreground px-1.5 text-xs text-background tabular-nums peer-hover/menu-button:text-background peer-data-active/menu-button:text-background">
 							{pending}
@@ -955,16 +943,109 @@ function TimelineRow({ open, onOpen }: TimelineLink) {
 	);
 }
 
-/** Group threads above the bots, each on its members' tile with its latest line. */
-function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
+/**
+ * A sidebar group whose heading opens and closes it, with one way to add to it at the heading's
+ * end. A cookie keeps it closed, as the pinned sidebar's does, so it never flashes open.
+ */
+function SidebarSection({
+	id,
+	label,
+	action,
+	children,
+}: {
+	id: string;
+	label: string;
+	/** `why` says what stops the action, which stays reachable by keyboard. */
+	action?: { label: string; why?: string; onClick: () => void };
+	children: React.ReactNode;
+}) {
+	const [open, setOpen] = React.useState(() => getSectionOpen(id));
+	const change = (next: boolean) => {
+		setOpen(next);
+		document.cookie = `sidebar_${id}=${next}; path=/; max-age=31536000; samesite=lax`;
+	};
 	return (
-		<SidebarGroup>
-			<SidebarGroupLabel>Threads</SidebarGroupLabel>
-			{onNew && (
-				<SidebarGroupAction title="New thread" aria-label="New thread" onClick={onNew}>
+		<Collapsible.Root open={open} onOpenChange={change} render={<SidebarGroup />}>
+			<SidebarGroupLabel
+				className="group/section w-full cursor-pointer touch-manipulation gap-1 pe-9 hover:text-sidebar-foreground group-data-[collapsible=icon]:pointer-events-none"
+				render={<Collapsible.Trigger />}
+			>
+				{label}
+				<HugeiconsIcon
+					icon={ArrowDown01Icon}
+					aria-hidden
+					className="size-3.5! -rotate-90 transition-[rotate] duration-[180ms] ease-out-strong group-data-panel-open/section:rotate-0 motion-reduce:transition-none"
+				/>
+			</SidebarGroupLabel>
+			{action && (
+				<SidebarGroupAction
+					title={action.why ?? action.label}
+					aria-label={action.label}
+					aria-haspopup="dialog"
+					aria-disabled={action.why ? true : undefined}
+					className="top-3 w-6 cursor-pointer aria-disabled:cursor-default aria-disabled:opacity-50"
+					onClick={() => {
+						if (action.why) return;
+						// What it adds lands here, so the section opens for it.
+						if (!open) change(true);
+						action.onClick();
+					}}
+				>
 					<HugeiconsIcon icon={Add01Icon} />
 				</SidebarGroupAction>
 			)}
+			{/* The padding keeps the active row's shadow and focus rings inside the clip. */}
+			<Collapsible.Panel className="-mx-2 -mt-1 -mb-2 h-(--collapsible-panel-height) overflow-hidden px-2 pt-1 pb-2 transition-[height,opacity] duration-[260ms] ease-out-strong data-ending-style:h-0 data-ending-style:opacity-0 data-ending-style:duration-[180ms] data-starting-style:h-0 data-starting-style:opacity-0 motion-reduce:transition-none">
+				{children}
+				{action?.why && (
+					<p className="px-2 pt-2 text-caption text-muted-foreground group-data-[collapsible=icon]:hidden">
+						{action.why}
+					</p>
+				)}
+			</Collapsible.Panel>
+		</Collapsible.Root>
+	);
+}
+
+/** What an empty sidebar section shows in place of its rows. */
+function NewRow({
+	label,
+	caption,
+	onClick,
+}: {
+	label: string;
+	caption: string;
+	onClick: () => void;
+}) {
+	return (
+		<SidebarMenuItem>
+			<SidebarMenuButton
+				size="lg"
+				tooltip={label}
+				aria-haspopup="dialog"
+				className={FACE_ROW}
+				onClick={onClick}
+			>
+				<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
+					<HugeiconsIcon icon={Add01Icon} />
+				</span>
+				<span className="grid min-w-0 flex-1 leading-tight">
+					<span className="truncate font-medium">{label}</span>
+					<span className="truncate text-caption text-muted-foreground">{caption}</span>
+				</span>
+			</SidebarMenuButton>
+		</SidebarMenuItem>
+	);
+}
+
+/** Group threads above the bots, each on its members' tile with its latest line. */
+function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
+	return (
+		<SidebarSection
+			id="threads"
+			label="Threads"
+			action={onNew && { label: "New thread", onClick: onNew }}
+		>
 			<SidebarMenu>
 				{list.map((thread) => {
 					const name = groupThreadName(thread);
@@ -993,22 +1074,10 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 					);
 				})}
 				{list.length === 0 && onNew && (
-					<SidebarMenuItem>
-						<SidebarMenuButton size="lg" tooltip="New thread" className={FACE_ROW} onClick={onNew}>
-							<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
-								<HugeiconsIcon icon={Add01Icon} />
-							</span>
-							<span className="grid min-w-0 flex-1 leading-tight">
-								<span className="truncate font-medium">New thread</span>
-								<span className="truncate text-caption text-muted-foreground">
-									Talk to several bots at once
-								</span>
-							</span>
-						</SidebarMenuButton>
-					</SidebarMenuItem>
+					<NewRow label="New thread" caption="Talk to several bots at once" onClick={onNew} />
 				)}
 			</SidebarMenu>
-		</SidebarGroup>
+		</SidebarSection>
 	);
 }
 
