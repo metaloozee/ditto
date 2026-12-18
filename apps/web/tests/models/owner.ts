@@ -1,6 +1,6 @@
 // A signed-in owner on the test stage, and what the model tests do as one.
 
-import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
+import type { BrowserContext, BrowserContextOptions, Page, WebSocketRoute } from "playwright";
 import { expect } from "vite-plus/test";
 
 import type { LoggedMessage } from "../../src/bot-rpc.ts";
@@ -132,6 +132,19 @@ export async function evictBot(context: BrowserContext, workspaceId: string, bot
 	expect(evicted.status()).toBe(204);
 }
 
+/** Has the bot's next `alarms` alarm writes fail, and its next `grants` asks for a model. */
+export async function failNext(
+	context: BrowserContext,
+	workspaceId: string,
+	botId: string,
+	faults: { alarms?: number; grants?: number },
+) {
+	const set = await context.request.put(`${botPath(workspaceId, botId)}/__test/fail-next`, {
+		data: faults,
+	});
+	expect(set.status()).toBe(204);
+}
+
 export const modelAccess = (page: Page) => page.getByRole("region", { name: "Model access" });
 export const composer = (page: Page) => page.getByRole("textbox", { name: "Message Ditto" });
 export const messages = (page: Page) => page.getByLabel("Messages", { exact: true });
@@ -140,6 +153,34 @@ export const messages = (page: Page) => page.getByLabel("Messages", { exact: tru
 export async function send(page: Page, text: string) {
 	await composer(page).fill(text);
 	await page.getByRole("button", { name: "Send" }).click();
+}
+
+/**
+ * Lets the test cut `page`'s conversation socket and keep it from coming back until restored,
+ * as a network that drops would.
+ */
+export async function cuttable(page: Page) {
+	let down = false;
+	const live = new Set<WebSocketRoute>();
+	await page.routeWebSocket(/\/bots\/[a-z0-9-]+\/socket/, (socket) => {
+		if (down) {
+			void socket.close();
+			return;
+		}
+		socket.connectToServer();
+		live.add(socket);
+		socket.onClose(() => live.delete(socket));
+	});
+	return {
+		async cut() {
+			down = true;
+			await Promise.all([...live].map((socket) => socket.close()));
+			live.clear();
+		},
+		restore() {
+			down = false;
+		},
+	};
 }
 
 /** Adds a bot named `name` to the workspace's membership, standing in for specialist creation. */

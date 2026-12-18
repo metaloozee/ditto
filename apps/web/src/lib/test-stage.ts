@@ -53,6 +53,8 @@ export interface WorkspaceTestRpc {
 	 * which must be a positive whole number: anything else throws.
 	 */
 	watchEvery(quietMs: number): Promise<void>;
+	/** Test stage only: the next `count` updates of the D1 bot list fail. */
+	failListing(count: number): void;
 }
 
 export interface BotTestRpc {
@@ -79,6 +81,13 @@ export interface BotTestRpc {
 	makeIdleDue(): Promise<boolean>;
 	/** Test stage only: how many answered site requests wait for their turn to carry on. */
 	carryOnsWaiting(): number;
+	/** Test stage only: the next `alarms` alarm writes fail, and the next `grants` asks for a model. */
+	failNext(faults: { alarms?: number; grants?: number }): void;
+	/**
+	 * Test stage only: holds the bot between hearing that a thread post still stands and committing
+	 * to it, until `hold` is false. Answers whether it waits there now.
+	 */
+	holdThreadStart(hold?: boolean): boolean;
 }
 
 /**

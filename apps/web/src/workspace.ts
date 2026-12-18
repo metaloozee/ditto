@@ -1029,6 +1029,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#synthetic: SyntheticInstance | undefined;
 	/** Test stage only: how many more times telling a bot about its site request or a task fails. */
 	#tellFails = 0;
+	/** Test stage only: how many more updates of the D1 bot list fail. */
+	#listingFails = 0;
 	/** Test stage only: how many more uploads of a published file fail. */
 	#uploadFails = 0;
 	/** The start in flight, so a racing start waits for it instead of starting again. */
@@ -1908,6 +1910,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const workspaceId = await this.ctx.storage.get<string>("workspaceId");
 		if (workspaceId === undefined) return;
 		const members = await this.members();
+		if (this.#listingFails > 0) {
+			this.#listingFails--;
+			throw new Error("The test stage failed the bot-list update");
+		}
 		const db = drizzle(this.env.DB);
 		await db.batch([
 			db.delete(workspaceBot).where(
@@ -2742,6 +2748,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	failTellingBots(count: number): void {
 		testStageOnly(this.env);
 		this.#tellFails = count;
+	}
+
+	failListing(count: number): void {
+		testStageOnly(this.env);
+		this.#listingFails = count;
 	}
 
 	loseAcks(of?: LostAck[]): LostAck[] {

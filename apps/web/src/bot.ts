@@ -753,6 +753,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
 	/** What the inbox's job last started in this instance. */
 	#inboxTried: string | null = null;
+	/** Test stage only: how many more asks for a model fail. */
+	#grantFails = 0;
+	/** Test stage only: what holds the bot before it commits to a thread post, and whether it waits. */
+	#threadStart: { waiting: boolean; promise: Promise<void>; resolve: () => void } | null = null;
 	/** Owns the object's alarm and sockets: Pi's wake, the idle tidy-up and the open pages. */
 	readonly #lifecycle: Lifecycle<AuthEnv>;
 
@@ -1941,6 +1945,39 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#lifecycle.jobs.list().filter((job) => job.fn === CARRY_ON).length;
 	}
 
+	failNext({ alarms = 0, grants = 0 }: { alarms?: number; grants?: number }): void {
+		testStageOnly(this.env);
+		this.#grantFails = grants;
+		const { storage } = this.ctx;
+		const set = storage.setAlarm.bind(storage);
+		const clear = storage.deleteAlarm.bind(storage);
+		let left = alarms;
+		const failing =
+			<A extends unknown[]>(write: (...args: A) => Promise<void>) =>
+			async (...args: A) => {
+				if (left > 0) {
+					left -= 1;
+					throw new Error("The test stage failed an alarm write");
+				}
+				await write(...args);
+			};
+		storage.setAlarm = failing(set);
+		storage.deleteAlarm = failing(clear);
+	}
+
+	holdThreadStart(hold?: boolean): boolean {
+		testStageOnly(this.env);
+		if (hold) {
+			let resolve = () => {};
+			const promise = new Promise<void>((done) => (resolve = done));
+			this.#threadStart = { waiting: false, promise, resolve };
+		} else if (hold === false) {
+			this.#threadStart?.resolve();
+			this.#threadStart = null;
+		}
+		return this.#threadStart?.waiting ?? false;
+	}
+
 	keepMemoryFile(name: string, text: string, source: Untrusted): boolean {
 		testStageOnly(this.env);
 		return "written" in this.#files.write(name, text, { ...source, at: new Date().toISOString() });
@@ -2801,6 +2838,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * may have been reset after saving a rotation, and the saved token answers the retry.
 	 */
 	async #grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant> {
+		if (this.#grantFails > 0) {
+			this.#grantFails--;
+			throw new Error("The test stage failed a grant");
+		}
 		try {
 			return await this.#credentials(accountId).grant(accountId, pair, waitingBot);
 		} catch {
@@ -2935,6 +2976,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					}
 					// The owner wrote while the Workspace answered: theirs goes first, and the post asks again.
 					if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
+				}
+				if (this.#threadStart && "thread" in received) {
+					this.#threadStart.waiting = true;
+					await this.#threadStart.promise;
 				}
 				// Read again: the watchdog may have given it up while the grant was out.
 				if (!(await this.#inbox()).some((each) => receivedId(each) === id)) {
