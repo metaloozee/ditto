@@ -1,17 +1,17 @@
 ---
 name: verify-brand
-description: Drives the interactive Ditto brand mark (DittoMark) in a real browser and proves its moods, persisted mood state, motion physics and reduced-motion behaviour are unchanged. Use after any edit to ditto-mark.tsx, logo.svg, the mood atom or a page that renders the mark, or when asked to verify the brand.
+description: Drives the interactive Ditto brand mark (DittoMark) in a real browser and proves its moods, persisted mood state, motion physics and reduced-motion behaviour are unchanged. Use after any edit to ditto-mark.tsx, hoodie.tsx, hoodies.png, logo.svg or a page that renders the interactive mark, or when asked to verify the brand.
 ---
 
 # Verify the brand mark
 
-`apps/web/src/components/ditto-mark.tsx` is a **frozen contract**. A run replays every frame the browser draws through `MODEL` in `scripts/brand-check.mjs` and requires a floating-point match, and it diffs each mood's rendered SVG against `baseline/moods.json`. Any change to a constant, easing, spring, glyph, storage key or event path turns a check **red**. Red means drift until the user says the change was intended.
+`apps/web/src/components/ditto-mark.tsx` (motion, moods, events) and `hoodie.tsx` beside it (sprite markup, storage keys) are a **frozen contract**. A run replays every frame the browser draws through `MODEL` in `scripts/brand-check.mjs` and requires a floating-point match, and it diffs each mood's rendered SVG against `baseline/moods.json`. Any change to a constant, easing, spring, sprite tile, mood storage key or event path turns a check **red**. Red means drift until the user says the change was intended.
 
 Run everything from the repo root. `B=.claude/skills/verify-brand/scripts/brand.sh`.
 
 ## 1. Launch
 
-`$B up` starts the web app's Vite dev server on `127.0.0.1:4517`, in its own process group, and waits until `/design` server-renders the mark. It reuses an instance that it started itself, and refuses a port that some other process holds. To run beside another instance, set `VERIFY_BRAND_PORT=<free port>` on every `$B` call. The server needs no Cloudflare profile or database: `/design` and `/design/auth` are static pages.
+`$B up` starts the web app's Vite dev server on `127.0.0.1:4517`, in its own process group, and waits until `/design` server-renders the mark. It reuses an instance that it started itself, and refuses a port that some other process holds. To run beside another instance, set `VERIFY_BRAND_PORT=<free port>` on every `$B` call. The server needs no Cloudflare profile or database: `/design`, `/design/auth` and `/design/team` are static pages on sample data.
 
 Done when it prints `up: http://127.0.0.1:4517`.
 
@@ -21,25 +21,26 @@ Run `$B doctor` first, and again whenever a run looks wrong. It is read-only and
 
 - The server belongs to this run.
 - `/design` renders one neutral mark and `/design/auth` renders 10.
+- `/design/team` renders the sample workspace, where the conversation header’s face is driven.
 - `/logo.svg` is served.
 - Node is version 22 or later.
 - Chromium can be found (Playwright's cache or `CHROME_PATH`).
 - The baseline exists.
-- Whether `ditto-mark.tsx` or `logo.svg` has uncommitted edits. A run always checks the working tree.
+- Whether `ditto-mark.tsx`, `hoodie.tsx`, `hoodies.png` or `logo.svg` has uncommitted edits. A run always checks the working tree.
 
 Done when every line reads `ok` (a `note` line is information only).
 
 ## 3. Drive
 
-`$B check` runs every check in headless Chromium: about 75s, exit `0` all pass, `1` a check failed, `2` the run broke. `$B check --only gaze,press-hop` runs a subset; `--headed` shows the browser. Ids and the user journey each covers live in [`features/README.md`](features/README.md). Each check's file there says what it proves and its gotchas; read it before trusting or debugging that check.
+`$B check` runs every check in headless Chromium: about a minute, exit `0` all pass, `1` a check failed, `2` the run broke. `$B check --only gaze,press-hop` runs a subset; `--headed` shows the browser. Ids and the user journey each covers live in [`features/README.md`](features/README.md). Each check's file there says what it proves and its gotchas; read it before trusting or debugging that check.
 
-Checks drive the user path only: real CDP mouse and wheel input, real reloads, real second tabs. The in-page probe reads DOM attributes and `localStorage` and never calls app code. Only `stale-storage` writes `localStorage` directly, to simulate a value left by an older build.
+Checks drive the user path only: real CDP mouse, wheel and key input, real reloads, real second tabs. The in-page probe reads DOM attributes and `localStorage` and never calls app code. Only `stale-storage` writes `localStorage` directly, to simulate a value left by an older build.
 
 Done when every check id you were asked to cover printed `PASS`, or each `FAIL` is explained in step 4.
 
 ## 4. Read a red
 
-- **Exact-replay residuals** (`… residual: got 3e-2, want [0, 1e-9]`) mean the motion law changed. The failing law names the constant: breath, lean spring, eye sx sphere, lid curve, squash replay, hop replay, gaze held until idle.
+- **Exact-replay residuals** (`… residual: got 3e-2, want [0, 1e-9]`) mean the motion law changed. The failing law names the constant: breath, body shift, eye sx sphere, lid curve, squash replay, hop replay, gaze held until idle.
 - **`glyph drifted at char N`** prints the baseline and current markup around the first difference.
 - **`Precondition:`** lines are the environment, not the mark. Fix the setup and rerun; never loosen a tolerance to get past one.
 
@@ -55,7 +56,7 @@ Each run writes `.scratch/verify-brand/<timestamp>/` (gitignored), with these fi
 
 - `report.md` and `report.json`: every assertion with its measured value.
 - `mood-<n>-<mood>.png`: each glyph.
-- `persist-after-reload.png` and `shared-marks.png`.
+- `persist-after-reload.png`, `shared-marks.png`, `bot-moods.png` and `gaze-header.png`.
 - `frames-*.json`: every sampled frame.
 - `replay-press-hop.json`: the frame-by-frame spring replay.
 

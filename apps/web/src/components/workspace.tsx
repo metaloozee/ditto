@@ -1,6 +1,8 @@
+import { Collapsible } from "@base-ui/react/collapsible";
 import {
 	Add01Icon,
 	Alert02Icon,
+	ArrowDown01Icon,
 	ComputerIcon,
 	ComputerTerminal01Icon,
 	Folder01Icon,
@@ -20,8 +22,9 @@ import { cn } from "cn";
 import * as React from "react";
 
 import type { Account } from "#/components/account.tsx";
-import { DittoMark, DittoStage } from "#/components/ditto-mark.tsx";
+import { DittoMark } from "#/components/ditto-mark.tsx";
 import { shake } from "#/components/form.tsx";
+import { FaceWorkspace, workspaceFaces } from "#/components/hoodie.tsx";
 import {
 	COMPOSER_PLACEHOLDERS,
 	type ComposerMode,
@@ -81,7 +84,7 @@ import {
 } from "#/components/ui/sidebar.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
-import type { Workspace } from "#/lib/workspace.ts";
+import { getSectionOpen, type Workspace } from "#/lib/workspace.ts";
 import { MAX_SPECIALISTS, type Member } from "#/workspace-rpc.ts";
 
 const PANEL_ID = "workspace-panel";
@@ -151,21 +154,6 @@ export interface TeamBot {
 	face: React.ReactNode;
 }
 
-/**
- * A specialist's face until specialist faces are designed: its initial on a raised tile. A
- * stand-in only, so the team has faces to tell apart.
- */
-export function MonogramFace({ letter }: { letter: string }) {
-	return (
-		<span
-			aria-hidden
-			className="grid aspect-square place-items-center rounded-[30%] bg-linear-to-b from-muted to-card font-semibold text-muted-foreground ring-1 ring-foreground/10 [container-type:inline-size] *:text-[45cqi]"
-		>
-			<span>{letter}</span>
-		</span>
-	);
-}
-
 /** `member` as `team` shows it; a bot no longer on the team keeps its name, as a specialist. */
 export const teamBotOf =
 	(team: readonly TeamBot[]) =>
@@ -174,7 +162,7 @@ export const teamBotOf =
 			id,
 			name,
 			role: "Specialist",
-			face: <MonogramFace letter={Array.from(name)[0]?.toUpperCase() ?? "?"} />,
+			face: <DittoMark bot={name} still />,
 		};
 
 /** The owner's face: their initials, as the account menu shows them. */
@@ -351,6 +339,7 @@ export function WorkspaceView({
 	/** The team timeline's row in the sidebar. */
 	timeline?: TimelineLink;
 }) {
+	const faces = React.useMemo(() => workspaceFaces(workspace.workspaceId), [workspace.workspaceId]);
 	const docked = useDocked();
 	const thread = threads?.list.find((one) => one.id === threads.active);
 	const specialist = thread ? undefined : bots?.find((bot) => bot.id === activeBot);
@@ -359,7 +348,6 @@ export function WorkspaceView({
 		<ConversationPane
 			key={thread?.id ?? specialist?.id ?? "ditto"}
 			name={name}
-			face={specialist?.face}
 			header={
 				thread && (
 					<ThreadStage
@@ -394,57 +382,59 @@ export function WorkspaceView({
 		/>
 	);
 	return (
-		<SidebarProvider defaultOpen={sidebarPinned} style={SIDEBAR_STYLE}>
-			<WorkspaceSidebar
-				account={account}
-				name={workspace.chiefOfStaff.name}
-				bots={bots}
-				activeBot={specialist?.id}
-				onSelectBot={onSelectBot}
-				onCreateBot={onCreateBot}
-				onSignOut={onSignOut}
-				desk={desk}
-				threads={threads}
-				timeline={timeline}
-				away={Boolean(thread || desk?.open || timeline?.open)}
-			/>
-			<SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
-				<h1 className="sr-only">
-					{account.displayName ? `Welcome back, ${account.displayName}` : "Welcome back"}
-				</h1>
-				{main ? (
-					<div className="relative h-full min-h-0">
-						<PhoneTrigger desk={desk} />
-						{main}
-					</div>
-				) : docked && panelOpen ? (
-					<ResizablePanelGroup orientation="horizontal">
-						<ResizablePanel minSize={360}>{conversation}</ResizablePanel>
-						<ResizableHandle withHandle />
-						<ResizablePanel defaultSize={384} minSize={300} maxSize="55%">
-							<aside
-								id={PANEL_ID}
-								aria-label="Computer"
-								className="panel-in h-full overflow-y-auto overscroll-contain p-4"
-							>
-								{panel}
-							</aside>
-						</ResizablePanel>
-					</ResizablePanelGroup>
-				) : (
-					conversation
+		<FaceWorkspace value={faces}>
+			<SidebarProvider defaultOpen={sidebarPinned} style={SIDEBAR_STYLE}>
+				<WorkspaceSidebar
+					account={account}
+					name={workspace.chiefOfStaff.name}
+					bots={bots}
+					activeBot={specialist?.id}
+					onSelectBot={onSelectBot}
+					onCreateBot={onCreateBot}
+					onSignOut={onSignOut}
+					desk={desk}
+					threads={threads}
+					timeline={timeline}
+					away={Boolean(thread || desk?.open || timeline?.open)}
+				/>
+				<SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
+					<h1 className="sr-only">
+						{account.displayName ? `Welcome back, ${account.displayName}` : "Welcome back"}
+					</h1>
+					{main ? (
+						<div className="relative h-full min-h-0">
+							<PhoneTrigger desk={desk} />
+							{main}
+						</div>
+					) : docked && panelOpen ? (
+						<ResizablePanelGroup orientation="horizontal">
+							<ResizablePanel minSize={360}>{conversation}</ResizablePanel>
+							<ResizableHandle withHandle />
+							<ResizablePanel defaultSize={384} minSize={300} maxSize="55%">
+								<aside
+									id={PANEL_ID}
+									aria-label="Computer"
+									className="panel-in h-full overflow-y-auto overscroll-contain p-4"
+								>
+									{panel}
+								</aside>
+							</ResizablePanel>
+						</ResizablePanelGroup>
+					) : (
+						conversation
+					)}
+				</SidebarInset>
+				{docked ? null : (
+					<Drawer open={panelOpen} onOpenChange={onPanelOpenChange}>
+						<DrawerContent id={PANEL_ID}>
+							<DrawerTitle className="sr-only">Computer</DrawerTitle>
+							{panel}
+						</DrawerContent>
+					</Drawer>
 				)}
-			</SidebarInset>
-			{docked ? null : (
-				<Drawer open={panelOpen} onOpenChange={onPanelOpenChange}>
-					<DrawerContent id={PANEL_ID}>
-						<DrawerTitle className="sr-only">Computer</DrawerTitle>
-						{panel}
-					</DrawerContent>
-				</Drawer>
-			)}
-			{botSettings}
-		</SidebarProvider>
+				{botSettings}
+			</SidebarProvider>
+		</FaceWorkspace>
 	);
 }
 
@@ -540,7 +530,7 @@ function WorkspaceSidebar({
 							className={cn(FACE_ROW, "group-has-data-[sidebar=menu-action]/menu-item:pe-14")}
 							render={<Link to="/" />}
 						>
-							<DittoMark still className="size-10 shrink-0 *:size-full!" />
+							<DittoMark bot={name} still className="size-10 shrink-0 *:size-full!" />
 							<span className="grid min-w-0 flex-1 leading-tight">
 								<span className="truncate font-medium">{name}</span>
 								<span className="truncate text-caption text-muted-foreground">Chief of Staff</span>
@@ -586,8 +576,17 @@ function WorkspaceSidebar({
 						}
 					/>
 				)}
-				<SidebarGroup>
-					<SidebarGroupLabel>Bots</SidebarGroupLabel>
+				<SidebarSection
+					id="bots"
+					label="Bots"
+					action={
+						onCreateBot && {
+							label: "New bot",
+							why: full ? fullWhy : undefined,
+							onClick: newBot.openForm,
+						}
+					}
+				>
 					<SidebarMenu ref={botRows}>
 						{bots?.map((bot) => (
 							<SidebarMenuItem key={bot.id}>
@@ -607,39 +606,15 @@ function WorkspaceSidebar({
 								</SidebarMenuButton>
 							</SidebarMenuItem>
 						))}
-						{onCreateBot && (
-							<SidebarMenuItem>
-								<SidebarMenuButton
-									size="lg"
-									// Not `disabled`, so the keyboard still reaches the row that says why.
-									aria-disabled={full || undefined}
-									aria-haspopup="dialog"
-									tooltip={full ? `New bot · ${fullWhy}` : "New bot"}
-									// Only the action dims: the reason has to stay readable.
-									className={cn(FACE_ROW, "aria-disabled:opacity-100")}
-									onClick={() => !full && newBot.openForm()}
-								>
-									<span
-										className={cn(
-											"grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground",
-											full && "opacity-50",
-										)}
-									>
-										<HugeiconsIcon icon={Add01Icon} />
-									</span>
-									<span className="grid min-w-0 flex-1 leading-tight">
-										<span className={cn("truncate font-medium", full && "opacity-50")}>
-											New bot
-										</span>
-										{full && (
-											<span className="truncate text-caption text-muted-foreground">{fullWhy}</span>
-										)}
-									</span>
-								</SidebarMenuButton>
-							</SidebarMenuItem>
+						{!bots?.length && onCreateBot && (
+							<NewRow
+								label="New bot"
+								caption="Ditto can assign it work"
+								onClick={newBot.openForm}
+							/>
 						)}
 					</SidebarMenu>
-				</SidebarGroup>
+				</SidebarSection>
 			</SidebarContent>
 			<SidebarFooter>
 				<AccountMenu account={account} onSignOut={onSignOut} />
@@ -746,7 +721,6 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 
 function ConversationPane({
 	name,
-	face,
 	panelOpen,
 	onPanelOpenChange,
 	messages,
@@ -763,8 +737,6 @@ function ConversationPane({
 	header,
 }: {
 	name: string;
-	/** A specialist's face, shown at the stage's size; Ditto has its own stage. */
-	face?: React.ReactNode;
 	/** Replaces the face and name, such as a group thread's tile and name. */
 	header?: React.ReactNode;
 	panelOpen: boolean;
@@ -798,7 +770,7 @@ function ConversationPane({
 				<MessageScroller>
 					<MessageScrollerViewport preserveScrollOnPrepend className="px-4">
 						<MessageScrollerContent
-							className={cn("mx-auto w-full max-w-2xl pt-52 pb-32", dock && "pb-42")}
+							className={cn("mx-auto w-full max-w-2xl pt-47 pb-32", dock && "pb-42")}
 						>
 							{messages ?? (
 								<MessageScrollerItem messageId="greeting">
@@ -822,23 +794,19 @@ function ConversationPane({
 						</MessageScrollerContent>
 					</MessageScrollerViewport>
 				</MessageScroller>
-				<ProgressiveBlur side="top" className="h-56" />
+				<ProgressiveBlur side="top" className="h-51" />
 				<PhoneTrigger desk={desk} />
 				<header className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center px-4 pt-8 *:pointer-events-auto">
 					{header ?? (
 						<>
-							{face ? (
-								<span className="bot-in size-24 *:size-full!">{face}</span>
-							) : (
-								<DittoStage className="bot-in size-24" />
-							)}
+							<DittoMark bot={name} className="bot-in size-24" />
 							<Tooltip>
 								<TooltipTrigger
 									render={
 										<Button
 											variant="secondary"
 											size="sm"
-											className="bot-name-in relative -mt-3.5 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
+											className="bot-name-in relative -mt-4 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
 											aria-expanded={panelOpen}
 											aria-controls={PANEL_ID}
 											onClick={() => onPanelOpenChange(!panelOpen)}
@@ -920,20 +888,21 @@ function DeskRow({ pending, open, onOpen }: DeskLink) {
 						onClick={onOpen}
 						className={cn(FACE_ROW, "group-has-data-[sidebar=menu-badge]/menu-item:pe-10")}
 					>
-						<span className="relative grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+						<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
 							<HugeiconsIcon icon={InboxIcon} className="size-5" />
-							{pending > 0 && (
-								<PendingCount
-									count={pending}
-									className="absolute -end-1 -top-1 hidden ring-2 ring-sidebar group-data-[collapsible=icon]:grid"
-								/>
-							)}
 						</span>
 						<span className="grid min-w-0 flex-1 leading-tight">
 							<span className="truncate font-medium">Desk</span>
 							<span className="truncate text-caption text-muted-foreground">{waiting}</span>
 						</span>
 					</SidebarMenuButton>
+					{/* Beside the button, which clips what hangs over its corner. */}
+					{pending > 0 && (
+						<PendingCount
+							count={pending}
+							className="pointer-events-none absolute -end-1 -top-1 hidden ring-2 ring-sidebar group-data-[collapsible=icon]:grid"
+						/>
+					)}
 					{pending > 0 && (
 						<SidebarMenuBadge className="end-3 top-1/2! -translate-y-1/2 rounded-full bg-foreground px-1.5 text-xs text-background tabular-nums peer-hover/menu-button:text-background peer-data-active/menu-button:text-background">
 							{pending}
@@ -974,16 +943,109 @@ function TimelineRow({ open, onOpen }: TimelineLink) {
 	);
 }
 
-/** Group threads above the bots, each on its members' tile with its latest line. */
-function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
+/**
+ * A sidebar group whose heading opens and closes it, with one way to add to it at the heading's
+ * end. A cookie keeps it closed, as the pinned sidebar's does, so it never flashes open.
+ */
+function SidebarSection({
+	id,
+	label,
+	action,
+	children,
+}: {
+	id: string;
+	label: string;
+	/** `why` says what stops the action, which stays reachable by keyboard. */
+	action?: { label: string; why?: string; onClick: () => void };
+	children: React.ReactNode;
+}) {
+	const [open, setOpen] = React.useState(() => getSectionOpen(id));
+	const change = (next: boolean) => {
+		setOpen(next);
+		document.cookie = `sidebar_${id}=${next}; path=/; max-age=31536000; samesite=lax`;
+	};
 	return (
-		<SidebarGroup>
-			<SidebarGroupLabel>Threads</SidebarGroupLabel>
-			{onNew && (
-				<SidebarGroupAction title="New thread" aria-label="New thread" onClick={onNew}>
+		<Collapsible.Root open={open} onOpenChange={change} render={<SidebarGroup />}>
+			<SidebarGroupLabel
+				className="group/section w-full cursor-pointer touch-manipulation gap-1 pe-9 hover:text-sidebar-foreground group-data-[collapsible=icon]:pointer-events-none"
+				render={<Collapsible.Trigger />}
+			>
+				{label}
+				<HugeiconsIcon
+					icon={ArrowDown01Icon}
+					aria-hidden
+					className="size-3.5! -rotate-90 transition-[rotate] duration-[180ms] ease-out-strong group-data-panel-open/section:rotate-0 motion-reduce:transition-none"
+				/>
+			</SidebarGroupLabel>
+			{action && (
+				<SidebarGroupAction
+					title={action.why ?? action.label}
+					aria-label={action.label}
+					aria-haspopup="dialog"
+					aria-disabled={action.why ? true : undefined}
+					className="top-3 w-6 cursor-pointer aria-disabled:cursor-default aria-disabled:opacity-50"
+					onClick={() => {
+						if (action.why) return;
+						// What it adds lands here, so the section opens for it.
+						if (!open) change(true);
+						action.onClick();
+					}}
+				>
 					<HugeiconsIcon icon={Add01Icon} />
 				</SidebarGroupAction>
 			)}
+			{/* The padding keeps the active row's shadow and focus rings inside the clip. */}
+			<Collapsible.Panel className="-mx-2 -mt-1 -mb-2 h-(--collapsible-panel-height) overflow-hidden px-2 pt-1 pb-2 transition-[height,opacity] duration-[260ms] ease-out-strong data-ending-style:h-0 data-ending-style:opacity-0 data-ending-style:duration-[180ms] data-starting-style:h-0 data-starting-style:opacity-0 motion-reduce:transition-none">
+				{children}
+				{action?.why && (
+					<p className="px-2 pt-2 text-caption text-muted-foreground group-data-[collapsible=icon]:hidden">
+						{action.why}
+					</p>
+				)}
+			</Collapsible.Panel>
+		</Collapsible.Root>
+	);
+}
+
+/** What an empty sidebar section shows in place of its rows. */
+function NewRow({
+	label,
+	caption,
+	onClick,
+}: {
+	label: string;
+	caption: string;
+	onClick: () => void;
+}) {
+	return (
+		<SidebarMenuItem>
+			<SidebarMenuButton
+				size="lg"
+				tooltip={label}
+				aria-haspopup="dialog"
+				className={FACE_ROW}
+				onClick={onClick}
+			>
+				<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
+					<HugeiconsIcon icon={Add01Icon} />
+				</span>
+				<span className="grid min-w-0 flex-1 leading-tight">
+					<span className="truncate font-medium">{label}</span>
+					<span className="truncate text-caption text-muted-foreground">{caption}</span>
+				</span>
+			</SidebarMenuButton>
+		</SidebarMenuItem>
+	);
+}
+
+/** Group threads above the bots, each on its members' tile with its latest line. */
+function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
+	return (
+		<SidebarSection
+			id="threads"
+			label="Threads"
+			action={onNew && { label: "New thread", onClick: onNew }}
+		>
 			<SidebarMenu>
 				{list.map((thread) => {
 					const name = groupThreadName(thread);
@@ -1012,22 +1074,10 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 					);
 				})}
 				{list.length === 0 && onNew && (
-					<SidebarMenuItem>
-						<SidebarMenuButton size="lg" tooltip="New thread" className={FACE_ROW} onClick={onNew}>
-							<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
-								<HugeiconsIcon icon={Add01Icon} />
-							</span>
-							<span className="grid min-w-0 flex-1 leading-tight">
-								<span className="truncate font-medium">New thread</span>
-								<span className="truncate text-caption text-muted-foreground">
-									Talk to several bots at once
-								</span>
-							</span>
-						</SidebarMenuButton>
-					</SidebarMenuItem>
+					<NewRow label="New thread" caption="Talk to several bots at once" onClick={onNew} />
 				)}
 			</SidebarMenu>
-		</SidebarGroup>
+		</SidebarSection>
 	);
 }
 
@@ -1054,7 +1104,7 @@ function ThreadStage({
 						<Button
 							variant="secondary"
 							size="sm"
-							className="bot-name-in relative -mt-3.5 h-8 max-w-[calc(100vw-6rem)] rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
+							className="bot-name-in relative -mt-4 h-8 max-w-[calc(100vw-6rem)] rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
 							aria-expanded={panelOpen}
 							aria-controls={PANEL_ID}
 							onClick={() => onPanelOpenChange(!panelOpen)}
@@ -1383,7 +1433,7 @@ export function WorkspacePending() {
 			</div>
 			<div className="flex flex-1 flex-col items-center gap-3 bg-background px-4 pt-8 md:rounded-xl">
 				<Skeleton className="size-24 rounded-[30%]" />
-				<Skeleton className="h-8 w-20 rounded-full" />
+				<Skeleton className="-mt-7 h-8 w-20 rounded-full ring-4 ring-background" />
 				<div className="mt-6 flex w-full max-w-2xl flex-col gap-1">
 					<Skeleton className="h-10 w-2/5 rounded-2xl" />
 					<Skeleton className="h-10 w-3/5 rounded-2xl" />

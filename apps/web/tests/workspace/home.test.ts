@@ -168,6 +168,58 @@ async function showSidebar(page: Page) {
 	if (await trigger.isVisible()) await trigger.click();
 }
 
+describe("workspace portraits", () => {
+	it("keeps each bot's expression when switching conversations, including with reduced motion", async () => {
+		const { page } = await newVisitor({ reducedMotion: "reduce" });
+		await open(page, "/design/team");
+		const writer = page.getByRole("button", { name: /Writer Drafts and ships posts/ });
+		expect(
+			await writer.locator("[data-hoodie]").evaluate((el) => el.getBoundingClientRect().width),
+		).toBe(40);
+		await writer.click();
+		const face = page.getByRole("button", { name: /Change mood/ });
+		const portrait = face.locator('[data-hoodie="Luna"]');
+		await face.focus();
+		const neutral = await portrait.screenshot();
+		await face.press("Enter");
+		await page.getByRole("button", { name: "Writer, feeling happy. Change mood" }).waitFor();
+		expect((await portrait.screenshot()).equals(neutral)).toBe(false);
+		await page.getByRole("button", { name: /Researcher Reads vendor sites/ }).click();
+		expect(await face.getAttribute("aria-label")).toBe("Researcher, feeling neutral. Change mood");
+		await writer.click();
+		expect(await face.getAttribute("aria-label")).toBe("Writer, feeling happy. Change mood");
+	});
+
+	it.each([undefined, PHONE])(
+		"applies a hoodie to every Ditto and remembers it after reload (%#)",
+		async (device) => {
+			const { page } = await newVisitor(device);
+			await open(page, "/design/conversation?state=empty");
+			await page.getByRole("button", { name: "Ditto", exact: true }).click();
+			await page.getByRole("button", { name: "Ditto’s settings" }).click();
+			const sheet = page.getByRole("dialog", { name: "Ditto’s settings" });
+			await sheet.getByRole("button", { name: "Hoodie, Cobalt" }).click();
+			const choices = sheet.getByRole("radiogroup", { name: "Hoodie" });
+			const cinder = choices.getByRole("radio", { name: "Cinder" });
+			if (device) await cinder.locator("..").tap();
+			else await cinder.press("Space");
+			expect(await cinder.isChecked()).toBe(true);
+			await sheet.getByRole("button", { name: "Hoodie, Cinder" }).click();
+			await page.locator('header [data-hoodie="Cinder"]').waitFor();
+			await sheet.locator('[data-hoodie="Cinder"]').waitFor();
+			await open(page, "/design/workspace");
+			const header = page.locator("header [data-hoodie]");
+			await expect.poll(() => header.getAttribute("data-hoodie")).toBe("Cinder");
+			await showSidebar(page);
+			expect(
+				await page
+					.locator('[data-slot="sidebar-header"] [data-hoodie]')
+					.getAttribute("data-hoodie"),
+			).toBe("Cinder");
+		},
+	);
+});
+
 /** Removes a bot through the thread's Members sheet, from the keyboard, and closes what opened. */
 async function removeFromThread(page: Page, thread: string, bot: string) {
 	await page.getByRole("button", { name: thread, exact: true }).focus();
@@ -227,6 +279,33 @@ describe.each([
 		await page.getByRole("region", { name: "Conversation with Pricing FAQ" }).waitFor();
 		await page.getByText("You started this thread with Writer and Analyst.").waitFor();
 		await dialog.waitFor({ state: "hidden" });
+	});
+
+	it("closes a sidebar section from the keyboard, keeps it closed after reload, and opens it to add", async () => {
+		const page = await preview("thread");
+		await showSidebar(page);
+		const heading = page.getByRole("button", { name: "Threads", exact: true });
+		const thread = page.getByRole("button", { name: "Launch post, with Writer and Researcher" });
+		const bot = page.getByRole("button", { name: /^Writer/ }).first();
+		await thread.waitFor();
+		await heading.focus();
+		await page.keyboard.press("Enter");
+		await thread.waitFor({ state: "detached" });
+		expect(await heading.getAttribute("aria-expanded")).toBe("false");
+		await bot.waitFor();
+
+		await page.reload({ waitUntil: "networkidle" });
+		await showSidebar(page);
+		await bot.waitFor();
+		expect(await heading.getAttribute("aria-expanded")).toBe("false");
+		expect(await thread.count()).toBe(0);
+
+		await page.getByRole("button", { name: "New thread" }).click();
+		await page.getByRole("dialog", { name: "New thread" }).waitFor();
+		await page.keyboard.press("Escape");
+		await page.getByRole("dialog", { name: "New thread" }).waitFor({ state: "hidden" });
+		await showSidebar(page);
+		await thread.waitFor();
 	});
 
 	it("opens a thread's members from its bot panel, as Memory opens for one bot", async () => {

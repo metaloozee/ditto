@@ -145,7 +145,6 @@
   --raised-highlight: oklch(1 0 0);
   --raised-hover: brightness(0.98);
   --button-drop: 0 1px 2px oklch(0 0 0 / 8%), 0 2px 4px -1px oklch(0 0 0 / 6%);
-  --stage-drop: drop-shadow(0 1px 1px oklch(0 0 0 / 12%)) drop-shadow(0 6px 14px oklch(0 0 0 / 8%));
   --screen-inset: inset 0 2px 12px oklch(0 0 0 / 12%);
   --input: var(--gray-9);
   --ring: var(--blue-9);
@@ -208,7 +207,6 @@
   --raised-highlight: oklch(1 0 0 / 10%);
   --raised-hover: brightness(1.12);
   --button-drop: 0 1px 2px oklch(0 0 0 / 35%), 0 2px 6px -2px oklch(0 0 0 / 30%);
-  --stage-drop: drop-shadow(0 1px 1px oklch(0 0 0 / 28%)) drop-shadow(0 6px 14px oklch(0 0 0 / 14%));
   --screen-inset: inset 0 2px 12px oklch(0 0 0 / 35%);
   --link: var(--blue-11);
 }

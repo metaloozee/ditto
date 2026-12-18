@@ -16,11 +16,11 @@ import { Ring } from "loading-dev";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
+import { DittoMark } from "#/components/ditto-mark.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Drawer, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
 import { toast } from "#/components/ui/toast.tsx";
-import { MonogramFace } from "#/components/workspace.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import {
 	ANSWERED,
@@ -41,7 +41,7 @@ const TAPPABLE =
 function Face({ bot, className }: { bot: string; className?: string }) {
 	return (
 		<span className={cn("shrink-0 *:size-full", className)}>
-			<MonogramFace letter={bot.slice(0, 1)} />
+			<DittoMark bot={bot} still />
 		</span>
 	);
 }

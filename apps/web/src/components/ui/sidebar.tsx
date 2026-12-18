@@ -327,7 +327,7 @@ function SidebarHeader({ className, ...props }: React.ComponentProps<"div">) {
 		<div
 			data-slot="sidebar-header"
 			data-sidebar="header"
-			className={cn("flex flex-col gap-2 p-2", className)}
+			className={cn("flex flex-col gap-2 p-2 group-data-[collapsible=icon]:pb-0", className)}
 			{...props}
 		/>
 	);
@@ -361,7 +361,7 @@ function SidebarContent({ className, ...props }: React.ComponentProps<"div">) {
 			data-slot="sidebar-content"
 			data-sidebar="content"
 			className={cn(
-				"no-scrollbar flex min-h-0 flex-1 flex-col gap-0 overflow-auto group-data-[collapsible=icon]:overflow-hidden",
+				"no-scrollbar flex min-h-0 flex-1 flex-col gap-0 overflow-auto group-data-[collapsible=icon]:overflow-hidden group-data-[collapsible=icon]:pt-2",
 				className,
 			)}
 			{...props}
@@ -374,7 +374,11 @@ function SidebarGroup({ className, ...props }: React.ComponentProps<"div">) {
 		<div
 			data-slot="sidebar-group"
 			data-sidebar="group"
-			className={cn("relative flex w-full min-w-0 flex-col p-2", className)}
+			// On the rail every tile sits 8px from the next, within a group and between groups.
+			className={cn(
+				"relative flex w-full min-w-0 flex-col p-2 transition-[padding] duration-[180ms] ease-out-strong group-data-peeking:duration-[260ms] group-data-[state=expanded]:duration-[260ms] motion-reduce:transition-none group-data-[collapsible=icon]:pt-0 group-data-[collapsible=icon]:pb-2 group-data-[collapsible=icon]:data-closed:pb-0",
+				className,
+			)}
 			{...props}
 		/>
 	);
@@ -444,7 +448,10 @@ function SidebarMenu({ className, ...props }: React.ComponentProps<"ul">) {
 		<ul
 			data-slot="sidebar-menu"
 			data-sidebar="menu"
-			className={cn("flex w-full min-w-0 flex-col gap-0", className)}
+			className={cn(
+				"flex w-full min-w-0 flex-col gap-0 transition-[gap] duration-[180ms] ease-out-strong group-data-peeking:duration-[260ms] group-data-[state=expanded]:duration-[260ms] motion-reduce:transition-none group-data-[collapsible=icon]:gap-2",
+				className,
+			)}
 			{...props}
 		/>
 	);

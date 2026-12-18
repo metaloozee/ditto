@@ -2,9 +2,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
+import { DittoMark } from "#/components/ditto-mark.tsx";
 import type { CreateBot } from "#/components/new-bot.tsx";
 import {
-	MonogramFace,
 	type TeamBot,
 	WorkspaceFailed,
 	WorkspacePending,
@@ -36,7 +36,7 @@ const teamBot = (name: string, role = "Specialist"): TeamBot => ({
 	id: name,
 	name,
 	role,
-	face: <MonogramFace letter={name.charAt(0).toUpperCase()} />,
+	face: <DittoMark bot={name} still />,
 });
 const BUBBLE = teamBot("Bubble", "Reads vendor sites");
 const TEAMS: Partial<Record<State, TeamBot[]>> = {

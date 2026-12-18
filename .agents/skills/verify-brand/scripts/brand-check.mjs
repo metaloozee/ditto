@@ -37,7 +37,9 @@ const SPEC = {
 	// MOODS key order; a click advances one step and wraps.
 	order: ["neutral", "happy", "love", "surprised", "wink", "angry", "sad", "dizzy", "sleepy"],
 	storageKey: "ditto-mood",
-	label: (m) => `Ditto, feeling ${m}. Change mood`,
+	label: (m, bot = "Ditto") => `${bot}, feeling ${m}. Change mood`,
+	// A specialist's own mood, in the sample workspace at /design/team.
+	botStorageKey: (bot) => `mood:ditto-face:ws-preview:${bot.toLowerCase()}`,
 	marksOnDesign: 1,
 	marksOnAuthDesigns: 10,
 };
@@ -52,7 +54,6 @@ const MODEL = {
 		s.v += (stiffness * (target - s.x) - damping * s.v) * dt;
 		s.x += s.v * dt;
 	},
-	lean: { stiffness: 260, damping: 24 },
 	hop: { stiffness: 300, damping: 16, kick: -150 },
 	squash: { stiffness: 600, damping: 20, pressed: 0.92, kick: 3 },
 	yaw: (ex) => ex * (Math.PI / 4),
@@ -61,13 +62,9 @@ const MODEL = {
 	eyeY: (pitch) => 7.5 * Math.sin(pitch),
 	eyeSx: (yaw) => Math.sqrt(Math.cos(yaw)),
 	eyeSy: (pitch, open) => Math.sqrt(Math.cos(pitch)) * open,
-	breath: (t) => 1 + 0.012 * Math.sin((t * 2 * Math.PI) / 3.4),
-	float: (t) => 0.6 * Math.sin((t * 2 * Math.PI) / 4.1),
+	breath: (t) => 1 + 0.01 * (1 - Math.cos((t * 2 * Math.PI) / 3.4)),
 	swayX: (t) => 0.04 * Math.sin(t * 0.9) + 0.025 * Math.sin(t * 2.3),
 	swayY: (t) => 0.03 * Math.sin(t * 1.1 + 1) + 0.02 * Math.sin(t * 2.9),
-	bodyX: (lx) => lx * 2.5,
-	bodyY: (ly, t, hop) => ly * 1.5 + MODEL.float(t) + hop,
-	rotate: (lx) => lx * 4,
 	blink: { close: 90, hold: 50, open: 140 },
 	lid(elapsed) {
 		const B = MODEL.blink;
@@ -99,20 +96,15 @@ const PROBE = () => {
 	if (window.__vb) return;
 	const num = "(-?[\\d.]+(?:e[-+]?\\d+)?)";
 	const BODY = new RegExp(
-		`^translate\\(${num} ${num}\\) rotate\\(${num} 50 50\\) translate\\(50 90\\) scale\\(${num} ${num}\\) translate\\(-50 -90\\)$`,
+		`^translate\\(0 ${num}\\) translate\\(50 100\\) scale\\(${num} ${num}\\) translate\\(-50 -100\\)$`,
 	);
 	const EYES = new RegExp(
-		`^translate\\(${num} ${num}\\) translate\\(50 49\\.3\\) scale\\(${num} ${num}\\) translate\\(-50 -49\\.3\\)$`,
+		`^translate\\(${num} ${num}\\) translate\\(50 52\\.0833\\d*\\) scale\\(${num} ${num}\\) translate\\(-50 -52\\.0833\\d*\\)$`,
 	);
-	const marks = () => [...document.querySelectorAll('button[aria-label^="Ditto, feeling"]')];
+	const marks = () => [...document.querySelectorAll('button[aria-label$=". Change mood"]')];
 	const parts = (btn) => {
 		const body = btn.querySelector("svg")?.querySelector(":scope > g");
-		const clips = body ? [...body.querySelectorAll(":scope > g[clip-path]")] : [];
-		return {
-			body,
-			bloom: clips[0]?.querySelector("g[filter] > g") ?? null,
-			eyes: clips[1]?.querySelector(":scope > g") ?? null,
-		};
+		return { body, eyes: body?.querySelector(":scope > g[clip-path] > g") ?? null };
 	};
 	const read = (i) => {
 		const btn = marks()[i];
@@ -126,10 +118,10 @@ const PROBE = () => {
 			label: btn.getAttribute("aria-label"),
 			bodyRaw: bt,
 			eyesRaw: et,
-			bloomRaw: p.bloom?.getAttribute("transform") ?? null,
-			body: bm ? { x: +bm[1], y: +bm[2], r: +bm[3], sx: +bm[4], sy: +bm[5] } : null,
+			body: bm ? { y: +bm[1], sx: +bm[2], sy: +bm[3] } : null,
 			eyes: em ? { x: +em[1], y: +em[2], sx: +em[3], sy: +em[4] } : null,
-			eyeD: p.eyes?.querySelector("path")?.getAttribute("d") ?? null,
+			// Which tile of the sprite sheet the eyes show.
+			eyeTile: p.eyes?.querySelector("svg")?.getAttribute("viewBox") ?? null,
 		};
 	};
 	const events = [];
@@ -153,7 +145,7 @@ const PROBE = () => {
 			const r = marks()[i].getBoundingClientRect();
 			return { x: r.x, y: r.y, width: r.width, height: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
 		},
-		markup: (i) => marks()[i].outerHTML.replace(/ditto-\w*-(plate|bezel|well|bloom|screen)/g, "ID-$1"),
+		markup: (i) => marks()[i].outerHTML.replace(/visor-\w*/g, "ID-visor"),
 		sample(i) {
 			frames = [];
 			const tick = (t) => {
@@ -188,6 +180,42 @@ async function open(path, { context, reduced = false } = {}) {
 	return page;
 }
 
+/** The workspace on sample data, with `bot`'s conversation open under its interactive 96px face. */
+async function openBot(bot, options = {}) {
+	const ctx = options.context ?? (await browser.context());
+	if (!options.context) contexts.push(ctx);
+	const page = await browser.page(ctx);
+	await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${PROBE})()` });
+	await page.reducedMotion(false);
+	await page.goto(`${BASE}/design/team?state=thread`);
+	page.ctx = ctx;
+	await chooseBot(page, bot);
+	return page;
+}
+
+/** Clicks a bot's sidebar row and waits for its face in the conversation header. */
+async function chooseBot(page, bot) {
+	const row = () =>
+		page.eval((bot) => {
+			const el = [...document.querySelectorAll("[data-slot=sidebar-menu-button]")].find((e) =>
+				e.textContent.startsWith(bot),
+			);
+			if (!el || !Object.keys(el).some((k) => k.startsWith("__reactProps"))) return null;
+			const r = el.getBoundingClientRect();
+			return { cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+		}, bot);
+	if ((await waitFor(async () => Boolean(await row()), 20000)) !== true) throw new Error(`No ${bot} row in the sidebar.`);
+	const { cx, cy } = await row();
+	await page.mouse("mouseMoved", cx, cy);
+	await page.mouse("mousePressed", cx, cy);
+	await page.mouse("mouseReleased", cx, cy);
+	const shown = await waitFor(async () => (await moods(page))[0]?.startsWith(`${bot}, `), 5000);
+	if (shown !== true) throw new Error(`${bot}'s face never reached the conversation header.`);
+	await animating(page);
+	// The face settles in from 0.9 scale over 450ms, which moves its box.
+	await sleep(600);
+}
+
 async function closeAll() {
 	for (const id of contexts) {
 		try {
@@ -218,7 +246,7 @@ async function animating(page) {
 	if (ok !== true) throw new Error("Mark never started animating (no transform on its body group).");
 }
 
-const mood = (label) => label?.match(/^Ditto, feeling (\w+)\. Change mood$/)?.[1];
+const mood = (label) => label?.match(/, feeling (\w+)\. Change mood$/)?.[1];
 const moods = (page) => page.eval(() => window.__vb.marks().map((b) => b.getAttribute("aria-label")));
 const events = (page) => page.eval(() => window.__vb.events.slice());
 
@@ -272,12 +300,11 @@ function analyze(frames) {
 		const s = t / 1000;
 		const ex = Math.asin(eyes.x / 8.5) / (Math.PI / 4);
 		const ey = Math.asin(eyes.y / 7.5) / (Math.PI / 5);
-		const breath = (body.sx + body.sy) / 2;
-		const squash = body.sy / breath;
-		const row = { t, at, ex, ey, breath, squash, lx: body.x / 2.5, lid: eyes.sy / Math.sqrt(Math.cos(MODEL.pitch(ey))) };
+		const squash = 2 - body.sx;
+		const breath = body.sy / squash;
+		const row = { t, at, ex, ey, breath, squash, lid: eyes.sy / Math.sqrt(Math.cos(MODEL.pitch(ey))) };
 		row.res = {
 			breath: Math.abs(breath - MODEL.breath(s)),
-			rotate: Math.abs(body.r - MODEL.rotate(row.lx)),
 			eyeSx: Math.abs(eyes.sx - MODEL.eyeSx(MODEL.yaw(ex))),
 		};
 		if (i > 0) {
@@ -290,12 +317,6 @@ function analyze(frames) {
 			row.gy = p.ey + (ey - p.ey) / k;
 			row.glanceX = row.gx - MODEL.swayX(s);
 			row.glanceY = row.gy - MODEL.swayY(s);
-			if (i > 1) {
-				const pv = (p.lx - out[i - 2].lx) / p.dt;
-				const lean = { x: p.lx, v: pv };
-				MODEL.spring(lean, row.gx, MODEL.lean.stiffness, MODEL.lean.damping, dt);
-				row.res.leanX = Math.abs(body.x - MODEL.bodyX(lean.x));
-			}
 		}
 		out.push(row);
 	}
@@ -305,18 +326,9 @@ function analyze(frames) {
 const maxRes = (rows, key, from = 0) =>
 	Math.max(0, ...rows.slice(from).map((r) => r.res[key]).filter((v) => v !== undefined));
 
-/** Lean y can only be recovered when no hop is in flight. */
-function leanYResiduals(rows, frames) {
-	const f = frames.filter((x) => x.body && x.eyes);
-	const ly = f.map((x) => (x.body.y - MODEL.float(x.t / 1000)) / 1.5);
-	let worst = 0;
-	for (let i = 2; i < f.length; i++) {
-		const lean = { x: ly[i - 1], v: (ly[i - 1] - ly[i - 2]) / rows[i - 1].dt };
-		MODEL.spring(lean, rows[i].gy, MODEL.lean.stiffness, MODEL.lean.damping, rows[i].dt);
-		worst = Math.max(worst, Math.abs(f[i].body.y - MODEL.bodyY(lean.x, f[i].t / 1000, 0)));
-	}
-	return worst;
-}
+/** With nothing pressed, only breath may move the body: wherever the eyes look, it stays put. */
+const bodyShift = (frames) =>
+	Math.max(0, ...frames.filter((f) => f.body).flatMap(({ body }) => [Math.abs(body.y), Math.abs(body.sx - 1)]));
 
 /** Blinks are runs of frames with the lid below 1. Fits each start time and checks every frame of the run. */
 function blinksOf(rows) {
@@ -378,24 +390,45 @@ const CHECKS = [
 		return { errors, facts };
 	}),
 
-	check("logo-sync", "Mark plate and neutral eyes match public/logo.svg", async () => {
+	check("logo-sync", "public/logo.svg is the mark's body and neutral eyes, pixel for pixel", async () => {
 		const errors = [];
-		const svg = await (await fetch(`${BASE}/logo.svg`)).text();
-		// logo.svg repeats the screen path inside <defs> as its clip; compare what is drawn.
-		const drawn = [...svg.split("</defs>")[1].matchAll(/<path d="([^"]+)"/g)].map((m) => m[1]);
 		const page = await open("/design", { reduced: true });
-		const mark = await page.eval(() =>
-			[...window.__vb.marks()[0].querySelectorAll("svg > g > path")].map((p) => p.getAttribute("d")),
-		);
-		const eyes = await page.eval(() =>
-			[...window.__vb.marks()[0].querySelectorAll("svg > g > g[clip-path]")[1].querySelectorAll("path")]
-				.slice(0, 2)
-				.map((p) => p.getAttribute("d"))
-				.join(""),
-		);
+		// Draws both at the sprite's own 48px and counts the pixels that differ.
+		const { drawn, different } = await page.eval(async () => {
+			const load = async (src) => {
+				const img = new Image();
+				img.src = src;
+				await img.decode();
+				return img;
+			};
+			const pixels = (draw) => {
+				const ctx = Object.assign(document.createElement("canvas"), { width: 48, height: 48 }).getContext("2d");
+				ctx.imageSmoothingEnabled = false;
+				draw(ctx);
+				return ctx.getImageData(0, 0, 48, 48).data;
+			};
+			const tiles = [...window.__vb.marks()[0].querySelectorAll("svg svg")];
+			const sheet = await load(tiles[0].querySelector("image").getAttribute("href"));
+			const mark = pixels((ctx) => {
+				for (const tile of tiles) {
+					const { x, y } = tile.viewBox.baseVal;
+					ctx.drawImage(sheet, x, y, 48, 48, 0, 0, 48, 48);
+				}
+			});
+			const logo = await load("/logo.svg");
+			const file = pixels((ctx) => ctx.drawImage(logo, 0, 0, 48, 48));
+			let drawn = 0;
+			let different = 0;
+			for (let i = 0; i < mark.length; i += 4) {
+				if (mark[i + 3]) drawn++;
+				// The canvas rounds where the eyes' soft edges blend over the body.
+				if ([0, 1, 2, 3].some((k) => Math.abs(mark[i + k] - file[i + k]) > 2)) different++;
+			}
+			return { drawn, different };
+		});
 		const facts = [
-			expectEq(errors, "shadow, plate, rim, bezel, screen", mark.slice(0, 5), drawn.slice(0, 5)),
-			expectEq(errors, "neutral eyes", eyes, drawn.at(-1)),
+			expectIn(errors, "pixels the mark draws", drawn, 500, 48 * 48),
+			expectEq(errors, "pixels that differ from logo.svg", different, 0),
 		];
 		return { errors, facts };
 	}),
@@ -505,6 +538,33 @@ const CHECKS = [
 		return { errors, facts };
 	}),
 
+	check("bot-moods", "Each specialist keeps its own mood, across conversations and a reload", async () => {
+		const errors = [];
+		const facts = [];
+		const label = async (page) => (await moods(page))[0];
+		const stored = (page) =>
+			page.eval((a, b) => [localStorage.getItem(a), localStorage.getItem(b)], SPEC.botStorageKey("Writer"), SPEC.storageKey);
+		const page = await openBot("Writer");
+		facts.push(expectEq(errors, "Writer starts", await label(page), SPEC.label("neutral", "Writer")));
+		await click(page);
+		await waitFor(async () => mood(await label(page)) === "happy");
+		facts.push(expectEq(errors, "Writer after a click", await label(page), SPEC.label("happy", "Writer")));
+		const [own, ditto] = await stored(page);
+		facts.push(expectEq(errors, "stored under Writer's key", own, '"happy"'));
+		// The atom may write its default on mount; what matters is that the click didn't reach it.
+		facts.push(expectEq(errors, "Ditto's stored mood untouched", [null, '"neutral"'].includes(ditto), true));
+		await chooseBot(page, "Researcher");
+		facts.push(expectEq(errors, "Researcher", await label(page), SPEC.label("neutral", "Researcher")));
+		await page.reload();
+		await chooseBot(page, "Writer");
+		await waitFor(async () => mood(await label(page)) === "happy");
+		facts.push(expectEq(errors, "Writer after a reload", await label(page), SPEC.label("happy", "Writer")));
+		await page.screenshot(join(OUT, "bot-moods.png"));
+		const brand = await open("/design", { context: page.ctx });
+		facts.push(expectEq(errors, "brand mark in the same browser", await label(brand), SPEC.label("neutral")));
+		return { errors, facts };
+	}),
+
 	check("cross-tab", "A mood change reaches another open tab without reload", async () => {
 		const errors = [];
 		const facts = [];
@@ -517,7 +577,7 @@ const CHECKS = [
 		return { errors, facts };
 	}),
 
-	check("idle-life", "Untouched mark: breath, sway, glances, lean and blinks replay exactly", async () => {
+	check("idle-life", "Untouched mark: breath, sway, glances and blinks replay exactly; the body only breathes", async () => {
 		const errors = [];
 		const facts = [];
 		const page = await open("/design");
@@ -531,13 +591,9 @@ const CHECKS = [
 		}
 		if (live.length < 60) return { errors, facts };
 		const rows = analyze(frames);
-		facts.push(expectEq(errors, "bloom carries the eye transform", live.every((f) => f.bloomRaw === f.eyesRaw), true));
 		facts.push(expectIn(errors, "breath residual", maxRes(rows, "breath"), 0, EXACT));
-		facts.push(expectIn(errors, "squash at rest (max |s − 1|)", Math.max(...rows.map((r) => Math.abs(r.squash - 1))), 0, EXACT));
-		facts.push(expectIn(errors, "rotate = 4·lean residual", maxRes(rows, "rotate"), 0, EXACT));
+		facts.push(expectIn(errors, "body shift while the eyes glance", bodyShift(frames), 0, EXACT));
 		facts.push(expectIn(errors, "eye sx sphere residual", maxRes(rows, "eyeSx"), 0, EXACT));
-		facts.push(expectIn(errors, "lean x spring residual", maxRes(rows, "leanX"), 0, 1e-7));
-		facts.push(expectIn(errors, "lean y spring residual", leanYResiduals(rows, frames), 0, 1e-7));
 		// Idle gaze = glance + sway: the glance must be piecewise constant, in range, and change on schedule.
 		const changes = [];
 		for (let i = 2; i < rows.length; i++) {
@@ -588,7 +644,7 @@ const CHECKS = [
 		return { errors, facts };
 	}),
 
-	check("gaze", "Eyes and lean replay exactly toward the pointer; idle resumes 2.5s after the last move", async () => {
+	check("gaze", "Only the eyes follow the pointer, replaying exactly; idle resumes 2.5s after the last move", async () => {
 		const errors = [];
 		const facts = [];
 		const page = await open("/design");
@@ -624,13 +680,11 @@ const CHECKS = [
 			facts.push(
 				expectIn(errors, `${name} gaze held every frame after`, Math.max(...aimed.map((x) => Math.hypot(x.gx - want.x, x.gy - want.y))), 0, EXACT),
 			);
-			facts.push(expectIn(errors, `${name} lean x spring residual`, maxRes(rows, "leanX"), 0, 1e-7));
-			facts.push(expectIn(errors, `${name} lean y spring residual`, leanYResiduals(rows, frames), 0, 1e-7));
+			facts.push(expectIn(errors, `${name} body shift`, bodyShift(frames), 0, EXACT));
 			facts.push(expectIn(errors, `${name} eye sx sphere residual`, maxRes(rows, "eyeSx"), 0, EXACT));
 			const end = frames.at(-1);
 			facts.push(expectNear(errors, `${name} settled eye x`, end.eyes.x, MODEL.eyeX(MODEL.yaw(want.x)), 1e-6));
 			facts.push(expectNear(errors, `${name} settled eye y`, end.eyes.y, MODEL.eyeY(MODEL.pitch(want.y)), 1e-6));
-			facts.push(expectNear(errors, `${name} settled body rotate`, end.body.r, MODEL.rotate(want.x), 5e-3));
 		}
 		// Hold still past IDLE_AFTER_MS: gaze stays put, then glances and sway take over.
 		const frames = await record(page, 3300, async () => {
@@ -647,6 +701,47 @@ const CHECKS = [
 			expectIn(errors, "gaze held until idle", Math.max(...held.map((x) => Math.hypot(x.gx - want.x, x.gy - want.y))), 0, EXACT),
 		);
 		facts.push(expectEq(errors, "first idle frame leaves the pointer", idle.length > 0 && Math.hypot(idle[0].gx - want.x, idle[0].gy - want.y) > 1e-6, true));
+		// Leaving the window ends the hold at once rather than after IDLE_AFTER_MS.
+		const left = await record(page, 300, async () => {
+			await page.mouse("mouseMoved", Math.round(r.cx + 600), Math.round(r.cy));
+			await sleep(400);
+			await page.eval(() => document.documentElement.addEventListener("pointerleave", () => (window.__leftAt = performance.now())));
+			await page.mouse("mouseMoved", Math.round(r.cx), -20);
+		});
+		saveFrames("gaze-leave", left);
+		const leftAt = await page.eval(() => window.__leftAt ?? null);
+		if (leftAt === null) errors.push("Precondition: moving above the viewport fired no pointerleave.");
+		else {
+			const after = analyze(left).find((row) => row.gx !== undefined && Math.hypot(row.gx - want.x, row.gy - want.y) > 1e-6 && row.t > leftAt - 34);
+			facts.push(expectIn(errors, "gaze lets go when the pointer leaves the window (ms)", (after?.t ?? Infinity) - leftAt, -34, 34));
+		}
+		return { errors, facts };
+	}),
+
+	check("gaze-header", "The conversation header's face: eyes follow the pointer, body only breathes", async () => {
+		const errors = [];
+		const facts = [];
+		const page = await openBot("Writer");
+		const r = await page.eval(() => window.__vb.rect(0));
+		facts.push(expectEq(errors, "face size", [r.width, r.height], [96, 96]));
+		for (const [name, dx, dy] of [
+			["right", 450, 0],
+			["down-left", -300, 500],
+		]) {
+			const frames = await record(page, 700, async () => {
+				await sleep(100);
+				await page.mouse("mouseMoved", Math.round(r.cx + dx), Math.round(r.cy + dy));
+			});
+			saveFrames(`gaze-header-${name}`, frames);
+			const ev = (await events(page)).findLast((e) => e.type === "pointermove");
+			const want = MODEL.gaze(ev.x - r.cx, ev.y - r.cy);
+			const end = frames.at(-1);
+			facts.push(expectNear(errors, `${name} settled eye x`, end.eyes?.x, MODEL.eyeX(MODEL.yaw(want.x)), 1e-6));
+			facts.push(expectNear(errors, `${name} settled eye y`, end.eyes?.y, MODEL.eyeY(MODEL.pitch(want.y)), 1e-6));
+			facts.push(expectIn(errors, `${name} body shift`, bodyShift(frames), 0, EXACT));
+			facts.push(expectIn(errors, `${name} breath residual`, maxRes(analyze(frames), "breath"), 0, EXACT));
+		}
+		await page.screenshot(join(OUT, "gaze-header.png"));
 		return { errors, facts };
 	}),
 
@@ -658,7 +753,7 @@ const CHECKS = [
 		const [cx, cy] = [Math.round(r.cx), Math.round(r.cy)];
 		await page.mouse("mouseMoved", cx, cy);
 		await sleep(500);
-		// Everything below must finish inside IDLE_AFTER_MS of that move, or glances move the lean.
+		// Everything below must finish inside IDLE_AFTER_MS of that move, or a glance can add its own blink.
 		const frames = await record(page, 650, async () => {
 			await sleep(100);
 			await page.mouse("mousePressed", cx, cy);
@@ -679,8 +774,6 @@ const CHECKS = [
 		// Replay squash and hop. The press lands between two frames; so does the release.
 		const sq = { x: 1, v: 0 };
 		const hop = { x: 0, v: 0 };
-		const ly0 = (f[0].body.y - MODEL.float(f[0].t / 1000)) / 1.5;
-		let lean = { x: ly0, v: 0 };
 		let target = 1;
 		let pressedAt;
 		let releasedAt;
@@ -721,17 +814,8 @@ const CHECKS = [
 			hop.x = step.h.x;
 			hop.v = step.h.v;
 			worstSq = Math.max(worstSq, step.err);
-			MODEL.spring(lean, rows[i].gy, MODEL.lean.stiffness, MODEL.lean.damping, dt);
-			worstY = Math.max(worstY, Math.abs(f[i].body.y - MODEL.bodyY(lean.x, f[i].t / 1000, hop.x)));
-			replay.push({ t: f[i].t, dt, squash: rows[i].squash, sqErr: step.err, hop: hop.x, yErr: f[i].body.y - MODEL.bodyY(lean.x, f[i].t / 1000, hop.x), gy: rows[i].gy });
-			if (releasedAt === undefined) {
-				// No hop yet, so y gives the lean exactly; resync to it so the replay starts from the true state.
-				const ly = (f[i].body.y - MODEL.float(f[i].t / 1000)) / 1.5;
-				const prev = (f[i - 1].body.y - MODEL.float(f[i - 1].t / 1000)) / 1.5;
-				lean = i > 1 ? { x: ly, v: (ly - prev) / dt } : { x: ly, v: 0 };
-				// The first two frames only seed the lean's position and velocity.
-				if (i <= 2) worstY = 0;
-			}
+			worstY = Math.max(worstY, Math.abs(f[i].body.y - hop.x));
+			replay.push({ t: f[i].t, dt, squash: rows[i].squash, sqErr: step.err, hop: hop.x, yErr: f[i].body.y - hop.x });
 		}
 		writeFileSync(join(OUT, "replay-press-hop.json"), JSON.stringify({ pressedAt, releasedAt, replay }, null, 1));
 		facts.push(expectIn(errors, "squash replay residual", worstSq, 0, EXACT));
@@ -740,12 +824,12 @@ const CHECKS = [
 		facts.push(expectIn(errors, "release lands within a frame of click (ms)", (releasedAt ?? Infinity) - clickEv.at, -34, 34));
 		const squashes = rows.map((x) => x.squash);
 		facts.push({ name: "squash min / stretch max", actual: [Math.min(...squashes), Math.max(...squashes)], ok: true });
-		facts.push({ name: "hop apex (viewBox units)", actual: Math.min(...f.map((x, i) => x.body.y - MODEL.bodyY(ly0, x.t / 1000, 0))), ok: true });
+		facts.push({ name: "hop apex (viewBox units)", actual: Math.min(...f.map((x) => x.body.y)), ok: true });
 
 		// The glyph swaps on the blink that carries the click, once its eyes are shut.
 		// A click mid-blink takes one of the app's two other paths, so identify which.
 		const blinks = blinksOf(rows);
-		const swapAt = f.findIndex((x) => x.eyeD !== f[0].eyeD);
+		const swapAt = f.findIndex((x) => x.eyeTile !== f[0].eyeTile);
 		if (swapAt < 0) {
 			errors.push("Eyes never changed glyph after the click.");
 			return { errors, facts };
@@ -797,10 +881,54 @@ const CHECKS = [
 		const after = await page.eval(() => window.__vb.read(0));
 		await page.mouse("mouseReleased", cx + 300, cy);
 		await sleep(400);
-		const s = (b) => (2 * b.sy) / (b.sx + b.sy);
+		const s = (b) => 2 - b.sx;
 		facts.push(expectNear(errors, "squash while pressed", s(pressed.body), MODEL.squash.pressed, 0.01));
 		facts.push(expectNear(errors, "squash after leaving", s(after.body), 1, 1e-3));
 		facts.push(expectEq(errors, "mood", mood((await moods(page))[0]), "neutral"));
+		return { errors, facts };
+	}),
+
+	check("press-other-buttons", "A right or middle press neither squashes the mark nor changes its mood", async () => {
+		const errors = [];
+		const facts = [];
+		const page = await open("/design");
+		const r = await page.eval(() => window.__vb.rect(0));
+		const [cx, cy] = [Math.round(r.cx), Math.round(r.cy)];
+		await page.mouse("mouseMoved", cx, cy);
+		for (const [button, buttons] of [
+			["right", 2],
+			["middle", 4],
+		]) {
+			const frames = await record(page, 300, async () => {
+				await page.mouse("mousePressed", cx, cy, { button, buttons });
+				await sleep(300);
+				await page.mouse("mouseReleased", cx, cy, { button });
+			});
+			const down = (await events(page)).filter((e) => e.type === "pointerdown").length;
+			facts.push(expectIn(errors, `${button} press reached the page`, down, button === "right" ? 1 : 2, 2));
+			facts.push(expectIn(errors, `${button} press body shift`, bodyShift(frames), 0, EXACT));
+		}
+		facts.push(expectEq(errors, "mood", mood((await moods(page))[0]), "neutral"));
+		return { errors, facts };
+	}),
+
+	check("keyboard", "Tab reaches the mark; Enter and Space hop and change its mood without a press", async () => {
+		const errors = [];
+		const facts = [];
+		const page = await open("/design");
+		const focused = () => page.eval(() => document.activeElement === window.__vb.marks()[0]);
+		for (let i = 0; i < 40 && !(await focused()); i++) await page.key("Tab", "Tab", 9);
+		facts.push(expectEq(errors, "focused with Tab", await focused(), true));
+		for (const [name, args, want] of [
+			["Enter", ["Enter", "Enter", 13, "\r"], "happy"],
+			["Space", [" ", "Space", 32, " "], "love"],
+		]) {
+			const frames = await record(page, 900, () => page.key(...args));
+			facts.push(expectEq(errors, `mood after ${name}`, mood((await moods(page))[0]), want));
+			facts.push(expectIn(errors, `${name} hop apex`, Math.min(...frames.map((f) => f.body.y)), -6, -2));
+			// The hop's own rebound dips about 1% under; a press goes to 8%.
+			facts.push(expectIn(errors, `${name} squash min`, Math.min(...frames.map((f) => 2 - f.body.sx)), 0.97, 1));
+		}
 		return { errors, facts };
 	}),
 
@@ -810,7 +938,7 @@ const CHECKS = [
 		const page = await open("/design", { reduced: true });
 		await sleep(600);
 		const s = await page.eval(() => window.__vb.read(0));
-		facts.push(expectEq(errors, "transforms", [s.bodyRaw, s.eyesRaw, s.bloomRaw], [null, null, null]));
+		facts.push(expectEq(errors, "transforms", [s.bodyRaw, s.eyesRaw], [null, null]));
 		const frames = await record(page, 300, () => click(page));
 		const clickEv = (await events(page)).findLast((e) => e.type === "click");
 		const swap = frames.find((f) => mood(f.label) === "happy");
@@ -879,7 +1007,7 @@ try {
 		await closeAll();
 		const pass = out.errors.length === 0;
 		results.push({ id: c.id, title: c.title, pass, ms: Date.now() - started, ...out });
-		console.log(`${pass ? "PASS" : "FAIL"}  ${c.id.padEnd(16)} ${c.title}`);
+		console.log(`${pass ? "PASS" : "FAIL"}  ${c.id.padEnd(19)} ${c.title}`);
 		for (const e of out.errors) console.log(`      ${e.replaceAll("\n", "\n      ")}`);
 	}
 } catch (e) {

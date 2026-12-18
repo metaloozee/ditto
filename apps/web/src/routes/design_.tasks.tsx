@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
 import { ApprovalRequest, type ApprovalState } from "#/components/approval-request.tsx";
+import { DittoMark } from "#/components/ditto-mark.tsx";
 import type { ComposerMode } from "#/components/model-access.tsx";
 import { TaskNotice, TaskPill } from "#/components/tasks.tsx";
 import {
@@ -11,7 +12,7 @@ import {
 	ConversationContent,
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
-import { MonogramFace, type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
+import { type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
 import { isOver, type Task } from "#/lib/tasks.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 
@@ -190,7 +191,7 @@ const BOTS: readonly TeamBot[] = ["Researcher", "Writer", "Analyst"].map((name) 
 	id: name.toLowerCase(),
 	name,
 	role: "Specialist",
-	face: <MonogramFace letter={name.slice(0, 1)} />,
+	face: <DittoMark bot={name} still />,
 }));
 
 const workspace: Workspace = {

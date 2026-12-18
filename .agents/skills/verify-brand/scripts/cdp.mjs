@@ -176,6 +176,12 @@ class Page {
 			...extra,
 		});
 	}
+	/** Presses one key. `text` is what it types, which a button needs to take Enter or Space as a click. */
+	async key(key, code, windowsVirtualKeyCode, text) {
+		const which = { key, code, windowsVirtualKeyCode };
+		await this.send("Input.dispatchKeyEvent", { type: "keyDown", ...which, ...(text ? { text } : {}) });
+		await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...which });
+	}
 	async screenshot(path, clip) {
 		const { data } = await this.send("Page.captureScreenshot", {
 			format: "png",
