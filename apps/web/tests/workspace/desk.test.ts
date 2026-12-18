@@ -471,20 +471,24 @@ async function writerTurn({ context, workspaceId, writer }: Staged, turn: string
 	return (stored[`turn:${turn}`] as Turn | undefined)?.status;
 }
 
-/** Sends Ditto `message`, whose model opens a page the filter refuses, and waits for the request. */
-async function blockedOn(signedIn: Owner, message: string) {
+/** Sends `bot`, Ditto unless given, `message`, whose model opens a page the filter refuses, and waits for the request. */
+async function blockedOn(
+	signedIn: Owner,
+	message: string,
+	[bot, name]: [string, string] = [signedIn.botId, "Ditto"],
+) {
 	await replyToNextTurnOf(
-		"Ditto",
+		name,
 		{
 			deltas: ["On it."],
 			calls: [{ name: "open_page", arguments: { url: `https://${HOST}/` }, id: "call_open" }],
 		},
 		signedIn.accountId,
 	);
-	await post(signedIn.context, signedIn.workspaceId, signedIn.botId, message);
-	await poll(async () => (await turnFor(signedIn, signedIn.botId, message))?.status).toBe("paused");
+	await post(signedIn.context, signedIn.workspaceId, bot, message);
+	await poll(async () => (await turnFor(signedIn, bot, message))?.status).toBe("paused");
 	const asked = (await blockedSites(signedIn.context, signedIn.workspaceId)).find(
-		(each) => each.host === HOST && each.kind === "navigation",
+		(each) => each.host === HOST && each.kind === "navigation" && each.bot === bot,
 	);
 	if (!asked) throw new Error(`No site request for ${HOST}`);
 	return asked;
@@ -562,6 +566,36 @@ describe("site requests and uncertain actions on the Desk (#114)", () => {
 				.toBe(true);
 			await expect.poll(() => site.getByText(/^Waiting \d+ min$/).isVisible()).toBe(true);
 			await expect.poll(() => entry(page, "Ditto", "Build the site").isVisible()).toBe(true);
+		},
+	);
+	it(
+		"clears two bots' requests for one site with one answer, and brings both back with one Undo",
+		{ timeout: 90_000 },
+		async () => {
+			const signedIn = await setUp();
+			const { context, workspaceId, writer } = signedIn;
+			await computer(context, workspaceId, [{ host: HOST, kind: "navigation" }]);
+			await blockedOn(signedIn, "Summarise the front page");
+			await blockedOn(signedIn, "Draft a reply", [writer, "Writer"]);
+			const page = await home(signedIn);
+			await openDesk(page);
+			const waiting = () => deskRow(page).getAttribute("aria-label");
+			await poll(waiting).toBe("Desk, 2 requests waiting");
+
+			await says(signedIn, "Ditto", "Here are today’s stories.");
+			await says(signedIn, "Writer", "Drafted.");
+			await entry(page, "Ditto", "Summarise the front page")
+				.getByRole("button", { name: `Allow ${HOST}` })
+				.click();
+			await poll(waiting).toBe("Desk, Nothing waiting");
+			const draft = entry(page, "Writer", "Draft a reply");
+			await poll(() => draft.getByText(/^Answered on the Desk · /).isVisible()).toBe(true);
+			await poll(async () => (await turnFor(signedIn, writer, "Draft a reply"))?.status).toBe(
+				"completed",
+			);
+
+			await draft.getByRole("button", { name: "Undo" }).click();
+			await poll(waiting).toBe("Desk, 2 requests waiting");
 		},
 	);
 	it(

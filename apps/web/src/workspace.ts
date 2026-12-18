@@ -793,6 +793,19 @@ function askedBy(host: string, answer: SiteAnswer | undefined): SitesAdded {
 	return asked;
 }
 
+/** `request` with its answer taken back, waiting for the owner. */
+function waitingAgain(request: BlockedSite): BlockedSite {
+	const {
+		answer: _,
+		added: __,
+		settledBy: ___,
+		answeredAt: ____,
+		answeredVia: _____,
+		...asked
+	} = request;
+	return { ...asked, status: "pending" };
+}
+
 const isRestriction = (answer: SiteAnswer | undefined) =>
 	answer?.kind === "set" || answer?.kind === "list";
 
@@ -812,6 +825,8 @@ function nextRestriction(standing: Map<string, BlockedSite>, revision: number) {
 	let next: { key: string; request: BlockedSite; revision: number } | undefined;
 	for (const [key, request] of standing) {
 		if (request.status !== "allowed" || !isRestriction(request.answer)) continue;
+		// The order is kept on the request the answer was given to.
+		if (request.settledBy) continue;
 		const order = request.added?.restrictionRevision ?? 0;
 		// If two legacy answers have unknown order, leave the remaining restriction in effect.
 		if (order < revision || (next && order >= next.revision)) continue;
@@ -1238,8 +1253,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} catch (error) {
 			console.error("The bot-list projection update failed", error);
 		}
-		// A reset can lose the retry that still owed a bot its task.
-		if (this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
+		// A reset can lose the retry that still owed a bot its task or its site request's answer.
+		const untold = [...this.ctx.storage.kv.list({ prefix: "tell:", limit: 1 })].length > 0;
+		if (untold || this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
 			await this.#tellLater();
 		}
 		await this.#watch();
@@ -3026,7 +3042,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				}
 				kv.delete(SITES_KEYED_BY_BOT);
 				keySitesByBot(this.ctx.storage);
-				await this.#tellLater();
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-approvals") {
@@ -3111,7 +3126,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** The saved policy and its revision advance together, even if filter delivery is interrupted. */
 	async #saveSites(entries: Record<string, unknown>, revision = this.#siteRevision() + 1) {
-		await this.ctx.storage.put({ ...entries, siteChoiceRevision: revision });
+		const { kv } = this.ctx.storage;
+		// An answer can settle any number of requests, and one `put` is documented to take 128 keys.
+		this.ctx.storage.transactionSync(() => {
+			for (const [key, value] of Object.entries(entries)) kv.put(key, value);
+			kv.put("siteChoiceRevision", revision);
+		});
 		await this.#sendSites();
 	}
 
@@ -3553,7 +3573,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/**
 	 * The owner's answer to the request for `host` in task `task` (ADR-0014). It adds what the
 	 * answer asks for to the approved sites, records what it added for Undo, sends the sites to a
-	 * running computer and tells the bot, whose paused task carries on. Not now adds nothing.
+	 * running computer and tells the bot, whose paused task carries on. Every other request for
+	 * a site the answer allows, whichever bot's, is settled by it too. Not now adds nothing and
+	 * settles only its own request.
 	 */
 	async #answer(
 		task: string,
@@ -3612,39 +3634,73 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			answeredAt: new Date().toISOString(),
 			answeredVia: via,
 		};
+		const settled = [answered, ...this.#settledWith(found.key, answered, asked)];
 		// One write with no wait before it, so a second answer from another device finds this one.
-		// The outbox entry in it tells the bot, again later if it can't be reached now.
+		// The outbox entries in it tell the bots, again later if one can't be reached now.
 		await this.#saveSites(
 			{
 				hosts: [...hosts, ...added.hosts],
 				siteSets: [...chosen, ...added.sets],
 				everySite: !restricts && (everySite || added.everySite),
-				[found.key]: answered,
-				[tellKey(answered)]: answered,
+				...this.#changedSites(settled),
 			},
 			revision,
 		);
 		this.#desk.changed();
-		const delegated = this.#tasks.ofTurn(answered.bot, task);
-		if (delegated?.waitsFor?.kind === "site") {
-			// One load can be refused more than one site: the task waits while any is unanswered.
-			const still = (await this.siteRequests(answered.bot)).find(
-				(each) => each.task === task && each.status === "pending",
-			);
-			if (!still) this.#tasks.move(delegated.id, "running");
-			else if (still.host !== delegated.waitsFor.host) {
-				this.#tasks.move(delegated.id, "waiting", { waitsFor: { kind: "site", host: still.host } });
-			}
-			this.#spread();
-		}
-		await this.#tellBot(answered);
+		for (const each of settled) await this.#moveTaskOn(each);
+		await this.#tellBots(settled);
 		return Response.json(answered);
+	}
+
+	/**
+	 * The other requests still pending for a site `allowed` covers, as `answered`'s answer, kept
+	 * under `key`, settles them. One whose site only an earlier answer allowed keeps waiting:
+	 * settled here, it would hold that site open once the earlier answer is undone.
+	 */
+	#settledWith(key: string, answered: BlockedSite, allowed: SitesAdded): BlockedSite[] {
+		const { status, answer, answeredAt, answeredVia } = answered;
+		const hosts = [...allowed.hosts, ...siteSetHosts(allowed.sets)];
+		const asked = [...this.ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })];
+		return asked.flatMap(([other, request]) =>
+			other !== key &&
+			request.kind === "navigation" &&
+			request.status === "pending" &&
+			(allowed.everySite || hosts.includes(request.host))
+				? [{ ...request, status, answer, answeredAt, answeredVia, settledBy: key }]
+				: [],
+		);
+	}
+
+	/** What to keep for each of `requests` that changed: the request, and its bot's outbox entry. */
+	#changedSites(requests: BlockedSite[]): Record<string, BlockedSite> {
+		return Object.fromEntries(
+			requests.flatMap((each) => [
+				[blockedKey(each), each],
+				[tellKey(each), each],
+			]),
+		);
+	}
+
+	/** Moves the delegated task `bot` works on in turn `task` on, or on to its next unanswered site. */
+	async #moveTaskOn({ bot, task }: BlockedSite): Promise<void> {
+		const delegated = this.#tasks.ofTurn(bot, task);
+		if (delegated?.waitsFor?.kind !== "site") return;
+		// One load can be refused more than one site: the task waits while any is unanswered.
+		const still = (await this.siteRequests(bot)).find(
+			(each) => each.task === task && each.status === "pending",
+		);
+		if (!still) this.#tasks.move(delegated.id, "running");
+		else if (still.host !== delegated.waitsFor.host) {
+			this.#tasks.move(delegated.id, "waiting", { waitsFor: { kind: "site", host: still.host } });
+		}
+		this.#spread();
 	}
 
 	/**
 	 * Takes back what the answer to the request for `host` in task `task` added, and nothing a
 	 * later answer still stands on: a site another standing answer asked for stays, as that
-	 * answer's own, so its Undo takes it away. The request waits for the owner again.
+	 * answer's own, so its Undo takes it away. The request waits for the owner again, and so does
+	 * every other one the same answer settled, or they would keep what it added.
 	 */
 	async #undoAnswer(task: string, host: string, bot?: string): Promise<Response> {
 		const found = await this.#siteRequest(task, host, bot);
@@ -3653,14 +3709,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (request.status === "pending") {
 			return Response.json({ error: "There is no answer to undo" }, { status: 409 });
 		}
-		const added = request.added ?? { hosts: [], sets: [], everySite: false };
 		const standing = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
-		standing.delete(found.key);
+		const lead = request.settledBy ?? found.key;
+		const undone: BlockedSite[] = [];
+		for (const [key, each] of standing) {
+			if (key !== lead && each.settledBy !== lead) continue;
+			undone.push(each);
+			standing.delete(key);
+		}
+		const added = undone.find(({ settledBy }) => !settledBy)?.added ?? {
+			hosts: [],
+			sets: [],
+			everySite: false,
+		};
 		const changed: Record<string, unknown> = {};
 		// A later answer that asked for what this one added keeps it, as if it had added it.
 		const keep = (asks: (asked: SitesAdded) => boolean, take: (into: SitesAdded) => void) => {
 			for (const [key, other] of standing) {
-				if (other.status !== "allowed" || !asks(askedBy(other.host, other.answer))) continue;
+				// What an answer added is kept on the request it was given to, not on those it settled.
+				if (other.status !== "allowed" || other.settledBy) continue;
+				if (!asks(askedBy(other.host, other.answer))) continue;
 				const into = other.added ?? { hosts: [], sets: [], everySite: false };
 				take(into);
 				changed[key] = { ...other, added: into };
@@ -3713,19 +3781,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				added: { ...next.request.added, restricted },
 			};
 		}
-		const { answer: _, added: __, answeredAt: ___, answeredVia: ____, ...asked } = request;
-		const waiting: BlockedSite = { ...asked, status: "pending" };
+		const waiting = undone.map(waitingAgain);
 		await this.#saveSites({
 			...changed,
 			hosts: hosts.filter((each) => !removedHosts.includes(each)),
 			siteSets: chosen.filter((each) => !removedSets.includes(each)),
 			everySite: (everySite && !everySiteOff) || (restores && !next),
-			[found.key]: waiting,
-			[tellKey(waiting)]: waiting,
+			...this.#changedSites(waiting),
 		});
 		this.#desk.changed();
-		await this.#tellBot(waiting);
-		return Response.json(waiting);
+		await this.#tellBots(waiting);
+		return Response.json(waitingAgain(request));
 	}
 
 	/** Has the bot whose task raised the request read the owner's pasted `text` into sites. */
@@ -3751,14 +3817,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/**
-	 * Tells the bot whose task raised `request` that it changed, for every open page and its
-	 * paused task, which the bot keeps as a job until the task carries on. A retry from the
-	 * outbox is scheduled first, which finds it empty once the bot was told.
+	 * Tells the bot whose task raised each of `requests` that it changed, for every open page and
+	 * its paused task, which the bot keeps as a job until the task carries on. A retry from the
+	 * outbox is scheduled first, which finds it empty once the bots were told.
 	 */
-	async #tellBot(request: BlockedSite): Promise<void> {
-		// Scheduled first, so a reset before the bot answers still leaves it to be told.
+	async #tellBots(requests: BlockedSite[]): Promise<void> {
+		// Scheduled first, so a reset before the bots answer still leaves them to be told.
 		await this.#tellLater();
-		await this.#told(request);
+		await Promise.all(requests.map((each) => this.#told(each)));
 	}
 
 	/** Tells each bot what it missed: site requests, approvals, uncertain actions and tasks. Public so its schedule can fire. */

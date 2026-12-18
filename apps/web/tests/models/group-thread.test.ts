@@ -432,7 +432,7 @@ describe("group threads (#117)", () => {
 		expect(turns[0]).toContain("Discuss");
 	}, 90_000);
 
-	it("keeps each bot's own site request when one thread message blocks both on the same site", async () => {
+	it("settles both bots' site requests with one answer when one thread message blocks both on the same site", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
 		const host = "news.ycombinator.com";
@@ -466,18 +466,23 @@ describe("group threads (#117)", () => {
 		expect(await requests(writer)).toEqual([{ bot: writer, task: post.id, status: "pending" }]);
 		expect(await requests(analyst)).toEqual([{ bot: analyst, task: post.id, status: "pending" }]);
 
-		// Answering one bot's request carries that bot on, and leaves the other's waiting.
+		// One answer, to Writer's request, settles Analyst's too and carries both bots on.
 		const answer = (bot: string) =>
 			context.request.post(
 				at(workspaceId, `/site-requests/${post.id}/${host}?${new URLSearchParams({ bot })}`),
-				{ data: { kind: "site" } },
+				{ data: { kind: "site", via: "desk" } },
 			);
 		expect((await answer(writer)).status()).toBe(200);
-		await poll(() => turn(writer)).toBe("completed");
-		expect(await turn(analyst)).toBe("paused");
-		expect(await requests(analyst)).toEqual([{ bot: analyst, task: post.id, status: "pending" }]);
-		expect((await answer(analyst)).status()).toBe(200);
-		await poll(() => turn(analyst)).toBe("completed");
+		await poll(async () => [await turn(writer), await turn(analyst)]).toEqual([
+			"completed",
+			"completed",
+		]);
+		expect(await requests(analyst)).toEqual([{ bot: analyst, task: post.id, status: "allowed" }]);
+		const late = await answer(analyst);
+		expect(late.status()).toBe(409);
+		expect(await late.json()).toMatchObject({
+			request: { status: "allowed", answer: { kind: "site" }, answeredVia: "desk" },
+		});
 	}, 120_000);
 
 	it("binds pending and unspent approvals to one turn but shares denials in the thread", async () => {
