@@ -320,6 +320,16 @@ function place(exchanges: Exchange[], exchange: Exchange, key?: string): Exchang
 	return exchanges.map((each, at) => (at === index ? { ...exchange, key: each.key } : each));
 }
 
+/**
+ * The keys of the sends `event` shows the bot took. A sync names every one it still holds, so a
+ * send taken while the socket was down counts too.
+ */
+function tookIn(event: ConversationEvent): string[] {
+	if (event.type === "turn" || event.type === "queued") return event.key ? [event.key] : [];
+	if (event.type !== "sync") return [];
+	return [...event.turns, ...event.queue].flatMap(({ key }) => key ?? []);
+}
+
 /** The conversation with one frame of the bot's socket applied. */
 function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 	switch (event.type) {
@@ -909,7 +919,7 @@ function Home() {
 	const gone = useRef(new Set<string>());
 	const sending = useRef(new Set<string>());
 	// The keys of this page's sends still waiting for their answer, and whether the bot's socket
-	// showed the bot took each.
+	// showed the bot took each, live or in what it holds when the page joins.
 	const acked = useRef(new Map<string, boolean>());
 	const takeBack = useCallback(
 		(bot: string, back: Queued[]) => {
@@ -972,9 +982,50 @@ function Home() {
 		},
 		[letGo, takeBack],
 	);
-	// Kept on a failure: the bot gives them back on the next join, and a send still lets them go.
-	const discard = async (bot: string, ids: string[]) => {
-		if (ids.length && (await discardUnsent(workspaceId, bot, ids))) letGo(bot, ids);
+	// Dismissed, the text leaves the field once the bot let it go. Until then the field still holds
+	// it, so a failure only brings its notice back.
+	const dismiss = async (bot: string) => {
+		notice(bot, false);
+		const ids = (held.current[bot] ?? []).map((queued) => queued.id);
+		if (!ids.length) return;
+		if (await discardUnsent(workspaceId, bot, ids)) letGo(bot, ids);
+		else notice(bot, true);
+	};
+	// The owner emptied the bot's field of `ids`, which leave it at once, so no send meanwhile takes
+	// them. The bot still has them if it didn't hear: they go back after what was typed since,
+	// noticed, to discard again. Emptied of a refused send, what that send held goes too.
+	const empty = async (bot: string, ids: string[]) => {
+		notice(bot, false);
+		const failing = refused.current[bot];
+		const emptied = failing && ids.includes(failing.id) ? failing : undefined;
+		const dropped = new Set([...ids, ...(emptied?.takes ?? [])]);
+		const shown = held.current[bot] ?? [];
+		const back = shown.filter(({ id }) => dropped.has(id));
+		if (emptied) fail(bot);
+		hold(
+			bot,
+			shown.filter(({ id }) => !dropped.has(id)),
+		);
+		if (!back.length) return;
+		// No sync from before the bot answers brings them back either.
+		for (const { id } of back) sending.current.add(id);
+		const heard = await discardUnsent(
+			workspaceId,
+			bot,
+			back.map(({ id }) => id),
+		);
+		for (const { id } of back) sending.current.delete(id);
+		if (heard) {
+			letGo(
+				bot,
+				back.map(({ id }) => id),
+			);
+			return;
+		}
+		// The refused send goes back whole, unless another one did since or part of it is gone.
+		const whole = emptied && !emptied.takes.some((id) => gone.current.has(id));
+		if (whole && !refused.current[bot]) fail(bot, emptied);
+		takeBack(bot, back);
 	};
 	useEffect(() => {
 		if (!ready) return;
@@ -996,12 +1047,13 @@ function Home() {
 				if (event.type === "sync") takeStock(id, event.unsent ?? [], event.queue);
 				if (event.type === "unsent") takeBack(id, event.unsent);
 				if (event.type === "unsentTaken") letGo(id, event.ids);
-				const acking = (event.type === "turn" || event.type === "queued") && event.key;
-				if (acking && acked.current.has(acking)) acked.current.set(acking, true);
-				else if (acking && refused.current[id]?.id === acking) {
-					// Refused, by its answer, but the bot took it: what it held is gone, as sent.
-					letGo(id, refused.current[id].takes);
-					fail(id);
+				for (const key of tookIn(event)) {
+					if (acked.current.has(key)) acked.current.set(key, true);
+					else if (refused.current[id]?.id === key) {
+						// Refused, by its answer, but the bot took it: what it held is gone, as sent.
+						letGo(id, refused.current[id].takes);
+						fail(id);
+					}
 				}
 				changeExchanges(id, (all) => apply(all, event));
 				// A turn that ended, or one that may have ended while the page was away or looked at
@@ -1481,20 +1533,7 @@ function Home() {
 			onSteer={inThread ? undefined : (message) => void send(message, true)}
 			draft={inThread ? threads.draft : botDraft}
 			maxLength={inThread ? THREAD_MESSAGE_LENGTH : MESSAGE_LENGTH}
-			onDiscard={
-				inThread
-					? undefined
-					: (ids) => {
-							notice(botId, false);
-							// Emptied while it held a refused send: what that send held goes too.
-							const emptied = botFailed && ids.includes(botFailed.id) ? botFailed : undefined;
-							if (emptied) fail(botId);
-							void discard(botId, [
-								...ids.filter((each) => each !== emptied?.id),
-								...(emptied?.takes ?? []),
-							]);
-						}
-			}
+			onDiscard={inThread ? undefined : (ids) => void empty(botId, ids)}
 			onStop={() => void stopAndTakeBack()}
 			// A thread's panel has its members, and no settings of a bot's.
 			onOpenBotSettings={inThread ? undefined : () => setSettingsOpen(botId)}
@@ -1549,17 +1588,7 @@ function Home() {
 				shownUnsent || openTasks.length > 0 ? (
 					<div className="flex flex-col items-center gap-2">
 						{shownUnsent && (
-							<UnsentNotice
-								name={name}
-								count={shownUnsent}
-								onDismiss={() => {
-									notice(botId, false);
-									void discard(
-										botId,
-										(drafts[botId] ?? []).map((queued) => queued.id),
-									);
-								}}
-							/>
+							<UnsentNotice name={name} count={shownUnsent} onDismiss={() => void dismiss(botId)} />
 						)}
 						{openTasks.length > 0 && (
 							<TaskPill

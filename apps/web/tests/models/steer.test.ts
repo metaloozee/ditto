@@ -28,6 +28,7 @@ import {
 	botStored,
 	composer,
 	connectKey,
+	cuttable,
 	evictBot,
 	failNext,
 	messages,
@@ -485,6 +486,13 @@ async function stopWithOneQueued() {
 	return set;
 }
 
+/** A wait the test ends with `open`. */
+function gate() {
+	let open = () => {};
+	const opened = new Promise<void>((done) => (open = done));
+	return { open, opened };
+}
+
 const unsentNotice = (page: Page) =>
 	page.getByRole("status").filter({ hasText: "stopped before reading" });
 
@@ -657,6 +665,127 @@ describe("a send of what Stop gave back that doesn't go", () => {
 		expect(elsewhere.status()).toBe(200);
 		await poll(async () => composer(page).inputValue()).toBe("");
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
+	}, 60_000);
+});
+
+describe("a send the bot took whose answer is lost while the socket is down", () => {
+	it.each(["before", "after"])(
+		"stays sent when the socket comes back %s the send fails",
+		async (back) => {
+			const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
+			const link = await cuttable(page);
+			await page.reload();
+			await poll(async () => composer(page).inputValue()).toBe(STEER);
+			await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+
+			const lose = gate();
+			const lost = gate();
+			await page.route("**/turns", async (route) => {
+				// The whole reply is written before the answer is lost.
+				await route.fetch();
+				await lose.opened;
+				await route.abort();
+				lost.open();
+			});
+			await link.cut();
+			await composer(page).press("Enter");
+			await poll(async () => (await storedOf(page, workspaceId, botId)).turns.length).toBe(2);
+			if (back === "before") {
+				link.restore();
+				await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
+				lose.open();
+				await lost.opened;
+				// Long enough for a page that took it as refused to give the text back.
+				await new Promise((done) => setTimeout(done, 1_000));
+			} else {
+				lose.open();
+				await lost.opened;
+				await poll(async () => composer(page).inputValue()).toBe(STEER);
+				link.restore();
+			}
+
+			await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
+			await poll(async () => composer(page).inputValue()).toBe("");
+			await expect(unsentNotice(page).count()).resolves.toBe(0);
+			await expect(messages(page).getByText(STEER).count()).resolves.toBe(1);
+		},
+		60_000,
+	);
+});
+
+describe("a discard that fails", () => {
+	/** Holds the page's next discards until `fail`, which loses them on the way to the bot. */
+	const losingDiscards = async (page: Page) => {
+		const { open: fail, opened } = gate();
+		await page.route("**/unsent/discard", async (route) => {
+			await opened;
+			await route.abort();
+		});
+		return { fail };
+	};
+
+	it("gives the text back after what was typed since, which a send meanwhile leaves on the bot", async () => {
+		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
+		const discards = await losingDiscards(page);
+		const asked = page.waitForRequest("**/unsent/discard");
+		await composer(page).fill("");
+		await asked;
+		await expect(unsentNotice(page).count()).resolves.toBe(0);
+
+		// Sent while the discard is out: the field no longer holds the text, so the bot keeps it.
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+		await send(page, LATER);
+		await messages(page).getByText("Linked.").waitFor({ timeout: 15_000 });
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
+
+		await composer(page).fill("Then post it.");
+		discards.fail();
+		await poll(async () => composer(page).inputValue()).toBe(`Then post it.\n${STEER}`);
+		await unsentNotice(page).waitFor();
+
+		// Emptied again, it goes.
+		await page.unroute("**/unsent/discard");
+		await composer(page).fill("");
+		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
+		await expect(composer(page).inputValue()).resolves.toBe("");
+		await expect(unsentNotice(page).count()).resolves.toBe(0);
+	}, 60_000);
+
+	it("gives a refused send back whole", async () => {
+		const { page, workspaceId, botId } = await stopWithOneQueued();
+		await page.route("**/turns", (route) =>
+			route.fulfill({ status: 409, json: { error: "Busy" } }),
+		);
+		const edited = `${STEER} Keep the lockfile.`;
+		await composer(page).fill(edited);
+		await composer(page).press("Enter");
+		await unsentNotice(page).waitFor();
+		await poll(async () => composer(page).inputValue()).toBe(edited);
+
+		const discards = await losingDiscards(page);
+		discards.fail();
+		const asked = page.waitForRequest("**/unsent/discard");
+		await composer(page).fill("");
+		await asked;
+		await poll(async () => composer(page).inputValue()).toBe(edited);
+		await unsentNotice(page).waitFor();
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
+	}, 60_000);
+
+	it("brings back the notice it was dismissed from, with the text still in the field", async () => {
+		const { page, workspaceId, botId } = await stopWithOneQueued();
+		const discards = await losingDiscards(page);
+		const dismiss = unsentNotice(page).getByRole("button", { name: "Dismiss" });
+		await dismiss.click();
+		await unsentNotice(page).waitFor({ state: "detached" });
+		discards.fail();
+		await unsentNotice(page).waitFor();
+		await expect(composer(page).inputValue()).resolves.toBe(STEER);
+
+		await page.unroute("**/unsent/discard");
+		await dismiss.click();
+		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
+		await poll(async () => composer(page).inputValue()).toBe("");
 	}, 60_000);
 });
 
