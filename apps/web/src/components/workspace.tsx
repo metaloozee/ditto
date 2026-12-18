@@ -783,7 +783,7 @@ function ConversationPane({
 				<MessageScroller>
 					<MessageScrollerViewport preserveScrollOnPrepend className="px-4">
 						<MessageScrollerContent
-							className={cn("mx-auto w-full max-w-2xl pt-52 pb-32", dock && "pb-42")}
+							className={cn("mx-auto w-full max-w-2xl pt-47 pb-32", dock && "pb-42")}
 						>
 							{messages ?? (
 								<MessageScrollerItem messageId="greeting">
@@ -807,7 +807,7 @@ function ConversationPane({
 						</MessageScrollerContent>
 					</MessageScrollerViewport>
 				</MessageScroller>
-				<ProgressiveBlur side="top" className="h-56" />
+				<ProgressiveBlur side="top" className="h-51" />
 				<PhoneTrigger desk={desk} />
 				<header className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center px-4 pt-8 *:pointer-events-auto">
 					{header ?? (
@@ -819,7 +819,7 @@ function ConversationPane({
 										<Button
 											variant="secondary"
 											size="sm"
-											className="bot-name-in relative mt-1 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
+											className="bot-name-in relative -mt-4 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
 											aria-expanded={panelOpen}
 											aria-controls={PANEL_ID}
 											onClick={() => onPanelOpenChange(!panelOpen)}
@@ -1035,7 +1035,7 @@ function ThreadStage({
 						<Button
 							variant="secondary"
 							size="sm"
-							className="bot-name-in relative mt-1 h-8 max-w-[calc(100vw-6rem)] rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
+							className="bot-name-in relative -mt-4 h-8 max-w-[calc(100vw-6rem)] rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
 							aria-expanded={panelOpen}
 							aria-controls={PANEL_ID}
 							onClick={() => onPanelOpenChange(!panelOpen)}
@@ -1364,7 +1364,7 @@ export function WorkspacePending() {
 			</div>
 			<div className="flex flex-1 flex-col items-center gap-3 bg-background px-4 pt-8 md:rounded-xl">
 				<Skeleton className="size-24 rounded-[30%]" />
-				<Skeleton className="h-8 w-20 rounded-full" />
+				<Skeleton className="-mt-7 h-8 w-20 rounded-full ring-4 ring-background" />
 				<div className="mt-6 flex w-full max-w-2xl flex-col gap-1">
 					<Skeleton className="h-10 w-2/5 rounded-2xl" />
 					<Skeleton className="h-10 w-3/5 rounded-2xl" />

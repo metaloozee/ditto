@@ -8,7 +8,7 @@ import sheet from "./hoodies.png";
 import { Button } from "./ui/button.tsx";
 
 // One column per Hoodie. A transparent pixel surrounds each 48px tile so a
-// rotating portrait never samples its neighbour. Rows follow the mood order.
+// moving portrait never samples its neighbour. Rows follow the mood order.
 const HOODIES = [
 	"Cobalt",
 	"Alpine",

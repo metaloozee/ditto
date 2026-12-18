@@ -37,18 +37,17 @@ function stepSpring(s: Spring, target: number, stiffness: number, damping: numbe
 }
 
 /**
- * One loop drives the whole character. Eyes snap to the gaze in ~60ms (an
- * exponential ease that never overshoots, like a saccade); the body follows
- * the same gaze on a looser spring, so it leans a beat late. Eye offsets are
+ * One loop drives the whole character. Only the eyes follow the gaze: they snap
+ * to it in ~60ms (an exponential ease that never overshoots, like a saccade).
+ * The body never turns, since rotating pixel art tears it. Eye offsets are
  * projected onto a sphere behind the screen: they narrow as they turn toward
- * an edge instead of sliding flat. Breath (1.2% on a 3.4s cycle) and glances
- * (every 1.5–4s when left alone) follow the avatar skill; blinks are slower
- * and sparser than its measured ones so they stay a background detail.
+ * an edge instead of sliding flat. Breath (a 2% rise on a 3.4s cycle) and
+ * glances (every 1.5–4s when left alone) keep it alive; blinks are slow and
+ * sparse so they stay a background detail.
  */
 function createDitto() {
 	const gaze = { x: 0, y: 0 };
 	const eye = { x: 0, y: 0 };
-	const lean = { x: spring(), y: spring() };
 	const hop = spring();
 	const squash = spring(1);
 	let squashTarget = 1;
@@ -142,16 +141,14 @@ function createDitto() {
 			const k = 1 - Math.exp(-dt / 0.02);
 			eye.x += (gaze.x - eye.x) * k;
 			eye.y += (gaze.y - eye.y) * k;
-			stepSpring(lean.x, gaze.x, 260, 24, dt);
-			stepSpring(lean.y, gaze.y, 260, 24, dt);
 			stepSpring(hop, 0, 300, 16, dt);
 			stepSpring(squash, squashTarget, 600, 20, dt);
 
 			const yaw = eye.x * (Math.PI / 4);
 			const pitch = eye.y * (Math.PI / 5);
 			const open = lid(now);
-			const breath = 1 + 0.012 * Math.sin((t * 2 * Math.PI) / 3.4);
-			const float = 0.6 * Math.sin((t * 2 * Math.PI) / 4.1);
+			// Upward only, so the art is drawn at its own size between breaths.
+			const breath = 1 + 0.01 * (1 - Math.cos((t * 2 * Math.PI) / 3.4));
 
 			return {
 				eyes: {
@@ -161,10 +158,8 @@ function createDitto() {
 					sy: Math.sqrt(Math.cos(pitch)) * open,
 				},
 				body: {
-					x: lean.x.x * 2.5,
-					y: lean.y.x * 1.5 + float + hop.x,
-					rotate: lean.x.x * 4,
-					sx: breath * (2 - squash.x),
+					y: hop.x,
+					sx: 2 - squash.x,
 					sy: breath * squash.x,
 				},
 			};
@@ -210,10 +205,10 @@ function DittoMark({
 			const { x: cx, y: cy } = VISOR_CENTER;
 			const eyeTransform = `translate(${e.x} ${e.y}) translate(${cx} ${cy}) scale(${e.sx} ${e.sy}) translate(${-cx} ${-cy})`;
 			eyes.current?.setAttribute("transform", eyeTransform);
-			// Squash and stretch anchor at the base, so a hop lands on its feet.
+			// Breath, squash and stretch anchor at the art's bottom edge, so its shoulders stay put.
 			body.current?.setAttribute(
 				"transform",
-				`translate(${b.x} ${b.y}) rotate(${b.rotate} 50 50) translate(50 90) scale(${b.sx} ${b.sy}) translate(-50 -90)`,
+				`translate(0 ${b.y}) translate(50 100) scale(${b.sx} ${b.sy}) translate(-50 -100)`,
 			);
 			frame = requestAnimationFrame(tick);
 		};
@@ -270,7 +265,8 @@ function DittoMark({
 			ref={button}
 			type="button"
 			aria-label={`${bot ?? "Ditto"}, feeling ${mood}. Change mood`}
-			onPointerDown={() => ditto.current?.press()}
+			// A right or middle press never clicks, so nothing would release it.
+			onPointerDown={(e) => e.button === 0 && ditto.current?.press()}
 			// The mood swaps while the eyes are shut, mid-blink.
 			onClick={() => {
 				const d = ditto.current;
