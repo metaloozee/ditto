@@ -84,9 +84,16 @@ async function answer({ context, workspaceId }: Owner, turn: Turn, host: string,
 	return { status: response.status(), body: await response.text() };
 }
 
-async function undo({ context, workspaceId }: Owner, turn: Turn, host: string) {
+/** Takes the answer back: the one given at `answeredAt`, as a page shows it, or whichever stands. */
+async function undo(
+	{ context, workspaceId }: Owner,
+	turn: Turn,
+	host: string,
+	answeredAt?: string,
+) {
 	const response = await context.request.post(
 		at(workspaceId, `/site-requests/${turn.id}/${host}/undo`),
+		{ data: { answeredAt } },
 	);
 	return { status: response.status(), body: await response.text() };
 }
@@ -246,6 +253,101 @@ describe("a site request in the conversation", () => {
 		}
 	});
 
+	it("settles every request an answer covers, and Undo on any of them takes the whole answer back", async () => {
+		const other = "example.org";
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const standing = async (...turns: Turn[]) => {
+			const asked = await siteRequests(signedIn);
+			return turns.map(({ id }) => asked.find(({ task }) => task === id)?.status);
+		};
+		try {
+			const first = await blocked(signedIn, "Read the front page.");
+			const second = await blocked(signedIn, "Count the stories.");
+			await computer(context, workspaceId, [{ host: other, kind: "navigation" }]);
+			const third = await blocked(signedIn, "Open example.org.", `https://${other}/`);
+			// Each page loads again once its site is allowed.
+			await computer(context, workspaceId, []);
+
+			// Not now is for the request it answers alone.
+			await replyToNextWorkersAiTurn({ deltas: ["I’ll go without it."] });
+			expect((await answer(signedIn, first, HOST, { kind: "not-now" })).status).toBe(200);
+			await settledTurn(signedIn, first.message, "completed");
+			expect(await standing(first, second, third)).toEqual(["declined", "pending", "pending"]);
+			expect((await undo(signedIn, first, HOST)).status).toBe(200);
+
+			// One site settles the requests for that site, and no other.
+			await replyToNextWorkersAiTurn({ deltas: ["Thirty stories."] });
+			expect((await answer(signedIn, second, HOST, { kind: "site" })).status).toBe(200);
+			await settledTurn(signedIn, second.message, "completed");
+			expect(await standing(first, second, third)).toEqual(["allowed", "allowed", "pending"]);
+			expect((await undo(signedIn, first, HOST)).status).toBe(200);
+			expect(await standing(first, second, third)).toEqual(["pending", "pending", "pending"]);
+			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
+
+			// Every site settles them all.
+			await replyToNextWorkersAiTurn({ deltas: ["Opened."] });
+			expect((await answer(signedIn, first, HOST, { kind: "all" })).status).toBe(200);
+			await settledTurn(signedIn, third.message, "completed");
+			expect(await standing(first, second, third)).toEqual(["allowed", "allowed", "allowed"]);
+			expect((await undo(signedIn, third, other)).status).toBe(200);
+			expect(await standing(first, second, third)).toEqual(["pending", "pending", "pending"]);
+			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 90_000);
+
+	it("leaves a request waiting when an answer allows another site, so Undo still takes its own site away", async () => {
+		const other = "example.org";
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		try {
+			const declined = await blocked(signedIn, "Read the front page.");
+			const allowed = await blocked(signedIn, "Count the stories.");
+			await computer(context, workspaceId, [{ host: other, kind: "navigation" }]);
+			const unrelated = await blocked(signedIn, "Open example.org.", `https://${other}/`);
+			await computer(context, workspaceId, []);
+
+			// Declined, then asked again once another answer has allowed its site.
+			expect((await answer(signedIn, declined, HOST, { kind: "not-now" })).status).toBe(200);
+			expect((await answer(signedIn, allowed, HOST, { kind: "site" })).status).toBe(200);
+			expect((await undo(signedIn, declined, HOST)).status).toBe(200);
+
+			expect((await answer(signedIn, unrelated, other, { kind: "site" })).status).toBe(200);
+			expect((await undo(signedIn, allowed, HOST)).status).toBe(200);
+			expect(await sites(signedIn)).toEqual({ hosts: [other], everySite: false });
+			const asked = await siteRequests(signedIn);
+			expect(asked.find(({ task }) => task === declined.id)?.status).toBe("pending");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
+
+	it("refuses Undo from a card whose answer another one has replaced", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const answeredAt = async (turn: Turn) =>
+			(await siteRequests(signedIn)).find(({ task }) => task === turn.id)?.answeredAt;
+		try {
+			const first = await blocked(signedIn, "Read the front page.");
+			const second = await blocked(signedIn, "Count the stories.");
+			expect((await answer(signedIn, first, HOST, { kind: "site" })).status).toBe(200);
+			const shown = await answeredAt(first);
+			expect((await undo(signedIn, first, HOST)).status).toBe(200);
+			expect((await answer(signedIn, second, HOST, { kind: "site" })).status).toBe(200);
+
+			const stale = await undo(signedIn, first, HOST, shown);
+			expect(stale.status).toBe(409);
+			expect(JSON.parse(stale.body)).toMatchObject({ request: { status: "allowed" } });
+			expect((await sites(signedIn)).hosts).toEqual([HOST]);
+			expect((await undo(signedIn, first, HOST, await answeredAt(first))).status).toBe(200);
+			expect((await sites(signedIn)).hosts).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
+
 	it("keeps sites restricted when Undo follows the owner's later choice in Settings", async () => {
 		const allHost = "all.example";
 		const setHost = "set.example";
@@ -254,7 +356,10 @@ describe("a site request in the conversation", () => {
 		try {
 			const all = await blocked(signedIn, "Open the first site.", `https://${allHost}/`);
 			const set = await blocked(signedIn, "Open the second site.", `https://${setHost}/`);
+			// Declined first, so allowing every site doesn't settle it, then asked again.
+			expect((await answer(signedIn, set, setHost, { kind: "not-now" })).status).toBe(200);
 			expect((await answer(signedIn, all, allHost, { kind: "all" })).status).toBe(200);
+			expect((await undo(signedIn, set, setHost)).status).toBe(200);
 			expect((await answer(signedIn, set, setHost, { kind: "set", set: "reading" })).status).toBe(
 				200,
 			);
@@ -284,7 +389,8 @@ describe("a site request in the conversation", () => {
 			const upgraded = await context.request.post(at(workspaceId, "/__test/computer/legacy-sites"));
 			expect(upgraded.status()).toBe(204);
 			expect(await stored("blocked:")).toEqual([`blocked:${turn.id}:${HOST}:${botId}`]);
-			// The change kept under the old key is told once, then no more.
+			// The change kept under the old key is told once the workspace opens, then no more.
+			expect((await context.request.post("/api/workspaces/open")).status()).toBe(200);
 			await poll(() => stored("tell:")).toEqual([]);
 
 			await replyToNextWorkersAiTurn({ deltas: ["Here are today’s top stories."] });

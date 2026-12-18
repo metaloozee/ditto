@@ -13,7 +13,9 @@ import type {
 	TaskView,
 } from "../../src/workspace-rpc.ts";
 import type { ModelReply } from "../auth/fake-model.ts";
-import { at, computer, start, stop } from "./computer.ts";
+import { open } from "../auth/visitor.ts";
+import { fenced } from "../workspace/fence.ts";
+import { at, blockedSites, computer, start, stop } from "./computer.ts";
 import {
 	addSpecialist,
 	botPath,
@@ -510,6 +512,97 @@ describe("interrupted actions (#103)", () => {
 		context.request.post(at(workspaceId, `/tasks/${action.task}/actions/${action.id}`), {
 			data: { answer },
 		});
+
+	it("carries a task on when a reset cuts off the answer to its site request", async () => {
+		const host = "news.ycombinator.com";
+		const blocks = [{ host, kind: "navigation" as const }];
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, blocks);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		await assigns(signedIn, "Ditto", "Writer", "Read the front page");
+		await says(signedIn, "Ditto", "Writer is on it.");
+		await replyToNextTurnOf(signedIn, "Writer", {
+			calls: [{ name: "open_page", arguments: { url: `https://${host}/` } }],
+		});
+		await post(context, workspaceId, botId, "Have Writer read the front page");
+		await poll(async () => (await tasks(signedIn))[0]?.waitsFor).toEqual({ kind: "site", host });
+		await poll(statuses({ ...signedIn, writer })).toEqual(["paused"]);
+
+		// Vite covers the next page to open with the cut-off request's error, so this one takes it.
+		onTestFinished(async () => {
+			const page = await context.newPage();
+			await open(page, "/");
+			await page.close();
+		});
+		await says(signedIn, "Writer", "Here are today’s stories.", true);
+		// The answer is saved, and the Workspace resets while the computer still takes the new sites.
+		const held = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+			data: { isolation: fenced(workspaceId), blocks, holdsPolicy: true },
+		});
+		expect(held.status()).toBe(204);
+		const [turn] = await turns(signedIn, writer);
+		const answering = context.request
+			.post(at(workspaceId, `/site-requests/${turn?.id}/${host}`), { data: { kind: "site" } })
+			.catch(() => null);
+		await poll(async () => (await blockedSites(context, workspaceId))[0]?.status).toBe("allowed");
+		await evictWorkspace(signedIn);
+		await answering;
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		expect((await context.request.post("/api/workspaces/open")).status()).toBe(200);
+		await poll(statuses({ ...signedIn, writer })).toEqual(["running"]);
+		const [task] = await tasks(signedIn);
+		expect(task?.state).toBe("running");
+		expect(task?.waitsFor).toBeUndefined();
+		await releaseWorkersAiTurn(signedIn.accountId);
+	}, 60_000);
+
+	it("keeps a retried task waiting for its own site when its first turn's request is answered", async () => {
+		const [first, second] = ["first.example", "second.example"];
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const opens = async (host: string) => {
+			await computer(context, workspaceId, [{ host, kind: "navigation" }]);
+			await replyToNextTurnOf(signedIn, "Writer", {
+				calls: [{ name: "open_page", arguments: { url: `https://${host}/` } }],
+			});
+		};
+		const task = async () => (await tasks(signedIn))[0];
+		await opens(first);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		const { assigned } = await order(signedIn, botId, "Writer");
+		await poll(async () => (await task())?.waitsFor).toEqual({ kind: "site", host: first });
+		await poll(statuses({ ...signedIn, writer })).toEqual(["paused"]);
+		const [turn] = await turns(signedIn, writer);
+		const answers = async (path: string, data?: object) => {
+			const sent = at(workspaceId, `/site-requests/${turn?.id}/${first}${path}`);
+			expect((await context.request.post(sent, { data })).status()).toBe(200);
+		};
+
+		// Refused, the first turn ends with nothing, and Ditto gives the task back.
+		await says(signedIn, "Writer", "");
+		await says(signedIn, "Ditto", "");
+		await answers("", { kind: "not-now" });
+		await poll(async () => (await task())?.state).toBe("stalled");
+		await opens(second);
+		const retried = await context.request.post(at(workspaceId, "/__test/orders/retry"), {
+			data: { requester: botId, task: assigned?.id },
+		});
+		expect(retried.status()).toBe(200);
+		await poll(async () => (await task())?.waitsFor).toEqual({ kind: "site", host: second });
+
+		await answers("/undo");
+		await answers("", { kind: "site" });
+		expect(await task()).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "site", host: second },
+		});
+	}, 60_000);
 
 	it("keeps one approval request across restarts, and spends it once", async () => {
 		const signedIn = await delegated("Not sure.");

@@ -8,6 +8,8 @@ A new workspace starts with no approved sites. Even a signed-out computer can se
 
 When a bot's page load hits the filter, the Workspace records the refused host and the turn waits. The owner can allow that host, review a site set or a pasted list, allow every site after a warning, or decline. The owner can undo an answer without undoing later approvals.
 
+The approved sites belong to the whole workspace, so an answer also settles every other pending request for a site it allows, whichever bot raised it. Those requests share one answer: Undo on any of them takes it back, and they all wait for the owner again. If each kept its own copy, the copies would hold the site open after Undo. Not now settles only the request it answers.
+
 ## Consequences
 
 - The conversation names the host the filter reported. Page text and bot output cannot approve a site. A refusal for an image or another subresource does not interrupt the task.

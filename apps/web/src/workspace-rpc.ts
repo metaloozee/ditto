@@ -178,6 +178,11 @@ export interface BlockedSite {
 	/** The owner's answer and what it added, while it stands. */
 	answer?: SiteAnswer;
 	added?: SitesAdded;
+	/**
+	 * The request the owner answered, when that answer settled this one too. All it settled share
+	 * that one answer, so Undo on any of them takes it back for all.
+	 */
+	settledBy?: { task: string; host: string; bot: string };
 	/** When and where the owner gave the answer that stands. */
 	answeredAt?: string;
 	answeredVia?: AnsweredVia;

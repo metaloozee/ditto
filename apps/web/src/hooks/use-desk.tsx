@@ -139,10 +139,17 @@ export function useDesk({
 	}, [open]);
 
 	/** How a request was settled, unless it waits: `at` is when, `via` where. */
-	const answeredOf = (id: string, label: string, at: string, via?: AnsweredVia) => ({
+	const answeredOf = (
+		id: string,
+		label: string,
+		at: string,
+		via?: AnsweredVia,
+		settledBy?: BlockedSite["settledBy"],
+	) => ({
 		answered: {
 			label,
 			where: via ?? "conversation",
+			...(settledBy ? { bot: bot(settledBy.bot).name } : {}),
 			at: sentAt(at).time,
 			...(lost[id] ? { lost: lost[id] } : {}),
 		},
@@ -178,7 +185,15 @@ export function useDesk({
 				waited: minutes(site.firstAt, pending ? now : Date.parse(at)),
 				kind: "site",
 				site,
-				...(pending ? {} : answeredOf(id, siteLabel(site.host, site.answer), at, site.answeredVia)),
+				...(pending
+					? {}
+					: answeredOf(
+							id,
+							siteLabel(site.host, site.answer),
+							at,
+							site.answeredVia,
+							site.settledBy,
+						)),
 			},
 		];
 	});
