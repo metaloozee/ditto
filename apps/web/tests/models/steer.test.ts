@@ -751,6 +751,18 @@ describe("a discard that fails", () => {
 		await expect(unsentNotice(page).count()).resolves.toBe(0);
 	}, 60_000);
 
+	it("keeps what was typed since even when it reads the same", async () => {
+		const { page } = await stopWithOneQueued();
+		const discards = await losingDiscards(page);
+		const asked = page.waitForRequest("**/unsent/discard");
+		await composer(page).fill("");
+		await asked;
+		await composer(page).fill(STEER);
+		discards.fail();
+		await unsentNotice(page).waitFor();
+		await poll(async () => composer(page).inputValue()).toBe(`${STEER}\n${STEER}`);
+	}, 60_000);
+
 	it("gives a refused send back whole", async () => {
 		const { page, workspaceId, botId } = await stopWithOneQueued();
 		await page.route("**/turns", (route) =>

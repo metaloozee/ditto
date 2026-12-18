@@ -1247,8 +1247,10 @@ function Composer({
 						if (!empty || typeof draft === "string" || !draft) return;
 						// Emptied while it held messages Stop gave back: the owner discards them.
 						const held = draft.filter(({ id }) => applied.current.has(id));
-						// The field holds none of them now, so one whose discard fails can come back.
+						// The field holds none of them now, so one whose discard fails can come back, after
+						// whatever is typed since, even the same text.
 						applied.current.clear();
+						filled.current = null;
 						if (held.length) onDiscard?.(held.map(({ id }) => id));
 					}}
 					onKeyDown={(event) => {
