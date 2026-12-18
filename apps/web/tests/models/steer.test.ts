@@ -28,12 +28,15 @@ import {
 	botStored,
 	composer,
 	connectKey,
+	cuttable,
 	evictBot,
+	failNext,
 	messages,
 	owner,
 	post,
 	PROBE,
 	send,
+	streamedReply,
 	writeBotStored,
 } from "./owner.ts";
 import {
@@ -166,6 +169,71 @@ describe("a message to a busy bot", () => {
 		const asked = await workersAiConversations(accountId);
 		expect(asked.map((said) => saying(said, LATER))).toEqual([0, 1]);
 		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK, LATER]);
+	}, 60_000);
+});
+
+describe("a message whose bookkeeping fails", () => {
+	it("is taken and answered, though its alarm writes fail", async () => {
+		const { context, page, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		// The writes that keep and then cancel its timeline job, each with the try after it.
+		await failNext(context, workspaceId, botId, { alarms: 4 });
+
+		const { status, body } = await post(context, workspaceId, botId, ASK);
+		expect(status, body).toBe(200);
+		expect(streamedReply(body)).toBe("Noted.");
+		const { turns, queue } = await storedOf(page, workspaceId, botId);
+		expect(turns.map(({ message, status: ended }) => [message, ended])).toEqual([
+			[ASK, "completed"],
+		]);
+		expect(queue).toEqual([]);
+		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK]);
+	}, 60_000);
+
+	it("is queued once behind a running turn, though its alarm writes fail", async () => {
+		const { context, page, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+
+		await failNext(context, workspaceId, botId, { alarms: 2 });
+		expect((await post(context, workspaceId, botId, LATER)).status).toBe(202);
+		await releaseWorkersAiTurn(accountId);
+		await messages(page).getByText("Linked.").waitFor({ timeout: 15_000 });
+		const { turns } = await storedOf(page, workspaceId, botId);
+		expect(turns.map(({ message }) => message)).toEqual([ASK, LATER]);
+	}, 60_000);
+});
+
+describe("a send that fails before its turn starts", () => {
+	it("leaves the bot free, so the next message starts at once", async () => {
+		const { context, page, accountId, workspaceId, botId } = await setUp();
+		await failNext(context, workspaceId, botId, { grants: 1 });
+		expect((await post(context, workspaceId, botId, ASK)).status).toBe(500);
+		await expect(storedOf(page, workspaceId, botId)).resolves.toEqual({ turns: [], queue: [] });
+
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+		const { status, body } = await post(context, workspaceId, botId, LATER);
+		expect(status, body).toBe(200);
+		expect(streamedReply(body)).toBe("Linked.");
+	}, 60_000);
+});
+
+describe("a send that fails once its turn is saved", () => {
+	it("ends that turn as failed, and leaves the bot free", async () => {
+		const { context, page, accountId, workspaceId, botId } = await setUp();
+		await failNext(context, workspaceId, botId, { logs: 1 });
+		expect((await post(context, workspaceId, botId, ASK)).status).toBe(500);
+		const statuses = async () =>
+			(await storedOf(page, workspaceId, botId)).turns.map(({ status }) => status);
+		await expect(statuses()).resolves.toEqual(["failed"]);
+		await page.reload();
+		await messages(page).getByText(ASK).waitFor();
+
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+		expect((await post(context, workspaceId, botId, LATER)).status).toBe(200);
+		await expect(statuses()).resolves.toEqual(["failed", "completed"]);
 	}, 60_000);
 });
 
@@ -435,6 +503,13 @@ async function stopWithOneQueued() {
 	return set;
 }
 
+/** A wait the test ends with `open`. */
+function gate() {
+	let open = () => {};
+	const opened = new Promise<void>((done) => (open = done));
+	return { open, opened };
+}
+
 const unsentNotice = (page: Page) =>
 	page.getByRole("status").filter({ hasText: "stopped before reading" });
 
@@ -535,6 +610,62 @@ describe("what Stop gave back, sent from two pages before either heard", () => {
 	}, 60_000);
 });
 
+describe("a send of what Stop gave back whose turn can't be saved", () => {
+	it("runs when it is sent again", async () => {
+		const { page, context, accountId, workspaceId, botId } = await stopWithOneQueued();
+		const [kept] = ((await botStored(context, workspaceId, botId)).unsent ?? []) as Queued[];
+		const sendKept = () =>
+			context.request.post(`${botPath(workspaceId, botId)}/turns`, {
+				data: { message: STEER, takes: [kept?.id] },
+			});
+		await failNext(context, workspaceId, botId, { turns: 1 });
+		expect((await sendKept()).status()).toBe(500);
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
+
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		expect((await sendKept()).status()).toBe(200);
+		const { turns } = await storedOf(page, workspaceId, botId);
+		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
+		// Past when the job kept for the send that wasn't saved would tell the timeline of it too.
+		await new Promise((done) => setTimeout(done, 7_000));
+		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([ASK, STEER]);
+	}, 60_000);
+});
+
+describe("a Stop whose alarm write fails", () => {
+	it("still stops the model", async () => {
+		const { page, context, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		await failNext(context, workspaceId, botId, { alarms: 1 });
+		await page.getByRole("button", { name: "Stop", exact: true }).click();
+		// The model's answer is still held, so only the Stop can end the turn.
+		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
+			"stopped",
+		);
+		await releaseWorkersAiTurn(accountId);
+	}, 60_000);
+
+	it("still answers with the steered message, for the field", async () => {
+		const { page, context, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		await steer(page, STEER);
+		const turn = (await storedOf(page, workspaceId, botId)).turns[0]?.id;
+		await failNext(context, workspaceId, botId, { alarms: 1 });
+		const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+			data: { turn },
+		});
+		expect(stopped.status()).toBe(200);
+		await expect(stopped.json()).resolves.toMatchObject({ unsent: [{ message: STEER }] });
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
+		await releaseWorkersAiTurn(accountId);
+	}, 60_000);
+});
+
 describe("a send of what Stop gave back that doesn't go", () => {
 	it("gives the text back to the field, still taken from the bot's messages", async () => {
 		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
@@ -607,6 +738,171 @@ describe("a send of what Stop gave back that doesn't go", () => {
 		expect(elsewhere.status()).toBe(200);
 		await poll(async () => composer(page).inputValue()).toBe("");
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
+	}, 60_000);
+});
+
+describe("a send the bot took whose answer is lost while the socket is down", () => {
+	it.each(["before", "after"])(
+		"stays sent when the socket comes back %s the send fails",
+		async (back) => {
+			const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
+			const link = await cuttable(page);
+			await page.reload();
+			await poll(async () => composer(page).inputValue()).toBe(STEER);
+			await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+
+			const lose = gate();
+			const lost = gate();
+			await page.route("**/turns", async (route) => {
+				// The whole reply is written before the answer is lost.
+				await route.fetch();
+				await lose.opened;
+				await route.abort();
+				lost.open();
+			});
+			await link.cut();
+			await composer(page).press("Enter");
+			await poll(async () => (await storedOf(page, workspaceId, botId)).turns.length).toBe(2);
+			if (back === "before") {
+				link.restore();
+				await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
+				lose.open();
+				await lost.opened;
+				// Long enough for a page that took it as refused to give the text back.
+				await new Promise((done) => setTimeout(done, 1_000));
+			} else {
+				lose.open();
+				await lost.opened;
+				await poll(async () => composer(page).inputValue()).toBe(STEER);
+				link.restore();
+			}
+
+			await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
+			await poll(async () => composer(page).inputValue()).toBe("");
+			await expect(unsentNotice(page).count()).resolves.toBe(0);
+			await expect(messages(page).getByText(STEER).count()).resolves.toBe(1);
+		},
+		60_000,
+	);
+});
+
+describe("a discard that fails", () => {
+	/** Holds the page's next discards until `fail`, which loses them on the way to the bot. */
+	const losingDiscards = async (page: Page) => {
+		const { open: fail, opened } = gate();
+		await page.route("**/unsent/discard", async (route) => {
+			await opened;
+			await route.abort();
+		});
+		return { fail };
+	};
+
+	it("gives the text back after what was typed since, which a send meanwhile leaves on the bot", async () => {
+		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
+		const discards = await losingDiscards(page);
+		const asked = page.waitForRequest("**/unsent/discard");
+		await composer(page).fill("");
+		await asked;
+		await expect(unsentNotice(page).count()).resolves.toBe(0);
+
+		// Sent while the discard is out: the field no longer holds the text, so the bot keeps it.
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+		await send(page, LATER);
+		await messages(page).getByText("Linked.").waitFor({ timeout: 15_000 });
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
+
+		await composer(page).fill("Then post it.");
+		discards.fail();
+		await poll(async () => composer(page).inputValue()).toBe(`Then post it.\n${STEER}`);
+		await unsentNotice(page).waitFor();
+
+		// Emptied again, it goes.
+		await page.unroute("**/unsent/discard");
+		await composer(page).fill("");
+		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
+		await expect(composer(page).inputValue()).resolves.toBe("");
+		await expect(unsentNotice(page).count()).resolves.toBe(0);
+	}, 60_000);
+
+	it("keeps what was typed since even when it reads the same", async () => {
+		const { page } = await stopWithOneQueued();
+		const discards = await losingDiscards(page);
+		const asked = page.waitForRequest("**/unsent/discard");
+		await composer(page).fill("");
+		await asked;
+		await composer(page).fill(STEER);
+		discards.fail();
+		await unsentNotice(page).waitFor();
+		await poll(async () => composer(page).inputValue()).toBe(`${STEER}\n${STEER}`);
+	}, 60_000);
+
+	it("gives a refused send back whole", async () => {
+		const { page, workspaceId, botId } = await stopWithOneQueued();
+		await page.route("**/turns", (route) =>
+			route.fulfill({ status: 409, json: { error: "Busy" } }),
+		);
+		const edited = `${STEER} Keep the lockfile.`;
+		await composer(page).fill(edited);
+		await composer(page).press("Enter");
+		await unsentNotice(page).waitFor();
+		await poll(async () => composer(page).inputValue()).toBe(edited);
+
+		const discards = await losingDiscards(page);
+		discards.fail();
+		const asked = page.waitForRequest("**/unsent/discard");
+		await composer(page).fill("");
+		await asked;
+		await poll(async () => composer(page).inputValue()).toBe(edited);
+		await unsentNotice(page).waitFor();
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
+	}, 60_000);
+
+	it("gives nothing back that the bot turns out to have taken before the discard", async () => {
+		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
+		const link = await cuttable(page);
+		await page.reload();
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		await page.route("**/turns", async (route) => {
+			await route.fetch();
+			await route.abort();
+		});
+		await link.cut();
+		await composer(page).press("Enter");
+		await unsentNotice(page).waitFor();
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
+
+		const discards = await losingDiscards(page);
+		const asked = page.waitForRequest("**/unsent/discard");
+		const failed = page.waitForEvent("requestfailed", (request) =>
+			request.url().endsWith("/unsent/discard"),
+		);
+		await composer(page).fill("");
+		await asked;
+		link.restore();
+		await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
+		discards.fail();
+		await failed;
+		await new Promise((done) => setTimeout(done, 1_000));
+		await expect(composer(page).inputValue()).resolves.toBe("");
+		await expect(unsentNotice(page).count()).resolves.toBe(0);
+	}, 60_000);
+
+	it("brings back the notice it was dismissed from, with the text still in the field", async () => {
+		const { page, workspaceId, botId } = await stopWithOneQueued();
+		const discards = await losingDiscards(page);
+		const dismiss = unsentNotice(page).getByRole("button", { name: "Dismiss" });
+		await dismiss.click();
+		await unsentNotice(page).waitFor({ state: "detached" });
+		discards.fail();
+		await unsentNotice(page).waitFor();
+		await expect(composer(page).inputValue()).resolves.toBe(STEER);
+
+		await page.unroute("**/unsent/discard");
+		await dismiss.click();
+		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
+		await poll(async () => composer(page).inputValue()).toBe("");
 	}, 60_000);
 });
 

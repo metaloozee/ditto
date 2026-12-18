@@ -786,7 +786,12 @@ export class Conversation {
 		}
 		// A new turn: what the last one said before it ended early is the model's from now on.
 		if (!turn.reply) await this.#keepLastReplySoFar(await session.messages());
-		const stop = () => void session.abort().catch(() => {});
+		// Pi sets its alarm before it aborts, so a failed write would leave the model running.
+		const stop = () =>
+			void session
+				.abort()
+				.catch(() => session.abort())
+				.catch((error: unknown) => console.error("A run wasn't stopped:", error));
 		let watch: Awaited<ReturnType<typeof session.watch>> | undefined;
 		try {
 			this.#transport = transport;

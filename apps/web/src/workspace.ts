@@ -1029,6 +1029,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#synthetic: SyntheticInstance | undefined;
 	/** Test stage only: how many more times telling a bot about its site request or a task fails. */
 	#tellFails = 0;
+	/** Test stage only: how many more updates of the D1 bot list fail. */
+	#listingFails = 0;
 	/** Test stage only: how many more uploads of a published file fail. */
 	#uploadFails = 0;
 	/** The start in flight, so a racing start waits for it instead of starting again. */
@@ -1532,12 +1534,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const missed = new Set<string>();
 			for (const { key, bot, delivery } of this.#threads.outgoing()) {
 				if (missed.has(bot)) continue;
-				// Read again after each await: a stop or a removal meanwhile may have taken it back.
-				if (!owner || !this.#threads.waiting(key) || !this.#threads.isIn(delivery.thread.id, bot)) {
-					this.#threads.delivered(key);
-					continue;
-				}
 				try {
+					await this.#repairBotList();
+					// Read again after each await: a stop or a removal meanwhile may have taken it back.
+					if (
+						!owner ||
+						!this.#threads.waiting(key) ||
+						!this.#threads.isIn(delivery.thread.id, bot)
+					) {
+						this.#threads.delivered(key);
+						continue;
+					}
 					if (this.#tellFails > 0) {
 						this.#tellFails--;
 						throw new Error("The test stage made the bot unreachable");
@@ -1837,9 +1844,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			throw new Error("The test stage made the bot unreachable");
 		}
 		if (kind === "stop") return this.#stopWork(task.id);
-		// The bot finds its workspace through the list, which its creation may have failed to update.
-		const listed = (await this.members()).length;
-		if ((await this.ctx.storage.get<number>("listed")) !== listed) await this.reconcileBotList();
+		await this.#repairBotList();
 		if (returned && !returned.failed && !returned.stalled) {
 			// What code can tell is missing goes straight back to the specialist, and wakes nobody.
 			const missing = await this.#unmet(task);
@@ -1904,10 +1909,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return updated;
 	}
 
+	/**
+	 * Brings the bot list in line before a bot is handed work: the bot finds its workspace through
+	 * the list, which its creation may have failed to update.
+	 */
+	async #repairBotList(): Promise<void> {
+		const listed = (await this.members()).length;
+		if ((await this.ctx.storage.get<number>("listed")) !== listed) await this.reconcileBotList();
+	}
+
 	async #listBots(): Promise<void> {
 		const workspaceId = await this.ctx.storage.get<string>("workspaceId");
 		if (workspaceId === undefined) return;
 		const members = await this.members();
+		if (this.#listingFails > 0) {
+			this.#listingFails--;
+			throw new Error("The test stage failed the bot-list update");
+		}
 		const db = drizzle(this.env.DB);
 		await db.batch([
 			db.delete(workspaceBot).where(
@@ -2742,6 +2760,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	failTellingBots(count: number): void {
 		testStageOnly(this.env);
 		this.#tellFails = count;
+	}
+
+	failListing(count: number): void {
+		testStageOnly(this.env);
+		this.#listingFails = count;
 	}
 
 	loseAcks(of?: LostAck[]): LostAck[] {

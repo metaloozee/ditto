@@ -339,7 +339,10 @@ export function WorkspaceView({
 	 * leaves the field too, while the owner hasn't changed what the field took back.
 	 */
 	draft?: string | readonly Draft[];
-	/** The owner emptied the field while it held messages `ids` from the draft list. */
+	/**
+	 * The owner emptied the field while it held messages `ids` from the draft list, which must leave
+	 * the list now: one listed again goes back into the field.
+	 */
 	onDiscard?: (ids: string[]) => void;
 	/** The most a message may hold, in characters. */
 	maxLength?: number;
@@ -1244,6 +1247,10 @@ function Composer({
 						if (!empty || typeof draft === "string" || !draft) return;
 						// Emptied while it held messages Stop gave back: the owner discards them.
 						const held = draft.filter(({ id }) => applied.current.has(id));
+						// The field holds none of them now, so one whose discard fails can come back, after
+						// whatever is typed since, even the same text.
+						applied.current.clear();
+						filled.current = null;
 						if (held.length) onDiscard?.(held.map(({ id }) => id));
 					}}
 					onKeyDown={(event) => {

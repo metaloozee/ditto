@@ -1,42 +1,14 @@
 // The page follows its bot's conversation over one WebSocket per open page. This cuts that
 // socket as a dropped network would, and checks what the owner sees when it comes back.
-import type { Page, WebSocketRoute } from "playwright";
+import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { openCodeAsked, releaseOpenCodeTurn, replyToNextOpenCodeTurn } from "./opencode.ts";
-import { botStored, connectKey, messages, owner, PROBE, send } from "./owner.ts";
+import { botStored, connectKey, cuttable, messages, owner, PROBE, send } from "./owner.ts";
 
 const RECONNECTING = "Reconnecting. Ditto is still writing.";
-
-/**
- * Lets the test cut `page`'s conversation socket and keep it from coming back until restored,
- * as a network that drops would.
- */
-async function cuttable(page: Page) {
-	let down = false;
-	const live = new Set<WebSocketRoute>();
-	await page.routeWebSocket(/\/bots\/[a-z0-9-]+\/socket/, (socket) => {
-		if (down) {
-			void socket.close();
-			return;
-		}
-		socket.connectToServer();
-		live.add(socket);
-		socket.onClose(() => live.delete(socket));
-	});
-	return {
-		async cut() {
-			down = true;
-			await Promise.all([...live].map((socket) => socket.close()));
-			live.clear();
-		},
-		restore() {
-			down = false;
-		},
-	};
-}
 
 /** What each turn asked OpenCode, leaving out probes and the key check. */
 const turnsAsked = async (key: string) =>
