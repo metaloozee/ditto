@@ -220,6 +220,21 @@ describe("a send that fails before its turn starts", () => {
 	}, 60_000);
 });
 
+describe("a send that fails once its turn is saved", () => {
+	it("ends that turn as failed, and leaves the bot free", async () => {
+		const { context, page, accountId, workspaceId, botId } = await setUp();
+		await failNext(context, workspaceId, botId, { logs: 1 });
+		expect((await post(context, workspaceId, botId, ASK)).status).toBe(500);
+		const statuses = async () =>
+			(await storedOf(page, workspaceId, botId)).turns.map(({ status }) => status);
+		await expect(statuses()).resolves.toEqual(["failed"]);
+
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+		expect((await post(context, workspaceId, botId, LATER)).status).toBe(200);
+		await expect(statuses()).resolves.toEqual(["failed", "completed"]);
+	}, 60_000);
+});
+
 describe("a steered message", () => {
 	it.each(["Ditto", "Writer"])(
 		"reviews %s's later command against the instructions read so far, in order",
@@ -590,6 +605,45 @@ describe("what Stop gave back, sent from two pages before either heard", () => {
 		expect((await first).status()).toBe(200);
 		const { turns } = await storedOf(page, workspaceId, botId);
 		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
+	}, 60_000);
+});
+
+describe("a send of what Stop gave back whose turn can't be saved", () => {
+	it("runs when it is sent again", async () => {
+		const { page, context, accountId, workspaceId, botId } = await stopWithOneQueued();
+		const [kept] = ((await botStored(context, workspaceId, botId)).unsent ?? []) as Queued[];
+		const sendKept = () =>
+			context.request.post(`${botPath(workspaceId, botId)}/turns`, {
+				data: { message: STEER, takes: [kept?.id] },
+			});
+		await failNext(context, workspaceId, botId, { turns: 1 });
+		expect((await sendKept()).status()).toBe(500);
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
+
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		expect((await sendKept()).status()).toBe(200);
+		const { turns } = await storedOf(page, workspaceId, botId);
+		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
+	}, 60_000);
+});
+
+describe("a Stop whose alarm write fails", () => {
+	it("still answers with the steered message, for the field", async () => {
+		const { page, context, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+		await steer(page, STEER);
+		const turn = (await storedOf(page, workspaceId, botId)).turns[0]?.id;
+		await failNext(context, workspaceId, botId, { alarms: 1 });
+		const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+			data: { turn },
+		});
+		expect(stopped.status()).toBe(200);
+		await expect(stopped.json()).resolves.toMatchObject({ unsent: [{ message: STEER }] });
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
+		await releaseWorkersAiTurn(accountId);
 	}, 60_000);
 });
 

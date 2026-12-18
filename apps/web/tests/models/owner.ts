@@ -5,6 +5,7 @@ import { expect } from "vite-plus/test";
 
 import type { LoggedMessage } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
+import type { BotFaults } from "../../src/lib/test-stage.ts";
 import type { GitHubIdentity } from "../auth/fake-upstream.ts";
 import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitorContext } from "../auth/visitor.ts";
 import { openCodeKey } from "./opencode.ts";
@@ -132,12 +133,12 @@ export async function evictBot(context: BrowserContext, workspaceId: string, bot
 	expect(evicted.status()).toBe(204);
 }
 
-/** Has the bot's next `alarms` alarm writes fail, and its next `grants` asks for a model. */
+/** Has the bot's next calls of each kind fail, as many as `faults` says. */
 export async function failNext(
 	context: BrowserContext,
 	workspaceId: string,
 	botId: string,
-	faults: { alarms?: number; grants?: number },
+	faults: BotFaults,
 ) {
 	const set = await context.request.put(`${botPath(workspaceId, botId)}/__test/fail-next`, {
 		data: faults,

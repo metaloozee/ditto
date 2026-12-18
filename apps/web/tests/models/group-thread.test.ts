@@ -21,7 +21,7 @@ import { MAX_TASK_DEPTH, MAX_THREAD_HOPS, MAX_THREAD_RATE } from "../../src/work
 import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { addSpecialist, botPath, botStored, evictBot, owner } from "./owner.ts";
+import { addSpecialist, botPath, botStored, evictBot, failNext, owner } from "./owner.ts";
 import {
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
@@ -467,6 +467,29 @@ describe("group threads (#117)", () => {
 		const turns = await given(signedIn, "Writer");
 		expect(turns).toHaveLength(1);
 		expect(turns[0]).toContain("Discuss");
+	}, 90_000);
+
+	it("keeps a bot's finished reply when the alarm writes at its end fail", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await replyToNextTurnOf("Writer", { deltas: ["On it."], hold: true }, accountId);
+		const thread = await startThread(signedIn, [writer]);
+		await say(signedIn, thread.id, "Draft the post");
+		await poll(async () => (await given(signedIn, "Writer")).length).toBe(1);
+		// The model run's own last write, then the one that keeps the reply on its way.
+		await failNext(context, workspaceId, writer, { alarms: 2 });
+		await releaseWorkersAiTurn(accountId);
+
+		await poll(async () => said((await readThread(signedIn, thread.id)).entries)).toEqual([
+			"owner: Draft the post",
+			"Writer: On it.",
+		]);
+		await poll(async () =>
+			Object.entries(await botStored(context, workspaceId, writer)).flatMap(([name, value]) =>
+				name.startsWith("turn:") ? [(value as Turn).status] : [],
+			),
+		).toEqual(["completed"]);
 	}, 90_000);
 
 	it("reaches a bot the bot list missed when it was created", async () => {

@@ -57,6 +57,14 @@ export interface WorkspaceTestRpc {
 	failListing(count: number): void;
 }
 
+/** How many of a bot's next alarm writes, asks for a model, owner messages logged and turns begun fail. */
+export interface BotFaults {
+	alarms?: number;
+	grants?: number;
+	logs?: number;
+	turns?: number;
+}
+
 export interface BotTestRpc {
 	/** Test stage only: everything the object stores, exactly as stored. */
 	stored(): Promise<Record<string, unknown>>;
@@ -81,8 +89,8 @@ export interface BotTestRpc {
 	makeIdleDue(): Promise<boolean>;
 	/** Test stage only: how many answered site requests wait for their turn to carry on. */
 	carryOnsWaiting(): number;
-	/** Test stage only: the next `alarms` alarm writes fail, and the next `grants` asks for a model. */
-	failNext(faults: { alarms?: number; grants?: number }): void;
+	/** Test stage only: the bot's next calls of each kind fail, as many as `faults` says. */
+	failNext(faults: BotFaults): void;
 	/**
 	 * Test stage only: holds the bot between hearing that a thread post still stands and committing
 	 * to it, until `hold` is false. Answers whether it waits there now.

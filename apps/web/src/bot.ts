@@ -45,7 +45,12 @@ import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
 import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
 import { SITE_SETS } from "./lib/site-sets.ts";
-import { type KeptConversation, testScreenshot, testStageOnly } from "./lib/test-stage.ts";
+import {
+	type BotFaults,
+	type KeptConversation,
+	testScreenshot,
+	testStageOnly,
+} from "./lib/test-stage.ts";
 import {
 	excerpt,
 	MemoryFiles,
@@ -753,10 +758,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
 	/** What the inbox's job last started in this instance. */
 	#inboxTried: string | null = null;
-	/** Test stage only: how many more alarm writes fail. Undefined until a test first asks for any. */
-	#alarmFails: number | undefined;
-	/** Test stage only: how many more asks for a model fail. */
-	#grantFails = 0;
+	/** Test stage only: how many more of each fail. Null until a test first asks for any. */
+	#faults: Required<BotFaults> | null = null;
 	/** Test stage only: what holds the bot before it commits to a thread post, and whether it waits. */
 	#threadStart: { waiting: boolean; promise: Promise<void>; resolve: () => void } | null = null;
 	/** Owns the object's alarm and sockets: Pi's wake, the idle tidy-up and the open pages. */
@@ -853,9 +856,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return await this.#start(accountId, running, message, key, takes);
 		} catch (error) {
 			// Nothing runs under the claim, so it can't hold the bot from what comes next.
+			await this.#failStart(running.id);
 			await this.#unclaim(running);
 			this.#next();
 			throw error;
+		}
+	}
+
+	/**
+	 * Turn `turnId` never ran: saved already, it ends as failed, and the same text sent again is a
+	 * message of its own.
+	 */
+	async #failStart(turnId: string): Promise<void> {
+		this.#forgetSent(turnId);
+		try {
+			const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+			if (turn?.status === "running") await this.#fail(turn);
+			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turnId);
+		} catch (error) {
+			console.error("A turn that never ran wasn't ended:", error);
 		}
 	}
 
@@ -910,6 +929,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const said = { id: turn.id, text: message, at: turn.startedAt };
 		await this.#begin(turn, taking.write, { key, said });
 		this.#letGo(taking.taken);
+		this.#failIfAsked("logs");
 		this.#log.append(ownerMessage(turn.id, message, turn.startedAt));
 		await this.#tellSaidNow(said);
 
@@ -1239,12 +1259,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const steered = taken.filter((queued) => queued.steering);
 		// Kept until each steer is settled, so one whose settling fails doesn't stay hidden.
 		if (steered.length) {
-			await this.#lifecycle.jobs.push({
-				id: SETTLE_KEPT,
-				fn: SETTLE_KEPT,
-				time: Date.now() + CARRY_ON_BUSY_MS,
-				payload: {},
-			});
+			await this.#upkeep(
+				this.#lifecycle.jobs.push({
+					id: SETTLE_KEPT,
+					fn: SETTLE_KEPT,
+					time: Date.now() + CARRY_ON_BUSY_MS,
+					payload: {},
+				}),
+			);
 		}
 		for (const queued of steered) await this.#settleAndGiveBack(queued.id, turn);
 		if (steered.length && !(await this.#kept()).some((each) => each.steering)) {
@@ -1337,6 +1359,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		for (const id of held) this.#taken.set(id, { message, turnId, at: now });
 		return undefined;
+	}
+
+	/** Turn `turnId` took no message after all, so a later copy of what it would have isn't one. */
+	#forgetSent(turnId: string): void {
+		for (const [id, taken] of this.#taken) if (taken.turnId === turnId) this.#taken.delete(id);
 	}
 
 	async discardUnsent(ids: string[]): Promise<void> {
@@ -1649,12 +1676,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	/** Looks at the inbox again soon, not after the long wait for a connection or a model. */
 	async #inboxLater(accountId: string): Promise<void> {
 		this.#inboxTried = null;
-		await this.#lifecycle.jobs.push({
-			id: INBOX,
-			fn: INBOX,
-			time: Date.now() + CARRY_ON_BUSY_MS,
-			payload: { accountId },
-		});
+		await this.#upkeep(
+			this.#lifecycle.jobs.push({
+				id: INBOX,
+				fn: INBOX,
+				time: Date.now() + CARRY_ON_BUSY_MS,
+				payload: { accountId },
+			}),
+		);
 	}
 
 	/**
@@ -1688,7 +1717,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async #release(postId: string): Promise<void> {
 		const id = `${THREAD_RELEASED}:${postId}`;
 		const time = Date.now() + CARRY_ON_BUSY_MS;
-		await this.#lifecycle.jobs.push({ id, fn: THREAD_RELEASED, time, payload: {} });
+		await this.#upkeep(this.#lifecycle.jobs.push({ id, fn: THREAD_RELEASED, time, payload: {} }));
 		if ((await this.#tellReleased(id)) === undefined) {
 			await this.#upkeep(this.#lifecycle.jobs.cancel(id));
 		}
@@ -1816,14 +1845,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async #ending(turn: Turn, write: () => Promise<unknown>): Promise<void> {
 		const { id, assignment, result } = turn;
 		const tells = assignment || result;
-		if (tells) await this.#tellEnd(id, Date.now() + CARRY_ON_BUSY_MS);
+		if (tells) await this.#upkeep(this.#tellEnd(id, Date.now() + CARRY_ON_BUSY_MS));
 		const reply = turn.thread && turn.reply.trim();
 		const said: ThreadReply | undefined =
 			turn.thread && reply ? { thread: turn.thread.id, turn: id, text: reply } : undefined;
 		const job = said && { id: `${THREAD_REPLY}:${id}`, fn: THREAD_REPLY, payload: said };
-		if (job) await this.#lifecycle.jobs.push({ ...job, time: Date.now() + CARRY_ON_BUSY_MS });
+		if (job) {
+			const time = Date.now() + CARRY_ON_BUSY_MS;
+			await this.#upkeep(this.#lifecycle.jobs.push({ ...job, time }));
+		}
 		await write();
-		if (tells) await this.#tellEnd(id);
+		if (tells) await this.#upkeep(this.#tellEnd(id));
 		if (said && job && (await this.#tellThread(said)) === undefined) {
 			await this.#upkeep(this.#lifecycle.jobs.cancel(job.id));
 		}
@@ -1990,24 +2022,27 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#lifecycle.jobs.list().filter((job) => job.fn === CARRY_ON).length;
 	}
 
-	failNext({ alarms = 0, grants = 0 }: { alarms?: number; grants?: number }): void {
+	failNext(faults: BotFaults): void {
 		testStageOnly(this.env);
-		this.#grantFails = grants;
-		const wrapped = this.#alarmFails !== undefined;
-		this.#alarmFails = alarms;
+		const wrapped = this.#faults !== null;
+		this.#faults = { alarms: 0, grants: 0, logs: 0, turns: 0, ...faults };
 		if (wrapped) return;
 		const { storage } = this.ctx;
 		const failing =
 			<A extends unknown[]>(write: (...args: A) => Promise<void>) =>
 			async (...args: A) => {
-				if (this.#alarmFails) {
-					this.#alarmFails--;
-					throw new Error("The test stage failed an alarm write");
-				}
+				this.#failIfAsked("alarms");
 				await write(...args);
 			};
 		storage.setAlarm = failing(storage.setAlarm.bind(storage));
 		storage.deleteAlarm = failing(storage.deleteAlarm.bind(storage));
+	}
+
+	/** Test stage only: throws while a test still has some of `of` to fail. */
+	#failIfAsked(of: keyof BotFaults): void {
+		if (!this.#faults?.[of]) return;
+		this.#faults[of] -= 1;
+		throw new Error(`The test stage failed one of the bot's ${of}`);
 	}
 
 	holdThreadStart(hold?: boolean): boolean {
@@ -2761,6 +2796,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		also: Record<string, unknown> = {},
 		{ key, said }: { key?: string; said?: SaidToBot } = {},
 	): Promise<void> {
+		this.#failIfAsked("turns");
 		this.ctx.storage.sql.exec(
 			"INSERT OR IGNORE INTO ditto_live_turns (turn_id) VALUES (?)",
 			turn.id,
@@ -2881,10 +2917,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 * may have been reset after saving a rotation, and the saved token answers the retry.
 	 */
 	async #grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant> {
-		if (this.#grantFails > 0) {
-			this.#grantFails--;
-			throw new Error("The test stage failed a grant");
-		}
+		this.#failIfAsked("grants");
 		try {
 			return await this.#credentials(accountId).grant(accountId, pair, waitingBot);
 		} catch {
@@ -2922,12 +2955,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (sent) return { queued: sent };
 		// The immediate recovery can only set #recoverAfter while busy. Keep a wake across resets.
 		await Promise.all([
-			this.#upkeep(this.#inboxLater(accountId)),
+			this.#inboxLater(accountId),
 			this.ctx.storage.put({
 				queue: first ? [queued, ...queue] : [...queue, queued],
 				...taking.write,
 			}),
-		]);
+		]).catch((error: unknown) => {
+			this.#forgetSent(queued.id);
+			throw error;
+		});
 		this.#broadcast({ type: "queued", queued, key });
 		this.#letGo(taking.taken);
 		void this.recover(accountId);
@@ -3063,12 +3099,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				};
 				begin = async () => {
 					if (turn.assignment || turn.result) {
-						await this.#lifecycle.jobs.push({
-							id: `${TASK_STARTED}:${id}`,
-							fn: TASK_STARTED,
-							time: Date.now(),
-							payload: {},
-						});
+						await this.#upkeep(
+							this.#lifecycle.jobs.push({
+								id: `${TASK_STARTED}:${id}`,
+								fn: TASK_STARTED,
+								time: Date.now(),
+								payload: {},
+							}),
+						);
 					}
 					await this.#begin(turn, {
 						unfinished: id,

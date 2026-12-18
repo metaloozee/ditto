@@ -23,7 +23,12 @@ const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
 const stopSchema = z.object({ turn: z.string() });
 const discardSchema = z.object({ ids: z.array(z.string()) });
 /** Test stage only: which of the bot's next calls fail, and whether it is held. */
-const faultsSchema = z.object({ alarms: z.optional(z.number()), grants: z.optional(z.number()) });
+const faultsSchema = z.object({
+	alarms: z.optional(z.number()),
+	grants: z.optional(z.number()),
+	logs: z.optional(z.number()),
+	turns: z.optional(z.number()),
+});
 const holdSchema = z.object({ hold: z.boolean() });
 /** The most of a page's own name for a message the bot repeats back to open pages. */
 const KEY_LIMIT = 64;
