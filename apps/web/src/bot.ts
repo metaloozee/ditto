@@ -753,6 +753,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
 	/** What the inbox's job last started in this instance. */
 	#inboxTried: string | null = null;
+	/** Test stage only: how many more alarm writes fail. Undefined until a test first asks for any. */
+	#alarmFails: number | undefined;
 	/** Test stage only: how many more asks for a model fail. */
 	#grantFails = 0;
 	/** Test stage only: what holds the bot before it commits to a thread post, and whether it waits. */
@@ -851,7 +853,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return await this.#start(accountId, running, message, key, takes);
 		} catch (error) {
 			// Nothing runs under the claim, so it can't hold the bot from what comes next.
-			await this.#letRunGo(running);
+			await this.#unclaim(running);
 			this.#next();
 			throw error;
 		}
@@ -876,7 +878,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const override = (await this.ctx.storage.get<Pair>("override")) ?? null;
 		const grant = await this.#grant(accountId, override);
 		if ("refused" in grant && grant.refused === "no-model") {
-			if (running) await this.#letRunGo(running);
+			if (running) await this.#unclaim(running);
 			return { refused: "no-model" };
 		}
 		if (!running) return this.#enqueue(accountId, message, key, takes);
@@ -885,7 +887,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			// Everything queued came after the claim, so the message goes ahead of it, and what was
 			// steered into the turn it never became waits behind it.
 			const queued = await this.#enqueue(accountId, message, key, takes, true);
-			await this.#letRunGo(running);
+			await this.#unclaim(running);
 			this.#next();
 			return queued;
 		}
@@ -901,7 +903,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const taking = await this.#taking(takes);
 		const sent = this.#sentAlready(message, takes, taking, turn.id);
 		if (sent) {
-			await this.#letRunGo(running);
+			await this.#unclaim(running);
 			this.#next();
 			return { queued: sent };
 		}
@@ -923,7 +925,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				? this.#finish(accountId, turn, "stopped", emit, 0, null)
 				: this.#run(accountId, turn, grant, running.controller.signal, emit);
 		void done.finally(async () => {
-			await this.#letRunGo(running);
+			await this.#unclaim(running);
 			writer.close().catch(() => {});
 			this.#next();
 		});
@@ -1065,23 +1067,21 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	/**
 	 * Ends `running`'s claim on the bot. What is still steered into it never reached Pi, or its
 	 * turn ended without taking it back: unless Pi read it, it waits in order like any message.
+	 * The claim ends even when that fails, which undoes nothing the turn did.
 	 */
 	async #unclaim(running: Running): Promise<void> {
 		running.ending = true;
 		if (this.#running === running) this.#running = null;
-		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
-		for (const queued of queue) {
-			if (queued.steering !== running.id || (await this.#conversation.read(queued.id))) continue;
-			await this.#conversation.withdraw(queued.id);
-			await this.#markSteering(queued.id, undefined);
+		try {
+			const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+			for (const queued of queue) {
+				if (queued.steering !== running.id || (await this.#conversation.read(queued.id))) continue;
+				await this.#conversation.withdraw(queued.id);
+				await this.#markSteering(queued.id, undefined);
+			}
+		} catch (error) {
+			console.error("A steer left in an ended turn wasn't queued again:", error);
 		}
-	}
-
-	/** Ends `running`'s claim as `#unclaim` does, where a failure has nobody to go to. */
-	async #letRunGo(running: Running): Promise<void> {
-		await this.#unclaim(running).catch((error: unknown) => {
-			console.error("A turn's claim wasn't let go:", error);
-		});
 	}
 
 	/** Marks queued message `id` as steered into turn `turnId`, or as only queued. Whether it waits. */
@@ -1993,21 +1993,21 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	failNext({ alarms = 0, grants = 0 }: { alarms?: number; grants?: number }): void {
 		testStageOnly(this.env);
 		this.#grantFails = grants;
+		const wrapped = this.#alarmFails !== undefined;
+		this.#alarmFails = alarms;
+		if (wrapped) return;
 		const { storage } = this.ctx;
-		const set = storage.setAlarm.bind(storage);
-		const clear = storage.deleteAlarm.bind(storage);
-		let left = alarms;
 		const failing =
 			<A extends unknown[]>(write: (...args: A) => Promise<void>) =>
 			async (...args: A) => {
-				if (left > 0) {
-					left -= 1;
+				if (this.#alarmFails) {
+					this.#alarmFails--;
 					throw new Error("The test stage failed an alarm write");
 				}
 				await write(...args);
 			};
-		storage.setAlarm = failing(set);
-		storage.deleteAlarm = failing(clear);
+		storage.setAlarm = failing(storage.setAlarm.bind(storage));
+		storage.deleteAlarm = failing(storage.deleteAlarm.bind(storage));
 	}
 
 	holdThreadStart(hold?: boolean): boolean {
@@ -2648,7 +2648,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					console.error("A paused turn didn't carry on:", error);
 				} finally {
 					if (this.#turn?.id === turn.id) this.#turn = null;
-					await this.#letRunGo(running);
+					await this.#unclaim(running);
 					if (this.#running === running) this.#running = null;
 					this.#next();
 				}
@@ -3092,7 +3092,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				const status = await this.#run(accountId, turn, grant, running.controller.signal, () => {});
 				if (status === "interrupted") return;
 			} finally {
-				await this.#letRunGo(running);
+				await this.#unclaim(running);
 			}
 		}
 	}

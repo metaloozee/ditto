@@ -93,6 +93,9 @@ async function admitRefreshing(
 	};
 }
 
+/** Test stage only: how many more tries of something fail. */
+const countSchema = z.object({ count: z.number() });
+
 /** Test stage only: owner-only hooks that evict the object, read and damage its state, or seed its files. */
 async function testHook(request: Request, admitted: Admitted, hook: string): Promise<Response> {
 	const { method } = request;
@@ -102,19 +105,15 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		return new Response(null, { status: 204 });
 	}
 	if (hook === "tell-fails" && method === "PUT") {
-		const sent: unknown = await request.json().catch(() => null);
-		const count = typeof sent === "object" && sent !== null && "count" in sent ? sent.count : null;
-		if (typeof count !== "number")
-			return Response.json({ error: "Send { count }" }, { status: 400 });
-		await admitted.workspace.failTellingBots(count);
+		const sent = countSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		await admitted.workspace.failTellingBots(sent.data.count);
 		return new Response(null, { status: 204 });
 	}
 	if (hook === "listing-fails" && method === "PUT") {
-		const sent: unknown = await request.json().catch(() => null);
-		const count = typeof sent === "object" && sent !== null && "count" in sent ? sent.count : null;
-		if (typeof count !== "number")
-			return Response.json({ error: "Send { count }" }, { status: 400 });
-		await admitted.workspace.failListing(count);
+		const sent = countSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		await admitted.workspace.failListing(sent.data.count);
 		return new Response(null, { status: 204 });
 	}
 	if (hook === "lose-acks" && method === "PUT") {

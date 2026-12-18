@@ -918,6 +918,8 @@ function Home() {
 	// carries now, which a sync from before the bot took it doesn't bring back either.
 	const gone = useRef(new Set<string>());
 	const sending = useRef(new Set<string>());
+	// What the owner emptied a field of, by ID, with its bot, until that bot answers the discard.
+	const discarding = useRef(new Map<string, string>());
 	// The keys of this page's sends still waiting for their answer, and whether the bot's socket
 	// showed the bot took each, live or in what it holds when the page joins.
 	const acked = useRef(new Map<string, boolean>());
@@ -928,6 +930,7 @@ function Home() {
 				({ id }) =>
 					!gone.current.has(id) &&
 					!sending.current.has(id) &&
+					!discarding.current.has(id) &&
 					!shown.some((queued) => queued.id === id),
 			);
 			if (!fresh.length) return;
@@ -969,6 +972,12 @@ function Home() {
 				(queued) => !kept.some((each) => each.id === queued.id),
 			);
 			const queued = (id: string) => queue.some((each) => each.id === id);
+			// One the owner is discarding is in no field, but a failed discard would put it back.
+			for (const [id, of] of discarding.current) {
+				if (of === bot && !queued(id) && !kept.some((each) => each.id === id)) {
+					gone.current.add(id);
+				}
+			}
 			letGo(
 				bot,
 				missing.flatMap(({ id }) => (queued(id) ? [] : [id])),
@@ -993,8 +1002,9 @@ function Home() {
 	};
 	// The owner emptied the bot's field of `ids`, which leave it at once, so no send meanwhile takes
 	// them. The bot still has them if it didn't hear: they go back after what was typed since,
-	// noticed, to discard again. Emptied of a refused send, what that send held goes too.
-	const empty = async (bot: string, ids: string[]) => {
+	// noticed, to discard again. Emptied of a refused send, what that send held goes too, and goes
+	// back as it was sent, ahead of what was typed since.
+	const discardEmptied = async (bot: string, ids: string[]) => {
 		notice(bot, false);
 		const failing = refused.current[bot];
 		const emptied = failing && ids.includes(failing.id) ? failing : undefined;
@@ -1007,21 +1017,11 @@ function Home() {
 			shown.filter(({ id }) => !dropped.has(id)),
 		);
 		if (!back.length) return;
-		// No sync from before the bot answers brings them back either.
-		for (const { id } of back) sending.current.add(id);
-		const heard = await discardUnsent(
-			workspaceId,
-			bot,
-			back.map(({ id }) => id),
-		);
-		for (const { id } of back) sending.current.delete(id);
-		if (heard) {
-			letGo(
-				bot,
-				back.map(({ id }) => id),
-			);
-			return;
-		}
+		const leaving = back.map(({ id }) => id);
+		for (const id of leaving) discarding.current.set(id, bot);
+		const heard = await discardUnsent(workspaceId, bot, leaving);
+		for (const id of leaving) discarding.current.delete(id);
+		if (heard) return letGo(bot, leaving);
 		// The refused send goes back whole, unless another one did since or part of it is gone.
 		const whole = emptied && !emptied.takes.some((id) => gone.current.has(id));
 		if (whole && !refused.current[bot]) fail(bot, emptied);
@@ -1533,7 +1533,7 @@ function Home() {
 			onSteer={inThread ? undefined : (message) => void send(message, true)}
 			draft={inThread ? threads.draft : botDraft}
 			maxLength={inThread ? THREAD_MESSAGE_LENGTH : MESSAGE_LENGTH}
-			onDiscard={inThread ? undefined : (ids) => void empty(botId, ids)}
+			onDiscard={inThread ? undefined : (ids) => void discardEmptied(botId, ids)}
 			onStop={() => void stopAndTakeBack()}
 			// A thread's panel has its members, and no settings of a bot's.
 			onOpenBotSettings={inThread ? undefined : () => setSettingsOpen(botId)}

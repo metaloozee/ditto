@@ -772,6 +772,38 @@ describe("a discard that fails", () => {
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
 	}, 60_000);
 
+	it("gives nothing back that the bot turns out to have taken before the discard", async () => {
+		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
+		const link = await cuttable(page);
+		await page.reload();
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		await page.route("**/turns", async (route) => {
+			await route.fetch();
+			await route.abort();
+		});
+		await link.cut();
+		await composer(page).press("Enter");
+		await unsentNotice(page).waitFor();
+		await poll(async () => composer(page).inputValue()).toBe(STEER);
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
+
+		const discards = await losingDiscards(page);
+		const asked = page.waitForRequest("**/unsent/discard");
+		const failed = page.waitForEvent("requestfailed", (request) =>
+			request.url().endsWith("/unsent/discard"),
+		);
+		await composer(page).fill("");
+		await asked;
+		link.restore();
+		await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
+		discards.fail();
+		await failed;
+		await new Promise((done) => setTimeout(done, 1_000));
+		await expect(composer(page).inputValue()).resolves.toBe("");
+		await expect(unsentNotice(page).count()).resolves.toBe(0);
+	}, 60_000);
+
 	it("brings back the notice it was dismissed from, with the text still in the field", async () => {
 		const { page, workspaceId, botId } = await stopWithOneQueued();
 		const discards = await losingDiscards(page);
