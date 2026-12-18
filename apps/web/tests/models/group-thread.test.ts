@@ -21,7 +21,7 @@ import { MAX_TASK_DEPTH, MAX_THREAD_HOPS, MAX_THREAD_RATE } from "../../src/work
 import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { addSpecialist, botStored, evictBot, owner } from "./owner.ts";
+import { addSpecialist, botPath, botStored, evictBot, failNext, owner } from "./owner.ts";
 import {
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
@@ -430,6 +430,90 @@ describe("group threads (#117)", () => {
 		const turns = await given(signedIn, "Writer");
 		expect(turns).toHaveLength(1);
 		expect(turns[0]).toContain("Discuss");
+	}, 90_000);
+
+	it("starts no turn from a message the bot itself found live, once its thread stops before it commits", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		await replyToNextTurnOf("Writer", { deltas: [], hold: true }, accountId);
+		await says(signedIn, "Analyst", "Fact one.");
+		const thread = await startThread(signedIn, [writer, analyst]);
+		await say(signedIn, thread.id, "Discuss");
+		await poll(async () =>
+			JSON.stringify((await botStored(context, workspaceId, writer)).inbox ?? []),
+		).toContain("Fact one.");
+		const fact = (await readThread(signedIn, thread.id)).entries.find(
+			(entry) => entry.kind === "message" && entry.from !== "owner",
+		);
+		if (!fact) throw new Error("No message from Analyst");
+
+		// Writer hears from the Workspace that Analyst's message stands, and is held there.
+		const gate = `${botPath(workspaceId, writer)}/__test/thread-start`;
+		expect((await context.request.put(gate, { data: { hold: true } })).status()).toBe(204);
+		await releaseWorkersAiTurn(accountId);
+		await poll(async () => (await context.request.get(gate)).json()).toEqual({ waiting: true });
+		const stopped = await context.request.post(
+			at(workspaceId, "/__test/computer/thread-post-stop"),
+			{ data: { bot: writer, post: fact.id } },
+		);
+		expect(stopped.status()).toBe(204);
+		expect((await context.request.put(gate, { data: { hold: false } })).status()).toBe(204);
+
+		await poll(async () => (await botStored(context, workspaceId, writer)).inbox ?? []).toEqual([]);
+		await new Promise((done) => setTimeout(done, 3_000));
+		expect(await botStored(context, workspaceId, writer)).not.toHaveProperty(`turn:${fact.id}`);
+		const turns = await given(signedIn, "Writer");
+		expect(turns).toHaveLength(1);
+		expect(turns[0]).toContain("Discuss");
+	}, 90_000);
+
+	it("keeps a bot's finished reply when the alarm writes at its end fail", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await replyToNextTurnOf("Writer", { deltas: ["On it."], hold: true }, accountId);
+		const thread = await startThread(signedIn, [writer]);
+		await say(signedIn, thread.id, "Draft the post");
+		await poll(async () => (await given(signedIn, "Writer")).length).toBe(1);
+		// The model run's own last write, then the one that keeps the reply on its way.
+		await failNext(context, workspaceId, writer, { alarms: 2 });
+		await releaseWorkersAiTurn(accountId);
+
+		await poll(async () => said((await readThread(signedIn, thread.id)).entries)).toEqual([
+			"owner: Draft the post",
+			"Writer: On it.",
+		]);
+		await poll(async () =>
+			Object.entries(await botStored(context, workspaceId, writer)).flatMap(([name, value]) =>
+				name.startsWith("turn:") ? [(value as Turn).status] : [],
+			),
+		).toEqual(["completed"]);
+	}, 90_000);
+
+	it("reaches a bot the bot list missed when it was created", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		// The first try to tell it fails on the list too, and is made again.
+		const failing = await context.request.put(at(workspaceId, "/__test/listing-fails"), {
+			data: { count: 2 },
+		});
+		expect(failing.status()).toBe(204);
+		const made = await context.request.post(at(workspaceId, "/bots"), {
+			data: { operation: crypto.randomUUID(), name: "Writer" },
+		});
+		expect(made.status()).toBe(201);
+		const { id: writer } = (await made.json()) as { id: string };
+		await says(signedIn, "Writer", "On it.");
+
+		const thread = await startThread(signedIn, [writer]);
+		await say(signedIn, thread.id, "Draft the post");
+		await poll(async () => said((await readThread(signedIn, thread.id)).entries)).toEqual([
+			"owner: Draft the post",
+			"Writer: On it.",
+		]);
+		expect(await given(signedIn, "Writer")).toHaveLength(1);
 	}, 90_000);
 
 	it("settles both bots' site requests with one answer when one thread message blocks both on the same site", async () => {

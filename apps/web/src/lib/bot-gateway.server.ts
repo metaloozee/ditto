@@ -22,6 +22,14 @@ const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
 const stopSchema = z.object({ turn: z.string() });
 const discardSchema = z.object({ ids: z.array(z.string()) });
+/** Test stage only: which of the bot's next calls fail, and whether it is held. */
+const faultsSchema = z.object({
+	alarms: z.optional(z.number()),
+	grants: z.optional(z.number()),
+	logs: z.optional(z.number()),
+	turns: z.optional(z.number()),
+});
+const holdSchema = z.object({ hold: z.boolean() });
 /** The most of a page's own name for a message the bot repeats back to open pages. */
 const KEY_LIMIT = 64;
 
@@ -347,6 +355,22 @@ export async function botRoute(
 	if (env.TEST_HOOKS === "on" && path === "/__test/carry-ons" && method === "GET") {
 		const waiting: number = await bot.carryOnsWaiting();
 		return Response.json({ waiting });
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/fail-next" && method === "PUT") {
+		const sent = faultsSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		await bot.failNext(sent.data);
+		return new Response(null, { status: 204 });
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/thread-start" && method === "GET") {
+		const waiting: boolean = await bot.holdThreadStart();
+		return Response.json({ waiting });
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/thread-start" && method === "PUT") {
+		const sent = holdSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		await bot.holdThreadStart(sent.data.hold);
+		return new Response(null, { status: 204 });
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/evict" && method === "POST") {
 		// The abort rejects the call that caused it.
