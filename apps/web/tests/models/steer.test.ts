@@ -29,11 +29,13 @@ import {
 	composer,
 	connectKey,
 	evictBot,
+	failNext,
 	messages,
 	owner,
 	post,
 	PROBE,
 	send,
+	streamedReply,
 	writeBotStored,
 } from "./owner.ts";
 import {
@@ -166,6 +168,54 @@ describe("a message to a busy bot", () => {
 		const asked = await workersAiConversations(accountId);
 		expect(asked.map((said) => saying(said, LATER))).toEqual([0, 1]);
 		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK, LATER]);
+	}, 60_000);
+});
+
+describe("a message whose bookkeeping fails", () => {
+	it("is taken and answered, though its alarm writes fail", async () => {
+		const { context, page, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		// The writes that keep and then cancel its timeline job, each with the try after it.
+		await failNext(context, workspaceId, botId, { alarms: 4 });
+
+		const { status, body } = await post(context, workspaceId, botId, ASK);
+		expect(status, body).toBe(200);
+		expect(streamedReply(body)).toBe("Noted.");
+		const { turns, queue } = await storedOf(page, workspaceId, botId);
+		expect(turns.map(({ message, status: ended }) => [message, ended])).toEqual([
+			[ASK, "completed"],
+		]);
+		expect(queue).toEqual([]);
+		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK]);
+	}, 60_000);
+
+	it("is queued once behind a running turn, though its alarm writes fail", async () => {
+		const { context, page, accountId, workspaceId, botId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+		await send(page, ASK);
+		await messages(page).getByText("Starting.").waitFor();
+
+		await failNext(context, workspaceId, botId, { alarms: 2 });
+		expect((await post(context, workspaceId, botId, LATER)).status).toBe(202);
+		await releaseWorkersAiTurn(accountId);
+		await messages(page).getByText("Linked.").waitFor({ timeout: 15_000 });
+		const { turns } = await storedOf(page, workspaceId, botId);
+		expect(turns.map(({ message }) => message)).toEqual([ASK, LATER]);
+	}, 60_000);
+});
+
+describe("a send that fails before its turn starts", () => {
+	it("leaves the bot free, so the next message starts at once", async () => {
+		const { context, page, accountId, workspaceId, botId } = await setUp();
+		await failNext(context, workspaceId, botId, { grants: 1 });
+		expect((await post(context, workspaceId, botId, ASK)).status).toBe(500);
+		await expect(storedOf(page, workspaceId, botId)).resolves.toEqual({ turns: [], queue: [] });
+
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+		const { status, body } = await post(context, workspaceId, botId, LATER);
+		expect(status, body).toBe(200);
+		expect(streamedReply(body)).toBe("Linked.");
 	}, 60_000);
 });
 
