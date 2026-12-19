@@ -190,7 +190,10 @@ export interface GroupThread {
 }
 
 export const groupThreadName = (thread: Pick<GroupThread, "name" | "members">) =>
-	thread.name ?? listNames(thread.members.map((bot) => bot.name));
+	thread.name ??
+	(thread.members.length > 0
+		? listNames(thread.members.map((bot) => bot.name))
+		: "Thread with no bots");
 
 /** Group threads as the sidebar lists them, above the bots. */
 export interface ThreadLinks {
@@ -229,6 +232,9 @@ export function ThreadTile({
 			aria-hidden
 			className={cn("relative block shrink-0 [container-type:inline-size]", className)}
 		>
+			{!first && (
+				<span className="absolute inset-0 rounded-[30%] border border-dashed border-input" />
+			)}
 			{first && (
 				<span className="absolute start-0 top-0 size-[66cqi] *:size-full!">{first.face}</span>
 			)}
@@ -1169,10 +1175,17 @@ function Composer({
 	/** Typing stops here; text given back past it stays in the field, which says so, unsent. */
 	maxLength?: number;
 }) {
-	const off = mode === "soon" || mode === "opening" || mode === "no-model";
+	const off = mode === "soon" || mode === "opening" || mode === "no-model" || mode === "no-bots";
 	// A running turn takes messages only when the owner can steer it; they queue behind it.
 	const takes = mode === "ready" || (mode === "running" && onSteer !== undefined);
 	const field = React.useRef<HTMLTextAreaElement>(null);
+	// Adding a bot to a thread without any takes the pressed button away; what's next is to write.
+	const lastMode = React.useRef(mode);
+	React.useLayoutEffect(() => {
+		if (lastMode.current === "no-bots" && !off && document.activeElement === document.body)
+			field.current?.focus();
+		lastMode.current = mode;
+	}, [mode, off]);
 	const [typed, setTyped] = React.useState(false);
 	// The messages this field took back, so a draft that grows adds only what's new.
 	const applied = React.useRef(new Set<string>());
