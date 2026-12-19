@@ -58,7 +58,8 @@ export interface Task {
 	next?: string;
 	/** Every task under this one, however deep, in order. */
 	subtasks?: readonly Pick<Task, "id" | "title" | "bot" | "checker" | "phase">[];
-	files?: TurnPublication[];
+	/** One the owner has deleted since keeps its place. */
+	files?: (TurnPublication & { deleted?: boolean })[];
 	action?: UncertainAction;
 	/** Effects outside Ditto that are known to have happened. */
 	confirmed?: readonly string[];

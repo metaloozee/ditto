@@ -270,6 +270,8 @@ export function WorkspaceView({
 	dock,
 	panelActions,
 	screen,
+	onOpenFiles,
+	panelView,
 	bots,
 	activeBot,
 	onSelectBot,
@@ -310,6 +312,10 @@ export function WorkspaceView({
 	panelActions?: React.ReactNode;
 	/** Replaces the placeholder while the shared computer runs. */
 	screen?: React.ReactNode;
+	/** Opens the workspace's published files from the bot panel's Files tile. */
+	onOpenFiles?: () => void;
+	/** Replaces everything in the bot panel and scrolls itself, such as the published files. */
+	panelView?: React.ReactNode;
 	/** Specialists, listed under Bots in the sidebar. */
 	bots?: readonly TeamBot[];
 	/** The specialist whose conversation is open; Ditto's when unset. */
@@ -378,13 +384,29 @@ export function WorkspaceView({
 			maxLength={maxLength}
 		/>
 	);
-	const panel = (
+	const filesTile = React.useRef<HTMLButtonElement>(null);
+	const viewing = Boolean(panelView);
+	const wasViewing = React.useRef(viewing);
+	// Back from a view leaves its button behind, so focus returns to the tile that opened it.
+	React.useLayoutEffect(() => {
+		if (wasViewing.current && !viewing && document.activeElement === document.body)
+			filesTile.current?.focus({ preventScroll: true });
+		wasViewing.current = viewing;
+	}, [viewing]);
+	const panel = panelView ? (
+		// A phone drawer takes its height from its content, so a view that scrolls itself needs one.
+		<div className="-mx-4 -mb-12 flex h-[70dvh] flex-col overflow-hidden pb-12 lg:m-0 lg:h-full lg:pb-0">
+			{panelView}
+		</div>
+	) : (
 		<ComputerPanel
 			name={name}
 			computer={workspace.computer}
 			onOpenSettings={onOpenBotSettings}
 			actions={panelActions}
 			screen={screen}
+			onOpenFiles={onOpenFiles}
+			filesTile={filesTile}
 		/>
 	);
 	return (
@@ -420,7 +442,10 @@ export function WorkspaceView({
 								<aside
 									id={PANEL_ID}
 									aria-label="Computer"
-									className="panel-in h-full overflow-y-auto overscroll-contain p-4"
+									className={cn(
+										"panel-in h-full",
+										panelView ? "overflow-hidden" : "overflow-y-auto overscroll-contain p-4",
+									)}
 								>
 									{panel}
 								</aside>
@@ -1347,7 +1372,7 @@ const CONTROLS = [
 	{ label: "Terminal", icon: ComputerTerminal01Icon },
 	{ label: "Files", icon: Folder01Icon },
 	{ label: "Changes", icon: GitCompareIcon },
-];
+] as const;
 
 /**
  * The bot panel: the computer's state and the bot's settings on the top row, then the screen
@@ -1359,9 +1384,13 @@ function ComputerPanel({
 	onOpenSettings,
 	actions,
 	screen,
+	onOpenFiles,
+	filesTile,
 }: {
 	name: string;
 	computer: Workspace["computer"];
+	filesTile: React.Ref<HTMLButtonElement>;
+	onOpenFiles?: () => void;
 	onOpenSettings?: () => void;
 	actions?: React.ReactNode;
 	screen?: React.ReactNode;
@@ -1418,7 +1447,14 @@ function ComputerPanel({
 			)}
 			<div className="grid grid-cols-3 gap-2">
 				{CONTROLS.map(({ label, icon }) => (
-					<Button key={label} variant="outline" className="h-auto flex-col gap-1.5 py-3" disabled>
+					<Button
+						key={label}
+						ref={label === "Files" ? filesTile : undefined}
+						variant="outline"
+						className="h-auto flex-col gap-1.5 py-3"
+						disabled={label !== "Files" || !onOpenFiles}
+						onClick={label === "Files" ? onOpenFiles : undefined}
+					>
 						<HugeiconsIcon icon={icon} className="size-5" />
 						<span className="text-caption">{label}</span>
 					</Button>
