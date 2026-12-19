@@ -9,6 +9,8 @@ import {
 	Cancel01Icon,
 	ArrowUp02Icon,
 	ChatGptIcon,
+	Delete02Icon,
+	MoreHorizontalIcon,
 	Search01Icon,
 	SparklesIcon,
 	StopIcon,
@@ -31,6 +33,12 @@ import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "#/components/ui/dialog.tsx";
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
 import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group.tsx";
@@ -475,7 +483,10 @@ export function TaskSheet({
 					</div>
 					{children && <div className="mt-5">{children}</div>}
 					{actions && (
-						<div className="mt-6 flex flex-col gap-2 *:data-[slot=button]:h-10">{actions}</div>
+						// Pinned over the drawer's bottom padding, so a long sheet never hides its actions.
+						<div className="sticky bottom-[calc(-1rem-env(safe-area-inset-bottom,0px))] mt-3 mb-[calc(-1rem-env(safe-area-inset-bottom,0px))] flex flex-col gap-2 bg-popover pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] *:data-[slot=button]:h-10">
+							{actions}
+						</div>
 					)}
 				</DrawerContent>
 			</Drawer>
@@ -938,6 +949,7 @@ export function BotSettings({
 	onOverrideChange,
 	open,
 	onOpenChange,
+	onDelete,
 }: {
 	name: string;
 	role: string;
@@ -949,6 +961,8 @@ export function BotSettings({
 	onOverrideChange: (pair: Pair | undefined) => void;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
+	/** Adds Delete to the header's ⋯ menu. Ditto can't be deleted, so it has no menu. */
+	onDelete?: () => void;
 }) {
 	const narrow = useIsMobile();
 	const header = (
@@ -958,6 +972,7 @@ export function BotSettings({
 				<DrawerTitle className="line-clamp-2 font-semibold text-balance break-words">{`${name}’s settings`}</DrawerTitle>
 				<span className="line-clamp-2 text-caption text-muted-foreground">{role}</span>
 			</div>
+			{onDelete && <BotMenu name={name} onDelete={onDelete} />}
 			{!narrow && (
 				<DrawerClose
 					render={<Button variant="ghost" size="icon" className="-me-1 text-muted-foreground" />}
@@ -994,6 +1009,32 @@ export function BotSettings({
 				</DrawerContent>
 			)}
 		</Drawer>
+	);
+}
+
+/** What the owner can do to a whole bot, kept out of the way of its everyday settings. */
+function BotMenu({ name, onDelete }: { name: string; onDelete: () => void }) {
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger
+				render={
+					<Button
+						variant="ghost"
+						size="icon"
+						className="text-muted-foreground max-md:size-10"
+						aria-label={`More for ${name}`}
+					/>
+				}
+			>
+				<HugeiconsIcon icon={MoreHorizontalIcon} />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="end" className="w-auto">
+				<DropdownMenuItem variant="destructive" className="max-md:h-10" onClick={onDelete}>
+					<HugeiconsIcon icon={Delete02Icon} />
+					Delete {name}…
+				</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
 	);
 }
 
@@ -1310,14 +1351,15 @@ export function InterruptionCard({
 
 /**
  * What the composer can do: not yet built, the bot's conversation not open yet (or it didn't
- * open), no model to use, ready, or a turn running.
+ * open), no model to use, a thread with no bots left to answer, ready, or a turn running.
  */
-export type ComposerMode = "soon" | "opening" | "no-model" | "ready" | "running";
+export type ComposerMode = "soon" | "opening" | "no-model" | "no-bots" | "ready" | "running";
 
 export const COMPOSER_PLACEHOLDERS: Record<ComposerMode, (name: string) => string> = {
 	soon: () => "Chat is on its way",
 	opening: (name) => `Message ${name}`,
 	"no-model": (name) => `Connect a model in Settings to message ${name}`,
+	"no-bots": () => "Add a bot to keep talking",
 	ready: (name) => `Message ${name}`,
 	running: (name) => `Message ${name}`,
 };
@@ -1344,7 +1386,7 @@ export function SendOrStop({ mode, onStop }: { mode: ComposerMode; onStop?: () =
 			size="icon"
 			className="grid rounded-full"
 			aria-label={running ? "Stop" : "Send"}
-			disabled={mode === "soon" || mode === "no-model"}
+			disabled={mode === "soon" || mode === "no-model" || mode === "no-bots"}
 		>
 			<HugeiconsIcon icon={ArrowUp02Icon} aria-hidden className={icon(!running)} />
 			<HugeiconsIcon icon={StopIcon} aria-hidden className={icon(running)} />

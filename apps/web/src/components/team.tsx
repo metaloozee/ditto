@@ -12,7 +12,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import type { Account } from "#/components/account.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
@@ -286,7 +286,7 @@ export function ThreadMembersSheet({
 					{`${groupThreadName(thread)} members`}
 				</DrawerTitle>
 				<span className="text-caption text-muted-foreground tabular-nums">
-					{count === 1 ? "You and 1 bot" : `You and ${count} bots`}
+					{count === 0 ? "Only you" : count === 1 ? "You and 1 bot" : `You and ${count} bots`}
 				</span>
 			</div>
 			{!narrow && (
@@ -383,6 +383,71 @@ export function ThreadMembersSheet({
 				</DrawerContent>
 			)}
 		</Drawer>
+	);
+}
+
+/** A long team folds after these, so the card never outgrows the conversation. */
+const OFFERED = 4;
+
+/** Ends a thread whose last bot was deleted: what it was left with, and the bots to add. */
+export function ThreadWithoutBots({
+	bots,
+	onAdd,
+}: {
+	/** Every bot in the workspace, Ditto first. */
+	bots: readonly TeamBot[];
+	onAdd: (bot: TeamBot) => void;
+}) {
+	const id = useId();
+	const [all, setAll] = useState(false);
+	const folded = !all && bots.length > OFFERED + 1;
+	const list = useRef<HTMLUListElement>(null);
+	return (
+		<section
+			aria-labelledby={id}
+			className="mx-auto mt-4 flex w-full max-w-md flex-col rounded-xl border bg-card p-4"
+		>
+			<h3 id={id} className="text-body font-medium">
+				No bots are left in this thread
+			</h3>
+			<p className="text-caption text-pretty text-muted-foreground">
+				Add one to keep talking. It reads everything said here before it joined.
+			</p>
+			<ul ref={list} className="mt-2 flex flex-col">
+				{(folded ? bots.slice(0, OFFERED) : bots).map((bot) => (
+					<li key={bot.id} className="flex min-h-12 items-center gap-3">
+						<Person
+							face={<span className="size-8 shrink-0 *:size-full!">{bot.face}</span>}
+							name={bot.name}
+							detail={bot.role}
+						/>
+						<Button
+							variant="outline"
+							size="sm"
+							aria-label={`Add ${bot.name}`}
+							className="max-md:h-10"
+							onClick={() => onAdd(bot)}
+						>
+							Add
+						</Button>
+					</li>
+				))}
+			</ul>
+			{folded && (
+				<Button
+					variant="ghost"
+					size="sm"
+					className="mt-1 self-center text-muted-foreground max-md:h-10"
+					onClick={() => {
+						setAll(true);
+						// On to the first bot that was folded away.
+						requestAnimationFrame(() => list.current?.querySelectorAll("button")[OFFERED]?.focus());
+					}}
+				>
+					Show {bots.length - OFFERED} more
+				</Button>
+			)}
+		</section>
 	);
 }
 

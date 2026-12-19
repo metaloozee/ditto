@@ -626,6 +626,27 @@ function DesignSystem() {
 					>
 						Group threads and team timeline prototype
 					</Link>
+					<Link
+						to="/design/screens"
+						search={{ state: "thread" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						Screens prototype
+					</Link>
+					<Link
+						to="/design/deletion"
+						search={{ state: "settings" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						Deleting a specialist prototype
+					</Link>
+					<Link
+						to="/design/files"
+						search={{ state: "many" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						Published files prototype
+					</Link>
 				</Section>
 
 				<Separator />
