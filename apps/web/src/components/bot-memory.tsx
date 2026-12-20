@@ -290,7 +290,7 @@ function FactMenu({
 	onVersions: () => void;
 	onForget: () => void;
 }) {
-	const source = fact.source;
+	const exchange = fact.source.kind === "message" ? fact.source.exchange : undefined;
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger
@@ -308,8 +308,8 @@ function FactMenu({
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end" className="w-52">
 				<DropdownMenuItem onClick={onEdit}>Edit</DropdownMenuItem>
-				{source.kind === "message" && (
-					<DropdownMenuItem onClick={() => onShowSource(source.exchange)}>
+				{exchange && (
+					<DropdownMenuItem onClick={() => onShowSource(exchange)}>
 						Show the message
 					</DropdownMenuItem>
 				)}

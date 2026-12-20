@@ -21,7 +21,15 @@ import { MAX_TASK_DEPTH, MAX_THREAD_HOPS, MAX_THREAD_RATE } from "../../src/work
 import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { addSpecialist, botPath, botStored, evictBot, failNext, owner } from "./owner.ts";
+import {
+	addSpecialist,
+	botPath,
+	botStored,
+	deleteBot,
+	evictBot,
+	failNext,
+	owner,
+} from "./owner.ts";
 import {
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
@@ -252,6 +260,51 @@ describe("group threads (#117)", () => {
 			"removed",
 			"message",
 		]);
+	}, 90_000);
+
+	it("takes a deleted bot out of its threads, keeping what it said, and lets the owner add one to a thread left empty", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const analyst = await addSpecialist(context, workspaceId, "Analyst");
+		const both = await startThread(signedIn, [writer, analyst], "Both");
+		const alone = await startThread(signedIn, [writer], "Launch");
+		await says(signedIn, "Writer", "Drafted.");
+		await say(signedIn, alone.id, "Draft it");
+		await poll(async () => said((await readThread(signedIn, alone.id)).entries)).toContain(
+			"Writer: Drafted.",
+		);
+		const page = await context.newPage();
+		await open(page, "/");
+		await page.getByRole("button", { name: /Launch/ }).click();
+		await page.getByText("Drafted.").last().waitFor();
+
+		await poll(async () => (await deleteBot(context, workspaceId, writer)).status).toBe(200);
+
+		expect((await readThread(signedIn, both.id)).members.map(({ name }) => name)).toEqual([
+			"Analyst",
+		]);
+		const left = await readThread(signedIn, alone.id);
+		expect(left.members).toEqual([]);
+		expect(said(left.entries)).toEqual(["owner: Draft it", "Writer: Drafted."]);
+		expect(left.entries.at(-1)).toMatchObject({
+			kind: "removed",
+			bot: { name: "Writer" },
+			deleted: true,
+		});
+
+		await page
+			.getByText("You deleted Writer, so it left this thread. What it said stays.")
+			.waitFor();
+		const empty = page.getByRole("region", { name: "No bots are left in this thread" });
+		await empty.getByRole("button", { name: "Add Analyst" }).click();
+		await empty.waitFor({ state: "hidden" });
+		await says(signedIn, "Analyst", "I read it.");
+		await say(signedIn, alone.id, "Anything to add?");
+		await poll(async () => said((await readThread(signedIn, alone.id)).entries)).toContain(
+			"Analyst: I read it.",
+		);
+		expect((await given(signedIn, "Analyst")).at(-1)).toContain("Drafted.");
 	}, 90_000);
 
 	it("lets a bot taken out before a message reached it read that message once it is added back", async () => {

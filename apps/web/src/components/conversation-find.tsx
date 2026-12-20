@@ -313,6 +313,7 @@ function MemoryMatch({
 	onShowSource: (exchange: string) => void;
 }) {
 	const source = fact.source;
+	const exchange = source.kind === "message" ? source.exchange : undefined;
 	return (
 		<div className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg px-2.5 py-2">
 			<span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground">
@@ -332,13 +333,13 @@ function MemoryMatch({
 					<Matched text={fact.versions.at(-1)?.text ?? ""} query={query} />
 				</p>
 			</div>
-			{source.kind === "message" && (
+			{exchange && (
 				<Button
 					variant="outline"
 					size="xs"
 					// On a phone it drops under the fact, lined up with the text.
 					className="shrink-0 @max-[28rem]/find:ms-9"
-					onClick={() => onShowSource(source.exchange)}
+					onClick={() => onShowSource(exchange)}
 				>
 					Show the message
 				</Button>

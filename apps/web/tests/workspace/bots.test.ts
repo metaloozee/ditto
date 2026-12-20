@@ -1,7 +1,8 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
+import { deleteBot } from "../models/owner.ts";
 
 interface Bot {
 	id: string;
@@ -117,6 +118,81 @@ describe("creating a bot (#99)", () => {
 		expect(bySpecialist.refused).toMatch(/Only Ditto/);
 		expect(onTask.refused).toMatch(/owner's own message/);
 		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff, created]);
+	});
+});
+
+describe("deleting a bot (#133)", () => {
+	it("takes its row out even when a new bot brings the count back before the list is repaired", async () => {
+		const context = await signedIn();
+		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
+		const { created: bubble } = await createBot(context, workspaceId, chiefOfStaff.id, "Bubble");
+		const failing = await context.request.put(
+			`/api/workspaces/${workspaceId}/__test/listing-fails`,
+			{
+				data: { count: 2 },
+			},
+		);
+		expect(failing.status()).toBe(204);
+
+		expect((await deleteBot(context, workspaceId, bubble?.id ?? "")).status).toBe(200);
+		const { created: fig } = await createBot(context, workspaceId, chiefOfStaff.id, "Fig");
+		const names = async () => (await botList(context, workspaceId)).map(({ name }) => name).sort();
+		expect(await names()).toEqual(["Bubble", "Ditto"]);
+		await openWorkspace(context);
+
+		expect(await names()).toEqual(["Ditto", "Fig"]);
+		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff, fig]);
+	});
+
+	it("frees its name for a new bot, and never brings it back for its old order", async () => {
+		const context = await signedIn();
+		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
+		const create = (operation: string) =>
+			createBot(context, workspaceId, chiefOfStaff.id, "Bubble", { operation });
+		const { created: first } = await create("order-1");
+		expect((await deleteBot(context, workspaceId, first?.id ?? "")).status).toBe(200);
+
+		expect((await create("order-1")).refused).toBe("Bubble was deleted.");
+		const { created: second } = await create("order-2");
+
+		expect(second?.name).toBe("Bubble");
+		expect(second?.id).not.toBe(first?.id);
+		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff, second]);
+	});
+
+	it("deletes it from its settings, with the Hoodie and mood this browser kept for its name", async () => {
+		const context = await signedIn();
+		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
+		await createBot(context, workspaceId, chiefOfStaff.id, "Bubble");
+		const page = await context.newPage();
+		page.setDefaultTimeout(8_000);
+		await open(page, "/?panel=computer");
+		const face = `ditto-face:${workspaceId}:bubble`;
+		const kept = () =>
+			page.evaluate(
+				(key) => [`look:${key}`, `mood:${key}`].map((each) => localStorage.getItem(each)),
+				face,
+			);
+		await page.evaluate((key) => {
+			localStorage.setItem(`look:${key}`, JSON.stringify("Cobalt"));
+			localStorage.setItem(`mood:${key}`, JSON.stringify("happy"));
+		}, face);
+		await open(page, "/?panel=computer");
+		const bots = page.getByRole("button", { name: /^Bubble/ });
+		await bots.first().click();
+		await page.getByRole("button", { name: "Bubble’s settings" }).click();
+		await page.getByRole("button", { name: "More for Bubble" }).click();
+		await page.getByRole("menuitem", { name: "Delete Bubble…" }).click();
+		const asked = page.getByRole("dialog", { name: "Delete Bubble?" });
+		expect(await kept()).toEqual([JSON.stringify("Cobalt"), JSON.stringify("happy")]);
+		await asked.getByRole("button", { name: "Delete Bubble" }).click();
+
+		await page.getByText("Bubble is deleted").waitFor();
+		await asked.waitFor({ state: "hidden" });
+		await page.getByRole("button", { name: "Ditto’s settings" }).waitFor();
+		await expect.poll(() => bots.count()).toBe(0);
+		expect(await kept()).toEqual([null, null]);
+		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff]);
 	});
 });
 
