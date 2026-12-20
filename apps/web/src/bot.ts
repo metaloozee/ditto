@@ -5,6 +5,7 @@ import { drizzle } from "drizzle-orm/d1";
 
 import type {
 	BotRpc,
+	BotWork,
 	ConversationEvent,
 	Fact,
 	FactChange,
@@ -25,7 +26,7 @@ import type {
 	TurnStatus,
 	Untrusted,
 } from "./bot-rpc.ts";
-import { refOf, searched, sharesOf } from "./bot-rpc.ts";
+import { BOT_ERASED, refOf, searched, sharesOf } from "./bot-rpc.ts";
 import {
 	Conversation,
 	type Earlier,
@@ -583,6 +584,15 @@ const botReply = (turn: Turn, from = 0): LoggedMessage => ({
 	at: turn.endedAt ?? turn.startedAt,
 });
 
+/** All that is kept of a deleted bot, so nothing is written to its object again. */
+const ERASED = "erased";
+
+/** `ctx` of a bot that wasn't deleted. Checked before anything else touches its storage. */
+function unerased(ctx: DurableObjectState): DurableObjectState {
+	if (ctx.storage.kv.get(ERASED)) throw new Error(BOT_ERASED);
+	return ctx;
+}
+
 /**
  * One per bot, holding its one lifetime conversation and running its turns through Pi. Holds no
  * credential: each turn asks the account's Credentials object for the one its call needs, and
@@ -775,7 +785,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #lifecycle: Lifecycle<AuthEnv>;
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
-		super(ctx, env);
+		super(unerased(ctx), env);
 		this.#log = new MessageLog(ctx.storage.sql);
 		this.#memory = new CoreMemory(ctx.storage.sql);
 		this.#files = new MemoryFiles(ctx.storage.sql);
@@ -1624,6 +1634,30 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	async unfinishedWork(): Promise<BotWork[]> {
+		await this.#open();
+		const work = new Set<BotWork>();
+		if (this.#running || this.#draining || this.#reading) work.add("replying");
+		for (const [, turn] of this.ctx.storage.kv.list<Turn>({ prefix: "turn:" })) {
+			if (turn.status === "running") work.add("replying");
+			if (turn.status === "paused") work.add("answer");
+			if (turn.status === "interrupted") work.add("connection");
+		}
+		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+		if (queue.length || (await this.#inbox()).length) work.add("queued");
+		return [...work];
+	}
+
+	async erase(): Promise<void> {
+		for (const socket of this.ctx.getWebSockets()) socket.close(1000, BOT_ERASED);
+		await this.ctx.storage.deleteAlarm();
+		await this.ctx.storage.deleteAll();
+		this.ctx.storage.kv.put(ERASED, true);
+		await this.ctx.storage.sync();
+		// What still runs in this instance ends with it, so it writes nothing more.
+		this.ctx.abort(BOT_ERASED);
+	}
+
 	taskChanged(task: TaskView): void {
 		this.#broadcast({ type: "task", task });
 	}
@@ -2142,7 +2176,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests, approvals, tasks, members, unsent] = await Promise.all([
+			const [page, pending, siteRequests, approvals, tasks, roster, unsent] = await Promise.all([
 				this.history(null, reach),
 				this.pending(ids),
 				this.#siteRequests(),
@@ -2157,7 +2191,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				type: "sync",
 				...pending,
 				turns,
-				members,
+				...roster,
 				siteRequests,
 				approvals,
 				tasks,
@@ -2195,10 +2229,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return membership ? this.env.WORKSPACE.getByName(membership.workspaceId) : null;
 	}
 
-	/** The workspace's bots, for a page that may have missed one being created while away. */
-	async #members(): Promise<Member[]> {
-		const workspace = await this.#workspace();
-		return workspace ? await workspace.members() : [];
+	/** The workspace's bots, and those deleted, for a page that may have missed either while away. */
+	async #members(): Promise<{ members: Member[]; deleted: Member[] }> {
+		const team = await (await this.#workspace())?.team(this.#botId);
+		if (!team) return { members: [], deleted: [] };
+		return { members: [team.chiefOfStaff, ...team.specialists], deleted: team.deleted };
 	}
 
 	/** The tasks this bot handed on, as its workspace keeps them. */
@@ -2309,7 +2344,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!this.#shared || this.#shared.turnId !== turnId) {
 			const read = async () => {
 				const workspace = await this.#workspace();
-				return workspace ? await workspace.sharedPreferences() : [];
+				return workspace ? await workspace.sharedPreferences(this.#botId) : [];
 			};
 			this.#shared = {
 				turnId,

@@ -198,6 +198,13 @@ export async function addSpecialist(
 	return id;
 }
 
+/** Deletes bot `botId` as the owner does: the answer's status and body. */
+export async function deleteBot(context: BrowserContext, workspaceId: string, botId: string) {
+	const answer = await context.request.delete(botPath(workspaceId, botId));
+	const body: unknown = await answer.json().catch(() => null);
+	return { status: answer.status(), body };
+}
+
 /**
  * Has the workspace look after its tasks from now on as if `quietMs` were the ten minutes a task
  * may go without progress.

@@ -2,7 +2,8 @@ import { Container } from "@cloudflare/containers";
 import { and, eq, notInArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
-import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
+import { BOT_ERASED } from "./bot-rpc.ts";
+import type { BotWork, Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { DeskFeed } from "./desk-feed.ts";
 import { type Dispatch, Dispatches } from "./dispatches.ts";
@@ -76,6 +77,7 @@ import type {
 	PublishOutcome,
 	ReadPart,
 	ReadSiteList,
+	Deletion,
 	ShellJob,
 	SiteAnswer,
 	SitesAdded,
@@ -83,6 +85,7 @@ import type {
 	TaskFile,
 	TaskView,
 	Team,
+	UnfinishedWork,
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
@@ -121,6 +124,10 @@ const CHECKPOINT_SECONDS = 60;
 const FILES_KEPT = "filesBackup:";
 /** The record of the one archive that held every folder before each bot had its own (#129). */
 const SHARED_BACKUP = "filesBackup";
+/** A bot the owner deleted is kept by its name under this and its ID, with the cleanup still due. */
+const DELETED = "deletedBot:";
+/** How long removing a deleted bot's folder from a running computer may take. */
+const REMOVE_FOLDER_MS = 30_000;
 /** A folder's restore that fails is tried once more before the status reports it. */
 const RESTORE_ATTEMPTS = 2;
 /** As the command runner takes it. */
@@ -130,6 +137,7 @@ const MAX_PUBLISHED_BYTES = 100 * 1024 ** 2;
 const MAX_CHECKED_BYTES = 2 * 1024 ** 2;
 const MAX_EVIDENCE_BYTES = 8 * 1024 ** 2;
 
+const NOT_A_MEMBER = "This bot is not a member of the workspace.";
 const NO_RESULT = "There is no result to check in this turn.";
 
 const MAX_BACKUP_BYTES = 4 * 1024 ** 3;
@@ -195,6 +203,16 @@ export interface Instance {
 	files(bot: string, since: string | null, signal: AbortSignal): Promise<WorkingFiles | null>;
 	/** Unpacks `archive`, `bytes` long, over `bot`'s folder on the running instance. */
 	restoreFiles(bot: string, archive: ReadableStream<Uint8Array>, bytes: number): Promise<void>;
+	/** Removes `bot`'s folder from the running instance, if it is there. Doesn't count as use. */
+	removeFiles(bot: string): Promise<void>;
+}
+
+/** What deleting a bot still leaves to do: its row in the bot list, its object and its folder. */
+type Cleanup = "list" | "object" | "files";
+
+interface DeletedBot extends Member {
+	deletedAt: string;
+	left: Cleanup[];
 }
 
 /** What a bot's folder is now, and the archive of it when it changed. */
@@ -650,6 +668,9 @@ class SyntheticInstance implements Instance {
 		}
 		this.workingFiles[bot] = restored;
 	}
+	async removeFiles(bot: string): Promise<void> {
+		delete this.workingFiles[bot];
+	}
 	async blocked(started: string | null, after: number): Promise<Response> {
 		this.#reach();
 		const from = started === this.#started ? after : 0;
@@ -1000,6 +1021,22 @@ function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefin
 	return undefined;
 }
 
+/** Names exactly who the bot list holds, so a bot deleted and another created still shows. */
+const listedAs = (members: readonly Member[]) => members.map(({ id }) => id).join(" ");
+
+/** What the owner reads of each kind of work a bot hasn't finished. */
+const UNFINISHED: Record<BotWork, string> = {
+	replying: "Replying to you",
+	queued: "A message waiting for its reply",
+	answer: "Waiting for your answer",
+	connection: "Waiting for its model connection",
+};
+
+/** Everything under `prefix`, read whole, so it can be changed while it is gone through. */
+const allUnder = <T>(kv: SyncKvStorage, prefix: string): [string, T][] => [
+	...kv.list<T>({ prefix }),
+];
+
 /** Who used a screen last, kept until the computer stops, and whether they hold it still. */
 interface ScreenUse {
 	bot: string;
@@ -1136,6 +1173,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#listing: Promise<unknown> = Promise.resolve();
 	/** The bots' folders are backed up and restored one at a time. */
 	#files: Promise<unknown> = Promise.resolve();
+	/** The parts of deleted bots' cleanup under way, by bot and part, so none runs twice at once. */
+	readonly #cleaning = new Map<string, Promise<void>>();
 	/** Test stage only: the messages whose next acknowledgement is lost. */
 	#lostAcks = new Set<LostAck>();
 
@@ -1151,7 +1190,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			approvals: () => this.#approvals(),
 			sites: () =>
 				[...ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })].flatMap(([, site]) =>
-					site.kind === "navigation" ? [site] : [],
+					// A deleted bot has nobody to ask what its request was for, nor to tell of an answer.
+					site.kind === "navigation" && this.#member(site.bot) ? [site] : [],
 				),
 			tasks: () => {
 				const chiefOfStaff = ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff");
@@ -1286,6 +1326,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					throw new Error(`Restoring the folder answered ${answer.status}: ${why}`);
 				}
 			},
+			removeFiles: async (bot) => {
+				const answer = await container()
+					.getTcpPort(SHELL_PORT)
+					.fetch(`http://instance/home/${bot}`, {
+						method: "DELETE",
+						signal: AbortSignal.timeout(REMOVE_FOLDER_MS),
+					});
+				if (!answer.ok) throw new Error(`Removing the folder answered ${answer.status}`);
+			},
 		};
 	}
 
@@ -1333,6 +1382,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (untold || this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
 			await this.#tellLater();
 		}
+		if (this.#toCleanUp().length > 0) await this.cleanUpDeleted();
 		await this.#watch();
 
 		return {
@@ -1343,9 +1393,251 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async members(): Promise<Member[]> {
-		const chiefOfStaff = await this.ctx.storage.get<ChiefOfStaff>("chiefOfStaff");
-		const specialists = (await this.ctx.storage.get<Member[]>("specialists")) ?? [];
+		return this.#members();
+	}
+
+	#members(): Member[] {
+		const { kv } = this.ctx.storage;
+		const chiefOfStaff = kv.get<ChiefOfStaff>("chiefOfStaff");
+		const specialists = kv.get<Member[]>("specialists") ?? [];
 		return chiefOfStaff ? [chiefOfStaff, ...specialists] : specialists;
+	}
+
+	/**
+	 * Bot `id` while it is on the team. The one check that every call from a bot passes, and every
+	 * call to one: a deletion ends membership first, so nothing reaches or speaks for a deleted bot.
+	 * What waits on anything else checks again after it.
+	 */
+	#member(id: string): Member | undefined {
+		return this.#members().find((member) => member.id === id);
+	}
+
+	/** Why `bot` may do nothing more in its turn `turn`, or undefined while it may. */
+	#barred(bot: string, turn: string): { refused: "not-a-member" | "cancelled" } | undefined {
+		if (!this.#member(bot)) return { refused: "not-a-member" };
+		return this.#tasks.isCancelled(bot, turn) ? { refused: "cancelled" } : undefined;
+	}
+
+	#deletedRecords(): DeletedBot[] {
+		return [...this.ctx.storage.kv.list<DeletedBot>({ prefix: DELETED })].map(([, each]) => each);
+	}
+
+	async deletedBots(): Promise<Member[]> {
+		return this.#deletedRecords().map(({ id, name, role }) => ({
+			id,
+			name,
+			...(role && { role }),
+		}));
+	}
+
+	async deletion(id: string): Promise<Deletion | null> {
+		const [chiefOfStaff] = this.#members();
+		const member = this.#member(id);
+		if (!member || member.id === chiefOfStaff?.id) return null;
+		const [files, unfinished] = await Promise.all([
+			this.#publishedBy(id),
+			this.#unfinished(member),
+		]);
+		return { files, ...(unfinished ? { unfinished } : {}) };
+	}
+
+	async deleteBot(
+		id: string,
+	): Promise<{ deleted: Member } | { refused: string; unfinished?: UnfinishedWork } | null> {
+		const { kv } = this.ctx.storage;
+		const before = kv.get<DeletedBot>(DELETED + id);
+		if (before) {
+			if (before.left.length) await this.cleanUpDeleted();
+			return { deleted: { id, name: before.name } };
+		}
+		const member = this.#member(id);
+		if (!member) return null;
+		if (member.id === this.#members()[0]?.id)
+			return { refused: `${member.name} can't be deleted.` };
+		// Scheduled first, so a reset right after the write still leaves it to be cleaned up.
+		await this.#cleanUpLater();
+		const unfinished = await this.#unfinished(member);
+		if (unfinished) return { refused: `${member.name} still has work.`, unfinished };
+		// Another request may have deleted it, or Ditto given it a task, meanwhile.
+		if (!this.#member(id)) return this.deleteBot(id);
+		const tasks = this.#unfinishedTasks(id);
+		if (tasks) return { refused: `${member.name} still has work.`, unfinished: tasks };
+		this.ctx.storage.transactionSync(() => {
+			const specialists = kv.get<Member[]>("specialists") ?? [];
+			kv.put(
+				"specialists",
+				specialists.filter((each) => each.id !== id),
+			);
+			kv.put<DeletedBot>(DELETED + id, {
+				...member,
+				deletedAt: new Date().toISOString(),
+				left: ["list", "object", "files"],
+			});
+			this.#forget(id);
+		});
+		this.#desk.changed();
+		// The files can wait behind a slow upload, so the owner doesn't wait for them.
+		this.ctx.waitUntil(this.#cleanUp(id, "files"));
+		await Promise.all([this.#cleanUp(id, "list"), this.#cleanUp(id, "object")]);
+		return { deleted: { id, name: member.name } };
+	}
+
+	/** The unfinished work `bot` has a part in, for the owner to finish or cancel first. */
+	async #unfinished(member: Member): Promise<UnfinishedWork | undefined> {
+		const tasks = this.#unfinishedTasks(member.id);
+		if (tasks) return tasks;
+		const why = (await this.env.BOT.getByName(member.id).unfinishedWork()).map(
+			(each) => UNFINISHED[each],
+		);
+		if (await this.#runsCommand(member.id)) why.push("Running a command");
+		return why.length ? { why, in: { id: member.id, name: member.name } } : undefined;
+	}
+
+	/** The unfinished task trees `bot` has a part in, all shown in Ditto's conversation. */
+	#unfinishedTasks(bot: string): UnfinishedWork | undefined {
+		const why = this.#tasks.unfinishedWith(bot).map(({ title }) => title);
+		const [chiefOfStaff] = this.#members();
+		return why.length && chiefOfStaff
+			? { why, in: { id: chiefOfStaff.id, name: chiefOfStaff.name } }
+			: undefined;
+	}
+
+	/** Whether a command of `bot`'s still runs on the computer, or is on its way there. */
+	async #runsCommand(bot: string): Promise<boolean> {
+		for (const sent of this.#dispatches.by(bot)) {
+			if (sent.status === "sent") return true;
+			if (sent.status === "refused" || sent.exit !== undefined) continue;
+			if ((await this.#jobOf(sent))?.state === "running") return true;
+		}
+		return false;
+	}
+
+	/** How many files `bot` published. */
+	async #publishedBy(bot: string): Promise<number> {
+		const prefix = `${await this.#workspaceId()}/published/`;
+		let files = 0;
+		let cursor: string | undefined;
+		do {
+			const page = await this.env.FILES.list({ prefix, cursor, include: ["customMetadata"] });
+			files += page.objects.filter(({ customMetadata }) => customMetadata?.bot === bot).length;
+			cursor = page.truncated ? page.cursor : undefined;
+		} while (cursor);
+		return files;
+	}
+
+	/**
+	 * Takes deleted bot `id` out of everything this object keeps, except what stays: its published
+	 * files, its tasks with what they did, what it said in threads, what it shared, and its answered
+	 * site requests, whose sites stay approved.
+	 */
+	#forget(id: string): void {
+		const { kv } = this.ctx.storage;
+		for (const thread of this.#threads.list()) this.#threads.remove(thread.id, id, true);
+		this.#timeline.forget(id);
+		this.#dispatches.forget(id, (task) => this.#tasks.get(task) !== undefined);
+		for (const [key, job] of allUnder<KeptJob>(kv, "job:")) {
+			if (job.bot === id) kv.delete(key);
+		}
+		for (const [key, approval] of allUnder<ActionApproval>(kv, "approval:")) {
+			if (approval.bot !== id) continue;
+			if (!this.#tasks.get(approval.task)) kv.delete(key);
+			else if (["pending", "approved"].includes(approval.status)) {
+				kv.put<ActionApproval>(key, { ...approval, status: "withdrawn" });
+			}
+		}
+		for (const [key, site] of allUnder<BlockedSite>(kv, "blocked:")) {
+			if (site.bot === id && site.status === "pending") kv.delete(key);
+		}
+		for (const prefix of ["tell:", "tellApproval:", "tellUncertain:"]) {
+			for (const [key, { bot }] of allUnder<{ bot: string }>(kv, prefix)) {
+				if (bot === id) kv.delete(key);
+			}
+		}
+		if (kv.get<Loading>(LOADING)?.bot === id) kv.delete(LOADING);
+		for (const screen of this.#screens()) {
+			const use = this.#screenUse(screen);
+			if (use?.held && use.bot === id) this.#useScreen(screen, { ...use, held: false });
+		}
+		this.#screenWaits.delete(id);
+	}
+
+	#toCleanUp(): DeletedBot[] {
+		return this.#deletedRecords().filter(({ left }) => left.length > 0);
+	}
+
+	/**
+	 * Carries on cleaning up after each deleted bot, and again later until nothing is left. Public
+	 * so its schedule can fire. It waits for none of it: an upload can hold a folder's removal, and
+	 * the computer's lifetime stop shares this alarm.
+	 */
+	async cleanUpDeleted(): Promise<void> {
+		const unclean = this.#toCleanUp();
+		for (const { id, left } of unclean) {
+			for (const part of left) this.ctx.waitUntil(this.#cleanUp(id, part));
+		}
+		if (unclean.length === 0) return;
+		this.deleteSchedules("cleanUpDeleted");
+		await this.#scheduleCleanUp();
+	}
+
+	/** Has the cleanup carried on later, unless that is scheduled already. */
+	async #cleanUpLater(): Promise<void> {
+		if ((await this.listSchedules("cleanUpDeleted")).length === 0) await this.#scheduleCleanUp();
+	}
+
+	#scheduleCleanUp(): Promise<unknown> {
+		const wait = this.env.TEST_HOOKS === "on" ? TELL_AGAIN_TEST_MS : TELL_AGAIN_MS;
+		return this.schedule(new Date(Date.now() + wait), "cleanUpDeleted");
+	}
+
+	/** Does `part` of what deleting bot `id` left, and notes it done. Repeated, it changes nothing. */
+	#cleanUp(id: string, part: Cleanup): Promise<void> {
+		const key = `${id}:${part}`;
+		const under = this.#cleaning.get(key);
+		if (under) return under;
+		const work = {
+			list: () => this.reconcileBotList(),
+			object: () => this.#eraseBot(id),
+			files: () => this.#deleteFiles(id),
+		};
+		const cleaned = work[part]()
+			.then(() => {
+				const { kv } = this.ctx.storage;
+				const record = kv.get<DeletedBot>(DELETED + id);
+				if (!record) return;
+				const left = record.left.filter((each) => each !== part);
+				kv.put<DeletedBot>(DELETED + id, { ...record, left });
+			})
+			.catch((error: unknown) => {
+				console.error(`The ${part} of deleted bot ${id} wasn't cleaned up:`, error);
+			})
+			.finally(() => this.#cleaning.delete(key));
+		this.#cleaning.set(key, cleaned);
+		return cleaned;
+	}
+
+	/** Empties deleted bot `id`'s object, which ends by refusing every call, this one included. */
+	async #eraseBot(id: string): Promise<void> {
+		if (this.#tellFails > 0) {
+			this.#tellFails--;
+			throw new Error("The test stage made the bot unreachable");
+		}
+		try {
+			await this.env.BOT.getByName(id).erase();
+		} catch (error) {
+			if (!(error instanceof Error && error.message.includes(BOT_ERASED))) throw error;
+		}
+	}
+
+	/** Deletes deleted bot `id`'s backup and folder, after any backup or restore already running. */
+	async #deleteFiles(id: string): Promise<void> {
+		const deleted = this.#files.then(async () => {
+			await this.env.FILES.delete(await this.#filesKey(id));
+			this.ctx.storage.kv.delete(FILES_KEPT + id);
+			if (this.#instance.running) await this.#instance.removeFiles(id);
+		});
+		this.#files = deleted.catch(() => {});
+		await deleted;
 	}
 
 	async addSpecialist(member: Member): Promise<boolean> {
@@ -1357,25 +1649,27 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** Writes `member` into the team with `also`. The one way in: no ID on the team, Ditto's above all, is taken over. */
 	async #admitMember(member: Member, also: Record<string, unknown> = {}): Promise<boolean> {
-		if ((await this.members()).some((each) => each.id === member.id)) return false;
+		if (this.#member(member.id) || this.ctx.storage.kv.get(DELETED + member.id)) return false;
 		const specialists = (await this.ctx.storage.get<Member[]>("specialists")) ?? [];
 		await this.ctx.storage.put({ ...also, specialists: [...specialists, member] });
 		return true;
 	}
 
 	async team(bot: string): Promise<Team | null> {
-		const chiefOfStaff = await this.ctx.storage.get<ChiefOfStaff>("chiefOfStaff");
-		const self = (await this.members()).find((member) => member.id === bot);
+		const { kv } = this.ctx.storage;
+		const self = this.#member(bot);
+		const chiefOfStaff = kv.get<ChiefOfStaff>("chiefOfStaff");
 		if (!chiefOfStaff || !self) return null;
-		const specialists = (await this.ctx.storage.get<Member[]>("specialists")) ?? [];
-		return { self, chiefOfStaff, specialists, tasks: this.#tasks.openFrom(bot) };
+		const specialists = kv.get<Member[]>("specialists") ?? [];
+		const deleted = await this.deletedBots();
+		return { self, chiefOfStaff, specialists, deleted, tasks: this.#tasks.openFrom(bot) };
 	}
 
 	async createBot(
 		by: "owner" | { bot: string; turn: OrderingTurn },
 		sent: BotOrder,
 	): Promise<{ created: Member } | { refused: string }> {
-		const [chiefOfStaff, ...specialists] = await this.members();
+		const [chiefOfStaff, ...specialists] = this.#members();
 		if (!chiefOfStaff) return { refused: "This workspace hasn't been opened yet." };
 		if (by !== "owner") {
 			if (chiefOfStaff.id !== by.bot) return { refused: "Only Ditto creates bots." };
@@ -1394,7 +1688,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// The owner's page names its own operations, so they are kept apart from Ditto's.
 		const order = `createdBot:${by === "owner" ? "owner:" : ""}${sent.operation}`;
 		const before = await this.ctx.storage.get<Member>(order);
-		if (before) return { created: before };
+		if (before) {
+			return this.#member(before.id)
+				? { created: before }
+				: { refused: `${before.name} was deleted.` };
+		}
 		const taken = [chiefOfStaff, ...specialists].find((member) => sameName(member.name, name));
 		if (taken) {
 			return {
@@ -1421,11 +1719,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		order: AssignOrder,
 		turn: OrderingTurn,
 	): Promise<{ assigned: DelegatedTask } | { refused: string }> {
-		const before = this.#tasks.ordered(requester, order.operation);
-		if (before) return { assigned: before };
 		const team = await this.team(requester);
+		const before = team && this.#tasks.ordered(requester, order.operation);
+		if (before) return { assigned: before };
 		const owner = await this.ctx.storage.get<string>("owner");
-		if (!team || !owner) return { refused: "This bot is not a member of the workspace." };
+		if (!team || !owner) return { refused: NOT_A_MEMBER };
 		const { self, specialists, chiefOfStaff } = team;
 		const draft: Draft = {
 			order,
@@ -1440,7 +1738,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#stopTooDeep(self, order, turn);
 			return { refused: why };
 		}
-		return this.#deliverAfter(() => this.#tasks.assign(draft));
+		return this.#deliverAfter(() =>
+			// The owner may have deleted either while the other was asked.
+			!this.#member(requester) || (draft.bot && !this.#member(draft.bot.id))
+				? { refused: `${order.bot} is no longer on the team.` }
+				: this.#tasks.assign(draft),
+		);
 	}
 
 	/**
@@ -1470,7 +1773,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	): Promise<{ retried: DelegatedTask } | { refused: string }> {
 		const owner = await this.ctx.storage.get<string>("owner");
 		const team = await this.team(requester);
-		if (!team) return { refused: "This bot is not a member of the workspace." };
+		if (!team) return { refused: NOT_A_MEMBER };
 		const kept = this.#tasks.get(task);
 		// Only stalled work starts again on its bot. A result nobody checked goes back to its
 		// requester alone, whatever its bot can do now.
@@ -1497,17 +1800,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async taskStarted(bot: string, turn: string): Promise<void> {
+		if (!this.#member(bot)) return;
 		this.#tasks.started(bot, turn);
 		this.#spread();
 	}
 
 	async proposeResult(bot: string, result: ProposedResult): Promise<void> {
+		if (!this.#member(bot)) return;
 		await this.#deliverAfter(() => this.#tasks.proposeResult(bot, result));
 		this.#acknowledge("proposal");
 	}
 
 	async recordMessage(bot: string, said: SaidToBot): Promise<void> {
-		const member = (await this.members()).find(({ id }) => id === bot);
+		const member = this.#member(bot);
 		if (member) this.#timeline.said(member, said);
 	}
 
@@ -1528,8 +1833,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		members: string[];
 		name?: string;
 	}): Promise<{ started: GroupThreadRecord } | { refused: string }> {
-		const team = await this.members();
-		const members = team.filter(({ id }) => order.members.includes(id));
+		const members = this.#members().filter(({ id }) => order.members.includes(id));
 		if (members.length === 0 || members.length !== new Set(order.members).size) {
 			return { refused: "Pick at least one bot from your team." };
 		}
@@ -1561,29 +1865,29 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const changed = this.#threads.remove(id, change.remove);
 			return changed ? { changed } : { missing: true };
 		}
-		const bot = (await this.members()).find(({ id: each }) => each === change.add);
+		const bot = this.#member(change.add);
 		if (!bot) return { refused: "That bot isn't on your team." };
 		const changed = this.#threads.add(id, bot);
 		return changed ? { changed } : { missing: true };
 	}
 
 	async replyInThread(bot: string, { thread, turn, text }: ThreadReply): Promise<void> {
-		const from = (await this.members()).find(({ id }) => id === bot);
+		const from = this.#member(bot);
 		if (!from || !text.trim()) return;
 		await this.#postAfter(() => this.#threads.say(thread, from, turn, text));
 		this.#acknowledge("thread");
 	}
 
 	async threadPostLive(bot: string, post: string): Promise<boolean> {
-		return this.#threads.live(bot, post);
+		return this.#member(bot) !== undefined && this.#threads.live(bot, post);
 	}
 
 	async threadPostStarted(bot: string, post: string): Promise<boolean> {
-		return this.#threads.started(bot, post);
+		return this.#member(bot) !== undefined && this.#threads.started(bot, post);
 	}
 
 	async threadPostReleased(bot: string, post: string): Promise<void> {
-		this.#threads.released(bot, post);
+		if (this.#member(bot)) this.#threads.released(bot, post);
 	}
 
 	/** Keeps a thread message with `change`, then tells the bots it owes, retrying until they hear. */
@@ -1637,6 +1941,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async endedWithoutResult(bot: string, turn: string): Promise<void> {
+		if (!this.#member(bot)) return;
 		this.#tasks.endedWithoutResult(bot, turn);
 		this.#spread();
 	}
@@ -1647,6 +1952,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		name: string,
 		from = 0,
 	): Promise<ReadPart | { refused: string }> {
+		if (!this.#member(bot)) return { refused: NOT_A_MEMBER };
 		const task = this.#tasks.readIn(bot, turn);
 		if (!task) return { refused: NO_RESULT };
 		const text = await this.#textOf(task, name);
@@ -1662,6 +1968,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		bot: string,
 		{ turn, accept, missing = "", findings = [] }: Judgement,
 	): Promise<{ outcome: CheckOutcome } | { refused: string }> {
+		if (!this.#member(bot)) return { refused: NOT_A_MEMBER };
 		const task = this.#tasks.readIn(bot, turn);
 		if (!task?.result) return { refused: NO_RESULT };
 		// The same ruling again, after its answer was lost.
@@ -1773,6 +2080,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	tasksOf(bot: string): TaskView[] {
+		if (!this.#member(bot)) return [];
 		return this.#tasks.views(bot, this.#approvals(), (task) => this.#dispatches.effects(task));
 	}
 
@@ -1905,6 +2213,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const task = this.#tasks.get(taskId);
 		const owner = await this.ctx.storage.get<string>("owner");
 		if (!task || !owner) return;
+		// A deleted bot's own tasks are over: nothing is left to tell it.
+		if (kind !== "stop" && !this.#member(kind === "assignment" ? task.bot.id : task.requester.id)) {
+			return;
+		}
 		if (kind === "news") {
 			const view = this.tasksOf(task.requester.id).find((each) => each.id === task.id);
 			if (view) await this.env.BOT.getByName(task.requester.id).taskChanged(view);
@@ -1945,7 +2257,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/** Stops the bots that have cancelled task `id`, then what they left running on the computer. */
 	async #stopWork(id: string): Promise<void> {
 		for (const [bot, turns] of this.#tasks.turnsOf(id)) {
-			if (turns.length) await this.env.BOT.getByName(bot).withdraw(turns);
+			if (turns.length && this.#member(bot)) await this.env.BOT.getByName(bot).withdraw(turns);
 		}
 		const commands = this.#tasks.actionKeys(id).flatMap((key) => this.#dispatches.of(key));
 		for (const sent of commands) {
@@ -1987,8 +2299,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * the list, which its creation may have failed to update.
 	 */
 	async #repairBotList(): Promise<void> {
-		const listed = (await this.members()).length;
-		if ((await this.ctx.storage.get<number>("listed")) !== listed) await this.reconcileBotList();
+		const listed = this.ctx.storage.kv.get("listed");
+		if (listed !== listedAs(this.#members())) await this.reconcileBotList();
 	}
 
 	async #listBots(): Promise<void> {
@@ -2020,14 +2332,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					}),
 			),
 		]);
-		await this.ctx.storage.put("listed", members.length);
+		await this.ctx.storage.put("listed", listedAs(members));
 	}
 
 	sharedProfile(): Fact[] {
 		return this.#profile.facts();
 	}
 
-	sharedPreferences(): string[] {
+	sharedPreferences(bot: string): string[] {
+		if (!this.#member(bot)) return [];
 		return this.#profile.memory.current();
 	}
 
@@ -2037,8 +2350,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		turnId: string,
 		origin: string,
 	): Promise<{ shared: string } | { refused: string }> {
-		const member = (await this.members()).find((each) => each.id === bot);
-		if (!member) return { refused: "This bot is not a member of the workspace." };
+		const member = this.#member(bot);
+		if (!member) return { refused: NOT_A_MEMBER };
 		const added = this.#profile.add(
 			fact,
 			{ by: { id: member.id, name: member.name }, turnId, at: new Date().toISOString() },
@@ -2069,7 +2382,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// One at a time, so a second Undo can't hand the bot a second copy.
 		this.#unsharing.add(id);
 		try {
-			if (!(await this.members()).some((member) => member.id === by.id)) {
+			if (!this.#member(by.id)) {
 				return { refused: `${by.name} is no longer on the team, so it can't take this back.` };
 			}
 			// Under the shared fact's own ID, so a retry after a lost answer gets the same fact back.
@@ -2089,12 +2402,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async openPage(bot: string, task: string, url: string): Promise<OpenedPage> {
 		const page = pageToLoad(url);
 		if (page === null) return { refused: "not-a-page" };
-		if (!(await this.members()).some((member) => member.id === bot)) {
-			return { refused: "not-a-member" };
-		}
+		if (!this.#member(bot)) return { refused: "not-a-member" };
 		// One load at a time, so each refusal belongs to the task whose load it happened in.
 		const opened = this.#browsing.then(async (): Promise<OpenedPage> => {
-			if (this.#tasks.isCancelled(bot, task)) return { refused: "cancelled" };
+			const barred = this.#barred(bot, task);
+			if (barred) return barred;
 			const loaded = await this.#openPage(bot, task, page);
 			const waiting = "blocked" in loaded && loaded.blocked.find((s) => s.status === "pending");
 			const delegated = this.#tasks.ofTurn(bot, task);
@@ -2112,6 +2424,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async act(bot: string, turn: string, sent: unknown, lastAsk = false): Promise<ActedOnScreen> {
 		const action = parseScreenAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
+		// Before it claims a screen or waits for one.
+		const barred = this.#barred(bot, turn);
+		if (barred) return barred;
 		// Nothing awaited before the line, so a turn's last action is in it before its giving back.
 		const found = this.#screenFor(bot);
 		if ("holders" in found) return this.#waitForScreen(bot, turn, found.holders, lastAsk);
@@ -2127,6 +2442,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async giveBackScreen(bot: string, turn: string): Promise<void> {
+		if (!this.#member(bot)) return;
 		const wait = this.#screenWaits.get(bot);
 		if (wait?.turn === turn && !wait.gaveUp) this.#screenWaits.delete(bot);
 		await Promise.all(
@@ -2238,10 +2554,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		turn: string,
 		action: ScreenAction,
 	): Promise<ActedOnScreen> {
-		const members = await this.members();
-		if (!members.some((member) => member.id === bot)) return { refused: "not-a-member" };
 		// Before the computer is started for it, and again once it has.
-		if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
+		const barred = this.#barred(bot, turn);
+		if (barred) return barred;
 		const holder = this.#screenUse(screen);
 		const looks = action.kind === "read" || action.kind === "navigate";
 		const stopped = !this.#instance.running || this.#starting;
@@ -2249,7 +2564,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { refused: "read-first" };
 		}
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
-		if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
+		const barredSince = this.#barred(bot, turn);
+		if (barredSince) return barredSince;
 
 		// Read again: a computer started meanwhile has no screens.
 		const last = this.#screenUse(screen);
@@ -2271,6 +2587,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!opened.ok) throw screenError(answer, opened.status);
 			unread = last?.unread || blank || (answer as { started?: unknown } | null)?.started === true;
 		}
+		const barredNow = this.#barred(bot, turn);
+		if (barredNow) return barredNow;
 		const ended = this.#ended;
 		const use: ScreenUse = { bot, turn, held: true, usedAt: Date.now(), unread, after };
 		this.#useScreen(screen, use);
@@ -2285,7 +2603,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const answer: unknown = await response.json().catch(() => null);
 		if (response.status === 409) return { refused: "stopped" };
 		const reported = readActed(answer);
-		if (ended === this.#ended) {
+		if (ended === this.#ended && this.#member(bot)) {
 			this.#useScreen(screen, { ...use, usedAt: Date.now(), unread: unread && !reported });
 		}
 		if (reported) return reported;
@@ -2301,9 +2619,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	): Promise<GatedOutcome> {
 		const action = parseGatedAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
-		if (!(await this.members()).some((member) => member.id === bot)) {
-			return { refused: "not-a-member" };
-		}
+		if (!this.#member(bot)) return { refused: "not-a-member" };
 		// What the owner decides holds for the whole delegated task, across the turns it takes.
 		const delegated = this.#tasks.ofTurn(bot, turn);
 		// In a group thread, until the owner writes there again.
@@ -2316,7 +2632,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Check and spend each approval once, even when two identical requests race.
 		return this.#inLine(
 			async (): Promise<GatedOutcome> => {
-				if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
+				const barred = this.#barred(bot, turn);
+				if (barred) return barred;
 				// ADR-0015's order: Never allow, then the owner's own answer, then Ask first, Allow and
 				// the reviewer.
 				const rule = ruleFor(this.#rules(), action);
@@ -2330,7 +2647,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					if (delegated && earlier && "refused" in earlier) return earlier;
 				}
 				// The owner may have cancelled while the computer was asked.
-				if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
+				const barredSince = this.#barred(bot, turn);
+				if (barredSince) return barredSince;
 				const send = { bot, task: sentIn, turn, call, digest, action };
 				if (sentBefore?.status === "unknown") return await this.#run(send, { retry: sentBefore });
 				const latest = this.#approvalOf(scope, send);
@@ -2385,10 +2703,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null> {
+		if (!this.#member(bot)) return null;
 		// Where `gated` kept it.
 		const task = this.#tasks.ofTurn(bot, turn)?.id ?? turn;
 		// Behind whatever is still being sent, so it is settled first.
 		return this.#inLine(async () => {
+			if (!this.#member(bot)) return null;
 			const dispatch = this.#dispatches
 				.of(task)
 				.find((each) => each.bot === bot && each.call === call);
@@ -2414,7 +2734,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null> {
-		const task = this.#tasks.ofTurn(bot, turn);
+		const task = this.#member(bot) && this.#tasks.ofTurn(bot, turn);
 		if (!task) return null;
 		// Behind whatever is still being sent, so it is settled first.
 		return this.#inLine(async () => {
@@ -2522,8 +2842,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Where the filter's record of shell traffic stood before the job could make any.
 		const cursor = await this.#shellCursor();
 		// Starting the computer takes long enough for the owner to cancel, even just after approving.
-		const cancelled = () => this.#tasks.isCancelled(sent.bot, sent.turn);
-		if (cancelled()) return { refused: "cancelled" };
+		const barred = () => this.#barred(sent.bot, sent.turn);
+		const barredBefore = barred();
+		if (barredBefore) return barredBefore;
 		let used: ActionApproval | undefined;
 		if (approval) {
 			// Starting the computer and reading its filter can outlast an approval.
@@ -2538,9 +2859,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// reset before one, can renew an approval or hide that the command went out.
 		const dispatch = await this.#dispatches.begin({ ...sent, by, cursor }, used);
 		if (used) this.#desk.changed();
-		if (cancelled()) {
+		const barredSince = barred();
+		if (barredSince) {
 			this.#dispatches.update(dispatch, { status: "refused" });
-			return { refused: "cancelled" };
+			return barredSince;
 		}
 		const response = await this.#instance
 			.shell("/jobs", {
@@ -2615,7 +2937,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async job(bot: string, job: string, wait = 0): Promise<ShellJob | null> {
 		if (!/^[0-9a-f]{32}$/.test(job)) return null;
 		const kept = this.ctx.storage.kv.get<KeptJob>(`job:${job}`);
-		if (kept?.bot !== bot) return null;
+		if (kept?.bot !== bot || !this.#member(bot)) return null;
 		const seconds = Math.min(Math.max(wait, 0), 60);
 		const response = await this.#instance.shell(`/jobs/${job}?wait=${seconds}`);
 		if (!response.ok) return null;
@@ -2625,6 +2947,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const reached =
 			kept.reached !== undefined ? kept.reached : await this.#reachedSince(kept.cursor);
 		const blocked = kept.blocked ?? (await this.#blockedSince(kept.cursor));
+		if (!this.#member(bot)) return null;
 		if (read.state !== "running" && kept.reached === undefined) {
 			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached, blocked });
 		}
@@ -2647,7 +2970,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (typeof path !== "string" || path.length === 0 || path.length > MAX_PUBLISHED_PATH) {
 			return { refused: "not-a-file", detail: "Send the file's path on the computer." };
 		}
-		const publisher = (await this.members()).find((member) => member.id === bot);
+		const publisher = this.#member(bot);
 		if (!publisher) return { refused: "not-a-member" };
 		if (path.startsWith("/") || path.includes("\0") || path.split("/").includes("..")) {
 			return { refused: "not-a-file", detail: `There is no file you can read at ${path}.` };
@@ -2660,7 +2983,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (key === null) {
 			return { refused: "not-a-file", detail: `${path} names no file that can be published.` };
 		}
-		if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
+		const barred = this.#barred(bot, turn);
+		if (barred) return barred;
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		const read = await this.#instance.shell(
 			`/files/${encodeURIComponent(bot)}?path=${encodeURIComponent(path)}`,
@@ -2685,9 +3009,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			};
 		}
 		// One already on its way to R2 is kept: the owner may still want it.
-		if (this.#tasks.isCancelled(bot, turn)) {
+		const barredSince = this.#barred(bot, turn);
+		if (barredSince) {
 			await read.body.cancel();
-			return { refused: "cancelled" };
+			return barredSince;
 		}
 		const publishedAt = new Date().toISOString();
 		const delegated = this.#tasks.ofTurn(bot, turn);
@@ -2742,6 +3067,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	approvalsOf(bot: string): ActionApproval[] {
+		if (!this.#member(bot)) return [];
 		return this.#approvals().filter((each) => each.bot === bot);
 	}
 
@@ -2912,7 +3238,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/** Tells the bot that waits for `answered`. False when the bot couldn't be reached. */
 	async #toldUncertain(answered: AnsweredAction): Promise<boolean> {
 		const owner = await this.ctx.storage.get<string>("owner");
-		if (owner) {
+		if (owner && this.#member(answered.bot)) {
 			try {
 				if (this.#tellFails > 0) {
 					this.#tellFails--;
@@ -2931,7 +3257,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/** Tells `approval`'s bot the owner answered it. False when the bot couldn't be reached. */
 	async #toldApproval(approval: ActionApproval): Promise<boolean> {
 		const owner = await this.ctx.storage.get<string>("owner");
-		if (owner) {
+		if (owner && this.#member(approval.bot)) {
 			try {
 				await this.env.BOT.getByName(approval.bot).approvalAnswered(owner, approval);
 			} catch (error) {
@@ -3424,12 +3750,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.ctx.storage.kv.get<number>("siteChoiceRevision") ?? 0;
 	}
 
-	/** The saved policy and its revision advance together, even if filter delivery is interrupted. */
+	/** The saved policy and its revision advance together, deleting what is undefined, even if filter delivery is interrupted. */
 	async #saveSites(entries: Record<string, unknown>, revision = this.#siteRevision() + 1) {
 		const { kv } = this.ctx.storage;
 		// An answer can settle any number of requests, and one `put` is documented to take 128 keys.
 		this.ctx.storage.transactionSync(() => {
-			for (const [key, value] of Object.entries(entries)) kv.put(key, value);
+			for (const [key, value] of Object.entries(entries)) {
+				if (value === undefined) kv.delete(key);
+				else kv.put(key, value);
+			}
 			kv.put("siteChoiceRevision", revision);
 		});
 		await this.#sendSites();
@@ -3808,7 +4137,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// refusals were never read: they are that load's.
 		await this.#keepRefusals();
 		// The owner may have cancelled while the computer started or its refusals were read.
-		if (this.#tasks.isCancelled(bot, task)) return { refused: "cancelled" };
+		const barred = this.#barred(bot, task);
+		if (barred) return barred;
 		this.ctx.storage.kv.put<Loading>(LOADING, { bot, task });
 		let status: number | undefined;
 		let error: string | undefined;
@@ -3854,9 +4184,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const { kv } = this.ctx.storage;
 		const loading = kv.get<Loading>(LOADING);
-		const touched: Map<string, BlockedSite> = loading
-			? this.#blockedRecords(loading, read.refusals)
-			: new Map();
+		const touched: Map<string, BlockedSite> =
+			loading && this.#member(loading.bot)
+				? this.#blockedRecords(loading, read.refusals)
+				: new Map();
 		this.ctx.storage.transactionSync(() => {
 			for (const [key, site] of touched) kv.put(key, site);
 			kv.put<RefusalCursor>("refusalCursor", read.cursor);
@@ -3905,24 +4236,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async siteRequests(bot: string): Promise<BlockedSite[]> {
+		if (!this.#member(bot)) return [];
 		const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
 		return [...sites.values()].filter((site) => site.kind === "navigation" && site.bot === bot);
 	}
 
 	/**
 	 * The site request for `host` in `bot`'s task `task`, under its storage key, if there is one.
-	 * Without `bot`, only when one bot's turn of that ID asked.
+	 * Without `bot`, only when one bot's turn of that ID asked. A deleted bot's takes no change.
 	 */
 	async #siteRequest(task: string, host: string, bot?: string) {
 		if (bot !== undefined) {
 			const key = blockedKey({ task, host, bot });
 			const request = await this.ctx.storage.get<BlockedSite>(key);
-			return request?.kind === "navigation" ? { key, request } : null;
+			return request?.kind === "navigation" && this.#member(bot) ? { key, request } : null;
 		}
 		const found = [
 			...this.ctx.storage.kv.list<BlockedSite>({ prefix: `blocked:${task}:${host}:` }),
 		].flatMap(([key, request]) =>
-			request.kind === "navigation" && request.task === task && request.host === host
+			request.kind === "navigation" &&
+			request.task === task &&
+			request.host === host &&
+			this.#member(request.bot)
 				? [{ key, request }]
 				: [],
 		);
@@ -4058,7 +4393,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 * Takes back what the answer to the request for `host` in task `task` added, and nothing a
 	 * later answer still stands on: a site another standing answer asked for stays, as that
 	 * answer's own, so its Undo takes it away. The request waits for the owner again, and so does
-	 * every other one the same answer settled, or they would keep what it added. A page names the
+	 * every other one the same answer settled, or they would keep what it added. A deleted bot's
+	 * goes instead, as nobody waits for it. A page names the
 	 * answer it shows by `answeredAt`, so a card that missed a newer answer never undoes that one.
 	 */
 	async #undoAnswer(
@@ -4152,7 +4488,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				added: { ...next.request.added, restricted },
 			};
 		}
-		const waiting = undone.map(waitingAgain);
+		const waiting = undone.filter(({ bot }) => this.#member(bot)).map(waitingAgain);
+		for (const each of undone) if (!this.#member(each.bot)) changed[blockedKey(each)] = undefined;
 		await this.#saveSites({
 			...changed,
 			hosts: hosts.filter((each) => !removedHosts.includes(each)),
@@ -4241,6 +4578,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 */
 	async #told(changed: BlockedSite): Promise<boolean> {
 		const { kv } = this.ctx.storage;
+		if (!this.#member(changed.bot)) {
+			kv.delete(tellKey(changed));
+			return true;
+		}
 		const owner = await this.ctx.storage.get<string>("owner");
 		const standing = () => kv.get<BlockedSite>(blockedKey(changed)) ?? changed;
 		if (standing().status !== "pending") await this.#moveTaskOn(changed);

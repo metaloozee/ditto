@@ -8,10 +8,10 @@ import { type PublishedFile, publishedLink, requestedFileKey } from "./workspace
 export const noSuchFile = () =>
 	Response.json({ error: "No such file. It may have been deleted." }, { status: 404 });
 
-/** Every file the workspace's bots published, newest first. `team` reads who is on it now. */
+/** Every file the workspace's bots published, newest first. `team` reads who is on it and who was deleted. */
 export async function publishedFiles(
 	workspaceId: string,
-	team: () => Promise<Member[]>,
+	team: () => Promise<{ members: Member[]; deleted: Member[] }>,
 ): Promise<PublishedFile[]> {
 	const prefix = `${workspaceId}/published/`;
 	const stored: R2Object[] = [];
@@ -22,17 +22,22 @@ export async function publishedFiles(
 		cursor = page.truncated ? page.cursor : undefined;
 	} while (cursor);
 	// Read after the files, so a bot created meanwhile doesn't look deleted.
-	const members = await team();
+	const { members, deleted } = await team();
 	return stored
 		.map(({ key, size, uploaded, customMetadata }) => {
 			const member = members.find(({ id }) => id === customMetadata?.bot);
+			// One published before files kept their bot's name.
+			const former = deleted.find(({ id }) => id === customMetadata?.bot);
 			const name = key.slice(prefix.length);
 			return {
 				link: publishedLink(workspaceId, name),
 				name: name.slice(name.lastIndexOf("/") + 1),
 				bytes: size,
 				publishedAt: customMetadata?.publishedAt ?? uploaded.toISOString(),
-				bot: { name: customMetadata?.botName ?? member?.name ?? null, deleted: !member },
+				bot: {
+					name: customMetadata?.botName ?? (member ?? former)?.name ?? null,
+					deleted: !member,
+				},
 			};
 		})
 		.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));

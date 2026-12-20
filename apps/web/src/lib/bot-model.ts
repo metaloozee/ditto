@@ -12,7 +12,8 @@ import type { Member } from "#/workspace-rpc.ts";
  * A bot of the owner's workspace as a page opens on it, read on the server: the pair it uses in
  * place of the default, the newest page of its conversation, what still waits, what it
  * remembers, and the workspace's shared profile it follows too. `team` is every bot of the
- * workspace, the Chief of Staff first, for the page to switch between.
+ * workspace, the Chief of Staff first, for the page to switch between, and
+ * `deleted` those the owner deleted, whom old work still names.
  */
 export const getBot = createServerFn({ method: "GET" })
 	.validator(z.object({ workspaceId: z.string().min(1), botId: z.string().min(1) }))
@@ -26,6 +27,7 @@ export const getBot = createServerFn({ method: "GET" })
 			memory: Fact[];
 			shared: Fact[];
 			team: Member[];
+			deleted: Member[];
 		}> => {
 			const { env } = await import("cloudflare:workers");
 			const { admit } = await import("./workspace-gateway.server.ts");
@@ -40,20 +42,22 @@ export const getBot = createServerFn({ method: "GET" })
 			if (env.TEST_HOOKS === "on" && getCookie("test-fail-history")) {
 				throw new Error("The test stage failed this read");
 			}
-			const [override, history, pending, memory, shared]: [
+			const [override, history, pending, memory, shared, deleted]: [
 				Pair | null,
 				History,
 				Pending,
 				Fact[],
 				Fact[],
+				Member[],
 			] = await Promise.all([
 				bot.override(),
 				bot.history(null),
 				bot.pending([]),
 				bot.memory(),
 				admitted.workspace.sharedProfile(),
+				admitted.workspace.deletedBots(),
 			]);
-			return { override, history, pending, memory, shared, team };
+			return { override, history, pending, memory, shared, team, deleted };
 		},
 	);
 

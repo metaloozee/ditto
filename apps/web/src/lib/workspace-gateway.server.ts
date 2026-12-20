@@ -7,7 +7,7 @@ import type { Fact, FactChange } from "../bot-rpc.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
 import type { AssignOrder, Member, OrderingTurn } from "../workspace-rpc.ts";
 import { auth } from "./auth.server.ts";
-import { botRoute, factEdit, malformed } from "./bot-gateway.server.ts";
+import { botRoute, factEdit, malformed, noSuchBot } from "./bot-gateway.server.ts";
 import type { LostAck } from "./test-stage.ts";
 import { threadRoute } from "./thread-gateway.server.ts";
 import {
@@ -101,6 +101,8 @@ async function admitRefreshing(
 /** Test stage only: how many more tries of something fail. */
 const countSchema = z.object({ count: z.number() });
 
+const callSchema = z.object({ call: z.string(), args: z.array(z.unknown()) });
+
 /** Test stage only: what is kept with a seeded file, as a publication keeps it. */
 const testMetadata = z.record(z.string(), z.string());
 
@@ -159,6 +161,25 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 				? await workspace.assign(requester, order, turn)
 				: await workspace.createBot({ bot: requester, turn }, order),
 		);
+	}
+	const late = /^late\/([a-z0-9-]+)$/.exec(hook)?.[1];
+	if (late && method === "GET") {
+		// A call to a bot that passed its membership check before the bot was deleted.
+		try {
+			return Response.json(await env.BOT.getByName(late).stored());
+		} catch (error) {
+			return Response.json({ error: error instanceof Error ? error.message : "" });
+		}
+	}
+	if (hook === "call" && method === "POST") {
+		// Any call a bot's object could still make to its Workspace, sent as that bot would send it.
+		const sent = callSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		const { call, args } = sent.data;
+		const method: unknown = Reflect.get(admitted.workspace, call);
+		if (typeof method !== "function") return malformed();
+		const answer: unknown = await Reflect.apply(method, admitted.workspace, args);
+		return Response.json({ answer: answer ?? null });
 	}
 	if (hook === "orders/retry" && method === "POST") {
 		// A retry sent as any bot would send it.
@@ -267,6 +288,8 @@ const botOrderSchema = z.object({
 });
 
 const PROFILE_FACT = /^\/profile\/([a-z0-9-]+)(\/restore)?$/;
+/** A bot to delete, or what the owner is told before they do. */
+const DELETE_BOT = /^\/bots\/([a-z0-9-]+)(\/deletion)?$/;
 const UNSHARE = /^\/profile\/([a-z0-9-]+)\/unshare$/;
 
 /**
@@ -344,6 +367,19 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 			? Response.json({ error: made.refused }, { status: 409 })
 			: Response.json(made.created, { status: 201 });
 	}
+	const deleting = DELETE_BOT.exec(rest);
+	if (deleting && method === (deleting[2] ? "GET" : "DELETE")) {
+		const [, bot = "", preview] = deleting;
+		if (preview) {
+			const deletion = await admitted.workspace.deletion(bot);
+			return deletion ? Response.json(deletion) : noSuchBot();
+		}
+		const answer = await admitted.workspace.deleteBot(bot);
+		if (!answer) return noSuchBot();
+		return "refused" in answer
+			? Response.json({ error: answer.refused, unfinished: answer.unfinished }, { status: 409 })
+			: Response.json(answer);
+	}
 	if (rest === "/reconcile" && method === "POST") {
 		await admitted.workspace.reconcileBotList();
 		return new Response(null, { status: 204 });
@@ -355,7 +391,10 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 		return deletePublishedFile(admitted.workspaceId, rest.slice(FILES.length));
 	}
 	if (rest === "/files" && method === "GET") {
-		const files = await publishedFiles(admitted.workspaceId, () => admitted.workspace.members());
+		const files = await publishedFiles(admitted.workspaceId, async () => ({
+			members: await admitted.workspace.members(),
+			deleted: await admitted.workspace.deletedBots(),
+		}));
 		return Response.json({ files }, { headers: { "cache-control": "no-store" } });
 	}
 	if (rest === "/bindings" && method === "GET") return Response.json(await bindings(admitted));

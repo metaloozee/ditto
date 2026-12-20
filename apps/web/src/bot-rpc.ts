@@ -328,6 +328,8 @@ export type ConversationEvent =
 			type: "sync";
 			/** The workspace's bots, so a page away when one was created still finds it. */
 			members?: Member[];
+			/** The bots the owner deleted, so a page drops them and can still name them. */
+			deleted?: Member[];
 			siteRequests?: BlockedSite[];
 			approvals?: ActionApproval[];
 			tasks?: TaskView[];
@@ -357,6 +359,12 @@ export type TurnRefusal = "no-model" | "busy";
  * `refused` when that pair can't take it now; `unknown` when the bot has no such turn.
  */
 export type ResumeAnswer = "resumed" | "refused" | "unknown";
+
+/** What the object of a deleted bot answers every call with. */
+export const BOT_ERASED = "This bot was deleted.";
+
+/** Work a bot hasn't finished: a turn runs, messages wait, or a turn waits on someone else. */
+export type BotWork = "replying" | "queued" | "answer" | "connection";
 
 export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	/**
@@ -464,6 +472,13 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * task does. A turn of the owner's own is never among them.
 	 */
 	withdraw(turns: string[]): Promise<void>;
+	/** Each kind of work this bot hasn't finished. */
+	unfinishedWork(): Promise<BotWork[]>;
+	/**
+	 * Deletes everything this bot keeps and closes its pages' sockets. Always rejects with
+	 * `BOT_ERASED`, as every call does from then on: nothing is written to the emptied object.
+	 */
+	erase(): Promise<void>;
 	/**
 	 * Looks after `turnId`, which the Workspace gave this bot, and gets it going again when nothing
 	 * moved for `quietMs`: an eviction cut it off, its model went silent, or the word that it ended

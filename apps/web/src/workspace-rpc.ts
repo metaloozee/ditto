@@ -677,7 +677,8 @@ export type ThreadEntry = { id: string; seq: number; at: string } & (
 	| { kind: "message"; from: Sender; text: string }
 	| { kind: "started"; members: Member[] }
 	| { kind: "added"; bot: Member }
-	| { kind: "removed"; bot: Member }
+	/** `deleted` when the bot left because the owner deleted it. */
+	| { kind: "removed"; bot: Member; deleted?: boolean }
 );
 
 /** A group thread with everything said in it, oldest first. */
@@ -927,11 +928,25 @@ export interface ReadPart {
 	next?: number;
 }
 
+/** What keeps a bot from being deleted, a line each, and the bot whose conversation shows it. */
+export interface UnfinishedWork {
+	why: string[];
+	in: Member;
+}
+
+/** What the owner is told before they delete a bot: how many files it published, which stay. */
+export interface Deletion {
+	files: number;
+	unfinished?: UnfinishedWork;
+}
+
 /** The team as member `self` sees it, with the open tasks `self` handed on. */
 export interface Team {
 	self: Member;
 	chiefOfStaff: ChiefOfStaff;
 	specialists: Member[];
+	/** The bots the owner deleted, whom its tasks and threads still name. */
+	deleted: Member[];
 	tasks: DelegatedTask[];
 }
 
@@ -943,6 +958,18 @@ export interface OpenFaults {
 export interface WorkspaceRpc extends WorkspaceTestRpc {
 	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
 	members(): Promise<Member[]>;
+	/** The bots the owner deleted, by the names their work still shows. */
+	deletedBots(): Promise<Member[]>;
+	/** What deleting `bot` would meet, or null when no such specialist is on the team. */
+	deletion(bot: string): Promise<Deletion | null>;
+	/**
+	 * Deletes specialist `bot` for the owner: ends its membership at once, then clears its data,
+	 * again after a failure or a restart until all of it is gone. Deleted again, it changes nothing.
+	 * Null when there is no such bot. Answers why not: Ditto never is, nor a bot that still has work.
+	 */
+	deleteBot(
+		bot: string,
+	): Promise<{ deleted: Member } | { refused: string; unfinished?: UnfinishedWork } | null>;
 	reconcileBotList(): Promise<void>;
 	/** The team as `bot` sees it, or null when it isn't a member. */
 	team(bot: string): Promise<Team | null>;
@@ -1113,8 +1140,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	approvalsOf(bot: string): ActionApproval[];
 	/** The shared profile every bot follows, oldest first, forgotten facts the owner can still undo too. */
 	sharedProfile(): Fact[];
-	/** What every bot follows now: the newest wording of each shared fact in use. */
-	sharedPreferences(): string[];
+	/** What every bot follows now, for member `bot`: the newest wording of each shared fact in use. */
+	sharedPreferences(bot: string): string[];
 	/**
 	 * Adds member `bot`'s fact `origin`, `fact` with its source and versions, to the shared
 	 * profile, because the owner asked for it in `bot`'s turn `turnId`. The same fact passed on
