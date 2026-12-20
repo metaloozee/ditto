@@ -12,7 +12,9 @@ Ditto needs a real display for some work. For example, a bot reproducing a bug c
 
 - Route the live view through the authenticated Workspace object. The view-only VNC server ignores keyboard, pointer and clipboard input. The relay opens its own upstream connection and watching never renews the idle timer.
 - A running instance has a five-minute idle timeout and a separate lifetime deadline of one hour by default. The Workspace schedules work through the container library, which owns the alarm. A stop discards the instance disk. Bot folders under `/work` recover from the last successful private R2 backup. The browser profile and shell user’s home are disposable. At the hard deadline the instance stops without waiting for a final upload.
-- The first version has one shared screen. The number of concurrent screens depends on the active-task benchmark in [#23](https://github.com/metaloozee/ditto/issues/23). Extra screens give bots independent input. They cannot isolate secrets on a shared machine.
+- Display 0 and its Chrome run as long as the computer does. They are agent-browser's, with a tab per bot. `use_screen` acts on a screen of its own, a separate display and Chrome that starts when a bot first needs it and runs until the computer stops.
+- One bot holds that screen at a time, until its turn ends or pauses, or until another bot asks once it went five minutes without an action. The same bot finds its page again if nobody else took the screen. Anyone else starts on a blank page. The number of concurrent screens depends on the active-task benchmark in [#23](https://github.com/metaloozee/ditto/issues/23).
+- Holding a screen keeps bots from typing over each other. It is not a security boundary: bots share one Linux user and one computer, and cookies a page leaves on a screen are there for the next bot.
 - [ADR-0016](0016-keep-accounts-outside-the-shared-computer.md) supersedes the original requirement to share website logins across screens.
 
 ## Alternatives considered
