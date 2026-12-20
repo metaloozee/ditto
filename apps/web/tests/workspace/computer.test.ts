@@ -9,7 +9,7 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
-import { botPath, owner as modelOwner, post } from "../models/owner.ts";
+import { addSpecialist, botPath, owner as modelOwner, post } from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
 	useIncluded,
@@ -22,7 +22,7 @@ const run = promisify(execFile);
 interface ComputerStatus {
 	computer: "stopped" | "running";
 	policy?: { workspaceId: string; hosts: string[]; everySite: boolean } | null;
-	files: { savedAt: string; bytes: number } | null;
+	files: { bot: string; savedAt: string; bytes: number }[];
 }
 
 interface Decision {
@@ -208,37 +208,52 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 		}
 	}, 240_000);
 
-	it("restores the working folder byte for byte and leaves the shell home fresh", async () => {
-		const { context, workspaceId } = await owner();
+	it("restores each bot's working folder byte for byte and nothing else on the disk", async () => {
+		const { context, workspaceId, botId } = await modelOwner();
+		const specialist = await addSpecialist(context, workspaceId);
 		try {
 			await start(context, workspaceId);
 			const first = await containerOf(workspaceId);
-			const files = "/work/bot-files/notes.txt /work/bot-files/blob";
+			const files = `/work/${botId}/notes.txt /work/${specialist}/blob`;
 			await asShell(
 				first,
-				"mkdir -p /work/bot-files && printf 'draft 6620\\n' >/work/bot-files/notes.txt" +
-					" && head -c 300000 /dev/urandom >/work/bot-files/blob && echo shell-home-marker >/home/shell/.git-credentials",
+				`mkdir -p /work/${botId} /work/${specialist} /work/bot-gone` +
+					` && printf 'draft 6620\\n' >/work/${botId}/notes.txt` +
+					` && head -c 300000 /dev/urandom >/work/${specialist}/blob` +
+					" && echo left >/work/bot-gone/notes.txt && echo stray >/work/stray" +
+					" && echo shell-home-marker >/home/shell/.git-credentials",
 			);
 			const written = await asShell(first, `sha256sum ${files}`);
 
 			const stopped = await stop(context, workspaceId);
-			expect(stopped).toMatchObject({ files: { bytes: expect.any(Number) } });
-			expect(stopped.files?.bytes).toBeGreaterThan(300_000);
-			// The backup is the owner's file in R2, and no one else's.
-			const backup = at(workspaceId, "/files/home/backup.tar.gz");
-			const kept = await context.request.get(backup);
-			expect(kept.status()).toBe(200);
-			expect(kept.headers()["content-type"]).toBe("application/gzip");
-			expect((await kept.body()).length).toBe(stopped.files?.bytes);
+			expect(stopped.files.map(({ bot }) => bot).sort()).toEqual([botId, specialist].sort());
+			// A backup is the owner's file in R2, and no one else's.
 			const stranger = await owner();
-			expect((await stranger.context.request.get(backup)).status()).toBe(404);
+			for (const { bot, bytes } of stopped.files) {
+				const backup = at(workspaceId, `/files/home/${bot}.tar.gz`);
+				const kept = await context.request.get(backup);
+				expect(kept.status()).toBe(200);
+				expect(kept.headers()["content-type"]).toBe("application/gzip");
+				expect((await kept.body()).length).toBe(bytes);
+				expect((await stranger.context.request.get(backup)).status()).toBe(404);
+			}
 
 			await start(context, workspaceId);
 			const second = await containerOf(workspaceId);
 			expect(second).not.toBe(first);
 			await expect(asShell(second, `sha256sum ${files}`)).resolves.toBe(written);
+			await expect(asShell(second, "ls /work | sort")).resolves.toBe(
+				`${[botId, specialist].sort().join("\n")}\n`,
+			);
 			await asShell(second, "test ! -e /home/shell/.git-credentials");
-			await expect(asShell(second, "cat /work/bot-files/notes.txt")).resolves.toBe("draft 6620\n");
+
+			// Restored as they were, so only the folder that changes is uploaded again.
+			await asShell(second, `echo more >>/work/${botId}/notes.txt`);
+			const again = await stop(context, workspaceId);
+			const savedOf = (status: ComputerStatus, bot: string) =>
+				status.files.find((each) => each.bot === bot)?.savedAt;
+			expect(savedOf(again, specialist)).toBe(savedOf(stopped, specialist));
+			expect(savedOf(again, botId)).not.toBe(savedOf(stopped, botId));
 		} finally {
 			await stop(context, workspaceId);
 		}
