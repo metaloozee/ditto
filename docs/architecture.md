@@ -79,6 +79,10 @@ A bot publishes a file from its folder on the computer, read as the shell user. 
 
 The owner reads a file at `GET /api/workspaces/<workspaceId>/files/<kind>/<name>`, with each segment percent-encoded. The Worker admits the request through the workspace gateway and derives the key from the admitted workspace ID. A segment that decodes to a separator is refused. Another account's file, an unknown workspace, an unsafe path, and a missing object all answer the same 404. A missing or expired session answers 401. The response carries the stored content type and `Content-Security-Policy: sandbox`, so a published page never runs as the app.
 
+`GET /api/workspaces/<workspaceId>/files` lists every published file, newest first. It reads R2 page by page, so it works with the computer stopped. Each publication keeps its bot's ID and name in the object's metadata, so the name outlives the bot. A file published before names were kept shows its bot's name while that bot is on the team.
+
+`DELETE` on a published file's link removes the object, and the link answers 404 at once. Deleting one that is already gone succeeds. No other kind can be deleted this way, and bots have no way to delete a published file. Turns and tasks keep what they published: the page marks a file as deleted once a list read after it was named leaves it out.
+
 ## Planned delegation from assignment to verification
 
 A specialist can answer from an app connection alone or ask to use the computer for a separate step. The Workspace checks which action the requester may delegate. The owner sees one approval request in the conversation and in the [Desk](https://github.com/metaloozee/ditto/issues/22). Changing the action invalidates the decision.

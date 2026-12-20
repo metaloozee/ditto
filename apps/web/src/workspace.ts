@@ -10,7 +10,7 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
-import { fileKey, requestedFileKey } from "./lib/workspace-files.ts";
+import { fileKey, publishedLink, requestedFileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
@@ -2450,9 +2450,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (typeof path !== "string" || path.length === 0 || path.length > MAX_PUBLISHED_PATH) {
 			return { refused: "not-a-file", detail: "Send the file's path on the computer." };
 		}
-		if (!(await this.members()).some((member) => member.id === bot)) {
-			return { refused: "not-a-member" };
-		}
+		const publisher = (await this.members()).find((member) => member.id === bot);
+		if (!publisher) return { refused: "not-a-member" };
 		if (path.startsWith("/") || path.includes("\0") || path.split("/").includes("..")) {
 			return { refused: "not-a-file", detail: `There is no file you can read at ${path}.` };
 		}
@@ -2503,7 +2502,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			// R2 stores the object whole or not at all, and only a stored one is acknowledged.
 			await this.env.FILES.put(key, sized(read.body, bytes), {
 				httpMetadata: { contentType: contentTypeOf(name) },
-				customMetadata: { bot, task: delegated?.id ?? turn, turn, path, publishedAt },
+				customMetadata: {
+					bot,
+					// Kept with the file, which outlives its bot.
+					botName: publisher.name,
+					task: delegated?.id ?? turn,
+					turn,
+					path,
+					publishedAt,
+				},
 			});
 		} catch (error) {
 			await read.body.cancel().catch(() => {});
@@ -2511,7 +2518,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			console.error(`Publishing ${path} failed:`, error);
 			return { refused: "upload-failed", detail: why };
 		}
-		const link = `/api/workspaces/${workspaceId}/files/published/${id}/${encodeURIComponent(name)}`;
+		const link = publishedLink(workspaceId, `${id}/${name}`);
 		// The owner sees it with its task at once, whatever becomes of the turn.
 		if (delegated) {
 			this.#tasks.published(delegated.id, { name, bytes, link, path, turn });
