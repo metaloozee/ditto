@@ -1,6 +1,6 @@
 // Whose screen the bot panel shows (#128): the display, the dock that switches between bots, and
-// what the display says when a bot's screen went to another bot or it waits for one. #131 passes
-// in who holds the screens.
+// what the display says when a bot's screen went to another bot or it waits for one. `LiveScreen`
+// passes in who holds the screens.
 import { ScrollArea } from "@base-ui/react/scroll-area";
 import { Toggle } from "@base-ui/react/toggle";
 import { ToggleGroup } from "@base-ui/react/toggle-group";
@@ -38,6 +38,15 @@ const PICTURE = {
 const GONE = { duration: 0.12, ease: EASE_OUT } as const;
 const DOCK_HEIGHT = 46;
 
+/** Sets what a screen reader hears of the display. */
+const Announce = React.createContext<React.Dispatch<React.SetStateAction<Said | undefined>>>(
+	() => {},
+);
+interface Said {
+	title: string;
+	detail: string;
+}
+
 /**
  * The bot panel's screen, with a dock in its bezel once more than one bot is on a screen or
  * waiting for one. The team's size doesn't matter: bots doing neither aren't listed.
@@ -66,6 +75,7 @@ export function BotScreens({
 	children: React.ReactNode;
 }) {
 	const still = useReducedMotion() ?? false;
+	const [said, setSaid] = React.useState<Said>();
 	const order = [...screens, ...waiting].map((bot) => bot.id);
 	// The picture moves the way the pill does; one bot's picture changing stays in place.
 	const [was, setWas] = React.useState({ view, shown, way: 0 });
@@ -85,6 +95,15 @@ export function BotScreens({
 	const blurred = still ? "blur(0px)" : "blur(4px)";
 	return (
 		<MotionConfig reducedMotion="user" transition={TRAVEL}>
+			{/* Always here, so a screen reader hears its words change: a notice comes with its own. */}
+			<div role="status" className="sr-only">
+				{said && (
+					<>
+						<p>{said.title}</p>
+						<p>{said.detail}</p>
+					</>
+				)}
+			</div>
 			<div ref={frame} className={BEZEL}>
 				<div
 					ref={display}
@@ -110,7 +129,7 @@ export function BotScreens({
 							exit="leave"
 							className="absolute inset-0"
 						>
-							{children}
+							<Announce value={setSaid}>{children}</Announce>
 						</motion.div>
 					</AnimatePresence>
 					{caption}
@@ -361,11 +380,18 @@ function ScreenNotice({
 	detail: string;
 	children?: React.ReactNode;
 }) {
+	const announce = React.use(Announce);
+	React.useEffect(() => {
+		const said = { title, detail };
+		announce(said);
+		// A notice fades out after the next one came, whose words must stay.
+		return () => announce((was) => (was === said ? undefined : was));
+	}, [announce, title, detail]);
 	return (
 		<div className="grid size-full place-items-center bg-sidebar bg-[radial-gradient(circle,var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] px-4 text-center [box-shadow:var(--screen-inset)]">
 			<div className="flex max-w-72 flex-col items-center gap-2">
 				<Faces of={faces} />
-				<div role="status">
+				<div>
 					<p className="font-medium text-balance">{title}</p>
 					<p className="text-caption text-pretty text-muted-foreground">{detail}</p>
 				</div>

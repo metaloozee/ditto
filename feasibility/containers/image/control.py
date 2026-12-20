@@ -65,6 +65,8 @@ SAMPLE_SECONDS = 3
 samples: deque = deque(maxlen=2400)
 screens: dict[int, subprocess.Popen] = {}
 opening = threading.Lock()
+# One line for each extra screen, so a slow start on one never holds up another.
+readying = {screen: threading.Lock() for screen in range(1, MAX_SCREENS + 1)}
 DESKTOP = ("Xvfb", "x11vnc", "websockify", "chromium")
 
 
@@ -227,8 +229,9 @@ def open_screen(url: str) -> dict | None:
 
 def ready_screen(screen: int, blank: bool) -> tuple[int, dict]:
     """Has extra `screen` running, with only a blank page on it when `blank`."""
-    with opening:
-        started = start_screen(screen, "about:blank")
+    with readying[screen]:
+        with opening:
+            started = start_screen(screen, "about:blank")
         deadline = time.monotonic() + SCREEN_START_SECONDS
         while True:
             try:

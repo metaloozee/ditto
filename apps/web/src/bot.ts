@@ -2365,8 +2365,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			while (true) {
 				// A turn that ended gave its screen back, so it takes none now.
 				if (!running || running.controller.signal.aborted) return NOT_ON_SCREEN.ended;
-				acted = await workspace.act(this.#botId, turnId, action);
-				if (!("refused" in acted) || acted.refused !== "busy" || Date.now() >= until) break;
+				const lastAsk = Date.now() >= until;
+				acted = await workspace.act(this.#botId, turnId, action, lastAsk);
+				if (!("refused" in acted) || acted.refused !== "busy" || lastAsk) break;
 				// Waiting isn't going silent.
 				this.#movedAt = Date.now();
 				await scheduler

@@ -478,7 +478,7 @@ describe.each([
 		await page.keyboard.press("End");
 		await expect.poll(() => focused(last)).toBe(true);
 		await page.keyboard.press("Enter");
-		await page.getByText("Tester is waiting for a screen").waitFor();
+		await page.getByRole("status").getByText("Tester is waiting for a screen").waitFor();
 		const inside = () =>
 			last.evaluate((el) => {
 				let view = el.parentElement!;
