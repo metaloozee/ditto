@@ -1520,7 +1520,10 @@ function Home() {
 				computer.running ? (
 					<LiveScreen
 						workspaceId={workspaceId}
+						place={threads.thread?.id ?? botId}
 						bots={threads.thread?.members.map(({ id }) => id) ?? [botId]}
+						team={everyone}
+						onOpenBot={(id) => show({ bot: id })}
 						{...computer}
 					/>
 				) : undefined
