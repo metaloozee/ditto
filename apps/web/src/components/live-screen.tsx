@@ -1,9 +1,9 @@
 /** The owner can watch a running desktop without sending input or extending its lifetime. */
-import { Alert02Icon, ViewIcon } from "@hugeicons/core-free-icons";
+import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Ring } from "loading-dev";
 import * as React from "react";
 
+import { ScreenCaption, ScreenFrame } from "#/components/bot-screen.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 
@@ -22,23 +22,10 @@ export function LiveScreen({
 	return (
 		<>
 			{filesLost && <FilesNotBack restarting={restarting} onRestart={onRestart} />}
-			<div className="rounded-2xl bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10">
-				<div
-					role="img"
-					aria-label="Ditto’s screen, live"
-					className="relative aspect-[8/5] overflow-hidden rounded-xl bg-sidebar"
-				>
-					<LiveView workspaceId={workspaceId} onViewing={setViewing} />
-					<div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-full bg-popover/95 px-3 py-2 text-caption shadow-md ring-1 ring-foreground/10">
-						{viewing ? (
-							<HugeiconsIcon icon={ViewIcon} className="size-3.5 text-muted-foreground" />
-						) : (
-							<Ring size={12} color="currentColor" />
-						)}
-						{viewing ? "Watching only" : "Connecting…"}
-					</div>
-				</div>
-			</div>
+			<ScreenFrame role="img" aria-label="Ditto’s screen, live">
+				<LiveView workspaceId={workspaceId} onViewing={setViewing} />
+				<ScreenCaption busy={!viewing}>{viewing ? "Watching only" : "Connecting…"}</ScreenCaption>
+			</ScreenFrame>
 		</>
 	);
 }

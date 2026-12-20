@@ -435,3 +435,261 @@ describe.each([
 		);
 	});
 });
+
+// Screens, deleting a specialist and the published files on sample data (#128).
+describe.each([
+	{ on: "a desktop", device: undefined },
+	{ on: "a phone", device: PHONE },
+])("the screens, deletion and files previews on $on", ({ device }) => {
+	const preview = async (path: string) => {
+		const { page } = await newVisitor(device);
+		await open(page, `/design/${path}`);
+		return page;
+	};
+	const focused = (target: Locator) => target.evaluate((el) => el === document.activeElement);
+
+	it("switches screens from the keyboard, as one stop, and says whom a waiting bot waits for", async () => {
+		const page = await preview("screens?state=thread");
+		const writer = page.getByRole("button", { name: "Writer’s screen" });
+		expect(await writer.getAttribute("aria-pressed")).toBe("true");
+		await writer.focus();
+		await page.keyboard.press("ArrowRight");
+		// Moving along the dock changes nothing until the owner presses.
+		await page.getByRole("img", { name: "Writer’s screen, live" }).waitFor();
+		await page.keyboard.press("Enter");
+		await page.getByRole("img", { name: "Researcher’s screen, live" }).waitFor();
+		await page.getByRole("img", { name: "Writer’s screen, live" }).waitFor({ state: "detached" });
+
+		await page.keyboard.press("ArrowRight");
+		await page.keyboard.press("Space");
+		const wait = page.getByRole("status").filter({ hasText: "Analyst is waiting for a screen" });
+		await wait.getByText("Writer and Researcher are using them all.").waitFor();
+		// Pressing the bot already shown keeps it.
+		await page.keyboard.press("Space");
+		await wait.waitFor();
+	});
+
+	it("lists only bots on a screen or waiting, and keeps the last of a long line in reach", async () => {
+		const page = await preview("screens?state=crowded");
+		const dock = page.getByRole("group", { name: "Whose screen" });
+		expect(await dock.getByRole("button").count()).toBe(10);
+		const last = dock.getByRole("button", { name: "Tester, waiting for a screen" });
+		await dock.getByRole("button", { name: "Writer’s screen" }).focus();
+		await page.keyboard.press("End");
+		await expect.poll(() => focused(last)).toBe(true);
+		await page.keyboard.press("Enter");
+		await page.getByText("Tester is waiting for a screen").waitFor();
+		const inside = () =>
+			last.evaluate((el) => {
+				let view = el.parentElement!;
+				while (view.scrollWidth <= view.clientWidth) view = view.parentElement!;
+				const [face, edge] = [el.getBoundingClientRect(), view.getBoundingClientRect()];
+				return face.left >= edge.left && face.right <= edge.right;
+			});
+		await expect.poll(inside).toBe(true);
+	});
+
+	it("leaves a screen that passes on, and follows it only when asked", async () => {
+		const page = await preview("screens?state=taken");
+		await page.getByRole("img", { name: "Writer’s screen, live" }).waitFor();
+		await page.getByRole("status").getByText("Analyst has this screen now").waitFor();
+		await page.getByRole("img", { name: "Writer’s screen, live" }).waitFor({ state: "detached" });
+		await page.getByRole("button", { name: "Watch Analyst" }).press("Enter");
+		await page.getByRole("img", { name: "Analyst’s screen, live" }).waitFor();
+	});
+
+	it("moves focus to the dock when the watched screen passes on in a thread", async () => {
+		const page = await preview("screens?state=passes");
+		await page.getByRole("status").getByText("Analyst has this screen now").waitFor();
+		await page.getByRole("button", { name: "Watch Analyst" }).press("Enter");
+		await expect
+			.poll(() => focused(page.getByRole("button", { name: "Analyst’s screen" })))
+			.toBe(true);
+	});
+
+	it("says a screen was given back when the bot’s turn ended", async () => {
+		const page = await preview("screens?state=released");
+		await page.getByRole("status").getByText("Writer gave it back.").waitFor();
+	});
+
+	it("says when a wait ended without a screen, then shows the shared browser", async () => {
+		const page = await preview("screens?state=ended");
+		await page.getByRole("status").getByText("Writer carried on without one.").waitFor();
+		await page.getByRole("button", { name: "Shared browser" }).click();
+		await page.getByRole("img", { name: "The shared browser, live" }).waitFor();
+	});
+
+	it("deletes a specialist from its settings by keyboard, and lands in Ditto’s conversation", async () => {
+		const page = await preview("deletion?state=settings");
+		await page.getByRole("button", { name: "More for Writer" }).press("Enter");
+		await page.getByRole("menuitem", { name: "Delete Writer…" }).press("Enter");
+		const dialog = page.getByRole("dialog", { name: "Delete Writer?" });
+		await dialog.getByText("2 unfinished tasks will be cancelled").waitFor();
+		await dialog.getByText("Also stops Researcher’s “Check every price”.").waitFor();
+		await dialog
+			.getByText(
+				"Cloudflare can keep recoverable copies for up to 30 days. Your model provider may keep what was sent to it.",
+			)
+			.waitFor();
+		// Enter straight after opening must keep the bot.
+		const keep = dialog.getByRole("button", { name: "Keep Writer" });
+		await expect.poll(() => focused(keep)).toBe(true);
+		await page.keyboard.press("Enter");
+		await dialog.waitFor({ state: "hidden" });
+
+		await page.getByRole("button", { name: "More for Writer" }).press("Enter");
+		await page.getByRole("menuitem", { name: "Delete Writer…" }).press("Enter");
+		await dialog.getByRole("button", { name: "Delete Writer" }).press("Enter");
+		await page.getByText("Writer is deleted").waitFor();
+		await dialog.waitFor({ state: "hidden" });
+		await page.getByRole("textbox", { name: "Message Ditto" }).waitFor();
+		await showSidebar(page);
+		expect(await page.getByRole("button", { name: /^Writer/ }).count()).toBe(0);
+	});
+
+	it("keeps the bot when deleting fails, and can try again", async () => {
+		const page = await preview("deletion?state=fails");
+		const dialog = page.getByRole("dialog", { name: "Delete Writer?" });
+		await dialog.getByRole("button", { name: "Delete Writer" }).click();
+		await dialog
+			.getByRole("alert")
+			.getByText("Writer wasn’t deleted, and nothing changed. Try again.")
+			.waitFor();
+		await dialog.getByRole("button", { name: "Delete Writer" }).click();
+		await page.getByText("Writer is deleted").waitFor();
+	});
+
+	it("deletes once however often Enter is pressed", async () => {
+		// The second call would succeed, so a repeat would hide the failure.
+		const page = await preview("deletion?state=fails");
+		const dialog = page.getByRole("dialog", { name: "Delete Writer?" });
+		await dialog.getByRole("button", { name: "Delete Writer" }).focus();
+		await page.keyboard.press("Enter");
+		await page.keyboard.press("Enter");
+		await dialog.getByRole("alert").waitFor();
+		await page.waitForTimeout(1_500);
+		expect(await page.getByText("Writer is deleted").count()).toBe(0);
+	});
+
+	it("leads to the bot’s own conversation when a reply or command holds it", async () => {
+		const page = await preview("deletion?state=busy");
+		const dialog = page.getByRole("dialog", { name: "Writer still has work" });
+		await dialog.getByText("Running a command").waitFor();
+		await dialog.getByRole("button", { name: "Open Writer’s conversation" }).click();
+		await page.getByRole("textbox", { name: "Message Writer" }).waitFor();
+	});
+
+	it("refuses to delete a bot that still has work, and leads to the work", async () => {
+		const page = await preview("deletion?state=refused");
+		const dialog = page.getByRole("dialog", { name: "Writer still has work" });
+		await dialog.getByText("Ship the launch post").waitFor();
+		expect(await dialog.getByRole("button", { name: /^Delete/ }).count()).toBe(0);
+		await dialog.getByRole("button", { name: "Open Ditto’s conversation" }).click();
+		await page.getByRole("textbox", { name: "Message Ditto" }).waitFor();
+	});
+
+	it("can’t delete Ditto", async () => {
+		const page = await preview("deletion?state=thread");
+		await showSidebar(page);
+		await page.getByRole("link", { name: /Chief of Staff/ }).click();
+		await page.getByRole("button", { name: "Ditto", exact: true }).click();
+		await page.getByRole("button", { name: "Ditto’s settings" }).click();
+		await page.getByRole("dialog", { name: "Ditto’s settings" }).waitFor();
+		expect(await page.getByRole("button", { name: "More for Ditto" }).count()).toBe(0);
+	});
+
+	it("takes messages in a thread left without bots once one is added", async () => {
+		const page = await preview("deletion?state=full-team");
+		const card = page.getByRole("region", { name: "No bots are left in this thread" });
+		const field = page.locator("textarea");
+		expect(await field.getAttribute("placeholder")).toBe("Add a bot to keep talking");
+		expect(await page.getByRole("button", { name: "Send" }).isDisabled()).toBe(true);
+		await card.getByRole("button", { name: "Show 6 more" }).press("Enter");
+		const next = card.getByRole("button", { name: "Add Translator" });
+		await expect.poll(() => focused(next)).toBe(true);
+		await page.keyboard.press("Enter");
+		await page.getByText("You added Translator. Translator can read the whole thread.").waitFor();
+		await card.waitFor({ state: "detached" });
+		const message = page.getByRole("textbox", { name: "Message Launch post" });
+		await expect.poll(() => focused(message)).toBe(true);
+	});
+
+	it("finds a deleted bot’s file and deletes it by keyboard, keeping focus in the list", async () => {
+		const page = await preview("files?state=many");
+		const panel = page.getByRole("region", { name: "Published files" });
+		await panel.getByRole("searchbox", { name: "Find a file" }).fill("scout notes");
+		await panel.getByText("No files match “scout notes”").waitFor();
+		await panel.getByRole("button", { name: "Clear search" }).click();
+		await panel.getByRole("searchbox", { name: "Find a file" }).fill("competitor");
+		await panel.getByText("Scout (deleted) · 18 KB · 3:05 PM").waitFor();
+		await panel.getByRole("searchbox", { name: "Find a file" }).fill("");
+
+		const more = panel.getByRole("button", { name: "More for launch.md" });
+		await more.press("Enter");
+		await page.getByRole("menuitem", { name: "Delete…" }).press("Enter");
+		const ask = panel.getByRole("group", { name: "Delete launch.md?" });
+		await expect.poll(() => focused(ask.getByRole("button", { name: "Keep file" }))).toBe(true);
+		await page.keyboard.press("Escape");
+		await ask.waitFor({ state: "detached" });
+		await expect.poll(() => focused(more)).toBe(true);
+
+		await more.press("Enter");
+		await page.getByRole("menuitem", { name: "Delete…" }).press("Enter");
+		await ask.getByRole("button", { name: "Delete file" }).press("Enter");
+		await page.getByText("launch.md is deleted").waitFor();
+		expect(await panel.getByRole("link", { name: "launch.md", exact: true }).count()).toBe(0);
+		await expect
+			.poll(() => focused(panel.getByRole("button", { name: "More for pricing-table.html" })))
+			.toBe(true);
+	});
+
+	it("keeps a file whose deletion failed", async () => {
+		const page = await preview("files?state=fails");
+		await page.getByRole("button", { name: "More for launch.md" }).click();
+		await page.getByRole("menuitem", { name: "Delete…" }).click();
+		const ask = page.getByRole("group", { name: "Delete launch.md?" });
+		await ask.getByRole("button", { name: "Delete file" }).click();
+		await ask.getByRole("alert").getByText("The file wasn’t deleted. Try again.").waitFor();
+		await ask.getByRole("button", { name: "Keep file" }).click();
+		await page.getByRole("link", { name: "launch.md", exact: true }).waitFor();
+	});
+
+	it("keeps one file’s failure while the owner asks about another", async () => {
+		const page = await preview("files?state=fails");
+		const ask = async (name: string) => {
+			await page.getByRole("button", { name: `More for ${name}` }).click();
+			await page.getByRole("menuitem", { name: "Delete…" }).click();
+			return page.getByRole("group", { name: `Delete ${name}?` });
+		};
+		const first = await ask("launch.md");
+		await first.getByRole("button", { name: "Delete file" }).click();
+		const second = await ask("vendor-prices.csv");
+		await first.getByRole("alert").waitFor();
+		await second.waitFor();
+		// Searching past an open question and back leaves focus in the search.
+		const search = page.getByRole("searchbox", { name: "Find a file" });
+		await search.fill("competitor");
+		await second.waitFor({ state: "detached" });
+		await search.fill("");
+		await first.getByRole("alert").waitFor();
+		await page.waitForTimeout(200);
+		expect(await focused(search)).toBe(true);
+	});
+
+	it("goes back to the screen and returns through the Files tile", async () => {
+		const page = await preview("files?state=empty");
+		await page.getByText("No published files yet").waitFor();
+		await page.getByRole("button", { name: "Back to the computer" }).press("Enter");
+		await expect.poll(() => focused(page.getByRole("button", { name: "Files" }))).toBe(true);
+		await page.keyboard.press("Enter");
+		await page.getByRole("heading", { name: "Published files" }).waitFor();
+	});
+
+	it.each(["named", "task"])("names a deleted file without a link to it (%s)", async (state) => {
+		const page = await preview(`files?state=${state}`);
+		const files = page.getByRole("list", { name: "Published files" });
+		await files.getByRole("listitem").filter({ hasText: "launch.md · Deleted" }).waitFor();
+		expect(await files.getByRole("link", { name: /launch\.md/ }).count()).toBe(0);
+		await files.getByRole("link", { name: "Download pricing-table.html" }).waitFor();
+	});
+});

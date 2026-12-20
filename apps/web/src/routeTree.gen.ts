@@ -18,8 +18,11 @@ import { Route as AccountSettingsRouteImport } from './routes/_account/settings'
 import { Route as DesignApprovalRequestRouteImport } from './routes/design_.approval-request'
 import { Route as DesignAuthRouteImport } from './routes/design_.auth'
 import { Route as DesignConversationRouteImport } from './routes/design_.conversation'
+import { Route as DesignDeletionRouteImport } from './routes/design_.deletion'
 import { Route as DesignDeskRouteImport } from './routes/design_.desk'
+import { Route as DesignFilesRouteImport } from './routes/design_.files'
 import { Route as DesignModelsRouteImport } from './routes/design_.models'
+import { Route as DesignScreensRouteImport } from './routes/design_.screens'
 import { Route as DesignSiteRequestRouteImport } from './routes/design_.site-request'
 import { Route as DesignTasksRouteImport } from './routes/design_.tasks'
 import { Route as DesignTeamRouteImport } from './routes/design_.team'
@@ -71,14 +74,29 @@ const DesignConversationRoute = DesignConversationRouteImport.update({
   path: '/design/conversation',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DesignDeletionRoute = DesignDeletionRouteImport.update({
+  id: '/design_/deletion',
+  path: '/design/deletion',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DesignDeskRoute = DesignDeskRouteImport.update({
   id: '/design_/desk',
   path: '/design/desk',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DesignFilesRoute = DesignFilesRouteImport.update({
+  id: '/design_/files',
+  path: '/design/files',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DesignModelsRoute = DesignModelsRouteImport.update({
   id: '/design_/models',
   path: '/design/models',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DesignScreensRoute = DesignScreensRouteImport.update({
+  id: '/design_/screens',
+  path: '/design/screens',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DesignSiteRequestRoute = DesignSiteRequestRouteImport.update({
@@ -122,8 +140,11 @@ export interface FileRoutesByFullPath {
   '/design/approval-request': typeof DesignApprovalRequestRoute
   '/design/auth': typeof DesignAuthRoute
   '/design/conversation': typeof DesignConversationRoute
+  '/design/deletion': typeof DesignDeletionRoute
   '/design/desk': typeof DesignDeskRoute
+  '/design/files': typeof DesignFilesRoute
   '/design/models': typeof DesignModelsRoute
+  '/design/screens': typeof DesignScreensRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/tasks': typeof DesignTasksRoute
   '/design/team': typeof DesignTeamRoute
@@ -139,8 +160,11 @@ export interface FileRoutesByTo {
   '/design/approval-request': typeof DesignApprovalRequestRoute
   '/design/auth': typeof DesignAuthRoute
   '/design/conversation': typeof DesignConversationRoute
+  '/design/deletion': typeof DesignDeletionRoute
   '/design/desk': typeof DesignDeskRoute
+  '/design/files': typeof DesignFilesRoute
   '/design/models': typeof DesignModelsRoute
+  '/design/screens': typeof DesignScreensRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/tasks': typeof DesignTasksRoute
   '/design/team': typeof DesignTeamRoute
@@ -159,8 +183,11 @@ export interface FileRoutesById {
   '/design_/approval-request': typeof DesignApprovalRequestRoute
   '/design_/auth': typeof DesignAuthRoute
   '/design_/conversation': typeof DesignConversationRoute
+  '/design_/deletion': typeof DesignDeletionRoute
   '/design_/desk': typeof DesignDeskRoute
+  '/design_/files': typeof DesignFilesRoute
   '/design_/models': typeof DesignModelsRoute
+  '/design_/screens': typeof DesignScreensRoute
   '/design_/site-request': typeof DesignSiteRequestRoute
   '/design_/tasks': typeof DesignTasksRoute
   '/design_/team': typeof DesignTeamRoute
@@ -180,8 +207,11 @@ export interface FileRouteTypes {
     | '/design/approval-request'
     | '/design/auth'
     | '/design/conversation'
+    | '/design/deletion'
     | '/design/desk'
+    | '/design/files'
     | '/design/models'
+    | '/design/screens'
     | '/design/site-request'
     | '/design/tasks'
     | '/design/team'
@@ -197,8 +227,11 @@ export interface FileRouteTypes {
     | '/design/approval-request'
     | '/design/auth'
     | '/design/conversation'
+    | '/design/deletion'
     | '/design/desk'
+    | '/design/files'
     | '/design/models'
+    | '/design/screens'
     | '/design/site-request'
     | '/design/tasks'
     | '/design/team'
@@ -216,8 +249,11 @@ export interface FileRouteTypes {
     | '/design_/approval-request'
     | '/design_/auth'
     | '/design_/conversation'
+    | '/design_/deletion'
     | '/design_/desk'
+    | '/design_/files'
     | '/design_/models'
+    | '/design_/screens'
     | '/design_/site-request'
     | '/design_/tasks'
     | '/design_/team'
@@ -235,8 +271,11 @@ export interface RootRouteChildren {
   DesignApprovalRequestRoute: typeof DesignApprovalRequestRoute
   DesignAuthRoute: typeof DesignAuthRoute
   DesignConversationRoute: typeof DesignConversationRoute
+  DesignDeletionRoute: typeof DesignDeletionRoute
   DesignDeskRoute: typeof DesignDeskRoute
+  DesignFilesRoute: typeof DesignFilesRoute
   DesignModelsRoute: typeof DesignModelsRoute
+  DesignScreensRoute: typeof DesignScreensRoute
   DesignSiteRequestRoute: typeof DesignSiteRequestRoute
   DesignTasksRoute: typeof DesignTasksRoute
   DesignTeamRoute: typeof DesignTeamRoute
@@ -309,6 +348,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DesignConversationRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/design_/deletion': {
+      id: '/design_/deletion'
+      path: '/design/deletion'
+      fullPath: '/design/deletion'
+      preLoaderRoute: typeof DesignDeletionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/design_/desk': {
       id: '/design_/desk'
       path: '/design/desk'
@@ -316,11 +362,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DesignDeskRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/design_/files': {
+      id: '/design_/files'
+      path: '/design/files'
+      fullPath: '/design/files'
+      preLoaderRoute: typeof DesignFilesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/design_/models': {
       id: '/design_/models'
       path: '/design/models'
       fullPath: '/design/models'
       preLoaderRoute: typeof DesignModelsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/design_/screens': {
+      id: '/design_/screens'
+      path: '/design/screens'
+      fullPath: '/design/screens'
+      preLoaderRoute: typeof DesignScreensRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/design_/site-request': {
@@ -391,8 +451,11 @@ const rootRouteChildren: RootRouteChildren = {
   DesignApprovalRequestRoute: DesignApprovalRequestRoute,
   DesignAuthRoute: DesignAuthRoute,
   DesignConversationRoute: DesignConversationRoute,
+  DesignDeletionRoute: DesignDeletionRoute,
   DesignDeskRoute: DesignDeskRoute,
+  DesignFilesRoute: DesignFilesRoute,
   DesignModelsRoute: DesignModelsRoute,
+  DesignScreensRoute: DesignScreensRoute,
   DesignSiteRequestRoute: DesignSiteRequestRoute,
   DesignTasksRoute: DesignTasksRoute,
   DesignTeamRoute: DesignTeamRoute,
