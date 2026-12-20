@@ -12,10 +12,10 @@ GET    /jobs/<id>   the job; `?wait=s` waits up to s seconds for it to end
 DELETE /jobs/<id>   stops the command and its process group
 GET    /probe       the bypass probe run now as the browser and the shell user, as the
                     entrypoint ran it once the fence applied; null for one that couldn't run
-GET    /home        only the working folders under /work as a gzipped tar with
-                    their fingerprint in x-fingerprint (#90); `?since=f` answers 304 when it is
-                    still f, so an unchanged computer sends nothing
-PUT    /home        unpacks such a tar over the working files, as the shell user
+GET    /home/<bot>  that bot's folder as a gzipped tar with its fingerprint in x-fingerprint
+                    (#90, #129); `?since=f` answers 304 when it is still f, so an unchanged
+                    folder sends nothing; 204 when the bot has no folder
+PUT    /home/<bot>  unpacks such a tar of that bot's folder over it, as the shell user
 GET    /files/<bot> the regular file at `?path=p`, relative to that bot's folder, as the shell user
                     reads it (#91); 404 when there is none it can read, 413 past 100 MiB
 
@@ -54,7 +54,7 @@ HEAD = TAIL = 15_000
 # Ended jobs kept for reading, oldest dropped first.
 KEEP = 50
 FILTER = "http://127.0.0.1:8092"
-# Only /work crosses restarts. A shell profile can contain startup code or credentials.
+# Only the bots' folders cross restarts. A shell profile can contain startup code or credentials.
 BACKUPS = Path("/var/tmp/home-backups")
 MAX_BACKUP = 4 * 1024**3
 # A file to publish is copied here, root's alone, until it is sent.
@@ -177,10 +177,11 @@ class Job:
         }
 
 
-def fingerprint() -> str:
-    """Changes whenever a working file's name, kind, size, mode, mtime or link target does."""
+def fingerprint(bot: str) -> str:
+    """Changes whenever the name, kind, size, mode, mtime or link target of a file in `bot`'s
+    folder does."""
     digest = hashlib.sha256()
-    for folder, dirs, files in os.walk(WORK):
+    for folder, dirs, files in os.walk(WORK / bot):
         dirs.sort()
         for name in [".", *sorted(dirs), *sorted(files)]:
             path = os.path.join(folder, name)
@@ -194,18 +195,20 @@ def fingerprint() -> str:
     return digest.hexdigest()
 
 
-def pack() -> tuple[int, Path | str]:
-    """Packs the working files into a new archive. A file that changes while it is read is packed
+def pack(bot: str) -> tuple[int, Path | str]:
+    """Packs `bot`'s folder into a new archive. A file that changes while it is read is packed
     as tar finds it; the next backup, whose fingerprint differs, carries the rest."""
     BACKUPS.mkdir(mode=0o700, exist_ok=True)
     archive = BACKUPS / f"{uuid.uuid4().hex}.tar.gz"
     try:
         with archive.open("wb") as out:
             run = subprocess.run(
-                [*AS_SHELL, "tar", "--create", "--gzip", "--file", "-", "--directory", "/",
+                [*AS_SHELL, "tar", "--create", "--gzip", "--file", "-", "--directory", str(WORK),
                  "--warning=no-file-changed", "--warning=no-file-removed",
+                 # Keeps mtimes whole, or a restored folder would look changed since its backup.
+                 "--format=posix",
                  # A file the shell user can't read is left out, not every file with it.
-                 "--ignore-failed-read", WORK.name],
+                 "--ignore-failed-read", bot],
                 stdout=out, stderr=subprocess.PIPE, timeout=600,
             )
     except subprocess.TimeoutExpired:
@@ -221,15 +224,20 @@ def pack() -> tuple[int, Path | str]:
     return 200, archive
 
 
-def unpack(source, length: int) -> tuple[int, dict]:
-    """Unpacks `length` bytes of a gzipped tar from `source` over the working files."""
+def unpack(bot: str, source, length: int) -> tuple[int, dict]:
+    """Unpacks `length` bytes of a gzipped tar from `source` over `bot`'s folder, and nothing else
+    the tar may hold."""
+    if not BOT.match(bot):
+        return 400, {"error": "name a bot's ID"}
     if not 0 < length <= MAX_BACKUP:
         return 400, {"error": f"send a backup of 1 to {MAX_BACKUP} bytes with its length"}
     # tar's complaints go to a file, so a long one can't stall it while it is still being fed.
     with tempfile.TemporaryFile() as complaints:
         run = subprocess.Popen(
-            [*AS_SHELL, "tar", "--extract", "--gzip", "--file", "-", "--directory", "/",
-             "--no-same-owner", WORK.name],
+            [*AS_SHELL, "tar", "--extract", "--gzip", "--file", "-",
+             "--directory", str(WORK), "--no-same-owner",
+             # With the modes it had, or it would look changed since the backup.
+             "--preserve-permissions", bot],
             stdin=subprocess.PIPE, stderr=complaints,
         )
         left = length
@@ -248,7 +256,7 @@ def unpack(source, length: int) -> tuple[int, dict]:
         error = complaints.read().decode(errors="replace")[-2000:]
     if code != 0 or left > 0:
         return 422, {"error": error or "the backup ended early"}
-    return 200, {"fingerprint": fingerprint()}
+    return 200, {"fingerprint": fingerprint(bot)}
 
 
 def copy_to_publish(bot: str, path: str) -> tuple[int, Path | str]:
@@ -340,9 +348,10 @@ def find(path: str) -> Job | None:
 
 class Runner(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:
-        if self.path != "/home":
+        if not self.path.startswith("/home/"):
             return self.send(404, {"error": "not found"})
-        self.send(*unpack(self.rfile, int(self.headers.get("content-length") or 0)))
+        bot = self.path[len("/home/"):]
+        self.send(*unpack(bot, self.rfile, int(self.headers.get("content-length") or 0)))
 
     def do_POST(self) -> None:
         if self.path != "/jobs":
@@ -366,8 +375,9 @@ class Runner(BaseHTTPRequestHandler):
             return self.send(200, {"running": running})
         if url.path == "/probe":
             return self.send(200, {user: probe_as(user) for user in ("browser", "shell")})
-        if url.path == "/home":
-            return self.send_home(urllib.parse.parse_qs(url.query).get("since", [""])[0])
+        if url.path.startswith("/home/"):
+            since = urllib.parse.parse_qs(url.query).get("since", [""])[0]
+            return self.send_home(url.path[len("/home/"):], since)
         if url.path.startswith("/files/"):
             path = urllib.parse.parse_qs(url.query).get("path", [""])[0]
             return self.send_file(url.path[len("/files/"):], path)
@@ -390,15 +400,22 @@ class Runner(BaseHTTPRequestHandler):
         job.ended.wait(5)
         self.send(200, job.view())
 
-    def send_home(self, since: str) -> None:
+    def send_home(self, bot: str, since: str) -> None:
+        if not BOT.match(bot):
+            return self.send(400, {"error": "name a bot's ID"})
+        folder = WORK / bot
+        if folder.is_symlink() or not folder.is_dir():
+            self.send_response(204)
+            self.end_headers()
+            return
         # Taken before packing, so a change made meanwhile makes the next one differ.
-        found = fingerprint()
+        found = fingerprint(bot)
         if since == found:
             self.send_response(304)
             self.send_header("x-fingerprint", found)
             self.end_headers()
             return
-        status, archive = pack()
+        status, archive = pack(bot)
         if not isinstance(archive, Path):
             return self.send(status, {"error": archive})
         try:

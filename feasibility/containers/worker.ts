@@ -6,9 +6,9 @@
 //   GET    /w/<workspace>/status         running, holds, last use; never touches the instance
 //   *      /w/<workspace>/devtools/...   Chrome DevTools for the bot (port 9223)
 //   GET    /w/<workspace>/control/...    filter decisions, fence, memory, samples (port 8081)
-//   GET    /w/<workspace>/home           the working files as the app backs them up (#90): a tar,
+//   GET    /w/<workspace>/home/<bot>     a bot's folder as the app backs it up (#90): a tar,
 //                                        or 304 with `?since=<fingerprint>` when unchanged
-//   PUT    /w/<workspace>/home           unpacks such a tar over the working files (port 8085)
+//   PUT    /w/<workspace>/home/<bot>     unpacks such a tar over that folder (port 8085)
 import { Container } from "@cloudflare/containers";
 
 import { requireRunKey } from "../run-key.ts";
@@ -75,8 +75,8 @@ export class Workspace extends Container<WorkspaceEnv> {
 				await this.release("task");
 				return Response.json({ workspace, holds: await this.holds() });
 			}
-			if (action === "home" && rest.length === 0) {
-				return await this.forward(request, PORTS.home, "/home");
+			if (action === "home" && rest.length === 1) {
+				return await this.forward(request, PORTS.home, `/home/${rest[0]}`);
 			}
 			if (action !== "devtools" && action !== "control") {
 				return new Response("Not found", { status: 404 });

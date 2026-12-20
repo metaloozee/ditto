@@ -25,7 +25,7 @@ interface ComputerStatus {
 	computer: "stopped" | "running";
 	isolation?: { policy: boolean; fence: boolean; bypass: boolean } | null;
 	network?: NetworkCheck;
-	files: { savedAt: string; bytes: number } | null;
+	files: { bot: string; savedAt: string; bytes: number }[];
 	filesRestore?: "restored" | "failed" | null;
 }
 
@@ -206,44 +206,149 @@ describe("network checks on the shared computer", () => {
 	});
 });
 
-// The instance's disk goes with it, so the Workspace object keeps the browser's cookies (#89).
-describe("the shared computer's working files (#90)", () => {
-	it("come back after one failed restore; after a second, the status says so and the backup stays as it was", async () => {
-		const { context, workspaceId } = await owner();
-		const instance = async (answers: { workingFiles?: string; failsRestores?: number }) => {
+// The instance's disk goes with it, so each bot's folder is kept in R2 on its own (#129).
+describe("the bots' working folders (#90)", () => {
+	interface Answers {
+		workingFiles?: Record<string, string>;
+		failsRestores?: Record<string, number>;
+		failsBackups?: string[];
+		holdsBackups?: boolean;
+	}
+
+	/** An owner whose synthetic instance takes `answers`, with Ditto and one specialist. */
+	async function team() {
+		const signedIn = await owner();
+		const { context, workspaceId } = signedIn;
+		const specialist = await addSpecialist(context, workspaceId);
+		const instance = async (answers: Answers = {}) => {
 			const response = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
 				data: { isolation: unfenced(workspaceId), ...answers },
 			});
 			expect(response.status(), await response.text()).toBe(204);
 		};
-		const backup = async () => {
-			const response = await context.request.get(at(workspaceId, "/files/home/backup.tar.gz"));
-			expect(response.status()).toBe(200);
-			return response.text();
+		/** What `bot`'s backup holds, or null when it has none. */
+		const backup = async (bot: string) => {
+			const response = await context.request.get(at(workspaceId, `/files/home/${bot}.tar.gz`));
+			return response.status() === 404 ? null : response.text();
 		};
 		const restore = async () => (await start(context, workspaceId)).filesRestore;
+		const savedOf = (bot: string, stopped: ComputerStatus) =>
+			stopped.files.find((each) => each.bot === bot);
+		await instance();
+		return { ...signedIn, specialist, instance, backup, restore, savedOf };
+	}
+
+	it("are backed up for the team's bots alone, and only the changed one again", async () => {
+		const { context, workspaceId, botId, specialist, instance, backup, restore, savedOf } =
+			await team();
 		try {
-			await instance({});
 			await expect(restore()).resolves.toBe("restored");
-			// What a bot writes.
-			await instance({ workingFiles: "draft 1" });
-			const saved = await stop(context, workspaceId);
-			await expect(backup()).resolves.toBe("draft 1");
+			await instance({
+				workingFiles: { [botId]: "plan 1", [specialist]: "draft 1", "bot-gone": "left behind" },
+			});
+			const first = await stop(context, workspaceId);
+			expect(first.files.map(({ bot }) => bot).sort()).toEqual([botId, specialist].sort());
+			await expect(backup("bot-gone")).resolves.toBeNull();
 
-			// Its second try gets them back, so the unchanged files make no new backup.
-			await instance({ failsRestores: 1 });
 			await expect(restore()).resolves.toBe("restored");
-			await expect(stop(context, workspaceId)).resolves.toMatchObject({ files: saved.files });
-
-			// Refused twice, it says so, and what a bot writes on it never replaces the backup.
-			await instance({ failsRestores: 2 });
-			await expect(restore()).resolves.toBe("failed");
-			await instance({ workingFiles: "written on the empty disk" });
-			await expect(stop(context, workspaceId)).resolves.toMatchObject({ files: saved.files });
-			await expect(backup()).resolves.toBe("draft 1");
+			await instance({ workingFiles: { [specialist]: "draft 2" } });
+			const second = await stop(context, workspaceId);
+			expect(savedOf(botId, second)).toEqual(savedOf(botId, first));
+			expect(savedOf(specialist, second)).not.toEqual(savedOf(specialist, first));
+			// Ditto's folder wasn't there any more, which leaves its backup as it was.
+			await expect(backup(botId)).resolves.toBe("plan 1");
+			await expect(backup(specialist)).resolves.toBe("draft 2");
 		} finally {
 			await stop(context, workspaceId);
 		}
+	});
+
+	it("keep one bot's last backup when its next one fails, and still back up the others", async () => {
+		const { context, workspaceId, botId, specialist, instance, backup, restore } = await team();
+		try {
+			await restore();
+			await instance({ workingFiles: { [botId]: "plan 1", [specialist]: "draft 1" } });
+			await stop(context, workspaceId);
+
+			// Ditto's is first in line.
+			await restore();
+			await instance({
+				workingFiles: { [botId]: "plan 2", [specialist]: "draft 2" },
+				failsBackups: [botId],
+			});
+			await stop(context, workspaceId);
+			await expect(backup(botId)).resolves.toBe("plan 1");
+			await expect(backup(specialist)).resolves.toBe("draft 2");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("come back after one failed restore; after a second, the status says so and every backup stays as it was", async () => {
+		const { context, workspaceId, botId, specialist, instance, backup, restore } = await team();
+		try {
+			await expect(restore()).resolves.toBe("restored");
+			await instance({ workingFiles: { [botId]: "plan 1", [specialist]: "draft 1" } });
+			const saved = await stop(context, workspaceId);
+
+			// Its second try gets them back, so the unchanged folders make no new backup.
+			await instance({ failsRestores: { [botId]: 1, [specialist]: 1 } });
+			await expect(restore()).resolves.toBe("restored");
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ files: saved.files });
+
+			// One bot's refused twice, it says so, and what is written there replaces no backup.
+			await instance({ failsRestores: { [botId]: 2 } });
+			await expect(restore()).resolves.toBe("failed");
+			// The other bot still finds its folder.
+			const kept = await context.request.get(
+				at(workspaceId, "/__test/computer/control/working-files"),
+			);
+			await expect(kept.json()).resolves.toEqual({ [specialist]: "draft 1" });
+			await instance({ workingFiles: { [botId]: "on the empty disk", [specialist]: "draft 2" } });
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ files: saved.files });
+			await expect(backup(botId)).resolves.toBe("plan 1");
+			await expect(backup(specialist)).resolves.toBe("draft 1");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("never hold up the lifetime stop, however slow their backup is", async () => {
+		const { context, workspaceId, botId, instance, backup, restore } = await team();
+		try {
+			await restore();
+			await instance({ workingFiles: { [botId]: "plan 1" } });
+			await stop(context, workspaceId);
+
+			await restore();
+			await instance({ workingFiles: { [botId]: "plan 2" }, holdsBackups: true });
+			const due = await context.request.post(
+				at(workspaceId, "/__test/computer/expire-lifetime?in=4"),
+			);
+			expect(due.status()).toBe(204);
+			const began = Date.now();
+			// An orderly stop backs up first, which only the deadline ends here.
+			await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
+			expect(Date.now() - began).toBeLessThan(15_000);
+			await expect(backup(botId)).resolves.toBe("plan 1");
+
+			// The backup it gave up on doesn't hold up the next start either.
+			await instance();
+			await expect(restore()).resolves.toBe("restored");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("replace the one archive of every folder, which the next open deletes", async () => {
+		const { context, workspaceId, backup } = await team();
+		const before = await context.request.post(at(workspaceId, "/__test/computer/legacy-backup"));
+		expect(before.status()).toBe(204);
+		await expect(backup("backup")).resolves.toBe("every folder");
+
+		expect((await context.request.post("/api/workspaces/open")).status()).toBe(200);
+		await expect(backup("backup")).resolves.toBeNull();
+		await expect(status(context, workspaceId)).resolves.toMatchObject({ files: [] });
 	});
 });
 
