@@ -532,6 +532,9 @@ class SyntheticInstance implements Instance {
 				decision: refused ? "deny" : "allow",
 			});
 		}
+		// Its screen always shows one blank page.
+		if (asked.pathname === "/screens") return Response.json({ started: false });
+		if (asked.pathname === "/act") return Response.json({ url: "about:blank", title: "" });
 		if (path !== "/isolation" || this.report === null) return new Response(null, { status: 404 });
 		return new Response(this.report.body, { status: this.report.status });
 	}
@@ -3065,6 +3068,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					workingFiles?: string;
 					failsRestores?: number;
 					onDisk?: Record<string, string>;
+					/** The computer outlived an eviction of the object, as a deployed one does. */
+					keptRunning?: boolean;
 				};
 				const {
 					isolation,
@@ -3091,6 +3096,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (answers.failsRestores !== undefined)
 					this.#synthetic.failsRestores = answers.failsRestores;
 				if (answers.onDisk !== undefined) this.#synthetic.onDisk = answers.onDisk;
+				if (answers.keptRunning) this.#synthetic.running = true;
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-lifetime") {

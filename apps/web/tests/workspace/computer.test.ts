@@ -15,7 +15,7 @@ import {
 	useIncluded,
 	workersAiConversations,
 } from "../models/workers-ai.ts";
-import { probeScreen } from "./screen.ts";
+import { containerOf, probeScreen } from "./screen.ts";
 
 const run = promisify(execFile);
 
@@ -80,16 +80,9 @@ function control(context: BrowserContext, workspaceId: string, path: string, met
 	return context.request.fetch(at(workspaceId, `/__test/computer/control${path}`), { method });
 }
 
-/**
- * The page the screen's browser shows now, as its DevTools report it. A computer just started may
- * not have its browser up yet, so a 503 is asked again for up to a minute.
- */
+/** The page the bots' screen shows now, as its DevTools report it. */
 async function onScreen(context: BrowserContext, workspaceId: string) {
-	let response = await control(context, workspaceId, "/page");
-	for (const until = Date.now() + 60_000; response.status() === 503 && Date.now() < until;) {
-		await sleep(1000);
-		response = await control(context, workspaceId, "/page");
-	}
+	const response = await control(context, workspaceId, "/page?screen=1");
 	expect(response.status(), await response.text()).toBe(200);
 	return (await response.json()) as { url: string; title: string };
 }
@@ -137,26 +130,6 @@ async function visit(context: BrowserContext, workspaceId: string, url: string) 
 		await sleep(500);
 	}
 	throw new Error(`The filter never decided ${host}`);
-}
-
-/** The local Docker container running `workspaceId`'s computer, found by the workspace it names. */
-async function containerOf(workspaceId: string) {
-	const { stdout } = await run("docker", [
-		"ps",
-		"-q",
-		"--filter",
-		"name=workerd-ditto-app-test-Workspace-[0-9a-f]+$",
-	]);
-	for (const id of stdout.split("\n").filter(Boolean)) {
-		const env = await run("docker", [
-			"inspect",
-			"--format",
-			'{{range .Config.Env}}{{if eq (index (split . "=") 0) "WORKSPACE_ID"}}{{println .}}{{end}}{{end}}',
-			id,
-		]).catch(() => ({ stdout: "" }));
-		if (env.stdout.split("\n").includes(`WORKSPACE_ID=${workspaceId}`)) return id;
-	}
-	throw new Error(`No container runs ${workspaceId}`);
 }
 
 /** Runs `script` in `container` as the user bots' shell commands run as, answering its output. */
@@ -274,8 +247,7 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 		await useIncluded(context);
 		try {
 			await start(context, workspaceId);
-			await onScreen(context, workspaceId);
-
+			await useScreen({ action: "read" });
 			// Chromium's address bar, on the toolbar under the tab strip.
 			await useScreen({ action: "click", x: 400, y: 58 });
 			await useScreen({ action: "type", text: "file:///etc/hostname" });
@@ -285,8 +257,8 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 			await post(context, workspaceId, botId, "Open the file.");
 
 			const answers = await toolResults(accountId);
-			expect(answers[2]).toMatch(/outside the web/);
-			expect(answers[3]).toContain("about:blank");
+			expect(answers[3]).toMatch(/outside the web/);
+			expect(answers[4]).toContain("about:blank");
 			await expect(onScreen(context, workspaceId)).resolves.toMatchObject({
 				url: "about:blank",
 			});

@@ -6,24 +6,35 @@ import * as React from "react";
 import { ScreenCaption, ScreenFrame } from "#/components/bot-screen.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import type { HeldScreen } from "#/workspace-rpc.ts";
 
 const RECONNECT_MS = 3_000;
 
+/** The screen one of `bots` holds, or else the shared browser, where agent-browser works. */
 export function LiveScreen({
 	workspaceId,
+	screens,
+	bots,
 	filesLost,
 	restarting,
 	onRestart,
 }: {
 	workspaceId: string;
+	screens: readonly HeldScreen[];
+	/** The conversation's bot, or the open group thread's members. */
+	bots: readonly string[];
 	filesLost: boolean;
 } & React.ComponentProps<typeof FilesNotBack>) {
 	const [viewing, setViewing] = React.useState(false);
+	const held = screens.find(({ bot }) => bots.includes(bot.id));
 	return (
 		<>
 			{filesLost && <FilesNotBack restarting={restarting} onRestart={onRestart} />}
-			<ScreenFrame role="img" aria-label="Ditto’s screen, live">
-				<LiveView workspaceId={workspaceId} onViewing={setViewing} />
+			<ScreenFrame
+				role="img"
+				aria-label={held ? `${held.bot.name}’s screen, live` : "The shared browser, live"}
+			>
+				<LiveView workspaceId={workspaceId} screen={held?.screen ?? 0} onViewing={setViewing} />
 				<ScreenCaption busy={!viewing}>{viewing ? "Watching only" : "Connecting…"}</ScreenCaption>
 			</ScreenFrame>
 		</>
@@ -32,9 +43,11 @@ export function LiveScreen({
 
 function LiveView({
 	workspaceId,
+	screen,
 	onViewing,
 }: {
 	workspaceId: string;
+	screen: number;
 	onViewing: (viewing: boolean) => void;
 }) {
 	const target = React.useRef<HTMLDivElement>(null);
@@ -49,6 +62,7 @@ function LiveView({
 		void import("@novnc/novnc").then(({ default: RFB }) => {
 			if (ended) return;
 			const url = new URL(`/api/workspaces/${workspaceId}/computer/screen`, location.href);
+			url.searchParams.set("screen", String(screen));
 			url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 			const client = new RFB(element, url.href);
 			client.viewOnly = true;
@@ -69,7 +83,7 @@ function LiveView({
 			rfb?.disconnect();
 			onViewing(false);
 		};
-	}, [workspaceId, attempt, onViewing]);
+	}, [workspaceId, screen, attempt, onViewing]);
 	return <div ref={target} className="size-full" />;
 }
 
@@ -79,13 +93,15 @@ function readStatus(answer: unknown) {
 	if (typeof answer !== "object" || answer === null || !("computer" in answer)) return null;
 	// The start didn't get the working files back, so this computer keeps nothing new (#90).
 	const filesLost = "filesRestore" in answer && answer.filesRestore === "failed";
-	return { running: answer.computer === "running", filesLost };
+	const screens = "screens" in answer ? (answer.screens as HeldScreen[]) : [];
+	return { running: answer.computer === "running", filesLost, screens };
 }
 
 /** Status reads only while the panel is open. A closed panel never starts a computer. */
 export function useLiveScreen(workspaceId: string, initial: boolean, watching: boolean) {
 	const [running, setRunning] = React.useState(initial);
 	const [filesLost, setFilesLost] = React.useState(false);
+	const [screens, setScreens] = React.useState<readonly HeldScreen[]>([]);
 	const [restarting, setRestarting] = React.useState(false);
 	const [polls, setPolls] = React.useState(0);
 	const at = (path: string) => `/api/workspaces/${workspaceId}${path}`;
@@ -102,6 +118,7 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 				if (!status || ended) return;
 				setRunning(status.running);
 				setFilesLost(status.filesLost);
+				setScreens(status.screens);
 			} catch {
 				// Kept as it was; the next read tries again.
 			}
@@ -134,7 +151,7 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 			read();
 		}
 	};
-	return { running, filesLost, restarting, onRestart: () => void restart() };
+	return { running, filesLost, screens, restarting, onRestart: () => void restart() };
 }
 
 function FilesNotBack({ restarting, onRestart }: { restarting: boolean; onRestart: () => void }) {
