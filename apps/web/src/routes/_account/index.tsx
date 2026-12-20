@@ -45,6 +45,7 @@ import {
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { FilesPanel } from "#/components/files-panel.tsx";
+import { LiveDeleteBot } from "#/components/live-delete-bot.tsx";
 import { LiveScreen, useLiveScreen } from "#/components/live-screen.tsx";
 import { useGroupThreads } from "#/components/live-threads.tsx";
 import { LiveTimeline } from "#/components/live-timeline.tsx";
@@ -487,17 +488,28 @@ function Home() {
 			return added.length ? [...all, ...added] : all;
 		});
 	}, []);
+	// The bots the owner deleted. They stay in `team` for the work that still names them, and tasks
+	// can bring one back there, so nothing shows a bot by `team` alone.
+	const [deleted, setDeleted] = useState(first.deleted);
+	const dropBots = useCallback((...gone: Member[]) => {
+		setDeleted((all) => {
+			const added = gone.filter(({ id }) => !all.some((bot) => bot.id === id));
+			return added.length ? [...all, ...added] : all;
+		});
+	}, []);
+	const isDeleted = (id: string | undefined) => deleted.some((bot) => bot.id === id);
 	const bots: TeamBot[] = team
-		.filter((member) => member.id !== ditto.id)
+		.filter(({ id }) => id !== ditto.id && !isDeleted(id))
 		.map((member) => ({
 			id: member.id,
 			name: member.name,
 			role: member.role ?? "Specialist",
 			face: <DittoMark bot={member.name} still />,
 		}));
+	const nameOf = (id: string) =>
+		[...team, ...deleted].find((member) => member.id === id)?.name ?? ditto.name;
 	const faceOf = (id: string) =>
-		bots.find((bot) => bot.id === id)?.face ?? <DittoMark bot={ditto.name} still />;
-	const nameOf = (id: string) => team.find((member) => member.id === id)?.name ?? ditto.name;
+		bots.find((bot) => bot.id === id)?.face ?? <DittoMark bot={nameOf(id)} still />;
 	// A specialist's ID, or none for Ditto.
 	const [activeBot, setActiveBot] = useState<string>();
 	const specialist = bots.find((bot) => bot.id === activeBot);
@@ -526,6 +538,8 @@ function Home() {
 	);
 
 	const [settingsOpen, setSettingsOpen] = useState<string>();
+	// The bot the owner last asked to delete, and how many times they asked about one.
+	const [deleting, setDeleting] = useState<{ bot: Member; asked: number }>();
 	// Ditto keeps the shared profile, so it is listed in Ditto's sheet, with its own Undo.
 	const [sharedFacts, setSharedFacts] = useState(first.shared);
 
@@ -546,6 +560,7 @@ function Home() {
 				fresh.current.add(id);
 				setSessions((all) => (all[id] ? all : { ...all, [id]: opened(bot) }));
 				setSharedFacts(bot.shared);
+				dropBots(...bot.deleted);
 				// A bot created while this read was out isn't in it, so it is kept.
 				setTeam((all) => [
 					...bot.team,
@@ -557,7 +572,7 @@ function Home() {
 				setFailedOpen(id);
 			},
 		);
-	}, [ready, failedOpen, botId, workspaceId]);
+	}, [ready, failedOpen, botId, workspaceId, dropBots]);
 
 	const refreshShared = useCallback(
 		() =>
@@ -590,12 +605,16 @@ function Home() {
 		onFacts: (facts) => change(sheet.bot, () => ({ memory: facts })),
 		exchangeOf,
 	});
+	// The bot a shared fact from exchange `exchange` came from, which the owner said it to.
+	const sharedFrom = (exchange: string) =>
+		sharedFacts.find((fact) => fact.source.kind === "message" && fact.source.turnId === exchange)
+			?.shared?.by.id;
 	const shared = useBotMemory({
 		path: sharedProfilePath(workspaceId),
 		name: ditto.name,
 		facts: sharedFacts,
 		onFacts: setSharedFacts,
-		exchangeOf,
+		exchangeOf: (turnId) => (isDeleted(sharedFrom(turnId)) ? undefined : exchangeOf(turnId)),
 	});
 	const openSheet = (bot: string, at?: string) => setSheet({ bot, at, open: true });
 	// The turns that saved something, which say so under their reply.
@@ -625,10 +644,6 @@ function Home() {
 		jump?.bot === botId
 			? exchanges.find((each) => each.key === jump.key || each.id === jump.key)?.key
 			: undefined;
-	// The bot a shared fact from exchange `exchange` came from, which the owner said it to.
-	const sharedFrom = (exchange: string) =>
-		sharedFacts.find((fact) => fact.source.kind === "message" && fact.source.turnId === exchange)
-			?.shared?.by.id;
 	const showMessage = (exchange: string) => {
 		const bot = sharedFrom(exchange) ?? sheet.bot;
 		setSheet((was) => ({ ...was, open: false }));
@@ -733,7 +748,9 @@ function Home() {
 					.map((fact): FindResult => ({
 						kind: "memory",
 						key: `shared:${fact.id}`,
-						fact: shownFact(fact, name, viewedExchange),
+						fact: shownFact(fact, name, (turnId) =>
+							isDeleted(sharedFrom(turnId)) ? undefined : viewedExchange(turnId),
+						),
 						scope: "team",
 					}))
 			: []),
@@ -1061,6 +1078,7 @@ function Home() {
 				if (event.type === "sync" && event.siteRequests) keepSiteRequests(...event.siteRequests);
 				// A bot created while the socket was down sent its member event to nobody.
 				if (event.type === "sync" && event.members) joinTeam(...event.members);
+				if (event.type === "sync" && event.deleted) dropBots(...event.deleted);
 				if (event.type === "approval") keepApprovals(event.approval);
 				if (event.type === "sync" && event.approvals) keepApprovals(...event.approvals);
 				if (event.type === "task") keepTasks([event.task]);
@@ -1116,6 +1134,7 @@ function Home() {
 		letGo,
 		fail,
 		joinTeam,
+		dropBots,
 	]);
 
 	const changeRequest = async (request: BlockedSite, made: SiteAnswer | "undo") => {
@@ -1582,7 +1601,7 @@ function Home() {
 				if (made && "id" in made) joinTeam(made);
 				return made;
 			}}
-			composer={inThread ? "ready" : composer}
+			composer={threads.thread ? (threads.thread.members.length ? "ready" : "no-bots") : composer}
 			onSend={(message) => void (inThread ? threads.send(message) : send(message))}
 			onSteer={inThread ? undefined : (message) => void send(message, true)}
 			draft={inThread ? threads.draft : botDraft}
@@ -1603,7 +1622,34 @@ function Home() {
 						onOverrideChange={(pair) => void changeOverride(pair)}
 						open={settingsOpen === botId}
 						onOpenChange={(open) => setSettingsOpen(open ? botId : undefined)}
+						onDelete={
+							specialist &&
+							(() =>
+								setDeleting((was) => ({
+									bot: { id: specialist.id, name: specialist.name },
+									asked: (was?.asked ?? 0) + 1,
+								})))
+						}
 					/>
+					{deleting && (
+						<LiveDeleteBot
+							key={deleting.asked}
+							workspaceId={workspaceId}
+							bot={deleting.bot}
+							onDeleted={(bot) => {
+								dropBots(bot);
+								setSessions((all) =>
+									Object.fromEntries(Object.entries(all).filter(([id]) => id !== bot.id)),
+								);
+								setSettingsOpen(undefined);
+								show({ bot: undefined });
+							}}
+							onOpenBot={(id) => {
+								setSettingsOpen(undefined);
+								show({ bot: id });
+							}}
+						/>
+					)}
 					<BotMemorySheet
 						name={nameOf(sheet.bot)}
 						face={faceOf(sheet.bot)}

@@ -19,15 +19,16 @@ const when = (at: string) => {
  */
 function sourceShown(
 	source: FactSource,
-	exchangeOf: (turnId: string) => string,
+	exchangeOf: (turnId: string) => string | undefined,
 	via: string | undefined,
 ): MemorySource {
 	const at = when(source.at);
 	if (source.kind === "message") {
+		const exchange = exchangeOf(source.turnId);
 		return {
 			kind: "message",
-			exchange: exchangeOf(source.turnId),
 			when: at,
+			...(exchange ? { exchange } : {}),
 			...(via ? { via } : {}),
 		};
 	}
@@ -43,7 +44,7 @@ function sourceShown(
 export const shown = (
 	fact: Fact,
 	name: string,
-	exchangeOf: (turnId: string) => string,
+	exchangeOf: (turnId: string) => string | undefined,
 ): RememberedFact => {
 	const via = fact.shared && fact.shared.by.name !== name ? fact.shared.by.name : undefined;
 	return {
@@ -65,7 +66,7 @@ export const shown = (
  */
 export const found = (
 	match: MemoryMatch,
-	exchangeOf: (turnId: string) => string,
+	exchangeOf: (turnId: string) => string | undefined,
 ): RememberedFact => ({
 	id: match.kind === "fact" ? match.id : `file:${match.name}`,
 	versions: [
@@ -96,7 +97,7 @@ export function useBotMemory({
 	name: string;
 	facts: Fact[];
 	onFacts: (facts: Fact[]) => void;
-	exchangeOf: (turnId: string) => string;
+	exchangeOf: (turnId: string) => string | undefined;
 }): BotMemory {
 	// The owner's latest change, to this memory only: another bot's sheet starts without one.
 	const [latest, setLatest] = useState<{ path: string; change: FactChange }>();

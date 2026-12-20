@@ -6,7 +6,7 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import type { TimelineRecord } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { at } from "./computer.ts";
-import { addSpecialist, owner, post } from "./owner.ts";
+import { addSpecialist, deleteBot, owner, post } from "./owner.ts";
 import {
 	replyToNextTurnOf as replyToBot,
 	retireWorkersAiAccount,
@@ -150,6 +150,42 @@ describe("the team timeline (#116)", () => {
 		await expectTheStory(page);
 		await page.getByText("And thank you").waitFor();
 		expect(await timeline(signedIn)).toEqual(before);
+	}, 90_000);
+
+	it("drops a deleted bot's direct messages, and keeps its tasks and threads under its name", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		await delegate(signedIn);
+		const writer = (await timeline(signedIn)).flatMap((entry) =>
+			entry.kind === "assigned" ? [entry.to.id] : [],
+		)[0];
+		if (!writer) throw new Error("Nothing was assigned");
+		await says(signedIn, "Writer", "Here it is.");
+		await post(context, workspaceId, writer, "Show me the draft");
+		await says(signedIn, "Writer", "Shorter now.");
+		const started = await context.request.post(at(workspaceId, "/threads"), {
+			data: { operation: "thread", members: [writer] },
+		});
+		const { id: thread } = (await started.json()) as { id: string };
+		const said = await context.request.post(at(workspaceId, `/threads/${thread}/messages`), {
+			data: { operation: "said", text: "Shorten it" },
+		});
+		expect(said.status()).toBe(201);
+		await expect
+			.poll(async () => shape(await timeline(signedIn)), { timeout: 20_000 })
+			.toContain("thread-message: Writer -> owner");
+		const before = await timeline(signedIn);
+		expect(shape(before)).toContain("message: owner -> Writer");
+
+		await expect
+			.poll(async () => (await deleteBot(context, workspaceId, writer)).status, { timeout: 20_000 })
+			.toBe(200);
+
+		const after = await timeline(signedIn);
+		expect(after).toEqual(
+			before.filter((entry) => !(entry.kind === "message" && entry.place.bot.id === writer)),
+		);
+		expect(shape(after)).toContain("message: owner -> Ditto");
 	}, 90_000);
 
 	it("shows the timeline to its owner alone, and lets nothing change it", async () => {

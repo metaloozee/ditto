@@ -9,6 +9,7 @@ import {
 	MembersButton,
 	NewThread,
 	ThreadMembersSheet,
+	ThreadWithoutBots,
 } from "#/components/team.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { toast } from "#/components/ui/toast.tsx";
@@ -154,6 +155,10 @@ export function useGroupThreads({
 		await refresh();
 	};
 
+	const add = (bot: TeamBot) => {
+		if (active) void addToThread(workspaceId, active, bot.id).then(changed);
+	};
+
 	let messages: ReactNode;
 	if (thread) {
 		messages = (
@@ -162,6 +167,7 @@ export function useGroupThreads({
 					items={open ? threadItems(open.entries, botOf) : []}
 					{...(open?.stop ? { stop: threadStop(open.stop, botOf) } : {})}
 				/>
+				{open?.members.length === 0 && <ThreadWithoutBots bots={team} onAdd={add} />}
 			</MessageScrollerItem>
 		);
 	}
@@ -175,7 +181,7 @@ export function useGroupThreads({
 					owner={owner}
 					open={membersOpen}
 					onOpenChange={setMembersOpen}
-					onAdd={(bot) => void addToThread(workspaceId, thread.id, bot.id).then(changed)}
+					onAdd={add}
 					onRemove={(bot) => void removeFromThread(workspaceId, thread.id, bot.id).then(changed)}
 				/>
 			)}

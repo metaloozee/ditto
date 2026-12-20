@@ -1,7 +1,7 @@
 // The team timeline, as its Workspace object keeps it: who said what to whom, in the order the
 // Workspace heard it. Each entry is recorded once by its ID and never edited, except that a
-// result gains the verdict on it. Every entry names the bots at both ends, so removing a bot can
-// delete what it sent and was sent.
+// result gains the verdict on it. Deleting a bot drops the owner's direct messages to it; every other
+// entry names the bots at both ends, so it still reads right.
 
 import type {
 	DelegatedTask,
@@ -102,6 +102,16 @@ export class Timeline {
 		const kind = verdict.outcome === "accepted" ? "verified" : "returned";
 		const note = (verdict.missing ?? []).join(" ");
 		this.#kv.put<TimelineRecord>(key, { ...record, verdict: { kind, note } });
+	}
+
+	/** Drops deleted `bot`'s direct conversation. What it said in threads and its tasks stay. */
+	forget(bot: string): void {
+		const entries = [...this.#kv.list<TimelineRecord>({ prefix: "timeline:" })];
+		for (const [key, record] of entries) {
+			if (record.kind !== "message" || record.place.bot.id !== bot) continue;
+			this.#kv.delete(key);
+			this.#kv.delete(`timelineEntry:${record.id}`);
+		}
 	}
 
 	/** Adds `record` after every other entry, unless an entry of its ID is already there. */

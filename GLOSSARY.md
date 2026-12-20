@@ -79,7 +79,7 @@ Ditto, the permanent bot in a workspace. The owner can ask it to assign work to 
 
 **Specialist**
 
-A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks.
+A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. The owner can delete one once it has no unfinished work. Its conversation, memory, working folder and files backup go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
 _Avoid_: Subagent, worker
 
 **Task**
@@ -231,5 +231,5 @@ _Avoid_: Classifier, auto mode
 
 **Files backup**
 
-A private R2 archive of one bot’s folder under `/work`. Each bot on the team has its own. Other files under `/work`, the shell user’s home and the browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop. Recovery after a crash uses each bot’s last successful backup.
+A private R2 archive of one bot’s folder under `/work`. Each bot on the team has its own, deleted with the bot. Other files under `/work`, the shell user’s home and the browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop. Recovery after a crash uses each bot’s last successful backup.
 _Avoid_: Snapshot, checkpoint (for the archive itself)

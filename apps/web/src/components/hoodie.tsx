@@ -1,7 +1,7 @@
 import { ArrowDown01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useAtom } from "jotai";
-import { atomWithStorage } from "jotai/utils";
+import { useAtom, useStore } from "jotai";
+import { atomWithStorage, RESET } from "jotai/utils";
 import { createContext, type Ref, useContext, useId, useState } from "react";
 
 import sheet from "./hoodies.png";
@@ -67,6 +67,17 @@ export function workspaceFaces(workspace: string) {
 }
 
 export const FaceWorkspace = createContext(workspaceFaces("preview"));
+
+/** Clears the Hoodie and mood this browser keeps for a bot's name, so a new bot inherits neither. */
+export function useForgetFace() {
+	const faces = useContext(FaceWorkspace);
+	const store = useStore();
+	return (name: string) => {
+		const face = faces(name.trim().toLowerCase());
+		store.set(face.look, RESET);
+		store.set(face.mood, RESET);
+	};
+}
 
 export function Hoodie({
 	look,

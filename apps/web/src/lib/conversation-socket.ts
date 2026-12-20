@@ -16,6 +16,7 @@ const eventSchema: z.ZodMiniType<ConversationEvent> = z.discriminatedUnion("type
 		unfinished: z.nullable(z.string()),
 		queue: z.array(queuedSchema),
 		members: z.optional(z.array(memberSchema)),
+		deleted: z.optional(z.array(memberSchema)),
 		siteRequests: z.optional(z.array(siteRequestSchema)),
 		approvals: z.optional(z.array(approvalSchema)),
 		tasks: z.optional(z.array(taskViewSchema)),

@@ -326,8 +326,11 @@ export class Threads {
 		return this.view(id);
 	}
 
-	/** Takes `bot` out of thread `id`: nothing waiting for it there goes, and nothing new will. */
-	remove(id: string, bot: string): ThreadView | null {
+	/**
+	 * Takes `bot` out of thread `id`, because the owner removed it or, with `deleted`, deleted it:
+	 * nothing waiting for it there goes, and nothing new will.
+	 */
+	remove(id: string, bot: string, deleted = false): ThreadView | null {
 		const thread = this.get(id);
 		const gone = thread?.members.find(({ id: each }) => each === bot);
 		if (!thread) return null;
@@ -335,7 +338,11 @@ export class Threads {
 		this.#storage.transactionSync(() => {
 			const members = thread.members.filter(({ id: each }) => each !== bot);
 			this.#kv.put<GroupThreadRecord>(`thread:${id}`, { ...thread, members });
-			this.#append(id, { kind: "removed", bot: gone }, new Date().toISOString());
+			this.#append(
+				id,
+				{ kind: "removed", bot: gone, ...(deleted ? { deleted } : {}) },
+				new Date().toISOString(),
+			);
 			const seqs = this.#seqs(id);
 			for (const { key, delivery } of this.#unstarted(bot)) {
 				if (delivery.thread.id !== id) continue;
