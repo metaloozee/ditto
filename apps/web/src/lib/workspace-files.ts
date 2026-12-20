@@ -1,3 +1,15 @@
+import type { TurnPublication } from "../bot-rpc.ts";
+
+/** A published file as the owner's list shows it. */
+export interface PublishedFile extends TurnPublication {
+	publishedAt: string;
+	/**
+	 * The bot that published it. Its name is null once it has left the team, when the file was
+	 * published before names were kept.
+	 */
+	bot: { name: string | null; deleted: boolean };
+}
+
 /**
  * The R2 key scheme for a workspace's files, documented in `docs/architecture.md`. Every key
  * starts with the workspace ID, so the key and the D1 ownership check alone decide who may
@@ -23,6 +35,10 @@ export function fileKey(workspaceId: string, kind: FileKind, name: string): stri
 	if (!segments.every(isSafeSegment)) return null;
 	return `${workspaceId}/${kind}/${segments.join("/")}`;
 }
+
+/** The owner's link to published file `name`, as `fileKey` takes it, in one exact spelling. */
+export const publishedLink = (workspaceId: string, name: string) =>
+	`/api/workspaces/${workspaceId}/files/published/${name.split("/").map(encodeURIComponent).join("/")}`;
 
 /**
  * The key a request path names within the workspace, `null` if it names none safely. The

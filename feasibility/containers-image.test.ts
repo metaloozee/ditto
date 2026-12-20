@@ -441,6 +441,48 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			expect(refused.status).toBe(400);
 		});
 
+		it("packs and unpacks one bot's folder, leaving the others and the rest of /work alone", async () => {
+			const home = (bot: string, since = "") => fetch(`${shell}/home/${bot}?since=${since}`);
+			const write = (bot: string, command: string) => runCommand(shell, command, { bot });
+			const read = async (bot: string) =>
+				(await write(bot, "cat draft.txt; stat -c %a draft.txt")).job?.output;
+
+			expect((await home("bot-unused")).status).toBe(204);
+
+			await write(
+				"bot-c",
+				"echo 'draft c' >draft.txt; chmod 666 draft.txt; echo stray >/work/stray",
+			);
+			await write("bot-d", "echo 'draft d' >draft.txt");
+			const packed = await home("bot-c");
+			expect(packed.status).toBe(200);
+			const kept = packed.headers.get("x-fingerprint") ?? "";
+			const archive = await packed.arrayBuffer();
+
+			// Another bot's work isn't a change to this one's.
+			await write("bot-d", "echo 'draft d2' >draft.txt");
+			expect((await home("bot-c", kept)).status).toBe(304);
+
+			await write("bot-c", "rm -rf /work/bot-c /work/stray");
+			const put = (bot: string) => fetch(`${shell}/home/${bot}`, { method: "PUT", body: archive });
+			expect((await put("bot-c")).status).toBe(200);
+			// Back as it was, so nothing looks changed since the backup.
+			expect((await home("bot-c", kept)).status).toBe(304);
+			await expect(read("bot-c")).resolves.toBe("draft c\n666\n");
+			await expect(read("bot-d")).resolves.toBe("draft d2\n644\n");
+			await expect(write("bot-d", "ls /work/stray")).resolves.toMatchObject({ job: { exit: 2 } });
+
+			// One bot's archive never unpacks as another's, and no path leaves the bots' folder.
+			expect((await put("bot-d")).status).toBe(422);
+			expect((await home("..%2Fetc")).status).toBe(400);
+			expect((await put("..%2Fetc")).status).toBe(400);
+		}, 60_000);
+
+		it("takes a link in place of a bot's folder for no folder", async () => {
+			await runCommand(shell, "rm -rf /work/bot-e; ln -s /etc /work/bot-e");
+			expect((await fetch(`${shell}/home/bot-e`)).status).toBe(204);
+		}, 60_000);
+
 		it("is out of reach of every process on the computer", async () => {
 			const reach =
 				"curl -s -o /dev/null -w '%{http_code}' --noproxy '*' http://127.0.0.1:8085/jobs";

@@ -10,7 +10,12 @@ import { auth } from "./auth.server.ts";
 import { botRoute, factEdit, malformed } from "./bot-gateway.server.ts";
 import type { LostAck } from "./test-stage.ts";
 import { threadRoute } from "./thread-gateway.server.ts";
-import { noSuchFile, serveFile } from "./workspace-files.server.ts";
+import {
+	deletePublishedFile,
+	noSuchFile,
+	publishedFiles,
+	serveFile,
+} from "./workspace-files.server.ts";
 import { requestedFileKey } from "./workspace-files.ts";
 
 /**
@@ -96,6 +101,9 @@ async function admitRefreshing(
 /** Test stage only: how many more tries of something fail. */
 const countSchema = z.object({ count: z.number() });
 
+/** Test stage only: what is kept with a seeded file, as a publication keeps it. */
+const testMetadata = z.record(z.string(), z.string());
+
 /** Test stage only: owner-only hooks that evict the object, read and damage its state, or seed its files. */
 async function testHook(request: Request, admitted: Admitted, hook: string): Promise<Response> {
 	const { method } = request;
@@ -176,8 +184,10 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		// Seeds the owner's own file, as #20 and #21 will publish one.
 		const key = requestedFileKey(admitted.workspaceId, hook.slice("files/".length));
 		if (key === null) return Response.json({ error: "Unsafe file key" }, { status: 400 });
+		const kept = request.headers.get("x-test-metadata");
 		await env.FILES.put(key, await request.arrayBuffer(), {
 			httpMetadata: { contentType: request.headers.get("content-type") ?? undefined },
+			...(kept ? { customMetadata: testMetadata.parse(JSON.parse(decodeURIComponent(kept))) } : {}),
 		});
 		return new Response(null, { status: 204 });
 	}
@@ -340,6 +350,13 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 	}
 	if (rest.startsWith(FILES) && method === "GET") {
 		return serveFile(admitted.workspaceId, rest.slice(FILES.length));
+	}
+	if (rest.startsWith(FILES) && method === "DELETE") {
+		return deletePublishedFile(admitted.workspaceId, rest.slice(FILES.length));
+	}
+	if (rest === "/files" && method === "GET") {
+		const files = await publishedFiles(admitted.workspaceId, () => admitted.workspace.members());
+		return Response.json({ files }, { headers: { "cache-control": "no-store" } });
 	}
 	if (rest === "/bindings" && method === "GET") return Response.json(await bindings(admitted));
 	// Read-only: nothing edits or deletes an entry through it.

@@ -230,7 +230,7 @@ describe("the workspace gateway", () => {
 		).resolves.toMatchObject({ refused: "not-an-action" });
 		expect(await approvals(context, workspaceId)).toEqual([]);
 		const status = await (await context.request.get(path + "/computer")).json();
-		expect(status).toEqual({ computer: "stopped", files: null });
+		expect(status).toEqual({ computer: "stopped", files: [] });
 	});
 
 	it("opens a bot's conversation socket only for its owner, from the app's origin", async () => {

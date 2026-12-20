@@ -1,6 +1,7 @@
 import { useMessageScroller, useMessageScrollerVisibility } from "@shadcn/react/message-scroller";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
 import {
+	type ComponentProps,
 	Fragment,
 	type ReactNode,
 	useCallback,
@@ -43,6 +44,7 @@ import {
 	type ReplyLink,
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
+import { FilesPanel } from "#/components/files-panel.tsx";
 import { LiveScreen, useLiveScreen } from "#/components/live-screen.tsx";
 import { useGroupThreads } from "#/components/live-threads.tsx";
 import { LiveTimeline } from "#/components/live-timeline.tsx";
@@ -83,6 +85,7 @@ import {
 } from "#/components/workspace.tsx";
 import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/use-bot-memory.ts";
 import { useDesk } from "#/hooks/use-desk.tsx";
+import { usePublishedFiles } from "#/hooks/use-published-files.ts";
 import { answerApproval } from "#/lib/approvals.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
@@ -108,6 +111,7 @@ import {
 	answerUncertain,
 	isOver,
 	cancelTask,
+	type Task,
 	taskOf,
 	type UncertainAnswer,
 	unsettledIn,
@@ -856,6 +860,25 @@ function Home() {
 		},
 		[keepApprovals, joinTeam],
 	);
+	const [filesOpen, setFilesOpen] = useState(false);
+	const published = usePublishedFiles(
+		workspaceId,
+		// What the conversation in view and the tasks name, which says so once it is deleted.
+		[
+			...new Set(
+				[
+					...exchanges.flatMap((exchange) => exchange.publications ?? []),
+					...tasks.flatMap((view) => [
+						...view.files,
+						...view.notices.flatMap((notice) => notice.files ?? []),
+					]),
+				].map(({ link }) => link),
+			),
+		],
+		panel === "computer" && filesOpen,
+	);
+	const withDeleted = (task: Task): Task =>
+		task.files ? { ...task, files: published.marked(task.files) } : task;
 	const desk = useDesk({
 		workspaceId,
 		ditto: ditto.id,
@@ -1403,7 +1426,7 @@ function Home() {
 								<MessageScrollerItem key={id} messageId={id}>
 									<Conversation>
 										<TaskNotice
-											task={task}
+											task={withDeleted(task)}
 											time={sentAt(at).time}
 											onAnswer={waits ? () => setTasksOpen(root) : undefined}
 										/>
@@ -1417,6 +1440,7 @@ function Home() {
 						after: (
 							<ExchangeAfter
 								exchange={exchange}
+								publications={published.marked(exchange.publications ?? [])}
 								siteRequest={(asked) => siteRequestCard(exchange, asked)}
 								approval={(asked) => approvalCard(asked.id, subjectOf(exchange))}
 								name={name}
@@ -1504,8 +1528,27 @@ function Home() {
 			sidebarPinned={sidebarPinned}
 			panelOpen={panel === "computer"}
 			// The panel rides in the URL so a refresh keeps it, without filling history.
-			onPanelOpenChange={(open) =>
-				void navigate({ to: "/", search: open ? { panel: "computer" } : {}, replace: true })
+			onPanelOpenChange={(open) => {
+				// It opens on the computer, whatever it showed last.
+				if (open) setFilesOpen(false);
+				void navigate({ to: "/", search: open ? { panel: "computer" } : {}, replace: true });
+			}}
+			onOpenFiles={() => setFilesOpen(true)}
+			panelView={
+				filesOpen ? (
+					<FilesPanel
+						files={published.files}
+						failed={published.failed}
+						onRetry={() => void published.refresh()}
+						onBack={() => setFilesOpen(false)}
+						onDelete={async ({ link, name }) => {
+							const gone = await published.remove(link);
+							if (gone)
+								toast({ id: "file-deleted", state: "success", message: `${name} is deleted` });
+							return gone;
+						}}
+					/>
+				) : undefined
 			}
 			onSignOut={() => void signOut()}
 			bots={bots}
@@ -1600,7 +1643,7 @@ function Home() {
 						)}
 						{openTasks.length > 0 && (
 							<TaskPill
-								tasks={openTasks}
+								tasks={openTasks.map(withDeleted)}
 								open={tasksOpen}
 								onOpenChange={(open) => {
 									if (open) setCancelled([]);
@@ -1634,6 +1677,7 @@ function Home() {
  */
 function ExchangeAfter({
 	exchange,
+	publications,
 	siteRequest,
 	approval,
 	name,
@@ -1648,6 +1692,8 @@ function ExchangeAfter({
 	onCheck,
 }: {
 	exchange: Exchange;
+	/** The files it published, each with whether the owner has deleted it. */
+	publications: ComponentProps<typeof PublishedFiles>["files"];
 	/** The card of a site request the turn raised. */
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
 	/** The card of an approval request the turn raised. */
@@ -1719,7 +1765,7 @@ function ExchangeAfter({
 					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
 				</ConversationBubble>
 			)}
-			<PublishedFiles files={exchange.publications ?? []} />
+			<PublishedFiles files={publications} />
 			{onViewMemory && done && <MemoryReceipt name={name} onView={onViewMemory} />}
 			{done &&
 				exchange.followed?.map((followed) => (

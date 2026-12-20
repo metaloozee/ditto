@@ -87,7 +87,7 @@ export type ComputerStatus =
 	| {
 			computer: "stopped";
 			starting?: true;
-			files: FilesBackup | null;
+			files: FilesBackup[];
 	  }
 	| {
 			computer: "running";
@@ -98,10 +98,11 @@ export type ComputerStatus =
 			/** Null until the start's check is recorded. */
 			isolation: IsolationCheck | null;
 			network: NetworkStatus;
-			files: FilesBackup | null;
+			files: FilesBackup[];
 			/**
-			 * Whether this instance got the backup back. Once `failed`, after a second try, it never
-			 * backs up, so its changes are lost when it stops. Null until the start restores them.
+			 * Whether this instance got every bot's backup back. Once `failed`, after a second try at
+			 * any of them, it never backs up, so its changes are lost when it stops. Null until the
+			 * start restores them.
 			 */
 			filesRestore: FilesRestore | null;
 			/** The bots that hold a screen now. */
@@ -118,10 +119,11 @@ export interface HeldScreen {
 }
 
 /**
- * The last backup of the computer's working files in R2 (#90), which the next start restores:
- * what a lost computer can lose is everything changed since `savedAt`.
+ * The last backup of one bot's working folder in R2 (#90, #129), which the next start restores:
+ * what a lost computer can lose of it is everything changed since `savedAt`.
  */
 export interface FilesBackup {
+	bot: string;
 	savedAt: string;
 	bytes: number;
 }
