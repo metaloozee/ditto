@@ -1,5 +1,5 @@
-// Every file the workspace's bots published (#128), one step into the bot panel from its Files
-// tile. #132 reads and deletes them.
+// Every file the workspace's bots published (#128, #132), one step into the bot panel from its
+// Files tile.
 import { ScrollArea } from "@base-ui/react/scroll-area";
 import {
 	ArrowLeft01Icon,
@@ -21,6 +21,7 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
 import { Input } from "#/components/ui/input.tsx";
+import { Skeleton } from "#/components/ui/skeleton.tsx";
 
 export interface WorkspaceFile {
 	link: string;
@@ -42,16 +43,22 @@ const SEARCH_FROM = 9;
 const byName = ({ bot }: WorkspaceFile) => (bot.deleted ? `${bot.name} (deleted)` : bot.name);
 
 export function FilesPanel({
-	files,
+	files: read,
+	failed,
+	onRetry,
 	onBack,
 	onDelete,
 }: {
-	/** Newest first. */
-	files: readonly WorkspaceFile[];
+	/** Newest first; undefined until they are read. */
+	files: readonly WorkspaceFile[] | undefined;
+	/** They couldn't be read. Files read before stay listed. */
+	failed?: boolean;
+	onRetry?: () => void;
 	onBack: () => void;
 	/** Resolves to whether the file is gone. */
 	onDelete: (file: WorkspaceFile) => Promise<boolean>;
 }) {
+	const files = read ?? [];
 	const [query, setQuery] = useState("");
 	// Each file has its own question, kept here so one that's off the list doesn't lose its answer.
 	const [asked, setAsked] = useState<ReadonlyMap<string, Question>>(new Map());
@@ -143,7 +150,30 @@ export function FilesPanel({
 					</div>
 				)}
 			</header>
-			{files.length === 0 ? (
+			{!read ? (
+				failed ? (
+					<p role="alert" className="px-6 py-12 text-center text-pretty text-muted-foreground">
+						Your files didn’t load.{" "}
+						<Button
+							variant="link"
+							size="sm"
+							className="h-auto px-0 align-baseline"
+							onClick={onRetry}
+						>
+							Try again
+						</Button>
+					</p>
+				) : (
+					<div aria-busy className="flex flex-col gap-2 px-4">
+						<span className="sr-only" role="status">
+							Loading files
+						</span>
+						<Skeleton className="h-11" />
+						<Skeleton className="h-11" />
+						<Skeleton className="h-11" />
+					</div>
+				)
+			) : files.length === 0 ? (
 				<Nothing />
 			) : found.length === 0 ? (
 				<div className="flex flex-col items-center gap-3 px-6 py-12 text-center">

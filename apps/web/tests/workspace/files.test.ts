@@ -2,8 +2,10 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
-import { botConversation, owner as botOwner, post } from "../models/owner.ts";
+import { computer as standInComputer } from "../models/computer.ts";
+import { addSpecialist, botConversation, owner as botOwner, post } from "../models/owner.ts";
 import {
+	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	retireWorkersAiAccount,
 	scopeWorkersAiAccount,
@@ -28,15 +30,34 @@ async function seed(
 	path: string,
 	body: string,
 	contentType = "text/plain",
+	/** What the Workspace keeps with a file a bot published. */
+	published: Record<string, string> = {},
 ) {
 	const response = await context.request.put(
 		`/api/workspaces/${workspaceId}/__test/files/${path}`,
 		{
 			data: body,
-			headers: { "content-type": contentType },
+			headers: {
+				"content-type": contentType,
+				"x-test-metadata": encodeURIComponent(JSON.stringify(published)),
+			},
 		},
 	);
 	expect(response.status()).toBe(204);
+}
+
+interface Listed {
+	link: string;
+	name: string;
+	bytes: number;
+	publishedAt: string;
+	bot: { name: string | null; deleted: boolean };
+}
+
+async function listed(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.get(at(workspaceId, "/files"));
+	expect(response.status(), await response.text()).toBe(200);
+	return ((await response.json()) as { files: Listed[] }).files;
 }
 
 /** Requests a file with only the visitor's cookies. `path` is sent exactly as written. */
@@ -186,6 +207,15 @@ describe("a workspace's private files", () => {
 			expect(opened.status()).toBe(200);
 			expect(opened.headers()["content-type"]).toBe("text/csv");
 			expect(await opened.text()).toBe(report);
+			expect(await listed(context, workspaceId)).toEqual([
+				{
+					link,
+					name: "report.csv",
+					bytes: report.length,
+					publishedAt: expect.any(String),
+					bot: { name: "Ditto", deleted: false },
+				},
+			]);
 
 			const bob = await owner();
 			const foreign = await bob.context.request.get(link);
@@ -241,4 +271,140 @@ describe("a workspace's private files", () => {
 			await stop(context, workspaceId);
 		}
 	}, 300_000);
+
+	it("lists every published file newest first, past one storage page, with the name of its bot", async () => {
+		const { context, workspaceId } = await owner();
+		keepSignedIn(context);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		// One storage page holds 100 files when it carries what is kept with each.
+		const older = Array.from({ length: 101 }, (_, index) => `a-${index}/old.txt`);
+		for (let from = 0; from < older.length; from += 20) {
+			await Promise.all(
+				older.slice(from, from + 20).map((path) =>
+					seed(context, workspaceId, `published/${path}`, "old", "text/plain", {
+						bot: writer,
+						publishedAt: "2026-12-01T09:00:00.000Z",
+					}),
+				),
+			);
+		}
+		const publish = (path: string, published: Record<string, string>) =>
+			seed(context, workspaceId, `published/${path}`, "new", "text/plain", published);
+		await publish("z-1/Q3%20r%C3%A9sum%C3%A9.txt", {
+			bot: "bot-gone",
+			botName: "Zoé",
+			publishedAt: "2026-12-03T09:00:00.000Z",
+		});
+		await publish("0-1/unnamed.txt", {
+			bot: "bot-gone",
+			publishedAt: "2026-12-02T09:00:00.000Z",
+		});
+		await seed(context, workspaceId, "screenshots/step-1.png", "pixels", "image/png");
+
+		const files = await listed(context, workspaceId);
+
+		expect(files).toHaveLength(103);
+		expect(files.slice(0, 3)).toMatchObject([
+			{ name: "Q3 résumé.txt", bytes: 3, bot: { name: "Zoé", deleted: true } },
+			// Published before names were kept, by a bot that has left.
+			{ name: "unnamed.txt", bot: { name: null, deleted: true } },
+			{ name: "old.txt", bot: { name: "Writer", deleted: false } },
+		]);
+		expect((await context.request.get(files[0]!.link)).status()).toBe(200);
+	});
+
+	it("deletes a file for its owner alone, at once, and quietly when it is already gone", async () => {
+		const alice = await owner();
+		keepSignedIn(alice.context);
+		const bob = await owner();
+		keepSignedIn(bob.context);
+		await seed(alice.context, alice.workspaceId, "published/p-1/launch.md", "draft");
+		await seed(alice.context, alice.workspaceId, "published/p-2/launch.md", "final");
+		await seed(alice.context, alice.workspaceId, "home/bot-1.tar.gz", "backup");
+		const remove = (context: BrowserContext, path: string) =>
+			context.request.delete(at(alice.workspaceId, `/files/${path}`));
+
+		expect((await bob.context.request.get(at(alice.workspaceId, "/files"))).status()).toBe(404);
+		expect((await remove(bob.context, "published/p-1/launch.md")).status()).toBe(404);
+		expect(await listed(bob.context, bob.workspaceId)).toEqual([]);
+		expect(await listed(alice.context, alice.workspaceId)).toHaveLength(2);
+
+		expect((await remove(alice.context, "published/p-1/launch.md")).status()).toBe(204);
+		expect((await read(alice.context, alice.workspaceId, "published/p-1/launch.md")).status).toBe(
+			404,
+		);
+		expect((await remove(alice.context, "published/p-1/launch.md")).status()).toBe(204);
+		expect((await listed(alice.context, alice.workspaceId)).map(({ link }) => link)).toEqual([
+			at(alice.workspaceId, "/files/published/p-2/launch.md"),
+		]);
+
+		// Only published files are the owner's to delete here.
+		expect((await remove(alice.context, "home/bot-1.tar.gz")).status()).toBe(404);
+		expect((await read(alice.context, alice.workspaceId, "home/bot-1.tar.gz")).status).toBe(200);
+	});
+
+	it("says a file was deleted wherever the conversation or the task named it", async () => {
+		const signedIn = await botOwner();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		await addSpecialist(context, workspaceId, "Writer");
+		await standInComputer(context, workspaceId, [], { "launch.md": "draft", "prices.md": "40" });
+		const replies = (bot: string, reply: Parameters<typeof replyToNextTurnOf>[1]) =>
+			replyToNextTurnOf(bot, reply, accountId);
+		await replies("Ditto", {
+			calls: [
+				{
+					name: "assign_task",
+					arguments: { bot: "Writer", title: "Ship the post", brief: "Publish both files." },
+				},
+			],
+		});
+		await replies("Ditto", { deltas: ["Writer is on it."] });
+		for (const path of ["launch.md", "prices.md"]) {
+			await replies("Writer", { calls: [{ name: "publish_file", arguments: { path } }] });
+		}
+		await replies("Writer", { deltas: ["Both are published."] });
+		await replies("Ditto", {
+			calls: [{ name: "check_result", arguments: { accept: true } }],
+		});
+		await replies("Ditto", { deltas: ["The post is out."] });
+		await post(context, workspaceId, botId, "Ship the post today");
+
+		const page = await context.newPage();
+		await page.goto("/?panel=computer", { waitUntil: "networkidle" });
+		const named = page.getByRole("list", { name: "Published files" });
+		await named.getByRole("link", { name: "Download launch.md" }).first().waitFor();
+
+		await page.getByRole("button", { name: "Files", exact: true }).click();
+		const panel = page.getByRole("region", { name: "Published files" });
+		await panel.getByText(/^Writer · 5 B · /).waitFor();
+		await panel.getByRole("button", { name: "More for launch.md" }).click();
+		await page.getByRole("menuitem", { name: "Delete…" }).click();
+		await panel.getByRole("button", { name: "Delete file" }).click();
+		await page.getByText("launch.md is deleted").waitFor();
+
+		const saysDeleted = async () => {
+			await named.getByText("launch.md · Deleted").first().waitFor();
+			expect(await named.getByRole("link", { name: /launch\.md/ }).count()).toBe(0);
+			await named.getByRole("link", { name: "Download prices.md" }).first().waitFor();
+		};
+		await saysDeleted();
+		// The specialist's own conversation, and the page opened again, say so too.
+		await page
+			.getByRole("button", { name: /^Writer/ })
+			.first()
+			.click();
+		await page.getByRole("region", { name: "Conversation with Writer" }).waitFor();
+		await saysDeleted();
+		await page.reload({ waitUntil: "networkidle" });
+		await saysDeleted();
+
+		// Deleted on another device, it says so once the owner is back on this page.
+		const prices = (await listed(context, workspaceId)).find(({ name }) => name === "prices.md");
+		expect((await context.request.delete(prices!.link)).status()).toBe(204);
+		await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+		await named.getByText("prices.md · Deleted").first().waitFor();
+	}, 60_000);
 });
