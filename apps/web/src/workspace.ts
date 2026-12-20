@@ -54,6 +54,7 @@ import type {
 	GatedAction,
 	GatedOutcome,
 	HeldScreen,
+	ScreenWait,
 	IsolationCheck,
 	IsolationReport,
 	Judgement,
@@ -98,11 +99,12 @@ const POLICY_PORT = 8083;
  * ignores every key and pointer event sent to it.
  */
 const VIEW_PORT = 6081;
-/** The screens `use_screen` acts on. Display 0 stays agent-browser's, with a tab per bot. */
-const SCREENS = [1] as const;
-type Screen = (typeof SCREENS)[number];
+/** The most screens for bots the image has ports for, apart from display 0. */
+const MOST_SCREENS = 8;
 /** How long a bot keeps its screen without an action once another bot asks for it. */
 const SCREEN_IDLE_MS = 5 * 60_000;
+/** A waiting bot asks every three seconds, so one silent for this long waits no more. */
+const SCREEN_WAIT_SILENT_MS = 15_000;
 /**
  * The command runner, which runs a bot's shell command as the shell user (ADR-0015). The fence
  * keeps every local process off it, so only this object, from outside, runs one.
@@ -1007,6 +1009,7 @@ interface ScreenUse {
 	usedAt: number;
 	/** On a page its bot hasn't looked at yet, so it takes no input. */
 	unread: boolean;
+	after?: HeldScreen["after"];
 }
 
 /** Whether two bot names would read as the same one. */
@@ -1097,10 +1100,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/** Shell commands and their approvals are handled one at a time. */
 	#acting: Promise<unknown> = Promise.resolve();
 	/**
-	 * Each screen's own line: who holds it is checked and changed, and its actions run, one at a
-	 * time, so no action reaches a screen that went to another bot while it waited.
+	 * Each screen's own line: its holder changes and its actions run one at a time, beside the
+	 * other screens' lines.
 	 */
-	readonly #screenLines = new Map<Screen, Promise<unknown>>();
+	readonly #screenLines = new Map<number, Promise<unknown>>();
+	/**
+	 * The actions in those lines. A screen with one in its line goes to no other bot, so no action
+	 * reaches a screen that moved on while it waited, and two bots asking at once get one each.
+	 */
+	readonly #screenActions = new Set<{ screen: number; bot: string }>();
+	/** The bots that found every screen taken. They ask again themselves, so this is no queue. */
+	readonly #screenWaits = new Map<
+		string,
+		{ turn: string; holders: string[]; since: number; askedAt: number; gaveUp: boolean }
+	>();
 	/** What the owner asked every bot to follow, kept by Ditto (ADR-0006). */
 	readonly #profile: SharedProfile;
 	/** Shared facts on their way back to the bot that passed them on. */
@@ -2096,17 +2109,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return opened;
 	}
 
-	async act(bot: string, turn: string, sent: unknown): Promise<ActedOnScreen> {
+	async act(bot: string, turn: string, sent: unknown, lastAsk = false): Promise<ActedOnScreen> {
 		const action = parseScreenAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
-		const [screen] = SCREENS;
 		// Nothing awaited before the line, so a turn's last action is in it before its giving back.
-		return this.#inScreenLine(screen, () => this.#actOn(screen, bot, turn, action));
+		const found = this.#screenFor(bot);
+		if ("holders" in found) return this.#waitForScreen(bot, turn, found.holders, lastAsk);
+		this.#screenWaits.delete(bot);
+		const { screen } = found;
+		const acting = { screen, bot };
+		this.#screenActions.add(acting);
+		try {
+			return await this.#inScreenLine(screen, () => this.#actOn(screen, bot, turn, action));
+		} finally {
+			this.#screenActions.delete(acting);
+		}
 	}
 
 	async giveBackScreen(bot: string, turn: string): Promise<void> {
+		const wait = this.#screenWaits.get(bot);
+		if (wait?.turn === turn && !wait.gaveUp) this.#screenWaits.delete(bot);
 		await Promise.all(
-			SCREENS.map((screen) =>
+			this.#screens().map((screen) =>
 				this.#inScreenLine(screen, async () => {
 					const last = this.#screenUse(screen);
 					if (last?.held && last.bot === bot && last.turn === turn) {
@@ -2117,7 +2141,69 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		);
 	}
 
-	#inScreenLine<T>(screen: Screen, work: () => Promise<T>): Promise<T> {
+	/** The screens `use_screen` acts on. Display 0 stays agent-browser's, with a tab per bot. */
+	#screens(): number[] {
+		const limit = Number(this.ctx.storage.kv.get("screenLimit") ?? this.env.SCREEN_LIMIT);
+		if (!Number.isInteger(limit) || limit < 1 || limit > MOST_SCREENS) {
+			throw new Error(`SCREEN_LIMIT must be a whole number from 1 to ${MOST_SCREENS}`);
+		}
+		return Array.from({ length: limit }, (_, index) => index + 1);
+	}
+
+	/**
+	 * The screen `bot` acts on next, or who holds them when all are taken. Its own comes first,
+	 * then one that already runs, the longest unused first so a page given back lasts, then a new
+	 * one, and last one its holder left idle.
+	 */
+	#screenFor(bot: string): { screen: number } | { holders: string[] } {
+		const holders = new Set<string>();
+		const free: { screen: number; order: number; usedAt: number }[] = [];
+		for (const screen of this.#screens()) {
+			const acting = [...this.#screenActions].filter((each) => each.screen === screen);
+			const other = acting.find((each) => each.bot !== bot);
+			const use = this.#screenUse(screen);
+			if (other) holders.add(other.bot);
+			else if (use?.held && use.bot !== bot && Date.now() - use.usedAt < SCREEN_IDLE_MS) {
+				holders.add(use.bot);
+			} else {
+				const holds = acting.length > 0 || (use?.held && use.bot === bot);
+				const order = holds ? 0 : use?.bot === bot ? 1 : !use ? 3 : use.held ? 4 : 2;
+				free.push({ screen, order, usedAt: use?.usedAt ?? 0 });
+			}
+		}
+		const [first] = free.sort((a, b) => a.order - b.order || a.usedAt - b.usedAt);
+		return first ? { screen: first.screen } : { holders: [...holders] };
+	}
+
+	async #waitForScreen(
+		bot: string,
+		turn: string,
+		holders: string[],
+		gaveUp: boolean,
+	): Promise<ActedOnScreen> {
+		const before = this.#screenWaits.get(bot);
+		const since = before?.turn === turn && !before.gaveUp ? before.since : Date.now();
+		const wait = { turn, holders, since, askedAt: Date.now(), gaveUp };
+		this.#screenWaits.set(bot, wait);
+		const members = await this.members();
+		const member = members.some(({ id }) => id === bot);
+		if (!member || this.#tasks.isCancelled(bot, turn)) {
+			if (this.#screenWaits.get(bot) === wait) this.#screenWaits.delete(bot);
+			return { refused: member ? "cancelled" : "not-a-member" };
+		}
+		const names = holders.map(
+			(id) => members.find((each) => each.id === id)?.name ?? "Another bot",
+		);
+		return {
+			refused: "busy",
+			detail:
+				names.length === 1
+					? `${names[0]} is using the only one.`
+					: `${new Intl.ListFormat("en").format(names)} are using them all.`,
+		};
+	}
+
+	#inScreenLine<T>(screen: number, work: () => Promise<T>): Promise<T> {
 		const done = (this.#screenLines.get(screen) ?? Promise.resolve()).then(work);
 		this.#screenLines.set(
 			screen,
@@ -2126,24 +2212,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return done;
 	}
 
-	#screenUse(screen: Screen): ScreenUse | undefined {
+	#screenUse(screen: number): ScreenUse | undefined {
 		return this.ctx.storage.kv.get<ScreenUse>(`screen:${screen}`);
 	}
 
 	/** Keeps `use` as `screen`'s last; undefined when whose page it shows is unknown. */
-	#useScreen(screen: Screen, use: ScreenUse | undefined): void {
+	#useScreen(screen: number, use: ScreenUse | undefined): void {
 		if (use) this.ctx.storage.kv.put(`screen:${screen}`, use);
 		else this.ctx.storage.kv.delete(`screen:${screen}`);
 	}
 
 	/** A new instance has no screens yet, so nobody holds or used one. */
 	#forgetScreens(): void {
-		for (const screen of SCREENS) this.#useScreen(screen, undefined);
+		for (const screen of this.#screens()) this.#useScreen(screen, undefined);
+		this.#screenWaits.clear();
 	}
 
-	/** `action` on `screen` for `bot`'s turn, which takes it first unless it holds it. In its line. */
+	/**
+	 * `action` on `screen`, which `act` found for `bot`'s turn. Takes it first unless the bot holds
+	 * it. In its line.
+	 */
 	async #actOn(
-		screen: Screen,
+		screen: number,
 		bot: string,
 		turn: string,
 		action: ScreenAction,
@@ -2153,10 +2243,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Before the computer is started for it, and again once it has.
 		if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
 		const holder = this.#screenUse(screen);
-		if (holder?.held && holder.bot !== bot && Date.now() - holder.usedAt < SCREEN_IDLE_MS) {
-			const name = members.find((member) => member.id === holder.bot)?.name ?? "Another bot";
-			return { refused: "busy", detail: `${name} is using it.` };
-		}
 		const looks = action.kind === "read" || action.kind === "navigate";
 		const stopped = !this.#instance.running || this.#starting;
 		if (!looks && (stopped || holder?.bot !== bot || holder.unread)) {
@@ -2168,6 +2254,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Read again: a computer started meanwhile has no screens.
 		const last = this.#screenUse(screen);
 		let unread = last?.unread ?? true;
+		const after: ScreenUse["after"] =
+			last && last.bot !== bot
+				? { bot: last.bot, why: last.held ? "idle" : "released" }
+				: last?.after;
 		if (!last?.held || last.bot !== bot) {
 			const blank = last?.bot !== bot;
 			// Cut off while its page is cleared, it is nobody's, so whoever comes next clears it.
@@ -2182,7 +2272,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			unread = last?.unread || blank || (answer as { started?: unknown } | null)?.started === true;
 		}
 		const ended = this.#ended;
-		const use: ScreenUse = { bot, turn, held: true, usedAt: Date.now(), unread };
+		const use: ScreenUse = { bot, turn, held: true, usedAt: Date.now(), unread, after };
 		this.#useScreen(screen, use);
 		// Its browser had gone, and its page with it.
 		if (unread && !looks) return { refused: "read-first" };
@@ -2964,7 +3054,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			// A request to a stopped container would start it.
 			if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
 			const named = url.searchParams.get("screen") ?? "0";
-			const screen = [0, ...SCREENS].find((each) => String(each) === named);
+			const screen = [0, ...this.#screens()].find((each) => String(each) === named);
 			if (screen === undefined) return Response.json({ error: "No such screen" }, { status: 404 });
 			return this.#instance.view(screen);
 		}
@@ -3173,14 +3263,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const reviewed = verdict === "allow" || verdict === "ask" ? verdict : undefined;
 				return Response.json(await this.gated(bot, task, action, reviewed));
 			}
+			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/screen-limit") {
+				// As if this stage's SCREEN_LIMIT were `limit`.
+				const sent: unknown = await request.json().catch(() => null);
+				const { limit } = (sent ?? {}) as Record<string, unknown>;
+				this.ctx.storage.kv.put("screenLimit", limit);
+				return new Response(null, { status: 204 });
+			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/screen") {
 				// As a bot acts on its screen in a turn, or gives it back when the turn ends.
 				const sent: unknown = await request.json().catch(() => null);
-				const { bot, turn, action } = (sent ?? {}) as Record<string, unknown>;
+				const { bot, turn, action, lastAsk } = (sent ?? {}) as Record<string, unknown>;
 				if (typeof bot !== "string" || typeof turn !== "string") {
 					return Response.json({ error: "Send { bot, turn, action }" }, { status: 400 });
 				}
-				if (action !== undefined) return Response.json(await this.act(bot, turn, action));
+				if (action !== undefined) {
+					return Response.json(await this.act(bot, turn, action, lastAsk === true));
+				}
 				await this.giveBackScreen(bot, turn);
 				return new Response(null, { status: 204 });
 			}
@@ -3265,7 +3364,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					}
 					kv.put(key, moved);
 				}
-				for (const screen of SCREENS) {
+				for (const screen of this.#screens()) {
 					const use = this.#screenUse(screen);
 					if (use) this.#useScreen(screen, { ...use, usedAt: use.usedAt - ms });
 				}
@@ -3355,17 +3454,35 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			network: this.#network(),
 			files: this.#filesBackups(),
 			filesRestore: this.ctx.storage.kv.get<FilesRestore>("filesRestore") ?? null,
-			screens: await this.#heldScreens(),
+			...(await this.#whoseScreens()),
 		};
 	}
 
-	async #heldScreens(): Promise<HeldScreen[]> {
+	async #whoseScreens(): Promise<{ screens: HeldScreen[]; waiting: ScreenWait[] }> {
 		const members = await this.members();
-		return SCREENS.flatMap((screen) => {
+		const named = (...ids: string[]) =>
+			ids.flatMap((id) => {
+				const bot = members.find((member) => member.id === id);
+				return bot ? [{ id, name: bot.name }] : [];
+			});
+		const screens = this.#screens().flatMap((screen): HeldScreen[] => {
 			const use = this.#screenUse(screen);
-			const bot = use?.held && members.find((member) => member.id === use.bot);
-			return bot ? [{ screen, bot: { id: bot.id, name: bot.name } }] : [];
+			const [bot] = use?.held ? named(use.bot) : [];
+			return bot ? [{ screen, bot, after: use?.after }] : [];
 		});
+		const now = Date.now();
+		const waiting = [...this.#screenWaits]
+			.filter(([, { askedAt, gaveUp }]) => gaveUp || now - askedAt < SCREEN_WAIT_SILENT_MS)
+			.sort(([, a], [, b]) => a.since - b.since)
+			.flatMap(([id, { since, holders, gaveUp }]) =>
+				named(id).map((bot) => ({
+					bot,
+					holders: named(...holders),
+					waited: Math.floor((now - since) / 1000),
+					gaveUp,
+				})),
+			);
+		return { screens, waiting };
 	}
 
 	/** An earlier report cannot verify a replacement policy, even when only the revision changed. */

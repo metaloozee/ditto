@@ -82,6 +82,8 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				COMPUTER_LIFETIME_SECONDS: Config.String("COMPUTER_LIFETIME_SECONDS").pipe(
 					Config.withDefault("3600"),
 				),
+				// How many bots can each hold a screen of the computer at once: 1 to 8.
+				SCREEN_LIMIT: Config.String("SCREEN_LIMIT").pipe(Config.withDefault("2")),
 				// Encrypts each account's stored model connections (#18). Losing it loses them.
 				CREDENTIALS_ENCRYPTION_KEY: Config.Redacted("CREDENTIALS_ENCRYPTION_KEY"),
 				...workersAi,

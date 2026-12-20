@@ -105,8 +105,10 @@ export type ComputerStatus =
 			 * start restores them.
 			 */
 			filesRestore: FilesRestore | null;
-			/** The bots that hold a screen now. */
+			/** The bots that hold a screen now, by screen. */
 			screens: HeldScreen[];
+			/** The bots waiting for one, the longest first. */
+			waiting: ScreenWait[];
 	  };
 
 /**
@@ -116,6 +118,18 @@ export type ComputerStatus =
 export interface HeldScreen {
 	screen: number;
 	bot: Pick<Member, "id" | "name">;
+	/** The bot that held it before, and whether it gave it back or left it unused for five minutes. */
+	after?: { bot: string; why: "idle" | "released" };
+}
+
+/** A bot that found every screen taken, and the bots it waits for. */
+export interface ScreenWait {
+	bot: Pick<Member, "id" | "name">;
+	holders: Pick<Member, "id" | "name">[];
+	/** Seconds since it first asked. */
+	waited: number;
+	/** None came free in time, so it went on without one. Kept until it asks again. */
+	gaveUp: boolean;
 }
 
 /**
@@ -269,7 +283,7 @@ export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
 /** How a bot's action on its screen went: the page it shows after, or why it didn't run. */
 export type ActedOnScreen =
 	| {
-			/** `busy`: another bot holds the screen, which `detail` names. Asked again later, it may be free. */
+			/** `busy`: other bots hold every screen, and `detail` names them. Asked again later, it may be free. */
 			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first" | "cancelled" | "busy";
 			detail?: string;
 	  }
@@ -1045,10 +1059,14 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * Takes one action on the screen `bot` holds in its turn `turn`, or takes a free one for it
 	 * first, starting the computer on demand. The bot keeps it until `giveBackScreen`, or until
 	 * another bot asks once it went five minutes without an action. A screen another bot used in
-	 * between starts on a blank page and needs a read or navigation before input.
+	 * between starts on a blank page and needs a read or navigation before input. With `lastAsk`,
+	 * a bot that finds them all busy stops waiting.
 	 */
-	act(bot: string, turn: string, action: unknown): Promise<ActedOnScreen>;
-	/** Turn `turn` of `bot` ended or paused: the screen it held is free, its page left as it is. */
+	act(bot: string, turn: string, action: unknown, lastAsk?: boolean): Promise<ActedOnScreen>;
+	/**
+	 * Turn `turn` of `bot` ended or paused: the screen it held is free, its page left as it is, and
+	 * it waits for none.
+	 */
 	giveBackScreen(bot: string, turn: string): Promise<void>;
 	/**
 	 * Takes gated `action` for member `bot`'s turn `turn` as ADR-0015 orders: the owner's rules,
