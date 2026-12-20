@@ -53,6 +53,7 @@ import type {
 	Finding,
 	GatedAction,
 	GatedOutcome,
+	HeldScreen,
 	IsolationCheck,
 	IsolationReport,
 	Judgement,
@@ -92,8 +93,16 @@ const CONTROL_PORT = 8081;
  * so only this object, from outside, can change the approved sites (ADR-0014).
  */
 const POLICY_PORT = 8083;
-/** The image's view-only screen: its VNC server ignores every key and pointer event sent to it. */
+/**
+ * The image's view-only stream of display 0, and of screen N at this plus N: its VNC server
+ * ignores every key and pointer event sent to it.
+ */
 const VIEW_PORT = 6081;
+/** The screens `use_screen` acts on. Display 0 stays agent-browser's, with a tab per bot. */
+const SCREENS = [1] as const;
+type Screen = (typeof SCREENS)[number];
+/** How long a bot keeps its screen without an action once another bot asks for it. */
+const SCREEN_IDLE_MS = 5 * 60_000;
 /**
  * The command runner, which runs a bot's shell command as the shell user (ADR-0015). The fence
  * keeps every local process off it, so only this object, from outside, runs one.
@@ -172,8 +181,8 @@ export interface Instance {
 	reached(started: string | null, after: number): Promise<Response>;
 	/** Whether a shell job is running. This check never counts as use. */
 	busy(): Promise<boolean>;
-	/** A fresh view-only connection with no owner session headers. Doesn't count as use. */
-	view(): Promise<Response>;
+	/** A fresh view-only connection to `screen` with no owner session headers. Doesn't count as use. */
+	view(screen: number): Promise<Response>;
 	/**
 	 * The running instance's working folders under `/work`, as a gzipped tar with
 	 * their fingerprint; only the fingerprint while it is still `since`. Throws unless it answered.
@@ -724,6 +733,12 @@ function parseScreenAction(sent: unknown): ScreenAction | string {
 	}
 }
 
+/** Why the image didn't do what a screen was asked, from its `answer`. */
+function screenError(answer: unknown, status: number): Error {
+	const why = (answer as { error?: unknown } | null)?.error;
+	return new Error(typeof why === "string" ? why : `The screen answered ${status}`);
+}
+
 /** The image's report of an action, or null when the answer isn't one. */
 function readActed(answer: unknown): Exclude<ActedOnScreen, { refused: unknown }> | null {
 	if (typeof answer !== "object" || answer === null) return null;
@@ -960,6 +975,17 @@ function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefin
 	return undefined;
 }
 
+/** Who used a screen last, kept until the computer stops, and whether they hold it still. */
+interface ScreenUse {
+	bot: string;
+	turn: string;
+	held: boolean;
+	/** When its last action began or ended, in epoch milliseconds. */
+	usedAt: number;
+	/** On a page its bot hasn't looked at yet, so it takes no input. */
+	unread: boolean;
+}
+
 /** Whether two bot names would read as the same one. */
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -1045,8 +1071,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#inFlight = 0;
 	/** Page loads for bots run one at a time. */
 	#browsing: Promise<unknown> = Promise.resolve();
-	/** Actions on the screen run one at a time. */
+	/** Shell commands and their approvals are handled one at a time. */
 	#acting: Promise<unknown> = Promise.resolve();
+	/**
+	 * Each screen's own line: who holds it is checked and changed, and its actions run, one at a
+	 * time, so no action reaches a screen that went to another bot while it waited.
+	 */
+	readonly #screenLines = new Map<Screen, Promise<unknown>>();
 	/** What the owner asked every bot to follow, kept by Ditto (ADR-0006). */
 	readonly #profile: SharedProfile;
 	/** Shared facts on their way back to the bot that passed them on. */
@@ -1173,10 +1204,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				);
 			},
 			// The owner's Ditto cookies stay in the Worker. Only the protocol crosses.
-			view: async () =>
+			view: async (screen) =>
 				relay(
 					await container()
-						.getTcpPort(VIEW_PORT)
+						.getTcpPort(VIEW_PORT + screen)
 						.fetch("http://instance/websockify", {
 							headers: { Upgrade: "websocket" },
 						}),
@@ -2039,32 +2070,107 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async act(bot: string, turn: string, sent: unknown): Promise<ActedOnScreen> {
 		const action = parseScreenAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
-		if (!(await this.members()).some((member) => member.id === bot)) {
-			return { refused: "not-a-member" };
+		const [screen] = SCREENS;
+		// Nothing awaited before the line, so a turn's last action is in it before its giving back.
+		return this.#inScreenLine(screen, () => this.#actOn(screen, bot, turn, action));
+	}
+
+	async giveBackScreen(bot: string, turn: string): Promise<void> {
+		await Promise.all(
+			SCREENS.map((screen) =>
+				this.#inScreenLine(screen, async () => {
+					const last = this.#screenUse(screen);
+					if (last?.held && last.bot === bot && last.turn === turn) {
+						this.#useScreen(screen, { ...last, held: false });
+					}
+				}),
+			),
+		);
+	}
+
+	#inScreenLine<T>(screen: Screen, work: () => Promise<T>): Promise<T> {
+		const done = (this.#screenLines.get(screen) ?? Promise.resolve()).then(work);
+		this.#screenLines.set(
+			screen,
+			done.catch(() => {}),
+		);
+		return done;
+	}
+
+	#screenUse(screen: Screen): ScreenUse | undefined {
+		return this.ctx.storage.kv.get<ScreenUse>(`screen:${screen}`);
+	}
+
+	/** Keeps `use` as `screen`'s last; undefined when whose page it shows is unknown. */
+	#useScreen(screen: Screen, use: ScreenUse | undefined): void {
+		if (use) this.ctx.storage.kv.put(`screen:${screen}`, use);
+		else this.ctx.storage.kv.delete(`screen:${screen}`);
+	}
+
+	/** A new instance has no screens yet, so nobody holds or used one. */
+	#forgetScreens(): void {
+		for (const screen of SCREENS) this.#useScreen(screen, undefined);
+	}
+
+	/** `action` on `screen` for `bot`'s turn, which takes it first unless it holds it. In its line. */
+	async #actOn(
+		screen: Screen,
+		bot: string,
+		turn: string,
+		action: ScreenAction,
+	): Promise<ActedOnScreen> {
+		const members = await this.members();
+		if (!members.some((member) => member.id === bot)) return { refused: "not-a-member" };
+		// Before the computer is started for it, and again once it has.
+		if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
+		const holder = this.#screenUse(screen);
+		if (holder?.held && holder.bot !== bot && Date.now() - holder.usedAt < SCREEN_IDLE_MS) {
+			const name = members.find((member) => member.id === holder.bot)?.name ?? "Another bot";
+			return { refused: "busy", detail: `${name} is using it.` };
 		}
-		// Serialize input with shell commands on the shared desktop.
-		const acted = this.#inLine(async (): Promise<ActedOnScreen> => {
-			// Before the computer is started for it, and again once it has.
-			if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
-			const fresh = !this.#instance.running || this.#starting;
-			if (fresh && action.kind !== "read" && action.kind !== "navigate")
-				return { refused: "read-first" };
-			if (!(await this.#readyForWork())) return { refused: "stopped" };
-			if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
-			// Through the control port, so the action renews the idle timer: work holds the computer.
-			const response = await this.#instance.control("/act", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(action),
-			});
-			const answer: unknown = await response.json().catch(() => null);
-			if (response.status === 409) return { refused: "stopped" };
-			const reported = readActed(answer);
-			if (reported) return reported;
-			const why = (answer as { error?: unknown } | null)?.error;
-			throw new Error(typeof why === "string" ? why : `The screen answered ${response.status}`);
+		const looks = action.kind === "read" || action.kind === "navigate";
+		const stopped = !this.#instance.running || this.#starting;
+		if (!looks && (stopped || holder?.bot !== bot || holder.unread)) {
+			return { refused: "read-first" };
+		}
+		if (!(await this.#readyForWork())) return { refused: "stopped" };
+		if (this.#tasks.isCancelled(bot, turn)) return { refused: "cancelled" };
+
+		// Read again: a computer started meanwhile has no screens.
+		const last = this.#screenUse(screen);
+		let unread = last?.unread ?? true;
+		if (!last?.held || last.bot !== bot) {
+			const blank = last?.bot !== bot;
+			// Cut off while its page is cleared, it is nobody's, so whoever comes next clears it.
+			if (blank) this.#useScreen(screen, undefined);
+			const opened = await this.#instance.control(
+				`/screens?screen=${screen}${blank ? "&blank=1" : ""}`,
+				{ method: "POST" },
+			);
+			const answer: unknown = await opened.json().catch(() => null);
+			if (opened.status === 409) return { refused: "stopped" };
+			if (!opened.ok) throw screenError(answer, opened.status);
+			unread = last?.unread || blank || (answer as { started?: unknown } | null)?.started === true;
+		}
+		const ended = this.#ended;
+		const use: ScreenUse = { bot, turn, held: true, usedAt: Date.now(), unread };
+		this.#useScreen(screen, use);
+		// Its browser had gone, and its page with it.
+		if (unread && !looks) return { refused: "read-first" };
+		// Through the control port, so the action renews the idle timer: work holds the computer.
+		const response = await this.#instance.control(`/act?screen=${screen}`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(action),
 		});
-		return acted;
+		const answer: unknown = await response.json().catch(() => null);
+		if (response.status === 409) return { refused: "stopped" };
+		const reported = readActed(answer);
+		if (ended === this.#ended) {
+			this.#useScreen(screen, { ...use, usedAt: Date.now(), unread: unread && !reported });
+		}
+		if (reported) return reported;
+		throw screenError(answer, response.status);
 	}
 
 	async gated(
@@ -2359,7 +2465,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/**
 	 * The hosts the filter refused since `cursor`: any request from a shell command, and a page
-	 * load in the shared Chrome, where agent-browser's tabs are. Empty when the filter can't say.
+	 * load on display 0, where agent-browser's tabs are. Empty when the filter can't say.
 	 */
 	async #blockedSince(cursor: KeptJob["cursor"]): Promise<string[]> {
 		if (!cursor) return [];
@@ -2367,9 +2473,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const refusals = readRefusals(await response?.json().catch(() => null));
 		if (!response?.ok || !refusals) return [];
 		const hosts = refusals.blocked
-			.filter(
-				({ screen, kind }) => screen === "shell" || (screen !== "load" && kind === "navigation"),
-			)
+			.filter(({ screen, kind }) => screen === "shell" || (screen === 0 && kind === "navigation"))
 			.map(({ host }) => host);
 		return [...new Set(hosts)];
 	}
@@ -2823,7 +2927,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!upgrading) return Response.json({ error: "Upgrade to a WebSocket" }, { status: 426 });
 			// A request to a stopped container would start it.
 			if (!this.#instance.running) return Response.json({ error: "Stopped" }, { status: 409 });
-			return this.#instance.view();
+			const named = url.searchParams.get("screen") ?? "0";
+			const screen = [0, ...SCREENS].find((each) => String(each) === named);
+			if (screen === undefined) return Response.json({ error: "No such screen" }, { status: 404 });
+			return this.#instance.view(screen);
 		}
 		if (upgrading && url.pathname === "/desk") return this.#desk.join();
 		if (upgrading) {
@@ -3010,6 +3117,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const reviewed = verdict === "allow" || verdict === "ask" ? verdict : undefined;
 				return Response.json(await this.gated(bot, task, action, reviewed));
 			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/screen") {
+				// As a bot acts on its screen in a turn, or gives it back when the turn ends.
+				const sent: unknown = await request.json().catch(() => null);
+				const { bot, turn, action } = (sent ?? {}) as Record<string, unknown>;
+				if (typeof bot !== "string" || typeof turn !== "string") {
+					return Response.json({ error: "Send { bot, turn, action }" }, { status: 400 });
+				}
+				if (action !== undefined) return Response.json(await this.act(bot, turn, action));
+				await this.giveBackScreen(bot, turn);
+				return new Response(null, { status: 204 });
+			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/thread-post-live") {
 				// As a bot asks right before it starts a turn from a thread message.
 				const sent: unknown = await request.json().catch(() => null);
@@ -3077,7 +3195,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/pass-time") {
-				// As if `ms` had passed since every request was asked and answered.
+				// As if `ms` had passed since every request was asked and answered, and every screen used.
 				const sent: unknown = await request.json().catch(() => null);
 				const ms = typeof sent === "object" && sent !== null && "ms" in sent ? sent.ms : null;
 				if (typeof ms !== "number") return Response.json({ error: "Send { ms }" }, { status: 400 });
@@ -3090,6 +3208,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 						if (at !== undefined) moved[field] = back(at);
 					}
 					kv.put(key, moved);
+				}
+				for (const screen of SCREENS) {
+					const use = this.#screenUse(screen);
+					if (use) this.#useScreen(screen, { ...use, usedAt: use.usedAt - ms });
 				}
 				this.#desk.changed();
 				return new Response(null, { status: 204 });
@@ -3177,7 +3299,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			network: this.#network(),
 			files: this.#filesBackup(),
 			filesRestore: this.ctx.storage.kv.get<FilesRestore>("filesRestore") ?? null,
+			screens: await this.#heldScreens(),
 		};
+	}
+
+	async #heldScreens(): Promise<HeldScreen[]> {
+		const members = await this.members();
+		return SCREENS.flatMap((screen) => {
+			const use = this.#screenUse(screen);
+			const bot = use?.held && members.find((member) => member.id === use.bot);
+			return bot ? [{ screen, bot: { id: bot.id, name: bot.name } }] : [];
+		});
 	}
 
 	/** An earlier report cannot verify a replacement policy, even when only the revision changed. */
@@ -3245,6 +3377,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#starting = (async () => {
 			// The last instance's restore never counts for this one, however late its end is told.
 			await this.ctx.storage.delete(["isolation", "checkedSiteChoiceRevision", "filesRestore"]);
+			this.#forgetScreens();
 			await this.ctx.storage.put("instancePolicy", policy);
 			this.deleteSchedules("lifetimeEnded");
 			await this.schedule(new Date(Date.now() + lifetime * 1000), "lifetimeEnded");
@@ -3955,5 +4088,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			"checkedSiteChoiceRevision",
 			"filesRestore",
 		]);
+		this.#forgetScreens();
 	}
 }
