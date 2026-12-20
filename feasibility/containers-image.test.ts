@@ -678,6 +678,30 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			await expect(shown(0)).resolves.toEqual(before);
 		}, 90_000);
 
+		it("runs another beside it, apart from it, and neither waits for the other", async () => {
+			await expect(json(`${control}/screens?screen=2`, { method: "POST" })).resolves.toEqual({
+				screen: 2,
+				started: true,
+			});
+			await act(2, { kind: "navigate", url: site });
+			await act(2, { kind: "click", x: 200, y: 150 });
+			let typing = true;
+			const typed = act(1, { kind: "type", text: "a".repeat(500) }).finally(() => {
+				typing = false;
+			});
+			await act(2, { kind: "type", text: "Ada" });
+			await expect(act(2, { kind: "read" })).resolves.toMatchObject({ title: "Ada" });
+			expect(typing).toBe(true);
+			await typed;
+			await expect(act(1, { kind: "read" })).resolves.toMatchObject({
+				title: `Grace${"a".repeat(500)}`,
+			});
+			await expect(json(`${control}/devtools-reach?screen=2`)).resolves.toEqual({
+				chrome: "refused",
+				gate: "reachable",
+			});
+		}, 90_000);
+
 		it("starts again on one blank page, with every earlier one closed", async () => {
 			await act(1, { kind: "navigate", url: site });
 			// The page opens a tab of its own.
@@ -700,9 +724,11 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			});
 		});
 
-		it("opens none of the computer's own ports, on either screen", async () => {
-			for (const port of [5901, 5902, 6081, 6082, 8101, 9222, 9223, 9231, 9241]) {
-				for (const screen of [0, 1]) {
+		it("opens none of the computer's own ports, on any screen", async () => {
+			for (const port of [
+				5901, 5902, 5903, 6081, 6082, 6083, 8101, 8102, 9222, 9223, 9231, 9232, 9241, 9242,
+			]) {
+				for (const screen of [0, 1, 2]) {
 					const answer = await act(screen, { kind: "navigate", url: `http://127.0.0.1:${port}/` });
 					expect(answer.status, `${port} on screen ${screen}`).toBe(400);
 				}
