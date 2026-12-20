@@ -11,7 +11,7 @@ Ditto needs a real display for some work. For example, a bot reproducing a bug c
 ## Consequences
 
 - Route the live view through the authenticated Workspace object. The view-only VNC server ignores keyboard, pointer and clipboard input. The relay opens its own upstream connection and watching never renews the idle timer.
-- A running instance has a five-minute idle timeout and a separate lifetime deadline of one hour by default. The Workspace schedules work through the container library, which owns the alarm. A stop discards the instance disk. Bot folders under `/work` recover from the last successful private R2 backup. The browser profile and shell user’s home are disposable. At the hard deadline the instance stops without waiting for a final upload.
+- A running instance has a five-minute idle timeout and a separate lifetime deadline of one hour by default. The Workspace schedules work through the container library, which owns the alarm. A stop discards the instance disk. Each bot’s folder under `/work` recovers from its own last successful private R2 backup. The browser profile and shell user’s home are disposable. At the hard deadline the instance stops without waiting for a final upload.
 - The first version has one shared screen. The number of concurrent screens depends on the active-task benchmark in [#23](https://github.com/metaloozee/ditto/issues/23). Extra screens give bots independent input. They cannot isolate secrets on a shared machine.
 - [ADR-0016](0016-keep-accounts-outside-the-shared-computer.md) supersedes the original requirement to share website logins across screens.
 
