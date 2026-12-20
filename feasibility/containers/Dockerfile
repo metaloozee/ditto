@@ -28,8 +28,9 @@ COPY egress/filter/egress_filter.py /filter/egress_filter.py
 COPY egress/destinations/ containers/destinations/ /destinations/
 COPY containers/image/ /opt/workspace/
 
-# Site policy, view-only desktop and shell. The base image exposes the filter and control ports.
-EXPOSE 8083 6081 8085
+# Site policy, view-only desktop (6081, and 6081+N for extra screen N) and shell. The base image
+# exposes the filter and control ports.
+EXPOSE 8083 6081-6089 8085
 
 # Starts as root only to fence the network, then runs the filter and the browser unprivileged.
 ENTRYPOINT ["/opt/workspace/entrypoint.sh"]

@@ -49,11 +49,13 @@ else
 	ip6tables -w -F OUTPUT 2>/dev/null || true
 	isolation=none
 fi
-# Restrict Chrome's DevTools socket to the gate.
+# Restrict each Chrome's DevTools socket to the gate: 9222 on display 0, 9230+N on extra screen N.
 devtools_fence() {
 	for tables in iptables ip6tables; do
-			"$tables" -w -I OUTPUT 1 -p tcp --dport 9222 -m owner ! --uid-owner devtools -j REJECT ||
-			return 1
+		for ports in 9222 9231:9238; do
+			"$tables" -w -I OUTPUT 1 -p tcp --dport "$ports" -m owner ! --uid-owner devtools -j REJECT ||
+				return 1
+		done
 	done
 }
 if devtools_fence 2>/dev/null; then devtools=gate-only; else devtools=any-local-process; fi

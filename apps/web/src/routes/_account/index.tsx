@@ -1516,7 +1516,15 @@ function Home() {
 		<WorkspaceView
 			account={account}
 			workspace={{ ...workspace, computer: computer.running ? "running" : "stopped" }}
-			screen={computer.running ? <LiveScreen workspaceId={workspaceId} {...computer} /> : undefined}
+			screen={
+				computer.running ? (
+					<LiveScreen
+						workspaceId={workspaceId}
+						bots={threads.thread?.members.map(({ id }) => id) ?? [botId]}
+						{...computer}
+					/>
+				) : undefined
+			}
 			sidebarPinned={sidebarPinned}
 			panelOpen={panel === "computer"}
 			// The panel rides in the URL so a refresh keeps it, without filling history.

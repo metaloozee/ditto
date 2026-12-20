@@ -629,6 +629,93 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 		});
 	});
 
+	describe("a second screen (#130)", () => {
+		type Screen = { url: string; title: string; text?: string; error?: string };
+		const act = async (screen: number | null, action: object) => {
+			const answer = await fetch(`${control}/act${screen === null ? "" : `?screen=${screen}`}`, {
+				method: "POST",
+				body: JSON.stringify(action),
+			});
+			return { status: answer.status, ...((await answer.json()) as Screen) };
+		};
+		const open = (blank = false) =>
+			json(`${control}/screens?screen=1${blank ? "&blank=1" : ""}`, { method: "POST" });
+		const shown = (screen: number) => json(`${control}/page?screen=${screen}`) as Promise<Screen>;
+		const site = "http://127.0.0.1:4180/";
+		let server: string;
+
+		beforeAll(async () => {
+			const page =
+				"<title>Form</title><input aria-label=Name style='position:fixed;left:0;top:0;width:400px;height:100px' oninput='document.title=this.value'>" +
+				"<button style='position:fixed;left:500px;top:0;width:400px;height:400px' onclick='window.open(location.href)'>Open</button>";
+			const encoded = Buffer.from(page).toString("base64");
+			const started = await fetch(`${shell}/jobs`, {
+				method: "POST",
+				body: JSON.stringify({
+					command: `mkdir -p form && echo ${encoded} | base64 -d >form/index.html && exec python3 -m http.server 4180 --bind 127.0.0.1 -d form`,
+					bot: "bot-server",
+					timeout: 300,
+				}),
+			});
+			expect(started.status).toBe(201);
+			server = ((await started.json()) as Job).job;
+			const served = await runCommand(shell, `curl -s --retry 10 --retry-connrefused ${site}`);
+			expect(served.job?.output).toContain("<title>Form</title>");
+		}, 30_000);
+
+		afterAll(async () => {
+			await fetch(`${shell}/jobs/${server}`, { method: "DELETE" });
+		});
+
+		it("starts when asked, once, and takes its input apart from the first", async () => {
+			const before = await shown(0);
+			await expect(open()).resolves.toEqual({ screen: 1, started: true });
+			await expect(open()).resolves.toEqual({ screen: 1, started: false });
+			await expect(act(1, { kind: "navigate", url: site })).resolves.toMatchObject({ url: site });
+			await act(1, { kind: "click", x: 200, y: 150 });
+			await act(1, { kind: "type", text: "Grace" });
+			await expect(act(1, { kind: "read" })).resolves.toMatchObject({ title: "Grace" });
+			await expect(shown(0)).resolves.toEqual(before);
+		}, 90_000);
+
+		it("starts again on one blank page, with every earlier one closed", async () => {
+			await act(1, { kind: "navigate", url: site });
+			// The page opens a tab of its own.
+			await act(1, { kind: "click", x: 700, y: 300 });
+			const pages = async () =>
+				JSON.parse(
+					await docker("exec", name, "curl", "-s", "http://127.0.0.1:9241/json/list"),
+				).filter((target: { type: string }) => target.type === "page") as { url: string }[];
+			await expect.poll(async () => (await pages()).length).toBe(2);
+
+			await expect(open(true)).resolves.toEqual({ screen: 1, started: false });
+			expect((await pages()).map(({ url }) => url)).toEqual(["about:blank"]);
+			await expect(act(1, { kind: "read" })).resolves.toMatchObject({ url: "about:blank" });
+		}, 60_000);
+
+		it("keeps local clients off its Chrome's own DevTools port", async () => {
+			await expect(json(`${control}/devtools-reach?screen=1`)).resolves.toEqual({
+				chrome: "refused",
+				gate: "reachable",
+			});
+		});
+
+		it("opens none of the computer's own ports, on either screen", async () => {
+			for (const port of [5901, 5902, 6081, 6082, 8101, 9222, 9223, 9231, 9241]) {
+				for (const screen of [0, 1]) {
+					const answer = await act(screen, { kind: "navigate", url: `http://127.0.0.1:${port}/` });
+					expect(answer.status, `${port} on screen ${screen}`).toBe(400);
+				}
+			}
+		});
+
+		it("takes no action that names no screen, or one there isn't", async () => {
+			for (const screen of [null, 9]) {
+				expect((await act(screen, { kind: "read" })).status).toBe(404);
+			}
+		});
+	});
+
 	it("keeps every process inside off the policy port and the list file, but takes a policy from outside", async () => {
 		// The browser user stands in for a bot's process on the computer.
 		const asBrowser = (...command: string[]) => docker("exec", "-u", "browser", name, ...command);

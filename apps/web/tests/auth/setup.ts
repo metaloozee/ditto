@@ -32,6 +32,8 @@ export const COMPUTER_IDLE_SECONDS = 30;
 export const COMPUTER_CHECKPOINT_SECONDS = 10;
 /** How long after a start the test stage's shared computer is destroyed regardless. */
 export const COMPUTER_LIFETIME_SECONDS = 75;
+/** How long a test bot waits for a screen another bot holds. */
+export const SCREEN_WAIT_SECONDS = 10;
 /** The test stage's key for stored model connections. */
 export const CREDENTIALS_ENCRYPTION_KEY = "test-only-credentials-key-not-for-any-real-stage";
 
@@ -78,6 +80,7 @@ async function startStage() {
 			COMPUTER_IDLE_SECONDS: String(COMPUTER_IDLE_SECONDS),
 			COMPUTER_LIFETIME_SECONDS: String(COMPUTER_LIFETIME_SECONDS),
 			COMPUTER_CHECKPOINT_SECONDS: String(COMPUTER_CHECKPOINT_SECONDS),
+			SCREEN_WAIT_SECONDS: String(SCREEN_WAIT_SECONDS),
 			CREDENTIALS_ENCRYPTION_KEY,
 			OPENCODE_BASE_URL: `${upstream.url}/opencode.ai/inference/openai/v1`,
 		},

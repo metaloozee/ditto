@@ -105,7 +105,18 @@ export type ComputerStatus =
 			 * start restores them.
 			 */
 			filesRestore: FilesRestore | null;
+			/** The bots that hold a screen now. */
+			screens: HeldScreen[];
 	  };
+
+/**
+ * A screen for `use_screen` and the bot that holds it. Screens are numbered as the computer's
+ * displays: 0 is the shared browser, where agent-browser works, which no bot holds.
+ */
+export interface HeldScreen {
+	screen: number;
+	bot: Pick<Member, "id" | "name">;
+}
 
 /**
  * The last backup of one bot's working folder in R2 (#90, #129), which the next start restores:
@@ -258,7 +269,8 @@ export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
 /** How a bot's action on its screen went: the page it shows after, or why it didn't run. */
 export type ActedOnScreen =
 	| {
-			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first" | "cancelled";
+			/** `busy`: another bot holds the screen, which `detail` names. Asked again later, it may be free. */
+			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first" | "cancelled" | "busy";
 			detail?: string;
 	  }
 	| {
@@ -1029,8 +1041,15 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	tasksOf(bot: string): TaskView[];
 	/** Starts the computer on demand and records the hosts refused during this turn's page load. */
 	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
-	/** Starts the computer on demand. A fresh screen needs a read or navigation before input. */
+	/**
+	 * Takes one action on the screen `bot` holds in its turn `turn`, or takes a free one for it
+	 * first, starting the computer on demand. The bot keeps it until `giveBackScreen`, or until
+	 * another bot asks once it went five minutes without an action. A screen another bot used in
+	 * between starts on a blank page and needs a read or navigation before input.
+	 */
 	act(bot: string, turn: string, action: unknown): Promise<ActedOnScreen>;
+	/** Turn `turn` of `bot` ended or paused: the screen it held is free, its page left as it is. */
+	giveBackScreen(bot: string, turn: string): Promise<void>;
 	/**
 	 * Takes gated `action` for member `bot`'s turn `turn` as ADR-0015 orders: the owner's rules,
 	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what

@@ -6,8 +6,12 @@ import { expect } from "vite-plus/test";
 import type { BlockedSite } from "../../src/workspace-rpc.ts";
 import { fenced } from "../workspace/fence.ts";
 
-/** A refusal the filter makes: from a bot's page load unless `screen` names Chrome's display. */
-export type Block = { host: string; kind: "navigation" | "subresource"; screen?: number | "load" };
+/** A refusal the filter makes: from a bot's page load unless `screen` names another source. */
+export type Block = {
+	host: string;
+	kind: "navigation" | "subresource";
+	screen?: number | "load" | "shell";
+};
 
 export const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId}${path}`;
 

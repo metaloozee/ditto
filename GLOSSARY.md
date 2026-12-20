@@ -134,12 +134,17 @@ _Avoid_: Sandbox, desktop, VM
 
 **Screen**
 
-The desktop, with its own browser, that one bot holds on the shared computer while it works there. A workspace has a limited number, and a bot that needs one when all are held waits for the next free screen.
+The desktop, with its own browser, that one bot holds on the shared computer while it works there. The bot gives it back when its turn ends or pauses. A workspace has a limited number, and a bot that needs one when all are held waits up to five minutes for one. The shared browser isn't a screen.
 _Avoid_: Desktop, session, display
+
+**Shared browser**
+
+The shared computer's first browser, which bots drive from their shell commands, each in a tab of its own. No bot holds it.
+_Avoid_: Main Chrome, first screen
 
 **Live view**
 
-The owner watching a bot work on its screen. Watching sends no input and keeps no computer awake.
+The owner watching a bot work on its screen, or the shared browser when no bot in view holds one. Watching sends no input and keeps no computer awake.
 _Avoid_: Stream, Live View link
 
 **Memory**

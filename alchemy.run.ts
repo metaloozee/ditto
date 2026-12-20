@@ -131,6 +131,8 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 							COMPUTER_IDLE_SECONDS: Config.String("COMPUTER_IDLE_SECONDS"),
 							// Shortens the minute between backups of the shared computer's working files.
 							COMPUTER_CHECKPOINT_SECONDS: Config.String("COMPUTER_CHECKPOINT_SECONDS"),
+							// Shortens the five minutes a bot waits for a screen other bots hold.
+							SCREEN_WAIT_SECONDS: Config.String("SCREEN_WAIT_SECONDS"),
 							// Where OpenCode's OpenAI API is reached instead of opencode.ai.
 							OPENCODE_BASE_URL: Config.String("OPENCODE_BASE_URL"),
 							// Opens the gateway's test hooks and the interrupted-open, failed-open and failed bot-list faults.
