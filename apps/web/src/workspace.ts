@@ -106,9 +106,11 @@ const IDLE_SECONDS = 5 * 60;
  * what an abrupt loss can take: what changed since the last one.
  */
 const CHECKPOINT_SECONDS = 60;
-/** The one backup of a workspace's working files, replaced whole by each newer one. */
-const FILES_BACKUP = "backup.tar.gz";
-/** A restore that fails is tried once more before the status reports it. */
+/** The record of a bot's last backup of its working folder is kept under this and the bot's ID. */
+const FILES_KEPT = "filesBackup:";
+/** The record of the one archive that held every folder before each bot had its own (#129). */
+const SHARED_BACKUP = "filesBackup";
+/** A folder's restore that fails is tried once more before the status reports it. */
 const RESTORE_ATTEMPTS = 2;
 /** As the command runner takes it. */
 const MAX_PUBLISHED_PATH = 1_000;
@@ -175,23 +177,23 @@ export interface Instance {
 	/** A fresh view-only connection with no owner session headers. Doesn't count as use. */
 	view(): Promise<Response>;
 	/**
-	 * The running instance's working folders under `/work`, as a gzipped tar with
-	 * their fingerprint; only the fingerprint while it is still `since`. Throws unless it answered.
-	 * Doesn't count as use.
+	 * `bot`'s folder on the running instance, as a gzipped tar with its fingerprint; only the
+	 * fingerprint while it is still `since`, and null when the bot has no folder. Throws unless it
+	 * answered. Doesn't count as use.
 	 */
-	files(since: string | null, signal: AbortSignal): Promise<WorkingFiles>;
-	/** Unpacks `archive`, `bytes` long, over the running instance's working files. */
-	restoreFiles(archive: ReadableStream<Uint8Array>, bytes: number): Promise<void>;
+	files(bot: string, since: string | null, signal: AbortSignal): Promise<WorkingFiles | null>;
+	/** Unpacks `archive`, `bytes` long, over `bot`'s folder on the running instance. */
+	restoreFiles(bot: string, archive: ReadableStream<Uint8Array>, bytes: number): Promise<void>;
 }
 
-/** What the instance's working files are now, and the archive of them when they changed. */
+/** What a bot's folder is now, and the archive of it when it changed. */
 interface WorkingFiles {
 	fingerprint: string;
 	archive: { body: ReadableStream<Uint8Array>; bytes: number } | null;
 }
 
-/** The backup the Workspace object keeps a record of, with the fingerprint it was taken at. */
-interface KeptFiles extends FilesBackup {
+/** What the Workspace object records of a bot's last backup, with the fingerprint it was taken at. */
+interface KeptFiles extends Omit<FilesBackup, "bot"> {
 	fingerprint: string;
 }
 
@@ -481,7 +483,7 @@ class SyntheticInstance implements Instance {
 		this.#reachedHosts = [];
 		this.#seq = 0;
 		this.#sites = { hosts, everySite };
-		this.workingFiles = "";
+		this.workingFiles = {};
 		// A new instance's runner knows none of the last one's jobs.
 		this.#jobs.clear();
 		this.#operations.clear();
@@ -494,6 +496,7 @@ class SyntheticInstance implements Instance {
 		this.#reach();
 		if (path === "/loads") return Response.json(this.#loads);
 		if (path === "/shells") return Response.json(this.#shells);
+		if (path === "/working-files") return Response.json(this.workingFiles);
 		if (path === "/policy-ack") {
 			if (init?.method === "DELETE") this.holdsPolicy = false;
 			if (init?.method === "POST" || init?.method === "DELETE") this.#releasePolicyAck?.();
@@ -598,23 +601,40 @@ class SyntheticInstance implements Instance {
 	async view(): Promise<Response> {
 		return Response.json({ error: "The synthetic computer has no screen" }, { status: 501 });
 	}
-	/** Its working files as one text, which its disk loses at each start; tests of bytes run the image. */
-	workingFiles = "";
-	/** How many more restores of its working files fail. */
-	failsRestores = 0;
-	async files(since: string | null): Promise<WorkingFiles> {
-		const fingerprint = `synthetic:${this.workingFiles}`;
+	/** Each bot's folder as one text, which its disk loses at each start; tests of bytes run the image. */
+	workingFiles: Record<string, string> = {};
+	/** How many more restores of each bot's folder fail. */
+	failsRestores: Record<string, number> = {};
+	/** The bots whose folder can't be read for a backup. */
+	failsBackups: string[] = [];
+	/** Reading a folder for a backup never ends, until it is given up on. */
+	holdsBackups = false;
+	async files(
+		bot: string,
+		since: string | null,
+		signal: AbortSignal,
+	): Promise<WorkingFiles | null> {
+		if (this.holdsBackups) {
+			await new Promise((_, reject) =>
+				signal.addEventListener("abort", () => reject(new Error("Given up on")), { once: true }),
+			);
+		}
+		if (this.failsBackups.includes(bot)) throw new Error("The synthetic folder can't be read");
+		const files = this.workingFiles[bot];
+		if (files === undefined) return null;
+		const fingerprint = `synthetic:${files}`;
 		if (since === fingerprint) return { fingerprint, archive: null };
-		const archive = new TextEncoder().encode(this.workingFiles);
+		const archive = new TextEncoder().encode(files);
 		return { fingerprint, archive: { body: new Blob([archive]).stream(), bytes: archive.length } };
 	}
-	async restoreFiles(archive: ReadableStream<Uint8Array>): Promise<void> {
+	async restoreFiles(bot: string, archive: ReadableStream<Uint8Array>): Promise<void> {
 		const restored = await new Response(archive).text();
-		if (this.failsRestores > 0) {
-			this.failsRestores--;
+		const fails = this.failsRestores[bot] ?? 0;
+		if (fails > 0) {
+			this.failsRestores[bot] = fails - 1;
 			throw new Error("The synthetic instance refused the restore");
 		}
-		this.workingFiles = restored;
+		this.workingFiles[bot] = restored;
 	}
 	async blocked(started: string | null, after: number): Promise<Response> {
 		this.#reach();
@@ -1067,7 +1087,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#delivering: Promise<unknown> = Promise.resolve();
 	/** The bot list is projected one update at a time, so the last one has every member. */
 	#listing: Promise<unknown> = Promise.resolve();
-	/** The working files are backed up and restored one at a time. */
+	/** The bots' folders are backed up and restored one at a time. */
 	#files: Promise<unknown> = Promise.resolve();
 	/** Test stage only: the messages whose next acknowledgement is lost. */
 	#lostAcks = new Set<LostAck>();
@@ -1182,11 +1202,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 						}),
 				),
 			// The command runner's port, which the fence keeps every local process off.
-			files: async (since, signal) => {
+			files: async (bot, since, signal) => {
 				const asked = since ? `?since=${encodeURIComponent(since)}` : "";
 				const answer = await container()
 					.getTcpPort(SHELL_PORT)
-					.fetch(`http://instance/home${asked}`, { signal });
+					.fetch(`http://instance/home/${bot}${asked}`, { signal });
+				if (answer.status === 204) return null;
 				const fingerprint = answer.headers.get("x-fingerprint");
 				const bytes = Number(answer.headers.get("content-length"));
 				if (answer.status === 304 && since && fingerprint === since)
@@ -1205,17 +1226,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				}
 				return { fingerprint, archive: { body: answer.body, bytes } };
 			},
-			restoreFiles: async (archive, bytes) => {
+			restoreFiles: async (bot, archive, bytes) => {
 				const answer = await container()
 					.getTcpPort(SHELL_PORT)
-					.fetch("http://instance/home", {
+					.fetch(`http://instance/home/${bot}`, {
 						method: "PUT",
 						headers: { "content-type": "application/gzip" },
 						body: sized(archive, bytes),
 					});
 				if (!answer.ok) {
 					const why = await answer.text().catch(() => "");
-					throw new Error(`Restoring the working files answered ${answer.status}: ${why}`);
+					throw new Error(`Restoring the folder answered ${answer.status}: ${why}`);
 				}
 			},
 		};
@@ -1254,6 +1275,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			await this.reconcileBotList();
 		} catch (error) {
 			console.error("The bot-list projection update failed", error);
+		}
+		try {
+			await this.#dropSharedBackup();
+		} catch (error) {
+			console.error("The files backup from before each bot had its own wasn't deleted", error);
 		}
 		// A reset can lose the retry that still owed a bot its task or its site request's answer.
 		const untold = [...this.ctx.storage.kv.list({ prefix: "tell:", limit: 1 })].length > 0;
@@ -2955,8 +2981,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					runsOn?: boolean;
 					failedStarts?: number;
 					probes?: unknown;
-					workingFiles?: string;
-					failsRestores?: number;
+					workingFiles?: Record<string, string>;
+					failsRestores?: Record<string, number>;
+					failsBackups?: string[];
+					holdsBackups?: boolean;
 					onDisk?: Record<string, string>;
 				};
 				const {
@@ -2970,6 +2998,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					runsOn,
 					failedStarts = 0,
 					probes,
+					failsBackups = [],
+					holdsBackups = false,
 				} = answers;
 				// Only its answers change, so a running synthetic instance keeps running.
 				if (this.#synthetic) {
@@ -2979,6 +3009,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				}
 				this.#synthetic.holdsPolicy = holdsPolicy;
 				Object.assign(this.#synthetic, { jobResponse, losesReply, runsOn, failedStarts, probes });
+				Object.assign(this.#synthetic, { failsBackups, holdsBackups });
 				// Left as they are unless sent, as a bot's writes would leave them.
 				if (answers.workingFiles !== undefined) this.#synthetic.workingFiles = answers.workingFiles;
 				if (answers.failsRestores !== undefined)
@@ -2987,7 +3018,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-lifetime") {
-				await this.lifetimeEnded();
+				// With `in`, as if only that many seconds of it were left.
+				const left = Number(url.searchParams.get("in") ?? 0);
+				if (left > 0) {
+					this.deleteSchedules("lifetimeEnded");
+					await this.schedule(new Date(Date.now() + left * 1000), "lifetimeEnded");
+				} else await this.lifetimeEnded();
+				return new Response(null, { status: 204 });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/legacy-backup") {
+				// As if kept before each bot had its own backup.
+				await this.env.FILES.put(await this.#filesKey("backup"), "every folder");
+				const savedAt = new Date().toISOString();
+				this.ctx.storage.kv.put(SHARED_BACKUP, { savedAt, bytes: 12, fingerprint: "every" });
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/fail-uploads") {
@@ -3163,7 +3206,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!this.#instance.running)
 			return {
 				computer: "stopped",
-				files: this.#filesBackup(),
+				files: this.#filesBackups(),
 				...(this.#starting ? { starting: true } : {}),
 			};
 		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy") ?? null;
@@ -3175,7 +3218,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			deadline: deadline ? new Date(deadline.time * 1000).toISOString() : null,
 			isolation,
 			network: this.#network(),
-			files: this.#filesBackup(),
+			files: this.#filesBackups(),
 			filesRestore: this.ctx.storage.kv.get<FilesRestore>("filesRestore") ?? null,
 		};
 	}
@@ -3287,53 +3330,68 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#forgetInstance();
 		return {
 			computer: "stopped",
-			files: this.#filesBackup(),
+			files: this.#filesBackups(),
 		};
 	}
 
-	/** The last backup of the working files, never their contents. */
-	#filesBackup(): FilesBackup | null {
-		const kept = this.ctx.storage.kv.get<KeptFiles>("filesBackup");
-		return kept ? { savedAt: kept.savedAt, bytes: kept.bytes } : null;
+	/** Each bot's last backup of its working folder, never its contents. */
+	#filesBackups(): FilesBackup[] {
+		return [...this.ctx.storage.kv.list<KeptFiles>({ prefix: FILES_KEPT })].map(
+			([key, { savedAt, bytes }]) => ({ bot: key.slice(FILES_KEPT.length), savedAt, bytes }),
+		);
 	}
 
-	async #filesKey(): Promise<string> {
-		const key = fileKey(await this.#workspaceId(), "home", FILES_BACKUP);
-		if (!key) throw new Error("The workspace ID makes no file key");
+	async #filesKey(name: string): Promise<string> {
+		const key = fileKey(await this.#workspaceId(), "home", `${name}.tar.gz`);
+		if (!key) throw new Error(`${name} makes no file key`);
 		return key;
 	}
 
+	/** Deletes the one archive of every folder from before each bot had its own (#129). */
+	async #dropSharedBackup(): Promise<void> {
+		const { kv } = this.ctx.storage;
+		if (kv.get(SHARED_BACKUP) === undefined) return;
+		await this.env.FILES.delete(await this.#filesKey("backup"));
+		kv.delete(SHARED_BACKUP);
+	}
+
 	/**
-	 * Unpacks the last backup of the working files into the instance just started, whose disk is
-	 * the image's (#90), trying twice. Only an instance they were restored into backs them up, so
-	 * one whose restore failed never replaces the backup with less; its status says so.
+	 * Unpacks the last backup of each team member's folder into the instance just started, whose
+	 * disk is the image's (#90), trying each twice. Only an instance they were all restored into
+	 * backs them up, so one whose restore failed never replaces a backup with less; its status
+	 * says so.
 	 */
 	async #restoreFiles(): Promise<void> {
 		const restored = this.#files.then(async () => {
 			const ended = this.#ended;
-			for (let attempt = 1; ; attempt++) {
-				try {
-					const backup = await this.env.FILES.get(await this.#filesKey());
-					if (backup) await this.#instance.restoreFiles(backup.body, backup.size);
-					break;
-				} catch (error) {
-					console.error(`The working files weren't restored (attempt ${attempt}):`, error);
-					if (attempt === RESTORE_ATTEMPTS) {
-						if (ended === this.#ended) this.ctx.storage.kv.put("filesRestore", "failed");
-						return;
-					}
-				}
+			let outcome: FilesRestore = "restored";
+			for (const { id } of await this.members()) {
+				if (!(await this.#restoreFolder(id))) outcome = "failed";
+				if (ended !== this.#ended) return;
 			}
-			if (ended === this.#ended) this.ctx.storage.kv.put("filesRestore", "restored");
+			this.ctx.storage.kv.put("filesRestore", outcome);
 		});
 		this.#files = restored.catch(() => {});
 		await restored;
 	}
 
+	/** Whether `bot`'s folder is back as last backed up, or it has no backup. */
+	async #restoreFolder(bot: string): Promise<boolean> {
+		for (let attempt = 1; attempt <= RESTORE_ATTEMPTS; attempt++) {
+			try {
+				const backup = await this.env.FILES.get(await this.#filesKey(bot));
+				if (backup) await this.#instance.restoreFiles(bot, backup.body, backup.size);
+				return true;
+			} catch (error) {
+				console.error(`The folder of ${bot} wasn't restored (attempt ${attempt}):`, error);
+			}
+		}
+		return false;
+	}
+
 	/**
-	 * Replaces the backup of the working files in R2 when they changed since it was taken. Its
-	 * `savedAt` is when they were read, so whatever changed after it may be missing. A failure
-	 * keeps the backup before, and is only logged.
+	 * Backs up the folder of each bot on the team that changed since its last backup. One that
+	 * fails keeps the backup before, is only logged, and doesn't stop the others.
 	 */
 	async #backUpFiles(): Promise<void> {
 		const ended = this.#ended;
@@ -3346,22 +3404,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const controller = new AbortController();
 		const { signal } = controller;
 		const saved = this.#files.then(async () => {
-			if (signal.aborted || ended !== this.#ended) return;
-			const { kv } = this.ctx.storage;
-			if (!this.#instance.running || kv.get<FilesRestore>("filesRestore") !== "restored") return;
-			const savedAt = new Date().toISOString();
-			const now = await this.#instance.files(
-				kv.get<KeptFiles>("filesBackup")?.fingerprint ?? null,
-				signal,
-			);
-			if (!now.archive) return;
-			const { body, bytes } = now.archive;
-			// R2 replaces the object whole, or not at all, so a failed upload keeps the last backup.
-			await this.env.FILES.put(await this.#filesKey(), sized(body, bytes, signal), {
-				httpMetadata: { contentType: "application/gzip" },
-				customMetadata: { savedAt, fingerprint: now.fingerprint },
-			});
-			kv.put<KeptFiles>("filesBackup", { savedAt, bytes, fingerprint: now.fingerprint });
+			for (const { id } of await this.members()) {
+				if (signal.aborted || ended !== this.#ended || !this.#instance.running) return;
+				if (this.ctx.storage.kv.get<FilesRestore>("filesRestore") !== "restored") return;
+				await this.#backUpFolder(id, signal).catch((error: unknown) => {
+					console.error(`The folder of ${id} wasn't backed up:`, error);
+				});
+			}
 		});
 		this.#files = saved.catch((error: unknown) => {
 			console.error("The working files weren't backed up:", error);
@@ -3379,6 +3428,25 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 	}
 
+	/**
+	 * Replaces `bot`'s backup in R2 when its folder changed since it was taken. Its `savedAt` is
+	 * when the folder was read, so whatever changed after it may be missing.
+	 */
+	async #backUpFolder(bot: string, signal: AbortSignal): Promise<void> {
+		const { kv } = this.ctx.storage;
+		const savedAt = new Date().toISOString();
+		const last = kv.get<KeptFiles>(FILES_KEPT + bot)?.fingerprint ?? null;
+		const now = await this.#instance.files(bot, last, signal);
+		if (!now?.archive) return;
+		const { body, bytes } = now.archive;
+		// R2 replaces the object whole, or not at all, so a failed upload keeps the last backup.
+		await this.env.FILES.put(await this.#filesKey(bot), sized(body, bytes, signal), {
+			httpMetadata: { contentType: "application/gzip" },
+			customMetadata: { savedAt, fingerprint: now.fingerprint },
+		});
+		kv.put<KeptFiles>(FILES_KEPT + bot, { savedAt, bytes, fingerprint: now.fingerprint });
+	}
+
 	async #scheduleCheckpoint(): Promise<void> {
 		this.deleteSchedules("checkpointFiles");
 		const seconds = Number(this.env.COMPUTER_CHECKPOINT_SECONDS ?? CHECKPOINT_SECONDS);
@@ -3388,7 +3456,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.schedule(seconds, "checkpointFiles");
 	}
 
-	/** Backs up a running computer's changed working files. Public so its schedule can fire. */
+	/** Backs up the bots' changed folders on a running computer. Public so its schedule can fire. */
 	async checkpointFiles(): Promise<void> {
 		if (!this.#instance.running) return;
 		await this.#backUpFiles();
