@@ -16,6 +16,7 @@ GET    /home/<bot>  that bot's folder as a gzipped tar with its fingerprint in x
                     (#90, #129); `?since=f` answers 304 when it is still f, so an unchanged
                     folder sends nothing; 204 when the bot has no folder
 PUT    /home/<bot>  unpacks such a tar of that bot's folder over it, as the shell user
+DELETE /home/<bot>  removes that bot's folder, for a deleted bot; 204 also when it has none
 GET    /files/<bot> the regular file at `?path=p`, relative to that bot's folder, as the shell user
                     reads it (#91); 404 when there is none it can read, 413 past 100 MiB
 
@@ -259,6 +260,15 @@ def unpack(bot: str, source, length: int) -> tuple[int, dict]:
     return 200, {"fingerprint": fingerprint(bot)}
 
 
+def remove(bot: str) -> None:
+    """Removes `bot`'s folder with everything in it. A link in its place goes, not what it names."""
+    folder = WORK / bot
+    if folder.is_symlink():
+        folder.unlink(missing_ok=True)
+    elif folder.exists():
+        shutil.rmtree(folder)
+
+
 def copy_to_publish(bot: str, path: str) -> tuple[int, Path | str]:
     """Copies the regular file at `path`, from `bot`'s folder, as the shell user, so publishing
     can read nothing a bot's command couldn't. A FIFO or device is no regular file, and a path
@@ -393,6 +403,17 @@ class Runner(BaseHTTPRequestHandler):
         self.send(200, job.view())
 
     def do_DELETE(self) -> None:
+        if self.path.startswith("/home/"):
+            bot = self.path[len("/home/"):]
+            if not BOT.match(bot):
+                return self.send(400, {"error": "name a bot's ID"})
+            try:
+                remove(bot)
+            except OSError as error:
+                return self.send(500, {"error": str(error)})
+            self.send_response(204)
+            self.end_headers()
+            return
         job = find(self.path)
         if job is None:
             return self.send(404, {"error": "no such job"})

@@ -478,6 +478,24 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			expect((await put("..%2Fetc")).status).toBe(400);
 		}, 60_000);
 
+		it("removes one bot's folder, whatever is in it, and follows no link out of it", async () => {
+			const remove = (bot: string) => fetch(`${shell}/home/${bot}`, { method: "DELETE" });
+			const look = async (path: string) =>
+				(await runCommand(shell, `ls -d ${path} 2>&1`, { bot: "bot-g" })).job?.exit;
+			await runCommand(shell, "mkdir -p shut/in; chmod 000 shut; ln -s /work/bot-g there", {
+				bot: "bot-f",
+			});
+			await runCommand(shell, "echo mine >draft.txt; ln -sfn /work/bot-g /work/bot-h");
+
+			expect((await remove("bot-f")).status).toBe(204);
+			expect(await look("/work/bot-f")).toBe(2);
+			expect((await remove("bot-f")).status).toBe(204);
+			expect((await remove("bot-h")).status).toBe(204);
+			expect(await look("/work/bot-h")).toBe(2);
+			expect(await look("/work/bot-g")).toBe(0);
+			expect((await remove("..%2Fetc")).status).toBe(400);
+		}, 60_000);
+
 		it("takes a link in place of a bot's folder for no folder", async () => {
 			await runCommand(shell, "rm -rf /work/bot-e; ln -s /etc /work/bot-e");
 			expect((await fetch(`${shell}/home/bot-e`)).status).toBe(204);
