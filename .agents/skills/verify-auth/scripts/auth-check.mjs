@@ -627,7 +627,7 @@ J["link-rejected"] = {
 J["protected-routes"] = {
 	feature: "session",
 	async run(t) {
-		for (const p of ["/", "/settings", "/settings/verify-email"]) {
+		for (const p of ["/", "/timeline", "/settings", "/settings/verify-email"]) {
 			const r = await fetch(`${APP}${p}`, { redirect: "manual" });
 			t.eq(`${p} signed out → `, [r.status >= 300 && r.status < 400, new URL(r.headers.get("location") ?? "", APP).pathname], [true, "/sign-in"]);
 		}

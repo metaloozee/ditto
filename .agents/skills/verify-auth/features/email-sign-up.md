@@ -27,5 +27,6 @@ Preconditions:
 ## Gotchas
 
 - The subject line carries the code by design (`<code> is your Ditto code`). Evidence redacts it, so assert the shape and never the digits.
+- The code step always says `It expires in 5 minutes`, the production default. On the stage codes last `CODE_EXPIRES_IN` (10s), and only the email states the real expiry.
 - Six-digit codes can coincide across addresses. Journeys always read the code for the exact address they typed.
 - Repeat sign-up for an address owned by a GitHub or Google account shows `This account uses another sign-in method` instead. The Vitest suite covers that case.

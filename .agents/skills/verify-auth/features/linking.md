@@ -33,4 +33,4 @@ Preconditions:
 - The Settings toast is shown once, and then the URL drops `?outcome=`. `t.link` reloads `/settings` before each attempt, so an earlier toast can't satisfy a later check.
 - `Cancelled` and `interrupted` share the title `<Method> wasn’t linked`. Only the description tells them apart, so assert it.
 - Unlinking does not exist (`/unlink-account` is disabled). Linked state accumulates for the life of a stage. Use a new identity for every journey.
-- Session-change-during-linking (sign-out, expiry, cookie swap before the callback) needs a request paused in the middle of a redirect. It is not driven here, and the Vitest suite no longer covers it.
+- Session-change-during-linking (sign-out, expiry, cookie swap before the callback) needs a request paused in the middle of a redirect. It is not driven here. `link-oauth.test.ts` in the Vitest suite covers the cookie swap. A sign-out or expiry between Better Auth's session check and its account write is not covered (#14).

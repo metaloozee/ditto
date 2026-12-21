@@ -1,6 +1,6 @@
 # Sessions
 
-`/`, `/settings` and `/settings/verify-email` require a session, checked on the server. `/design`, `/design/auth`, `/design/workspace?state=opened`, `/design/site-request?state=waiting`, and `/design.md` stay public. A session survives a refresh, and each device has its own. Sign-out revokes the current session on the server, so a copied cookie stops working. A session ends after `SESSION_EXPIRES_IN` of inactivity.
+`/`, `/timeline`, `/settings` and `/settings/verify-email` require a session, checked on the server. `/timeline` is `/?view=timeline` under another URL. `/design.md` and every `/design` page stay public; the journey samples `/design`, `/design/auth`, `/design/workspace?state=opened` and `/design/site-request?state=waiting`. A session survives a refresh, and each device has its own. Sign-out revokes the current session on the server, so a copied cookie stops working. A session ends after `SESSION_EXPIRES_IN` of inactivity.
 
 ## Sub-features
 
@@ -12,7 +12,7 @@
 ## How to get to it (user POV)
 
 - Open a protected URL while signed out.
-- Sign in, reload, or choose `Sign out` in the workspace Account menu. Sign in on two devices.
+- Sign in, reload, or choose `Sign out` in the workspace Account menu or in Settings. Sign in on two devices.
 
 ## Driving it with auth.sh
 

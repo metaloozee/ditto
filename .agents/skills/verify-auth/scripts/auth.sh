@@ -73,6 +73,7 @@ cmd_up() {
 			BETTER_AUTH_URL="$app" \
 			BETTER_AUTH_SECRET="verify-auth-only-secret-not-for-any-real-stage" \
 			COOKIE_ENCRYPTION_KEY=verify-auth-only-key COMPUTER_IDLE_SECONDS=300 \
+			COMPUTER_CHECKPOINT_SECONDS=60 SCREEN_WAIT_SECONDS=300 \
 			GITHUB_CLIENT_ID=test-github-client GITHUB_CLIENT_SECRET=test-github-secret \
 			GOOGLE_CLIENT_ID=test-google-client GOOGLE_CLIENT_SECRET=test-google-secret \
 			OAUTH_UPSTREAM="$upstream" OPENCODE_BASE_URL="$upstream/opencode.ai/inference/openai/v1" \
@@ -91,6 +92,8 @@ cmd_up() {
 			return
 		fi
 		if ! alive "$stage/stage.pid"; then break; fi
+		# Alchemy stays alive after rejecting a missing setting, so stop waiting on it.
+		if grep -q 'SchemaError' "$stage/stage.log"; then break; fi
 		sleep 1
 	done
 	echo "stage did not become usable; log:" >&2

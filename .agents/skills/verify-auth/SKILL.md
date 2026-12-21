@@ -20,6 +20,8 @@ Run everything from the repo root. `A=.claude/skills/verify-auth/scripts/auth.sh
 
 Done when `up` prints `up: http://localhost:1339 (upstream …, d1 …)`.
 
+If `up` fails with a `SchemaError` that names a setting, `alchemy.run.ts` has a new required setting. Most are test-stage knobs. Add it to the `env` list in `scripts/auth.sh`, using the production default unless a journey needs it shorter.
+
 ## 2. Doctor
 
 Run `$A doctor` first, and again whenever a run looks wrong. It is read-only. Every line must read `ok`; a `note` line is information only. It checks:
