@@ -11,6 +11,7 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
+import { publishedObjects } from "./lib/workspace-files.server.ts";
 import { fileKey, publishedLink, requestedFileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, unmet, unproven } from "./task-check.ts";
@@ -102,7 +103,7 @@ const POLICY_PORT = 8083;
  * ignores every key and pointer event sent to it.
  */
 const VIEW_PORT = 6081;
-/** The most screens for bots the image has ports for, apart from display 0. */
+/** The most screens for bots the image has ports for, apart from display 0: its MAX_SCREENS. */
 const MOST_SCREENS = 8;
 /** How long a bot keeps its screen without an action once another bot asks for it. */
 const SCREEN_IDLE_MS = 5 * 60_000;
@@ -207,7 +208,6 @@ export interface Instance {
 	removeFiles(bot: string): Promise<void>;
 }
 
-/** What deleting a bot still leaves to do: its row in the bot list, its object and its folder. */
 /** What deleting a bot leaves to do. Its folder goes only once its commands are stopped. */
 type Cleanup = "commands" | "list" | "object" | "files";
 
@@ -1071,6 +1071,18 @@ interface ScreenUse {
 	after?: HeldScreen["after"];
 }
 
+/** Which free screen a bot gets first, lowest first, as `#screenFor` says. */
+const SCREEN_ORDER = { held: 0, ownPage: 1, givenBack: 2, unused: 3, leftIdle: 4 } as const;
+
+/** A bot's wait for a screen in its turn `turn`, by bot ID, since and last asked in epoch ms. */
+interface KeptScreenWait {
+	turn: string;
+	holders: string[];
+	since: number;
+	askedAt: number;
+	gaveUp: boolean;
+}
+
 /** Whether two bot names would read as the same one. */
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -1138,7 +1150,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #container: Instance;
 	/** Test stage only: replaces the container once a test supplies an isolation report. */
 	#synthetic: SyntheticInstance | undefined;
-	/** Test stage only: how many more times telling a bot about its site request or a task fails. */
+	/**
+	 * Test stage only: how many more times reaching a bot's object fails, to tell it of its site
+	 * request or a task, or to erase it once deleted.
+	 */
 	#tellFails = 0;
 	/** Test stage only: how many more updates of the D1 bot list fail. */
 	#listingFails = 0;
@@ -1169,10 +1184,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 */
 	readonly #screenActions = new Set<{ screen: number; bot: string }>();
 	/** The bots that found every screen taken. They ask again themselves, so this is no queue. */
-	readonly #screenWaits = new Map<
-		string,
-		{ turn: string; holders: string[]; since: number; askedAt: number; gaveUp: boolean }
-	>();
+	readonly #screenWaits = new Map<string, KeptScreenWait>();
 	/** What the owner asked every bot to follow, kept by Ditto (ADR-0006). */
 	readonly #profile: SharedProfile;
 	/** Shared facts on their way back to the bot that passed them on. */
@@ -1522,15 +1534,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** How many files `bot` published. */
 	async #publishedBy(bot: string): Promise<number> {
-		const prefix = `${await this.#workspaceId()}/published/`;
-		let files = 0;
-		let cursor: string | undefined;
-		do {
-			const page = await this.env.FILES.list({ prefix, cursor, include: ["customMetadata"] });
-			files += page.objects.filter(({ customMetadata }) => customMetadata?.bot === bot).length;
-			cursor = page.truncated ? page.cursor : undefined;
-		} while (cursor);
-		return files;
+		const stored = await publishedObjects(await this.#workspaceId());
+		return stored.filter(({ customMetadata }) => customMetadata?.bot === bot).length;
 	}
 
 	/**
@@ -2531,7 +2536,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				holders.add(use.bot);
 			} else {
 				const holds = acting.length > 0 || (use?.held && use.bot === bot);
-				const order = holds ? 0 : use?.bot === bot ? 1 : !use ? 3 : use.held ? 4 : 2;
+				const order = holds
+					? SCREEN_ORDER.held
+					: use?.bot === bot
+						? SCREEN_ORDER.ownPage
+						: !use
+							? SCREEN_ORDER.unused
+							: use.held
+								? SCREEN_ORDER.leftIdle
+								: SCREEN_ORDER.givenBack;
 				free.push({ screen, order, usedAt: use?.usedAt ?? 0 });
 			}
 		}
@@ -2549,11 +2562,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const since = before?.turn === turn && !before.gaveUp ? before.since : Date.now();
 		const wait = { turn, holders, since, askedAt: Date.now(), gaveUp };
 		this.#screenWaits.set(bot, wait);
-		const members = await this.members();
-		const member = members.some(({ id }) => id === bot);
-		if (!member || this.#tasks.isCancelled(bot, turn)) {
+		const members = this.#members();
+		const barred = this.#barred(bot, turn);
+		if (barred) {
 			if (this.#screenWaits.get(bot) === wait) this.#screenWaits.delete(bot);
-			return { refused: member ? "cancelled" : "not-a-member" };
+			return barred;
 		}
 		const names = holders.map(
 			(id) => members.find((each) => each.id === id)?.name ?? "Another bot",
@@ -2588,7 +2601,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** A new instance has no screens yet, so nobody holds or used one. */
 	#forgetScreens(): void {
-		for (const screen of this.#screens()) this.#useScreen(screen, undefined);
+		// Every one kept, past a limit since lowered too.
+		const { kv } = this.ctx.storage;
+		for (const [key] of kv.list({ prefix: "screen:" })) kv.delete(key);
 		this.#screenWaits.clear();
 	}
 
