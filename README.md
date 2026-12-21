@@ -1,6 +1,6 @@
 # Ditto
 
-Ditto starts with the single-page TanStack Start template. The pnpm workspace contains the React and Tailwind app in `apps/web` and the Alchemy stack at the repository root.
+Ditto starts with the single-page TanStack Start template. The pnpm workspace contains the React and Tailwind app in `apps/web`, the marketing site in `apps/website` and the Alchemy stack at the repository root.
 
 See the [workspace architecture and checked statechart](docs/architecture.md) for the design of delegated work, the on-demand shared computer, and recovery.
 
@@ -53,6 +53,8 @@ The full suite takes several minutes, almost all of it the browser-stage project
 
 ## Cloudflare infrastructure
 
-`alchemy.run.ts` defines one Worker per stage. Alchemy appends the selected stage to `ditto-app-`, producing names such as `ditto-app-dev`, `ditto-app-staging`, and `ditto-app-prod`. Its entry point in `apps/web/src/worker.ts` serves the TanStack Start app and exports the Workspace, Bot and Credentials Durable Objects. The Workspace object is backed by a Cloudflare Container.
+`alchemy.run.ts` defines two Workers per stage: the app and the marketing site. Alchemy appends the selected stage to `ditto-app-`, producing names such as `ditto-app-dev`, `ditto-app-staging`, and `ditto-app-prod`. Its entry point in `apps/web/src/worker.ts` serves the TanStack Start app and exports the Workspace, Bot and Credentials Durable Objects. The Workspace object is backed by a Cloudflare Container.
+
+The marketing site is `ditto-site-<stage>`: the static build of `apps/website`, with no Worker code, bindings or data. Its Sign Up buttons lead to the stage's `BETTER_AUTH_URL`. `vp run dev` serves it at `http://localhost:4399`, and the `test` stage leaves it out. Two recorded breaths in its film are gitignored, because their license doesn't allow passing them on. Before deploying from another checkout, copy `breatheIn.mp3` and `breatheOut.mp3` into `apps/website/src/film/sounds/`; without them the film plays, but those two breaths are silent.
 
 The workspace scripts target `dev`. To deploy another stage, run `pnpm exec alchemy plan --stage staging` and then `pnpm exec alchemy deploy --stage staging`, substituting the desired stage in both commands. Alchemy tracks each stage in local state under `.alchemy/`. For existing deployments, run the plan from the checkout holding the stage’s state. Applying the Worker-only stack can delete previously managed resources and their data.
