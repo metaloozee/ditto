@@ -1,14 +1,5 @@
 import type { Effect, Feeling, Speaker } from "./script.ts";
 
-declare global {
-	interface ImportMeta {
-		glob<T>(
-			pattern: string,
-			options: { eager: true; query: string; import: string },
-		): Record<string, T | undefined>;
-	}
-}
-
 /** The recorded breaths may be used on a site but not passed on, so they are not in the repository.
     The film plays without them. */
 const breaths = import.meta.glob<string>("./sounds/breathe*.mp3", {

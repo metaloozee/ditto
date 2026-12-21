@@ -99,7 +99,7 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 	const sky = find<HTMLCanvasElement>(".sky");
 	const skyContext = sky.getContext("2d")!;
 	const lead = find(".lead");
-	const seats = new Map(CREW.map((bot) => [bot, find(`[data-bot="${bot}"]`)]));
+	const seats = new Map(CREW.map((bot) => [bot, find<HTMLElement>(`[data-bot="${bot}"]`)]));
 	const [ask, chat, thread] = [find(".ask"), find(".chat"), find(".thread")];
 	const template = find<HTMLTemplateElement>("template");
 	const subtitles = find(".subtitles");

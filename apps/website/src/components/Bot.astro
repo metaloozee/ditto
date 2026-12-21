@@ -39,4 +39,4 @@ const { look, mood = "neutral", scale = 1, alt } = Astro.props;
 const style = `--sheet:url(${sheet.src});--column:${LOOKS.indexOf(look)};--mood:${MOODS.indexOf(mood)};${scale === "mark" ? "--z:1px" : `--scale:${scale}`}`;
 ---
 
-<span class="bot" style={style} role={alt && "img"} aria-label={alt} aria-hidden={alt ? undefined : "true"}></span>
+<span class="bot" style={style} role={alt ? "img" : undefined} aria-label={alt} aria-hidden={alt ? undefined : "true"}></span>
