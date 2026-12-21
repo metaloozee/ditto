@@ -1,0 +1,312 @@
+---
+import Bot from "./Bot.astro";
+import MotionButton from "./MotionButton.astro";
+---
+
+<section class="goal">
+		<canvas id="pull" aria-hidden="true"></canvas>
+		<span class="peek fades"><Bot look="Cobalt" scale={2} alt="Ditto" /></span>
+		<h2 class="title fades">Give it a goal</h2>
+		<p class="soft fades">Describe what you need in your own words. Ditto shares the work among its bots and checks every result before you see it.</p>
+		<MotionButton controls="pull" corner />
+</section>
+
+<script>
+	import apps from "../apps.json";
+
+	const section = document.querySelector<HTMLElement>(".goal")!;
+	const canvas = section.querySelector("canvas")!;
+	const peek = section.querySelector<HTMLElement>(".peek")!;
+	const bot = peek.querySelector<HTMLElement>(".bot")!;
+	const button = section.querySelector("button")!;
+	const context = canvas.getContext("2d")!;
+	const motion = matchMedia("(prefers-reduced-motion: reduce)");
+
+	type App = keyof typeof apps;
+	/** What you ask for, and what Ditto brings back. */
+	const TASKS: { app: App; ask: string; done: string }[] = [
+		{ app: "gmail", ask: "Answer 14 emails", done: "14 replies sent" },
+		{ app: "airbnb", ask: "Find a house for six", done: "3 houses to pick from" },
+		{ app: "shopify", ask: "Put 40 cakes on sale", done: "40 cakes on sale" },
+		{ app: "googlecalendar", ask: "Move Friday's meetings", done: "5 meetings moved" },
+		{ app: "whatsapp", ask: "Confirm tonight's tables", done: "9 tables confirmed" },
+		{ app: "googlesheets", ask: "Sort out March expenses", done: "March adds up" },
+		{ app: "instagram", ask: "Plan a week of posts", done: "7 posts ready" },
+		{ app: "stripe", ask: "Chase late invoices", done: "4 invoices paid" },
+	];
+	/** Apps that pass on the middle line without a word. */
+	const PASSING: App[] = ["slack", "youtube", "notion", "googlemaps", "spotify", "github"];
+
+	const ART = 16;
+	const TILE = 24;
+	// Half of the drawn part of Ditto, in art pixels.
+	const REACH = 42;
+	// Heights are shares of the outer lane's distance from Ditto, as each lane meets the screen edge.
+	const TOP = { left: -1, right: -0.7, near: -12, label: -1 };
+	const MIDDLE = { left: 0, right: 0, near: 0, label: 0 };
+	const BOTTOM = { left: 0.8, right: 0.65, near: 12, label: 1 };
+	const lanes = [TOP, MIDDLE, BOTTOM];
+
+	// One after another, on the top, bottom and middle line in turn.
+	const tiles = Array.from({ length: 24 }, (_, i) => {
+		const round = Math.floor(i / 3);
+		if (i % 3 === 2) return { lane: MIDDLE, app: PASSING[round % PASSING.length] };
+		const task = TASKS[(round * 2 + (i % 3)) % TASKS.length];
+		return { lane: i % 3 ? BOTTOM : TOP, app: task.app, task };
+	});
+
+	const logos = new Map(
+		Object.entries(apps).map(([name, { colors, rows }]) => {
+			const image = new OffscreenCanvas(ART, ART);
+			const paint = image.getContext("2d")!;
+			for (const [y, row] of rows.entries()) {
+				for (const [x, key] of [...row].entries()) {
+					if (key === ".") continue;
+					paint.fillStyle = colors[key.charCodeAt(0) - 97];
+					paint.fillRect(x, y, 1, 1);
+				}
+			}
+			return [name, image];
+		}),
+	);
+	const tick9 = new Path2D("M6 2h1v1h-1v1h-1v1h-1v1h-1v-1h-1v-1h1v1h1v-1h1v-1h1z");
+
+	let playing = !motion.matches;
+	let visible = false;
+	let frame = 0;
+	let last = 0;
+	let elapsed = 0;
+
+	const clamp = (value: number) => Math.min(1, Math.max(0, value));
+	/** The page holds this section back while the hero's artwork is in front of it. */
+	const waiting = () => "waiting" in section.dataset;
+	const LABEL_PX = 22;
+	// Ditto arrives asleep and opens its eyes a moment later.
+	const WAKE_MS = 650;
+	let entered = 0;
+
+	const asleep = () => !waiting() && performance.now() - entered < WAKE_MS;
+
+	function draw() {
+		const style = getComputedStyle(section);
+		const color = (token: string) => style.getPropertyValue(token);
+		const px = parseFloat(color("--px"));
+		const box = canvas.getBoundingClientRect();
+		const body = peek.getBoundingClientRect();
+		const scale = px * devicePixelRatio;
+		const width = box.width / px;
+		if (
+			canvas.width !== Math.round(box.width * devicePixelRatio) ||
+			canvas.height !== Math.round(box.height * devicePixelRatio)
+		) {
+			canvas.width = Math.round(box.width * devicePixelRatio);
+			canvas.height = Math.round(box.height * devicePixelRatio);
+		}
+		context.resetTransform();
+		context.clearRect(0, 0, canvas.width, canvas.height);
+		context.imageSmoothingEnabled = false;
+		/** Everything keeps its large pixels, but starts and ends on the screen's own. */
+		const at = (value: number) => Math.round(value * scale);
+		const rect = (x: number, y: number, w: number, h: number) =>
+			context.fillRect(at(x), at(y), at(x + w) - at(x), at(y + h) - at(y));
+
+		const x0 = Math.round((body.left + body.width / 2 - box.left) / px);
+		const y0 = Math.round((body.top + body.height / 2 - box.top) / px);
+		const spread = Math.min(66, width * 0.2);
+		const heightAt = (lane: typeof TOP, x: number) => {
+			const edge = (x < x0 ? lane.left : lane.right) * spread;
+			const distance = Math.max(0, (Math.abs(x - x0) - REACH) / (width / 2 - REACH));
+			return y0 + lane.near + (edge - lane.near) * distance ** 1.8;
+		};
+
+		for (const lane of lanes) {
+			let previous = Math.round(heightAt(lane, 0));
+			for (let x = 0; x < width; x++) {
+				const y = Math.round(heightAt(lane, x));
+				context.fillStyle = color(x < x0 ? "--line" : "--success");
+				rect(x, Math.min(y, previous), 1, Math.abs(y - previous) + 2);
+				previous = y;
+			}
+		}
+
+		// No room beside Ditto for words, so only the top line speaks, from over Ditto's head.
+		const narrow = width / 2 - REACH < 90;
+		const gap = Math.max(narrow ? 72 : 44, (width + TILE * 2) / tiles.length);
+		const travelled = (elapsed / 1000) * (narrow ? 20 : 28) + width * 0.94;
+		const labels: { text: string; x: number; y: number; alpha: number; done: boolean }[] = [];
+		context.font = `${LABEL_PX * devicePixelRatio}px ${color("--pixel")}`;
+		context.textAlign = "center";
+		context.textBaseline = "middle";
+
+		let finished = false;
+		for (const [i, { lane, app, task }] of tiles.entries()) {
+			const loop = gap * tiles.length;
+			const x = ((((travelled - i * gap) % loop) + loop) % loop) - TILE;
+			if (x > width + TILE) continue;
+			const y = heightAt(lane, x) + 1;
+			const done = x > x0;
+			const away = Math.abs(x - x0) - REACH;
+			// It slips behind Ditto as a task and comes out as a result.
+			context.globalAlpha = clamp((away + 6) / 24);
+			if (done && task && lane === TOP && away > -8 && away < 30) finished = true;
+
+			const left = x - TILE / 2;
+			const top = y - TILE / 2;
+			context.fillStyle = color(done ? "--success" : task ? "--ditto-line" : "--panel-border");
+			rect(left - 1, top, TILE + 2, TILE);
+			rect(left, top - 1, TILE, TILE + 2);
+			context.fillStyle = color("--panel");
+			rect(left, top, TILE, TILE);
+			const inset = (TILE - ART) / 2;
+			context.drawImage(
+				logos.get(app)!,
+				at(left + inset),
+				at(top + inset),
+				at(left + inset + ART) - at(left + inset),
+				at(top + inset + ART) - at(top + inset),
+			);
+			if (done) {
+				context.fillStyle = color("--success");
+				rect(left + TILE - 6, top - 3, 9, 9);
+				context.fillStyle = color("--background");
+				context.setTransform(scale, 0, 0, scale, at(left + TILE - 6), at(top - 3));
+				context.fill(tick9);
+				context.resetTransform();
+			}
+			context.globalAlpha = 1;
+
+			if (!task || (narrow && lane !== TOP)) continue;
+			const text = done ? task.done : task.ask;
+			const half = context.measureText(text).width / scale / 2;
+			labels.push({
+				text,
+				done,
+				x: narrow ? Math.min(width * 0.88 - half, Math.max(width * 0.12 + half, x)) : x,
+				y: narrow ? y0 - 62 : y + lane.label * (TILE / 2 + 9),
+				alpha: narrow
+					? clamp((Math.abs(x - x0) - 6) / 14) * clamp((width / 2 + 10 - Math.abs(x - x0)) / 14)
+					: clamp((away - half + 4) / 14),
+			});
+		}
+		// The page's own color around the letters keeps the lines off them.
+		context.lineJoin = "round";
+		context.lineWidth = 10 * devicePixelRatio;
+		context.strokeStyle = color("--background");
+		for (const { text, x, y, alpha, done } of labels) {
+			context.globalAlpha = alpha;
+			context.strokeText(text, at(x), at(y));
+			context.fillStyle = color(done ? "--success" : "--foreground");
+			context.fillText(text, at(x), at(y));
+		}
+		context.globalAlpha = 1;
+		bot.style.setProperty("--mood", asleep() ? "8" : finished ? "1" : "0");
+	}
+
+	function tick(now: number) {
+		// A long gap means the tab slept, so the signs carry on from where they were.
+		if (playing) elapsed += Math.min(now - last, 100);
+		last = now;
+		draw();
+		const moving = !waiting() && (playing || asleep());
+		frame = visible && moving ? requestAnimationFrame(tick) : 0;
+	}
+	function wake() {
+		if (frame || !visible) return;
+		last = performance.now();
+		frame = requestAnimationFrame(tick);
+	}
+	function update() {
+		button.classList.toggle("playing", playing);
+		button.setAttribute("aria-label", playing ? "Pause animation" : "Play animation");
+		wake();
+	}
+
+	button.hidden = false;
+	button.addEventListener("click", () => {
+		playing = !playing;
+		update();
+	});
+	motion.addEventListener("change", () => {
+		playing = !motion.matches;
+		update();
+	});
+	new IntersectionObserver(([entry]) => {
+		visible = entry.isIntersecting;
+		wake();
+	}).observe(section);
+	new ResizeObserver(wake).observe(canvas);
+	// Words drawn before the font arrives would keep the wrong shape while paused.
+	void document.fonts.load(`${LABEL_PX}px "Jersey 10"`).then(wake);
+	section.addEventListener("deal", () => {
+		// Coming back from the film, Ditto is already awake.
+		entered = "awake" in section.dataset ? -WAKE_MS : performance.now();
+		wake();
+	});
+	update();
+</script>
+
+<style>
+	.goal {
+		position: relative;
+		isolation: isolate;
+		display: grid;
+		justify-items: center;
+		align-content: center;
+		gap: var(--s2);
+		height: 100svh;
+		min-height: 560px;
+		padding: var(--header) 24px var(--s3);
+		overflow: clip;
+		text-align: center;
+	}
+	canvas {
+		position: absolute;
+		z-index: -1;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent);
+		opacity: var(--shown, 1);
+		transition: opacity var(--fade) ease-out calc(var(--shown, 1) * var(--lanes, 350ms));
+	}
+	h2 {
+		margin-top: var(--s2);
+	}
+	p {
+		max-width: 52ch;
+		text-wrap: balance;
+	}
+
+	.peek {
+		display: grid;
+	}
+	h2 {
+		--wait: 200ms;
+	}
+	p,
+	.goal > :global(button) {
+		--wait: 350ms;
+	}
+	.goal[data-waiting] {
+		--shown: 0;
+	}
+	.goal[data-waiting="past"] {
+		--way: -1;
+	}
+	/* Coming back from the next section, Ditto has to land before the rest arrives. */
+	.goal[data-awake] {
+		--lanes: 850ms;
+		& h2 {
+			--wait: 650ms;
+		}
+		& p,
+		& > :global(button) {
+			--wait: 750ms;
+		}
+	}
+	/* Ditto itself moves on to the next section, so here it must not fade. */
+	.goal[data-awake] .peek {
+		--shown: 1;
+		transition: none;
+	}
+</style>

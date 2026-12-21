@@ -1,0 +1,365 @@
+---
+import "../system.css";
+import Bot from "../components/Bot.astro";
+import Cinema from "../components/Cinema.astro";
+import Factory from "../components/Factory.astro";
+import Facts from "../components/Facts.astro";
+import Feedback from "../components/Feedback.astro";
+import Goal from "../components/Goal.astro";
+import Office from "../components/Office.astro";
+import Scrollbar from "../components/Scrollbar.astro";
+
+const description = "Your own software factory: a team of bots that makes what you ask for, on demand. No code needed.";
+const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://localhost:1337");
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="theme-color" content="#19191a" />
+		<title>Ditto, your own software factory</title>
+		<meta name="description" content={description} />
+	</head>
+	<body>
+		<header>
+			<a class="brand" href="/" aria-label="Ditto, home"><Bot look="Cobalt" scale="mark" /><span class="label">Ditto</span></a>
+			<a class="button object fades flies" href={signUp}>Sign Up</a>
+		</header>
+		<main>
+			<div class="hero"><Office><h1 class="display">Your own <br />software factory</h1></Office></div>
+			<Goal />
+			<Cinema />
+			<Facts />
+			<Factory signUp={signUp} />
+		</main>
+		<Feedback />
+		<Scrollbar />
+	</body>
+</html>
+
+<script>
+	const main = document.querySelector("main")!;
+	const header = document.querySelector("header")!;
+	const [hero, goal, cinema, facts, factory] = [".hero", ".goal", ".cinema", ".facts", ".factory"].map(
+		(name) => main.querySelector<HTMLElement>(name)!,
+	);
+	const scenes = [hero, goal, cinema, facts, factory];
+	const stage = hero.querySelector<HTMLElement>(".stage")!;
+	const [goalBot, cinemaBot] = [
+		goal.querySelector<HTMLElement>(".bot")!,
+		cinema.querySelector<HTMLElement>(".lead .bot")!,
+	];
+	const [cornerButton, factoryButton] = [
+		header.querySelector<HTMLElement>(".button")!,
+		factory.querySelector<HTMLElement>(".words .button")!,
+	];
+	const motion = matchMedia("(prefers-reduced-motion: reduce)");
+
+	const clamp = (value: number) => Math.min(1, Math.max(0, value));
+	const ARC_STEPS = 24;
+	let scene = 0;
+
+	/** Ditto is one bot to the reader, so its sprite in the next section starts where the last one is. */
+	function handOver(from: HTMLElement, to: HTMLElement) {
+		const start = from.getBoundingClientRect();
+		from.style.visibility = "hidden";
+		to.style.visibility = "visible";
+		to.style.transition = "none";
+		to.style.translate = "none";
+		const end = to.getBoundingClientRect();
+		to.style.translate = `${start.x - end.x}px ${start.y - end.y}px`;
+		to.getBoundingClientRect();
+		// It sets off once the words it would fly through have gone.
+		to.style.transition = "translate 500ms cubic-bezier(0.45, 0, 0.2, 1) 200ms";
+		to.style.translate = "none";
+	}
+
+	/** How large a button's plate looks right now, also in mid-air. */
+	function plateOf(button: HTMLElement) {
+		const { a, d } = new DOMMatrix(getComputedStyle(button, "::before").transform);
+		return [button.offsetWidth * a, button.offsetHeight * d] as const;
+	}
+
+	/** Sign Up is one button to the reader too. It falls and swings in under the title in one arc,
+	    and goes back the same way. Only transforms move, so the browser never has to lay out a frame:
+	    the plate behind the words changes size, the words themselves never do. */
+	function fly(down: boolean) {
+		const [from, to] = down ? [cornerButton, factoryButton] : [factoryButton, cornerButton];
+		const flights = [from, to].flatMap((button) =>
+			button.getAnimations({ subtree: true }).filter((flight) => !(flight instanceof CSSTransition)),
+		);
+		const turning = flights.some(({ playState }) => playState === "running");
+		const start = from.getBoundingClientRect();
+		const [width, height] = plateOf(from);
+		flights.forEach((flight) => flight.cancel());
+
+		factoryButton.style.opacity = down ? "1" : "0";
+		if (!down) cornerButton.style.visibility = "visible";
+		if (document.activeElement === from) to.focus({ preventScroll: true });
+		if (down) cornerButton.style.visibility = "hidden";
+
+		const end = to.getBoundingClientRect();
+		const x = start.x + start.width / 2 - end.x - end.width / 2;
+		const y = start.y + start.height / 2 - end.y - end.height / 2;
+		// The bend of the arc: below the corner, level with the place under the title.
+		const [bendX, bendY] = down ? [x, 0] : [0, y];
+		const points = Array.from({ length: ARC_STEPS + 1 }, (_, i) => {
+			const t = i / ARC_STEPS;
+			return [
+				(1 - t) ** 2 * x + 2 * t * (1 - t) * bendX,
+				(1 - t) ** 2 * y + 2 * t * (1 - t) * bendY,
+			] as const;
+		});
+		// Spaced by distance, so the easing alone decides the speed.
+		let length = 0;
+		const passed = points.map(([px, py], i) => {
+			const [lastX, lastY] = points[i - 1] ?? [px, py];
+			return (length += Math.hypot(px - lastX, py - lastY));
+		});
+		const timing = {
+			duration: parseFloat(getComputedStyle(main).getPropertyValue("--flight")),
+			// Turned round in mid-air it is already moving, so it must not start from rest again.
+			easing: turning ? "cubic-bezier(0.3, 0.4, 0.3, 1)" : "cubic-bezier(0.45, 0, 0.4, 1)",
+		};
+		to.animate(
+			points.map(([px, py], i) => ({
+				offset: length ? passed[i] / length : i / ARC_STEPS,
+				transform: `translate(${px}px, ${py}px)`,
+			})),
+			timing,
+		);
+		to.animate(
+			[
+				{ transform: `scale(${width / to.offsetWidth}, ${height / to.offsetHeight})` },
+				{ transform: "scale(1)" },
+			],
+			{ ...timing, pseudoElement: "::before" },
+		);
+	}
+
+	/** Sends a section away, past the reader or ahead of them, unless it is the current one. */
+	function hold(section: HTMLElement, i: number, current: number) {
+		if (i === current) delete section.dataset.waiting;
+		else section.dataset.waiting = i < current ? "past" : "ahead";
+	}
+
+	function show(next: number) {
+		const last = scene;
+		scene = next;
+		// Awake means Ditto has already arrived, so it neither fades nor falls asleep.
+		goal.toggleAttribute("data-awake", last >= 2 || next >= 2);
+		for (const [i, section] of scenes.entries()) hold(section, i, next);
+		if (last === 1 && next === 2) handOver(goalBot, cinemaBot);
+		if (last === 2 && next === 1) handOver(cinemaBot, goalBot);
+		facts.toggleAttribute("data-back", last === 4);
+		if (next === 4) fly(true);
+		if (last === 4) fly(false);
+		if (next === 0) goalBot.style.cssText = sprite;
+		for (const section of scenes) section.dispatchEvent(new Event("deal"));
+	}
+	const sprite = goalBot.style.cssText;
+
+	/** The scroll slides the artwork up, under the header, and picks the scene. */
+	function scroll() {
+		header.toggleAttribute("data-scrolled", scrollY > 8);
+		if (!("deck" in main.dataset)) {
+			header.toggleAttribute("data-done", factory.getBoundingClientRect().top < innerHeight / 2);
+			return;
+		}
+		const gone = scrollY / (stage.offsetTop + stage.offsetHeight);
+		const screens = scrollY / innerHeight;
+		stage.style.translate = `0 ${-scrollY}px`;
+		stage.style.opacity = String(1 - clamp((gone - 0.08) / 0.6));
+		// Each way has its own threshold, so resting on one never flickers.
+		if (scene === 0 && gone > 0.66) show(1);
+		if (scene === 1 && screens > 1.5) show(2);
+		if (scene === 2 && screens > 2.6) show(3);
+		if (scene === 3 && screens > 3.7) show(4);
+		if (scene === 4 && screens < 3.55) show(3);
+		if (scene === 3 && screens < 2.45) show(2);
+		if (scene === 2 && screens < 1.35) show(1);
+		if (scene === 1 && gone < 0.55) show(0);
+		if (screens > 2.15) cinema.dispatchEvent(new Event("past"));
+	}
+
+	// Without script or with reduced motion, the sections simply follow each other.
+	function deal() {
+		const deck = !motion.matches;
+		scene = 0;
+		main.toggleAttribute("data-deck", deck);
+		for (const [i, section] of scenes.entries()) hold(section, i, deck ? 0 : i);
+		stage.removeAttribute("style");
+		goalBot.style.cssText = sprite;
+		for (const property of ["translate", "transition"]) cinemaBot.style.removeProperty(property);
+		cinemaBot.style.visibility = deck ? "hidden" : "";
+		header.toggleAttribute("data-done", false);
+		for (const button of [cornerButton, factoryButton]) {
+			button.getAnimations({ subtree: true }).forEach((flight) => flight.cancel());
+			button.removeAttribute("style");
+		}
+		// Unseen, but the Tab key still finds it.
+		if (deck) factoryButton.style.opacity = "0";
+		for (const section of scenes) section.dispatchEvent(new Event("deal"));
+		scroll();
+	}
+
+	motion.addEventListener("change", deal);
+	addEventListener("scroll", scroll, { passive: true });
+	addEventListener("resize", scroll);
+	// The sections share the screen, so focus has to bring its own into view.
+	main.addEventListener("focusin", ({ target }) => {
+		if (!("deck" in main.dataset) || !(target instanceof Element)) return;
+		const wanted = scenes.findIndex((section) => section.contains(target));
+		if (wanted >= 0 && wanted !== scene) scrollTo(0, [0, 1, 1.75, 3, 4.2][wanted] * innerHeight);
+	});
+	deal();
+</script>
+
+<style>
+	:global(:root) {
+		/* How many milliseconds Sign Up takes between its corner and the middle. The last section times itself by it. */
+		--flight: 800;
+		--header: calc(54px + var(--s2) * 2);
+		/* The scene and the header share their edges. The whole scene fits under the header on a
+		   landscape screen. */
+		--stage: min(
+			1440px,
+			100% - var(--s3) * 2,
+			max(640px, (100svh - var(--header) - var(--s3)) * 2)
+		);
+	}
+	header {
+		position: fixed;
+		z-index: 2;
+		inset: 0 0 auto;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		height: var(--header);
+		padding-inline: calc((100% - var(--stage)) / 2);
+		/* Only its links take clicks. The rest of the strip belongs to the section below. */
+		pointer-events: none;
+	}
+	header a {
+		pointer-events: auto;
+	}
+	/* The plate is a layer of its own, so it can grow without stretching the words. */
+	:global(.flies) {
+		position: relative;
+		isolation: isolate;
+		background: none;
+		box-shadow: none;
+	}
+	:global(.flies)::before {
+		content: "";
+		position: absolute;
+		z-index: -1;
+		inset: 0;
+		background: var(--base);
+		box-shadow: var(--edge);
+	}
+	header .button {
+		min-height: 42px;
+		margin-right: 0;
+		padding-inline: 15px;
+	}
+	/* Without the deck nothing flies, so the last section's own Sign Up takes over. */
+	header[data-done] .button {
+		--shown: 0;
+		visibility: hidden;
+	}
+	/* The sections are full of faces, so the brand fades out as the page moves and only
+	   Sign Up stays. The sprite has 3px of empty space at its side and 5px above. */
+	.brand {
+		display: flex;
+		align-items: center;
+		gap: 9px;
+		margin-left: -3px;
+		color: var(--foreground);
+		text-decoration: none;
+		transition:
+			opacity var(--fade) ease-out,
+			translate var(--fade) ease-out,
+			visibility 0s;
+	}
+	.brand :global(.bot) {
+		position: relative;
+		top: -2px;
+	}
+	header[data-scrolled] .brand {
+		visibility: hidden;
+		opacity: 0;
+		translate: 0 calc(var(--drift) * -1);
+		transition-delay: 0s, 0s, var(--fade);
+	}
+	@media (hover: hover) {
+		.brand:hover :global(.bot) {
+			--mood: 1 !important;
+		}
+	}
+	.hero {
+		display: grid;
+		align-content: start;
+		justify-items: center;
+		min-height: 100svh;
+		padding-block: var(--header) var(--s3);
+	}
+	.hero > :global(.stage) {
+		width: var(--stage);
+	}
+	/* All sections hold still in the same place while the artwork leaves and the scenes change. */
+	main[data-deck] {
+		display: grid;
+		grid-template: 520svh / minmax(0, 1fr);
+	}
+	main[data-deck] > :global(*) {
+		position: sticky;
+		top: 0;
+		grid-area: 1 / 1;
+		align-self: start;
+	}
+	main[data-deck] > :global([data-waiting]) {
+		pointer-events: none;
+	}
+	/* The empty floor, clear of the desks and of Courier's walk. */
+	h1 {
+		position: absolute;
+		bottom: var(--s3);
+		color: var(--on-scene);
+		left: var(--s3);
+		max-width: 40%;
+	}
+	@media (width < 1360px) {
+		h1 {
+			font-size: var(--type-title);
+			line-height: 42px;
+		}
+	}
+	@media (width < 1100px) {
+		h1 {
+			font-size: var(--type-label);
+			line-height: 28px;
+		}
+	}
+	@media (width < 768px) {
+		:global(:root) {
+			--flight: 600;
+			--stage: calc(100% - var(--s3) * 2);
+		}
+		h1 {
+			top: calc(100% + var(--s3));
+			color: var(--foreground);
+			right: 80px;
+			bottom: auto;
+			left: 0;
+			max-width: none;
+			font-size: 56px;
+			line-height: 42px;
+		}
+		.hero {
+			padding-bottom: 160px;
+		}
+	}
+</style>

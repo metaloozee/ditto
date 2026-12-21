@@ -1,0 +1,307 @@
+{
+  "gmail": {
+    "colors": ["#34a853", "#4285f4", "#c5221f", "#ea4335", "#fbbc04"],
+    "rows": [
+      "................",
+      "................",
+      ".cc..........ee.",
+      "cccc........eeee",
+      "ccccdd....ddeeee",
+      "ccccddd..dddeeee",
+      "ccccddddddddeeee",
+      "bbbbddddddddaaaa",
+      "bbbb.dddddd.aaaa",
+      "bbbb..dddd..aaaa",
+      "bbbb...dd...aaaa",
+      "bbbb........aaaa",
+      "bbbb........aaaa",
+      "bbbb........aaaa",
+      "................",
+      "................"
+    ]
+  },
+  "whatsapp": {
+    "colors": ["#25d366", "#ffffff"],
+    "rows": [
+      ".....aaaaaa.....",
+      "...aaaaaaaaaa...",
+      "..aaaaaaaaaaaa..",
+      ".aaaaaaaaaaaaaa.",
+      ".aaaabaaaaaaaaa.",
+      "aaaabbaaaaaaaaaa",
+      "aaaabbbaaaaaaaaa",
+      "aaaabbaaaaaaaaaa",
+      "aaaaabbaaaaaaaaa",
+      "aaaaaabbabbaaaaa",
+      ".aaaaaabbbbbaaaa",
+      ".aaaaaaaabbaaaa.",
+      ".aaaaaaaaaaaaa..",
+      ".aaaaaaaaaaaaa..",
+      "aaaaaaaaaaaa....",
+      "aa....aaaa......"
+    ]
+  },
+  "shopify": {
+    "colors": ["#5e8e3e", "#95bf47", "#ffffff"],
+    "rows": [
+      "......aaaa......",
+      ".....a....a.....",
+      "....a......a....",
+      "..bbabbbbbbab...",
+      "..bbbbbbbbbbbaa.",
+      "..bbbcccccbbaaa.",
+      "..bbccbbbbbbaaa.",
+      ".bbbccbbbbbbaaa.",
+      ".bbbcccccbbbaaa.",
+      ".bbbbcccccbbaaa.",
+      ".bbbbbbbbccbaaa.",
+      ".bbbbbbbbccbaaa.",
+      ".bbbccccccbbaaa.",
+      "bbbbbbbbbbbbaaaa",
+      "bbbbbbbbbbbbaaa.",
+      "..bbbbbbbbbba..."
+    ]
+  },
+  "googlecalendar": {
+    "colors": ["#1967d2", "#34a853", "#4285f4", "#ea4335", "#fbbc04", "#ffffff"],
+    "rows": [
+      "cccccccccccccaaa",
+      "cccccccccccccaaa",
+      "cccccccccccccaaa",
+      "cccffffffffffeee",
+      "cccffcccffcffeee",
+      "cccfcfffcfcffeee",
+      "cccfffffcfcffeee",
+      "cccfffccffcffeee",
+      "cccfffffcfcffeee",
+      "cccfcfffcfcffeee",
+      "cccffcccffcffeee",
+      "cccffffffffffeee",
+      "cccffffffffffeee",
+      "bbbbbbbbbbbbbddd",
+      "bbbbbbbbbbbbbdd.",
+      "bbbbbbbbbbbbbd.."
+    ]
+  },
+  "instagram": {
+    "colors": [
+      "#4f5bd5",
+      "#6f45cc",
+      "#962fbf",
+      "#b32a9a",
+      "#d62976",
+      "#ee4a55",
+      "#fa7e1e",
+      "#fcb045",
+      "#feda75",
+      "#ffffff"
+    ],
+    "rows": [
+      ".cccbbbbbbaaaaa.",
+      "ccccccbbbbbbaaaa",
+      "dddjjjjjjjjjjbba",
+      "ddjddccccccbbjbb",
+      "eejdddddccjccjbb",
+      "eejeedjjjjcccjcc",
+      "fejeejedddjddjcc",
+      "ffjfejeeeejddjdd",
+      "ffjffjeeeejedjdd",
+      "ggjffjfffejeejed",
+      "ggjggfjjjjfeejee",
+      "hhjgggggfffffjee",
+      "hhjhhggggggffjff",
+      "ihhjjjjjjjjjjfff",
+      "iiiihhhhhhgggggg",
+      ".iiiiihhhhhhggg."
+    ]
+  },
+  "googlesheets": {
+    "colors": ["#0f9d58", "#87ceac", "#ffffff"],
+    "rows": [
+      "..aaaaaaaab.....",
+      "..aaaaaaaabbb...",
+      "..aaaaaaaabbbb..",
+      "..aaaaaaaaaaaa..",
+      "..aaaaaaaaaaaa..",
+      "..acccccccccca..",
+      "..accccaccccca..",
+      "..accccaccccca..",
+      "..accccaccccca..",
+      "..aaaaaaaaaaaa..",
+      "..accccaccccca..",
+      "..accccaccccca..",
+      "..acccccccccca..",
+      "..aaaaaaaaaaaa..",
+      "..aaaaaaaaaaaa..",
+      "..aaaaaaaaaaaa.."
+    ]
+  },
+  "airbnb": {
+    "colors": ["#ff5a5f"],
+    "rows": [
+      "......aaaa......",
+      ".....aaaaaa.....",
+      ".....aa..aa.....",
+      "....aa....aa....",
+      "....aa....aa....",
+      "...aa......aa...",
+      "...aa.aaaa.aa...",
+      "..aa.aaaaaa.aa..",
+      "..aa.aa..aa.aa..",
+      ".aa..aa..aa..aa.",
+      ".aa...aaaa...aa.",
+      "aa....aaaa....aa",
+      "aa.....aa.....aa",
+      "aa....aaaa....aa",
+      ".aaaaaa..aaaaaa.",
+      "..aaaa....aaaa.."
+    ]
+  },
+  "stripe": {
+    "colors": ["#635bff", "#ffffff"],
+    "rows": [
+      ".aaaaaaaaaaaaaa.",
+      "aaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaaa",
+      "aaaaabbbbbbbaaaa",
+      "aaaabbbaaaaaaaaa",
+      "aaaabbbaaaaaaaaa",
+      "aaaabbbbbaaaaaaa",
+      "aaaaaabbbbbaaaaa",
+      "aaaaaaaabbbbaaaa",
+      "aaaaaaaaabbbaaaa",
+      "aaaaaaaaabbbaaaa",
+      "aaaabbbbbbbaaaaa",
+      "aaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaaa",
+      ".aaaaaaaaaaaaaa."
+    ]
+  },
+  "slack": {
+    "colors": ["#2eb67d", "#36c5f0", "#e01e5a", "#ecb22e"],
+    "rows": [
+      ".....b...a......",
+      "....bbb.aaa.....",
+      ".....bb.aaa.....",
+      "........aaa.....",
+      ".bbbbb..aaa..a..",
+      "bbbbbbb.aaa.aaa.",
+      ".bbbbb...a..aa..",
+      "................",
+      ".cc..c...ddddd..",
+      "ccc.ccc.ddddddd.",
+      ".c..ccc..ddddd..",
+      "....ccc.........",
+      "....ccc.dd......",
+      "....ccc.ddd.....",
+      ".....c...d......",
+      "................"
+    ]
+  },
+  "notion": {
+    "colors": ["#19191a", "#ffffff"],
+    "rows": [
+      ".bbbbbbbbbbbbbb.",
+      "bbbbbbbbbbbbbbbb",
+      "bbbbbbbbbbbbbbbb",
+      "bbbbaaabbbaaabbb",
+      "bbbbbaaabbbabbbb",
+      "bbbbbaaaabbabbbb",
+      "bbbbbabaabbabbbb",
+      "bbbbbabaaababbbb",
+      "bbbbbabbaababbbb",
+      "bbbbbabbaaaabbbb",
+      "bbbbbabbbaaabbbb",
+      "bbbbbabbbaaabbbb",
+      "bbbbaaabbbaabbbb",
+      "bbbbbbbbbbbbbbbb",
+      "bbbbbbbbbbbbbbbb",
+      ".bbbbbbbbbbbbbb."
+    ]
+  },
+  "youtube": {
+    "colors": ["#ff0000", "#ffffff"],
+    "rows": [
+      "................",
+      "................",
+      "...aaaaaaaaaa...",
+      ".aaaaaaaaaaaaaa.",
+      "aaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaaa",
+      "aaaaaabbaaaaaaaa",
+      "aaaaaabbbbaaaaaa",
+      "aaaaaabbbbaaaaaa",
+      "aaaaaabbaaaaaaaa",
+      "aaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaaa",
+      ".aaaaaaaaaaaaaa.",
+      "...aaaaaaaaaa...",
+      "................",
+      "................"
+    ]
+  },
+  "googlemaps": {
+    "colors": ["#34a853", "#4285f4", "#ea4335", "#fbbc04", "#ffffff"],
+    "rows": [
+      ".....cccbb......",
+      "...cccccbbbb....",
+      "..cccccbbbbbb...",
+      "..cccceeeebbb...",
+      ".ddcceeeeeebba..",
+      ".dddceeeeeebaa..",
+      ".ddddeeeeeeaaa..",
+      ".ddddeeeeeeaaa..",
+      "..ddddeeeeaaa...",
+      "..dddddaaaaa....",
+      "...ddddaaaaa....",
+      "....ddaaaa......",
+      ".....aaaaa......",
+      "......aaa.......",
+      "......aaa.......",
+      ".......a........"
+    ]
+  },
+  "spotify": {
+    "colors": ["#121212", "#1ed760"],
+    "rows": [
+      ".....bbbbbb.....",
+      "...bbbbbbbbbb...",
+      "..bbbbbbbbbbbb..",
+      ".bbbbbbbbbbbbbb.",
+      ".bbbaaaaabbbbbb.",
+      "bbbaaaaaaaaaabbb",
+      "bbbbbbbbbbbaaabb",
+      "bbbbaaaaaabbbbbb",
+      "bbbabbbbbaaabbbb",
+      "bbbbbbbbbbbbbbbb",
+      "bbbaaaaaaaabbbbb",
+      ".bbbbbbbbbbabbb.",
+      ".bbbbbbbbbbbbbb.",
+      "..bbbbbbbbbbbb..",
+      "...bbbbbbbbbb...",
+      ".....bbbbbb....."
+    ]
+  },
+  "github": {
+    "colors": ["#f3f3f4"],
+    "rows": [
+      "......aaaa......",
+      "....aaaaaaaa....",
+      "..aaaaaaaaaaaa..",
+      "..aaaaaaaaaaaa..",
+      ".aaa........aaa.",
+      "aaaa........aaaa",
+      "aaa..........aaa",
+      "aaa..........aaa",
+      "aaa..........aaa",
+      "aaa..........aaa",
+      "aaaa........aaaa",
+      ".aaaa......aaaa.",
+      ".aa.aa....aaaaa.",
+      "..aa......aaaa..",
+      "...aaa....aaa...",
+      ".....a....a....."
+    ]
+  }
+}

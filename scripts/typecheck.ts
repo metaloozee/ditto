@@ -15,6 +15,7 @@ export const projects: { tsconfig: string; hint?: string }[] = [
 		tsconfig: "apps/web/tsconfig.worker.json",
 		hint: "Worker type-check failed. For binding or asset errors, update the Worker environment or asset declaration.",
 	},
+	{ tsconfig: "apps/website/tsconfig.json" },
 	{ tsconfig: "feasibility/tsconfig.json" },
 ];
 

@@ -1,0 +1,48 @@
+---
+interface Props {
+	controls: string;
+	/** At the top left, across from Sign Up and as large. For every section after the hero. */
+	corner?: boolean;
+}
+const { controls, corner } = Astro.props;
+---
+
+<button class:list={["button secondary icon object fades", { corner }]} type="button" hidden aria-label="Play animation" aria-controls={controls}>
+	<svg viewBox="0 0 8 8" aria-hidden="true">
+		<path class="play" d="M1 0h2v1h2v1h1v1h1v2H6v1H5v1H3v1H1z"></path>
+		<path class="pause" d="M1 0h2v8H1zm4 0h2v8H5z"></path>
+	</svg>
+</button>
+
+<style>
+	button {
+		position: absolute;
+		z-index: 1;
+		bottom: var(--s2);
+		left: var(--s2);
+	}
+	.corner {
+		top: calc((var(--header) - 42px) / 2);
+		bottom: auto;
+		left: calc((100% - var(--stage)) / 2);
+		width: 42px;
+		min-height: 42px;
+		margin: 0;
+	}
+	button[hidden] {
+		display: none;
+	}
+	svg {
+		width: 24px;
+		height: 24px;
+		fill: currentColor;
+		shape-rendering: crispEdges;
+	}
+	path {
+		transition: opacity 150ms ease-out;
+	}
+	.playing .play,
+	button:not(.playing) .pause {
+		opacity: 0;
+	}
+</style>

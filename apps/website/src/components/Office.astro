@@ -1,0 +1,111 @@
+---
+import poster from "../office.jpg";
+import MotionButton from "./MotionButton.astro";
+---
+
+<div class="stage">
+	<MotionButton controls="office" />
+	<img src={poster.src} width={poster.width} height={poster.height} alt="Clover and Luna code in adjacent cubicles while Courier gathers their work for Cobalt to review." loading="eager" fetchpriority="high" />
+	<canvas id="office" width="1440" height="720" aria-hidden="true"></canvas>
+	<slot />
+</div>
+
+<script>
+	import scene from "../office.riv?url";
+	import wasm from "@rive-app/canvas/rive.wasm?url";
+	import fallback from "@rive-app/canvas/rive_fallback.wasm?url";
+
+	const canvas = document.querySelector<HTMLCanvasElement>("#office")!;
+	const button = document.querySelector<HTMLButtonElement>(".stage button")!;
+	const motion = matchMedia("(prefers-reduced-motion: reduce)");
+	let player: import("@rive-app/canvas").Rive | undefined;
+	let playing = !motion.matches;
+	let loading = false;
+
+	function unavailable() {
+		player?.cleanup();
+		motion.removeEventListener("change", preferenceChanged);
+		canvas.hidden = true;
+		button.hidden = true;
+	}
+
+	async function update() {
+		button.hidden = false;
+		button.classList.toggle("playing", playing);
+		button.setAttribute("aria-label", playing ? "Pause animation" : "Play animation");
+
+		if (loading) return;
+		if (player) {
+			if (playing) player.play();
+			else player.pause();
+			return;
+		}
+		if (!playing) return;
+
+		loading = true;
+		try {
+			const { Rive, RuntimeLoader } = await import("@rive-app/canvas");
+			RuntimeLoader.setWasmUrl(wasm);
+			RuntimeLoader.setWasmFallbackUrl(fallback);
+			player = new Rive({
+				canvas,
+				src: scene,
+				artboard: "After Hours",
+				stateMachine: "State Machine 1",
+				autoBind: true,
+				autoplay: false,
+				onLoad() {
+					loading = false;
+					if (playing) player?.play();
+				},
+				onLoadError: unavailable,
+			});
+		} catch {
+			unavailable();
+		}
+	}
+
+	button.addEventListener("click", () => {
+		playing = !playing;
+		void update();
+	});
+	function preferenceChanged() {
+		playing = !motion.matches;
+		void update();
+	}
+	motion.addEventListener("change", preferenceChanged);
+	void update();
+</script>
+
+<style>
+	.stage {
+		position: relative;
+		width: min(1440px, 100%);
+		margin-inline: auto;
+	}
+	.stage :global(button) {
+		right: var(--s2);
+		left: auto;
+	}
+	/* Under the scene on a phone, where it would cover a bot. */
+	@media (width < 768px) {
+		.stage :global(button) {
+			top: calc(100% + var(--s2));
+			right: 0;
+			bottom: auto;
+		}
+	}
+	canvas[hidden] {
+		display: none;
+	}
+	img,
+	canvas {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+	canvas {
+		position: absolute;
+		inset: 0;
+	}
+</style>

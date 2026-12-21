@@ -1,0 +1,16 @@
+---
+// Agentation: in development, click anything on the page to leave a note for an agent.
+---
+
+<script>
+	if (import.meta.env.DEV) {
+		const [{ createElement }, { createRoot }, { Agentation }] = await Promise.all([
+			import("react"),
+			import("react-dom/client"),
+			import("agentation"),
+		]);
+		createRoot(document.body.appendChild(document.createElement("div"))).render(
+			createElement(Agentation),
+		);
+	}
+</script>

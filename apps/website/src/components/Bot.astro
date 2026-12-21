@@ -1,0 +1,42 @@
+---
+import sheet from "../../../web/src/components/hoodies.png";
+
+const LOOKS = [
+	"Cobalt",
+	"Alpine",
+	"Clover",
+	"Courier",
+	"Aviator",
+	"Koi",
+	"Arcade",
+	"Luna",
+	"Biscuit",
+	"Sakura",
+	"Cinder",
+	"Nimbus",
+] as const;
+const MOODS = [
+	"neutral",
+	"happy",
+	"love",
+	"surprised",
+	"wink",
+	"angry",
+	"sad",
+	"dizzy",
+	"sleepy",
+] as const;
+
+interface Props {
+	look: (typeof LOOKS)[number];
+	mood?: (typeof MOODS)[number];
+	/** Art pixels per sprite pixel. `mark` is the 48px face, at one CSS pixel each. */
+	scale?: 1 | 2 | "mark";
+	/** Leave out when the bot's name is already beside it. */
+	alt?: string;
+}
+const { look, mood = "neutral", scale = 1, alt } = Astro.props;
+const style = `--sheet:url(${sheet.src});--column:${LOOKS.indexOf(look)};--mood:${MOODS.indexOf(mood)};${scale === "mark" ? "--z:1px" : `--scale:${scale}`}`;
+---
+
+<span class="bot" style={style} role={alt && "img"} aria-label={alt} aria-hidden={alt ? undefined : "true"}></span>
