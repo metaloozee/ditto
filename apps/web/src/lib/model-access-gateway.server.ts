@@ -145,6 +145,12 @@ async function route(request: Request, accountId: string, rest: string): Promise
 		await credentials.offerIncluded(sent.offered);
 		return new Response(null, { status: 204 });
 	}
+	if (env.TEST_HOOKS === "on" && rest === "/__test/fail-next" && method === "PUT") {
+		const { alarms = 0, records = 0 } = (await body(request)) ?? {};
+		if (typeof alarms !== "number" || typeof records !== "number") return badRequest();
+		await credentials.failNext({ alarms, records });
+		return new Response(null, { status: 204 });
+	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/evict-after-rotation" && method === "POST") {
 		await credentials.evictAfterRotation();
 		return new Response(null, { status: 204 });

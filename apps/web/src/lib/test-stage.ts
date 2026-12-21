@@ -110,6 +110,12 @@ export interface KeptConversation {
 	images: number;
 }
 
+/** How many of an account's next alarm writes, and records of a fault or a wait, fail. */
+export interface CredentialsFaults {
+	alarms?: number;
+	records?: number;
+}
+
 export interface CredentialsTestRpc {
 	/** Test stage only: answers this account as if the stage were configured as `deployment`. */
 	deployAs(deployment: Deployment): Promise<void>;
@@ -122,4 +128,6 @@ export interface CredentialsTestRpc {
 	stored(): Promise<Record<string, unknown>>;
 	/** Test stage only: offers this account the included model, or not, whatever the stage says. */
 	offerIncluded(offered: boolean): Promise<void>;
+	/** Test stage only: the object's next calls of each kind fail, as many as `faults` says. */
+	failNext(faults: CredentialsFaults): void;
 }

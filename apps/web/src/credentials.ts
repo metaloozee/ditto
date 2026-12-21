@@ -22,7 +22,7 @@ import {
 } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
-import { testStageOnly } from "./lib/test-stage.ts";
+import { type CredentialsFaults, testStageOnly } from "./lib/test-stage.ts";
 
 const OPENCODE = "https://opencode.ai/inference/openai/v1";
 const OPENAI_RESPONSES = "https://api.openai.com/v1/responses";
@@ -151,6 +151,8 @@ const IDLE_LAST = "idle:last";
 
 const connectionKey = (connectionId: string) => `connection:${connectionId}`;
 const faultKey = (connectionId: string) => `fault:${connectionId}`;
+/** When the object last heard how a source stands: a fault, a probe's answer or a new credential. */
+const heardKey = (connectionId: string) => `heard:${connectionId}`;
 
 /** Probes wait a second, then twice as long after each failure, up to five minutes. */
 const PROVIDER_TIMEOUT_MS = 15_000;
@@ -241,6 +243,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	#chatgptAccess: Promise<Access | null> | null = null;
 	/** Set while a rotation is out with OpenAI, so the plan shows Refreshing. */
 	#rotating = false;
+	/** Test stage only: how many more of each fail. */
+	#faults: Required<CredentialsFaults> = { alarms: 0, records: 0 };
 
 	override fetch(): Response {
 		return Response.json({ object: "Credentials" });
@@ -485,8 +489,9 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return true;
 	}
 
-	/** Forgets the source's fault, and wakes the bots that waited on it. */
+	/** Its credential changed: forgets the source's fault, and wakes the bots that waited on it. */
 	async #clearFault(connectionId: string): Promise<void> {
+		await this.ctx.storage.put(heardKey(connectionId), new Date().toISOString());
 		const stored = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
 		if (!stored) return;
 		await this.ctx.storage.delete(faultKey(connectionId));
@@ -547,7 +552,13 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		botId: string | null,
 		pair: Pair,
 		fault?: Fault,
+		metAt?: string,
 	): Promise<Fault | null> {
+		this.#failIfAsked("records");
+		const heard = await this.ctx.storage.get<string>(heardKey(pair.connectionId));
+		// Reported again, or overtaken by what came since: it would hold up a source that answers, or
+		// have a refused key sent again.
+		if (metAt && heard && metAt <= heard) fault = undefined;
 		const known = await this.ctx.storage.get<StoredFault>(faultKey(pair.connectionId));
 		if (!known && !fault) return null;
 		const stored: StoredFault = known ?? {
@@ -567,8 +578,14 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		}
 		if (botId && !stored.bots.includes(botId)) stored.bots.push(botId);
 		if (!known) stored.probeAt = nextProbe(0, stored.resetsAt);
-		await this.ctx.storage.put(faultKey(pair.connectionId), stored);
-		await this.#schedule();
+		await this.ctx.storage.put({
+			[faultKey(pair.connectionId)]: stored,
+			...(fault ? { [heardKey(pair.connectionId)]: metAt ?? new Date().toISOString() } : {}),
+		});
+		await this.#schedule().catch((error: unknown) => {
+			console.error("A fault's probe wasn't scheduled, so its alarm is set again:", error);
+			return this.#schedule();
+		});
 		return bare(stored);
 	}
 
@@ -608,6 +625,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		connectionId: string,
 		stored: StoredFault,
 	): Promise<{ state: ConnectionState; woken?: Promise<void> }> {
+		// Taken before it asks, so a fault met while it waits still counts.
+		const asked = new Date().toISOString();
 		const outcome =
 			connectionId === "chatgpt"
 				? await this.#probeChatGPT(stored)
@@ -621,6 +640,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (latest.revision !== stored.revision || latest.attempt !== stored.attempt) {
 			return { state: latest.state };
 		}
+		if (outcome) await this.ctx.storage.put(heardKey(connectionId), asked);
 		if (outcome === "ok") {
 			await this.ctx.storage.delete(faultKey(connectionId));
 			return { state: "Connected", woken: this.#wake(latest) };
@@ -646,8 +666,21 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return woken;
 	}
 
+	failNext(faults: CredentialsFaults): void {
+		testStageOnly(this.env);
+		this.#faults = { alarms: 0, records: 0, ...faults };
+	}
+
+	/** Test stage only: throws while a test still has some of `of` to fail. */
+	#failIfAsked(of: keyof CredentialsFaults): void {
+		if (!this.#faults[of]) return;
+		this.#faults[of] -= 1;
+		throw new Error(`The test stage failed one of Credentials' ${of}`);
+	}
+
 	/** Sets the alarm for the soonest probe due, while any source has a fault. */
 	async #schedule(): Promise<void> {
+		this.#failIfAsked("alarms");
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey("") });
 		const due = Math.min(...[...faults.values()].filter(probed).map((stored) => stored.probeAt));
 		if (Number.isFinite(due)) await this.ctx.storage.setAlarm(due);

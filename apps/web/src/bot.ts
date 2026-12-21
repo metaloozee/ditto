@@ -256,6 +256,14 @@ interface Resumption {
 	ready: () => Promise<Carry | { outcome: LifecycleJobOutcome }>;
 }
 
+/** The fault unfinished turn `turnId` met on `pair`, stored as `unrecorded` until Credentials has it. */
+interface MetFault {
+	turnId: string;
+	pair: Pair;
+	fault: Fault;
+	at: string;
+}
+
 /** What the reviewer is told the owner said in a group thread where they have said nothing yet. */
 const NO_OWNER_WORDS = "(The owner hasn't written in this group thread yet.)";
 
@@ -2705,7 +2713,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		const before = await paused();
 		if (!before) return undefined;
-		const grant = await this.#grant(accountId, before.pair);
+		const grant = await this.#grantWaiting(accountId, before.pair);
+		// Thrown, this would drop the owner's answer after a few tries: it looks again soon instead.
+		if (!grant) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		const carry = await ready();
 		if (typeof carry !== "function") return carry.outcome;
 		// Read again after the last wait, so nothing can start beside it or run it twice.
@@ -2720,11 +2730,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if ("refused" in grant) {
 			// Credentials wakes the bot once the connection answers, which makes this due again.
-			const recorded = await this.#credentials(accountId).recordFault(
-				accountId,
-				this.#botId,
-				grant.pair,
-			);
+			const recorded = await this.#registerWait(accountId, grant.pair);
+			if (recorded === undefined) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 			return recorded ? { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS } : "yield";
 		}
 		const running: Running = { id: turn.id, controller: new AbortController() };
@@ -2987,6 +2994,57 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	/** `#grant` for waiting work, which looks again later: undefined when Credentials can't answer now. */
+	async #grantWaiting(
+		accountId: string,
+		pair: Pair | null,
+		waitingBot?: string,
+	): Promise<Grant | undefined> {
+		try {
+			return await this.#grant(accountId, pair, waitingBot);
+		} catch (error) {
+			console.error("Credentials didn't answer waiting work:", error);
+			return undefined;
+		}
+	}
+
+	/**
+	 * Has Credentials record the fault unfinished turn `turnId` met, unless it has it already, and
+	 * answers as `#registerWait` does. Until it is recorded, a grant would send the turn straight
+	 * back to its provider.
+	 */
+	async #recordMet(accountId: string, turnId: string): Promise<Fault | null | undefined> {
+		const met = await this.ctx.storage.get<MetFault>("unrecorded");
+		if (met?.turnId !== turnId) return null;
+		const recorded = await this.#registerWait(accountId, met.pair, met);
+		if (recorded !== undefined) await this.ctx.storage.delete("unrecorded");
+		return recorded;
+	}
+
+	/**
+	 * Has Credentials wake the bot once `pair`'s source answers, after the fault a call on it `met`,
+	 * if one did. Answers the source's fault, or null without one; undefined when Credentials can't
+	 * be relied on to wake the bot, so the bot must ask again itself.
+	 */
+	async #registerWait(
+		accountId: string,
+		pair: Pair,
+		met?: MetFault,
+	): Promise<Fault | null | undefined> {
+		try {
+			return await this.#credentials(accountId).recordFault(
+				accountId,
+				this.#botId,
+				pair,
+				met?.fault,
+				met?.at,
+			);
+		} catch (error) {
+			console.error("Credentials may not wake this bot once its connection answers:", error);
+			return undefined;
+		}
+	}
+
 	/** Whether earlier work still waits: an unfinished turn, or anything queued. */
 	async #waiting(): Promise<boolean> {
 		const stored = await this.ctx.storage.get<unknown>(["unfinished", "queue"]);
@@ -3038,7 +3096,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	 */
 	async #drain(accountId: string): Promise<void> {
 		await this.#open();
-		const credentials = this.#credentials(accountId);
 		for (;;) {
 			const unfinishedId = await this.ctx.storage.get<string>("unfinished");
 			const unfinished = unfinishedId
@@ -3052,14 +3109,21 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				continue;
 			}
 			if (unfinished && (await this.#asksAfterCutOff(unfinished))) continue;
+			if (unfinished && (await this.#recordMet(accountId, unfinished.id)) === undefined) {
+				return this.#inboxLater(accountId);
+			}
 
 			// An unfinished turn keeps its pair; anything new takes the pair the bot uses now.
 			const pair = unfinished?.pair ?? (await this.ctx.storage.get<Pair>("override")) ?? null;
-			const grant = await this.#grant(accountId, pair, unfinished ? undefined : this.#botId);
+			const waitingBot = unfinished ? undefined : this.#botId;
+			const grant = await this.#grantWaiting(accountId, pair, waitingBot);
+			if (!grant) return this.#inboxLater(accountId);
 			if ("refused" in grant) {
 				// Still faulted: Credentials wakes the bot again.
 				if (grant.refused === "interrupted") {
-					if (!(await credentials.recordFault(accountId, this.#botId, grant.pair))) continue;
+					const recorded = await this.#registerWait(accountId, grant.pair);
+					if (recorded === null) continue;
+					if (recorded === undefined) await this.#inboxLater(accountId);
 					return;
 				}
 				// Its connection is gone: the turn stays interrupted and no longer holds the queue, and
@@ -3403,7 +3467,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (status === "completed") status = "paused";
 			if (status !== "paused") delete turn.waitsForApproval;
 		}
-		Object.assign(turn, { status, endedAt: new Date().toISOString() });
+		const endedAt = new Date().toISOString();
+		Object.assign(turn, { status, endedAt });
 		if (this.#turn === turn) this.#turn = null;
 		// An interrupted turn logs nothing yet: what it says reaches the log once it ends.
 		if (status !== "interrupted" && turn.reply.length > from) {
@@ -3414,10 +3479,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const waits = status === "interrupted" || status === "paused";
 		await (waits ? keep() : this.#ending(turn, keep));
 		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
-		if (status === "interrupted") await this.ctx.storage.put("unfinished", turn.id);
 		if (fault) {
-			await this.#credentials(accountId).recordFault(accountId, this.#botId, turn.pair, fault);
-		} else if (status !== "interrupted") {
+			const met: MetFault = { turnId: turn.id, pair: turn.pair, fault, at: endedAt };
+			await this.ctx.storage.put({ unfinished: turn.id, unrecorded: met });
+			// The turn is saved, so a record that fails never keeps its end from the pages. Without a
+			// fault any more, nothing else wakes the bot either.
+			if (!(await this.#recordMet(accountId, turn.id))) await this.#inboxLater(accountId);
+		} else if (status === "interrupted") {
+			await this.ctx.storage.put("unfinished", turn.id);
+		} else {
 			// Only its own mark: a turn carried on after a pause never drops another's.
 			if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
 				await this.ctx.storage.delete("unfinished");

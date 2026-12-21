@@ -1,8 +1,36 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
+import type { Turn } from "../../src/bot-rpc.ts";
 import { open } from "../auth/visitor.ts";
-import { clearOpenCodeFault, openCodeAsked, replyToNextOpenCodeTurn } from "./opencode.ts";
-import { botPath, botStored, connectKey, messages, owner, post, PROBE } from "./owner.ts";
+import { at, computer, start, stop } from "./computer.ts";
+import {
+	clearOpenCodeFault,
+	failNextOpenCodeRequest,
+	openCodeAsked,
+	replyToNextOpenCodeTurn,
+} from "./opencode.ts";
+import {
+	addSpecialist,
+	botPath,
+	botStored,
+	connectKey,
+	failNext,
+	evictBot,
+	failNextOfCredentials,
+	messages,
+	owner,
+	post,
+	PROBE,
+	send,
+	view,
+} from "./owner.ts";
+import {
+	failNextWorkersAiRequest,
+	replyToNextTurnOf,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
+	useIncluded,
+} from "./workers-ai.ts";
 
 /** The turns the bot stored, without its queue or its unfinished pointer. */
 const turnsIn = (stored: Record<string, unknown>) =>
@@ -69,4 +97,190 @@ describe("an interrupted turn and its queue", () => {
 		]);
 		await messages(page).getByText("Summary ready.").waitFor();
 	}, 60_000);
+});
+
+describe("a turn whose connection fault can't be recorded in full", () => {
+	// One failed write is tried again at once. With two the bot has to ask again itself, and with
+	// more, or no answer from Credentials then, its first time asking fails too.
+	it.each([
+		{ alarms: 1, grants: 0 },
+		{ alarms: 2, grants: 0 },
+		{ alarms: 4, grants: 0 },
+		{ alarms: 2, grants: 1 },
+	])(
+		"shows as interrupted, then carries on, when $alarms alarm writes and $grants grants fail",
+		async ({ alarms, grants }) => {
+			const { context, workspaceId, botId } = await owner();
+			const key = await connectKey(context);
+			const page = await context.newPage();
+			await open(page, "/");
+			const watching = await context.newPage();
+			await open(watching, "/");
+			await replyToNextOpenCodeTurn({ deltas: ["Half done."], limited: true });
+			await failNextOfCredentials(context, { alarms });
+			await send(page, "Write the brief.");
+
+			// Neither page is reloaded: the sender's follows its stream, the other the bot's socket.
+			for (const each of [page, watching]) {
+				await messages(each).getByText("Half done.").waitFor();
+				await messages(each)
+					.getByText("Limit reached", { exact: true })
+					.waitFor({ timeout: 4_000 });
+			}
+
+			await failNext(context, workspaceId, botId, { grants });
+			await replyToNextOpenCodeTurn({ deltas: [" All done."] });
+			await clearOpenCodeFault(key);
+			for (const each of [page, watching]) {
+				await messages(each).getByText("Half done. All done.").waitFor({ timeout: 20_000 });
+			}
+			await expect(turnsAsked(key)).resolves.toEqual(["Write the brief.", "Write the brief."]);
+		},
+		60_000,
+	);
+});
+
+describe("a turn whose connection fault isn't saved at all", () => {
+	it.each([
+		{ fault: { status: 401 }, state: { state: "ReconnectNeeded" } },
+		{
+			fault: { status: 429, retryAfter: 600 },
+			state: { state: "Throttled", resetsAt: expect.any(String) },
+		},
+	])(
+		"isn't sent again before the fault of its $fault.status is",
+		async ({ fault, state }) => {
+			const { context, workspaceId, botId } = await owner();
+			const key = await connectKey(context);
+			await failNextOpenCodeRequest(key, fault);
+			// The first try after the turn fails too, and an eviction loses nothing of the fault.
+			await failNextOfCredentials(context, { records: 2 });
+			const { body } = await post(context, workspaceId, botId, "Write the brief.");
+			expect(body).toContain('"status":"interrupted"');
+			await evictBot(context, workspaceId, botId);
+
+			await expect
+				.poll(async () => view(context), { timeout: 20_000 })
+				.toMatchObject({ connections: [state] });
+			await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
+		},
+		60_000,
+	);
+
+	it("carries on with a key connected since, which that fault says nothing of", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await failNextOpenCodeRequest(await connectKey(context), { status: 401 });
+		await failNextOfCredentials(context, { records: 1 });
+		await post(context, workspaceId, botId, "Write the brief.");
+
+		const key = await connectKey(context);
+		await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
+			.toMatchObject([{ status: "completed", reply: "All done." }]);
+		await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
+	}, 60_000);
+});
+
+describe("a recorded fault the bot reports again", () => {
+	/** A turn that met `fault`, which Credentials saved without telling the bot so. */
+	async function reportedTwice(fault: { status: number; retryAfter?: number }) {
+		const signedIn = await owner();
+		const { context, workspaceId, botId } = signedIn;
+		const key = await connectKey(context);
+		await failNextOpenCodeRequest(key, fault);
+		await failNextOfCredentials(context, { alarms: 2 });
+		await post(context, workspaceId, botId, "Write the brief.");
+		expect(await botStored(context, workspaceId, botId)).toHaveProperty("unrecorded");
+		const check = async () => {
+			const checked = await context.request.post("/api/models/opencode/check");
+			return ((await checked.json()) as { state: string }).state;
+		};
+		return { ...signedIn, key, check };
+	}
+
+	it("never replaces what a check found since", async () => {
+		const { context, workspaceId, botId, key, check } = await reportedTwice({ status: 503 });
+		await failNextOpenCodeRequest(key, { status: 401 });
+		await expect(check()).resolves.toBe("ReconnectNeeded");
+
+		await expect
+			.poll(async () => botStored(context, workspaceId, botId), { timeout: 15_000 })
+			.not.toHaveProperty("unrecorded");
+		await expect(view(context)).resolves.toMatchObject({
+			connections: [{ state: "ReconnectNeeded" }],
+		});
+		await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
+	}, 60_000);
+
+	it("never brings back a limit that lifted since", async () => {
+		const { context, workspaceId, botId, check } = await reportedTwice({
+			status: 429,
+			retryAfter: 600,
+		});
+		await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+		await expect(check()).resolves.toBe("Connected");
+
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 15_000 })
+			.toMatchObject([{ status: "completed", reply: "All done." }]);
+	}, 60_000);
+});
+
+describe("a paused turn whose answer comes while its model is limited", () => {
+	// A job that throws is dropped after three tries, each of which writes the alarm twice.
+	it.each([
+		{ alarms: 8, grants: 0 },
+		{ alarms: 0, grants: 3 },
+	])(
+		"still carries on when $alarms alarm writes and $grants grants fail",
+		async (failing) => {
+			const { context, accountId, workspaceId, botId } = await owner();
+			onTestFinished(async () => {
+				await stop(context, workspaceId);
+				await retireWorkersAiAccount(accountId);
+			});
+			await scopeWorkersAiAccount(accountId);
+			await useIncluded(context);
+			const host = "news.ycombinator.com";
+			await computer(context, workspaceId, [{ host, kind: "navigation" }]);
+			await start(context, workspaceId);
+			const writer = await addSpecialist(context, workspaceId, "Writer");
+			const turnOf = async (bot: string) =>
+				(turnsIn(await botStored(context, workspaceId, bot)) as Turn[])[0];
+
+			await replyToNextTurnOf(
+				"Ditto",
+				{
+					deltas: ["On it."],
+					calls: [{ name: "open_page", arguments: { url: `https://${host}/` }, id: "call_open" }],
+				},
+				accountId,
+			);
+			await post(context, workspaceId, botId, "Read the front page.");
+			const paused = await turnOf(botId);
+			expect(paused?.status).toBe("paused");
+
+			// Another bot meets the limit, which then lasts through the first few probes.
+			for (let limited = 0; limited < 4; limited += 1) {
+				await failNextWorkersAiRequest({ status: 429, account: accountId });
+			}
+			await replyToNextTurnOf("Writer", { deltas: ["Drafted."] }, accountId);
+			await post(context, workspaceId, writer, "Draft the summary.");
+			expect((await turnOf(writer))?.status).toBe("interrupted");
+
+			await failNextOfCredentials(context, { alarms: failing.alarms });
+			await failNext(context, workspaceId, botId, { grants: failing.grants });
+			await replyToNextTurnOf("Ditto", { deltas: ["Front page read."] }, accountId);
+			const answered = await context.request.post(
+				at(workspaceId, `/site-requests/${paused?.id}/${host}`),
+				{ data: { kind: "site" } },
+			);
+			expect(answered.status(), await answered.text()).toBe(200);
+			await expect
+				.poll(async () => turnOf(botId), { timeout: 45_000 })
+				.toMatchObject({ status: "completed", reply: "On it.Front page read." });
+		},
+		90_000,
+	);
 });
