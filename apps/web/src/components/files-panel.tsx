@@ -150,20 +150,19 @@ export function FilesPanel({
 					</div>
 				)}
 			</header>
+			{failed && (
+				<p
+					role="alert"
+					className={`shrink-0 px-6 text-center text-pretty text-muted-foreground ${read ? "pb-3" : "py-12"}`}
+				>
+					{read ? "The file list didn’t refresh." : "Your files didn’t load."}{" "}
+					<Button variant="link" size="sm" className="h-auto px-0 align-baseline" onClick={onRetry}>
+						Try again
+					</Button>
+				</p>
+			)}
 			{!read ? (
-				failed ? (
-					<p role="alert" className="px-6 py-12 text-center text-pretty text-muted-foreground">
-						Your files didn’t load.{" "}
-						<Button
-							variant="link"
-							size="sm"
-							className="h-auto px-0 align-baseline"
-							onClick={onRetry}
-						>
-							Try again
-						</Button>
-					</p>
-				) : (
+				!failed && (
 					<div aria-busy className="flex flex-col gap-2 px-4">
 						<span className="sr-only" role="status">
 							Loading files

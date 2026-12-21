@@ -343,6 +343,30 @@ describe("a workspace's private files", () => {
 		expect((await read(alice.context, alice.workspaceId, "home/bot-1.tar.gz")).status).toBe(200);
 	});
 
+	it("keeps the last file list and offers a retry when a refresh fails", async () => {
+		const { context, workspaceId } = await owner();
+		keepSignedIn(context);
+		await seed(context, workspaceId, "published/p-1/launch.md", "draft");
+		const page = await context.newPage();
+		await page.goto("/?panel=computer", { waitUntil: "networkidle" });
+		await page.getByRole("button", { name: "Files", exact: true }).click();
+		const panel = page.getByRole("region", { name: "Published files" });
+		const file = panel.getByRole("link", { name: "launch.md" });
+		await file.waitFor();
+
+		await page.route(at(workspaceId, "/files"), (route) => route.fulfill({ status: 503 }), {
+			times: 1,
+		});
+		await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+		const alert = panel.getByRole("alert");
+		await alert.waitFor({ timeout: 5000 });
+		expect(await file.isVisible()).toBe(true);
+		await seed(context, workspaceId, "published/p-2/prices.md", "prices");
+		await alert.getByRole("button", { name: "Try again" }).click();
+		await panel.getByRole("link", { name: "prices.md" }).waitFor();
+		expect(await alert.count()).toBe(0);
+	});
+
 	it("says a file was deleted wherever the conversation or the task named it", async () => {
 		const signedIn = await botOwner();
 		const { context, workspaceId, botId, accountId } = signedIn;
