@@ -11,7 +11,6 @@
   "dependencies": {
     "@fontsource-variable/figtree": "5.3.1",
     "@fontsource/jersey-10": "5.3.1",
-    "@rive-app/canvas": "2.61.0",
     "astro": "~7.3.0"
   },
   "devDependencies": {

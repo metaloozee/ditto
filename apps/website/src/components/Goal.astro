@@ -287,10 +287,13 @@ import MotionButton from "./MotionButton.astro";
 	.goal > :global(button) {
 		--wait: 350ms;
 	}
-	.goal[data-waiting] {
+	.goal[data-covered] > :global(button),
+	.goal[data-waiting] > :global(button) {
 		--shown: 0;
+		pointer-events: none;
 	}
 	.goal[data-waiting="past"] {
+		--shown: 0;
 		--way: -1;
 	}
 	/* Coming back from the next section, Ditto has to land before the rest arrives. */

@@ -361,9 +361,6 @@ importers:
       '@fontsource/jersey-10':
         specifier: 5.3.1
         version: 5.3.1
-      '@rive-app/canvas':
-        specifier: 2.61.0
-        version: 2.61.0
       astro:
         specifier: ~7.3.0
         version: 7.3.8(@types/node@24.19.2)(@volar/typescript@2.4.35(typescript@5.9.3))(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.23.1)(typescript@5.9.3)(yaml@2.9.1)
@@ -2568,9 +2565,6 @@ packages:
     engines: {node: '>= 20.0.0'}
     peerDependencies:
       '@redis/client': ^6.3.1
-
-  '@rive-app/canvas@2.61.0':
-    resolution: {integrity: sha512-a1d3cMYO811NdU4JBT+G/IHlhbzkM5v43tyYc3gfz16sbXqhrO8+fV3dR6UHNceUR1m81klZLqjnnEI+vit6IQ==}
 
   '@rolldown/binding-android-arm-eabi@1.2.16':
     resolution: {integrity: sha512-ia3DwAs0OsMGS7+IConptSiyk9pEXkOx/AbJ2n/lAGxH3QkWQus1t8d7gnAT38FCU2sQu8lUbeR6AiZFv4JxaA==}
@@ -8455,8 +8449,6 @@ snapshots:
   '@redis/time-series@6.3.1(@redis/client@6.3.1(@opentelemetry/api@1.9.1))':
     dependencies:
       '@redis/client': 6.3.1(@opentelemetry/api@1.9.1)
-
-  '@rive-app/canvas@2.61.0': {}
 
   '@rolldown/binding-android-arm-eabi@1.2.16':
     optional: true

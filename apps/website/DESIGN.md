@@ -5,7 +5,7 @@ The design system for Ditto's marketing site. The interface is charcoal and stil
 - **Rules** hold for everything here. Read all of them before you build or change anything.
 - **Sections** say how each part of the page works. Read the one you are changing, and The deck when you touch how sections follow each other.
 
-Tokens and classes live in `src/system.css`, and `/design` renders them beside the live scene. The art comes from the Rive scene (`src/office.riv`, artboard "After Hours") and the Hoodie sprites (`apps/web/src/components/hoodies.png`). When you change a token, a class or a section, update this file in the same change. A comment under a rule holds the owner's words, and a newer one wins.
+Tokens and classes live in `src/system.css`, and `/design` renders them beside the live scene. The art comes from the assembly line (`src/assembly.ts`) and the Hoodie sprites (`apps/web/src/components/hoodies.png`). When you change a token, a class or a section, update this file in the same change. A comment under a rule holds the owner's words, and a newer one wins.
 
 ## Before you show it
 
@@ -19,7 +19,7 @@ Tokens and classes live in `src/system.css`, and `/design` renders them beside t
 
 ## The art pixel
 
-`--px` is one art pixel: **3px from 768px wide, 2px below**. At its full 1440px width the scene's outlines are 3px, so the interface and the scene share a line weight.
+`--px` is one art pixel: **3px from 768px wide, 2px below**. The interface and the factory share a line weight.
 
 - Outlines, spacing, pixel type and sprites are multiples of `--px`. Changing it rescales the page.
 - Spacing counts art pixels: `--s1` 2, `--s2` 4, `--s3` 8, `--s4` 16, `--s5` 32, `--s6` 48. On a desktop that is 6, 12, 24, 48, 96 and 144px. `--s3` goes inside and between objects, `--s4` between groups, `--s5` above and below a section.
@@ -29,22 +29,22 @@ Tokens and classes live in `src/system.css`, and `/design` renders them beside t
 
 The site uses the app's dark tokens, by the same names and values (`/DESIGN.md`), so signing up doesn't feel like changing products. When one changes there, change it here. The site has no light mode.
 
-| Token                                | Value                | Use                                         |
-| ------------------------------------ | -------------------- | ------------------------------------------- |
-| `--background`                       | `#19191a`            | The page (the app's sidebar, its darkest)   |
-| `--card`                             | `#222223`            | Cards                                       |
-| `--panel`                            | `#272728`            | Signs and secondary buttons                 |
-| `--border`, `--panel-border`         | `#353537`, `#3e3e40` | Outlines                                    |
-| `--foreground`                       | `#f3f3f4`            | Text                                        |
-| `--muted-foreground`                 | `#c0c1c3`            | Supporting text, glyphs                     |
-| `--primary`, `--on-primary`          | `#f3f3f4`, `#19191a` | The main button                             |
-| `--link`                             | `#9fbdff`            | Links                                       |
-| `--ring`                             | `#5884f8`            | Keyboard focus                              |
-| `--success`                          | `#75d78d`            | Finished work                               |
-| `--destructive`                      | `#fda19a`            | Failed work                                 |
-| `--primary-hover`, `--primary-shade` | `#ffffff`, `#a9aaad` | The main button's hover and bottom edge     |
-| `--line`                             | `#5f5f63`            | Task lines (decorative)                     |
-| `--on-scene`                         | `#19172e`            | Text on the scene's floor; the sprites' ink |
+| Token                                | Value                | Use                                       |
+| ------------------------------------ | -------------------- | ----------------------------------------- |
+| `--background`                       | `#19191a`            | The page (the app's sidebar, its darkest) |
+| `--card`                             | `#222223`            | Cards                                     |
+| `--panel`                            | `#272728`            | Signs and secondary buttons               |
+| `--border`, `--panel-border`         | `#353537`, `#3e3e40` | Outlines                                  |
+| `--foreground`                       | `#f3f3f4`            | Text                                      |
+| `--muted-foreground`                 | `#c0c1c3`            | Supporting text, glyphs                   |
+| `--primary`, `--on-primary`          | `#f3f3f4`, `#19191a` | The main button                           |
+| `--link`                             | `#9fbdff`            | Links                                     |
+| `--ring`                             | `#5884f8`            | Keyboard focus                            |
+| `--success`                          | `#75d78d`            | Finished work                             |
+| `--destructive`                      | `#fda19a`            | Failed work                               |
+| `--primary-hover`, `--primary-shade` | `#ffffff`, `#a9aaad` | The main button's hover and bottom edge   |
+| `--line`                             | `#5f5f63`            | Task lines (decorative)                   |
+| `--on-scene`                         | `#19172e`            | The sprites’ ink and scrollbar outline    |
 
 - A bot's color belongs to that bot. Never use it for a heading, a button or a chart, and for a background only on its own bubble in Facts.
 - Green means finished and nothing else. Work in progress is grey, so the change to green carries the point.
@@ -53,7 +53,7 @@ The site uses the app's dark tokens, by the same names and values (`/DESIGN.md`)
   Why: at full contrast it stands at the same depth as the subject and competes with it.
   <!-- 2026-12-21: "It looks good but does not blend well in the background." -->
 
-Lowest contrast on background, card and panel, WCAG 2: text 13.5, muted 8.3, link 7.9, success 8.5, destructive 7.6, focus ring 4.3. The button label is 15.9 and text on the scene's floor 9.5.
+Lowest contrast on background, card and panel, WCAG 2: text 13.5, muted 8.3, link 7.9, success 8.5, destructive 7.6, focus ring 4.3. The button label is 15.9.
 
 ## Type
 
@@ -94,7 +94,7 @@ Objects have a one-pixel outline and flat color. Depth and softness come from th
 
 A mood reports something: happy for finished work, dizzy for a failure, sleepy for rest. Pass `alt` unless the bot's name is beside it.
 
-The portraits are the reference for how a bot looks, because people see them in the app. In the scene, Clover and Courier still wear different headgear.
+The portraits are the reference for how a bot looks, because people see them in the app.
 
 **A section at rest shows at most four large bots**, with open space between them. The film while it plays and the Facts wall are the exceptions.
   <!-- 2026-12-21: "There are too many bots. I don't want 8. I want a small room to breathe as well." -->
@@ -153,7 +153,7 @@ Why: a job title is one more thing to explain.
 
 Each section's title is one beat. Read alone, the titles should tell the story, and "it" is the factory.
 
-1. The office: "Your own software factory"
+1. The assembly line: "Your own software factory"
 2. Ditto and the tasks: "Give it a goal"
 3. Ditto and its crew: "It works while you're away", ending on "You give it a task. It gives you success."
 4. The facts, as a wall of messages: no title on screen, only for screen readers.
@@ -163,7 +163,7 @@ Each section's title is one beat. Read alone, the titles should tell the story, 
 
 ## Header
 
-Ditto's face, the brand mark at 48px (`scale="mark"`), and the wordmark in `.label` type on the left, Sign Up on the right. All three are centered vertically, with no background and no border. As soon as the page moves, the face and the wordmark fade out together, drifting up, and only Sign Up stays, because the sections have faces of their own. In the last section Sign Up leaves its corner and flies to the middle. They come back at the top. The header's edges line up with the scene's at every width, through the shared `--stage`.
+Ditto's face, the brand mark at 48px (`scale="mark"`), and the wordmark in `.label` type on the left, Sign Up on the right. All three are centered vertically, with no background and no border. As soon as the page moves, the face and the wordmark fade out together, drifting up, and only Sign Up stays, because the sections have faces of their own. In the last section Sign Up leaves its corner and flies to the middle. They come back at the top. The header shares `--stage` with the corner controls, inset by at least `--s3` and capped at 1440px. The artwork spans the viewport.
 
 ## Scrollbar
 
@@ -171,23 +171,23 @@ Ditto's face, the brand mark at 48px (`scale="mark"`), and the wordmark in `.lab
 
 ## The deck
 
-The five sections share one screen, pinned for 520svh. The scroll moves only the hero's artwork, which slides up to the top of the screen, under the transparent header, and fades on its way. Past set points the scroll changes the scene, and the scene plays its own entrance. Scrolling back reverses it.
+The five sections share one screen, pinned for 520svh. The first screen of scroll lifts the factory off Goal. Later scenes play their own entrances at set points. Scrolling back reverses it.
 
-- **Office to Goal**, once the artwork has all but faded: Ditto fades in asleep and opens its eyes. The title, then the lines and the sentence follow it.
+- **Assembly line to Goal**. The belt follows the scroll. The wall trails it by up to 72px. Goal is underneath from the start and glides up the last 22% of its height, slowing to rest. Keep the header transparent. Fade only the first `--s4` at the viewport edge, with no offset for the header. Shade the space below the belt. The hero pause button leaves by halfway, when Ditto wakes. Goal’s pause button appears once the belt has passed.
 - **Goal to Film**, at 1.5 screens: Ditto flies up to its new place. The words go by 250ms, Ditto flies from 200ms to 700ms, the new words follow at 650ms and the crew from 800ms.
 - **Film to Facts**, at 2.6 screens: the film leaves upwards, Ditto included, and the wall comes in.
 - **Facts to Factory**, at 3.7 screens: Sign Up leads. It leaves its corner at once, falls and swings in under the title in one arc, and grows to full size on the way. Everything else follows its flight, `--flight` (800ms, 600ms on a phone): the wall leaves as it sets off, the building fades up dark from 20%, the title and the sentence arrive behind the button from 55%, and the first window lights at 75%, as it settles. The other windows follow from the door outwards. Going back, it takes the same arc up.
 
 With reduced motion or without script, the sections simply follow each other.
 
-## Office
+## Assembly line
 
-`<Office />` is the hero's picture and appears once.
+`<Office />` fills the first screen under the header. The factory wall is a separate layer behind the conveyor. Hang lights from the side girders and leave the middle clear for the centered headline and one sentence.
 
-- It is inset by `--s3`, up to 1440px wide and uncropped. On a landscape screen the whole scene fits under the header.
-- The headline stands on the empty floor at the bottom left, within 40% of the width. Put nothing else over the scene, and never a tint.
-- It is the busiest thing on the page. Nothing else moves while it fills the view.
-- The still image shows first, if the file fails, and under reduced motion. The pause button always stays. On a phone the line and the button move below the scene, so leave 160px there.
+- The hero display uses 112px type with 84px line height on wide screens. Step down to 74⅔px, then 56px as space tightens. On narrow phones the headline wraps to three lines.
+- Clover sends a circuit board along the belt. Cobalt finishes the game. The overhead gripper lifts the cartridge, slides it into Luna’s cabinet and returns above the next board. Cap both ends of the rail with outlined, bolted stops. The screen boots when the cartridge seats. The pusher retracts before the hand returns and the jaws lower once the belt stops. Luna reacts as the picture comes up.
+- A space shooter and a road racer alternate every six seconds. Hover, tap, drag or steer with the arrow keys to take over. Hold the line while the player steers. Escape, leaving with the mouse, losing focus or ten idle seconds returns control to the demo.
+- Open on the completed sequence. Pause at the bottom right. Stop out of view and start still under reduced motion.
 
 ## Goal
 

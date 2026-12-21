@@ -28,7 +28,7 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 			<a class="button object fades flies" href={signUp}>Sign Up</a>
 		</header>
 		<main>
-			<div class="hero"><Office><h1 class="display">Your own <br />software factory</h1></Office></div>
+			<div class="hero veiled"><Office /></div>
 			<Goal />
 			<Cinema />
 			<Facts />
@@ -161,26 +161,31 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 	}
 	const sprite = goalBot.style.cssText;
 
-	/** The scroll slides the artwork up, under the header, and picks the scene. */
+	/** Lift the line off the slower wall. The goal settles underneath as the belt clears it. */
 	function scroll() {
 		header.toggleAttribute("data-scrolled", scrollY > 8);
 		if (!("deck" in main.dataset)) {
 			header.toggleAttribute("data-done", factory.getBoundingClientRect().top < innerHeight / 2);
 			return;
 		}
-		const gone = scrollY / (stage.offsetTop + stage.offsetHeight);
+		const distance = hero.offsetHeight;
 		const screens = scrollY / innerHeight;
-		stage.style.translate = `0 ${-scrollY}px`;
-		stage.style.opacity = String(1 - clamp((gone - 0.08) / 0.6));
+		const lift = clamp(scrollY / distance);
+		stage.style.translate = `0 ${-lift * distance}px`;
+		stage.style.setProperty("--depth", `${lift * 72}px`);
+		stage.style.setProperty("--controls", String(1 - clamp((lift - 0.3) * 5)));
+		goal.style.translate = `0 ${22 * (1 - lift) ** 2}%`;
+		goal.toggleAttribute("data-covered", lift < 0.98);
+		stage.toggleAttribute("data-covered", lift >= 0.5);
 		// Each way has its own threshold, so resting on one never flickers.
-		if (scene === 0 && gone > 0.66) show(1);
+		if (scene === 0 && lift > 0.5) show(1);
 		if (scene === 1 && screens > 1.5) show(2);
 		if (scene === 2 && screens > 2.6) show(3);
 		if (scene === 3 && screens > 3.7) show(4);
 		if (scene === 4 && screens < 3.55) show(3);
 		if (scene === 3 && screens < 2.45) show(2);
 		if (scene === 2 && screens < 1.35) show(1);
-		if (scene === 1 && gone < 0.55) show(0);
+		if (scene === 1 && lift < 0.4) show(0);
 		if (screens > 2.15) cinema.dispatchEvent(new Event("past"));
 	}
 
@@ -191,6 +196,9 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		main.toggleAttribute("data-deck", deck);
 		for (const [i, section] of scenes.entries()) hold(section, i, deck ? 0 : i);
 		stage.removeAttribute("style");
+		goal.style.removeProperty("translate");
+		goal.removeAttribute("data-covered");
+		stage.removeAttribute("data-covered");
 		goalBot.style.cssText = sprite;
 		for (const property of ["translate", "transition"]) cinemaBot.style.removeProperty(property);
 		cinemaBot.style.visibility = deck ? "hidden" : "";
@@ -212,7 +220,9 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 	main.addEventListener("focusin", ({ target }) => {
 		if (!("deck" in main.dataset) || !(target instanceof Element)) return;
 		const wanted = scenes.findIndex((section) => section.contains(target));
-		if (wanted >= 0 && wanted !== scene) scrollTo(0, [0, 1, 1.75, 3, 4.2][wanted] * innerHeight);
+		if (wanted < 0) return;
+		const covered = wanted === 0 ? stage.hasAttribute("data-covered") : wanted === 1 && goal.hasAttribute("data-covered");
+		if (wanted !== scene || covered) scrollTo(0, [0, 1, 1.75, 3, 4.2][wanted] * innerHeight);
 	});
 	deal();
 </script>
@@ -222,13 +232,7 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		/* How many milliseconds Sign Up takes between its corner and the middle. The last section times itself by it. */
 		--flight: 800;
 		--header: calc(54px + var(--s2) * 2);
-		/* The scene and the header share their edges. The whole scene fits under the header on a
-		   landscape screen. */
-		--stage: min(
-			1440px,
-			100% - var(--s3) * 2,
-			max(640px, (100svh - var(--header) - var(--s3)) * 2)
-		);
+		--stage: min(1440px, 100% - var(--s3) * 2);
 	}
 	header {
 		position: fixed;
@@ -300,14 +304,8 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		}
 	}
 	.hero {
-		display: grid;
-		align-content: start;
-		justify-items: center;
-		min-height: 100svh;
-		padding-block: var(--header) var(--s3);
-	}
-	.hero > :global(.stage) {
-		width: var(--stage);
+		--veil: var(--s4);
+		padding-top: var(--header);
 	}
 	/* All sections hold still in the same place while the artwork leaves and the scenes change. */
 	main[data-deck] {
@@ -320,46 +318,28 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		grid-area: 1 / 1;
 		align-self: start;
 	}
-	main[data-deck] > :global([data-waiting]) {
+	main[data-deck] > .hero {
+		z-index: 1;
 		pointer-events: none;
 	}
-	/* The empty floor, clear of the desks and of Courier's walk. */
-	h1 {
+	main[data-deck] > .hero :global(.shade) {
+		--veil: var(--s5);
 		position: absolute;
-		bottom: var(--s3);
-		color: var(--on-scene);
-		left: var(--s3);
-		max-width: 40%;
+		inset: 100% 0 auto;
+		height: var(--veil);
+		background: var(--background);
+		rotate: 180deg;
 	}
-	@media (width < 1360px) {
-		h1 {
-			font-size: var(--type-title);
-			line-height: 42px;
-		}
+	main[data-deck] > .hero :global(.arcade),
+	main[data-deck] > .hero :global(.stage:not([data-covered]) .icon) {
+		pointer-events: auto;
 	}
-	@media (width < 1100px) {
-		h1 {
-			font-size: var(--type-label);
-			line-height: 28px;
-		}
+	main[data-deck] > :global([data-waiting]) {
+		pointer-events: none;
 	}
 	@media (width < 768px) {
 		:global(:root) {
 			--flight: 600;
-			--stage: calc(100% - var(--s3) * 2);
-		}
-		h1 {
-			top: calc(100% + var(--s3));
-			color: var(--foreground);
-			right: 80px;
-			bottom: auto;
-			left: 0;
-			max-width: none;
-			font-size: 56px;
-			line-height: 42px;
-		}
-		.hero {
-			padding-bottom: 160px;
 		}
 	}
 </style>

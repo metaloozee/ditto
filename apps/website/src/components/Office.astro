@@ -1,111 +1,185 @@
 ---
-import poster from "../office.jpg";
+import Bot from "./Bot.astro";
 import MotionButton from "./MotionButton.astro";
+
+interface Props {
+	heading?: "h1" | "h2";
+}
+const { heading: Heading = "h1" } = Astro.props;
 ---
 
 <div class="stage">
+	<div class="scenery"><canvas class="wall" aria-hidden="true"></canvas></div>
+	<canvas id="office" role="img" aria-label="Three bots make game cartridges and load them into an arcade cabinet."></canvas>
+	<div class="words">
+		<Heading class="display">Your own<br />software factory</Heading>
+		<p>A team of bots that builds the software you ask for.</p>
+	</div>
+	<div class="crew" aria-hidden="true">
+		<Bot look="Clover" />
+		<Bot look="Cobalt" />
+		<Bot look="Luna" mood="happy" />
+	</div>
+	<button type="button" class="arcade" aria-label="Play the arcade. Move left or right with the arrow keys or drag to steer. Shoot rocks or dodge traffic. Escape returns to the demo.">
+		<canvas width="50" height="48" aria-hidden="true"></canvas>
+	</button>
 	<MotionButton controls="office" />
-	<img src={poster.src} width={poster.width} height={poster.height} alt="Clover and Luna code in adjacent cubicles while Courier gathers their work for Cobalt to review." loading="eager" fetchpriority="high" />
-	<canvas id="office" width="1440" height="720" aria-hidden="true"></canvas>
-	<slot />
+	<span class="shade veiled" aria-hidden="true"></span>
 </div>
 
 <script>
-	import scene from "../office.riv?url";
-	import wasm from "@rive-app/canvas/rive.wasm?url";
-	import fallback from "@rive-app/canvas/rive_fallback.wasm?url";
+	import { arcade, assembly } from "../assembly";
 
 	const canvas = document.querySelector<HTMLCanvasElement>("#office")!;
-	const button = document.querySelector<HTMLButtonElement>(".stage button")!;
+	const stage = canvas.parentElement!;
+	const wall = stage.querySelector<HTMLCanvasElement>(".wall")!;
+	const button = stage.querySelector<HTMLButtonElement>("[aria-controls=office]")!;
+	const cabinet = stage.querySelector<HTMLButtonElement>(".arcade")!;
+	const play = arcade(cabinet);
+	const crew = stage.querySelectorAll<HTMLElement>(".bot");
 	const motion = matchMedia("(prefers-reduced-motion: reduce)");
-	let player: import("@rive-app/canvas").Rive | undefined;
 	let playing = !motion.matches;
-	let loading = false;
+	let visible = false;
+	let elapsed = play(0);
+	let frame = 0;
+	let last = 0;
+	let draw: ReturnType<typeof assembly> | undefined;
 
-	function unavailable() {
-		player?.cleanup();
-		motion.removeEventListener("change", preferenceChanged);
-		canvas.hidden = true;
-		button.hidden = true;
+	function tick(now: number) {
+		const next = play(Math.min(64, now - last));
+		last = now;
+		if (next !== elapsed) draw?.(next);
+		elapsed = next;
+		frame = requestAnimationFrame(tick);
 	}
 
-	async function update() {
+	function update() {
+		cancelAnimationFrame(frame);
 		button.hidden = false;
 		button.classList.toggle("playing", playing);
 		button.setAttribute("aria-label", playing ? "Pause animation" : "Play animation");
-
-		if (loading) return;
-		if (player) {
-			if (playing) player.play();
-			else player.pause();
-			return;
-		}
-		if (!playing) return;
-
-		loading = true;
-		try {
-			const { Rive, RuntimeLoader } = await import("@rive-app/canvas");
-			RuntimeLoader.setWasmUrl(wasm);
-			RuntimeLoader.setWasmFallbackUrl(fallback);
-			player = new Rive({
-				canvas,
-				src: scene,
-				artboard: "After Hours",
-				stateMachine: "State Machine 1",
-				autoBind: true,
-				autoplay: false,
-				onLoad() {
-					loading = false;
-					if (playing) player?.play();
-				},
-				onLoadError: unavailable,
-			});
-		} catch {
-			unavailable();
+		if (playing && visible && !document.hidden && draw) {
+			last = performance.now();
+			frame = requestAnimationFrame(tick);
 		}
 	}
 
+	new ResizeObserver(() => {
+		draw = assembly(canvas, wall, crew);
+		draw(elapsed);
+		update();
+	}).observe(stage);
+	new IntersectionObserver(([entry]) => {
+		visible = entry.intersectionRatio >= 0.001;
+		update();
+	}, { threshold: 0.001 }).observe(canvas);
+	document.addEventListener("visibilitychange", update);
+	function startGame() {
+		if (!playing) {
+			playing = true;
+			update();
+		}
+	}
+	cabinet.addEventListener("click", startGame);
+	cabinet.addEventListener("keydown", (event) => {
+		if (event.key === "ArrowLeft" || event.key === "ArrowRight") startGame();
+	});
 	button.addEventListener("click", () => {
 		playing = !playing;
-		void update();
+		update();
 	});
-	function preferenceChanged() {
+	motion.addEventListener("change", () => {
 		playing = !motion.matches;
-		void update();
-	}
-	motion.addEventListener("change", preferenceChanged);
-	void update();
+		if (!playing) {
+			elapsed = play(0, true);
+			draw?.(elapsed);
+		}
+		update();
+	});
 </script>
 
 <style>
 	.stage {
+		--base: calc(32 * var(--px));
+		--line-height: calc(96 * var(--px) + var(--base));
 		position: relative;
-		width: min(1440px, 100%);
-		margin-inline: auto;
-	}
-	.stage :global(button) {
-		right: var(--s2);
-		left: auto;
-	}
-	/* Under the scene on a phone, where it would cover a bot. */
-	@media (width < 768px) {
-		.stage :global(button) {
-			top: calc(100% + var(--s2));
-			right: 0;
-			bottom: auto;
-		}
-	}
-	canvas[hidden] {
-		display: none;
-	}
-	img,
-	canvas {
-		display: block;
-		width: 100%;
-		height: auto;
+		background: var(--background);
+		height: max(calc(100svh - var(--header, 78px)), 252px + var(--line-height));
 	}
 	canvas {
 		position: absolute;
+		width: 100%;
+		height: 100%;
+		image-rendering: pixelated;
+	}
+	.scenery {
+		position: absolute;
 		inset: 0;
+		overflow: clip;
+	}
+	.wall {
+		translate: 0 var(--depth, 0px);
+	}
+	.words {
+		position: absolute;
+		inset: 0 0 var(--line-height);
+		display: grid;
+		align-content: center;
+		justify-items: center;
+		gap: var(--s3);
+		text-align: center;
+	}
+	.display {
+		font-size: 112px;
+		line-height: 84px;
+	}
+	p {
+		color: var(--muted-foreground);
+		max-width: min(76%, 46ch);
+		text-wrap: balance;
+	}
+	.crew {
+		position: absolute;
+		inset: auto 5% calc(var(--base) + var(--px) * 48);
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		justify-items: center;
+	}
+	.arcade {
+		position: absolute;
+		left: 80%;
+		translate: -50% 0;
+		bottom: var(--base);
+		width: calc(50 * var(--px));
+		height: calc(48 * var(--px));
+		border: 0;
+		padding: 0;
+		background: transparent;
+		touch-action: pan-y;
+		cursor: crosshair;
+	}
+	.arcade canvas { inset: 0; }
+	.stage :global(.icon) {
+		opacity: var(--controls, 1);
+		transition: none;
+		right: var(--s3);
+		left: auto;
+		bottom: var(--s2);
+	}
+	@media (width < 1100px), (height < 740px) {
+		.display { font-size: var(--type-display); line-height: 56px; }
+	}
+	@media (width < 768px) {
+		.stage { --base: 84px; }
+		.display { font-size: 56px; line-height: 42px; }
+		.crew { inset-inline: 0; }
+		.arcade { left: calc(100% * 5 / 6); }
+	}
+	@media (width < 470px) {
+		.stage { min-height: 574px; }
+		.display { max-width: 75%; }
+	}
+	@media (width < 470px) and (height >= 740px) and (width >= 350px) {
+		.display { font-size: var(--type-display); line-height: 56px; }
 	}
 </style>
