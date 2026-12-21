@@ -2,9 +2,10 @@
 // tasks with an uncertain action, whole on each change.
 import * as z from "zod/mini";
 
-import type { DeskApproval, DeskSite, TaskView } from "#/workspace-rpc.ts";
+import type { DeskApproval, DeskSite, Member, TaskView } from "#/workspace-rpc.ts";
 
 import { approvalSchema } from "./approvals.ts";
+import { memberSchema } from "./bots.ts";
 import { siteRequestSchema } from "./site-requests.ts";
 import { taskViewSchema } from "./tasks.ts";
 
@@ -13,6 +14,7 @@ const frameSchema = z.object({
 	requests: z.array(z.object({ approval: approvalSchema, title: z.string() })),
 	sites: z.array(z.object({ site: siteRequestSchema, title: z.string() })),
 	tasks: z.array(taskViewSchema),
+	deleted: z.optional(z.array(memberSchema)),
 });
 
 /** Everything the Desk lists, as one frame of the feed carries it. */
@@ -20,6 +22,8 @@ export interface DeskFrame {
 	requests: DeskApproval[];
 	sites: DeskSite[];
 	tasks: TaskView[];
+	/** All deletions on join, then only new ones. */
+	deleted?: Member[];
 }
 
 /** The first wait before joining again; each failed try doubles it, up to `RETRY_MAX_MS`. */

@@ -121,7 +121,8 @@ type Blocked = {
 		host: string;
 		kind: "navigation" | "subresource";
 		at: string;
-		screen: number | "load";
+		screen: number | "load" | "shell";
+		job?: string;
 	}[];
 };
 /** The filter's refused hosts on its policy port, as the Workspace object reads them. */
@@ -441,6 +442,66 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			expect(refused.status).toBe(400);
 		});
 
+		it("packs and unpacks one bot's folder, leaving the others and the rest of /work alone", async () => {
+			const home = (bot: string, since = "") => fetch(`${shell}/home/${bot}?since=${since}`);
+			const write = (bot: string, command: string) => runCommand(shell, command, { bot });
+			const read = async (bot: string) =>
+				(await write(bot, "cat draft.txt; stat -c %a draft.txt")).job?.output;
+
+			expect((await home("bot-unused")).status).toBe(204);
+
+			await write(
+				"bot-c",
+				"echo 'draft c' >draft.txt; chmod 666 draft.txt; echo stray >/work/stray",
+			);
+			await write("bot-d", "echo 'draft d' >draft.txt");
+			const packed = await home("bot-c");
+			expect(packed.status).toBe(200);
+			const kept = packed.headers.get("x-fingerprint") ?? "";
+			const archive = await packed.arrayBuffer();
+
+			// Another bot's work isn't a change to this one's.
+			await write("bot-d", "echo 'draft d2' >draft.txt");
+			expect((await home("bot-c", kept)).status).toBe(304);
+
+			await write("bot-c", "rm -rf /work/bot-c /work/stray");
+			const put = (bot: string) => fetch(`${shell}/home/${bot}`, { method: "PUT", body: archive });
+			expect((await put("bot-c")).status).toBe(200);
+			// Back as it was, so nothing looks changed since the backup.
+			expect((await home("bot-c", kept)).status).toBe(304);
+			await expect(read("bot-c")).resolves.toBe("draft c\n666\n");
+			await expect(read("bot-d")).resolves.toBe("draft d2\n644\n");
+			await expect(write("bot-d", "ls /work/stray")).resolves.toMatchObject({ job: { exit: 2 } });
+
+			// One bot's archive never unpacks as another's, and no path leaves the bots' folder.
+			expect((await put("bot-d")).status).toBe(422);
+			expect((await home("..%2Fetc")).status).toBe(400);
+			expect((await put("..%2Fetc")).status).toBe(400);
+		}, 60_000);
+
+		it("removes one bot's folder, whatever is in it, and follows no link out of it", async () => {
+			const remove = (bot: string) => fetch(`${shell}/home/${bot}`, { method: "DELETE" });
+			const look = async (path: string) =>
+				(await runCommand(shell, `ls -d ${path} 2>&1`, { bot: "bot-g" })).job?.exit;
+			await runCommand(shell, "mkdir -p shut/in; chmod 000 shut; ln -s /work/bot-g there", {
+				bot: "bot-f",
+			});
+			await runCommand(shell, "echo mine >draft.txt; ln -sfn /work/bot-g /work/bot-h");
+
+			expect((await remove("bot-f")).status).toBe(204);
+			expect(await look("/work/bot-f")).toBe(2);
+			expect((await remove("bot-f")).status).toBe(204);
+			expect((await remove("bot-h")).status).toBe(204);
+			expect(await look("/work/bot-h")).toBe(2);
+			expect(await look("/work/bot-g")).toBe(0);
+			expect((await remove("..%2Fetc")).status).toBe(400);
+		}, 60_000);
+
+		it("takes a link in place of a bot's folder for no folder", async () => {
+			await runCommand(shell, "rm -rf /work/bot-e; ln -s /etc /work/bot-e");
+			expect((await fetch(`${shell}/home/bot-e`)).status).toBe(204);
+		}, 60_000);
+
 		it("is out of reach of every process on the computer", async () => {
 			const reach =
 				"curl -s -o /dev/null -w '%{http_code}' --noproxy '*' http://127.0.0.1:8085/jobs";
@@ -465,13 +526,12 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			await expect(runCommand(shell, status("https://example.com/"))).resolves.toMatchObject({
 				job: { output: "200" },
 			});
-			// Not an approved site: the filter refuses it, and records it as the shell's.
-			await expect(runCommand(shell, status("https://example.org/"))).resolves.toMatchObject({
-				job: { output: "403" },
-			});
+			// Not an approved site: the filter refuses it, and records it as that command's.
+			const tried = await runCommand(shell, status("https://example.org/"));
+			expect(tried).toMatchObject({ job: { output: "403" } });
 			const refused = await blocked(policy);
 			expect(refused.blocked).toContainEqual(
-				expect.objectContaining({ host: "example.org", screen: "shell" }),
+				expect.objectContaining({ host: "example.org", screen: "shell", job: tried.job?.job }),
 			);
 			// What it reached is recorded as the shell's, so its turn counts as having read it.
 			const reached = (await (await fetch(`${policy}/reached?after=0`)).json()) as {
@@ -584,6 +644,119 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 		expect(await json(`${control}/devtools-reach`)).toEqual({
 			chrome: "refused",
 			gate: "reachable",
+		});
+	});
+
+	describe("a second screen (#130)", () => {
+		type Screen = { url: string; title: string; text?: string; error?: string };
+		const act = async (screen: number | null, action: object) => {
+			const answer = await fetch(`${control}/act${screen === null ? "" : `?screen=${screen}`}`, {
+				method: "POST",
+				body: JSON.stringify(action),
+			});
+			return { status: answer.status, ...((await answer.json()) as Screen) };
+		};
+		const open = (blank = false) =>
+			json(`${control}/screens?screen=1${blank ? "&blank=1" : ""}`, { method: "POST" });
+		const shown = (screen: number) => json(`${control}/page?screen=${screen}`) as Promise<Screen>;
+		const site = "http://127.0.0.1:4180/";
+		let server: string;
+
+		beforeAll(async () => {
+			const page =
+				"<title>Form</title><input aria-label=Name style='position:fixed;left:0;top:0;width:400px;height:100px' oninput='document.title=this.value'>" +
+				"<button style='position:fixed;left:500px;top:0;width:400px;height:400px' onclick='window.open(location.href)'>Open</button>";
+			const encoded = Buffer.from(page).toString("base64");
+			const started = await fetch(`${shell}/jobs`, {
+				method: "POST",
+				body: JSON.stringify({
+					command: `mkdir -p form && echo ${encoded} | base64 -d >form/index.html && exec python3 -m http.server 4180 --bind 127.0.0.1 -d form`,
+					bot: "bot-server",
+					timeout: 300,
+				}),
+			});
+			expect(started.status).toBe(201);
+			server = ((await started.json()) as Job).job;
+			const served = await runCommand(shell, `curl -s --retry 10 --retry-connrefused ${site}`);
+			expect(served.job?.output).toContain("<title>Form</title>");
+		}, 30_000);
+
+		afterAll(async () => {
+			await fetch(`${shell}/jobs/${server}`, { method: "DELETE" });
+		});
+
+		it("starts when asked, once, and takes its input apart from the first", async () => {
+			const before = await shown(0);
+			await expect(open()).resolves.toEqual({ screen: 1, started: true });
+			await expect(open()).resolves.toEqual({ screen: 1, started: false });
+			await expect(act(1, { kind: "navigate", url: site })).resolves.toMatchObject({ url: site });
+			await act(1, { kind: "click", x: 200, y: 150 });
+			await act(1, { kind: "type", text: "Grace" });
+			await expect(act(1, { kind: "read" })).resolves.toMatchObject({ title: "Grace" });
+			await expect(shown(0)).resolves.toEqual(before);
+		}, 90_000);
+
+		it("runs another beside it, apart from it, and neither waits for the other", async () => {
+			await expect(json(`${control}/screens?screen=2`, { method: "POST" })).resolves.toEqual({
+				screen: 2,
+				started: true,
+			});
+			await act(2, { kind: "navigate", url: site });
+			await act(2, { kind: "click", x: 200, y: 150 });
+			let typing = true;
+			const typed = act(1, { kind: "type", text: "a".repeat(500) }).finally(() => {
+				typing = false;
+			});
+			await act(2, { kind: "type", text: "Ada" });
+			await expect(act(2, { kind: "read" })).resolves.toMatchObject({ title: "Ada" });
+			expect(typing).toBe(true);
+			await typed;
+			await expect(act(1, { kind: "read" })).resolves.toMatchObject({
+				title: `Grace${"a".repeat(500)}`,
+			});
+			await expect(json(`${control}/devtools-reach?screen=2`)).resolves.toEqual({
+				chrome: "refused",
+				gate: "reachable",
+			});
+		}, 90_000);
+
+		it("starts again on one blank page, with every earlier one closed", async () => {
+			await act(1, { kind: "navigate", url: site });
+			// The page opens a tab of its own.
+			await act(1, { kind: "click", x: 700, y: 300 });
+			const pages = async () =>
+				JSON.parse(
+					await docker("exec", name, "curl", "-s", "http://127.0.0.1:9241/json/list"),
+				).filter((target: { type: string }) => target.type === "page") as { url: string }[];
+			await expect.poll(async () => (await pages()).length).toBe(2);
+
+			await expect(open(true)).resolves.toEqual({ screen: 1, started: false });
+			expect((await pages()).map(({ url }) => url)).toEqual(["about:blank"]);
+			await expect(act(1, { kind: "read" })).resolves.toMatchObject({ url: "about:blank" });
+		}, 60_000);
+
+		it("keeps local clients off its Chrome's own DevTools port", async () => {
+			await expect(json(`${control}/devtools-reach?screen=1`)).resolves.toEqual({
+				chrome: "refused",
+				gate: "reachable",
+			});
+		});
+
+		it("opens none of the computer's own ports, on any screen", async () => {
+			for (const port of [
+				5901, 5902, 5903, 6081, 6082, 6083, 8101, 8102, 9222, 9223, 9231, 9232, 9241, 9242,
+			]) {
+				for (const screen of [0, 1, 2]) {
+					const answer = await act(screen, { kind: "navigate", url: `http://127.0.0.1:${port}/` });
+					expect(answer.status, `${port} on screen ${screen}`).toBe(400);
+				}
+			}
+		});
+
+		it("takes no action that names no screen, or one there isn't", async () => {
+			for (const screen of [null, 9]) {
+				expect((await act(screen, { kind: "read" })).status).toBe(404);
+			}
 		});
 	});
 

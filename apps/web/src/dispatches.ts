@@ -75,6 +75,22 @@ export class Dispatches {
 			.sort((a, b) => a.seq - b.seq);
 	}
 
+	/** What `bot` sent, in its tasks and outside them. */
+	by(bot: string): Dispatch[] {
+		return [...this.#storage.kv.list<Dispatch>({ prefix: "dispatch:" })]
+			.map(([, dispatch]) => dispatch)
+			.filter((dispatch) => dispatch.bot === bot);
+	}
+
+	/** Drops what deleted `bot` sent, except what `keeps` says a task still shows. */
+	forget(bot: string, keeps: (task: string) => boolean): void {
+		for (const dispatch of this.by(bot)) {
+			if (keeps(dispatch.task)) continue;
+			this.#storage.kv.delete(keyOf(dispatch));
+			this.#storage.kv.delete(SENDING + dispatch.id);
+		}
+	}
+
 	get(task: string, id: string): Dispatch | undefined {
 		return this.#storage.kv.get<Dispatch>(keyOf({ task, id }));
 	}

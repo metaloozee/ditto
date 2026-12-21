@@ -3,39 +3,220 @@ import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import * as React from "react";
 
-import { ScreenCaption, ScreenFrame } from "#/components/bot-screen.tsx";
+import {
+	BotScreens,
+	ScreenCaption,
+	ScreenTaken,
+	ScreenWait as ScreenWaiting,
+	ScreenWaitEnded,
+} from "#/components/bot-screen.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { teamBotOf, type TeamBot } from "#/components/workspace.tsx";
+import type { HeldScreen, ScreenWait } from "#/workspace-rpc.ts";
 
 const RECONNECT_MS = 3_000;
 
+/** Who holds the screens and who waits for one, as last read. */
+interface Seats {
+	screens: readonly HeldScreen[];
+	waiting: readonly (ScreenWait & { since: number })[];
+}
+const NO_SEATS: Seats = { screens: [], waiting: [] };
+
+/** The watched bot's screen went to another bot, or its wait ended without one. */
+type Notice =
+	| { bot: Holder; by: HeldScreen; why: "idle" | "released" }
+	| { bot: Holder; by?: undefined };
+type Holder = HeldScreen["bot"];
+
+interface Watching {
+	place: string;
+	seats: Seats;
+	/** The bot whose screen or wait the display shows. */
+	bot?: string;
+	/** The owner chose the shared browser, which stays while a bot here goes on using or awaiting a screen. */
+	shared: boolean;
+	notice?: Notice;
+}
+
+/** Those of `bots` on a screen, and those waiting for one. */
+const inView = (seats: Seats, bots: readonly string[]) => ({
+	screens: seats.screens.filter(({ bot }) => bots.includes(bot.id)),
+	waits: seats.waiting.filter(({ bot, gaveUp }) => bots.includes(bot.id) && !gaveUp),
+});
+
+/** What to show once `place` or who holds the screens changed. `bots` are the ones in view. */
+function watchNext(was: Watching, place: string, bots: readonly string[], seats: Seats): Watching {
+	const { screens, waits } = inView(seats, bots);
+	const listed = [...screens, ...waits].map(({ bot }) => bot.id);
+	const same = was.place === place;
+	const of = (id: string | undefined) => (seat: { bot: Holder }) => seat.bot.id === id;
+
+	let notice = same ? was.notice : undefined;
+	if (notice) {
+		const { bot, by } = notice;
+		const over =
+			screens.some(of(bot.id)) ||
+			(by
+				? !seats.screens.some((held) => held.screen === by.screen && held.bot.id === by.bot.id)
+				: waits.some(of(bot.id)));
+		if (over) notice = undefined;
+	} else if (same && was.bot) {
+		const held = was.seats.screens.find(of(was.bot));
+		const by = seats.screens.find(({ screen }) => screen === held?.screen);
+		if (held && by?.after?.bot === was.bot && !screens.some(of(was.bot))) {
+			notice = { bot: held.bot, by, why: by.after.why };
+		}
+		const waited = was.seats.waiting.find(of(was.bot));
+		if (waited && !waited.gaveUp && seats.waiting.find(of(was.bot))?.gaveUp) {
+			notice = { bot: waited.bot };
+		}
+	}
+	// Alone in view, with no dock to say it, a bot that lost its screen and waits shows its wait.
+	if (notice && bots.length === 1 && waits.length > 0) notice = undefined;
+
+	const before = inView(was.seats, bots);
+	const shared =
+		same &&
+		was.shared &&
+		[...before.screens, ...before.waits].some(({ bot }) => listed.includes(bot.id));
+	const stays = same && was.bot !== undefined && listed.includes(was.bot);
+	const bot = notice || shared ? undefined : stays ? was.bot : listed[0];
+	return { place, seats, bot, shared, notice };
+}
+
+/**
+ * Whose screen the owner watches: the one held by the bot in view, or in a group thread by the
+ * member they pick; or else the shared browser, where agent-browser works.
+ */
 export function LiveScreen({
 	workspaceId,
+	place,
+	bots,
+	team,
+	onOpenBot,
+	seats,
 	filesLost,
 	restarting,
 	onRestart,
 }: {
 	workspaceId: string;
+	/** The open conversation or group thread. */
+	place: string;
+	/** The conversation's bot, or the open group thread's members. */
+	bots: readonly string[];
+	team: readonly TeamBot[];
+	onOpenBot: (id: string) => void;
+	seats: Seats;
 	filesLost: boolean;
 } & React.ComponentProps<typeof FilesNotBack>) {
-	const [viewing, setViewing] = React.useState(false);
+	const [connected, setConnected] = React.useState<number>();
+	const members = bots.join();
+	const [seenMembers, setSeenMembers] = React.useState(members);
+	const [watching, setWatching] = React.useState(() =>
+		watchNext({ place, seats: NO_SEATS, shared: false }, place, bots, seats),
+	);
+	if (watching.place !== place || watching.seats !== seats || seenMembers !== members) {
+		setSeenMembers(members);
+		setWatching(watchNext(watching, place, bots, seats));
+	}
+	const teamBot = teamBotOf(team);
+	const watch = (bot: string) =>
+		setWatching((was) => ({ ...was, bot, shared: false, notice: undefined }));
+	const watchShared = () =>
+		setWatching((was) => ({ ...was, bot: undefined, shared: true, notice: undefined }));
+
+	const { notice } = watching;
+	const { screens, waits } = inView(seats, bots);
+	const held = seats.screens.find(({ bot }) => bot.id === watching.bot);
+	const wait = waits.find(({ bot }) => bot.id === watching.bot);
+
+	let view: string;
+	let display: React.ReactNode;
+	let caption: React.ReactNode;
+	if (notice?.by) {
+		const { bot, by, why } = notice;
+		view = `taken-${bot.id}`;
+		display = (
+			<ScreenTaken
+				bot={teamBot(bot)}
+				by={teamBot(by.bot)}
+				why={why}
+				onWatch={() => (bots.includes(by.bot.id) ? watch(by.bot.id) : onOpenBot(by.bot.id))}
+				onShared={watchShared}
+			/>
+		);
+	} else if (notice) {
+		view = `ended-${notice.bot.id}`;
+		display = <ScreenWaitEnded bot={teamBot(notice.bot)} onShared={watchShared} />;
+	} else if (wait && !held) {
+		view = `wait-${wait.bot.id}`;
+		display = (
+			<LiveWait bot={teamBot(wait.bot)} holders={wait.holders.map(teamBot)} since={wait.since} />
+		);
+	} else {
+		const screen = held?.screen ?? 0;
+		const viewing = connected === screen;
+		const whose = held ? `${held.bot.name}’s screen` : "Shared browser";
+		view = held?.bot.id ?? "shared";
+		display = (
+			<div
+				role="img"
+				aria-label={held ? `${held.bot.name}’s screen, live` : "The shared browser, live"}
+				className="size-full"
+			>
+				<LiveView workspaceId={workspaceId} screen={screen} onViewing={setConnected} />
+			</div>
+		);
+		// Names the bot only where no dock does.
+		const alone = screens.length + waits.length < 2;
+		caption = (
+			<ScreenCaption busy={!viewing}>
+				{!viewing ? "Connecting…" : alone ? `${whose} · watching only` : "Watching only"}
+			</ScreenCaption>
+		);
+	}
 	return (
 		<>
 			{filesLost && <FilesNotBack restarting={restarting} onRestart={onRestart} />}
-			<ScreenFrame role="img" aria-label="Ditto’s screen, live">
-				<LiveView workspaceId={workspaceId} onViewing={setViewing} />
-				<ScreenCaption busy={!viewing}>{viewing ? "Watching only" : "Connecting…"}</ScreenCaption>
-			</ScreenFrame>
+			<BotScreens
+				screens={screens.map(({ bot }) => teamBot(bot))}
+				waiting={waits.map(({ bot }) => teamBot(bot))}
+				shown={watching.bot}
+				onShow={watch}
+				view={view}
+				caption={caption}
+			>
+				{display}
+			</BotScreens>
 		</>
 	);
 }
 
+/** The wait, counting on between status reads. */
+function LiveWait({
+	since,
+	...wait
+}: { since: number } & Omit<React.ComponentProps<typeof ScreenWaiting>, "waited">) {
+	const read = () => Math.min(Math.max(Math.floor((Date.now() - since) / 1000), 0), 300);
+	const [waited, setWaited] = React.useState(read);
+	React.useEffect(() => {
+		const timer = window.setInterval(() => setWaited(read()), 1_000);
+		return () => window.clearInterval(timer);
+	});
+	return <ScreenWaiting {...wait} waited={waited} />;
+}
+
 function LiveView({
 	workspaceId,
+	screen,
 	onViewing,
 }: {
 	workspaceId: string;
-	onViewing: (viewing: boolean) => void;
+	screen: number;
+	/** Told `screen` once it shows. A view leaving after the next one came takes back only its own. */
+	onViewing: React.Dispatch<React.SetStateAction<number | undefined>>;
 }) {
 	const target = React.useRef<HTMLDivElement>(null);
 	const [attempt, setAttempt] = React.useState(0);
@@ -45,20 +226,22 @@ function LiveView({
 		let rfb: { disconnect(): void } | undefined;
 		let retry: number | undefined;
 		let ended = false;
+		const gone = () => onViewing((now) => (now === screen ? undefined : now));
 		// Loaded on the client only: noVNC needs the DOM.
 		void import("@novnc/novnc").then(({ default: RFB }) => {
 			if (ended) return;
 			const url = new URL(`/api/workspaces/${workspaceId}/computer/screen`, location.href);
+			url.searchParams.set("screen", String(screen));
 			url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 			const client = new RFB(element, url.href);
 			client.viewOnly = true;
 			client.scaleViewport = true;
 			client.focusOnClick = false;
 			client.background = "transparent";
-			client.addEventListener("connect", () => onViewing(true));
+			client.addEventListener("connect", () => onViewing(screen));
 			client.addEventListener("disconnect", () => {
-				onViewing(false);
 				if (ended) return;
+				gone();
 				retry = window.setTimeout(() => setAttempt((n) => n + 1), RECONNECT_MS);
 			});
 			rfb = client;
@@ -67,9 +250,9 @@ function LiveView({
 			ended = true;
 			window.clearTimeout(retry);
 			rfb?.disconnect();
-			onViewing(false);
+			gone();
 		};
-	}, [workspaceId, attempt, onViewing]);
+	}, [workspaceId, screen, attempt, onViewing]);
 	return <div ref={target} className="size-full" />;
 }
 
@@ -79,13 +262,21 @@ function readStatus(answer: unknown) {
 	if (typeof answer !== "object" || answer === null || !("computer" in answer)) return null;
 	// The start didn't get the working files back, so this computer keeps nothing new (#90).
 	const filesLost = "filesRestore" in answer && answer.filesRestore === "failed";
-	return { running: answer.computer === "running", filesLost };
+	const screens = "screens" in answer ? (answer.screens as HeldScreen[]) : [];
+	const waiting = "waiting" in answer ? (answer.waiting as ScreenWait[]) : [];
+	const now = Date.now();
+	const seats: Seats = {
+		screens,
+		waiting: waiting.map((wait) => ({ ...wait, since: now - wait.waited * 1000 })),
+	};
+	return { running: answer.computer === "running", filesLost, seats };
 }
 
 /** Status reads only while the panel is open. A closed panel never starts a computer. */
 export function useLiveScreen(workspaceId: string, initial: boolean, watching: boolean) {
 	const [running, setRunning] = React.useState(initial);
 	const [filesLost, setFilesLost] = React.useState(false);
+	const [seats, setSeats] = React.useState(NO_SEATS);
 	const [restarting, setRestarting] = React.useState(false);
 	const [polls, setPolls] = React.useState(0);
 	const at = (path: string) => `/api/workspaces/${workspaceId}${path}`;
@@ -102,6 +293,7 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 				if (!status || ended) return;
 				setRunning(status.running);
 				setFilesLost(status.filesLost);
+				setSeats(status.seats);
 			} catch {
 				// Kept as it was; the next read tries again.
 			}
@@ -134,7 +326,7 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 			read();
 		}
 	};
-	return { running, filesLost, restarting, onRestart: () => void restart() };
+	return { running, filesLost, seats, restarting, onRestart: () => void restart() };
 }
 
 function FilesNotBack({ restarting, onRestart }: { restarting: boolean; onRestart: () => void }) {

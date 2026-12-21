@@ -79,7 +79,7 @@ Ditto, the permanent bot in a workspace. The owner can ask it to assign work to 
 
 **Specialist**
 
-A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks.
+A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder and files backup go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
 _Avoid_: Subagent, worker
 
 **Task**
@@ -134,12 +134,17 @@ _Avoid_: Sandbox, desktop, VM
 
 **Screen**
 
-The desktop, with its own browser, that one bot holds on the shared computer while it works there. A workspace has a limited number, and a bot that needs one when all are held waits for the next free screen.
+The desktop, with its own browser, that one bot holds on the shared computer while it works there. The bot gives it back when its turn ends or pauses. A workspace has a limited number, and a bot that needs one when all are held waits up to five minutes for one. The shared browser isn't a screen.
 _Avoid_: Desktop, session, display
+
+**Shared browser**
+
+The shared computer's first browser, which bots drive from their shell commands, each in a tab of its own. No bot holds it.
+_Avoid_: Main Chrome, first screen
 
 **Live view**
 
-The owner watching a bot work on its screen. Watching sends no input and keeps no computer awake.
+The owner watching a bot work on its screen, or the shared browser when no bot in view holds one. Watching sends no input and keeps no computer awake.
 _Avoid_: Stream, Live View link
 
 **Memory**
@@ -226,5 +231,5 @@ _Avoid_: Classifier, auto mode
 
 **Files backup**
 
-A private R2 archive of the bot folders under `/work`. The shell user’s home and browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop. Recovery after a crash uses the last successful backup.
+A private R2 archive of one bot’s folder under `/work`. Each bot on the team has its own, deleted with the bot. Other files under `/work`, the shell user’s home and the browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop. Recovery after a crash uses each bot’s last successful backup.
 _Avoid_: Snapshot, checkpoint (for the archive itself)

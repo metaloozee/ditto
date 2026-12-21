@@ -25,7 +25,7 @@ import type {
 	TurnStatus,
 	Untrusted,
 } from "./bot-rpc.ts";
-import { refOf, searched, sharesOf } from "./bot-rpc.ts";
+import { BOT_ERASED, refOf, searched, sharesOf } from "./bot-rpc.ts";
 import {
 	Conversation,
 	type Earlier,
@@ -356,12 +356,18 @@ function describeOpened(opened: OpenedPage): string {
 	return `The page loaded through the shared computer's filter: the site answered HTTP ${opened.status ?? "with no status"}. This only shows the site can be reached: the page is not open in the computer's browser.`;
 }
 
-const NOT_ON_SCREEN: Record<Extract<ActedOnScreen, { refused: unknown }>["refused"], string> = {
+const NOT_ON_SCREEN: Record<
+	Extract<ActedOnScreen, { refused: unknown }>["refused"] | "ended",
+	string
+> = {
+	ended: "The turn ended, so nothing happened on your screen.",
 	stopped: "The shared computer is stopped, so nothing happened on your screen.",
 	cancelled: "The owner cancelled this task, so nothing happened on your screen. Stop here.",
 	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
 	"not-an-action": "That is not an action your screen takes, so nothing happened.",
-	"read-first": "The computer stopped. Read the new screen or navigate before sending input.",
+	"read-first":
+		"The screen starts on a blank page, because the computer stopped or another bot used it since. Read it or navigate before sending input.",
+	busy: "No screen came free in five minutes, so nothing happened. Carry on without the screen, or tell the owner you need it and what for.",
 };
 
 const NOT_PUBLISHED: Record<Extract<PublishOutcome, { refused: unknown }>["refused"], string> = {
@@ -416,6 +422,9 @@ function isUncertainBack(payload: unknown): payload is UncertainBack {
 	);
 }
 
+/** How long `use_screen` waits for a screen another bot holds, and how often it asks meanwhile. */
+const SCREEN_WAIT_SECONDS = 5 * 60;
+const SCREEN_ASK_MS = 3_000;
 /** The longest a shell command's answer waits for it to end before the model reads it. */
 const SHELL_WAIT_SECONDS = 30;
 
@@ -573,6 +582,15 @@ const botReply = (turn: Turn, from = 0): LoggedMessage => ({
 	text: turn.reply.slice(from),
 	at: turn.endedAt ?? turn.startedAt,
 });
+
+/** All that is kept of a deleted bot, so nothing is written to its object again. */
+const ERASED = "erased";
+
+/** `ctx` of a bot that wasn't deleted. Checked before anything else touches its storage. */
+function unerased(ctx: DurableObjectState): DurableObjectState {
+	if (ctx.storage.kv.get(ERASED)) throw new Error(BOT_ERASED);
+	return ctx;
+}
 
 /**
  * One per bot, holding its one lifetime conversation and running its turns through Pi. Holds no
@@ -766,7 +784,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #lifecycle: Lifecycle<AuthEnv>;
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
-		super(ctx, env);
+		super(unerased(ctx), env);
 		this.#log = new MessageLog(ctx.storage.sql);
 		this.#memory = new CoreMemory(ctx.storage.sql);
 		this.#files = new MemoryFiles(ctx.storage.sql);
@@ -1615,6 +1633,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	async erase(): Promise<void> {
+		for (const socket of this.ctx.getWebSockets()) socket.close(1000, BOT_ERASED);
+		await this.ctx.storage.deleteAlarm();
+		await this.ctx.storage.deleteAll();
+		this.ctx.storage.kv.put(ERASED, true);
+		await this.ctx.storage.sync();
+		// What still runs in this instance ends with it, so it writes nothing more.
+		this.ctx.abort(BOT_ERASED);
+	}
+
 	taskChanged(task: TaskView): void {
 		this.#broadcast({ type: "task", task });
 	}
@@ -2133,7 +2161,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests, approvals, tasks, members, unsent] = await Promise.all([
+			const [page, pending, siteRequests, approvals, tasks, roster, unsent] = await Promise.all([
 				this.history(null, reach),
 				this.pending(ids),
 				this.#siteRequests(),
@@ -2148,7 +2176,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				type: "sync",
 				...pending,
 				turns,
-				members,
+				...roster,
 				siteRequests,
 				approvals,
 				tasks,
@@ -2186,10 +2214,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return membership ? this.env.WORKSPACE.getByName(membership.workspaceId) : null;
 	}
 
-	/** The workspace's bots, for a page that may have missed one being created while away. */
-	async #members(): Promise<Member[]> {
-		const workspace = await this.#workspace();
-		return workspace ? await workspace.members() : [];
+	/** The workspace's bots, and those deleted, for a page that may have missed either while away. */
+	async #members(): Promise<{ members: Member[]; deleted: Member[] }> {
+		const team = await (await this.#workspace())?.team(this.#botId);
+		if (!team) return { members: [], deleted: [] };
+		return { members: [team.chiefOfStaff, ...team.specialists], deleted: team.deleted };
 	}
 
 	/** The tasks this bot handed on, as its workspace keeps them. */
@@ -2300,7 +2329,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!this.#shared || this.#shared.turnId !== turnId) {
 			const read = async () => {
 				const workspace = await this.#workspace();
-				return workspace ? await workspace.sharedPreferences() : [];
+				return workspace ? await workspace.sharedPreferences(this.#botId) : [];
 			};
 			this.#shared = {
 				turnId,
@@ -2341,14 +2370,30 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Takes `action` on its workspace's screen for turn `turnId` (#85). What a page shows is the site's
-	 * word, not the owner's, so the turn is marked as having read from it.
+	 * Takes `action` on a screen of its workspace for turn `turnId` (#85), waiting for one while
+	 * other bots hold them all. What a page shows is the site's word, not the owner's, so the turn is
+	 * marked as having read from it.
 	 */
 	async #useScreen(turnId: string, action: Record<string, unknown>): Promise<string> {
 		try {
 			const workspace = await this.#workspace();
 			if (!workspace) return NOT_ON_SCREEN["not-a-member"];
-			const acted = await workspace.act(this.#botId, turnId, action);
+			const running = this.#running?.id === turnId ? this.#running : null;
+			const seconds = Number(this.env.SCREEN_WAIT_SECONDS ?? SCREEN_WAIT_SECONDS);
+			const until = Date.now() + seconds * 1000;
+			let acted: ActedOnScreen;
+			while (true) {
+				// A turn that ended gave its screen back, so it takes none now.
+				if (!running || running.controller.signal.aborted) return NOT_ON_SCREEN.ended;
+				const lastAsk = Date.now() >= until;
+				acted = await workspace.act(this.#botId, turnId, action, lastAsk);
+				if (!("refused" in acted) || acted.refused !== "busy" || lastAsk) break;
+				// Waiting isn't going silent.
+				this.#movedAt = Date.now();
+				await scheduler
+					.wait(SCREEN_ASK_MS, { signal: running.controller.signal })
+					.catch(() => undefined);
+			}
 			if ("refused" in acted) return refusal(NOT_ON_SCREEN[acted.refused], acted.detail);
 			if (URL.canParse(acted.url) && /^https?:$/.test(new URL(acted.url).protocol)) {
 				this.#read(turnId, { kind: "site", host: pageOf(acted.url) });
@@ -2361,6 +2406,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			return `The action failed: ${why}`;
 		}
+	}
+
+	/**
+	 * Turn `turnId` ended or paused, so the screen it may hold is free. Nothing waits for this: one
+	 * the Workspace doesn't hear of goes to the next bot five minutes after its last action.
+	 */
+	#giveBackScreen(turnId: string): void {
+		const told = this.#workspace()
+			.then((workspace) => workspace?.giveBackScreen(this.#botId, turnId))
+			.catch((error: unknown) => console.error("A screen wasn't given back:", error));
+		this.ctx.waitUntil(told);
 	}
 
 	/**
@@ -2846,6 +2902,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				});
 			}
 			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", id);
+			this.#giveBackScreen(id);
 		}
 	}
 
@@ -3366,6 +3423,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				await this.ctx.storage.delete("unfinished");
 			}
 		}
+		this.#giveBackScreen(turn.id);
 		emit({ type: "end", status });
 		this.#broadcast({ type: "turn", turn });
 		await this.#idleFromNow(accountId);

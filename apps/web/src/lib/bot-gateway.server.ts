@@ -42,7 +42,7 @@ const REFUSED = {
 } as const;
 
 // A bot outside this workspace and an unknown one answer alike.
-const notFound = () => Response.json({ error: "No such bot" }, { status: 404 });
+export const noSuchBot = () => Response.json({ error: "No such bot" }, { status: 404 });
 
 /** `sent` as a pair when it names both a connection and a model, never one without the other. */
 function completePair(sent: unknown): Pair | undefined {
@@ -124,7 +124,7 @@ export async function botRoute(
 	if (!matched) return undefined;
 	const [, botId = "", path] = matched;
 	const bot = await memberBot(admitted, botId);
-	if (!bot) return notFound();
+	if (!bot) return noSuchBot();
 	const { method } = request;
 
 	if (path === "/turns" && method === "POST") {

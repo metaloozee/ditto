@@ -87,7 +87,7 @@ export type ComputerStatus =
 	| {
 			computer: "stopped";
 			starting?: true;
-			files: FilesBackup | null;
+			files: FilesBackup[];
 	  }
 	| {
 			computer: "running";
@@ -98,19 +98,46 @@ export type ComputerStatus =
 			/** Null until the start's check is recorded. */
 			isolation: IsolationCheck | null;
 			network: NetworkStatus;
-			files: FilesBackup | null;
+			files: FilesBackup[];
 			/**
-			 * Whether this instance got the backup back. Once `failed`, after a second try, it never
-			 * backs up, so its changes are lost when it stops. Null until the start restores them.
+			 * Whether this instance got every bot's backup back. Once `failed`, after a second try at
+			 * any of them, it never backs up, so its changes are lost when it stops. Null until the
+			 * start restores them.
 			 */
 			filesRestore: FilesRestore | null;
+			/** The bots that hold a screen now, by screen. */
+			screens: HeldScreen[];
+			/** The bots waiting for one, the longest first. */
+			waiting: ScreenWait[];
 	  };
 
 /**
- * The last backup of the computer's working files in R2 (#90), which the next start restores:
- * what a lost computer can lose is everything changed since `savedAt`.
+ * A screen for `use_screen` and the bot that holds it. Screens are numbered as the computer's
+ * displays: 0 is the shared browser, where agent-browser works, which no bot holds.
+ */
+export interface HeldScreen {
+	screen: number;
+	bot: Pick<Member, "id" | "name">;
+	/** The bot that held it before, and whether it gave it back or left it unused for five minutes. */
+	after?: { bot: string; why: "idle" | "released" };
+}
+
+/** A bot that found every screen taken, and the bots it waits for. */
+export interface ScreenWait {
+	bot: Pick<Member, "id" | "name">;
+	holders: Pick<Member, "id" | "name">[];
+	/** Seconds since it first asked. */
+	waited: number;
+	/** None came free in time, so it went on without one. Kept until it asks again. */
+	gaveUp: boolean;
+}
+
+/**
+ * The last backup of one bot's working folder in R2 (#90, #129), which the next start restores:
+ * what a lost computer can lose of it is everything changed since `savedAt`.
  */
 export interface FilesBackup {
+	bot: string;
 	savedAt: string;
 	bytes: number;
 }
@@ -256,7 +283,8 @@ export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
 /** How a bot's action on its screen went: the page it shows after, or why it didn't run. */
 export type ActedOnScreen =
 	| {
-			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first" | "cancelled";
+			/** `busy`: other bots hold every screen, and `detail` names them. Asked again later, it may be free. */
+			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first" | "cancelled" | "busy";
 			detail?: string;
 	  }
 	| {
@@ -649,7 +677,8 @@ export type ThreadEntry = { id: string; seq: number; at: string } & (
 	| { kind: "message"; from: Sender; text: string }
 	| { kind: "started"; members: Member[] }
 	| { kind: "added"; bot: Member }
-	| { kind: "removed"; bot: Member }
+	/** `deleted` when the bot left because the owner deleted it. */
+	| { kind: "removed"; bot: Member; deleted?: boolean }
 );
 
 /** A group thread with everything said in it, oldest first. */
@@ -899,11 +928,30 @@ export interface ReadPart {
 	next?: number;
 }
 
+/** An unfinished task tree a bot has a part in, by its root. Deleting the bot cancels all of it. */
+export interface UnfinishedTask {
+	id: string;
+	title: string;
+	/** What other bots are doing in it, which stops too. */
+	others: { bot: string; title: string }[];
+}
+
+/**
+ * What the owner is told before they delete a bot: how many files it published, which stay, and
+ * the task trees that deleting it cancels.
+ */
+export interface Deletion {
+	files: number;
+	work: UnfinishedTask[];
+}
+
 /** The team as member `self` sees it, with the open tasks `self` handed on. */
 export interface Team {
 	self: Member;
 	chiefOfStaff: ChiefOfStaff;
 	specialists: Member[];
+	/** The bots the owner deleted, whom its tasks and threads still name. */
+	deleted: Member[];
 	tasks: DelegatedTask[];
 }
 
@@ -915,6 +963,21 @@ export interface OpenFaults {
 export interface WorkspaceRpc extends WorkspaceTestRpc {
 	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
 	members(): Promise<Member[]>;
+	/** The bots the owner deleted, by the names their work still shows. */
+	deletedBots(): Promise<Member[]>;
+	/** What deleting `bot` would meet, or null when no such specialist is on the team. */
+	deletion(bot: string): Promise<Deletion | null>;
+	/**
+	 * Deletes specialist `bot` for the owner: ends its membership at once, then clears its data,
+	 * again after a failure or a restart until all of it is gone. Deleted again, it changes nothing.
+	 * Its work stops first: the task trees it has a part in are cancelled, and its turns and commands
+	 * stop. Null when there is no such bot. Refuses to delete Ditto or cancel a task tree
+	 * outside `shown`, the trees the owner was told of.
+	 */
+	deleteBot(
+		bot: string,
+		shown: string[],
+	): Promise<{ deleted: Member } | { refused: string; work?: UnfinishedTask[] } | null>;
 	reconcileBotList(): Promise<void>;
 	/** The team as `bot` sees it, or null when it isn't a member. */
 	team(bot: string): Promise<Team | null>;
@@ -1027,8 +1090,19 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	tasksOf(bot: string): TaskView[];
 	/** Starts the computer on demand and records the hosts refused during this turn's page load. */
 	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
-	/** Starts the computer on demand. A fresh screen needs a read or navigation before input. */
-	act(bot: string, turn: string, action: unknown): Promise<ActedOnScreen>;
+	/**
+	 * Takes one action on the screen `bot` holds in its turn `turn`, or takes a free one for it
+	 * first, starting the computer on demand. The bot keeps it until `giveBackScreen`, or until
+	 * another bot asks once it went five minutes without an action. A screen another bot used in
+	 * between starts on a blank page and needs a read or navigation before input. With `lastAsk`,
+	 * a bot that finds them all busy stops waiting.
+	 */
+	act(bot: string, turn: string, action: unknown, lastAsk?: boolean): Promise<ActedOnScreen>;
+	/**
+	 * Turn `turn` of `bot` ended or paused: the screen it held is free, its page left as it is, and
+	 * it waits for none.
+	 */
+	giveBackScreen(bot: string, turn: string): Promise<void>;
 	/**
 	 * Takes gated `action` for member `bot`'s turn `turn` as ADR-0015 orders: the owner's rules,
 	 * then an approval of that exact action, which it spends, then the reviewer's `verdict`; what
@@ -1074,8 +1148,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	approvalsOf(bot: string): ActionApproval[];
 	/** The shared profile every bot follows, oldest first, forgotten facts the owner can still undo too. */
 	sharedProfile(): Fact[];
-	/** What every bot follows now: the newest wording of each shared fact in use. */
-	sharedPreferences(): string[];
+	/** What every bot follows now, for member `bot`: the newest wording of each shared fact in use. */
+	sharedPreferences(bot: string): string[];
 	/**
 	 * Adds member `bot`'s fact `origin`, `fact` with its source and versions, to the shared
 	 * profile, because the owner asked for it in `bot`'s turn `turnId`. The same fact passed on

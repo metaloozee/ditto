@@ -1,6 +1,7 @@
 """Relay Chrome's DevTools without exposing raw cookies or request interception to bots.
 
-The network fence restricts Chrome's port to this user. The public browser and its
+Display 0's Chrome is relayed at 9223. Extra screen N has its own gate at 9240+N, for this
+computer only. The network fence restricts each Chrome's own port to this user. The public browser and its
 whole profile live only for the lifetime of this untrusted instance.
 """
 
@@ -8,7 +9,9 @@ import asyncio
 import json
 import os
 import struct
-CHROME = ("127.0.0.1", 9222)
+from functools import partial
+
+MAX_SCREENS = int(os.environ["MAX_SCREENS"])
 
 # What no client may ask Chrome: to read, set or clear cookies, or to see requests before they go.
 REFUSED = {
@@ -144,14 +147,16 @@ async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> No
         writer.close()
 
 
-async def relay(client_reader: asyncio.StreamReader, client: asyncio.StreamWriter) -> None:
+async def relay(
+    chrome_port: int, client_reader: asyncio.StreamReader, client: asyncio.StreamWriter
+) -> None:
     try:
         head = await read_head(client_reader)
     except Refused:
         client.close()
         return
     try:
-        chrome_reader, chrome = await asyncio.open_connection(*CHROME)
+        chrome_reader, chrome = await asyncio.open_connection("127.0.0.1", chrome_port)
     except OSError:
         client.close()
         return
@@ -232,9 +237,12 @@ async def from_chrome(
 
 
 async def main() -> None:
-    gate = await asyncio.start_server(relay, "0.0.0.0", 9223)
-    async with gate:
-        await gate.serve_forever()
+    gates = [await asyncio.start_server(partial(relay, 9222), "0.0.0.0", 9223)]
+    for screen in range(1, MAX_SCREENS + 1):
+        gates.append(
+            await asyncio.start_server(partial(relay, 9230 + screen), "127.0.0.1", 9240 + screen)
+        )
+    await asyncio.gather(*(gate.serve_forever() for gate in gates))
 
 
 asyncio.run(main())

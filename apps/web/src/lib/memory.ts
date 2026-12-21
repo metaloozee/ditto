@@ -16,7 +16,8 @@ interface MemoryVersion {
 export type MemorySource =
 	| {
 			kind: "message";
-			exchange: string;
+			/** None once the conversation it was said in is deleted with its bot. */
+			exchange?: string;
 			when: string;
 			/** The bot the owner said it to, when that isn't the bot listing it. */
 			via?: string;

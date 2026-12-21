@@ -49,7 +49,7 @@ const entrySchema: z.ZodMiniType<ThreadEntry> = z.union([
 	entry("message", { from: senderSchema, text: z.string() }),
 	entry("started", { members: z.array(memberSchema) }),
 	entry("added", { bot: memberSchema }),
-	entry("removed", { bot: memberSchema }),
+	entry("removed", { bot: memberSchema, deleted: z.optional(z.boolean()) }),
 ]);
 
 const viewSchema: z.ZodMiniType<ThreadView> = z.object({
@@ -147,7 +147,9 @@ export function threadItems(
 					id: each.id,
 					kind: "note",
 					at,
-					text: `You removed ${each.bot.name}. ${each.bot.name} won’t see new messages here.`,
+					text: each.deleted
+						? `You deleted ${each.bot.name}, so it left this thread. What it said stays.`
+						: `You removed ${each.bot.name}. ${each.bot.name} won’t see new messages here.`,
 				};
 		}
 	});

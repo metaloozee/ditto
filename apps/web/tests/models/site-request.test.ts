@@ -9,7 +9,7 @@ import type { Turn } from "../../src/bot-rpc.ts";
 import type { BlockedSite } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { at, type Block, computer, start, stop } from "./computer.ts";
-import { botStored, messages, owner, post, send } from "./owner.ts";
+import { addSpecialist, botStored, deleteBot, messages, owner, post, send } from "./owner.ts";
 import {
 	replyToNextWorkersAiTurn,
 	useIncluded,
@@ -293,6 +293,46 @@ describe("a site request in the conversation", () => {
 			expect((await undo(signedIn, third, other)).status).toBe(200);
 			expect(await standing(first, second, third)).toEqual(["pending", "pending", "pending"]);
 			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 90_000);
+
+	it("keeps a site a deleted bot's answer allowed, until Undo from another bot it settled, and brings back only that one's request", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		try {
+			const writer = await addSpecialist(context, workspaceId, "Writer");
+			await opensPage(`https://${HOST}/`);
+			await post(context, workspaceId, writer, "Count the stories.");
+			const its = async () =>
+				Object.values(await botStored(context, workspaceId, writer)).find(
+					(value) => (value as Turn | null)?.message === "Count the stories.",
+				) as Turn;
+			await poll(async () => (await its()).status).toBe("paused");
+			const asked = await blocked(signedIn, "Read the front page.");
+			await computer(context, workspaceId, []);
+			for (const reply of ["Thirty stories.", "All read."]) {
+				await replyToNextWorkersAiTurn({ deltas: [reply] });
+			}
+			const answered = await context.request.post(
+				at(workspaceId, `/site-requests/${(await its()).id}/${HOST}?bot=${writer}`),
+				{ data: { kind: "site" } },
+			);
+			expect(answered.status()).toBe(200);
+			await settledTurn(signedIn, asked.message, "completed");
+			await poll(async () => (await deleteBot(context, workspaceId, writer)).status).toBe(200);
+			expect(await sites(signedIn)).toEqual({ hosts: [HOST], everySite: false });
+
+			expect((await undo(signedIn, asked, HOST)).status).toBe(200);
+
+			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
+			const stored = await context.request.get(
+				at(workspaceId, "/__test/computer/stored?prefix=blocked:"),
+			);
+			expect(Object.values((await stored.json()) as Record<string, BlockedSite>)).toMatchObject([
+				{ bot: botId, status: "pending" },
+			]);
 		} finally {
 			await stop(context, workspaceId);
 		}

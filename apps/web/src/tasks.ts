@@ -197,6 +197,23 @@ export class Tasks {
 		return this.#all().filter((task) => task.requester.id === bot && !isFinal(task));
 	}
 
+	/** The unfinished trees `bot` has any part in, finished or not, each by the task it starts at. */
+	unfinishedWith(bot: string): DelegatedTask[] {
+		const all = this.#all();
+		const roots = new Set(all.filter((task) => !isFinal(task)).map(({ root }) => root));
+		const its = new Set(
+			all
+				.filter((task) => task.bot.id === bot || task.requester.id === bot)
+				.map(({ root }) => root),
+		);
+		return all.filter(({ id }) => roots.has(id) && its.has(id));
+	}
+
+	/** The unfinished tasks of the tree that starts at task `root`. */
+	openIn(root: string): DelegatedTask[] {
+		return this.#all().filter((task) => task.root === root && !isFinal(task));
+	}
+
 	/**
 	 * Why `draft` can't be assigned, for the bot that ordered it, or whose it becomes, the task it
 	 * goes under, and what it may act on: the owner's message itself, the one behind the task whose
@@ -425,7 +442,7 @@ export class Tasks {
 	 * write. Answers the tasks this cancelled.
 	 */
 	cancel(id: string): string[] {
-		const open = this.#all().filter((task) => task.root === id && !isFinal(task));
+		const open = this.openIn(id);
 		this.#storage.transactionSync(() => {
 			for (const task of open) {
 				this.move(task.id, "cancelled");

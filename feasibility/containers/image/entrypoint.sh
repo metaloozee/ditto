@@ -49,11 +49,13 @@ else
 	ip6tables -w -F OUTPUT 2>/dev/null || true
 	isolation=none
 fi
-# Restrict Chrome's DevTools socket to the gate.
+# Restrict each Chrome's DevTools socket to the gate: 9222 on display 0, 9230+N on extra screen N.
 devtools_fence() {
 	for tables in iptables ip6tables; do
-			"$tables" -w -I OUTPUT 1 -p tcp --dport 9222 -m owner ! --uid-owner devtools -j REJECT ||
-			return 1
+		for ports in 9222 "9231:$((9230 + MAX_SCREENS))"; do
+			"$tables" -w -I OUTPUT 1 -p tcp --dport "$ports" -m owner ! --uid-owner devtools -j REJECT ||
+				return 1
+		done
 	done
 }
 if devtools_fence 2>/dev/null; then devtools=gate-only; else devtools=any-local-process; fi
@@ -70,9 +72,9 @@ printf '{"workspace": "%s", "isolation": "%s", "devtools": "%s", "bypass": {"bro
 
 # One port per source, so the filter knows where each request came from: 8080 the main Chrome,
 # 8090 a bot's page load, 8092 a bot's shell command, 8100+N Chrome on extra display N (control.py
-# opens at most 8).
+# opens at most MAX_SCREENS).
 filter_ports() {
-	for port in 8080 8090 8092 8101 8102 8103 8104 8105 8106 8107 8108; do
+	for port in 8080 8090 8092 $(seq 8101 $((8100 + MAX_SCREENS))); do
 		printf ' --mode regular@127.0.0.1:%s' "$port"
 	done
 }

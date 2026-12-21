@@ -8,14 +8,21 @@ GET  /memory          the instance's memory use, in MiB
 GET  /bypass          whether this (browser) user can resolve DNS or connect out without the filter
 GET  /samples         memory, pressure and desktop processes, sampled every 3 s (#37)
 GET  /sandbox         whether Chrome runs sandboxed, and why not (#37)
-GET  /devtools-reach  which DevTools ports this (browser) user, standing in for a bot, can reach
+GET  /devtools-reach  which of `?screen=`'s DevTools ports this (browser) user, standing in for a bot,
+                      can reach
 GET  /screens         the extra screens and whether each Chrome is alive
 POST /screens?url=    open one more screen on its own display, for the capacity measurement
+POST /screens?screen= start that extra screen unless it runs, and answer once its browser does:
+                      `started` says it is new. `&blank=1` leaves a running one a single blank page
+                      (#130)
 POST /reach?host=     load https://<host>/ through the filter, as Chrome would, and report the
                       filter's decision for it
 POST /reach?url=      the same for one https page, path and query included, as a bot asks
-GET  /page            the address and title of the current page
-POST /act             one bounded screen action (#85)
+GET  /page            the address and title of the page on `?screen=`
+POST /act?screen=     one bounded action on that screen (#85)
+
+A screen is its display's number: 0 the computer's first, where agent-browser works, and 1 to 8 the
+extra ones. One left out is 0, except that /act always names its screen.
 
 Only /act's `read` serves page content: the accessible names a bot reads. It serves no cookies or
 profile files.
@@ -45,7 +52,7 @@ STATE = Path("/run/egress")
 LOAD_FILTER = "http://127.0.0.1:8090"
 # Extra screens, each Chrome on its own display and filter port (8100+N); the entrypoint opens
 # the filter on that many.
-MAX_SCREENS = 8
+MAX_SCREENS = int(os.environ["MAX_SCREENS"])
 FILTER_CA = "/ca-public/ca.pem"
 # The Workspace object's exact-host rule, checked again so the URL below can't be bent.
 HOST = re.compile(
@@ -56,7 +63,10 @@ BROWSER_STATE = Path("/run/browser")
 SAMPLE_SECONDS = 3
 # Two hours of samples; the owner's commands poll and keep their own copy.
 samples: deque = deque(maxlen=2400)
-screens: list[subprocess.Popen] = []
+screens: dict[int, subprocess.Popen] = {}
+opening = threading.Lock()
+# One line for each extra screen, so a slow start on one never holds up another.
+readying = {screen: threading.Lock() for screen in range(1, MAX_SCREENS + 1)}
 DESKTOP = ("Xvfb", "x11vnc", "websockify", "chromium")
 
 
@@ -159,7 +169,7 @@ def sample() -> dict:
         "oomKills": oom_kills(),
         "pressure": {"cpu": pressure("cpu"), "memory": pressure("memory")},
         "load1": os.getloadavg()[0],
-        "screens": sum(1 for screen in screens if screen.poll() is None),
+        "screens": sum(1 for screen in screens.values() if screen.poll() is None),
     }
 
 
@@ -182,26 +192,90 @@ def reach(port: int, path: str) -> str:
         return "refused"
 
 
-def devtools_reach() -> dict:
+def gate_of(screen: int) -> int:
+    """The DevTools gate's port for `screen`."""
+    return 9223 if screen == 0 else 9240 + screen
+
+
+def devtools_reach(screen: int) -> dict:
     return {
-        "chrome": reach(9222, "/json/version"),
-        "gate": reach(9223, "/json/version"),
+        "chrome": reach(9222 if screen == 0 else 9230 + screen, "/json/version"),
+        "gate": reach(gate_of(screen), "/json/version"),
     }
+
+
+def start_screen(screen: int, url: str) -> bool:
+    """Starts extra `screen` on `url` unless its Chrome runs. Whether it started now."""
+    running = screens.get(screen)
+    if running and running.poll() is None:
+        return False
+    screens[screen] = subprocess.Popen(
+        ["/opt/workspace/screen.sh", str(screen), url],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return True
 
 
 def open_screen(url: str) -> dict | None:
     """Opens one more screen on `url`, or None once the filter has no port left for one."""
-    if len(screens) >= MAX_SCREENS:
-        return None
-    display = len(screens) + 1
-    screens.append(
-        subprocess.Popen(
-            ["/opt/workspace/screen.sh", str(display), url],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    )
-    return {"screens": len(screens)}
+    with opening:
+        free = next((n for n in range(1, MAX_SCREENS + 1) if n not in screens), None)
+        if free is None:
+            return None
+        start_screen(free, url)
+        return {"screens": len(screens)}
+
+
+def ready_screen(screen: int, blank: bool) -> tuple[int, dict]:
+    """Has extra `screen` running, with only a blank page on it when `blank`."""
+    with readying[screen]:
+        with opening:
+            started = start_screen(screen, "about:blank")
+        deadline = time.monotonic() + SCREEN_START_SECONDS
+        while True:
+            try:
+                if pages_on(screen):
+                    break
+            except (OSError, ValueError):
+                pass
+            if time.monotonic() > deadline or screens[screen].poll() is not None:
+                return 503, {"error": "The screen's browser didn't start"}
+            time.sleep(0.2)
+        if blank and not started:
+            try:
+                blank_screen(screen)
+            except (OSError, ValueError) as error:
+                return 502, {"error": f"The screen couldn't be cleared: {error}"}
+        return 200, {"screen": screen, "started": started}
+
+
+def ask_gate(screen: int, path: str, method: str = "GET") -> bytes:
+    request = urllib.request.Request(f"http://127.0.0.1:{gate_of(screen)}{path}", method=method)
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return response.read()
+
+
+def pages_on(screen: int) -> list[dict]:
+    """The pages `screen`'s browser has open, the one in front first."""
+    targets = json.loads(ask_gate(screen, "/json/list"))
+    return [target for target in targets if target.get("type") == "page"]
+
+
+def blank_screen(screen: int) -> None:
+    """Opens a blank page on `screen` and closes every other one, its history with it."""
+    left = pages_on(screen)
+    page = json.loads(ask_gate(screen, "/json/new?about:blank", "PUT"))
+    for each in left:
+        try:
+            ask_gate(screen, f"/json/close/{each['id']}")
+        except urllib.error.HTTPError:
+            pass  # It closed by itself, or with the page that opened it.
+    deadline = time.monotonic() + 10
+    while [each["id"] for each in pages_on(screen)] != [page["id"]]:
+        if time.monotonic() > deadline:
+            raise ValueError("an earlier page is still open")
+        time.sleep(0.1)
 
 
 def filter_decision(host: str, offset: int) -> str | None:
@@ -279,7 +353,6 @@ def reach_url(url: str) -> tuple[int, dict]:
     return 200, result | {"decision": decision}
 
 
-GATE = ("127.0.0.1", 9223)
 SCREEN = {"width": 1280, "height": 800}
 # The keys a bot may press, as xdotool names them: editing and moving, never a window manager's.
 KEYS = {
@@ -295,24 +368,30 @@ MAX_SCROLL = 10
 # The most of the accessibility tree a read returns, in characters.
 MAX_READ = 8000
 SETTLE_SECONDS = 15
+SCREEN_START_SECONDS = 30
+# The computer's own ports, which no screen may open.
+OWN_PORTS = {
+    8080, 8081, 8083, 8085, 8090, 8092, 9222, 9223,
+    *range(5901, 5902 + MAX_SCREENS), *range(6081, 6082 + MAX_SCREENS),
+    *range(8101, 8101 + MAX_SCREENS), *range(9231, 9231 + MAX_SCREENS),
+    *range(9241, 9241 + MAX_SCREENS),
+}  # fmt: skip
 
 
 class DevTools:
-    """One session with the current page through the DevTools gate."""
+    """One session with the page in front on `screen`, through its DevTools gate."""
 
-    def __init__(self) -> None:
-        with urllib.request.urlopen(f"http://{GATE[0]}:{GATE[1]}/json/list", timeout=5) as listed:
-            targets = json.load(listed)
-        pages = [t for t in targets if t.get("type") == "page"]
-        page = next(iter(pages), None)
+    def __init__(self, screen: int) -> None:
+        gate = ("127.0.0.1", gate_of(screen))
+        page = next(iter(pages_on(screen)), None)
         if page is None:
             raise ConnectionError("The screen's browser has no page open")
         path = urllib.parse.urlsplit(page["webSocketDebuggerUrl"]).path
-        self.socket = socket.create_connection(GATE, timeout=SETTLE_SECONDS)
+        self.socket = socket.create_connection(gate, timeout=SETTLE_SECONDS)
         self.ws = WSConnection(ConnectionType.CLIENT)
         self.events: deque = deque()
         self.sent = 0
-        self.socket.sendall(self.ws.send(Request(host=f"{GATE[0]}:{GATE[1]}", target=path)))
+        self.socket.sendall(self.ws.send(Request(host=f"{gate[0]}:{gate[1]}", target=path)))
         if not isinstance(self.event(), AcceptConnection):
             raise ConnectionError("DevTools refused the session")
 
@@ -381,8 +460,14 @@ def accessible_text(devtools: DevTools) -> str:
     return "\n".join(lines)[:MAX_READ]
 
 
-def xdotool(*args: str) -> None:
-    subprocess.run(["xdotool", *args], check=True, timeout=30, capture_output=True)
+def xdotool(screen: int, *args: str) -> None:
+    subprocess.run(
+        ["xdotool", *args],
+        check=True,
+        timeout=30,
+        capture_output=True,
+        env={**os.environ, "DISPLAY": f":{screen}"},
+    )
 
 
 def is_int(value) -> bool:
@@ -401,7 +486,7 @@ def screen_url(value) -> str | None:
     if parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost"):
         if parts.username is not None or parts.password is not None or not port or port < 1024:
             return None
-        if port in (5901, 6081, 8080, 8081, 8083, 8085, 8090, 8092, *range(8101, 8109), 9222, 9223):
+        if port in OWN_PORTS:
             return None
         return urllib.parse.urlunsplit(("http", f"{parts.hostname}:{port}", parts.path or "/", parts.query, parts.fragment))
     return page_url(value)
@@ -437,14 +522,14 @@ def parse_action(action) -> dict | str:
     return "no such action"
 
 
-def act(sent) -> tuple[int, dict]:
-    """Does one bounded action on the screen, then reports the page it shows. Browser actions go
+def act(screen: int, sent) -> tuple[int, dict]:
+    """Does one bounded action on `screen`, then reports the page it shows. Browser actions go
     through the DevTools gate; keys, clicks and scrolls land on the display, as a person's would."""
     action = parse_action(sent)
     if isinstance(action, str):
         return 400, {"error": action}
     try:
-        devtools = DevTools()
+        devtools = DevTools(screen)
     except (OSError, ValueError) as error:
         return 503, {"error": f"The screen's browser can't be reached: {error}"}
     try:
@@ -460,14 +545,14 @@ def act(sent) -> tuple[int, dict]:
             if navigated.get("errorText"):
                 result["error"] = navigated["errorText"]
         elif kind == "click":
-            xdotool("mousemove", str(action["x"]), str(action["y"]), "click", "1")
+            xdotool(screen, "mousemove", str(action["x"]), str(action["y"]), "click", "1")
         elif kind == "type":
-            xdotool("type", "--delay", "20", "--", action["text"])
+            xdotool(screen, "type", "--delay", "20", "--", action["text"])
         elif kind == "key":
-            xdotool("key", action["key"])
+            xdotool(screen, "key", action["key"])
         elif kind == "scroll":
             button = "4" if action["direction"] == "up" else "5"
-            xdotool("click", "--repeat", str(action["amount"]), button)
+            xdotool(screen, "click", "--repeat", str(action["amount"]), button)
         if kind in ("click", "key"):
             # A click or Return may start a page load; the report waits for it.
             time.sleep(0.5)
@@ -488,9 +573,9 @@ def act(sent) -> tuple[int, dict]:
         devtools.close()
 
 
-def on_screen() -> tuple[int, dict]:
+def on_screen(screen: int) -> tuple[int, dict]:
     try:
-        devtools = DevTools()
+        devtools = DevTools(screen)
     except (OSError, ValueError) as error:
         return 503, {"error": f"The screen's browser can't be reached: {error}"}
     try:
@@ -508,8 +593,16 @@ def devtools_ready() -> bool:
         return False
 
 
+def screen_in(query: dict[str, list[str]]) -> int | None:
+    """The screen a request names, 0 when it names none, or None when there is no such screen."""
+    named = query.get("screen", ["0"])[0]
+    return int(named) if re.fullmatch(r"[0-9]", named) and int(named) <= MAX_SCREENS else None
+
+
 class Control(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
+        url = urllib.parse.urlsplit(self.path)
+        screen = screen_in(urllib.parse.parse_qs(url.query))
         if self.path == "/ready":
             ready = devtools_ready()
             self.send(200 if ready else 503, {"ready": ready})
@@ -526,42 +619,46 @@ class Control(BaseHTTPRequestHandler):
             self.send(200, list(samples))
         elif self.path == "/sandbox":
             self.send(200, (BROWSER_STATE / "sandbox.json").read_text(), "application/json")
-        elif self.path == "/devtools-reach":
-            self.send(200, devtools_reach())
-        elif self.path == "/page":
-            self.send(*on_screen())
+        elif url.path == "/devtools-reach" and screen is not None:
+            self.send(200, devtools_reach(screen))
+        elif url.path == "/page" and screen is not None:
+            self.send(*on_screen(screen))
         elif self.path == "/screens":
             self.send(
                 200,
-                [{"display": i + 1, "alive": s.poll() is None} for i, s in enumerate(screens)],
+                [{"display": n, "alive": s.poll() is None} for n, s in sorted(screens.items())],
             )
         else:
             self.send(404, {"error": "not found"})
 
     def do_POST(self) -> None:
         url = urllib.parse.urlsplit(self.path)
-        target = urllib.parse.parse_qs(url.query).get("url", [""])[0]
-        if url.path == "/act":
+        query = urllib.parse.parse_qs(url.query)
+        target = query.get("url", [""])[0]
+        screen = screen_in(query)
+        if url.path == "/act" and "screen" in query and screen is not None:
             length = int(self.headers.get("content-length") or 0)
             try:
                 sent = json.loads(self.rfile.read(min(length, 4096)) or b"null")
             except ValueError:
                 sent = None
-            self.send(*act(sent))
+            self.send(*act(screen, sent))
+        elif url.path == "/screens" and screen:
+            self.send(*ready_screen(screen, query.get("blank") == ["1"]))
         elif url.path == "/screens" and target.startswith("https://"):
             opened = open_screen(target)
             if opened is None:
                 self.send(409, {"error": f"at most {MAX_SCREENS} extra screens"})
             else:
                 self.send(200, opened)
-        elif url.path == "/reach" and "url" in urllib.parse.parse_qs(url.query):
+        elif url.path == "/reach" and "url" in query:
             page = page_url(target)
             if page:
                 self.send(*reach_url(page))
             else:
                 self.send(400, {"error": "not an https page on an exact host name"})
         elif url.path == "/reach":
-            host = urllib.parse.parse_qs(url.query).get("host", [""])[0]
+            host = query.get("host", [""])[0]
             if HOST.match(host):
                 self.send(*reach_host(host))
             else:

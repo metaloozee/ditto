@@ -170,6 +170,33 @@ describe("a bot's shell command (ADR-0015)", () => {
 		}
 	});
 
+	it("tells the model what it and the shared browser were refused, not what another screen or command was (#130)", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const message = "Compare the three pages";
+		const command =
+			"curl https://own.example; agent-browser open https://tab.example; echo https://other.example https://another.example";
+		try {
+			// The synthetic filter refuses each host the command names, from the source given here.
+			await computer(context, workspaceId, [
+				{ host: "own.example", kind: "subresource", screen: "shell" },
+				{ host: "tab.example", kind: "navigation", screen: 0 },
+				{ host: "other.example", kind: "navigation", screen: 1 },
+				{ host: "another.example", kind: "subresource", screen: "shell", job: "another" },
+			]);
+			await runs(command);
+			await reviews('{"verdict": "allow"}');
+			await says("Two are blocked.");
+			await post(context, workspaceId, signedIn.botId, message);
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			expect((await requests(accountId)).at(-1)).toContain(
+				"The shared computer's filter blocked own.example, tab.example. Use",
+			);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("asks no reviewer about a command the owner's rule decides", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
