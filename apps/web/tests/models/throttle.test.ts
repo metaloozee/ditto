@@ -182,6 +182,51 @@ describe("a turn whose connection fault isn't saved at all", () => {
 	}, 60_000);
 });
 
+describe("a recorded fault the bot reports again", () => {
+	/** A turn that met `fault`, which Credentials saved without telling the bot so. */
+	async function reportedTwice(fault: { status: number; retryAfter?: number }) {
+		const signedIn = await owner();
+		const { context, workspaceId, botId } = signedIn;
+		const key = await connectKey(context);
+		await failNextOpenCodeRequest(key, fault);
+		await failNextOfCredentials(context, { alarms: 2 });
+		await post(context, workspaceId, botId, "Write the brief.");
+		expect(await botStored(context, workspaceId, botId)).toHaveProperty("unrecorded");
+		const check = async () => {
+			const checked = await context.request.post("/api/models/opencode/check");
+			return ((await checked.json()) as { state: string }).state;
+		};
+		return { ...signedIn, key, check };
+	}
+
+	it("never replaces what a check found since", async () => {
+		const { context, workspaceId, botId, key, check } = await reportedTwice({ status: 503 });
+		await failNextOpenCodeRequest(key, { status: 401 });
+		await expect(check()).resolves.toBe("ReconnectNeeded");
+
+		await expect
+			.poll(async () => botStored(context, workspaceId, botId), { timeout: 15_000 })
+			.not.toHaveProperty("unrecorded");
+		await expect(view(context)).resolves.toMatchObject({
+			connections: [{ state: "ReconnectNeeded" }],
+		});
+		await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
+	}, 60_000);
+
+	it("never brings back a limit that lifted since", async () => {
+		const { context, workspaceId, botId, check } = await reportedTwice({
+			status: 429,
+			retryAfter: 600,
+		});
+		await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+		await expect(check()).resolves.toBe("Connected");
+
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 15_000 })
+			.toMatchObject([{ status: "completed", reply: "All done." }]);
+	}, 60_000);
+});
+
 describe("a paused turn whose answer comes while its model is limited", () => {
 	// A job that throws is dropped after three tries, each of which writes the alarm twice.
 	it.each([

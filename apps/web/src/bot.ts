@@ -3009,15 +3009,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Has Credentials record the fault unfinished turn `turnId` met, unless it has it already. False
-	 * when it couldn't: until it has, a grant would send the turn straight back to its provider.
+	 * Has Credentials record the fault unfinished turn `turnId` met, unless it has it already, and
+	 * answers as `#registerWait` does. Until it is recorded, a grant would send the turn straight
+	 * back to its provider.
 	 */
-	async #recordMet(accountId: string, turnId: string): Promise<boolean> {
+	async #recordMet(accountId: string, turnId: string): Promise<Fault | null | undefined> {
 		const met = await this.ctx.storage.get<MetFault>("unrecorded");
-		if (met?.turnId !== turnId) return true;
-		if ((await this.#registerWait(accountId, met.pair, met)) === undefined) return false;
-		await this.ctx.storage.delete("unrecorded");
-		return true;
+		if (met?.turnId !== turnId) return null;
+		const recorded = await this.#registerWait(accountId, met.pair, met);
+		if (recorded !== undefined) await this.ctx.storage.delete("unrecorded");
+		return recorded;
 	}
 
 	/**
@@ -3108,7 +3109,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				continue;
 			}
 			if (unfinished && (await this.#asksAfterCutOff(unfinished))) continue;
-			if (unfinished && !(await this.#recordMet(accountId, unfinished.id))) {
+			if (unfinished && (await this.#recordMet(accountId, unfinished.id)) === undefined) {
 				return this.#inboxLater(accountId);
 			}
 
@@ -3481,7 +3482,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (fault) {
 			const met: MetFault = { turnId: turn.id, pair: turn.pair, fault, at: endedAt };
 			await this.ctx.storage.put({ unfinished: turn.id, unrecorded: met });
-			// The turn is saved, so a record that fails never keeps its end from the pages.
+			// The turn is saved, so a record that fails never keeps its end from the pages. Without a
+			// fault any more, nothing else wakes the bot either.
 			if (!(await this.#recordMet(accountId, turn.id))) await this.#inboxLater(accountId);
 		} else if (status === "interrupted") {
 			await this.ctx.storage.put("unfinished", turn.id);
