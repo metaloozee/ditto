@@ -1,0 +1,195 @@
+---
+import "../system.css";
+import Bot from "../components/Bot.astro";
+import Feedback from "../components/Feedback.astro";
+import Office from "../components/Office.astro";
+import signs from "../signs.json";
+import Scrollbar from "../components/Scrollbar.astro";
+
+const neutrals = [
+	["Background", "--background", "The page"],
+	["Card", "--card", "Cards"],
+	["Panel", "--panel", "Signs, quiet buttons"],
+	["Line", "--line", "Task lines"],
+	["Muted", "--muted-foreground", "Supporting text"],
+	["Foreground", "--foreground", "Text, the main button"],
+];
+const roles = [
+	["Link", "--link", "Links"],
+	["Ring", "--ring", "Keyboard focus"],
+	["Success", "--success", "Finished work"],
+	["Destructive", "--destructive", "Failed work"],
+];
+const team = [
+	{ look: "Cobalt", name: "Ditto" },
+	{ look: "Clover", name: "Researcher" },
+	{ look: "Luna", name: "Writer" },
+	{ look: "Courier", name: "Analyst" },
+] as const;
+const moods = ["neutral", "happy", "love", "surprised", "wink", "sad", "dizzy", "sleepy"] as const;
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="robots" content="noindex" />
+		<title>After Hours, Ditto’s marketing design system</title>
+	</head>
+	<body>
+		<main id="top">
+			<header class="wrap intro">
+				<h1 class="display">After Hours</h1>
+				<p class="soft">The design system for Ditto’s marketing site. The interface is charcoal. The scene and the bots bring the color.</p>
+			</header>
+			<div class="scene"><Office /></div>
+
+			<section class="wrap">
+				<h2 class="title">The bots are the color</h2>
+				<ul class="grid">
+					{team.map(({ look, name }) => (
+						<li><Bot look={look} /><h3 class="heading">{name}</h3><p class="small soft">{look}</p></li>
+					))}
+				</ul>
+				<ul class="grid moods" aria-label="Moods">
+					{moods.map((mood) => (
+						<li><Bot look="Cobalt" mood={mood} /><span class="small soft">{mood}</span></li>
+					))}
+				</ul>
+			</section>
+
+			<section class="wrap">
+				<h2 class="title">Everything else is charcoal</h2>
+				<ul class="grid">
+					{[...neutrals, ...roles].map(([name, token, use]) => (
+						<li>
+							<i class="swatch object" style={`background:var(${token})`} />
+							<h3 class="heading">{name}</h3>
+							<p class="small soft">{use}</p>
+						</li>
+					))}
+				</ul>
+			</section>
+
+			<section class="wrap">
+				<h2 class="title">Two typefaces</h2>
+				<div class="types">
+					<p class="display">Display</p>
+					<p class="small soft">Jersey 10, 74.7px. The headline, once per page.</p>
+					<p class="title">Title for each section</p>
+					<p class="small soft">Jersey 10, one art pixel.</p>
+					<p class="label">Label on a button</p>
+					<p class="small soft">Jersey 10, 2px at every width. The smallest pixel type.</p>
+					<h3 class="heading">Heading inside a section</h3>
+					<p class="small soft">Figtree 700, 20px.</p>
+					<p>Body text is Figtree at 18px. Sentences are never set in pixel type.</p>
+					<p class="small soft">Figtree 400, 18px. This note is the small size, 15px.</p>
+				</div>
+			</section>
+
+			<section class="wrap">
+				<h2 class="title">Objects</h2>
+				<div class="objects">
+					<div class="stack">
+						<div class="row">
+							<button class="button object" type="button">Primary</button>
+							<button class="button secondary object" type="button">Secondary</button>
+						</div>
+						<p class="soft">One primary button per view, with <a href="#top">links</a> for the rest.</p>
+					</div>
+					<article class="card object">
+						<h3 class="heading">Card</h3>
+						<p class="soft">One step lighter than the page, for product views and single ideas.</p>
+					</article>
+					<ul class="row">
+						{signs.map(({ name, path }) => (
+							<li class="named">
+								<span class:list={["sign object", name === "Done" && "done", name === "Failed" && "failed"]}>
+									<svg viewBox="0 0 16 12" aria-hidden="true"><path d={path} /></svg>
+								</span>
+								<span class="small soft">{name}</span>
+							</li>
+						))}
+					</ul>
+				</div>
+			</section>
+		</main>
+		<Feedback />
+		<Scrollbar />
+	</body>
+</html>
+
+<style>
+	.wrap,
+	.scene {
+		width: min(1200px, 100% - 48px);
+		margin-inline: auto;
+	}
+	.wrap {
+		padding-block: var(--s5) 0;
+	}
+	.wrap:last-child {
+		padding-bottom: var(--s5);
+	}
+	.intro {
+		display: grid;
+		gap: var(--s2);
+		padding-block: var(--s4);
+	}
+	ul {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	section > .title {
+		margin-bottom: var(--s4);
+	}
+	.stack {
+		display: grid;
+		gap: var(--s3);
+	}
+	.row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--s2);
+	}
+	.grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+		gap: var(--s4) var(--s3);
+	}
+	.moods {
+		margin-top: var(--s4);
+	}
+	.moods li,
+	.named {
+		display: grid;
+		justify-items: start;
+		gap: var(--s1);
+	}
+	.swatch {
+		display: block;
+		height: var(--s5);
+		margin-bottom: var(--s2);
+	}
+	.types {
+		display: grid;
+		gap: var(--s2) var(--s4);
+	}
+	.objects {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+		gap: var(--s4);
+		align-items: start;
+	}
+	.card .heading {
+		margin-bottom: var(--s1);
+	}
+	@media (width >= 768px) {
+		.types {
+			grid-template-columns: 1.4fr 1fr;
+			align-items: baseline;
+		}
+	}
+</style>

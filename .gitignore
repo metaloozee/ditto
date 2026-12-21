@@ -17,3 +17,6 @@ __unconfig*
 todos.json
 .scratch
 prototypes
+apps/website/.astro/
+# FiftySounds' license lets the site use these but not pass them on. See apps/website/DESIGN.md.
+apps/website/src/film/sounds/breathe*.mp3

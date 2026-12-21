@@ -146,6 +146,23 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 	}),
 ) {}
 
+/** The marketing site: static files with no Worker code, bindings or data. */
+const MarketingSite = Effect.gen(function* () {
+	const stage = yield* Alchemy.Stage;
+	const app = new URL(yield* Effect.orDie(Config.String("BETTER_AUTH_URL")));
+	return yield* Cloudflare.Website.StaticSite("marketing-site", {
+		name: `ditto-site-${stage}`,
+		cwd: path.join(import.meta.dirname, "apps/website"),
+		// Sign Up leads to this stage's app. Alchemy runs this without a shell, hence `env`. The
+		// `env` prop would also bind the value to the Worker.
+		command: `env PUBLIC_APP_URL=${app.origin} pnpm exec astro build`,
+		outdir: "dist",
+		// The recorded breaths are gitignored, so the input hash would miss a change to them.
+		memo: false,
+		dev: { command: `env PUBLIC_APP_URL=${app.origin} pnpm exec astro dev --port 4399` },
+	});
+});
+
 export type WebsiteEnv = Cloudflare.InferEnv<typeof Website>;
 
 export default Alchemy.Stack(
@@ -156,6 +173,9 @@ export default Alchemy.Stack(
 	},
 	Effect.gen(function* () {
 		const website = yield* Website;
-		return { url: website.url };
+		// The test stage only serves the app's own tests.
+		if ((yield* Alchemy.Stage) === "test") return { url: website.url };
+		const site = yield* MarketingSite;
+		return { url: website.url, site: site.url };
 	}),
 );

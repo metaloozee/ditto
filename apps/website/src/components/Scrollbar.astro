@@ -1,0 +1,115 @@
+<div class="scrollbar" aria-hidden="true"><div class="thumb"></div></div>
+
+<script>
+	const bar = document.querySelector<HTMLElement>(".scrollbar")!;
+	const thumb = bar.querySelector<HTMLElement>(".thumb")!;
+	const page = document.documentElement;
+
+	const SHORTEST = 48;
+	const REST_MS = 900;
+	/** Where on the thumb the pointer holds it. */
+	let grip: number | undefined;
+	let resting = 0;
+
+	const range = () => page.scrollHeight - innerHeight;
+	const travel = () => bar.clientHeight - thumb.offsetHeight;
+
+	function place() {
+		const px = parseFloat(getComputedStyle(page).getPropertyValue("--px"));
+		const snap = (length: number) => Math.round(length / px) * px;
+		bar.hidden = range() < 1;
+		const length = (bar.clientHeight * innerHeight) / page.scrollHeight;
+		thumb.style.height = `${snap(Math.max(SHORTEST, length))}px`;
+		thumb.style.translate = `0 ${snap((scrollY / (range() || 1)) * travel())}px`;
+	}
+
+	function show() {
+		bar.toggleAttribute("data-shown", true);
+		clearTimeout(resting);
+		resting = window.setTimeout(() => bar.toggleAttribute("data-shown", false), REST_MS);
+	}
+
+	function drag(y: number) {
+		if (grip === undefined) return;
+		const top = y - bar.getBoundingClientRect().top - grip;
+		scrollTo({ top: (top / (travel() || 1)) * range(), behavior: "instant" });
+	}
+	function release() {
+		grip = undefined;
+		bar.toggleAttribute("data-held", false);
+		show();
+	}
+
+	bar.addEventListener("pointerdown", (event) => {
+		if (event.button !== 0) return;
+		// Keeps the focus where it is and stops the drag from selecting text.
+		event.preventDefault();
+		bar.setPointerCapture(event.pointerId);
+		const { top, bottom, height } = thumb.getBoundingClientRect();
+		const onThumb = event.clientY >= top && event.clientY <= bottom;
+		grip = onThumb ? event.clientY - top : height / 2;
+		bar.toggleAttribute("data-held", true);
+		drag(event.clientY);
+	});
+	bar.addEventListener("pointermove", ({ clientY }) => drag(clientY));
+	bar.addEventListener("lostpointercapture", release);
+
+	addEventListener(
+		"scroll",
+		() => {
+			place();
+			show();
+		},
+		{ passive: true },
+	);
+	addEventListener("resize", place);
+	new ResizeObserver(place).observe(document.body);
+	place();
+</script>
+
+<style>
+	.scrollbar {
+		display: none;
+	}
+	/* Touch screens already float their own bar. Without script, or with forced colors, the
+	   browser's bar stays. */
+	@media (scripting: enabled) and (hover: hover) and (pointer: fine) and (forced-colors: none) {
+		:global(html) {
+			scrollbar-width: none;
+		}
+		.scrollbar {
+			position: fixed;
+			z-index: 3;
+			inset: var(--s1) 0 var(--s1) auto;
+			display: block;
+			width: 18px;
+			touch-action: none;
+		}
+		.scrollbar[hidden] {
+			display: none;
+		}
+	}
+	/* A sprite-outlined block. */
+	.thumb {
+		--outline: var(--on-scene);
+		position: absolute;
+		top: 0;
+		right: calc(var(--px) * 2);
+		width: calc(var(--px) * 2);
+		background: var(--muted-foreground);
+		box-shadow:
+			0 calc(var(--px) * -1) var(--outline),
+			0 var(--px) var(--outline),
+			calc(var(--px) * -1) 0 var(--outline),
+			var(--px) 0 var(--outline);
+		opacity: 0;
+		transition: opacity var(--fade) ease-out;
+	}
+	.scrollbar:is([data-shown], [data-held], :hover) .thumb {
+		opacity: 1;
+	}
+	.scrollbar:is([data-held], :hover) .thumb {
+		width: calc(var(--px) * 3);
+		background: var(--foreground);
+	}
+</style>

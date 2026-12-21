@@ -1,0 +1,358 @@
+@import "@fontsource/jersey-10/latin-400.css";
+@import "@fontsource-variable/figtree/wght.css";
+
+/* Every size below derives from --px, one art pixel. See DESIGN.md. */
+:root {
+  --px: 3px;
+
+  --s1: calc(var(--px) * 2);
+  --s2: calc(var(--px) * 4);
+  --s3: calc(var(--px) * 8);
+  --s4: calc(var(--px) * 16);
+  --s5: calc(var(--px) * 32);
+  --s6: calc(var(--px) * 48);
+
+  /* The app's dark tokens, by the same names. See /DESIGN.md. */
+  --background: #19191a;
+  --card: #222223;
+  --panel: #272728;
+  --border: #353537;
+  --panel-border: #3e3e40;
+  --foreground: #f3f3f4;
+  --muted-foreground: #c0c1c3;
+  --primary: #f3f3f4;
+  --on-primary: #19191a;
+  --link: #9fbdff;
+  --ring: #5884f8;
+  --success: #75d78d;
+  --destructive: #fda19a;
+
+  /* This site only */
+  --primary-hover: #ffffff;
+  --primary-shade: #a9aaad;
+  --line: #5f5f63;
+  --on-scene: #19172e;
+  --ditto: #2f55c8;
+  /* The ring around a task on its way to Ditto. */
+  --ditto-line: #6f97ff;
+  --rage: #b3372f;
+
+  /* Jersey 10 draws one font pixel per 3/56 em. */
+  --type-display: calc(224px / 3);
+  --type-title: calc(var(--px) * 56 / 3);
+  --type-label: calc(112px / 3);
+  --pixel: "Jersey 10", ui-monospace, monospace;
+  --sans: "Figtree Variable", system-ui, sans-serif;
+
+  /* How anything arrives and leaves. See Motion in DESIGN.md. */
+  --fade: 250ms;
+  --drift: 12px;
+}
+
+@media (width < 768px) {
+  :root {
+    --px: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --drift: 0px;
+  }
+}
+
+/* Set --shown to 0 on the element, or on anything around it, to send it away. --way is the
+   side it waits on, 1 below and -1 above. --wait holds back an arrival, never a leaving. */
+.fades {
+  opacity: var(--shown, 1);
+  translate: 0 calc((1 - var(--shown, 1)) * var(--way, 1) * var(--drift));
+  transition:
+    opacity var(--fade) ease-out calc(var(--shown, 1) * var(--wait, 0ms)),
+    translate var(--fade) ease-out calc(var(--shown, 1) * var(--wait, 0ms)),
+    visibility 0s calc((1 - var(--shown, 1)) * var(--fade));
+}
+/* A button moves only when it is pressed, and at once. */
+.button.fades {
+  translate: none;
+  transition:
+    opacity var(--fade) ease-out calc(var(--shown, 1) * var(--wait, 0ms)),
+    margin var(--fade) ease-out,
+    visibility 0s calc((1 - var(--shown, 1)) * var(--fade));
+}
+.button.fades:active {
+  translate: 0 var(--px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font: 400 18px/1.6 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+p {
+  max-width: 62ch;
+  text-wrap: pretty;
+}
+a {
+  color: var(--link);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+:focus-visible {
+  outline: var(--px) solid var(--ring);
+  outline-offset: calc(var(--px) * 2);
+}
+
+.display,
+.title,
+.label {
+  font-family: var(--pixel);
+  font-weight: 400;
+  text-wrap: balance;
+}
+.display {
+  font-size: var(--type-display);
+  line-height: 56px;
+}
+.title {
+  font-size: var(--type-title);
+  line-height: calc(var(--px) * 14);
+}
+.label {
+  font-size: var(--type-label);
+  line-height: 28px;
+}
+.heading {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.small {
+  font-size: 15px;
+  line-height: 1.5;
+}
+.soft {
+  color: var(--muted-foreground);
+}
+
+/* The sprite outline: one art pixel outside the box, with the corner pixels missing. */
+.object {
+  --outline: var(--border);
+  --edge:
+    0 calc(var(--px) * -1) var(--outline), 0 var(--px) var(--outline),
+    calc(var(--px) * -1) 0 var(--outline), var(--px) 0 var(--outline);
+  margin: var(--px);
+  box-shadow: var(--edge);
+}
+
+.card {
+  padding: var(--s3);
+  background: var(--card);
+}
+
+.button {
+  --base: var(--primary);
+  --light: var(--primary-hover);
+  --shade: var(--primary-shade);
+  --edge:
+    0 calc(var(--px) * -1) var(--light), 0 var(--px) var(--shade),
+    calc(var(--px) * -1) 0 var(--base), var(--px) 0 var(--base);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 54px;
+  padding: 0 var(--s3);
+  border: 0;
+  background: var(--base);
+  color: var(--on-primary);
+  font: 400 var(--type-label) / 28px var(--pixel);
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.button.secondary {
+  --base: var(--panel);
+  --light: var(--panel-border);
+  --shade: var(--border);
+  color: var(--foreground);
+}
+.button.icon {
+  width: 54px;
+  padding: 0;
+}
+@media (hover: hover) {
+  .button:hover {
+    --base: var(--primary-hover);
+  }
+  .button.secondary:hover {
+    --base: var(--border);
+  }
+}
+.button:active {
+  --light: var(--shade);
+  translate: 0 var(--px);
+}
+
+/* A status sign, as the bots hold up in the scene. */
+.sign {
+  display: inline-grid;
+  place-items: center;
+  width: calc(var(--px) * 24);
+  height: calc(var(--px) * 18);
+  background: var(--panel);
+  color: var(--muted-foreground);
+}
+.sign.done {
+  color: var(--success);
+}
+.sign.failed {
+  color: var(--destructive);
+}
+.sign svg {
+  width: calc(var(--px) * 16);
+  height: calc(var(--px) * 12);
+  fill: currentColor;
+  shape-rendering: crispEdges;
+}
+
+/* One hoodies.png tile with its eyes on top. --z is the size of one sprite pixel. */
+.bot {
+  --z: calc(var(--px) * var(--scale, 1));
+  --x: calc((var(--column) * -50 - 1) * var(--z));
+  display: inline-block;
+  flex: none;
+  width: calc(48 * var(--z));
+  height: calc(48 * var(--z));
+  background:
+    var(--sheet) var(--x) calc((var(--mood) * -50 - 51) * var(--z)) / calc(600 * var(--z)),
+    var(--sheet) var(--x) calc(-1 * var(--z)) / calc(600 * var(--z));
+  image-rendering: pixelated;
+}
+
+/* Fades the top --veil of a box away. The steps are eased, so neither end shows a line. */
+.veiled {
+  mask-image: linear-gradient(
+    transparent,
+    rgb(0 0 0 / 0.03) calc(var(--veil) * 0.14),
+    rgb(0 0 0 / 0.12) calc(var(--veil) * 0.28),
+    rgb(0 0 0 / 0.3) calc(var(--veil) * 0.42),
+    rgb(0 0 0 / 0.54) calc(var(--veil) * 0.56),
+    rgb(0 0 0 / 0.77) calc(var(--veil) * 0.7),
+    rgb(0 0 0 / 0.94) calc(var(--veil) * 0.86),
+    #000 var(--veil)
+  );
+}
+
+/* A chat message. The bubble is small while the three dots show. See Film in DESIGN.md. */
+.message {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: var(--s2);
+  align-items: end;
+  animation: arrive var(--fade) ease-out;
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    translate: 0 var(--drift);
+  }
+}
+.avatar {
+  display: grid;
+}
+.column {
+  display: grid;
+  justify-items: start;
+}
+.who {
+  width: fit-content;
+  padding-inline: 9px;
+  background: var(--on-scene);
+  font-weight: 600;
+}
+.bubble {
+  --fill: var(--panel);
+  --outline: var(--line);
+  position: relative;
+  max-width: 24ch;
+  padding: 9px var(--s2) 12px;
+  background: var(--fill);
+  text-wrap: wrap;
+}
+[data-typing] .bubble p {
+  display: none;
+}
+[data-from="You"] {
+  grid-template-columns: minmax(0, 1fr);
+  & .avatar {
+    display: none;
+  }
+  & .column {
+    justify-items: end;
+  }
+  & .bubble {
+    --fill: var(--primary);
+    --outline: var(--fill);
+    color: var(--on-primary);
+  }
+}
+[data-from="Ditto"] .bubble {
+  --fill: var(--ditto);
+  --outline: var(--fill);
+}
+.dots {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+}
+[data-typing] .dots {
+  display: flex;
+}
+.dots i {
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  animation: dot 420ms steps(1) infinite;
+}
+.dots i:nth-child(2) {
+  animation-delay: 140ms;
+}
+.dots i:nth-child(3) {
+  animation-delay: 280ms;
+}
+@keyframes dot {
+  33% {
+    translate: 0 -6px;
+  }
+  66% {
+    translate: none;
+  }
+}
+@media (forced-colors: active) {
+  .object {
+    border: 2px solid;
+  }
+  .bot {
+    forced-color-adjust: none;
+  }
+}
