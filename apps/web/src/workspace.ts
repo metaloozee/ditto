@@ -1806,7 +1806,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const restarts = kept?.state === "stalled";
 		const why = owner && restarts && (await this.#whyNoTasks(kept.bot.id, owner));
 		if (why) return { refused: why };
-		return this.#deliverAfter(() => this.#tasks.retry(requester, task, team.chiefOfStaff.id));
+		return this.#deliverAfter(() =>
+			// The owner may have deleted it while its task's bot was asked.
+			this.#member(requester)
+				? this.#tasks.retry(requester, task, team.chiefOfStaff.id)
+				: { refused: NOT_A_MEMBER },
+		);
 	}
 
 	/** Why bot `id` can't take a task of `owner`'s, or undefined. */
@@ -2583,10 +2588,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Before the computer is started for it, and again once it has.
 		const barred = this.#barred(bot, turn);
 		if (barred) return barred;
-		const holder = this.#screenUse(screen);
 		const looks = action.kind === "read" || action.kind === "navigate";
+		// Input only reaches a page its bot read, and not once another of its turns holds it.
+		const takesInput = (use: ScreenUse | undefined) =>
+			use?.bot === bot && !use.unread && !(use.held && use.turn !== turn);
 		const stopped = !this.#instance.running || this.#starting;
-		if (!looks && (stopped || holder?.bot !== bot || holder.unread)) {
+		if (!looks && (stopped || !takesInput(this.#screenUse(screen)))) {
 			return { refused: "read-first" };
 		}
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
@@ -2595,6 +2602,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 		// Read again: a computer started meanwhile has no screens.
 		const last = this.#screenUse(screen);
+		if (!looks && last?.bot === bot && !takesInput(last)) return { refused: "read-first" };
 		let unread = last?.unread ?? true;
 		const after: ScreenUse["after"] =
 			last && last.bot !== bot

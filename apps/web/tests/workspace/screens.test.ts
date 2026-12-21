@@ -255,6 +255,18 @@ describe("with a limit of one screen", () => {
 		]);
 		await expect(act(signedIn, ditto, "t1", READ)).resolves.toMatchObject({ refused: "busy" });
 	});
+
+	it("keeps a late action of the bot's earlier turn off the screen its next turn holds", async () => {
+		const signedIn = await setUpSynthetic(1);
+		const { botId: ditto } = signedIn;
+		await act(signedIn, ditto, "t1", READ);
+		await act(signedIn, ditto, "t2", READ);
+
+		await expect(act(signedIn, ditto, "t1", INTO_FORM)).resolves.toEqual({
+			refused: "read-first",
+		});
+		await expect(act(signedIn, ditto, "t2", INTO_FORM)).resolves.not.toHaveProperty("refused");
+	});
 });
 
 describe("two bots on screens at once", () => {
