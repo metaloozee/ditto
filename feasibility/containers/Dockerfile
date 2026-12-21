@@ -32,5 +32,9 @@ COPY containers/image/ /opt/workspace/
 # exposes the filter and control ports.
 EXPOSE 8083 6081-6089 8085
 
+# The most extra screens, each with its own display, filter port and DevTools ports. The
+# Workspace object's MOST_SCREENS is the same number.
+ENV MAX_SCREENS=8
+
 # Starts as root only to fence the network, then runs the filter and the browser unprivileged.
 ENTRYPOINT ["/opt/workspace/entrypoint.sh"]
