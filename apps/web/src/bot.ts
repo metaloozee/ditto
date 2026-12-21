@@ -256,6 +256,14 @@ interface Resumption {
 	ready: () => Promise<Carry | { outcome: LifecycleJobOutcome }>;
 }
 
+/** The fault unfinished turn `turnId` met on `pair`, stored as `unrecorded` until Credentials has it. */
+interface MetFault {
+	turnId: string;
+	pair: Pair;
+	fault: Fault;
+	at: string;
+}
+
 /** What the reviewer is told the owner said in a group thread where they have said nothing yet. */
 const NO_OWNER_WORDS = "(The owner hasn't written in this group thread yet.)";
 
@@ -3001,17 +3009,35 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	/**
-	 * Has Credentials wake the bot once `pair`'s source answers, after the `fault` a call on it met,
+	 * Has Credentials record the fault unfinished turn `turnId` met, unless it has it already. False
+	 * when it couldn't: until it has, a grant would send the turn straight back to its provider.
+	 */
+	async #recordMet(accountId: string, turnId: string): Promise<boolean> {
+		const met = await this.ctx.storage.get<MetFault>("unrecorded");
+		if (met?.turnId !== turnId) return true;
+		if ((await this.#registerWait(accountId, met.pair, met)) === undefined) return false;
+		await this.ctx.storage.delete("unrecorded");
+		return true;
+	}
+
+	/**
+	 * Has Credentials wake the bot once `pair`'s source answers, after the fault a call on it `met`,
 	 * if one did. Answers the source's fault, or null without one; undefined when Credentials can't
 	 * be relied on to wake the bot, so the bot must ask again itself.
 	 */
 	async #registerWait(
 		accountId: string,
 		pair: Pair,
-		fault?: Fault,
+		met?: MetFault,
 	): Promise<Fault | null | undefined> {
 		try {
-			return await this.#credentials(accountId).recordFault(accountId, this.#botId, pair, fault);
+			return await this.#credentials(accountId).recordFault(
+				accountId,
+				this.#botId,
+				pair,
+				met?.fault,
+				met?.at,
+			);
 		} catch (error) {
 			console.error("Credentials may not wake this bot once its connection answers:", error);
 			return undefined;
@@ -3082,6 +3108,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				continue;
 			}
 			if (unfinished && (await this.#asksAfterCutOff(unfinished))) continue;
+			if (unfinished && !(await this.#recordMet(accountId, unfinished.id))) {
+				return this.#inboxLater(accountId);
+			}
 
 			// An unfinished turn keeps its pair; anything new takes the pair the bot uses now.
 			const pair = unfinished?.pair ?? (await this.ctx.storage.get<Pair>("override")) ?? null;
@@ -3437,7 +3466,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (status === "completed") status = "paused";
 			if (status !== "paused") delete turn.waitsForApproval;
 		}
-		Object.assign(turn, { status, endedAt: new Date().toISOString() });
+		const endedAt = new Date().toISOString();
+		Object.assign(turn, { status, endedAt });
 		if (this.#turn === turn) this.#turn = null;
 		// An interrupted turn logs nothing yet: what it says reaches the log once it ends.
 		if (status !== "interrupted" && turn.reply.length > from) {
@@ -3448,12 +3478,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const waits = status === "interrupted" || status === "paused";
 		await (waits ? keep() : this.#ending(turn, keep));
 		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
-		if (status === "interrupted") await this.ctx.storage.put("unfinished", turn.id);
 		if (fault) {
+			const met: MetFault = { turnId: turn.id, pair: turn.pair, fault, at: endedAt };
+			await this.ctx.storage.put({ unfinished: turn.id, unrecorded: met });
 			// The turn is saved, so a record that fails never keeps its end from the pages.
-			const recorded = await this.#registerWait(accountId, turn.pair, fault);
-			if (recorded === undefined) await this.#inboxLater(accountId);
-		} else if (status !== "interrupted") {
+			if (!(await this.#recordMet(accountId, turn.id))) await this.#inboxLater(accountId);
+		} else if (status === "interrupted") {
+			await this.ctx.storage.put("unfinished", turn.id);
+		} else {
 			// Only its own mark: a turn carried on after a pause never drops another's.
 			if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
 				await this.ctx.storage.delete("unfinished");

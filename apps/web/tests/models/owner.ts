@@ -5,7 +5,7 @@ import { expect } from "vite-plus/test";
 
 import type { LoggedMessage } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
-import type { BotFaults } from "../../src/lib/test-stage.ts";
+import type { BotFaults, CredentialsFaults } from "../../src/lib/test-stage.ts";
 import type { GitHubIdentity } from "../auth/fake-upstream.ts";
 import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitorContext } from "../auth/visitor.ts";
 import { openCodeKey } from "./opencode.ts";
@@ -146,9 +146,9 @@ export async function failNext(
 	expect(set.status()).toBe(204);
 }
 
-/** Has the account's next `count` alarm writes for a probe of its connections fail. */
-export async function failProbeAlarms(context: BrowserContext, count: number) {
-	const set = await context.request.put("/api/models/__test/fail-alarms", { data: { count } });
+/** Has the account's Credentials object fail its next calls of each kind, as many as `faults` says. */
+export async function failNextOfCredentials(context: BrowserContext, faults: CredentialsFaults) {
+	const set = await context.request.put("/api/models/__test/fail-next", { data: faults });
 	expect(set.status()).toBe(204);
 }
 

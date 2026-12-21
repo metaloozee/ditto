@@ -22,7 +22,7 @@ import {
 } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
-import { testStageOnly } from "./lib/test-stage.ts";
+import { type CredentialsFaults, testStageOnly } from "./lib/test-stage.ts";
 
 const OPENCODE = "https://opencode.ai/inference/openai/v1";
 const OPENAI_RESPONSES = "https://api.openai.com/v1/responses";
@@ -241,8 +241,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	#chatgptAccess: Promise<Access | null> | null = null;
 	/** Set while a rotation is out with OpenAI, so the plan shows Refreshing. */
 	#rotating = false;
-	/** Test stage only: how many more alarm writes fail. */
-	#failingAlarms = 0;
+	/** Test stage only: how many more of each fail. */
+	#faults: Required<CredentialsFaults> = { alarms: 0, records: 0 };
 
 	override fetch(): Response {
 		return Response.json({ object: "Credentials" });
@@ -549,7 +549,16 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		botId: string | null,
 		pair: Pair,
 		fault?: Fault,
+		metAt?: string,
 	): Promise<Fault | null> {
+		this.#failIfAsked("records");
+		if (fault && metAt) {
+			const connection = await this.ctx.storage.get<StoredConnection | StoredChatGPT>(
+				connectionKey(pair.connectionId),
+			);
+			// Met with the credential this one replaced. A refusal kept here would never be probed.
+			if (connection && connection.connectedAt > metAt) fault = undefined;
+		}
 		const known = await this.ctx.storage.get<StoredFault>(faultKey(pair.connectionId));
 		if (!known && !fault) return null;
 		const stored: StoredFault = known ?? {
@@ -651,17 +660,21 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return woken;
 	}
 
-	failAlarms(count: number): void {
+	failNext(faults: CredentialsFaults): void {
 		testStageOnly(this.env);
-		this.#failingAlarms = count;
+		this.#faults = { alarms: 0, records: 0, ...faults };
+	}
+
+	/** Test stage only: throws while a test still has some of `of` to fail. */
+	#failIfAsked(of: keyof CredentialsFaults): void {
+		if (!this.#faults[of]) return;
+		this.#faults[of] -= 1;
+		throw new Error(`The test stage failed one of Credentials' ${of}`);
 	}
 
 	/** Sets the alarm for the soonest probe due, while any source has a fault. */
 	async #schedule(): Promise<void> {
-		if (this.#failingAlarms > 0) {
-			this.#failingAlarms -= 1;
-			throw new Error("The test stage failed one of Credentials' alarm writes");
-		}
+		this.#failIfAsked("alarms");
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey("") });
 		const due = Math.min(...[...faults.values()].filter(probed).map((stored) => stored.probeAt));
 		if (Number.isFinite(due)) await this.ctx.storage.setAlarm(due);

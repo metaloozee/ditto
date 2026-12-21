@@ -126,6 +126,7 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	 * Records the `fault` a call on `pair` met, if it met one, and `botId` as having work
 	 * waiting on that source. The object probes the provider with backoff and calls each
 	 * waiting bot's `recover` once it answers. Answers the source's fault, or null without one.
+	 * A fault met at `metAt`, before the connection's current credential came, isn't recorded.
 	 * Rejects when no probe could be scheduled, though the fault may be saved: until a later call
 	 * succeeds, nothing may wake the bot.
 	 */
@@ -134,6 +135,7 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 		botId: string | null,
 		pair: Pair,
 		fault?: Fault,
+		metAt?: string,
 	): Promise<Fault | null>;
 	/**
 	 * Probes a connection with a fault once, now, and answers its state afterwards; recovery

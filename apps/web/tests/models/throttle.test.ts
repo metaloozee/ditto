@@ -3,19 +3,26 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import type { Turn } from "../../src/bot-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { clearOpenCodeFault, openCodeAsked, replyToNextOpenCodeTurn } from "./opencode.ts";
+import {
+	clearOpenCodeFault,
+	failNextOpenCodeRequest,
+	openCodeAsked,
+	replyToNextOpenCodeTurn,
+} from "./opencode.ts";
 import {
 	addSpecialist,
 	botPath,
 	botStored,
 	connectKey,
 	failNext,
-	failProbeAlarms,
+	evictBot,
+	failNextOfCredentials,
 	messages,
 	owner,
 	post,
 	PROBE,
 	send,
+	view,
 } from "./owner.ts";
 import {
 	failNextWorkersAiRequest,
@@ -110,7 +117,7 @@ describe("a turn whose connection fault can't be recorded in full", () => {
 			const watching = await context.newPage();
 			await open(watching, "/");
 			await replyToNextOpenCodeTurn({ deltas: ["Half done."], limited: true });
-			await failProbeAlarms(context, alarms);
+			await failNextOfCredentials(context, { alarms });
 			await send(page, "Write the brief.");
 
 			// Neither page is reloaded: the sender's follows its stream, the other the bot's socket.
@@ -131,6 +138,48 @@ describe("a turn whose connection fault can't be recorded in full", () => {
 		},
 		60_000,
 	);
+});
+
+describe("a turn whose connection fault isn't saved at all", () => {
+	it.each([
+		{ fault: { status: 401 }, state: { state: "ReconnectNeeded" } },
+		{
+			fault: { status: 429, retryAfter: 600 },
+			state: { state: "Throttled", resetsAt: expect.any(String) },
+		},
+	])(
+		"isn't sent again before the fault of its $fault.status is",
+		async ({ fault, state }) => {
+			const { context, workspaceId, botId } = await owner();
+			const key = await connectKey(context);
+			await failNextOpenCodeRequest(key, fault);
+			// The first try after the turn fails too, and an eviction loses nothing of the fault.
+			await failNextOfCredentials(context, { records: 2 });
+			const { body } = await post(context, workspaceId, botId, "Write the brief.");
+			expect(body).toContain('"status":"interrupted"');
+			await evictBot(context, workspaceId, botId);
+
+			await expect
+				.poll(async () => view(context), { timeout: 20_000 })
+				.toMatchObject({ connections: [state] });
+			await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
+		},
+		60_000,
+	);
+
+	it("carries on with a key connected since, which that fault says nothing of", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await failNextOpenCodeRequest(await connectKey(context), { status: 401 });
+		await failNextOfCredentials(context, { records: 1 });
+		await post(context, workspaceId, botId, "Write the brief.");
+
+		const key = await connectKey(context);
+		await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
+			.toMatchObject([{ status: "completed", reply: "All done." }]);
+		await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
+	}, 60_000);
 });
 
 describe("a paused turn whose answer comes while its model is limited", () => {
@@ -175,7 +224,7 @@ describe("a paused turn whose answer comes while its model is limited", () => {
 			await post(context, workspaceId, writer, "Draft the summary.");
 			expect((await turnOf(writer))?.status).toBe("interrupted");
 
-			await failProbeAlarms(context, failing.alarms);
+			await failNextOfCredentials(context, { alarms: failing.alarms });
 			await failNext(context, workspaceId, botId, { grants: failing.grants });
 			await replyToNextTurnOf("Ditto", { deltas: ["Front page read."] }, accountId);
 			const answered = await context.request.post(
