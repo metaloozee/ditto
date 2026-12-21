@@ -103,14 +103,26 @@ The portraits are the reference for how a bot looks, because people see them in 
 
 Everything drawn for this site, from a logo to a street of factories.
 
+- **Keep the interface restrained.** Put intricate detail into the artwork, machinery and characters. Keep the words and controls simple.
+  Why: the artwork gives Ditto its personality while the interface stays readable.
+  <!-- 2026-12-21: "It seems clean and professional" "Maybe something overdriven with the artwork like I have right now." -->
 - **Copy the scene you join.** Use its `--px`, outlines, materials, roof steps and window size. A window that could hold a bot in front holds one behind.
   Why: a second scale or drawing style reads as another picture pasted in.
   <!-- 2026-12-21: "I can see lots of discrepancies in your designs for it." -->
 - **Give every part a reason.** A machine stands on something and does something. Work enters and leaves through an opening, and nothing ends at a bare edge.
+- **Outline every mechanical part** with one continuous art pixel of ink, including rails, joints, endpoints and moving pieces. Check the outline at both ends of the travel.
+  Why: a bare edge makes the machinery look unfinished.
+  <!-- 2026-12-22: "Add proper borders to it." -->
 - **Show the real thing**: a message, an app's logo, a named task. A glyph supports it and never stands in for it.
   Why: people who don't write software recognize real things.
   <!-- 2026-12-21: "Display actual animated faux message instead." "Real world task with real icons." -->
-- **Leave no dead area.** Where the page looks empty, put quiet scenery that tells the story, or resize the section so the gap goes. Bright subjects stay as few as they were.
+- **Let visitors use the result** when a scene shows software being built and the result can run in place.
+  Why: playing the finished game makes the factory’s promise tangible.
+  <!-- 2026-12-22: "Go with what you just recommended. A + C" -->
+- **Leave no dead area.** Compose full-screen illustrations for each viewport. On phones, rearrange the scenery instead of shrinking a desktop picture.
+  Why: the scene should fill the screen at either size.
+  <!-- 2026-12-21: "something better that does fill the screen and looks good and meaningful" -->
+- Where the page looks empty, put quiet scenery that tells the story, or resize the section so the gap goes. Bright subjects stay as few as they were.
   <!-- 2026-12-21: "I hate the gap at the bottom." "Constantly working to maybe fill the whitespace." -->
 - Nothing stands or passes behind words. Plan the art around them, high at the edges and low in the middle.
 - Draw curves on a canvas in whole art pixels, so they step like the sprites.
@@ -125,6 +137,9 @@ Everything drawn for this site, from a logo to a street of factories.
 - **One thing, one path.** What the reader sees as one thing (a bot, a button, a message) travels in one continuous path from where it was to where it goes. It stays visible all the way, there is only ever one of it, and it fades only where it arrives.
   Why: a gap in the middle makes it two things.
   <!-- 2026-12-21: "It disappears in the between and shows up again." "The sign up button on the top moves its way to the center." -->
+- **Animate the return trip** of every repeating mechanism. Its last frame must flow into its first. Check two complete cycles, including the reset.
+  Why: a jump back to the starting position breaks the illusion of a working machine.
+  <!-- 2026-12-22: "The hand also does not move or transition back to its original place properly." -->
 - **Moving things keep clear** of words, of faces and of each other. Something on its way to a face fades as it reaches it.
   <!-- 2026-12-21: "It should not be overlapping like this. It should fade away when it is near the avatar or at it." -->
 
@@ -165,6 +180,10 @@ Each section's title is one beat. Read alone, the titles should tell the story, 
 
 Ditto's face, the brand mark at 48px (`scale="mark"`), and the wordmark in `.label` type on the left, Sign Up on the right. All three are centered vertically, with no background and no border. As soon as the page moves, the face and the wordmark fade out together, drifting up, and only Sign Up stays, because the sections have faces of their own. In the last section Sign Up leaves its corner and flies to the middle. They come back at the top. The header shares `--stage` with the corner controls, inset by at least `--s3` and capped at 1440px. The artwork spans the viewport.
 
+- **Keep the header transparent during scroll.** Anchor the artwork’s top fade at the viewport edge, at most `--s4` deep. Never offset the mask by the header height.
+  Why: a dark band behind the controls makes the header look opaque.
+  <!-- 2026-12-22: "The header / navbar stays transparent. This fade is too harsh" -->
+
 ## Scrollbar
 
 `<Scrollbar />` goes at the end of every page's body. It floats over the page and takes no width, so nothing shifts. The page still scrolls natively. The bar is a sprite-outlined block at the right edge. It fades in while the page moves or the pointer is near, and out again after 900ms. Drag it, or press anywhere on the edge to jump. Touch screens, forced colors and pages without script keep the browser's own bar.
@@ -173,7 +192,10 @@ Ditto's face, the brand mark at 48px (`scale="mark"`), and the wordmark in `.lab
 
 The five sections share one screen, pinned for 520svh. The first screen of scroll lifts the factory off Goal. Later scenes play their own entrances at set points. Scrolling back reverses it.
 
-- **Assembly line to Goal**. The belt follows the scroll. The wall trails it by up to 72px. Goal is underneath from the start and glides up the last 22% of its height, slowing to rest. Keep the header transparent. Fade only the first `--s4` at the viewport edge, with no offset for the header. Shade the space below the belt. The hero pause button leaves by halfway, when Ditto wakes. Goal’s pause button appears once the belt has passed.
+- **For scroll-driven reveals, place the incoming scene underneath before the scroll starts.** Tie both positions to scroll progress so reversing halfway retraces the same path.
+  Why: continuous movement makes the two scenes feel like parts of the same space.
+  <!-- 2026-12-21: "the hero section slide or glide up and beneath it, the goal section is already there." -->
+- **Assembly line to Goal**. The belt follows the scroll. The wall trails it by up to 72px. Goal is underneath from the start and glides up the last 22% of its height, slowing to rest. Shade the space below the belt. The hero pause button leaves by halfway, when Ditto wakes. Goal’s pause button appears once the belt has passed.
 - **Goal to Film**, at 1.5 screens: Ditto flies up to its new place. The words go by 250ms, Ditto flies from 200ms to 700ms, the new words follow at 650ms and the crew from 800ms.
 - **Film to Facts**, at 2.6 screens: the film leaves upwards, Ditto included, and the wall comes in.
 - **Facts to Factory**, at 3.7 screens: Sign Up leads. It leaves its corner at once, falls and swings in under the title in one arc, and grows to full size on the way. Everything else follows its flight, `--flight` (800ms, 600ms on a phone): the wall leaves as it sets off, the building fades up dark from 20%, the title and the sentence arrive behind the button from 55%, and the first window lights at 75%, as it settles. The other windows follow from the door outwards. Going back, it takes the same arc up.

@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
 
+import { loaderPose } from "../apps/website/src/assembly";
+
 // The rules of apps/website/DESIGN.md that a pattern can find.
 const site = resolve(import.meta.dirname, "../apps/website/src");
 const files = globSync("**/*.{astro,css,ts}", { cwd: site }).map((name) => ({
@@ -36,6 +38,34 @@ describe("the marketing site", () => {
 		expect(
 			find(/\b(pull requests?|repos?|repository|deploy\w*|agents?|chief of staff)\b/gi, copy),
 		).toEqual([]);
+	});
+
+	it("anchors the hero fade at the viewport edge", () => {
+		const home = files.filter(({ name }) => name === "pages/index.astro");
+		expect(
+			find(
+				/hero\.style\.maskPositionY?\s*=|\.hero\s*\{[^}]*?(?:mask-position(?:-y)?\s*:|--veil\s*:[^;]*--header)/g,
+				home,
+			),
+		).toEqual([]);
+	});
+
+	it.each([65, 153])("returns the gripper smoothly across two cycles at spacing %i", (spacing) => {
+		const pickup = loaderPose(0, spacing);
+		let previous = pickup;
+		for (let cycle = 0; cycle < 2; cycle++) {
+			const start = cycle * 6000;
+			expect(loaderPose(start + 1300, spacing).offset).toBe(spacing - 45);
+			for (let frame = 1; frame <= 360; frame++) {
+				const now = loaderPose(start + (frame * 1000) / 60, spacing);
+				// At 60 Hz the carriage travels at most five art pixels in one frame.
+				expect(Math.abs(now.offset - previous.offset)).toBeLessThanOrEqual(5);
+				expect(Math.abs(now.height - previous.height)).toBeLessThanOrEqual(2);
+				if (now.offset > 0) expect(now.height).toBe(11);
+				previous = now;
+			}
+			expect(previous).toEqual(pickup);
+		}
 	});
 
 	it("never animates layout or a clip", () => {

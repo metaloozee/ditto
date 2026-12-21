@@ -270,14 +270,33 @@ const start = 4500;
 const loaded = 1300;
 
 // Return above the belt, then descend only once the next board has stopped.
-function loader(rect: Brush, mid: number, end: number, belt: number, t: number, race: boolean) {
+export function loaderPose(elapsed: number, spacing: number) {
+	const t = elapsed % cycle;
 	const close = ease(t / 250) - ease((t - loaded) / 180);
 	const lift = ease((t - 200) / 250) - ease((t - 2240) / 300);
 	const slide = ease((t - 380) / 670) - ease((t - loaded - 180) / 700);
 	const push = ease((t - loaded + 250) / 250) - ease((t - loaded) / 180);
-	const x = mid + Math.round(slide * (end - mid - 45));
-	const y = belt - Math.round(lift * 11);
-	const jaw = 16 - Math.round(2 * close);
+	const release = ease((t - 950) / 100) - ease((t - loaded - 180) / 180);
+	return {
+		offset: Math.round(slide * (spacing - 45)),
+		height: Math.round(lift * 11),
+		jaw: 16 - Math.round(2 * close),
+		opening: Math.round(release * 8),
+		extension: Math.round(39 * push),
+	};
+}
+
+function loader(
+	rect: Brush,
+	mid: number,
+	end: number,
+	belt: number,
+	elapsed: number,
+	race: boolean,
+) {
+	const { offset, height: rise, jaw, opening, extension } = loaderPose(elapsed, end - mid);
+	const x = mid + offset;
+	const y = belt - rise;
 	const rail = belt - 46;
 	const left = mid - 20;
 	const right = end - 30;
@@ -300,16 +319,14 @@ function loader(rect: Brush, mid: number, end: number, belt: number, t: number, 
 	rect(x - 2, rail + 7, 1, piston, "#c4c4cd");
 	rect(x - 18, y - 28, 36, 4, ink);
 	rect(x - 17, y - 27, 34, 2, gold);
-	const release = ease((t - 950) / 100) - ease((t - loaded - 180) / 180);
 	for (const side of [-jaw - 3, jaw]) {
-		const height = 10 - (side > 0 ? Math.round(release * 8) : 0);
+		const height = 10 - (side > 0 ? opening : 0);
 		rect(x + side, y - 26, 3, height, ink);
 		rect(x + side + 1, y - 25, 1, height - 2, gold);
 	}
-	const extension = Math.round(39 * push);
 	rect(x - 16, y - 21, extension, 4, ink);
 	rect(x - 16, y - 20, extension, 2, rim);
-	if (t < loaded) cartridge(rect, x + extension, y, race, 1);
+	if (elapsed % cycle < loaded) cartridge(rect, x + extension, y, race, 1);
 }
 
 export function assembly(
@@ -346,7 +363,7 @@ export function assembly(
 		cartridge(rect, incoming, belt, race, 0);
 		ctx.globalAlpha = 1;
 		cartridge(rect, mid + (travel - 1) * spacing, belt, !race, build);
-		loader(rect, mid, mid + spacing, belt, t, race);
+		loader(rect, mid, mid + spacing, belt, elapsed, race);
 		if (spacing >= 116) {
 			for (const right of [false, true]) {
 				ctx.save();
