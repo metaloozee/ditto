@@ -310,9 +310,6 @@ describe("a site request in the conversation", () => {
 					(value) => (value as Turn | null)?.message === "Count the stories.",
 				) as Turn;
 			await poll(async () => (await its()).status).toBe("paused");
-			expect((await deleteBot(context, workspaceId, writer)).body).toMatchObject({
-				unfinished: { why: ["Waiting for your answer"], in: { name: "Writer" } },
-			});
 			const asked = await blocked(signedIn, "Read the front page.");
 			await computer(context, workspaceId, []);
 			for (const reply of ["Thirty stories.", "All read."]) {

@@ -8,14 +8,7 @@ import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { listNames } from "#/components/workspace.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
-
-/** An unfinished task the bot has a part in. Deleting the bot cancels all of it. */
-export interface BotWork {
-	id: string;
-	title: string;
-	/** What other bots are doing in it, which stops too. */
-	others: readonly { bot: string; title: string }[];
-}
+import type { UnfinishedTask } from "#/workspace-rpc.ts";
 
 const COPIES =
 	"Cloudflare can keep recoverable copies for up to 30 days. Your model provider may keep what was sent to it.";
@@ -30,10 +23,10 @@ function stays(name: string, files: number): string {
 }
 
 /** “Also stops Researcher’s “Check every price” and Analyst’s “Count the seats”.” */
-const alsoStops = (others: BotWork["others"]) =>
+const alsoStops = (others: UnfinishedTask["others"]) =>
 	`Also stops ${listNames(others.map(({ bot, title }) => `${bot}’s “${title}”`))}.`;
 
-function Work({ of }: { of: readonly BotWork[] }) {
+function Work({ of }: { of: readonly UnfinishedTask[] }) {
 	return (
 		<ul className="flex flex-col gap-2">
 			{of.map(({ id, title, others }) => (
@@ -54,24 +47,19 @@ export function DeleteBot({
 	name,
 	files,
 	work,
-	refused,
 	open,
 	onOpenChange,
 	onDelete,
-	onOpenWork,
 }: {
 	name: string;
 	/** How many files it published; they stay. */
 	files: number;
-	work: readonly BotWork[];
-	/** Why the bot can't be deleted yet, a line each, and the bot whose conversation shows it. */
-	refused?: { why: readonly string[]; in: string };
+	/** The unfinished task trees deleting it cancels. */
+	work: readonly UnfinishedTask[];
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	/** Resolves to whether the bot is gone. */
 	onDelete: () => Promise<boolean>;
-	/** Leads to the work that has to finish first. */
-	onOpenWork: () => void;
 }) {
 	const narrow = useIsMobile();
 	const [state, setState] = useState<"asking" | "deleting" | "failed">("asking");
@@ -90,35 +78,6 @@ export function DeleteBot({
 		setState(gone ? "asking" : "failed");
 	};
 
-	if (refused) {
-		const go = (
-			<Button key="go" variant="outline" onClick={onOpenWork}>
-				Open {refused.in}’s conversation
-			</Button>
-		);
-		const close = (
-			<Button key="close" variant="ghost" className="md:ms-auto" onClick={() => change(false)}>
-				Close
-			</Button>
-		);
-		return (
-			<TaskSheet
-				open={open}
-				onOpenChange={change}
-				title={`${name} still has work`}
-				description={`You can delete ${name} once this is finished or cancelled.`}
-				actions={narrow ? [go, close] : [close, go]}
-			>
-				<ul className="flex flex-col gap-2 rounded-lg bg-muted p-3">
-					{refused.why.map((line) => (
-						<li key={line} className="text-pretty wrap-anywhere">
-							{line}
-						</li>
-					))}
-				</ul>
-			</TaskSheet>
-		);
-	}
 	const remove = (
 		<Button key="delete" variant="destructive" loading={busy} onClick={() => void confirm()}>
 			Delete {name}

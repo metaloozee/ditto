@@ -363,9 +363,6 @@ export type ResumeAnswer = "resumed" | "refused" | "unknown";
 /** What the object of a deleted bot answers every call with. */
 export const BOT_ERASED = "This bot was deleted.";
 
-/** Work a bot hasn't finished: a turn runs, messages wait, or a turn waits on someone else. */
-export type BotWork = "replying" | "queued" | "answer" | "connection";
-
 export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	/**
 	 * Starts a turn on the bot's override, or else `accountId`'s default pair, and answers its
@@ -472,11 +469,11 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	 * task does. A turn of the owner's own is never among them.
 	 */
 	withdraw(turns: string[]): Promise<void>;
-	/** Each kind of work this bot hasn't finished. */
-	unfinishedWork(): Promise<BotWork[]>;
 	/**
-	 * Deletes everything this bot keeps and closes its pages' sockets. Always rejects with
-	 * `BOT_ERASED`, as every call does from then on: nothing is written to the emptied object.
+	 * Deletes everything this bot keeps and closes its pages' sockets. Its running, queued and paused
+	 * turns end with it: the instance is reset, so nothing that ran in it writes again. Always
+	 * rejects with `BOT_ERASED`, as every call does from then on: nothing is written to the emptied
+	 * object.
 	 */
 	erase(): Promise<void>;
 	/**

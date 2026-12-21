@@ -290,6 +290,8 @@ const botOrderSchema = z.object({
 const PROFILE_FACT = /^\/profile\/([a-z0-9-]+)(\/restore)?$/;
 /** A bot to delete, or what the owner is told before they do. */
 const DELETE_BOT = /^\/bots\/([a-z0-9-]+)(\/deletion)?$/;
+/** The task trees the owner was told deleting the bot cancels. */
+const shownSchema = z.object({ shown: z.array(z.string()) });
 const UNSHARE = /^\/profile\/([a-z0-9-]+)\/unshare$/;
 
 /**
@@ -374,10 +376,11 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 			const deletion = await admitted.workspace.deletion(bot);
 			return deletion ? Response.json(deletion) : noSuchBot();
 		}
-		const answer = await admitted.workspace.deleteBot(bot);
+		const sent = shownSchema.safeParse(await request.json().catch(() => null));
+		const answer = await admitted.workspace.deleteBot(bot, sent.data?.shown);
 		if (!answer) return noSuchBot();
 		return "refused" in answer
-			? Response.json({ error: answer.refused, unfinished: answer.unfinished }, { status: 409 })
+			? Response.json({ error: answer.refused, work: answer.work }, { status: 409 })
 			: Response.json(answer);
 	}
 	if (rest === "/reconcile" && method === "POST") {

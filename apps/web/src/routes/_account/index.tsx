@@ -1644,10 +1644,6 @@ function Home() {
 								setSettingsOpen(undefined);
 								show({ bot: undefined });
 							}}
-							onOpenBot={(id) => {
-								setSettingsOpen(undefined);
-								show({ bot: id });
-							}}
 						/>
 					)}
 					<BotMemorySheet

@@ -19,13 +19,10 @@ export function LiveDeleteBot({
 	workspaceId,
 	bot,
 	onDeleted,
-	onOpenBot,
 }: {
 	workspaceId: string;
 	bot: Member;
 	onDeleted: (bot: Member) => void;
-	/** Opens the conversation of the bot with this ID, where the unfinished work shows. */
-	onOpenBot: (id: string) => void;
 }) {
 	const { id, name } = bot;
 	const [open, setOpen] = useState(false);
@@ -50,20 +47,23 @@ export function LiveDeleteBot({
 		};
 	}, [workspaceId, id, name]);
 	if (!deletion) return null;
-	const { files, unfinished } = deletion;
+	const { files, work } = deletion;
 	return (
 		<DeleteBot
 			name={name}
 			files={files}
-			work={[]}
-			refused={unfinished && { why: unfinished.why, in: unfinished.in.name }}
+			work={work}
 			open={open}
 			onOpenChange={setOpen}
 			onDelete={async () => {
-				const answer = await deleteBot(workspaceId, id);
+				const answer = await deleteBot(
+					workspaceId,
+					id,
+					work.map((each) => each.id),
+				);
 				if (answer !== "deleted") {
-					// It got work after the owner was asked.
-					if (answer) setDeletion({ files, unfinished: answer });
+					// It got work after the owner was asked, which they see before they try again.
+					if (answer) setDeletion({ files, work: answer });
 					return false;
 				}
 				setOpen(false);
@@ -76,10 +76,6 @@ export function LiveDeleteBot({
 					...(files ? { description: filesStay(files) } : {}),
 				});
 				return true;
-			}}
-			onOpenWork={() => {
-				setOpen(false);
-				if (unfinished) onOpenBot(unfinished.in.id);
 			}}
 		/>
 	);

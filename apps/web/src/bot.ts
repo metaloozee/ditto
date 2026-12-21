@@ -5,7 +5,6 @@ import { drizzle } from "drizzle-orm/d1";
 
 import type {
 	BotRpc,
-	BotWork,
 	ConversationEvent,
 	Fact,
 	FactChange,
@@ -1632,20 +1631,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (inbox.some((each) => "thread" in each && receivedId(each) === turnId)) {
 			await this.#release(turnId);
 		}
-	}
-
-	async unfinishedWork(): Promise<BotWork[]> {
-		await this.#open();
-		const work = new Set<BotWork>();
-		if (this.#running || this.#draining || this.#reading) work.add("replying");
-		for (const [, turn] of this.ctx.storage.kv.list<Turn>({ prefix: "turn:" })) {
-			if (turn.status === "running") work.add("replying");
-			if (turn.status === "paused") work.add("answer");
-			if (turn.status === "interrupted") work.add("connection");
-		}
-		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
-		if (queue.length || (await this.#inbox()).length) work.add("queued");
-		return [...work];
 	}
 
 	async erase(): Promise<void> {

@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
-import { type BotWork, DeleteBot } from "#/components/delete-bot.tsx";
+import { DeleteBot } from "#/components/delete-bot.tsx";
 import { BotSettings } from "#/components/model-access.tsx";
 import {
 	GroupThreadMessages,
@@ -14,19 +14,11 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import type { GroupThread, TeamBot } from "#/components/workspace.tsx";
 import type { ModelAccess, Pair } from "#/lib/model-access.ts";
+import type { UnfinishedTask } from "#/workspace-rpc.ts";
 
 import { botAt, DITTO, FULL_TEAM, Home, StateNav, TEAM, useHome, WRITER } from "./-sample.tsx";
 
-const STATES = [
-	"settings",
-	"tasks",
-	"idle",
-	"refused",
-	"busy",
-	"fails",
-	"thread",
-	"full-team",
-] as const;
+const STATES = ["settings", "tasks", "idle", "fails", "thread", "full-team"] as const;
 type State = (typeof STATES)[number];
 
 export const Route = createFileRoute("/design_/deletion")({
@@ -55,7 +47,7 @@ const ACCESS: ModelAccess = {
 };
 const PAIR: Pair = { connectionId: "oc", model: "GLM-5.2" };
 
-const WORK: readonly BotWork[] = [
+const WORK: readonly UnfinishedTask[] = [
 	{
 		id: "launch",
 		title: "Ship the launch post",
@@ -161,20 +153,8 @@ function Preview({ state }: { state: State }) {
 				name="Writer"
 				files={4}
 				work={state === "idle" ? [] : WORK}
-				refused={
-					state === "refused"
-						? { why: WORK.map(({ title }) => title), in: "Ditto" }
-						: state === "busy"
-							? { why: ["Replying to you", "Running a command"], in: "Writer" }
-							: undefined
-				}
 				open={asking}
 				onOpenChange={setAsking}
-				onOpenWork={() => {
-					setAsking(false);
-					setSettings(false);
-					if (state === "refused") home.setPlace("ditto");
-				}}
 				onDelete={async () => {
 					await new Promise((done) => setTimeout(done, 1_200));
 					if (fails.current) {
