@@ -971,12 +971,12 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	 * Deletes specialist `bot` for the owner: ends its membership at once, then clears its data,
 	 * again after a failure or a restart until all of it is gone. Deleted again, it changes nothing.
 	 * Its work stops first: the task trees it has a part in are cancelled, and its turns and commands
-	 * stop. Null when there is no such bot. Answers why not: Ditto never is, and with `shown`, the
-	 * trees the owner was told of, not while it has a part in another.
+	 * stop. Null when there is no such bot. Refuses to delete Ditto or cancel a task tree
+	 * outside `shown`, the trees the owner was told of.
 	 */
 	deleteBot(
 		bot: string,
-		shown?: string[],
+		shown: string[],
 	): Promise<{ deleted: Member } | { refused: string; work?: UnfinishedTask[] } | null>;
 	reconcileBotList(): Promise<void>;
 	/** The team as `bot` sees it, or null when it isn't a member. */

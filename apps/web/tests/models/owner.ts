@@ -199,8 +199,13 @@ export async function addSpecialist(
 }
 
 /** Deletes bot `botId` as the owner does: the answer's status and body. */
-export async function deleteBot(context: BrowserContext, workspaceId: string, botId: string) {
-	const answer = await context.request.delete(botPath(workspaceId, botId));
+export async function deleteBot(
+	context: BrowserContext,
+	workspaceId: string,
+	botId: string,
+	shown: string[] = [],
+) {
+	const answer = await context.request.delete(botPath(workspaceId, botId), { data: { shown } });
 	const body: unknown = await answer.json().catch(() => null);
 	return { status: answer.status(), body };
 }

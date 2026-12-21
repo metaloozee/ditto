@@ -73,7 +73,7 @@ async function setUp() {
 		says: (bot: string, reply: Parameters<typeof replyToNextTurnOf>[1]) =>
 			replyToNextTurnOf(bot, reply, accountId),
 		tell: (bot: string, message: string) => post(context, workspaceId, bot, message),
-		remove: (bot: string) => deleteBot(context, workspaceId, bot),
+		remove: (bot: string, shown?: string[]) => deleteBot(context, workspaceId, bot, shown),
 	};
 }
 
@@ -326,15 +326,25 @@ describe("deleting a specialist", () => {
 		const { context, workspaceId, accountId, writer, says } = setup;
 		await says("Writer", { deltas: ["Drafting."], hold: true });
 		const task = await assign(setup, "Draft the post");
+		await poll(() => workersAiConversations(accountId)).toHaveLength(1);
 		const work = [{ id: task, title: "Draft the post", others: [] }];
 		expect(await setup.get(`/bots/${writer}/deletion`)).toEqual({ files: 0, work });
-		const told = (shown: string[]) =>
-			context.request.delete(botPath(workspaceId, writer), { data: { shown } });
+		for (const data of [
+			"{",
+			{},
+			{ shown: "task" },
+			{ shown: [task, 123] },
+			{ shown: ["task-invalid"] },
+		]) {
+			const answer = await context.request.delete(botPath(workspaceId, writer), { data });
+			expect(answer.status()).toBe(400);
+		}
 
-		const untold = await told([]);
-		expect(untold.status()).toBe(409);
-		expect(await untold.json()).toEqual({ error: "Writer has new work.", work });
-		expect((await told([task])).status()).toBe(200);
+		expect(await setup.remove(writer)).toEqual({
+			status: 409,
+			body: { error: "Writer has new work.", work },
+		});
+		expect((await setup.remove(writer, [task])).status).toBe(200);
 		await releaseWorkersAiTurn(accountId);
 		const cancelled = [{ id: task, state: "cancelled", bot: { id: writer, name: "Writer" } }];
 		expect(((await setup.get("/tasks")) as { tasks: TaskView[] }).tasks).toMatchObject(cancelled);
@@ -478,7 +488,7 @@ describe("deleting a specialist", () => {
 				"pending",
 			]);
 
-			expect((await setup.remove(writer)).status).toBe(200);
+			expect((await setup.remove(writer, [task])).status).toBe(200);
 			const after = await deskFrame(setup);
 			expect(after.tasks).toEqual([]);
 			expect(after.sites).toEqual([]);
@@ -532,7 +542,7 @@ describe("deleting a specialist", () => {
 				);
 			expect(unknown((await deskFrame(setup)).tasks).sort()).toEqual(["./deploy.sh", "./edit.sh"]);
 
-			expect((await setup.remove(writer)).status).toBe(200);
+			expect((await setup.remove(writer, [task])).status).toBe(200);
 			expect(unknown((await deskFrame(setup)).tasks)).toEqual(["./edit.sh"]);
 		} finally {
 			await setup.computer("stop");

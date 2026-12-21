@@ -1475,7 +1475,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async deleteBot(
 		id: string,
-		shown?: readonly string[],
+		shown: readonly string[],
 	): Promise<{ deleted: Member } | { refused: string; work?: UnfinishedTask[] } | null> {
 		const { kv } = this.ctx.storage;
 		const before = kv.get<DeletedBot>(DELETED + id);
@@ -1494,7 +1494,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Another request may have deleted it meanwhile.
 		if (!this.#member(id)) return this.deleteBot(id, shown);
 		const work = this.#unfinishedWork(id);
-		if (shown && work.some((each) => !shown.includes(each.id))) {
+		if (work.some((each) => !shown.includes(each.id))) {
 			return { refused: `${member.name} has new work.`, work };
 		}
 		const withdrawn = this.ctx.storage.transactionSync(() => {

@@ -899,7 +899,7 @@ describe("cancelling a task tree (#104)", () => {
 				{ id, title: "Compare vendors", others: [{ bot: "Writer", title: "Compare vendors" }] },
 			],
 		});
-		expect((await deleteBot(context, workspaceId, checker)).status).toBe(200);
+		expect((await deleteBot(context, workspaceId, checker, [id])).status).toBe(200);
 		await poll(() => statuses(signedIn, writer)).toEqual(["stopped"]);
 		const [task] = await tasks(signedIn);
 		expect(task).toMatchObject({
