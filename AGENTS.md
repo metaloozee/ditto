@@ -4,6 +4,8 @@ Before any UI change in `apps/web` (a component, route, style, token, or copy), 
 
 `DESIGN.md` is a symlink to `apps/web/public/design.md`, which the app serves at `/design.md`. Edit through either path.
 
+The marketing site has its own system. Before any UI, copy, art, motion or sound change in `apps/website`, read `apps/website/DESIGN.md`: all of its Rules, and the entry of each section you touch.
+
 ## Verification
 
 The full suite (`vp test run`) takes several minutes, almost all of it the browser-stage projects (`auth`, `workspace`, `models`). Scope each run to the change:
