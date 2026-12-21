@@ -11,7 +11,7 @@ import os
 import struct
 from functools import partial
 
-MAX_SCREENS = 8
+MAX_SCREENS = int(os.environ["MAX_SCREENS"])
 
 # What no client may ask Chrome: to read, set or clear cookies, or to see requests before they go.
 REFUSED = {

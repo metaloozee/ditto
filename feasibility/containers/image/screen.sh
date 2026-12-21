@@ -1,5 +1,5 @@
 #!/bin/sh
-# One more screen, N from 1 to 8 (#37, #130): its own display, Chrome profile and view-only live
+# One more screen, N from 1 to MAX_SCREENS (#37, #130): its own display, Chrome profile and view-only live
 # stream. Chrome's DevTools port is fenced to the gate's user, as the first screen's is.
 # Usage: screen.sh <display> <url>
 set -eu

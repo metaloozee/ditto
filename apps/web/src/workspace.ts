@@ -11,6 +11,7 @@ import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
+import { publishedObjects } from "./lib/workspace-files.server.ts";
 import { fileKey, publishedLink, requestedFileKey } from "./lib/workspace-files.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, unmet, unproven } from "./task-check.ts";
@@ -102,7 +103,7 @@ const POLICY_PORT = 8083;
  * ignores every key and pointer event sent to it.
  */
 const VIEW_PORT = 6081;
-/** The most screens for bots the image has ports for, apart from display 0. */
+/** The most screens for bots the image has ports for, apart from display 0: its MAX_SCREENS. */
 const MOST_SCREENS = 8;
 /** How long a bot keeps its screen without an action once another bot asks for it. */
 const SCREEN_IDLE_MS = 5 * 60_000;
@@ -207,7 +208,6 @@ export interface Instance {
 	removeFiles(bot: string): Promise<void>;
 }
 
-/** What deleting a bot still leaves to do: its row in the bot list, its object and its folder. */
 /** What deleting a bot leaves to do. Its folder goes only once its commands are stopped. */
 type Cleanup = "commands" | "list" | "object" | "files";
 
@@ -284,6 +284,8 @@ interface Refusal {
 	kind: BlockedKind;
 	at: string;
 	screen: BlockedSource;
+	/** The shell command's job, when it named one to the filter. */
+	job?: string;
 }
 
 interface Refusals {
@@ -296,6 +298,12 @@ interface RefusalCursor {
 	started: string;
 	seq: number;
 }
+
+/**
+ * A refusal the synthetic filter makes, from `screen`; a shell one is the running command's unless
+ * it is `another` command's.
+ */
+type SyntheticBlock = Pick<Refusal, "host" | "kind"> & { screen?: BlockedSource; job?: "another" };
 
 /** A bot's page load whose refusals aren't all kept yet: whose they are. */
 interface Loading {
@@ -321,7 +329,7 @@ function readRefusals(answer: unknown): Refusals | null {
 	const refusals: Refusal[] = [];
 	for (const each of blocked) {
 		if (typeof each !== "object" || each === null) return null;
-		const { seq, host, kind, at, screen } = each as Record<string, unknown>;
+		const { seq, host, kind, at, screen, job } = each as Record<string, unknown>;
 		if (
 			typeof seq !== "number" ||
 			typeof host !== "string" ||
@@ -333,7 +341,14 @@ function readRefusals(answer: unknown): Refusals | null {
 		// A filter that names no source predates sources: its refusals came from Chrome.
 		const source =
 			screen === "load" || screen === "shell" || typeof screen === "number" ? screen : 0;
-		refusals.push({ seq, host, kind, at, screen: source });
+		refusals.push({
+			seq,
+			host,
+			kind,
+			at,
+			screen: source,
+			...(typeof job === "string" ? { job } : {}),
+		});
 	}
 	return { started, blocked: refusals };
 }
@@ -507,7 +522,7 @@ class SyntheticInstance implements Instance {
 		public report: IsolationReport,
 		public unreachable = 0,
 		public ignoresPolicy = false,
-		public blocks: (Pick<Refusal, "host" | "kind"> & { screen?: BlockedSource })[] = [],
+		public blocks: SyntheticBlock[] = [],
 	) {}
 	async start({ hosts, everySite }: ComputerPolicy): Promise<void> {
 		if (this.failedStarts > 0) {
@@ -602,15 +617,17 @@ class SyntheticInstance implements Instance {
 			// As the filter would see the command reach each https host it names, or refuse one
 			// scripted as blocked, from the block's source.
 			const at = new Date().toISOString();
+			const id = crypto.randomUUID().replaceAll("-", "");
 			for (const [, host = ""] of command.matchAll(/https:\/\/([a-z0-9.-]+)/g)) {
 				const block = this.blocks.find((each) => each.host === host);
 				if (block) {
-					const { screen = "shell", ...refused } = block;
-					this.#refusals.push({ ...refused, screen, seq: ++this.#seq, at });
+					const { screen = "shell", job: of, ...refused } = block;
+					const job = screen !== "shell" ? {} : { job: of === "another" ? "0".repeat(32) : id };
+					this.#refusals.push({ ...refused, screen, ...job, seq: ++this.#seq, at });
 				} else this.#reachedHosts.push({ seq: ++this.#seq, host });
 			}
 			const job: ShellJob = {
-				job: crypto.randomUUID().replaceAll("-", ""),
+				job: id,
 				...(this.runsOn ? { state: "running", exit: null } : { state: "exited", exit: 0 }),
 				output: `ran: ${String((sent as { command?: unknown } | null)?.command)}\n`,
 				truncated: false,
@@ -1054,6 +1071,18 @@ interface ScreenUse {
 	after?: HeldScreen["after"];
 }
 
+/** Which free screen a bot gets first, lowest first, as `#screenFor` says. */
+const SCREEN_ORDER = { held: 0, ownPage: 1, givenBack: 2, unused: 3, leftIdle: 4 } as const;
+
+/** A bot's wait for a screen in its turn `turn`, by bot ID, since and last asked in epoch ms. */
+interface KeptScreenWait {
+	turn: string;
+	holders: string[];
+	since: number;
+	askedAt: number;
+	gaveUp: boolean;
+}
+
 /** Whether two bot names would read as the same one. */
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -1121,7 +1150,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #container: Instance;
 	/** Test stage only: replaces the container once a test supplies an isolation report. */
 	#synthetic: SyntheticInstance | undefined;
-	/** Test stage only: how many more times telling a bot about its site request or a task fails. */
+	/**
+	 * Test stage only: how many more times reaching a bot's object fails, to tell it of its site
+	 * request or a task, or to erase it once deleted.
+	 */
 	#tellFails = 0;
 	/** Test stage only: how many more updates of the D1 bot list fail. */
 	#listingFails = 0;
@@ -1152,10 +1184,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 */
 	readonly #screenActions = new Set<{ screen: number; bot: string }>();
 	/** The bots that found every screen taken. They ask again themselves, so this is no queue. */
-	readonly #screenWaits = new Map<
-		string,
-		{ turn: string; holders: string[]; since: number; askedAt: number; gaveUp: boolean }
-	>();
+	readonly #screenWaits = new Map<string, KeptScreenWait>();
 	/** What the owner asked every bot to follow, kept by Ditto (ADR-0006). */
 	readonly #profile: SharedProfile;
 	/** Shared facts on their way back to the bot that passed them on. */
@@ -1202,12 +1231,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const chiefOfStaff = ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff");
 				if (!chiefOfStaff) return [];
 				// A deleted bot's uncertain actions are withdrawn with it: nobody is left to try again.
-				return this.tasksOf(chiefOfStaff.id).filter(({ actions }) =>
-					actions.some(
-						({ id, task, outcome }) =>
-							outcome === "unknown" && this.#member(this.#dispatches.get(task, id)?.bot ?? ""),
-					),
-				);
+				const withdrawn = ({ id, task, outcome }: TaskAction) =>
+					outcome === "unknown" && !this.#member(this.#dispatches.get(task, id)?.bot ?? "");
+				return this.tasksOf(chiefOfStaff.id)
+					.map((view) => ({ ...view, actions: view.actions.filter((each) => !withdrawn(each)) }))
+					.filter(({ actions }) => actions.some(({ outcome }) => outcome === "unknown"));
 			},
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
@@ -1506,15 +1534,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** How many files `bot` published. */
 	async #publishedBy(bot: string): Promise<number> {
-		const prefix = `${await this.#workspaceId()}/published/`;
-		let files = 0;
-		let cursor: string | undefined;
-		do {
-			const page = await this.env.FILES.list({ prefix, cursor, include: ["customMetadata"] });
-			files += page.objects.filter(({ customMetadata }) => customMetadata?.bot === bot).length;
-			cursor = page.truncated ? page.cursor : undefined;
-		} while (cursor);
-		return files;
+		const stored = await publishedObjects(await this.#workspaceId());
+		return stored.filter(({ customMetadata }) => customMetadata?.bot === bot).length;
 	}
 
 	/**
@@ -1807,7 +1828,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const restarts = kept?.state === "stalled";
 		const why = owner && restarts && (await this.#whyNoTasks(kept.bot.id, owner));
 		if (why) return { refused: why };
-		return this.#deliverAfter(() => this.#tasks.retry(requester, task, team.chiefOfStaff.id));
+		return this.#deliverAfter(() =>
+			// The owner may have deleted it while its task's bot was asked.
+			this.#member(requester)
+				? this.#tasks.retry(requester, task, team.chiefOfStaff.id)
+				: { refused: NOT_A_MEMBER },
+		);
 	}
 
 	/** Why bot `id` can't take a task of `owner`'s, or undefined. */
@@ -2510,7 +2536,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				holders.add(use.bot);
 			} else {
 				const holds = acting.length > 0 || (use?.held && use.bot === bot);
-				const order = holds ? 0 : use?.bot === bot ? 1 : !use ? 3 : use.held ? 4 : 2;
+				const order = holds
+					? SCREEN_ORDER.held
+					: use?.bot === bot
+						? SCREEN_ORDER.ownPage
+						: !use
+							? SCREEN_ORDER.unused
+							: use.held
+								? SCREEN_ORDER.leftIdle
+								: SCREEN_ORDER.givenBack;
 				free.push({ screen, order, usedAt: use?.usedAt ?? 0 });
 			}
 		}
@@ -2528,11 +2562,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const since = before?.turn === turn && !before.gaveUp ? before.since : Date.now();
 		const wait = { turn, holders, since, askedAt: Date.now(), gaveUp };
 		this.#screenWaits.set(bot, wait);
-		const members = await this.members();
-		const member = members.some(({ id }) => id === bot);
-		if (!member || this.#tasks.isCancelled(bot, turn)) {
+		const members = this.#members();
+		const barred = this.#barred(bot, turn);
+		if (barred) {
 			if (this.#screenWaits.get(bot) === wait) this.#screenWaits.delete(bot);
-			return { refused: member ? "cancelled" : "not-a-member" };
+			return barred;
 		}
 		const names = holders.map(
 			(id) => members.find((each) => each.id === id)?.name ?? "Another bot",
@@ -2567,7 +2601,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	/** A new instance has no screens yet, so nobody holds or used one. */
 	#forgetScreens(): void {
-		for (const screen of this.#screens()) this.#useScreen(screen, undefined);
+		// Every one kept, past a limit since lowered too.
+		const { kv } = this.ctx.storage;
+		for (const [key] of kv.list({ prefix: "screen:" })) kv.delete(key);
 		this.#screenWaits.clear();
 	}
 
@@ -2584,10 +2620,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Before the computer is started for it, and again once it has.
 		const barred = this.#barred(bot, turn);
 		if (barred) return barred;
-		const holder = this.#screenUse(screen);
 		const looks = action.kind === "read" || action.kind === "navigate";
+		// Input only reaches a page its bot read, and not once another of its turns holds it.
+		const takesInput = (use: ScreenUse | undefined) =>
+			use?.bot === bot && !use.unread && !(use.held && use.turn !== turn);
 		const stopped = !this.#instance.running || this.#starting;
-		if (!looks && (stopped || holder?.bot !== bot || holder.unread)) {
+		if (!looks && (stopped || !takesInput(this.#screenUse(screen)))) {
 			return { refused: "read-first" };
 		}
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
@@ -2596,6 +2634,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 		// Read again: a computer started meanwhile has no screens.
 		const last = this.#screenUse(screen);
+		if (!looks && last?.bot === bot && !takesInput(last)) return { refused: "read-first" };
 		let unread = last?.unread ?? true;
 		const after: ScreenUse["after"] =
 			last && last.bot !== bot
@@ -2932,16 +2971,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/**
-	 * The hosts the filter refused since `cursor`: any request from a shell command, and a page
-	 * load on display 0, where agent-browser's tabs are. Empty when the filter can't say.
+	 * The hosts the filter refused since `cursor`: any request from shell command `job`, or from one
+	 * that named no job, and a page load on display 0, where agent-browser's tabs are. Empty when
+	 * the filter can't say.
 	 */
-	async #blockedSince(cursor: KeptJob["cursor"]): Promise<string[]> {
+	async #blockedSince(cursor: KeptJob["cursor"], job: string): Promise<string[]> {
 		if (!cursor) return [];
 		const response = await this.#instance.blocked(cursor.started, cursor.after).catch(() => null);
 		const refusals = readRefusals(await response?.json().catch(() => null));
 		if (!response?.ok || !refusals) return [];
 		const hosts = refusals.blocked
-			.filter(({ screen, kind }) => screen === "shell" || (screen === 0 && kind === "navigation"))
+			.filter(
+				(each) =>
+					(each.screen === "shell" && (each.job ?? job) === job) ||
+					(each.screen === 0 && each.kind === "navigation"),
+			)
 			.map(({ host }) => host);
 		return [...new Set(hosts)];
 	}
@@ -2973,7 +3017,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Once it ended, what it reached stays as it was then.
 		const reached =
 			kept.reached !== undefined ? kept.reached : await this.#reachedSince(kept.cursor);
-		const blocked = kept.blocked ?? (await this.#blockedSince(kept.cursor));
+		const blocked = kept.blocked ?? (await this.#blockedSince(kept.cursor, job));
 		if (!this.#member(bot)) return null;
 		if (read.state !== "running" && kept.reached === undefined) {
 			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached, blocked });
@@ -3542,7 +3586,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					isolation: IsolationReport;
 					unreachable?: number;
 					ignoresPolicy?: boolean;
-					blocks?: Pick<Refusal, "host" | "kind">[];
+					blocks?: SyntheticBlock[];
 					holdsPolicy?: boolean;
 					jobResponse?: SyntheticInstance["jobResponse"];
 					losesReply?: SyntheticInstance["losesReply"];

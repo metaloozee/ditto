@@ -121,7 +121,8 @@ type Blocked = {
 		host: string;
 		kind: "navigation" | "subresource";
 		at: string;
-		screen: number | "load";
+		screen: number | "load" | "shell";
+		job?: string;
 	}[];
 };
 /** The filter's refused hosts on its policy port, as the Workspace object reads them. */
@@ -525,13 +526,12 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			await expect(runCommand(shell, status("https://example.com/"))).resolves.toMatchObject({
 				job: { output: "200" },
 			});
-			// Not an approved site: the filter refuses it, and records it as the shell's.
-			await expect(runCommand(shell, status("https://example.org/"))).resolves.toMatchObject({
-				job: { output: "403" },
-			});
+			// Not an approved site: the filter refuses it, and records it as that command's.
+			const tried = await runCommand(shell, status("https://example.org/"));
+			expect(tried).toMatchObject({ job: { output: "403" } });
 			const refused = await blocked(policy);
 			expect(refused.blocked).toContainEqual(
-				expect.objectContaining({ host: "example.org", screen: "shell" }),
+				expect.objectContaining({ host: "example.org", screen: "shell", job: tried.job?.job }),
 			);
 			// What it reached is recorded as the shell's, so its turn counts as having read it.
 			const reached = (await (await fetch(`${policy}/reached?after=0`)).json()) as {

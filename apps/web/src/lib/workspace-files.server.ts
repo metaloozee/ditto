@@ -8,11 +8,8 @@ import { type PublishedFile, publishedLink, requestedFileKey } from "./workspace
 export const noSuchFile = () =>
 	Response.json({ error: "No such file. It may have been deleted." }, { status: 404 });
 
-/** Every file the workspace's bots published, newest first. `team` reads who is on it and who was deleted. */
-export async function publishedFiles(
-	workspaceId: string,
-	team: () => Promise<{ members: Member[]; deleted: Member[] }>,
-): Promise<PublishedFile[]> {
+/** Every stored file the workspace's bots published, with its metadata, in key order. */
+export async function publishedObjects(workspaceId: string): Promise<R2Object[]> {
 	const prefix = `${workspaceId}/published/`;
 	const stored: R2Object[] = [];
 	let cursor: string | undefined;
@@ -21,6 +18,16 @@ export async function publishedFiles(
 		stored.push(...page.objects);
 		cursor = page.truncated ? page.cursor : undefined;
 	} while (cursor);
+	return stored;
+}
+
+/** Every file the workspace's bots published, newest first. `team` reads who is on it and who was deleted. */
+export async function publishedFiles(
+	workspaceId: string,
+	team: () => Promise<{ members: Member[]; deleted: Member[] }>,
+): Promise<PublishedFile[]> {
+	const prefix = `${workspaceId}/published/`;
+	const stored = await publishedObjects(workspaceId);
 	// Read after the files, so a bot created meanwhile doesn't look deleted.
 	const { members, deleted } = await team();
 	return stored

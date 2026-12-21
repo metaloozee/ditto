@@ -15,6 +15,8 @@ every local connection to it.
 """
 
 import asyncio
+import base64
+import binascii
 import json
 import os
 import re
@@ -49,6 +51,8 @@ MAX_BODY = 1 << 20
 LOAD_PORT = 8090
 SHELL_PORT = 8092
 SCREEN_PORTS = 8100
+# A shell command names its job as the user of its proxy address, so its refusals are its own.
+JOB = re.compile(r"^[0-9a-f]{32}\Z")
 
 
 def source_of(flow: http.HTTPFlow) -> int | str:
@@ -62,6 +66,18 @@ def source_of(flow: http.HTTPFlow) -> int | str:
     if isinstance(port, int) and port > SCREEN_PORTS:
         return port - SCREEN_PORTS
     return 0
+
+
+def named_job(flow: http.HTTPFlow) -> str | None:
+    """The job a shell command's request names in its Proxy-Authorization, if any."""
+    scheme, _, credentials = flow.request.headers.get("proxy-authorization", "").partition(" ")
+    if scheme.lower() != "basic":
+        return None
+    try:
+        user = base64.b64decode(credentials, validate=True).decode().partition(":")[0]
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+    return user if JOB.match(user) else None
 
 
 def approved_hosts() -> set[str]:
@@ -165,10 +181,12 @@ class EgressFilter:
         # and WebSockets can be closed, not only refused from the next request.
         self.reached: dict[str, set[str]] = {}
         # The latest refusal of each host and kind, in the order they were numbered.
-        self.blocked: dict[tuple[str, str], dict] = {}
+        self.blocked: dict[tuple[str, str, int | str, str | None], dict] = {}
         # The latest time shell traffic reached each host, numbered with the refusals, so the
         # Workspace object can tell what a command fetched: its output is that site's words.
         self.shell_reached: dict[str, dict] = {}
+        # The job each shell client connection named when it opened its tunnel.
+        self.jobs: dict[str, str] = {}
         self.seq = 0
 
     async def running(self) -> None:
@@ -184,9 +202,10 @@ class EgressFilter:
 
     def allowed(self, flow: http.HTTPFlow, host: str, kind: str | None = None, **fields) -> bool:
         screen = source_of(flow)
+        job = self.jobs.get(flow.client_conn.id) if screen == "shell" else None
         if not decide(host, kind, screen=screen, **fields):
             if kind:
-                self.block(host.lower(), kind, screen)
+                self.block(host.lower(), kind, screen, job)
             return False
         self.reached.setdefault(flow.client_conn.id, set()).add(host.lower())
         if screen == "shell":
@@ -197,25 +216,33 @@ class EgressFilter:
                 del self.shell_reached[next(iter(self.shell_reached))]
         return True
 
-    def block(self, host: str, kind: str, screen: int | str) -> None:
-        """Records a refusal for the Workspace object, with where it came from; a repeat from the
-        same source only renumbers the host's record."""
+    def block(self, host: str, kind: str, screen: int | str, job: str | None) -> None:
+        """Records a refusal for the Workspace object, with where it came from and the shell job
+        that named itself; a repeat from the same source only renumbers the host's record."""
         self.seq += 1
-        self.blocked.pop((host, kind, screen), None)
-        self.blocked[(host, kind, screen)] = {
+        self.blocked.pop((host, kind, screen, job), None)
+        self.blocked[(host, kind, screen, job)] = {
             "seq": self.seq,
             "host": host,
             "kind": kind,
             "screen": screen,
             "at": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-        }
+        } | ({"job": job} if job else {})
         if len(self.blocked) > MAX_BLOCKED:
             del self.blocked[next(iter(self.blocked))]
 
     def client_disconnected(self, client: connection.Client) -> None:
         self.reached.pop(client.id, None)
+        self.jobs.pop(client.id, None)
+
+    def name_job(self, flow: http.HTTPFlow) -> None:
+        """Keeps the job a shell request names for its connection, and never sends the name on."""
+        if source_of(flow) == "shell" and (job := named_job(flow)):
+            self.jobs[flow.client_conn.id] = job
+        flow.request.headers.pop("proxy-authorization", None)
 
     def http_connect(self, flow: http.HTTPFlow) -> None:
+        self.name_job(flow)
         # Hold an unapproved host's tunnel without contacting it, so its requests can be refused
         # each with its kind.
         if not self.allowed(flow, flow.request.host, method="CONNECT", port=flow.request.port):
@@ -225,6 +252,7 @@ class EgressFilter:
         # Every request is checked again by its own host, and by where it would go: in a held
         # tunnel its Host header may name an approved site, yet it would go to the tunnel's host.
         # http_version is Chrome to filter; upstream_alpn is filter to origin.
+        self.name_job(flow)
         host = flow.request.pretty_host
         if not is_allowed(flow.request.host, approved_hosts()):
             host = flow.request.host

@@ -64,6 +64,7 @@ MAX_PUBLISHED = 100 * 1024**2
 MAX_PATH = 1_000
 AS_SHELL = ["setpriv", "--reuid=shell", "--regid=shell", "--init-groups"]
 CA = "/ca-public/ca.pem"
+PROXIES = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
 ENV = {
     "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     "HOME": SHELL.pw_dir,
@@ -71,7 +72,7 @@ ENV = {
     "GIT_TERMINAL_PROMPT": "0",
     "LANG": "C.UTF-8",
     # Every tool reads its own variable, in either case, for the proxy and the filter's CA.
-    **{name: FILTER for name in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")},
+    **{name: FILTER for name in PROXIES},
     **{name: "localhost,127.0.0.1" for name in ("NO_PROXY", "no_proxy")},
     **{
         name: CA
@@ -114,6 +115,9 @@ class Job:
     def __init__(self, command: list[str], folder: Path, timeout: int, env: dict,
                  operation: str | None) -> None:
         self.id = uuid.uuid4().hex
+        # The filter files the command's refusals under the job its proxy address names.
+        named = FILTER.replace("://", f"://{self.id}:@", 1)
+        env = env | {name: named for name in PROXIES}
         self.operation = operation
         self.log = LOGS / f"{self.id}.log"
         self.state = "running"

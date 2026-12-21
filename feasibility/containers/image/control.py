@@ -52,7 +52,7 @@ STATE = Path("/run/egress")
 LOAD_FILTER = "http://127.0.0.1:8090"
 # Extra screens, each Chrome on its own display and filter port (8100+N); the entrypoint opens
 # the filter on that many.
-MAX_SCREENS = 8
+MAX_SCREENS = int(os.environ["MAX_SCREENS"])
 FILTER_CA = "/ca-public/ca.pem"
 # The Workspace object's exact-host rule, checked again so the URL below can't be bent.
 HOST = re.compile(
