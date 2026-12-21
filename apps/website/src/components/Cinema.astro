@@ -669,6 +669,11 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		opacity: 1;
 		transition-delay: 200ms;
 	}
+	/* The scenes share one screen, so an ended film's sky must not stay behind the others. */
+	.cinema[data-waiting] .sky {
+		opacity: 0;
+		transition: opacity var(--fade) ease-out;
+	}
 	canvas,
 	.lead,
 	.words,
