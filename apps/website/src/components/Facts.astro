@@ -77,9 +77,8 @@ import MotionButton from "./MotionButton.astro";
 		const count = innerWidth < 900 ? 1 : innerWidth < 2000 ? 2 : 3;
 		const columns = Array.from({ length: count }, (_, column) => {
 			const track = document.createElement("div");
-			const own = document.createElement("ul");
+			const own = list.cloneNode(false) as HTMLUListElement;
 			track.className = "track";
-			own.className = "list";
 			own.append(
 				...facts.filter((_, i) => i % count === column).map((fact) => fact.cloneNode(true)),
 			);
@@ -331,20 +330,48 @@ import MotionButton from "./MotionButton.astro";
 		animation-play-state: paused;
 	}
 	@media (width < 768px) {
-		.message {
-			gap: 9px;
+		.facts[data-live] .wall {
+			padding-inline: var(--s3);
+		}
+		.message:nth-child(even) {
+			padding-inline: 0;
+			grid-template-columns: minmax(0, 1fr) auto;
+			& .avatar {
+				grid-area: 1 / 2;
+			}
+			& .column {
+				grid-area: 1 / 1;
+				justify-items: end;
+			}
 		}
 		.avatar :global(.bot) {
 			--z: 1px;
 		}
-		.message:nth-child(n) {
-			padding-inline: 0;
+		.bubble {
+			--fill: color-mix(in oklab, var(--color) 40%, var(--background));
+			--outline: color-mix(in oklab, var(--color) 70%, var(--background));
+			font: inherit;
+			line-height: 1.4;
 		}
-	}
-	@container (width < 500px) {
+		.message:not([data-typing]) .bubble {
+			width: min(100%, 360px);
+			padding: var(--s3);
+		}
 		.answer {
 			display: grid;
-			gap: 9px;
+			justify-items: center;
+		}
+		.answer p {
+			max-width: none;
+			text-wrap: pretty;
+		}
+	}
+	@media (width >= 768px) {
+		@container (width < 500px) {
+			.answer {
+				display: grid;
+				gap: 9px;
+			}
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

@@ -239,7 +239,7 @@ Logos are 16×16 pixel versions of the real ones, in `src/apps.json`. They keep 
 - The bubble has its bot's color, from `FILLS`. This is the one place where a bot's color fills a surface. Text on it is `--foreground`, 5.0 or better.
 - `FactArt.astro` draws the pictures: 40×24 art pixels, two to four frames, flat color, no outline, on a darker shade of the bubble. They show at double size, because the picture leads and the words follow.
 - At the top the bubbles dissolve: an eased fade (`.veiled`, 240px) under three layers of blur from 1px to 5px, each no taller than it has to be. The film's chat uses `.veiled` too, without the blur.
-- In a column narrower than 500px the picture stands above the words.
+- In a column narrower than 500px the picture stands above the words. Below 768px, alternate the faces left and right. Center the picture above left-aligned 18px Figtree text, with the bubble capped at 360px. Mix the bot’s color into the page background at 40% for the fill and 70% for the outline.
 - The bubbles move smoothly, not by art pixels, because people read them on the way.
 - With reduced motion or without script, it is a plain grid of all of them.
 - The message itself, with its bubble, face and dots, is shared with the film and lives in `system.css`.
