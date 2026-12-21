@@ -126,6 +126,8 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	 * Records the `fault` a call on `pair` met, if it met one, and `botId` as having work
 	 * waiting on that source. The object probes the provider with backoff and calls each
 	 * waiting bot's `recover` once it answers. Answers the source's fault, or null without one.
+	 * Rejects when no probe could be scheduled, though the fault may be saved: until a later call
+	 * succeeds, nothing may wake the bot.
 	 */
 	recordFault(
 		accountId: string,

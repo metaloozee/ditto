@@ -122,4 +122,6 @@ export interface CredentialsTestRpc {
 	stored(): Promise<Record<string, unknown>>;
 	/** Test stage only: offers this account the included model, or not, whatever the stage says. */
 	offerIncluded(offered: boolean): Promise<void>;
+	/** Test stage only: the object's next `count` alarm writes fail. */
+	failAlarms(count: number): void;
 }

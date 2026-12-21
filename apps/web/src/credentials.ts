@@ -241,6 +241,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	#chatgptAccess: Promise<Access | null> | null = null;
 	/** Set while a rotation is out with OpenAI, so the plan shows Refreshing. */
 	#rotating = false;
+	/** Test stage only: how many more alarm writes fail. */
+	#failingAlarms = 0;
 
 	override fetch(): Response {
 		return Response.json({ object: "Credentials" });
@@ -568,7 +570,10 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (botId && !stored.bots.includes(botId)) stored.bots.push(botId);
 		if (!known) stored.probeAt = nextProbe(0, stored.resetsAt);
 		await this.ctx.storage.put(faultKey(pair.connectionId), stored);
-		await this.#schedule();
+		await this.#schedule().catch((error: unknown) => {
+			console.error("A fault's probe wasn't scheduled, so its alarm is set again:", error);
+			return this.#schedule();
+		});
 		return bare(stored);
 	}
 
@@ -646,8 +651,17 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return woken;
 	}
 
+	failAlarms(count: number): void {
+		testStageOnly(this.env);
+		this.#failingAlarms = count;
+	}
+
 	/** Sets the alarm for the soonest probe due, while any source has a fault. */
 	async #schedule(): Promise<void> {
+		if (this.#failingAlarms > 0) {
+			this.#failingAlarms -= 1;
+			throw new Error("The test stage failed one of Credentials' alarm writes");
+		}
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey("") });
 		const due = Math.min(...[...faults.values()].filter(probed).map((stored) => stored.probeAt));
 		if (Number.isFinite(due)) await this.ctx.storage.setAlarm(due);

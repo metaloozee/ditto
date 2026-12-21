@@ -146,6 +146,12 @@ export async function failNext(
 	expect(set.status()).toBe(204);
 }
 
+/** Has the account's next `count` alarm writes for a probe of its connections fail. */
+export async function failProbeAlarms(context: BrowserContext, count: number) {
+	const set = await context.request.put("/api/models/__test/fail-alarms", { data: { count } });
+	expect(set.status()).toBe(204);
+}
+
 export const modelAccess = (page: Page) => page.getByRole("region", { name: "Model access" });
 export const composer = (page: Page) => page.getByRole("textbox", { name: "Message Ditto" });
 export const messages = (page: Page) => page.getByLabel("Messages", { exact: true });

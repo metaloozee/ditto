@@ -1,8 +1,28 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
+import type { Turn } from "../../src/bot-rpc.ts";
 import { open } from "../auth/visitor.ts";
+import { at, computer, start, stop } from "./computer.ts";
 import { clearOpenCodeFault, openCodeAsked, replyToNextOpenCodeTurn } from "./opencode.ts";
-import { botPath, botStored, connectKey, messages, owner, post, PROBE } from "./owner.ts";
+import {
+	addSpecialist,
+	botPath,
+	botStored,
+	connectKey,
+	failProbeAlarms,
+	messages,
+	owner,
+	post,
+	PROBE,
+	send,
+} from "./owner.ts";
+import {
+	failNextWorkersAiRequest,
+	replyToNextTurnOf,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
+	useIncluded,
+} from "./workers-ai.ts";
 
 /** The turns the bot stored, without its queue or its unfinished pointer. */
 const turnsIn = (stored: Record<string, unknown>) =>
@@ -69,4 +89,89 @@ describe("an interrupted turn and its queue", () => {
 		]);
 		await messages(page).getByText("Summary ready.").waitFor();
 	}, 60_000);
+});
+
+describe("a turn whose connection fault can't be recorded in full", () => {
+	// One failed write is tried again at once. With two the bot has to ask again itself, and with
+	// four its first time asking fails too.
+	it.each([1, 2, 4])(
+		"shows as interrupted, then carries on, when %i alarm writes fail",
+		async (failing) => {
+			const { context } = await owner();
+			const key = await connectKey(context);
+			const page = await context.newPage();
+			await open(page, "/");
+			const watching = await context.newPage();
+			await open(watching, "/");
+			await replyToNextOpenCodeTurn({ deltas: ["Half done."], limited: true });
+			await failProbeAlarms(context, failing);
+			await send(page, "Write the brief.");
+
+			// Neither page is reloaded: the sender's follows its stream, the other the bot's socket.
+			for (const each of [page, watching]) {
+				await messages(each).getByText("Half done.").waitFor();
+				await messages(each)
+					.getByText("Limit reached", { exact: true })
+					.waitFor({ timeout: 4_000 });
+			}
+
+			await replyToNextOpenCodeTurn({ deltas: [" All done."] });
+			await clearOpenCodeFault(key);
+			for (const each of [page, watching]) {
+				await messages(each).getByText("Half done. All done.").waitFor({ timeout: 20_000 });
+			}
+			await expect(turnsAsked(key)).resolves.toEqual(["Write the brief.", "Write the brief."]);
+		},
+		60_000,
+	);
+});
+
+describe("a paused turn whose answer comes while its connection is limited", () => {
+	it("still carries on once the connection answers, though alarm writes fail", async () => {
+		const { context, accountId, workspaceId, botId } = await owner();
+		onTestFinished(async () => {
+			await stop(context, workspaceId);
+			await retireWorkersAiAccount(accountId);
+		});
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		const host = "news.ycombinator.com";
+		await computer(context, workspaceId, [{ host, kind: "navigation" }]);
+		await start(context, workspaceId);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const turnOf = async (bot: string) =>
+			(turnsIn(await botStored(context, workspaceId, bot)) as Turn[])[0];
+
+		await replyToNextTurnOf(
+			"Ditto",
+			{
+				deltas: ["On it."],
+				calls: [{ name: "open_page", arguments: { url: `https://${host}/` }, id: "call_open" }],
+			},
+			accountId,
+		);
+		await post(context, workspaceId, botId, "Read the front page.");
+		const paused = await turnOf(botId);
+		expect(paused?.status).toBe("paused");
+
+		// Another bot meets the limit, which then lasts through the first few probes.
+		for (let limited = 0; limited < 5; limited += 1) {
+			await failNextWorkersAiRequest({ status: 429, account: accountId });
+		}
+		await replyToNextTurnOf("Writer", { deltas: ["Drafted."] }, accountId);
+		await post(context, workspaceId, writer, "Draft the summary.");
+		expect((await turnOf(writer))?.status).toBe("interrupted");
+
+		// A job that throws is dropped after three tries, each of which writes the alarm twice.
+		await failProbeAlarms(context, 8);
+		await replyToNextTurnOf("Ditto", { deltas: ["Front page read."] }, accountId);
+		const answered = await context.request.post(
+			at(workspaceId, `/site-requests/${paused?.id}/${host}`),
+			{ data: { kind: "site" } },
+		);
+		expect(answered.status(), await answered.text()).toBe(200);
+		await expect
+			.poll(async () => turnOf(botId), { timeout: 45_000 })
+			.toMatchObject({ status: "completed", reply: "On it.Front page read." });
+	}, 90_000);
 });
