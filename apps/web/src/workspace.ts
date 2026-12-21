@@ -1202,12 +1202,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const chiefOfStaff = ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff");
 				if (!chiefOfStaff) return [];
 				// A deleted bot's uncertain actions are withdrawn with it: nobody is left to try again.
-				return this.tasksOf(chiefOfStaff.id).filter(({ actions }) =>
-					actions.some(
-						({ id, task, outcome }) =>
-							outcome === "unknown" && this.#member(this.#dispatches.get(task, id)?.bot ?? ""),
-					),
-				);
+				const withdrawn = ({ id, task, outcome }: TaskAction) =>
+					outcome === "unknown" && !this.#member(this.#dispatches.get(task, id)?.bot ?? "");
+				return this.tasksOf(chiefOfStaff.id)
+					.map((view) => ({ ...view, actions: view.actions.filter((each) => !withdrawn(each)) }))
+					.filter(({ actions }) => actions.some(({ outcome }) => outcome === "unknown"));
 			},
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,

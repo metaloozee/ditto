@@ -494,6 +494,51 @@ describe("deleting a specialist", () => {
 		}
 	}, 60_000);
 
+	it("withdraws only its own uncertain actions from a task another bot worked on too", async () => {
+		const setup = await setUp();
+		const { context, workspaceId, writer, says, instance } = setup;
+		const editor = await addSpecialist(context, workspaceId, "Editor");
+		await instance();
+		await setup.computer("start");
+		try {
+			await says("Writer", { deltas: ["Deploying."], hold: true });
+			await says("Editor", { deltas: ["Editing."], hold: true });
+			const task = await assign(setup, "Deploy the site");
+			const turnOn = async (of: string) =>
+				Object.entries(await setup.kept("taskTurn:"))
+					.find(([, kept]) => kept === of)?.[0]
+					.slice("taskTurn:".length) ?? "";
+			const handed = await context.request.post(at(workspaceId, "/__test/orders/assign"), {
+				data: {
+					requester: writer,
+					order: { operation: crypto.randomUUID(), bot: "Editor", title: "Edit", brief: "Edit" },
+					turn: { id: await turnOn(task), task, message: "Edit" },
+				},
+			});
+			const { assigned } = (await handed.json()) as { assigned?: { id: string } };
+			expect(assigned).toBeDefined();
+			const uncertain = async (bot: string, turn: string, command: string) => {
+				await instance({ losesReply: "unrecorded" });
+				const answer = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+					data: { bot, task: turn, action: { kind: "shell", command }, verdict: "allow" },
+				});
+				expect(await answer.json()).toMatchObject({ refused: "uncertain" });
+			};
+			await uncertain(writer, await turnOn(task), "./deploy.sh");
+			await uncertain(editor, await turnOn(assigned?.id ?? ""), "./edit.sh");
+			const unknown = (tasks: TaskView[]) =>
+				tasks.flatMap(({ actions }) =>
+					actions.filter(({ outcome }) => outcome === "unknown").map(({ command }) => command),
+				);
+			expect(unknown((await deskFrame(setup)).tasks).sort()).toEqual(["./deploy.sh", "./edit.sh"]);
+
+			expect((await setup.remove(writer)).status).toBe(200);
+			expect(unknown((await deskFrame(setup)).tasks)).toEqual(["./edit.sh"]);
+		} finally {
+			await setup.computer("stop");
+		}
+	}, 60_000);
+
 	it("gives back its screen, to a bot that waits for it", async () => {
 		const setup = await setUp();
 		const { context, workspaceId, botId, writer, says } = setup;
