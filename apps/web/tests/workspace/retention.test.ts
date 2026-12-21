@@ -1,9 +1,9 @@
-// Deleting a specialist (#133): its private data goes, through an interruption too, and doesn't
-// come back; what the team keeps stays. The shared computer is the synthetic instance.
+// Deleting a specialist (#133, #134): its work stops, its private data goes, through an
+// interruption too, and doesn't come back; what the team keeps stays. The shared computer is the synthetic instance.
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Fact } from "../../src/bot-rpc.ts";
-import type { TaskView } from "../../src/workspace-rpc.ts";
+import type { ActionApproval, BlockedSite, TaskView } from "../../src/workspace-rpc.ts";
 import { at } from "../models/computer.ts";
 import {
 	addSpecialist,
@@ -20,6 +20,7 @@ import {
 	retireWorkersAiAccount,
 	scopeWorkersAiAccount,
 	useIncluded,
+	workersAiConversations,
 } from "../models/workers-ai.ts";
 import { fenced } from "./fence.ts";
 
@@ -92,6 +93,32 @@ async function assign({ context, workspaceId, botId }: Setup, title: string) {
 	return assigned.id;
 }
 
+/** What an open Desk is sent first. */
+async function deskFrame({ context, workspaceId }: Setup) {
+	const page = await context.newPage();
+	try {
+		await page.goto("/");
+		const frame = await page.evaluate(
+			(path) =>
+				new Promise<string>((resolve) => {
+					const socket = new WebSocket(new URL(path, location.href.replace(/^http/, "ws")));
+					socket.addEventListener("message", ({ data }) => {
+						resolve(String(data));
+						socket.close();
+					});
+				}),
+			at(workspaceId, "/desk"),
+		);
+		return JSON.parse(frame) as {
+			requests: { approval: ActionApproval }[];
+			sites: { site: BlockedSite }[];
+			tasks: TaskView[];
+		};
+	} finally {
+		await page.close();
+	}
+}
+
 describe("deleting a specialist", () => {
 	it("deletes its conversation, memory and row, refuses every route to it, and changes nothing twice", async () => {
 		const setup = await setUp();
@@ -103,7 +130,7 @@ describe("deleting a specialist", () => {
 		await tell(writer, "I like short drafts.");
 		const before = await botStored(context, workspaceId, writer);
 		expect(JSON.stringify(before)).toContain("I like short drafts.");
-		expect(await get(`/bots/${writer}/deletion`)).toEqual({ files: 0 });
+		expect(await get(`/bots/${writer}/deletion`)).toEqual({ files: 0, work: [] });
 
 		const page = await context.newPage();
 		await page.goto("/");
@@ -213,31 +240,6 @@ describe("deleting a specialist", () => {
 		}
 	}, 60_000);
 
-	it("leaves no screen held, so another bot takes it at once", async () => {
-		const setup = await setUp();
-		const { context, workspaceId, botId, writer } = setup;
-		const read = async (bot: string) => {
-			const answer = await context.request.post(at(workspaceId, "/__test/computer/screen"), {
-				data: { bot, turn: "turn-on-screen", action: { kind: "read" } },
-			});
-			return (await answer.json()) as Record<string, unknown>;
-		};
-		const one = await context.request.put(at(workspaceId, "/__test/computer/screen-limit"), {
-			data: { limit: 1 },
-		});
-		expect(one.status()).toBe(204);
-		await setup.instance();
-		await setup.computer("start");
-		try {
-			expect(await read(writer)).not.toHaveProperty("refused");
-			expect(await read(botId)).toMatchObject({ refused: "busy" });
-			expect((await setup.remove(writer)).status).toBe(200);
-			expect(await read(botId)).not.toHaveProperty("refused");
-		} finally {
-			await setup.computer("stop");
-		}
-	}, 60_000);
-
 	it("refuses every call the bot could still make, and keeps nothing of them", async () => {
 		const setup = await setUp();
 		const { context, workspaceId, botId, writer, kept } = setup;
@@ -319,71 +321,215 @@ describe("deleting a specialist", () => {
 		expect(keys(await kept(""))).toEqual(keys(before));
 	}, 60_000);
 
-	it("is refused while the bot replies, has a message waiting or a command running, and says which", async () => {
+	it("names the task trees it cancels, deletes only once told of all of them, and keeps them cancelled", async () => {
 		const setup = await setUp();
-		const { context, workspaceId, accountId, writer, says, tell, remove, instance } = setup;
-		const its = (...why: string[]) => ({
-			status: 409,
-			body: {
-				error: "Writer still has work.",
-				unfinished: { why, in: { id: writer, name: "Writer" } },
-			},
+		const { context, workspaceId, accountId, writer, says } = setup;
+		await says("Writer", { deltas: ["Drafting."], hold: true });
+		const task = await assign(setup, "Draft the post");
+		const work = [{ id: task, title: "Draft the post", others: [] }];
+		expect(await setup.get(`/bots/${writer}/deletion`)).toEqual({ files: 0, work });
+		const told = (shown: string[]) =>
+			context.request.delete(botPath(workspaceId, writer), { data: { shown } });
+
+		const untold = await told([]);
+		expect(untold.status()).toBe(409);
+		expect(await untold.json()).toEqual({ error: "Writer has new work.", work });
+		expect((await told([task])).status()).toBe(200);
+		await releaseWorkersAiTurn(accountId);
+		const cancelled = [{ id: task, state: "cancelled", bot: { id: writer, name: "Writer" } }];
+		expect(((await setup.get("/tasks")) as { tasks: TaskView[] }).tasks).toMatchObject(cancelled);
+
+		const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
+		expect(evicted.status()).toBe(204);
+		expect(((await setup.get("/tasks")) as { tasks: TaskView[] }).tasks).toMatchObject(cancelled);
+		expect(await setup.late(writer)).toEqual(ERASED);
+	}, 60_000);
+
+	it("stops its own turns, in its conversation and a group thread, and nothing they did comes back", async () => {
+		const setup = await setUp();
+		const { context, workspaceId, accountId, writer, says, tell } = setup;
+		const thread = await context.request.post(at(workspaceId, "/threads"), {
+			data: { operation: "thread", members: [writer] },
 		});
-		await says("Writer", { deltas: ["On it."], hold: true });
-		const replying = tell(writer, "Draft it");
-		const deletion = () => setup.get(`/bots/${writer}/deletion`);
-		await poll(deletion).toMatchObject({ unfinished: { why: ["Replying to you"] } });
-		expect(await remove(writer)).toEqual(its("Replying to you"));
+		const { id: threadId } = (await thread.json()) as { id: string };
+		await says("Writer", { deltas: ["Drafting."], hold: true });
+		const replying = tell(writer, "Draft it").catch(() => null);
+		await poll(async () => JSON.stringify(await botStored(context, workspaceId, writer))).toContain(
+			'"status":"running"',
+		);
 		expect((await tell(writer, "And shorten it")).status).toBe(202);
-		expect(await remove(writer)).toEqual(its("Replying to you", "A message waiting for its reply"));
-		await says("Writer", { deltas: ["Shortened."] });
+		const posted = await context.request.post(at(workspaceId, `/threads/${threadId}/messages`), {
+			data: { operation: crypto.randomUUID(), text: "Writer, draft it in here" },
+		});
+		expect(posted.status()).toBe(201);
+
+		// A message that arrives as it is deleted is refused, or deleted with the rest.
+		const [late, deleted] = await Promise.all([
+			tell(writer, "One more thing"),
+			setup.remove(writer),
+		]);
+		expect(deleted.status).toBe(200);
+		expect([202, 404]).toContain(late.status);
 		await releaseWorkersAiTurn(accountId);
 		await replying;
-		await poll(deletion).toEqual({ files: 0 });
+		expect(await setup.late(writer)).toEqual(ERASED);
+		expect(await setup.get(`/bots/${writer}/history`)).toBe(404);
+		const asked = (await workersAiConversations(accountId)).flat().map(({ text }) => text);
+		for (const message of ["And shorten it", "draft it in here", "One more thing"]) {
+			expect(
+				asked.filter((text) => text.includes(message)),
+				message,
+			).toEqual([]);
+		}
+		const read = await context.request.get(at(workspaceId, `/threads/${threadId}`));
+		const { entries } = (await read.json()) as { entries: { kind: string; text?: string }[] };
+		expect(entries.filter(({ kind }) => kind === "message").map(({ text }) => text)).toEqual([
+			"Writer, draft it in here",
+		]);
+	}, 60_000);
 
-		await instance({ runsOn: true });
-		await setup.computer("start");
-		try {
-			const run = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+	it("stops its commands, and one still being sent once the computer answers", async () => {
+		const setup = await setUp();
+		const { context, workspaceId, writer, instance } = setup;
+		const run = (command: string) =>
+			context.request.post(at(workspaceId, "/__test/computer/action"), {
 				data: {
 					bot: writer,
-					task: "turn-left-running",
-					action: { kind: "shell", command: "sleep 600" },
+					task: "turn-own",
+					action: { kind: "shell", command },
 					verdict: "allow",
 				},
 			});
-			expect(await run.json()).toHaveProperty("ran");
-			expect(await remove(writer)).toEqual(its("Running a command"));
+		const jobs = async () =>
+			((await setup.get("/__test/computer/control/jobs")) as { state: string; output: string }[])
+				.map(({ state, output }) => [output.trim(), state])
+				.sort(([a = ""], [b = ""]) => a.localeCompare(b));
+		await instance({ runsOn: true });
+		await setup.computer("start");
+		try {
+			expect(await (await run("sleep 600")).json()).toHaveProperty("ran");
+			await instance({ runsOn: true, holdsAnswer: true });
+			const sending = run("sleep 700");
+			await poll(jobs).toEqual([
+				["ran: sleep 600", "running"],
+				["ran: sleep 700", "running"],
+			]);
+
+			expect((await setup.remove(writer)).status).toBe(200);
+			await poll(jobs).toEqual([
+				["ran: sleep 600", "killed"],
+				["ran: sleep 700", "running"],
+			]);
+			const released = await context.request.post(
+				at(workspaceId, "/__test/computer/release-answer"),
+			);
+			expect(released.status()).toBe(204);
+			expect((await sending).status()).toBe(200);
+			await poll(jobs).toEqual([
+				["ran: sleep 600", "killed"],
+				["ran: sleep 700", "killed"],
+			]);
+			await poll(() => setup.kept("dispatch:")).toEqual({});
+			expect(await setup.kept("job:")).toEqual({});
 		} finally {
 			await setup.computer("stop");
 		}
-		// The command ended with its computer, and nobody settles how outside a task (#122).
-		expect((await remove(writer)).status).toBe(200);
-		expect(await setup.kept("dispatch:")).toEqual({});
-		expect(await setup.kept("job:")).toEqual({});
 	}, 60_000);
 
-	it("is refused while a task tree the bot has a part in is unfinished, and keeps the task once it is over", async () => {
+	it("withdraws its approvals, site requests and uncertain actions from the Desk, and runs no approval the owner gave", async () => {
 		const setup = await setUp();
-		const { context, workspaceId, accountId, botId, writer, says, remove } = setup;
-		await says("Writer", { deltas: ["Drafting."], hold: true });
-		const task = await assign(setup, "Draft the post");
-		expect(await remove(writer)).toEqual({
-			status: 409,
-			body: {
-				error: "Writer still has work.",
-				unfinished: { why: ["Draft the post"], in: { id: botId, name: "Ditto" } },
-			},
-		});
-		const cancelled = await context.request.post(at(workspaceId, `/tasks/${task}/cancel`));
-		expect(cancelled.status()).toBe(200);
-		await releaseWorkersAiTurn(accountId);
-		await poll(async () => (await remove(writer)).status).toBe(200);
+		const { context, workspaceId, writer, says, instance } = setup;
+		const blocked = "blocked.example";
+		await instance({ blocks: [{ host: blocked, kind: "navigation" }] });
+		await setup.computer("start");
+		try {
+			await says("Writer", { deltas: ["Deploying."], hold: true });
+			const task = await assign(setup, "Deploy the site");
+			const turns = Object.entries(await setup.kept("taskTurn:"));
+			const turn = turns.find(([, of]) => of === task)?.[0].slice("taskTurn:".length) ?? "";
+			const gated = async (command: string, verdict: string, inTurn = turn) => {
+				const answer = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+					data: { bot: writer, task: inTurn, action: { kind: "shell", command }, verdict },
+				});
+				return (await answer.json()) as { approval?: ActionApproval; refused?: string };
+			};
+			const { approval } = await gated("./deploy.sh", "ask");
+			const approved = await context.request.post(at(workspaceId, `/approvals/${approval?.id}`), {
+				data: { decision: "approve", digest: approval?.digest },
+			});
+			expect(approved.status(), await approved.text()).toBe(200);
+			await instance({ blocks: [{ host: blocked, kind: "navigation" }], losesReply: "unrecorded" });
+			expect(await gated("curl -X POST https://forms.example/quote", "allow")).toMatchObject({
+				refused: "uncertain",
+			});
+			expect(await gated("rm -rf build", "ask", "turn-own")).toMatchObject({
+				refused: "needs-approval",
+			});
+			const page = await context.request.post(at(workspaceId, "/__test/call"), {
+				data: { call: "openPage", args: [writer, "turn-own", `https://${blocked}/`] },
+			});
+			expect(page.status()).toBe(200);
 
-		const { tasks } = (await setup.get("/tasks")) as { tasks: TaskView[] };
-		expect(tasks).toMatchObject([
-			{ id: task, state: "cancelled", bot: { id: writer, name: "Writer" } },
-		]);
+			const before = await deskFrame(setup);
+			expect(before.tasks.map(({ id }) => id)).toEqual([task]);
+			expect(before.sites.map(({ site }) => site.host)).toEqual([blocked]);
+			expect(before.requests.map(({ approval }) => approval.status).sort()).toEqual([
+				"approved",
+				"pending",
+			]);
+
+			expect((await setup.remove(writer)).status).toBe(200);
+			const after = await deskFrame(setup);
+			expect(after.tasks).toEqual([]);
+			expect(after.sites).toEqual([]);
+			expect(after.requests.map(({ approval }) => approval.status)).toEqual(["withdrawn"]);
+			const call = await context.request.post(at(workspaceId, "/__test/call"), {
+				data: { call: "gated", args: [writer, turn, { kind: "shell", command: "./deploy.sh" }] },
+			});
+			expect(await call.json()).toEqual({ answer: { refused: "not-a-member" } });
+			const shells = (await setup.get("/__test/computer/control/shells")) as string[];
+			expect(shells).toEqual(["curl -X POST https://forms.example/quote"]);
+		} finally {
+			await setup.computer("stop");
+		}
+	}, 60_000);
+
+	it("gives back its screen, to a bot that waits for it", async () => {
+		const setup = await setUp();
+		const { context, workspaceId, botId, writer, says } = setup;
+		const one = await context.request.put(at(workspaceId, "/__test/computer/screen-limit"), {
+			data: { limit: 1 },
+		});
+		expect(one.status()).toBe(204);
+		await setup.instance();
+		await setup.computer("start");
+		try {
+			const held = await context.request.post(at(workspaceId, "/__test/computer/screen"), {
+				data: { bot: writer, turn: "turn-on-screen", action: { kind: "read" } },
+			});
+			expect(await held.json()).not.toHaveProperty("refused");
+			await says("Ditto", { calls: [{ name: "use_screen", arguments: { action: "read" } }] });
+			await says("Ditto", { deltas: ["Seen."] });
+			const answered = setup.tell(botId, "Look at the page");
+			const status = async () =>
+				(await setup.get("/computer")) as {
+					waiting?: { bot: { name: string } }[];
+					screens?: { bot: { name: string } }[];
+				};
+			await poll(async () => (await status()).waiting?.map(({ bot }) => bot.name)).toEqual([
+				"Ditto",
+			]);
+
+			expect((await setup.remove(writer)).status).toBe(200);
+			expect(streamedReply((await answered).body)).toBe("Seen.");
+			// It read the screen, and gave it back as its turn ended.
+			const last = (await workersAiConversations(setup.accountId)).at(-1) ?? [];
+			const read = last.filter(({ role }) => role === "tool").map(({ text }) => text);
+			expect(read).toEqual([expect.stringContaining("about:blank")]);
+			expect(await status()).toMatchObject({ screens: [], waiting: [] });
+		} finally {
+			await setup.computer("stop");
+		}
 	}, 60_000);
 
 	it("keeps its published files and what it shared, under its name", async () => {
@@ -405,7 +551,7 @@ describe("deleting a specialist", () => {
 			(each) => (each as { publications?: { link: string }[] } | null)?.publications ?? [],
 		);
 		const link = published[0]?.link ?? "";
-		expect(await get(`/bots/${writer}/deletion`)).toEqual({ files: 1 });
+		expect(await get(`/bots/${writer}/deletion`)).toEqual({ files: 1, work: [] });
 
 		expect((await setup.remove(writer)).status).toBe(200);
 		expect(await (await context.request.get(link)).text()).toBe("a,b\n");

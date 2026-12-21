@@ -571,23 +571,6 @@ describe.each([
 		expect(await page.getByText("Writer is deleted").count()).toBe(0);
 	});
 
-	it("leads to the bot’s own conversation when a reply or command holds it", async () => {
-		const page = await preview("deletion?state=busy");
-		const dialog = page.getByRole("dialog", { name: "Writer still has work" });
-		await dialog.getByText("Running a command").waitFor();
-		await dialog.getByRole("button", { name: "Open Writer’s conversation" }).click();
-		await page.getByRole("textbox", { name: "Message Writer" }).waitFor();
-	});
-
-	it("refuses to delete a bot that still has work, and leads to the work", async () => {
-		const page = await preview("deletion?state=refused");
-		const dialog = page.getByRole("dialog", { name: "Writer still has work" });
-		await dialog.getByText("Ship the launch post").waitFor();
-		expect(await dialog.getByRole("button", { name: /^Delete/ }).count()).toBe(0);
-		await dialog.getByRole("button", { name: "Open Ditto’s conversation" }).click();
-		await page.getByRole("textbox", { name: "Message Ditto" }).waitFor();
-	});
-
 	it("can’t delete Ditto", async () => {
 		const page = await preview("deletion?state=thread");
 		await showSidebar(page);

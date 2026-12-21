@@ -928,16 +928,21 @@ export interface ReadPart {
 	next?: number;
 }
 
-/** What keeps a bot from being deleted, a line each, and the bot whose conversation shows it. */
-export interface UnfinishedWork {
-	why: string[];
-	in: Member;
+/** An unfinished task tree a bot has a part in, by its root. Deleting the bot cancels all of it. */
+export interface UnfinishedTask {
+	id: string;
+	title: string;
+	/** What other bots are doing in it, which stops too. */
+	others: { bot: string; title: string }[];
 }
 
-/** What the owner is told before they delete a bot: how many files it published, which stay. */
+/**
+ * What the owner is told before they delete a bot: how many files it published, which stay, and
+ * the task trees that deleting it cancels.
+ */
 export interface Deletion {
 	files: number;
-	unfinished?: UnfinishedWork;
+	work: UnfinishedTask[];
 }
 
 /** The team as member `self` sees it, with the open tasks `self` handed on. */
@@ -965,11 +970,14 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	/**
 	 * Deletes specialist `bot` for the owner: ends its membership at once, then clears its data,
 	 * again after a failure or a restart until all of it is gone. Deleted again, it changes nothing.
-	 * Null when there is no such bot. Answers why not: Ditto never is, nor a bot that still has work.
+	 * Its work stops first: the task trees it has a part in are cancelled, and its turns and commands
+	 * stop. Null when there is no such bot. Answers why not: Ditto never is, and with `shown`, the
+	 * trees the owner was told of, not while it has a part in another.
 	 */
 	deleteBot(
 		bot: string,
-	): Promise<{ deleted: Member } | { refused: string; unfinished?: UnfinishedWork } | null>;
+		shown?: string[],
+	): Promise<{ deleted: Member } | { refused: string; work?: UnfinishedTask[] } | null>;
 	reconcileBotList(): Promise<void>;
 	/** The team as `bot` sees it, or null when it isn't a member. */
 	team(bot: string): Promise<Team | null>;

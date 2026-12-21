@@ -3,7 +3,7 @@ import { and, eq, notInArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
 import { BOT_ERASED } from "./bot-rpc.ts";
-import type { BotWork, Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { DeskFeed } from "./desk-feed.ts";
 import { type Dispatch, Dispatches } from "./dispatches.ts";
@@ -85,7 +85,7 @@ import type {
 	TaskFile,
 	TaskView,
 	Team,
-	UnfinishedWork,
+	UnfinishedTask,
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
@@ -208,7 +208,8 @@ export interface Instance {
 }
 
 /** What deleting a bot still leaves to do: its row in the bot list, its object and its folder. */
-type Cleanup = "list" | "object" | "files";
+/** What deleting a bot leaves to do. Its folder goes only once its commands are stopped. */
+type Cleanup = "commands" | "list" | "object" | "files";
 
 interface DeletedBot extends Member {
 	deletedAt: string;
@@ -488,6 +489,13 @@ class SyntheticInstance implements Instance {
 	losesReply?: "recorded" | "unrecorded" | "held";
 	/** Its next command runs until it is stopped, once. */
 	runsOn?: boolean;
+	/** The answer to its next command waits until `releaseAnswer`, once. */
+	holdsAnswer?: boolean;
+	#releaseAnswer: (() => void) | undefined;
+	releaseAnswer(): void {
+		this.#releaseAnswer?.();
+		this.#releaseAnswer = undefined;
+	}
 	/** What its users' probes find when run again: unset, what its report says they found. */
 	probes: unknown = undefined;
 	/** Every job its runner started, each exited at once unless it runs on, saying what it ran. */
@@ -525,6 +533,7 @@ class SyntheticInstance implements Instance {
 		this.#reach();
 		if (path === "/loads") return Response.json(this.#loads);
 		if (path === "/shells") return Response.json(this.#shells);
+		if (path === "/jobs") return Response.json([...this.#jobs.values()]);
 		if (path === "/working-files") return Response.json(this.workingFiles);
 		if (path === "/policy-ack") {
 			if (init?.method === "DELETE") this.holdsPolicy = false;
@@ -615,6 +624,10 @@ class SyntheticInstance implements Instance {
 				if (typeof operation === "string") this.#operations.set(operation, job.job);
 			}
 			if (lost === "held") await new Promise(() => {});
+			if (this.holdsAnswer) {
+				this.holdsAnswer = false;
+				await new Promise<void>((resolve) => (this.#releaseAnswer = resolve));
+			}
 			if (lost) throw new Error("The synthetic instance dropped the answer");
 			return Response.json(job, { status: 201 });
 		}
@@ -1024,14 +1037,6 @@ function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefin
 /** Names exactly who the bot list holds, so a bot deleted and another created still shows. */
 const listedAs = (members: readonly Member[]) => members.map(({ id }) => id).join(" ");
 
-/** What the owner reads of each kind of work a bot hasn't finished. */
-const UNFINISHED: Record<BotWork, string> = {
-	replying: "Replying to you",
-	queued: "A message waiting for its reply",
-	answer: "Waiting for your answer",
-	connection: "Waiting for its model connection",
-};
-
 /** Everything under `prefix`, read whole, so it can be changed while it is gone through. */
 const allUnder = <T>(kv: SyncKvStorage, prefix: string): [string, T][] => [
 	...kv.list<T>({ prefix }),
@@ -1196,8 +1201,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			tasks: () => {
 				const chiefOfStaff = ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff");
 				if (!chiefOfStaff) return [];
+				// A deleted bot's uncertain actions are withdrawn with it: nobody is left to try again.
 				return this.tasksOf(chiefOfStaff.id).filter(({ actions }) =>
-					actions.some(({ outcome }) => outcome === "unknown"),
+					actions.some(
+						({ id, task, outcome }) =>
+							outcome === "unknown" && this.#member(this.#dispatches.get(task, id)?.bot ?? ""),
+					),
 				);
 			},
 			taskTitle: (task) => this.#tasks.get(task)?.title,
@@ -1432,18 +1441,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async deletion(id: string): Promise<Deletion | null> {
 		const [chiefOfStaff] = this.#members();
-		const member = this.#member(id);
-		if (!member || member.id === chiefOfStaff?.id) return null;
-		const [files, unfinished] = await Promise.all([
-			this.#publishedBy(id),
-			this.#unfinished(member),
-		]);
-		return { files, ...(unfinished ? { unfinished } : {}) };
+		if (!this.#member(id) || id === chiefOfStaff?.id) return null;
+		return { files: await this.#publishedBy(id), work: this.#unfinishedWork(id) };
 	}
 
 	async deleteBot(
 		id: string,
-	): Promise<{ deleted: Member } | { refused: string; unfinished?: UnfinishedWork } | null> {
+		shown?: readonly string[],
+	): Promise<{ deleted: Member } | { refused: string; work?: UnfinishedTask[] } | null> {
 		const { kv } = this.ctx.storage;
 		const before = kv.get<DeletedBot>(DELETED + id);
 		if (before) {
@@ -1454,15 +1459,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!member) return null;
 		if (member.id === this.#members()[0]?.id)
 			return { refused: `${member.name} can't be deleted.` };
-		// Scheduled first, so a reset right after the write still leaves it to be cleaned up.
+		// Scheduled first, so a reset right after the write still leaves it to be cleaned up, and the
+		// work it cancels to be stopped.
 		await this.#cleanUpLater();
-		const unfinished = await this.#unfinished(member);
-		if (unfinished) return { refused: `${member.name} still has work.`, unfinished };
-		// Another request may have deleted it, or Ditto given it a task, meanwhile.
-		if (!this.#member(id)) return this.deleteBot(id);
-		const tasks = this.#unfinishedTasks(id);
-		if (tasks) return { refused: `${member.name} still has work.`, unfinished: tasks };
-		this.ctx.storage.transactionSync(() => {
+		await this.#tellLater();
+		// Another request may have deleted it meanwhile.
+		if (!this.#member(id)) return this.deleteBot(id, shown);
+		const work = this.#unfinishedWork(id);
+		if (shown && work.some((each) => !shown.includes(each.id))) {
+			return { refused: `${member.name} has new work.`, work };
+		}
+		const withdrawn = this.ctx.storage.transactionSync(() => {
 			const specialists = kv.get<Member[]>("specialists") ?? [];
 			kv.put(
 				"specialists",
@@ -1471,45 +1478,30 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			kv.put<DeletedBot>(DELETED + id, {
 				...member,
 				deletedAt: new Date().toISOString(),
-				left: ["list", "object", "files"],
+				left: ["commands", "list", "object", "files"],
 			});
+			const cancelled = work.flatMap((each) => this.#cancelTree(each.id));
 			this.#forget(id);
+			return cancelled.filter(({ bot }) => bot !== id);
 		});
-		this.#desk.changed();
-		// The files can wait behind a slow upload, so the owner doesn't wait for them.
-		this.ctx.waitUntil(this.#cleanUp(id, "files"));
+		this.#spread();
+		this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
+		// Its commands can wait for the computer, and its folder for them, so the owner doesn't.
+		this.ctx.waitUntil(this.#cleanUpAll(id));
 		await Promise.all([this.#cleanUp(id, "list"), this.#cleanUp(id, "object")]);
 		return { deleted: { id, name: member.name } };
 	}
 
-	/** The unfinished work `bot` has a part in, for the owner to finish or cancel first. */
-	async #unfinished(member: Member): Promise<UnfinishedWork | undefined> {
-		const tasks = this.#unfinishedTasks(member.id);
-		if (tasks) return tasks;
-		const why = (await this.env.BOT.getByName(member.id).unfinishedWork()).map(
-			(each) => UNFINISHED[each],
-		);
-		if (await this.#runsCommand(member.id)) why.push("Running a command");
-		return why.length ? { why, in: { id: member.id, name: member.name } } : undefined;
-	}
-
-	/** The unfinished task trees `bot` has a part in, all shown in Ditto's conversation. */
-	#unfinishedTasks(bot: string): UnfinishedWork | undefined {
-		const why = this.#tasks.unfinishedWith(bot).map(({ title }) => title);
-		const [chiefOfStaff] = this.#members();
-		return why.length && chiefOfStaff
-			? { why, in: { id: chiefOfStaff.id, name: chiefOfStaff.name } }
-			: undefined;
-	}
-
-	/** Whether a command of `bot`'s still runs on the computer, or is on its way there. */
-	async #runsCommand(bot: string): Promise<boolean> {
-		for (const sent of this.#dispatches.by(bot)) {
-			if (sent.status === "sent") return true;
-			if (sent.status === "refused" || sent.exit !== undefined) continue;
-			if ((await this.#jobOf(sent))?.state === "running") return true;
-		}
-		return false;
+	/** The unfinished task trees `bot` has a part in, each with what the other bots do in it. */
+	#unfinishedWork(bot: string): UnfinishedTask[] {
+		return this.#tasks.unfinishedWith(bot).map(({ id, title }) => ({
+			id,
+			title,
+			others: this.#tasks
+				.openIn(id)
+				.filter((task) => task.bot.id !== bot)
+				.map((task) => ({ bot: task.bot.name, title: task.title })),
+		}));
 	}
 
 	/** How many files `bot` published. */
@@ -1528,16 +1520,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	/**
 	 * Takes deleted bot `id` out of everything this object keeps, except what stays: its published
 	 * files, its tasks with what they did, what it said in threads, what it shared, and its answered
-	 * site requests, whose sites stay approved.
+	 * site requests, whose sites stay approved. Its commands stay known until they are stopped.
 	 */
 	#forget(id: string): void {
 		const { kv } = this.ctx.storage;
 		for (const thread of this.#threads.list()) this.#threads.remove(thread.id, id, true);
 		this.#timeline.forget(id);
-		this.#dispatches.forget(id, (task) => this.#tasks.get(task) !== undefined);
-		for (const [key, job] of allUnder<KeptJob>(kv, "job:")) {
-			if (job.bot === id) kv.delete(key);
-		}
 		for (const [key, approval] of allUnder<ActionApproval>(kv, "approval:")) {
 			if (approval.bot !== id) continue;
 			if (!this.#tasks.get(approval.task)) kv.delete(key);
@@ -1572,9 +1560,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	 */
 	async cleanUpDeleted(): Promise<void> {
 		const unclean = this.#toCleanUp();
-		for (const { id, left } of unclean) {
-			for (const part of left) this.ctx.waitUntil(this.#cleanUp(id, part));
-		}
+		for (const { id } of unclean) this.ctx.waitUntil(this.#cleanUpAll(id));
 		if (unclean.length === 0) return;
 		this.deleteSchedules("cleanUpDeleted");
 		await this.#scheduleCleanUp();
@@ -1590,12 +1576,24 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.schedule(new Date(Date.now() + wait), "cleanUpDeleted");
 	}
 
+	/** Does what deleting bot `id` left, its folder only once nothing of its can run there. */
+	async #cleanUpAll(id: string): Promise<void> {
+		const left = () => this.ctx.storage.kv.get<DeletedBot>(DELETED + id)?.left ?? [];
+		await Promise.all(
+			left()
+				.filter((part) => part !== "files")
+				.map((part) => this.#cleanUp(id, part)),
+		);
+		if (left().includes("files") && !left().includes("commands")) await this.#cleanUp(id, "files");
+	}
+
 	/** Does `part` of what deleting bot `id` left, and notes it done. Repeated, it changes nothing. */
 	#cleanUp(id: string, part: Cleanup): Promise<void> {
 		const key = `${id}:${part}`;
 		const under = this.#cleaning.get(key);
 		if (under) return under;
 		const work = {
+			commands: () => this.#stopCommands(id),
 			list: () => this.reconcileBotList(),
 			object: () => this.#eraseBot(id),
 			files: () => this.#deleteFiles(id),
@@ -1616,7 +1614,36 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return cleaned;
 	}
 
-	/** Empties deleted bot `id`'s object, which ends by refusing every call, this one included. */
+	/**
+	 * Stops every command of deleted bot `id` that may still run: those known now at once, then,
+	 * behind every action already on its way, the one still being sent. Then forgets those no task
+	 * shows.
+	 */
+	async #stopCommands(id: string): Promise<void> {
+		const stopAll = async () => {
+			for (const sent of this.#dispatches.by(id)) {
+				if (sent.status === "sent" || sent.status === "refused" || sent.exit !== undefined)
+					continue;
+				await this.#stopJob(sent);
+			}
+		};
+		await stopAll();
+		await this.#inLine(async () => {
+			await stopAll();
+			const { kv } = this.ctx.storage;
+			this.ctx.storage.transactionSync(() => {
+				this.#dispatches.forget(id, (task) => this.#tasks.get(task) !== undefined);
+				for (const [key, job] of allUnder<KeptJob>(kv, "job:")) {
+					if (job.bot === id) kv.delete(key);
+				}
+			});
+		});
+	}
+
+	/**
+	 * Empties deleted bot `id`'s object, which ends by refusing every call, this one included. That
+	 * also ends its turns, whatever they were doing.
+	 */
 	async #eraseBot(id: string): Promise<void> {
 		if (this.#tellFails > 0) {
 			this.#tellFails--;
@@ -3288,8 +3315,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (isFinal(task) && task.state !== "cancelled") {
 			return Response.json({ error: "This task is over" }, { status: 409 });
 		}
+		const withdrawn = this.#cancelTree(id);
+		this.#spread();
+		if (withdrawn.length) this.#desk.changed();
+		this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
+		return Response.json({ cancelled: id });
+	}
+
+	/**
+	 * Cancels root task `id` with everything unfinished under it, and withdraws the approvals nobody
+	 * used in it, in one write. Answers those approvals.
+	 */
+	#cancelTree(id: string): ActionApproval[] {
 		const { kv } = this.ctx.storage;
-		const withdrawn = this.ctx.storage.transactionSync(() => {
+		return this.ctx.storage.transactionSync(() => {
 			const cancelled = this.#tasks.cancel(id).flatMap((task) => this.#tasks.actionKeys(task));
 			return this.#approvals()
 				.filter(
@@ -3302,10 +3341,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					return withdrawn;
 				});
 		});
-		this.#spread();
-		if (withdrawn.length) this.#desk.changed();
-		this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
-		return Response.json({ cancelled: id });
 	}
 
 	evict(): void {
@@ -3512,6 +3547,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					jobResponse?: SyntheticInstance["jobResponse"];
 					losesReply?: SyntheticInstance["losesReply"];
 					runsOn?: boolean;
+					holdsAnswer?: boolean;
 					failedStarts?: number;
 					probes?: unknown;
 					workingFiles?: Record<string, string>;
@@ -3531,6 +3567,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					jobResponse,
 					losesReply,
 					runsOn,
+					holdsAnswer,
 					failedStarts = 0,
 					probes,
 					failsBackups = [],
@@ -3544,6 +3581,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				}
 				this.#synthetic.holdsPolicy = holdsPolicy;
 				Object.assign(this.#synthetic, { jobResponse, losesReply, runsOn, failedStarts, probes });
+				this.#synthetic.holdsAnswer = holdsAnswer;
 				Object.assign(this.#synthetic, { failsBackups, holdsBackups });
 				// Left as they are unless sent, as a bot's writes would leave them.
 				if (answers.workingFiles !== undefined) this.#synthetic.workingFiles = answers.workingFiles;
@@ -3588,6 +3626,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				// The verdict stands in for the reviewer's.
 				const reviewed = verdict === "allow" || verdict === "ask" ? verdict : undefined;
 				return Response.json(await this.gated(bot, task, action, reviewed));
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/release-answer") {
+				this.#synthetic?.releaseAnswer();
+				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/screen-limit") {
 				// As if this stage's SCREEN_LIMIT were `limit`.

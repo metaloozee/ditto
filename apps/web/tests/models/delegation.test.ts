@@ -1,5 +1,6 @@
 // Ditto handing work to a specialist (ADR-0008): assigning it, gating its bot's actions on the
-// owner's approval (ADR-0009, ADR-0015), checking its result before it completes, and cancelling it.
+// owner's approval (ADR-0009, ADR-0015), checking its result before it completes, and cancelling it,
+// also by deleting a bot that has a part in it.
 import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
@@ -20,6 +21,7 @@ import {
 	addSpecialist,
 	botPath,
 	botStored,
+	deleteBot,
 	evictBot,
 	owner,
 	post,
@@ -876,6 +878,35 @@ describe("cancelling a task tree (#104)", () => {
 		const [task] = await tasks(signedIn);
 		expect(task).toMatchObject({ state: "cancelled", subtasks: [{ state: "cancelled" }] });
 		expect(task?.notices.map(({ state }) => state)).toEqual(["assigned", "cancelled"]);
+	});
+
+	it("is what deleting a bot that holds only a subtask does to the whole tree, which it names first", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const checker = await addSpecialist(context, workspaceId, "Checker");
+		await assigns(signedIn, "Writer", "Checker", "Check the note");
+		await says(signedIn, "Writer", "Checker has it.", true);
+		await says(signedIn, "Checker", "Reading.", true);
+		const { assigned } = await order(signedIn, botId, "Writer");
+		const id = assigned?.id ?? "";
+		await poll(() => statuses(signedIn, checker)).toEqual(["running"]);
+
+		const deletion = await context.request.get(at(workspaceId, `/bots/${checker}/deletion`));
+		expect(await deletion.json()).toEqual({
+			files: 0,
+			work: [
+				{ id, title: "Compare vendors", others: [{ bot: "Writer", title: "Compare vendors" }] },
+			],
+		});
+		expect((await deleteBot(context, workspaceId, checker)).status).toBe(200);
+		await poll(() => statuses(signedIn, writer)).toEqual(["stopped"]);
+		const [task] = await tasks(signedIn);
+		expect(task).toMatchObject({
+			state: "cancelled",
+			subtasks: [{ state: "cancelled", bot: { id: checker, name: "Checker" } }],
+		});
+		expect(await turns(signedIn, botId)).toEqual([]);
 	});
 
 	it("withdraws the approval that paused Ditto's check when the owner cancels", async () => {
