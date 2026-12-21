@@ -260,12 +260,17 @@ describe("with a limit of one screen", () => {
 		const signedIn = await setUpSynthetic(1);
 		const { botId: ditto } = signedIn;
 		await act(signedIn, ditto, "t1", READ);
-		await act(signedIn, ditto, "t2", READ);
+		await expect(act(signedIn, ditto, "t2", READ)).resolves.not.toHaveProperty("refused");
 
-		await expect(act(signedIn, ditto, "t1", INTO_FORM)).resolves.toEqual({
-			refused: "read-first",
-		});
+		for (const action of [INTO_FORM, NAVIGATE("https://example.com/"), READ]) {
+			await expect(act(signedIn, ditto, "t1", action)).resolves.toEqual({ refused: "read-first" });
+		}
 		await expect(act(signedIn, ditto, "t2", INTO_FORM)).resolves.not.toHaveProperty("refused");
+		await expect(
+			act(signedIn, ditto, "t3", NAVIGATE("https://example.com/")),
+		).resolves.not.toHaveProperty("refused");
+		await expect(act(signedIn, ditto, "t1", READ)).resolves.toEqual({ refused: "read-first" });
+		await expect(act(signedIn, ditto, "t3", INTO_FORM)).resolves.not.toHaveProperty("refused");
 	});
 });
 

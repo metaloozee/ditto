@@ -1064,6 +1064,8 @@ interface ScreenUse {
 	bot: string;
 	turn: string;
 	held: boolean;
+	/** Earlier turns displaced while this bot holds the screen. */
+	superseded?: string[];
 	/** When its last action began or ended, in epoch milliseconds. */
 	usedAt: number;
 	/** On a page its bot hasn't looked at yet, so it takes no input. */
@@ -2634,7 +2636,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 		// Read again: a computer started meanwhile has no screens.
 		const last = this.#screenUse(screen);
-		if (!looks && last?.bot === bot && !takesInput(last)) return { refused: "read-first" };
+		// A new turn can read or navigate before the previous one's give-back arrives.
+		// Once it does, even a read from the earlier turn mustn't take the screen back.
+		const own = last?.bot === bot ? last : undefined;
+		let superseded = own?.held ? (own.superseded ?? []) : [];
+		if (superseded.includes(turn) || (!looks && own && !takesInput(own))) {
+			return { refused: "read-first" };
+		}
+		if (own && own.turn !== turn) superseded = [...superseded, own.turn];
 		let unread = last?.unread ?? true;
 		const after: ScreenUse["after"] =
 			last && last.bot !== bot
@@ -2656,7 +2665,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const barredNow = this.#barred(bot, turn);
 		if (barredNow) return barredNow;
 		const ended = this.#ended;
-		const use: ScreenUse = { bot, turn, held: true, usedAt: Date.now(), unread, after };
+		const use: ScreenUse = { bot, turn, held: true, superseded, usedAt: Date.now(), unread, after };
 		this.#useScreen(screen, use);
 		// Its browser had gone, and its page with it.
 		if (unread && !looks) return { refused: "read-first" };
