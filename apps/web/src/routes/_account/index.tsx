@@ -909,6 +909,7 @@ function Home() {
 		task.files ? { ...task, files: published.marked(task.files) } : task;
 	const desk = useDesk({
 		workspaceId,
+		dropBots,
 		ditto: ditto.id,
 		approvals,
 		keepApprovals,

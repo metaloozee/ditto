@@ -110,6 +110,7 @@ async function deskFrame({ context, workspaceId }: Setup) {
 			at(workspaceId, "/desk"),
 		);
 		return JSON.parse(frame) as {
+			deleted: { id: string }[];
 			requests: { approval: ActionApproval }[];
 			sites: { site: BlockedSite }[];
 			tasks: TaskView[];
@@ -160,9 +161,22 @@ describe("deleting a specialist", () => {
 		expect(await setup.late(writer)).toEqual(ERASED);
 	}, 60_000);
 
+	it("removes a specialist deleted in another tab while Ditto stays open", async () => {
+		const { context, writer, remove } = await setUp();
+		const page = await context.newPage();
+		await page.goto("/", { waitUntil: "networkidle" });
+		const row = page.getByRole("button", { name: /^Writer/ });
+		await row.waitFor();
+		expect((await remove(writer)).status).toBe(200);
+		await row.waitFor({ state: "detached", timeout: 5000 });
+		expect(await page.getByRole("textbox", { name: "Message Ditto" }).isVisible()).toBe(true);
+	});
+
 	it("returns to Ditto when another tab deletes the specialist in view", async () => {
 		const { context, writer, remove } = await setUp();
 		const page = await context.newPage();
+		// Even if the Desk misses the deletion, the conversation's own socket closes.
+		await page.routeWebSocket(/\/desk$/, () => {});
 		await page.goto("/", { waitUntil: "networkidle" });
 		await page
 			.getByRole("button", { name: /^Writer/ })
@@ -504,6 +518,7 @@ describe("deleting a specialist", () => {
 
 			expect((await setup.remove(writer, [task])).status).toBe(200);
 			const after = await deskFrame(setup);
+			expect(after.deleted.map(({ id }) => id)).toEqual([writer]);
 			expect(after.tasks).toEqual([]);
 			expect(after.sites).toEqual([]);
 			expect(after.requests.map(({ approval }) => approval.status)).toEqual(["withdrawn"]);

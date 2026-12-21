@@ -1223,6 +1223,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#dispatches = new Dispatches(ctx.storage);
 		keySitesByBot(ctx.storage);
 		this.#desk = new DeskFeed(ctx, env.BOT, {
+			deletedBots: () => this.deletedBots(),
 			approvals: () => this.#approvals(),
 			sites: () =>
 				[...ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })].flatMap(([, site]) =>
@@ -1514,7 +1515,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#forget(id);
 			return cancelled.filter(({ bot }) => bot !== id);
 		});
-		this.#spread();
+		this.#spread(member);
 		this.ctx.waitUntil(Promise.all(withdrawn.map((each) => this.#toldApproval(each))));
 		// Its commands can wait for the computer, and its folder for them, so the owner doesn't.
 		this.ctx.waitUntil(this.#cleanUpAll(id));
@@ -2140,9 +2141,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/** Sends the news a task's change left due; what can't be sent now goes later. */
-	#spread(): void {
+	#spread(deleted?: Member): void {
 		// A task's change can settle or end an uncertain action the Desk lists.
-		this.#desk.changed();
+		this.#desk.changed(deleted);
 		this.ctx.waitUntil(
 			this.#deliver().then((all) => (all ? undefined : this.#tellLater()), console.error),
 		);

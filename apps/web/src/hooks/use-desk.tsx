@@ -14,6 +14,7 @@ import type {
 	ActionApproval,
 	AnsweredVia,
 	BlockedSite,
+	Member,
 	SiteAnswer,
 	TaskAction,
 	TaskView,
@@ -72,6 +73,7 @@ const uncertainIn = (tasks: readonly TaskView[]) =>
 
 export function useDesk({
 	workspaceId,
+	dropBots,
 	approvals,
 	keepApprovals,
 	siteRequests,
@@ -83,6 +85,7 @@ export function useDesk({
 	onOpenConversation,
 }: {
 	workspaceId: string;
+	dropBots: (...deleted: Member[]) => void;
 	/** The page's approvals by ID, which the conversations' cards show too. */
 	approvals: Record<string, ActionApproval>;
 	keepApprovals: (...kept: ActionApproval[]) => void;
@@ -122,6 +125,7 @@ export function useDesk({
 		() =>
 			followDesk(workspaceId, (frame) => {
 				frames.current += 1;
+				if (frame.deleted) dropBots(...frame.deleted);
 				keepApprovals(...frame.requests.map(({ approval }) => approval));
 				keepSiteRequests(...frame.sites.map(({ site }) => site));
 				if (frame.tasks.length) keepTasks(frame.tasks);
@@ -129,7 +133,7 @@ export function useDesk({
 				setSites(frame.sites.map(({ site, title }) => ({ id: requestKey(site), title })));
 				setUncertainTasks(frame.tasks.map(({ id }) => id));
 			}),
-		[workspaceId, keepApprovals, keepSiteRequests, keepTasks],
+		[workspaceId, dropBots, keepApprovals, keepSiteRequests, keepTasks],
 	);
 	useEffect(() => {
 		if (!open) return;

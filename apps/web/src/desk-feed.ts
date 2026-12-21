@@ -8,6 +8,7 @@ import type {
 	BlockedSite,
 	DeskApproval,
 	DeskSite,
+	Member,
 	TaskView,
 } from "./workspace-rpc.ts";
 
@@ -18,6 +19,7 @@ const subjectOf = (turn: Turn) => (turn.result ?? turn.assignment)?.title ?? tur
 
 /** What the Desk lists, read from the Workspace whenever a frame is made. */
 export interface DeskSources {
+	deletedBots: () => Promise<Member[]>;
 	approvals: () => ActionApproval[];
 	/** Every bot's site requests. */
 	sites: () => BlockedSite[];
@@ -51,21 +53,23 @@ export class DeskFeed {
 	join(): Response {
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.#ctx.acceptWebSocket(server, [TAG]);
-		this.#send(() => [server]);
+		this.#send(() => [server], "all");
 		return new Response(null, { status: 101, webSocket: client });
 	}
 
-	/** Tells every open Desk that a request changed. */
-	changed(): void {
+	/** Every workspace page follows the Desk, even when viewing a different bot. */
+	changed(deleted?: Member): void {
 		if (this.#ctx.getWebSockets(TAG).length === 0) return;
-		this.#send(() => this.#ctx.getWebSockets(TAG));
+		this.#send(() => this.#ctx.getWebSockets(TAG), deleted ? [deleted] : undefined);
 	}
 
 	/** Sends the latest frame to `to`'s sockets once every frame before it has gone out. */
-	#send(to: () => WebSocket[]): void {
+	#send(to: () => WebSocket[], deleted?: "all" | Member[]): void {
 		this.#sending = this.#sending
 			.then(async () => {
-				const frame = await this.#frame();
+				const frame = await this.#frame(
+					deleted === "all" ? await this.#sources.deletedBots() : deleted,
+				);
 				for (const socket of to()) {
 					try {
 						socket.send(frame);
@@ -79,7 +83,7 @@ export class DeskFeed {
 		this.#ctx.waitUntil(this.#sending);
 	}
 
-	async #frame(): Promise<string> {
+	async #frame(deleted?: Member[]): Promise<string> {
 		const { approvals, sites, tasks, taskTitle, turnTitle } = this.#sources;
 		const asked = approvals();
 		const blocked = sites();
@@ -105,7 +109,7 @@ export class DeskFeed {
 				this.#subjects.get(`${site.bot}:${site.task}`) ??
 				site.host,
 		}));
-		return JSON.stringify({ type: "desk", requests, sites: siteRequests, tasks: tasks() });
+		return JSON.stringify({ type: "desk", requests, sites: siteRequests, tasks: tasks(), deleted });
 	}
 
 	/** Reads, from each bot, what these direct turns that asked were for, unless already read. */
