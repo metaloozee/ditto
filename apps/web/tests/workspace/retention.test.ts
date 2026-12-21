@@ -160,6 +160,20 @@ describe("deleting a specialist", () => {
 		expect(await setup.late(writer)).toEqual(ERASED);
 	}, 60_000);
 
+	it("returns to Ditto when another tab deletes the specialist in view", async () => {
+		const { context, writer, remove } = await setUp();
+		const page = await context.newPage();
+		await page.goto("/", { waitUntil: "networkidle" });
+		await page
+			.getByRole("button", { name: /^Writer/ })
+			.first()
+			.click();
+		await page.getByRole("textbox", { name: "Message Writer" }).waitFor();
+		expect((await remove(writer)).status).toBe(200);
+		await page.getByRole("textbox", { name: "Message Ditto" }).waitFor({ timeout: 5000 });
+		expect(await page.getByRole("button", { name: /^Writer/ }).count()).toBe(0);
+	});
+
 	it("never deletes Ditto, nor another owner's bot", async () => {
 		const { botId, writer, workspaceId, remove, get } = await setUp();
 		expect(await remove(botId)).toEqual({

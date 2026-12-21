@@ -369,6 +369,11 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 			? Response.json({ error: made.refused }, { status: 409 })
 			: Response.json(made.created, { status: 201 });
 	}
+	if (rest === "/deleted-bots" && method === "GET") {
+		return Response.json(await admitted.workspace.deletedBots(), {
+			headers: { "cache-control": "no-store" },
+		});
+	}
 	const deleting = DELETE_BOT.exec(rest);
 	if (deleting && method === (deleting[2] ? "GET" : "DELETE")) {
 		const [, bot = "", preview] = deleting;

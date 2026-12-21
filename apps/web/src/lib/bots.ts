@@ -10,6 +10,13 @@ export const memberSchema: z.ZodMiniType<Member> = z.object({
 	role: z.optional(z.string()),
 });
 
+/** A deleted bot can't send its own deletion in a conversation sync. */
+export async function readDeletedBots(workspaceId: string): Promise<Member[]> {
+	const response = await fetch(`/api/workspaces/${workspaceId}/deleted-bots`).catch(() => null);
+	if (!response?.ok) return [];
+	return z.array(memberSchema).safeParse(await response.json().catch(() => null)).data ?? [];
+}
+
 const workSchema: z.ZodMiniType<UnfinishedTask[]> = z.array(
 	z.object({
 		id: z.string(),

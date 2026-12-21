@@ -90,7 +90,7 @@ import { usePublishedFiles } from "#/hooks/use-published-files.ts";
 import { answerApproval } from "#/lib/approvals.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
-import { createBot } from "#/lib/bots.ts";
+import { createBot, readDeletedBots } from "#/lib/bots.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
 import {
 	botMemoryPath,
@@ -491,12 +491,6 @@ function Home() {
 	// The bots the owner deleted. They stay in `team` for the work that still names them, and tasks
 	// can bring one back there, so nothing shows a bot by `team` alone.
 	const [deleted, setDeleted] = useState(first.deleted);
-	const dropBots = useCallback((...gone: Member[]) => {
-		setDeleted((all) => {
-			const added = gone.filter(({ id }) => !all.some((bot) => bot.id === id));
-			return added.length ? [...all, ...added] : all;
-		});
-	}, []);
 	const isDeleted = (id: string | undefined) => deleted.some((bot) => bot.id === id);
 	const bots: TeamBot[] = team
 		.filter(({ id }) => id !== ditto.id && !isDeleted(id))
@@ -519,6 +513,22 @@ function Home() {
 	const [sessions, setSessions] = useState<Record<string, Session>>(() => ({
 		[ditto.id]: opened(first),
 	}));
+	const dropBots = useCallback((...gone: Member[]) => {
+		if (!gone.length) return;
+		setSessions((all) => {
+			if (!gone.some(({ id }) => all[id])) return all;
+			const kept = { ...all };
+			for (const { id } of gone) delete kept[id];
+			return kept;
+		});
+		setDeleted((all) => {
+			const added = gone.filter(({ id }) => !all.some((bot) => bot.id === id));
+			return added.length ? [...all, ...added] : all;
+		});
+	}, []);
+	const refreshDeleted = useCallback(async () => {
+		dropBots(...(await readDeletedBots(workspaceId)));
+	}, [workspaceId, dropBots]);
 	const session = sessions[botId];
 	const exchanges = session?.exchanges ?? [];
 	const earlier = session?.earlier ?? null;
@@ -570,9 +580,10 @@ function Home() {
 			() => {
 				opening.current.delete(id);
 				setFailedOpen(id);
+				void refreshDeleted();
 			},
 		);
-	}, [ready, failedOpen, botId, workspaceId, dropBots]);
+	}, [ready, failedOpen, botId, workspaceId, dropBots, refreshDeleted]);
 
 	const refreshShared = useCallback(
 		() =>
@@ -1110,7 +1121,11 @@ function Home() {
 					waitFor(event.turn.id, Promise.all([refreshShared(), refreshMemory(id)]));
 				}
 			},
-			onLink: (link) => setLinked({ bot: id, link }),
+			onLink: (link) => {
+				setLinked({ bot: id, link });
+				// A refused WebSocket upgrade hides its HTTP status, including a deleted bot's 404.
+				if (link !== "live" && id !== ditto.id) void refreshDeleted();
+			},
 		});
 		socket.current = followed;
 		return () => {
@@ -1135,6 +1150,8 @@ function Home() {
 		fail,
 		joinTeam,
 		dropBots,
+		ditto.id,
+		refreshDeleted,
 	]);
 
 	const changeRequest = async (request: BlockedSite, made: SiteAnswer | "undo") => {
@@ -1631,16 +1648,13 @@ function Home() {
 								})))
 						}
 					/>
-					{deleting && (
+					{deleting && !isDeleted(deleting.bot.id) && (
 						<LiveDeleteBot
 							key={deleting.asked}
 							workspaceId={workspaceId}
 							bot={deleting.bot}
 							onDeleted={(bot) => {
 								dropBots(bot);
-								setSessions((all) =>
-									Object.fromEntries(Object.entries(all).filter(([id]) => id !== bot.id)),
-								);
 								setSettingsOpen(undefined);
 								show({ bot: undefined });
 							}}
@@ -1653,7 +1667,7 @@ function Home() {
 						shared={sheet.bot === ditto.id ? shared : undefined}
 						at={sheet.at}
 						onShowSource={showMessage}
-						open={sheet.open}
+						open={sheet.open && !isDeleted(sheet.bot)}
 						onOpenChange={(open) => setSheet((was) => ({ ...was, open }))}
 					/>
 					{threads.sheets}
