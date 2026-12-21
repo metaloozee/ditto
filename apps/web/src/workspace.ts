@@ -284,6 +284,8 @@ interface Refusal {
 	kind: BlockedKind;
 	at: string;
 	screen: BlockedSource;
+	/** The shell command's job, when it named one to the filter. */
+	job?: string;
 }
 
 interface Refusals {
@@ -296,6 +298,12 @@ interface RefusalCursor {
 	started: string;
 	seq: number;
 }
+
+/**
+ * A refusal the synthetic filter makes, from `screen`; a shell one is the running command's unless
+ * it is `another` command's.
+ */
+type SyntheticBlock = Pick<Refusal, "host" | "kind"> & { screen?: BlockedSource; job?: "another" };
 
 /** A bot's page load whose refusals aren't all kept yet: whose they are. */
 interface Loading {
@@ -321,7 +329,7 @@ function readRefusals(answer: unknown): Refusals | null {
 	const refusals: Refusal[] = [];
 	for (const each of blocked) {
 		if (typeof each !== "object" || each === null) return null;
-		const { seq, host, kind, at, screen } = each as Record<string, unknown>;
+		const { seq, host, kind, at, screen, job } = each as Record<string, unknown>;
 		if (
 			typeof seq !== "number" ||
 			typeof host !== "string" ||
@@ -333,7 +341,14 @@ function readRefusals(answer: unknown): Refusals | null {
 		// A filter that names no source predates sources: its refusals came from Chrome.
 		const source =
 			screen === "load" || screen === "shell" || typeof screen === "number" ? screen : 0;
-		refusals.push({ seq, host, kind, at, screen: source });
+		refusals.push({
+			seq,
+			host,
+			kind,
+			at,
+			screen: source,
+			...(typeof job === "string" ? { job } : {}),
+		});
 	}
 	return { started, blocked: refusals };
 }
@@ -507,7 +522,7 @@ class SyntheticInstance implements Instance {
 		public report: IsolationReport,
 		public unreachable = 0,
 		public ignoresPolicy = false,
-		public blocks: (Pick<Refusal, "host" | "kind"> & { screen?: BlockedSource })[] = [],
+		public blocks: SyntheticBlock[] = [],
 	) {}
 	async start({ hosts, everySite }: ComputerPolicy): Promise<void> {
 		if (this.failedStarts > 0) {
@@ -602,15 +617,17 @@ class SyntheticInstance implements Instance {
 			// As the filter would see the command reach each https host it names, or refuse one
 			// scripted as blocked, from the block's source.
 			const at = new Date().toISOString();
+			const id = crypto.randomUUID().replaceAll("-", "");
 			for (const [, host = ""] of command.matchAll(/https:\/\/([a-z0-9.-]+)/g)) {
 				const block = this.blocks.find((each) => each.host === host);
 				if (block) {
-					const { screen = "shell", ...refused } = block;
-					this.#refusals.push({ ...refused, screen, seq: ++this.#seq, at });
+					const { screen = "shell", job: of, ...refused } = block;
+					const job = screen !== "shell" ? {} : { job: of === "another" ? "0".repeat(32) : id };
+					this.#refusals.push({ ...refused, screen, ...job, seq: ++this.#seq, at });
 				} else this.#reachedHosts.push({ seq: ++this.#seq, host });
 			}
 			const job: ShellJob = {
-				job: crypto.randomUUID().replaceAll("-", ""),
+				job: id,
 				...(this.runsOn ? { state: "running", exit: null } : { state: "exited", exit: 0 }),
 				output: `ran: ${String((sent as { command?: unknown } | null)?.command)}\n`,
 				truncated: false,
@@ -2939,16 +2956,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	/**
-	 * The hosts the filter refused since `cursor`: any request from a shell command, and a page
-	 * load on display 0, where agent-browser's tabs are. Empty when the filter can't say.
+	 * The hosts the filter refused since `cursor`: any request from shell command `job`, or from one
+	 * that named no job, and a page load on display 0, where agent-browser's tabs are. Empty when
+	 * the filter can't say.
 	 */
-	async #blockedSince(cursor: KeptJob["cursor"]): Promise<string[]> {
+	async #blockedSince(cursor: KeptJob["cursor"], job: string): Promise<string[]> {
 		if (!cursor) return [];
 		const response = await this.#instance.blocked(cursor.started, cursor.after).catch(() => null);
 		const refusals = readRefusals(await response?.json().catch(() => null));
 		if (!response?.ok || !refusals) return [];
 		const hosts = refusals.blocked
-			.filter(({ screen, kind }) => screen === "shell" || (screen === 0 && kind === "navigation"))
+			.filter(
+				(each) =>
+					(each.screen === "shell" && (each.job ?? job) === job) ||
+					(each.screen === 0 && each.kind === "navigation"),
+			)
 			.map(({ host }) => host);
 		return [...new Set(hosts)];
 	}
@@ -2980,7 +3002,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		// Once it ended, what it reached stays as it was then.
 		const reached =
 			kept.reached !== undefined ? kept.reached : await this.#reachedSince(kept.cursor);
-		const blocked = kept.blocked ?? (await this.#blockedSince(kept.cursor));
+		const blocked = kept.blocked ?? (await this.#blockedSince(kept.cursor, job));
 		if (!this.#member(bot)) return null;
 		if (read.state !== "running" && kept.reached === undefined) {
 			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached, blocked });
@@ -3549,7 +3571,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					isolation: IsolationReport;
 					unreachable?: number;
 					ignoresPolicy?: boolean;
-					blocks?: Pick<Refusal, "host" | "kind">[];
+					blocks?: SyntheticBlock[];
 					holdsPolicy?: boolean;
 					jobResponse?: SyntheticInstance["jobResponse"];
 					losesReply?: SyntheticInstance["losesReply"];

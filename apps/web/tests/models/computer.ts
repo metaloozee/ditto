@@ -11,6 +11,8 @@ export type Block = {
 	host: string;
 	kind: "navigation" | "subresource";
 	screen?: number | "load" | "shell";
+	/** A shell refusal of another command than the one that names it. */
+	job?: "another";
 };
 
 export const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId}${path}`;
