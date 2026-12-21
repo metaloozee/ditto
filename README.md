@@ -58,3 +58,7 @@ The full suite takes several minutes, almost all of it the browser-stage project
 The marketing site is `ditto-site-<stage>`: the static build of `apps/website`, with no Worker code, bindings or data. Its Sign Up buttons lead to the stage's `BETTER_AUTH_URL`. `vp run dev` serves it at `http://localhost:4399`, and the `test` stage leaves it out. Two recorded breaths in its film are gitignored, because their license doesn't allow passing them on. Before deploying from another checkout, copy `breatheIn.mp3` and `breatheOut.mp3` into `apps/website/src/film/sounds/`; without them the film plays, but those two breaths are silent.
 
 The workspace scripts target `dev`. To deploy another stage, run `pnpm exec alchemy plan --stage staging` and then `pnpm exec alchemy deploy --stage staging`, substituting the desired stage in both commands. Alchemy tracks each stage in local state under `.alchemy/`. For existing deployments, run the plan from the checkout holding the stage’s state. Applying the Worker-only stack can delete previously managed resources and their data.
+
+## License
+
+[MIT](LICENSE)
