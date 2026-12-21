@@ -2705,7 +2705,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		const before = await paused();
 		if (!before) return undefined;
-		const grant = await this.#grant(accountId, before.pair);
+		const grant = await this.#grantWaiting(accountId, before.pair);
+		// Thrown, this would drop the owner's answer after a few tries: it looks again soon instead.
+		if (!grant) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		const carry = await ready();
 		if (typeof carry !== "function") return carry.outcome;
 		// Read again after the last wait, so nothing can start beside it or run it twice.
@@ -2720,8 +2722,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if ("refused" in grant) {
 			// Credentials wakes the bot once the connection answers, which makes this due again.
-			const recorded = await this.#waitOn(accountId, grant.pair);
-			// Thrown, this would drop the owner's answer after a few tries: it looks again soon instead.
+			const recorded = await this.#registerWait(accountId, grant.pair);
 			if (recorded === undefined) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 			return recorded ? { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS } : "yield";
 		}
@@ -2985,16 +2986,34 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	/** `#grant` for waiting work, which looks again later: undefined when Credentials can't answer now. */
+	async #grantWaiting(
+		accountId: string,
+		pair: Pair | null,
+		waitingBot?: string,
+	): Promise<Grant | undefined> {
+		try {
+			return await this.#grant(accountId, pair, waitingBot);
+		} catch (error) {
+			console.error("Credentials didn't answer waiting work:", error);
+			return undefined;
+		}
+	}
+
 	/**
 	 * Has Credentials wake the bot once `pair`'s source answers, after the `fault` a call on it met,
 	 * if one did. Answers the source's fault, or null without one; undefined when Credentials can't
 	 * be relied on to wake the bot, so the bot must ask again itself.
 	 */
-	async #waitOn(accountId: string, pair: Pair, fault?: Fault): Promise<Fault | null | undefined> {
+	async #registerWait(
+		accountId: string,
+		pair: Pair,
+		fault?: Fault,
+	): Promise<Fault | null | undefined> {
 		try {
 			return await this.#credentials(accountId).recordFault(accountId, this.#botId, pair, fault);
 		} catch (error) {
-			console.error("Credentials didn't record that this bot waits for a connection:", error);
+			console.error("Credentials may not wake this bot once its connection answers:", error);
 			return undefined;
 		}
 	}
@@ -3066,11 +3085,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 			// An unfinished turn keeps its pair; anything new takes the pair the bot uses now.
 			const pair = unfinished?.pair ?? (await this.ctx.storage.get<Pair>("override")) ?? null;
-			const grant = await this.#grant(accountId, pair, unfinished ? undefined : this.#botId);
+			const waitingBot = unfinished ? undefined : this.#botId;
+			const grant = await this.#grantWaiting(accountId, pair, waitingBot);
+			if (!grant) return this.#inboxLater(accountId);
 			if ("refused" in grant) {
 				// Still faulted: Credentials wakes the bot again.
 				if (grant.refused === "interrupted") {
-					const recorded = await this.#waitOn(accountId, grant.pair);
+					const recorded = await this.#registerWait(accountId, grant.pair);
 					if (recorded === null) continue;
 					if (recorded === undefined) await this.#inboxLater(accountId);
 					return;
@@ -3430,7 +3451,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (status === "interrupted") await this.ctx.storage.put("unfinished", turn.id);
 		if (fault) {
 			// The turn is saved, so a record that fails never keeps its end from the pages.
-			const recorded = await this.#waitOn(accountId, turn.pair, fault);
+			const recorded = await this.#registerWait(accountId, turn.pair, fault);
 			if (recorded === undefined) await this.#inboxLater(accountId);
 		} else if (status !== "interrupted") {
 			// Only its own mark: a turn carried on after a pause never drops another's.
