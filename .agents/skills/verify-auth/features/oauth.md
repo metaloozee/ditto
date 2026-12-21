@@ -1,6 +1,6 @@
 # GitHub and Google
 
-A visitor registers or returns with GitHub or Google from `/sign-in` or `/sign-up`. The profile comes from the provider: GitHub's display name (or its login when the name is missing), and Google's name plus its given and family names. Names are never split. A returning identity is recognized by its provider account id, even after the upstream email changes. Cancelled consent returns to sign-in with a message. A provider that isn't linked to an existing account with the same email gets `This account uses another sign-in method`, and the visitor gets no session and no link.
+A visitor registers or returns with GitHub or Google from `/sign-in` or `/sign-up`. The profile comes from the provider: GitHub's display name (or its login when the name is missing), and Google's name plus its given and family names. Names are never split. A returning identity is recognized by its provider account id, even after the upstream email changes. Cancelled consent returns to sign-in with a message. A provider whose verified email belongs to an existing account that hasn't linked it gets `This account uses another sign-in method`, and the visitor gets no session and no link. An unverified provider email never registers: it lands on `/sign-in` with `GitHub sign-in failed` or `Google sign-in failed`.
 
 ## Sub-features
 
@@ -30,4 +30,5 @@ Preconditions:
 - The fake consent screen answers the next queued authorization, and a click with nothing queued cancels. Queue first, then click. `continueWith` in `auth-check.mjs` does it in that order.
 - The redirect chain ends in one new page load. Wait for `load` plus `networkidle`, not for a URL, because the error path and the success path land on different routes.
 - `OAUTH_UPSTREAM` reroutes only `github.com`, `api.github.com` and `oauth2.googleapis.com` server calls, and only in the `test` stage. Real providers are never contacted.
+- The unverified-email refusal is not driven here. `github.test.ts` and `google.test.ts` in the Vitest suite cover it.
 - Google ID tokens from the fake are unsigned. The Worker accepts them only because it uses the code flow with `disableIdTokenSignIn`.

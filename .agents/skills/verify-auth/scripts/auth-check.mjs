@@ -627,7 +627,7 @@ J["link-rejected"] = {
 J["protected-routes"] = {
 	feature: "session",
 	async run(t) {
-		for (const p of ["/", "/settings", "/settings/verify-email"]) {
+		for (const p of ["/", "/timeline", "/settings", "/settings/verify-email"]) {
 			const r = await fetch(`${APP}${p}`, { redirect: "manual" });
 			t.eq(`${p} signed out → `, [r.status >= 300 && r.status < 400, new URL(r.headers.get("location") ?? "", APP).pathname], [true, "/sign-in"]);
 		}
@@ -730,12 +730,20 @@ J["session-switch-account"] = {
 J["session-expiry"] = {
 	feature: "session",
 	async run(t) {
-		const { page } = await t.visitor();
-		await t.continueWith(page, "GitHub", gitHubUser());
+		// An open workspace tab polls, and each poll counts as use; a closed one doesn't.
+		const open = await t.visitor();
+		const closed = await t.visitor();
+		await t.continueWith(open.page, "GitHub", gitHubUser());
+		await t.continueWith(closed.page, "GitHub", gitHubUser());
+		await closed.page.close();
 		await sleep((SESSION_EXPIRES_IN + 2) * 1000);
-		await page.reload({ waitUntil: "networkidle" });
-		await t.proof(page, "after-idle");
-		t.eq(`idle ${SESSION_EXPIRES_IN + 2}s lands on`, t.path(page), "/sign-in");
+		await open.page.reload({ waitUntil: "networkidle" });
+		await t.proof(open.page, "open-tab-after-idle");
+		t.eq(`open tab after ${SESSION_EXPIRES_IN + 2}s stays on`, t.path(open.page), "/");
+		const back = await closed.context.newPage();
+		await t.open(back, "/");
+		await t.proof(back, "closed-tab-after-idle");
+		t.eq(`no tab for ${SESSION_EXPIRES_IN + 2}s lands on`, t.path(back), "/sign-in");
 	},
 };
 
