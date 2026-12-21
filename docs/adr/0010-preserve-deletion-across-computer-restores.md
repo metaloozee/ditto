@@ -1,13 +1,19 @@
 # Preserve specialist deletion across computer restores
 
-The owner can delete any specialist, never Ditto. A specialist that still has work is not deleted until that work is over ([#133](https://github.com/metaloozee/ditto/issues/133)); [#134](https://github.com/metaloozee/ditto/issues/134) will stop the work instead. Work means a running, queued or paused turn, a running command, or an unfinished task tree the specialist has a part in. An uncertain action outside a task doesn’t count, since the owner can’t settle one ([#122](https://github.com/metaloozee/ditto/issues/122)).
+The owner can delete any specialist, never Ditto, also while it works ([#133](https://github.com/metaloozee/ditto/issues/133), [#134](https://github.com/metaloozee/ditto/issues/134)). The confirmation names every unfinished task tree the specialist has a part in, with the other bots’ work in each, because deleting it cancels those trees. A tree that started after the owner was asked refuses the deletion, so the owner sees it first.
 
-Membership ends first. In one write, the Workspace takes the specialist off the team and records the deletion. From then on one shared check refuses every call from the bot and every route to it. The Workspace then cleans up from that record. Each part can be repeated, and a schedule carries on until none is left, also after a restart. The record keeps only the bot’s ID, name, role and the time, for the work that still names it.
+Membership ends first. In one write, the Workspace takes the specialist off the team, records the deletion, cancels each of those trees from its root with the owner’s own Cancel, and withdraws the bot’s pending and approved but unused approvals and its pending site requests. That includes trees where it holds only a subtask, so other bots’ work in them stops too. From then on one shared check refuses every call from the bot and every route to it, so an approval the owner already gave never runs. The Workspace then cleans up from that record. Each part can be repeated, and a schedule carries on until none is left, also after a restart. The record keeps only the bot’s ID, name, role and the time, for the work that still names it.
+
+Its work stops before its data goes:
+
+- Emptying its Bot object ends its running, queued and paused turns, in its conversation, tasks and group threads. The object’s instance is reset, so nothing that ran in it writes again, and the object keeps one marker and refuses every later call. A message that reaches the object first is deleted with the rest.
+- Its commands on the computer are stopped. One still being sent is stopped once the computer answers, behind it in the line of actions.
+- Its working folder and backup go only after that, so no command of its writes the folder again.
 
 Deleted:
 
 - Everything its Bot object keeps: conversation, memory, memory files, search index, queue and model choice. Its sockets close, and the object refuses every later call, so a late one writes nothing.
-- Its direct conversation in the team timeline, its uncertain actions outside tasks, its unanswered site requests, and its row in the bot list.
+- Its direct conversation in the team timeline, its uncertain actions outside tasks, its unanswered site requests, and its row in the bot list. Its uncertain actions in tasks stay in the task, and leave the Desk.
 - Its working folder, also on a running computer, and that folder’s backup.
 - Its Hoodie and mood in the browser that deleted it. A new bot with the same name starts with nothing.
 
