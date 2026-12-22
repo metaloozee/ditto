@@ -1367,6 +1367,7 @@ function Home() {
 					/>
 				) : undefined
 			}
+			power={computer.power}
 			sidebarPinned={sidebarPinned}
 			panelOpen={panel === "computer"}
 			onPanelOpenChange={(open) => {

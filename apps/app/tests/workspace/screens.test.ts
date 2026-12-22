@@ -599,3 +599,151 @@ describe("the live view", () => {
 		await expect(probeScreen(page, workspaceId, 3)).rejects.toThrow(/closed/);
 	}, 240_000);
 });
+
+describe("the owner's power switch", () => {
+	const power = (page: Page) => page.getByRole("switch", { name: "Shared computer" });
+	const computer = async ({ context, workspaceId }: Owner) =>
+		(await (await context.request.get(at(workspaceId, "/computer"))).json()) as ComputerStatus;
+	const openPanel = async ({ context }: Owner) => {
+		const page = await context.newPage();
+		await page.goto("/?panel=computer", { waitUntil: "networkidle" });
+		return page;
+	};
+
+	it("starts nothing by being open, turns the computer on and off, and follows a bot's start", async () => {
+		const signedIn = await team();
+		await synthetic(signedIn);
+		onTestFinished(() => stop(signedIn.context, signedIn.workspaceId));
+		const page = await openPanel(signedIn);
+		await page.getByText("Stopped", { exact: true }).waitFor();
+		expect(await power(page).isChecked()).toBe(false);
+		expect(await computer(signedIn)).toMatchObject({ computer: "stopped" });
+
+		await power(page).click();
+		await page.getByText("Running", { exact: true }).waitFor();
+		expect(await power(page).isChecked()).toBe(true);
+		expect(await computer(signedIn)).toMatchObject({ computer: "running" });
+
+		await power(page).click();
+		await page.getByText("Stopped", { exact: true }).waitFor();
+		expect(await computer(signedIn)).toMatchObject({ computer: "stopped" });
+
+		await act(signedIn, signedIn.botId, "t1", READ);
+		await page.getByText("Running", { exact: true }).waitFor();
+		expect(await power(page).isChecked()).toBe(true);
+	});
+
+	it.each([
+		{ on: "desktop", viewport: { width: 1280, height: 800 } },
+		{ on: "a phone", viewport: { width: 320, height: 700 } },
+	])("asks before it cuts a bot's work short on $on", async ({ viewport }) => {
+		const signedIn = await setUpSynthetic();
+		await act(signedIn, signedIn.botId, "t1", READ);
+		const page = await openPanel(signedIn);
+		await page.setViewportSize(viewport);
+		await power(page).click();
+		const asks = page.getByRole("dialog", { name: "Stop the computer?" });
+		await asks.getByText("A bot is using it.").waitFor();
+		expect(await computer(signedIn)).toMatchObject({ computer: "running" });
+
+		await asks.getByRole("button", { name: "Keep it running" }).click();
+		await asks.waitFor({ state: "hidden" });
+		expect(await power(page).isChecked()).toBe(true);
+		expect(await computer(signedIn)).toMatchObject({ computer: "running" });
+
+		await power(page).click();
+		await asks.getByRole("button", { name: "Stop computer" }).click();
+		await page.getByText("Stopped", { exact: true }).waitFor();
+		expect(await computer(signedIn)).toMatchObject({ computer: "stopped" });
+	});
+
+	it("asks before it deletes files that can't be backed up", async () => {
+		const signedIn = await team();
+		const { context, workspaceId, botId } = signedIn;
+		await synthetic(signedIn);
+		onTestFinished(() => stop(context, workspaceId));
+		await start(context, workspaceId);
+		const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+			data: {
+				isolation: fenced(workspaceId),
+				workingFiles: { [botId]: "draft" },
+				failsRestores: { [botId]: 100 },
+			},
+		});
+		expect(scripted.status(), await scripted.text()).toBe(204);
+		await stop(context, workspaceId);
+		await start(context, workspaceId);
+		const page = await openPanel(signedIn);
+		await power(page).click();
+		const asks = page.getByRole("dialog", { name: "Stop the computer?" });
+		await asks.getByText("aren’t backed up").waitFor();
+		expect(await asks.getByText("A bot is using it.").count()).toBe(0);
+		await asks.getByRole("button", { name: "Stop computer" }).click();
+		await page.getByText("Stopped", { exact: true }).waitFor();
+	});
+
+	it("says a start it didn't make is starting until the files are back", async () => {
+		const signedIn = await team();
+		const { context, workspaceId, botId } = signedIn;
+		const script = async (data: Record<string, unknown>) => {
+			const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+				data: { isolation: fenced(workspaceId), ...data },
+			});
+			expect(scripted.status(), await scripted.text()).toBe(204);
+		};
+		await script({});
+		onTestFinished(() => stop(context, workspaceId));
+		await start(context, workspaceId);
+		await script({ workingFiles: { [botId]: "draft" }, holdsRestores: true });
+		await stop(context, workspaceId);
+		const starting = start(context, workspaceId);
+		await poll(() => computer(signedIn)).toMatchObject({ computer: "running", starting: true });
+		const page = await openPanel(signedIn);
+		await page.getByText("Starting…", { exact: true }).waitFor();
+		expect(await power(page).getAttribute("aria-disabled")).toBe("true");
+
+		await script({});
+		await starting;
+		await page.getByText("Running", { exact: true }).waitFor();
+		expect(await power(page).getAttribute("aria-disabled")).toBeNull();
+	});
+
+	it("asks when a bot starts work while the files are being backed up", async () => {
+		const signedIn = await setUpSynthetic();
+		const { context, workspaceId, botId } = signedIn;
+		const hold = async (holdsBackups: boolean) => {
+			const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+				data: { isolation: fenced(workspaceId), holdsBackups },
+			});
+			expect(scripted.status()).toBe(204);
+		};
+		const page = await openPanel(signedIn);
+		await hold(true);
+		await power(page).click();
+		await page.getByText("Stopping…", { exact: true }).waitFor();
+		await act(signedIn, botId, "t1", READ);
+		await hold(false);
+		const asks = page.getByRole("dialog", { name: "Stop the computer?" });
+		await asks.getByText("A bot is using it.").waitFor();
+		expect(await computer(signedIn)).toMatchObject({ computer: "running" });
+	});
+
+	it("goes back and offers a retry when the computer doesn't start", async () => {
+		const signedIn = await team();
+		await synthetic(signedIn);
+		onTestFinished(() => stop(signedIn.context, signedIn.workspaceId));
+		const page = await openPanel(signedIn);
+		await page.route(
+			at(signedIn.workspaceId, "/computer/start"),
+			(route) => route.fulfill({ status: 502, json: { error: "No instance" } }),
+			{ times: 1 },
+		);
+		await power(page).click();
+		await page.getByText("Couldn’t start the computer").waitFor();
+		await page.getByText("Stopped", { exact: true }).waitFor();
+		expect(await power(page).isChecked()).toBe(false);
+
+		await page.getByRole("button", { name: "Try again" }).click();
+		await page.getByText("Running", { exact: true }).waitFor();
+	});
+});

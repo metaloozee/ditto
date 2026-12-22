@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
+import type { ComputerPower } from "#/components/computer-power.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import type { CreateBot } from "#/components/new-bot.tsx";
 import {
@@ -17,7 +18,11 @@ const STATES = [
 	"opened",
 	"panel",
 	"unpinned",
+	"starting",
 	"running",
+	"stopping",
+	"restarting",
+	"stop-asks",
 	"opening",
 	"failed",
 	"bots",
@@ -31,6 +36,12 @@ const workspace: Workspace = {
 	computer: "stopped",
 };
 const noop = () => {};
+const ON: readonly State[] = ["running", "stopping", "restarting", "stop-asks"];
+const MOVING: Partial<Record<State, ComputerPower["moving"]>> = {
+	starting: "starting",
+	stopping: "stopping",
+	restarting: "restarting",
+};
 
 const teamBot = (name: string, role = "Specialist"): TeamBot => ({
 	id: name,
@@ -90,6 +101,12 @@ function WorkspaceDesigns() {
 function Home({ state }: { state: State }) {
 	const [bots, setBots] = useState(TEAMS[state] ?? []);
 	const [activeBot, setActiveBot] = useState<string>();
+	const [running, setRunning] = useState(ON.includes(state));
+	const [confirming, setConfirming] = useState(state === "stop-asks");
+	const stopped = () => {
+		setConfirming(false);
+		setRunning(false);
+	};
 	const create: CreateBot = async ({ name, role }) => {
 		await new Promise((resolve) => setTimeout(resolve, 600));
 		if (name === "Lost") return null;
@@ -102,9 +119,18 @@ function Home({ state }: { state: State }) {
 	return (
 		<WorkspaceView
 			account={previewAccount}
-			workspace={state === "running" ? { ...workspace, computer: "running" } : workspace}
+			workspace={running ? { ...workspace, computer: "running" } : workspace}
+			power={{
+				moving: MOVING[state],
+				confirming,
+				losing: ["work", "files"],
+				onStart: () => setRunning(true),
+				onStop: () => (state === "stop-asks" ? setConfirming(true) : stopped()),
+				onStopAnyway: stopped,
+				onKeepRunning: () => setConfirming(false),
+			}}
 			sidebarPinned={state !== "unpinned"}
-			panelOpen={state === "panel" || state === "running"}
+			panelOpen={state === "panel" || state === "starting" || ON.includes(state)}
 			onPanelOpenChange={noop}
 			onSignOut={noop}
 			bots={bots}

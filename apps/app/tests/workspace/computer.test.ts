@@ -215,6 +215,39 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 		}
 	}, 420_000);
 
+	it("keeps working files when the owner stops it with the switch, and asks first while a command runs", async () => {
+		const { context, workspaceId, botId } = await modelOwner();
+		const page = await context.newPage();
+		await page.goto("/?panel=computer", { waitUntil: "networkidle" });
+		const power = page.getByRole("switch", { name: "Shared computer" });
+		const says = (state: string) =>
+			page.getByText(state, { exact: true }).waitFor({ timeout: 120_000 });
+		try {
+			await power.click();
+			await says("Running");
+			const command = "echo kept > notes.txt; sleep 300";
+			const ran = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+				data: { bot: botId, task: "t1", action: { kind: "shell", command }, verdict: "allow" },
+				timeout: 60_000,
+			});
+			expect(ran.status(), await ran.text()).toBe(200);
+
+			await power.click();
+			const asks = page.getByRole("dialog", { name: "Stop the computer?" });
+			await asks.getByText("A bot is using it.").waitFor();
+			await asks.getByRole("button", { name: "Stop computer" }).click();
+			await says("Stopped");
+			await expect(status(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
+
+			await power.click();
+			await says("Running");
+			const container = await containerOf(workspaceId);
+			await expect(asShell(container, `cat /work/${botId}/notes.txt`)).resolves.toBe("kept\n");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 300_000);
+
 	it("starts under the server-resolved workspace ID with an empty list, so every host is denied", async () => {
 		const { context, workspaceId } = await owner();
 		await expect(
