@@ -1,0 +1,287 @@
+import type { Rpc } from "@cloudflare/workers-types";
+
+import type { Fault } from "./credentials-rpc.ts";
+import type { Pair } from "./lib/model-access.ts";
+import type { BotTestRpc } from "./lib/test-stage.ts";
+import type {
+	ActionApproval,
+	AnsweredAction,
+	Assignment,
+	BlockedSite,
+	Member,
+	ReadSiteList,
+	ReturnedResult,
+	TaskView,
+	ThreadDelivery,
+	ThreadRef,
+	TurnStanding,
+} from "./workspace-rpc.ts";
+
+export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted" | "paused";
+
+export interface TurnApproval {
+	id: string;
+	at: number;
+}
+
+export interface TurnSteer {
+	id: string;
+	message: string;
+	at: number;
+}
+
+export interface TurnPublication {
+	name: string;
+	bytes: number;
+	link: string;
+}
+
+export interface TurnSiteRequest {
+	host: string;
+	url: string;
+	at: number;
+}
+
+export interface Turn {
+	id: string;
+	pair: Pair;
+	message: string;
+	assignment?: Omit<Assignment, "id" | "brief">;
+	result?: Omit<ReturnedResult, "id" | "text" | "within">;
+	thread?: ThreadRef &
+		Pick<ThreadDelivery, "from" | "earlier" | "owner" | "catchUpFor" | "caughtUp">;
+	proposed?: string;
+	reply: string;
+	status: TurnStatus;
+	interruption?: Fault["state"];
+	siteRequests?: TurnSiteRequest[];
+	waitsForSites?: string[];
+	waitsForApproval?: string;
+	approvals?: TurnApproval[];
+	steered?: TurnSteer[];
+	publications?: TurnPublication[];
+	read?: Untrusted;
+	logged?: number;
+	startedAt: string;
+	endedAt?: string;
+	key?: string;
+	shares?: TurnShare[];
+	shared?: TurnShare;
+	followed?: Followed[];
+}
+
+export interface TurnShare {
+	factId: string;
+	text: string;
+	from?: string;
+	returned?: string;
+}
+
+export const sharesOf = (turn: Pick<Turn, "shares" | "shared">): TurnShare[] =>
+	turn.shares ?? (turn.shared ? [turn.shared] : []);
+
+export interface Followed {
+	text: string;
+	how: string;
+}
+
+export interface Queued {
+	id: string;
+	message: string;
+	queuedAt: string;
+	key?: string;
+	steering?: string;
+}
+
+export interface Pending {
+	turns: Turn[];
+	unfinished: string | null;
+	queue: Queued[];
+}
+
+export interface History {
+	turns: Turn[];
+	earlier: number | null;
+}
+
+export interface LoggedMessage {
+	id: string;
+	turnId: string;
+	speaker: "owner" | "requester" | "member" | "bot";
+	text: string;
+	at: string;
+}
+
+export interface FoundMessage extends LoggedMessage {
+	position: number;
+}
+
+export interface Found {
+	messages: FoundMessage[];
+}
+
+export interface TranscriptMessage {
+	role: "user" | "assistant";
+	text: string;
+}
+
+export const searched = (query: string) => query.trim().replace(/^["“”](.+)["“”]$/u, "$1");
+
+export const FACT_LIMIT = 40;
+
+export const FACT_LENGTH = 400;
+
+export const MESSAGE_LENGTH = 32_000;
+
+export type Untrusted =
+	| { kind: "computer" }
+	| { kind: "site"; host: string }
+	| { kind: "email"; from: string }
+	| { kind: "bot"; bot: string };
+
+export function refOf(source: Untrusted | { kind: "message" }): string {
+	switch (source.kind) {
+		case "computer":
+			return "the shared computer";
+		case "site":
+			return source.host;
+		case "email":
+			return source.from;
+		case "bot":
+			return source.bot;
+		case "message":
+			return "";
+	}
+}
+
+export type FactSource = (
+	| { kind: "message"; turnId: string }
+	| (Untrusted & { turnId?: string })
+) & { at: string };
+
+export const FILE_LENGTH = 8_000;
+
+export const FILE_NAME_LENGTH = 100;
+
+export const FILE_LIMIT = 200;
+
+export type MemoryMatch = { source: FactSource; unverified: boolean } & (
+	| { kind: "fact"; id: string; text: string }
+	| { kind: "file"; name: string; text: string; updatedAt: string }
+);
+
+export interface FactVersion {
+	text: string;
+	how: "saved" | "edited" | "restored" | "tidied";
+	at: string;
+}
+
+export interface FactShare {
+	by: { id: string; name: string };
+	turnId: string;
+	at: string;
+}
+
+export interface Fact {
+	id: string;
+	scope: "bot" | "team";
+	source: FactSource;
+	shared?: FactShare;
+	unverified: boolean;
+	forgotten: boolean;
+	versions: FactVersion[];
+}
+
+export type MovedFact = Pick<Fact, "source" | "versions">;
+
+export interface FactChange {
+	id: string;
+	factId: string;
+	kind: "edited" | "restored" | "confirmed" | "forgotten";
+}
+
+export type TurnEvent =
+	| { type: "start"; turnId: string; pair: Pair }
+	| { type: "delta"; text: string }
+	| { type: "end"; status: Exclude<TurnStatus, "running"> };
+
+export type ConversationEvent =
+	| ({
+			type: "sync";
+			members?: Member[];
+			deleted?: Member[];
+			siteRequests?: BlockedSite[];
+			approvals?: ActionApproval[];
+			tasks?: TaskView[];
+			unsent?: Queued[];
+	  } & Pending)
+	| { type: "turn"; turn: Turn; key?: string }
+	| { type: "delta"; turnId: string; at: number; text: string }
+	| { type: "queued"; queued: Queued; key?: string }
+	| { type: "unsent"; unsent: Queued[] }
+	| { type: "unsentTaken"; ids: string[] }
+	| { type: "site"; request: BlockedSite }
+	| { type: "approval"; approval: ActionApproval }
+	| { type: "task"; task: TaskView }
+	| { type: "member"; bot: Member };
+
+export type TurnRefusal = "no-model" | "busy";
+
+export type ResumeAnswer = "resumed" | "refused" | "unknown";
+
+export const BOT_ERASED = "This bot was deleted.";
+
+export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
+	send(
+		accountId: string,
+		message: string,
+		key?: string,
+		steer?: boolean,
+		takes?: string[],
+	): Promise<
+		{ stream: ReadableStream<Uint8Array> } | { queued: string } | { refused: TurnRefusal }
+	>;
+	recover(accountId: string): Promise<void>;
+	resumeOn(accountId: string, turnId: string, pair: Pair): Promise<ResumeAnswer>;
+	pending(ids: string[]): Promise<Pending>;
+	history(before: number | null, reach?: number): Promise<History>;
+	search(query: string): Promise<Found>;
+	steer(id: string): Promise<boolean>;
+	stop(turnId: string): Promise<Queued[]>;
+	discardUnsent(ids: string[]): Promise<void>;
+	override(): Promise<Pair | null>;
+	chooseOverride(accountId: string, pair: Pair | null): Promise<boolean>;
+	memory(): Fact[];
+	changeFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null;
+	undoFactChange(id: string): Fact[] | null;
+	searchMemory(query: string): MemoryMatch[];
+	siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean>;
+	approvalAnswered(accountId: string, approval: ActionApproval): Promise<void>;
+	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<void>;
+	whyNoTasks(accountId: string): Promise<string | null>;
+	assigned(accountId: string, assignment: Assignment): Promise<void>;
+	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;
+	threadMessage(accountId: string, delivery: ThreadDelivery): Promise<void>;
+	withdraw(turns: string[]): Promise<void>;
+	erase(): Promise<void>;
+	lookAfter(
+		accountId: string,
+		turnId: string,
+		look: { quietMs: number; giveUp: boolean },
+	): Promise<TurnStanding>;
+	taskChanged(task: TaskView): void;
+	readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }>;
+	shareFact(id: string, turnId: string): Promise<{ shared: string } | { refused: string } | null>;
+	takeBack(
+		sharedId: string,
+		fact: MovedFact,
+		turnId: string,
+	): Promise<{ kept: string } | { refused: string }>;
+	idleSoon(accountId: string): Promise<void>;
+}
+
+export type FactEdit =
+	| { edit: string }
+	| { restore: number }
+	| { confirm: true }
+	| { forget: true };

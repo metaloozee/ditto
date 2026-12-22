@@ -7,7 +7,6 @@
 
 	const SHORTEST = 48;
 	const REST_MS = 900;
-	/** Where on the thumb the pointer holds it. */
 	let grip: number | undefined;
 	let resting = 0;
 
@@ -42,7 +41,6 @@
 
 	bar.addEventListener("pointerdown", (event) => {
 		if (event.button !== 0) return;
-		// Keeps the focus where it is and stops the drag from selecting text.
 		event.preventDefault();
 		bar.setPointerCapture(event.pointerId);
 		const { top, bottom, height } = thumb.getBoundingClientRect();
@@ -71,8 +69,6 @@
 	.scrollbar {
 		display: none;
 	}
-	/* Touch screens already float their own bar. Without script, or with forced colors, the
-	   browser's bar stays. */
 	@media (scripting: enabled) and (hover: hover) and (pointer: fine) and (forced-colors: none) {
 		:global(html) {
 			scrollbar-width: none;
@@ -89,7 +85,6 @@
 			display: none;
 		}
 	}
-	/* A sprite-outlined block. */
 	.thumb {
 		--outline: var(--on-scene);
 		position: absolute;

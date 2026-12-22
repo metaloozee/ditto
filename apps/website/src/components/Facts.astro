@@ -36,7 +36,6 @@ import MotionButton from "./MotionButton.astro";
 	const motion = matchMedia("(prefers-reduced-motion: reduce)");
 	const facts = [...list.children] as HTMLElement[];
 
-	/** Pixels per second for each column. Different, so the wall never lines up. */
 	const SPEEDS = [26, 34, 21];
 
 	let playing = true;
@@ -46,7 +45,6 @@ import MotionButton from "./MotionButton.astro";
 	const running = () =>
 		playing && visible && !("waiting" in section.dataset) && !document.hidden;
 
-	/** A bubble comes in from below as three dots and opens once a third of it has room. */
 	const doorway = new IntersectionObserver(
 		(entries) => {
 			for (const { target, isIntersecting, intersectionRatio } of entries) {
@@ -62,7 +60,6 @@ import MotionButton from "./MotionButton.astro";
 		{ threshold: [0, 0.36] },
 	);
 
-	/** Deals the facts into columns, and repeats each column until it can loop unseen. */
 	function build() {
 		doorway.disconnect();
 		drifts.forEach((drift) => drift.cancel());
@@ -88,14 +85,12 @@ import MotionButton from "./MotionButton.astro";
 		wall.replaceChildren(...columns);
 		columns.forEach((track, column) => {
 			const own = track.firstElementChild as HTMLElement;
-			// On a tall screen a short column would show the same fact twice, so it takes them all.
 			if (own.offsetHeight < innerHeight * 1.2) {
 				own.append(
 					...facts.filter((_, i) => i % count !== column).map((fact) => fact.cloneNode(true)),
 				);
 			}
 			const heights = [...own.children].map((message) => (message as HTMLElement).offsetHeight);
-			// A closed bubble keeps its place, so opening it moves nothing else.
 			[...own.children].forEach((message, i) => {
 				(message as HTMLElement).style.minHeight = `${heights[i]}px`;
 				message.toggleAttribute("data-typing", true);
@@ -141,7 +136,6 @@ import MotionButton from "./MotionButton.astro";
 	document.fonts.ready.then(() => {
 		let size = "";
 		new ResizeObserver(() => {
-			// A phone's address bar changes the height all the time. Only the width moves words.
 			const next = `${innerWidth}`;
 			if (next === size) return;
 			size = next;
@@ -190,8 +184,6 @@ import MotionButton from "./MotionButton.astro";
 			padding-bottom: var(--s3);
 		}
 	}
-	/* Three layers of blur, each stronger and higher than the last, so bubbles dissolve on
-	   their way out. */
 	.haze {
 		display: none;
 		position: absolute;
@@ -202,7 +194,6 @@ import MotionButton from "./MotionButton.astro";
 	.facts[data-live] .haze {
 		display: block;
 	}
-	/* It blurs whatever is under it, so it must not outstay the wall. */
 	.facts[data-waiting] .haze {
 		visibility: hidden;
 		transition: visibility 0s var(--fade);
@@ -213,7 +204,6 @@ import MotionButton from "./MotionButton.astro";
 		backdrop-filter: blur(var(--blur));
 		mask-image: linear-gradient(#000 var(--from), transparent);
 	}
-	/* Each layer is only as tall as it shows, because blur is slow. */
 	.haze i:nth-child(1) {
 		--blur: 1px;
 		--from: 50%;
@@ -238,7 +228,6 @@ import MotionButton from "./MotionButton.astro";
 		align-items: start;
 		animation: none;
 	}
-	/* Nobody lines up in a real chat. */
 	.message:nth-child(even) {
 		padding-inline: var(--s3) 0;
 	}
@@ -247,7 +236,6 @@ import MotionButton from "./MotionButton.astro";
 	}
 	.avatar :global(.bot) {
 		--z: 2px;
-		/* The sprite has five empty rows on top. Without them the head lines up with the bubble. */
 		margin-top: calc(var(--z) * -5);
 	}
 	.message:nth-child(even) .avatar {
@@ -266,7 +254,6 @@ import MotionButton from "./MotionButton.astro";
 		--outline: var(--color);
 		max-width: 100%;
 	}
-	/* The bubble decides by its own room, so two narrow columns work like a phone. */
 	.column {
 		container-type: inline-size;
 		grid-template-columns: minmax(0, 1fr);
@@ -275,7 +262,6 @@ import MotionButton from "./MotionButton.astro";
 		display: flex;
 		align-items: center;
 		gap: var(--s3);
-		/* The bubble grows first, so the words never stick out of it. */
 		animation: show var(--fade) ease-out 200ms both;
 	}
 	.answer p {
@@ -289,7 +275,6 @@ import MotionButton from "./MotionButton.astro";
 	[data-typing] .answer {
 		display: none;
 	}
-	/* In the last column the faces stand on the right edge. */
 	:global(.track:last-child:not(:first-child)) {
 		& .message {
 			grid-template-columns: minmax(0, 1fr) auto;
@@ -314,7 +299,6 @@ import MotionButton from "./MotionButton.astro";
 	.wall {
 		--wait: 250ms;
 	}
-	/* Coming back from the factory, Sign Up has to reach its corner before the words arrive. */
 	.facts[data-back] {
 		& .wall {
 			--wait: calc(var(--flight) * 0.55ms);

@@ -1,23 +1,16 @@
 import { defineConfig } from "vite-plus";
 import type { OxlintOverride } from "vite-plus/lint";
 
+import effectBudget from "./scripts/effect-budget.json" with { type: "json" };
 import { ownedBy, projects } from "./scripts/typecheck.ts";
 
-const ignorePatterns = [
-	"**/routeTree.gen.ts",
-	"apps/web/drizzle/**",
-	".agents/**",
-	".claude/**",
-	".cursor/**",
-];
+const ignorePatterns = ["**/routeTree.gen.ts", "apps/app/drizzle/**", ".agents/**", ".claude/**"];
 
-// One Worker and database serve every file of these projects: the setup starts the
-// stage once, and the group order keeps the projects from running side by side.
 const stageTests = (name: string, groupOrder: number) => ({
 	test: {
 		name,
-		include: [`apps/web/tests/${name}/*.test.ts`],
-		globalSetup: ["apps/web/tests/auth/setup.ts"],
+		include: [`apps/app/tests/${name}/*.test.ts`],
+		globalSetup: ["apps/app/tests/auth/setup.ts"],
 		fileParallelism: false,
 		sequence: { groupOrder },
 		testTimeout: 30_000,
@@ -25,7 +18,7 @@ const stageTests = (name: string, groupOrder: number) => ({
 	},
 });
 
-const feasibilityTests = { test: { name: "feasibility", include: ["feasibility/*.test.ts"] } };
+const computerTests = { test: { name: "computer", include: ["computer/*.test.ts"] } };
 
 export default defineConfig({
 	fmt: {
@@ -42,6 +35,7 @@ export default defineConfig({
 		rules: { "vite-plus/prefer-vite-plus-imports": "error" },
 		get overrides(): OxlintOverride[] {
 			return [
+				{ files: ["**/*.{ts,tsx,mts,cts,js,mjs,astro}"], rules: { "ditto/no-comments": "error" } },
 				{
 					files: ["**/*.{ts,tsx,mts,cts}"],
 					rules: {
@@ -52,10 +46,8 @@ export default defineConfig({
 						"ditto/no-double-cast": "error",
 					},
 				},
-				// Baseline: the trials are about to be deleted, so their one double cast stays.
-				{ files: ["feasibility/**"], rules: { "ditto/no-double-cast": "off" } },
 				{
-					files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+					files: ["apps/app/src/**/*.ts", "apps/app/src/**/*.tsx"],
 					rules: {
 						"ditto/guard-test-rpc": "error",
 						"ditto/own-tool-lookup": "error",
@@ -64,24 +56,42 @@ export default defineConfig({
 						"ditto/name-transitions": "error",
 					},
 				},
+				{
+					files: ["apps/app/src/{components,hooks,routes,lib}/**/*.{ts,tsx}"],
+					excludeFiles: ["apps/app/src/routes/api/**", "apps/app/src/lib/**/*.server.ts"],
+					rules: { "ditto/ui-boundary": "error" },
+				},
+				{
+					files: ["apps/app/src/{components,routes,lib}/**/*.{ts,tsx}"],
+					excludeFiles: ["apps/app/src/components/ui/**"],
+					rules: { "ditto/effect-budget": ["error", effectBudget] },
+				},
 			];
 		},
 		options: { typeAware: true, typeCheck: true },
 	},
 	test: {
 		projects: [
-			{ test: { name: "web", include: ["apps/web/tests/*.test.ts"] } },
-			{ test: { name: "checks", include: ["scripts/*.test.ts"] } },
-			// Browser tests stay local: CI minutes are scarce.
+			{ test: { name: "app", include: ["apps/app/tests/*.test.ts"] } },
+			{ test: { name: "checks", include: ["scripts/**/*.test.ts"] } },
 			...(process.env.CI
 				? []
 				: [
 						stageTests("auth", 0),
 						stageTests("workspace", 1),
 						stageTests("models", 2),
-						feasibilityTests,
+						computerTests,
 					]),
 		],
+	},
+	run: {
+		tasks: {
+			check: {
+				command: "echo Checked formatting, lint, types and the marketing site.",
+				dependsOn: ["check:code", "check:types", "@ditto/website#check"],
+				cache: false,
+			},
+		},
 	},
 	staged: { "*.{js,ts,jsx,tsx}": "vp check --fix" },
 });

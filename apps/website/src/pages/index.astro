@@ -61,7 +61,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 	const ARC_STEPS = 24;
 	let scene = 0;
 
-	/** Ditto is one bot to the reader, so its sprite in the next section starts where the last one is. */
 	function handOver(from: HTMLElement, to: HTMLElement) {
 		const start = from.getBoundingClientRect();
 		from.style.visibility = "hidden";
@@ -71,20 +70,15 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		const end = to.getBoundingClientRect();
 		to.style.translate = `${start.x - end.x}px ${start.y - end.y}px`;
 		to.getBoundingClientRect();
-		// It sets off once the words it would fly through have gone.
 		to.style.transition = "translate 500ms cubic-bezier(0.45, 0, 0.2, 1) 200ms";
 		to.style.translate = "none";
 	}
 
-	/** How large a button's plate looks right now, also in mid-air. */
 	function plateOf(button: HTMLElement) {
 		const { a, d } = new DOMMatrix(getComputedStyle(button, "::before").transform);
 		return [button.offsetWidth * a, button.offsetHeight * d] as const;
 	}
 
-	/** Sign Up is one button to the reader too. It falls and swings in under the title in one arc,
-	    and goes back the same way. Only transforms move, so the browser never has to lay out a frame:
-	    the plate behind the words changes size, the words themselves never do. */
 	function fly(down: boolean) {
 		const [from, to] = down ? [cornerButton, factoryButton] : [factoryButton, cornerButton];
 		const flights = [from, to].flatMap((button) =>
@@ -103,7 +97,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		const end = to.getBoundingClientRect();
 		const x = start.x + start.width / 2 - end.x - end.width / 2;
 		const y = start.y + start.height / 2 - end.y - end.height / 2;
-		// The bend of the arc: below the corner, level with the place under the title.
 		const [bendX, bendY] = down ? [x, 0] : [0, y];
 		const points = Array.from({ length: ARC_STEPS + 1 }, (_, i) => {
 			const t = i / ARC_STEPS;
@@ -112,7 +105,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 				(1 - t) ** 2 * y + 2 * t * (1 - t) * bendY,
 			] as const;
 		});
-		// Spaced by distance, so the easing alone decides the speed.
 		let length = 0;
 		const passed = points.map(([px, py], i) => {
 			const [lastX, lastY] = points[i - 1] ?? [px, py];
@@ -120,7 +112,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		});
 		const timing = {
 			duration: parseFloat(getComputedStyle(main).getPropertyValue("--flight")),
-			// Turned round in mid-air it is already moving, so it must not start from rest again.
 			easing: turning ? "cubic-bezier(0.3, 0.4, 0.3, 1)" : "cubic-bezier(0.45, 0, 0.4, 1)",
 		};
 		to.animate(
@@ -139,7 +130,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		);
 	}
 
-	/** Sends a section away, past the reader or ahead of them, unless it is the current one. */
 	function hold(section: HTMLElement, i: number, current: number) {
 		if (i === current) delete section.dataset.waiting;
 		else section.dataset.waiting = i < current ? "past" : "ahead";
@@ -148,7 +138,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 	function show(next: number) {
 		const last = scene;
 		scene = next;
-		// Awake means Ditto has already arrived, so it neither fades nor falls asleep.
 		goal.toggleAttribute("data-awake", last >= 2 || next >= 2);
 		for (const [i, section] of scenes.entries()) hold(section, i, next);
 		if (last === 1 && next === 2) handOver(goalBot, cinemaBot);
@@ -161,7 +150,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 	}
 	const sprite = goalBot.style.cssText;
 
-	/** Lift the line off the slower wall. The goal settles underneath as the belt clears it. */
 	function scroll() {
 		header.toggleAttribute("data-scrolled", scrollY > 8);
 		if (!("deck" in main.dataset)) {
@@ -177,7 +165,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		goal.style.translate = `0 ${22 * (1 - lift) ** 2}%`;
 		goal.toggleAttribute("data-covered", lift < 0.98);
 		stage.toggleAttribute("data-covered", lift >= 0.5);
-		// Each way has its own threshold, so resting on one never flickers.
 		if (scene === 0 && lift > 0.5) show(1);
 		if (scene === 1 && screens > 1.5) show(2);
 		if (scene === 2 && screens > 2.6) show(3);
@@ -189,7 +176,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		if (screens > 2.15) cinema.dispatchEvent(new Event("past"));
 	}
 
-	// Without script or with reduced motion, the sections simply follow each other.
 	function deal() {
 		const deck = !motion.matches;
 		scene = 0;
@@ -207,7 +193,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 			button.getAnimations({ subtree: true }).forEach((flight) => flight.cancel());
 			button.removeAttribute("style");
 		}
-		// Unseen, but the Tab key still finds it.
 		if (deck) factoryButton.style.opacity = "0";
 		for (const section of scenes) section.dispatchEvent(new Event("deal"));
 		scroll();
@@ -216,7 +201,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 	motion.addEventListener("change", deal);
 	addEventListener("scroll", scroll, { passive: true });
 	addEventListener("resize", scroll);
-	// The sections share the screen, so focus has to bring its own into view.
 	main.addEventListener("focusin", ({ target }) => {
 		if (!("deck" in main.dataset) || !(target instanceof Element)) return;
 		const wanted = scenes.findIndex((section) => section.contains(target));
@@ -229,7 +213,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 
 <style>
 	:global(:root) {
-		/* How many milliseconds Sign Up takes between its corner and the middle. The last section times itself by it. */
 		--flight: 800;
 		--header: calc(54px + var(--s2) * 2);
 		--stage: min(1440px, 100% - var(--s3) * 2);
@@ -243,13 +226,11 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		justify-content: space-between;
 		height: var(--header);
 		padding-inline: calc((100% - var(--stage)) / 2);
-		/* Only its links take clicks. The rest of the strip belongs to the section below. */
 		pointer-events: none;
 	}
 	header a {
 		pointer-events: auto;
 	}
-	/* The plate is a layer of its own, so it can grow without stretching the words. */
 	:global(.flies) {
 		position: relative;
 		isolation: isolate;
@@ -269,13 +250,10 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		margin-right: 0;
 		padding-inline: 15px;
 	}
-	/* Without the deck nothing flies, so the last section's own Sign Up takes over. */
 	header[data-done] .button {
 		--shown: 0;
 		visibility: hidden;
 	}
-	/* The sections are full of faces, so the brand fades out as the page moves and only
-	   Sign Up stays. The sprite has 3px of empty space at its side and 5px above. */
 	.brand {
 		display: flex;
 		align-items: center;
@@ -307,7 +285,6 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		--veil: var(--s4);
 		padding-top: var(--header);
 	}
-	/* All sections hold still in the same place while the artwork leaves and the scenes change. */
 	main[data-deck] {
 		display: grid;
 		grid-template: 520svh / minmax(0, 1fr);

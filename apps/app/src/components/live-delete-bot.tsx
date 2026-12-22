@@ -1,0 +1,78 @@
+import { useEffect, useState } from "react";
+
+import { DeleteBot } from "#/components/delete-bot.tsx";
+import { useForgetFace } from "#/components/hoodie.tsx";
+import { toast } from "#/components/ui/toast.tsx";
+import { deleteBot, readDeletion } from "#/lib/bots.ts";
+import { UNREACHABLE } from "#/lib/model-access-api.ts";
+import type { Deletion, Member } from "#/workspace-rpc.ts";
+
+const filesStay = (files: number) =>
+	files === 1
+		? "Its published file is still in Files."
+		: `Its ${files} published files are still in Files.`;
+
+export function LiveDeleteBot({
+	workspaceId,
+	bot,
+	onDeleted,
+}: {
+	workspaceId: string;
+	bot: Member;
+	onDeleted: (bot: Member) => void;
+}) {
+	const { id, name } = bot;
+	const [open, setOpen] = useState(false);
+	const [deletion, setDeletion] = useState<Deletion>();
+	const forgetFace = useForgetFace();
+	useEffect(() => {
+		let live = true;
+		void readDeletion(workspaceId, id).then((read) => {
+			if (!live) return;
+			if (read) {
+				setDeletion(read);
+				setOpen(true);
+			} else
+				toast({
+					state: "error",
+					message: `${name} can’t be deleted now`,
+					description: UNREACHABLE,
+				});
+		});
+		return () => {
+			live = false;
+		};
+	}, [workspaceId, id, name]);
+	if (!deletion) return null;
+	const { files, work } = deletion;
+	return (
+		<DeleteBot
+			name={name}
+			files={files}
+			work={work}
+			open={open}
+			onOpenChange={setOpen}
+			onDelete={async () => {
+				const answer = await deleteBot(
+					workspaceId,
+					id,
+					work.map((each) => each.id),
+				);
+				if (answer !== "deleted") {
+					if (answer) setDeletion({ files, work: answer });
+					return false;
+				}
+				setOpen(false);
+				onDeleted(bot);
+				forgetFace(name);
+				toast({
+					id: "bot-deleted",
+					state: "success",
+					message: `${name} is deleted`,
+					...(files ? { description: filesStay(files) } : {}),
+				});
+				return true;
+			}}
+		/>
+	);
+}

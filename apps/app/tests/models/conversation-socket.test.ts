@@ -1,0 +1,61 @@
+import type { Page } from "playwright";
+import { describe, expect, it } from "vite-plus/test";
+
+import type { Turn } from "../../src/bot-rpc.ts";
+import { open } from "../auth/visitor.ts";
+import { openCodeAsked, releaseOpenCodeTurn, replyToNextOpenCodeTurn } from "./opencode.ts";
+import { botStored, connectKey, cuttable, messages, owner, PROBE, send } from "./owner.ts";
+
+const RECONNECTING = "Reconnecting. Ditto is still writing.";
+
+const turnsAsked = async (key: string) =>
+	(await openCodeAsked(key)).filter((asked) => asked !== PROBE);
+
+async function storedTurns(page: Page, workspaceId: string, botId: string) {
+	const stored = await botStored(page.context(), workspaceId, botId);
+	return Object.entries(stored).flatMap(([name, value]) =>
+		name.startsWith("turn:") ? [value as Turn] : [],
+	);
+}
+
+describe("a page that loses its connection mid-reply", () => {
+	it("shows everything written meanwhile once it is back, once, with no second turn", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const page = await context.newPage();
+		const key = await connectKey(context);
+		const link = await cuttable(page);
+		await open(page, "/");
+		await replyToNextOpenCodeTurn({
+			deltas: ["The first two sections are done. "],
+			hold: true,
+			resume: ["The third is drafted."],
+		});
+
+		await send(page, "Draft the weekly update.");
+		await messages(page).getByText("The first two sections are done.").waitFor();
+		await link.cut();
+		await messages(page).getByText(RECONNECTING).waitFor();
+		await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+
+		await releaseOpenCodeTurn(key);
+		await expect
+			.poll(async () => (await storedTurns(page, workspaceId, botId))[0]?.status, {
+				timeout: 10_000,
+			})
+			.toBe("completed");
+		await expect(messages(page).getByText("The third is drafted.").count()).resolves.toBe(0);
+
+		link.restore();
+		const whole = messages(page).getByText(
+			"The first two sections are done. The third is drafted.",
+		);
+		await whole.waitFor({ timeout: 15_000 });
+		await page.getByRole("button", { name: "Send" }).waitFor();
+		await expect(whole.count()).resolves.toBe(1);
+		await expect(
+			messages(page).getByText("Draft the weekly update.", { exact: true }).count(),
+		).resolves.toBe(1);
+		await expect(messages(page).getByText(RECONNECTING).count()).resolves.toBe(0);
+		await expect(turnsAsked(key)).resolves.toEqual(["Draft the weekly update."]);
+	}, 60_000);
+});

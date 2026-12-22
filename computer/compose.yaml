@@ -1,0 +1,27 @@
+name: ditto-egress
+
+services:
+  filter:
+    build: ./filter
+    command: [mitmdump, --quiet, -s, /filter/egress_filter.py]
+    environment:
+      WORKSPACE_ID: ${WORKSPACE_ID:?set WORKSPACE_ID}
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ${DESTINATIONS_DIR:-./destinations}:/destinations:ro
+      - ca-private:/home/mitmproxy/.mitmproxy
+      - ca-public:/ca-public
+    networks: [workspace, egress]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/ca-public/ca.pem"]
+      interval: 1s
+      retries: 30
+
+networks:
+  workspace:
+    internal: true
+  egress: {}
+
+volumes:
+  ca-private: {}
+  ca-public: {}

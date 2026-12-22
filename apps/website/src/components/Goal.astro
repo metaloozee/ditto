@@ -23,7 +23,6 @@ import MotionButton from "./MotionButton.astro";
 	const motion = matchMedia("(prefers-reduced-motion: reduce)");
 
 	type App = keyof typeof apps;
-	/** What you ask for, and what Ditto brings back. */
 	const TASKS: { app: App; ask: string; done: string }[] = [
 		{ app: "gmail", ask: "Answer 14 emails", done: "14 replies sent" },
 		{ app: "airbnb", ask: "Find a house for six", done: "3 houses to pick from" },
@@ -34,20 +33,16 @@ import MotionButton from "./MotionButton.astro";
 		{ app: "instagram", ask: "Plan a week of posts", done: "7 posts ready" },
 		{ app: "stripe", ask: "Chase late invoices", done: "4 invoices paid" },
 	];
-	/** Apps that pass on the middle line without a word. */
 	const PASSING: App[] = ["slack", "youtube", "notion", "googlemaps", "spotify", "github"];
 
 	const ART = 16;
 	const TILE = 24;
-	// Half of the drawn part of Ditto, in art pixels.
 	const REACH = 42;
-	// Heights are shares of the outer lane's distance from Ditto, as each lane meets the screen edge.
 	const TOP = { left: -1, right: -0.7, near: -12, label: -1 };
 	const MIDDLE = { left: 0, right: 0, near: 0, label: 0 };
 	const BOTTOM = { left: 0.8, right: 0.65, near: 12, label: 1 };
 	const lanes = [TOP, MIDDLE, BOTTOM];
 
-	// One after another, on the top, bottom and middle line in turn.
 	const tiles = Array.from({ length: 24 }, (_, i) => {
 		const round = Math.floor(i / 3);
 		if (i % 3 === 2) return { lane: MIDDLE, app: PASSING[round % PASSING.length] };
@@ -78,10 +73,8 @@ import MotionButton from "./MotionButton.astro";
 	let elapsed = 0;
 
 	const clamp = (value: number) => Math.min(1, Math.max(0, value));
-	/** The page holds this section back while the hero's artwork is in front of it. */
 	const waiting = () => "waiting" in section.dataset;
 	const LABEL_PX = 22;
-	// Ditto arrives asleep and opens its eyes a moment later.
 	const WAKE_MS = 650;
 	let entered = 0;
 
@@ -105,7 +98,6 @@ import MotionButton from "./MotionButton.astro";
 		context.resetTransform();
 		context.clearRect(0, 0, canvas.width, canvas.height);
 		context.imageSmoothingEnabled = false;
-		/** Everything keeps its large pixels, but starts and ends on the screen's own. */
 		const at = (value: number) => Math.round(value * scale);
 		const rect = (x: number, y: number, w: number, h: number) =>
 			context.fillRect(at(x), at(y), at(x + w) - at(x), at(y + h) - at(y));
@@ -129,7 +121,6 @@ import MotionButton from "./MotionButton.astro";
 			}
 		}
 
-		// No room beside Ditto for words, so only the top line speaks, from over Ditto's head.
 		const narrow = width / 2 - REACH < 90;
 		const gap = Math.max(narrow ? 72 : 44, (width + TILE * 2) / tiles.length);
 		const travelled = (elapsed / 1000) * (narrow ? 20 : 28) + width * 0.94;
@@ -146,7 +137,6 @@ import MotionButton from "./MotionButton.astro";
 			const y = heightAt(lane, x) + 1;
 			const done = x > x0;
 			const away = Math.abs(x - x0) - REACH;
-			// It slips behind Ditto as a task and comes out as a result.
 			context.globalAlpha = clamp((away + 6) / 24);
 			if (done && task && lane === TOP && away > -8 && away < 30) finished = true;
 
@@ -188,7 +178,6 @@ import MotionButton from "./MotionButton.astro";
 					: clamp((away - half + 4) / 14),
 			});
 		}
-		// The page's own color around the letters keeps the lines off them.
 		context.lineJoin = "round";
 		context.lineWidth = 10 * devicePixelRatio;
 		context.strokeStyle = color("--background");
@@ -203,7 +192,6 @@ import MotionButton from "./MotionButton.astro";
 	}
 
 	function tick(now: number) {
-		// A long gap means the tab slept, so the signs carry on from where they were.
 		if (playing) elapsed += Math.min(now - last, 100);
 		last = now;
 		draw();
@@ -235,10 +223,8 @@ import MotionButton from "./MotionButton.astro";
 		wake();
 	}).observe(section);
 	new ResizeObserver(wake).observe(canvas);
-	// Words drawn before the font arrives would keep the wrong shape while paused.
 	void document.fonts.load(`${LABEL_PX}px "Jersey 10"`).then(wake);
 	section.addEventListener("deal", () => {
-		// Coming back from the film, Ditto is already awake.
 		entered = "awake" in section.dataset ? -WAKE_MS : performance.now();
 		wake();
 	});
@@ -296,7 +282,6 @@ import MotionButton from "./MotionButton.astro";
 		--shown: 0;
 		--way: -1;
 	}
-	/* Coming back from the next section, Ditto has to land before the rest arrives. */
 	.goal[data-awake] {
 		--lanes: 850ms;
 		& h2 {
@@ -307,7 +292,6 @@ import MotionButton from "./MotionButton.astro";
 			--wait: 750ms;
 		}
 	}
-	/* Ditto itself moves on to the next section, so here it must not fade. */
 	.goal[data-awake] .peek {
 		--shown: 1;
 		transition: none;

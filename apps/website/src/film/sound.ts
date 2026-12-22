@@ -1,7 +1,5 @@
 import type { Effect, Feeling, Speaker } from "./script.ts";
 
-/** The recorded breaths may be used on a site but not passed on, so they are not in the repository.
-    The film plays without them. */
 const breaths = import.meta.glob<string>("./sounds/breathe*.mp3", {
 	eager: true,
 	query: "?url",
@@ -101,7 +99,6 @@ export function createSound() {
 	const buffers = new Map<Sample, AudioBuffer>();
 	void loadSounds();
 	for (const [name, file] of files) {
-		// Decoding detaches its input. Keep the cached bytes for subsequent screenings.
 		void file
 			.then(async (bytes) => {
 				if (bytes) buffers.set(name, await context.decodeAudioData(bytes.slice(0)));
@@ -178,7 +175,6 @@ export function createSound() {
 	let flop = 0;
 	return {
 		speak,
-		/** `delay` is in seconds. */
 		effect(name: Effect, delay = 0) {
 			const gain = {
 				heartbeat: 1.32,

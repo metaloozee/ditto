@@ -5,7 +5,7 @@ description: Drives the interactive Ditto brand mark (DittoMark) in a real brows
 
 # Verify the brand mark
 
-`apps/web/src/components/ditto-mark.tsx` (motion, moods, events) and `hoodie.tsx` beside it (sprite markup, storage keys) are a **frozen contract**. A run replays every frame the browser draws through `MODEL` in `scripts/brand-check.mjs` and requires a floating-point match, and it diffs each mood's rendered SVG against `baseline/moods.json`. Any change to a constant, easing, spring, sprite tile, mood storage key or event path turns a check **red**. Red means drift until the user says the change was intended.
+`apps/app/src/components/ditto-mark.tsx` (motion, moods, events) and `hoodie.tsx` beside it (sprite markup, storage keys) are a **frozen contract**. A run replays every frame the browser draws through `MODEL` in `scripts/brand-check.mjs` and requires a floating-point match, and it diffs each mood's rendered SVG against `baseline/moods.json`. Any change to a constant, easing, spring, sprite tile, mood storage key or event path turns a check **red**. Red means drift until the user says the change was intended.
 
 Run everything from the repo root. `B=.claude/skills/verify-brand/scripts/brand.sh`.
 

@@ -1,6 +1,8 @@
 # Feasibility decision record
 
 > **Historical evidence.** [ADR-0016](../adr/0016-keep-accounts-outside-the-shared-computer.md) retires the private login, take-over and browser session trials below. Their observations describe the original experiments. Use the [current architecture](../architecture.md) and [public site checks](site-sets.md) for new work.
+>
+> **2026-12-22:** the trial code and its `pnpm feasibility*` commands are removed; git history before this date has them. The container image and egress filter live on in `computer/`, and the ChatGPT sign-in in `scripts/chatgpt/`.
 
 Spec #16 asks whether a bot can use its owner's model plan and reach the websites where the owner works. This record holds the choice for each question, the evidence behind it and the limits that remain open. See ADR-0003 (owner-supplied model access) and ADR-0004 (destination controls on computers with private logins).
 

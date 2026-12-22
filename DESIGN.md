@@ -1,1 +1,1 @@
-apps/web/public/design.md
+apps/app/public/design.md

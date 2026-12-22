@@ -17,7 +17,6 @@ export type Art =
 type Who = Exclude<Speaker, "You">;
 export type Fact = { who: Who; say: string; art: Art };
 
-/** Each bot's color, dark enough for the light text on its bubble. */
 export const FILLS: Record<Who, string> = {
 	Clover: "#1f7040",
 	Luna: "#6741ab",
@@ -30,7 +29,6 @@ export const FILLS: Record<Who, string> = {
 	Ditto: "#2f55c8",
 };
 
-/** Every line has to stay true. The numbers only grow, so "more than" does not go stale. */
 export const FACTS: readonly Fact[] = [
 	{
 		who: "Clover",

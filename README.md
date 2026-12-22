@@ -1,6 +1,6 @@
 # Ditto
 
-Ditto starts with the single-page TanStack Start template. The pnpm workspace contains the React and Tailwind app in `apps/web`, the marketing site in `apps/website` and the Alchemy stack at the repository root.
+The pnpm workspace contains the TanStack Start app and its Worker in `apps/app`, and the marketing site in `apps/website`. The shared computer's container image is in `computer/`, and the Alchemy stack is at the repository root.
 
 See the [workspace architecture and checked statechart](docs/architecture.md) for the design of delegated work, the on-demand shared computer, and recovery.
 
@@ -33,7 +33,7 @@ Fill in `.env` before running `dev`. The Worker reads these settings at startup 
 
 Every local stage, `dev` and the tests' `test` stage included, needs Docker running: Alchemy pulls the Workspace object's container image when the stage starts.
 
-`vp run dev` runs the Worker locally through Alchemy. To start TanStack Start's Vite server directly, run `pnpm exec vp -C apps/web dev`. Edit `apps/web/src/routes/index.tsx` to change the homepage. The root route owns Ditto’s document metadata.
+`vp run dev` runs the Worker locally through Alchemy. To start TanStack Start's Vite server directly, run `pnpm exec vp -C apps/app dev`. Edit `apps/app/src/routes/index.tsx` to change the homepage. The root route owns Ditto’s document metadata.
 
 The workspace installs Vite+ locally. Prefix `vp` commands with `pnpm exec` when using the local CLI. With the global CLI, `vp install` uses the project's pnpm pin. Run project scripts with `vp run <task>`.
 
@@ -45,15 +45,15 @@ pnpm exec vp run verify
 
 Verification runs `vp run check`, `vp test run` (Vitest), and builds the app and the marketing site. CI runs the same command.
 
-While working on one change, run `pnpm exec vp run check`. It runs `vp check` (Oxfmt, then Oxlint with its type-aware pass) and then `vp run typecheck`, which compiles every project listed in `scripts/typecheck.ts`: the root scripts, the app, the Worker, the marketing site and `feasibility/`. It ends with `astro check`, which reads the marketing site's `.astro` files. Bare `vp check` skips that compile, so it can pass on code the Worker compiler rejects. Lint refuses a TypeScript file that none of those projects includes; add it to the `tsconfig` for its runtime.
+While working on one change, run `pnpm exec vp run check`. It runs three checks at the same time and fails if any of them does: `vp check` (Oxfmt, then Oxlint with its type-aware pass); `check:types`, which compiles every project listed in `scripts/typecheck.ts`: the root scripts, the app, the Worker, the marketing site and `computer/`; and `astro check`, which reads the marketing site's `.astro` files. Bare `vp check` skips the compile, so it can pass on code the Worker compiler rejects. Lint refuses a TypeScript file that none of those projects includes; add it to the `tsconfig` for its runtime.
 
 Use `vp fmt` to format, `vp run lint` for lint and type diagnostics without the format check, and `vp run preview` to serve the built app. The pre-commit hook runs `vp staged` on staged JavaScript and TypeScript files.
 
-The full suite takes several minutes, almost all of it the browser-stage projects. While working on one change, run only the tests it touches, for example `pnpm exec vp test run --project workspace apps/web/tests/workspace/open.test.ts`. The projects are `web`, `checks`, `auth`, `workspace`, `models` and `feasibility`; `AGENTS.md` says when each one is needed. CI runs `web` and `checks`; the others need Docker and a browser, so they stay local.
+The full suite takes several minutes, almost all of it the browser-stage projects. While working on one change, run only the tests it touches, for example `pnpm exec vp test run --project workspace apps/app/tests/workspace/open.test.ts`. The projects are `app`, `checks`, `auth`, `workspace`, `models` and `computer`; `AGENTS.md` says when each one is needed. CI runs `app` and `checks`; the others need Docker and a browser, so they stay local.
 
 ## Cloudflare infrastructure
 
-`alchemy.run.ts` defines two Workers per stage: the app and the marketing site. Alchemy appends the selected stage to `ditto-app-`, producing names such as `ditto-app-dev`, `ditto-app-staging`, and `ditto-app-prod`. Its entry point in `apps/web/src/worker.ts` serves the TanStack Start app and exports the Workspace, Bot and Credentials Durable Objects. The Workspace object is backed by a Cloudflare Container.
+`alchemy.run.ts` defines two Workers per stage: the app and the marketing site. Alchemy appends the selected stage to `ditto-app-`, producing names such as `ditto-app-dev`, `ditto-app-staging`, and `ditto-app-prod`. Its entry point in `apps/app/src/worker.ts` serves the TanStack Start app and exports the Workspace, Bot and Credentials Durable Objects. The Workspace object is backed by a Cloudflare Container.
 
 The marketing site is `ditto-site-<stage>`: the static build of `apps/website`, with no Worker code, bindings or data. Its Sign Up buttons lead to the stage's `BETTER_AUTH_URL`. `vp run dev` serves it at `http://localhost:4399`, and the `test` stage leaves it out. Two recorded breaths in its film are gitignored, because their license doesn't allow passing them on. Before deploying from another checkout, copy `breatheIn.mp3` and `breatheOut.mp3` into `apps/website/src/film/sounds/`; without them the film plays, but those two breaths are silent.
 

@@ -131,7 +131,7 @@ Read the filter's `decision` below, not `status`, which is the site's own answer
    reach "$A_COOKIE" "$A" example.net   # decision deny
    ```
 
-5. Nothing inside the computer can change its sites. The filter takes a new policy only on port 8083, and the fence that `fence: true` reports also refuses every local connection to that port, the browser user's and a bot's included. The browser user cannot write the list file either. `feasibility/containers-image.test.ts` checks both under local Docker with `NET_ADMIN`. A deployed stage serves no route into the computer, so record `fence: true` from steps 1 to 4 as the evidence that the same rule applied.
+5. Nothing inside the computer can change its sites. The filter takes a new policy only on port 8083, and the fence that `fence: true` reports also refuses every local connection to that port, the browser user's and a bot's included. The browser user cannot write the list file either. `computer/image.test.ts` checks both under local Docker with `NET_ADMIN`. A deployed stage serves no route into the computer, so record `fence: true` from steps 1 to 4 as the evidence that the same rule applied.
 
 ## 9. Check a file is served only to its owner
 

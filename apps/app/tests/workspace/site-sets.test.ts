@@ -1,0 +1,124 @@
+import type { BrowserContext } from "playwright";
+import { describe, expect, it } from "vite-plus/test";
+
+import { signInWithGitHub, gitHubUser, newVisitor } from "../auth/visitor.ts";
+import { fenced } from "./fence.ts";
+
+interface ServedSet {
+	id: string;
+	name: string;
+	hosts: { host: string; reason: string }[];
+	chosen: boolean;
+}
+
+interface ComputerStatus {
+	computer: "stopped" | "running";
+	policy?: { workspaceId: string; hosts: string[] } | null;
+	network: { verified: boolean };
+}
+
+async function owner() {
+	const visitor = await newVisitor();
+	await signInWithGitHub(visitor.context, gitHubUser());
+	const opened = await visitor.context.request.post("/api/workspaces/open");
+	expect(opened.status()).toBe(200);
+	const { workspaceId } = (await opened.json()) as { workspaceId: string };
+	return { ...visitor, workspaceId };
+}
+
+const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId}${path}`;
+
+async function siteSets(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.get(at(workspaceId, "/site-sets"));
+	expect(response.status(), await response.text()).toBe(200);
+	return ((await response.json()) as { sets: ServedSet[] }).sets;
+}
+
+async function choose(context: BrowserContext, workspaceId: string, id: string) {
+	const response = await context.request.put(at(workspaceId, `/site-sets/${id}`));
+	expect(response.status(), await response.text()).toBe(200);
+}
+
+async function approve(context: BrowserContext, workspaceId: string, hosts: string[]) {
+	const response = await context.request.put(at(workspaceId, "/hosts"), { data: { hosts } });
+	expect(response.status(), await response.text()).toBe(200);
+}
+
+async function start(context: BrowserContext, workspaceId: string, hosts: string[]) {
+	const isolation = fenced(workspaceId, hosts);
+	const synthetic = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+		data: { isolation },
+	});
+	expect(synthetic.status(), await synthetic.text()).toBe(204);
+	const response = await context.request.post(at(workspaceId, "/computer/start"));
+	expect(response.status(), await response.text()).toBe(200);
+	return (await response.json()) as ComputerStatus;
+}
+
+async function stop(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.post(at(workspaceId, "/computer/stop"));
+	expect(response.status()).toBe(200);
+}
+
+const hostsOf = (set: ServedSet | undefined) => set?.hosts.map(({ host }) => host) ?? [];
+
+describe("site sets", () => {
+	it("join the approved sites from the next start, by reference and outside the host cap", async () => {
+		const { context, workspaceId } = await owner();
+		const approved = Array.from({ length: 200 }, (_, index) => `site-${index}.example.com`);
+		await approve(context, workspaceId, approved);
+		const [, dev] = await siteSets(context, workspaceId);
+		await choose(context, workspaceId, dev!.id);
+
+		await expect(siteSets(context, workspaceId)).resolves.toContainEqual(
+			expect.objectContaining({ id: dev!.id, chosen: true }),
+		);
+		const stored = await context.request.get(at(workspaceId, "/hosts"));
+		await expect(stored.json()).resolves.toEqual({ hosts: approved, everySite: false });
+
+		const enforced = [...approved, ...hostsOf(dev)];
+		try {
+			const started = await start(context, workspaceId, enforced);
+			expect(started.policy?.hosts).toHaveLength(enforced.length);
+			expect(started.policy?.hosts).toEqual(expect.arrayContaining(enforced));
+			expect(started.network).toEqual({ verified: true });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("refuse a set the server does not define, and never offer a sign-in or mail host", async () => {
+		const { context, workspaceId } = await owner();
+		const response = await context.request.put(at(workspaceId, "/site-sets/every-site"));
+		expect(response.status()).toBe(404);
+		const sets = await siteSets(context, workspaceId);
+		expect(sets.every(({ chosen }) => !chosen)).toBe(true);
+		expect(sets.flatMap(hostsOf)).not.toContain("accounts.google.com");
+		expect(sets.flatMap(hostsOf)).not.toContain("mail.google.com");
+	});
+
+	it("updates the running filter when a set is chosen or removed", async () => {
+		const { context, workspaceId } = await owner();
+		const status = async () =>
+			(await (await context.request.get(at(workspaceId, "/computer"))).json()) as ComputerStatus;
+		try {
+			await start(context, workspaceId, []);
+			const [reading] = await siteSets(context, workspaceId);
+			await choose(context, workspaceId, reading!.id);
+
+			const chosen = await status();
+			expect(chosen.policy?.hosts).toHaveLength(hostsOf(reading).length);
+			expect(chosen.policy?.hosts).toEqual(expect.arrayContaining(hostsOf(reading)));
+			expect(chosen.network).toEqual({ verified: true });
+
+			const removed = await context.request.delete(at(workspaceId, `/site-sets/${reading!.id}`));
+			expect(removed.status(), await removed.text()).toBe(200);
+			await expect(status()).resolves.toMatchObject({
+				policy: { hosts: [] },
+				network: { verified: true },
+			});
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+});

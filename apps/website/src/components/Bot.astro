@@ -1,5 +1,5 @@
 ---
-import sheet from "../../../web/src/components/hoodies.png";
+import sheet from "../../../app/src/components/hoodies.png";
 
 const LOOKS = [
 	"Cobalt",
@@ -30,9 +30,7 @@ const MOODS = [
 interface Props {
 	look: (typeof LOOKS)[number];
 	mood?: (typeof MOODS)[number];
-	/** Art pixels per sprite pixel. `mark` is the 48px face, at one CSS pixel each. */
 	scale?: 1 | 2 | "mark";
-	/** Leave out when the bot's name is already beside it. */
 	alt?: string;
 }
 const { look, mood = "neutral", scale = 1, alt } = Astro.props;

@@ -5,7 +5,7 @@ The design system for Ditto's marketing site. The interface is charcoal and stil
 - **Rules** hold for everything here. Read all of them before you build or change anything.
 - **Sections** say how each part of the page works. Read the one you are changing, and The deck when you touch how sections follow each other.
 
-Tokens and classes live in `src/system.css`, and `/design` renders them beside the live scene. The art comes from the assembly line (`src/assembly.ts`) and the Hoodie sprites (`apps/web/src/components/hoodies.png`). When you change a token, a class or a section, update this file in the same change. A comment under a rule holds the owner's words, and a newer one wins.
+Tokens and classes live in `src/system.css`, and `/design` renders them beside the live scene. The art comes from the assembly line (`src/assembly.ts`) and the Hoodie sprites (`apps/app/src/components/hoodies.png`). When you change a token, a class or a section, update this file in the same change. A comment under a rule holds the owner's words, and a newer one wins.
 
 ## Before you show it
 
@@ -16,6 +16,14 @@ Tokens and classes live in `src/system.css`, and `/design` renders them beside t
 3. From the repository root, run `pnpm exec vp run check` and `pnpm exec vp test run --project checks scripts/website-style.test.ts`. The second one finds developer words, animated layout and a scoping mistake in styles.
 
 # Rules
+
+## Styles that look removable
+
+- Each haze layer in Facts is only as tall as it shows, and a distant roof in Factory sinks into the dark with a gradient, not a mask. Blur and masks are redone on every frame.
+- `:is()` never matches an element of another component, such as the pause button in Factory. Give it a rule of its own.
+- The scenes share one screen, so an ended film's sky and the haze in Facts must go when their section does.
+- Sign Up flies by transforms alone. Its plate changes size and its words never do, so the browser lays out no frame in between.
+- Without script or with reduced motion the sections follow each other as an ordinary page, and with forced colors the browser's own scrollbar stays.
 
 ## The art pixel
 

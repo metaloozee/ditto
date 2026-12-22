@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Drives the Ditto brand mark in headless Chromium and checks it against the
-// spec below. MODEL restates the motion laws in apps/web/src/components/ditto-mark.tsx;
+// spec below. MODEL restates the motion laws in apps/app/src/components/ditto-mark.tsx;
 // each frame the app renders is replayed through MODEL from the recorded frame
 // timestamps and must match to floating-point precision, so a changed constant,
 // easing, spring or ordering fails regardless of how fast the machine is.

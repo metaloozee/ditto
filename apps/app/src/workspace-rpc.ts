@@ -1,0 +1,732 @@
+import * as z from "zod/mini";
+
+import type {
+	Fact,
+	FactChange,
+	FactEdit,
+	MovedFact,
+	TurnPublication,
+	TurnSteer,
+} from "./bot-rpc.ts";
+import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
+
+export interface ChiefOfStaff {
+	id: string;
+	name: "Ditto";
+}
+
+export type OpenedWorkspace =
+	| {
+			workspaceId: string;
+			chiefOfStaff: ChiefOfStaff;
+			computer: "stopped" | "running";
+	  }
+	| { refused: "not the owner" };
+
+export interface ComputerPolicy {
+	workspaceId: string;
+	hosts: string[];
+	everySite: boolean;
+}
+
+export type IsolationFailure =
+	| "unchecked"
+	| "report-missing"
+	| "report-unreadable"
+	| "policy-mismatch"
+	| "fence-absent"
+	| "evidence-missing"
+	| "route-around-filter"
+	| "list-changed";
+
+export type NetworkStatus =
+	| { verified: true }
+	| { verified: false; reason: IsolationFailure; detail: string };
+
+export type IsolationReport = { status: number; body: string } | null;
+
+export interface IsolationCheck {
+	checkedAt: string;
+	policy: boolean;
+	fence: boolean;
+	bypass: boolean;
+	problem: { reason: IsolationFailure; detail: string } | null;
+}
+
+export type ComputerStatus =
+	| {
+			computer: "stopped";
+			starting?: true;
+			files: FilesBackup[];
+	  }
+	| {
+			computer: "running";
+			policy: ComputerPolicy | null;
+			deadline: string | null;
+			isolation: IsolationCheck | null;
+			network: NetworkStatus;
+			files: FilesBackup[];
+			filesRestore: FilesRestore | null;
+			screens: HeldScreen[];
+			waiting: ScreenWait[];
+	  };
+
+export interface HeldScreen {
+	screen: number;
+	bot: Pick<Member, "id" | "name">;
+	after?: { bot: string; why: "idle" | "released" };
+}
+
+export interface ScreenWait {
+	bot: Pick<Member, "id" | "name">;
+	holders: Pick<Member, "id" | "name">[];
+	waited: number;
+	gaveUp: boolean;
+}
+
+export interface FilesBackup {
+	bot: string;
+	savedAt: string;
+	bytes: number;
+}
+
+export type FilesRestore = "restored" | "failed";
+
+export type BlockedKind = "navigation" | "subresource";
+
+export type BlockedSource = "load" | "shell" | number;
+
+export type SiteAnswer =
+	| { kind: "site" }
+	| { kind: "set"; set: string }
+	| { kind: "list"; hosts: string[] }
+	| { kind: "all" }
+	| { kind: "not-now" };
+
+export interface SitesAdded {
+	hosts: string[];
+	sets: string[];
+	everySite: boolean;
+	restricted?: string[];
+	restrictionRevision?: number;
+}
+
+export interface BlockedSite {
+	task: string;
+	bot: string;
+	host: string;
+	kind: BlockedKind;
+	screen?: BlockedSource;
+	status: "pending" | "allowed" | "declined";
+	answer?: SiteAnswer;
+	added?: SitesAdded;
+	settledBy?: { task: string; host: string; bot: string };
+	answeredAt?: string;
+	answeredVia?: AnsweredVia;
+	firstAt: string;
+	lastAt: string;
+}
+
+export interface ReadSiteList {
+	hosts: string[];
+	unread: string[];
+}
+
+export type OpenedPage =
+	| { refused: "stopped" | "not-a-page" | "not-a-member" | "cancelled" }
+	| {
+			host: string;
+			blocked: BlockedSite[];
+			status?: number;
+			error?: string;
+	  };
+
+export type ScreenAction =
+	| { kind: "navigate"; url: string }
+	| { kind: "click"; x: number; y: number }
+	| { kind: "type"; text: string }
+	| { kind: "key"; key: ScreenKey }
+	| { kind: "scroll"; direction: "up" | "down"; amount: number }
+	| { kind: "read" };
+
+export const SCREEN_KEYS = [
+	"Return",
+	"Tab",
+	"Escape",
+	"BackSpace",
+	"Delete",
+	"space",
+	"Up",
+	"Down",
+	"Left",
+	"Right",
+	"Page_Up",
+	"Page_Down",
+	"Home",
+	"End",
+	"shift+Tab",
+	"ctrl+a",
+	"ctrl+c",
+	"ctrl+v",
+	"ctrl+x",
+	"ctrl+z",
+] as const;
+export type ScreenKey = (typeof SCREEN_KEYS)[number];
+
+export const SCREEN_SIZE = { width: 1280, height: 800 };
+
+export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
+
+export type ActedOnScreen =
+	| {
+			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first" | "cancelled" | "busy";
+			detail?: string;
+	  }
+	| {
+			url: string;
+			title: string;
+			text?: string;
+			decision?: "allow" | "deny" | null;
+			error?: string;
+	  };
+
+export interface GatedAction {
+	kind: "shell";
+	command: string;
+}
+
+export interface ActionApproval {
+	id: string;
+	bot: string;
+	task: string;
+	turn?: string;
+	action: GatedAction;
+	digest: string;
+	status: "pending" | "approved" | "declined" | "used" | "expired" | "withdrawn";
+	askedAt: string;
+	expiresAt?: string;
+	answeredAt?: string;
+	always?: boolean;
+	usedAt?: string;
+	answeredVia?: AnsweredVia;
+}
+
+export const answeredViaSchema = z.enum(["desk", "conversation"]);
+export type AnsweredVia = z.infer<typeof answeredViaSchema>;
+
+export interface DeskApproval {
+	approval: ActionApproval;
+	title: string;
+}
+
+export interface DeskSite {
+	site: BlockedSite;
+	title: string;
+}
+
+export interface ActionRule {
+	id: string;
+	effect: "ask" | "allow" | "deny";
+	kind: GatedAction["kind"];
+	pattern: string;
+	createdAt: string;
+}
+
+export type Verdict = "allow" | "ask";
+
+export interface ShellJob {
+	job: string;
+	state: "running" | "exited" | "killed" | "timed-out";
+	exit: number | null;
+	output: string;
+	truncated: boolean;
+	reached?: string[] | null;
+	blocked?: string[];
+}
+
+export type GatedOutcome =
+	| {
+			ran: { status: 201; answer: ShellJob };
+			by: "approval" | "rule" | "review" | "retry";
+			approval?: ActionApproval;
+			rule?: ActionRule;
+			found?: true;
+			ended?: true;
+	  }
+	| { refused: "denied"; rule: ActionRule }
+	| { refused: "needs-review" }
+	| {
+			refused: "needs-approval" | "awaiting-approval" | "declined" | "expired";
+			approval: ActionApproval;
+	  }
+	| { refused: "uncertain" | "not-again"; action: Pick<TaskAction, "id" | "command"> }
+	| {
+			refused: "not-an-action" | "not-a-member" | "stopped" | "cancelled";
+			detail?: string;
+	  }
+	| { refused: "computer-refused"; status: number; approval?: ActionApproval; detail?: string };
+
+export type Published = TurnPublication & { publishedAt: string };
+
+export type PublishOutcome =
+	| { published: Published }
+	| {
+			refused:
+				| "not-a-member"
+				| "cancelled"
+				| "stopped"
+				| "not-a-file"
+				| "too-large"
+				| "computer-refused"
+				| "upload-failed";
+			detail?: string;
+	  };
+
+export interface Member {
+	id: string;
+	name: string;
+	role?: string;
+}
+
+export type TaskState =
+	| "pending"
+	| "assigned"
+	| "running"
+	| "waiting"
+	| "stalled"
+	| "completed"
+	| "failed"
+	| "cancelled";
+
+export type TaskWait =
+	| { kind: "approval"; id: string }
+	| { kind: "uncertain"; id: string }
+	| { kind: "site"; host: string }
+	| { kind: "subtasks" }
+	| { kind: "check"; checking?: true; overdue?: true }
+	| { kind: "return" };
+
+export type OwnerWait = Extract<TaskWait, { kind: "approval" | "uncertain" | "site" }>;
+
+export const waitsOnOwner = (waitsFor: TaskWait | undefined): waitsFor is OwnerWait =>
+	waitsFor?.kind === "approval" || waitsFor?.kind === "uncertain" || waitsFor?.kind === "site";
+
+export interface FileRequirement {
+	name: string;
+	columns?: string[];
+	rows?: number;
+}
+
+export interface Requirements {
+	files?: FileRequirement[];
+	criteria?: string[];
+}
+
+export interface Finding {
+	criterion: number;
+	met: boolean;
+	quote: string;
+	file?: string;
+}
+
+export interface Judgement {
+	turn: string;
+	accept: boolean;
+	missing?: string;
+	findings?: Finding[];
+}
+
+export type CheckOutcome = "accepted" | "returned" | "failed";
+
+export interface TaskVerdict {
+	delivery: string;
+	outcome: CheckOutcome;
+	at: string;
+	missing?: string[];
+	findings?: Finding[];
+}
+
+export type UncertainAnswer = "once" | "declined";
+
+export interface TaskAction {
+	id: string;
+	task: string;
+	command: string;
+	outcome: "confirmed" | "stopped" | "unknown";
+	sentAt: string;
+	started: boolean;
+	exit?: number | null;
+	lostAt?: string;
+	answer?: UncertainAnswer;
+	answeredAt?: string;
+	answeredVia?: AnsweredVia;
+}
+
+export interface AnsweredAction {
+	id: string;
+	bot: string;
+	turn: string;
+	command: string;
+	answer: UncertainAnswer;
+}
+
+export interface TaskAuthority {
+	bot: string;
+	turn: string;
+	message: string;
+}
+
+export interface TaskFile extends TurnPublication {
+	path: string;
+	turn: string;
+}
+
+export interface ProposedResult {
+	operation: string;
+	turn: string;
+	text: string;
+}
+
+export interface TaskResult extends ProposedResult {
+	files: TaskFile[];
+	at: string;
+	delivery: string;
+}
+
+export type Sender = "owner" | Member;
+
+export type TimelineRecord = { id: string; at: string } & (
+	| {
+			kind: "message";
+			from: Sender;
+			to: Sender;
+			place: { kind: "direct"; bot: Member };
+			text: string;
+	  }
+	| {
+			kind: "assigned";
+			from: Member;
+			to: Member;
+			task: string;
+			subtask: boolean;
+	  }
+	| {
+			kind: "result";
+			from: Member;
+			to: Member;
+			task: string;
+			files: string[];
+			verdict?: { kind: "verified" | "returned"; note: string };
+	  }
+	| {
+			kind: "thread-message";
+			from: Sender;
+			to: Sender[];
+			thread: ThreadRef;
+			text: string;
+	  }
+	| { kind: "thread-stopped"; thread: ThreadRef; stop: ThreadStopRecord }
+);
+
+export interface ThreadRef {
+	id: string;
+	name?: string;
+	members: Member[];
+}
+
+export interface GroupThreadRecord extends ThreadRef {
+	createdAt: string;
+	last?: { from: Sender; text: string };
+	stop?: ThreadStopRecord;
+}
+
+export type ThreadStopRecord = { bot: Member; at: string } & (
+	| { kind: "hops"; with: Member; count: number }
+	| { kind: "rate"; count: number }
+	| { kind: "depth"; task: string; max: number }
+);
+
+export type ThreadEntry = { id: string; seq: number; at: string } & (
+	| { kind: "message"; from: Sender; text: string }
+	| { kind: "started"; members: Member[] }
+	| { kind: "added"; bot: Member }
+	| { kind: "removed"; bot: Member; deleted?: boolean }
+);
+
+export interface ThreadView extends GroupThreadRecord {
+	entries: ThreadEntry[];
+}
+
+export interface ThreadPost {
+	id: string;
+	from: Sender;
+	text: string;
+	at: string;
+}
+
+export interface ThreadDelivery extends ThreadPost {
+	thread: ThreadRef;
+	earlier: ThreadPost[];
+	owner?: string;
+	catchUpFor?: string;
+	caughtUp?: number;
+}
+
+export type ThreadRefused = { missing: true } | { refused: string };
+
+export interface ThreadReply {
+	thread: string;
+	turn: string;
+	text: string;
+}
+
+export const threadReplySchema: z.ZodMiniType<ThreadReply> = z.object({
+	thread: z.string(),
+	turn: z.string(),
+	text: z.string(),
+});
+
+export interface SaidToBot {
+	id: string;
+	text: string;
+	at: string;
+}
+
+export const saidToBotSchema: z.ZodMiniType<SaidToBot> = z.object({
+	id: z.string(),
+	text: z.string(),
+	at: z.string(),
+});
+
+export interface DelegatedTask {
+	id: string;
+	title: string;
+	brief: string;
+	state: TaskState;
+	waitsFor?: TaskWait;
+	requester: Member;
+	bot: Member;
+	parent?: string;
+	depth: number;
+	authority: TaskAuthority;
+	requires: Requirements;
+	files: TaskFile[];
+	result?: TaskResult;
+	verdict?: TaskVerdict;
+	returns: number;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface TaskUpdate {
+	id: string;
+	at: string;
+	state: TaskState;
+	waitsFor?: TaskWait;
+	files?: TurnPublication[];
+	missing?: string[];
+}
+
+export interface TaskView extends Pick<
+	DelegatedTask,
+	"id" | "title" | "bot" | "state" | "waitsFor"
+> {
+	subtasks: Pick<DelegatedTask, "id" | "title" | "bot" | "requester" | "state" | "waitsFor">[];
+	files: TurnPublication[];
+	missing?: string[];
+	notices: TaskUpdate[];
+	approvals: ActionApproval[];
+	actions: TaskAction[];
+}
+
+export interface Assignment {
+	id: string;
+	task: string;
+	title: string;
+	brief: string;
+	from: Member;
+	depth: number;
+	authority: TaskAuthority;
+	again?: true;
+	requires?: Requirements;
+	returned?: true;
+	fromThread?: true;
+}
+
+export interface ReturnedResult {
+	id: string;
+	task: string;
+	title: string;
+	from: Member;
+	text: string;
+	files: TurnPublication[];
+	authority: TaskAuthority;
+	stalled?: "open" | "over";
+	brief?: string;
+	requires?: Requirements;
+	failed?: string[];
+	within?: Omit<Assignment, "id" | "brief">;
+}
+
+export type OrderingTurn = { id: string; steered?: TurnSteer[] } & (
+	| { message: string }
+	| { task: string }
+	| { result: true }
+);
+
+export interface BotOrder {
+	operation: string;
+	name: string;
+	role?: string;
+}
+
+export interface AssignOrder {
+	operation: string;
+	bot: string;
+	title: string;
+	brief: string;
+	requires?: Requirements;
+}
+
+export const TASK_QUIET_MS = 10 * 60_000;
+export const MAX_REVIVALS = 2;
+export const MAX_RETRIES = 2;
+
+export type TurnStanding = { movedAt: number } | "paused" | "over" | "quiet";
+
+export const MAX_TASK_DEPTH = 2;
+export const MAX_TASKS_PER_MESSAGE = 5;
+export const MAX_SPECIALISTS = 10;
+export const BOT_NAME_LENGTH = 40;
+export const BOT_ROLE_LENGTH = 80;
+export const THREAD_NAME_LENGTH = 80;
+export const THREAD_MESSAGE_LENGTH = 8_000;
+export const MAX_THREAD_HOPS = 8;
+export const MAX_THREAD_RATE = 20;
+export const THREAD_RATE_WINDOW_MS = 60_000;
+export const oneLine = (text: string) => text.trim().replace(/\s+/g, " ");
+export const TASK_TITLE_LENGTH = 120;
+export const TASK_BRIEF_LENGTH = 8_000;
+export const MAX_REQUIREMENTS = 10;
+export const REQUIREMENT_LENGTH = 300;
+export const MAX_COLUMNS = 50;
+export const RESULT_LENGTH = 16_000;
+export const MISSING_LENGTH = 2_000;
+export const MAX_RETURNS = 3;
+export const READ_LENGTH = 16_000;
+
+export interface ReadPart {
+	text: string;
+	next?: number;
+}
+
+export interface UnfinishedTask {
+	id: string;
+	title: string;
+	others: { bot: string; title: string }[];
+}
+
+export interface Deletion {
+	files: number;
+	work: UnfinishedTask[];
+}
+
+export interface Team {
+	self: Member;
+	chiefOfStaff: ChiefOfStaff;
+	specialists: Member[];
+	deleted: Member[];
+	tasks: DelegatedTask[];
+}
+
+export interface OpenFaults {
+	failProjection?: boolean;
+}
+
+export interface WorkspaceRpc extends WorkspaceTestRpc {
+	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
+	members(): Promise<Member[]>;
+	deletedBots(): Promise<Member[]>;
+	deletion(bot: string): Promise<Deletion | null>;
+	deleteBot(
+		bot: string,
+		shown: string[],
+	): Promise<{ deleted: Member } | { refused: string; work?: UnfinishedTask[] } | null>;
+	reconcileBotList(): Promise<void>;
+	team(bot: string): Promise<Team | null>;
+	createBot(
+		by: "owner" | { bot: string; turn: OrderingTurn },
+		order: BotOrder,
+	): Promise<{ created: Member } | { refused: string }>;
+	assign(
+		requester: string,
+		order: AssignOrder,
+		turn: OrderingTurn,
+	): Promise<{ assigned: DelegatedTask } | { refused: string }>;
+	retryTask(
+		requester: string,
+		task: string,
+	): Promise<{ retried: DelegatedTask } | { refused: string }>;
+	taskStarted(bot: string, turn: string): Promise<void>;
+	proposeResult(bot: string, result: ProposedResult): Promise<void>;
+	recordMessage(bot: string, said: SaidToBot): Promise<void>;
+	timeline(): Promise<TimelineRecord[]>;
+	threads(): Promise<GroupThreadRecord[]>;
+	thread(id: string): Promise<ThreadView | null>;
+	startThread(order: {
+		operation: string;
+		members: string[];
+		name?: string;
+	}): Promise<{ started: GroupThreadRecord } | { refused: string }>;
+	sayInThread(
+		id: string,
+		said: { operation: string; text: string },
+	): Promise<{ said: ThreadEntry } | ThreadRefused>;
+	changeThread(
+		id: string,
+		change: { add: string } | { remove: string },
+	): Promise<{ changed: ThreadView } | ThreadRefused>;
+	replyInThread(bot: string, reply: ThreadReply): Promise<void>;
+	threadPostLive(bot: string, post: string): Promise<boolean>;
+	threadPostStarted(bot: string, post: string): Promise<boolean>;
+	threadPostReleased(bot: string, post: string): Promise<void>;
+	endedWithoutResult(bot: string, turn: string): Promise<void>;
+	readResultFile(
+		bot: string,
+		turn: string,
+		name: string,
+		from?: number,
+	): Promise<ReadPart | { refused: string }>;
+	judge(
+		bot: string,
+		judgement: Judgement,
+	): Promise<{ outcome: CheckOutcome } | { refused: string }>;
+	tasksOf(bot: string): TaskView[];
+	openPage(bot: string, task: string, url: string): Promise<OpenedPage>;
+	act(bot: string, turn: string, action: unknown, lastAsk?: boolean): Promise<ActedOnScreen>;
+	giveBackScreen(bot: string, turn: string): Promise<void>;
+	gated(
+		bot: string,
+		turn: string,
+		action: unknown,
+		verdict?: Verdict | "unreviewed",
+		call?: string,
+	): Promise<GatedOutcome>;
+	sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null>;
+	uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null>;
+	job(bot: string, job: string, wait?: number): Promise<ShellJob | null>;
+	publish(bot: string, turn: string, path: unknown): Promise<PublishOutcome>;
+	siteRequests(bot: string): Promise<BlockedSite[]>;
+	approvalsOf(bot: string): ActionApproval[];
+	sharedProfile(): Fact[];
+	sharedPreferences(bot: string): string[];
+	share(
+		bot: string,
+		fact: MovedFact,
+		turnId: string,
+		origin: string,
+	): Promise<{ shared: string } | { refused: string }>;
+	changeSharedFact(id: string, change: FactEdit): { change: FactChange; facts: Fact[] } | null;
+	undoSharedChange(id: string): Fact[] | null;
+	unshare(id: string): Promise<{ facts: Fact[]; returned: string } | { refused: string } | null>;
+}

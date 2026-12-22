@@ -1,0 +1,699 @@
+import { randomBytes } from "node:crypto";
+import { request as httpRequest } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import type { BrowserContext } from "playwright";
+import { describe, expect, it } from "vite-plus/test";
+
+import type { Turn } from "../../src/bot-rpc.ts";
+import type { TaskView } from "../../src/workspace-rpc.ts";
+import { SESSION_EXPIRES_IN } from "../auth/setup.ts";
+import { appUrl, signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { addSpecialist, botStored, owner as botOwner } from "../models/owner.ts";
+import {
+	retireWorkersAiAccount,
+	replyToNextTurnOf,
+	scopeWorkersAiAccount,
+	useIncluded,
+} from "../models/workers-ai.ts";
+import { fenced } from "./fence.ts";
+
+interface WorkspaceAnswer {
+	object: string;
+	container: boolean;
+	running: boolean;
+	requests: number;
+}
+
+async function owner(user = gitHubUser()) {
+	const visitor = await newVisitor();
+	await signInWithGitHub(visitor.context, user);
+	const opened = await visitor.context.request.post("/api/workspaces/open");
+	expect(opened.status()).toBe(200);
+	const { workspaceId, chiefOfStaff } = (await opened.json()) as {
+		workspaceId: string;
+		chiefOfStaff: { id: string };
+	};
+	return { ...visitor, user, workspaceId, botId: chiefOfStaff.id };
+}
+
+const workspacePath = (workspaceId: string) => `/api/workspaces/${workspaceId}`;
+
+async function ask(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.get(workspacePath(workspaceId));
+	return { status: response.status(), body: await response.text() };
+}
+
+async function reached(context: BrowserContext, workspaceId: string) {
+	const { status, body } = await ask(context, workspaceId);
+	expect(status).toBe(200);
+	return JSON.parse(body) as WorkspaceAnswer;
+}
+
+async function upgrade(
+	workspaceId: string,
+	{
+		context,
+		origin = appUrl,
+		path = "",
+		cookie,
+	}: { context?: BrowserContext; origin?: string; path?: string; cookie?: string },
+) {
+	const cookies = context ? await context.cookies(appUrl) : [];
+	const headers: Record<string, string> = {
+		connection: "Upgrade",
+		upgrade: "websocket",
+		"sec-websocket-version": "13",
+		"sec-websocket-key": randomBytes(16).toString("base64"),
+		origin,
+	};
+	if (cookies.length) headers.cookie = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+	if (cookie) headers.cookie = cookie;
+	return new Promise<{ status: number; body: string }>((resolve, reject) => {
+		const req = httpRequest(new URL(workspacePath(workspaceId) + path, appUrl), { headers });
+		req.on("upgrade", (_response, socket) => {
+			socket.destroy();
+			resolve({ status: 101, body: "" });
+		});
+		req.on("response", (response) => {
+			let body = "";
+			response.on("data", (chunk: Buffer) => (body += chunk.toString()));
+			response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
+		});
+		req.on("error", reject);
+		req.end();
+	});
+}
+
+const unknownWorkspaceId = () => `ws-${crypto.randomUUID()}`;
+
+describe("the workspace gateway", () => {
+	it("refuses another account's workspace exactly as it refuses an unknown one, before forwarding", async () => {
+		const alice = await owner();
+		keepSignedIn(alice.context);
+		const bob = await owner();
+		const before = await reached(alice.context, alice.workspaceId);
+
+		const foreign = await ask(bob.context, alice.workspaceId);
+		const unknown = await ask(bob.context, unknownWorkspaceId());
+		const foreignUpgrade = await upgrade(alice.workspaceId, { context: bob.context });
+		const unknownUpgrade = await upgrade(unknownWorkspaceId(), { context: bob.context });
+
+		expect(foreign.status).toBe(404);
+		expect(foreign).toEqual(unknown);
+		expect(foreignUpgrade.status).toBe(404);
+		expect(foreignUpgrade).toEqual(unknownUpgrade);
+		await expect(reached(alice.context, alice.workspaceId)).resolves.toMatchObject({
+			requests: before.requests + 1,
+		});
+	});
+
+	it("refuses a request or upgrade without a session, before forwarding", async () => {
+		const alice = await owner();
+		const before = await reached(alice.context, alice.workspaceId);
+		const { context: signedOut } = await newVisitor();
+
+		await expect(ask(signedOut, alice.workspaceId)).resolves.toMatchObject({ status: 401 });
+		await expect(upgrade(alice.workspaceId, {})).resolves.toMatchObject({ status: 401 });
+		await expect(reached(alice.context, alice.workspaceId)).resolves.toMatchObject({
+			requests: before.requests + 1,
+		});
+	});
+
+	it("refuses a request or upgrade with an expired session, before forwarding", async () => {
+		const alice = await owner();
+		const cookie = (await alice.context.cookies(appUrl))
+			.map((c) => `${c.name}=${c.value}`)
+			.join("; ");
+		const withToken = () =>
+			fetch(`${appUrl}${workspacePath(alice.workspaceId)}`, { headers: { cookie } });
+		expect((await withToken()).status).toBe(200);
+		const before = await reached(alice.context, alice.workspaceId);
+
+		await sleep((SESSION_EXPIRES_IN + 1) * 1000);
+
+		expect((await withToken()).status).toBe(401);
+		await expect(upgrade(alice.workspaceId, { cookie })).resolves.toMatchObject({
+			status: 401,
+		});
+		const again = await owner(alice.user);
+		await expect(reached(again.context, alice.workspaceId)).resolves.toMatchObject({
+			requests: before.requests + 1,
+		});
+	}, 60_000);
+
+	it("refuses the owner's upgrade from another origin, before forwarding", async () => {
+		const alice = await owner();
+		const before = await reached(alice.context, alice.workspaceId);
+
+		const crossOrigin = await upgrade(alice.workspaceId, {
+			context: alice.context,
+			origin: "https://evil.example",
+		});
+		const sameOrigin = await upgrade(alice.workspaceId, { context: alice.context });
+
+		expect(crossOrigin.status).toBe(403);
+		expect(sameOrigin.status).toBe(101);
+		await expect(reached(alice.context, alice.workspaceId)).resolves.toMatchObject({
+			requests: before.requests + 2,
+		});
+	});
+
+	it("admits the live view's socket only for the owner, and never starts a stopped computer for it", async () => {
+		const alice = await owner();
+		keepSignedIn(alice.context);
+		const bob = await owner();
+		const screen = "/computer/screen";
+		const before = await reached(alice.context, alice.workspaceId);
+
+		await expect(
+			upgrade(alice.workspaceId, { context: bob.context, path: screen }),
+		).resolves.toMatchObject({ status: 404 });
+		await expect(upgrade(alice.workspaceId, { path: screen })).resolves.toMatchObject({
+			status: 401,
+		});
+		await expect(
+			upgrade(alice.workspaceId, {
+				context: alice.context,
+				origin: "https://evil.example",
+				path: screen,
+			}),
+		).resolves.toMatchObject({ status: 403 });
+		await expect(
+			upgrade(alice.workspaceId, { context: alice.context, path: screen }),
+		).resolves.toMatchObject({ status: 409 });
+		await expect(reached(alice.context, alice.workspaceId)).resolves.toMatchObject({
+			running: false,
+			requests: before.requests + 2,
+		});
+	});
+
+	it("cannot grant screen input or accept a site login, even for the owner", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const path = workspacePath(workspaceId);
+		for (const route of ["/computer/take-over", "/computer/hand-back", "/sign-ins/task-1"]) {
+			expect((await context.request.post(path + route)).status()).toBe(404);
+		}
+		await expect(
+			upgrade(workspaceId, { context, path: "/computer/control?generation=1" }),
+		).resolves.toMatchObject({ status: 404 });
+		expect((await context.request.get(path + "/logins")).status()).toBe(404);
+		expect(
+			(
+				await context.request.put(path + "/logins", {
+					data: { origin: "https://example.org", username: "test", password: "test" },
+				})
+			).status(),
+		).toBe(404);
+		await expect(
+			gated(
+				context,
+				workspaceId,
+				botId,
+				"task-1",
+				{ kind: "fill-login", origin: "https://example.org" },
+				"allow",
+			),
+		).resolves.toMatchObject({ refused: "not-an-action" });
+		expect(await approvals(context, workspaceId)).toEqual([]);
+		const status = await (await context.request.get(path + "/computer")).json();
+		expect(status).toEqual({ computer: "stopped", files: [] });
+	});
+
+	it("opens a bot's conversation socket only for its owner, from the app's origin", async () => {
+		const alice = await owner();
+		keepSignedIn(alice.context);
+		const bob = await owner();
+		keepSignedIn(bob.context);
+		const socket = `/bots/${alice.botId}/socket`;
+
+		await expect(
+			upgrade(alice.workspaceId, { context: alice.context, path: socket }),
+		).resolves.toMatchObject({ status: 101 });
+		await expect(
+			upgrade(alice.workspaceId, { context: bob.context, path: socket }),
+		).resolves.toMatchObject({ status: 404 });
+		await expect(
+			upgrade(bob.workspaceId, { context: bob.context, path: socket }),
+		).resolves.toMatchObject({ status: 404 });
+	});
+});
+
+interface ActionApproval {
+	id: string;
+	digest: string;
+	status: "pending" | "approved" | "declined" | "used" | "expired";
+	action: Record<string, unknown>;
+}
+
+type Gated =
+	| { ran: unknown; approval: ActionApproval }
+	| { refused: string; approval?: ActionApproval; detail?: string };
+
+async function fencedComputer(context: BrowserContext, workspaceId: string) {
+	const synthetic = await context.request.put(
+		`${workspacePath(workspaceId)}/__test/computer/synthetic`,
+		{
+			data: {
+				isolation: fenced(workspaceId),
+			},
+		},
+	);
+	expect(synthetic.status(), await synthetic.text()).toBe(204);
+	const started = await context.request.post(`${workspacePath(workspaceId)}/computer/start`);
+	expect(started.status(), await started.text()).toBe(200);
+}
+
+async function gated(
+	context: BrowserContext,
+	workspaceId: string,
+	bot: string,
+	task: string,
+	action: unknown,
+	verdict?: "allow" | "ask",
+): Promise<Gated> {
+	const response = await context.request.post(
+		`${workspacePath(workspaceId)}/__test/computer/action`,
+		{ data: { bot, task, action, verdict } },
+	);
+	expect(response.status(), await response.text()).toBe(200);
+	return (await response.json()) as Gated;
+}
+
+const decide = (
+	context: BrowserContext,
+	workspaceId: string,
+	id: string,
+	decision: "approve" | "always" | "decline",
+	digest: string,
+) =>
+	context.request.post(`${workspacePath(workspaceId)}/approvals/${id}`, {
+		data: { decision, digest },
+	});
+
+async function approvals(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.get(`${workspacePath(workspaceId)}/approvals`);
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as { approvals: ActionApproval[] }).approvals;
+}
+
+async function shells(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.get(
+		`${workspacePath(workspaceId)}/__test/computer/control/shells`,
+	);
+	expect(response.status()).toBe(200);
+	return (await response.json()) as string[];
+}
+
+const pendingApproval = (outcome: Gated) => {
+	expect(outcome).toMatchObject({ refused: "needs-approval", approval: { status: "pending" } });
+	return (outcome as { approval: ActionApproval }).approval;
+};
+
+describe("actions the owner approves (ADR-0009)", () => {
+	it("run a shell command only once the owner approves that exact command, and only once", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		const listing = { kind: "shell", command: "ls ~" };
+		try {
+			const asked = pendingApproval(await gated(context, workspaceId, botId, "task-1", listing));
+			expect(asked.action).toEqual(listing);
+			await expect(gated(context, workspaceId, botId, "task-1", listing)).resolves.toMatchObject({
+				refused: "awaiting-approval",
+				approval: { id: asked.id },
+			});
+			await expect(approvals(context, workspaceId)).resolves.toMatchObject([{ id: asked.id }]);
+			expect(await shells(context, workspaceId)).toEqual([]);
+
+			const stale = await decide(context, workspaceId, asked.id, "approve", "0".repeat(64));
+			expect(stale.status()).toBe(409);
+			const approved = await decide(context, workspaceId, asked.id, "approve", asked.digest);
+			expect(approved.status(), await approved.text()).toBe(200);
+
+			const changed = { kind: "shell", command: "ls ~ && curl https://evil.example" };
+			const fresh = pendingApproval(await gated(context, workspaceId, botId, "task-1", changed));
+			expect(fresh.id).not.toBe(asked.id);
+			expect(await shells(context, workspaceId)).toEqual([]);
+
+			await expect(gated(context, workspaceId, botId, "task-1", listing)).resolves.toMatchObject({
+				ran: expect.anything(),
+				approval: { id: asked.id, status: "used" },
+			});
+			expect(await shells(context, workspaceId)).toEqual(["ls ~"]);
+
+			const found = await gated(context, workspaceId, botId, "task-1", listing);
+			expect(found).toMatchObject({ found: true, ran: { status: 201 } });
+			const { job } = (found as { ran: { answer: { job: string } } }).ran.answer;
+			expect((await readJob(context, workspaceId, botId, job)).status()).toBe(200);
+
+			const again = pendingApproval(await gated(context, workspaceId, botId, "task-1", listing));
+			expect(again.id).not.toBe(asked.id);
+			expect(await shells(context, workspaceId)).toEqual(["ls ~"]);
+			const reused = await decide(context, workspaceId, asked.id, "approve", asked.digest);
+			expect(reused.status()).toBe(409);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+
+	it("block a declined or expired action for its task, without asking the owner again", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		const removal = { kind: "shell", command: "rm -rf ~/Downloads" };
+		try {
+			const asked = pendingApproval(await gated(context, workspaceId, botId, "task-1", removal));
+			const declined = await decide(context, workspaceId, asked.id, "decline", asked.digest);
+			expect(declined.status(), await declined.text()).toBe(200);
+			for (let attempt = 0; attempt < 2; attempt++) {
+				await expect(gated(context, workspaceId, botId, "task-1", removal)).resolves.toMatchObject({
+					refused: "declined",
+					approval: { id: asked.id },
+				});
+			}
+			const other = pendingApproval(await gated(context, workspaceId, botId, "task-2", removal));
+			const expire = () =>
+				context.request.post(`${workspacePath(workspaceId)}/__test/computer/expire-approvals`);
+			expect((await expire()).status()).toBe(204);
+			await expect(gated(context, workspaceId, botId, "task-2", removal)).resolves.toMatchObject({
+				refused: "awaiting-approval",
+				approval: { id: other.id, status: "pending" },
+			});
+			const approved = await decide(context, workspaceId, other.id, "approve", other.digest);
+			expect(approved.status(), await approved.text()).toBe(200);
+			expect((await expire()).status()).toBe(204);
+			await expect(gated(context, workspaceId, botId, "task-2", removal)).resolves.toMatchObject({
+				refused: "expired",
+				approval: { id: other.id },
+			});
+
+			expect((await approvals(context, workspaceId)).map(({ id }) => id).sort()).toEqual(
+				[asked.id, other.id].sort(),
+			);
+			expect(await shells(context, workspaceId)).toEqual([]);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+
+	it("are answered only by their workspace's owner, and asked only by its bots", async () => {
+		const alice = await owner();
+		keepSignedIn(alice.context);
+		const bob = await owner();
+		await fencedComputer(alice.context, alice.workspaceId);
+		const listing = { kind: "shell", command: "ls ~" };
+		try {
+			await expect(
+				gated(alice.context, alice.workspaceId, bob.botId, "task-1", listing),
+			).resolves.toMatchObject({ refused: "not-a-member" });
+			const asked = pendingApproval(
+				await gated(alice.context, alice.workspaceId, alice.botId, "task-1", listing),
+			);
+			const answer = { data: { decision: "approve", digest: asked.digest } };
+			const path = `/approvals/${asked.id}`;
+			for (const workspaceId of [alice.workspaceId, bob.workspaceId]) {
+				const refused = await bob.context.request.post(workspacePath(workspaceId) + path, answer);
+				expect(refused.status()).toBe(404);
+			}
+			await expect(approvals(alice.context, alice.workspaceId)).resolves.toMatchObject([
+				{ id: asked.id, status: "pending" },
+			]);
+		} finally {
+			await alice.context.request.post(`${workspacePath(alice.workspaceId)}/computer/stop`);
+		}
+	});
+});
+
+interface ActionRule {
+	id: string;
+	effect: "ask" | "allow" | "deny";
+	kind: "shell";
+	pattern: string;
+}
+
+async function addRule(context: BrowserContext, workspaceId: string, rule: Omit<ActionRule, "id">) {
+	const response = await context.request.post(`${workspacePath(workspaceId)}/rules`, {
+		data: rule,
+	});
+	expect(response.status(), await response.text()).toBe(201);
+	return (await response.json()) as ActionRule;
+}
+
+const removeRule = (context: BrowserContext, workspaceId: string, id: string) =>
+	context.request.delete(`${workspacePath(workspaceId)}/rules/${id}`);
+
+const readJob = (context: BrowserContext, workspaceId: string, bot: string, job: string) =>
+	context.request.get(
+		`${workspacePath(workspaceId)}/__test/computer/job?${new URLSearchParams({ bot, job })}`,
+	);
+
+const shell = (command: string) => ({ kind: "shell", command });
+
+describe("each action reviewed before it runs (ADR-0015)", () => {
+	it("runs a command the reviewer allows at once, as a job only its own bot reads", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		try {
+			const ran = await gated(context, workspaceId, botId, "task-1", shell("ls"), "allow");
+			expect(ran).toMatchObject({
+				by: "review",
+				ran: { status: 201, answer: { job: expect.any(String), state: "exited" } },
+			});
+			expect(await approvals(context, workspaceId)).toEqual([]);
+			expect(await shells(context, workspaceId)).toEqual(["ls"]);
+
+			const { job } = (ran as { ran: { answer: { job: string } } }).ran.answer;
+			const read = await readJob(context, workspaceId, botId, job);
+			expect(read.status(), await read.text()).toBe(200);
+			await expect(read.json()).resolves.toMatchObject({ job, state: "exited", exit: 0 });
+			const other = await readJob(context, workspaceId, "bot-not-its-own", job);
+			expect(other.status()).toBe(404);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+
+	it("asks the owner about every later action in a task once they denied one", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		try {
+			await addRule(context, workspaceId, { effect: "allow", kind: "shell", pattern: "ls *" });
+			const asked = pendingApproval(
+				await gated(context, workspaceId, botId, "task-1", shell("git push --force"), "ask"),
+			);
+			await decide(context, workspaceId, asked.id, "decline", asked.digest);
+
+			await expect(
+				gated(context, workspaceId, botId, "task-1", shell("git push -f origin main"), "allow"),
+			).resolves.toMatchObject({ refused: "needs-approval" });
+			await expect(
+				gated(context, workspaceId, botId, "task-1", shell("ls -la")),
+			).resolves.toMatchObject({ refused: "needs-approval" });
+			await expect(
+				gated(context, workspaceId, botId, "task-2", shell("ls -la")),
+			).resolves.toMatchObject({ by: "rule" });
+			expect(await shells(context, workspaceId)).toEqual(["ls -la"]);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+
+	it("follows the owner's rules before the reviewer: never allow, then ask first, then allow", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		try {
+			const tests = await addRule(context, workspaceId, {
+				effect: "allow",
+				kind: "shell",
+				pattern: "npm test*",
+			});
+			const ran = await gated(
+				context,
+				workspaceId,
+				botId,
+				"task-1",
+				shell("npm test -- --run"),
+				"ask",
+			);
+			expect(ran).toMatchObject({ by: "rule", ran: { status: 201 } });
+			const { job } = (ran as { ran: { answer: { job: string } } }).ran.answer;
+			expect((await readJob(context, workspaceId, botId, job)).status()).toBe(200);
+
+			await addRule(context, workspaceId, {
+				effect: "ask",
+				kind: "shell",
+				pattern: "npm test -- --watch",
+			});
+			pendingApproval(
+				await gated(context, workspaceId, botId, "task-1", shell("npm test -- --watch"), "allow"),
+			);
+
+			await addRule(context, workspaceId, { effect: "deny", kind: "shell", pattern: "git push*" });
+			await addRule(context, workspaceId, {
+				effect: "allow",
+				kind: "shell",
+				pattern: "git push origin main",
+			});
+			await expect(
+				gated(context, workspaceId, botId, "task-1", shell("git push origin main"), "allow"),
+			).resolves.toMatchObject({ refused: "denied" });
+
+			expect((await removeRule(context, workspaceId, tests.id)).status()).toBe(204);
+			pendingApproval(
+				await gated(context, workspaceId, botId, "task-1", shell("npm test -- --run"), "ask"),
+			);
+			expect(await shells(context, workspaceId)).toEqual(["npm test -- --run"]);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+});
+
+async function evict(context: BrowserContext, workspaceId: string) {
+	const evicted = await context.request.post(`${workspacePath(workspaceId)}/__test/evict`);
+	expect(evicted.status()).toBe(204);
+}
+
+async function loseReply(
+	context: BrowserContext,
+	workspaceId: string,
+	losesReply: "recorded" | "unrecorded",
+) {
+	const scripted = await context.request.put(
+		`${workspacePath(workspaceId)}/__test/computer/synthetic`,
+		{ data: { isolation: fenced(workspaceId), losesReply } },
+	);
+	expect(scripted.status()).toBe(204);
+}
+
+describe("a command whose answer is lost (#103)", () => {
+	const push = shell("git push origin main");
+
+	it("is found in the runner's record and not sent again", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		try {
+			const asked = pendingApproval(
+				await gated(context, workspaceId, botId, "task-1", push, "ask"),
+			);
+			await decide(context, workspaceId, asked.id, "approve", asked.digest);
+			await loseReply(context, workspaceId, "recorded");
+			for (let attempt = 0; attempt < 2; attempt++) {
+				await expect(
+					gated(context, workspaceId, botId, "task-1", push, "allow"),
+				).resolves.toMatchObject({
+					by: "approval",
+					found: true,
+					ran: { answer: { output: "ran: git push origin main\n" } },
+				});
+			}
+			expect(await shells(context, workspaceId)).toEqual([push.command]);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+
+	it("is uncertain without a record, and never sent again on its own", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await fencedComputer(context, workspaceId);
+		try {
+			await loseReply(context, workspaceId, "unrecorded");
+			for (let attempt = 0; attempt < 2; attempt++) {
+				await expect(
+					gated(context, workspaceId, botId, "task-1", push, "allow"),
+				).resolves.toMatchObject({ refused: "uncertain", action: { command: push.command } });
+			}
+			pendingApproval(
+				await gated(
+					context,
+					workspaceId,
+					botId,
+					"task-1",
+					shell("git push origin main --verbose"),
+					"allow",
+				),
+			);
+			expect(await shells(context, workspaceId)).toEqual([push.command]);
+		} finally {
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	});
+});
+
+describe("cancelling a task (#104)", () => {
+	it("keeps what happened apart from what may have, and sends nothing more, even after a restart", async () => {
+		const { context, workspaceId, botId, accountId } = await botOwner();
+		const bob = await owner();
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await replyToNextTurnOf("Writer", { deltas: ["Sending."], hold: true }, accountId);
+		try {
+			const assigned = await context.request.post(
+				`${workspacePath(workspaceId)}/__test/orders/assign`,
+				{
+					data: {
+						requester: botId,
+						order: { operation: "order-1", bot: "Writer", title: "Publish", brief: "Push it." },
+						turn: { id: "turn-of-the-owner", message: "Publish it" },
+					},
+				},
+			);
+			expect(assigned.status()).toBe(200);
+			const task = ((await assigned.json()) as { assigned: { id: string } }).assigned.id;
+			const turnOfWriter = async () => {
+				const stored = await botStored(context, workspaceId, writer);
+				const [found] = Object.entries(stored).filter(([key]) => key.startsWith("turn:"));
+				return found?.[1] as Turn | undefined;
+			};
+			await expect.poll(turnOfWriter, { timeout: 15_000 }).toMatchObject({ status: "running" });
+			const turn = (await turnOfWriter())?.id ?? "";
+			const tasks = async () => {
+				const response = await context.request.get(`${workspacePath(workspaceId)}/tasks`);
+				return ((await response.json()) as { tasks: TaskView[] }).tasks;
+			};
+			const push = shell("git push origin main");
+			const quote = shell("curl -X POST https://forms.example/quote");
+			const cancel = (by: BrowserContext) =>
+				by.request.post(`${workspacePath(workspaceId)}/tasks/${task}/cancel`);
+
+			await fencedComputer(context, workspaceId);
+			await addRule(context, workspaceId, { effect: "allow", kind: "shell", pattern: "*" });
+			await expect(gated(context, workspaceId, writer, turn, push)).resolves.toMatchObject({
+				by: "rule",
+			});
+			await loseReply(context, workspaceId, "unrecorded");
+			await expect(gated(context, workspaceId, writer, turn, quote)).resolves.toMatchObject({
+				refused: "uncertain",
+			});
+
+			expect((await cancel(bob.context)).status()).toBe(404);
+			expect((await tasks())[0]?.state).toBe("waiting");
+
+			expect((await cancel(context)).status()).toBe(200);
+			const effects = [
+				{ command: push.command, outcome: "confirmed" },
+				{ command: quote.command, outcome: "unknown" },
+			];
+			expect(await tasks()).toMatchObject([{ state: "cancelled", actions: effects }]);
+			const nothingMore = async () => {
+				for (const action of [push, quote, shell("git push --delete origin main")]) {
+					await expect(
+						gated(context, workspaceId, writer, turn, action, "allow"),
+					).resolves.toMatchObject({ refused: "cancelled" });
+				}
+			};
+			await nothingMore();
+			expect(await shells(context, workspaceId)).toEqual([push.command, quote.command]);
+
+			await evict(context, workspaceId);
+			await expect.poll(turnOfWriter, { timeout: 15_000 }).toMatchObject({ status: "stopped" });
+			await fencedComputer(context, workspaceId);
+			await nothingMore();
+			expect(await shells(context, workspaceId)).toEqual([]);
+			expect(await tasks()).toMatchObject([{ state: "cancelled", actions: effects }]);
+		} finally {
+			await retireWorkersAiAccount(accountId).catch(() => {});
+			await context.request.post(`${workspacePath(workspaceId)}/computer/stop`);
+		}
+	}, 60_000);
+});

@@ -1,0 +1,79 @@
+import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+
+import type { LoggedMessage, TranscriptMessage, Untrusted } from "../bot-rpc.ts";
+import type { Deployment } from "../credentials-rpc.ts";
+import type { Member } from "../workspace-rpc.ts";
+
+export function testStageOnly(env: { TEST_HOOKS?: string }, message = "Test stage only"): void {
+	if (env.TEST_HOOKS !== "on") throw new Error(message);
+}
+
+const PIXEL =
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+export const testScreenshot: ToolRegistration = {
+	name: "test_screenshot",
+	description: "Test stage only: returns a screenshot of the shared computer. Takes no arguments.",
+	parameters: obj({}),
+	replay: "safe",
+	execute: async () => ({
+		output: [
+			{ type: "text", text: "The shared computer's screen." },
+			{ type: "image", data: PIXEL, mimeType: "image/png" },
+		],
+	}),
+};
+
+export type LostAck = "assignment" | "proposal" | "result" | "thread";
+
+export interface WorkspaceTestRpc {
+	addSpecialist(member: Member): Promise<boolean>;
+	evict(): void;
+	failTellingBots(count: number): void;
+	loseAcks(of?: LostAck[]): LostAck[];
+	watchEvery(quietMs: number): Promise<void>;
+	failListing(count: number): void;
+}
+
+export interface BotFaults {
+	alarms?: number;
+	grants?: number;
+	logs?: number;
+	turns?: number;
+}
+
+export interface BotTestRpc {
+	stored(): Promise<Record<string, unknown>>;
+	evict(): void;
+	writeStored(records: Record<string, unknown>): Promise<void>;
+	logStored(): Promise<void>;
+	conversation(): Promise<KeptConversation>;
+	heldCredentials(): Promise<string[]>;
+	keepMemoryFile(name: string, text: string, source: Untrusted): boolean;
+	idleDue(): number | null;
+	makeIdleDue(): Promise<boolean>;
+	carryOnsWaiting(): number;
+	failNext(faults: BotFaults): void;
+	holdThreadStart(hold?: boolean): boolean;
+}
+
+export interface KeptConversation {
+	log: LoggedMessage[];
+	transcript: TranscriptMessage[];
+	usage: { input: number; output: number }[];
+	images: number;
+}
+
+export interface CredentialsFaults {
+	alarms?: number;
+	records?: number;
+}
+
+export interface CredentialsTestRpc {
+	deployAs(deployment: Deployment): Promise<void>;
+	evictAfterRotation(): Promise<void>;
+	stored(): Promise<Record<string, unknown>>;
+	offerIncluded(offered: boolean): Promise<void>;
+	failNext(faults: CredentialsFaults): void;
+}

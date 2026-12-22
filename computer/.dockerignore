@@ -1,0 +1,4 @@
+*
+!filter/egress_filter.py
+!destinations/*.txt
+!image/

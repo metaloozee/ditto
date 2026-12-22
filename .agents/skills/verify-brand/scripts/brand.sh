@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Launch, inspect, check and tear down the Vite dev server that verify-brand drives.
 #
-#   brand.sh up       start apps/web on $VERIFY_BRAND_PORT (default 4517) and wait until /design renders the mark
+#   brand.sh up       start apps/app on $VERIFY_BRAND_PORT (default 4517) and wait until /design renders the mark
 #   brand.sh doctor   read-only: is the instance ours, serving the mark, and can a browser be launched?
 #   brand.sh check    run brand-check.mjs against it (extra args pass through)
 #   brand.sh down     stop only the server this script started; evidence is kept
@@ -40,7 +40,7 @@ cmd_up() {
 		echo "port $port is held by pid $(listener_pid), which this script did not start. Set VERIFY_BRAND_PORT to a free port." >&2
 		exit 1
 	fi
-	(cd "$repo/apps/web" && exec setsid pnpm exec vp dev --port "$port" --strictPort --host 127.0.0.1) >"$log" 2>&1 &
+	(cd "$repo/apps/app" && exec setsid pnpm exec vp dev --port "$port" --strictPort --host 127.0.0.1) >"$log" 2>&1 &
 	echo "$!" >"$pgid_file"
 	for _ in $(seq 1 90); do
 		if renders_mark; then
@@ -74,7 +74,7 @@ cmd_doctor() {
 	if [[ -f "$here/../baseline/moods.json" ]]; then ok "mood baseline present"; else bad "mood baseline missing"; fi
 	local rev; rev="$(git -C "$repo" rev-parse --short HEAD)"
 	local edited; edited="$(git -C "$repo" diff --name-only HEAD -- \
-		apps/web/src/components/{ditto-mark.tsx,hoodie.tsx,hoodies.png} apps/web/public/logo.svg | xargs -r -n1 basename | paste -sd' ')"
+		apps/app/src/components/{ditto-mark.tsx,hoodie.tsx,hoodies.png} apps/app/public/logo.svg | xargs -r -n1 basename | paste -sd' ')"
 	if [[ -z "$edited" ]]; then
 		ok "HEAD $rev; ditto-mark.tsx, hoodie.tsx, hoodies.png and logo.svg unmodified"
 	else

@@ -35,4 +35,4 @@ Preconditions:
 - `stale-storage` is the only check that writes storage directly. It stands in for a value left by an older build.
 - Cross-tab sync uses the `storage` event, which fires only in other tabs. Tab A updates through its own state.
 - A specialist’s key holds its workspace’s ID and its lowercased name. No check covers two workspaces, and `cross-tab` covers only Ditto.
-- The chosen Hoodie is stored beside the mood (`look:…`). `apps/web/tests/workspace/home.test.ts` covers it, not this skill.
+- The chosen Hoodie is stored beside the mood (`look:…`). `apps/app/tests/workspace/home.test.ts` covers it, not this skill.

@@ -124,11 +124,11 @@ cmd_doctor() {
 	fi
 	local major; major="$(node -p 'process.versions.node.split(".")[0]')"
 	if (( major >= 24 )); then ok "node $(node -v) (strips TS types, has node:sqlite)"; else bad "node $(node -v) is older than 24"; fi
-	local chrome; chrome="$(cd "$repo/apps/web" && node -e "const p=require('playwright').chromium.executablePath();console.log(require('fs').existsSync(p)?p:'')" 2>/dev/null || true)"
-	if [[ -n "$chrome" ]]; then ok "chromium: $chrome"; else bad "Playwright's Chromium is missing (run: pnpm -C apps/web exec playwright install chromium)"; fi
+	local chrome; chrome="$(cd "$repo/apps/app" && node -e "const p=require('playwright').chromium.executablePath();console.log(require('fs').existsSync(p)?p:'')" 2>/dev/null || true)"
+	if [[ -n "$chrome" ]]; then ok "chromium: $chrome"; else bad "Playwright's Chromium is missing (run: pnpm -C apps/app exec playwright install chromium)"; fi
 	local rev; rev="$(git -C "$repo" rev-parse --short HEAD)"
-	if git -C "$repo" diff --quiet HEAD -- apps/web/src alchemy.run.ts apps/web/drizzle; then
-		ok "HEAD $rev; apps/web/src, drizzle and alchemy.run.ts unmodified"
+	if git -C "$repo" diff --quiet HEAD -- apps/app/src alchemy.run.ts apps/app/drizzle; then
+		ok "HEAD $rev; apps/app/src, drizzle and alchemy.run.ts unmodified"
 	else
 		note "HEAD $rev; app sources have uncommitted edits (the stage serves the working tree, with HMR)"
 	fi

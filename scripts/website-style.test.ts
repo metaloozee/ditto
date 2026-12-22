@@ -5,7 +5,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { loaderPose } from "../apps/website/src/assembly";
 
-// The rules of apps/website/DESIGN.md that a pattern can find.
 const site = resolve(import.meta.dirname, "../apps/website/src");
 const files = globSync("**/*.{astro,css,ts}", { cwd: site }).map((name) => ({
 	name,
@@ -26,7 +25,6 @@ function find(pattern: RegExp, among = files) {
 
 const layout =
 	/(?<![\w-])(?:(?:min-|max-)?(?:width|height)|top|right|bottom|left|inset|margin|padding|clip-path|all)(?![\w])/;
-/** Older than the rule. Remove the entry with the animation. */
 const known = ["margin var(--fade)", "@keyframes typed"];
 
 describe("the marketing site", () => {
@@ -58,7 +56,6 @@ describe("the marketing site", () => {
 			expect(loaderPose(start + 1300, spacing).offset).toBe(spacing - 45);
 			for (let frame = 1; frame <= 360; frame++) {
 				const now = loaderPose(start + (frame * 1000) / 60, spacing);
-				// At 60 Hz the carriage travels at most five art pixels in one frame.
 				expect(Math.abs(now.offset - previous.offset)).toBeLessThanOrEqual(5);
 				expect(Math.abs(now.height - previous.height)).toBeLessThanOrEqual(2);
 				if (now.offset > 0) expect(now.height).toBe(11);
@@ -81,7 +78,6 @@ describe("the marketing site", () => {
 		).toEqual([]);
 	});
 
-	// Astro puts the scope in front of `:is()`, so a child component's element never matches.
 	it("keeps `:global()` out of `:is()`, `:not()` and `:has()`", () => {
 		expect(find(/:(?:is|not|has|where)\((?:[^()]|\([^()]*\))*:global/g)).toEqual([]);
 	});

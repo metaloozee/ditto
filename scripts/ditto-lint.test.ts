@@ -9,9 +9,8 @@ RuleTester.describe = describe;
 RuleTester.it = it;
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-// Each case is linted as a product file, so its imports reach the real RPC contracts.
 const tester = new RuleTester({ cwd: root });
-const product = (code: string) => ({ code, filename: "apps/web/src/fixture.ts" });
+const product = (code: string) => ({ code, filename: "apps/app/src/fixture.ts" });
 
 const bot = (members: string) =>
 	product(`
@@ -319,7 +318,7 @@ tester.run("decode-json", plugin.rules["decode-json"], {
 
 const component = (className: string) => ({
 	code: `export const Chip = () => <span className=${className} />;`,
-	filename: "apps/web/src/fixture.tsx",
+	filename: "apps/app/src/fixture.tsx",
 });
 const unnamed = /Name the properties that change/;
 
@@ -344,12 +343,153 @@ tester.run("name-transitions", plugin.rules["name-transitions"], {
 });
 
 tester.run("require-project", plugin.rules["require-project"], {
-	valid: [{ ...product("export {};"), options: [["apps/web/src/fixture.ts"]] }],
+	valid: [{ ...product("export {};"), options: [["apps/app/src/fixture.ts"]] }],
 	invalid: [
 		{
 			...product("export {};"),
-			options: [["apps/web/src/other.ts"]],
+			options: [["apps/app/src/other.ts"]],
 			errors: [{ message: /belongs to no compiler project/ }],
+		},
+	],
+});
+
+const comment = /Delete this comment/;
+
+tester.run("no-comments", plugin.rules["no-comments"], {
+	valid: [
+		{
+			name: "a lint directive that gives its reason",
+			...product("// oxlint-disable-next-line no-console -- the CLI prints\nconsole.log(1);"),
+		},
+		{
+			name: "an expected type error that gives its reason",
+			...product("// @ts-expect-error the package ships no types\nimport 'untyped';"),
+		},
+		{ name: "a bundler annotation", ...product("export const a = /* @__PURE__ */ make();") },
+		{ name: "a string that looks like one", ...product('export const a = "// not a comment";') },
+	],
+	invalid: [
+		{
+			name: "a line comment",
+			...product("// Adds one.\nexport const a = 1;"),
+			errors: [{ message: comment }],
+		},
+		{
+			name: "a doc comment",
+			...product("/** Adds one. */\nexport const a = 1;"),
+			errors: [{ message: comment }],
+		},
+		{
+			name: "a JSX comment",
+			code: "export const A = () => <p>{/* Adds one. */}</p>;",
+			filename: "apps/app/src/fixture.tsx",
+			errors: [{ message: comment }],
+		},
+		{
+			name: "a lint directive without a reason",
+			...product("// oxlint-disable-next-line no-console\nconsole.log(1);"),
+			errors: [{ message: comment }],
+		},
+		{
+			name: "an expected type error without a reason",
+			...product("// @ts-expect-error\nimport 'untyped';"),
+			errors: [{ message: comment }],
+		},
+	],
+});
+
+const page = (code: string) => ({ code, filename: "apps/app/src/routes/fixture.tsx" });
+const library = (code: string) => ({ code, filename: "apps/app/src/lib/fixture.ts" });
+
+tester.run("ui-boundary", plugin.rules["ui-boundary"], {
+	valid: [
+		{
+			name: "RPC types and the client library",
+			...page(
+				'import type { Member } from "#/workspace-rpc.ts"; import { readBots } from "../lib/bots.ts";',
+			),
+		},
+		{
+			name: "a server module loaded inside a server function",
+			...library('export const load = () => import("./auth.server.ts");'),
+		},
+		{
+			name: "a library that takes only a Worker module's types",
+			...library('import type { TurnSteer } from "../bot.ts";'),
+		},
+	],
+	invalid: [
+		...[
+			['import { Bot } from "../bot.ts";', /This is a Worker module, and pages import this file/],
+			['import { type TurnSteer } from "../bot.ts";', /This is a Worker module/],
+			['import { env } from "cloudflare:workers";', /This is a server package/],
+			['export { user } from "#/db/auth-schema.ts";', /This is the database schema/],
+			['import { createAuth } from "./auth.ts";', /This is a server module/],
+		].map(([code, message]) => ({
+			name: `a library a page would load that runs ${code}`,
+			...library(String(code)),
+			errors: [{ message }],
+		})),
+		{
+			name: "a Worker module",
+			...page('import { Workspace } from "#/workspace.ts";'),
+			errors: [{ message: /This is a Worker module/ }],
+		},
+		{
+			name: "a Worker module's types",
+			...page('import type { Tasks } from "../tasks.ts";'),
+			errors: [{ message: /This is a Worker module/ }],
+		},
+		{
+			name: "a Worker module loaded later",
+			...page('export const load = () => import("#/bot.ts");'),
+			errors: [{ message: /This is a Worker module/ }],
+		},
+		{
+			name: "the database schema",
+			...page('export * from "#/db/workspace-schema.ts";'),
+			errors: [{ message: /This is the database schema/ }],
+		},
+		{
+			name: "a server package",
+			...page('import { drizzle } from "drizzle-orm/d1";'),
+			errors: [{ message: /This is a server package/ }],
+		},
+		{
+			name: "a server module a page would load through the library",
+			...library('import { auth } from "./auth.server.ts";'),
+			errors: [{ message: /load it with a dynamic import/ }],
+		},
+	],
+});
+
+const twoEffects =
+	'import * as React from "react"; React.useEffect(() => {}); window.setTimeout(() => {}, 1);';
+const budget = (count: number) => [{ "apps/app/src/routes/fixture.tsx": count }];
+
+tester.run("effect-budget", plugin.rules["effect-budget"], {
+	valid: [
+		{ name: "a file at its budget", ...page(twoEffects), options: budget(2) },
+		{ name: "a file with neither", ...page("export const a = 1;"), options: [{}] },
+	],
+	invalid: [
+		{
+			name: "each effect or timer past the budget",
+			...page(twoEffects),
+			options: budget(1),
+			errors: [{ message: /setTimeout is over this file's budget of 1/ }],
+		},
+		{
+			name: "a file with no budget",
+			...page(twoEffects),
+			options: [{}],
+			errors: [{ message: /useEffect is over/ }, { message: /setTimeout is over/ }],
+		},
+		{
+			name: "a budget left higher than the file needs",
+			...page(twoEffects),
+			options: budget(3),
+			errors: [{ message: /from 3 to 2/ }],
 		},
 	],
 });

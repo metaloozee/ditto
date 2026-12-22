@@ -1,0 +1,200 @@
+import type { BrowserContext } from "playwright";
+import { describe, expect, it } from "vite-plus/test";
+
+import type { Fact, FactChange } from "../../src/bot-rpc.ts";
+import { addSpecialist, botPath, evictBot, owner, post, streamedReply } from "./owner.ts";
+import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
+
+const UNDER_150 = "The owner wants updates under 150 words.";
+const UNDER_100 = "The owner wants updates under 100 words.";
+
+const turnIdOf = (body: string) => /"turnId":"([^"]+)"/.exec(body)?.[1];
+
+async function memory(context: BrowserContext, workspaceId: string, botId: string) {
+	const response = await context.request.get(`${botPath(workspaceId, botId)}/memory`);
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as { facts: Fact[] }).facts;
+}
+
+async function change(
+	context: BrowserContext,
+	workspaceId: string,
+	botId: string,
+	how: { edit: string; fact: string } | { restore: number; fact: string } | { forget: string },
+) {
+	const path = `${botPath(workspaceId, botId)}/memory`;
+	const response =
+		"edit" in how
+			? await context.request.put(`${path}/${how.fact}`, { data: { text: how.edit } })
+			: "restore" in how
+				? await context.request.post(`${path}/${how.fact}/restore`, {
+						data: { version: how.restore },
+					})
+				: await context.request.delete(`${path}/${how.forget}`);
+	const status = response.status();
+	return {
+		status,
+		...((status === 200 ? await response.json() : {}) as { change?: FactChange; facts?: Fact[] }),
+	};
+}
+
+async function undo(context: BrowserContext, workspaceId: string, botId: string, id: string) {
+	const response = await context.request.post(`${botPath(workspaceId, botId)}/memory/undo`, {
+		data: { change: id },
+	});
+	const status = response.status();
+	return { status, ...((status === 200 ? await response.json() : {}) as { facts?: Fact[] }) };
+}
+
+async function tellToRemember(
+	context: BrowserContext,
+	workspaceId: string,
+	botId: string,
+	message: string,
+	text: string,
+) {
+	await replyToNextWorkersAiTurn({ calls: [{ name: "remember", arguments: { text } }] });
+	await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
+	const turn = await post(context, workspaceId, botId, message);
+	expect(streamedReply(turn.body)).toBe("Noted.");
+	return turnIdOf(turn.body) ?? "";
+}
+
+async function nextTurnMemory(
+	context: BrowserContext,
+	accountId: string,
+	workspaceId: string,
+	botId: string,
+) {
+	await replyToNextWorkersAiTurn({ deltas: ["Done."] });
+	const turn = await post(context, workspaceId, botId, "Draft today's update.");
+	expect(streamedReply(turn.body)).toBe("Done.");
+	const said = (await workersAiConversations(accountId)).at(-1) ?? [];
+	return {
+		said,
+		memory:
+			said.filter((each) => each.role === "system" && each.text.includes("memory")).at(-1)?.text ??
+			"",
+	};
+}
+
+async function team() {
+	const signedIn = await owner();
+	await useIncluded(signedIn.context);
+	const writer = await addSpecialist(signedIn.context, signedIn.workspaceId, "Writer");
+	const researcher = await addSpecialist(signedIn.context, signedIn.workspaceId, "Researcher");
+	return { ...signedIn, writer, researcher };
+}
+
+describe("a bot's private memory", () => {
+	it("keeps what the model saved in the owner's turn, with that turn as its source", async () => {
+		const { context, workspaceId, writer } = await team();
+
+		const turnId = await tellToRemember(
+			context,
+			workspaceId,
+			writer,
+			"Keep my updates under 150 words, please.",
+			UNDER_150,
+		);
+
+		await evictBot(context, workspaceId, writer);
+		expect(await memory(context, workspaceId, writer)).toEqual([
+			{
+				id: expect.any(String),
+				scope: "bot",
+				source: { kind: "message", turnId, at: expect.any(String) },
+				unverified: false,
+				forgotten: false,
+				versions: [{ text: UNDER_150, how: "saved", at: expect.any(String) }],
+			},
+		]);
+	});
+
+	it("keeps every version, brings an old one back, and forgets until undone", async () => {
+		const { context, accountId, workspaceId, writer } = await team();
+		await tellToRemember(context, workspaceId, writer, "Short updates, please.", UNDER_150);
+		const [fact] = await memory(context, workspaceId, writer);
+		const id = fact?.id ?? "";
+
+		await change(context, workspaceId, writer, { fact: id, edit: UNDER_100 });
+		await change(context, workspaceId, writer, {
+			fact: id,
+			edit: "Updates: five bullets at most.",
+		});
+		const restored = await change(context, workspaceId, writer, { fact: id, restore: 0 });
+		expect(restored.change?.kind).toBe("restored");
+		expect(restored.facts?.[0]?.versions.map((each) => [each.how, each.text] as const)).toEqual([
+			["saved", UNDER_150],
+			["edited", UNDER_100],
+			["edited", "Updates: five bullets at most."],
+			["restored", UNDER_150],
+		]);
+		expect((await nextTurnMemory(context, accountId, workspaceId, writer)).memory).not.toContain(
+			"five bullets",
+		);
+
+		expect((await change(context, workspaceId, writer, { fact: id, restore: 9 })).status).toBe(404);
+		expect((await change(context, workspaceId, writer, { forget: "no-such-fact" })).status).toBe(
+			404,
+		);
+
+		const forgotten = await change(context, workspaceId, writer, { forget: id });
+		expect(forgotten.change?.kind).toBe("forgotten");
+		expect(forgotten.facts?.[0]?.forgotten).toBe(true);
+		expect((await nextTurnMemory(context, accountId, workspaceId, writer)).memory).not.toContain(
+			UNDER_150,
+		);
+		expect((await undo(context, workspaceId, writer, restored.change?.id ?? "")).status).toBe(409);
+		const back = await undo(context, workspaceId, writer, forgotten.change?.id ?? "");
+		expect(back.facts?.[0]?.forgotten).toBe(false);
+		expect((await nextTurnMemory(context, accountId, workspaceId, writer)).memory).toContain(
+			UNDER_150,
+		);
+		expect((await undo(context, workspaceId, writer, forgotten.change?.id ?? "")).status).toBe(409);
+	});
+
+	it("corrects every copy of a repeated fact, so the old wording reaches the model no more", async () => {
+		const { context, accountId, workspaceId, writer } = await team();
+		await tellToRemember(context, workspaceId, writer, "Short updates, please.", UNDER_150);
+		await tellToRemember(context, workspaceId, writer, "Again: short updates.", UNDER_150);
+		await replyToNextWorkersAiTurn({
+			calls: [{ name: "remember", arguments: { text: UNDER_100, replaces: UNDER_150 } }],
+		});
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."] });
+		await post(context, workspaceId, writer, "Actually, under 100 words.");
+
+		const facts = await memory(context, workspaceId, writer);
+		expect(facts.map((fact) => fact.versions.at(-1)?.text)).toEqual([UNDER_100, UNDER_100]);
+		const next = (await nextTurnMemory(context, accountId, workspaceId, writer)).memory;
+		expect(next).toContain(UNDER_100);
+		expect(next).not.toContain(UNDER_150);
+	});
+
+	it("keeps Writer's preference from Researcher and from another account", async () => {
+		const { context, accountId, workspaceId, writer, researcher } = await team();
+		await tellToRemember(
+			context,
+			workspaceId,
+			writer,
+			"Keep my updates under 150 words, please.",
+			UNDER_150,
+		);
+		const [fact] = await memory(context, workspaceId, writer);
+
+		expect(await memory(context, workspaceId, researcher)).toEqual([]);
+		const { said } = await nextTurnMemory(context, accountId, workspaceId, researcher);
+		expect(said.some((each) => each.text.includes("150 words"))).toBe(false);
+
+		const other = await owner();
+		const path = `${botPath(workspaceId, writer)}/memory`;
+		expect((await other.context.request.get(path)).status()).toBe(404);
+		expect(
+			(
+				await other.context.request.put(`${path}/${fact?.id}`, { data: { text: "Mine now." } })
+			).status(),
+		).toBe(404);
+		expect((await other.context.request.delete(`${path}/${fact?.id}`)).status()).toBe(404);
+		expect((await memory(context, workspaceId, writer))[0]?.versions).toHaveLength(1);
+	});
+});
