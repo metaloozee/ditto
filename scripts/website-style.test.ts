@@ -25,13 +25,11 @@ function find(pattern: RegExp, among = files) {
 
 const layout =
 	/(?<![\w-])(?:(?:min-|max-)?(?:width|height)|top|right|bottom|left|inset|margin|padding|clip-path|all)(?![\w])/;
-const known = ["margin var(--fade)", "@keyframes typed"];
+const known = ["margin var(--fade)"];
 
 describe("the marketing site", () => {
 	it("speaks to people who don't write software", () => {
-		const copy = files.filter(
-			({ name }) => /^(components|pages)\/.*\.astro$/.test(name) || name === "film/script.ts",
-		);
+		const copy = files.filter(({ name }) => /^(components|pages)\/.*\.astro$/.test(name));
 		expect(copy.length).toBeGreaterThan(5);
 		expect(
 			find(/\b(pull requests?|repos?|repository|deploy\w*|agents?|chief of staff)\b/gi, copy),
