@@ -486,6 +486,28 @@ describe("a site request in the conversation", () => {
 		}
 	}, 60_000);
 
+	it("keeps every-site mode the owner turned on again in Settings, whatever Undo takes back", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const allowEverySite = () => inSettings(signedIn, "put", "/every-site", { everySite: true });
+		try {
+			const listed = await blocked(signedIn, "Just a list.");
+			const asked = await blocked(signedIn, "Read the front page.");
+			expect((await answer(signedIn, listed, HOST, { kind: "not-now" })).status).toBe(200);
+			await allowEverySite();
+			expect((await undo(signedIn, listed, HOST)).status).toBe(200);
+			const list = { kind: "list", hosts: ["example.org"] };
+			expect((await answer(signedIn, listed, HOST, list)).status).toBe(200);
+			expect((await sites(signedIn)).everySite).toBe(false);
+
+			await allowEverySite();
+			expect((await undo(signedIn, asked, HOST)).status).toBe(200);
+			expect(await sites(signedIn)).toEqual({ hosts: ["example.org"], everySite: true });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
+
 	it("carries on when a page only loads an image from a site the owner removed in Settings", async () => {
 		const other = "example.net";
 		const signedIn = await setUp();

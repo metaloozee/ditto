@@ -3376,7 +3376,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const next = allows ? joined(chosen, changed) : without(chosen, changed);
 		if (next.hosts.length > Math.max(MAX_HOSTS, chosen.hosts.length)) return "full";
 		const asked = [...this.ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })];
-		const mayBeThisAddRepeated = (each: BlockedSite) => allows && each.answeredVia === "settings";
+		const added = without(changed, chosen);
+		const addsNothing = !added.everySite && added.hosts.length + added.sets.length === 0;
+		const mayBeThisAddRepeated = (each: BlockedSite) =>
+			allows && addsNothing && each.answeredVia === "settings";
 		const overruled = Object.fromEntries(
 			asked.flatMap(([key, each]) =>
 				each.status === "pending" || mayBeThisAddRepeated(each)
@@ -3389,7 +3392,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			...waiting,
 			status: "allowed",
 			answer,
-			added: without(changed, chosen),
+			added,
 			answeredAt: new Date().toISOString(),
 			answeredVia: "settings",
 		};
