@@ -1,24 +1,25 @@
-const ink = "#121321";
-const steel = "#464760";
-const face = "#303145";
-const rim = "#77798b";
-const gold = "#f3a350";
+import { type Brush, brush, clamp, ease, face, girder, gold, ink, rim, steel } from "./pixels.ts";
 
-function brush(ctx: CanvasRenderingContext2D) {
-	return (x: number, y: number, w: number, h: number, color: string) => {
-		ctx.fillStyle = color;
-		ctx.fillRect(Math.round(x), Math.round(y), w, h);
-	};
-}
-
-type Brush = ReturnType<typeof brush>;
-
-function girder(rect: Brush, x: number, y: number, width: number) {
-	rect(x, y, width, 7, ink);
-	rect(x, y + 1, width, 4, face);
-	rect(x, y + 1, width, 1, steel);
-	for (let i = x + 2; i < x + width - 1; i += 10) rect(i, y + 3, 1, 1, rim);
-}
+const EVENING = [
+	"#44354b",
+	"#63404e",
+	"#914f4e",
+	"#b8654e",
+	"#ce7d52",
+	"#df935c",
+	"#a26552",
+	"#704653",
+];
+export const MORNING = [
+	"#3f6286",
+	"#4f7ea3",
+	"#6a9cb8",
+	"#8fb6bd",
+	"#c4c9ad",
+	"#eecb8c",
+	"#b98a63",
+	"#6d5a62",
+];
 
 function pipe(rect: Brush, x: number, y: number, height: number) {
 	rect(x, y, 8, height, ink);
@@ -47,23 +48,13 @@ function lamp(rect: Brush, x: number, y: number) {
 	rect(x - 6, y + 10, 12, 1, "#ffb957");
 }
 
-function windowBay(rect: Brush, x: number, y: number) {
+function windowBay(rect: Brush, x: number, y: number, glass: readonly string[]) {
 	for (let i = 0; i < 48; i++) {
 		const rise = Math.round(Math.sqrt(24 ** 2 - (i - 24) ** 2));
 		rect(x + i, y - rise, 1, 66 + rise, ink);
 		rect(x + i, y - rise + 1, 1, 64 + rise, steel);
 		rect(x + i, y - rise + 3, 1, 61 + rise, ink);
 	}
-	const glass = [
-		"#44354b",
-		"#63404e",
-		"#914f4e",
-		"#b8654e",
-		"#ce7d52",
-		"#df935c",
-		"#a26552",
-		"#704653",
-	];
 	for (let i = 0; i < 40; i++) {
 		const rise = Math.floor(Math.sqrt(20 ** 2 - (i - 20) ** 2));
 		for (let j = -rise; j < 60; j++) {
@@ -80,7 +71,7 @@ function windowBay(rect: Brush, x: number, y: number) {
 	girder(rect, x - 2, y + 61, 52);
 }
 
-function arm(rect: Brush, x: number, y: number, reach: number) {
+export function arm(rect: Brush, x: number, y: number, reach: number) {
 	const orange = "#d57939";
 	const dark = "#883f35";
 	const joint = (cx: number, cy: number) => {
@@ -144,12 +135,13 @@ function arm(rect: Brush, x: number, y: number, reach: number) {
 		for (let j = 0; j < 4; j++) rect(x + i - j, y + 11 + j, 3, 1, ink);
 }
 
-function hall(
+export function hall(
 	ctx: CanvasRenderingContext2D,
 	width: number,
 	height: number,
 	belt: number,
 	compact: boolean,
+	{ glass = EVENING, hang = 28 } = {},
 ) {
 	const rect = brush(ctx);
 	const mid = Math.floor(width / 2);
@@ -162,9 +154,9 @@ function hall(
 		}
 		const bay = Math.floor(width * (compact ? 0.11 : 0.17));
 		const top = Math.max(36, belt - 123);
-		const ceiling = compact ? Math.max(12, Math.min(56, Math.floor((belt - 181) / 2))) : 24;
+		const ceiling = compact ? Math.max(12, Math.min(hang, Math.floor((belt - 181) / 2))) : 24;
 		ctx.globalAlpha = 0.72;
-		for (let x = bay - 50; x > -50; x -= 58) windowBay(rect, x, top);
+		for (let x = bay - 50; x > -50; x -= 58) windowBay(rect, x, top, glass);
 		ctx.globalAlpha = 1;
 		for (let i = 0; i < bay; i += 12) {
 			const y = top - 32 - (Math.floor(i / 24) % 3) * 5;
@@ -180,19 +172,19 @@ function hall(
 		}
 		girder(rect, 0, 0, bay + 14);
 		rect(bay + 13, 0, 3, 7, ink);
-		if (!compact || belt >= 248) lamp(rect, bay + 5, ceiling);
+		if (compact ? belt >= 248 : width >= 320) lamp(rect, bay + 5, ceiling);
 		ctx.restore();
 	}
 	const floor = belt - 53;
 	ctx.globalAlpha = 0.55;
 	for (let x = mid - 24 - Math.ceil(mid / 56) * 56; x < width; x += 56) {
-		windowBay(rect, x, floor - 24);
+		windowBay(rect, x, floor - 24, glass);
 		pipe(rect, x + 48, floor - 48, 48);
 	}
 	ctx.globalAlpha = 1;
 }
 
-function conveyor(rect: Brush, width: number, height: number, belt: number) {
+export function conveyor(rect: Brush, width: number, height: number, belt: number) {
 	const mid = Math.floor(width / 2);
 	const floor = belt - 53;
 	rect(0, floor - 10, width, 2, ink);
@@ -218,9 +210,6 @@ function conveyor(rect: Brush, width: number, height: number, belt: number) {
 		rect(x + 34, belt + 22, 6, 1, gold);
 	}
 }
-
-const clamp = (n: number) => Math.max(0, Math.min(1, n));
-const ease = (n: number) => (1 - Math.cos(Math.PI * clamp(n))) / 2;
 
 function vehicle(rect: Brush, x: number, y: number, race: boolean, color: string) {
 	if (race) {
