@@ -61,6 +61,7 @@ export type ComputerStatus =
 	  }
 	| {
 			computer: "running";
+			starting?: true;
 			policy: ComputerPolicy | null;
 			deadline: string | null;
 			isolation: IsolationCheck | null;
@@ -70,6 +71,8 @@ export type ComputerStatus =
 			screens: HeldScreen[];
 			waiting: ScreenWait[];
 	  };
+
+export type StopLoss = "work" | "files";
 
 export interface HeldScreen {
 	screen: number;
