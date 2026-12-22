@@ -3376,9 +3376,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const next = allows ? joined(chosen, changed) : without(chosen, changed);
 		if (next.hosts.length > Math.max(MAX_HOSTS, chosen.hosts.length)) return "full";
 		const asked = [...this.ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })];
+		const mayBeThisAddRepeated = (each: BlockedSite) => allows && each.answeredVia === "settings";
 		const overruled = Object.fromEntries(
 			asked.flatMap(([key, each]) =>
-				each.status === "pending" ? [] : [[key, overruledBy(changed, each)]],
+				each.status === "pending" || mayBeThisAddRepeated(each)
+					? []
+					: [[key, overruledBy(changed, each)]],
 			),
 		);
 		const waiting = allows ? asked.find(([, each]) => settles(changed, each))?.[1] : undefined;
@@ -3867,6 +3870,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const key = blockedKey({ task, host, bot });
 			const recorded = touched.get(key) ?? this.ctx.storage.kv.get<BlockedSite>(key);
 			const asksAgain =
+				kind === "navigation" &&
 				recorded?.overruledInSettings &&
 				covers(recorded.overruledInSettings, host) &&
 				!covers(this.#siteChoice(), host);

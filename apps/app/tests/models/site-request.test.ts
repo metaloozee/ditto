@@ -456,7 +456,7 @@ describe("a site request in the conversation", () => {
 		}
 	}, 90_000);
 
-	it("carries on a waiting task when the owner adds its site in Settings, and Undo takes that back", async () => {
+	it("carries on a waiting task when the owner adds its site in Settings, and Undo takes that back even after the add was sent twice", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId } = signedIn;
 		const statuses = async () => (await siteRequests(signedIn)).map(({ status }) => status);
@@ -470,6 +470,7 @@ describe("a site request in the conversation", () => {
 				await replyToNextWorkersAiTurn({ deltas: [reply] });
 			}
 			await inSettings(signedIn, "put", `/hosts/${HOST}`);
+			await inSettings(signedIn, "put", `/hosts/${HOST}`);
 			await settledTurn(signedIn, first.message, "completed");
 			await settledTurn(signedIn, second.message, "completed");
 			expect(await siteRequests(signedIn)).toEqual([
@@ -480,6 +481,30 @@ describe("a site request in the conversation", () => {
 			expect((await undo(signedIn, second, HOST)).status).toBe(200);
 			expect((await sites(signedIn)).hosts).toEqual(["example.org"]);
 			expect(await statuses()).toEqual(["pending", "pending"]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
+
+	it("carries on when a page only loads an image from a site the owner removed in Settings", async () => {
+		const other = "example.net";
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		try {
+			const asked = await blocked(signedIn, "Read the front page.");
+			await computer(context, workspaceId, [{ host: other, kind: "navigation" }]);
+			await opensPage(`https://${other}/`);
+			expect((await answer(signedIn, asked, HOST, { kind: "site" })).status).toBe(200);
+			await poll(async () => (await siteRequests(signedIn)).length).toBe(2);
+			await settledTurn(signedIn, asked.message);
+			await inSettings(signedIn, "delete", `/hosts/${HOST}`);
+			await computer(context, workspaceId, [{ host: HOST, kind: "subresource" }]);
+			await replyToNextWorkersAiTurn({ deltas: ["All read."] });
+
+			expect((await answer(signedIn, asked, other, { kind: "site" })).status).toBe(200);
+			await settledTurn(signedIn, asked.message, "completed");
+			const statuses = (await siteRequests(signedIn)).map(({ status }) => status);
+			expect(statuses).toEqual(["allowed", "allowed"]);
 		} finally {
 			await stop(context, workspaceId);
 		}
