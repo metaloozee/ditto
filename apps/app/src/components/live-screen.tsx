@@ -323,12 +323,12 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 			show(status);
 		} catch {
 			failed = true;
-			await readNow();
 		} finally {
 			underWay.current = false;
 			setAsked(undefined);
 		}
 		if (failed) {
+			void readNow();
 			toast({
 				id: "computer-power",
 				state: "error",

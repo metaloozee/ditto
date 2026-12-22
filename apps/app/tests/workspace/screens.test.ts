@@ -700,7 +700,7 @@ describe("the owner's power switch", () => {
 		expect(await computer(signedIn)).toMatchObject({ computer: "running" });
 	});
 
-	it("takes no other action while a retry runs, even if the failed one was slow to settle", async () => {
+	it("offers a retry though the status stalls, and takes no other action while it runs", async () => {
 		const signedIn = await team();
 		const { context, workspaceId } = signedIn;
 		await synthetic(signedIn);
@@ -715,13 +715,12 @@ describe("the owner's power switch", () => {
 			return route.continue();
 		});
 		await page.route(at(workspaceId, "/computer"), async (route) => {
-			await new Promise((resolve) => setTimeout(resolve, 1_000));
+			await released;
 			await route.continue();
 		});
 		await power(page).click();
 		await page.getByRole("button", { name: "Try again" }).click();
 		await expect.poll(() => starts).toBe(2);
-		await page.waitForTimeout(1_500);
 		expect(await page.getByText("Starting…", { exact: true }).isVisible()).toBe(true);
 		expect(await power(page).getAttribute("aria-disabled")).toBe("true");
 		release();
