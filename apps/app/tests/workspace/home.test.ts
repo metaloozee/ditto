@@ -159,6 +159,241 @@ async function showSidebar(page: Page) {
 	if (await trigger.isVisible()) await trigger.click();
 }
 
+describe.each([
+	{ on: "a desktop", device: undefined },
+	{ on: "a phone", device: PHONE },
+])("the app connections preview on $on", ({ device }) => {
+	const preview = async (state: string) => {
+		const { page } = await newVisitor(device);
+		await open(page, `/design/apps?state=${state}`);
+		return page;
+	};
+	const focused = (target: Locator) =>
+		target.evaluate((element) => element === document.activeElement);
+
+	it("searches the apps and warns who keeps the access before connecting, from the keyboard", async () => {
+		const page = await preview("browse");
+		const search = page.getByRole("searchbox", { name: "Search apps" });
+		await search.fill("zzz");
+		await page.getByText("No app matches “zzz”.", { exact: false }).waitFor();
+		await search.fill("notion");
+		await page.getByRole("button", { name: /^Notion/ }).press("Enter");
+		const notice = page.getByRole("dialog", { name: "Connect Notion" });
+		await notice.getByText("may keep copies of what your bots read", { exact: false }).waitFor();
+		await page.keyboard.press("Escape");
+		await notice.waitFor({ state: "hidden" });
+	});
+
+	it("says a GitHub connection covers every repository", async () => {
+		const page = await preview("first");
+		await page.getByRole("button", { name: /^GitHub/ }).click();
+		const notice = page.getByRole("dialog", { name: "Connect GitHub" });
+		await notice.getByText("Gives access to every repository you can access").waitFor();
+	});
+
+	it.each([
+		["cancelled", "You cancelled at GitHub, so nothing was saved."],
+		["failed", "GitHub didn’t finish connecting, and nothing was saved. Try again."],
+		["expired", "That took longer than ten minutes"],
+		["off", "Apps aren’t set up here"],
+	])("explains a connection that is %s", async (state, words) => {
+		const page = await preview(state);
+		await page.getByText(words, { exact: false }).waitFor();
+	});
+
+	it("keeps connected apps when the list doesn’t load, and loads it again", async () => {
+		const page = await preview("unavailable");
+		await page.getByRole("button", { name: /^GitHub ada-lovelace/ }).waitFor();
+		await page.getByRole("button", { name: "Try again" }).click();
+		await page.getByRole("button", { name: "See all 9 in Code" }).click();
+		await page.getByRole("button", { name: /^Cloudflare/ }).waitFor();
+	});
+
+	it("doesn’t offer to connect Gmail where it isn’t set up", async () => {
+		const page = await preview("no-gmail");
+		await page.getByRole("button", { name: /^Gmail .*Not set up/ }).click();
+		const sheet = page.getByRole("dialog", { name: "Gmail isn’t set up here" });
+		await sheet.waitFor();
+		expect(await sheet.getByRole("button", { name: /Continue/ }).count()).toBe(0);
+	});
+
+	it("disconnects one of two accounts without ever starting on Disconnect", async () => {
+		const page = await preview("browse");
+		await page.getByRole("button", { name: /^Gmail 2 accounts/ }).press("Enter");
+		const sheet = page.getByRole("dialog", { name: "Gmail" });
+		await expect.poll(() => focused(sheet.getByRole("button", { name: "Done" }))).toBe(true);
+		await sheet.getByRole("button", { name: "Disconnect ada@example.com" }).press("Enter");
+		const ask = page.getByRole("dialog", { name: "Disconnect ada@example.com?" });
+		await ask.getByText("Support loses it at once", { exact: false }).waitFor();
+		await expect.poll(() => focused(ask.getByRole("button", { name: "Keep it" }))).toBe(true);
+		await ask.getByRole("button", { name: "Disconnect", exact: true }).press("Enter");
+		await page.getByText("ada@example.com is disconnected").waitFor();
+		await sheet.getByText("ada@acme.example needs you to sign in again").waitFor();
+		expect(await sheet.getByText("ada@example.com").count()).toBe(0);
+	});
+
+	it("forgets a cancelled connection when the app is opened again", async () => {
+		const page = await preview("cancelled");
+		const notice = page.getByRole("dialog", { name: "Connect GitHub" });
+		await notice.getByText("You cancelled at GitHub").waitFor();
+		await notice.getByRole("button", { name: "Cancel" }).click();
+		await notice.waitFor({ state: "hidden" });
+		await page.getByRole("button", { name: /^GitHub/ }).click();
+		await notice.getByText("Gives access to every repository you can access").waitFor();
+		expect(await notice.getByText("You cancelled at GitHub").count()).toBe(0);
+	});
+
+	it("keeps the keyboard’s place when a whole kind is opened", async () => {
+		const page = await preview("browse");
+		await page.getByRole("button", { name: "See all 9 in Code" }).press("Enter");
+		const kind = page.getByRole("button", { name: "Code", exact: true });
+		await expect.poll(() => focused(kind)).toBe(true);
+		expect(await kind.getAttribute("aria-pressed")).toBe("true");
+	});
+
+	it("shows a disconnection under way and holds the sheet open", async () => {
+		const page = await preview("disconnecting");
+		await page.getByRole("button", { name: /^Linear/ }).click();
+		await page.getByRole("dialog").getByText("Linear didn’t say which account this is").waitFor();
+		await page.getByRole("button", { name: "Disconnect Linear" }).click();
+		const ask = page.getByRole("dialog", { name: "Disconnect this Linear account?" });
+		await ask.getByRole("button", { name: "Disconnect", exact: true }).press("Enter");
+		await expect.poll(() => ask.getByRole("button", { name: "Keep it" }).isDisabled()).toBe(true);
+		await page.keyboard.press("Escape");
+		expect(await ask.isVisible()).toBe(true);
+	});
+
+	it("says where to withdraw access the app couldn’t be asked about", async () => {
+		const page = await preview("unrevoked");
+		await page.getByRole("button", { name: /^GitHub ada-lovelace/ }).click();
+		await page.getByRole("button", { name: "Disconnect ada-lovelace" }).click();
+		await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+		const left = page.getByRole("dialog", { name: "GitHub may still list Composio" });
+		expect(
+			await left.getByRole("link", { name: "Open GitHub’s access page" }).getAttribute("href"),
+		).toBe("https://github.com/settings/applications");
+	});
+
+	it("takes back a saved rule under its app", async () => {
+		const page = await preview("browse");
+		await page.getByRole("button", { name: /^GitHub ada-lovelace/ }).click();
+		await page.getByRole("button", { name: "2 actions always allowed" }).press("Enter");
+		await page.getByRole("button", { name: "Ask again for Comment on an issue" }).press("Enter");
+		await page.getByRole("button", { name: "1 action always allowed" }).waitFor();
+	});
+
+	it("chooses a bot’s repositories from its settings by keyboard", async () => {
+		const page = await preview("bot");
+		const settings = page.getByRole("dialog", { name: /Researcher/ }).first();
+		await settings
+			.getByRole("button", { name: "2 repositories, 1 no longer available" })
+			.press("Enter");
+		const list = page.getByRole("dialog", { name: "Researcher’s repositories" });
+		await list.getByRole("button", { name: "Remove acme/old-billing" }).press("Enter");
+		await list.getByRole("searchbox", { name: "Search repositories" }).fill("docs");
+		await list.getByRole("checkbox", { name: "acme/docs" }).press("Space");
+		await list.getByText("3 of 32 chosen").waitFor();
+		await list.getByRole("button", { name: "Done" }).press("Enter");
+		await settings.getByRole("button", { name: "3 repositories", exact: true }).waitFor();
+	});
+
+	it("starts a bot with no repositories, and no apps with nothing connected", async () => {
+		const page = await preview("no-repositories");
+		await page.getByText("GitHub, no repositories yet").waitFor();
+		await page.getByRole("button", { name: "Choose repositories" }).press("Enter");
+		await page.getByText("None chosen. Researcher can’t use GitHub yet.").waitFor();
+		const empty = await preview("bot-empty");
+		await empty.getByText("No apps are connected yet.").waitFor();
+		await empty.getByRole("button", { name: "Connect an app" }).press("Enter");
+		await empty.getByRole("heading", { name: "Apps", exact: true, level: 2 }).waitFor();
+	});
+
+	it("turns a read under way into a finished one", async () => {
+		const page = await preview("working");
+		await page.getByRole("button", { name: "Reading GitHub" }).waitFor();
+		await page.getByRole("button", { name: "Read GitHub" }).waitFor();
+	});
+
+	it("leads from a bot that can’t use an app to where that is fixed", async () => {
+		const page = await preview("missing");
+		await page.getByRole("button", { name: "Choose another model" }).waitFor();
+		await page.getByRole("button", { name: "Connect Slack" }).waitFor();
+		await page.getByRole("button", { name: "Open Writer’s apps" }).press("Enter");
+		const settings = page.getByRole("dialog", { name: /Writer/ });
+		await settings.getByText("None switched on").waitFor();
+	});
+
+	it("tells a new read, a result used again and a failure apart", async () => {
+		const page = await preview("used");
+		await page.getByRole("button", { name: "Read GitHub" }).press("Enter");
+		await page.getByText("Listed 24 open issues in acme/web").waitFor();
+		await page.getByRole("button", { name: "GitHub, from 9:12 AM" }).press("Enter");
+		await page.getByText("9:12 AM. GitHub wasn’t asked again.").waitFor();
+		await page.getByRole("button", { name: "Gmail didn’t answer" }).waitFor();
+	});
+
+	it("shows a whole email before it is sent and never offers Always allow for a deletion", async () => {
+		const page = await preview("approve");
+		const email = page.getByRole("region", { name: "Approval request: Send an email" });
+		await email.getByText("Bcc deals@acme.example").waitFor();
+		await email.getByText("invoice-november.pdf").waitFor();
+		await email.getByRole("button", { name: "Show all 184 words" }).press("Enter");
+		await email.getByRole("button", { name: "Show less" }).waitFor();
+		for (const action of ["Delete a branch", "Update a repository ruleset"]) {
+			const card = page.getByRole("region", { name: `Approval request: ${action}` });
+			await card.getByRole("button", { name: "Allow once" }).waitFor();
+			expect(await card.getByRole("button", { name: "Always allow" }).count()).toBe(0);
+		}
+		await email.getByRole("button", { name: "Always allow" }).press("Enter");
+		await email.getByText("Always allowed: send an email").waitFor();
+	});
+
+	it("keeps a different account off for every bot after signing in again", async () => {
+		const page = await preview("other-account");
+		await page.getByRole("button", { name: "Reconnect" }).press("Enter");
+		await page.getByText("You signed in as ada@home.example", { exact: false }).waitFor();
+		await page.getByRole("button", { name: "Open Support’s apps" }).press("Enter");
+		const settings = page.getByRole("dialog", { name: /Support/ });
+		const added = settings.getByRole("switch", { name: /ada@home\.example/ });
+		expect(await added.getAttribute("aria-checked")).toBe("false");
+	});
+
+	it("answers a change, a lost answer and a sign-in on the Desk", async () => {
+		const page = await preview("desk");
+		const reply = entry(page, "Support", "Answer Marco about the checkout");
+		await reply.getByText("Check in Gmail first.", { exact: false }).waitFor();
+		await reply.getByRole("button", { name: "Don’t try again" }).press("Enter");
+		await reply.getByText("You chose not to try again").waitFor();
+		const comment = entry(page, "Support", "Tell people on 482 that it’s fixed");
+		await comment.getByRole("button", { name: "Deny" }).press("Enter");
+		await comment.getByText("Nothing changed in GitHub.", { exact: false }).waitFor();
+		const calendar = entry(page, "Scheduler", "Find an hour with Marco this week");
+		await calendar.getByRole("button", { name: "Reconnect" }).press("Enter");
+		await calendar.getByText("Gmail is reconnected").waitFor();
+		const refund = entry(page, "Support", "Reply to the refund email");
+		await refund.getByRole("button", { name: "Reconnect" }).press("Enter");
+		await refund.getByText("You signed in as ada@home.example", { exact: false }).waitFor();
+		await refund.getByRole("button", { name: "Open Support’s apps" }).press("Enter");
+		const settings = page.getByRole("dialog", { name: /Support/ });
+		await settings.getByRole("switch", { name: /ada@home\.example/ }).waitFor();
+		await page.keyboard.press("Escape");
+		await settings.waitFor({ state: "hidden" });
+		const branch = entry(page, "Support", "Clear out old branches");
+		await branch.getByRole("button", { name: "Allow once" }).waitFor();
+		expect(await branch.getByRole("button", { name: "Always allow" }).count()).toBe(0);
+	});
+
+	it("keeps every page of it inside the screen", async () => {
+		for (const state of ["browse", "used", "approve", "desk"]) {
+			const page = await preview(state);
+			await page.getByRole("button").first().waitFor();
+			expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+				true,
+			);
+		}
+	});
+});
+
 describe("workspace portraits", () => {
 	it("keeps each bot's expression when switching conversations, including with reduced motion", async () => {
 		const { page } = await newVisitor({ reducedMotion: "reduce" });

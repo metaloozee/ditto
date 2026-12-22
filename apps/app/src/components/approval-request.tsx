@@ -14,7 +14,7 @@ import type { ActionApproval } from "#/workspace-rpc.ts";
 
 export type ApprovalState = Pick<ActionApproval, "bot" | "action" | "status" | "always">;
 
-function settled({ status, always }: ApprovalState) {
+export function settled({ status, always }: Pick<ApprovalState, "status" | "always">) {
 	if (status === "declined") return { title: "Denied", detail: "It didn’t run", tone: "declined" };
 	if (status === "expired") {
 		return {

@@ -620,6 +620,13 @@ function DesignSystem() {
 						Steering and the Desk prototype
 					</Link>
 					<Link
+						to="/design/apps"
+						search={{ state: "browse" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						App connections prototype
+					</Link>
+					<Link
 						to="/design/team"
 						search={{ state: "thread" }}
 						className={buttonVariants({ variant: "outline", className: "self-start" })}
