@@ -197,6 +197,7 @@ export function useDesk({
 	const requests = [...approvalRequests, ...siteEntries, ...uncertainEntries];
 
 	const answer = async (id: string, decision: DeskDecision) => {
+		if (decision.kind === "reconnect") return "This request can’t be answered here";
 		if (decision.kind === "approval") {
 			const approval = approvals[id];
 			if (!approval) return "This request can’t be answered here";

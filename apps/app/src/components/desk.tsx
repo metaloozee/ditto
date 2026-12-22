@@ -3,6 +3,12 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
 import { useEffect, useRef, useState } from "react";
 
+import {
+	AppApprovalRequest,
+	type ReconnectAnswer,
+	ReconnectRequest,
+	UncertainAppRequest,
+} from "#/components/app-requests.tsx";
 import { ApprovalRequest, type ApprovalState } from "#/components/approval-request.tsx";
 import {
 	type SiteRequestState,
@@ -15,6 +21,7 @@ import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
+import type { AppApproval, ReconnectRequestState, UncertainAppChange } from "#/lib/apps.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
 import type { ReadSiteList, SiteAnswer, SiteAnsweredVia } from "#/workspace-rpc.ts";
 
@@ -45,18 +52,23 @@ export type DeskRequest = Base &
 		| { kind: "approval"; approval: ApprovalState }
 		| { kind: "site"; site: SiteRequestState }
 		| { kind: "uncertain"; uncertain: UncertainAction }
+		| { kind: "app-change"; approval: AppApproval }
+		| { kind: "app-uncertain"; uncertain: UncertainAppChange }
+		| { kind: "reconnect"; reconnect: ReconnectRequestState }
 	);
 
 export type DeskDecision =
 	| { kind: "approval"; decision: Decision }
 	| { kind: "site"; answer: SiteAnswer }
 	| { kind: "undo-site" }
-	| { kind: "uncertain"; decision: UncertainAnswer };
+	| { kind: "uncertain"; decision: UncertainAnswer }
+	| { kind: "reconnect"; answer: ReconnectAnswer };
 
 export interface DeskHandlers {
 	onAnswer: (id: string, decision: DeskDecision) => Promise<string | undefined>;
 	onReadList: (text: string, id: string) => Promise<ReadSiteList | string>;
 	onOpenConversation: (bot: string) => void;
+	onChooseBots?: () => void;
 }
 
 const waitedFor = (minutes: number) =>
@@ -77,12 +89,21 @@ function whereOf(request: DeskRequest) {
 	return `in ${conversationOf(bot ?? cardIn(request).name)}`;
 }
 
-const allowed = (request: DeskRequest) =>
-	request.kind === "approval"
-		? request.approval.status === "used" || request.approval.status === "approved"
-		: request.kind === "site"
-			? request.site.status === "allowed"
-			: request.uncertain.status === "once";
+function allowed(request: DeskRequest) {
+	switch (request.kind) {
+		case "approval":
+			return request.approval.status === "used" || request.approval.status === "approved";
+		case "app-change":
+			return request.approval.status === "used";
+		case "site":
+			return request.site.status === "allowed";
+		case "reconnect":
+			return request.reconnect.status === "reconnected";
+		case "uncertain":
+		case "app-uncertain":
+			return request.uncertain.status === "once";
+	}
+}
 
 function OpenConversation({ bot, onOpen }: { bot: Conversation; onOpen: (bot: string) => void }) {
 	return (
@@ -122,6 +143,36 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 				onAnswer={(given) => answer({ kind: "site", answer: given })}
 				onUndo={() => answer({ kind: "undo-site" })}
 				onReadList={(text) => handlers.onReadList(text, request.id)}
+			/>
+		);
+	}
+	if (request.kind === "app-change") {
+		return (
+			<AppApprovalRequest
+				bare
+				approval={request.approval}
+				bot={request.bot.name}
+				onAnswer={(decision) => answer({ kind: "approval", decision })}
+			/>
+		);
+	}
+	if (request.kind === "app-uncertain") {
+		return (
+			<UncertainAppRequest
+				bare
+				uncertain={request.uncertain}
+				onAnswer={(decision) => answer({ kind: "uncertain", decision })}
+			/>
+		);
+	}
+	if (request.kind === "reconnect") {
+		return (
+			<ReconnectRequest
+				bare
+				request={request.reconnect}
+				bot={request.bot.name}
+				onAnswer={(given) => answer({ kind: "reconnect", answer: given })}
+				onChooseBots={handlers.onChooseBots}
 			/>
 		);
 	}
