@@ -51,6 +51,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "drizzle-kit": "1.0.0-rc.5",
+    "fast-check": "^5.0.1",
     "playwright": "1.65.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",

@@ -18,7 +18,10 @@
     "src/tasks.ts",
     "src/threads.ts",
     "src/timeline.ts",
-    "src/team.ts"
+    "src/team.ts",
+    "tests/memory-storage.ts",
+    "tests/tasks.test.ts",
+    "tests/threads.test.ts"
   ],
   "compilerOptions": {
     "target": "ES2022",
