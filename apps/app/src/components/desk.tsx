@@ -68,7 +68,7 @@ export interface DeskHandlers {
 	onAnswer: (id: string, decision: DeskDecision) => Promise<string | undefined>;
 	onReadList: (text: string, id: string) => Promise<ReadSiteList | string>;
 	onOpenConversation: (bot: string) => void;
-	onChooseBots?: () => void;
+	onOpenApps?: (bot: string) => void;
 }
 
 const waitedFor = (minutes: number) =>
@@ -172,7 +172,7 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 				request={request.reconnect}
 				bot={request.bot.name}
 				onAnswer={(given) => answer({ kind: "reconnect", answer: given })}
-				onChooseBots={handlers.onChooseBots}
+				onOpenApps={handlers.onOpenApps && (() => handlers.onOpenApps?.(request.bot.id))}
 			/>
 		);
 	}

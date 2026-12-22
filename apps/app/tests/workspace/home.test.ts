@@ -352,7 +352,10 @@ describe.each([
 		const page = await preview("other-account");
 		await page.getByRole("button", { name: "Reconnect" }).press("Enter");
 		await page.getByText("You signed in as ada@home.example", { exact: false }).waitFor();
-		await page.getByRole("button", { name: "Choose bots" }).waitFor();
+		await page.getByRole("button", { name: "Open Support’s apps" }).press("Enter");
+		const settings = page.getByRole("dialog", { name: /Support/ });
+		const added = settings.getByRole("switch", { name: /ada@home\.example/ });
+		expect(await added.getAttribute("aria-checked")).toBe("false");
 	});
 
 	it("answers a change, a lost answer and a sign-in on the Desk", async () => {
@@ -370,7 +373,11 @@ describe.each([
 		const refund = entry(page, "Support", "Reply to the refund email");
 		await refund.getByRole("button", { name: "Reconnect" }).press("Enter");
 		await refund.getByText("You signed in as ada@home.example", { exact: false }).waitFor();
-		await refund.getByRole("button", { name: "Choose bots" }).waitFor();
+		await refund.getByRole("button", { name: "Open Support’s apps" }).press("Enter");
+		const settings = page.getByRole("dialog", { name: /Support/ });
+		await settings.getByRole("switch", { name: /ada@home\.example/ }).waitFor();
+		await page.keyboard.press("Escape");
+		await settings.waitFor({ state: "hidden" });
 		const branch = entry(page, "Support", "Clear out old branches");
 		await branch.getByRole("button", { name: "Allow once" }).waitFor();
 		expect(await branch.getByRole("button", { name: "Always allow" }).count()).toBe(0);

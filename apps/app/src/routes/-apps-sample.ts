@@ -132,8 +132,12 @@ export const REPOSITORIES: readonly string[] = [
 	...names("difference-club", "website newsletter events member-list"),
 ];
 
-const botApps = (bot: string, chosen: readonly string[]): readonly BotApp[] =>
-	CONNECTIONS.map((connection) => ({
+const botApps = (
+	bot: string,
+	chosen: readonly string[],
+	connections = CONNECTIONS,
+): readonly BotApp[] =>
+	connections.map((connection) => ({
 		connection,
 		on: connection.bots.includes(bot),
 		...(connection.app.id === "github"
@@ -148,6 +152,12 @@ const botApps = (bot: string, chosen: readonly string[]): readonly BotApp[] =>
 
 export const RESEARCHER_APPS = botApps("Researcher", ["acme/web", "acme/api", "acme/old-billing"]);
 export const NO_REPOSITORIES = botApps("Researcher", []);
+export const OTHER_ACCOUNT = "ada@home.example";
+export const SUPPORT_APPS = botApps(
+	"Support",
+	[],
+	[...CONNECTIONS, { id: "gmail-other", app: GMAIL, who: OTHER_ACCOUNT, bots: [], rules: [] }],
+);
 export const WRITER_APPS = botApps("Writer", []);
 
 const READ: AppUse = {

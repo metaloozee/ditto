@@ -154,13 +154,13 @@ export function ReconnectRequest({
 	bot,
 	bare,
 	onAnswer,
-	onChooseBots,
+	onOpenApps,
 }: {
 	request: ReconnectRequestState;
 	bot: string;
 	bare?: boolean;
 	onAnswer: Answer<ReconnectAnswer>;
-	onChooseBots?: () => void;
+	onOpenApps?: () => void;
 }) {
 	const button = useAnswer(onAnswer);
 	const narrow = useIsMobile();
@@ -174,7 +174,7 @@ export function ReconnectRequest({
 		different: {
 			good: false,
 			title: "That’s a different account",
-			detail: `You signed in as ${signedInAs ?? "another account"}, not ${account}. It’s connected, and off for every bot until you choose.`,
+			detail: `You signed in as ${signedInAs ?? "another account"}, not ${account}. It’s connected, and off for every bot. Switch it on in ${bot}’s settings to use it.`,
 		},
 		declined: { good: false, title: "Not now", detail: `${bot} carries on without ${app.name}` },
 	};
@@ -203,10 +203,10 @@ export function ReconnectRequest({
 						</Actions>
 					) : (
 						status === "different" &&
-						onChooseBots && (
+						onOpenApps && (
 							<Actions narrow={narrow}>
-								<Button variant="outline" onClick={onChooseBots}>
-									Choose bots
+								<Button variant="outline" onClick={onOpenApps}>
+									Open {bot}’s apps
 								</Button>
 							</Actions>
 						)

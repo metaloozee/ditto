@@ -38,8 +38,10 @@ import {
 	GITHUB,
 	GMAIL,
 	NO_REPOSITORIES,
+	OTHER_ACCOUNT,
 	RESEARCHER_APPS,
 	RULESET,
+	SUPPORT_APPS,
 	UNCERTAIN,
 	USES,
 	WITHOUT_GMAIL,
@@ -121,7 +123,7 @@ type PageState = (typeof PAGE_STATES)[number];
 
 function Preview({ state }: { state: State }) {
 	const talk = TALKS[state];
-	const start = talk?.bot ?? "researcher";
+	const start = talk?.bot ?? (state === "desk" ? "support" : "researcher");
 	const home = useHome(start, false);
 	const inBot = state === "bot" || state === "bot-empty" || state === "no-repositories";
 	const settingsOf = botAt(start);
@@ -156,7 +158,7 @@ function Preview({ state }: { state: State }) {
 					<PagePreview state={isPage(state) ? state : "browse"} />
 				) : pane === "desk" ? (
 					<DeskPreview
-						onApps={() => setPane("apps")}
+						onOpenApps={() => setSettings(true)}
 						onOpenConversation={(id) => {
 							setPane(undefined);
 							home.setPlace(id);
@@ -204,7 +206,9 @@ const appsIn = (state: State) =>
 			? NO_REPOSITORIES
 			: state === "missing"
 				? WRITER_APPS
-				: RESEARCHER_APPS;
+				: state === "desk" || state === "other-account"
+					? SUPPORT_APPS
+					: RESEARCHER_APPS;
 
 function PagePreview({ state }: { state: PageState }) {
 	const problem =
@@ -336,20 +340,14 @@ function WorkingTalk() {
 }
 
 function ReconnectTalk({ onSettings }: Doors) {
-	return <Reconnecting onChooseBots={onSettings} />;
+	return <Reconnecting onOpenApps={onSettings} />;
 }
 
 function OtherAccountTalk({ onSettings }: Doors) {
-	return <Reconnecting signedInAs="ada@home.example" onChooseBots={onSettings} />;
+	return <Reconnecting signedInAs={OTHER_ACCOUNT} onOpenApps={onSettings} />;
 }
 
-function Reconnecting({
-	signedInAs,
-	onChooseBots,
-}: {
-	signedInAs?: string;
-	onChooseBots: () => void;
-}) {
+function Reconnecting({ signedInAs, onOpenApps }: { signedInAs?: string; onOpenApps: () => void }) {
 	const [request, setRequest] = useState<ReconnectRequestState>({
 		app: GMAIL,
 		who: "ada@acme.example",
@@ -370,7 +368,7 @@ function Reconnecting({
 						});
 						return undefined;
 					}}
-					onChooseBots={onChooseBots}
+					onOpenApps={onOpenApps}
 				/>
 			</Conversation>
 		</Messages>
@@ -453,7 +451,7 @@ function UncertainTalk() {
 }
 
 const SUPPORT = botAt("support");
-const OTHER_ACCOUNT = "refund";
+const REFUND = "refund";
 const WAITING: readonly DeskRequest[] = [
 	{
 		id: "reply",
@@ -480,7 +478,7 @@ const WAITING: readonly DeskRequest[] = [
 		reconnect: { app: GMAIL, who: "ada@acme.example", status: "waiting" },
 	},
 	{
-		id: OTHER_ACCOUNT,
+		id: REFUND,
 		bot: SUPPORT,
 		task: "Reply to the refund email",
 		waited: 2,
@@ -512,10 +510,10 @@ function settle(request: DeskRequest, decision: DeskDecision): DeskRequest {
 	}
 	if (request.kind === "reconnect" && decision.kind === "reconnect") {
 		const back = decision.answer === "reconnect";
-		if (back && request.id === OTHER_ACCOUNT) {
+		if (back && request.id === REFUND) {
 			return {
 				...request,
-				reconnect: { ...request.reconnect, status: "different", signedInAs: "ada@home.example" },
+				reconnect: { ...request.reconnect, status: "different", signedInAs: OTHER_ACCOUNT },
 				answered: at("Signed in with a different account"),
 			};
 		}
@@ -529,10 +527,10 @@ function settle(request: DeskRequest, decision: DeskDecision): DeskRequest {
 }
 
 function DeskPreview({
-	onApps,
+	onOpenApps,
 	onOpenConversation,
 }: {
-	onApps: () => void;
+	onOpenApps: (bot: string) => void;
 	onOpenConversation: (bot: string) => void;
 }) {
 	const [requests, setRequests] = useState(WAITING);
@@ -547,7 +545,7 @@ function DeskPreview({
 			}}
 			onReadList={async () => "Pasting a list isn’t in this preview."}
 			onOpenConversation={onOpenConversation}
-			onChooseBots={onApps}
+			onOpenApps={onOpenApps}
 		/>
 	);
 }
