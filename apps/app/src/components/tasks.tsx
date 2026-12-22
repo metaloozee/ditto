@@ -446,7 +446,7 @@ function ViewScroll({ phone, children }: { phone: boolean; children: ReactNode }
 				{children}
 			</ScrollArea.Viewport>
 			<ScrollArea.Scrollbar className="absolute inset-y-1 end-0.5 flex w-1 justify-center">
-				<ScrollArea.Thumb className="w-full rounded-full bg-muted-foreground/40" />
+				<ScrollArea.Thumb className="w-full rounded-full bg-muted-foreground/25" />
 			</ScrollArea.Scrollbar>
 		</ScrollArea.Root>
 	);
