@@ -887,6 +887,7 @@ export function BotSettings({
 	open,
 	onOpenChange,
 	onDelete,
+	apps,
 }: {
 	name: string;
 	role: string;
@@ -898,6 +899,7 @@ export function BotSettings({
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	onDelete?: () => void;
+	apps?: React.ReactNode;
 }) {
 	const narrow = useIsMobile();
 	const header = (
@@ -928,6 +930,7 @@ export function BotSettings({
 				override={override}
 				onOverrideChange={onOverrideChange}
 			/>
+			{apps}
 		</div>
 	);
 	return (

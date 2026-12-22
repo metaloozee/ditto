@@ -1,0 +1,116 @@
+export interface App {
+	id: string;
+	name: string;
+	what: string;
+	kind: string;
+	logo: string;
+	accessPage?: string;
+	hasRepositories?: boolean;
+	missingSetup?: string;
+}
+
+export interface AppRule {
+	id: string;
+	action: string;
+}
+
+export interface AppConnection {
+	id: string;
+	app: App;
+	who?: string;
+	expired?: boolean;
+	bots: readonly string[];
+	rules: readonly AppRule[];
+}
+
+export type Catalogue =
+	| { state: "ready"; apps: readonly App[] }
+	| { state: "loading" | "unavailable" | "off" };
+
+export type ConnectProblem = "cancelled" | "failed" | "expired";
+
+export type Disconnected = { revoked: boolean } | { refused: string };
+
+export interface RepositoryChoice {
+	chosen: readonly string[];
+	available: readonly string[];
+}
+
+export interface BotApp {
+	connection: AppConnection;
+	on: boolean;
+	repositories?: RepositoryChoice;
+}
+
+export interface AppUse {
+	app: App;
+	who?: string;
+	kind: "read" | "change";
+	phase: "working" | "done" | "failed" | "earlier";
+	steps: readonly string[];
+	at: string;
+	problem?: string;
+}
+
+export type FieldValue = string | number | boolean | readonly string[];
+
+export type Field = readonly [name: string, value: FieldValue];
+
+export type ChangeContent =
+	| {
+			kind: "email";
+			to: string;
+			cc?: string;
+			bcc?: string;
+			subject: string;
+			body: string;
+			others?: readonly Field[];
+	  }
+	| {
+			kind: "record";
+			place: string;
+			object: string;
+			body?: string;
+			groups?: readonly { title: string; fields: readonly Field[] }[];
+			empty?: readonly string[];
+	  };
+
+export interface AppChange {
+	app: App;
+	who?: string;
+	action: string;
+	effect: "change" | "unmarked" | "delete";
+	content: ChangeContent;
+}
+
+export interface AppApproval {
+	change: AppChange;
+	status: "pending" | "used" | "declined" | "expired" | "withdrawn";
+	always?: boolean;
+}
+
+export interface UncertainAppChange {
+	change: AppChange;
+	sentAt: string;
+	risk: string;
+	status: "waiting" | "once" | "declined" | "expired";
+}
+
+export interface ReconnectRequestState {
+	app: App;
+	who?: string;
+	status: "waiting" | "reconnected" | "different" | "declined";
+	signedInAs?: string;
+}
+
+export const accountName = ({ app, who }: { app: App; who?: string }) =>
+	who ?? `${app.name} didn’t say which account this is`;
+
+export const lowerFirst = (text: string) => `${text[0]?.toLowerCase() ?? ""}${text.slice(1)}`;
+
+export const matchingApps = (apps: readonly App[], query: string) => {
+	const needle = query.trim().toLowerCase();
+	return apps.filter(({ name, what, kind }) =>
+		`${name} ${what} ${kind}`.toLowerCase().includes(needle),
+	);
+};

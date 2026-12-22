@@ -1,5 +1,6 @@
 import { Collapsible } from "@base-ui/react/collapsible";
 import {
+	DashboardCircleAddIcon,
 	Add01Icon,
 	Alert02Icon,
 	ArrowDown01Icon,
@@ -183,6 +184,12 @@ export interface ThreadLinks {
 	onNew?: () => void;
 }
 
+export interface AppsLink {
+	open: boolean;
+	onOpen: () => void;
+	trouble?: string;
+}
+
 export interface TimelineLink {
 	open: boolean;
 	onOpen: () => void;
@@ -256,6 +263,7 @@ export function WorkspaceView({
 	maxLength,
 	threads,
 	timeline,
+	apps,
 }: {
 	account: Account;
 	workspace: Workspace;
@@ -288,6 +296,7 @@ export function WorkspaceView({
 	maxLength?: number;
 	threads?: ThreadLinks;
 	timeline?: TimelineLink;
+	apps?: AppsLink;
 }) {
 	const faces = React.useMemo(() => workspaceFaces(workspace.workspaceId), [workspace.workspaceId]);
 	const docked = useDocked();
@@ -360,7 +369,8 @@ export function WorkspaceView({
 					desk={desk}
 					threads={threads}
 					timeline={timeline}
-					away={Boolean(thread || desk?.open || timeline?.open)}
+					apps={apps}
+					away={Boolean(thread || desk?.open || timeline?.open || apps?.open)}
 				/>
 				<SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
 					<h1 className="sr-only">
@@ -417,6 +427,7 @@ function WorkspaceSidebar({
 	desk,
 	threads,
 	timeline,
+	apps,
 	away,
 }: {
 	account: Account;
@@ -429,6 +440,7 @@ function WorkspaceSidebar({
 	desk?: DeskLink;
 	threads?: ThreadLinks;
 	timeline?: TimelineLink;
+	apps?: AppsLink;
 	away: boolean;
 }) {
 	const { open: pinned, isMobile, setOpenMobile } = useSidebar();
@@ -515,6 +527,15 @@ function WorkspaceSidebar({
 						{...timeline}
 						onOpen={() => {
 							timeline.onOpen();
+							setOpenMobile(false);
+						}}
+					/>
+				)}
+				{apps && (
+					<AppsRow
+						{...apps}
+						onOpen={() => {
+							apps.onOpen();
 							setOpenMobile(false);
 						}}
 					/>
@@ -848,6 +869,40 @@ function DeskRow({ pending, open, onOpen }: DeskLink) {
 							{pending}
 						</SidebarMenuBadge>
 					)}
+				</SidebarMenuItem>
+			</SidebarMenu>
+		</SidebarGroup>
+	);
+}
+
+function AppsRow({ open, onOpen, trouble }: AppsLink) {
+	const line = trouble ?? "What your bots can use";
+	return (
+		<SidebarGroup className="pt-0 pb-0">
+			<SidebarMenu>
+				<SidebarMenuItem>
+					<SidebarMenuButton
+						size="lg"
+						isActive={open}
+						tooltip={`Apps · ${line}`}
+						onClick={onOpen}
+						className={FACE_ROW}
+					>
+						<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+							<HugeiconsIcon icon={DashboardCircleAddIcon} className="size-5" />
+						</span>
+						<span className="grid min-w-0 flex-1 leading-tight">
+							<span className="truncate font-medium">Apps</span>
+							<span
+								className={cn(
+									"truncate text-caption text-muted-foreground",
+									trouble && "text-destructive",
+								)}
+							>
+								{line}
+							</span>
+						</span>
+					</SidebarMenuButton>
 				</SidebarMenuItem>
 			</SidebarMenu>
 		</SidebarGroup>
