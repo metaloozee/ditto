@@ -5,12 +5,12 @@ import * as Alchemy from "alchemy";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 
-import type { BotRpc } from "./apps/web/src/bot-rpc.ts";
-import type { CredentialsRpc } from "./apps/web/src/credentials-rpc.ts";
-import type { WorkspaceRpc } from "./apps/web/src/workspace-rpc.ts";
+import type { BotRpc } from "./apps/app/src/bot-rpc.ts";
+import type { CredentialsRpc } from "./apps/app/src/credentials-rpc.ts";
+import type { WorkspaceRpc } from "./apps/app/src/workspace-rpc.ts";
 
 const AuthDatabase = Cloudflare.D1.Database("auth-db", {
-	migrations: path.join(import.meta.dirname, "apps/web/drizzle"),
+	migrations: path.join(import.meta.dirname, "apps/app/drizzle"),
 });
 
 // Private: no r2.dev URL, custom domain or CORS. Only the app Worker reads it, after checking ownership.
@@ -42,7 +42,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				? {
 						AI: Cloudflare.Worker("workers-ai-stand-in", {
 							name: `ditto-app-${stage}-workers-ai`,
-							main: path.join(import.meta.dirname, "apps/web/tests/models/workers-ai-stand-in.ts"),
+							main: path.join(import.meta.dirname, "apps/app/tests/models/workers-ai-stand-in.ts"),
 							// Off the dev port it would take otherwise. Reached only through the binding.
 							dev: {
 								port: yield* Effect.orDie(
@@ -62,7 +62,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 					: {};
 		return {
 			name: `ditto-app-${stage}`,
-			rootDir: path.join(import.meta.dirname, "apps/web"),
+			rootDir: path.join(import.meta.dirname, "apps/app"),
 			main: "src/worker.ts",
 			// Matches the pinned workerd. The date alone turns on `nodejs_compat`.
 			compatibility: { date: "2026-10-26" },
@@ -72,9 +72,9 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				FILES: Files,
 				WORKSPACE: Cloudflare.Container<WorkspaceRpc>("workspace", {
 					className: "Workspace",
-					// The feasibility image: the egress filter and the shared computer (ADR-0013).
-					context: path.join(import.meta.dirname, "feasibility"),
-					dockerfile: path.join(import.meta.dirname, "feasibility/containers/Dockerfile"),
+					// The egress filter and the shared computer in one image (ADR-0013).
+					context: path.join(import.meta.dirname, "computer"),
+					dockerfile: path.join(import.meta.dirname, "computer/Dockerfile"),
 					instanceType: instanceType as "standard-1",
 					maxInstances,
 				}),

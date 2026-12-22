@@ -5,7 +5,7 @@ description: Drives Ditto's sign-up, sign-in, sign-in-method linking and session
 
 # Verify auth
 
-A run starts the **real** Worker (`alchemy dev --stage test`) on a fresh, migrated local D1. The Worker calls fake GitHub, Google and Resend servers, reusing `apps/web/tests/auth/fake-upstream.ts`. Each journey then signs up, signs in, links methods and signs out through the UI, the way a user would. A journey is **green** only when three things agree: what the user sees, what the fake inbox received, and what D1 now holds.
+A run starts the **real** Worker (`alchemy dev --stage test`) on a fresh, migrated local D1. The Worker calls fake GitHub, Google and Resend servers, reusing `apps/app/tests/auth/fake-upstream.ts`. Each journey then signs up, signs in, links methods and signs out through the UI, the way a user would. A journey is **green** only when three things agree: what the user sees, what the fake inbox received, and what D1 now holds.
 
 Run everything from the repo root. `A=.claude/skills/verify-auth/scripts/auth.sh`.
 

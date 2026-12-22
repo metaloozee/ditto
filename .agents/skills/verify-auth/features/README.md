@@ -33,4 +33,4 @@ This map is the maintained source for what Ditto's authentication does, from the
 
 ## Not covered here
 
-The Vitest suite in `apps/web/tests/auth/` already checks these at the HTTP or race level: concurrent code submission, verify throttling, wrong-code lockout, untrusted origins and return URLs, forged OAuth state, and disabled password and unlink endpoints. Run it with `pnpm exec vp test run --project auth`. It uses its own stage on port 1338.
+The Vitest suite in `apps/app/tests/auth/` already checks these at the HTTP or race level: concurrent code submission, verify throttling, wrong-code lockout, untrusted origins and return URLs, forged OAuth state, and disabled password and unlink endpoints. Run it with `pnpm exec vp test run --project auth`. It uses its own stage on port 1338.

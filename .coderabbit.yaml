@@ -5,5 +5,4 @@ reviews:
   path_filters:
     - "!.agents/skills/**"
     - "!.claude/skills/**"
-    - "!.cursor/skills/**"
     - "!skills-lock.json"

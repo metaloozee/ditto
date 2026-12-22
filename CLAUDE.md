@@ -2,4 +2,4 @@
 
 ## Claude Code
 
-Before running `blast-radius`, `create-verification-skill`, `how`, `maintain-verification-skill`, `recall`, `technical-writing`, `unslop` or `why`, read `docs/agents/claude-code-adapter.md` and map their Cursor names with it.
+Before running `create-verification-skill` or `maintain-verification-skill`, read `docs/agents/claude-code-adapter.md`.

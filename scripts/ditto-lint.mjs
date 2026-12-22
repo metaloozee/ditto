@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parseSync } from "vite-plus";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const src = resolve(root, "apps/web/src");
+const src = resolve(root, "apps/app/src");
 const guardFile = resolve(src, "lib/test-stage.ts");
 
 // The methods the platform itself calls on a class that extends one of its bases. `onRequest`

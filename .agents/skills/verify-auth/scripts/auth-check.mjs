@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../../..");
-const { chromium, devices } = createRequire(join(repo, "apps/web/package.json"))("playwright");
+const { chromium, devices } = createRequire(join(repo, "apps/app/package.json"))("playwright");
 
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(`--${name}`);

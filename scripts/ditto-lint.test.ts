@@ -11,7 +11,7 @@ RuleTester.it = it;
 const root = fileURLToPath(new URL("../", import.meta.url));
 // Each case is linted as a product file, so its imports reach the real RPC contracts.
 const tester = new RuleTester({ cwd: root });
-const product = (code: string) => ({ code, filename: "apps/web/src/fixture.ts" });
+const product = (code: string) => ({ code, filename: "apps/app/src/fixture.ts" });
 
 const bot = (members: string) =>
 	product(`
@@ -319,7 +319,7 @@ tester.run("decode-json", plugin.rules["decode-json"], {
 
 const component = (className: string) => ({
 	code: `export const Chip = () => <span className=${className} />;`,
-	filename: "apps/web/src/fixture.tsx",
+	filename: "apps/app/src/fixture.tsx",
 });
 const unnamed = /Name the properties that change/;
 
@@ -344,11 +344,11 @@ tester.run("name-transitions", plugin.rules["name-transitions"], {
 });
 
 tester.run("require-project", plugin.rules["require-project"], {
-	valid: [{ ...product("export {};"), options: [["apps/web/src/fixture.ts"]] }],
+	valid: [{ ...product("export {};"), options: [["apps/app/src/fixture.ts"]] }],
 	invalid: [
 		{
 			...product("export {};"),
-			options: [["apps/web/src/other.ts"]],
+			options: [["apps/app/src/other.ts"]],
 			errors: [{ message: /belongs to no compiler project/ }],
 		},
 	],

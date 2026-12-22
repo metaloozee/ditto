@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { relative, resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const tsc = resolve(root, "apps/web/node_modules/typescript/bin/tsc");
+const tsc = resolve(root, "apps/app/node_modules/typescript/bin/tsc");
 
 /**
  * The compiler projects. `vp run typecheck` compiles every one, and lint accepts a TypeScript
@@ -10,13 +10,13 @@ const tsc = resolve(root, "apps/web/node_modules/typescript/bin/tsc");
  */
 export const projects: { tsconfig: string; hint?: string }[] = [
 	{ tsconfig: "tsconfig.json" },
-	{ tsconfig: "apps/web/tsconfig.app.json" },
+	{ tsconfig: "apps/app/tsconfig.app.json" },
 	{
-		tsconfig: "apps/web/tsconfig.worker.json",
+		tsconfig: "apps/app/tsconfig.worker.json",
 		hint: "Worker type-check failed. For binding or asset errors, update the Worker environment or asset declaration.",
 	},
 	{ tsconfig: "apps/website/tsconfig.json" },
-	{ tsconfig: "feasibility/tsconfig.json" },
+	{ tsconfig: "computer/tsconfig.json" },
 ];
 
 function compile(tsconfig: string, ...flags: string[]) {
