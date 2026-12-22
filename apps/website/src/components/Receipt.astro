@@ -1,0 +1,224 @@
+---
+const LINES = [
+	{ item: "Open source", price: "MIT license", stamped: true, note: "Read all of me, embarrassing parts included." },
+	{ item: "AI model", price: "You pick", note: "No AI lab owns us. Neither does Y\u00a0Combinator." },
+	{ item: "Host your own", price: "from $5/month", note: "AI and heavy use cost extra." },
+];
+---
+
+<section class="receipt" aria-label="The fine print">
+	<div class="tray">
+		<div class="paper">
+			<dl>
+				{LINES.map(({ item, price, note, stamped }) => (
+					<div>
+						<dt>{item}</dt>
+						<dd class:list={["price", stamped && "stamp"]}>{price}</dd>
+						{note && <dd class="note">{note}</dd>}
+					</div>
+				))}
+			</dl>
+			<div class="end">
+				<p class="status">Still under development</p>
+				<p class="note">So is the developer.</p>
+			</div>
+		</div>
+	</div>
+</section>
+
+<script>
+	import { clamp, mix, ramp, settle } from "../pixels.ts";
+	import { receiptPlace, type Stage, sunk } from "../shop.ts";
+
+	const section = document.querySelector<HTMLElement>(".receipt")!;
+	const tray = section.querySelector<HTMLElement>(".tray")!;
+	const paper = section.querySelector<HTMLElement>(".paper")!;
+	const stamp = section.querySelector<HTMLElement>(".stamp")!;
+	const START = 0.28;
+	const FED = 0.9;
+	let stage: Stage = { built: 1, printed: 0, left: 0 };
+
+	function draw() {
+		const { printed, left } = stage;
+		section.toggleAttribute("data-gone", printed === 0 || left >= 0.6);
+		const px = parseFloat(getComputedStyle(section).getPropertyValue("--px"));
+		const compact = px === 2;
+		const [W, H] = [Math.ceil(section.clientWidth / px), Math.ceil(section.clientHeight / px)];
+		const { beside, slot, width, left: edge } = receiptPlace(W, H, compact);
+		const down = sunk(W, H, compact, { built: 1, printed, left: 0 });
+		const fed = mix(clamp((printed - START) / (FED - START)), settle(printed, START, FED), 0.6);
+		const torn = ramp(left, 0.03, 0.6);
+		section.toggleAttribute("data-shared", !beside);
+		tray.style.height = `${slot * px}px`;
+		tray.style.translate = `0 ${down * px}px`;
+		paper.style.width = `${width * px}px`;
+		paper.style.left = `${edge * px}px`;
+		const hidden = Math.round(((1 - fed) * (paper.offsetHeight + 4 * px)) / px) * px;
+		paper.style.transform = `translate(${-torn * 40}px, ${hidden - torn * section.clientHeight * 1.2}px) rotate(${-5 * torn}deg)`;
+		const pressed = settle(printed, FED, FED + 0.09);
+		stamp.style.opacity = String(pressed);
+		stamp.style.scale = String(1.15 - 0.15 * pressed);
+	}
+
+	section.addEventListener("move", (event) => {
+		stage = (event as CustomEvent<Stage>).detail;
+		draw();
+	});
+	new ResizeObserver(() => {
+		if (section.closest("[data-deck]")) draw();
+	}).observe(section);
+	section.addEventListener("deal", () => {
+		if (section.closest("[data-deck]")) return;
+		section.removeAttribute("data-gone");
+		for (const part of [tray, paper, stamp]) part.removeAttribute("style");
+	});
+</script>
+
+<style>
+	.receipt {
+		position: relative;
+		display: grid;
+		place-items: center;
+		height: 100svh;
+		min-height: 600px;
+	}
+	.receipt[data-gone] {
+		visibility: hidden;
+	}
+	:global([data-deck]) .tray {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 100%;
+		clip-path: inset(-300vh -100vw 0);
+	}
+	.paper {
+		--paper: #fff0d6;
+		--plum: #55203a;
+		--berry: #9f2545;
+		--gap: clamp(12px, 4svh, 38px);
+		--teeth: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 3' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff0d6' d='M3 0h2v1h1v1h1v1H1V2h1V1h1z'/%3E%3C/svg%3E")
+			0 0 / calc(8 * var(--px)) calc(3 * var(--px)) repeat-x;
+		position: relative;
+		display: grid;
+		gap: var(--gap);
+		width: min(480px, 100vw - 40px);
+		padding: calc(var(--gap) + 12px) 36px calc(var(--gap) + 9px);
+		background: var(--paper);
+		color: var(--plum);
+		box-shadow: inset calc(var(--px) * -1) 0 #e2d6c0;
+	}
+	:global([data-deck]) .paper {
+		position: absolute;
+		bottom: 0;
+	}
+	.paper::before,
+	.paper::after {
+		content: "";
+		position: absolute;
+		bottom: 100%;
+		left: 0;
+		right: 0;
+		height: calc(3 * var(--px));
+		background: var(--teeth);
+	}
+	.paper::after {
+		top: 100%;
+		bottom: auto;
+		scale: 1 -1;
+	}
+	dl {
+		display: grid;
+		gap: var(--gap);
+		margin: 0;
+	}
+	dl div {
+		display: grid;
+		grid-template-columns: auto 1fr auto;
+		align-items: end;
+		gap: 6px 12px;
+	}
+	dl div::before {
+		content: "";
+		grid-area: 1 / 2;
+		height: var(--px);
+		margin-bottom: 6px;
+		background: repeating-linear-gradient(90deg, #cdb59f 0 var(--px), transparent 0 calc(var(--px) * 3));
+	}
+	dt,
+	.price,
+	.status {
+		font: 400 var(--type-label) / 28px var(--pixel);
+	}
+	dt,
+	.price {
+		white-space: nowrap;
+	}
+	dt {
+		grid-area: 1 / 1;
+	}
+	dd {
+		margin: 0;
+	}
+	.price {
+		grid-area: 1 / 3;
+	}
+	.stamp {
+		padding: 1px 9px 5px;
+		margin-block: -10px 0;
+		border: var(--px) solid currentColor;
+		color: var(--berry);
+		rotate: -3deg;
+	}
+	.note {
+		grid-column: 1 / -1;
+		font-size: 17px;
+		line-height: 1.4;
+		color: #7b4d59;
+	}
+	.end {
+		display: grid;
+		align-content: center;
+		gap: 6px;
+		padding-top: var(--gap);
+		background: repeating-linear-gradient(90deg, #cdb59f 0 calc(var(--px) * 3), transparent 0 calc(var(--px) * 5)) 0 0 /
+			100% var(--px) no-repeat;
+	}
+	.receipt[data-shared] .end {
+		min-height: calc(50 * var(--px));
+		padding-right: calc(42 * var(--px));
+	}
+	@media (width < 768px) {
+		.receipt {
+			min-height: 664px;
+		}
+		.paper {
+			--gap: clamp(12px, 2.8svh, 26px);
+			padding-inline: 20px;
+			padding-bottom: 8px;
+		}
+		dl div {
+			column-gap: 6px;
+		}
+		dt,
+		.price,
+		.status {
+			font-size: 28px;
+			line-height: 24px;
+		}
+		.note {
+			font-size: 16px;
+		}
+	}
+	@media (width >= 768px) and (width < 1000px) {
+		.paper {
+			padding-inline: 24px;
+		}
+		dt,
+		.price,
+		.status {
+			font-size: 28px;
+			line-height: 24px;
+		}
+	}
+</style>

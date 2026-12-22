@@ -31,7 +31,6 @@
   --on-scene: #19172e;
   --ditto: #2f55c8;
   --ditto-line: #6f97ff;
-  --rage: #b3372f;
 
   --type-display: calc(224px / 3);
   --type-title: calc(var(--px) * 56 / 3);
@@ -135,6 +134,10 @@ a {
   font-size: 20px;
   font-weight: 700;
   line-height: 1.3;
+}
+.lead {
+  font-size: 20px;
+  text-wrap: balance;
 }
 .small {
   font-size: 15px;
@@ -249,96 +252,17 @@ a {
   );
 }
 
-.message {
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
-  gap: var(--s2);
-  align-items: end;
-  animation: arrive var(--fade) ease-out;
-}
-@keyframes arrive {
-  from {
-    opacity: 0;
-    translate: 0 var(--drift);
-  }
-}
-.avatar {
-  display: grid;
-}
-.column {
-  display: grid;
-  justify-items: start;
-}
-.who {
-  width: fit-content;
-  padding-inline: 9px;
-  background: var(--on-scene);
-  font-weight: 600;
-}
-.bubble {
-  --fill: var(--panel);
-  --outline: var(--line);
-  position: relative;
-  max-width: 24ch;
-  padding: 9px var(--s2) 12px;
-  background: var(--fill);
-  text-wrap: wrap;
-}
-[data-typing] .bubble p {
-  display: none;
-}
-[data-from="You"] {
-  grid-template-columns: minmax(0, 1fr);
-  & .avatar {
-    display: none;
-  }
-  & .column {
-    justify-items: end;
-  }
-  & .bubble {
-    --fill: var(--primary);
-    --outline: var(--fill);
-    color: var(--on-primary);
-  }
-}
-[data-from="Ditto"] .bubble {
-  --fill: var(--ditto);
-  --outline: var(--fill);
-}
-.dots {
-  display: none;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-}
-[data-typing] .dots {
-  display: flex;
-}
-.dots i {
-  width: 6px;
-  height: 6px;
-  background: currentColor;
-  animation: dot 420ms steps(1) infinite;
-}
-.dots i:nth-child(2) {
-  animation-delay: 140ms;
-}
-.dots i:nth-child(3) {
-  animation-delay: 280ms;
-}
-@keyframes dot {
-  33% {
-    translate: 0 -6px;
-  }
-  66% {
-    translate: none;
-  }
-}
 @media (forced-colors: active) {
   .object {
     border: 2px solid;
   }
   .bot {
     forced-color-adjust: none;
+  }
+}
+@media (width < 768px) {
+  .lead {
+    font-size: 18px;
+    line-height: 1.45;
   }
 }

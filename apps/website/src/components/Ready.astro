@@ -1,0 +1,378 @@
+---
+import sheet from "../../../app/src/components/hoodies.png";
+import MotionButton from "./MotionButton.astro";
+
+const CAKES = [
+	{ flavor: "cherry", name: "Cherry", price: "$24" },
+	{ flavor: "lemon", name: "Lemon", price: "$22" },
+	{ flavor: "chocolate", name: "Chocolate", price: "$26" },
+];
+---
+
+<section class="ready" data-sheet={sheet.src}>
+	<div class="scene">
+		<canvas id="machine" aria-hidden="true"></canvas>
+		<div class="words">
+			<h2 class="title">It’s ready when you’re back</h2>
+			<p class="lead">One cake shop, open for business. Go on, buy a cake.</p>
+		</div>
+		<div class="shop" role="group" aria-label="Flour &amp; Fig, the cake shop the bots made">
+			<div class="bar"><span>Flour &amp; Fig</span></div>
+			<div class="counter">
+				<div class="cakes">
+					{CAKES.map(({ flavor, name, price }, i) => (
+						<button type="button" data-flavor={flavor} aria-pressed={i === 0 ? "true" : "false"}><canvas aria-hidden="true"></canvas><span>{name}</span><b>{price}</b></button>
+					))}
+				</div>
+				<button class="buy" type="button">Buy the cherry cake</button>
+			</div>
+		</div>
+		<p class="hidden" role="status"></p>
+		<MotionButton controls="machine" corner />
+	</div>
+</section>
+
+<script>
+	import { hall, MORNING } from "../assembly.ts";
+	import type { Flavor } from "../night/bakery.ts";
+	import { ramp, settle } from "../pixels.ts";
+	import { drawCake, drawShop, type Order, place, SETTLED, type Stage, sunk } from "../shop.ts";
+
+	const section = document.querySelector<HTMLElement>(".ready")!;
+	const canvas = section.querySelector<HTMLCanvasElement>("#machine")!;
+	const context = canvas.getContext("2d")!;
+	const wall = document.createElement("canvas");
+	const words = section.querySelector<HTMLElement>(".words")!;
+	const shop = section.querySelector<HTMLElement>(".shop")!;
+	const cakes = [...section.querySelectorAll<HTMLButtonElement>(".cakes button")];
+	const buy = section.querySelector<HTMLButtonElement>(".buy")!;
+	const status = section.querySelector<HTMLElement>("[role=status]")!;
+	const button = section.querySelector<HTMLButtonElement>("[aria-controls=machine]")!;
+	const motion = matchMedia("(prefers-reduced-motion: reduce)");
+	const sheet = new Image();
+
+	let playing = !motion.matches;
+	let clock = SETTLED;
+	let order: Order;
+	let flavor: Flavor = "cherry";
+	let before = section.dataset.waiting;
+	let frame = 0;
+	let last = 0;
+	let px = 3;
+	let stage: Stage = { built: 1, printed: 0, left: 0 };
+
+	function draw() {
+		const { built, printed, left } = stage;
+		const shown = settle(built, 0.78, 0.95);
+		words.style.opacity = String(shown * (1 - ramp(printed, 0, 0.12)));
+		words.style.translate = `-50% ${(1 - shown) * 12}px`;
+		shop.style.setProperty("--open", String(settle(built, 0.87, 0.98)));
+		shop.style.opacity = built > 0.86 ? "1" : "0";
+		shop.style.translate = `0 ${sunk(canvas.width, canvas.height, px === 2, stage) * px}px`;
+		section.toggleAttribute("data-gone", built === 0 || left >= 0.42);
+		if (!sheet.naturalWidth) return;
+		drawShop(context, wall, canvas.width, canvas.height, stage, sheet, px === 2, order, clock);
+	}
+
+	function lay() {
+		px = parseFloat(getComputedStyle(section).getPropertyValue("--px"));
+		const compact = px === 2;
+		const width = (canvas.width = wall.width = Math.ceil(section.clientWidth / px));
+		const height = (canvas.height = wall.height = Math.ceil(section.clientHeight / px));
+		canvas.style.width = `${width * px}px`;
+		canvas.style.height = `${height * px}px`;
+		const { belt, screen } = place(width, height, compact);
+		hall(wall.getContext("2d")!, width, height, belt, compact, { glass: MORNING, hang: 56 });
+		shop.style.left = `${screen.x * px}px`;
+		shop.style.top = `${screen.y * px}px`;
+		shop.style.width = `${screen.w * px}px`;
+		shop.style.height = `${screen.h * px}px`;
+		draw();
+	}
+
+	function tick(now: number) {
+		clock += Math.min(64, now - last);
+		last = now;
+		draw();
+		frame = requestAnimationFrame(tick);
+	}
+
+	function update() {
+		cancelAnimationFrame(frame);
+		button.classList.toggle("playing", playing);
+		button.setAttribute("aria-label", playing ? "Pause animation" : "Play animation");
+		if (playing && !("waiting" in section.dataset)) {
+			last = performance.now();
+			frame = requestAnimationFrame(tick);
+		} else draw();
+	}
+
+	function choose(next: Flavor) {
+		flavor = next;
+		order = undefined;
+		status.textContent = "";
+		buy.classList.remove("sold");
+		buy.textContent = `Buy the ${flavor} cake`;
+		for (const cake of cakes) cake.setAttribute("aria-pressed", String(cake.dataset.flavor === flavor));
+	}
+
+	for (const cake of cakes) {
+		const own = cake.dataset.flavor as Flavor;
+		drawCake(cake.querySelector("canvas")!, own);
+		cake.addEventListener("click", () => {
+			choose(own);
+			update();
+		});
+	}
+	buy.addEventListener("click", () => {
+		if (!motion.matches) playing = true;
+		clock = Math.max(clock, SETTLED);
+		order = { at: playing ? clock : clock - SETTLED, flavor };
+		buy.classList.add("sold");
+		buy.textContent = "Sold! It’s in the box.";
+		status.textContent = `The ${flavor} cake is sold.`;
+		update();
+	});
+	button.hidden = false;
+	button.addEventListener("click", () => {
+		playing = !playing;
+		update();
+	});
+	section.addEventListener("deal", () => {
+		const { waiting } = section.dataset;
+		if (!waiting && before === "ahead") choose("cherry");
+		before = waiting;
+		update();
+	});
+	section.addEventListener("move", (event) => {
+		const { detail } = event as CustomEvent<Stage>;
+		if (detail.built === stage.built && detail.printed === stage.printed && detail.left === stage.left) return;
+		stage = detail;
+		draw();
+	});
+	motion.addEventListener("change", () => {
+		playing = !motion.matches;
+		update();
+	});
+	new ResizeObserver(lay).observe(section);
+	sheet.onload = draw;
+	sheet.src = section.dataset.sheet!;
+</script>
+
+<style>
+	.ready {
+		position: relative;
+		height: 100svh;
+		min-height: 600px;
+		overflow: clip;
+	}
+	.scene {
+		--drift: 0px;
+		position: absolute;
+		inset: 0;
+	}
+	canvas {
+		image-rendering: pixelated;
+	}
+	#machine {
+		position: absolute;
+		top: 0;
+		left: 0;
+	}
+	.words {
+		position: absolute;
+		top: calc(var(--header) + var(--s1));
+		left: 50%;
+		display: grid;
+		justify-items: center;
+		gap: 12px;
+		width: max-content;
+		max-width: calc(100% - 40px);
+		text-align: center;
+		translate: -50% 0;
+	}
+	.ready[data-gone] .scene {
+		opacity: 0;
+	}
+	.ready[data-waiting] :global([aria-controls]) {
+		--shown: 0;
+		opacity: 0;
+	}
+	.bar span,
+	.counter {
+		opacity: var(--open, 1);
+	}
+	.hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+	.shop {
+		--ink: var(--on-scene);
+		--paper: #fff0d6;
+		--plum: #55203a;
+		--berry: #9f2545;
+		--crust: #e2d6c0;
+		position: absolute;
+		display: grid;
+		grid-template-rows: auto minmax(0, 1fr);
+		container-type: size;
+		background: var(--paper);
+		color: var(--plum);
+	}
+	.bar {
+		padding: 4px 18px 8px;
+		background: #ffd59d;
+		color: var(--plum);
+		font: 400 var(--type-title) / calc(var(--px) * 14) var(--pixel);
+		text-align: center;
+	}
+	.counter {
+		display: grid;
+		grid-template-rows: minmax(0, 1fr) auto;
+		gap: 15px;
+		padding: 18px 24px;
+	}
+	.cakes {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		align-items: center;
+		gap: 18px;
+	}
+	.shop button {
+		border: 0;
+		font: 600 18px/1.2 var(--sans);
+		cursor: pointer;
+		touch-action: manipulation;
+	}
+	.cakes button {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: 9px 0;
+		padding: 0 0 9px;
+		background: #fff;
+		color: var(--plum);
+		box-shadow: 0 0 0 var(--px) var(--crust);
+	}
+	.cakes button[aria-pressed="true"] {
+		box-shadow: 0 0 0 calc(var(--px) * 2) var(--berry);
+	}
+	.cakes canvas {
+		grid-column: 1 / -1;
+		width: 100%;
+		aspect-ratio: 64 / 40;
+	}
+	.cakes span {
+		padding-left: 12px;
+		text-align: left;
+	}
+	.cakes b {
+		padding-right: 12px;
+	}
+	.shop .buy {
+		min-height: 48px;
+		background: var(--berry);
+		color: var(--foreground);
+	}
+	.shop .sold {
+		background: #1f7040;
+	}
+	@container (height < 370px) {
+		.bar {
+			padding-block: 0 4px;
+			font-size: var(--type-label);
+			line-height: 28px;
+		}
+		.counter {
+			gap: 12px;
+			padding-block: 12px;
+		}
+		.shop .buy {
+			min-height: 44px;
+		}
+	}
+	@container (width >= 560px) and (height < 272px) {
+		.cakes button {
+			grid-template-columns: 80px 1fr;
+			gap: 0;
+			padding: 0;
+		}
+		.cakes canvas {
+			grid-area: 1 / 1 / 3;
+		}
+		.cakes span {
+			align-self: end;
+		}
+		.cakes b {
+			padding-left: 12px;
+			text-align: left;
+		}
+	}
+	@container (width < 560px) {
+		.bar {
+			padding-inline: 12px;
+		}
+		.counter {
+			gap: 12px;
+			padding: 12px;
+		}
+		.cakes {
+			gap: 12px;
+		}
+		.cakes button {
+			grid-template-columns: 1fr;
+			gap: 3px;
+			padding-bottom: 6px;
+			font-size: 16px;
+		}
+		.cakes span,
+		.cakes b {
+			padding-inline: 0;
+			text-align: center;
+		}
+	}
+	@container (width < 400px) and (height >= 330px) {
+		.cakes {
+			grid-template-columns: 1fr;
+			align-items: stretch;
+		}
+		.cakes button {
+			grid-template-columns: auto 1fr auto;
+			align-items: center;
+			gap: 0;
+			padding: 0;
+			font-size: 18px;
+		}
+		.cakes canvas {
+			grid-column: auto;
+			width: 96px;
+		}
+		.cakes span {
+			padding-left: 12px;
+			text-align: left;
+		}
+		.cakes b {
+			padding-right: 12px;
+		}
+	}
+	@media (width >= 768px) and (height < 786px) {
+		.words {
+			top: 42px;
+		}
+		.words p {
+			display: none;
+		}
+	}
+	@media (width < 768px) {
+		.ready {
+			min-height: 664px;
+		}
+	}
+	@media (width < 768px) and (height < 760px) {
+		.words p {
+			display: none;
+		}
+	}
+</style>

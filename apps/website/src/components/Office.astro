@@ -13,7 +13,8 @@ const { heading: Heading = "h1" } = Astro.props;
 	<canvas id="office" role="img" aria-label="Three bots make game cartridges and load them into an arcade cabinet."></canvas>
 	<div class="words">
 		<Heading class="display">Your own<br />software factory</Heading>
-		<p>A team of bots that builds the software you ask for.</p>
+		<p class="lead">A team of bots that builds the software you ask for.</p>
+		<slot />
 	</div>
 	<div class="crew" aria-hidden="true">
 		<Bot look="Clover" />
@@ -104,7 +105,7 @@ const { heading: Heading = "h1" } = Astro.props;
 		--line-height: calc(96 * var(--px) + var(--base));
 		position: relative;
 		background: var(--background);
-		height: max(calc(100svh - var(--header, 78px)), 252px + var(--line-height));
+		height: max(calc(100svh - var(--header, 78px)), 276px + var(--line-height));
 	}
 	canvas {
 		position: absolute;
@@ -134,9 +135,7 @@ const { heading: Heading = "h1" } = Astro.props;
 		line-height: 84px;
 	}
 	p {
-		color: var(--muted-foreground);
 		max-width: min(76%, 46ch);
-		text-wrap: balance;
 	}
 	.crew {
 		position: absolute;
@@ -168,6 +167,9 @@ const { heading: Heading = "h1" } = Astro.props;
 	}
 	@media (width < 1100px), (height < 740px) {
 		.display { font-size: var(--type-display); line-height: 56px; }
+	}
+	@media (width >= 768px) and (height < 740px) {
+		.words { gap: var(--s2); }
 	}
 	@media (width < 768px) {
 		.stage { --base: 84px; }

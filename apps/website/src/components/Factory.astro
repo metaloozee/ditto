@@ -25,14 +25,14 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 ---
 
 <section class="factory">
-	<div class="district fades" aria-hidden="true"><canvas></canvas><canvas></canvas></div>
+	<div class="district" aria-hidden="true"><canvas></canvas><canvas></canvas></div>
 	<div class="words">
 		<h2 class="title fades">Open your factory</h2>
 		<p class="soft fades"><span>Tell Ditto what you need.</span> <span>The team is in.</span></p>
-		<span class="slot"><a class="button object flies" href={signUp}>Sign Up</a></span>
+		<span class="slot"><a class="button object flies" href={signUp}><span>Sign Up</span></a></span>
 	</div>
 
-	<div class="plant fades" id="factory" aria-hidden="true">
+	<div class="plant" id="factory" aria-hidden="true">
 		{WINGS.map(({ side, rooms, upstairs }) => (
 			<div class:list={["wing", side]}>
 				{rooms.map((look, i) => (
@@ -60,9 +60,9 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		</div>
 	</div>
 
-	<div class="ground fades">
+	<div class="ground">
 		<svg class="glow" viewBox="0 0 88 12" aria-hidden="true"><path d="M12 0h64v3h4v3h4v3h4v3H0V9h4V6h4V3h4z"></path></svg>
-		<p class="small soft">Ditto is open source, under the MIT license.</p>
+		<p class="small soft">See how Ditto is made.</p>
 		<a class="button secondary object" href="https://github.com/metaloozee/ditto"><svg viewBox="0 0 16 16" aria-hidden="true"><path d={mark}></path></svg>GitHub</a>
 	</div>
 	<MotionButton controls="factory" corner />
@@ -84,6 +84,7 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 	let draw = () => {};
 
 	function lay() {
+		section.toggleAttribute("data-measuring", true);
 		const { left, top, width, height } = section.getBoundingClientRect();
 		const px = parseFloat(getComputedStyle(section).getPropertyValue("--px"));
 		const scale = px * devicePixelRatio;
@@ -119,6 +120,7 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 			canvas.height = Math.round(height * devicePixelRatio);
 			return canvas.getContext("2d")!;
 		});
+		section.toggleAttribute("data-measuring", false);
 		district.paintStill(back, scale);
 		draw = () => {
 			front.clearRect(0, 0, moving.width, moving.height);
@@ -186,9 +188,16 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		padding-top: var(--header);
 		overflow: clip;
 	}
+	.factory[data-measuring] :is(.district, .plant, .ground) {
+		translate: none !important;
+	}
+	.factory[data-gone] {
+		opacity: 0;
+	}
+	.door :global(.bot) {
+		visibility: var(--home, inherit);
+	}
 	.district {
-		--drift: 0px;
-		--wait: calc(var(--flight) * 0.3ms);
 		position: absolute;
 		z-index: -1;
 		inset: 0;
@@ -283,7 +292,7 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 	}
 	.light {
 		--drift: 0px;
-		--wait: calc(var(--hold, calc(var(--flight) * 0.75ms)) + var(--after, 130ms) * var(--pace, 1));
+		--wait: calc(var(--hold, calc(var(--flight) * 0.15ms)) + var(--after, 130ms) * var(--pace, 1));
 		height: calc(48 * var(--px));
 		background: var(--lamp);
 	}
@@ -416,7 +425,8 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 			var(--steel) 0 calc(4 * var(--px)),
 			var(--trim) 0 calc(5 * var(--px))
 		);
-		translate: 0 calc(var(--open) * -100% - (1 - var(--open)) * 4 * var(--px));
+		--lifted: max(var(--open), 1 - var(--drop, 1));
+		translate: 0 calc(var(--lifted) * -100% - (1 - var(--lifted)) * 4 * var(--px));
 		transition: translate 450ms cubic-bezier(0.45, 0, 0.2, 1);
 	}
 	.dock {
@@ -430,7 +440,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 	}
 
 	.ground {
-		--drift: 0px;
 		position: relative;
 		display: flex;
 		flex-wrap: wrap;
@@ -504,17 +513,12 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 	.factory:not([data-waiting]) {
 		--fade: 450ms;
 	}
-	.plant,
-	.ground {
-		--drift: 0px;
-		--wait: calc(var(--flight) * 0.2ms);
-	}
 	h2 {
-		--wait: calc(var(--flight) * 0.55ms);
+		--wait: calc(var(--flight) * 0.35ms);
 	}
 	.words p {
 		--drift: 6px;
-		--wait: calc(var(--flight) * 0.65ms);
+		--wait: calc(var(--flight) * 0.45ms);
 	}
 	.factory > :global(button) {
 		transition: none;

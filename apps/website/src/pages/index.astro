@@ -1,12 +1,13 @@
 ---
 import "../system.css";
+import Away from "../components/Away.astro";
 import Bot from "../components/Bot.astro";
-import Cinema from "../components/Cinema.astro";
 import Factory from "../components/Factory.astro";
-import Facts from "../components/Facts.astro";
 import Feedback from "../components/Feedback.astro";
 import Goal from "../components/Goal.astro";
 import Office from "../components/Office.astro";
+import Ready from "../components/Ready.astro";
+import Receipt from "../components/Receipt.astro";
 import Scrollbar from "../components/Scrollbar.astro";
 
 const description = "Your own software factory: a team of bots that makes what you ask for, on demand. No code needed.";
@@ -23,16 +24,18 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		<meta name="description" content={description} />
 	</head>
 	<body>
-		<header>
+		<header data-done>
 			<a class="brand" href="/" aria-label="Ditto, home"><Bot look="Cobalt" scale="mark" /><span class="label">Ditto</span></a>
-			<a class="button object fades flies" href={signUp}>Sign Up</a>
+			<a class="button object fades flies" href={signUp}><span>Sign Up</span></a>
 		</header>
 		<main>
-			<div class="hero veiled"><Office /></div>
+			<div class="hero veiled"><Office><span class="slot"><a class="button object" href={signUp}>Sign Up</a></span></Office></div>
 			<Goal />
-			<Cinema />
-			<Facts />
+			<Away />
+			<Ready />
+			<Receipt />
 			<Factory signUp={signUp} />
+			<div class="walker" aria-hidden="true"><Bot look="Cobalt" mood="happy" /></div>
 		</main>
 		<Feedback />
 		<Scrollbar />
@@ -40,38 +43,57 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 </html>
 
 <script>
+	import { clamp, jolt, mix, ramp } from "../pixels.ts";
+	import { dittoSeat, receiptPlace, sunk } from "../shop.ts";
+
 	const main = document.querySelector("main")!;
 	const header = document.querySelector("header")!;
-	const [hero, goal, cinema, facts, factory] = [".hero", ".goal", ".cinema", ".facts", ".factory"].map(
+	const scenes = [".hero", ".goal", ".away", ".ready", ".receipt", ".factory"].map(
 		(name) => main.querySelector<HTMLElement>(name)!,
 	);
-	const scenes = [hero, goal, cinema, facts, factory];
+	const [hero, goal, away, ready, receipt, factory] = scenes;
+	const lead = goal.querySelector<HTMLElement>(".peek")!;
+	const LAST = scenes.length - 1;
+	const TO_NIGHT = [1.2, 2.2];
+	const TO_SHOP = [2.95, 4.1];
+	const TO_RECEIPT = [4.65, 5.7];
+	const TO_FACTORY = [6.15, 7.15];
+	const HOME = 0.76;
+	const ENTER = [0, 0.5, 2.18, 4.08, 5.2, 6.93];
+	const LEAVE = [0, 0.4, 2.16, 4.05, 5.17, 6.9];
+	const REST = [0, 1, 2.4, 4.35, 5.9, 7.3];
 	const stage = hero.querySelector<HTMLElement>(".stage")!;
-	const [goalBot, cinemaBot] = [
-		goal.querySelector<HTMLElement>(".bot")!,
-		cinema.querySelector<HTMLElement>(".lead .bot")!,
-	];
+	const slot = hero.querySelector<HTMLElement>(".slot")!;
 	const [cornerButton, factoryButton] = [
 		header.querySelector<HTMLElement>(".button")!,
 		factory.querySelector<HTMLElement>(".words .button")!,
 	];
 	const motion = matchMedia("(prefers-reduced-motion: reduce)");
 
-	const clamp = (value: number) => Math.min(1, Math.max(0, value));
+	const walker = main.querySelector<HTMLElement>(".walker .bot")!;
+	const [district, plant, ground, door, shutter] = [".district", ".plant", ".ground", ".door", ".shutter"].map(
+		(name) => factory.querySelector<HTMLElement>(name)!,
+	);
+	const STIFFNESS = 14;
 	const ARC_STEPS = 24;
 	let scene = 0;
+	let screens = 0;
+	let speed = 0;
+	let frame = 0;
+	let last = 0;
 
-	function handOver(from: HTMLElement, to: HTMLElement) {
-		const start = from.getBoundingClientRect();
-		from.style.visibility = "hidden";
-		to.style.visibility = "visible";
-		to.style.transition = "none";
-		to.style.translate = "none";
-		const end = to.getBoundingClientRect();
-		to.style.translate = `${start.x - end.x}px ${start.y - end.y}px`;
-		to.getBoundingClientRect();
-		to.style.transition = "translate 500ms cubic-bezier(0.45, 0, 0.2, 1) 200ms";
-		to.style.translate = "none";
+	function follow() {
+		if (!("large" in cornerButton.dataset)) return;
+		const home = slot.getBoundingClientRect();
+		const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = cornerButton;
+		cornerButton.style.setProperty("--x", `${home.x + home.width / 2 - offsetLeft - offsetWidth / 2}px`);
+		cornerButton.style.setProperty("--y", `${home.y + home.height / 2 - offsetTop - offsetHeight / 2}px`);
+	}
+
+	function seat(inHero: boolean) {
+		cornerButton.toggleAttribute("data-large", inHero);
+		if (inHero) follow();
+		else for (const property of ["--x", "--y"]) cornerButton.style.removeProperty(property);
 	}
 
 	function plateOf(button: HTMLElement) {
@@ -79,25 +101,28 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		return [button.offsetWidth * a, button.offsetHeight * d] as const;
 	}
 
-	function fly(down: boolean) {
-		const [from, to] = down ? [cornerButton, factoryButton] : [factoryButton, cornerButton];
+	function sizeOfWords(button: HTMLElement) {
+		const words = getComputedStyle(button.firstElementChild!);
+		return parseFloat(words.fontSize) * new DOMMatrix(words.transform).a;
+	}
+
+	function fly(from: HTMLElement, to: HTMLElement, arrive: () => void) {
 		const flights = [from, to].flatMap((button) =>
 			button.getAnimations({ subtree: true }).filter((flight) => !(flight instanceof CSSTransition)),
 		);
 		const turning = flights.some(({ playState }) => playState === "running");
 		const start = from.getBoundingClientRect();
 		const [width, height] = plateOf(from);
+		const wordSize = sizeOfWords(from);
 		flights.forEach((flight) => flight.cancel());
 
-		factoryButton.style.opacity = down ? "1" : "0";
-		if (!down) cornerButton.style.visibility = "visible";
-		if (document.activeElement === from) to.focus({ preventScroll: true });
-		if (down) cornerButton.style.visibility = "hidden";
+		arrive();
+		if (from !== to && document.activeElement === from) to.focus({ preventScroll: true });
 
 		const end = to.getBoundingClientRect();
 		const x = start.x + start.width / 2 - end.x - end.width / 2;
 		const y = start.y + start.height / 2 - end.y - end.height / 2;
-		const [bendX, bendY] = down ? [x, 0] : [0, y];
+		const [bendX, bendY] = y < 0 ? [x, 0] : [0, y];
 		const points = Array.from({ length: ARC_STEPS + 1 }, (_, i) => {
 			const t = i / ARC_STEPS;
 			return [
@@ -128,6 +153,57 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 			],
 			{ ...timing, pseudoElement: "::before" },
 		);
+		to.firstElementChild!.animate(
+			[{ transform: `scale(${wordSize / sizeOfWords(to)})` }, { transform: "scale(1)" }],
+			timing,
+		);
+	}
+
+	function dock(docked: boolean) {
+		if (docked === !("large" in cornerButton.dataset)) return;
+		fly(cornerButton, cornerButton, () => seat(!docked));
+	}
+
+	function toFactory(there: boolean) {
+		const [from, to] = there ? [cornerButton, factoryButton] : [factoryButton, cornerButton];
+		fly(from, to, () => {
+			factoryButton.style.opacity = there ? "1" : "0";
+			cornerButton.style.visibility = there ? "hidden" : "visible";
+		});
+	}
+
+	function arriveAtFactory(printed: number, left: number) {
+		const height = factory.offsetHeight;
+		const away = 1 - ramp(left, 0.1, HOME);
+		const thud = 2 * jolt(left, HOME);
+		factory.toggleAttribute("data-gone", left <= 0.1);
+		district.style.translate = `0 ${away * height * 0.75}px`;
+		const below = away * height * 0.95 + thud;
+		for (const part of [plant, ground]) part.style.translate = `0 ${below}px`;
+		const drop = ramp(left, HOME + 0.08, 1);
+		shutter.style.setProperty("--drop", String(drop));
+		shutter.style.transition = drop > 0 && drop < 1 ? "none" : "";
+		door.style.setProperty("--home", left >= HOME ? "inherit" : "hidden");
+
+		const walking = printed > 0 && left < HOME;
+		walker.style.visibility = walking ? "visible" : "hidden";
+		if (!walking) return;
+		const px = parseFloat(getComputedStyle(main).getPropertyValue("--px"));
+		const compact = px === 2;
+		const [W, H] = [Math.ceil(ready.clientWidth / px), Math.ceil(ready.clientHeight / px)];
+		const down = sunk(W, H, compact, { built: 1, printed, left: 0 });
+		const seat = dittoSeat(W, H, compact);
+		const { ditto, slot } = receiptPlace(W, H, compact);
+		const landing = compact ? 0.3 : 0.52;
+		const hop = ramp(printed, compact ? 0 : 0.06, landing);
+		const home = ramp(left, 0.04, HOME);
+		const post = door.firstElementChild!.getBoundingClientRect();
+		const lifted = 44 * Math.sin(Math.PI * hop) * (compact ? 0.3 : 1) + 36 * Math.sin(Math.PI * home);
+		const x = mix(mix(seat.x, ditto, hop) * px, post.x + post.width / 2, home);
+		const y = mix((mix(seat.y, slot - 24, hop) + down) * px, post.y + post.height / 2 - below, home) - lifted * px;
+		const squash = 0.08 * jolt(printed, landing);
+		walker.style.setProperty("--mood", printed === 1 && left === 0 ? "4" : "1");
+		walker.style.transform = `translate(${x - 24 * px}px, ${y - 24 * px}px) scale(${1 + squash}, ${1 - squash})`;
 	}
 
 	function hold(section: HTMLElement, i: number, current: number) {
@@ -140,24 +216,21 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		scene = next;
 		goal.toggleAttribute("data-awake", last >= 2 || next >= 2);
 		for (const [i, section] of scenes.entries()) hold(section, i, next);
-		if (last === 1 && next === 2) handOver(goalBot, cinemaBot);
-		if (last === 2 && next === 1) handOver(cinemaBot, goalBot);
-		facts.toggleAttribute("data-back", last === 4);
-		if (next === 4) fly(true);
-		if (last === 4) fly(false);
-		if (next === 0) goalBot.style.cssText = sprite;
+		if (next === LAST) toFactory(true);
+		if (last === LAST) toFactory(false);
 		for (const section of scenes) section.dispatchEvent(new Event("deal"));
 	}
-	const sprite = goalBot.style.cssText;
 
 	function scroll() {
 		header.toggleAttribute("data-scrolled", scrollY > 8);
 		if (!("deck" in main.dataset)) {
-			header.toggleAttribute("data-done", factory.getBoundingClientRect().top < innerHeight / 2);
+			header.toggleAttribute(
+				"data-done",
+				slot.getBoundingClientRect().bottom > 0 || factory.getBoundingClientRect().top < innerHeight / 2,
+			);
 			return;
 		}
 		const distance = hero.offsetHeight;
-		const screens = scrollY / innerHeight;
 		const lift = clamp(scrollY / distance);
 		stage.style.translate = `0 ${-Math.max(0, scrollY)}px`;
 		stage.style.setProperty("--depth", `${lift * 72}px`);
@@ -165,15 +238,60 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		goal.style.translate = `0 ${22 * (1 - lift) ** 2}%`;
 		goal.toggleAttribute("data-covered", lift < 0.98);
 		stage.toggleAttribute("data-covered", lift >= 0.5);
-		if (scene === 0 && lift > 0.5) show(1);
-		if (scene === 1 && screens > 1.5) show(2);
-		if (scene === 2 && screens > 2.6) show(3);
-		if (scene === 3 && screens > 3.7) show(4);
-		if (scene === 4 && screens < 3.55) show(3);
-		if (scene === 3 && screens < 2.45) show(2);
-		if (scene === 2 && screens < 1.35) show(1);
-		if (scene === 1 && lift < 0.4) show(0);
-		if (screens > 2.15) cinema.dispatchEvent(new Event("past"));
+		follow();
+		if (lift > 0.1) dock(true);
+		if (lift < 0.06) dock(false);
+		if (!frame) {
+			last = performance.now();
+			frame = requestAnimationFrame(chase);
+		}
+	}
+
+	function chase(now: number) {
+		const seconds = Math.min(now - last, 64) / 1000;
+		last = now;
+		const goal = scrollY / innerHeight;
+		const gap = screens - goal;
+		const pull = (speed + STIFFNESS * gap) * seconds;
+		const decay = Math.exp(-STIFFNESS * seconds);
+		speed = (speed - STIFFNESS * pull) * decay;
+		screens = goal + (gap + pull) * decay;
+		const settled = Math.abs(screens - goal) < 0.0005 && Math.abs(speed) < 0.005;
+		if (settled) arrive();
+		else {
+			perform();
+			frame = requestAnimationFrame(chase);
+		}
+	}
+
+	function arrive() {
+		cancelAnimationFrame(frame);
+		frame = 0;
+		speed = 0;
+		screens = scrollY / innerHeight;
+		perform();
+	}
+
+	function perform() {
+		if (!("deck" in main.dataset)) return;
+		const lift = clamp(scrollY / hero.offsetHeight);
+		const along = ([from, to]: number[]) => clamp((screens - from) / (to - from));
+		const [enter, leave] = [along(TO_NIGHT), along(TO_SHOP)];
+		const { x, y, width, height } = lead.getBoundingClientRect();
+		lead.style.visibility = enter > 0 ? "hidden" : "";
+		if (enter > 0) goal.style.setProperty("--shown", String(1 - clamp(enter * 6)));
+		else goal.style.removeProperty("--shown");
+		away.dispatchEvent(
+			new CustomEvent("move", { detail: { enter, leave, lead: { x: x + width / 2, y: y + height / 2 } } }),
+		);
+		const [printed, left] = [along(TO_RECEIPT), along(TO_FACTORY)];
+		const stage = { built: leave, printed, left };
+		ready.dispatchEvent(new CustomEvent("move", { detail: stage }));
+		receipt.dispatchEvent(new CustomEvent("move", { detail: stage }));
+		arriveAtFactory(printed, left);
+		const place = (i: number) => (i === 1 ? lift : screens);
+		while (scene < LAST && place(scene + 1) > ENTER[scene + 1]) show(scene + 1);
+		while (scene > 0 && place(scene) < LEAVE[scene]) show(scene - 1);
 	}
 
 	function deal() {
@@ -182,31 +300,43 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		main.toggleAttribute("data-deck", deck);
 		for (const [i, section] of scenes.entries()) hold(section, i, deck ? 0 : i);
 		stage.removeAttribute("style");
+		goal.style.removeProperty("--shown");
+		lead.style.visibility = "";
+		if (!deck) {
+			away.dispatchEvent(new CustomEvent("move", { detail: { enter: 1, leave: 0, lead: { x: 0, y: 0 } } }));
+			const stage = { built: 1, printed: 0, left: 0 };
+			ready.dispatchEvent(new CustomEvent("move", { detail: stage }));
+			for (const part of [district, plant, ground, door, shutter]) part.removeAttribute("style");
+			factory.removeAttribute("data-gone");
+		}
 		goal.style.removeProperty("translate");
 		goal.removeAttribute("data-covered");
 		stage.removeAttribute("data-covered");
-		goalBot.style.cssText = sprite;
-		for (const property of ["translate", "transition"]) cinemaBot.style.removeProperty(property);
-		cinemaBot.style.visibility = deck ? "hidden" : "";
 		header.toggleAttribute("data-done", false);
 		for (const button of [cornerButton, factoryButton]) {
 			button.getAnimations({ subtree: true }).forEach((flight) => flight.cancel());
 			button.removeAttribute("style");
 		}
 		if (deck) factoryButton.style.opacity = "0";
+		seat(deck);
 		for (const section of scenes) section.dispatchEvent(new Event("deal"));
 		scroll();
+		arrive();
 	}
 
 	motion.addEventListener("change", deal);
 	addEventListener("scroll", scroll, { passive: true });
 	addEventListener("resize", scroll);
+	void document.fonts.ready.then(follow);
 	main.addEventListener("focusin", ({ target }) => {
 		if (!("deck" in main.dataset) || !(target instanceof Element)) return;
 		const wanted = scenes.findIndex((section) => section.contains(target));
 		if (wanted < 0) return;
 		const covered = wanted === 0 ? stage.hasAttribute("data-covered") : wanted === 1 && goal.hasAttribute("data-covered");
-		if (wanted !== scene || covered) scrollTo(0, [0, 1, 1.75, 3, 4.2][wanted] * innerHeight);
+		if (wanted === scene && !covered) return;
+		scrollTo(0, REST[wanted] * innerHeight);
+		scroll();
+		arrive();
 	});
 	deal();
 </script>
@@ -245,10 +375,37 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 		background: var(--base);
 		box-shadow: var(--edge);
 	}
+	:global(.flies) span {
+		display: block;
+	}
 	header .button {
-		min-height: 42px;
+		min-height: 36px;
 		margin-right: 0;
-		padding-inline: 15px;
+		padding-inline: 12px;
+		font-size: 28px;
+		translate: var(--x, 0) var(--y, 0);
+	}
+	header .button:active {
+		translate: var(--x, 0) calc(var(--y, 0px) + var(--px));
+	}
+	header .button::after {
+		content: "";
+		position: absolute;
+		inset: -6px;
+	}
+	header .button[data-large] {
+		font-size: var(--type-label);
+		min-height: 54px;
+		padding-inline: var(--s3);
+	}
+	.slot {
+		display: grid;
+		place-items: center;
+		height: calc(54px + var(--px) * 2);
+		margin-top: var(--s1);
+	}
+	main[data-deck] .slot {
+		visibility: hidden;
 	}
 	header[data-done] .button {
 		--shown: 0;
@@ -287,13 +444,35 @@ const signUp = new URL("/sign-up", import.meta.env.PUBLIC_APP_URL ?? "http://loc
 	}
 	main[data-deck] {
 		display: grid;
-		grid-template: 520svh / minmax(0, 1fr);
+		grid-template: 840svh / minmax(0, 1fr);
 	}
 	main[data-deck] > :global(*) {
 		position: sticky;
 		top: 0;
 		grid-area: 1 / 1;
 		align-self: start;
+	}
+	main[data-deck] > :global(.away) {
+		z-index: 1;
+		pointer-events: none;
+	}
+	main[data-deck] > :global(.away:not([data-waiting]) button) {
+		pointer-events: auto;
+	}
+	.walker {
+		display: none;
+	}
+	main[data-deck] > .walker {
+		z-index: 1;
+		display: block;
+		width: 0;
+		height: 0;
+		pointer-events: none;
+	}
+	.walker :global(.bot) {
+		position: absolute;
+		visibility: hidden;
+		transform-origin: bottom;
 	}
 	main[data-deck] > .hero {
 		z-index: 1;

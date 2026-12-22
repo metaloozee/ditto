@@ -1,0 +1,171 @@
+---
+import sheet from "../../../app/src/components/hoodies.png";
+import MotionButton from "./MotionButton.astro";
+---
+
+<section class="away" data-sheet={sheet.src}>
+	<div class="scene fades">
+		<canvas id="night" role="img" aria-label="A baker sleeps and dreams of a cherry cake. Beside the bed, Ditto and another bot build a shop that sells it. By sunrise the first cake is sold."></canvas>
+		<div class="words">
+			<h2 class="title">It works while you’re away</h2>
+			<p class="lead">Go to work or go to bed. The bots keep going until the job is done.</p>
+		</div>
+		<MotionButton controls="night" corner />
+	</div>
+</section>
+
+<script>
+	import { drawNight, LENGTH } from "../night/night.ts";
+	import { ramp, settle } from "../pixels.ts";
+	import { dittoSeat, place } from "../shop.ts";
+
+	const section = document.querySelector<HTMLElement>(".away")!;
+	const canvas = section.querySelector<HTMLCanvasElement>("#night")!;
+	const context = canvas.getContext("2d")!;
+	const words = section.querySelector<HTMLElement>(".words")!;
+	const button = section.querySelector("button")!;
+	const bar = document.querySelector<HTMLElement>(".ready .bar")!;
+	const motion = matchMedia("(prefers-reduced-motion: reduce)");
+	const sheet = new Image();
+
+	let playing = false;
+	let seconds = motion.matches ? LENGTH : 0;
+	let before = section.dataset.waiting;
+	let frame = 0;
+	let last = 0;
+	let move = { enter: 1, leave: 0, lead: { x: 0, y: 0 } };
+
+	function draw() {
+		if (!sheet.naturalWidth) return;
+		const px = parseFloat(getComputedStyle(section).getPropertyValue("--px"));
+		const width = Math.ceil(section.clientWidth / px);
+		const height = Math.ceil(section.clientHeight / px);
+		if (canvas.width !== width || canvas.height !== height) {
+			canvas.width = width;
+			canvas.height = height;
+			canvas.style.width = `${width * px}px`;
+			canvas.style.height = `${height * px}px`;
+		}
+		const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = words;
+		drawNight(context, width, height, seconds, sheet, px === 2, [
+			offsetLeft / px,
+			offsetTop / px,
+			(offsetLeft + offsetWidth) / px,
+			(offsetTop + offsetHeight) / px,
+		], {
+			...move,
+			lead: { x: move.lead.x / px, y: move.lead.y / px },
+			seat: dittoSeat(width, height, px === 2),
+			screen: place(width, height, px === 2).screen,
+			bar: bar.offsetHeight / px,
+		});
+		const { enter, leave } = move;
+		const shown = settle(enter, 0.82, 1);
+		words.style.opacity = String(shown * (1 - ramp(leave, 0, 0.12)));
+		words.style.translate = `-50% ${(1 - shown) * 12}px`;
+	}
+
+	function tick(now: number) {
+		seconds = Math.min(LENGTH, seconds + Math.min(64, now - last) / 1000);
+		last = now;
+		draw();
+		if (seconds === LENGTH) playing = false;
+		update();
+	}
+
+	function update() {
+		cancelAnimationFrame(frame);
+		button.classList.toggle("playing", playing);
+		button.setAttribute("aria-label", playing ? "Pause the night" : seconds === LENGTH ? "Play the night again" : "Play the night");
+		if (playing && !("waiting" in section.dataset)) frame = requestAnimationFrame(tick);
+	}
+
+	function play(from: number) {
+		seconds = from;
+		playing = from < LENGTH;
+		last = performance.now();
+		draw();
+		update();
+	}
+
+	button.hidden = false;
+	button.addEventListener("click", () => {
+		if (playing) {
+			playing = false;
+			update();
+		} else play(seconds === LENGTH ? 0 : seconds);
+	});
+	section.addEventListener("deal", () => {
+		const { waiting } = section.dataset;
+		if (motion.matches) play(LENGTH);
+		else if (!waiting && before) play(before === "ahead" ? seconds : LENGTH);
+		else if (waiting) playing = false;
+		before = waiting;
+		update();
+	});
+	section.addEventListener("move", (event) => {
+		const { detail } = event as CustomEvent<typeof move>;
+		if (detail.enter === move.enter && detail.leave === move.leave) return;
+		move = detail;
+		const { enter, leave } = move;
+		if (enter === 0 && !motion.matches) seconds = 0;
+		section.toggleAttribute("data-gone", enter === 0 || leave === 1);
+		if (enter > 0 && leave < 1) draw();
+	});
+	new ResizeObserver(draw).observe(section);
+	void document.fonts.ready.then(draw);
+	sheet.onload = draw;
+	sheet.src = section.dataset.sheet!;
+</script>
+
+<style>
+	.away {
+		position: relative;
+		height: 100svh;
+		min-height: 600px;
+	}
+	.scene {
+		--drift: 0px;
+		position: absolute;
+		inset: 0;
+		overflow: clip;
+		transition: none;
+	}
+	canvas {
+		position: absolute;
+		top: 0;
+		left: 0;
+		image-rendering: pixelated;
+	}
+	.words {
+		position: absolute;
+		top: calc(var(--header) + var(--s1));
+		left: 50%;
+		display: grid;
+		justify-items: center;
+		gap: 12px;
+		width: max-content;
+		max-width: calc(100% - 40px);
+		text-align: center;
+		translate: -50% 0;
+	}
+	.away[data-gone] .scene,
+	.away[data-waiting] :global(button) {
+		--shown: 0;
+	}
+	@media (width < 768px) {
+		.away {
+			min-height: 664px;
+		}
+	}
+	@media (width >= 768px) and (height < 786px) {
+		.words {
+			top: 42px;
+		}
+	}
+	@media (width >= 768px) and (height < 650px) {
+		.words p {
+			display: none;
+		}
+	}
+</style>
