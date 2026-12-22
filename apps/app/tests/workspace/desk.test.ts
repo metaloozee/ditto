@@ -685,6 +685,8 @@ describe("site requests and uncertain actions on the Desk (#114)", () => {
 			await siteCard(page)
 				.getByRole("button", { name: `Allow ${HOST}` })
 				.click();
+			const answeredBeforeOpening = "Desk, 1 request waiting";
+			await expect.poll(() => deskRow(page).getAttribute("aria-label")).toBe(answeredBeforeOpening);
 			await openDesk(page);
 			const answered = page.getByRole("region", { name: /^Answered/ });
 			await expect.poll(() => answered.getByText(`${HOST} allowed`).isVisible()).toBe(true);
