@@ -1,4 +1,3 @@
-/** The owner can watch a running desktop without sending input or extending its lifetime. */
 import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import * as React from "react";
@@ -13,18 +12,18 @@ import {
 import { Button } from "#/components/ui/button.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { teamBotOf, type TeamBot } from "#/components/workspace.tsx";
+import { useNow } from "#/hooks/use-now.ts";
+import { usePolling } from "#/hooks/use-polling.ts";
 import type { HeldScreen, ScreenWait } from "#/workspace-rpc.ts";
 
 const RECONNECT_MS = 3_000;
 
-/** Who holds the screens and who waits for one, as last read. */
 interface Seats {
 	screens: readonly HeldScreen[];
 	waiting: readonly (ScreenWait & { since: number })[];
 }
 const NO_SEATS: Seats = { screens: [], waiting: [] };
 
-/** The watched bot's screen went to another bot, or its wait ended without one. */
 type Notice =
 	| { bot: Holder; by: HeldScreen; why: "idle" | "released" }
 	| { bot: Holder; by?: undefined };
@@ -33,20 +32,16 @@ type Holder = HeldScreen["bot"];
 interface Watching {
 	place: string;
 	seats: Seats;
-	/** The bot whose screen or wait the display shows. */
 	bot?: string;
-	/** The owner chose the shared browser, which stays while a bot here goes on using or awaiting a screen. */
 	shared: boolean;
 	notice?: Notice;
 }
 
-/** Those of `bots` on a screen, and those waiting for one. */
 const inView = (seats: Seats, bots: readonly string[]) => ({
 	screens: seats.screens.filter(({ bot }) => bots.includes(bot.id)),
 	waits: seats.waiting.filter(({ bot, gaveUp }) => bots.includes(bot.id) && !gaveUp),
 });
 
-/** What to show once `place` or who holds the screens changed. `bots` are the ones in view. */
 function watchNext(was: Watching, place: string, bots: readonly string[], seats: Seats): Watching {
 	const { screens, waits } = inView(seats, bots);
 	const listed = [...screens, ...waits].map(({ bot }) => bot.id);
@@ -73,7 +68,6 @@ function watchNext(was: Watching, place: string, bots: readonly string[], seats:
 			notice = { bot: waited.bot };
 		}
 	}
-	// Alone in view, with no dock to say it, a bot that lost its screen and waits shows its wait.
 	if (notice && bots.length === 1 && waits.length > 0) notice = undefined;
 
 	const before = inView(was.seats, bots);
@@ -86,10 +80,6 @@ function watchNext(was: Watching, place: string, bots: readonly string[], seats:
 	return { place, seats, bot, shared, notice };
 }
 
-/**
- * Whose screen the owner watches: the one held by the bot in view, or in a group thread by the
- * member they pick; or else the shared browser, where agent-browser works.
- */
 export function LiveScreen({
 	workspaceId,
 	place,
@@ -102,9 +92,7 @@ export function LiveScreen({
 	onRestart,
 }: {
 	workspaceId: string;
-	/** The open conversation or group thread. */
 	place: string;
-	/** The conversation's bot, or the open group thread's members. */
 	bots: readonly string[];
 	team: readonly TeamBot[];
 	onOpenBot: (id: string) => void;
@@ -169,7 +157,6 @@ export function LiveScreen({
 				<LiveView workspaceId={workspaceId} screen={screen} onViewing={setConnected} />
 			</div>
 		);
-		// Names the bot only where no dock does.
 		const alone = screens.length + waits.length < 2;
 		caption = (
 			<ScreenCaption busy={!viewing}>
@@ -194,17 +181,12 @@ export function LiveScreen({
 	);
 }
 
-/** The wait, counting on between status reads. */
 function LiveWait({
 	since,
 	...wait
 }: { since: number } & Omit<React.ComponentProps<typeof ScreenWaiting>, "waited">) {
-	const read = () => Math.min(Math.max(Math.floor((Date.now() - since) / 1000), 0), 300);
-	const [waited, setWaited] = React.useState(read);
-	React.useEffect(() => {
-		const timer = window.setInterval(() => setWaited(read()), 1_000);
-		return () => window.clearInterval(timer);
-	});
+	const now = useNow(1_000);
+	const waited = Math.min(Math.max(Math.floor((now - since) / 1000), 0), 300);
 	return <ScreenWaiting {...wait} waited={waited} />;
 }
 
@@ -215,7 +197,6 @@ function LiveView({
 }: {
 	workspaceId: string;
 	screen: number;
-	/** Told `screen` once it shows. A view leaving after the next one came takes back only its own. */
 	onViewing: React.Dispatch<React.SetStateAction<number | undefined>>;
 }) {
 	const target = React.useRef<HTMLDivElement>(null);
@@ -227,7 +208,6 @@ function LiveView({
 		let retry: number | undefined;
 		let ended = false;
 		const gone = () => onViewing((now) => (now === screen ? undefined : now));
-		// Loaded on the client only: noVNC needs the DOM.
 		void import("@novnc/novnc").then(({ default: RFB }) => {
 			if (ended) return;
 			const url = new URL(`/api/workspaces/${workspaceId}/computer/screen`, location.href);
@@ -260,7 +240,6 @@ const STATUS_POLL_MS = 5_000;
 
 function readStatus(answer: unknown) {
 	if (typeof answer !== "object" || answer === null || !("computer" in answer)) return null;
-	// The start didn't get the working files back, so this computer keeps nothing new (#90).
 	const filesLost = "filesRestore" in answer && answer.filesRestore === "failed";
 	const screens = "screens" in answer ? (answer.screens as HeldScreen[]) : [];
 	const waiting = "waiting" in answer ? (answer.waiting as ScreenWait[]) : [];
@@ -272,41 +251,29 @@ function readStatus(answer: unknown) {
 	return { running: answer.computer === "running", filesLost, seats };
 }
 
-/** Status reads only while the panel is open. A closed panel never starts a computer. */
 export function useLiveScreen(workspaceId: string, initial: boolean, watching: boolean) {
 	const [running, setRunning] = React.useState(initial);
 	const [filesLost, setFilesLost] = React.useState(false);
 	const [seats, setSeats] = React.useState(NO_SEATS);
 	const [restarting, setRestarting] = React.useState(false);
-	const [polls, setPolls] = React.useState(0);
 	const at = (path: string) => `/api/workspaces/${workspaceId}${path}`;
 
-	const read = React.useCallback(() => setPolls((n) => n + 1), []);
-	React.useEffect(() => {
-		if (!watching) return;
-		let ended = false;
-		const poll = async () => {
-			try {
-				const response = await fetch(`/api/workspaces/${workspaceId}/computer`);
-				if (!response.ok || ended) return;
-				const status = readStatus(await response.json());
-				if (!status || ended) return;
-				setRunning(status.running);
-				setFilesLost(status.filesLost);
-				setSeats(status.seats);
-			} catch {
-				// Kept as it was; the next read tries again.
-			}
-		};
-		void poll();
-		const timer = window.setInterval(() => void poll(), STATUS_POLL_MS);
-		return () => {
-			ended = true;
-			window.clearInterval(timer);
-		};
-	}, [workspaceId, watching, polls]);
+	const { readNow } = usePolling({
+		read: async () => {
+			const response = await fetch(at("/computer")).catch(() => null);
+			if (!response?.ok) return null;
+			return readStatus(await response.json().catch(() => null));
+		},
+		onAnswer: (status) => {
+			setRunning(status.running);
+			setFilesLost(status.filesLost);
+			setSeats(status.seats);
+		},
+		everyMs: STATUS_POLL_MS,
+		enabled: watching,
+		subject: workspaceId,
+	});
 
-	/** A fresh computer, whose start tries the working files' backup again. */
 	const restart = async () => {
 		setRestarting(true);
 		try {
@@ -323,7 +290,7 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 			});
 		} finally {
 			setRestarting(false);
-			read();
+			void readNow();
 		}
 	};
 	return { running, filesLost, seats, restarting, onRestart: () => void restart() };

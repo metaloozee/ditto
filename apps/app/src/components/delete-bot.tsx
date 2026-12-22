@@ -1,5 +1,3 @@
-// Deleting a specialist (#128): what goes, what stays and whose work stops, then the wait, inside
-// one dialog. The caller deletes, and takes the owner to Ditto's conversation.
 import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useRef, useState } from "react";
@@ -22,7 +20,6 @@ function stays(name: string, files: number): string {
 		: `${name}’s ${files} published files, ${rest} stay.`;
 }
 
-/** “Also stops Researcher’s “Check every price” and Analyst’s “Count the seats”.” */
 const alsoStops = (others: UnfinishedTask["others"]) =>
 	`Also stops ${listNames(others.map(({ bot, title }) => `${bot}’s “${title}”`))}.`;
 
@@ -52,13 +49,10 @@ export function DeleteBot({
 	onDelete,
 }: {
 	name: string;
-	/** How many files it published; they stay. */
 	files: number;
-	/** The unfinished task trees deleting it cancels. */
 	work: readonly UnfinishedTask[];
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	/** Resolves to whether the bot is gone. */
 	onDelete: () => Promise<boolean>;
 }) {
 	const narrow = useIsMobile();
@@ -71,7 +65,6 @@ export function DeleteBot({
 		onOpenChange(next);
 	};
 	const confirm = async () => {
-		// A loading button still takes Enter.
 		if (busy) return;
 		setState("deleting");
 		const gone = await onDelete().catch(() => false);
@@ -101,7 +94,6 @@ export function DeleteBot({
 			onOpenChange={change}
 			title={`Delete ${name}?`}
 			description={`Its conversation, memory and settings will be deleted, and so will its working folder, with any files it hasn’t published. You can’t undo this.`}
-			// Enter right after opening must never delete.
 			initialFocus={() => keep.current ?? true}
 			actions={narrow ? [remove, stay] : [stay, remove]}
 		>

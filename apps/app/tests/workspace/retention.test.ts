@@ -1,5 +1,3 @@
-// Deleting a specialist (#133, #134): its work stops, its private data goes, through an
-// interruption too, and doesn't come back; what the team keeps stays. The shared computer is the synthetic instance.
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Fact } from "../../src/bot-rpc.ts";
@@ -28,7 +26,6 @@ const ERASED = { error: expect.stringContaining("This bot was deleted.") };
 
 const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 20_000 });
 
-/** An owner on the included model, with Writer on the team and a synthetic computer. */
 async function setUp() {
 	const signedIn = await owner();
 	const { context, workspaceId, accountId } = signedIn;
@@ -58,15 +55,12 @@ async function setUp() {
 			expect(response.status(), await response.text()).toBe(200);
 			return (await response.json()) as { files: { bot: string }[] };
 		},
-		/** `bot`'s backup, or the status that says there is none. */
 		backup: async (bot: string) => {
 			const response = await context.request.get(at(workspaceId, `/files/home/${bot}.tar.gz`));
 			return response.ok() ? response.text() : response.status();
 		},
-		/** Everything the Workspace keeps under `prefix`. */
 		kept: async (prefix: string) =>
 			(await get(`/__test/computer/stored?prefix=${prefix}`)) as Record<string, unknown>,
-		/** What a call to the bot's object that was already past the gateway answers. */
 		late: (bot: string) => get(`/__test/late/${bot}`),
 		listed: async () =>
 			((await get("/bots")) as { bots: { name: string }[] }).bots.map(({ name }) => name).sort(),
@@ -79,7 +73,6 @@ async function setUp() {
 
 type Setup = Awaited<ReturnType<typeof setUp>>;
 
-/** Ditto hands Writer a task. */
 async function assign({ context, workspaceId, botId }: Setup, title: string) {
 	const answer = await context.request.post(at(workspaceId, "/__test/orders/assign"), {
 		data: {
@@ -93,7 +86,6 @@ async function assign({ context, workspaceId, botId }: Setup, title: string) {
 	return assigned.id;
 }
 
-/** What an open Desk is sent first. */
 async function deskFrame({ context, workspaceId }: Setup) {
 	const page = await context.newPage();
 	try {
@@ -175,7 +167,6 @@ describe("deleting a specialist", () => {
 	it("returns to Ditto when another tab deletes the specialist in view", async () => {
 		const { context, writer, remove } = await setUp();
 		const page = await context.newPage();
-		// Even if the Desk misses the deletion, the conversation's own socket closes.
 		await page.routeWebSocket(/\/desk$/, () => {});
 		await page.goto("/", { waitUntil: "networkidle" });
 		await page
@@ -212,7 +203,6 @@ describe("deleting a specialist", () => {
 		await setup.failNext("listing-fails", 1);
 		await setup.failNext("tell-fails", 1);
 		expect((await setup.remove(writer)).status).toBe(200);
-		// Its membership is over already, whatever is left to clean up.
 		expect((await setup.tell(writer, "Still there?")).status).toBe(404);
 		expect(await late(writer)).not.toEqual(ERASED);
 		expect(await listed()).toEqual(["Ditto", "Writer"]);
@@ -241,7 +231,6 @@ describe("deleting a specialist", () => {
 				workingFiles: { ...workingFiles, [writer]: "draft 2" },
 				holdsBackups: true,
 			});
-			// The stop's backup holds the line until the computer's lifetime ends.
 			const due = await setup.context.request.post(
 				at(setup.workspaceId, "/__test/computer/expire-lifetime?in=4"),
 			);
@@ -256,7 +245,6 @@ describe("deleting a specialist", () => {
 			const folders = () => get("/__test/computer/control/working-files");
 			expect(await folders()).toEqual({ [botId]: "plan" });
 
-			// A folder on a running computer goes too, and no later backup has it.
 			const analyst = await addSpecialist(setup.context, setup.workspaceId, "Analyst");
 			await instance({ workingFiles: { [botId]: "plan", [analyst]: "numbers" } });
 			expect((await setup.remove(analyst)).status).toBe(200);
@@ -401,7 +389,6 @@ describe("deleting a specialist", () => {
 		});
 		expect(posted.status()).toBe(201);
 
-		// A message that arrives as it is deleted is refused, or deleted with the rest.
 		const [late, deleted] = await Promise.all([
 			tell(writer, "One more thing"),
 			setup.remove(writer),
@@ -606,7 +593,6 @@ describe("deleting a specialist", () => {
 
 			expect((await setup.remove(writer)).status).toBe(200);
 			expect(streamedReply((await answered).body)).toBe("Seen.");
-			// It read the screen, and gave it back as its turn ended.
 			const last = (await workersAiConversations(setup.accountId)).at(-1) ?? [];
 			const read = last.filter(({ role }) => role === "tool").map(({ text }) => text);
 			expect(read).toEqual([expect.stringContaining("about:blank")]);

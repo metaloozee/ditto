@@ -77,7 +77,6 @@ const chatgpt = (state: ConnectionState): Connection => ({
 	models: ["Model D"],
 });
 
-/** Where each Settings state starts. */
 function settingsStart(state: (typeof SETTINGS)[number]): {
 	access: ModelAccess;
 	chatgptOffered: boolean;
@@ -165,7 +164,6 @@ export const Route = createFileRoute("/design_/models")({
 	component: ModelDesigns,
 });
 
-/** Every surface of model access (#18), on local state only. */
 function ModelDesigns() {
 	const { state } = Route.useSearch();
 	return (
@@ -174,7 +172,6 @@ function ModelDesigns() {
 				aria-label="Model access states"
 				className="fixed end-3 bottom-3 z-40 max-w-[calc(100vw-1.5rem)] rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10 sm:max-w-xl"
 			>
-				{/* Collapses so it never hides the state it shows. */}
 				<details open className="group">
 					<summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-2.5 py-1 text-caption text-muted-foreground select-none [&::-webkit-details-marker]:hidden">
 						<span>
@@ -227,7 +224,6 @@ function SettingsPrototype({ state }: { state: (typeof SETTINGS)[number] }) {
 							await wait(900);
 							setAccess((current) => ({
 								...current,
-								// A reconnect replaces the key the provider stopped accepting.
 								connections: [
 									opencode("Connected"),
 									...current.connections.filter((each) => each.provider !== "opencode"),
@@ -288,7 +284,6 @@ function WorkspacePrototype({ state }: { state: State }) {
 					],
 					included: INCLUDED_MODEL,
 				};
-	// The owner changed the default after the turn started, so the card can offer it.
 	const defaultPair = state === "limit-same" ? PAIR_A : PAIR_B;
 	const composer: ComposerMode = !canMessage(access)
 		? "no-model"

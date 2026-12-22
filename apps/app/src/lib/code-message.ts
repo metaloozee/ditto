@@ -8,16 +8,10 @@ const lifetime = (seconds: number) =>
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-/** The mark travels as an inline attachment: Gmail renders neither SVG nor data URLs. */
 const MARK_ID = "ditto-mark";
 const SANS = "Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 const MONO = "'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
 
-/**
- * Light card on the design system's light tokens, with the code shown in the
- * mark's dark screen. The code appears once, as one unbroken string, and leads
- * the subject so Gmail offers to copy it.
- */
 function html({ to, code, expiresIn }: CodeEmail) {
 	return `<!doctype html>
 <html lang="en">
@@ -51,7 +45,6 @@ function html({ to, code, expiresIn }: CodeEmail) {
 </html>`;
 }
 
-/** An inline image, referenced from `html` as `cid:<content_id>`. In Resend's attachment shape. */
 export type InlineImage = {
 	filename: string;
 	content: string;
@@ -66,11 +59,6 @@ export type CodeMessage = {
 	attachments: InlineImage[];
 };
 
-/**
- * Everything in a code email except its sender and transport. The subject
- * leads with the code so Gmail offers to copy it; `text` is the fallback for
- * clients that don't render HTML.
- */
 export function codeMessage(email: CodeEmail): CodeMessage {
 	const { code, expiresIn } = email;
 	return {

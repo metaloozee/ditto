@@ -19,7 +19,6 @@ export const PROVIDERS = {
 
 export type Provider = keyof typeof PROVIDERS;
 
-/** Narrows an untrusted search param to one of `values`. */
 export function oneOf<T extends string>(values: readonly T[], value: unknown): T | undefined {
 	return values.find((v) => v === value);
 }
@@ -47,11 +46,6 @@ export function AuthPanel({
 	);
 }
 
-/**
- * Marks the method this browser last signed in with: a tag straddling its
- * button's top edge at the end, so the label stays centered. On the primary
- * button, whose fill matches the badge, a page-colored ring cuts it out.
- */
 function LastUsed({ method, lastUsed }: { method: Method; lastUsed?: Method }) {
 	return (
 		method === lastUsed && (
@@ -91,12 +85,10 @@ function ProviderButtons({
 	);
 }
 
-/** Keeps only the checks that failed, in field order. */
 function failed<T extends Values>(checks: Record<keyof T & string, string | undefined>): Errors<T> {
 	return Object.fromEntries(Object.entries(checks).filter(([, message]) => message)) as Errors<T>;
 }
 
-/** The longest first or last name the server accepts. */
 const NAME_MAX_LENGTH = 100;
 
 const checkName = (name: string, which: "first" | "last") =>
@@ -137,7 +129,6 @@ export function SignInForm({
 }: {
 	defaultEmail?: string;
 	pending?: boolean;
-	/** How this browser last signed in. Only sign-in shows it: sign-up is for someone new. */
 	lastUsed?: Method;
 	onEmail: (email: string) => void;
 	onProvider: (provider: Provider) => void;
@@ -179,8 +170,6 @@ export function SignInForm({
 
 export type SignUpDetails = { firstName: string; lastName: string; email: string };
 
-// What a visitor typed rides in history state, not the URL, so their address
-// stays out of logs and shared links. A refresh keeps it; a new tab doesn't.
 declare module "@tanstack/react-router" {
 	interface HistoryState {
 		email?: string;
@@ -286,14 +275,11 @@ export function CodeForm({
 }: {
 	status: CodeStatus;
 	submitLabel: string;
-	/** Seconds until another code can be requested. */
 	resendIn?: number;
 	pending?: boolean;
-	/** A replacement code is being requested; the current one is about to stop working. */
 	resending?: boolean;
 	onSubmit: (code: string) => void;
 	onResend: () => void;
-	/** More ways out of the step, under the resend line. */
 	children?: ReactNode;
 }) {
 	const { form, bind, formProps } = useCheckedForm({
@@ -305,9 +291,6 @@ export function CodeForm({
 	const id = useId();
 	const needsNewCode = status.kind === "expired" || status.kind === "locked";
 	const locked = needsNewCode || resending || status.kind === "verified";
-	// A newly issued code starts from an empty row, so old digits never look live.
-	// A rejected code shakes the row and clears it, ready for the next try.
-	// Focus returns only if it was in this form, so a drawn state can't steal it.
 	useEffect(() => {
 		if (status.kind === "sent") form.reset();
 		if (status.kind !== "invalid") return;
@@ -316,8 +299,6 @@ export function CodeForm({
 		const owner = row.current?.closest("form");
 		if (owner?.contains(document.activeElement)) row.current?.querySelector("input")?.focus();
 	}, [status, form]);
-	// A resend disables the control that started it, so focus would fall to the page.
-	// Once the request settles, return it to the code row for the next code.
 	const resendRequested = useRef(false);
 	useEffect(() => {
 		if (resending || !resendRequested.current) return;
@@ -394,10 +375,6 @@ export function CodeForm({
 	);
 }
 
-/**
- * Names the address a code goes to. Sign-in is `conditional`: every address
- * reads the same, so the screen never reveals which ones have email sign-in.
- */
 export function CodeSentTo({ email, conditional }: { email: string; conditional?: boolean }) {
 	const address = <span className="font-medium text-foreground wrap-anywhere">{email}</span>;
 	return conditional ? (
@@ -439,7 +416,6 @@ export function CodeStep({
 	);
 }
 
-/** Messages a redirect can land on, named by the `notice` search param. */
 export const AUTH_NOTICES = [
 	"wrong-method",
 	"no-account",
@@ -467,7 +443,6 @@ export function oauthFailedToast(provider?: Provider): ToastInput {
 	};
 }
 
-/** The toast for a redirect's `notice`. `onSignUp` backs the no-account action. */
 export function noticeToast(
 	notice: AuthNotice,
 	{ provider, onSignUp }: { provider?: Provider; onSignUp: () => void },

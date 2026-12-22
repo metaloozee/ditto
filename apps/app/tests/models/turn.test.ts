@@ -42,19 +42,15 @@ import {
 
 const markerOf = (key: string) => key.slice("sk-oc-MARKER-".length);
 
-/** How every bot's instructions begin. */
 const INSTRUCTIONS = /^You are Ditto, the owner's Chief of Staff\./;
 
-/** A reply that streams in 240 pieces, about 17,000 characters. */
 const LONG_REPLY = Array.from(
 	{ length: 240 },
 	(_, index) => `Line ${index + 1} of the reconciliation plan, checked against the March ledger.\n`,
 );
 
-/** Who said what in a request, without tool calls or images. */
 const spoken = (said: Said[] = []) => said.map(({ role, text }) => ({ role, text }));
 
-/** Puts the bot on `pair` from its next turn, whatever the account's default. */
 async function switchPair(context: BrowserContext, workspaceId: string, botId: string, pair: Pair) {
 	const switched = await context.request.put(`${botPath(workspaceId, botId)}/model`, {
 		data: { override: pair },
@@ -75,7 +71,6 @@ describe("a turn on the default pair", () => {
 		await messages(page).getByText("Draft the weekly update.").waitFor();
 		await messages(page).getByText("Here is the weekly update.").waitFor();
 		await page.getByRole("button", { name: "Send" }).waitFor();
-		// The first request is the key check on connect; the turn adds exactly one.
 		await expect(openCodeRequests(key)).resolves.toEqual([
 			{ key, model: "glm-5.3" },
 			{ key, model: "glm-5.3" },
@@ -172,7 +167,6 @@ describe("overlapping turns with distinct grants", () => {
 		await chooseDefault(carol.context, { connectionId: "chatgpt", model: "gpt-5.5" });
 		const checked = (await openCodeRequests(aliceKey)).length;
 
-		// Each turn is held mid-reply before the next one starts, so all four are in flight at once.
 		await replyToNextOpenCodeTurn({ deltas: ["Ditto, for Alice."], hold: true });
 		const fromDitto = post(alice.context, alice.workspaceId, alice.botId, "Ditto, from Alice");
 		await expect.poll(async () => (await openCodeRequests(aliceKey)).length).toBe(checked + 1);
@@ -202,7 +196,6 @@ describe("overlapping turns with distinct grants", () => {
 			"Ditto, for Carol.",
 		]);
 
-		// Alice's key carried both of her bots' turns, each on its own pair and endpoint.
 		expect((await openCodeRequests(aliceKey)).slice(checked)).toEqual([
 			{ key: aliceKey, model: "glm-5.3" },
 			{ key: aliceKey, model: "gpt-6-luna" },
@@ -215,7 +208,6 @@ describe("overlapping turns with distinct grants", () => {
 			"Ditto, from Alice",
 			"Researcher, from Alice",
 		]);
-		// Bob's turn was billed to Bob alone, with no key of anyone's.
 		expect(await workersAiRequests(bob.accountId)).toEqual([
 			expect.objectContaining({ metadata: { dittoAccount: bob.accountId }, authorization: false }),
 		]);
@@ -225,7 +217,6 @@ describe("overlapping turns with distinct grants", () => {
 		});
 		await expect(workersAiRequests(alice.accountId)).resolves.toEqual([]);
 		await expect(workersAiRequests(carol.accountId)).resolves.toEqual([]);
-		// Carol's token carried her turn alone, on her pair.
 		const [carols] = await chatgptRequests(credential.access);
 		expect(carols?.model).toBe("gpt-5.5");
 		expect(spoken(carols?.said).at(-1)).toEqual({ role: "user", text: "Ditto, from Carol" });
@@ -233,7 +224,6 @@ describe("overlapping turns with distinct grants", () => {
 		expect(elsewhere).not.toContain("Ditto, from Bob");
 		expect(elsewhere).not.toContain("Ditto, from Carol");
 
-		// No credential reached what the owners were sent.
 		for (const { body } of turns) {
 			expect(body).not.toContain(markerOf(aliceKey));
 			expect(body).not.toContain(credential.access.slice("at-MARKER-".length));
@@ -273,7 +263,6 @@ describe("another account", () => {
 
 		const attempts = [
 			post(bob.context, alice.workspaceId, alice.botId, "Let me in"),
-			// Bob's own workspace, naming Alice's bot.
 			post(bob.context, bob.workspaceId, alice.botId, "Let me in"),
 			bob.context.request
 				.post(`${botPath(alice.workspaceId, alice.botId)}/stop`)

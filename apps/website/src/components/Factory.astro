@@ -9,20 +9,17 @@ interface Props {
 const { signUp } = Astro.props;
 
 type Look = "Clover" | "Luna" | "Arcade" | "Biscuit";
-/** Each wing from the door outwards. No name means nobody is in that room. */
 const WINGS: { side: "left" | "right"; rooms: (Look | undefined)[]; upstairs?: Look }[] = [
 	{ side: "left", rooms: ["Clover", undefined, "Biscuit", undefined], upstairs: "Biscuit" },
 	{ side: "right", rooms: ["Luna", "Arcade", undefined, undefined] },
 ];
 
-/** From the door outwards, with shorter and shorter gaps, so it reads as one wave. */
 const LIGHTS = [0, 90, 170, 240, 300, 350, 390, 420];
 
 const mark = apps.github.rows
 	.flatMap((row, y) => [...row].map((key, x) => (key === "." ? "" : `M${x} ${y}h1v1h-1z`)))
 	.join("");
 
-/** One tooth of the roof: eight steps up, then straight down. */
 const tooth = `M0 24${Array.from({ length: 8 }, () => "v-3h8").join("")}v24z`;
 const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""}`).join("")}v3${Array.from({ length: 7 }, () => "h-8v3").join("")}h-8z`;
 ---
@@ -86,7 +83,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 	let elapsed = 0;
 	let draw = () => {};
 
-	/** Plans the district for this size and paints what stands still. */
 	function lay() {
 		const { left, top, width, height } = section.getBoundingClientRect();
 		const px = parseFloat(getComputedStyle(section).getPropertyValue("--px"));
@@ -98,7 +94,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 			bottom: (rect.bottom - top) / px,
 		});
 		const find = (selector: string) => inArt(section.querySelector(selector)!.getBoundingClientRect());
-		// The text itself, which is narrower than its box, and the button's place, which doesn't fly.
 		const parts = [...words.children].map((part) => {
 			if (part.matches(".slot")) return inArt(part.getBoundingClientRect());
 			const range = document.createRange();
@@ -168,7 +163,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 
 <style>
 	.factory {
-		/* The crew's buildings in the film, at night. */
 		--wall: #2b2f5c;
 		--trim: #4a5190;
 		--roof: #3a3f70;
@@ -182,7 +176,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		--bay: 64;
 		--hall: 80;
 		--below: 24;
-		/* 1 while the door is up. */
 		--open: 0;
 		position: relative;
 		isolation: isolate;
@@ -193,7 +186,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		padding-top: var(--header);
 		overflow: clip;
 	}
-	/* Other people's factories, already at work. They stay dim, so yours is the bright one. */
 	.district {
 		--drift: 0px;
 		--wait: calc(var(--flight) * 0.3ms);
@@ -201,7 +193,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		z-index: -1;
 		inset: 0;
 	}
-	/* Sinks into the dark towards the ground, so the roofs in front stand clear. A mask would be redone on every frame. */
 	.district::after {
 		content: "";
 		position: absolute;
@@ -225,7 +216,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 	.words p span {
 		display: inline-block;
 	}
-	/* It keeps the button's full size, so nothing moves while the button grows on its way here. */
 	.slot {
 		display: grid;
 		place-items: center;
@@ -280,7 +270,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		padding: calc(8 * var(--px)) 0 calc(var(--below) * var(--px));
 	}
 
-	/* The same window as in the film. */
 	.window {
 		width: calc(52 * var(--px));
 		padding: calc(2 * var(--px)) calc(2 * var(--px)) calc(3 * var(--px));
@@ -388,7 +377,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		margin-inline: calc(-3 * var(--px));
 		background: var(--trim);
 	}
-	/* A smaller step on top, which makes the hall the highest part. */
 	.cap::before {
 		content: "";
 		position: absolute;
@@ -420,7 +408,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		background: var(--lamp);
 		overflow: clip;
 	}
-	/* Closed, it still lets a strip of light out. */
 	.shutter {
 		position: absolute;
 		inset: 0;
@@ -458,7 +445,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 	.ground > :not(svg) {
 		position: relative;
 	}
-	/* A badge, in the same type as the line it belongs to. */
 	.ground .button {
 		gap: 8px;
 		min-height: 30px;
@@ -472,7 +458,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		fill: currentColor;
 		shape-rendering: crispEdges;
 	}
-	/* What the open door throws on the floor. */
 	.glow {
 		position: absolute;
 		top: 0;
@@ -486,13 +471,11 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		transition: opacity 450ms ease-out;
 	}
 
-	/* Point at Sign Up, or at the door, and the factory opens. */
 	.factory:has(:is(.words .button, .door):is(:hover, :focus-visible)) {
 		--open: 1;
 		--pace: 0.6;
 		--hold: 0ms;
 	}
-	/* Nobody can point on a touch screen, so there it opens once everyone is in. */
 	@media (hover: none) {
 		.factory:not([data-waiting]) {
 			--open: 1;
@@ -514,14 +497,10 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		}
 	}
 
-	/* The pause button is another component, so inside `:is()` it would never match. */
 	.factory[data-waiting] .fades,
 	.factory[data-waiting] > :global(button) {
 		--shown: 0;
 	}
-	/* Sign Up leads and everything else follows its flight. The building only fades, because the
-	   button is what moves. The words arrive behind the button, and the first light goes on as it
-	   settles. */
 	.factory:not([data-waiting]) {
 		--fade: 450ms;
 	}
@@ -538,11 +517,9 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		--wait: calc(var(--flight) * 0.65ms);
 	}
 	.factory > :global(button) {
-		/* To the reader it is the same button, so it is simply there. */
 		transition: none;
 	}
 
-	/* Whole bays only, so no window is ever cut in half. */
 	@media (width < 1824px) {
 		.bay:nth-child(4) {
 			display: none;
@@ -554,7 +531,6 @@ const edge = `M0 21${Array.from({ length: 8 }, (_, i) => `h8${i < 7 ? "v-3" : ""
 		}
 	}
 	@media (width < 1056px) {
-		/* The words stand where the light would fall. */
 		.glow {
 			display: none;
 		}

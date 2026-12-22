@@ -1,11 +1,5 @@
-// The site sets an owner can allow from a site request (ADR-0014). The filter matches exact
-// hosts, so a set lists every host its services need, each with why it is there. A workspace
-// keeps only a set's ID, so a change here reaches every workspace that chose it with the
-// Worker's next deploy, with no image rebuild. These sets cover public pages only.
-
 interface SiteSetHost {
 	host: string;
-	/** Why the set needs it. "(expected)" marks a host not yet seen in use. */
 	reason: string;
 }
 
@@ -108,7 +102,6 @@ export const SITE_SETS: readonly SiteSet[] = [
 	},
 ];
 
-/** The hosts of the sets with these IDs, once each. An ID no set has adds nothing. */
 export function siteSetHosts(ids: readonly string[]): string[] {
 	const hosts = SITE_SETS.filter(({ id }) => ids.includes(id)).flatMap((set) => set.hosts);
 	return [...new Set(hosts.map(({ host }) => host))];

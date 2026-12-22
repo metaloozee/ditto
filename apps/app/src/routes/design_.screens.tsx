@@ -50,12 +50,10 @@ export const Route = createFileRoute("/design_/screens")({
 
 const PASSES_AFTER_MS = 1_800;
 
-/** Whose screen the bot panel shows, and how it passes on or runs out, on sample data (#128). */
 function ScreenDesigns() {
 	const { state } = Route.useSearch();
 	const inThread = state === "thread" || state === "crowded" || state === "passes";
 	const [passes, setPasses] = useState(0);
-	// By itself, as on a phone the open bot panel covers the button.
 	useEffect(() => {
 		if (state !== "passes") return;
 		const timer = window.setTimeout(() => setPasses((was) => was + 1), PASSES_AFTER_MS);
@@ -98,14 +96,12 @@ function Picture({ bot }: { bot?: TeamBot }) {
 	);
 }
 
-/** Names the bot only where no dock does. */
 const captionFor = (bot: TeamBot | undefined, alone: boolean) => (
 	<ScreenCaption>
 		{alone ? `${bot ? `${bot.name}’s screen` : "Shared browser"} · watching only` : "Watching only"}
 	</ScreenCaption>
 );
 
-/** A thread with the whole team: the dock lists only bots on a screen or waiting for one. */
 const THREAD: GroupThread = {
 	id: "launch",
 	name: "Launch week",
@@ -126,8 +122,6 @@ function ThreadPreview({ state, passes }: { state: keyof typeof START; passes: n
 	const [shown, setShown] = useState<string | undefined>(screens[0]?.id);
 	const [taken, setTaken] = useState<{ bot: TeamBot; by: TeamBot }>();
 	const [seen, setSeen] = useState(passes);
-	// The second screen passes on first, so the one being watched isn't always the one to go;
-	// `passes` is about the one being watched.
 	if (passes !== seen) {
 		setSeen(passes);
 		const slot = state === "passes" ? 0 : passes % screens.length;
@@ -188,7 +182,6 @@ function ThreadPreview({ state, passes }: { state: keyof typeof START; passes: n
 	);
 }
 
-/** One bot's own conversation: no dock, only its screen or why there is none. */
 function BotPreview({ state }: { state: "own" | "taken" | "released" | "waiting" | "ended" }) {
 	const home = useHome("writer");
 	const [passed, setPassed] = useState(false);

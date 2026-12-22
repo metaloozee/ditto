@@ -14,7 +14,6 @@ interface OpenedWorkspace {
 	chiefOfStaff: Bot;
 }
 
-/** Signs a new account in. Landing on the home opens its workspace once already. */
 async function signedIn() {
 	const visitor = await newVisitor();
 	await signInWithGitHub(visitor.context, gitHubUser());
@@ -27,14 +26,12 @@ async function openWorkspace(context: BrowserContext): Promise<OpenedWorkspace> 
 	return (await response.json()) as OpenedWorkspace;
 }
 
-/** The workspace's bot list as its owner reads it, from the D1 projection. */
 async function botList(context: BrowserContext, workspaceId: string): Promise<Bot[]> {
 	const response = await context.request.get(`/api/workspaces/${workspaceId}/bots`);
 	expect(response.status()).toBe(200);
 	return ((await response.json()) as { bots: Bot[] }).bots;
 }
 
-/** The Workspace object's membership, the authority, read through the owner's test hook. */
 async function members(context: BrowserContext, workspaceId: string): Promise<Bot[]> {
 	const response = await context.request.get(`/api/workspaces/${workspaceId}/__test/members`);
 	expect(response.status()).toBe(200);
@@ -43,7 +40,6 @@ async function members(context: BrowserContext, workspaceId: string): Promise<Bo
 
 const OWNER_TURN = { id: "turn-of-the-owner", message: "Create a bot" };
 
-/** The Workspace's answer to `requester`'s order for a bot named `name`. */
 async function createBot(
 	context: BrowserContext,
 	workspaceId: string,
@@ -197,7 +193,6 @@ describe("deleting a bot (#133)", () => {
 });
 
 describe("the owner creating a bot", () => {
-	/** The answer to the owner's own order, as the New bot form sends it. */
 	const order = (
 		context: BrowserContext,
 		workspaceId: string,

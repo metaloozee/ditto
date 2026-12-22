@@ -32,7 +32,6 @@ const noop = () => {};
 const email = previewAccount.email;
 
 const sampleEmail = codeMessage({ to: email, code: "482913", expiresIn: 5 * 60 });
-// Mail clients resolve `cid:` links to the attached images; a browser needs them inline.
 const sampleEmailHtml = sampleEmail.attachments.reduce(
 	(html, image) =>
 		html.replaceAll(
@@ -42,7 +41,6 @@ const sampleEmailHtml = sampleEmail.attachments.reduce(
 	sampleEmail.html,
 );
 
-// These come back from the server mid-step, so no URL reaches them.
 const codeStates: [string, CodeStatus, number, "sign-in" | "sign-up", boolean?][] = [
 	["Sign-in code requested", { kind: "sent" }, 24, "sign-in"],
 	["Sending a new sign-in code", { kind: "sent" }, 0, "sign-in", true],
@@ -204,7 +202,6 @@ function AuthDesigns() {
 				<Toasters
 					items={LINK_OUTCOMES.flatMap((outcome) =>
 						(["google", "email"] as const)
-							// Email links only the account's own address, so it can't mismatch.
 							.filter(
 								(method) =>
 									method === "google" ||

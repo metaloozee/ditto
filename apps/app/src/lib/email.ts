@@ -1,8 +1,17 @@
+import * as z from "zod/mini";
+
 import type { AuthEnv } from "./auth.ts";
 import { codeMessage } from "./code-message.ts";
 import type { CodeEmail } from "./email-code.ts";
 
-/** Sends a sign-in code through Resend. Throws when Resend doesn't accept it. */
+const rejection = z.catch(
+	z.object({
+		name: z.catch(z.optional(z.string()), undefined),
+		message: z.catch(z.optional(z.string()), undefined),
+	}),
+	{ name: undefined, message: undefined },
+);
+
 export async function sendCodeEmail(env: AuthEnv, email: CodeEmail) {
 	const response = await fetch(`${env.RESEND_BASE_URL ?? "https://api.resend.com"}/emails`, {
 		method: "POST",
@@ -20,14 +29,10 @@ export async function sendCodeEmail(env: AuthEnv, email: CodeEmail) {
 		throw new Error("Resend connection failed");
 	});
 	if (!response.ok) {
-		// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
-		const failure = (await response.json().catch(() => ({}))) as {
-			name?: unknown;
-			message?: unknown;
-		};
-		// Resend's reason, minus any address it echoes back. Some errors carry no `name`.
-		const reason = [failure.name, failure.message]
-			.filter((part): part is string => typeof part === "string")
+		const answer: unknown = await response.json().catch(() => null);
+		const { name, message } = rejection.parse(answer);
+		const reason = [name, message]
+			.filter((part) => part !== undefined)
 			.join(": ")
 			.replace(/[^\s<>"]+@[^\s<>"]+/g, "<address>")
 			.slice(0, 300);

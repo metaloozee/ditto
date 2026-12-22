@@ -1,5 +1,4 @@
 export type Box = { left: number; top: number; right: number; bottom: number };
-/** All in art pixels, from the top left of the section. */
 export type Scene = {
 	width: number;
 	height: number;
@@ -288,7 +287,6 @@ function stamping(center: number, y: number): Work {
 		const bottom = y - 25 + fall * 9;
 		tread(b, center - 52, y, 104, move * 30);
 		b.clip(center - 52, y - 19, 104, 19);
-		// The belt advances one pitch. Slot -1 is the next crate under the die.
 		for (let i = -2; i <= 1; i++) {
 			crate(r, center + (i + move) * 30, y, i >= 0 || (i === -1 && t >= 0.63));
 		}
@@ -348,7 +346,6 @@ function loading(x: number, y: number): Work {
 		const move = ease((t - 0.33) / 0.48);
 		tread(b, x, y, 55, 30 * move);
 		b.clip(x, y - 32, 104, 33);
-		// The leading crate travels with the jaws. Its replacement arrives before the loop wraps.
 		crate(r, x + 13 + 30 * move, y, true);
 		if (move > 0.3) crate(r, x - 17 + 30 * move, y, true);
 		if (t < 0.78) crate(r, cx, y - lift * 12 + 19 * ease((t - 0.62) / 0.15), true);
@@ -504,7 +501,6 @@ function production(layers: Layers, scene: Scene, left: number, right: number) {
 	const west = max(116, min(left, floor(scene.chimney.left - 9)));
 	const east = max(116, right - 7);
 	const width = ceil(scene.width);
-	// Move the two workshops in together once a whole bay fits outside each one.
 	const extra = min(west, east) - 206;
 	const inset = extra >= 48 ? min(96, round(extra * 0.8)) : 0;
 	foundry(layers, inset, west, base, ground);

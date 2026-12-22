@@ -12,7 +12,6 @@ import {
 
 const path = (page: Page) => new URL(page.url()).pathname;
 
-/** Asks Better Auth directly whether these cookies still hold a session. */
 async function sessionFor(context: BrowserContext) {
 	const cookies = await context.cookies(appUrl);
 	const response = await fetch(`${appUrl}/api/auth/get-session`, {

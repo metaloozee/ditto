@@ -5,7 +5,6 @@ import { sendSignUpCode } from "../src/lib/email-code-client.ts";
 import { readModelAccess } from "../src/lib/model-access-api.ts";
 import { resumeTurn, startTurn } from "../src/lib/turn.ts";
 
-// What the browser does with an answer the server never meant to send.
 const answers = (body: unknown, status = 200) =>
 	vi.stubGlobal("fetch", async () => Response.json(body, { status }));
 const streams = (...events: unknown[]) =>

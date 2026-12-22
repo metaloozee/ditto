@@ -1,5 +1,3 @@
-// Deleting a specialist on live data: what the owner is told first, read as they ask, then the
-// deletion, and this browser's own Hoodie and mood for it.
 import { useEffect, useState } from "react";
 
 import { DeleteBot } from "#/components/delete-bot.tsx";
@@ -14,7 +12,6 @@ const filesStay = (files: number) =>
 		? "Its published file is still in Files."
 		: `Its ${files} published files are still in Files.`;
 
-/** Asks about deleting `bot`, once it has read what that would do. Mounted each time it is asked. */
 export function LiveDeleteBot({
 	workspaceId,
 	bot,
@@ -62,7 +59,6 @@ export function LiveDeleteBot({
 					work.map((each) => each.id),
 				);
 				if (answer !== "deleted") {
-					// It got work after the owner was asked, which they see before they try again.
 					if (answer) setDeletion({ files, work: answer });
 					return false;
 				}

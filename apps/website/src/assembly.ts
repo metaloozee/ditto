@@ -98,7 +98,6 @@ function arm(rect: Brush, x: number, y: number, reach: number) {
 			}
 		}
 	};
-	// The elbow is the upper intersection of the two links' circles.
 	const dx = reach;
 	const dy = -20;
 	const k = Math.sqrt(27 ** 2 / (dx * dx + dy * dy) - 0.25);
@@ -155,7 +154,6 @@ function hall(
 	const rect = brush(ctx);
 	const mid = Math.floor(width / 2);
 	rect(0, 0, width, height, "#19191a");
-	// Two wings leave a clear central wall for the headline.
 	for (const flip of [false, true]) {
 		ctx.save();
 		if (flip) {
@@ -269,7 +267,6 @@ const cycle = 6000;
 const start = 4500;
 const loaded = 1300;
 
-// Return above the belt, then descend only once the next board has stopped.
 export function loaderPose(elapsed: number, spacing: number) {
 	const t = elapsed % cycle;
 	const close = ease(t / 250) - ease((t - loaded) / 180);
@@ -479,7 +476,6 @@ export function arcade(button: HTMLButtonElement) {
 			remaining = 0;
 		}
 		remaining = Math.max(0, remaining - delta);
-		// Finish the return even if someone takes over as the screen boots.
 		const position = elapsed % cycle;
 		if (!remaining || (position >= loaded && position < 3100)) elapsed += delta;
 		const t = elapsed % cycle;

@@ -1,5 +1,3 @@
-// The bot's model reads a pasted list into sites; what it answers is read here into exact hosts
-// before the owner sees them (#51).
 import { describe, expect, it } from "vite-plus/test";
 
 import { readSiteList } from "../src/lib/site-list.ts";

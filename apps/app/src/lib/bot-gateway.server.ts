@@ -22,7 +22,6 @@ const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
 const stopSchema = z.object({ turn: z.string() });
 const discardSchema = z.object({ ids: z.array(z.string()) });
-/** Test stage only: which of the bot's next calls fail, and whether it is held. */
 const faultsSchema = z.object({
 	alarms: z.optional(z.number()),
 	grants: z.optional(z.number()),
@@ -30,10 +29,8 @@ const faultsSchema = z.object({
 	turns: z.optional(z.number()),
 });
 const holdSchema = z.object({ hold: z.boolean() });
-/** The most of a page's own name for a message the bot repeats back to open pages. */
 const KEY_LIMIT = 64;
 
-/** The longest search of a conversation or a bot's memory: a reference or a phrase, not a message. */
 const QUERY_LIMIT = 500;
 
 const REFUSED = {
@@ -41,10 +38,8 @@ const REFUSED = {
 	busy: { status: 409, error: "The bot is reading a pasted list. Try again once it ends." },
 } as const;
 
-// A bot outside this workspace and an unknown one answer alike.
 export const noSuchBot = () => Response.json({ error: "No such bot" }, { status: 404 });
 
-/** `sent` as a pair when it names both a connection and a model, never one without the other. */
 function completePair(sent: unknown): Pair | undefined {
 	if (typeof sent !== "object" || sent === null) return undefined;
 	const { connectionId, model } = sent as Record<string, unknown>;
@@ -54,7 +49,6 @@ function completePair(sent: unknown): Pair | undefined {
 
 export const malformed = () => Response.json({ error: "Malformed request" }, { status: 400 });
 
-/** `sent` as an untrusted source when it names one completely. */
 function untrusted(sent: unknown): Untrusted | undefined {
 	if (typeof sent !== "object" || sent === null) return undefined;
 	const { kind, host, from, bot } = sent as Record<string, unknown>;
@@ -64,11 +58,6 @@ function untrusted(sent: unknown): Untrusted | undefined {
 	return undefined;
 }
 
-/**
- * The owner's change a request to `…/<factId>[action]` of a memory makes: new wording (`PUT`), an
- * older version back (`POST …/restore`), taking it as true (`POST …/confirm`), or forgetting it
- * (`DELETE`). Null when its body isn't one; undefined when the route is none of these.
- */
 export async function factEdit(
 	request: Request,
 	method: string,
@@ -99,22 +88,6 @@ export async function memberBot(admitted: Admitted, botId: string) {
 	return members.some((member) => member.id === botId) ? env.BOT.getByName(botId) : null;
 }
 
-/**
- * Answers `/bots/<botId>/…` under an admitted workspace: the conversation socket (an upgrade
- * on `/socket`), a turn (`POST /turns`, an SSE stream)
- * or a queued message (202), what still waits (`GET /turns`), the site requests its turns
- * raised (`GET /site-requests`), a page of the conversation
- * (`GET /history`), a search of its messages (`GET /search?q=`), Resume on a new pair
- * (`POST /turns/<turnId>/resume`), steering a queued message into the running turn
- * (`POST /queue/<queuedId>/steer`), Stop (`POST /stop` naming its turn, answering what was still
- * queued until the owner sends from the field it went back to or discards it with
- * `POST /unsent/discard`), the bot's own pair (`GET` and
- * `PUT /model`), and its memory (`GET /memory`, a fact's change under `/memory/<factId>`,
- * `POST /memory/undo`, a search of its facts and files, `GET /memory/search?q=`, and the owner's
- * Share again on a turn's card, `POST /memory/<factId>/share`). Reaches the
- * bot only once the workspace's membership names it, and gives it
- * the account from the session. Leaves other paths alone.
- */
 export async function botRoute(
 	request: Request,
 	admitted: Admitted,
@@ -134,16 +107,12 @@ export async function botRoute(
 		if (typeof message !== "string" || !message.trim() || message.length > MESSAGE_LENGTH) {
 			return Response.json({ error: "Malformed request" }, { status: 400 });
 		}
-		// What the sending page calls the message until it has an ID.
 		const key =
 			typeof sent === "object" && sent !== null && "key" in sent && typeof sent.key === "string"
 				? sent.key.slice(0, KEY_LIMIT)
 				: undefined;
-		// Steered into the running turn rather than queued behind it, when one runs.
 		const steer =
 			typeof sent === "object" && sent !== null && "steer" in sent && sent.steer === true;
-		// The messages Stop gave back that the field held when the owner sent this: all of them,
-		// however many Stop gave back.
 		const takes =
 			typeof sent === "object" && sent !== null && "takes" in sent && Array.isArray(sent.takes)
 				? sent.takes.filter((each): each is string => typeof each === "string")
@@ -159,7 +128,6 @@ export async function botRoute(
 			const { status, error } = REFUSED[started.refused];
 			return Response.json({ error }, { status });
 		}
-		// Waiting behind a running or interrupted turn: the message runs once it may.
 		if ("queued" in started) return Response.json({ queued: started.queued }, { status: 202 });
 		return new Response(started.stream, {
 			headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
@@ -169,23 +137,18 @@ export async function botRoute(
 		if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
 			return Response.json({ error: "Expected a WebSocket upgrade" }, { status: 426 });
 		}
-		// Only what the bot reads, the turns the page follows (`?ids=`): the session stays here.
 		return bot.fetch(new Request(request.url, { headers: { upgrade: "websocket" } }));
 	}
 	if (path === "/turns" && method === "GET") {
-		// `?ids=a,b`: the turns this page shows, besides the unfinished turn and the queue.
 		const ids = new URL(request.url).searchParams.get("ids")?.split(",").filter(Boolean) ?? [];
 		const pending: Awaited<ReturnType<BotRpc["pending"]>> = await bot.pending(ids);
 		return Response.json(pending, { headers: { "cache-control": "no-store" } });
 	}
 	if (path === "/site-requests" && method === "GET") {
-		// The workspace keeps them; the bot's page shows the ones its turns raised.
 		const requests: BlockedSite[] = await admitted.workspace.siteRequests(botId);
 		return Response.json({ requests }, { headers: { "cache-control": "no-store" } });
 	}
 	if (path === "/history" && method === "GET") {
-		// `?before=<position>`: the page before it; without one, the newest page. `&reach=<position>`:
-		// back to that position at least.
 		const params = new URL(request.url).searchParams;
 		const [position = null, reach = null] = ["before", "reach"].map((name) => {
 			const sent = params.get(name);
@@ -238,7 +201,6 @@ export async function botRoute(
 	if (path === "/stop" && method === "POST") {
 		const sent = stopSchema.safeParse(await request.json().catch(() => null));
 		if (!sent.success) return malformed();
-		// What was still queued goes back to the owner, who sends it again if they want it.
 		const unsent: Queued[] = await bot.stop(sent.data.turn.slice(0, KEY_LIMIT));
 		return Response.json({ unsent }, { headers: { "cache-control": "no-store" } });
 	}
@@ -373,7 +335,6 @@ export async function botRoute(
 		return new Response(null, { status: 204 });
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/evict" && method === "POST") {
-		// The abort rejects the call that caused it.
 		await bot.evict().catch(() => undefined);
 		return new Response(null, { status: 204 });
 	}

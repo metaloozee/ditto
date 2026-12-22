@@ -46,7 +46,6 @@ function Button({
 	...props
 }: ButtonPrimitive.Props &
 	VariantProps<typeof buttonVariants> & {
-		/** Swaps the content for a spinner. The content stays laid out, so the width holds. */
 		loading?: boolean;
 	}) {
 	return (

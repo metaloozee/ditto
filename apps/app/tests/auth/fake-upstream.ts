@@ -15,23 +15,18 @@ import {
 } from "./fake-model.ts";
 import { fakeWorkersAi } from "./fake-workers-ai.ts";
 
-/** What simulated GitHub reports for the next person who authorizes Ditto. */
 export type GitHubIdentity = {
 	id: number;
 	login: string;
 	name: string | null;
-	/** The public email; `null` when the primary address is private. */
 	email: string | null;
 	emails: { email: string; primary: boolean; verified: boolean }[];
 };
 
-/** An email the Worker handed to Resend. */
 export type SentEmail = { from: string; to: string[]; subject: string; text: string };
 
-/** The next authorization: an identity that consents, or a cancelled consent screen. */
 export type GitHubAuthorization = GitHubIdentity | { cancel: true };
 
-/** The ID token claims simulated Google issues for the next person who consents. */
 export type GoogleIdentity = {
 	sub: string;
 	email: string;
@@ -43,7 +38,6 @@ export type GoogleIdentity = {
 
 export type GoogleAuthorization = GoogleIdentity | { cancel: true };
 
-/** OpenCode's two OpenAI-style endpoints: Pi's catalogue says which one serves a model. */
 export type OpenCodeApi = "responses" | "chat-completions";
 
 const OPENCODE_APIS: Record<string, OpenCodeApi> = {
@@ -51,10 +45,6 @@ const OPENCODE_APIS: Record<string, OpenCodeApi> = {
 	"/opencode.ai/inference/openai/v1/chat/completions": "chat-completions",
 };
 
-/**
- * A request OpenCode received: the endpoint, the key and model it named, what it asked, the
- * last thing the user said in it, the whole conversation it carried and the tools it offered.
- */
 export type OpenCodeRequest = {
 	api: OpenCodeApi;
 	key: string | null;
@@ -64,7 +54,6 @@ export type OpenCodeRequest = {
 	tools: string[];
 };
 
-/** The names of the tools a request offered, from Responses or chat tool declarations. */
 const toolNames = (tools: unknown) =>
 	Array.isArray(tools)
 		? (tools as { name?: unknown; function?: { name?: unknown } }[]).map((tool) =>
@@ -72,28 +61,16 @@ const toolNames = (tools: unknown) =>
 			)
 		: [];
 
-/**
- * What OpenCode answers a request with instead of serving it: once, for the next
- * request, or for every request naming a key until the test clears it. A `retryAfter` in
- * seconds goes out as `retry-after`.
- */
 export type OpenCodeFault = { status: number; body?: unknown; retryAfter?: number };
 
-/** What OpenCode says alongside a fault's status, unless the fault sets its own body. */
 const OPENCODE_ERRORS: Record<number, unknown> = {
 	401: { error: { type: "AuthError", message: "Invalid API key." } },
 	429: { error: { type: "rate_limit_exceeded", message: "Rate limit reached." } },
 	503: { error: { type: "server_error", message: "Service unavailable." } },
 };
 
-/**
- * How OpenCode streams its reply to the next turn, as `ModelReply` scripts it.
- * A limited reply sends the deltas, then fails on a rate limit, and limits its key from then on.
- * Held and limited, it fails only when released, so several turns can be mid-reply at the limit.
- */
 export type OpenCodeReply = ModelReply & { limited?: boolean };
 
-/** What a request asked, from Responses `input` or chat `messages`: the user's last words. */
 function askedText(input: unknown): string | null {
 	if (typeof input === "string") return input;
 	if (!Array.isArray(input)) return null;
@@ -107,11 +84,6 @@ function askedText(input: unknown): string | null {
 		.join("");
 }
 
-/**
- * A request that reached simulated api.openai.com: its path, the bearer token, the model, the
- * top-level body fields and the roles of its input items, as the plan-usage flow checks them,
- * and the conversation it carried.
- */
 export type ChatGPTRequest = {
 	path: string;
 	token: string | null;
@@ -121,25 +93,16 @@ export type ChatGPTRequest = {
 	said: Said[];
 };
 
-/** What simulated OpenAI reports for a reply whose script names no usage. */
 const CHATGPT_USAGE = { input: 5, output: 1 };
 
-/** A Sign in with ChatGPT token pair simulated OpenAI issued. */
 export type ChatGPTTokens = { access: string; refresh: string };
 
-/**
- * What simulated OpenAI does with its next good refresh, beyond rotating the pair: a held one
- * answers once released; a lost one drops the connection without an answer, and the old
- * refresh token keeps working only if `oldStillAccepted`.
- */
 export type ChatGPTRefreshPlan =
 	| { hold: true; fail?: boolean }
 	| { lose: true; oldStillAccepted?: boolean };
 
-/** What every refresh meets until it ends: this status, with `retry-after` in seconds if set. */
 export type ChatGPTRefreshFault = { status: number; retryAfter?: number };
 
-/** A refresh request simulated OpenAI received, and the pair it issued if it rotated. */
 export type ChatGPTRefresh = {
 	presented: string | null;
 	clientId: string | null;
@@ -147,10 +110,8 @@ export type ChatGPTRefresh = {
 	issued?: ChatGPTTokens;
 };
 
-/** Fields OpenAI's plan-usage docs say the Sign in with ChatGPT flow rejects. */
 const SIWC_UNSUPPORTED = ["temperature", "max_output_tokens", "previous_response_id", "prompt"];
 
-/** The plan-usage flow's admission rules, as OpenAI's plan-usage docs state them. */
 function siwcRefusal(sent: Record<string, unknown>, roles: string[]) {
 	const field = SIWC_UNSUPPORTED.find((name) => name in sent);
 	const param = field ?? (roles.includes("system") ? "input" : undefined);
@@ -165,13 +126,11 @@ function siwcRefusal(sent: Record<string, unknown>, roles: string[]) {
 	};
 }
 
-/** What OpenCode reports for a reply whose script names no usage: 5 tokens in, one per delta out. */
 const openCodeUsage = (reply: ModelReply) => ({
 	input: 5,
 	output: (reply.deltas?.length ?? 0) + (reply.resume?.length ?? 0),
 });
 
-/** An unsigned ID token: Better Auth's Google code flow only decodes it. */
 const idToken = (claims: GoogleIdentity, audience: string) => {
 	const part = (data: unknown) => Buffer.from(JSON.stringify(data)).toString("base64url");
 	const now = Math.floor(Date.now() / 1000);
@@ -185,12 +144,6 @@ async function body(req: IncomingMessage) {
 	return Buffer.concat(chunks).toString();
 }
 
-/**
- * One local server standing in for every upstream the Worker talks to in the
- * test stage. The Worker reaches it as `${url}/<host>/<path>`; tests queue
- * what the next consent screen does with `POST /__github/next` or
- * `POST /__google/next`, and control OpenCode under `/__opencode/`.
- */
 export async function startFakeUpstream() {
 	const queue: GitHubAuthorization[] = [];
 	const codes = new Map<string, GitHubIdentity>();
@@ -200,21 +153,16 @@ export async function startFakeUpstream() {
 	const emails: SentEmail[] = [];
 	let failNextEmail = false;
 	const openCodeKeys = new Set<string>();
-	// Faults queued for the next request that names each key.
 	const openCodeFaults: ({ key: string } & OpenCodeFault)[] = [];
-	// Keys whose every request meets a fault: a limit, an outage or a revoked key.
 	const openCodeKeyFaults = new Map<string, OpenCodeFault>();
 	const openCodeRequests: OpenCodeRequest[] = [];
 	const openCodeReplies: OpenCodeReply[] = [];
-	// Keys whose streamed turn the caller hung up on before it completed.
 	const openCodeHungUp: string[] = [];
-	// Held turns by key, each finishing its stream when released.
 	const openCodeHeld = new Held();
 	const workersAi = fakeWorkersAi();
 	const chatgptTokens: ChatGPTTokens[] = [];
 	const chatgptRequests: ChatGPTRequest[] = [];
 	const chatgptReplies: ModelReply[] = [];
-	// Held replies by access token, each finishing its stream when released.
 	const chatgptHeld = new Held();
 	const chatgptRefreshes: ChatGPTRefresh[] = [];
 	const chatgptRefreshPlans: ChatGPTRefreshPlan[] = [];
@@ -270,7 +218,6 @@ export async function startFakeUpstream() {
 			});
 		}
 
-		// Resend: tests read what was sent, or make the next delivery fail.
 		if (req.method === "POST" && url.pathname === "/resend/emails") {
 			if (req.headers.authorization !== "Bearer re_test")
 				return json(401, { name: "validation_error", message: "API key is invalid" });
@@ -294,7 +241,6 @@ export async function startFakeUpstream() {
 			);
 		}
 
-		// OpenCode: tests issue keys, queue faults and read which key and model each request named.
 		if (req.method === "POST" && url.pathname === "/__opencode/keys") {
 			openCodeKeys.add((JSON.parse(await body(req)) as { key: string }).key);
 			return json(204, null);
@@ -342,8 +288,6 @@ export async function startFakeUpstream() {
 				said: saidIn(sent),
 				tools: toolNames(tools),
 			});
-			// A fault queued for the key first, then the key's own; a key OpenCode never issued is
-			// refused. Queued by key, so a test running beside another can't take its fault.
 			const queued = openCodeFaults.findIndex((each) => each.key === key);
 			const fault =
 				(queued === -1 ? undefined : openCodeFaults.splice(queued, 1)[0]) ??
@@ -368,7 +312,6 @@ export async function startFakeUpstream() {
 					? () => {
 							openCodeKeyFaults.set(key, { status: 429 });
 							const error = { code: "rate_limit_exceeded", message: "Rate limit reached." };
-							// Chat completions has no failed event: the error rides in a chunk of its own.
 							if (chat) return res.end(chatChunk({ error: { ...error, type: error.code } }));
 							res.end(
 								sseEvent({
@@ -409,7 +352,6 @@ export async function startFakeUpstream() {
 			});
 		}
 
-		// Sign in with ChatGPT: tests issue token pairs and read every request api.openai.com got.
 		if (req.method === "POST" && url.pathname === "/__chatgpt/tokens") {
 			chatgptTokens.push(JSON.parse(await body(req)) as ChatGPTTokens);
 			return json(204, null);
@@ -444,14 +386,12 @@ export async function startFakeUpstream() {
 			if (index !== -1) chatgptTokens.splice(index, 1);
 			return json(204, null);
 		}
-		// OpenAI refusing an access token before it expires; its refresh token still works.
 		if (req.method === "POST" && url.pathname === "/__chatgpt/reject-access") {
 			const { access } = JSON.parse(await body(req)) as { access: string };
 			const issued = chatgptTokens.find((each) => each.access === access);
 			if (issued) issued.access = `rejected-${randomUUID()}`;
 			return json(204, null);
 		}
-		// Each good refresh rotates the pair: the old access and refresh tokens stop working.
 		if (req.method === "POST" && url.pathname === "/auth.openai.com/api/accounts/oauth/token") {
 			const form = new URLSearchParams(await body(req));
 			const refresh: ChatGPTRefresh = {
@@ -487,7 +427,6 @@ export async function startFakeUpstream() {
 			refresh.issued = issued;
 			if (plan && "lose" in plan) return void req.socket.destroy();
 			res.writeHead(200, { "content-type": "application/json" });
-			// A response can be in flight after fetch resolves but before the token body arrives.
 			res.write(" ");
 			const answer = () =>
 				res.end(

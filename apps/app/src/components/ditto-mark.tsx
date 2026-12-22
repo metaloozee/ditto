@@ -4,7 +4,6 @@ import * as React from "react";
 
 import { Hoodie, useFace } from "./hoodie.tsx";
 
-// Rows of the Hoodie sprite sheet, following the body.
 const MOODS = [
 	"neutral",
 	"happy",
@@ -20,7 +19,6 @@ type Mood = (typeof MOODS)[number];
 const isMood = (m: string): m is Mood => MOODS.some((mood) => mood === m);
 
 const VISOR_CENTER = { x: 50, y: (25 / 48) * 100 };
-// A blink shuts fast, rests shut for a beat, then opens slower than it closed.
 const BLINK = { close: 90, hold: 50, open: 140 };
 const BLINK_MS = BLINK.close + BLINK.hold + BLINK.open;
 const nextBlinkIn = () => random(3500, 7000);
@@ -36,15 +34,6 @@ function stepSpring(s: Spring, target: number, stiffness: number, damping: numbe
 	s.x += s.v * dt;
 }
 
-/**
- * One loop drives the whole character. Only the eyes follow the gaze: they snap
- * to it in ~60ms (an exponential ease that never overshoots, like a saccade).
- * The body never turns, since rotating pixel art tears it. Eye offsets are
- * projected onto a sphere behind the screen: they narrow as they turn toward
- * an edge instead of sliding flat. Breath (a 2% rise on a 3.4s cycle) and
- * glances (every 1.5–4s when left alone) keep it alive; blinks are slow and
- * sparse so they stay a background detail.
- */
 function createDitto() {
 	const gaze = { x: 0, y: 0 };
 	const eye = { x: 0, y: 0 };
@@ -62,7 +51,6 @@ function createDitto() {
 
 	function blink(now: number, then?: () => void) {
 		if (now - blinkStart < BLINK_MS) {
-			// Mid-blink: run it now if the eyes haven't closed yet, else blink again.
 			if (now - blinkStart < BLINK.close && !onClosed) onClosed = then;
 			else queued = then;
 			return;
@@ -97,10 +85,8 @@ function createDitto() {
 	}
 
 	return {
-		/** dx, dy: pointer offset from the mark's center, in px. */
 		look(dx: number, dy: number, now: number) {
 			const dist = Math.hypot(dx, dy) || 1;
-			// Saturates smoothly: near the mark the eyes track closely, far away they max out.
 			const pull = 1 - Math.exp(-dist / 220);
 			gaze.x = (dx / dist) * pull;
 			gaze.y = (dy / dist) * pull;
@@ -147,7 +133,6 @@ function createDitto() {
 			const yaw = eye.x * (Math.PI / 4);
 			const pitch = eye.y * (Math.PI / 5);
 			const open = lid(now);
-			// Upward only, so the art is drawn at its own size between breaths.
 			const breath = 1 + 0.01 * (1 - Math.cos((t * 2 * Math.PI) / 3.4));
 
 			return {
@@ -169,10 +154,6 @@ function createDitto() {
 
 type Ditto = ReturnType<typeof createDitto>;
 
-/**
- * The brand mark or a workspace bot in its hoodie. `still` draws it at rest as a picture, for places such as the
- * sidebar where it shouldn't follow the pointer or take a click.
- */
 function DittoMark({
 	bot,
 	still = false,
@@ -205,7 +186,6 @@ function DittoMark({
 			const { x: cx, y: cy } = VISOR_CENTER;
 			const eyeTransform = `translate(${e.x} ${e.y}) translate(${cx} ${cy}) scale(${e.sx} ${e.sy}) translate(${-cx} ${-cy})`;
 			eyes.current?.setAttribute("transform", eyeTransform);
-			// Breath, squash and stretch anchor at the art's bottom edge, so its shoulders stay put.
 			body.current?.setAttribute(
 				"transform",
 				`translate(0 ${b.y}) translate(50 100) scale(${b.sx} ${b.sy}) translate(-50 -100)`,
@@ -265,9 +245,7 @@ function DittoMark({
 			ref={button}
 			type="button"
 			aria-label={`${bot ?? "Ditto"}, feeling ${mood}. Change mood`}
-			// A right or middle press never clicks, so nothing would release it.
 			onPointerDown={(e) => e.button === 0 && ditto.current?.press()}
-			// The mood swaps while the eyes are shut, mid-blink.
 			onClick={() => {
 				const d = ditto.current;
 				if (d) d.release(performance.now(), nextMood);

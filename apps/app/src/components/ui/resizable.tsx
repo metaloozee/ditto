@@ -15,10 +15,6 @@ function ResizablePanel({ ...props }: ResizablePrimitive.PanelProps) {
 	return <ResizablePrimitive.Panel data-slot="resizable-panel" {...props} />;
 }
 
-/**
- * A hairline between panels with a 12px hit area. With `withHandle`, a small grip pill sits on
- * the line; it brightens and grows while the pointer is on the line or the panels are dragged.
- */
 function ResizableHandle({
 	withHandle,
 	className,

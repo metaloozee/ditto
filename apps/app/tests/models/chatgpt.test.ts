@@ -7,7 +7,6 @@ import { newVisitor, open } from "../auth/visitor.ts";
 import { chatgptCredential, chatgptRequests, markerOf } from "./chatgpt.ts";
 import { botPath, modelAccess, owner, post } from "./owner.ts";
 
-/** Opens the owner's workspace and answers it with its Chief of Staff's ID. */
 async function openWorkspace(context: BrowserContext) {
 	const opened = await context.request.post("/api/workspaces/open");
 	expect(opened.status()).toBe(200);
@@ -18,7 +17,6 @@ async function openWorkspace(context: BrowserContext) {
 	return { workspaceId, botId: chiefOfStaff.id };
 }
 
-/** Imports `credential` as the local import command does: once, as the signed-in owner. */
 const importCredential = (context: BrowserContext, credential: unknown) =>
 	context.request.post("/api/models/chatgpt", { data: { credential } });
 
@@ -30,7 +28,6 @@ describe("importing a ChatGPT plan credential", () => {
 		const aliceCredential = await chatgptCredential();
 		expect((await importCredential(alice.context, aliceCredential)).status()).toBe(204);
 
-		// The account comes from Bob's session, so his import can only reach his own object.
 		const bobCredential = await chatgptCredential();
 		expect((await importCredential(bob.context, bobCredential)).status()).toBe(204);
 		const signedOut = await importCredential(anonymous.context, await chatgptCredential());
@@ -76,14 +73,12 @@ describe("a turn on the ChatGPT plan", () => {
 		expect(request).toMatchObject({
 			path: "/api.openai.com/v1/responses",
 			model: "gpt-5.6-luna",
-			// Pi sends the instructions of a reasoning model as a developer item.
 			roles: ["developer", "user"],
 		});
 		expect(request?.fields).toEqual(expect.arrayContaining(["store", "stream"]));
 		for (const rejected of ["temperature", "max_output_tokens", "previous_response_id", "prompt"]) {
 			expect(request?.fields).not.toContain(rejected);
 		}
-		// Nothing else reached OpenAI on this turn's behalf.
 		expect((await chatgptRequests()).length).toBe(before + 1);
 	});
 

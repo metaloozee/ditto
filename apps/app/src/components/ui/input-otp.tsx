@@ -1,5 +1,3 @@
-// Adapted from Kobra's input-otp (kobra.systems/components/input-otp), restyled on
-// Ditto's tokens: sunken field slots, the focus-blue ring, the success color.
 import { cn } from "cn";
 import { OTPInput, OTPInputContext } from "input-otp";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -35,7 +33,6 @@ const DIGITS = "^[0-9\\u0660-\\u0669\\u06f0-\\u06f9]+$";
 
 type RingBox = { x: number; y: number; width: number; height: number };
 
-/** Pulls the code out of pasted text such as "Your code is 123-456." */
 function codeIn(pasted: string, maxLength: number) {
 	const runs = (westernDigits(pasted.normalize("NFKC")).match(/\d(?:[\s‐‑–-]?\d)*/g) ?? []).map(
 		(run) => run.replace(/\D/g, ""),
@@ -59,12 +56,6 @@ function pasteInto(value: string, pasted: string, maxLength: number, start: numb
 	return { next, from, to: Math.min(from + digits.length, maxLength) };
 }
 
-/**
- * A one-time-code field. One ring slides between slots as focus moves, a paste
- * lands with a trail across the filled slots, a full code dims in a wave while
- * it's checked, and `success` sweeps the row and hops each digit.
- * `aria-invalid` turns the ring red.
- */
 function InputOTP({
 	className,
 	containerClassName,
@@ -184,7 +175,6 @@ function InputOTP({
 	);
 }
 
-/** The one focus ring, measured onto the active slot (or the selected run). */
 function InputOTPRing() {
 	const context = React.useContext(OTPInputContext);
 	const { invalid, sweep, landing } = React.useContext(InputOTPStatusContext);
@@ -231,7 +221,6 @@ function InputOTPRing() {
 		return () => observer.disconnect();
 	}, [shown, measure]);
 
-	// The first appearance snaps into place; after that the ring travels.
 	const jump = !wasShown.current;
 	const appear =
 		everShown.current && !reduceMotion

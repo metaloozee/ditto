@@ -1,6 +1,3 @@
-// The shared computer runs the `computer/` image under local Docker, which withholds NET_ADMIN,
-// so the fence never applies here. The filter still decides every request Chrome makes, and
-// that is what these tests read. Proving the fence is left to the deployed stage (#47).
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -33,7 +30,6 @@ interface Decision {
 	screen: number | "load";
 }
 
-/** A visitor signed in with GitHub who has opened their personal workspace. */
 async function owner(user = gitHubUser()) {
 	const visitor = await newVisitor();
 	await signInWithGitHub(visitor.context, user);
@@ -75,33 +71,25 @@ async function status(context: BrowserContext, workspaceId: string) {
 	return (await response.json()) as ComputerStatus;
 }
 
-/** Test stage only: a request to the running instance's control port, which counts as use. */
 function control(context: BrowserContext, workspaceId: string, path: string, method = "GET") {
 	return context.request.fetch(at(workspaceId, `/__test/computer/control${path}`), { method });
 }
 
-/** The page the bots' screen shows now, as its DevTools report it. */
 async function onScreen(context: BrowserContext, workspaceId: string) {
 	const response = await control(context, workspaceId, "/page?screen=1");
 	expect(response.status(), await response.text()).toBe(200);
 	return (await response.json()) as { url: string; title: string };
 }
 
-/**
- * Has the bot's next model reply call `use_screen` with `action`; with `account`, only a request
- * billed to that account.
- */
 function useScreen(action: Record<string, unknown>, account?: string) {
 	return replyToNextWorkersAiTurn({ calls: [{ name: "use_screen", arguments: action }], account });
 }
 
-/** What the tools answered the model, in order, in the account's last request. */
 async function toolResults(accountId: string) {
 	const last = (await workersAiConversations(accountId)).at(-1) ?? [];
 	return last.filter((said) => said.role === "tool").map((said) => said.text);
 }
 
-/** Reads the running filter's actual decisions, in order. */
 async function decisions(context: BrowserContext, workspaceId: string): Promise<Decision[]> {
 	const response = await control(context, workspaceId, "/decisions");
 	expect(response.status()).toBe(200);
@@ -111,7 +99,6 @@ async function decisions(context: BrowserContext, workspaceId: string): Promise<
 		.map((line) => JSON.parse(line) as Decision);
 }
 
-/** Opens `url` on another screen of the instance and returns the filter's decision for its host. */
 async function visit(context: BrowserContext, workspaceId: string, url: string) {
 	const host = new URL(url).hostname;
 	const opened = await control(
@@ -132,7 +119,6 @@ async function visit(context: BrowserContext, workspaceId: string, url: string) 
 	throw new Error(`The filter never decided ${host}`);
 }
 
-/** Runs `script` in `container` as the user bots' shell commands run as, answering its output. */
 async function asShell(container: string, script: string) {
 	const { stdout } = await run("docker", ["exec", "-u", "shell", container, "sh", "-c", script]);
 	return stdout;
@@ -141,7 +127,6 @@ async function asShell(container: string, script: string) {
 describe("the shared computer", () => {
 	it("streams the owner's screen without delivering remote key or pointer events", async () => {
 		const { context, page, workspaceId } = await owner();
-		// A real loopback document gives Chromium the correct address space for its WebSocket.
 		const document = await page.goto(at(workspaceId, "/computer"));
 		expect(document?.status()).toBe(200);
 
@@ -200,7 +185,6 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 
 			const stopped = await stop(context, workspaceId);
 			expect(stopped.files.map(({ bot }) => bot).sort()).toEqual([botId, specialist].sort());
-			// A backup is the owner's file in R2, and no one else's.
 			const stranger = await owner();
 			for (const { bot, bytes } of stopped.files) {
 				const backup = at(workspaceId, `/files/home/${bot}.tar.gz`);
@@ -220,7 +204,6 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 			);
 			await asShell(second, "test ! -e /home/shell/.git-credentials");
 
-			// Restored as they were, so only the folder that changes is uploaded again.
 			await asShell(second, `echo more >>/work/${botId}/notes.txt`);
 			const again = await stop(context, workspaceId);
 			const savedOf = (status: ComputerStatus, bot: string) =>
@@ -263,7 +246,6 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 		try {
 			await start(context, workspaceId);
 			await useScreen({ action: "read" });
-			// Chromium's address bar, on the toolbar under the tab strip.
 			await useScreen({ action: "click", x: 400, y: 58 });
 			await useScreen({ action: "type", text: "file:///etc/hostname" });
 			await useScreen({ action: "key", key: "Return" });
@@ -286,7 +268,6 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 		const { context, workspaceId, botId, accountId } = await modelOwner();
 		await useIncluded(context);
 		const url = "http://127.0.0.1:4173/";
-		// A local repository keeps this exercise independent of GitHub access.
 		const command = [
 			"git init -q fixture",
 			"printf '<title>Checkout</title><h1>Cart total unavailable</h1>' > fixture/index.html",
@@ -297,7 +278,6 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 		].join(" && ");
 		try {
 			await expect(status(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
-			// Billed to this account alone, so another account's request never takes one.
 			const account = accountId;
 			await replyToNextWorkersAiTurn({
 				calls: [{ name: "shell", arguments: { command } }],

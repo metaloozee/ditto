@@ -1,8 +1,4 @@
-// Group threads, as their Workspace object keeps them: who is in each, everything said there in
-// the order the Workspace heard it, and the outbox that carries each message to the thread's
-// other bots. Senders come from who reached the Workspace, never from what a message says.
-
-import type { Timeline } from "./timeline.ts";
+import type { Timeline, TransactionalKv } from "./timeline.ts";
 import {
 	type GroupThreadRecord,
 	MAX_THREAD_HOPS,
@@ -17,25 +13,20 @@ import {
 	type ThreadView,
 } from "./workspace-rpc.ts";
 
-/** The most of what a bot hasn't read yet that one delivery carries. */
 const EARLIER_TOLD = 100;
 
 const pad = (seq: number) => String(seq).padStart(12, "0");
 
-/** What a catch-up's ID adds to that of the thread message it goes ahead of. */
 const CAUGHT_UP = ":earlier:";
 
-/** The thread message whose turn delivery `id` is part of: a catch-up names the one it precedes. */
 const postOf = (id: string) => id.split(CAUGHT_UP)[0] ?? id;
 const member = ({ id, name }: Member): Member => ({ id, name });
 
-/** The owner's latest message in a thread. */
 interface OwnerSaid {
 	id: string;
 	text: string;
 }
 
-/** A delivery waiting in the outbox, and the bot it goes to. */
 export interface Outgoing {
 	key: string;
 	bot: string;
@@ -43,17 +34,16 @@ export interface Outgoing {
 }
 
 export class Threads {
-	readonly #storage: DurableObjectStorage;
+	readonly #storage: TransactionalKv;
 	readonly #kv: SyncKvStorage;
 	readonly #timeline: Timeline;
 
-	constructor(storage: DurableObjectStorage, timeline: Timeline) {
+	constructor(storage: TransactionalKv, timeline: Timeline) {
 		this.#storage = storage;
 		this.#kv = storage.kv;
 		this.#timeline = timeline;
 	}
 
-	/** Every thread, newest first. */
 	list(): GroupThreadRecord[] {
 		return [...this.#kv.list<GroupThreadRecord>({ prefix: "thread:" })]
 			.map(([, thread]) => thread)
@@ -70,7 +60,6 @@ export class Threads {
 		return { ...thread, entries: this.#entries(id) };
 	}
 
-	/** A thread with bots `members`, once by `operation`. */
 	start(operation: string, members: Member[], name?: string): GroupThreadRecord {
 		const done = this.#kv.get<string>(`threadStarted:${operation}`);
 		const before = done && this.get(done);
@@ -90,12 +79,6 @@ export class Threads {
 		return thread;
 	}
 
-	/**
-	 * `text`, said in thread `id` by `from`, once by `operation`: on the team timeline, and on its
-	 * way to every other bot in the thread. A bot's message that takes the thread past a limit stops
-	 * it, and while it is stopped no bot's message goes on to another. The owner's clears the stop.
-	 * Undefined when there is no such thread, or `from` is a bot that may not answer there.
-	 */
 	say(id: string, from: Sender, operation: string, text: string): ThreadEntry | undefined {
 		const by = from === "owner" ? "owner" : from.id;
 		const seen = `threadPost:${id}:${by}:${operation}`;
@@ -135,11 +118,6 @@ export class Threads {
 		});
 	}
 
-	/**
-	 * Whether `bot` may answer in `thread` from its turn `turn`: it is in the thread now, and has been
-	 * since the message there that started that turn. A bot taken out keeps none of its earlier
-	 * turns there, even once it is added back.
-	 */
 	#answers(thread: GroupThreadRecord, bot: string, turn: string): boolean {
 		if (!thread.members.some(({ id }) => id === bot)) return false;
 		let joined = 0;
@@ -151,11 +129,6 @@ export class Threads {
 		return started !== undefined && started > joined;
 	}
 
-	/**
-	 * Why `from`'s message, said `at`, takes `thread` past a limit, or undefined. Hops count every
-	 * bot message since the owner last wrote; the rate counts bot messages another bot hears, within
-	 * the window and since the owner last cleared a stop.
-	 */
 	#limit(thread: GroupThreadRecord, from: Member, at: string): ThreadStopRecord | undefined {
 		const since: Member[] = [];
 		for (const entry of this.#entries(thread.id).reverse()) {
@@ -183,7 +156,6 @@ export class Threads {
 		return undefined;
 	}
 
-	/** Stops thread `id` for `stop`, unless it is stopped already. */
 	stop(id: string, stop: ThreadStopRecord): void {
 		const thread = this.get(id);
 		if (!thread || thread.stop) return;
@@ -193,10 +165,6 @@ export class Threads {
 		});
 	}
 
-	/**
-	 * Records `thread`'s `stop`, and drops every bot's message there whose turn hasn't started on
-	 * another bot, which reads it with the next message it is sent instead. The owner's still go.
-	 */
 	#halt(thread: GroupThreadRecord, stop: ThreadStopRecord): void {
 		const { id } = thread;
 		this.#timeline.threadStopped(thread, stop);
@@ -208,11 +176,6 @@ export class Threads {
 		}
 	}
 
-	/**
-	 * Leaves unread for `bot` everything `delivery`, which won't start a turn, would have told it,
-	 * and nothing any other delivery told it: those stay in `threadHeld` when `threadRead` moves
-	 * back. The bot then never starts a turn from it, even if it already holds it.
-	 */
 	#unsend(id: string, bot: string, delivery: ThreadDelivery, seqs: Map<string, number>): void {
 		const readKey = `threadRead:${id}:${bot}`;
 		const heldKey = `threadHeld:${id}:${bot}`;
@@ -237,7 +200,6 @@ export class Threads {
 		this.#kv.put(`threadCancelled:${bot}:${delivery.id}`, true);
 	}
 
-	/** What waits to be delivered, and what was delivered but has started no turn yet. */
 	#unstarted(bot?: string): Outgoing[] {
 		const prefix = bot === undefined ? "threadAccepted:" : `threadAccepted:${bot}:`;
 		const accepted = [...this.#kv.list<ThreadDelivery>({ prefix })].map(([key, delivery]) => ({
@@ -248,21 +210,10 @@ export class Threads {
 		return [...this.outgoing(bot), ...accepted];
 	}
 
-	/**
-	 * Whether `bot` may start a turn from thread message `post` now: it started it already, or it
-	 * may still. Asking changes nothing; only `started` decides.
-	 */
 	live(bot: string, post: string): boolean {
 		return Boolean(this.#kv.get(`threadBegun:${bot}:${post}`)) || this.#may(bot, post);
 	}
 
-	/**
-	 * Whether `bot` starts its turn from thread message `post`, decided once: yes while it has been
-	 * in the thread since that message, nothing took the message back, and, for a bot's message,
-	 * the thread isn't stopped. After a yes no stop or removal takes the message back, and asking
-	 * again answers yes. After a no the bot reads the message with the next one it is sent, unless
-	 * a stop dropped it.
-	 */
 	started(bot: string, post: string): boolean {
 		const begun = `threadBegun:${bot}:${post}`;
 		return this.#storage.transactionSync(() => {
@@ -278,10 +229,6 @@ export class Threads {
 		});
 	}
 
-	/**
-	 * Whether `bot` may still start from thread message `post`, which it hasn't started from yet.
-	 * A catch-up ahead of a message may start as that message may.
-	 */
 	#may(bot: string, post: string): boolean {
 		const id = this.threadOf(bot, post);
 		const thread = id && this.get(id);
@@ -293,11 +240,6 @@ export class Threads {
 		return entry?.kind === "message" && entry.from === "owner";
 	}
 
-	/**
-	 * `bot` gave up thread message `post` without starting it: it is taken back now, for the bot to
-	 * read with the next message it is sent. Nothing changes once the turn started, or a stop or
-	 * removal took the message back.
-	 */
 	released(bot: string, post: string): void {
 		this.#storage.transactionSync(() => {
 			for (const { key, delivery } of this.#unstarted(bot)) {
@@ -308,12 +250,10 @@ export class Threads {
 		});
 	}
 
-	/** The thread whose message started `bot`'s turn `turn`, if one did. */
 	threadOf(bot: string, turn: string): string | undefined {
 		return /^thread:(.+):[^:]+$/.exec(this.scopeOf(bot, turn) ?? "")?.[1];
 	}
 
-	/** Adds `bot` to thread `id`. It reads what it missed with the next message it is sent. */
 	add(id: string, bot: Member): ThreadView | null {
 		const thread = this.get(id);
 		if (!thread) return null;
@@ -326,10 +266,6 @@ export class Threads {
 		return this.view(id);
 	}
 
-	/**
-	 * Takes `bot` out of thread `id`, because the owner removed it or, with `deleted`, deleted it:
-	 * nothing waiting for it there goes, and nothing new will.
-	 */
 	remove(id: string, bot: string, deleted = false): ThreadView | null {
 		const thread = this.get(id);
 		const gone = thread?.members.find(({ id: each }) => each === bot);
@@ -347,28 +283,20 @@ export class Threads {
 			for (const { key, delivery } of this.#unstarted(bot)) {
 				if (delivery.thread.id !== id) continue;
 				this.#kv.delete(key);
-				// Added back, it reads them with the next message it is sent.
 				this.#unsend(id, bot, delivery, seqs);
 			}
 		});
 		return this.view(id);
 	}
 
-	/** Whether `bot` is in thread `id` now. */
 	isIn(id: string, bot: string): boolean {
 		return Boolean(this.get(id)?.members.some(({ id: each }) => each === bot));
 	}
 
-	/**
-	 * What the owner's decisions on `bot`'s actions in its turn `turn` hold for, when a thread
-	 * message started it: everything that bot does in the thread until the owner writes there
-	 * again. Another bot's message never starts afresh what the owner denied.
-	 */
 	scopeOf(bot: string, turn: string): string | undefined {
 		return this.#kv.get<string>(`threadTurn:${bot}:${turn}`);
 	}
 
-	/** What waits to be delivered, oldest first; only `bot`'s when it is given. */
 	outgoing(bot?: string): Outgoing[] {
 		const prefix = bot === undefined ? "threadDelivery:" : `threadDelivery:${bot}:`;
 		return [...this.#kv.list<ThreadDelivery>({ prefix })].map(([key, delivery]) => ({
@@ -378,7 +306,6 @@ export class Threads {
 		}));
 	}
 
-	/** Whether delivery `key` still waits in the outbox. */
 	waiting(key: string): boolean {
 		return this.#kv.get(key) !== undefined;
 	}
@@ -387,10 +314,6 @@ export class Threads {
 		this.#kv.delete(key);
 	}
 
-	/**
-	 * `bot` holds delivery `key` now. Until its turn starts, a stop or removal can still take it
-	 * back. Nothing changes when one already did, or the turn already started.
-	 */
 	accepted(key: string, bot: string): void {
 		const delivery = this.#kv.get<ThreadDelivery>(key);
 		if (!delivery) return;
@@ -410,7 +333,6 @@ export class Threads {
 
 	#entryKey = (id: string, seq: number) => `threadEntry:${id}:${pad(seq)}`;
 
-	/** Adds `entry` after everything else said in thread `id`. */
 	#append(id: string, entry: DistributiveOmit<ThreadEntry, "id" | "seq" | "at">, at: string) {
 		const seq = (this.#kv.get<number>(`threadSeq:${id}`) ?? 0) + 1;
 		const kept = { ...entry, id: crypto.randomUUID(), seq, at } as ThreadEntry;
@@ -419,16 +341,6 @@ export class Threads {
 		return kept;
 	}
 
-	/**
-	 * Puts `post`, entry `seq` of `thread`, in the outbox for `bot`, with whatever was said before it
-	 * that `bot` hasn't read: everything before it joined, the first time. When more is unread than
-	 * one delivery carries, the newest of it goes with `post`, and catch-ups go ahead of it with
-	 * the rest, oldest first, so the bot is told everything once and in order.
-	 *
-	 * `threadRead` is how far `bot` has read everything; it never passes what `bot` wasn't sent.
-	 * `threadHeld` keeps what deliveries still on their way told it beyond `threadRead`, once one
-	 * of them was taken back, so none of it comes twice.
-	 */
 	#send(thread: GroupThreadRecord, bot: string, post: ThreadPost, seq: number): void {
 		const readKey = `threadRead:${thread.id}:${bot}`;
 		const heldKey = `threadHeld:${thread.id}:${bot}`;

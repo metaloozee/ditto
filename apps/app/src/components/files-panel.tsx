@@ -1,5 +1,3 @@
-// Every file the workspace's bots published (#128, #132), one step into the bot panel from its
-// Files tile.
 import { ScrollArea } from "@base-ui/react/scroll-area";
 import {
 	ArrowLeft01Icon,
@@ -27,17 +25,13 @@ export interface WorkspaceFile {
 	link: string;
 	name: string;
 	bytes: number;
-	/** The bot that published it. A deleted bot keeps its name here. */
 	bot: { name: string; deleted?: boolean };
-	/** The day it was published, as the reader says it, and the time. */
 	day: string;
 	time: string;
 }
 
-/** Where the question on a file's row stands. */
 type Question = "asking" | "deleting" | "failed";
 
-/** Below this many, every file is found faster by looking. */
 const SEARCH_FROM = 9;
 
 const byName = ({ bot }: WorkspaceFile) => (bot.deleted ? `${bot.name} (deleted)` : bot.name);
@@ -49,18 +43,14 @@ export function FilesPanel({
 	onBack,
 	onDelete,
 }: {
-	/** Newest first; undefined until they are read. */
 	files: readonly WorkspaceFile[] | undefined;
-	/** They couldn't be read. Files read before stay listed. */
 	failed?: boolean;
 	onRetry?: () => void;
 	onBack: () => void;
-	/** Resolves to whether the file is gone. */
 	onDelete: (file: WorkspaceFile) => Promise<boolean>;
 }) {
 	const files = read ?? [];
 	const [query, setQuery] = useState("");
-	// Each file has its own question, kept here so one that's off the list doesn't lose its answer.
 	const [asked, setAsked] = useState<ReadonlyMap<string, Question>>(new Map());
 	const ask = (link: string, question?: Question) =>
 		setAsked((was) => {
@@ -81,8 +71,6 @@ export function FilesPanel({
 		day,
 		files: found.filter((file) => file.day === day),
 	}));
-	// Focus stays in the list when the row that had it changes. In the same commit, or the phone's
-	// drawer takes it first.
 	const focusNext = useRef<{ link?: string }>(undefined);
 	useLayoutEffect(() => {
 		if (!focusNext.current) return;
@@ -93,7 +81,6 @@ export function FilesPanel({
 		(row instanceof HTMLElement ? row : back.current)?.focus();
 	}, [asked]);
 	const remove = async (file: WorkspaceFile) => {
-		// A loading button still takes Enter.
 		if (asked.get(file.link) === "deleting") return;
 		ask(file.link, "deleting");
 		const at = found.indexOf(file);
@@ -101,7 +88,6 @@ export function FilesPanel({
 		if (!(await onDelete(file).catch(() => false))) return ask(file.link, "failed");
 		const row = list.current?.querySelector(`[data-file="${CSS.escape(file.link)}"]`);
 		const held = document.activeElement;
-		// The owner may have gone on to another file meanwhile.
 		if (held === document.body || row?.contains(held)) focusNext.current = { link: next?.link };
 		ask(file.link);
 	};
@@ -185,7 +171,6 @@ export function FilesPanel({
 				<ScrollArea.Root className="relative flex min-h-0 flex-1 flex-col">
 					<ScrollArea.Viewport
 						ref={list}
-						// The last row fades out while there's more below it.
 						className="min-h-0 flex-1 overscroll-contain outline-none [mask-image:linear-gradient(to_top,transparent,black_min(3rem,var(--scroll-area-overflow-y-end,0px)))] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
 					>
 						<ScrollArea.Content className="flex flex-col gap-2 px-4 pb-4" style={{ minWidth: 0 }}>
@@ -214,7 +199,6 @@ export function FilesPanel({
 													file={file}
 													onAsk={() => {
 														ask(file.link, "asking");
-														// After the menu that asked has given focus back.
 														window.setTimeout(() => {
 															const row = `[data-file="${CSS.escape(file.link)}"]`;
 															list.current
@@ -230,7 +214,6 @@ export function FilesPanel({
 							))}
 						</ScrollArea.Content>
 					</ScrollArea.Viewport>
-					{/* Floats over the panel's edge, only while the list is hovered or scrolled. */}
 					<ScrollArea.Scrollbar className="absolute inset-y-1 end-1 z-20 flex w-1 justify-center opacity-0 transition-opacity duration-300 ease-out data-hovering:opacity-100 data-hovering:duration-150 data-scrolling:opacity-100 data-scrolling:duration-0">
 						<ScrollArea.Thumb className="w-full rounded-full bg-muted-foreground/25" />
 					</ScrollArea.Scrollbar>
@@ -252,7 +235,6 @@ function Row({ file, onAsk }: { file: WorkspaceFile; onAsk: () => void }) {
 					target="_blank"
 					rel="noopener"
 					title={file.name}
-					// The link covers its whole row, under the row's menu.
 					className="truncate font-medium outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
 				>
 					{file.name}
@@ -289,7 +271,6 @@ function Row({ file, onAsk }: { file: WorkspaceFile; onAsk: () => void }) {
 	);
 }
 
-/** Asks in the row's own place, so the list stays where the owner was reading it. */
 function Ask({
 	file,
 	state,

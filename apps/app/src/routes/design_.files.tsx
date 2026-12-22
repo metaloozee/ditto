@@ -20,7 +20,6 @@ export const Route = createFileRoute("/design_/files")({
 	component: FileDesigns,
 });
 
-/** The published files in the bot panel, and a deleted one where it was named (#128). */
 function FileDesigns() {
 	const { state } = Route.useSearch();
 	return (
@@ -52,7 +51,6 @@ const RECENT = [
 	}),
 	file("competitor-notes.md", 18_432, "December 9", "3:05 PM", SCOUT),
 ];
-/** Enough weekly reports to need the search and the scrolling. */
 const OLDER = Array.from({ length: 20 }, (_, week) => {
 	const day = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric" }).format(
 		new Date(2026, 11, 4 - week * 7),
@@ -65,7 +63,6 @@ const OLDER = Array.from({ length: 20 }, (_, week) => {
 	];
 }).flat();
 
-/** What a reply or a task published; the owner deleted the draft since. */
 const NAMED = [
 	{ name: "launch.md", bytes: 4_300, link: "#launch", deleted: true },
 	{ name: "pricing-table.html", bytes: 11_264, link: "#pricing" },

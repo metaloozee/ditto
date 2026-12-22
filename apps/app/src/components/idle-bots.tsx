@@ -6,10 +6,6 @@ import { Switch } from "#/components/ui/switch.tsx";
 
 const facts = (count: number) => `${count} ${count === 1 ? "fact" : "facts"}`;
 
-/**
- * The latest idle tidy-up as the owner would say it: "Ditto last tidied today, 3:10 AM · merged
- * 2 facts".
- */
 export function lastTidiedOf(
 	last: { bot: string; at: string; merged: number; dropped: number },
 	now = new Date(),
@@ -26,12 +22,6 @@ export function lastTidiedOf(
 	].join(" · ");
 }
 
-/**
- * Settings, under Model access: whether a bot may start a model turn of its own, while the
- * owner is away, to tidy its memory. Off by default, for every bot at once. The line under the
- * switch always says when the owner's model connections can be used without a message from
- * them, so turning it on is an informed choice and turning it off is final.
- */
 export function IdleBotsSection({
 	on,
 	onChange,
@@ -40,14 +30,10 @@ export function IdleBotsSection({
 }: {
 	on: boolean;
 	onChange: (on: boolean) => void;
-	/** The latest idle tidy-up, as the owner would say it: "Ditto last tidied today, 3:10 AM · merged 2 facts". */
 	lastTidied?: string;
-	/** For `/design`: open on the moment after the owner switched it back off. */
 	initialTurnedOff?: boolean;
 }) {
 	const id = React.useId();
-	// Switched off during this visit: say that it holds from now, and what happens to a turn
-	// already running.
 	const [turnedOff, setTurnedOff] = React.useState(initialTurnedOff);
 	const caption = on
 		? "After an hour with no messages, a bot may start one short turn on its own model to merge duplicates and drop stale facts. It counts toward that connection’s limits."
@@ -64,7 +50,6 @@ export function IdleBotsSection({
 			</div>
 			<Card>
 				<CardPanel className="gap-1.5 px-4">
-					{/* The whole row is the switch's label, so the text takes the pointer and the tap too. */}
 					<label className="flex cursor-pointer items-start justify-between gap-4">
 						<span className="flex min-w-0 flex-col gap-0.5">
 							<span id={`${id}-title`} className="font-medium">

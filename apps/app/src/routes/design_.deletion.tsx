@@ -29,7 +29,6 @@ export const Route = createFileRoute("/design_/deletion")({
 	component: DeletionDesigns,
 });
 
-/** Deleting Writer, and the thread it leaves without bots, on sample data (#128). */
 function DeletionDesigns() {
 	const { state } = Route.useSearch();
 	return (
@@ -89,7 +88,6 @@ function Preview({ state }: { state: State }) {
 	const home = useHome(alone ? "launch" : "writer", false);
 	const [settings, setSettings] = useState(!alone);
 	const [asking, setAsking] = useState(false);
-	// After the settings are open, as the owner gets there.
 	useEffect(() => setAsking(!alone && state !== "settings"), [alone, state]);
 	const [gone, setGone] = useState(alone);
 	const [override, setOverride] = useState<Pair>();

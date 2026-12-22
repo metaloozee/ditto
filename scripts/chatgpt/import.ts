@@ -1,8 +1,3 @@
-// Signs in with ChatGPT on this machine, then imports the credential once into the signed-in
-// owner's Credentials object on a Ditto deployment. The sign-in can't run in a Worker: its
-// callback (127.0.0.1:1455) reaches only the browser's machine, as OpenAI's self-hosted guide says.
-//   DITTO_COOKIE='<Cookie header of a signed-in Settings page>' pnpm chatgpt:import https://<deployment>
-// The deployment owns the sign-in from then on, so no copy is kept here.
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -29,7 +24,6 @@ const scratch = await mkdtemp(path.join(tmpdir(), "ditto-chatgpt-"));
 try {
 	const store = await siwcCredentials({
 		authFile: path.join(scratch, "sign-in.json"),
-		// One agent host ID per machine, kept for every later sign-in, per OpenAI's docs.
 		hostIdFile: path.join(homedir(), ".config", "ditto", "chatgpt-host-id"),
 		log,
 	});

@@ -1,5 +1,3 @@
-// The Desk: every request from every bot that waits for the owner, grouped by bot. Each entry is
-// the same card its conversation shows, so answering in either place answers both.
 import { ArrowRight01Icon, Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
@@ -20,19 +18,14 @@ import type { Decision } from "#/lib/approvals.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
 import type { AnsweredVia, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
 
-/** How a request was settled, and where the answer that counted came from. */
 export interface DeskAnswer {
-	/** What was decided, as its card says it: "Allowed once", "docs.stripe.com allowed". */
 	label: string;
 	where: AnsweredVia;
-	/** The bot in whose conversation it was answered, when the request's card is in another's. */
 	bot?: string;
 	at: string;
-	/** What the owner pressed on the Desk, when another answer reached the Workspace first. */
 	lost?: string;
 }
 
-/** A bot's conversation, by the bot's ID and name. */
 interface Conversation {
 	id: string;
 	name: string;
@@ -41,14 +34,8 @@ interface Conversation {
 interface Base {
 	id: string;
 	bot: { id: string; name: string; face: React.ReactNode };
-	/**
-	 * The bot whose conversation shows the request's card, when that isn't its own bot's: a
-	 * specialist's uncertain action is answered in Ditto's task pill.
-	 */
 	conversation?: Conversation;
-	/** What the owner asked for, which the request is needed to finish. */
 	task: string;
-	/** Minutes it has waited, or waited before it was answered. */
 	waited: number;
 	answered?: DeskAnswer;
 }
@@ -67,11 +54,8 @@ export type DeskDecision =
 	| { kind: "uncertain"; decision: UncertainAnswer };
 
 export interface DeskHandlers {
-	/** Answers a request; resolves to why it wasn't, or undefined. */
 	onAnswer: (id: string, decision: DeskDecision) => Promise<string | undefined>;
-	/** Has the bot of site request `id` read the owner's pasted list. */
 	onReadList: (text: string, id: string) => Promise<ReadSiteList | string>;
-	/** Opens the conversation of the bot with this ID, where the request also sits. */
 	onOpenConversation: (bot: string) => void;
 }
 
@@ -84,7 +68,6 @@ const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "
 
 const conversationOf = (bot: string) => `${bot}’s conversation`;
 
-/** The conversation that shows `request`'s card. */
 const cardIn = (request: DeskRequest): Conversation => request.conversation ?? request.bot;
 
 const whereOf = (request: DeskRequest) =>
@@ -92,7 +75,6 @@ const whereOf = (request: DeskRequest) =>
 		? "on the Desk"
 		: `in ${conversationOf(request.answered?.bot ?? cardIn(request).name)}`;
 
-/** Whether the answer let the action go ahead. */
 const allowed = (request: DeskRequest) =>
 	request.kind === "approval"
 		? request.approval.status === "used" || request.approval.status === "approved"
@@ -114,7 +96,6 @@ function OpenConversation({ bot, onOpen }: { bot: Conversation; onOpen: (bot: st
 	);
 }
 
-/** The request's own card, as its conversation shows it, without the bot's line above it. */
 function RequestCard({ request, handlers }: { request: DeskRequest; handlers: DeskHandlers }) {
 	const phone = useIsMobile() ?? false;
 	const [sending, setSending] = useState<UncertainAnswer>();
@@ -170,7 +151,6 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 	);
 }
 
-/** Under its bot's heading, a request needs only its task and how long it has waited. */
 function Entry({ request, handlers }: { request: DeskRequest; handlers: DeskHandlers }) {
 	const { answered } = request;
 	return (
@@ -191,7 +171,6 @@ function Entry({ request, handlers }: { request: DeskRequest; handlers: DeskHand
 	);
 }
 
-/** One answered request as a line in the Answered list. */
 function AnsweredLine({
 	request,
 	onOpen,
@@ -230,7 +209,6 @@ function AnsweredLine({
 	);
 }
 
-/** A section heading with its count beside it. */
 function Heading({
 	id,
 	count,
@@ -248,14 +226,12 @@ function Heading({
 	);
 }
 
-/** The ids of every request seen waiting since this page opened, answered since or not. */
 function useSeenWaiting(requests: readonly DeskRequest[]) {
 	const seen = useRef(new Set<string>());
 	for (const request of requests) if (!request.answered) seen.current.add(request.id);
 	return seen.current;
 }
 
-/** Says so when another answer reached the Workspace before the owner's press on the Desk. */
 function useLostRaceToasts(requests: readonly DeskRequest[]) {
 	const told = useRef(new Set<string>());
 	useEffect(() => {
@@ -278,11 +254,9 @@ export function Desk({
 }: { requests: readonly DeskRequest[] } & DeskHandlers) {
 	const seen = useSeenWaiting(requests);
 	useLostRaceToasts(requests);
-	// A request answered while the page is open keeps its place, so nothing moves under the pointer.
 	const shown = requests.filter((request) => seen.has(request.id));
 	const answered = requests.filter((request) => !seen.has(request.id) && request.answered);
 	const waiting = shown.filter((request) => !request.answered).length;
-	// Bots in the order of their longest wait, and each bot's requests oldest first.
 	const oldest = [...shown].sort((a, b) => b.waited - a.waited);
 	const bots = [...new Set(oldest.map((request) => request.bot.id))];
 	return (

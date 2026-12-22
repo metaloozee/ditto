@@ -13,28 +13,19 @@ declare module "vite-plus/test" {
 	export interface ProvidedContext {
 		appUrl: string;
 		upstreamUrl: string;
-		/** A file holding everything the stage has printed, its Worker's logs included. */
 		stageLog: string;
 	}
 }
 
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 const APP_URL = "http://localhost:1338";
-/** How long an idle test session lasts, so expiry can be observed. */
 export const SESSION_EXPIRES_IN = 6;
-/** How long a test email code lasts, so expiry can be observed. */
 export const CODE_EXPIRES_IN = 10;
-/** How long a test visitor waits before another code can be sent. */
 export const CODE_RESEND_IN = 3;
-/** How long the test stage's shared computer may sit idle before it stops. */
 export const COMPUTER_IDLE_SECONDS = 30;
-/** How often the test stage's shared computer backs up its changed working files. */
 export const COMPUTER_CHECKPOINT_SECONDS = 10;
-/** How long after a start the test stage's shared computer is destroyed regardless. */
 export const COMPUTER_LIFETIME_SECONDS = 75;
-/** How long a test bot waits for a screen another bot holds. */
 export const SCREEN_WAIT_SECONDS = 10;
-/** The test stage's key for stored model connections. */
 export const CREDENTIALS_ENCRYPTION_KEY = "test-only-credentials-key-not-for-any-real-stage";
 
 async function waitForApp(exited: Promise<number | null>) {
@@ -85,7 +76,6 @@ async function startStage() {
 			OPENCODE_BASE_URL: `${upstream.url}/opencode.ai/inference/openai/v1`,
 		},
 	});
-	// Still shown as it was, and kept so a test can check what the Worker logged.
 	child.stdout.on("data", (chunk: Buffer) => {
 		process.stdout.write(chunk);
 		log.write(chunk);
@@ -112,16 +102,10 @@ async function startStage() {
 	return { upstreamUrl: upstream.url, stageLog, stop };
 }
 
-// Vitest runs this setup once per project that lists it, so the stage lives on
-// `globalThis`: the first project starts it and the last one to finish stops it.
 const shared = globalThis as {
 	dittoTestStage?: { started: ReturnType<typeof startStage>; users: number };
 };
 
-/**
- * Starts the test stage — the real Worker on a freshly migrated local D1 —
- * pointed at local GitHub, Google, Resend and OpenCode fakes with test credentials.
- */
 export default async function setup(project: TestProject) {
 	const stage = (shared.dittoTestStage ??= { started: startStage(), users: 0 });
 	stage.users += 1;

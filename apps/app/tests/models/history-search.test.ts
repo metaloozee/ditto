@@ -1,5 +1,3 @@
-// History search (#72): the owner finds an exact reference in a bot's original messages, and the
-// bot recovers the same reference through its tool.
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -20,9 +18,6 @@ import {
 	workersAiConversations,
 } from "./workers-ai.ts";
 
-/**
- * Stores `exchanges` as turns the bot ran, a minute apart, and writes them into its log. Answers their turn IDs, oldest first.
- */
 async function seed(
 	context: BrowserContext,
 	workspaceId: string,
@@ -52,7 +47,6 @@ async function seed(
 	return turns.map((turn) => turn.id);
 }
 
-/** What the owner's search of the bot's messages answers: who said what, newest first. */
 async function search(context: BrowserContext, workspaceId: string, botId: string, query: string) {
 	const response = await context.request.get(
 		`${botPath(workspaceId, botId)}/search?q=${encodeURIComponent(query)}`,
@@ -102,7 +96,6 @@ describe("history search", () => {
 	it("lets the bot recover a reference its context no longer holds with its history search tool", async () => {
 		const { context, workspaceId, botId, accountId } = await owner();
 		await useIncluded(context);
-		// The model's transcript starts before the exchange reaches the log, as after compaction.
 		expect((await context.request.get(`${botPath(workspaceId, botId)}/history`)).status()).toBe(
 			200,
 		);
@@ -154,7 +147,6 @@ describe("history search", () => {
 		await expect(search(context, workspaceId, researcher, "PLAT-482")).resolves.toEqual([
 			{ turnId: filed, speaker: "owner", text: "Researcher's ticket is PLAT-482." },
 		]);
-		// Another account's bot is out of reach, through its workspace or through this one.
 		for (const path of [
 			botPath(other.workspaceId, other.botId),
 			botPath(workspaceId, other.botId),

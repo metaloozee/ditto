@@ -1,6 +1,3 @@
-// Whose screen the bot panel shows (#128): the display, the dock that switches between bots, and
-// what the display says when a bot's screen went to another bot or it waits for one. `LiveScreen`
-// passes in who holds the screens.
 import { ScrollArea } from "@base-ui/react/scroll-area";
 import { Toggle } from "@base-ui/react/toggle";
 import { ToggleGroup } from "@base-ui/react/toggle-group";
@@ -18,7 +15,6 @@ import { listNames, type TeamBot } from "#/components/workspace.tsx";
 const BEZEL = "rounded-2xl bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10";
 const DISPLAY = "relative aspect-[8/5] overflow-hidden rounded-xl bg-sidebar";
 
-/** One screen in its lit bezel. */
 export function ScreenFrame(props: Omit<React.ComponentProps<"div">, "className">) {
 	return (
 		<div className={BEZEL}>
@@ -28,9 +24,7 @@ export function ScreenFrame(props: Omit<React.ComponentProps<"div">, "className"
 }
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
-/** The dock's one clock: faces, the pill and the dock itself all travel on it. */
 const TRAVEL = { type: "spring", duration: 0.42, bounce: 0 } as const;
-/** One picture over the other, so the display never goes dark between them. */
 const PICTURE = {
 	enter: { duration: 0.26, ease: EASE_OUT },
 	leave: { duration: 0.18, ease: EASE_OUT },
@@ -38,7 +32,6 @@ const PICTURE = {
 const GONE = { duration: 0.12, ease: EASE_OUT } as const;
 const DOCK_HEIGHT = 46;
 
-/** Sets what a screen reader hears of the display. */
 const Announce = React.createContext<React.Dispatch<React.SetStateAction<Said | undefined>>>(
 	() => {},
 );
@@ -47,10 +40,6 @@ interface Said {
 	detail: string;
 }
 
-/**
- * The bot panel's screen, with a dock in its bezel once more than one bot is on a screen or
- * waiting for one. The team's size doesn't matter: bots doing neither aren't listed.
- */
 export function BotScreens({
 	screens,
 	waiting,
@@ -60,24 +49,17 @@ export function BotScreens({
 	caption,
 	children,
 }: {
-	/** The bots that hold a screen, by screen, so one that takes a screen over takes its place. */
 	screens: readonly TeamBot[];
-	/** The bots waiting for one, the longest first. */
 	waiting: readonly TeamBot[];
-	/** The bot the owner watches; unset while the display is about none of them. */
 	shown?: string;
 	onShow: (id: string) => void;
-	/** Names what's on the display. A change of it changes the picture. */
 	view: string;
-	/** Stays put over the picture while it changes. */
 	caption?: React.ReactNode;
-	/** What's on the display. */
 	children: React.ReactNode;
 }) {
 	const still = useReducedMotion() ?? false;
 	const [said, setSaid] = React.useState<Said>();
 	const order = [...screens, ...waiting].map((bot) => bot.id);
-	// The picture moves the way the pill does; one bot's picture changing stays in place.
 	const [was, setWas] = React.useState({ view, shown, way: 0 });
 	if (view !== was.view) {
 		const [from, to] = [order.indexOf(was.shown ?? ""), order.indexOf(shown ?? "")];
@@ -85,7 +67,6 @@ export function BotScreens({
 	}
 	const frame = React.useRef<HTMLDivElement>(null);
 	const display = React.useRef<HTMLDivElement>(null);
-	// A button on the display leaves with its picture, so focus moves on to what it led to.
 	React.useLayoutEffect(() => {
 		if (!display.current?.contains(document.activeElement)) return;
 		const watched = frame.current?.querySelector<HTMLElement>("[aria-pressed=true]");
@@ -95,7 +76,6 @@ export function BotScreens({
 	const blurred = still ? "blur(0px)" : "blur(4px)";
 	return (
 		<MotionConfig reducedMotion="user" transition={TRAVEL}>
-			{/* Always here, so a screen reader hears its words change: a notice comes with its own. */}
 			<div role="status" className="sr-only">
 				{said && (
 					<>
@@ -159,11 +139,6 @@ export function BotScreens({
 	);
 }
 
-/**
- * Bots on a screen, a hairline, then the ones waiting. The waiting sit in a pile until the owner
- * looks at one of them. A bot keeps one element throughout, so one that gets a screen travels
- * from the pile to its place.
- */
 function Dock({
 	screens,
 	waiting,
@@ -178,12 +153,10 @@ function Dock({
 	still: boolean;
 }) {
 	const scroller = React.useRef<HTMLDivElement>(null);
-	/** A keyboard walking into the pile opens it, so focus is never under another face. */
 	const [focused, setFocused] = React.useState(false);
 	const piled = !focused && !waiting.some((bot) => bot.id === shown);
 
 	const order = [...screens, ...waiting].map((bot) => bot.id).join();
-	// One pill under every face, so it passes behind the ones between and never covers them.
 	const [pill, setPill] = React.useState<{ x: number; width: number }>();
 	React.useLayoutEffect(() => {
 		const at = scroller.current?.querySelector<HTMLElement>("[data-shown]");
@@ -241,7 +214,6 @@ function Dock({
 								"relative size-7 shrink-0 rounded-lg transition-[background-color,box-shadow] duration-200 ease-out *:size-full! *:transition-[opacity,filter] *:duration-500 *:ease-out",
 								waits && "*:grayscale",
 								waits && !here && "*:opacity-60",
-								// Pixel art is see-through, so each tile in the pile hides the one it covers.
 								waits && piled && "bg-card ring-2 ring-card",
 							)}
 						>
@@ -273,16 +245,13 @@ function Dock({
 		<ScrollArea.Root className="relative">
 			<ScrollArea.Viewport
 				ref={scroller}
-				// Faces past either edge fade into the bezel.
 				className="overscroll-x-contain outline-none [mask-image:linear-gradient(to_right,transparent,black_min(1.5rem,var(--scroll-area-overflow-x-start,0px)),black_calc(100%-min(1.5rem,var(--scroll-area-overflow-x-end,0px))),transparent)]"
 				render={<motion.div layoutScroll />}
 			>
-				{/* Clipped, so a face on its way can't count as content to scroll to. */}
 				<ScrollArea.Content className="overflow-x-clip">
 					<ToggleGroup
 						aria-label="Whose screen"
 						value={shown ? [shown] : []}
-						// Pressing the one already shown keeps it.
 						onValueChange={([id]) => id && onShow(id)}
 						className="relative flex w-max min-w-full items-center gap-1 px-0.5 pt-1.5 pb-0.5 max-md:pb-0"
 					>
@@ -332,7 +301,6 @@ function Dock({
 	);
 }
 
-/** The caption over the bottom of a screen: what it is, and that the owner only watches. */
 export function ScreenCaption({ busy, children }: { busy?: boolean; children: React.ReactNode }) {
 	return (
 		<div className="pointer-events-none absolute start-2 bottom-2 flex w-fit max-w-[calc(100%-1rem)] items-center gap-2 rounded-full bg-popover/95 px-3 py-2 text-caption shadow-md ring-1 ring-foreground/10">
@@ -346,7 +314,6 @@ export function ScreenCaption({ busy, children }: { busy?: boolean; children: Re
 	);
 }
 
-/** At most three faces, each cut out of the display behind it, then how many more. */
 function Faces({ of }: { of: readonly TeamBot[] }) {
 	const shown = of.slice(0, of.length > 3 ? 2 : 3);
 	return (
@@ -368,7 +335,6 @@ function Faces({ of }: { of: readonly TeamBot[] }) {
 	);
 }
 
-/** Fills the display when there is no picture to show, saying why. */
 function ScreenNotice({
 	faces,
 	title,
@@ -384,7 +350,6 @@ function ScreenNotice({
 	React.useEffect(() => {
 		const said = { title, detail };
 		announce(said);
-		// A notice fades out after the next one came, whose words must stay.
 		return () => announce((was) => (was === said ? undefined : was));
 	}, [announce, title, detail]);
 	return (
@@ -405,7 +370,6 @@ const NoticeButton = (props: Omit<React.ComponentProps<typeof Button>, "classNam
 	<Button size="sm" className="px-2.5 max-md:h-10" {...props} />
 );
 
-/** The screen the owner was watching went to another bot, so the view leaves it. */
 export function ScreenTaken({
 	bot,
 	by,
@@ -415,7 +379,6 @@ export function ScreenTaken({
 }: {
 	bot: TeamBot;
 	by: TeamBot;
-	/** It went unused for five minutes, or the bot's turn ended or paused. */
 	why: "idle" | "released";
 	onWatch: () => void;
 	onShared: () => void;
@@ -443,7 +406,6 @@ export function ScreenTaken({
 const clock = (seconds: number) =>
 	`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
-/** A bot waiting for a screen, and the bots it waits for. */
 export function ScreenWait({
 	bot,
 	holders,
@@ -451,7 +413,6 @@ export function ScreenWait({
 }: {
 	bot: TeamBot;
 	holders: readonly TeamBot[];
-	/** Seconds so far, of the five minutes a bot waits. */
 	waited: number;
 }) {
 	const names = listNames(holders.map((holder) => holder.name));
@@ -471,7 +432,6 @@ export function ScreenWait({
 	);
 }
 
-/** No screen came free while the bot waited, so it went on without one. */
 export function ScreenWaitEnded({ bot, onShared }: { bot: TeamBot; onShared: () => void }) {
 	return (
 		<ScreenNotice

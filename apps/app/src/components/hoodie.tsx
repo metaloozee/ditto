@@ -7,8 +7,6 @@ import { createContext, type Ref, useContext, useId, useState } from "react";
 import sheet from "./hoodies.png";
 import { Button } from "./ui/button.tsx";
 
-// One column per Hoodie. A transparent pixel surrounds each 48px tile so a
-// moving portrait never samples its neighbour. Rows follow the mood order.
 const HOODIES = [
 	"Cobalt",
 	"Alpine",
@@ -45,8 +43,6 @@ function defaultLook(name: string): Look {
 
 const dittoMood = atomWithStorage("ditto-mood", "neutral");
 
-// Tasks carry names, which are unique within the workspace. All copies of a
-// portrait share the same atoms, including those rendered in a drawer portal.
 function faceAtoms(workspace: string, name: string) {
 	const key = `ditto-face:${workspace}:${name}`;
 	return {
@@ -68,7 +64,6 @@ export function workspaceFaces(workspace: string) {
 
 export const FaceWorkspace = createContext(workspaceFaces("preview"));
 
-/** Clears the Hoodie and mood this browser keeps for a bot's name, so a new bot inherits neither. */
 export function useForgetFace() {
 	const faces = useContext(FaceWorkspace);
 	const store = useStore();

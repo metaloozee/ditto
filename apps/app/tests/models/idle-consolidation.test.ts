@@ -1,7 +1,3 @@
-// Idle memory consolidation: a bot whose owner hasn't messaged it for an hour may start one
-// short request on its own model to merge duplicate facts and drop stale ones, but only once
-// the owner opts in for the account. The due time is read from the bot and then brought
-// forward, so no test waits an hour; upstream request counts show what each idle period cost.
 import type { BrowserContext } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
@@ -24,19 +20,16 @@ const PLAIN = "The owner wants updates in plain language.";
 const REPORT = "The Q3 report is due Friday, November 27.";
 const MERGED = "The owner wants updates under 150 words, in plain language.";
 
-/** Everything a request carried, as one text. */
 const carried = (said: Said[] = []) => said.map((message) => message.text).join("\n");
 
 type SignedIn = Awaited<ReturnType<typeof owner>>;
 
-/** What the bot remembers, as the owner reads it. */
 async function memory({ context, workspaceId, botId }: SignedIn) {
 	const response = await context.request.get(`${botPath(workspaceId, botId)}/memory`);
 	expect(response.status()).toBe(200);
 	return ((await response.json()) as { facts: Fact[] }).facts;
 }
 
-/** A turn of the owner's in which the model saves `text`, then answers "Noted.". */
 async function tellToRemember({ context, workspaceId, botId, accountId }: SignedIn, text: string) {
 	await replyToNextWorkersAiTurn({
 		account: accountId,
@@ -47,14 +40,12 @@ async function tellToRemember({ context, workspaceId, botId, accountId }: Signed
 	expect(streamedReply(turn.body)).toBe("Noted.");
 }
 
-/** Sends `message` and expects the turn to complete with `reply`. */
 async function exchange({ context, workspaceId, botId }: SignedIn, message: string, reply: string) {
 	const turn = await post(context, workspaceId, botId, message);
 	expect(turn.body).toContain('"status":"completed"');
 	expect(streamedReply(turn.body)).toBe(reply);
 }
 
-/** Moves the bot onto `override`, or back to the account's default with null. */
 async function useOnBot(
 	{ context, workspaceId, botId }: SignedIn,
 	override: { connectionId: string; model: string } | null,
@@ -65,7 +56,6 @@ async function useOnBot(
 	expect(chosen.status()).toBe(204);
 }
 
-/** The account's idle-bots setting, as Settings reads it. */
 async function idleSetting(context: BrowserContext) {
 	const response = await context.request.get("/api/models/idle");
 	expect(response.status()).toBe(200);
@@ -77,29 +67,21 @@ async function letIdleBotsTidy(context: BrowserContext, on: boolean) {
 	expect(response.status()).toBe(204);
 }
 
-/** When the bot's next idle run is due, in epoch milliseconds, or null when none is. */
 async function idleDue({ context, workspaceId, botId }: SignedIn) {
 	const response = await context.request.get(`${botPath(workspaceId, botId)}/__test/idle`);
 	expect(response.status()).toBe(200);
 	return ((await response.json()) as { due: number | null }).due;
 }
 
-/** Brings the bot's idle run forward to now, as if the hour had passed. */
 async function makeIdleRunDue({ context, workspaceId, botId }: SignedIn) {
 	const response = await context.request.post(`${botPath(workspaceId, botId)}/__test/idle`);
 	expect(response.status()).toBe(204);
 }
 
-/** Waits until the due idle run has run and nothing is due any more. */
 async function idleRunDone(signedIn: SignedIn) {
 	await expect.poll(() => idleDue(signedIn), { timeout: 20_000 }).toBeNull();
 }
 
-/**
- * An owner whose Ditto remembers two updates preferences that belong together and a deadline
- * that has passed, saved in turns on the included model, and then runs on the owner's OpenCode
- * key, where it answered one more message.
- */
 async function rememberingOwner() {
 	const signedIn = await owner();
 	onTestFinished(() => retireWorkersAiAccount(signedIn.accountId));
@@ -112,7 +94,6 @@ async function rememberingOwner() {
 	const sent = Date.now();
 	await exchange(signedIn, "Thanks.", "You're welcome.");
 	const answered = Date.now();
-	/** How many requests each of the owner's model routes got so far. */
 	const calls = async () => ({
 		opencode: (await openCodeConversations(key)).length,
 		included: (await workersAiConversations(signedIn.accountId)).length,
@@ -126,7 +107,6 @@ describe("idle memory consolidation", () => {
 		const { context, workspaceId, botId, lastTurn } = remembering;
 		expect(await idleSetting(context)).toEqual({ on: false });
 
-		// The idle run falls due an hour after the owner's last turn.
 		const due = await idleDue(remembering);
 		expect(due).toBeGreaterThanOrEqual(lastTurn.sent + HOUR);
 		expect(due).toBeLessThanOrEqual(lastTurn.answered + HOUR);
@@ -135,7 +115,6 @@ describe("idle memory consolidation", () => {
 		const before = await remembering.calls();
 		await makeIdleRunDue(remembering);
 		await evictBot(context, workspaceId, botId);
-		// The owner opens the conversation again.
 		const reopened = await context.request.get(`${botPath(workspaceId, botId)}/history`);
 		expect(reopened.status()).toBe(200);
 		await idleRunDone(remembering);
@@ -151,7 +130,6 @@ describe("idle memory consolidation", () => {
 		expect(await idleSetting(context)).toEqual({ on: true });
 
 		const [underWords, plain, report] = await memory(remembering);
-		// The model merges the two preferences and drops the deadline that has passed.
 		await replyToNextOpenCodeTurn({
 			deltas: [JSON.stringify({ merge: [{ facts: [1, 2], text: MERGED }], drop: [3] })],
 		});
@@ -159,13 +137,10 @@ describe("idle memory consolidation", () => {
 		await makeIdleRunDue(remembering);
 		await idleRunDone(remembering);
 
-		// One request, on the owner's OpenCode key, carrying the facts it tidied.
 		expect(await remembering.calls()).toEqual({ ...before, opencode: before.opencode + 1 });
 		const asked = carried((await openCodeConversations(key)).at(-1));
 		for (const text of [UNDER_150, PLAIN, REPORT]) expect(asked).toContain(text);
 
-		// The merged fact is the first one, with its source, audience and every earlier version,
-		// and the merge as its newest version.
 		expect(await memory(remembering)).toEqual([
 			{
 				...underWords,
@@ -179,13 +154,11 @@ describe("idle memory consolidation", () => {
 		expect(underWords?.scope).toBe("bot");
 		expect([plain, report].every((fact) => fact?.source.kind === "message")).toBe(true);
 
-		// Settings tells the owner what the run did.
 		expect(await idleSetting(context)).toEqual({
 			on: true,
 			last: { bot: "Ditto", at: expect.any(String), merged: 2, dropped: 1 },
 		});
 
-		// The next turn's model works from the tidied memory.
 		await replyToNextOpenCodeTurn({ deltas: ["Done."] });
 		await exchange(remembering, "Draft today's update.", "Done.");
 		const remembered = carried(

@@ -1,6 +1,3 @@
-// Adapted from Kobra's toast (kobra.systems), rebuilt on Ditto's tokens: the
-// popover surface and ring, `success` and `destructive` as the only tones, a
-// loading.dev Ring for pending, HugeIcons marks and Ditto's Button.
 import { useDirection } from "@base-ui/react/direction-provider";
 import {
 	Alert02Icon,
@@ -52,7 +49,6 @@ const MORPH = { type: "spring", duration: 0.3, bounce: 0 } as const;
 const EXIT = { type: "spring", duration: 0.2, bounce: 0 } as const;
 const LINE_HEIGHT = 36;
 const CARD_WIDTH = 340;
-// The stack's inline padding: a card never runs past the page's 16px margins.
 const GUTTERS = 32;
 
 function subscribeResize(onChange: () => void) {
@@ -78,11 +74,9 @@ const JUSTIFY: Record<ToastEdge, string> = {
 	end: "justify-end",
 };
 
-/** `info` is neutral: Ditto has no second accent hue for it. */
 export type ToastState = "pending" | "success" | "error" | "info";
 export type ToastAction = { label: string; run: () => void };
 export type ToastInput = {
-	/** Reusing an id replaces that toast in place, so a pending one can resolve. */
 	id?: string;
 	message: string;
 	description?: string;
@@ -96,8 +90,6 @@ type StackSlot = { y: number; scale: number; opacity: number };
 type StackCard = { id: string; render: (behind: boolean) => ReactNode };
 
 let nextId = 0;
-// Effects run children first, so a page can toast on mount before <Toasts />
-// listens. Those toasts wait here until it does.
 let listening = false;
 const early: Note[] = [];
 
@@ -113,14 +105,12 @@ function upsertToast(notes: readonly Note[], note: Note): Note[] {
 	return index === -1 ? [note, ...notes] : notes.map((item, at) => (at === index ? note : item));
 }
 
-/** Pending toasts stay until resolved; more to read or do means more time. */
 function dismissDelay(note: Note): number | null {
 	if (note.state === "pending") return null;
 	if (note.lifetime !== undefined) return note.lifetime;
 	return note.action ? ACTION_LIFETIME : note.description ? DETAIL_LIFETIME : LIFETIME;
 }
 
-/** Spends the time since the last tick from every waiting toast. */
 function tick(clock: ToastClock, at: number) {
 	if (clock.since === null) return;
 	const spent = at - clock.since;
@@ -128,7 +118,6 @@ function tick(clock: ToastClock, at: number) {
 	for (const [id, left] of clock.waits) clock.waits.set(id, left - spent);
 }
 
-/** Collapsed: each card peeks out behind the front one, smaller and fainter. */
 function pileSlot(index: number): StackSlot {
 	const depth = Math.min(index, DEPTH - 1);
 	return {
@@ -138,7 +127,6 @@ function pileSlot(index: number): StackSlot {
 	};
 }
 
-/** Fanned out: cards sit in a column at their real heights. */
 function fanSlot(index: number, heights: readonly number[]): StackSlot {
 	let y = 0;
 	for (let at = 0; at < index; at++) y += (heights[at] ?? LINE_HEIGHT) + GAP;
@@ -157,7 +145,6 @@ function ToastGlyph({ state }: { state: ToastState }) {
 	return <HugeiconsIcon icon={icon} className={cn("size-4 shrink-0", ink)} aria-hidden />;
 }
 
-// The design system's icon morph: scale from 0.25 with a 4px blur.
 const GLYPH_POP = {
 	initial: { opacity: 0, scale: 0.25, filter: "blur(4px)" },
 	animate: { opacity: 1, scale: 1, filter: "blur(0px)" },
@@ -173,13 +160,11 @@ const REVEAL = {
 	ease: [0.23, 1, 0.32, 1],
 } as const;
 
-// Scripts whose letters join; revealing them letter by letter breaks the joins.
 const JOINED =
 	/[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Nko}\p{Script=Mongolian}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}\p{Script=Mandaic}]/u;
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-/** Fades text in from a blur, letter by letter (word by word for `words`). */
 function RevealText({
 	text,
 	words = false,
@@ -218,7 +203,6 @@ function RevealText({
 	);
 }
 
-/** A bar's title stays on one line and truncates; a card's title wraps. */
 function ToastLine({
 	message,
 	reveal = false,
@@ -277,11 +261,6 @@ function ToastDetail({ text, reveal, from }: { text: string; reveal: boolean; fr
 	);
 }
 
-/**
- * One toast. A single line is a slim bar; a description morphs it into a card
- * 340px wide. Changing the message, state or description of a live toast
- * morphs it in place. Drag it away to dismiss.
- */
 function ToastPill({
 	state,
 	message,
@@ -302,7 +281,6 @@ function ToastPill({
 	const lines = useRef<HTMLDivElement>(null);
 	const details = useRef<HTMLDivElement>(null);
 	const viewport = useViewportWidth();
-	// A bar keeps its action at the end of the line; a card moves it under the text.
 	const inline = action !== undefined && !description;
 	const below = action !== undefined && Boolean(description);
 	const [lineWidth, setLineWidth] = useState(0);
@@ -320,7 +298,6 @@ function ToastPill({
 		return () => observer.disconnect();
 	}, []);
 
-	// Only text that changed on a live toast gets the reveal.
 	const [last, setLast] = useState({ message, state, description });
 	const [reveal, setReveal] = useState(false);
 	const [revealDetail, setRevealDetail] = useState(false);
@@ -446,7 +423,6 @@ function ToastPill({
 					</AnimatePresence>
 				</div>
 
-				{/* On a card the action gets its own row, lined up with the text. */}
 				<div className="col-span-2 col-start-2 row-start-3 flex">
 					<AnimatePresence initial={false}>
 						{below ? (
@@ -468,7 +444,6 @@ function ToastPill({
 					</AnimatePresence>
 				</div>
 
-				{/* Widens to a card when there's a description, so the text wraps at 340px. */}
 				<motion.div
 					aria-hidden
 					initial={false}
@@ -498,11 +473,6 @@ function sameBoxes(
 	);
 }
 
-/**
- * Animates a max-width or max-height to `cap`, or back to the natural size
- * and then to `none` when `cap` is null. Cards behind the front one take its
- * size, so the pile reads as one stack.
- */
 function useCap(
 	box: RefObject<HTMLDivElement | null>,
 	side: "maxWidth" | "maxHeight",
@@ -575,7 +545,6 @@ function DeckSlot({
 	return <motion.div {...motionProps} style={{ ...style, zIndex: present ? layer : 0 }} />;
 }
 
-/** Piles toasts while idle; fans them out while pointed at, focused or held. */
 function ToastStack({
 	cards,
 	onOpen,
@@ -614,7 +583,6 @@ function ToastStack({
 		};
 	}, [holding]);
 
-	// The stack is pointer-events: none between cards, so hover is hit-tested by hand.
 	const at = useRef<{ x: number; y: number } | null>(null);
 	const overCards = useCallback(() => {
 		const point = at.current;
@@ -647,7 +615,6 @@ function ToastStack({
 		};
 	}, [overCards]);
 
-	// Cards move under a still pointer as they fan out, so keep checking while open.
 	useEffect(() => {
 		if (!pointing) return;
 		let raf = requestAnimationFrame(function check() {
@@ -712,7 +679,6 @@ function ToastStack({
 			<AnimatePresence initial={false}>
 				{cards.map((card, index) => {
 					const slot = piled ? pileSlot(index) : fanSlot(index, heights);
-					// A shorter card behind a taller one drops to peek out at the bottom.
 					const drop =
 						piled && index > 0
 							? Math.max(0, (heights[0] ?? LINE_HEIGHT) - (heights[index] ?? LINE_HEIGHT))
@@ -772,18 +738,12 @@ function useDocumentHidden() {
 	);
 }
 
-/**
- * Mount once. Listens for `toast()` calls anywhere in the app. Lifetimes
- * pause while the stack is read (hovered, focused or held) and while the tab
- * is hidden.
- */
 export function Toasts({ position = "bottom-end" }: { position?: ToastPosition }) {
 	const [notes, setNotes] = useState<Note[]>([]);
 	const [reading, setReading] = useState(false);
 	const hidden = useDocumentHidden();
 	const paused = reading || hidden;
 	const clock = useRef<ToastClock>({ waits: new Map(), since: null });
-	// The last toast issued, so an action that re-toasts its own id keeps it.
 	const issued = useRef<string | null>(null);
 
 	useEffect(() => {

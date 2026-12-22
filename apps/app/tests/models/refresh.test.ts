@@ -13,14 +13,12 @@ import {
 } from "./chatgpt.ts";
 import { addSpecialist, botPath, owner, post } from "./owner.ts";
 
-/** A signed-in owner with their Chief of Staff and one specialist. */
 async function ownerOfTwo() {
 	const signedIn = await owner();
 	const specialist = await addSpecialist(signedIn.context, signedIn.workspaceId);
 	return { ...signedIn, bots: [signedIn.botId, specialist] as const };
 }
 
-/** Imports a ChatGPT plan sign-in whose access token has already expired. */
 async function importExpired(context: BrowserContext) {
 	const credential = await chatgptCredential({ expired: true });
 	const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
@@ -47,7 +45,6 @@ describe("an expired ChatGPT plan token", () => {
 		const turns = bots.map((botId) => post(context, workspaceId, botId, "Draft the update."));
 		await expect.poll(() => rotationCount(credential.refresh)).toBe(1);
 		await expect.poll(() => chatgptState(context)).toBe("Refreshing");
-		// Give the other bot time to reach the grant while the response is held.
 		await pause(1000);
 		await releaseRefresh();
 
@@ -64,7 +61,6 @@ describe("an expired ChatGPT plan token", () => {
 		await expect(chatgptRequests(credential.access)).resolves.toEqual([]);
 		await expect(chatgptRequests(rotation?.issued?.access ?? "none")).resolves.toHaveLength(2);
 		await expect(chatgptState(context)).resolves.toBe("Connected");
-		// The replacement was kept: a later turn needs no rotation.
 		expect((await post(context, workspaceId, bots[0], "And again.")).status).toBe(200);
 		await expect(rotationCount(credential.refresh)).resolves.toBe(1);
 	});
@@ -81,7 +77,6 @@ describe("an expired ChatGPT plan token", () => {
 		await pause(1000);
 		await releaseRefresh();
 
-		// The object was dropped before it answered; the bots asked again and got the saved token.
 		for (const turn of await Promise.all(turns)) {
 			expect(turn.status).toBe(200);
 			expect(turn.body).toContain('"status":"completed"');

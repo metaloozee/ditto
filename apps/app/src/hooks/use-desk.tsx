@@ -1,11 +1,9 @@
-// The live Desk for the home page: every bot's approval requests, site requests and uncertain
-// actions from the Workspace's feed, kept in the page's one record of each, so the Desk and each
-// conversation's card settle together.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { sentAt } from "#/components/conversation-history.tsx";
 import { type DeskDecision, type DeskRequest, Desk } from "#/components/desk.tsx";
 import type { DeskLink } from "#/components/workspace.tsx";
+import { useNow } from "#/hooks/use-now.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { followDesk } from "#/lib/desk.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
@@ -21,7 +19,6 @@ import type {
 	UncertainAnswer,
 } from "#/workspace-rpc.ts";
 
-/** How often the Desk's waiting times move on. */
 const TICK_MS = 30_000;
 
 const DECIDED: Record<Decision, string> = {
@@ -35,7 +32,6 @@ const TRIED: Record<UncertainAnswer, string> = {
 	declined: "Not tried again",
 };
 
-/** What was decided, as the request's card says it. */
 function labelOf({ status, always }: ActionApproval) {
 	if (status === "declined") return "Denied";
 	if (status === "expired") return "Expired";
@@ -43,7 +39,6 @@ function labelOf({ status, always }: ActionApproval) {
 	return always ? "Always allowed" : "Allowed once";
 }
 
-/** What an answer to the request for `host` decides, as the Desk says it. */
 function siteLabel(host: string, answer: SiteAnswer | undefined) {
 	if (answer?.kind === "not-now") return "Not now";
 	if (answer?.kind === "all") return "All sites allowed";
@@ -56,13 +51,11 @@ const uncertainLabel = ({ status }: UncertainAction) =>
 const minutes = (from: string, to: number) =>
 	Math.max(0, Math.floor((to - Date.parse(from)) / 60_000));
 
-/** `view` with `action` as it now stands. */
 const withAction = (view: TaskView, action: TaskAction): TaskView => ({
 	...view,
 	actions: view.actions.map((each) => (each.id === action.id ? action : each)),
 });
 
-/** Each uncertain action of `tasks`, with the task it was sent for. */
 const uncertainIn = (tasks: readonly TaskView[]) =>
 	tasks.flatMap((view) =>
 		view.actions.flatMap((action) => {
@@ -86,36 +79,23 @@ export function useDesk({
 }: {
 	workspaceId: string;
 	dropBots: (...deleted: Member[]) => void;
-	/** The page's approvals by ID, which the conversations' cards show too. */
 	approvals: Record<string, ActionApproval>;
 	keepApprovals: (...kept: ActionApproval[]) => void;
-	/** The page's site requests by key, which the conversations' cards show too. */
 	siteRequests: Record<string, BlockedSite>;
 	keepSiteRequests: (...kept: BlockedSite[]) => void;
-	/** The page's tasks, whose uncertain actions Ditto's conversation shows too. */
 	tasks: readonly TaskView[];
 	keepTasks: (kept: TaskView[]) => void;
-	/** Ditto's ID: every uncertain action's card sits in its conversation, in the task pill. */
 	ditto: string;
-	/** A bot's name and face, by its ID. */
 	bot: (id: string) => { name: string; face: ReactNode };
-	/** Opens the conversation of the bot with this ID. */
 	onOpenConversation: (id: string) => void;
 }): { link: DeskLink; main: ReactNode; close: () => void } {
 	const [open, setOpen] = useState(false);
-	// The approvals and site requests the feed lists, in its order, with what each is for.
 	const [listed, setListed] = useState<readonly { id: string; title: string }[]>([]);
 	const [sites, setSites] = useState<readonly { id: string; title: string }[]>([]);
-	// The tasks the feed lists for an uncertain action: one that recovered leaves the feed, and the
-	// page's record of it may only hear so from Ditto's socket.
 	const [uncertainTasks, setUncertainTasks] = useState<readonly string[]>([]);
-	// What the owner pressed on the Desk, by request, when another answer came first.
 	const [lost, setLost] = useState<Record<string, string>>({});
-	const [now, setNow] = useState(() => Date.now());
-	// Frames seen so far. An answer's response that crossed one is older than the feed, which
-	// always follows the answer with a frame of its own, so only the feed's state is kept.
+	const now = useNow(TICK_MS, open);
 	const frames = useRef(0);
-	// The page's tasks as last rendered, so an answer's response lands on the task as it is now.
 	const latestTasks = useRef(tasks);
 	useEffect(() => {
 		latestTasks.current = tasks;
@@ -135,14 +115,7 @@ export function useDesk({
 			}),
 		[workspaceId, dropBots, keepApprovals, keepSiteRequests, keepTasks],
 	);
-	useEffect(() => {
-		if (!open) return;
-		setNow(Date.now());
-		const timer = setInterval(() => setNow(Date.now()), TICK_MS);
-		return () => clearInterval(timer);
-	}, [open]);
 
-	/** How a request was settled, unless it waits: `at` is when, `via` where. */
 	const answeredOf = (
 		id: string,
 		label: string,
@@ -231,7 +204,6 @@ export function useDesk({
 			const answered = await answerApproval(workspaceId, approval, decision.decision, "desk");
 			if (answered.approval && frames.current === seen) keepApprovals(answered.approval);
 			if (!("refused" in answered)) return undefined;
-			// Another answer came first: the card settles on it, and the Desk says so.
 			if (answered.approval && answered.approval.status !== "pending") {
 				setLost((all) => ({ ...all, [id]: DECIDED[decision.decision] }));
 				return undefined;

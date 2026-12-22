@@ -97,7 +97,6 @@ export function SettingsView({
 	account: Account;
 	onLink: (method: Method) => void;
 	onSignOut: () => void;
-	/** The model access section, below sign-in methods. */
 	modelAccess?: React.ReactNode;
 }) {
 	return (
@@ -109,7 +108,6 @@ export function SettingsView({
 					<h2>Profile</h2>
 					<Card>
 						<CardPanel className="px-4">
-							{/* Each pair holds together; the space between pairs is wider. */}
 							<dl className="flex flex-col gap-4 sm:gap-3">
 								<div className="grid gap-1 sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-6">
 									<dt className="text-muted-foreground">Display name</dt>
@@ -144,7 +142,6 @@ export function SettingsView({
 
 export const METHOD_KEYS = Object.keys(METHODS) as Method[];
 
-/** What a linking attempt came back with, named by the `outcome` search param. */
 export const LINK_OUTCOMES = [
 	"linked",
 	"cancelled",
@@ -155,7 +152,6 @@ export const LINK_OUTCOMES = [
 
 export type LinkOutcome = (typeof LINK_OUTCOMES)[number];
 
-/** The toast for a linking attempt's `outcome`. Nothing but `linked` enables the method. */
 export function linkOutcomeToast(outcome: LinkOutcome, method: Method, email: string): ToastInput {
 	const name = methodName(method);
 	const id = `link-${outcome}-${method}`;
@@ -212,7 +208,6 @@ export const signOutFailedToast: ToastInput = {
 	description: "Try signing out again.",
 };
 
-/** Example account for the design gallery. */
 export const previewAccount: Account = {
 	displayName: "Ada Lovelace",
 	email: "ada@example.com",

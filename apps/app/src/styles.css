@@ -65,7 +65,6 @@
   --shadow-edge: 0 0 0 1px var(--edge);
   --shadow-edge-hover: 0 0 0 1px var(--edge-hover);
 
-  /* Emil Kowalski's strong ease-out for things entering, and the iOS drawer curve. */
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
@@ -78,14 +77,6 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/*
- * Primitives: near-neutral charcoal gray plus one blue, Radix-style steps where a
- * number names a role, not a lightness. Only steps a semantic token consumes are
- * declared. Components never reference these directly.
- *
- * Roles that stay put across modes are mapped once here; surfaces whose step
- * differs per mode (page, sidebar, card) are mapped in each block.
- */
 :root {
   color-scheme: light;
   --gray-1: oklch(0.995 0.001 275);
@@ -169,7 +160,6 @@
   --gray-9: oklch(0.61 0.004 275);
   --gray-11: oklch(0.81 0.003 275);
   --gray-12: oklch(0.965 0.001 275);
-  /* The light theme's signal blue, so white text reads on the owner's bubble. */
   --blue-8: oklch(0.53 0.22 266);
   --blue-9: oklch(0.64 0.18 266);
   --blue-11: oklch(0.8 0.1 266);
@@ -211,11 +201,6 @@
   --link: var(--blue-11);
 }
 
-/*
- * Layered surfaces, after the reference buttons: a fill lit from the top, a 1px
- * edge (the element's own border), a 1px inner highlight along the top, and a
- * soft drop shadow. Shadows go through --tw-shadow so focus rings still stack.
- */
 @utility layer-primary {
   border-color: var(--primary-edge);
   background-image: linear-gradient(to bottom, var(--primary-top), var(--primary-bottom));
@@ -243,7 +228,6 @@
   }
 }
 
-/* A text field: sunken one step below the page, with a quiet alpha edge. */
 @utility field {
   border-width: 1px;
   border-color: var(--field-edge);
@@ -284,12 +268,6 @@
   }
 }
 
-/*
- * One-time-code motion (components/ui/input-otp.tsx). A paste leaves a fading
- * trail across the slots it filled; a full code dims in a wave while it's
- * checked; success sweeps the row in the success color and hops each digit.
- * Slots stagger by --otp-trail-index / --otp-wave-index, set inline.
- */
 @keyframes otp-trail {
   from {
     box-shadow: 0 0 0 2px color-mix(in oklch, var(--foreground) 45%, transparent);
@@ -371,7 +349,6 @@
   }
 }
 
-/* Toasts (components/ui/toast.tsx): padding morphs as a glyph, action or description comes and goes. */
 @utility toast-surface {
   transition: padding 300ms cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -387,11 +364,6 @@
   }
 }
 
-/*
- * A message entering a conversation (components/ui/conversation.tsx): it fades, rises 8px,
- * scales up from 0.98 and sharpens from a 4px blur, growing from its speaker's corner. A
- * group staggers through --enter-delay, set inline.
- */
 @keyframes message-in {
   from {
     opacity: 0;
@@ -414,10 +386,6 @@
   }
 }
 
-/*
- * The bot in the conversation header: its stage settles in from a slight scale with a blur,
- * and the name pill rises after it, so the two land as one character.
- */
 @keyframes bot-in {
   from {
     opacity: 0;
@@ -441,7 +409,6 @@
   animation: bot-name-in 400ms var(--ease-out-strong) 90ms both;
 }
 
-/* The docked computer panel slides in from its own edge as it opens. */
 @keyframes panel-in {
   from {
     opacity: 0;
@@ -453,12 +420,6 @@
   animation: panel-in 300ms var(--ease-drawer) both;
 }
 
-/*
- * The floating side sheet settles in like a message: a fade, a short slide from its edge, a
- * 0.98 scale and a 4px blur on the strong ease-out. Closing plays it back faster. A swipe
- * carries the sheet off the edge instead, at the speed of the flick. Transitions, not
- * keyframes, so a close mid-open reverses from where it is.
- */
 @utility sheet-motion {
   transform-origin: right center;
   transform: translateX(var(--drawer-swipe-movement-x, 0px));
@@ -488,7 +449,6 @@
   }
 }
 
-/* Popovers that answer a choice, such as the pair select: the same motion, from the trigger. */
 @utility pop-motion {
   transform-origin: var(--transform-origin);
   transition-property: transform, opacity, filter;

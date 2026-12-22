@@ -83,7 +83,6 @@ function Settings() {
 	const navigate = useNavigate();
 	const router = useRouter();
 	const signOut = useSignOut();
-	// The switch moves at once; a refusal puts it back.
 	const [idleOn, setIdleOn] = useState(idleBots.on);
 	const [rules, setRules] = useState<ActionRule[] | null>([]);
 	const reloadRules = async () => setRules(await actionRules(workspaceId));
@@ -110,7 +109,6 @@ function Settings() {
 		await router.invalidate();
 	}
 
-	// A linking outcome shows once as a toast, then leaves the URL.
 	useEffect(() => {
 		if (!outcome || !method) return;
 		if (outcome !== "linked" || account.methods.includes(method)) {
@@ -127,9 +125,7 @@ function Settings() {
 				errorCallbackURL: `/settings?method=${provider}`,
 			});
 			if (!error) return;
-		} catch {
-			// The request failed before the provider could open.
-		}
+		} catch {}
 		toast(linkOutcomeToast("interrupted", provider, account.email));
 	}
 

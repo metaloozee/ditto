@@ -28,6 +28,24 @@ The signed-in home at `/` opens the owner's workspace and shows Ditto, its perma
 
 The disposable deployment recorded on November 25, 2026 verified all six bindings, different destination policies for two workspaces, and owner-only access to a seeded R2 file. Local tests exercise isolation failures. The deployed run supplies the evidence for the outbound fence. [Deployment results](https://github.com/metaloozee/ditto/issues/47) · [Reproduction procedure](feasibility/two-workspace-fence.md)
 
+## What the libraries make the code do
+
+Each of these looks removable and isn't.
+
+| Where                              | What the code does                                                    | Why                                                                                                                |
+| ---------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `worker.ts`                        | Exports `ContainerProxy`, which nothing imports                       | `@cloudflare/containers` reaches it through `ctx.exports` when a Workspace restarts beside a running instance      |
+| `workspace.ts`, computer requests  | Uses the raw port, never the library's `containerFetch`               | `containerFetch` starts a container that stopped since the caller checked, and a status read must not count as use |
+| `workspace.ts`, live view          | Closes with 1000 for codes 1005 and 1006                              | Those two can't be sent in a close frame                                                                           |
+| `workspace.ts`, site answers       | Splits large writes inside one transaction                            | One `put` takes at most 128 keys                                                                                   |
+| `bot.ts`, ChatGPT plan turns       | Keeps Pi's catalogued base URL and reroutes tests through `fetch`     | Pi drops the fields the plan-usage flow rejects only for `api.openai.com` itself                                   |
+| `conversation.ts`, `settings`      | Turns off Pi's retries and background compaction                      | Credentials probes and Ditto queues behind a fault, and no turn's credential is held in the background             |
+| `conversation.ts`, compaction hook | Always answers with a summary, even when the provider can't write one | Pi catches a hook's error and summarizes the original input, unverified notes included                             |
+| `conversation.ts`, `stop`          | Aborts a second time when the first throws                            | Pi writes its alarm before it aborts, so a failed write leaves the model running                                   |
+| `credentials.ts`, included model   | Builds the gateway headers itself                                     | The gateway bills the account its metadata names, and a provider key in the request would replace the operator's   |
+| `lib/*.ts` loaded by pages         | Load `*.server.ts` with `import()` inside a server function           | A page such as `/design` renders on a plain Vite server, which has no `cloudflare:workers`                         |
+| `alchemy.run.ts`, marketing site   | Sets `PUBLIC_APP_URL` with `env` in the command                       | Alchemy's `env` prop would also bind the value to the Worker                                                       |
+
 ## Target architecture for delegated work
 
 [The shared computer](https://github.com/metaloozee/ditto/issues/20) can already reproduce a problem from public inputs. [App connections](https://github.com/metaloozee/ditto/issues/97) will add read-only GitHub and Gmail access. The first [delegation milestone](https://github.com/metaloozee/ditto/issues/21) uses public pages and a published file. It can run before app connections or the Desk ship.

@@ -1,10 +1,6 @@
 import { Drawer as DrawerPrimitive } from "@base-ui/react/drawer";
 import { cn } from "cn";
 
-/**
- * A sheet the owner can swipe away. Bottom by default; pass `swipeDirection="right"` with a
- * `side="end"` content for the floating side sheet.
- */
 function Drawer(props: DrawerPrimitive.Root.Props) {
 	return <DrawerPrimitive.Root data-slot="drawer" {...props} />;
 }
@@ -21,13 +17,10 @@ function DrawerContent({
 	if (side === "end") {
 		return (
 			<DrawerPrimitive.Portal>
-				{/* The page dims behind the sheet, so attention moves to it. No blur: a backdrop-filter
-				    mis-composites the Ditto mark's SVG layers in Chrome. */}
 				<DrawerPrimitive.Backdrop
 					data-slot="drawer-overlay"
 					className={cn(BACKDROP, "bg-black/40 dark:bg-black/55")}
 				/>
-				{/* Floats 8px off the edges, like the inset main panel, and never moves the page. */}
 				<DrawerPrimitive.Viewport className="pointer-events-none fixed inset-0 z-50 flex justify-end p-2">
 					<DrawerPrimitive.Popup
 						data-slot="drawer-content"
@@ -53,7 +46,6 @@ function DrawerContent({
 				className={cn(BACKDROP, "bg-black/40")}
 			/>
 			<DrawerPrimitive.Viewport className="fixed inset-0 z-50 flex items-end justify-center">
-				{/* The popup bleeds 3rem below the screen so an overshooting swipe never shows a gap. */}
 				<DrawerPrimitive.Popup
 					data-slot="drawer-content"
 					className={cn(

@@ -1,6 +1,4 @@
-// Group threads on live data: the sidebar's Threads, the open thread's messages, its Members
-// sheet and New thread, read through the Worker and read again every few seconds while open.
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import type { Account } from "#/components/account.tsx";
@@ -14,6 +12,7 @@ import {
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { type GroupThread, type TeamBot, teamBotOf } from "#/components/workspace.tsx";
+import { usePolling } from "#/hooks/use-polling.ts";
 import { UNREACHABLE } from "#/lib/model-access-api.ts";
 import {
 	addToThread,
@@ -27,22 +26,13 @@ import {
 } from "#/lib/threads.ts";
 import type { GroupThreadRecord, ThreadView } from "#/workspace-rpc.ts";
 
-/** How often the thread list, and the open thread, are read again. */
 const FOLLOW_MS = 2000;
 
-/**
- * The operation for `input`: the one its last unanswered try used, so trying the same thing again
- * after an answer was lost doesn't do it twice, or a new one.
- */
 function operationFor(tried: { current?: { input: string; operation: string } }, input: string) {
 	if (tried.current?.input !== input) tried.current = { input, operation: crypto.randomUUID() };
 	return tried.current.operation;
 }
 
-/**
- * The workspace's group threads, each bot as `team` shows it, Ditto first. `onOpen` runs when the
- * owner opens a thread, so the page can leave whatever it showed.
- */
 export function useGroupThreads({
 	workspaceId,
 	owner,
@@ -59,40 +49,25 @@ export function useGroupThreads({
 	const [view, setView] = useState<ThreadView>();
 	const [creating, setCreating] = useState(false);
 	const [membersOpen, setMembersOpen] = useState(false);
-	// Text that didn't send, by thread, until the owner sends again.
 	const [drafts, setDrafts] = useState<Record<string, string>>({});
 	const said = useRef<{ input: string; operation: string }>(undefined);
 	const started = useRef<{ input: string; operation: string }>(undefined);
 
-	// Reads are numbered as they start. One applies only if nothing later has: a later read, or a
-	// change the owner made, which `outdate` marks so reads already on their way don't undo it.
-	const reads = useRef(0);
-	const applied = useRef(0);
-	const outdate = () => {
-		applied.current = ++reads.current;
-	};
-	const refresh = useCallback(async () => {
-		const at = ++reads.current;
-		const [list, open] = await Promise.all([
-			listThreads(workspaceId),
-			active ? readThread(workspaceId, active) : undefined,
-		]);
-		if (at < applied.current || (!list && !open)) return;
-		applied.current = at;
-		if (list) setRecords(list);
-		if (open) setView(open);
-	}, [workspaceId, active]);
-
-	useEffect(() => {
-		let live = true;
-		const read = () => void (live && refresh());
-		read();
-		const timer = window.setInterval(read, FOLLOW_MS);
-		return () => {
-			live = false;
-			window.clearInterval(timer);
-		};
-	}, [refresh]);
+	const { readNow, dropReadsUnderWay } = usePolling({
+		read: async () => {
+			const [list, open] = await Promise.all([
+				listThreads(workspaceId),
+				active ? readThread(workspaceId, active) : undefined,
+			]);
+			return list || open ? { list, open } : null;
+		},
+		onAnswer: ({ list, open }) => {
+			if (list) setRecords(list);
+			if (open) setView(open);
+		},
+		everyMs: FOLLOW_MS,
+		subject: `${workspaceId} ${active ?? ""}`,
+	});
 
 	const botOf = teamBotOf(team);
 	const shown = (record: GroupThreadRecord): GroupThread => ({
@@ -113,7 +88,7 @@ export function useGroupThreads({
 	const thread = open ? shown(open) : list.find(({ id }) => id === active);
 
 	const select = (id: string | undefined) => {
-		outdate();
+		dropReadsUnderWay();
 		setActive(id);
 		setView(undefined);
 		setMembersOpen(false);
@@ -125,7 +100,7 @@ export function useGroupThreads({
 		else if (!made)
 			toast({ state: "error", message: "Members didn’t change", description: UNREACHABLE });
 		else {
-			outdate();
+			dropReadsUnderWay();
 			setView(made);
 		}
 	};
@@ -138,12 +113,12 @@ export function useGroupThreads({
 			return next;
 		});
 
+	const showDraftGone = (id: string) => flushSync(() => draft(id, undefined));
+
 	const send = async (text: string) => {
 		const id = active;
 		if (!id) return;
-		// The composer fills its field only when the draft changes, so it has to see the draft gone
-		// before the same text comes back.
-		flushSync(() => draft(id, undefined));
+		showDraftGone(id);
 		const operation = operationFor(said, `${id}\n${text}`);
 		const answer = await sayInThread(workspaceId, id, { operation, text });
 		if (answer) said.current = undefined;
@@ -151,8 +126,8 @@ export function useGroupThreads({
 		else if (!answer)
 			toast({ state: "error", message: "Your message didn’t send", description: UNREACHABLE });
 		if (!answer || "refused" in answer) draft(id, text);
-		else outdate();
-		await refresh();
+		else dropReadsUnderWay();
+		await readNow();
 	};
 
 	const add = (bot: TeamBot) => {
@@ -196,7 +171,7 @@ export function useGroupThreads({
 					if (!made) return UNREACHABLE;
 					started.current = undefined;
 					if ("refused" in made) return made.refused;
-					outdate();
+					dropReadsUnderWay();
 					setRecords((was) => [made, ...was.filter(({ id }) => id !== made.id)]);
 					select(made.id);
 					return undefined;
@@ -206,14 +181,12 @@ export function useGroupThreads({
 	);
 
 	return {
-		/** The open thread, if one is. */
 		thread,
 		links: { list, active: thread?.id, onSelect: select, onNew: () => setCreating(true) },
 		close: () => select(undefined),
 		messages,
 		panelActions: thread && <MembersButton thread={thread} onClick={() => setMembersOpen(true)} />,
 		send,
-		/** What the open thread's composer should hold: text of its that didn't send. */
 		draft: thread ? drafts[thread.id] : undefined,
 		sheets,
 	};

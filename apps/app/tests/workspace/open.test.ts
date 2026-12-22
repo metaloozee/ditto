@@ -9,7 +9,6 @@ interface OpenedWorkspace {
 	computer: "stopped" | "running";
 }
 
-/** Opens the visitor's personal workspace with nothing but its session cookies. */
 async function openWorkspace(context: BrowserContext): Promise<OpenedWorkspace> {
 	const response = await context.request.post("/api/workspaces/open");
 	expect(response.status()).toBe(200);
@@ -50,7 +49,6 @@ describe("opening the personal workspace", () => {
 
 	it("resolves two racing first opens from two devices to one workspace and Chief of Staff", async () => {
 		const user = gitHubUser();
-		// Signed in together, so neither session idles past the test stage's short expiry.
 		const [laptop, phone] = await Promise.all([signedInWithGitHub(user), signedInWithGitHub(user)]);
 
 		const [fromLaptop, fromPhone] = await Promise.all([

@@ -1,33 +1,3 @@
-"""Control port (8081) for the owner's commands, reached only through the gated Worker.
-
-GET  /ready           200 once Chrome's DevTools answers through the gate
-GET  /decisions       the filter's JSON lines, with the workspace on each
-GET  /isolation       whether the network fence applied, the workspace, and the hosts the filter
-                      approves now, or that it allows every site
-GET  /memory          the instance's memory use, in MiB
-GET  /bypass          whether this (browser) user can resolve DNS or connect out without the filter
-GET  /samples         memory, pressure and desktop processes, sampled every 3 s (#37)
-GET  /sandbox         whether Chrome runs sandboxed, and why not (#37)
-GET  /devtools-reach  which of `?screen=`'s DevTools ports this (browser) user, standing in for a bot,
-                      can reach
-GET  /screens         the extra screens and whether each Chrome is alive
-POST /screens?url=    open one more screen on its own display, for the capacity measurement
-POST /screens?screen= start that extra screen unless it runs, and answer once its browser does:
-                      `started` says it is new. `&blank=1` leaves a running one a single blank page
-                      (#130)
-POST /reach?host=     load https://<host>/ through the filter, as Chrome would, and report the
-                      filter's decision for it
-POST /reach?url=      the same for one https page, path and query included, as a bot asks
-GET  /page            the address and title of the page on `?screen=`
-POST /act?screen=     one bounded action on that screen (#85)
-
-A screen is its display's number: 0 the computer's first, where agent-browser works, and 1 to 8 the
-extra ones. One left out is 0, except that /act always names its screen.
-
-Only /act's `read` serves page content: the accessible names a bot reads. It serves no cookies or
-profile files.
-"""
-
 import json
 import os
 import re
@@ -48,24 +18,18 @@ from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, Ping, Request, TextMessage
 
 STATE = Path("/run/egress")
-# The filter's port for a bot's page load, which it records as the load's own source.
 LOAD_FILTER = "http://127.0.0.1:8090"
-# Extra screens, each Chrome on its own display and filter port (8100+N); the entrypoint opens
-# the filter on that many.
 MAX_SCREENS = int(os.environ["MAX_SCREENS"])
 FILTER_CA = "/ca-public/ca.pem"
-# The Workspace object's exact-host rule, checked again so the URL below can't be bent.
 HOST = re.compile(
     r"^(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\Z"
 )
 DESTINATIONS = Path("/destinations")
 BROWSER_STATE = Path("/run/browser")
 SAMPLE_SECONDS = 3
-# Two hours of samples; the owner's commands poll and keep their own copy.
 samples: deque = deque(maxlen=2400)
 screens: dict[int, subprocess.Popen] = {}
 opening = threading.Lock()
-# One line for each extra screen, so a slow start on one never holds up another.
 readying = {screen: threading.Lock() for screen in range(1, MAX_SCREENS + 1)}
 DESKTOP = ("Xvfb", "x11vnc", "websockify", "chromium")
 
@@ -100,7 +64,6 @@ def memory() -> dict:
 
 
 def isolation() -> dict | None:
-    """The entrypoint's fence result, with the list the filter reads on every decision."""
     try:
         report = json.loads((STATE / "isolation.json").read_text())
     except FileNotFoundError:
@@ -109,7 +72,6 @@ def isolation() -> dict | None:
         lines = (DESTINATIONS / f"{report['workspace']}.txt").read_text().splitlines()
     except FileNotFoundError:
         lines = []
-    # Parsed as egress_filter.approved_hosts does; a `*` line allows every host.
     approved = {line.split("#")[0].strip().lower() for line in lines} - {""}
     report["hosts"] = sorted(approved - {"*"})
     report["everySite"] = "*" in approved
@@ -117,7 +79,6 @@ def isolation() -> dict | None:
 
 
 def processes() -> list[tuple[str, float | None]]:
-    """(name, PSS in MiB) of every process; PSS only for this user's, which include Chrome's."""
     found = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
@@ -177,7 +138,7 @@ def sampler() -> None:
     while True:
         try:
             samples.append(sample())
-        except Exception as error:  # a missed sample must not end the sampling
+        except Exception as error:
             samples.append({"at": int(time.time() * 1000), "error": type(error).__name__})
         time.sleep(SAMPLE_SECONDS)
 
@@ -193,7 +154,6 @@ def reach(port: int, path: str) -> str:
 
 
 def gate_of(screen: int) -> int:
-    """The DevTools gate's port for `screen`."""
     return 9223 if screen == 0 else 9240 + screen
 
 
@@ -205,7 +165,6 @@ def devtools_reach(screen: int) -> dict:
 
 
 def start_screen(screen: int, url: str) -> bool:
-    """Starts extra `screen` on `url` unless its Chrome runs. Whether it started now."""
     running = screens.get(screen)
     if running and running.poll() is None:
         return False
@@ -218,7 +177,6 @@ def start_screen(screen: int, url: str) -> bool:
 
 
 def open_screen(url: str) -> dict | None:
-    """Opens one more screen on `url`, or None once the filter has no port left for one."""
     with opening:
         free = next((n for n in range(1, MAX_SCREENS + 1) if n not in screens), None)
         if free is None:
@@ -228,7 +186,6 @@ def open_screen(url: str) -> dict | None:
 
 
 def ready_screen(screen: int, blank: bool) -> tuple[int, dict]:
-    """Has extra `screen` running, with only a blank page on it when `blank`."""
     with readying[screen]:
         with opening:
             started = start_screen(screen, "about:blank")
@@ -257,20 +214,18 @@ def ask_gate(screen: int, path: str, method: str = "GET") -> bytes:
 
 
 def pages_on(screen: int) -> list[dict]:
-    """The pages `screen`'s browser has open, the one in front first."""
     targets = json.loads(ask_gate(screen, "/json/list"))
     return [target for target in targets if target.get("type") == "page"]
 
 
 def blank_screen(screen: int) -> None:
-    """Opens a blank page on `screen` and closes every other one, its history with it."""
     left = pages_on(screen)
     page = json.loads(ask_gate(screen, "/json/new?about:blank", "PUT"))
     for each in left:
         try:
             ask_gate(screen, f"/json/close/{each['id']}")
         except urllib.error.HTTPError:
-            pass  # It closed by itself, or with the page that opened it.
+            pass
     deadline = time.monotonic() + 10
     while [each["id"] for each in pages_on(screen)] != [page["id"]]:
         if time.monotonic() > deadline:
@@ -279,7 +234,6 @@ def blank_screen(screen: int) -> None:
 
 
 def filter_decision(host: str, offset: int) -> str | None:
-    """The filter's first decision for `host` logged past `offset`, waiting briefly for the pipe."""
     deadline = time.monotonic() + 3
     while True:
         with (STATE / "decisions.jsonl").open() as log:
@@ -297,7 +251,6 @@ def filter_decision(host: str, offset: int) -> str | None:
 
 
 def page_url(url: str) -> str | None:
-    """`url` when it is an https page on an exact host name, with no credentials or port."""
     try:
         parts = urllib.parse.urlsplit(url)
         port = parts.port
@@ -311,13 +264,10 @@ def page_url(url: str) -> str | None:
 
 
 def reach_host(host: str) -> tuple[int, dict]:
-    """Loads https://<host>/, as `reach_url` does."""
     return reach_url(f"https://{host}/")
 
 
 def reach_url(url: str) -> tuple[int, dict]:
-    """Loads the page at `url` through the filter, as the browser user, and asks the filter's log
-    what it decided for its host. Nothing here writes the approved sites."""
     host = urllib.parse.urlsplit(url).hostname or ""
     offset = (STATE / "decisions.jsonl").stat().st_size
     opener = urllib.request.build_opener(
@@ -325,8 +275,6 @@ def reach_url(url: str) -> tuple[int, dict]:
         urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=FILTER_CA)),
     )
     result: dict = {"host": host}
-    # Marked as a page load, as Chrome marks one, so the filter reports a refusal as a navigation.
-    # Redirects keep the marks.
     page_load = urllib.request.Request(
         url,
         headers={
@@ -354,22 +302,17 @@ def reach_url(url: str) -> tuple[int, dict]:
 
 
 SCREEN = {"width": 1280, "height": 800}
-# The keys a bot may press, as xdotool names them: editing and moving, never a window manager's.
 KEYS = {
     "Return", "Tab", "Escape", "BackSpace", "Delete", "space",
     "Up", "Down", "Left", "Right", "Page_Up", "Page_Down", "Home", "End",
     "shift+Tab", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z",
 }  # fmt: skip
-# Where a bot's screen may be. A click into the address bar can still reach chrome:// or file://
-# pages, so an action that lands anywhere else is undone, and nothing there is read.
 WEB = ("https:", "http:")
 MAX_TYPED = 500
 MAX_SCROLL = 10
-# The most of the accessibility tree a read returns, in characters.
 MAX_READ = 8000
 SETTLE_SECONDS = 15
 SCREEN_START_SECONDS = 30
-# The computer's own ports, which no screen may open.
 OWN_PORTS = {
     8080, 8081, 8083, 8085, 8090, 8092, 9222, 9223,
     *range(5901, 5902 + MAX_SCREENS), *range(6081, 6082 + MAX_SCREENS),
@@ -379,8 +322,6 @@ OWN_PORTS = {
 
 
 class DevTools:
-    """One session with the page in front on `screen`, through its DevTools gate."""
-
     def __init__(self, screen: int) -> None:
         gate = ("127.0.0.1", gate_of(screen))
         page = next(iter(pages_on(screen)), None)
@@ -438,14 +379,12 @@ class DevTools:
 
 
 def settle(devtools: DevTools) -> None:
-    """Waits until the page has loaded, or gives up quietly: a slow page is still on screen."""
     deadline = time.monotonic() + SETTLE_SECONDS
     while time.monotonic() < deadline and devtools.evaluate("document.readyState") != "complete":
         time.sleep(0.2)
 
 
 def accessible_text(devtools: DevTools) -> str:
-    """The page's accessibility tree as one line per named node, the way a screen reader reads it."""
     nodes = devtools.call("Accessibility.getFullAXTree").get("nodes", [])
     lines = []
     for node in nodes:
@@ -475,7 +414,6 @@ def is_int(value) -> bool:
 
 
 def screen_url(value) -> str | None:
-    """Public HTTPS or a development server on this computer's loopback."""
     if not isinstance(value, str):
         return None
     try:
@@ -493,7 +431,6 @@ def screen_url(value) -> str | None:
 
 
 def parse_action(action) -> dict | str:
-    """The action when it is one of the bounded few, or why not."""
     if not isinstance(action, dict):
         return "send one action as a JSON object"
     kind = action.get("kind")
@@ -523,8 +460,6 @@ def parse_action(action) -> dict | str:
 
 
 def act(screen: int, sent) -> tuple[int, dict]:
-    """Does one bounded action on `screen`, then reports the page it shows. Browser actions go
-    through the DevTools gate; keys, clicks and scrolls land on the display, as a person's would."""
     action = parse_action(sent)
     if isinstance(action, str):
         return 400, {"error": action}
@@ -554,7 +489,6 @@ def act(screen: int, sent) -> tuple[int, dict]:
             button = "4" if action["direction"] == "up" else "5"
             xdotool(screen, "click", "--repeat", str(action["amount"]), button)
         if kind in ("click", "key"):
-            # A click or Return may start a page load; the report waits for it.
             time.sleep(0.5)
             settle(devtools)
         page = devtools.page()
@@ -586,7 +520,6 @@ def on_screen(screen: int) -> tuple[int, dict]:
 
 def devtools_ready() -> bool:
     try:
-        # Only the gate's user may reach Chrome's own port once the fence applies.
         with urllib.request.urlopen("http://127.0.0.1:9223/json/version", timeout=2) as response:
             return response.status == 200
     except OSError:
@@ -594,7 +527,6 @@ def devtools_ready() -> bool:
 
 
 def screen_in(query: dict[str, list[str]]) -> int | None:
-    """The screen a request names, 0 when it names none, or None when there is no such screen."""
     named = query.get("screen", ["0"])[0]
     return int(named) if re.fullmatch(r"[0-9]", named) and int(named) <= MAX_SCREENS else None
 
@@ -667,8 +599,6 @@ class Control(BaseHTTPRequestHandler):
             self.send(404, {"error": "not found"})
 
     def end_headers(self) -> None:
-        # Each connection serves one request. Without saying so, the Worker may send the next
-        # request down a connection this side has closed, and that request is lost.
         self.send_header("connection", "close")
         super().end_headers()
 

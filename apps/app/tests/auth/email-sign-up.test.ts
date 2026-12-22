@@ -16,7 +16,6 @@ import { appUrl, gitHubUser, newVisitor, open, signInWithGitHub } from "./visito
 const heading = (page: Page) => page.getByRole("heading", { level: 1 }).innerText();
 const path = (page: Page) => new URL(page.url()).pathname;
 
-/** Whether Settings lists `method` as enabled for the signed-in visitor. */
 async function methodEnabled(page: Page, method: string) {
 	await open(page, "/settings");
 	return page
@@ -26,7 +25,6 @@ async function methodEnabled(page: Page, method: string) {
 		.isVisible();
 }
 
-/** Calls the sign-up API directly, from one client address per `ip`. */
 const api = (ip: string) => (route: "send" | "verify", body: Record<string, string>) =>
 	fetch(`${appUrl}/api/auth/email-code/sign-up/${route}`, {
 		method: "POST",

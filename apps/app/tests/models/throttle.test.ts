@@ -32,11 +32,9 @@ import {
 	useIncluded,
 } from "./workers-ai.ts";
 
-/** The turns the bot stored, without its queue or its unfinished pointer. */
 const turnsIn = (stored: Record<string, unknown>) =>
 	Object.entries(stored).flatMap(([name, value]) => (name.startsWith("turn:") ? [value] : []));
 
-/** What a turn's requests asked, leaving out probes and the key check. */
 const turnsAsked = async (key: string) =>
 	(await openCodeAsked(key)).filter((asked) => asked !== PROBE);
 
@@ -67,7 +65,6 @@ describe("an interrupted turn and its queue", () => {
 		expect(stored.unfinished).toBe(turn?.id);
 		expect(stored.queue).toEqual([expect.objectContaining({ message: "Then the summary." })]);
 
-		// A fresh visit shows the waiting work.
 		await open(page, "/");
 		await messages(page).getByText("Half done.").waitFor();
 		await messages(page).getByText("Limit reached", { exact: true }).waitFor();
@@ -100,8 +97,6 @@ describe("an interrupted turn and its queue", () => {
 });
 
 describe("a turn whose connection fault can't be recorded in full", () => {
-	// One failed write is tried again at once. With two the bot has to ask again itself, and with
-	// more, or no answer from Credentials then, its first time asking fails too.
 	it.each([
 		{ alarms: 1, grants: 0 },
 		{ alarms: 2, grants: 0 },
@@ -120,7 +115,6 @@ describe("a turn whose connection fault can't be recorded in full", () => {
 			await failNextOfCredentials(context, { alarms });
 			await send(page, "Write the brief.");
 
-			// Neither page is reloaded: the sender's follows its stream, the other the bot's socket.
 			for (const each of [page, watching]) {
 				await messages(each).getByText("Half done.").waitFor();
 				await messages(each)
@@ -153,7 +147,6 @@ describe("a turn whose connection fault isn't saved at all", () => {
 			const { context, workspaceId, botId } = await owner();
 			const key = await connectKey(context);
 			await failNextOpenCodeRequest(key, fault);
-			// The first try after the turn fails too, and an eviction loses nothing of the fault.
 			await failNextOfCredentials(context, { records: 2 });
 			const { body } = await post(context, workspaceId, botId, "Write the brief.");
 			expect(body).toContain('"status":"interrupted"');
@@ -183,7 +176,6 @@ describe("a turn whose connection fault isn't saved at all", () => {
 });
 
 describe("a recorded fault the bot reports again", () => {
-	/** A turn that met `fault`, which Credentials saved without telling the bot so. */
 	async function reportedTwice(fault: { status: number; retryAfter?: number }) {
 		const signedIn = await owner();
 		const { context, workspaceId, botId } = signedIn;
@@ -228,7 +220,6 @@ describe("a recorded fault the bot reports again", () => {
 });
 
 describe("a paused turn whose answer comes while its model is limited", () => {
-	// A job that throws is dropped after three tries, each of which writes the alarm twice.
 	it.each([
 		{ alarms: 8, grants: 0 },
 		{ alarms: 0, grants: 3 },
@@ -261,7 +252,6 @@ describe("a paused turn whose answer comes while its model is limited", () => {
 			const paused = await turnOf(botId);
 			expect(paused?.status).toBe("paused");
 
-			// Another bot meets the limit, which then lasts through the first few probes.
 			for (let limited = 0; limited < 4; limited += 1) {
 				await failNextWorkersAiRequest({ status: 429, account: accountId });
 			}

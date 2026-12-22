@@ -1,5 +1,3 @@
-// The browser's side of the owner's action rules (ADR-0015): reading them, adding one and
-// removing one. Every rule is the owner's own; the reviewer never makes one.
 import * as z from "zod/mini";
 
 import type { ActionRule } from "#/workspace-rpc.ts";
@@ -16,7 +14,6 @@ const ruleSchema: z.ZodMiniType<ActionRule> = z.object({
 	createdAt: z.string(),
 });
 
-/** The owner's rules; null when they couldn't be read. */
 export async function actionRules(workspaceId: string): Promise<ActionRule[] | null> {
 	const listed = await fetchParsed(
 		rulesPath(workspaceId),
@@ -26,7 +23,6 @@ export async function actionRules(workspaceId: string): Promise<ActionRule[] | n
 	return listed?.rules ?? null;
 }
 
-/** Adds a rule. Answers why it wasn't added, or nothing once it was. */
 export async function addActionRule(
 	workspaceId: string,
 	rule: Pick<ActionRule, "effect" | "kind" | "pattern">,
@@ -42,7 +38,6 @@ export async function addActionRule(
 	return "The rule wasn’t added. Try again.";
 }
 
-/** Removes rule `id`. Answers why it wasn't removed, or nothing once it was. */
 export async function removeActionRule(workspaceId: string, id: string): Promise<string | void> {
 	const response = await fetch(`${rulesPath(workspaceId)}/${id}`, { method: "DELETE" }).catch(
 		() => null,

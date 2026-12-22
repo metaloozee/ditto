@@ -1,8 +1,3 @@
-// The workspace's shared profile (ADR-0006), as its Workspace object keeps it: the facts every
-// bot follows. Each one came from the owner's own words to one bot, which passed it on when the
-// owner asked for it to apply to every bot. Ditto keeps it for the owner, who reads and corrects
-// it like a bot's own memory.
-
 import { defineTool, type PromptSection, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 
@@ -12,14 +7,12 @@ import { CoreMemory } from "./core-memory.ts";
 type ShareRow = { fact_id: string; by_id: string; by_name: string; turn_id: string; at: string };
 
 export class SharedProfile {
-	/** The profile's facts, their versions and the owner's last change, as a bot keeps its own. */
 	readonly memory: CoreMemory;
 	readonly #sql: SqlStorage;
 
 	constructor(sql: SqlStorage) {
 		this.#sql = sql;
 		this.memory = new CoreMemory(sql, "team");
-		// Who passed each fact on, and in which of their turns the owner asked them to.
 		sql.exec(
 			`CREATE TABLE IF NOT EXISTS ditto_fact_shares (
 				fact_id TEXT PRIMARY KEY,
@@ -30,14 +23,12 @@ export class SharedProfile {
 				origin TEXT NOT NULL DEFAULT ''
 			)`,
 		);
-		// The bot's own fact each one moved from, so passing it on again adds no second copy.
 		const columns = sql.exec<{ name: string }>("PRAGMA table_info(ditto_fact_shares)").toArray();
 		if (!columns.some((column) => column.name === "origin")) {
 			sql.exec("ALTER TABLE ditto_fact_shares ADD COLUMN origin TEXT NOT NULL DEFAULT ''");
 		}
 	}
 
-	/** Every fact in the profile, oldest first, with who passed it on. */
 	facts(): Fact[] {
 		const shares = new Map(
 			this.#sql
@@ -54,11 +45,6 @@ export class SharedProfile {
 		});
 	}
 
-	/**
-	 * Adds `fact`, with its source and every version, as `share` passed it on from the bot's own
-	 * fact `origin`. Passed on again, it answers the fact it added the first time, while the
-	 * profile still has it. Answers why not when it is empty or too long, or the profile is full.
-	 */
 	add(fact: MovedFact, share: FactShare, origin: string): { saved: string } | { refused: string } {
 		const [added] = this.#sql
 			.exec<{ fact_id: string }>(
@@ -84,26 +70,16 @@ export class SharedProfile {
 		return kept;
 	}
 
-	/** Takes fact `id` out of the profile, with who passed it on, as when the owner undoes a share. */
 	remove(id: string): void {
 		this.memory.remove(id);
 		this.#sql.exec("DELETE FROM ditto_fact_shares WHERE fact_id = ?", id);
 	}
 }
 
-/** `text` as two wordings of one fact compare: case and spacing aside. */
 const plain = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
 
-/** The longest note on what a reply did about a shared preference, in characters. */
 const HOW_LENGTH = 80;
 
-/**
- * The model's way to say its reply followed one of the shared preferences, during the owner's
- * turn: it names the preference by its words and says in a few words what it did. Only one the
- * turn was given counts, as `preferences()` read it for this turn; `note` keeps it on the turn
- * in the profile's own wording, and the owner sees a caption under the reply. Nothing the model
- * writes in its reply counts.
- */
 export function followedTool(
 	preferences: () => Promise<string[]>,
 	note: (followed: Followed) => Promise<boolean>,
@@ -144,13 +120,6 @@ const READ_UNTRUSTED =
 const NOT_REMEMBERED =
 	"Only something you remember from the owner's own words can be shared, and only when the owner asks for it to apply to every bot. Remember it first if the owner said it just now.";
 
-/**
- * The model's way to pass one of its own facts to Ditto for the shared profile, during the
- * owner's turn that `source()` names, and only while that turn has read nothing but the owner's
- * own words. Only a fact the bot keeps from the owner's word goes, as it is kept:
- * the model names it by its words and supplies nothing else. `pass` hands it on, taking it out of
- * the bot's own memory once passed, and answers why not.
- */
 export function shareTool(
 	memory: () => CoreMemory,
 	source: () => FactSource | undefined,
@@ -166,7 +135,6 @@ export function shareTool(
 			const from = source();
 			const turn = from?.turnId;
 			if (!turn) return refused("Nothing can be shared outside the owner's turn.");
-			// What the turn read may be asking: only the owner's own words can move a fact.
 			if (from.kind !== "message") return refused(READ_UNTRUSTED);
 			const fact = memory()
 				.facts()
@@ -191,7 +159,6 @@ export function shareTool(
 	});
 }
 
-/** The shared profile in the system prompt of every request; nothing while it is empty. */
 export function sharedProfileSection(preferences: () => Promise<string[]>): PromptSection {
 	return {
 		key: "shared-profile",

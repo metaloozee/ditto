@@ -1,7 +1,3 @@
-// Checks a Sign in with ChatGPT ID token as OpenAI's sign-in docs require: signed by a key
-// OpenAI publishes, issued by auth.openai.com, for this client, unexpired, and for this attempt.
-// Web APIs only, so it runs under Node and in workerd.
-
 export const ISSUER = "https://auth.openai.com";
 
 export type IdTokenCheck = "signature" | "iss" | "aud" | "exp" | "nonce";
@@ -48,7 +44,6 @@ async function signedByPublishedKey(token: string, jwks: unknown): Promise<boole
 	}
 }
 
-/** Lists every check the token fails, in a fixed order, so the evidence names them all. */
 export async function validateIdToken(
 	token: string,
 	expected: { clientId: string; nonce: string; jwks: unknown; now?: Date },

@@ -2,7 +2,6 @@ import { expect, it } from "vite-plus/test";
 
 import { canMessage, interruptionActions, type ConnectionState } from "../src/lib/model-access.ts";
 
-// A limit never moves a turn by itself: the owner resumes it on the default pair.
 it("offers to resume a limited turn on the default pair only when it differs", () => {
 	const turn = { connectionId: "oc-1", model: "Model A" };
 	const other = { connectionId: "oc-1", model: "Model B" };

@@ -115,14 +115,6 @@ const foundSchema: z.ZodMiniType<Found> = z.object({
 	),
 });
 
-/**
- * Sends `message` to the bot, which open pages see under `key` until it has an ID. Settles once
- * the bot took it, with its turn's ID (a queued message's turn takes the same one), and whether
- * it waits behind another turn; null when it was never sent. With `steer`, a message that would
- * wait behind the running turn is steered into it. `takes` names the messages Stop gave back
- * that the field held: the bot lets them go once it took this one. The reply reaches the page
- * through the conversation socket, not this request.
- */
 export async function startTurn(
 	workspaceId: string,
 	botId: string,
@@ -142,13 +134,11 @@ export async function startTurn(
 		}),
 	}).catch(() => null);
 	if (response?.status === 202) {
-		// The bot took the message, so it is queued even when its ID can't be read.
 		const sent = queuedAnswer.safeParse(await response.json().catch(() => null));
 		return { id: sent.data?.queued, queued: true };
 	}
 	if (!response?.ok || !response.body) return null;
 
-	// The turn's ID leads its stream; the rest is left to the socket.
 	const lines = response.body.pipeThrough(new TextDecoderStream()).getReader();
 	let buffered = "";
 	try {
@@ -172,12 +162,6 @@ export async function startTurn(
 	}
 }
 
-/**
- * Asks the bot to stop turn `turn` (its ID, or the page's key for it) if it still runs; its
- * stream then ends as "stopped". Settles with the messages Stop gave back, which the bot no
- * longer runs and keeps until the owner sends from the field they went back to. An answer that
- * doesn't arrive is asked for once more, for the same turn: a turn started since never stops.
- */
 export async function stopTurn(
 	workspaceId: string,
 	botId: string,
@@ -196,7 +180,6 @@ export async function stopTurn(
 	return [];
 }
 
-/** Tells the bot the owner discarded messages `ids` Stop gave back. Whether the bot heard. */
 export async function discardUnsent(
 	workspaceId: string,
 	botId: string,
@@ -210,7 +193,6 @@ export async function discardUnsent(
 	return response?.ok ?? false;
 }
 
-/** Hands queued message `id` to the running turn, to read at its next step. Whether it took it. */
 export async function steerQueued(
 	workspaceId: string,
 	botId: string,
@@ -222,7 +204,6 @@ export async function steerQueued(
 	return Boolean(response?.ok);
 }
 
-/** Moves the interrupted turn onto `pair` and resumes it there. Resolves to why not, or undefined. */
 export async function resumeTurn(
 	workspaceId: string,
 	botId: string,
@@ -239,10 +220,6 @@ export async function resumeTurn(
 	return refused.data?.error ?? "Ditto couldn’t be reached";
 }
 
-/**
- * The page of the bot's conversation before position `before`, or its newest page, reaching
- * back at least to position `reach`. Null when unreachable, or when the answer isn't one.
- */
 export async function historyTurns(
 	workspaceId: string,
 	botId: string,
@@ -260,10 +237,6 @@ export async function historyTurns(
 	);
 }
 
-/**
- * The messages of the bot's conversation that hold `query`, newest first. Null when
- * unreachable, or when the answer isn't one; aborting `signal` gives up on it.
- */
 export async function searchHistory(
 	workspaceId: string,
 	botId: string,

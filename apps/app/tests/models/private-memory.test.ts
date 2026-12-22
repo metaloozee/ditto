@@ -1,6 +1,3 @@
-// A bot's private memory: what it saves in a requested turn, what the owner sees and changes in
-// it, and what the model is sent from the next turn on. Saving is a tool call, so these turns run
-// on the included model, scripted through fake Workers AI.
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -11,17 +8,14 @@ import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from ".
 const UNDER_150 = "The owner wants updates under 150 words.";
 const UNDER_100 = "The owner wants updates under 100 words.";
 
-/** The turn ID a turn's SSE stream started with. */
 const turnIdOf = (body: string) => /"turnId":"([^"]+)"/.exec(body)?.[1];
 
-/** What the bot remembers, as the owner reads it. */
 async function memory(context: BrowserContext, workspaceId: string, botId: string) {
 	const response = await context.request.get(`${botPath(workspaceId, botId)}/memory`);
 	expect(response.status()).toBe(200);
 	return ((await response.json()) as { facts: Fact[] }).facts;
 }
 
-/** The owner's change to the bot's memory, as the sheet sends it: the status and the answer. */
 async function change(
 	context: BrowserContext,
 	workspaceId: string,
@@ -44,7 +38,6 @@ async function change(
 	};
 }
 
-/** Undoes the owner's change `id`: the status, and the facts as they are now. */
 async function undo(context: BrowserContext, workspaceId: string, botId: string, id: string) {
 	const response = await context.request.post(`${botPath(workspaceId, botId)}/memory/undo`, {
 		data: { change: id },
@@ -53,7 +46,6 @@ async function undo(context: BrowserContext, workspaceId: string, botId: string,
 	return { status, ...((status === 200 ? await response.json() : {}) as { facts?: Fact[] }) };
 }
 
-/** A turn in which the model saves `text` to the bot's memory, then answers "Noted.". */
 async function tellToRemember(
 	context: BrowserContext,
 	workspaceId: string,
@@ -68,10 +60,6 @@ async function tellToRemember(
 	return turnIdOf(turn.body) ?? "";
 }
 
-/**
- * A plain turn, and what it gave the model as the bot's memory: the newest system message
- * that speaks of it, or "" when none does.
- */
 async function nextTurnMemory(
 	context: BrowserContext,
 	accountId: string,
@@ -90,7 +78,6 @@ async function nextTurnMemory(
 	};
 }
 
-/** A signed-in owner on the included model, with Writer and Researcher on the team. */
 async function team() {
 	const signedIn = await owner();
 	await useIncluded(signedIn.context);
@@ -100,7 +87,6 @@ async function team() {
 }
 
 describe("a bot's private memory", () => {
-	// Nothing runs between the owner's turns: idle consolidation is off unless the owner opts in.
 	it("keeps what the model saved in the owner's turn, with that turn as its source", async () => {
 		const { context, workspaceId, writer } = await team();
 
@@ -112,7 +98,6 @@ describe("a bot's private memory", () => {
 			UNDER_150,
 		);
 
-		// The owner comes back later: the fact is still there, from that message.
 		await evictBot(context, workspaceId, writer);
 		expect(await memory(context, workspaceId, writer)).toEqual([
 			{
@@ -149,7 +134,6 @@ describe("a bot's private memory", () => {
 			"five bullets",
 		);
 
-		// No such version, no such fact.
 		expect((await change(context, workspaceId, writer, { fact: id, restore: 9 })).status).toBe(404);
 		expect((await change(context, workspaceId, writer, { forget: "no-such-fact" })).status).toBe(
 			404,
@@ -161,14 +145,12 @@ describe("a bot's private memory", () => {
 		expect((await nextTurnMemory(context, accountId, workspaceId, writer)).memory).not.toContain(
 			UNDER_150,
 		);
-		// Only the latest change can be undone.
 		expect((await undo(context, workspaceId, writer, restored.change?.id ?? "")).status).toBe(409);
 		const back = await undo(context, workspaceId, writer, forgotten.change?.id ?? "");
 		expect(back.facts?.[0]?.forgotten).toBe(false);
 		expect((await nextTurnMemory(context, accountId, workspaceId, writer)).memory).toContain(
 			UNDER_150,
 		);
-		// Undone once is undone.
 		expect((await undo(context, workspaceId, writer, forgotten.change?.id ?? "")).status).toBe(409);
 	});
 

@@ -1,5 +1,3 @@
-// The team timeline (#116): the workspace's ordered record of who said what to whom, from the
-// owner's direct messages and the tasks bots hand each other. Owner-only and read-only.
 import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
@@ -29,14 +27,12 @@ async function setUp() {
 const says = ({ accountId }: Owner, bot: string, text: string) =>
 	replyToBot(bot, { deltas: [text] }, accountId);
 
-/** The timeline as the owner's client reads it. */
 async function timeline({ context, workspaceId }: Owner) {
 	const response = await context.request.get(at(workspaceId, "/timeline"));
 	expect(response.status()).toBe(200);
 	return ((await response.json()) as { entries: TimelineRecord[] }).entries;
 }
 
-/** Each entry as "kind: from -> to". */
 const shape = (entries: readonly TimelineRecord[]) =>
 	entries.map((entry) => {
 		if (!("from" in entry)) return entry.kind;
@@ -47,7 +43,6 @@ const shape = (entries: readonly TimelineRecord[]) =>
 
 const ASKED = "Draft the launch post, please";
 
-/** The owner asks Ditto, Ditto assigns Writer, Writer proposes a result and Ditto verifies it. */
 async function delegate(signedIn: Owner) {
 	const { context, workspaceId, botId } = signedIn;
 	await addSpecialist(context, workspaceId, "Writer");
@@ -106,7 +101,6 @@ async function expectTheStory(page: Page) {
 	await page.getByText("Ditto assigned Draft the post to Writer.").waitFor();
 	await page.getByText("Writer sent Ditto a result for Draft the post.").waitFor();
 	await page.getByText("Ditto verified it.", { exact: false }).waitFor();
-	// The brief is Ditto's word, never the owner's.
 	const brief = page.getByRole("listitem").filter({ hasText: "assigned Draft the post" });
 	expect(await brief.innerText()).not.toMatch(/\bYou\b/);
 }
@@ -125,7 +119,6 @@ describe("the team timeline (#116)", () => {
 
 		const page = await timelinePage(signedIn);
 		await expectTheStory(page);
-		// The sidebar row is where the owner came from, and the message's pill opens its place.
 		await page.getByRole("button", { name: "Open Ditto’s conversation" }).click();
 		await page.waitForURL((url) => url.pathname === "/");
 		await page.getByRole("button", { name: "Team timeline" }).click();
@@ -196,7 +189,6 @@ describe("the team timeline (#116)", () => {
 		await poll(async () => (await timeline(signedIn)).length).toBe(1);
 		const [entry] = await timeline(signedIn);
 
-		// Through the timeline, nothing edits or deletes an entry.
 		for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
 			const changed = await context.request.fetch(at(workspaceId, "/timeline"), {
 				method,
@@ -211,7 +203,6 @@ describe("the team timeline (#116)", () => {
 		}
 		expect(await timeline(signedIn)).toEqual([entry]);
 
-		// Another account reads nothing of it, and sees its own empty timeline.
 		const stranger = await owner();
 		const read = await stranger.context.request.get(at(workspaceId, "/timeline"));
 		expect(read.status()).toBe(404);

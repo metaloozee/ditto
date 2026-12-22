@@ -1,5 +1,3 @@
-// The page follows its bot's conversation over one WebSocket per open page. This cuts that
-// socket as a dropped network would, and checks what the owner sees when it comes back.
 import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -10,11 +8,9 @@ import { botStored, connectKey, cuttable, messages, owner, PROBE, send } from ".
 
 const RECONNECTING = "Reconnecting. Ditto is still writing.";
 
-/** What each turn asked OpenCode, leaving out probes and the key check. */
 const turnsAsked = async (key: string) =>
 	(await openCodeAsked(key)).filter((asked) => asked !== PROBE);
 
-/** The bot's turns, as it stored them. */
 async function storedTurns(page: Page, workspaceId: string, botId: string) {
 	const stored = await botStored(page.context(), workspaceId, botId);
 	return Object.entries(stored).flatMap(([name, value]) =>
@@ -39,7 +35,6 @@ describe("a page that loses its connection mid-reply", () => {
 		await messages(page).getByText("The first two sections are done.").waitFor();
 		await link.cut();
 		await messages(page).getByText(RECONNECTING).waitFor();
-		// The reply freezes where it was, and Stop stays.
 		await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
 
 		await releaseOpenCodeTurn(key);

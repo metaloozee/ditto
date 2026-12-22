@@ -5,7 +5,6 @@ import * as z from "zod/mini";
 import type { IdleBotsView, ModelAccessView } from "#/credentials-rpc.ts";
 import type { ModelAccess, Pair } from "#/lib/model-access.ts";
 
-/** The signed-in account's model access, read on the server so Settings renders it at once. */
 export const getModelAccess = createServerFn({ method: "GET" }).handler(
 	async (): Promise<ModelAccessView> => {
 		const { signedInCredentials } = await import("./model-access-gateway.server.ts");
@@ -14,7 +13,6 @@ export const getModelAccess = createServerFn({ method: "GET" }).handler(
 	},
 );
 
-/** Whether the signed-in owner lets idle bots tidy their memory, and the latest tidy-up. */
 export const getIdleBots = createServerFn({ method: "GET" }).handler(
 	async (): Promise<IdleBotsView> => {
 		const { idleBotsView, signedInCredentials } = await import("./model-access-gateway.server.ts");
@@ -23,7 +21,6 @@ export const getIdleBots = createServerFn({ method: "GET" }).handler(
 	},
 );
 
-/** Lets idle bots tidy their memory, or not. Answers why it didn't change, or nothing once it did. */
 export async function letIdleBotsTidy(on: boolean) {
 	const response = await fetch("/api/models/idle", {
 		method: "PUT",
@@ -33,7 +30,6 @@ export async function letIdleBotsTidy(on: boolean) {
 	return refusal(response);
 }
 
-/** Whether this deployment offers the signed-in owner the ChatGPT plan. */
 export const getChatGPTOffered = createServerFn({ method: "GET" }).handler(
 	async (): Promise<boolean> => {
 		const { signedInCredentials } = await import("./model-access-gateway.server.ts");
@@ -45,7 +41,6 @@ export const getChatGPTOffered = createServerFn({ method: "GET" }).handler(
 
 export const UNREACHABLE = "Ditto couldn’t be reached. Check your connection and try again.";
 
-/** A refusal's body, as every gateway route sends it. */
 export const refusalSchema = z.object({ error: z.string() });
 
 export const pairSchema: z.ZodMiniType<Pair> = z.object({
@@ -67,7 +62,6 @@ const viewSchema: z.ZodMiniType<ModelAccessView> = z.object({
 	included: z.optional(z.string()),
 });
 
-/** Why a model-access request didn’t go through, or nothing once it did. */
 export async function refusal(response: Response | null): Promise<string | undefined> {
 	if (!response) return UNREACHABLE;
 	if (response.ok) return undefined;
@@ -75,7 +69,6 @@ export async function refusal(response: Response | null): Promise<string | undef
 	return refused.data?.error ?? UNREACHABLE;
 }
 
-/** Connects an OpenCode key on `model`. Answers why it wasn't stored, or nothing once it is. */
 export async function connectOpenCodeKey(key: string, model: string) {
 	const response = await fetch("/api/models/opencode", {
 		method: "POST",
@@ -85,7 +78,6 @@ export async function connectOpenCodeKey(key: string, model: string) {
 	return refusal(response);
 }
 
-/** Makes `pair` the account's default. Answers why it couldn't, or nothing once it is. */
 export async function chooseDefaultPair(pair: Pair) {
 	const response = await fetch("/api/models/default", {
 		method: "PUT",
@@ -95,7 +87,6 @@ export async function chooseDefaultPair(pair: Pair) {
 	return refusal(response);
 }
 
-/** Disconnects `connectionId` and forgets its access. Answers why it couldn't, or nothing. */
 export async function disconnectModel(connectionId: string) {
 	const response = await fetch(`/api/models/${encodeURIComponent(connectionId)}`, {
 		method: "DELETE",
@@ -103,7 +94,6 @@ export async function disconnectModel(connectionId: string) {
 	return refusal(response);
 }
 
-/** The view as the components read it, with a limit's reset time back as a Date. */
 export function accessOf(view: ModelAccessView): ModelAccess {
 	return {
 		connections: view.connections.map(({ resetsAt, ...connection }) =>
@@ -113,17 +103,12 @@ export function accessOf(view: ModelAccessView): ModelAccess {
 	};
 }
 
-/**
- * Reads the account's model access again, for a page that follows it without reloading.
- * Null when unreachable, or when the answer isn't a view.
- */
 export async function readModelAccess(): Promise<ModelAccessView | null> {
 	const response = await fetch("/api/models", { cache: "no-store" }).catch(() => null);
 	if (!response?.ok) return null;
 	return viewSchema.safeParse(await response.json().catch(() => null)).data ?? null;
 }
 
-/** Probes the connection once. Settles once Ditto has its new state; reread it to see it. */
 export async function checkConnection(connectionId: string): Promise<void> {
 	await fetch(`/api/models/${encodeURIComponent(connectionId)}/check`, { method: "POST" }).catch(
 		() => null,

@@ -33,10 +33,6 @@ import {
 const OPENCODE: Pair = { connectionId: "opencode", model: "deepseek-v4.1-flash" };
 const CHATGPT: Pair = { connectionId: "chatgpt", model: "gpt-5.5" };
 
-/**
- * Imports a ChatGPT plan sign-in whose access token simulated OpenAI accepts, as a second
- * connection beside OpenCode, and answers the token.
- */
 async function connectChatGPT(context: BrowserContext) {
 	const access = `at-MARKER-${randomUUID()}`;
 	const refresh = `rt-MARKER-${randomUUID()}`;
@@ -58,7 +54,6 @@ async function connectChatGPT(context: BrowserContext) {
 	return access;
 }
 
-/** Every request simulated api.openai.com received with `token`. */
 async function chatgptRequests(token: string) {
 	const response = await fetch(`${inject("upstreamUrl")}/__chatgpt/requests`);
 	const all = (await response.json()) as {
@@ -69,7 +64,6 @@ async function chatgptRequests(token: string) {
 	return all.filter((request) => request.token === token);
 }
 
-/** Asks the bot to resume `turnId` on `pair`, as the card's Resume does, and answers the status. */
 async function resume(
 	context: BrowserContext,
 	workspaceId: string,
@@ -84,7 +78,6 @@ async function resume(
 	return response.status();
 }
 
-/** The bot's only turn, as it stored it. */
 async function onlyTurn(context: BrowserContext, workspaceId: string, botId: string) {
 	const stored = await botStored(context, workspaceId, botId);
 	const turns = Object.entries(stored).flatMap(([name, value]) =>
@@ -94,14 +87,9 @@ async function onlyTurn(context: BrowserContext, workspaceId: string, botId: str
 	return turns[0] as Turn;
 }
 
-/** What each turn request on `key` asked, leaving out probes and the key check. */
 const turnsAsked = async (key: string) =>
 	(await openCodeAsked(key)).filter((asked) => asked !== PROBE);
 
-/**
- * Interrupts one turn on each of `bots` at OpenCode's limit, each after it said
- * "Part <n> so far.". All three are mid-reply when the limit hits.
- */
 async function interruptAll(
 	context: BrowserContext,
 	workspaceId: string,
@@ -120,7 +108,6 @@ async function interruptAll(
 				.post(`${botPath(workspaceId, botId)}/turns`, { data: { message: `Task ${index + 1}` } })
 				.then((response) => response.text()),
 		);
-		// One at a time, so each bot gets its own scripted reply.
 		await expect
 			.poll(async () => (await onlyTurn(context, workspaceId, botId).catch(() => null))?.reply, {
 				timeout: 10_000,
@@ -144,7 +131,6 @@ describe("three bots interrupted at a limit", () => {
 		await interruptAll(context, workspaceId, key, bots);
 		const [moved, ...waiting] = bots as [string, string, string];
 
-		// A new default moves nothing by itself.
 		await chooseDefault(context, CHATGPT);
 		await new Promise((resolve) => setTimeout(resolve, 2000));
 		await expect(chatgptRequests(token)).resolves.toEqual([]);
@@ -155,7 +141,6 @@ describe("three bots interrupted at a limit", () => {
 			});
 		}
 
-		// The owner resumes one turn, twice in a row: it starts once.
 		const { id: turnId } = await onlyTurn(context, workspaceId, moved);
 		const answers = await Promise.all([
 			resume(context, workspaceId, moved, turnId, CHATGPT),
@@ -174,11 +159,9 @@ describe("three bots interrupted at a limit", () => {
 		expect(await resume(context, workspaceId, moved, turnId, CHATGPT)).toBe(204);
 		const sent = await chatgptRequests(token);
 		expect(sent).toHaveLength(1);
-		// It carried on from its earlier progress, sent back as the assistant's reply so far.
 		expect(sent[0]).toMatchObject({ model: CHATGPT.model });
 		expect(sent[0]?.roles).toContain("assistant");
 
-		// The other two stayed where they were, on their own pair.
 		for (const each of waiting) {
 			await expect(onlyTurn(context, workspaceId, each)).resolves.toMatchObject({
 				pair: OPENCODE,
@@ -197,7 +180,6 @@ describe("three bots interrupted at a limit", () => {
 				reply: `Part ${index + 2} so far. Done.`,
 			});
 		}
-		// OpenCode saw each task once before the limit, and only the two others after it.
 		const asked = await turnsAsked(key);
 		expect(asked.slice(0, 3)).toEqual(["Task 1", "Task 2", "Task 3"]);
 		expect(asked).toHaveLength(5);
@@ -227,7 +209,6 @@ describe("a specialist's turn its connection interrupts (#100)", () => {
 			data: { requester: botId, order, turn: { id: "t-1", message: "Compare vendors" } },
 		});
 
-		// Waiting on its connection is neither a result nor the end of the work.
 		await expect
 			.poll(async () => (await onlyTurn(context, workspaceId, writer)).status)
 			.toBe("interrupted");

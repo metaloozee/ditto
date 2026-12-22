@@ -1,8 +1,6 @@
 import { cn } from "cn";
 import * as React from "react";
 
-// A card is a shell that holds one or more panels. The shell's radius is the panel
-// radius plus the shell's inset, so the corners stay concentric.
 function Card({
 	className,
 	size = "default",

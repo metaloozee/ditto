@@ -73,7 +73,6 @@ const said = (id: string, from: Sender, at: string, text: string): ThreadMessage
 	text,
 });
 
-/** Researcher relays a page that claims to speak for the owner; Writer doesn't act on it. */
 const LAUNCH_SAID: readonly ThreadItem[] = [
 	said(
 		"m1",
@@ -149,7 +148,6 @@ const inThread = (thread: GroupThread, items: readonly ThreadItem[]): TimelineEn
 				],
 	);
 
-/** The morning, in the order the Workspace recorded it. */
 const TIMELINE: readonly TimelineEntry[] = [
 	{
 		kind: "message",
@@ -223,7 +221,6 @@ export const Route = createFileRoute("/design_/team")({
 	component: TeamDesigns,
 });
 
-/** Group threads and the team timeline on sample data (#111), inside the real workspace. */
 function TeamDesigns() {
 	const { state } = Route.useSearch();
 	return (
@@ -238,7 +235,6 @@ function TeamDesigns() {
 						key={name}
 						to="/design/team"
 						search={{ state: name }}
-						// text-caption stays outside cn: tailwind-merge reads it as a colour and drops it.
 						className={`text-caption ${cn(
 							"rounded-lg px-2.5 py-1 text-muted-foreground",
 							name === state && "bg-muted text-foreground",
@@ -256,7 +252,6 @@ function TeamDesigns() {
 
 type View = { kind: "bot"; id?: string } | { kind: "thread"; id: string } | { kind: "timeline" };
 
-/** Waits like a reply would, and stops waiting once the preview goes away. */
 function useLater() {
 	const timers = useRef<number[]>([]);
 	useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), []);
@@ -356,7 +351,6 @@ function Preview({ state }: { state: State }) {
 					if (!thread) return;
 					add(thread.id, { id: fresh("m"), kind: "message", from: "owner", at: NOW, text });
 					const stop = stops[thread.id];
-					// A bot removed since it stopped the thread doesn't answer in it.
 					const stayed = stop && thread.members.find((bot) => bot.id === stop.bot.id);
 					const responder = stayed ?? thread.members[0];
 					if (stop && responder) {

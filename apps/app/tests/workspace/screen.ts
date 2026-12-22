@@ -5,7 +5,6 @@ import type { Page } from "playwright";
 
 const run = promisify(execFile);
 
-/** The local Docker container running `workspaceId`'s computer, found by the workspace it names. */
 export async function containerOf(workspaceId: string) {
 	const { stdout } = await run("docker", [
 		"ps",
@@ -25,7 +24,6 @@ export async function containerOf(workspaceId: string) {
 	throw new Error(`No container runs ${workspaceId}`);
 }
 
-/** Sends input through `screen`'s live socket and uses an RFB framebuffer update as a round trip. */
 export function probeScreen(page: Page, workspaceId: string, screen = 0) {
 	return page.evaluate(
 		async ({ workspaceId, screen }) => {
@@ -75,21 +73,20 @@ export function probeScreen(page: Page, workspaceId: string, screen = 0) {
 				}
 				send([1]);
 				if ((await read(4)).getUint32(0) !== 0) throw new Error("RFB refused the connection");
-				send([1]); // Share the desktop.
+				send([1]);
 				const init = await read(24);
 				await read(init.getUint32(20));
-				send([2, 0, 0, 1, 0, 0, 0, 0]); // Raw encoding only.
-				send([4, 1, 0, 0, 0, 0, 0, 0x61]); // Leave the A key down so the test can query it.
-				send([5, 1, 0, 200, 0, 200]); // Pointer button down at (200, 200).
-				send([3, 0, 0, 0, 0, 0, 0, 1, 0, 1]); // One pixel, non-incremental.
+				send([2, 0, 0, 1, 0, 0, 0, 0]);
+				send([4, 1, 0, 0, 0, 0, 0, 0x61]);
+				send([5, 1, 0, 200, 0, 200]);
+				send([3, 0, 0, 0, 0, 0, 0, 1, 0, 1]);
 				const width = init.getUint16(0);
 				const height = init.getUint16(2);
 				const bytesPerPixel = init.getUint8(4) / 8;
 				while (true) {
 					const type = (await read(1)).getUint8(0);
-					if (type === 2) continue; // Bell.
+					if (type === 2) continue;
 					if (type === 3) {
-						// Server cut text.
 						await read(3);
 						await read((await read(4)).getUint32(0));
 						continue;

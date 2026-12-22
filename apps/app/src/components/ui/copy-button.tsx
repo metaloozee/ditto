@@ -8,9 +8,6 @@ import { Button } from "#/components/ui/button.tsx";
 
 const RESET_AFTER_MS = 1600;
 
-// Both icons stay mounted in one grid cell, so the swap animates in both
-// directions. The entering icon grows from a quarter size out of a blur, which
-// reads as one icon changing shape rather than two icons trading places.
 const iconLayer =
 	"[grid-area:1/1] transition-[opacity,filter,scale] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:scale-100 motion-reduce:blur-none";
 const shown = "scale-100 opacity-100 blur-none";
@@ -23,7 +20,6 @@ function CopyButton({
 	...props
 }: Omit<React.ComponentProps<typeof Button>, "onClick" | "children"> & {
 	value: string;
-	/** Shows a text label that morphs to "Copied". Without it the button is icon-only. */
 	label?: string;
 }) {
 	const [copied, setCopied] = React.useState(false);

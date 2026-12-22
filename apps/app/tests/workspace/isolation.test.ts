@@ -1,6 +1,3 @@
-// Local Docker withholds NET_ADMIN, so the real fence never passes here. These tests replace the
-// instance with a synthetic one through the Workspace object's Instance seam (test stage only),
-// and choose what its control port reports for isolation.
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -43,14 +40,12 @@ async function owner() {
 
 const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId}${path}`;
 
-/** The report of an instance whose fence did not apply. */
 function unfenced(workspace: string, hosts: string[] = []): IsolationReport {
 	const reached = { dns: "resolved", direct: "connected" };
 	const bypass = { browser: reached, shell: reached };
 	return { status: 200, body: JSON.stringify({ workspace, isolation: "none", hosts, bypass }) };
 }
 
-/** `ignoresPolicy`: the instance's filter answers a new policy without applying it. */
 async function synthetic(
 	context: BrowserContext,
 	workspaceId: string,
@@ -175,7 +170,6 @@ describe("network checks on the shared computer", () => {
 				computer: "stopped",
 			});
 
-			// The next instance reports no fence; the last one's pass must not carry over.
 			await synthetic(context, workspaceId, {
 				status: 200,
 				body: JSON.stringify({ workspace: workspaceId, isolation: "none", hosts: [] }),
@@ -206,7 +200,6 @@ describe("network checks on the shared computer", () => {
 	});
 });
 
-// The instance's disk goes with it, so each bot's folder is kept in R2 on its own (#129).
 describe("the bots' working folders (#90)", () => {
 	interface Answers {
 		workingFiles?: Record<string, string>;
@@ -215,7 +208,6 @@ describe("the bots' working folders (#90)", () => {
 		holdsBackups?: boolean;
 	}
 
-	/** An owner whose synthetic instance takes `answers`, with Ditto and one specialist. */
 	async function team() {
 		const signedIn = await owner();
 		const { context, workspaceId } = signedIn;
@@ -226,7 +218,6 @@ describe("the bots' working folders (#90)", () => {
 			});
 			expect(response.status(), await response.text()).toBe(204);
 		};
-		/** What `bot`'s backup holds, or null when it has none. */
 		const backup = async (bot: string) => {
 			const response = await context.request.get(at(workspaceId, `/files/home/${bot}.tar.gz`));
 			return response.status() === 404 ? null : response.text();
@@ -255,7 +246,6 @@ describe("the bots' working folders (#90)", () => {
 			const second = await stop(context, workspaceId);
 			expect(savedOf(botId, second)).toEqual(savedOf(botId, first));
 			expect(savedOf(specialist, second)).not.toEqual(savedOf(specialist, first));
-			// Ditto's folder wasn't there any more, which leaves its backup as it was.
 			await expect(backup(botId)).resolves.toBe("plan 1");
 			await expect(backup(specialist)).resolves.toBe("draft 2");
 		} finally {
@@ -270,7 +260,6 @@ describe("the bots' working folders (#90)", () => {
 			await instance({ workingFiles: { [botId]: "plan 1", [specialist]: "draft 1" } });
 			await stop(context, workspaceId);
 
-			// Ditto's is first in line.
 			await restore();
 			await instance({
 				workingFiles: { [botId]: "plan 2", [specialist]: "draft 2" },
@@ -291,15 +280,12 @@ describe("the bots' working folders (#90)", () => {
 			await instance({ workingFiles: { [botId]: "plan 1", [specialist]: "draft 1" } });
 			const saved = await stop(context, workspaceId);
 
-			// Its second try gets them back, so the unchanged folders make no new backup.
 			await instance({ failsRestores: { [botId]: 1, [specialist]: 1 } });
 			await expect(restore()).resolves.toBe("restored");
 			await expect(stop(context, workspaceId)).resolves.toMatchObject({ files: saved.files });
 
-			// One bot's refused twice, it says so, and what is written there replaces no backup.
 			await instance({ failsRestores: { [botId]: 2 } });
 			await expect(restore()).resolves.toBe("failed");
-			// The other bot still finds its folder.
 			const kept = await context.request.get(
 				at(workspaceId, "/__test/computer/control/working-files"),
 			);
@@ -327,12 +313,10 @@ describe("the bots' working folders (#90)", () => {
 			);
 			expect(due.status()).toBe(204);
 			const began = Date.now();
-			// An orderly stop backs up first, which only the deadline ends here.
 			await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
 			expect(Date.now() - began).toBeLessThan(15_000);
 			await expect(backup(botId)).resolves.toBe("plan 1");
 
-			// The backup it gave up on doesn't hold up the next start either.
 			await instance();
 			await expect(restore()).resolves.toBe("restored");
 		} finally {
@@ -341,11 +325,9 @@ describe("the bots' working folders (#90)", () => {
 	});
 });
 
-// The shared profile belongs to the Workspace object, reached only through its owner's session.
 describe("the shared profile's workspace", () => {
 	const UNDER_150 = "The owner wants updates under 150 words.";
 
-	/** An owner on the included model whose Writer has shared UNDER_150 with the team. */
 	async function sharedByWriter() {
 		const signedIn = await modelOwner();
 		await useIncluded(signedIn.context);
@@ -394,8 +376,6 @@ describe("the shared profile's workspace", () => {
 			).status(),
 		).toBe(404);
 
-		// The other workspace keeps a profile of its own, which starts empty, and its bots answer
-		// without the first owner's preference.
 		expect(await profileOf(other.context, other.workspaceId)).toEqual({
 			status: 200,
 			body: { facts: [] },
@@ -405,7 +385,6 @@ describe("the shared profile's workspace", () => {
 		const said = (await workersAiConversations(other.accountId)).at(-1) ?? [];
 		expect(said.some((each) => each.text.includes("150 words"))).toBe(false);
 
-		// The first owner's profile is as they left it.
 		expect((await profileOf(first.context, first.workspaceId)).body.facts).toEqual([fact]);
 	});
 });

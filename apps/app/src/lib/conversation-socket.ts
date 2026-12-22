@@ -33,10 +33,6 @@ const eventSchema: z.ZodMiniType<ConversationEvent> = z.discriminatedUnion("type
 	z.object({ type: z.literal("member"), bot: memberSchema }),
 ]);
 
-/**
- * One frame of the socket, or null when this page can't read it. A type it doesn't know is
- * skipped the same way, so the bot can send new kinds of event to pages that predate them.
- */
 export function readFrame(data: unknown): ConversationEvent | null {
 	if (typeof data !== "string") return null;
 	try {
@@ -47,23 +43,11 @@ export function readFrame(data: unknown): ConversationEvent | null {
 	}
 }
 
-/** The first wait before joining again; each failed try doubles it, up to `RETRY_MAX_MS`. */
 const RETRY_MS = 500;
 const RETRY_MAX_MS = 5000;
-/** How long the socket may stay down before the page says it's offline. */
 const OFFLINE_AFTER_MS = 6000;
-/** How long a join may take to say where things stand before it is dropped for another. */
 const JOIN_TIMEOUT_MS = 10_000;
 
-/**
- * Holds the page's socket to the bot's conversation and joins again whenever it drops, with
- * the IDs `following` names each time and the newest exchange the page shows (`after`), so the
- * bot sends back everything written meanwhile. A join that doesn't say where things stand in
- * time is dropped for another, and the page says it's offline once it has been down long enough,
- * whether or not a join is still under way.
- * `onEvent` gets each frame the page knows; `onLink` says where the page's view stands. `retry`
- * joins again now, as Try now does.
- */
 export function followConversation(
 	workspaceId: string,
 	botId: string,
@@ -87,7 +71,6 @@ export function followConversation(
 	let delay = RETRY_MS;
 	let downSince: number | null = null;
 
-	/** Counts the socket as down from now; its own timer says offline even while a join hangs. */
 	const downFromNow = () => {
 		clearTimeout(offline);
 		downSince = Date.now();
@@ -96,7 +79,6 @@ export function followConversation(
 		}, OFFLINE_AFTER_MS);
 	};
 
-	/** The socket `dropped` went down, or never came up: the page tries again after a wait. */
 	const down = (dropped: WebSocket) => {
 		if (closed || socket !== dropped) return;
 		socket = null;
@@ -120,14 +102,12 @@ export function followConversation(
 		socket = current;
 		clearTimeout(joining);
 		joining = setTimeout(() => {
-			// Dropped first, so its own close, whenever it comes, changes nothing.
 			down(current);
 			current.close();
 		}, JOIN_TIMEOUT_MS);
 		current.addEventListener("message", ({ data }) => {
 			const event = readFrame(data);
 			if (!event) return;
-			// Only once the bot said where things stand is the page's view whole again.
 			if (event.type === "sync") {
 				clearTimeout(joining);
 				clearTimeout(offline);
@@ -142,7 +122,6 @@ export function followConversation(
 
 	const retry = () => {
 		if (closed || downSince === null) return;
-		// A try still under way is dropped for a fresh one.
 		const trying = socket;
 		socket = null;
 		trying?.close();

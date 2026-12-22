@@ -1,5 +1,3 @@
-// The page's side of the Desk's live feed: every bot's approval requests, site requests and the
-// tasks with an uncertain action, whole on each change.
 import * as z from "zod/mini";
 
 import type { DeskApproval, DeskSite, Member, TaskView } from "#/workspace-rpc.ts";
@@ -17,23 +15,16 @@ const frameSchema = z.object({
 	deleted: z.optional(z.array(memberSchema)),
 });
 
-/** Everything the Desk lists, as one frame of the feed carries it. */
 export interface DeskFrame {
 	requests: DeskApproval[];
 	sites: DeskSite[];
 	tasks: TaskView[];
-	/** All deletions on join, then only new ones. */
 	deleted?: Member[];
 }
 
-/** The first wait before joining again; each failed try doubles it, up to `RETRY_MAX_MS`. */
 const RETRY_MS = 500;
 const RETRY_MAX_MS = 5000;
 
-/**
- * Holds the page's Desk socket and joins again whenever it drops. Each frame carries every
- * request as it stands, so a rejoin needs nothing more. Answers a function that closes it.
- */
 export function followDesk(workspaceId: string, onFrame: (frame: DeskFrame) => void): () => void {
 	let socket: WebSocket | null = null;
 	let closed = false;

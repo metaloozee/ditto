@@ -7,7 +7,6 @@ import { continueWithGitHub, gitHubUser, newVisitor, open } from "./visitor.ts";
 const heading = (page: Page) => page.getByRole("heading", { level: 1 }).innerText();
 const wrongMethod = "This account uses another sign-in method";
 
-/** Which sign-in methods Settings lists as enabled for the signed-in visitor. */
 async function methods(page: Page) {
 	await open(page, "/settings");
 	expect(new URL(page.url()).pathname).toBe("/settings");

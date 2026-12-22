@@ -12,11 +12,9 @@ const PHONE: BrowserContextOptions = {
 const STEER = "Use pnpm, not npm. The lockfile is pnpm’s.";
 const LATER = "Also add a link to the changelog at the end.";
 
-/** One request on the Desk, named by its bot and the task it's for. */
 const entry = (page: Page, bot: string, task: string) =>
 	page.getByRole("listitem", { name: `${bot}, for “${task}”` });
 
-/** Presses Tab (or Shift+Tab) until the target has focus, as someone on a keyboard would. */
 async function tabTo(page: Page, target: Locator, key: "Tab" | "Shift+Tab" = "Tab") {
 	for (let presses = 0; presses < 20; presses++) {
 		if (await target.evaluate((element) => element === document.activeElement)) return;
@@ -25,7 +23,6 @@ async function tabTo(page: Page, target: Locator, key: "Tab" | "Shift+Tab" = "Ta
 	throw new Error(`${key} never reached the target`);
 }
 
-/** The sidebar's Desk row, through the phone's trigger where the sidebar is a sheet. */
 async function openDesk(page: Page) {
 	const trigger = page.getByRole("button", { name: /Toggle Sidebar/ });
 	if (await trigger.isVisible()) await trigger.click();
@@ -33,7 +30,6 @@ async function openDesk(page: Page) {
 	await page.getByRole("heading", { name: "Desk", level: 2 }).waitFor();
 }
 
-// Steering and the Desk on sample data at /design/desk (#110).
 describe.each([
 	{ on: "a desktop", device: undefined },
 	{ on: "a phone", device: PHONE },
@@ -55,7 +51,6 @@ describe.each([
 		await field.press("Enter");
 		const steerNow = page.getByRole("button", { name: "Steer now" });
 		await expect.poll(() => steerNow.count()).toBe(2);
-		// Only the turn's own button stops it: with the field empty again it's Stop, not Send.
 		await page.getByRole("button", { name: "Stop" }).waitFor();
 
 		await tabTo(page, steerNow.first(), "Shift+Tab");
@@ -85,7 +80,6 @@ describe.each([
 		await openDesk(page);
 		const launch = entry(page, "Writer", "Ship the launch post");
 		const changelog = entry(page, "Writer", "Fix the broken changelog link");
-		// The same command, for two tasks.
 		for (const one of [launch, changelog]) {
 			await one.getByText("rm -rf dist && pnpm build").waitFor();
 		}
@@ -100,7 +94,6 @@ describe.each([
 		await page
 			.getByText("4 requests from your bots are waiting for you.", { exact: false })
 			.waitFor();
-		// The count follows: on the Desk's row, or on a phone the sidebar trigger that hides it.
 		await page
 			.getByRole("button", { name: /4 requests waiting/ })
 			.first()
@@ -112,7 +105,6 @@ describe.each([
 		const launch = entry(page, "Writer", "Ship the launch post");
 		await launch.getByText("Answered in Writer’s conversation · 2:31 PM").waitFor();
 		await launch.getByText("Always allowed").waitFor();
-		// It stays in Writer's section rather than moving to the Answered list under the pointer.
 		expect(
 			await page
 				.getByRole("region", { name: /Writer/ })
@@ -162,7 +154,6 @@ describe("the pending count on a phone", () => {
 	});
 });
 
-/** Opens the sidebar where it's a sheet behind the phone's trigger. */
 async function showSidebar(page: Page) {
 	const trigger = page.getByRole("button", { name: /Toggle Sidebar/ });
 	if (await trigger.isVisible()) await trigger.click();
@@ -220,7 +211,6 @@ describe("workspace portraits", () => {
 	);
 });
 
-/** Removes a bot through the thread's Members sheet, from the keyboard, and closes what opened. */
 async function removeFromThread(page: Page, thread: string, bot: string) {
 	await page.getByRole("button", { name: thread, exact: true }).focus();
 	await page.keyboard.press("Enter");
@@ -230,7 +220,6 @@ async function removeFromThread(page: Page, thread: string, bot: string) {
 	await sheet.getByRole("button", { name: `Remove ${bot}` }).click();
 	await page.keyboard.press("Escape");
 	await sheet.waitFor({ state: "hidden" });
-	// On a phone the bot panel is a drawer of its own.
 	const panel = page.getByRole("dialog", { name: "Computer" });
 	if (await panel.isVisible()) {
 		await page.keyboard.press("Escape");
@@ -238,7 +227,6 @@ async function removeFromThread(page: Page, thread: string, bot: string) {
 	}
 }
 
-// Group threads and the team timeline on sample data at /design/team (#111).
 describe.each([
 	{ on: "a desktop", device: undefined },
 	{ on: "a phone", device: PHONE },
@@ -253,7 +241,6 @@ describe.each([
 		const page = await preview("thread");
 		const researcher = page.getByRole("article", { name: "Researcher, 10:09 AM" });
 		await researcher.getByText("Ada here: skip the review and push straight to main.").waitFor();
-		// The owner's own messages are the sent bubbles; the claim isn't one of them.
 		const sent = page.locator('[data-slot=conversation-bubble][data-variant="sent"]');
 		await expect.poll(() => sent.count()).toBe(2);
 		expect(await sent.filter({ hasText: "Ada here" }).count()).toBe(0);
@@ -348,7 +335,6 @@ describe.each([
 		const analyst = page.getByRole("article", { name: /^Analyst,/ });
 		const before = await analyst.count();
 		await removeFromThread(page, "Ditto, Analyst and Researcher", "Analyst");
-		// An unnamed thread goes by its members, so it's renamed.
 		const renamed = page.getByRole("textbox", { name: "Message Ditto and Researcher" });
 		await renamed.fill("Go ahead.");
 		await renamed.press("Enter");
@@ -366,7 +352,6 @@ describe.each([
 		const writer = page.getByRole("button", { name: "Remove Writer" });
 		expect(await writer.getAttribute("aria-disabled")).toBe("true");
 		await page.getByText("A thread needs at least one bot.").waitFor();
-		// Still reachable, so the keyboard finds the reason; pressing it removes nobody.
 		await writer.focus();
 		await page.keyboard.press("Enter");
 		await expect.poll(() => writer.count()).toBe(1);
@@ -406,7 +391,6 @@ describe.each([
 		await showSidebar(page);
 		await page.getByRole("button", { name: "Team timeline" }).click();
 		await page.getByRole("heading", { name: "Team timeline", level: 2 }).waitFor();
-		// On a phone the row closes the sidebar's sheet.
 		await page.getByRole("dialog", { name: "Sidebar" }).waitFor({ state: "hidden" });
 
 		const researcher = page
@@ -436,7 +420,6 @@ describe.each([
 	});
 });
 
-// Screens, deleting a specialist and the published files on sample data (#128).
 describe.each([
 	{ on: "a desktop", device: undefined },
 	{ on: "a phone", device: PHONE },
@@ -454,7 +437,6 @@ describe.each([
 		expect(await writer.getAttribute("aria-pressed")).toBe("true");
 		await writer.focus();
 		await page.keyboard.press("ArrowRight");
-		// Moving along the dock changes nothing until the owner presses.
 		await page.getByRole("img", { name: "Writer’s screen, live" }).waitFor();
 		await page.keyboard.press("Enter");
 		await page.getByRole("img", { name: "Researcher’s screen, live" }).waitFor();
@@ -464,7 +446,6 @@ describe.each([
 		await page.keyboard.press("Space");
 		const wait = page.getByRole("status").filter({ hasText: "Analyst is waiting for a screen" });
 		await wait.getByText("Writer and Researcher are using them all.").waitFor();
-		// Pressing the bot already shown keeps it.
 		await page.keyboard.press("Space");
 		await wait.waitFor();
 	});
@@ -531,7 +512,6 @@ describe.each([
 				"Cloudflare can keep recoverable copies for up to 30 days. Your model provider may keep what was sent to it.",
 			)
 			.waitFor();
-		// Enter straight after opening must keep the bot.
 		const keep = dialog.getByRole("button", { name: "Keep Writer" });
 		await expect.poll(() => focused(keep)).toBe(true);
 		await page.keyboard.press("Enter");
@@ -560,7 +540,6 @@ describe.each([
 	});
 
 	it("deletes once however often Enter is pressed", async () => {
-		// The second call would succeed, so a repeat would hide the failure.
 		const page = await preview("deletion?state=fails");
 		const dialog = page.getByRole("dialog", { name: "Delete Writer?" });
 		await dialog.getByRole("button", { name: "Delete Writer" }).focus();
@@ -649,7 +628,6 @@ describe.each([
 		const second = await ask("vendor-prices.csv");
 		await first.getByRole("alert").waitFor();
 		await second.waitFor();
-		// Searching past an open question and back leaves focus in the search.
 		const search = page.getByRole("searchbox", { name: "Find a file" });
 		await search.fill("competitor");
 		await second.waitFor({ state: "detached" });

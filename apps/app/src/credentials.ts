@@ -1,6 +1,7 @@
 import { createAiBindingFetch } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
 import { OPENCODE_MODELS as PI_OPENCODE_MODELS } from "@earendil-works/pi-ai/providers/opencode.models";
 import { DurableObject } from "cloudflare:workers";
+import * as z from "zod/mini";
 
 import type {
 	ConnectRefusal,
@@ -27,25 +28,18 @@ import { type CredentialsFaults, testStageOnly } from "./lib/test-stage.ts";
 const OPENCODE = "https://opencode.ai/inference/openai/v1";
 const OPENAI_RESPONSES = "https://api.openai.com/v1/responses";
 const OPENAI_TOKEN = "https://auth.openai.com/api/accounts/oauth/token";
-/** The resource a Sign in with ChatGPT token is for, which a refresh names again. */
 const OPENAI_RESOURCE = "https://api.openai.com/v1";
+const completionRequest = z.record(z.string(), z.unknown());
 const PLAN_SCOPE = "chatgpt.tokens.use.direct";
-/** What every probe asks, and the key check on connect too: the smallest reply there is. */
 const PROBE = "Reply with exactly one word: pong";
-/** A rotated token counts as expired this long early, as Pi's own sign-in does. */
 const EXPIRY_MARGIN_MS = 3 * 60_000;
 
-/**
- * The included model (ADR-0011): the pinned Workers AI model, which called tools in #35. The
- * owner dropped the second choice, so once Workers AI retires it no included model is offered.
- */
 const INCLUDED_MODELS = [
 	{ id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", name: "DeepSeek V4.1 Flash" },
 ] as const;
 
 type IncludedModel = (typeof INCLUDED_MODELS)[number];
 
-/** An encrypted value: AES-GCM under the stage's key, bound to the account and provider. */
 interface Sealed {
 	iv: string;
 	data: string;
@@ -57,29 +51,23 @@ interface StoredConnection {
 	connectedAt: string;
 }
 
-/** A Sign in with ChatGPT credential, as Pi saves one after the owner's local sign-in. */
 interface SignIn {
 	type: "oauth";
 	access: string;
 	refresh: string;
-	/** When the access token expires, in epoch milliseconds. */
 	expires: number;
-	/** The client ID OpenAI issued at sign-in, which a refresh must send. */
 	clientId: string;
 	scopes: string[];
 }
 
-/** The imported sign-in, sealed whole: only this object reads or rotates its refresh token. */
 interface StoredChatGPT {
 	provider: "chatgpt";
 	signIn: Sealed;
-	/** The access token's expiry, kept in the clear so a refresh can be planned without opening it. */
 	expires: number;
 	connectedAt: string;
 }
 
-/** Accepts only a sign-in that carries its client ID and the plan-usage grant. */
-function signIn(value: unknown): SignIn | undefined {
+function asSignIn(value: unknown): SignIn | undefined {
 	if (typeof value !== "object" || value === null) return undefined;
 	const { type, access, refresh, expires, clientId, scopes } = value as Record<string, unknown>;
 	if (
@@ -100,7 +88,6 @@ function signIn(value: unknown): SignIn | undefined {
 	return { type, access, refresh, expires, clientId, scopes };
 }
 
-/** The sign-in a refresh answer rotates `previous` into, unless the answer isn't a whole one. */
 function rotated(answer: unknown, previous: SignIn): SignIn | undefined {
 	if (typeof answer !== "object" || answer === null) return undefined;
 	const { access_token, refresh_token, expires_in, scope } = answer as Record<string, unknown>;
@@ -126,52 +113,38 @@ function rotated(answer: unknown, previous: SignIn): SignIn | undefined {
 	};
 }
 
-/** A usable ChatGPT access token, or the fault that kept one from being had. */
 type Access = { access: string } | { fault: Fault };
 
-/**
- * A source's fault, stored under `faultKey` until a probe gets an answer. `bots` have work
- * waiting on it, and are woken on recovery.
- */
 interface StoredFault extends Fault {
 	revision?: string;
 	accountId: string;
-	/** The model the probes ask: the one the first interrupted turn was on. */
 	model: string;
-	/** Failed probes so far, which set the next one's delay. */
 	attempt: number;
 	probeAt: number;
 	bots: string[];
 }
 
-/** Set while the owner lets idle bots tidy their memory: off is the default. */
 const IDLE_ON = "idle:on";
-/** The account's latest idle tidy-up. */
 const IDLE_LAST = "idle:last";
 
 const connectionKey = (connectionId: string) => `connection:${connectionId}`;
 const faultKey = (connectionId: string) => `fault:${connectionId}`;
-/** When the object last heard how a source stands: a fault, a probe's answer or a new credential. */
 const heardKey = (connectionId: string) => `heard:${connectionId}`;
 
-/** Probes wait a second, then twice as long after each failure, up to five minutes. */
 const PROVIDER_TIMEOUT_MS = 15_000;
 const PROBE_BASE_MS = 1000;
 const PROBE_MAX_MS = 5 * 60_000;
 
-/** The next probe: after the backoff, and never before a limit's reset time. */
 function nextProbe(attempt: number, resetsAt: string | undefined, now = Date.now()): number {
 	const backoff = Math.min(PROBE_BASE_MS * 2 ** attempt, PROBE_MAX_MS);
 	return Math.max(now + backoff, resetsAt ? Date.parse(resetsAt) : 0);
 }
 
-/** Whether the source is probed: a refused key waits for the owner to reconnect instead. */
 const probed = (stored: StoredFault) => stored.state !== "ReconnectNeeded";
 
 const bare = ({ state, resetsAt }: StoredFault): Fault =>
 	resetsAt ? { state, resetsAt } : { state };
 
-/** A probe's outcome: "ok" once the provider answers, else the fault its answer names. */
 const answered = (answer: Response | "unreachable" | null): "ok" | Fault | null =>
 	answer !== "unreachable" && answer?.ok ? "ok" : faultOf(answer);
 
@@ -185,7 +158,6 @@ async function stageKey(secret: string, usage: "encrypt" | "decrypt") {
 	return crypto.subtle.importKey("raw", digest, "AES-GCM", false, [usage]);
 }
 
-/** The inverse of `seal`: fails unless `scope` is the one the value was sealed under. */
 async function open(secret: string, sealed: Sealed, scope: string): Promise<string> {
 	const plain = await crypto.subtle.decrypt(
 		{ name: "AES-GCM", iv: bytes(sealed.iv), additionalData: new TextEncoder().encode(scope) },
@@ -206,10 +178,6 @@ async function seal(secret: string, plain: string, scope: string): Promise<Seale
 	return { iv: base64(iv), data: base64(data) };
 }
 
-/**
- * Asks OpenCode for the smallest reply on `model` with `key`, the body left unread. It goes to
- * the endpoint Pi's catalogue serves the model on, as the model's turns do.
- */
 async function askOpenCode(
 	base: string,
 	key: string,
@@ -231,19 +199,9 @@ async function askOpenCode(
 	return response;
 }
 
-/**
- * One per Ditto account, holding its model connections. The only reader of their keys: a key
- * or ChatGPT sign-in enters once, when the owner connects or imports it, and only a key or
- * access token leaves, in a grant to a Bot for one call, never in an answer to the owner.
- * Every included-model request passes through it too, so it is where a per-account limit
- * would go.
- */
 export class Credentials extends DurableObject<AuthEnv> implements CredentialsRpc {
-	/** The ChatGPT access token being read or rotated, which every caller meanwhile shares. */
 	#chatgptAccess: Promise<Access | null> | null = null;
-	/** Set while a rotation is out with OpenAI, so the plan shows Refreshing. */
 	#rotating = false;
-	/** Test stage only: how many more of each fail. */
 	#faults: Required<CredentialsFaults> = { alarms: 0, records: 0 };
 
 	override fetch(): Response {
@@ -270,7 +228,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 				models: OPENCODE_MODELS,
 			});
 		}
-		// A gate that closed after the import shows the plan as not offered, as before it.
 		if (chatgpt && (await this.offersChatGPT())) {
 			const plan = await health("chatgpt");
 			connections.push({
@@ -298,13 +255,11 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async letIdleBotsTidy(on: boolean): Promise<void> {
-		// Off is the default, so nothing is stored for it.
 		if (on) await this.ctx.storage.put(IDLE_ON, true);
 		else await this.ctx.storage.delete(IDLE_ON);
 	}
 
 	async idleGrant(accountId: string, pair: Pair | null): Promise<Grant | { refused: "off" }> {
-		// Read here, at the call, so switching off reaches every bot's next idle run at once.
 		if ((await this.ctx.storage.get(IDLE_ON)) !== true) return { refused: "off" };
 		return this.#resolveGrant(accountId, pair);
 	}
@@ -323,8 +278,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			license: this.env.OPEN_SOURCE_LICENSE,
 			approval: this.env.OPENAI_HOSTED_APPROVAL,
 		};
-		// Any mode but self-deployed takes the hosted rule, which asks more.
-		return Boolean(license) && (mode === "self-deployed" || Boolean(approval));
+		const selfDeployed = mode === "self-deployed";
+		return Boolean(license) && (selfDeployed || Boolean(approval));
 	}
 
 	async deployAs(deployment: Deployment): Promise<void> {
@@ -337,7 +292,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		credential: unknown,
 	): Promise<"imported" | "malformed" | "not-offered"> {
 		if (!(await this.offersChatGPT())) return "not-offered";
-		const imported = signIn(credential);
+		const imported = asSignIn(credential);
 		if (!imported) return "malformed";
 		const connection: StoredChatGPT = {
 			provider: "chatgpt",
@@ -349,9 +304,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			expires: imported.expires,
 			connectedAt: new Date().toISOString(),
 		};
-		// A second import replaces the first whole, its refresh token included.
 		await this.ctx.storage.put(connectionKey("chatgpt"), connection);
-		// A fresh sign-in, so whatever the old one left waiting carries on.
 		const [model] = CHATGPT_MODELS;
 		if (model) await this.#defaultIfNone({ connectionId: "chatgpt", model });
 		await this.#clearFault("chatgpt");
@@ -359,10 +312,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return "imported";
 	}
 
-	/**
-	 * The included model this account is offered: none unless the stage turns it on, else the
-	 * first of `INCLUDED_MODELS` Workers AI hasn't retired.
-	 */
 	async #includedModel(): Promise<IncludedModel | null> {
 		const override =
 			this.env.TEST_HOOKS === "on"
@@ -373,17 +322,12 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return INCLUDED_MODELS.find((model) => !retired.includes(model.id)) ?? null;
 	}
 
-	/**
-	 * The default the owner chose, if any: the included model only once chosen, under its
-	 * current name. One no longer offered leaves no default rather than falling to a connection.
-	 */
 	async #defaultPair(included: IncludedModel | null): Promise<Pair | null> {
 		const chosen = await this.ctx.storage.get<Pair>("defaultPair");
 		if (chosen?.connectionId !== INCLUDED) return chosen ?? null;
 		return included ? { connectionId: INCLUDED, model: included.name } : null;
 	}
 
-	/** The first pair connected becomes the default. */
 	async #defaultIfNone(pair: Pair): Promise<void> {
 		if (!(await this.ctx.storage.get("defaultPair"))) {
 			await this.ctx.storage.put("defaultPair", pair);
@@ -391,16 +335,13 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async included(body: string): Promise<Response> {
-		// Billed to the account this object belongs to, the name it was reached by, never to one
-		// a caller names.
 		const accountId = this.ctx.id.name;
 		if (!accountId) throw new Error("Credentials is reached by its account ID");
 		return this.#sendIncluded(accountId, body);
 	}
 
 	async #sendIncluded(accountId: string, body: string, signal?: AbortSignal): Promise<Response> {
-		// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
-		const request = JSON.parse(body) as Record<string, unknown>;
+		const request = completionRequest.parse(JSON.parse(body));
 		const send = this.env.AI && createAiBindingFetch(this.env.AI);
 		for (
 			let model = await this.#includedModel();
@@ -412,8 +353,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 				{
 					method: "POST",
 					signal,
-					// Built here, never taken from the Bot: the gateway bills the metadata's account, and
-					// a provider key in the request would be used instead of the operator's.
 					headers: {
 						"content-type": "application/json",
 						"cf-aig-metadata": JSON.stringify({ dittoAccount: accountId }),
@@ -422,7 +361,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 				},
 			);
 			if (response.status !== 410) return response;
-			// Workers AI retired it (AiError 5028): it is never asked again, and with no other choice left, nothing is.
 			await response.body?.cancel();
 			const retired = (await this.ctx.storage.get<string[]>("included:retired")) ?? [];
 			await this.ctx.storage.put("included:retired", [...retired, model.id]);
@@ -442,7 +380,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	): Promise<{ connected: true } | { refused: ConnectRefusal }> {
 		if (!OPENCODE_MODELS.includes(model)) return { refused: "unknown-model" };
 		const answer = await askOpenCode(this.env.OPENCODE_BASE_URL ?? OPENCODE, key, model);
-		// Only a 401 or 403 means the key itself is refused; any other failure says nothing of it.
 		if (answer !== "unreachable" && (answer.status === 401 || answer.status === 403)) {
 			return { refused: "rejected" };
 		}
@@ -454,7 +391,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		};
 		await this.ctx.storage.put(connectionKey("opencode"), connection);
 		await this.#defaultIfNone({ connectionId: "opencode", model });
-		// A new key answered, so whatever the old one left waiting carries on.
 		await this.#clearFault("opencode");
 		await this.#wakeQueues();
 		return { connected: true };
@@ -482,14 +418,11 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	async disconnect(connectionId: string): Promise<boolean> {
 		if (!(await this.ctx.storage.delete(connectionKey(connectionId)))) return false;
 		const defaultPair = await this.ctx.storage.get<Pair>("defaultPair");
-		// Left in place, the default would come back to life with the next key connected.
 		if (defaultPair?.connectionId === connectionId) await this.ctx.storage.delete("defaultPair");
-		// Nothing left to probe, and the bots' unfinished turns stop holding their queues.
 		await this.#clearFault(connectionId);
 		return true;
 	}
 
-	/** Its credential changed: forgets the source's fault, and wakes the bots that waited on it. */
 	async #clearFault(connectionId: string): Promise<void> {
 		await this.ctx.storage.put(heardKey(connectionId), new Date().toISOString());
 		const stored = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
@@ -519,7 +452,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	async #resolveGrant(accountId: string, pair: Pair | null): Promise<Grant> {
 		const included = await this.#includedModel();
 		const wanted = pair ?? (await this.#defaultPair(included));
-		// Never moved to another source: an included pair gets the included model or nothing.
 		if (wanted?.connectionId === INCLUDED) {
 			if (!included) return { refused: "no-model" };
 			const granted = { connectionId: INCLUDED, model: included.name };
@@ -556,8 +488,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	): Promise<Fault | null> {
 		this.#failIfAsked("records");
 		const heard = await this.ctx.storage.get<string>(heardKey(pair.connectionId));
-		// Reported again, or overtaken by what came since: it would hold up a source that answers, or
-		// have a refused key sent again.
 		if (metAt && heard && metAt <= heard) fault = undefined;
 		const known = await this.ctx.storage.get<StoredFault>(faultKey(pair.connectionId));
 		if (!known && !fault) return null;
@@ -571,7 +501,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		};
 		if (fault) {
 			stored.revision = crypto.randomUUID();
-			// A reset time belongs to the limit that gave it.
 			if (fault.state !== stored.state) delete stored.resetsAt;
 			stored.state = fault.state;
 			if (fault.resetsAt) stored.resetsAt = fault.resetsAt;
@@ -597,14 +526,12 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (!exists) return null;
 		const stored = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
 		if (!stored) return "Connected";
-		// A refused key stays refused: asking again would only send it once more.
 		if (stored.state === "ReconnectNeeded") return stored.state;
 		const { state } = await this.#probeOnce(connectionId, { ...stored, accountId });
 		await this.#schedule();
 		return state;
 	}
 
-	/** Probes each source with a fault that is due, and wakes its bots once one answers. */
 	override async alarm(): Promise<void> {
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey("") });
 		const wakes: Promise<void>[] = [];
@@ -617,15 +544,10 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		await Promise.all(wakes);
 	}
 
-	/**
-	 * Asks the provider once. An answer clears the fault and wakes its bots; otherwise the
-	 * fault it names, if any, replaces the old one and the next probe moves further out.
-	 */
 	async #probeOnce(
 		connectionId: string,
 		stored: StoredFault,
 	): Promise<{ state: ConnectionState; woken?: Promise<void> }> {
-		// Taken before it asks, so a fault met while it waits still counts.
 		const asked = new Date().toISOString();
 		const outcome =
 			connectionId === "chatgpt"
@@ -653,7 +575,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return { state: latest.state };
 	}
 
-	/** Tells each bot with work waiting on the source that it answers again. */
 	#wake(stored: StoredFault): Promise<void> {
 		const woken = Promise.all(
 			stored.bots.map((botId) =>
@@ -671,14 +592,12 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		this.#faults = { alarms: 0, records: 0, ...faults };
 	}
 
-	/** Test stage only: throws while a test still has some of `of` to fail. */
 	#failIfAsked(of: keyof CredentialsFaults): void {
 		if (!this.#faults[of]) return;
 		this.#faults[of] -= 1;
 		throw new Error(`The test stage failed one of Credentials' ${of}`);
 	}
 
-	/** Sets the alarm for the soonest probe due, while any source has a fault. */
 	async #schedule(): Promise<void> {
 		this.#failIfAsked("alarms");
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey("") });
@@ -687,7 +606,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		else await this.ctx.storage.deleteAlarm();
 	}
 
-	/** The probe on OpenCode, with the stored key. Null without a key to send. */
 	async #probeOpenCode(stored: StoredFault): Promise<Response | "unreachable" | null> {
 		const opencode = await this.ctx.storage.get<StoredConnection>(connectionKey("opencode"));
 		if (!opencode) return null;
@@ -699,7 +617,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return askOpenCode(this.env.OPENCODE_BASE_URL ?? OPENCODE, key, stored.model);
 	}
 
-	/** The same probe on the included model, through the account's own gateway route. */
 	async #probeIncluded(stored: StoredFault): Promise<Response | "unreachable" | null> {
 		if (!(await this.#includedModel())) return null;
 		const body = JSON.stringify({ messages: [{ role: "user", content: PROBE }] });
@@ -712,12 +629,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return response;
 	}
 
-	/**
-	 * The same probe on the ChatGPT plan, within the flow's rules: stored nowhere, streamed. An
-	 * expired token is rotated first, so a failed rotation is retried by these probes too.
-	 */
 	async #probeChatGPT(stored: StoredFault): Promise<"ok" | Fault | null> {
-		// Not offered any more: nothing goes to OpenAI until the gate opens again.
 		if (!(await this.offersChatGPT())) return null;
 		let refused: string | undefined;
 		for (;;) {
@@ -736,7 +648,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 				}),
 			}).catch(() => "unreachable" as const);
 			if (response !== "unreachable") await response.body?.cancel();
-			// A token refused before it expired gets one rotation, as a turn's does.
 			if (response === "unreachable" || response.status !== 401 || refused) {
 				return answered(response);
 			}
@@ -753,30 +664,23 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return token && ("fault" in token ? token : { key: token.access });
 	}
 
-	/**
-	 * The ChatGPT access token, rotated first once it has expired or OpenAI `refused` it.
-	 * Callers meanwhile share the one read or rotation in flight, and each starts by reading
-	 * storage again, so no caller can present a refresh token a rotation already spent. Null
-	 * without a ChatGPT connection.
-	 */
 	async #chatgptToken(accountId: string, refused?: string): Promise<Access | null> {
 		this.#chatgptAccess ??= this.#currentChatGPT(accountId, refused).finally(() => {
 			this.#chatgptAccess = null;
 		});
 		const token = await this.#chatgptAccess;
-		// Joined a read that answered the refused token itself: that one needs its rotation.
-		const stale = refused && token && "access" in token && token.access === refused;
-		return stale ? this.#chatgptToken(accountId, refused) : token;
+		const answeredTheRefusedToken =
+			refused && token && "access" in token && token.access === refused;
+		return answeredTheRefusedToken ? this.#chatgptToken(accountId, refused) : token;
 	}
 
 	async #currentChatGPT(accountId: string, refused?: string): Promise<Access | null> {
 		const chatgpt = await this.ctx.storage.get<StoredChatGPT>(connectionKey("chatgpt"));
 		if (!chatgpt) return null;
 		const scope = `${accountId}:chatgpt`;
-		// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
-		const signIn = JSON.parse(
-			await open(this.env.CREDENTIALS_ENCRYPTION_KEY, chatgpt.signIn, scope),
-		) as SignIn;
+		const opened = await open(this.env.CREDENTIALS_ENCRYPTION_KEY, chatgpt.signIn, scope);
+		const signIn = asSignIn(JSON.parse(opened));
+		if (!signIn) return { fault: { state: "ReconnectNeeded" } };
 		if (chatgpt.expires > Date.now() && signIn.access !== refused) {
 			return { access: signIn.access };
 		}
@@ -823,8 +727,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 						: (faultOf(answer) ?? { state: "ReconnectNeeded" }),
 				};
 			}
-			// Durable, not just queued: an object reset now must not lose the only valid pair.
-			await this.ctx.storage.sync();
+			await this.#makeRotationSurviveReset();
 			if (
 				this.env.TEST_HOOKS === "on" &&
 				(await this.ctx.storage.delete("test:evictAfterRotation"))
@@ -835,6 +738,10 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		} finally {
 			this.#rotating = false;
 		}
+	}
+
+	#makeRotationSurviveReset(): Promise<void> {
+		return this.ctx.storage.sync();
 	}
 
 	async evictAfterRotation(): Promise<void> {
@@ -851,13 +758,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return Object.fromEntries(await this.ctx.storage.list());
 	}
 
-	/**
-	 * Hands out the access token alone, rotated first if it expired: the refresh token never
-	 * leaves this object. A failed rotation is the plan's fault, as a failed turn's would be.
-	 */
 	async #grantChatGPT(accountId: string, wanted: Pair): Promise<Grant> {
 		const chatgpt = await this.ctx.storage.get<StoredChatGPT>(connectionKey("chatgpt"));
-		// A gate that closed after the import closes the plan too.
 		if (!chatgpt || !CHATGPT_MODELS.includes(wanted.model) || !(await this.offersChatGPT())) {
 			return { refused: "no-model" };
 		}

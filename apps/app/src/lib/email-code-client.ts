@@ -1,5 +1,5 @@
 import { useHydrated, useLocation, type HistoryState } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import * as z from "zod/mini";
 
 import {
@@ -9,16 +9,15 @@ import {
 	type SignUpDetails,
 } from "#/components/auth.tsx";
 import { toast, type ToastInput } from "#/components/ui/toast.tsx";
+import { useCountdown } from "#/hooks/use-countdown.ts";
 import { authClient } from "#/lib/auth-client.ts";
 
 declare module "@tanstack/react-router" {
 	interface HistoryState {
-		/** When another code may be sent (epoch ms), as the server set it. */
 		resendAt?: number;
 	}
 }
 
-/** Waits for browser history at hydration and keeps its last value during navigation. */
 export function useEmailCodeHistory<K extends "email" | "signUp">(key: K) {
 	const hydrated = useHydrated();
 	const state = useLocation({ select: (location) => location.state });
@@ -29,18 +28,15 @@ export function useEmailCodeHistory<K extends "email" | "signUp">(key: K) {
 	return { hydrated, value: hydrated ? last.current : undefined, resendAt };
 }
 
-/** Why the server refused a code request. `retryAfter` is in seconds. */
 export type CodeFailure = { code?: string; attemptsLeft?: number; retryAfter?: number };
 
 export type CodeResult<T> = { ok: true; data: T } | { ok: false; error: CodeFailure };
 
-// Each field is read by itself, so one the page can't read doesn't hide the other.
 const refusal = z.object({
 	code: z.catch(z.optional(z.string()), undefined),
 	attemptsLeft: z.catch(z.optional(z.number()), undefined),
 });
 
-/** Posts to an email-code route. A success that isn't `answer` counts as no answer at all. */
 async function post<T>(
 	path: string,
 	body: unknown,
@@ -64,7 +60,6 @@ async function post<T>(
 	};
 }
 
-/** Where a verified code leads. */
 export type CodeOutcome = "signed-in" | "account-exists" | "wrong-method";
 
 const resendWait = z.object({ resendIn: z.number() });
@@ -117,7 +112,6 @@ export async function verifySignInCode(
 		: { ok: false, error: { code: result?.error?.code } };
 }
 
-/** When the next code may be sent, given a send's result. */
 export function resendAtFrom(result: CodeResult<{ resendIn: number }>) {
 	const wait = result.ok ? result.data.resendIn : (result.error.retryAfter ?? 0);
 	return Date.now() + wait * 1000;
@@ -130,12 +124,6 @@ const codeThrottledToast: ToastInput = {
 	description: "Wait a moment, then enter the code again.",
 };
 
-const secondsUntil = (at: number) => Math.max(0, Math.ceil((at - Date.now()) / 1000));
-
-/**
- * A live email code challenge: verifying, resending and the wait before
- * another code, all as the server reports them.
- */
 export function useEmailCode<Outcome extends CodeOutcome | "linked">({
 	resendAt: initialResendAt,
 	send,
@@ -153,20 +141,10 @@ export function useEmailCode<Outcome extends CodeOutcome | "linked">({
 }) {
 	const [status, setStatus] = useState<CodeStatus>({ kind: "sent" });
 	const [pending, setPending] = useState(false);
-	// A resend replaces the live code, so entry pauses until the new one is issued.
 	const [resending, setResending] = useState(false);
 	const [resendAt, setResendAt] = useState(initialResendAt);
-	const [resendIn, setResendIn] = useState(() => secondsUntil(initialResendAt));
+	const resendIn = useCountdown(resendAt);
 	const busy = useRef(false);
-	useEffect(() => {
-		setResendIn(secondsUntil(resendAt));
-		const timer = setInterval(() => {
-			const left = secondsUntil(resendAt);
-			setResendIn(left);
-			if (left === 0) clearInterval(timer);
-		}, 250);
-		return () => clearInterval(timer);
-	}, [resendAt]);
 
 	return {
 		status,

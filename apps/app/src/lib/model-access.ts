@@ -1,6 +1,3 @@
-// What the owner sees of their model access. Pure, so the Settings section, the pair select,
-// bot settings and the interruption card all read a connection the same way.
-
 export type ConnectionState =
 	| "Connected"
 	| "Refreshing"
@@ -14,16 +11,10 @@ export interface Connection {
 	id: string;
 	provider: ConnectionProvider;
 	state: ConnectionState;
-	/** When a limit lifts, only if the provider said. */
 	resetsAt?: Date;
 	models: readonly string[];
 }
 
-/**
- * The models an OpenCode key is offered with, as the owner chose them; the first is the one a
- * connect form starts on. Pi's catalogue says which OpenCode endpoint serves each: chat
- * completions for all but `gpt-6-luna`, which is on Responses.
- */
 export const OPENCODE_MODELS: readonly string[] = [
 	"deepseek-v4.1-flash",
 	"glm-5.3",
@@ -31,11 +22,6 @@ export const OPENCODE_MODELS: readonly string[] = [
 	"gpt-6-luna",
 ];
 
-/**
- * The models a ChatGPT plan is offered with, on the plan-usage Responses endpoint. The first is
- * the one the feasibility study proved. Each is a reasoning model in Pi's catalogue, so Pi sends a
- * bot's instructions as a `developer` item, never the `system` item the flow rejects.
- */
 export const CHATGPT_MODELS: readonly string[] = [
 	"gpt-5.6-luna",
 	"gpt-5.5",
@@ -48,7 +34,6 @@ export const PROVIDER_NAMES: Record<ConnectionProvider, string> = {
 	chatgpt: "ChatGPT plan",
 };
 
-/** How a connection signs in, named the way its provider names it. */
 const CREDENTIAL: Record<ConnectionProvider, { issuer: string; noun: string }> = {
 	opencode: { issuer: "OpenCode", noun: "key" },
 	chatgpt: { issuer: "OpenAI", noun: "sign-in" },
@@ -109,7 +94,6 @@ export function stateView(
 	}
 }
 
-/** A connection and one of its models, chosen together. The included model has no connection. */
 export interface Pair {
 	connectionId: string;
 	model: string;
@@ -119,11 +103,9 @@ export const INCLUDED = "included";
 
 export interface ModelAccess {
 	connections: readonly Connection[];
-	/** The included model's name, when the operator enabled it. */
 	included?: string;
 }
 
-/** A refresh finishes on its own, so turns can still start on a refreshing connection. */
 export function isUsable(state: ConnectionState): boolean {
 	return state === "Connected" || state === "Refreshing";
 }
@@ -131,7 +113,6 @@ export function isUsable(state: ConnectionState): boolean {
 export interface PairGroup {
 	key: string;
 	label: string;
-	/** Why the group can't be picked. */
 	status?: string;
 	disabled: boolean;
 	pairs: Pair[];
@@ -159,7 +140,6 @@ export function pairGroups(access: ModelAccess): PairGroup[] {
 	return groups;
 }
 
-/** Where a pair's model runs: its connection's provider, or the included model. */
 export function pairSource(access: ModelAccess, pair: Pair): string {
 	const connection = access.connections.find((each) => each.id === pair.connectionId);
 	if (connection) return PROVIDER_NAMES[connection.provider];
@@ -184,18 +164,12 @@ export function canMessage(access: ModelAccess): boolean {
 	);
 }
 
-/** Why a turn stopped, or `Settled` once it carried on. */
 export type Interruption = "Throttled" | "Unavailable" | "ReconnectNeeded" | "Settled";
 
 export type InterruptionAction =
 	| { kind: "resume"; pair: Pair; primary: true }
 	| { kind: "settings" | "check" | "reconnect"; primary: boolean };
 
-/**
- * A limit never moves a turn by itself: the owner resumes it on the default pair, offered
- * only when the default differs from the pair the turn started on. A settled card has no
- * Undo, since a resumed turn can't be taken back.
- */
 export function interruptionActions(
 	interruption: Interruption,
 	turnPair: Pair,

@@ -1,9 +1,4 @@
 #!/bin/sh
-# One screen's Chrome, as the browser user (#37). Usage: chrome.sh <display> <profile> <url> [port]
-# The first screen tries Chrome's sandbox (user namespaces, then the SUID helper from
-# chromium-sandbox) and records in /run/browser/sandbox.json whether it held. Only when Chrome
-# cannot start sandboxed does it fall back to --no-sandbox, and the record says why. Later screens
-# follow the first screen's mode.
 set -eu
 display=$1
 profile=$2
@@ -11,7 +6,6 @@ url=$3
 port=${4:-}
 state=/run/browser
 export DISPLAY=":$display"
-# The filter's port for this display, so it knows which screen asked (8100+N; the main one 8080).
 if [ "$display" = 0 ]; then proxy=8080; else proxy=$((8100 + display)); fi
 
 set -- \
@@ -36,7 +30,6 @@ if [ "$display" != 0 ]; then
 	exec chromium "$@" "$url"
 fi
 
-# Chrome reports its DevTools address once it is up; a Chrome that cannot sandbox exits first.
 log="$state/sandboxed-start.log"
 chromium "$@" "$url" 2>"$log" &
 pid=$!

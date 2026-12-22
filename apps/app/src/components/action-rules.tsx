@@ -21,7 +21,6 @@ import type { ActionRule } from "#/workspace-rpc.ts";
 
 type Effect = ActionRule["effect"];
 
-/** Each effect's name, in the order ADR-0015 applies them. */
 const EFFECTS: [Effect, string][] = [
 	["deny", "Never allow"],
 	["ask", "Ask first"],
@@ -31,23 +30,15 @@ const EFFECTS: [Effect, string][] = [
 const addedOn = (at: string) =>
 	`Added ${new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}`;
 
-/**
- * Settings: the owner's action rules (ADR-0015), grouped by what they do, in the order they
- * apply. A rule decides before the reviewer; anything no rule covers goes to the reviewer, which
- * asks the owner when it's unsure.
- */
 export function ActionRulesSection({
 	rules,
 	onAdd,
 	onRemove,
 	initialAdding = false,
 }: {
-	/** Null when they couldn't be read. */
 	rules: readonly ActionRule[] | null;
-	/** Answers why the rule wasn't added, or nothing once it was. */
 	onAdd: (rule: Pick<ActionRule, "effect" | "kind" | "pattern">) => Promise<string | void>;
 	onRemove: (id: string) => void;
-	/** For `/design`: open on the add dialog. */
 	initialAdding?: boolean;
 }) {
 	const id = useId();
@@ -181,7 +172,6 @@ function AddRuleForm({
 	const [pattern, setPattern] = useState("");
 	const [attempted, setAttempted] = useState(false);
 	const [pending, setPending] = useState(false);
-	/** Why the last rule sent wasn't added, until the form changes. */
 	const [refused, setRefused] = useState<string>();
 	const error = attempted && !pattern.trim() ? "Enter the command the rule is for." : refused;
 	const refocus = () => {

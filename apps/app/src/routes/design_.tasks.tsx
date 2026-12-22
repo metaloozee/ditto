@@ -33,7 +33,6 @@ const QUOTE = {
 	risk: "Trying again could send Acme a second request.",
 };
 
-/** What happens in the live run: each change reaches the thread as its own notice. */
 const RUN: readonly { after: number; id: string; change: Partial<Task> }[] = [
 	{
 		after: 2500,
@@ -200,7 +199,6 @@ const workspace: Workspace = {
 	computer: "running",
 };
 const noop = () => {};
-/** Long enough to see a decision being sent, and to close the panel on it. */
 const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 2000));
 
 export const Route = createFileRoute("/design_/tasks")({
@@ -211,12 +209,10 @@ export const Route = createFileRoute("/design_/tasks")({
 	component: TaskDesigns,
 });
 
-/** Delegated tasks in the real workspace, on sample data. `live` plays a run from start to end. */
 function TaskDesigns() {
 	const { state } = Route.useSearch();
 	return (
 		<>
-			{/* Along the top, since the pill and its sheet are at the bottom. */}
 			<nav
 				aria-label="Task states"
 				className="fixed end-3 top-3 z-40 flex max-w-[calc(100%-4.5rem)] gap-1 overflow-x-auto rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10 lg:flex-col"
@@ -243,7 +239,6 @@ type Entry =
 	| { kind: "turn"; key: string; text: string; reply?: string }
 	| { kind: "notice"; key: string; task: Task; time: string };
 
-/** Phases the thread hears about; the rest only move the strip. */
 const REPORTED: readonly Task["phase"][] = [
 	"proposed",
 	"verifying",
@@ -256,7 +251,6 @@ const REPORTED: readonly Task["phase"][] = [
 	"cancelled",
 ];
 
-/** The thread as each moment finds it: the hand-overs, some chat, then what came back. */
 function opening(tasks: readonly Task[], live: boolean): Entry[] {
 	const notice = (task: Task, time: string): Entry => ({
 		kind: "notice",
@@ -297,7 +291,6 @@ function Preview({ state }: { state: State }) {
 	const now = useRef(starting);
 	const count = useRef(0);
 
-	/** Moves a task on, unless it has already settled, and reports it to the thread. */
 	const advance = useCallback((id: string, next: (task: Task) => Task | undefined) => {
 		const task = now.current.find((each) => each.id === id);
 		const changed = task && task.phase !== "cancelled" && task.phase !== "verified" && next(task);

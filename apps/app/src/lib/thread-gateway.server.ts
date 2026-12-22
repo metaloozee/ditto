@@ -1,5 +1,3 @@
-// The owner's way to group threads, behind the workspace gateway's admission: only the signed-in
-// owner reaches it, so every message sent through it is the owner's.
 import * as z from "zod/mini";
 
 import { THREAD_MESSAGE_LENGTH, type ThreadRefused } from "../workspace-rpc.ts";
@@ -29,7 +27,6 @@ const refused = (answer: ThreadRefused) =>
 		? NO_SUCH_THREAD()
 		: Response.json({ error: answer.refused }, { status: 409 });
 
-/** Answers `/threads` and what is under it, or undefined for any other path. */
 export async function threadRoute(
 	request: Request,
 	{ workspace }: Admitted,

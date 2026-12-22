@@ -1,4 +1,3 @@
-# The workspace egress filter (#27) on its own, for filter.test.ts.
 name: ditto-egress
 
 services:
@@ -6,7 +5,6 @@ services:
     build: ./filter
     command: [mitmdump, --quiet, -s, /filter/egress_filter.py]
     environment:
-      # The runtime hands the filter its workspace; the filter, not the browser, enforces the list.
       WORKSPACE_ID: ${WORKSPACE_ID:?set WORKSPACE_ID}
       PYTHONUNBUFFERED: "1"
     volumes:
@@ -20,12 +18,10 @@ services:
       retries: 30
 
 networks:
-  # No route out: a browser reaches the internet only through the filter.
   workspace:
     internal: true
   egress: {}
 
 volumes:
-  # Generated on first start, never on the host or in git. `down -v` discards them.
   ca-private: {}
   ca-public: {}

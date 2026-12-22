@@ -1,12 +1,3 @@
-"""Whether the user running this can get out without the filter: resolve a name, or open TCP
-over IPv4 or IPv6.
-
-The entrypoint runs it as the browser user and as the shell user once the fence applied, and
-records each answer in the isolation report (#88). The command runner's /probe runs it again as
-both, each time the Workspace object checks a new policy; the control port's /bypass runs it live.
-Prints one JSON object when run as a script.
-"""
-
 import json
 import socket
 

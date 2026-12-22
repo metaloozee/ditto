@@ -1,5 +1,4 @@
 type Color = readonly [number, number, number];
-/** A bot's window, in art pixels. It is lit while the bot has work. */
 export type Room = { x: number; y: number; size: number; lit: boolean };
 
 const hex = (value: string): Color => {
@@ -14,7 +13,6 @@ const mix = (a: Color, b: Color, share: number): Color => [
 const css = ([r, g, b]: Color) => `rgb(${r | 0} ${g | 0} ${b | 0})`;
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
-/** The top and the horizon of the sky through one day. The evening is the one in the hero. */
 const SKIES = [
 	[0, hex("0a0d26"), hex("1f2350")],
 	[5, hex("141638"), hex("3a3468")],
@@ -36,7 +34,6 @@ const INK = hex("12122a");
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 const BANDS = 9;
 
-/** The same number for the same input, so buildings and stars stay where they are. */
 const dice = (seed: number) => {
 	const value = Math.sin(seed * 127.1) * 43758.5453;
 	return value - Math.floor(value);
@@ -49,7 +46,6 @@ function skyAt(hour: number) {
 	return [mix(from[1], to[1], share), mix(from[2], to[2], share)] as const;
 }
 
-/** Paints one moment of the day. `hour` may run past 24 into the next morning. */
 export function paintSky(
 	context: CanvasRenderingContext2D,
 	hour: number,
@@ -101,7 +97,6 @@ export function paintSky(
 		);
 	}
 
-	/** Rises on the left, sets on the right. */
 	const across = (from: number, to: number, now: number) => {
 		const share = (now - from) / (to - from);
 		return [
@@ -156,7 +151,6 @@ export function paintSky(
 			for (let row = roof + 5; row < height - 14; row += 7) {
 				for (let column = x + 3; column < x + wide - 4; column += 6) {
 					const wakes = dice(column * 3.7 + row * 1.3 + layer);
-					// People switch their lights on at dusk and off again one by one.
 					const awake = light < 0.55 && wakes > (time > 1 && time < 6 ? 0.88 : 0.5);
 					if (awake) box("#ffcf7a", column, row, 2, 3);
 				}

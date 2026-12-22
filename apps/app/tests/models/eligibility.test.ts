@@ -11,7 +11,6 @@ interface Deployment {
 	approval?: string;
 }
 
-/** Runs this account as if the stage were configured as `deployment`. */
 async function deployAs(context: BrowserContext, deployment: Deployment) {
 	const response = await context.request.put("/api/models/__test/deployment", {
 		data: deployment,
@@ -28,7 +27,6 @@ async function connections(context: BrowserContext) {
 	return ((await response.json()) as { connections: unknown[] }).connections;
 }
 
-/** Waits for Settings' ChatGPT plan row to say the plan isn't offered, with nothing to press. */
 async function expectNotOffered(page: Page) {
 	await open(page, "/settings");
 	const section = modelAccess(page);
@@ -55,7 +53,6 @@ describe("a hosted Ditto", () => {
 	it("doesn't offer the plan on the license alone, even after a successful Responses call", async () => {
 		const { context, workspaceId, botId } = await owner();
 		const page = await context.newPage();
-		// The plan works on this stage: a turn reaches the Responses API and succeeds.
 		await deployAs(context, { mode: "self-deployed", license: LICENSE });
 		const credential = await chatgptCredential();
 		expect((await importCredential(context, credential)).status()).toBe(204);

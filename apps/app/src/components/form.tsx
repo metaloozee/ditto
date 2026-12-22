@@ -1,4 +1,3 @@
-// The form helpers sign-in, sign-up and the New bot form share.
 import { useForm, useStore, type AnyFieldApi } from "@tanstack/react-form";
 import { useId, useRef, type ChangeEvent, type ComponentProps, type FormEvent } from "react";
 
@@ -44,7 +43,6 @@ export type Errors<T extends Values> = Partial<Record<keyof T & string, string>>
 const trimmed = <T extends Values>(value: T) =>
 	Object.fromEntries(Object.entries(value).map(([k, v]) => [k, v.trim()])) as T;
 
-// A short, decaying shake: the field itself says "not this".
 const SHAKE = [0, -6, 5, -3, 2, 0].map((x) => ({ transform: `translateX(${x}px)` }));
 
 export function shake(el: Element) {
@@ -52,11 +50,6 @@ export function shake(el: Element) {
 	el.animate(SHAKE, { duration: 320, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
 }
 
-/**
- * A TanStack form that validates in the page instead of with the browser's
- * bubbles. Errors appear after the first submit, then update as the user
- * types. A failed submit shakes every invalid field and focuses the first.
- */
 export function useCheckedForm<T extends Values>({
 	defaultValues,
 	check,
@@ -97,7 +90,6 @@ export function useCheckedForm<T extends Values>({
 	const formProps = {
 		ref,
 		noValidate: true,
-		// If someone submits before hydration, keep what they typed out of the URL.
 		method: "post",
 		onSubmit: (e: FormEvent<HTMLFormElement>) => {
 			e.preventDefault();

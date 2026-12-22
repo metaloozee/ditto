@@ -1,4 +1,3 @@
-// A bot's shell command on the shared computer, reviewed before it runs (ADR-0015).
 import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -20,14 +19,12 @@ async function setUp() {
 	return signedIn;
 }
 
-/** Scripts the model's next reply to run `command` with the shell tool. */
 const runs = (command: string) =>
 	replyToNextWorkersAiTurn({
 		deltas: ["On it."],
 		calls: [{ name: "shell", arguments: { command }, id: "call_shell" }],
 	});
 
-/** Scripts the reviewer's answer. */
 const reviews = (answer: string) => replyToNextWorkersAiTurn({ deltas: [answer] });
 
 const says = (text: string) => replyToNextWorkersAiTurn({ deltas: [text] });
@@ -58,14 +55,12 @@ async function decide({ context, workspaceId }: Owner, approval: ActionApproval,
 	expect(response.status(), await response.text()).toBe(200);
 }
 
-/** What each of the account's model requests said, as one text per request. */
 async function requests(accountId: string) {
 	return (await workersAiConversations(accountId)).map((said) =>
 		said.map((each) => `${each.role}: ${each.text}`).join("\n"),
 	);
 }
 
-/** Sends `message`, whose model runs `command`, which the reviewer can't settle, and waits. */
 async function pausedOn(signedIn: Owner, message: string, command: string) {
 	await runs(command);
 	await reviews("I'm not sure.");
@@ -92,7 +87,6 @@ describe("a bot's shell command (ADR-0015)", () => {
 			expect(await approvals(signedIn)).toEqual([]);
 			const [turn, review, after] = await requests(accountId);
 			expect(turn).toContain(message);
-			// The reviewer is shown the owner's own words and the exact command.
 			expect(review).toContain(message);
 			expect(review).toContain("ls -la");
 			expect(after).toContain("ran: ls -la");
@@ -119,7 +113,6 @@ describe("a bot's shell command (ADR-0015)", () => {
 			});
 			expect(await shells(signedIn)).toEqual([]);
 
-			// Carried on, the model runs it again; the approval lets it, with no second review.
 			await runs("rm -rf build");
 			await says("Cleared.");
 			await decide(signedIn, asked, "approve");
@@ -155,7 +148,6 @@ describe("a bot's shell command (ADR-0015)", () => {
 		const { context, workspaceId } = signedIn;
 		const message = "What does the API say?";
 		try {
-			// The synthetic filter sees a command reach each https host it names.
 			await runs("curl -s https://api.example.com/data");
 			await reviews('{"verdict": "allow"}');
 			await says("It says hello.");
@@ -177,7 +169,6 @@ describe("a bot's shell command (ADR-0015)", () => {
 		const command =
 			"curl https://own.example; agent-browser open https://tab.example; echo https://other.example https://another.example";
 		try {
-			// The synthetic filter refuses each host the command names, from the source given here.
 			await computer(context, workspaceId, [
 				{ host: "own.example", kind: "subresource", screen: "shell" },
 				{ host: "tab.example", kind: "navigation", screen: 0 },
@@ -221,7 +212,6 @@ describe("a bot's shell command (ADR-0015)", () => {
 	});
 });
 
-/** The home page, signed in, with the Desk open. */
 async function desk({ context }: Owner) {
 	const page = await context.newPage();
 	await page.goto("/", { waitUntil: "networkidle" });
@@ -230,7 +220,6 @@ async function desk({ context }: Owner) {
 	return page;
 }
 
-/** The approval card in the conversation in view. */
 const card = (page: Page) =>
 	page.getByLabel("Messages", { exact: true }).getByRole("region", { name: "Approval request" });
 
@@ -242,7 +231,6 @@ describe("a request nobody answers (#115)", () => {
 		try {
 			const asked = await pausedOn(signedIn, message, "rm -rf build");
 
-			// Sixteen minutes of silence, a sweep for lapsed approvals, then both objects restart.
 			const passed = await context.request.post(at(workspaceId, "/__test/computer/pass-time"), {
 				data: { ms: 16 * 60_000 },
 			});
@@ -264,7 +252,6 @@ describe("a request nobody answers (#115)", () => {
 				status: "paused",
 				waitsForApproval: asked.id,
 			});
-			// The same command again, even with the reviewer's leave, still waits for the owner.
 			const again = await context.request.post(at(workspaceId, "/__test/computer/action"), {
 				data: { bot: botId, task: asked.task, action: asked.action, verdict: "allow" },
 			});

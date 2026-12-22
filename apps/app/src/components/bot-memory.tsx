@@ -27,45 +27,31 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { MemoryChange, MemoryScope, RememberedFact, UntrustedSource } from "#/lib/memory.ts";
 
-/** A bot's private memory and what the owner can do to it. Every change applies next message. */
 export interface BotMemory {
 	facts: readonly RememberedFact[];
-	/** The change the owner just made, so its row can say what happens next and offer Undo. */
 	recent?: MemoryChange;
 	edit: (id: string, text: string) => void;
-	/** Brings back an older version as the newest. */
 	restore: (id: string, index: number) => void;
-	/** Accepts an unverified claim as true. */
 	confirm: (id: string) => void;
 	forget: (id: string) => void;
-	/** Reverses `recent`. */
 	undo: () => void;
 }
 
 export interface MemoryProps {
 	name: string;
 	memory: BotMemory;
-	/** The bot's own memory, or the shared profile every bot reads. */
 	scope?: MemoryScope;
 	onShowSource: (exchange: string) => void;
-	/** Opens this fact's editor, to show that state. */
 	editing?: string;
-	/** Opens this fact's versions, to show that state. */
 	versions?: string;
-	/** The fact the sheet opens at, such as one a card's View names: scrolled to and ringed. */
 	at?: string;
 }
 
 const currentText = (fact: RememberedFact) => fact.versions.at(-1)?.text ?? "";
 
-/** "Today, 10:02 AM" read mid-sentence: the relative day drops its capital, the time keeps its. */
 const midSentence = (when: string) =>
 	when.replace(/^(Today|Yesterday)\b/, (day) => day.toLowerCase());
 
-/* ------------------------------------------------------------------------------------------ */
-/* Shared pieces.                                                                              */
-
-/** What a change does from the owner's next message, for one bot or for the whole team. */
 function next(kind: MemoryChange["kind"], name: string, scope: MemoryScope) {
 	const who = scope === "team" ? "every bot" : name;
 	switch (kind) {
@@ -82,10 +68,6 @@ function next(kind: MemoryChange["kind"], name: string, scope: MemoryScope) {
 	}
 }
 
-/**
- * Where a fact the owner didn't say came from, mid-sentence or, with `start`, starting one. A
- * site's address and an email's sender are set in mono, as typed.
- */
 function Origin({ source, start = false }: { source: UntrustedSource; start?: boolean }) {
 	const mono = (text: string) => <span className="font-mono text-[0.75rem]">{text}</span>;
 	switch (source.kind) {
@@ -112,10 +94,6 @@ function Origin({ source, start = false }: { source: UntrustedSource; start?: bo
 	}
 }
 
-/**
- * The row's one line under the fact. It says where the fact came from, or, right after the
- * owner changes it, what the change does and when. A polite live region, so the change is heard.
- */
 function Caption({
 	fact,
 	name,
@@ -171,7 +149,6 @@ function Caption({
 	);
 }
 
-/** Every version, newest first. Older ones can come back; the change applies next message. */
 function Versions({
 	fact,
 	onRestore,
@@ -223,7 +200,6 @@ function Versions({
 	);
 }
 
-/** The fact's text becomes a field; Save adds a version, Cancel leaves it as it was. */
 function Editor({
 	fact,
 	name,
@@ -272,7 +248,6 @@ function Editor({
 	);
 }
 
-/** Every action on a fact, behind one quiet trigger, so the fact itself reads first. */
 function FactMenu({
 	fact,
 	trigger,
@@ -327,11 +302,6 @@ function FactMenu({
 	);
 }
 
-/**
- * One fact, the same shape in every state: the fact, one caption line and one action at the
- * end. A change the owner just made swaps the caption for what it does and the menu for Undo;
- * a forgotten fact stays in place, struck through, until the owner moves on.
- */
 function FactRow({
 	fact,
 	memory,
@@ -349,7 +319,6 @@ function FactRow({
 	onShowSource: (exchange: string) => void;
 	defaultEditing?: boolean;
 	defaultVersions?: boolean;
-	/** The sheet opened at this fact: it scrolls into view and rings for a moment, as a jump does. */
 	ringed?: boolean;
 }) {
 	const [editing, setEditing] = React.useState(defaultEditing);
@@ -365,9 +334,6 @@ function FactRow({
 	const recent = memory.recent?.id === fact.id ? memory.recent : undefined;
 	const menu = React.useRef<HTMLButtonElement>(null);
 	const undo = React.useRef<HTMLButtonElement>(null);
-	// The action slot changes under the owner's hand, so focus follows it: to Undo after a
-	// change, back to the menu after Undo. It waits for the closing menu or editor and the
-	// sheet's focus guard, which otherwise send focus elsewhere when its holder unmounts.
 	const was = React.useRef(recent);
 	React.useEffect(() => {
 		const previous = was.current;
@@ -456,7 +422,6 @@ function FactRow({
 	);
 }
 
-/** Nothing yet: what will appear here and how it gets here. */
 function Empty({ name }: { name: string }) {
 	return (
 		<div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
@@ -472,7 +437,6 @@ function Empty({ name }: { name: string }) {
 	);
 }
 
-/** A memory's facts as rows, or its empty state. */
 export function MemoryFacts({ className, ...props }: MemoryProps & { className?: string }) {
 	const facts = props.memory.facts.filter(
 		(fact) => !fact.forgotten || props.memory.recent?.id === fact.id,
@@ -505,7 +469,6 @@ export function MemoryFacts({ className, ...props }: MemoryProps & { className?:
 	);
 }
 
-/** The way in: a ghost brain beside the gear in the bot panel's top row. */
 export function MemoryButton({ name, onClick }: { name: string; onClick: () => void }) {
 	return (
 		<Tooltip>
@@ -527,27 +490,18 @@ export function MemoryButton({ name, onClick }: { name: string; onClick: () => v
 	);
 }
 
-/**
- * The bot's memory in a sheet of its own: the floating sheet from the inline end on wider
- * screens, the bottom drawer on phones. The header and footer stay put and only the facts
- * scroll, so the bot's name, the count and the scope never leave the screen.
- */
 export function BotMemorySheet({
 	face,
 	open,
 	onOpenChange,
 	...given
 }: MemoryProps & {
-	/** The shared profile, listed above the bot's own memory. */
 	shared?: BotMemory;
-	/** The bot's mark, shown with its name at the top of the sheet. */
 	face: React.ReactNode;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 }) {
 	const narrow = useIsMobile();
-	// Showing a fact's message closes the sheet; focus goes to that exchange, which is ringed
-	// and focusable for the moment, rather than back to the brain in a panel that may be gone.
 	const shown = React.useRef<string | null>(null);
 	const showSource = (exchange: string) => {
 		shown.current = exchange;
@@ -593,7 +547,6 @@ export function BotMemorySheet({
 	);
 	const footer = (
 		<p className="flex gap-2 text-caption text-pretty text-muted-foreground">
-			{/* A lock means one bot; the footer of a sheet with the shared profile speaks for both. */}
 			{!props.shared && (
 				<HugeiconsIcon icon={SquareLock02Icon} className="mt-px size-3.5 shrink-0" />
 			)}
@@ -627,7 +580,6 @@ export function BotMemorySheet({
 	return (
 		<Drawer open={open} onOpenChange={onOpenChange} swipeDirection={narrow ? "down" : "right"}>
 			{narrow ? (
-				// The drawer normally scrolls as a whole; here only the facts do.
 				<DrawerContent
 					finalFocus={finalFocus}
 					className="overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom,0px)+3rem)]"
@@ -647,7 +599,6 @@ export function BotMemorySheet({
 	);
 }
 
-/** One scope of memory in the sheet: an icon and title, a line on who reads it, then its facts. */
 function MemoryGroup({
 	icon,
 	title,

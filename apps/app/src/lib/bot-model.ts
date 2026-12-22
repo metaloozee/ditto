@@ -8,13 +8,6 @@ import { refusal } from "#/lib/model-access-api.ts";
 import type { Pair } from "#/lib/model-access.ts";
 import type { Member } from "#/workspace-rpc.ts";
 
-/**
- * A bot of the owner's workspace as a page opens on it, read on the server: the pair it uses in
- * place of the default, the newest page of its conversation, what still waits, what it
- * remembers, and the workspace's shared profile it follows too. `team` is every bot of the
- * workspace, the Chief of Staff first, for the page to switch between, and
- * `deleted` those the owner deleted, whom old work still names.
- */
 export const getBot = createServerFn({ method: "GET" })
 	.validator(z.object({ workspaceId: z.string().min(1), botId: z.string().min(1) }))
 	.handler(
@@ -61,7 +54,6 @@ export const getBot = createServerFn({ method: "GET" })
 		},
 	);
 
-/** Gives the bot its own pair, or `null` to inherit the default. Answers why it couldn't. */
 export async function chooseBotOverride(
 	workspaceId: string,
 	botId: string,

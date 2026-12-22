@@ -8,9 +8,6 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const src = resolve(root, "apps/app/src");
 const guardFile = resolve(src, "lib/test-stage.ts");
 
-// The methods the platform itself calls on a class that extends one of its bases. `onRequest`
-// is what `agents/lifecycle` calls for a request no capability takes, once it owns `fetch`, and
-// `onJob` what it calls for a due job the object pushed, once it owns `alarm`.
 const durableObject = [
   "fetch",
   "alarm",
@@ -27,7 +24,6 @@ const lifecycle = {
   },
 };
 
-/** A module's top-level interfaces, and where each imported name comes from. */
 function tables(program, file) {
   const interfaces = new Map();
   const imports = new Map();
@@ -58,10 +54,6 @@ function load(file) {
   return loaded.get(file).module;
 }
 
-/**
- * The methods of the interface `name` and of those it extends, read from the same
- * declarations the RPC types use. A `*TestRpc` interface makes its methods `test`.
- */
 function contract(module, name, methods = new Map(), seen = new Set()) {
   const visit = `${module.file}#${name}`;
   if (seen.has(visit)) return methods;
@@ -123,7 +115,6 @@ const guardTestRpc = {
       if (node.kind === "constructor" || !node.value?.body) return;
       const kind = cls.methods.get(node.key.name ?? node.key.value);
       if (kind === "test") return checkGuard(node);
-      // Only prototype members travel over RPC, so a field needs no contract.
       if (kind || !cls.callbacks || node.type === "PropertyDefinition") return;
       if (!cls.callbacks.includes(node.key.name)) cls.unclassified.push(node.key);
     }
@@ -155,7 +146,6 @@ const guardTestRpc = {
       "ClassExpression:exit": exit,
       MethodDefinition: checkMember,
       PropertyDefinition: checkMember,
-      // The platform calls a method the class schedules by name, as it calls a lifecycle method.
       CallExpression(node) {
         const { callee } = node;
         const name = node.arguments[1];
@@ -188,7 +178,6 @@ function isTestGuard(context, callee) {
   );
 }
 
-/** A type with its local aliases followed, down to an interface's body. */
 function localType(context, type, seen = new Set()) {
   if (type?.type !== "TSTypeReference" || seen.has(type)) return type;
   const decl = definition(context, type.typeName)?.node;
@@ -198,10 +187,6 @@ function localType(context, type, seen = new Set()) {
   return localType(context, decl.typeAnnotation, seen);
 }
 
-/**
- * What this file says an expression is: its type annotation, or the object literal or
- * class body it names.
- */
 function shape(context, node, seen = new Set()) {
   if (!node || seen.has(node)) return;
   seen.add(node);
@@ -401,7 +386,6 @@ function isJsonRead(node) {
   return callee.object.name === "JSON" && callee.property.name === "parse";
 }
 
-/** What a read's value leaves as: past its `await`, its `.catch()` and its `??` fallback. */
 function carried(node) {
   for (;;) {
     const { parent } = node;
@@ -489,6 +473,111 @@ const requireProject = {
   },
 };
 
+const DIRECTIVES = [
+  /^\s*(?:oxlint|eslint)-disable(?:-next-line|-line)?\s[^]*\s--\s+\S/,
+  /^\s*oxlint-enable\b/,
+  /^\s*@ts-expect-error\s+\S/,
+  /^\s*[@#]__(?:PURE|NO_SIDE_EFFECTS)__\s*$/,
+  /^\/\s*<reference\s/,
+  /^\s*@(?:vite-ignore|vitest-environment|jsxImportSource)\b/,
+];
+
+const noComments = {
+  create(context) {
+    return {
+      Program() {
+        for (const comment of context.sourceCode.getAllComments()) {
+          if (comment.type === "Shebang") continue;
+          if (DIRECTIVES.some((directive) => directive.test(comment.value))) continue;
+          context.report({
+            loc: comment.loc,
+            message:
+              "Delete this comment. Put what it says in a name, a type, an error message or a test, or in docs/adr/ when it is a decision (ADR-0017). A lint or type directive may stay with its reason: `oxlint-disable-next-line rule -- reason` or `@ts-expect-error reason`.",
+          });
+        }
+      },
+    };
+  },
+};
+
+const SERVER_PACKAGES =
+  /^(?:cloudflare:|agents(?:\/|$)|drizzle-orm(?:\/|$)|@cloudflare\/|@earendil-works\/)/;
+const BROWSER_ENTRIES = new Set(["router.tsx", "routeTree.gen.ts"]);
+
+function serverSide(file, specifier) {
+  if (SERVER_PACKAGES.test(specifier)) return "a server package";
+  const target = specifier.startsWith("#/")
+    ? resolve(src, specifier.slice(2))
+    : specifier.startsWith(".") && resolve(dirname(file), specifier);
+  if (!target) return;
+  const path = relative(src, target).split(sep).join("/");
+  if (path.endsWith(".server.ts")) return "a server module";
+  if (path.startsWith("..") || BROWSER_ENTRIES.has(path) || path.endsWith("-rpc.ts")) return;
+  if (path.startsWith("db/")) return "the database schema";
+  if (!path.includes("/") && path.endsWith(".ts")) return "a Worker module";
+}
+
+const uiBoundary = {
+  create(context) {
+    const file = context.physicalFilename;
+    const inLib = relative(src, file).split(sep)[0] === "lib";
+    function check(node) {
+      if (typeof node.source?.value !== "string") return;
+      const crossed = serverSide(file, node.source.value);
+      if (!crossed || (inLib && crossed !== "a server module")) return;
+      context.report({
+        node: node.source,
+        message: inLib
+          ? `This is ${crossed}, and pages import this file. Load it with a dynamic import() inside a server function, or name this file *.server.ts.`
+          : `This is ${crossed}. Pages, components and hooks reach the Worker through apps/app/src/lib/ and take its types from a *-rpc.ts module.`,
+      });
+    }
+    return {
+      ImportDeclaration: check,
+      ExportNamedDeclaration: check,
+      ExportAllDeclaration: check,
+      ...(inLib ? {} : { ImportExpression: check }),
+    };
+  },
+};
+
+const EFFECTS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
+const TIMERS = new Set(["setTimeout", "setInterval", "requestAnimationFrame"]);
+const CALLED_ON = new Set(["React", "window", "globalThis"]);
+
+const effectBudget = {
+  meta: { schema: [{ type: "object", additionalProperties: { type: "integer" } }] },
+  create(context) {
+    const file = relative(root, context.physicalFilename).split(sep).join("/");
+    const budget = context.options[0][file] ?? 0;
+    const used = [];
+    return {
+      CallExpression(node) {
+        const { callee } = node;
+        const name =
+          callee.type === "MemberExpression" && CALLED_ON.has(callee.object.name)
+            ? callee.property.name
+            : callee.name;
+        if (EFFECTS.has(name) || TIMERS.has(name)) used.push({ node, name });
+      },
+      "Program:exit"(program) {
+        for (const { node, name } of used.slice(budget)) {
+          context.report({
+            node: node.callee,
+            message: `${name} is over this file's budget of ${budget}. Read again on a timer with usePolling, tick with useNow or useCountdown, set state in the event handler, or compute it while rendering. Syncing with something outside React belongs in a named hook in apps/app/src/hooks/.`,
+          });
+        }
+        if (used.length < budget) {
+          context.report({
+            node: program,
+            message: `This file now has ${used.length} effects and timers. Lower its number in scripts/effect-budget.json from ${budget} to ${used.length}, so they can't come back.`,
+          });
+        }
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "ditto" },
   rules: {
@@ -499,5 +588,8 @@ export default {
     "no-double-cast": noDoubleCast,
     "decode-json": decodeJson,
     "name-transitions": nameTransitions,
+    "no-comments": noComments,
+    "ui-boundary": uiBoundary,
+    "effect-budget": effectBudget,
   },
 };

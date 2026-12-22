@@ -1,7 +1,3 @@
-// Model access (#18): the Settings section, the pair select, bot settings and the interruption
-// card. Nothing here talks to the Credentials or Bot objects: each surface reports the owner's
-// choices to its caller, which Settings and the workspace send on and `/design/models` only keeps.
-
 import { Popover } from "@base-ui/react/popover";
 import {
 	Add01Icon,
@@ -65,10 +61,6 @@ import {
 	stateView,
 } from "#/lib/model-access.ts";
 
-/* ------------------------------------------------------------------------------------------ */
-/* State badge                                                                                 */
-
-/** A connection's state as a label with a mark, so colour never carries the meaning alone. */
 export function StateBadge({ connection }: { connection: Parameters<typeof stateView>[0] }) {
 	const view = stateView(connection);
 	if (view.tone === "destructive") {
@@ -97,12 +89,8 @@ export function StateBadge({ connection }: { connection: Parameters<typeof state
 	);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Pair select                                                                                 */
-
 const pairKey = (pair: Pair) => `${pair.connectionId}/${pair.model}`;
 
-/** A connection's mark: its brand where Simple Icons has one, HugeIcons' otherwise. */
 function ConnectionMark({
 	provider,
 	className,
@@ -120,15 +108,6 @@ function ConnectionMark({
 	);
 }
 
-/**
- * Picks a connection and its model as one pair. A rail of connection marks sits beside a
- * searchable list of the chosen connection's models. A connection that can't be used stays on
- * the rail, dimmed and dotted, and says why instead of listing models. Search reaches every
- * usable connection at once.
- *
- * The popup sits on the trigger's own sunken surface and scales in from it (`pop-motion`). Its 14px corners hold the
- * rail's and the list's 10px rows at a 4px inset, so the radii stay concentric.
- */
 export function PairSelect({
 	access,
 	value,
@@ -236,7 +215,6 @@ function PairPicker({
 	const at = Math.min(active, options.length - 1);
 	const optionId = (index: number) => `${id}-option-${index}`;
 	const connection = group ? connectionOf(group.key) : undefined;
-	// A long list opens on the chosen model, and the arrow keys never leave the active one hidden.
 	useEffect(() => {
 		document.getElementById(optionId(at))?.scrollIntoView({ block: "nearest" });
 	}, [at]);
@@ -260,7 +238,6 @@ function PairPicker({
 
 	return (
 		<>
-			{/* The rail: one mark per connection, the included model last. */}
 			<div
 				role="tablist"
 				aria-orientation="vertical"
@@ -314,7 +291,6 @@ function PairPicker({
 									)}
 								/>
 							)}
-							{/* The chosen connection's edge, like a tab's underline turned on its side. */}
 							<span
 								aria-hidden
 								className={cn(
@@ -444,13 +420,6 @@ function PairPicker({
 	);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Dialog on desktop, drawer on phones                                                         */
-
-/**
- * A short task over the page: a centred dialog where there's room, the bottom drawer on a
- * phone, where a thumb can reach it. Actions stack full width on the phone, primary first.
- */
 export function TaskSheet({
 	open,
 	onOpenChange,
@@ -467,9 +436,7 @@ export function TaskSheet({
 	description?: React.ReactNode;
 	children?: React.ReactNode;
 	actions?: React.ReactNode;
-	/** Where focus goes on opening: true, as by default, for the sheet's own choice. */
 	initialFocus?: () => HTMLElement | true;
-	/** Where focus goes on closing: true, as by default, for what had it before. */
 	finalFocus?: () => HTMLElement | true;
 }) {
 	const narrow = useIsMobile();
@@ -483,7 +450,6 @@ export function TaskSheet({
 					</div>
 					{children && <div className="mt-5">{children}</div>}
 					{actions && (
-						// Pinned over the drawer's bottom padding, so a long sheet never hides its actions.
 						<div className="sticky bottom-[calc(-1rem-env(safe-area-inset-bottom,0px))] mt-3 mb-[calc(-1rem-env(safe-area-inset-bottom,0px))] flex flex-col gap-2 bg-popover pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] *:data-[slot=button]:h-10">
 							{actions}
 						</div>
@@ -512,9 +478,6 @@ export function TaskSheet({
 	);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Settings: model access                                                                      */
-
 function ProviderTile({ provider }: { provider: ConnectionProvider | "add" }) {
 	return (
 		<span
@@ -535,13 +498,11 @@ function ProviderTile({ provider }: { provider: ConnectionProvider | "add" }) {
 	);
 }
 
-/** Names up to three models; a longer list ends with how many more. */
 function modelSummary(models: readonly string[]): string {
 	if (models.length <= 3) return models.join(", ");
 	return `${models.slice(0, 3).join(", ")} and ${models.length - 3} more`;
 }
 
-/** One row of the connections card: who, what it says, then its state and one action. */
 function Row({
 	provider,
 	title,
@@ -562,7 +523,6 @@ function Row({
 				<span className={cn("font-medium", muted && "text-muted-foreground")}>{title}</span>
 				{detail && <span className="text-caption text-pretty text-muted-foreground">{detail}</span>}
 			</div>
-			{/* On a phone the state and action wrap under the name, lined up with it. */}
 			{trailing && (
 				<div className="ms-11 flex items-center gap-2 @max-lg:w-full @max-lg:justify-between @lg:ms-auto">
 					{trailing}
@@ -579,7 +539,6 @@ function ConnectionRow({
 	onReconnect,
 }: {
 	connection: Connection;
-	/** Without it the row offers no Disconnect. */
 	onDisconnect?: () => void;
 	onCheck: () => Promise<void> | void;
 	onReconnect: () => void;
@@ -625,30 +584,20 @@ function ConnectionRow({
 
 export interface ModelAccessSectionProps {
 	access: ModelAccess;
-	/** Whether this deployment offers Sign in with ChatGPT. */
 	chatgptOffered: boolean;
-	/** The models an OpenCode key can use, offered when connecting one. */
 	opencodeModels: readonly string[];
 	defaultPair: Pair | undefined;
 	onDefaultPairChange: (pair: Pair) => void;
-	/**
-	 * Answers why the key wasn't stored, shown beside the field, or nothing once it is. Also
-	 * replaces an OpenCode key that needs reconnecting.
-	 */
 	onConnectKey: (key: string, model: string) => Promise<string | void> | void;
 	onConnectChatGPT: () => void;
-	/** Without it no connection offers Disconnect. */
 	onDisconnect?: (connectionId: string) => void;
 	onCheck: (connectionId: string) => Promise<void> | void;
-	/** Reconnects a connection other than an OpenCode key, which reopens the key form instead. */
 	onReconnect: (connectionId: string) => void;
-	/** For `/design`: open with the key form or the disconnect confirmation showing. */
 	initialConnecting?: boolean;
 	initialDisconnecting?: string;
 	pairSelectOpen?: boolean;
 }
 
-/** Settings' model access: the included model, the default pair and one row per connection. */
 export function ModelAccessSection({
 	access,
 	chatgptOffered,
@@ -675,7 +624,6 @@ export function ModelAccessSection({
 		connection,
 		onDisconnect: onDisconnect && (() => setDisconnecting(connection.id)),
 		onCheck: () => onCheck(connection.id),
-		// A refused key is replaced in the same form that connected it.
 		onReconnect:
 			connection.provider === "opencode"
 				? () => setConnecting(true)
@@ -782,7 +730,6 @@ export function ModelAccessSection({
 	);
 }
 
-/** The last row opens into the key form in place, so the owner never leaves the list. */
 function ConnectKeyPanel({
 	open,
 	onOpenChange,
@@ -833,7 +780,6 @@ function ConnectKeyForm({
 	const [model, setModel] = useState(models[0] ?? "");
 	const [attempted, setAttempted] = useState(false);
 	const [pending, setPending] = useState(false);
-	/** Why the last key sent wasn't stored, until the key changes. */
 	const [refused, setRefused] = useState<string>();
 	const error = attempted && !key.trim() ? "Paste your OpenCode API key." : refused;
 	const refocus = () => {
@@ -930,15 +876,6 @@ function FormActions({ children }: { children: React.ReactNode }) {
 	return <Actions narrow={useIsMobile()}>{children}</Actions>;
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Bot settings                                                                                */
-
-/**
- * A bot's own settings, opened from the gear in its bot panel. A floating sheet from the inline
- * end on wider screens, over a dimmed workspace that it never moves; the bottom drawer
- * on phones. Each setting is its own section in a body that scrolls, so the sheet has room to
- * grow. Hoodies change immediately and the selected model applies from the next turn.
- */
 export function BotSettings({
 	name,
 	role,
@@ -953,7 +890,6 @@ export function BotSettings({
 }: {
 	name: string;
 	role: string;
-	/** The bot's mark, shown with its name at the top of the sheet. */
 	face: React.ReactNode;
 	access: ModelAccess;
 	defaultPair: Pair | undefined;
@@ -961,7 +897,6 @@ export function BotSettings({
 	onOverrideChange: (pair: Pair | undefined) => void;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	/** Adds Delete to the header's ⋯ menu. Ditto can't be deleted, so it has no menu. */
 	onDelete?: () => void;
 }) {
 	const narrow = useIsMobile();
@@ -1012,7 +947,6 @@ export function BotSettings({
 	);
 }
 
-/** What the owner can do to a whole bot, kept out of the way of its everyday settings. */
 function BotMenu({ name, onDelete }: { name: string; onDelete: () => void }) {
 	return (
 		<DropdownMenu>
@@ -1101,10 +1035,6 @@ function ModelSetting({
 	);
 }
 
-/**
- * A radio with its label, a line under it and, optionally, a control of its own (the pair
- * select). The whole row takes the pointer and the tap; a press on the control stays with it.
- */
 function Choice({
 	id,
 	value,
@@ -1143,13 +1073,6 @@ function Choice({
 	);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Conversation                                                                                */
-
-/**
- * An owner's message waiting behind a turn. While that turn runs, Steer now hands the message to
- * it at its next step instead.
- */
 export function QueuedBubble({
 	children,
 	onSteer,
@@ -1172,7 +1095,6 @@ export function QueuedBubble({
 	);
 }
 
-/** A message the owner steered into a running turn, between the reply before and after it. */
 export function SteeredBubble({ name, children }: { name: string; children: React.ReactNode }) {
 	return (
 		<ConversationBubble variant="sent">
@@ -1184,7 +1106,6 @@ export function SteeredBubble({ name, children }: { name: string; children: Reac
 	);
 }
 
-/** Above the composer when a stop put the owner's queued messages back in the field. */
 export function UnsentNotice({
 	name,
 	count,
@@ -1217,11 +1138,6 @@ export function UnsentNotice({
 	);
 }
 
-/**
- * The card a bot posts under its message when a turn stops on a model problem, with the site
- * request's anatomy. Resuming on another pair settles it; there's no Undo, since a resumed turn
- * can't be taken back.
- */
 export function InterruptionCard({
 	access,
 	interruption,
@@ -1235,7 +1151,6 @@ export function InterruptionCard({
 	interruption: Interruption;
 	turnPair: Pair;
 	defaultPair: Pair | undefined;
-	/** The pair a settled turn carried on with. */
 	settledPair?: Pair;
 	onResume?: (pair: Pair) => void;
 	onCheck?: () => Promise<void> | void;
@@ -1349,10 +1264,6 @@ export function InterruptionCard({
 	);
 }
 
-/**
- * What the composer can do: not yet built, the bot's conversation not open yet (or it didn't
- * open), no model to use, a thread with no bots left to answer, ready, or a turn running.
- */
 export type ComposerMode = "soon" | "opening" | "no-model" | "no-bots" | "ready" | "running";
 
 export const COMPOSER_PLACEHOLDERS: Record<ComposerMode, (name: string) => string> = {
@@ -1364,10 +1275,6 @@ export const COMPOSER_PLACEHOLDERS: Record<ComposerMode, (name: string) => strin
 	running: (name) => `Message ${name}`,
 };
 
-/**
- * Send and Stop share one round button. The icons stay mounted in one cell and morph (scale
- * 0.25, 4px blur, fade), so the button reads as the same control changing what it does.
- */
 export function SendOrStop({ mode, onStop }: { mode: ComposerMode; onStop?: () => void }) {
 	const running = mode === "running";
 	const icon = (shown: boolean) =>
@@ -1379,8 +1286,6 @@ export function SendOrStop({ mode, onStop }: { mode: ComposerMode; onStop?: () =
 		);
 	return (
 		<Button
-			// Never a submit button: Stop can turn into Send while its own click is still being
-			// handled, and the browser would then send the form with that same press.
 			type="button"
 			onClick={(event) => (running ? onStop?.() : event.currentTarget.form?.requestSubmit())}
 			size="icon"

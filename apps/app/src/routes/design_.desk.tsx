@@ -66,7 +66,6 @@ const shell = (bot: string, command: string) => ({
 	status: "pending" as const,
 });
 
-/** Five waiting, two of them the same command from Writer for different tasks, and four answered. */
 const REQUESTS: readonly DeskRequest[] = [
 	{
 		id: "push",
@@ -164,7 +163,6 @@ const REQUESTS: readonly DeskRequest[] = [
 
 const NOW = "2:31 PM";
 
-/** Applies an answer to a request, as the Workspace would keep it. */
 function settle(
 	request: DeskRequest,
 	decision: DeskDecision,
@@ -213,7 +211,6 @@ function settle(
 	return request;
 }
 
-/** The other answer, as if it had reached the Workspace a moment before the owner's. */
 function rival(decision: DeskDecision): DeskDecision {
 	if (decision.kind === "approval") {
 		return { kind: "approval", decision: decision.decision === "decline" ? "approve" : "decline" };
@@ -238,7 +235,6 @@ export const Route = createFileRoute("/design_/desk")({
 	component: DeskDesigns,
 });
 
-/** Steering and the Desk on sample data (#110), inside the real workspace. */
 function DeskDesigns() {
 	const { state } = Route.useSearch();
 	return (
@@ -253,7 +249,6 @@ function DeskDesigns() {
 						key={name}
 						to="/design/desk"
 						search={{ state: name }}
-						// text-caption stays outside cn: tailwind-merge reads it as a colour and drops it.
 						className={`text-caption ${cn(
 							"rounded-lg px-2.5 py-1 text-muted-foreground",
 							name === state && "bg-muted text-foreground",
@@ -273,7 +268,6 @@ const ASK = "Build the launch post and publish it to the blog.";
 const BEFORE = "On it. Installing the site’s dependencies with npm, then I’ll build it.";
 const STEER = "Use pnpm, not npm. The lockfile is pnpm’s.";
 const LATER = "Also add a link to the changelog at the end.";
-/** The too-long state's limit, short enough that what Stop gave back runs past it. */
 const TOO_LONG_LIMIT = 60;
 const replyTo = (message: string) =>
 	message === STEER
@@ -293,7 +287,6 @@ const Sent = ({ children }: { children: React.ReactNode }) => (
 	</ConversationBubble>
 );
 
-/** Waits like a reply would, and stops waiting once the preview goes away. */
 function useLater() {
 	const timers = useRef<number[]>([]);
 	useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), []);
@@ -311,17 +304,14 @@ function Preview({ state }: { state: State }) {
 	);
 	const [onDesk, setOnDesk] = useState(ON_DESK.includes(state));
 	const [bot, setBot] = useState<string>();
-	// The race state: the next answer from the Desk reaches the Workspace second.
 	const raced = useRef(state === "race");
 
-	// The answered state: Writer's launch build is answered in its conversation while the Desk is open.
 	useEffect(() => {
 		if (state !== "answered") return;
 		const timer = window.setTimeout(
 			() =>
 				setRequests((was) =>
 					was.map((request) =>
-						// The Workspace takes the first answer: one from the Desk stands.
 						request.id === "build-launch" && !request.answered
 							? settle(request, { kind: "approval", decision: "always" }, "conversation")
 							: request,
@@ -332,7 +322,6 @@ function Preview({ state }: { state: State }) {
 		return () => window.clearTimeout(timer);
 	}, [state]);
 
-	// The conversation: a running turn, the queue behind it, and where steers arrived.
 	const [parts, setParts] = useState<readonly Part[]>(
 		state === "steered"
 			? [
@@ -349,7 +338,6 @@ function Preview({ state }: { state: State }) {
 	const [stopped, setStopped] = useState(backed);
 	const [draft, setDraft] = useState(backed ? `${STEER}\n${LATER}` : undefined);
 	const [unsent, setUnsent] = useState(backed ? 2 : 0);
-	// The too-long state: what Stop gave back runs past the field's limit, and the owner sends it.
 	useEffect(() => {
 		if (state !== "too-long") return;
 		document.querySelector<HTMLTextAreaElement>("textarea[maxlength]")?.form?.requestSubmit();
@@ -362,7 +350,6 @@ function Preview({ state }: { state: State }) {
 	};
 	const send = (message: string) => {
 		setUnsent(0);
-		// Sent, so it isn't put back in the field when the composer mounts again.
 		setDraft(undefined);
 		setSent((was) => [...was, { message }]);
 		later(() =>
@@ -379,7 +366,6 @@ function Preview({ state }: { state: State }) {
 		setRequests((was) =>
 			was.map((request) => {
 				if (request.id !== id) return request;
-				// Answered in its conversation first: that answer stands, and the Desk's is reported.
 				if (request.answered && decision.kind !== "undo-site") {
 					const pressed = settle(request, decision, "desk").answered?.label;
 					return { ...request, answered: { ...request.answered, lost: pressed } };

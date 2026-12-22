@@ -16,7 +16,6 @@ import type { DrizzleD1Database } from "drizzle-orm/d1";
 import { account, session, user as userTable, verification } from "../db/auth-schema.ts";
 import { isEmailAddress } from "./email-address.ts";
 
-/** The `account.providerId` that records email sign-in as enabled for a user. */
 export const EMAIL_METHOD = "email";
 
 const ATTEMPTS = 3;
@@ -26,11 +25,8 @@ type ConsumeCode = (match: SQL | undefined, spent: string) => Promise<boolean>;
 export type CodeEmail = { to: string; code: string; expiresIn: number };
 
 export type EmailCodeOptions = {
-	/** Seconds a code stays valid. */
 	expiresIn: number;
-	/** Seconds before another code can be sent to the same address. */
 	resendIn: number;
-	/** Delivers a code. Throws if the provider refuses it. */
 	send: (email: CodeEmail) => Promise<void>;
 };
 
@@ -81,7 +77,6 @@ function challenges(db: DrizzleD1Database, options: EmailCodeOptions) {
 	return {
 		async issue(ctx: Ctx, purpose: string, email: string) {
 			const id = identifier(purpose, email);
-			// The primary key and conditional update let one request rotate the challenge.
 			for (;;) {
 				const live = await read(id);
 				const now = Date.now();
@@ -145,8 +140,6 @@ function challenges(db: DrizzleD1Database, options: EmailCodeOptions) {
 		async verify(ctx: Ctx, purpose: string, email: string, code: string, consume?: ConsumeCode) {
 			const id = identifier(purpose, email);
 			const digest = /^\d{6}$/.test(code) ? await hash(ctx.context.secret, id, code) : "";
-			// Consume the code or count a miss on the same row. Keeping the row
-			// preserves the resend wait even when the last incorrect try locks it.
 			for (;;) {
 				const live = await read(id);
 				const [stored, state] = live?.value.split(":") ?? [];
@@ -193,7 +186,6 @@ function existingOutcome(accounts: { providerId: string }[]) {
 
 const linkPurpose = (sessionId: string) => `link-email-${sessionId}`;
 
-/** Registration creates an account and session. Linking adds email to the active account. */
 export function emailCode(db: DrizzleD1Database, options: EmailCodeOptions) {
 	const codes = challenges(db, options);
 	return {
@@ -207,7 +199,6 @@ export function emailCode(db: DrizzleD1Database, options: EmailCodeOptions) {
 					const methods = await ctx.context.internalAdapter.findAccounts(user.id);
 					if (methods.some(({ providerId }) => providerId === EMAIL_METHOD))
 						throw fail("BAD_REQUEST", "EMAIL_ALREADY_ENABLED", "Email sign-in is already enabled.");
-					// Sign-in codes could never reach this address, so don't enable a method that can't work.
 					if (!isEmailAddress(user.email))
 						throw fail(
 							"BAD_REQUEST",
@@ -252,8 +243,6 @@ export function emailCode(db: DrizzleD1Database, options: EmailCodeOptions) {
 						user.email,
 						typeof code === "string" ? code : "",
 						async (match, spent) => {
-							// D1 consumes the proof and enables email in one transaction. Recheck
-							// the session at the write so a concurrent sign-out cannot authorize it.
 							const [linked, consumed] = await db.batch([
 								db
 									.insert(account, "id", "userId", "providerId", "accountId", "updatedAt")
@@ -316,7 +305,6 @@ export function emailCode(db: DrizzleD1Database, options: EmailCodeOptions) {
 						updatedAt: new Date(),
 					};
 					try {
-						// A failed insert rolls back both the user and the email method in D1.
 						await db.batch([
 							db.insert(userTable).values(user),
 							db.insert(account).values({
@@ -392,7 +380,6 @@ export function emailSignIn(db: DrizzleD1Database, options: EmailCodeOptions) {
 						})
 						.returning({ id: verification.id });
 					if (reserved) {
-						// Eligibility and delivery run after the same public response for every address.
 						const send = async () => {
 							if (!(await emailEnabled(ctx, email))) return;
 							await sendVerificationOTP({

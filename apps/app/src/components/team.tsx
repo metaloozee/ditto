@@ -1,6 +1,3 @@
-// Group threads and the team timeline (#111): what a thread says and who said it, why it
-// stopped, who is in it, how the owner starts one, and the owner's record of the whole team.
-// Every sender comes from the Workspace's record, never from a message's text.
 import {
 	ArrowTurnBackwardIcon,
 	Cancel01Icon,
@@ -37,12 +34,9 @@ import {
 } from "#/components/workspace.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 
-/** Who sent something: the owner, or one of the workspace's bots, Ditto included. */
 export type Sender = "owner" | TeamBot;
 
-/** A sender at the start of a sentence. */
 const subjectName = (sender: Sender) => (sender === "owner" ? "You" : sender.name);
-/** A sender later in a sentence. */
 const objectName = (sender: Sender) => (sender === "owner" ? "you" : sender.name);
 const sameSender = (a: Sender, b: Sender) =>
 	a === "owner" || b === "owner" ? a === b : a.id === b.id;
@@ -60,9 +54,6 @@ function Face({
 	return <span className={cn("block shrink-0 *:size-full!", className)}>{sender.face}</span>;
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* In a group thread                                                                            */
-
 export interface ThreadMessage {
 	id: string;
 	kind: "message";
@@ -71,7 +62,6 @@ export interface ThreadMessage {
 	text: string;
 }
 
-/** Something the thread itself records, such as the owner adding a bot. */
 export interface ThreadNote {
 	id: string;
 	kind: "note";
@@ -81,14 +71,12 @@ export interface ThreadNote {
 
 export type ThreadItem = ThreadMessage | ThreadNote;
 
-/** Why a thread stopped: a bot hit the hop, rate or delegation-depth limit. */
 export type ThreadStop = { bot: TeamBot; at: string } & (
 	| { kind: "hops"; with: TeamBot; count: number }
 	| { kind: "rate"; count: number }
 	| { kind: "depth"; task: string; max: number }
 );
 
-/** What happened, then how the thread goes on. */
 function stopReason(stop: ThreadStop): { reason: string; next: string } {
 	switch (stop.kind) {
 		case "hops":
@@ -109,7 +97,6 @@ function stopReason(stop: ThreadStop): { reason: string; next: string } {
 	}
 }
 
-/** Where a thread stopped: a rule across the thread, the bot that stopped and why. */
 export function ThreadStopped({ stop }: { stop: ThreadStop }) {
 	const { reason, next } = stopReason(stop);
 	return (
@@ -132,7 +119,6 @@ export function ThreadStopped({ stop }: { stop: ThreadStop }) {
 
 type Run = { kind: "run"; from: Sender; messages: ThreadMessage[] } | ThreadNote;
 
-/** Consecutive messages from one sender, broken by anything the thread itself records. */
 function runsOf(items: readonly ThreadItem[]): Run[] {
 	const runs: Run[] = [];
 	for (const item of items) {
@@ -147,16 +133,11 @@ function runsOf(items: readonly ThreadItem[]): Run[] {
 	return runs;
 }
 
-/**
- * A group thread's messages. The owner's sit at the end as in any conversation; each bot's run
- * starts with its name and time, with its face beside the run's last message.
- */
 export function GroupThreadMessages({
 	items,
 	stop,
 }: {
 	items: readonly ThreadItem[];
-	/** Why the thread stopped, until the owner replies. */
 	stop?: ThreadStop;
 }) {
 	return (
@@ -212,9 +193,6 @@ export function GroupThreadMessages({
 	);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Members, from the bot panel                                                                  */
-
 const LAST_BOT = "A thread needs at least one bot.";
 
 function Person({ face, name, detail }: { face: React.ReactNode; name: string; detail: string }) {
@@ -229,7 +207,6 @@ function Person({ face, name, detail }: { face: React.ReactNode; name: string; d
 	);
 }
 
-/** The way in: a ghost group icon in the bot panel's top row, as Memory is for one bot. */
 export function MembersButton({ thread, onClick }: { thread: GroupThread; onClick: () => void }) {
 	return (
 		<Tooltip>
@@ -251,11 +228,6 @@ export function MembersButton({ thread, onClick }: { thread: GroupThread; onClic
 	);
 }
 
-/**
- * Who is in a thread, in a sheet of its own like a bot's memory: the floating sheet from the
- * inline end on wider screens, the bottom drawer on phones. Remove on each bot, Add on every
- * other bot in the workspace; only the list scrolls.
- */
 export function ThreadMembersSheet({
 	thread,
 	bots,
@@ -266,7 +238,6 @@ export function ThreadMembersSheet({
 	onRemove,
 }: {
 	thread: GroupThread;
-	/** Every bot in the workspace, Ditto first. */
 	bots: readonly TeamBot[];
 	owner: Account;
 	open: boolean;
@@ -319,7 +290,6 @@ export function ThreadMembersSheet({
 							<Button
 								variant="ghost"
 								size="sm"
-								// Not `disabled`, so the keyboard still reaches the reason beside it.
 								aria-disabled={only || undefined}
 								aria-label={`Remove ${bot.name}`}
 								className="aria-disabled:opacity-50 max-md:h-10"
@@ -386,15 +356,12 @@ export function ThreadMembersSheet({
 	);
 }
 
-/** A long team folds after these, so the card never outgrows the conversation. */
 const OFFERED = 4;
 
-/** Ends a thread whose last bot was deleted: what it was left with, and the bots to add. */
 export function ThreadWithoutBots({
 	bots,
 	onAdd,
 }: {
-	/** Every bot in the workspace, Ditto first. */
 	bots: readonly TeamBot[];
 	onAdd: (bot: TeamBot) => void;
 }) {
@@ -440,7 +407,6 @@ export function ThreadWithoutBots({
 					className="mt-1 self-center text-muted-foreground max-md:h-10"
 					onClick={() => {
 						setAll(true);
-						// On to the first bot that was folded away.
 						requestAnimationFrame(() => list.current?.querySelectorAll("button")[OFFERED]?.focus());
 					}}
 				>
@@ -451,13 +417,6 @@ export function ThreadWithoutBots({
 	);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Starting a thread                                                                           */
-
-/**
- * New thread: tick the bots, optionally name it, start it. A dialog where there's room, the
- * bottom drawer on a phone, like New bot.
- */
 export function NewThread({
 	open,
 	onOpenChange,
@@ -466,9 +425,7 @@ export function NewThread({
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	/** Every bot in the workspace, Ditto first. */
 	bots: readonly TeamBot[];
-	/** Starts the thread; resolves to why it couldn't, or undefined once it has. */
 	onCreate: (order: { members: readonly TeamBot[]; name?: string }) => Promise<string | undefined>;
 }) {
 	const narrow = useIsMobile();
@@ -477,7 +434,6 @@ export function NewThread({
 	const [pending, setPending] = useState(false);
 	const [refused, setRefused] = useState<string>();
 	const id = useId();
-	// Each opening starts blank, however it was opened; edits last while it stays open.
 	const [wasOpen, setWasOpen] = useState(open);
 	if (open !== wasOpen) {
 		setWasOpen(open);
@@ -566,10 +522,6 @@ export function NewThread({
 	);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* The team timeline                                                                           */
-
-/** Where a message on the timeline was said. */
 export type TimelinePlace =
 	| { kind: "direct"; bot: TeamBot }
 	| { kind: "thread"; thread: GroupThread };
@@ -591,7 +543,6 @@ export type TimelineEntry =
 			from: TeamBot;
 			to: TeamBot;
 			task: string;
-			/** A specialist handing part of its own task on, rather than Ditto assigning one. */
 			subtask: boolean;
 	  }
 	| {
@@ -602,13 +553,11 @@ export type TimelineEntry =
 			to: TeamBot;
 			task: string;
 			files: readonly string[];
-			/** What the bot that assigned it made of it, once it has looked. */
 			verdict?: { kind: "verified" | "returned"; note: string };
 	  }
 	| { kind: "stopped"; id: string; at: string; thread: GroupThread; stop: ThreadStop };
 
 export interface TimelineDay {
-	/** "Today", "Yesterday", or the date. */
 	label: string;
 	entries: readonly TimelineEntry[];
 }
@@ -622,7 +571,6 @@ const placeKey = (place: TimelinePlace) =>
 
 const EVENT_ICONS = { assigned: TaskEdit01Icon, result: TaskDone01Icon, stopped: PauseIcon };
 
-/** An assignment, a result or a stop, as one sentence. */
 function EventSentence({ entry }: { entry: Event }) {
 	const task = (title: string) => <span className="font-medium text-foreground">{title}</span>;
 	switch (entry.kind) {
@@ -690,7 +638,6 @@ function Outcome({ entry }: { entry: Extract<TimelineEntry, { kind: "result" }> 
 	);
 }
 
-/** One entry on the rail: its time, its node, and what was said or done. */
 function RailEntry({
 	entry,
 	follows,
@@ -698,7 +645,6 @@ function RailEntry({
 	onOpen,
 }: {
 	entry: TimelineEntry;
-	/** The same sender's next message in the same place, which hangs off the same node. */
 	follows: boolean;
 	owner: Account;
 	onOpen: (place: TimelinePlace) => void;
@@ -755,7 +701,6 @@ function RailEntry({
 							</div>
 						)}
 						<p className="text-pretty wrap-break-word">
-							{/* The same sender again: shown by the rail, said for screen readers. */}
 							{follows && (
 								<span className="sr-only">
 									{subjectName(entry.from)} to {listNames(entry.to.map(objectName))}, {entry.at}
@@ -785,10 +730,6 @@ const continues = (entry: TimelineEntry, before: TimelineEntry | undefined) =>
 	sameSender(before.from, entry.from) &&
 	placeKey(before.place) === placeKey(entry.place);
 
-/**
- * The team timeline: everything said in the workspace and every assignment and result, oldest
- * first, on one time rail. Owner-only and read-only; each message opens where it was said.
- */
 export function TeamTimeline({
 	days,
 	owner,
@@ -796,7 +737,6 @@ export function TeamTimeline({
 }: {
 	days: readonly TimelineDay[];
 	owner: Account;
-	/** Opens the conversation or thread a message was said in. */
 	onOpen: (place: TimelinePlace) => void;
 }) {
 	const empty = days.every((day) => day.entries.length === 0);

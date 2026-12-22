@@ -1,5 +1,3 @@
-// Sign in with ChatGPT for plan usage on api.openai.com (#34): Pi's loopback flow, run on the
-// owner's machine, with the ID token checked before the credential is saved.
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -54,7 +52,6 @@ async function writePrivate(file: string, contents: string) {
 	await chmod(file, 0o600);
 }
 
-/** This machine's agent host ID: created once, then the same on every sign-in (OpenAI's docs). */
 async function hostId(file: string): Promise<string> {
 	const saved = (await readFile(file, "utf8").catch(() => "")).trim();
 	if (saved) return saved;
@@ -64,23 +61,14 @@ async function hostId(file: string): Promise<string> {
 }
 
 export interface SiwcSignInOptions {
-	/** The sign-in, saved only once its ID token passes every check. */
 	authFile: string;
-	/** This host's `ext_agent_host_id`, a UUID kept apart from the sign-in. */
 	hostIdFile: string;
 	log: (message: string) => void;
-	/** The network. Defaults to the global fetch; tests pass a simulated provider. */
 	fetch?: typeof fetch;
-	/** Shows the owner the authorize URL. Defaults to logging it. */
 	openUrl?: (url: string) => void;
-	/** Asks for a pasted callback URL, if the loopback listener never receives one. */
 	ask?: (message: string, signal: AbortSignal) => Promise<string>;
 }
 
-/**
- * Loads the Sign in with ChatGPT credential from `authFile`, or signs in through Pi's
- * loopback flow (PKCE, `127.0.0.1:1455`) and saves it there.
- */
 export async function siwcCredentials(options: SiwcSignInOptions): Promise<CredentialStore> {
 	const store = new FileCredentialStore(options.authFile);
 	await store.load();
@@ -111,7 +99,6 @@ export async function siwcCredentials(options: SiwcSignInOptions): Promise<Crede
 		},
 	};
 
-	// Pi keeps only the access and refresh tokens, so read the ID token off the wire.
 	const original = globalThis.fetch;
 	globalThis.fetch = async (request, init) => {
 		const response = await network(request, init);

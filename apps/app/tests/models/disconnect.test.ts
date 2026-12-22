@@ -5,7 +5,6 @@ import { newVisitor, open } from "../auth/visitor.ts";
 import { openCodeRequests } from "./opencode.ts";
 import { connectKey, modelAccess, owner, post, stored, view } from "./owner.ts";
 
-/** Presses Disconnect on the OpenCode row in Settings and confirms it. */
 async function disconnectInSettings(page: Page) {
 	await open(page, "/settings");
 	await modelAccess(page).getByRole("button", { name: "Disconnect OpenCode" }).click();

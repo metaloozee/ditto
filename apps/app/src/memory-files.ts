@@ -1,7 +1,3 @@
-// A bot's memory files, as its Bot object keeps them in SQLite beside its core memory: longer
-// notes by name, each with its source, indexed for full-text search. Unlike core memory they
-// never go to the model on their own; it finds them by searching.
-
 import type { Message } from "@earendil-works/pi-ai";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
@@ -24,7 +20,6 @@ type FileRow = SourceColumns & {
 	updated_at: string;
 };
 
-/** A memory file as a search finds it, with its whole text. */
 type FoundFile = Extract<MemoryMatch, { kind: "file" }>;
 
 const found = (row: FileRow): FoundFile => ({
@@ -53,8 +48,6 @@ export class MemoryFiles {
 				updated_at TEXT NOT NULL
 			)`,
 		);
-		// Indexed by trigrams like the conversation's log, so a reference matches as written. A
-		// rewrite replaces what the index holds of the file.
 		sql.exec(
 			`CREATE VIRTUAL TABLE IF NOT EXISTS ditto_memory_files_text USING fts5(
 				name, text, content = 'ditto_memory_files', tokenize = 'trigram'
@@ -74,11 +67,6 @@ export class MemoryFiles {
 		);
 	}
 
-	/**
-	 * Keeps `text` as file `name` from `source`, in place of any file of that name whatever its
-	 * case, which keeps its first name: unverified unless it is the owner's message. Answers why
-	 * not when it can't.
-	 */
 	write(name: string, text: string, source: FactSource): { written: true } | { refused: string } {
 		const title = name.trim();
 		if (!title || title.length > FILE_NAME_LENGTH) {
@@ -114,9 +102,7 @@ export class MemoryFiles {
 		return { written: true };
 	}
 
-	/** Up to `limit` files whose name or text holds `needle` as written, ignoring case, best first. */
 	search(needle: string, limit: number): FoundFile[] {
-		// The index holds trigrams, so a shorter needle is looked for in every file instead.
 		const rows =
 			Array.from(needle).length >= 3
 				? this.#sql.exec<FileRow>(
@@ -137,11 +123,6 @@ export class MemoryFiles {
 	}
 }
 
-/**
- * The facts in use and up to `limit` memory files that hold `query` as written, ignoring case:
- * facts first, oldest first, then files, best first. Quote marks around the whole query only
- * mark it as a phrase.
- */
 export function searchMemory(
 	memory: CoreMemory,
 	files: MemoryFiles,
@@ -160,10 +141,8 @@ export function searchMemory(
 	return [...facts, ...files.search(needle, limit)];
 }
 
-/** The most an owner's search result quotes of a file. */
 const EXCERPT = 300;
 
-/** Up to `EXCERPT` characters of `text`, around where `needle` first appears in it. */
 export function excerpt(text: string, needle: string): string {
 	if (text.length <= EXCERPT) return text;
 	const at = Math.max(0, text.toLowerCase().indexOf(needle.toLowerCase()));
@@ -172,10 +151,8 @@ export function excerpt(text: string, needle: string): string {
 	return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
 }
 
-/** The most memory files one search by the model reads. */
 const RECALL_LIMIT = 5;
 
-/** `text` with nothing in it that could read as markup, so it can't pass for a tag of ours. */
 const inert = (text: string) =>
 	text
 		.replaceAll("&", "&amp;")
@@ -183,7 +160,6 @@ const inert = (text: string) =>
 		.replaceAll(">", "&gt;")
 		.replaceAll('"', "&quot;");
 
-/** Where `match` came from, as the model is told. */
 function provenance({ source, unverified }: MemoryMatch): string {
 	const checked = unverified ? "unverified, not the owner's word" : "confirmed by the owner";
 	switch (source.kind) {
@@ -202,24 +178,13 @@ function provenance({ source, unverified }: MemoryMatch): string {
 
 const MEMORY_SEARCH = "memory_search";
 
-/** How an answer of the model's memory search that quoted anything unverified starts. */
 const UNVERIFIED_LEAD = "Some of these notes are unverified: they are not the owner's word.";
 
-/**
- * Whether `message` is an answer of the model's memory search that quoted anything unverified.
- * Only a search in the running turn, which marks the turn with its source, may put such notes in
- * front of the model: later turns get neither the answer nor what the model said after it.
- */
 export const quotesUnverified = (message: Message): boolean =>
 	message.role === "toolResult" &&
 	message.toolName === MEMORY_SEARCH &&
 	message.content.some((part) => part.type === "text" && part.text.startsWith(UNVERIFIED_LEAD));
 
-/**
- * The model's way to search the bot's memory during a turn. Whatever it finds that isn't the
- * owner's word goes to `read`, so what the turn saves afterwards keeps that source. Later turns
- * don't see what it found then (`quotesUnverified`).
- */
 export function memorySearchTool(
 	search: (query: string, limit: number) => MemoryMatch[],
 	read: (source: Untrusted) => void,
@@ -255,10 +220,6 @@ export function memorySearchTool(
 	});
 }
 
-/**
- * The model's way to keep a longer note in a memory file during a turn. Its source is what
- * the bot knows the running turn took in, `source()`, never anything the model says.
- */
 export function writeFileTool(
 	files: () => MemoryFiles,
 	source: () => FactSource | undefined,

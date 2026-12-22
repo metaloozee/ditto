@@ -31,7 +31,6 @@ type TestOnly =
 	| "OPENCODE_BASE_URL"
 	| "TEST_HOOKS";
 
-/** Bound only where the included model can run: Workers AI, or the test stage's stand-in. */
 type IncludedModelBindings = { AI?: AiBinding; AI_GATEWAY_ID?: string };
 
 export type AuthEnv = Omit<WebsiteEnv, TestOnly> &
@@ -52,7 +51,6 @@ export function createAuth(env: AuthEnv, waitUntil?: (task: Promise<unknown>) =>
 
 	const signUpCode = emailCode(db, codes);
 	const signInOTP = emailSignIn(db, codes);
-	// Both email code paths are one method to the visitor, as they are in Settings.
 	const emailPaths: string[] = [
 		signUpCode.endpoints.verifySignUpCode.path,
 		signInOTP.endpoints.signInEmailOTP.path,
@@ -60,7 +58,8 @@ export function createAuth(env: AuthEnv, waitUntil?: (task: Promise<unknown>) =>
 	const gitHubOptions = { clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET };
 	const gitHubProvider = github(gitHubOptions);
 
-	// Without email proof, only an already-linked provider identity can return.
+	const isLinkingProvider = async () => Boolean((await getOAuthState())?.link);
+
 	async function linkedEmail(providerId: "github" | "google", accountId: string) {
 		const linked = await db.query.account.findFirst({
 			where: { providerId, accountId },
@@ -132,7 +131,6 @@ export function createAuth(env: AuthEnv, waitUntil?: (task: Promise<unknown>) =>
 			}),
 		},
 		user: {
-			// Settable like `name`, so providers' structured names can fill them.
 			additionalFields: {
 				firstName: { type: "string", required: false },
 				lastName: { type: "string", required: false },
@@ -140,8 +138,6 @@ export function createAuth(env: AuthEnv, waitUntil?: (task: Promise<unknown>) =>
 			validateUserInfo: async ({ user, source }, ctx) => {
 				if (source.method !== "oauth") return;
 				if (source.action === "link-account") {
-					// The original session may still be live on another device even when
-					// this browser comes back signed in to a different session.
 					const state = await getOAuthState();
 					const session = await getAuthoritativeSessionFromCtx(ctx);
 					if (
@@ -159,7 +155,6 @@ export function createAuth(env: AuthEnv, waitUntil?: (task: Promise<unknown>) =>
 					return { error: "email_not_verified" };
 			},
 		},
-		// Expiry slides forward with use, so an idle week ends the session.
 		session: { expiresIn: sessionExpiresIn, updateAge: sessionExpiresIn / 168 },
 		account: {
 			encryptOAuthTokens: true,
@@ -179,7 +174,6 @@ export function createAuth(env: AuthEnv, waitUntil?: (task: Promise<unknown>) =>
 				},
 			},
 			account: {
-				// Better Auth encrypts access and refresh tokens. Ditto has no use for stored ID tokens.
 				create: { before: async (account) => ({ data: { ...account, idToken: null } }) },
 				update: { before: async (account) => ({ data: { ...account, idToken: null } }) },
 			},
@@ -196,9 +190,7 @@ export function createAuth(env: AuthEnv, waitUntil?: (task: Promise<unknown>) =>
 			signInOTP,
 			lastLoginMethod({
 				customResolveMethod: (ctx) => (emailPaths.includes(ctx.path) ? EMAIL_METHOD : null),
-				// A link callback can refresh the session cookie, which the plugin
-				// would read as signing in with the provider just linked.
-				beforeStoreCookie: async () => !(await getOAuthState())?.link,
+				beforeStoreCookie: async () => !(await isLinkingProvider()),
 			}),
 			tanstackStartCookies(),
 		],

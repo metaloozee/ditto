@@ -5,9 +5,10 @@ import * as z from "zod/mini";
 
 import type { Fact, FactChange } from "../bot-rpc.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
-import type { AssignOrder, Member, OrderingTurn } from "../workspace-rpc.ts";
+import type { AssignOrder, OrderingTurn } from "../workspace-rpc.ts";
 import { auth } from "./auth.server.ts";
 import { botRoute, factEdit, malformed, noSuchBot } from "./bot-gateway.server.ts";
+import { memberSchema } from "./bots.ts";
 import type { LostAck } from "./test-stage.ts";
 import { threadRoute } from "./thread-gateway.server.ts";
 import {
@@ -18,10 +19,6 @@ import {
 } from "./workspace-files.server.ts";
 import { requestedFileKey } from "./workspace-files.ts";
 
-/**
- * The ID of the account's personal workspace, recorded in D1 on first use. Racing first
- * calls insert different IDs; the account's primary key keeps one, so every call agrees.
- */
 export async function personalWorkspaceId(accountId: string): Promise<string> {
 	const db = drizzle(env.DB);
 	await db
@@ -36,22 +33,14 @@ export async function personalWorkspaceId(accountId: string): Promise<string> {
 	return mapping.workspaceId;
 }
 
-/** A request the gateway let through, with every identity resolved on the server. */
 export interface Admitted {
 	accountId: string;
 	workspaceId: string;
 	workspace: ReturnType<typeof env.WORKSPACE.getByName>;
 }
 
-// Another account's workspace and an unknown one answer alike, so IDs can't be probed.
 const notFound = () => Response.json({ error: "No such workspace" }, { status: 404 });
 
-/**
- * The only way to a Workspace object. Resolves the Ditto account from the session, refuses
- * an upgrade from another origin, checks in D1 that the account owns `workspaceId` (`null`
- * for its personal workspace, provisioned on first use) and derives the object from that
- * row. Answers a refusal before any object is reached.
- */
 export async function admit(
 	headers: Headers,
 	workspaceId: string | null,
@@ -60,7 +49,6 @@ export async function admit(
 	return admitted instanceof Response ? admitted : admitted.admitted;
 }
 
-/** `admit`, also returning the session refresh's cookies for a caller outside TanStack Start. */
 async function admitRefreshing(
 	headers: Headers,
 	workspaceId: string | null,
@@ -98,19 +86,15 @@ async function admitRefreshing(
 	};
 }
 
-/** Test stage only: how many more tries of something fail. */
 const countSchema = z.object({ count: z.number() });
 
 const callSchema = z.object({ call: z.string(), args: z.array(z.unknown()) });
 
-/** Test stage only: what is kept with a seeded file, as a publication keeps it. */
 const testMetadata = z.record(z.string(), z.string());
 
-/** Test stage only: owner-only hooks that evict the object, read and damage its state, or seed its files. */
 async function testHook(request: Request, admitted: Admitted, hook: string): Promise<Response> {
 	const { method } = request;
 	if (hook === "evict" && method === "POST") {
-		// The abort rejects the call that caused it.
 		await admitted.workspace.evict().catch(() => undefined);
 		return new Response(null, { status: 204 });
 	}
@@ -143,12 +127,12 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		return Response.json(await admitted.workspace.members());
 	}
 	if (hook === "members" && method === "POST") {
-		// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
-		const added = await admitted.workspace.addSpecialist((await request.json()) as Member);
+		const sent = memberSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		const added = await admitted.workspace.addSpecialist(sent.data);
 		return new Response(null, { status: added ? 204 : 409 });
 	}
 	if ((hook === "orders/assign" || hook === "orders/create-bot") && method === "POST") {
-		// An order sent as any bot would send it, so a test can claim what the real one can't.
 		const sent: unknown = await request.json().catch(() => null);
 		const { requester, order, turn } = sent as {
 			requester: string;
@@ -164,7 +148,6 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 	}
 	const late = /^late\/([a-z0-9-]+)$/.exec(hook)?.[1];
 	if (late && method === "GET") {
-		// A call to a bot that passed its membership check before the bot was deleted.
 		try {
 			return Response.json(await env.BOT.getByName(late).stored());
 		} catch (error) {
@@ -172,7 +155,6 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		}
 	}
 	if (hook === "call" && method === "POST") {
-		// Any call a bot's object could still make to its Workspace, sent as that bot would send it.
 		const sent = callSchema.safeParse(await request.json().catch(() => null));
 		if (!sent.success) return malformed();
 		const { call, args } = sent.data;
@@ -182,27 +164,25 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		return Response.json({ answer: answer ?? null });
 	}
 	if (hook === "orders/retry" && method === "POST") {
-		// A retry sent as any bot would send it.
 		const sent = retrySchema.safeParse(await request.json().catch(() => null));
 		if (!sent.success) return malformed();
 		const { requester, task } = sent.data;
 		return Response.json(await admitted.workspace.retryTask(requester, task));
 	}
 	if (hook === "bot-list" && (method === "POST" || method === "DELETE")) {
-		// Writes the D1 bot list behind the object's back, as a failed or stray write would.
 		const db = drizzle(env.DB);
 		const { workspaceId } = admitted;
 		if (method === "DELETE") {
 			await db.delete(workspaceBot).where(eq(workspaceBot.workspaceId, workspaceId));
 		} else {
-			// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
-			const bot = (await request.json()) as Member;
-			await db.insert(workspaceBot).values({ workspaceId, botId: bot.id, name: bot.name });
+			const bot = memberSchema.safeParse(await request.json().catch(() => null));
+			if (!bot.success) return malformed();
+			const { id: botId, name } = bot.data;
+			await db.insert(workspaceBot).values({ workspaceId, botId, name });
 		}
 		return new Response(null, { status: 204 });
 	}
 	if (hook.startsWith("files/") && method === "PUT") {
-		// Seeds the owner's own file, as #20 and #21 will publish one.
 		const key = requestedFileKey(admitted.workspaceId, hook.slice("files/".length));
 		if (key === null) return Response.json({ error: "Unsafe file key" }, { status: 400 });
 		const kept = request.headers.get("x-test-metadata");
@@ -215,14 +195,12 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 	return Response.json({ error: "No such test hook" }, { status: 404 });
 }
 
-/** Opens the personal workspace, with the test stage's interrupt and fault hooks. */
 async function openRoute(request: Request): Promise<Response> {
 	const { headers } = request;
 	const result = await admitRefreshing(headers, null);
 	if (result instanceof Response) return result;
 	const { admitted, refreshed } = result;
 	if (env.TEST_HOOKS === "on" && headers.get("x-test-interrupt") === "after-mapping") {
-		// Stops after the D1 mapping, before the object is reached.
 		const interrupted = Response.json({ interrupted: admitted.workspaceId }, { status: 503 });
 		return withCookies(interrupted, refreshed);
 	}
@@ -237,7 +215,6 @@ async function openRoute(request: Request): Promise<Response> {
 	return withCookies(answer, refreshed);
 }
 
-/** Carries the session refresh's cookies on an answer, except a WebSocket upgrade. */
 export function withCookies(answer: Response, refreshed: Headers): Response {
 	const cookies = refreshed.getSetCookie();
 	if (answer.status === 101 || cookies.length === 0) return answer;
@@ -246,18 +223,14 @@ export function withCookies(answer: Response, refreshed: Headers): Response {
 	return kept;
 }
 
-/** Calls a Durable Object's `GET /` and checks it answers as the class it should be. */
+const namedObjectSchema = z.object({ object: z.string() });
+
 async function answersAs(stub: { fetch(request: Request): Promise<Response> }, className: string) {
 	const response = await stub.fetch(new Request("http://object/"));
-	// oxlint-disable-next-line ditto/decode-json -- Baseline: this read predates the rule.
-	const answer = (await response.json()) as { object?: unknown };
-	return answer.object === className;
+	const answer = namedObjectSchema.safeParse(await response.json().catch(() => null));
+	return answer.data?.object === className;
 }
 
-/**
- * Whether each named binding resolves in this deployment, touched as the owner's own requests
- * would touch it. Never starts the shared computer.
- */
 async function bindings(admitted: Admitted) {
 	const probes = {
 		DB: async () => (await env.DB.prepare("select 1 as one").first("one")) === 1,
@@ -265,7 +238,6 @@ async function bindings(admitted: Admitted) {
 		BOT: () => answersAs(env.BOT.getByName(admitted.workspaceId), "Bot"),
 		CREDENTIALS: () => answersAs(env.CREDENTIALS.getByName(admitted.accountId), "Credentials"),
 		FILES: async () => {
-			// A missing key answers null; only a missing or broken bucket throws.
 			await env.FILES.head(`${admitted.workspaceId}/`);
 			return true;
 		},
@@ -288,19 +260,10 @@ const botOrderSchema = z.object({
 });
 
 const PROFILE_FACT = /^\/profile\/([a-z0-9-]+)(\/restore)?$/;
-/** A bot to delete, or what the owner is told before they do. */
 const DELETE_BOT = /^\/bots\/([a-z0-9-]+)(\/deletion)?$/;
-/** The task trees the owner was told deleting the bot cancels. */
 const shownSchema = z.object({ shown: z.array(z.templateLiteral(["task-", z.uuid()])) });
 const UNSHARE = /^\/profile\/([a-z0-9-]+)\/unshare$/;
 
-/**
- * Answers the owner's side of the shared profile, as a bot's own memory is answered: the profile
- * (`GET /profile`), a fact's change under `/profile/<factId>`, and `POST /profile/undo`, plus
- * Undo on a share, which gives a fact back to the bot that passed it on
- * (`POST /profile/<factId>/unshare`). Nothing here adds to it: only a bot passing on the owner's
- * own words does. Leaves other paths alone.
- */
 async function profileRoute(
 	request: Request,
 	admitted: Admitted,
@@ -341,10 +304,8 @@ async function profileRoute(
 		: Response.json({ error: "No such fact" }, { status: 404 });
 }
 
-/** Answers an admitted request in the Worker, or forwards it to the workspace's object. */
 async function route(request: Request, admitted: Admitted, rest: string): Promise<Response> {
 	const { method } = request;
-	// The object answers its own computer hooks, behind the same TEST_HOOKS switch.
 	if (
 		env.TEST_HOOKS === "on" &&
 		rest.startsWith("/__test/") &&
@@ -352,7 +313,6 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 	) {
 		return testHook(request, admitted, rest.slice("/__test/".length));
 	}
-	// Read from the D1 projection, so listing bots never wakes the object.
 	if (rest === "/bots" && method === "GET") {
 		const bots = await drizzle(env.DB)
 			.select({ id: workspaceBot.botId, name: workspaceBot.name })
@@ -407,7 +367,6 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 		return Response.json({ files }, { headers: { "cache-control": "no-store" } });
 	}
 	if (rest === "/bindings" && method === "GET") return Response.json(await bindings(admitted));
-	// Read-only: nothing edits or deletes an entry through it.
 	if (rest === "/timeline" || rest.startsWith("/timeline/")) {
 		if (rest !== "/timeline" || method !== "GET") {
 			return Response.json({ error: "The team timeline can't be changed" }, { status: 405 });
@@ -422,7 +381,6 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 	if (toBot) return toBot;
 	const url = new URL(request.url);
 	const forwarded = new Request(new URL(rest + url.search, url.origin), request);
-	// Replaces anything the client sent, so only the server-resolved ID reaches the object.
 	forwarded.headers.set("x-ditto-workspace-id", admitted.workspaceId);
 	return admitted.workspace.fetch(forwarded);
 }
@@ -431,11 +389,6 @@ const OPEN = "/api/workspaces/open";
 const ADDRESSED = /^\/api\/workspaces\/([a-z0-9-]+)(\/.*)?$/;
 const FILES = "/files/";
 
-/**
- * Answers `POST /api/workspaces/open` and every request or WebSocket upgrade under
- * `/api/workspaces/<id>`, admitting each before it reaches anything of the workspace's.
- * Leaves other paths alone.
- */
 export async function workspaceGateway(request: Request): Promise<Response | undefined> {
 	const { pathname } = new URL(request.url);
 	if (pathname === OPEN && request.method === "POST") return openRoute(request);
@@ -444,7 +397,6 @@ export async function workspaceGateway(request: Request): Promise<Response | und
 	const rest = addressed[2] ?? "/";
 	const result = await admitRefreshing(request.headers, addressed[1] ?? "");
 	if (result instanceof Response) {
-		// Another account's file and a missing one answer alike, so keys can't be probed.
 		return result.status === 404 && rest.startsWith(FILES) ? noSuchFile() : result;
 	}
 	return withCookies(await route(request, result.admitted, rest), result.refreshed);

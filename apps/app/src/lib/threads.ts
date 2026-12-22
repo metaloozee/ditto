@@ -1,5 +1,3 @@
-// The owner's side of group threads: reading and changing them through the Worker, and laying a
-// thread out as its conversation shows it.
 import * as z from "zod/mini";
 
 import { sentAt } from "#/components/conversation-history.tsx";
@@ -66,7 +64,6 @@ const refusalSchema = z.object({ error: z.string() });
 
 const base = (workspaceId: string) => `/api/workspaces/${workspaceId}/threads`;
 
-/** The workspace's group threads, newest first, or null when they couldn't be read. */
 export async function listThreads(workspaceId: string): Promise<GroupThreadRecord[] | null> {
 	const read = await fetchParsed(
 		base(workspaceId),
@@ -76,11 +73,9 @@ export async function listThreads(workspaceId: string): Promise<GroupThreadRecor
 	return read?.threads ?? null;
 }
 
-/** Thread `id` with everything said in it, or null when it couldn't be read. */
 export const readThread = (workspaceId: string, id: string) =>
 	fetchParsed(`${base(workspaceId)}/${id}`, {}, viewSchema);
 
-/** Sends `body` to `path`: what it answers, why it refused, or null when it didn't go through. */
 async function change<T>(
 	path: string,
 	method: string,
@@ -116,7 +111,6 @@ export const addToThread = (workspaceId: string, id: string, bot: string) =>
 export const removeFromThread = (workspaceId: string, id: string, bot: string) =>
 	change(`${base(workspaceId)}/${id}/members/${bot}`, "DELETE", undefined, viewSchema);
 
-/** What a thread's conversation shows of `entries`, each bot as `botOf` gives it, at the reader's time. */
 export function threadItems(
 	entries: readonly ThreadEntry[],
 	botOf: (member: Member) => TeamBot,
@@ -155,7 +149,6 @@ export function threadItems(
 	});
 }
 
-/** How a thread's stop shows, each bot as `botOf` gives it, at the reader's time. */
 export function threadStop(
 	stop: ThreadStopRecord,
 	botOf: (member: Member) => TeamBot,

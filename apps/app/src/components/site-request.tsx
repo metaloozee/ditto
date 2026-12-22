@@ -1,6 +1,3 @@
-// The in-chat request the bot posts when the shared computer's filter blocks a site (ADR-0014).
-// The request is workspace state: the card shows it as the Workspace keeps it, and every answer
-// goes through the Worker.
 import { Alert02Icon, MoreHorizontalIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
@@ -23,37 +20,25 @@ import { useIsMobile } from "#/hooks/use-mobile.ts";
 import { SITE_SETS } from "#/lib/site-sets.ts";
 import type { BlockedSite, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
 
-/** A site set as the card shows it. The server defines the sets (`lib/site-sets.ts`). */
 export interface SiteSet {
 	id: string;
 	name: string;
 	hosts: string[];
 }
 
-/** The sets as the server defines them, with their hosts in the order it lists them. */
 export const SITE_SET_CHOICES: SiteSet[] = SITE_SETS.map(({ id, name, hosts }) => ({
 	id,
 	name,
 	hosts: hosts.map(({ host }) => host),
 }));
 
-/** A request as the card needs it: the blocked host, and where its answer stands. */
 export type SiteRequestState = Pick<BlockedSite, "host" | "status" | "answer">;
 
 type Choice = "set" | "list" | "all";
 
-/** Makes a change to the request; resolves to why it didn't, or undefined. */
 type Change<T> = (change: T) => Promise<string | undefined>;
 
 const countSites = (count: number) => (count === 1 ? "1 site" : `${count} sites`);
-
-/*
- * Every variant of the card is one Step: a head, an optional body and an actions row.
- * The card pads 16px on every side and leaves 16px between slots; a body spaces its own
- * parts 12px apart. Wide, actions sit in a row with the primary first; narrow, they stack
- * full width in the same order. The card's height follows its step, so no variant leaves
- * space behind it.
- */
 
 export function SiteRequest({
 	request,
@@ -66,21 +51,16 @@ export function SiteRequest({
 	bare = false,
 }: {
 	request: SiteRequestState;
-	/** What the owner asked for, which the request is needed to finish. */
 	task: string;
 	sets: SiteSet[];
-	/** The choice open at first, for the design page. */
 	initialChoice?: Choice;
 	onAnswer: Change<SiteAnswer>;
 	onUndo: () => Promise<string | undefined>;
-	/** Has the bot read the owner's pasted words: the sites it read, or why it couldn't. */
 	onReadList: (text: string) => Promise<ReadSiteList | string>;
-	/** Just the card, without the bot's line, for a page that names the request itself. */
 	bare?: boolean;
 }) {
 	const { host } = request;
 	const [choice, setChoice] = useState<Choice | null>(initialChoice ?? null);
-	// Which change is on its way, so its button shows it and no second one starts.
 	const [busy, setBusy] = useState<SiteAnswer["kind"] | "undo" | null>(null);
 	const narrow = useIsMobile();
 	const answered = request.status !== "pending";
@@ -120,7 +100,6 @@ export function SiteRequest({
 			/>
 		);
 
-	// On a phone the choice opens in a sheet, so the card itself stays on the request.
 	const variant = answered ? request.status : !narrow && choice ? choice : "waiting";
 	const card = (
 		<Card className="w-full" role="region" aria-label={`Site request for ${host}`}>
@@ -171,17 +150,12 @@ export function SiteRequest({
 					computer can’t reach it yet.
 				</ConversationContent>
 			</ConversationBubble>
-			{/* The prompt rides under the message as an attachment, so it reads as Ditto speaking. */}
 			<ConversationBubble className="w-full max-w-md">{card}</ConversationBubble>
 			{drawer}
 		</>
 	);
 }
 
-/**
- * Animates the card's height between steps and blurs the new step in, so a change reads as the
- * same card settling rather than one card swapped for another.
- */
 export function Morph({ id, children }: { id: string; children: React.ReactNode }) {
 	const inner = useRef<HTMLDivElement>(null);
 	const [height, setHeight] = useState<number>();
@@ -229,7 +203,6 @@ export function Step({
 	);
 }
 
-/** The blocked host and where the request stands: the head of every step before an answer. */
 function RequestHead({ host }: { host: string }) {
 	return (
 		<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -342,7 +315,6 @@ interface ChoiceProps {
 	onDecide: (answer: SiteAnswer) => void;
 }
 
-/** One of the three deeper choices, in the card on a wide screen or in the sheet on a phone. */
 function ChoiceStep({
 	choice,
 	sets,
@@ -363,7 +335,6 @@ function ChoiceStep({
 	return <AllChoice {...props} title={title} />;
 }
 
-/** The card keeps the request in view above the choice; the sheet has its own title instead. */
 function ChoiceStepFrame({
 	host,
 	narrow,
@@ -464,10 +435,6 @@ function SetChoice({ onDecide, sets, ...frame }: ChoiceProps & { sets: SiteSet[]
 	);
 }
 
-/**
- * The owner's words, read by the bot into exact sites. Nothing is allowed until the owner, who
- * can remove any, confirms them; changing the words asks for a new reading.
- */
 function ListChoice({
 	onDecide,
 	onReadList,
@@ -479,7 +446,6 @@ function ListChoice({
 	const [readingNow, setReadingNow] = useState(false);
 	const [error, setError] = useState<string>();
 	const [removed, setRemoved] = useState<Set<string>>(new Set());
-	// A reading stands only for the words it read.
 	const read = reading?.text === text ? reading.read : null;
 	const hosts = read ? read.hosts.filter((host) => !removed.has(host)) : [];
 
@@ -588,10 +554,6 @@ const CHIP =
 const CHIP_PRESS =
 	"transition-[scale,background-color] duration-150 ease-out active:scale-[0.96] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent";
 
-/**
- * The sites an answer allowed, as the card lists them: a list or set in its own order, with the
- * blocked host in front when the set leaves it out.
- */
 function allowedHosts(host: string, answer: SiteAnswer | undefined, sets: SiteSet[]): string[] {
 	if (answer?.kind === "list") return answer.hosts;
 	if (answer?.kind === "set") {
@@ -601,7 +563,6 @@ function allowedHosts(host: string, answer: SiteAnswer | undefined, sets: SiteSe
 	return answer?.kind === "site" ? [host] : [];
 }
 
-/** What the owner answered and the way back, in the card that asked. */
 function SettledStep({
 	request: { host, status, answer },
 	sets,

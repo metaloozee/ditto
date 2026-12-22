@@ -7,16 +7,11 @@ import { toast } from "#/components/ui/toast.tsx";
 import { changeFact, undoFactChange } from "#/lib/memory-api.ts";
 import type { MemorySource, RememberedFact } from "#/lib/memory.ts";
 
-/** When something happened, as the sheet says it: "Today, 10:02 AM". */
 const when = (at: string) => {
 	const { day, time } = sentAt(at);
 	return `${day}, ${time}`;
 };
 
-/**
- * Where a fact came from, as the sheet says it: the owner's message by its exchange, and by the
- * bot it was said to (`via`) when that isn't the bot listing it.
- */
 function sourceShown(
 	source: FactSource,
 	exchangeOf: (turnId: string) => string | undefined,
@@ -32,15 +27,10 @@ function sourceShown(
 			...(via ? { via } : {}),
 		};
 	}
-	// Something untrusted keeps its kind and reference as stored.
 	const { turnId: _, at: __, ...untrusted } = source;
 	return { ...untrusted, when: at };
 }
 
-/**
- * A fact as `name`'s sheet shows it, its source named by the exchange `exchangeOf` its turn, and
- * by the bot the owner said it to when a shared fact came from another bot.
- */
 export const shown = (
 	fact: Fact,
 	name: string,
@@ -60,10 +50,6 @@ export const shown = (
 	};
 };
 
-/**
- * What a search of a bot's memory found, as find shows a fact: its text (a file's, around the
- * match) and where it came from.
- */
 export const found = (
 	match: MemoryMatch,
 	exchangeOf: (turnId: string) => string | undefined,
@@ -81,11 +67,6 @@ export const found = (
 	forgotten: false,
 });
 
-/**
- * The memory at `path`, a bot's own or the shared profile, as bot `name`'s sheet uses it: each
- * change goes to it at once, the facts as kept then reach `onFacts`, and the owner's latest
- * change can be undone. The page holds `facts`, so it can read the memory again after a turn.
- */
 export function useBotMemory({
 	path,
 	name,
@@ -99,7 +80,6 @@ export function useBotMemory({
 	onFacts: (facts: Fact[]) => void;
 	exchangeOf: (turnId: string) => string | undefined;
 }): BotMemory {
-	// The owner's latest change, to this memory only: another bot's sheet starts without one.
 	const [latest, setLatest] = useState<{ path: string; change: FactChange }>();
 	const recent = latest?.path === path ? latest.change : undefined;
 	const failed = () =>

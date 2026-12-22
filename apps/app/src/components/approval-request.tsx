@@ -1,6 +1,3 @@
-// The in-chat request the bot posts when an action needs the owner's approval (ADR-0015). The
-// request is workspace state: the card shows it as the Workspace keeps it, and every answer goes
-// through the Worker.
 import { Alert02Icon, Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
@@ -15,10 +12,8 @@ import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
 import type { ActionApproval } from "#/workspace-rpc.ts";
 
-/** A request as the card needs it. */
 export type ApprovalState = Pick<ActionApproval, "bot" | "action" | "status" | "always">;
 
-/** Where an answered request stands, as its settled step says it. */
 function settled({ status, always }: ApprovalState) {
 	if (status === "declined") return { title: "Denied", detail: "It didn’t run", tone: "declined" };
 	if (status === "expired") {
@@ -51,11 +46,8 @@ export function ApprovalRequest({
 	bare = false,
 }: {
 	approval: ApprovalState;
-	/** What the owner asked for, which the action is for. */
 	task: string;
-	/** Just the card, without the bot's line, for a page that names the request itself. */
 	bare?: boolean;
-	/** Answers the request; resolves to why it wasn't, or undefined. */
 	onAnswer: (decision: Decision) => Promise<string | undefined>;
 }) {
 	const [busy, setBusy] = useState<Decision | null>(null);
@@ -129,7 +121,6 @@ export function ApprovalRequest({
 			<ConversationBubble>
 				<ConversationContent>I need your OK to run a command for “{task}”.</ConversationContent>
 			</ConversationBubble>
-			{/* The prompt rides under the message as an attachment, so it reads as Ditto speaking. */}
 			<ConversationBubble className="w-full max-w-md">{card}</ConversationBubble>
 		</>
 	);
@@ -168,7 +159,6 @@ function SettledHead({ approval }: { approval: ApprovalState }) {
 	);
 }
 
-/** The exact action the owner is answering for, as the Workspace keeps it. */
 function ActionShown({ approval: { action, bot } }: { approval: ApprovalState }) {
 	return (
 		<div className="flex flex-col gap-1 rounded-lg bg-muted px-3 py-2">

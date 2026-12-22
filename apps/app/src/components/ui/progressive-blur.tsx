@@ -3,12 +3,6 @@ import type * as React from "react";
 
 const LAYERS = [1, 4, 12];
 
-/**
- * Content scrolling under floating chrome blurs more the closer it gets to the edge. Each
- * layer blurs harder than the last and is masked to one band of the gradient, so the
- * blur ramps up instead of stopping at a hard line. A tint toward the page colour rides on
- * top so text over it stays legible.
- */
 function ProgressiveBlur({
 	side = "top",
 	className,

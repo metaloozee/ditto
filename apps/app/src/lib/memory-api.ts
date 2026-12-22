@@ -1,19 +1,14 @@
-// The browser's side of a memory, a bot's own or the workspace's shared profile: reading it, and
-// the owner's changes to it.
 import * as z from "zod/mini";
 
 import type { Fact, FactChange, FactEdit, FactSource, MemoryMatch } from "#/bot-rpc.ts";
 
 import { fetchParsed } from "./fetch-parsed.ts";
 
-/** Where bot `botId`'s own memory is read and changed. */
 export const botMemoryPath = (workspaceId: string, botId: string) =>
 	`/api/workspaces/${workspaceId}/bots/${botId}/memory`;
 
-/** Where the workspace's shared profile is read and changed. */
 export const sharedProfilePath = (workspaceId: string) => `/api/workspaces/${workspaceId}/profile`;
 
-/** Where something untrusted came from: when, and the turn that read it, if one did. */
 const read = { turnId: z.optional(z.string()), at: z.string() };
 
 const sourceSchema: z.ZodMiniType<FactSource> = z.union([
@@ -57,15 +52,10 @@ const changedSchema: z.ZodMiniType<{ change: FactChange; facts: Fact[] }> = z.ob
 	facts: z.array(factSchema),
 });
 
-/** The memory at `path`. Null when unreachable, or when the answer isn't that. */
 export async function readMemory(path: string): Promise<Fact[] | null> {
 	return (await fetchParsed(path, { cache: "no-store" }, factsSchema))?.facts ?? null;
 }
 
-/**
- * Makes the owner's change to fact `factId` of the memory at `path`. Answers the change and the
- * facts as they are now, or null when it didn't go through.
- */
 export async function changeFact(
 	path: string,
 	factId: string,
@@ -107,10 +97,6 @@ const matchSchema: z.ZodMiniType<MemoryMatch> = z.union([
 
 const matchesSchema = z.object({ matches: z.array(matchSchema) });
 
-/**
- * The facts in use and memory files of the memory at `path` that hold `query`. Null when
- * unreachable, or when the answer isn't one; aborting `signal` gives up on it.
- */
 export async function searchMemory(
 	path: string,
 	query: string,
@@ -122,11 +108,6 @@ export async function searchMemory(
 
 const unsharedSchema = z.object({ facts: z.array(factSchema), returned: z.string() });
 
-/**
- * Undoes the share of fact `factId`: the bot that passed it on keeps it again, and the shared
- * profile no longer holds it. Answers the profile now and the bot's own fact it went back to,
- * or null when it didn't go through.
- */
 export async function unshareFact(
 	workspaceId: string,
 	factId: string,
@@ -137,10 +118,6 @@ export async function unshareFact(
 
 const sharedSchema = z.object({ shared: z.string() });
 
-/**
- * Shares bot `botId`'s fact `factId` again, from the card of turn `turnId`. Answers its fact in
- * the shared profile, or null when it didn't go through.
- */
 export async function shareFact(
 	workspaceId: string,
 	botId: string,
@@ -159,7 +136,6 @@ export async function shareFact(
 	return shared?.shared ?? null;
 }
 
-/** Reverses the owner's change `changeId` to the memory at `path`. Answers the facts now, or null. */
 export async function undoFactChange(path: string, changeId: string): Promise<Fact[] | null> {
 	const undone = await fetchParsed(
 		`${path}/undo`,

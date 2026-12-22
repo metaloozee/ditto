@@ -13,7 +13,6 @@ import {
 	workersAiConversations,
 } from "../models/workers-ai.ts";
 
-/** A visitor signed in with GitHub who has opened their personal workspace. */
 async function owner() {
 	const visitor = await newVisitor();
 	await signInWithGitHub(visitor.context, gitHubUser());
@@ -23,14 +22,12 @@ async function owner() {
 	return { ...visitor, workspaceId };
 }
 
-/** Test stage only: writes an object into the owner's own workspace, as #20 and #21 will. */
 async function seed(
 	context: BrowserContext,
 	workspaceId: string,
 	path: string,
 	body: string,
 	contentType = "text/plain",
-	/** What the Workspace keeps with a file a bot published. */
 	published: Record<string, string> = {},
 ) {
 	const response = await context.request.put(
@@ -60,7 +57,6 @@ async function listed(context: BrowserContext, workspaceId: string) {
 	return ((await response.json()) as { files: Listed[] }).files;
 }
 
-/** Requests a file with only the visitor's cookies. `path` is sent exactly as written. */
 async function read(context: BrowserContext, workspaceId: string, path: string) {
 	const response = await context.request.get(`/api/workspaces/${workspaceId}/files/${path}`);
 	return {
@@ -72,7 +68,6 @@ async function read(context: BrowserContext, workspaceId: string, path: string) 
 
 const at = (workspaceId: string, path: string) => `/api/workspaces/${workspaceId}${path}`;
 
-/** Starts the owner's real computer, whose files are on an actual disk. */
 async function start(context: BrowserContext, workspaceId: string) {
 	const response = await context.request.post(at(workspaceId, "/computer/start"), {
 		timeout: 180_000,
@@ -86,7 +81,6 @@ async function stop(context: BrowserContext, workspaceId: string) {
 	return (await response.json()) as { computer: string };
 }
 
-/** Test stage only: makes the next `count` uploads of a published file to R2 fail. */
 async function failUploads(context: BrowserContext, workspaceId: string, count: number) {
 	const response = await context.request.put(at(workspaceId, "/__test/computer/fail-uploads"), {
 		data: { count },
@@ -94,7 +88,6 @@ async function failUploads(context: BrowserContext, workspaceId: string, count: 
 	expect(response.status(), await response.text()).toBe(204);
 }
 
-/** What the model was told last: the newest request billed to `accountId`, as one text. */
 async function lastToldModel(accountId: string) {
 	const said = (await workersAiConversations(accountId)).at(-1) ?? [];
 	return said.map((each) => `${each.role}: ${each.text}`).join("\n");
@@ -159,7 +152,6 @@ describe("a workspace's private files", () => {
 		try {
 			await start(context, workspaceId);
 			await failUploads(context, workspaceId, 1);
-			// The task's output, written by the bot's own command on the computer.
 			const command = `printf 'region,total\\nnorth,6620\\nsouth,4127\\n' > report.csv`;
 			await replyToNextWorkersAiTurn({
 				account: accountId,
@@ -179,14 +171,12 @@ describe("a workspace's private files", () => {
 			});
 			await post(context, workspaceId, botId, "Total the regions into report.csv and publish it.");
 
-			// The failed upload acknowledged nothing: the model has no link, so neither has the owner.
 			const failed = await lastToldModel(accountId);
 			expect(failed).toMatch(/not published/i);
 			expect(failed).not.toMatch(PUBLISHED_LINK);
 			const { log } = await botConversation(context, workspaceId, botId);
 			expect(log.map(({ text }) => text).join("\n")).not.toMatch(PUBLISHED_LINK);
 
-			// Publishing reads only what the bot's own commands could: root's files stay out.
 			for (const path of ["/etc/shadow", "report.csv"]) {
 				await replyToNextWorkersAiTurn({
 					account: accountId,
@@ -201,7 +191,6 @@ describe("a workspace's private files", () => {
 			const link = PUBLISHED_LINK.exec(retried)?.[0] ?? "";
 			expect(link).toContain(`/api/workspaces/${workspaceId}/files/published/`);
 
-			// The link outlives the computer: its bytes are in R2, not on the disk.
 			await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
 			const opened = await context.request.get(link);
 			expect(opened.status()).toBe(200);
@@ -234,7 +223,6 @@ describe("a workspace's private files", () => {
 		await useIncluded(context);
 		try {
 			await start(context, workspaceId);
-			// Files the shell user can read, outside the bot's folder: another bot's, and /tmp's.
 			const command = [
 				"mkdir -p ../other-bot",
 				"printf 'other bot' > ../other-bot/secret.txt",
@@ -276,7 +264,6 @@ describe("a workspace's private files", () => {
 		const { context, workspaceId } = await owner();
 		keepSignedIn(context);
 		const writer = await addSpecialist(context, workspaceId, "Writer");
-		// One storage page holds 100 files when it carries what is kept with each.
 		const older = Array.from({ length: 101 }, (_, index) => `a-${index}/old.txt`);
 		for (let from = 0; from < older.length; from += 20) {
 			await Promise.all(
@@ -306,7 +293,6 @@ describe("a workspace's private files", () => {
 		expect(files).toHaveLength(103);
 		expect(files.slice(0, 3)).toMatchObject([
 			{ name: "Q3 résumé.txt", bytes: 3, bot: { name: "Zoé", deleted: true } },
-			// Published before names were kept, by a bot that has left.
 			{ name: "unnamed.txt", bot: { name: null, deleted: true } },
 			{ name: "old.txt", bot: { name: "Writer", deleted: false } },
 		]);
@@ -338,7 +324,6 @@ describe("a workspace's private files", () => {
 			at(alice.workspaceId, "/files/published/p-2/launch.md"),
 		]);
 
-		// Only published files are the owner's to delete here.
 		expect((await remove(alice.context, "home/bot-1.tar.gz")).status()).toBe(404);
 		expect((await read(alice.context, alice.workspaceId, "home/bot-1.tar.gz")).status).toBe(200);
 	});
@@ -415,7 +400,6 @@ describe("a workspace's private files", () => {
 			await named.getByRole("link", { name: "Download prices.md" }).first().waitFor();
 		};
 		await saysDeleted();
-		// The specialist's own conversation, and the page opened again, say so too.
 		await page
 			.getByRole("button", { name: /^Writer/ })
 			.first()
@@ -425,7 +409,6 @@ describe("a workspace's private files", () => {
 		await page.reload({ waitUntil: "networkidle" });
 		await saysDeleted();
 
-		// Deleted on another device, it says so once the owner is back on this page.
 		const prices = (await listed(context, workspaceId)).find(({ name }) => name === "prices.md");
 		expect((await context.request.delete(prices!.link)).status()).toBe(204);
 		await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));

@@ -10,7 +10,6 @@ export const memberSchema: z.ZodMiniType<Member> = z.object({
 	role: z.optional(z.string()),
 });
 
-/** A deleted bot can't send its own deletion in a conversation sync. */
 export async function readDeletedBots(workspaceId: string): Promise<Member[]> {
 	const response = await fetch(`/api/workspaces/${workspaceId}/deleted-bots`).catch(() => null);
 	if (!response?.ok) return [];
@@ -27,7 +26,6 @@ const workSchema: z.ZodMiniType<UnfinishedTask[]> = z.array(
 const deletionSchema: z.ZodMiniType<Deletion> = z.object({ files: z.number(), work: workSchema });
 const refusedDeletion = z.object({ work: workSchema });
 
-/** What deleting bot `id` would do, or null when no answer came back. */
 export async function readDeletion(workspaceId: string, id: string): Promise<Deletion | null> {
 	const response = await fetch(`/api/workspaces/${workspaceId}/bots/${id}/deletion`).catch(
 		() => null,
@@ -36,10 +34,6 @@ export async function readDeletion(workspaceId: string, id: string): Promise<Del
 	return deletionSchema.safeParse(await response.json().catch(() => null)).data ?? null;
 }
 
-/**
- * Deletes bot `id`, which another page may have done, cancelling the task trees `shown`: the work
- * it has a part in now, when that is more, or null if it failed.
- */
 export async function deleteBot(
 	workspaceId: string,
 	id: string,
@@ -56,7 +50,6 @@ export async function deleteBot(
 	return refusedDeletion.safeParse(answer).data?.work ?? null;
 }
 
-/** Creates the bot the owner ordered: the bot, why not, or null when no answer came back. */
 export async function createBot(
 	workspaceId: string,
 	order: BotOrder,

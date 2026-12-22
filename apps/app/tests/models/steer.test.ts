@@ -1,5 +1,3 @@
-// Steering a busy bot (#112): a message sent while a turn runs queues behind it, unless the owner
-// steers it into the running turn, which then reads it at its next step.
 import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
@@ -57,7 +55,6 @@ const STEERED = "Steered · Ditto read it mid-reply";
 
 const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 15_000 });
 
-/** An owner on the included model, whose requests only get the replies scripted for them. */
 async function setUp() {
 	const signedIn = await owner();
 	onTestFinished(() => retireWorkersAiAccount(signedIn.accountId));
@@ -68,7 +65,6 @@ async function setUp() {
 	return { ...signedIn, page };
 }
 
-/** What the bot stored: its turns, oldest first, and its queue. */
 async function storedOf(page: Page, workspaceId: string, botId: string) {
 	const stored = await botStored(page.context(), workspaceId, botId);
 	const turns = Object.entries(stored)
@@ -77,7 +73,6 @@ async function storedOf(page: Page, workspaceId: string, botId: string) {
 	return { turns, queue: (stored.queue as Queued[] | undefined) ?? [] };
 }
 
-/** Types `text` and steers it with ⌘/Ctrl+Enter, settling once the bot has taken it. */
 async function steer(page: Page, text: string) {
 	const taken = page.waitForResponse(
 		(response) => response.request().method() === "POST" && response.url().endsWith("/turns"),
@@ -87,7 +82,6 @@ async function steer(page: Page, text: string) {
 	await taken;
 }
 
-/** What the owner said to bots, as the team timeline records it. */
 async function saidOnTimeline(page: Page, workspaceId: string) {
 	const response = await page.context().request.get(at(workspaceId, "/timeline"));
 	expect(response.status()).toBe(200);
@@ -97,7 +91,6 @@ async function saidOnTimeline(page: Page, workspaceId: string) {
 	);
 }
 
-/** The bot's own messages that a search of its conversation for `query` finds, and their turns. */
 async function hits(page: Page, workspaceId: string, botId: string, query: string) {
 	const response = await page
 		.context()
@@ -109,18 +102,15 @@ async function hits(page: Page, workspaceId: string, botId: string, query: strin
 	return matched;
 }
 
-/** The texts of the bot's own messages that a search of its conversation for `query` finds. */
 async function found(page: Page, workspaceId: string, botId: string, query: string) {
 	return (await hits(page, workspaceId, botId, query)).map(({ text }) => text);
 }
 
-/** What Stop gave back that the bot still keeps for the owner's field, settled or not. */
 async function keptUnsent(page: Page, workspaceId: string, botId: string) {
 	const stored = await botStored(page.context(), workspaceId, botId);
 	return ((stored.unsent as Queued[] | undefined) ?? []).map(({ message }) => message);
 }
 
-/** How many of a conversation's messages say `text`, whoever said them. */
 const saying = (said: { text: string }[], text: string) =>
 	said.filter((each) => each.text.includes(text)).length;
 
@@ -135,7 +125,6 @@ describe("a message to a busy bot", () => {
 		await page.close();
 		await evictBot(context, workspaceId, botId);
 
-		// No page reconnect or new send to wake the queue.
 		await poll(async () =>
 			(await workersAiConversations(accountId)).map((said) => saying(said, LATER)),
 		).toEqual([0, 1]);
@@ -165,7 +154,6 @@ describe("a message to a busy bot", () => {
 			{ message: LATER, reply: "Linked." },
 		]);
 		expect(queue).toEqual([]);
-		// The running turn never read it: only the turn of its own did.
 		const asked = await workersAiConversations(accountId);
 		expect(asked.map((said) => saying(said, LATER))).toEqual([0, 1]);
 		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK, LATER]);
@@ -176,7 +164,6 @@ describe("a message whose bookkeeping fails", () => {
 	it("is taken and answered, though its alarm writes fail", async () => {
 		const { context, page, accountId, workspaceId, botId } = await setUp();
 		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
-		// The writes that keep and then cancel its timeline job, each with the try after it.
 		await failNext(context, workspaceId, botId, { alarms: 4 });
 
 		const { status, body } = await post(context, workspaceId, botId, ASK);
@@ -249,7 +236,6 @@ describe("a steered message", () => {
 				hold: true,
 				account: accountId,
 			});
-			// Pi places one steer per step. Give it a second step before proposing the command.
 			await replyToNextWorkersAiTurn({
 				deltas: [],
 				calls: [{ name: "current_time" }],
@@ -337,19 +323,16 @@ describe("a steered message", () => {
 			pair: INCLUDED_PAIR,
 			steered: [expect.objectContaining({ message: STEER, at: "Starting.".length })],
 		});
-		// The second step read it, after the tool's answer; the first never did.
 		const asked = await workersAiConversations(accountId);
 		expect(asked).toHaveLength(2);
 		expect(asked.map((said) => saying(said, STEER))).toEqual([0, 1]);
 		expect(asked[1]?.at(-1)).toMatchObject({ role: "user", text: STEER });
 		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK, STEER]);
-		// Find opens the turn that read it, not an exchange of its own.
 		const steeredHit = (await hits(page, workspaceId, botId, "not npm")).find(
 			({ text }) => text === STEER,
 		);
 		expect(steeredHit?.turnId).toBe(turns[0]?.id);
 
-		// The reply reads in two halves around it, once, as it did live.
 		const order = async () =>
 			(await messages(page).innerText()).match(
 				/Starting\.|Use pnpm, not npm\.|Switched to pnpm\./g,
@@ -418,19 +401,16 @@ describe("Stop with messages waiting", () => {
 		expect(turns[0]?.steered).toBeUndefined();
 		const asked = await workersAiConversations(accountId);
 		expect(asked).toHaveLength(1);
-		// The bot never had them: neither the team timeline nor its conversation records them.
 		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([ASK]);
 		await expect(found(page, workspaceId, botId, "pnpm")).resolves.toEqual([]);
 		await expect(found(page, workspaceId, botId, "changelog")).resolves.toEqual([]);
 
-		// The bot keeps them until the owner sends from the field, so a reload puts them back.
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER, LATER]);
 		await page.reload();
 		await messages(page).getByText("Starting.").waitFor();
 		await poll(async () => composer(page).inputValue()).toBe(`${STEER}\n${LATER}`);
 		await expect(messages(page).getByText(STEER).count()).resolves.toBe(0);
 
-		// Sent, they go with the message they became, and a reload brings nothing back.
 		await replyToNextWorkersAiTurn({ deltas: ["Both noted."], account: accountId });
 		await composer(page).press("Enter");
 		await messages(page).getByText("Both noted.").waitFor({ timeout: 15_000 });
@@ -453,7 +433,6 @@ describe("Stop whose answers never reach the page", () => {
 		await send(page, STEER);
 		await messages(page).getByText("Queued", { exact: true }).waitFor();
 
-		// The bot stops, but every answer, a repeated Stop's too, is lost on the way back.
 		let stops = 0;
 		await page.route("**/stop", async (route) => {
 			stops += 1;
@@ -465,7 +444,6 @@ describe("Stop whose answers never reach the page", () => {
 		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
 			"stopped",
 		);
-		// The socket gives them back all the same.
 		await poll(async () => composer(page).inputValue()).toBe(STEER);
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
 
@@ -484,7 +462,6 @@ describe("Stop whose answers never reach the page", () => {
 	}, 60_000);
 });
 
-/** Stops a held turn with `STEER` queued behind it, so Stop gives `STEER` back to the field. */
 async function stopWithOneQueued() {
 	const set = await setUp();
 	const { page, accountId, workspaceId, botId } = set;
@@ -503,7 +480,6 @@ async function stopWithOneQueued() {
 	return set;
 }
 
-/** A wait the test ends with `open`. */
 function gate() {
 	let open = () => {};
 	const opened = new Promise<void>((done) => (open = done));
@@ -519,7 +495,6 @@ describe("dismissing what Stop gave back", () => {
 
 		await unsentNotice(page).getByRole("button", { name: "Dismiss" }).click();
 		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
-		// The owner left the field as it was given back, so it lets the message go too.
 		await poll(async () => composer(page).inputValue()).toBe("");
 
 		await page.reload();
@@ -537,7 +512,6 @@ describe("what Stop gave back, open on several pages", () => {
 		await open(kept, "/");
 		const edited = await context.newPage();
 		await open(edited, "/");
-		// Each page opened since the Stop puts it back in its own field.
 		await poll(async () => composer(kept).inputValue()).toBe(STEER);
 		await poll(async () => composer(edited).inputValue()).toBe(STEER);
 		await composer(edited).fill(`${STEER} Keep the lockfile.`);
@@ -586,7 +560,6 @@ describe("what Stop gave back, sent from two pages before either heard", () => {
 				data: { message: STEER, takes: [kept?.id] },
 			});
 
-		// Its stream stays open while the model's answer is held.
 		const first = sendKept();
 		try {
 			await poll(async () =>
@@ -627,7 +600,6 @@ describe("a send of what Stop gave back whose turn can't be saved", () => {
 		const { turns } = await storedOf(page, workspaceId, botId);
 		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
-		// Past when the job kept for the send that wasn't saved would tell the timeline of it too.
 		await new Promise((done) => setTimeout(done, 7_000));
 		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([ASK, STEER]);
 	}, 60_000);
@@ -641,7 +613,6 @@ describe("a Stop whose alarm write fails", () => {
 		await messages(page).getByText("Starting.").waitFor();
 		await failNext(context, workspaceId, botId, { alarms: 1 });
 		await page.getByRole("button", { name: "Stop", exact: true }).click();
-		// The model's answer is still held, so only the Stop can end the turn.
 		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
 			"stopped",
 		);
@@ -670,14 +641,11 @@ describe("a send of what Stop gave back that doesn't go", () => {
 	it("gives the text back to the field, still taken from the bot's messages", async () => {
 		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
 
-		// Too long once joined, as text given back can be: it stays in the field, which says why,
-		// and never leaves the page.
 		const long = `${STEER}\n${"x".repeat(MESSAGE_LENGTH)}`;
 		await composer(page).evaluate((field: HTMLTextAreaElement, text) => {
 			field.value = text;
 		}, long);
 		await composer(page).press("Enter");
-		// Said beside the field and tied to it, never in the browser's own bubble.
 		await poll(() =>
 			composer(page).evaluate(
 				(field: HTMLTextAreaElement) =>
@@ -694,7 +662,6 @@ describe("a send of what Stop gave back that doesn't go", () => {
 		await expect(composer(page).inputValue()).resolves.toBe(long);
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
 
-		// Refused by the bot: the field gets it back, and the bot still keeps what it came from.
 		await composer(page).fill(STEER);
 		await page.route("**/turns", (route) =>
 			route.request().method() === "POST"
@@ -705,10 +672,8 @@ describe("a send of what Stop gave back that doesn't go", () => {
 		await poll(async () => composer(page).inputValue()).toBe(STEER);
 		await unsentNotice(page).waitFor();
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([STEER]);
-		// The field holds it, so no "Not sent" bubble shows it twice.
 		await expect(messages(page).getByText("Not sent", { exact: true }).count()).resolves.toBe(0);
 
-		// Sent again, it takes them: the bot lets them go and a reload brings nothing back.
 		await page.unroute("**/turns");
 		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
 		await composer(page).press("Enter");
@@ -754,7 +719,6 @@ describe("a send the bot took whose answer is lost while the socket is down", ()
 			const lose = gate();
 			const lost = gate();
 			await page.route("**/turns", async (route) => {
-				// The whole reply is written before the answer is lost.
 				await route.fetch();
 				await lose.opened;
 				await route.abort();
@@ -768,7 +732,6 @@ describe("a send the bot took whose answer is lost while the socket is down", ()
 				await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
 				lose.open();
 				await lost.opened;
-				// Long enough for a page that took it as refused to give the text back.
 				await new Promise((done) => setTimeout(done, 1_000));
 			} else {
 				lose.open();
@@ -787,7 +750,6 @@ describe("a send the bot took whose answer is lost while the socket is down", ()
 });
 
 describe("a discard that fails", () => {
-	/** Holds the page's next discards until `fail`, which loses them on the way to the bot. */
 	const losingDiscards = async (page: Page) => {
 		const { open: fail, opened } = gate();
 		await page.route("**/unsent/discard", async (route) => {
@@ -805,7 +767,6 @@ describe("a discard that fails", () => {
 		await asked;
 		await expect(unsentNotice(page).count()).resolves.toBe(0);
 
-		// Sent while the discard is out: the field no longer holds the text, so the bot keeps it.
 		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
 		await send(page, LATER);
 		await messages(page).getByText("Linked.").waitFor({ timeout: 15_000 });
@@ -816,7 +777,6 @@ describe("a discard that fails", () => {
 		await poll(async () => composer(page).inputValue()).toBe(`Then post it.\n${STEER}`);
 		await unsentNotice(page).waitFor();
 
-		// Emptied again, it goes.
 		await page.unroute("**/unsent/discard");
 		await composer(page).fill("");
 		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
@@ -952,7 +912,6 @@ describe("what Stop gave back, with a group thread open", () => {
 describe("a Stop asked again while its turn still ends", () => {
 	it("gives back only what waited before the first Stop, and keeps what came after", async () => {
 		const { context, workspaceId, botId } = await owner();
-		// An expired plan sign-in, whose held refresh keeps the stopped turn from ending.
 		const credential = await chatgptCredential({ expired: true });
 		const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
 		expect(imported.status()).toBe(204);
@@ -975,7 +934,6 @@ describe("a Stop asked again while its turn still ends", () => {
 			const stored = await botStored(context, workspaceId, botId);
 			expect(((stored.queue ?? []) as Queued[]).map(({ message }) => message)).toEqual([LATER]);
 			expect(((stored.unsent ?? []) as Queued[]).map(({ message }) => message)).toEqual([STEER]);
-			// Nothing scripted answers it, so it doesn't run once the turn ends.
 			await writeBotStored(context, workspaceId, botId, { queue: [] });
 		} finally {
 			await releaseRefresh();
@@ -989,7 +947,6 @@ describe("Stop sent while the turn waits for its model", () => {
 		"stops the turn known only by its key (refresh fails: %s)",
 		async (fail) => {
 			const { context, workspaceId, botId } = await owner();
-			// An expired plan sign-in, whose held refresh keeps the turn waiting for its grant.
 			const credential = await chatgptCredential({ expired: true });
 			const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
 			expect(imported.status()).toBe(204);
@@ -1021,10 +978,6 @@ describe("Stop sent while the turn waits for its model", () => {
 	);
 });
 
-/**
- * An owner on an expired ChatGPT sign-in whose refresh is held, who sends `ask`: the bot claims
- * the turn, but it has no model yet. Settles once the refresh is held.
- */
 async function startingTurn(ask: string, plan: { fail?: boolean } = {}) {
 	const signedIn = await owner();
 	const credential = await chatgptCredential({ expired: true });
@@ -1042,7 +995,6 @@ async function startingTurn(ask: string, plan: { fail?: boolean } = {}) {
 	return { ...signedIn, path, key, turn, post };
 }
 
-/** What the bot stored: its turns, oldest first, its queue, and what Stop gave back. */
 async function keptBy({ context, workspaceId, botId }: Awaited<ReturnType<typeof owner>>) {
 	const stored = await botStored(context, workspaceId, botId);
 	const turns = Object.entries(stored)
@@ -1064,7 +1016,6 @@ describe("a message steered while its turn starts", () => {
 		try {
 			expect((await signedIn.post(steer, true)).status()).toBe(202);
 			expect((await signedIn.post(later, true)).status()).toBe(202);
-			// Marked for the turn under way, though nothing reached the model yet.
 			const { queue } = await keptBy(signedIn);
 			expect(queue).toEqual([
 				expect.objectContaining({ message: steer, steering: expect.any(String) }),
@@ -1087,7 +1038,6 @@ describe("a message steered while its turn starts", () => {
 				expect.objectContaining({ message: later }),
 			],
 		});
-		// Each read once, in order, by the turn they were steered into.
 		const asked = (await chatgptRequests()).filter(({ said }) =>
 			said.some(({ text }) => text.includes(ask)),
 		);
@@ -1117,7 +1067,6 @@ describe("a message steered while its turn starts", () => {
 		expect((await signedIn.turn).status()).toBe(202);
 		const { turns, queue } = await keptBy(signedIn);
 		expect(turns).toEqual([]);
-		// Nothing runs it into a turn it never reached, and the turn's own message stays first.
 		expect(queue.map(({ message, steering }) => ({ message, steering }))).toEqual([
 			{ message: ask, steering: undefined },
 			{ message: steer, steering: undefined },
@@ -1166,8 +1115,6 @@ describe("a Stop asked again after another page started a turn", () => {
 		await send(page, ASK);
 		await messages(page).getByText("Starting.").waitFor();
 
-		// The first Stop lands but its answer is lost; before it is asked again, another page
-		// starts a turn.
 		let stops = 0;
 		await page.route("**/stop", async (route) => {
 			stops += 1;
@@ -1219,7 +1166,6 @@ describe("Stop after the bot read a steered message", () => {
 		await messages(page).getByText("Starting.").waitFor();
 		await steer(page, STEER);
 		await messages(page).getByText(STEER).waitFor();
-		// The tool round ends and the next step, which reads the steer, waits on the model.
 		await releaseWorkersAiTurn(accountId);
 		await poll(async () => (await workersAiConversations(accountId)).length).toBe(2);
 
@@ -1256,7 +1202,6 @@ describe("a steered message Stop kept before an eviction cut it short", () => {
 			unsent: [{ ...kept, steering: turn?.id }],
 		});
 
-		// Unsettled, a repeated Stop doesn't give it back.
 		const asked = await page
 			.context()
 			.request.post(`${botPath(workspaceId, botId)}/stop`, { data: { turn: turn?.id } });
@@ -1284,7 +1229,6 @@ describe("an owner's message while the bot list misses the bot", () => {
 		await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
 		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([]);
 
-		// Opening the workspace rebuilds the list; the bot's record of the message tries again.
 		const opened = await page.context().request.post("/api/workspaces/open");
 		expect(opened.status()).toBe(200);
 		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK]);
@@ -1328,7 +1272,6 @@ describe("a steered message whose turn is interrupted before its next step", () 
 		await expect(storedOf(page, workspaceId, botId)).resolves.toMatchObject({ queue: [] });
 		const asked = (await openCodeAsked(key)).filter((each) => each !== PROBE);
 		expect(asked).toEqual([ASK, ASK, STEER]);
-		// Neither lost nor read twice: only its own turn's request holds it.
 		const conversations = await openCodeConversations(key);
 		expect(conversations.slice(-3).map((said) => saying(said, STEER))).toEqual([0, 0, 1]);
 	}, 60_000);
@@ -1367,7 +1310,6 @@ describe("a steered turn whose bot moves to another pair meanwhile", () => {
 			pair: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
 			steered: [expect.objectContaining({ message: STEER })],
 		});
-		// Both of the turn's requests went to its own model; only the next turn takes the new one.
 		const models = (await openCodeRequests(key)).slice(1).map(({ model }) => model);
 		expect(models).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash"]);
 	}, 60_000);

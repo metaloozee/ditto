@@ -1,12 +1,8 @@
-// A simulated auth.openai.com for the tests beside it: discovery, the signing key and the
-// authorization-code exchange.
 import { ISSUER } from "./id-token.ts";
 
 const EMAIL = "owner@example.org";
 
-/** The client ID OpenAI issues to the simulated Sign in with ChatGPT registration. */
 export const SIWC_CLIENT_ID = "oaiapp_SIMULATED_client";
-/** The grant as OpenAI states it in the token response: sorted. */
 const SIWC_GRANTED_SCOPE =
 	"chatgpt.tokens.use.direct email offline_access openid profile resource.invoke";
 const SIWC_RESOURCE = "https://api.openai.com/v1";
@@ -17,7 +13,6 @@ const base64url = (bytes: Uint8Array) =>
 		.replace(/\//g, "_")
 		.replace(/=+$/, "");
 
-/** An RS256 key that signs ID tokens, and the JWKS document that publishes it. */
 export async function signingKey(kid = "sim-key-1") {
 	const pair = await crypto.subtle.generateKey(
 		{
@@ -44,7 +39,6 @@ export async function signingKey(kid = "sim-key-1") {
 	return { kid, jwks, sign };
 }
 
-/** Serves a sign-in whose ID token carries `nonce()`: normally the one the authorize request sent. */
 export function simulatedProvider(signIn: {
 	sign(claims: Record<string, unknown>): Promise<string>;
 	jwks: unknown;

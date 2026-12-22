@@ -1,7 +1,6 @@
 @import "@fontsource/jersey-10/latin-400.css";
 @import "@fontsource-variable/figtree/wght.css";
 
-/* Every size below derives from --px, one art pixel. See DESIGN.md. */
 :root {
   --px: 3px;
 
@@ -12,7 +11,6 @@
   --s5: calc(var(--px) * 32);
   --s6: calc(var(--px) * 48);
 
-  /* The app's dark tokens, by the same names. See /DESIGN.md. */
   --background: #19191a;
   --card: #222223;
   --panel: #272728;
@@ -27,24 +25,20 @@
   --success: #75d78d;
   --destructive: #fda19a;
 
-  /* This site only */
   --primary-hover: #ffffff;
   --primary-shade: #a9aaad;
   --line: #5f5f63;
   --on-scene: #19172e;
   --ditto: #2f55c8;
-  /* The ring around a task on its way to Ditto. */
   --ditto-line: #6f97ff;
   --rage: #b3372f;
 
-  /* Jersey 10 draws one font pixel per 3/56 em. */
   --type-display: calc(224px / 3);
   --type-title: calc(var(--px) * 56 / 3);
   --type-label: calc(112px / 3);
   --pixel: "Jersey 10", ui-monospace, monospace;
   --sans: "Figtree Variable", system-ui, sans-serif;
 
-  /* How anything arrives and leaves. See Motion in DESIGN.md. */
   --fade: 250ms;
   --drift: 12px;
 }
@@ -61,8 +55,6 @@
   }
 }
 
-/* Set --shown to 0 on the element, or on anything around it, to send it away. --way is the
-   side it waits on, 1 below and -1 above. --wait holds back an arrival, never a leaving. */
 .fades {
   opacity: var(--shown, 1);
   translate: 0 calc((1 - var(--shown, 1)) * var(--way, 1) * var(--drift));
@@ -71,7 +63,6 @@
     translate var(--fade) ease-out calc(var(--shown, 1) * var(--wait, 0ms)),
     visibility 0s calc((1 - var(--shown, 1)) * var(--fade));
 }
-/* A button moves only when it is pressed, and at once. */
 .button.fades {
   translate: none;
   transition:
@@ -153,7 +144,6 @@ a {
   color: var(--muted-foreground);
 }
 
-/* The sprite outline: one art pixel outside the box, with the corner pixels missing. */
 .object {
   --outline: var(--border);
   --edge:
@@ -212,7 +202,6 @@ a {
   translate: 0 var(--px);
 }
 
-/* A status sign, as the bots hold up in the scene. */
 .sign {
   display: inline-grid;
   place-items: center;
@@ -234,7 +223,6 @@ a {
   shape-rendering: crispEdges;
 }
 
-/* One hoodies.png tile with its eyes on top. --z is the size of one sprite pixel. */
 .bot {
   --z: calc(var(--px) * var(--scale, 1));
   --x: calc((var(--column) * -50 - 1) * var(--z));
@@ -248,7 +236,6 @@ a {
   image-rendering: pixelated;
 }
 
-/* Fades the top --veil of a box away. The steps are eased, so neither end shows a line. */
 .veiled {
   mask-image: linear-gradient(
     transparent,
@@ -262,7 +249,6 @@ a {
   );
 }
 
-/* A chat message. The bubble is small while the three dots show. See Film in DESIGN.md. */
 .message {
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr);

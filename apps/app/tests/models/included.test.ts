@@ -14,7 +14,6 @@ const DEEPSEEK = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
 const ISO_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
-/** The fake model asks for the first tool it is offered, then answers with its result: two requests. */
 const toolTurn = (model: string, accountId: string) =>
 	[model, model].map((each) => ({
 		model: each,
@@ -90,13 +89,11 @@ describe("a failure on one source", () => {
 			data: { key, model: "deepseek-v4.1-flash" },
 		});
 
-		// The key is the default: a refusal fails the turn, and the included model isn't asked.
 		await failNextOpenCodeRequest(key, { status: 400 });
 		const onKey = await post(context, workspaceId, botId, "Draft the weekly update.");
 		expect(onKey.body).toContain('"status":"failed"');
 		await expect(workersAiRequests(accountId)).resolves.toEqual([]);
 
-		// The included model is the default: a refusal fails the turn, and the key isn't used.
 		const chosen = await context.request.put("/api/models/default", {
 			data: { connectionId: "included", model: "DeepSeek V4.1 Flash" },
 		});
@@ -104,7 +101,6 @@ describe("a failure on one source", () => {
 		await failNextWorkersAiRequest({ model: DEEPSEEK, status: 400 });
 		const onIncluded = await post(context, workspaceId, botId, "Draft the weekly update.");
 		expect(onIncluded.body).toContain('"status":"failed"');
-		// Withdrawn, it refuses the turn rather than falling to the key.
 		await offerIncluded(context, false);
 		const withdrawn = await post(context, workspaceId, botId, "Draft the weekly update.");
 		expect(withdrawn.status).toBe(409);

@@ -495,4 +495,7 @@ Local edits to generated files:
 - **Don't** give text fields a solid gray edge. Use the `field` utility. Checkboxes and switches keep `input`.
 - **Don't** put a solid accent fill on more than one button per view, outside the Desk's request cards. Layered `secondary` is for the second action.
 - **Don't** transition `all`. Name the properties.
+- **Don't** blur a backdrop the Ditto mark sits behind. Chrome mis-composites its SVG layers; dim it instead.
+- **Do** use `aria-disabled`, not `disabled`, when the reason sits beside the control, so the keyboard still reaches it.
+- **Do** give a button whose action can change while it is pressed, such as Stop turning into Send, `type="button"`. The browser would otherwise submit the form with that same press.
 - **Don't** create a new color without measuring it against every surface it renders on, in both modes.

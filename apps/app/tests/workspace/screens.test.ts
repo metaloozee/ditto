@@ -1,6 +1,3 @@
-// The screens `use_screen` acts on (#130, #131): each its own display, held by one bot at a time. It mostly
-// runs the image under local Docker. A test acts as a bot in some turn through the stage's hook, or scripts
-// a bot's model where the bot's own waiting and giving back are what it tests.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -30,7 +27,6 @@ type Owner = Awaited<ReturnType<typeof owner>> & { writer: string };
 
 const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 20_000 });
 
-/** An owner with a Writer beside Ditto, on the included model. */
 async function team(): Promise<Owner> {
 	const signedIn = await owner();
 	const { accountId, context, workspaceId } = signedIn;
@@ -41,7 +37,6 @@ async function team(): Promise<Owner> {
 	return { ...signedIn, writer };
 }
 
-/** A team whose computer runs, with `screens` of them where the stage's own two would not do. */
 async function setUp(screens?: number): Promise<Owner> {
 	const signedIn = await team();
 	const { context, workspaceId } = signedIn;
@@ -54,7 +49,6 @@ async function setUp(screens?: number): Promise<Owner> {
 	return signedIn;
 }
 
-/** As if SCREEN_LIMIT were `limit`. */
 async function limitTo({ context, workspaceId }: Owner, limit: number) {
 	const set = await context.request.put(at(workspaceId, "/__test/computer/screen-limit"), {
 		data: { limit },
@@ -62,7 +56,6 @@ async function limitTo({ context, workspaceId }: Owner, limit: number) {
 	expect(set.status()).toBe(204);
 }
 
-/** A synthetic computer, whose screens always show one blank page and have no live stream. */
 async function synthetic({ context, workspaceId }: Owner, keptRunning = false) {
 	const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
 		data: { isolation: fenced(workspaceId), keptRunning },
@@ -70,7 +63,6 @@ async function synthetic({ context, workspaceId }: Owner, keptRunning = false) {
 	expect(scripted.status()).toBe(204);
 }
 
-/** A team on a synthetic computer that runs. */
 async function setUpSynthetic(screens?: number): Promise<Owner> {
 	const signedIn = await team();
 	const { context, workspaceId } = signedIn;
@@ -81,7 +73,6 @@ async function setUpSynthetic(screens?: number): Promise<Owner> {
 	return signedIn;
 }
 
-/** What happens when `bot` takes `action` on its screen in its turn `turn`. */
 async function act(
 	{ context, workspaceId }: Owner,
 	bot: string,
@@ -97,7 +88,6 @@ async function act(
 	return (await answer.json()) as ActedOnScreen;
 }
 
-/** `bot`'s turn `turn` ends. */
 async function endTurn({ context, workspaceId }: Owner, bot: string, turn: string) {
 	const ended = await context.request.post(at(workspaceId, "/__test/computer/screen"), {
 		data: { bot, turn },
@@ -117,14 +107,9 @@ async function running({ context, workspaceId }: Owner) {
 	const status = (await response.json()) as ComputerStatus;
 	return status.computer === "running" ? status : null;
 }
-/** The bots that hold a screen, as the owner's page reads them. */
 const holders = async (signedIn: Owner) => (await running(signedIn))?.screens ?? null;
 const waiting = async (signedIn: Owner) => (await running(signedIn))?.waiting ?? null;
 
-/**
- * Serves a form from the computer, whose title and background are what was typed into it, at the
- * answered address. Its `slow` page has an image that takes eight seconds.
- */
 async function serveForm({ workspaceId }: Owner) {
 	const page =
 		"<title>Empty</title><input style='position:fixed;inset:0;width:600px;height:300px' oninput='document.title=this.value;document.body.style.background=this.value'>";
@@ -163,7 +148,6 @@ const type = (text: string) => ({ kind: "type", text });
 const replies = ({ accountId }: Owner, bot: string, reply: ModelReply) =>
 	replyToNextTurnOf(bot, reply, accountId);
 
-/** Scripts `bot`'s model to take `action` on its screen next. */
 const usesScreen = (signedIn: Owner, bot: string, action: Record<string, unknown>) =>
 	replies(signedIn, bot, { calls: [{ name: "use_screen", arguments: action }] });
 
@@ -174,7 +158,6 @@ async function turnFor({ context, workspaceId }: Owner, bot: string, message: st
 		.find((turn) => turn.message === message);
 }
 
-/** What the tools answered the model, in order, in the account's last request. */
 async function toolResults({ accountId }: Owner) {
 	const last = (await workersAiConversations(accountId)).at(-1) ?? [];
 	return last.filter((said) => said.role === "tool").map((said) => said.text);
@@ -191,7 +174,6 @@ describe("with a limit of one screen", () => {
 		};
 		const before = await shared();
 
-		// A screen nobody looked at yet takes no input.
 		await expect(act(signedIn, ditto, "t1", type("Ada"))).resolves.toEqual({
 			refused: "read-first",
 		});
@@ -205,18 +187,15 @@ describe("with a limit of one screen", () => {
 			detail: "Ditto is using the only one.",
 		});
 
-		// Given back and not taken, its page is still there for the same bot.
 		await endTurn(signedIn, ditto, "t1");
 		expect(await holders(signedIn)).toEqual([]);
 		await act(signedIn, ditto, "t2", type(" L"));
 		await expect(act(signedIn, ditto, "t2", READ)).resolves.toMatchObject({ title: "Ada L" });
 
-		// The turn before can't give back what the next one holds.
 		await endTurn(signedIn, ditto, "t1");
 		expect(await holders(signedIn)).toHaveLength(1);
 		await endTurn(signedIn, ditto, "t2");
 
-		// Another bot starts on a blank page, and the first one's late input never reaches it.
 		await expect(act(signedIn, writer, "w1", type("Grace"))).resolves.toEqual({
 			refused: "read-first",
 		});
@@ -236,7 +215,6 @@ describe("with a limit of one screen", () => {
 	}, 240_000);
 
 	it("lets another bot take it after five minutes without an action, across a restart", async () => {
-		// A synthetic computer: local Docker stops a real one with its Workspace object.
 		const signedIn = await setUpSynthetic(1);
 		const { context, workspaceId, botId: ditto, writer } = signedIn;
 		await act(signedIn, ditto, "t1", READ);
@@ -247,7 +225,6 @@ describe("with a limit of one screen", () => {
 		expect(await holders(signedIn)).toMatchObject([{ bot: { id: ditto } }]);
 		await expect(act(signedIn, writer, "w1", READ)).resolves.toMatchObject({ refused: "busy" });
 		await passMinutes(signedIn, 2);
-		// Nobody asked, so nobody took it.
 		expect(await holders(signedIn)).toMatchObject([{ bot: { id: ditto } }]);
 		await expect(act(signedIn, writer, "w1", READ)).resolves.toMatchObject({ url: "about:blank" });
 		expect(await holders(signedIn)).toMatchObject([
@@ -321,7 +298,6 @@ describe("two bots on screens at once", () => {
 			.click();
 		await poll(colour("Writer")).toEqual([255, 0, 0, 255]);
 
-		// A slow page on one screen holds up nothing on the other.
 		let slow = true;
 		const loading = act(signedIn, writer, "w1", NAVIGATE(`${url}slow`)).finally(() => {
 			slow = false;
@@ -336,7 +312,6 @@ describe("two bots on screens at once", () => {
 		expect(slow).toBe(true);
 		await loading;
 
-		// Nobody else's account reaches either screen.
 		const stranger = await owner();
 		const theirs = await stranger.context.newPage();
 		await theirs.goto("/", { waitUntil: "networkidle" });
@@ -397,7 +372,6 @@ describe("a bot waiting for the screen", () => {
 		const answered = post(context, workspaceId, ditto, message);
 
 		await poll(async () => (await workersAiConversations(accountId)).length).toBe(1);
-		// Longer than it takes to ask again.
 		await new Promise((resolve) => setTimeout(resolve, 4_000));
 		expect(await workersAiConversations(accountId)).toHaveLength(1);
 		expect(await holders(signedIn)).toMatchObject([{ bot: { id: writer } }]);
@@ -451,7 +425,6 @@ describe("a bot waiting for the screen", () => {
 		expect((await turnFor(signedIn, ditto, message))?.status).toBe("stopped");
 		await poll(() => waiting(signedIn)).toEqual([]);
 		await endTurn(signedIn, writer, "w1");
-		// Longer than it takes to ask again.
 		await new Promise((resolve) => setTimeout(resolve, 4_000));
 		expect(await holders(signedIn)).toEqual([]);
 		expect(await workersAiConversations(accountId)).toHaveLength(1);
@@ -516,7 +489,6 @@ describe("the live view", () => {
 		await page.getByText("Ditto’s screen · watching only").waitFor();
 		expect(streams.at(-1)).toBe("?screen=1");
 
-		// Ditto gives it back: its conversation leaves it. The Writer takes it, which its thread shows.
 		await endTurn(signedIn, ditto, "t1");
 		await live(page, "The shared browser").waitFor();
 		await act(signedIn, writer, "w1", READ);
@@ -588,7 +560,6 @@ describe("the live view", () => {
 			.first()
 			.click();
 		await live(page, "Analyst’s screen").waitFor();
-		// Ditto isn't in the thread, so its screen isn't offered there.
 		const dock = page.getByRole("group", { name: "Whose screen" });
 		expect(await dock.count()).toBe(0);
 
@@ -597,7 +568,6 @@ describe("the live view", () => {
 		const said = page.getByRole("status");
 		await said.getByText("Ditto and Analyst are using them all.").waitFor();
 
-		// It gets screen 1, before the Analyst's, and the view stays with it.
 		await endTurn(signedIn, ditto, "t1");
 		await act(signedIn, writer, "w1", READ);
 		await live(page, "Writer’s screen").waitFor();

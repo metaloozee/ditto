@@ -47,7 +47,6 @@ export const Route = createFileRoute("/design_/approval-request")({
 	component: ApprovalRequestDesigns,
 });
 
-/** The prompt Ditto posts when an action needs the owner's approval, inside the real workspace. */
 function ApprovalRequestDesigns() {
 	const { state } = Route.useSearch();
 	const [panelOpen, setPanelOpen] = useState(false);
@@ -99,7 +98,6 @@ function ApprovalRequestDesigns() {
 	);
 }
 
-/** The card with its answer kept on the page, as the Workspace would keep it. */
 function Preview({ state }: { state: State }) {
 	const [approval, setApproval] = useState<ApprovalState>(STARTING[state]);
 	return (

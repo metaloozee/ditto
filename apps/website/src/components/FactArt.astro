@@ -176,16 +176,13 @@ const sockets = ["#75d78d", "#f5b54a", "#fda19a"];
 	.art {
 		display: block;
 		flex: none;
-		/* Two art pixels to a dot, so the picture carries the answer. */
 		width: calc(var(--px) * 80);
 		height: calc(var(--px) * 48);
 		shape-rendering: crispEdges;
 	}
-	/* The same color as the bubble around it, darker. */
 	.back {
 		fill: color-mix(in oklab, var(--fill) 45%, #0c0c1c);
 	}
-	/* One of --of drawings at a time, each for an equal share of --speed. */
 	.frame {
 		opacity: 0;
 		animation: calc(var(--speed, 640ms)) steps(1) calc(var(--speed, 640ms) / var(--of) * var(--i)) infinite;

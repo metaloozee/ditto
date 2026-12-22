@@ -5,7 +5,6 @@ import { continueWithGitHub, gitHubUser, newVisitor, open } from "./visitor.ts";
 
 const heading = (page: Page) => page.getByRole("heading", { level: 1 }).innerText();
 
-/** The Settings profile and sign-in methods, as a signed-in visitor sees them. */
 async function settings(page: Page) {
 	await open(page, "/settings");
 	const value = (term: string) =>

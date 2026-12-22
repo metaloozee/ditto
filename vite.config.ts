@@ -1,12 +1,11 @@
 import { defineConfig } from "vite-plus";
 import type { OxlintOverride } from "vite-plus/lint";
 
+import effectBudget from "./scripts/effect-budget.json" with { type: "json" };
 import { ownedBy, projects } from "./scripts/typecheck.ts";
 
 const ignorePatterns = ["**/routeTree.gen.ts", "apps/app/drizzle/**", ".agents/**", ".claude/**"];
 
-// One Worker and database serve every file of these projects: the setup starts the
-// stage once, and the group order keeps the projects from running side by side.
 const stageTests = (name: string, groupOrder: number) => ({
 	test: {
 		name,
@@ -36,6 +35,7 @@ export default defineConfig({
 		rules: { "vite-plus/prefer-vite-plus-imports": "error" },
 		get overrides(): OxlintOverride[] {
 			return [
+				{ files: ["**/*.{ts,tsx,mts,cts,js,mjs,astro}"], rules: { "ditto/no-comments": "error" } },
 				{
 					files: ["**/*.{ts,tsx,mts,cts}"],
 					rules: {
@@ -56,6 +56,16 @@ export default defineConfig({
 						"ditto/name-transitions": "error",
 					},
 				},
+				{
+					files: ["apps/app/src/{components,hooks,routes,lib}/**/*.{ts,tsx}"],
+					excludeFiles: ["apps/app/src/routes/api/**", "apps/app/src/lib/**/*.server.ts"],
+					rules: { "ditto/ui-boundary": "error" },
+				},
+				{
+					files: ["apps/app/src/{components,routes,lib}/**/*.{ts,tsx}"],
+					excludeFiles: ["apps/app/src/components/ui/**"],
+					rules: { "ditto/effect-budget": ["error", effectBudget] },
+				},
 			];
 		},
 		options: { typeAware: true, typeCheck: true },
@@ -64,7 +74,6 @@ export default defineConfig({
 		projects: [
 			{ test: { name: "app", include: ["apps/app/tests/*.test.ts"] } },
 			{ test: { name: "checks", include: ["scripts/**/*.test.ts"] } },
-			// Browser tests stay local: CI minutes are scarce.
 			...(process.env.CI
 				? []
 				: [
@@ -77,7 +86,6 @@ export default defineConfig({
 	},
 	run: {
 		tasks: {
-			// The three checks share nothing, so they run at the same time.
 			check: {
 				command: "echo Checked formatting, lint, types and the marketing site.",
 				dependsOn: ["check:code", "check:types", "@ditto/website#check"],

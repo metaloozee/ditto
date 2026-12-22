@@ -1,9 +1,3 @@
-// The Cloudflare Containers image (#32) under local Docker: one image holds the #27 filter and the
-// #29 headed desktop, because a Container instance runs one image. The runtime passes only
-// WORKSPACE_ID; the image must hand it to the filter and the filter must log it. The production
-// shared computer (alchemy.run.ts) is built from this image, so these tests guard its egress
-// boundary: deny by default, only listed exact hosts, and no way around the filter or the
-// DevTools gate for the browser and shell users.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -14,7 +8,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { Tab } from "./cdp.ts";
 
 const run = promisify(execFile);
-// One tag and container name per checkout, so worktrees running this suite at once never share.
 const checkout = createHash("sha256")
 	.update(import.meta.dirname)
 	.digest("hex")
@@ -24,20 +17,14 @@ const workspace = "ws-cloud-trial";
 const docker = (...args: string[]) =>
 	run("docker", args, { maxBuffer: 64 * 1024 * 1024 }).then(({ stdout }) => stdout.trim());
 
-/**
- * The ports above 1024 on the Fetch standard's bad-port list, which Node's fetch refuses before
- * it connects. Docker may publish a container port on any of them.
- */
 const BAD_PORTS = new Set([
 	1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
 	6679, 6697, 10080,
 ]);
 
-/** Starts the image with ports on loopback only and returns its control and DevTools URLs. */
 async function start(name: string, ...flags: string[]) {
 	const inner = [8081, 9223, 8083, 8085];
 	let ports = new Map<number, string>();
-	// Docker picks each host port; one fetch would refuse means starting again on others.
 	for (let attempt = 0; ; attempt++) {
 		await docker("rm", "-f", name).catch(() => {});
 		await docker(
@@ -91,10 +78,6 @@ interface Job {
 	output: string;
 }
 
-/**
- * Runs `command` for `bot` on the command runner's own port, as the Workspace object does, and
- * waits up to `wait` seconds for it to end.
- */
 async function runCommand(
 	shell: string,
 	command: string,
@@ -110,7 +93,6 @@ async function runCommand(
 	return { status: started.status, job: (await ended.json()) as Job };
 }
 
-/** Sends the filter a policy on its own port, as the Workspace object does. */
 const push = (policy: string, body: unknown) =>
 	fetch(`${policy}/policy`, { method: "PUT", body: JSON.stringify(body) });
 
@@ -125,7 +107,6 @@ type Blocked = {
 		job?: string;
 	}[];
 };
-/** The filter's refused hosts on its policy port, as the Workspace object reads them. */
 const blocked = async (policy: string, query = "after=0") =>
 	(await (await fetch(`${policy}/blocked?${query}`)).json()) as Blocked;
 
@@ -200,7 +181,6 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 		expect(logged.at(-1)).toMatchObject({ path: "/some/page" });
 		expect(JSON.stringify(logged)).not.toContain("secret");
 
-		// Only a page on an exact host goes: no other scheme, no credentials, no port.
 		for (const refused of [
 			"http://example.com/",
 			"https://user:pass@example.com/",
@@ -215,10 +195,7 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 	}, 60_000);
 
 	it("reports that the browser user has a route around the filter", async () => {
-		// Without NET_ADMIN the image cannot fence the browser user, so it says so rather than
-		// pretending. On Cloudflare this result decides whether filtered traffic is suitable.
 		const isolation = await (await fetch(`${control}/isolation`)).json();
-		// Probed as the browser user and as the user bots' shell commands run as, at start.
 		expect(isolation).toMatchObject({
 			workspace,
 			isolation: "none",
@@ -234,15 +211,9 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 			await push(policy, { workspace, hosts: baked, everySite: false });
 		});
 
-		/**
-		 * Loads `url` and reports whether the page arrived and what the filter decided for its host
-		 * meanwhile. A refused host may fail at CONNECT or, inside a tunnel Chrome reuses, get the
-		 * filter's 403 page; either way the page doesn't load and the filter logs a deny.
-		 */
 		async function attempt(url: string) {
 			const host = new URL(url).hostname;
 			const before = (await decisions(control)).length;
-			// A fresh query each time, so Chrome can't answer from its cache.
 			const loaded = await tab.goto(`${url}?attempt=${Date.now()}`).then(
 				async () => (await tab.evaluate<string>("document.title")) === "Example Domain",
 				() => false,
@@ -291,7 +262,6 @@ describe("as Cloudflare starts it: no extra capabilities", () => {
 		}, 60_000);
 
 		it("closes a WebSocket that is already open to a site it removes", async () => {
-			// Keep the upgraded connection open until the filter disconnects it.
 			await docker(
 				"exec",
 				"-d",
@@ -379,8 +349,6 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 	let shell: string;
 
 	beforeAll(async () => {
-		// Cloudflare granted NET_ADMIN in #32. SYS_ADMIN is what alchemy dev grants; whether
-		// Cloudflare grants it too is what the sandbox check on the paid stage answers.
 		({ control, devtools, policy, shell } = await start(
 			name,
 			"--cap-add",
@@ -402,7 +370,6 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			bypass: { browser: failed, shell: failed },
 		});
 		expect(await (await fetch(`${control}/bypass`)).json()).toMatchObject(failed);
-		// The command runner runs both probes again whenever the Workspace object asks.
 		expect(await (await fetch(`${shell}/probe`)).json()).toEqual({
 			browser: expect.objectContaining(failed),
 			shell: expect.objectContaining(failed),
@@ -418,7 +385,6 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			await expect(runCommand(shell, "cat note.txt")).resolves.toMatchObject({
 				job: { exit: 0, output: "kept\n" },
 			});
-			// Another bot starts in its own folder.
 			await expect(runCommand(shell, "pwd; ls", { bot: "bot-b" })).resolves.toMatchObject({
 				job: { exit: 0, output: "/work/bot-b\n" },
 			});
@@ -453,20 +419,17 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			const kept = packed.headers.get("x-fingerprint") ?? "";
 			const archive = await packed.arrayBuffer();
 
-			// Another bot's work isn't a change to this one's.
 			await write("bot-d", "echo 'draft d2' >draft.txt");
 			expect((await home("bot-c", kept)).status).toBe(304);
 
 			await write("bot-c", "rm -rf /work/bot-c /work/stray");
 			const put = (bot: string) => fetch(`${shell}/home/${bot}`, { method: "PUT", body: archive });
 			expect((await put("bot-c")).status).toBe(200);
-			// Back as it was, so nothing looks changed since the backup.
 			expect((await home("bot-c", kept)).status).toBe(304);
 			await expect(read("bot-c")).resolves.toBe("draft c\n666\n");
 			await expect(read("bot-d")).resolves.toBe("draft d2\n644\n");
 			await expect(write("bot-d", "ls /work/stray")).resolves.toMatchObject({ job: { exit: 2 } });
 
-			// One bot's archive never unpacks as another's, and no path leaves the bots' folder.
 			expect((await put("bot-d")).status).toBe(422);
 			expect((await home("..%2Fetc")).status).toBe(400);
 			expect((await put("..%2Fetc")).status).toBe(400);
@@ -500,7 +463,6 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 				"curl -s -o /dev/null -w '%{http_code}' --noproxy '*' http://127.0.0.1:8085/jobs";
 			const tried = await runCommand(shell, `${reach} || echo refused`);
 			expect(tried.job?.output).toContain("refused");
-			// The browser user, standing in for a page or a process Chrome started.
 			const asBrowser = await docker(
 				"exec",
 				"-u",
@@ -519,20 +481,17 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			await expect(runCommand(shell, status("https://example.com/"))).resolves.toMatchObject({
 				job: { output: "200" },
 			});
-			// Not an approved site: the filter refuses it, and records it as that command's.
 			const tried = await runCommand(shell, status("https://example.org/"));
 			expect(tried).toMatchObject({ job: { output: "403" } });
 			const refused = await blocked(policy);
 			expect(refused.blocked).toContainEqual(
 				expect.objectContaining({ host: "example.org", screen: "shell", job: tried.job?.job }),
 			);
-			// What it reached is recorded as the shell's, so its turn counts as having read it.
 			const reached = (await (await fetch(`${policy}/reached?after=0`)).json()) as {
 				reached: { host: string }[];
 			};
 			expect(reached.reached.map((each) => each.host)).toContain("example.com");
 			expect(reached.reached.map((each) => each.host)).not.toContain("example.org");
-			// Around the filter, the fence refuses it.
 			await expect(
 				runCommand(shell, status("https://example.com/", "--noproxy '*' --max-time 5")),
 			).resolves.toMatchObject({ job: { output: expect.stringContaining("failed") } });
@@ -548,25 +507,20 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			);
 			expect(opened.job, opened.job?.output).toMatchObject({ exit: 0 });
 			expect(opened.job?.output).toMatch(/\[ref=e\d+\]/);
-			// What the page says comes back marked as the page's.
 			expect(opened.job?.output).toContain("AGENT_BROWSER_PAGE_CONTENT");
-			// The shared Chrome took it: no browser of the shell user's own, and the tab is Chrome's.
 			const own = await docker("exec", name, "sh", "-c", "pgrep -u shell -f chrom || true");
 			expect(own).toBe("");
 			const tabs = (await (await fetch(`${devtools}/json/list`)).json()) as { url: string }[];
 			expect(tabs.map((tab) => tab.url)).toContain("https://example.com/");
-			// A later command finds the same tab.
 			await expect(runCommand(shell, "agent-browser get url")).resolves.toMatchObject({
 				job: { exit: 0, output: expect.stringContaining("https://example.com/") },
 			});
-			// Another bot's session is a tab of its own.
 			const other = await runCommand(shell, "agent-browser get url", { bot: "bot-b" });
 			expect(other.job?.output).not.toContain("example.com");
 		}, 120_000);
 	});
 
 	it("refuses Chrome's cookie methods through the DevTools gate, and nothing else", async () => {
-		/** Sends one DevTools command on `url`'s WebSocket and answers Chrome's reply, or the gate's. */
 		const call = async (url: string, method: string, params: object = {}) => {
 			const socket = new WebSocket(url);
 			await new Promise((resolve, reject) => {
@@ -598,7 +552,6 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 		const [page] = (
 			(await json(`${devtools}/json/list`)) as { type: string; webSocketDebuggerUrl: string }[]
 		).filter((target) => target.type === "page");
-		// Through the gate's own address, as agent-browser and control.py reach it.
 		const local = (url: string) => url.replace(/^ws:\/\/[^/]+/, devtools.replace(/^http/, "ws"));
 		const browser = local(version.webSocketDebuggerUrl);
 		const onPage = local(page?.webSocketDebuggerUrl ?? "");
@@ -633,7 +586,6 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 	}, 60_000);
 
 	it("keeps local clients off Chrome's own DevTools port", async () => {
-		// control.py runs as the browser user, standing in for a bot's process on the computer.
 		expect(await json(`${control}/devtools-reach`)).toEqual({
 			chrome: "refused",
 			gate: "reachable",
@@ -715,7 +667,6 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 
 		it("starts again on one blank page, with every earlier one closed", async () => {
 			await act(1, { kind: "navigate", url: site });
-			// The page opens a tab of its own.
 			await act(1, { kind: "click", x: 700, y: 300 });
 			const pages = async () =>
 				JSON.parse(
@@ -754,7 +705,6 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 	});
 
 	it("keeps every process inside off the policy port and the list file, but takes a policy from outside", async () => {
-		// The browser user stands in for a bot's process on the computer.
 		const asBrowser = (...command: string[]) => docker("exec", "-u", "browser", name, ...command);
 		await expect(
 			asBrowser(

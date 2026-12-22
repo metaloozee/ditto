@@ -1,30 +1,3 @@
-"""The command runner (ADR-0015), run as root on port 8085.
-
-Runs a bot's shell command as the `shell` user, in that bot's own folder under /work, and keeps
-its output for the Workspace object to read. The fence keeps every local process off this port,
-so only the Workspace object, from outside, can start, read or stop a command. A command's web
-traffic goes through the filter on its own port, 8092, so what the filter refuses is the shell's.
-
-POST   /jobs        {command, bot, timeout?, operation?} -> 201 with the job
-GET    /jobs        whether a command is still running, for the idle check; `?operation=o` the job
-                    sent as `o`, for a Workspace whose answer was lost, or 404 when none is kept
-GET    /jobs/<id>   the job; `?wait=s` waits up to s seconds for it to end
-DELETE /jobs/<id>   stops the command and its process group
-GET    /probe       the bypass probe run now as the browser and the shell user, as the
-                    entrypoint ran it once the fence applied; null for one that couldn't run
-GET    /home/<bot>  that bot's folder as a gzipped tar with its fingerprint in x-fingerprint
-                    (#90, #129); `?since=f` answers 304 when it is still f, so an unchanged
-                    folder sends nothing; 204 when the bot has no folder
-PUT    /home/<bot>  unpacks such a tar of that bot's folder over it, as the shell user
-DELETE /home/<bot>  removes that bot's folder, for a deleted bot; 204 also when it has none
-GET    /files/<bot> the regular file at `?path=p`, relative to that bot's folder, as the shell user
-                    reads it (#91); 404 when there is none it can read, 413 past 100 MiB
-
-A job is `running`, then `exited` with its exit code, `timed-out` or `killed`. The runner tracks
-the foreground command and stops its process group. An explicitly detached process can outlive
-that group. It cannot hold the computer open and is discarded when the instance stops.
-"""
-
 import hashlib
 import json
 import os
@@ -50,15 +23,11 @@ OPERATION = BOT
 MAX_COMMAND = 2_000
 MAX_TIMEOUT = 600
 MAX_WAIT = 60
-# How much of a long output an answer holds from its start, and from its end.
 HEAD = TAIL = 15_000
-# Ended jobs kept for reading, oldest dropped first.
 KEEP = 50
 FILTER = "http://127.0.0.1:8092"
-# Only the bots' folders cross restarts. A shell profile can contain startup code or credentials.
 BACKUPS = Path("/var/tmp/home-backups")
 MAX_BACKUP = 4 * 1024**3
-# A file to publish is copied here, root's alone, until it is sent.
 PUBLISHING = Path("/var/tmp/publishing")
 MAX_PUBLISHED = 100 * 1024**2
 MAX_PATH = 1_000
@@ -71,7 +40,6 @@ ENV = {
     "USER": "shell",
     "GIT_TERMINAL_PROMPT": "0",
     "LANG": "C.UTF-8",
-    # Every tool reads its own variable, in either case, for the proxy and the filter's CA.
     **{name: FILTER for name in PROXIES},
     **{name: "localhost,127.0.0.1" for name in ("NO_PROXY", "no_proxy")},
     **{
@@ -87,8 +55,6 @@ ENV = {
 }
 
 
-# agent-browser drives the shared Chrome through the DevTools gate (9223),
-# each bot in a tab of its own. What a page says comes back marked, so it reads as the page's.
 AGENT_BROWSER = {
     "AGENT_BROWSER_CDP": "9223",
     "AGENT_BROWSER_PIN_TAB": "1",
@@ -98,7 +64,6 @@ AGENT_BROWSER = {
 
 
 def probe_as(user: str) -> dict | None:
-    """What probe.py finds run as `user`, or None when it didn't run or answer."""
     try:
         run = subprocess.run(
             ["setpriv", f"--reuid={user}", f"--regid={user}", "--init-groups",
@@ -115,7 +80,6 @@ class Job:
     def __init__(self, command: list[str], folder: Path, timeout: int, env: dict,
                  operation: str | None) -> None:
         self.id = uuid.uuid4().hex
-        # The filter files the command's refusals under the job its proxy address names.
         named = FILTER.replace("://", f"://{self.id}:@", 1)
         env = env | {name: named for name in PROXIES}
         self.operation = operation
@@ -124,7 +88,6 @@ class Job:
         self.exit: int | None = None
         self.ended = threading.Event()
         with self.log.open("wb") as out:
-            # Give the foreground job its own process group.
             self.process = subprocess.Popen(
                 command,
                 cwd=folder,
@@ -144,7 +107,6 @@ class Job:
         except subprocess.TimeoutExpired:
             self.stop("timed-out")
             self.process.wait()
-        # Clean up children still in this group.
         self.kill_group()
         self.ended.set()
 
@@ -183,8 +145,6 @@ class Job:
 
 
 def fingerprint(bot: str) -> str:
-    """Changes whenever the name, kind, size, mode, mtime or link target of a file in `bot`'s
-    folder does."""
     digest = hashlib.sha256()
     for folder, dirs, files in os.walk(WORK / bot):
         dirs.sort()
@@ -201,8 +161,6 @@ def fingerprint(bot: str) -> str:
 
 
 def pack(bot: str) -> tuple[int, Path | str]:
-    """Packs `bot`'s folder into a new archive. A file that changes while it is read is packed
-    as tar finds it; the next backup, whose fingerprint differs, carries the rest."""
     BACKUPS.mkdir(mode=0o700, exist_ok=True)
     archive = BACKUPS / f"{uuid.uuid4().hex}.tar.gz"
     try:
@@ -210,16 +168,13 @@ def pack(bot: str) -> tuple[int, Path | str]:
             run = subprocess.run(
                 [*AS_SHELL, "tar", "--create", "--gzip", "--file", "-", "--directory", str(WORK),
                  "--warning=no-file-changed", "--warning=no-file-removed",
-                 # Keeps mtimes whole, or a restored folder would look changed since its backup.
                  "--format=posix",
-                 # A file the shell user can't read is left out, not every file with it.
                  "--ignore-failed-read", bot],
                 stdout=out, stderr=subprocess.PIPE, timeout=600,
             )
     except subprocess.TimeoutExpired:
         archive.unlink(missing_ok=True)
         return 504, "packing the working files took over 10 minutes"
-    # tar exits 1 when a file changed as it was read, which still leaves a whole archive.
     if run.returncode not in (0, 1):
         archive.unlink(missing_ok=True)
         return 500, run.stderr.decode(errors="replace")[-2000:]
@@ -230,18 +185,14 @@ def pack(bot: str) -> tuple[int, Path | str]:
 
 
 def unpack(bot: str, source, length: int) -> tuple[int, dict]:
-    """Unpacks `length` bytes of a gzipped tar from `source` over `bot`'s folder, and nothing else
-    the tar may hold."""
     if not BOT.match(bot):
         return 400, {"error": "name a bot's ID"}
     if not 0 < length <= MAX_BACKUP:
         return 400, {"error": f"send a backup of 1 to {MAX_BACKUP} bytes with its length"}
-    # tar's complaints go to a file, so a long one can't stall it while it is still being fed.
     with tempfile.TemporaryFile() as complaints:
         run = subprocess.Popen(
             [*AS_SHELL, "tar", "--extract", "--gzip", "--file", "-",
              "--directory", str(WORK), "--no-same-owner",
-             # With the modes it had, or it would look changed since the backup.
              "--preserve-permissions", bot],
             stdin=subprocess.PIPE, stderr=complaints,
         )
@@ -265,7 +216,6 @@ def unpack(bot: str, source, length: int) -> tuple[int, dict]:
 
 
 def remove(bot: str) -> None:
-    """Removes `bot`'s folder with everything in it. A link in its place goes, not what it names."""
     folder = WORK / bot
     if folder.is_symlink():
         folder.unlink(missing_ok=True)
@@ -274,21 +224,15 @@ def remove(bot: str) -> None:
 
 
 def copy_to_publish(bot: str, path: str) -> tuple[int, Path | str]:
-    """Copies the regular file at `path`, from `bot`'s folder, as the shell user, so publishing
-    can read nothing a bot's command couldn't. A FIFO or device is no regular file, and a path
-    that leads out of the folder, by `..`, from / or through a link, names no file."""
     if not BOT.match(bot):
         return 400, "bot takes a bot's ID"
     if not 0 < len(path) <= MAX_PATH or "\0" in path:
         return 400, f"path takes up to {MAX_PATH} characters"
     folder = WORK / bot
-    # The folder itself, not a link a command put in its place.
     if not folder.is_dir() or os.path.realpath(folder) != str(folder):
         return 404, "no such file"
     PUBLISHING.mkdir(mode=0o700, exist_ok=True)
     copy = PUBLISHING / uuid.uuid4().hex
-    # Resolved as the shell user, following every link. One byte past the limit tells a file that
-    # is too large from one that just fits.
     read = (
         'real=$(realpath -e -- "$1") && case "$real" in "$3"/*) ;; *) exit 1 ;; esac'
         ' && test -f "$real" && exec head --bytes="$2" -- "$real"'
@@ -433,7 +377,6 @@ class Runner(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        # Taken before packing, so a change made meanwhile makes the next one differ.
         found = fingerprint(bot)
         if since == found:
             self.send_response(304)
@@ -469,8 +412,6 @@ class Runner(BaseHTTPRequestHandler):
             copy.unlink(missing_ok=True)
 
     def end_headers(self) -> None:
-        # Each connection serves one request. Without saying so, the Worker may send the next
-        # request down a connection this side has closed, and that request is lost.
         self.send_header("connection", "close")
         super().end_headers()
 

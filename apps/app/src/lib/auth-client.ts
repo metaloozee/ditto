@@ -10,7 +10,6 @@ export const authClient = createAuthClient({
 	plugins: [emailOTPClient(), lastLoginMethodClient()],
 });
 
-/** Ends this browser's session on the server, then returns to sign-in. */
 export function useSignOut() {
 	const router = useRouter();
 	return async () => {
@@ -20,16 +19,11 @@ export function useSignOut() {
 			return;
 		}
 		await router.navigate({ to: "/sign-in" });
-		// Leaving the account routes moves their loaded data into the cache.
 		router.clearCache();
 		toast(signedOutToast);
 	};
 }
 
-/**
- * Leaves for the provider's consent screen. Success lands on the home page;
- * a failure or cancellation returns to /sign-in with Better Auth's `error`.
- */
 export async function continueWith(provider: Provider) {
 	const result = await authClient.signIn
 		.social({

@@ -1,10 +1,7 @@
-// The work bots hand each other (ADR-0008), as the Workspace object keeps it: each task, what
-// its bot still has to be told, and what the owner was shown of it. Every change of state goes
-// through `move`, and every result comes in through `proposeResult`.
 import type { TurnPublication } from "./bot-rpc.ts";
 import { withSteers } from "./lib/action-review.ts";
 import { whyNotRequired } from "./task-check.ts";
-import type { Timeline } from "./timeline.ts";
+import type { Timeline, TransactionalKv } from "./timeline.ts";
 import {
 	type ActionApproval,
 	type Assignment,
@@ -34,46 +31,30 @@ import {
 
 const FINAL: readonly TaskState[] = ["completed", "failed", "cancelled"];
 
-/** What a task on its way can become without its bot having had it. */
 const ENDS_HAND_OVER: readonly TaskState[] = ["cancelled", "stalled", "failed"];
 
 export const isFinal = ({ state }: Pick<DelegatedTask, "state">) => FINAL.includes(state);
 
-/**
- * Whether `task` just reached something the owner is told of in the conversation. An approval or
- * an uncertain action it waits for is told from its own record.
- */
 const reported = (task: DelegatedTask) =>
 	isFinal(task) || task.state === "stalled" || isProposed(task) || isReturned(task);
 
-/** Whether `task` has a result that still waits to be checked. */
 const isProposed = ({ state, waitsFor }: DelegatedTask) =>
 	state === "waiting" && waitsFor?.kind === "check";
 
-/** Whether nobody checked the result of `task`, though its requester was asked again. */
 const isOverdue = ({ waitsFor }: DelegatedTask) =>
 	waitsFor?.kind === "check" && waitsFor.overdue === true;
 
-/** Whether nobody works on `task`, which came to nothing. */
 const stopped = ({ state }: DelegatedTask) => state === "stalled" || state === "failed";
 
-/** Whether `task` went back to its bot, which hasn't taken it up again yet. */
 const isReturned = ({ state, waitsFor }: DelegatedTask) =>
 	state === "waiting" && waitsFor?.kind === "return";
 
-/** Whether `task` is its bot's to get on with. */
 const isWorkedOn = (task: DelegatedTask) =>
 	["pending", "assigned", "running"].includes(task.state) || isReturned(task);
 
-/** What the result of `task` checked last lacked, until one is accepted. */
 const missingFrom = ({ verdict }: DelegatedTask) =>
 	verdict && verdict.outcome !== "accepted" ? verdict.missing : undefined;
 
-/**
- * Something a bot still has to be told: a task to take on, the result of one it handed on, that
- * cancelled `task` stops, its commands included, or how the tree of `task` stands now, for the bot
- * whose conversation shows it. `token` changes when the same thing is due again.
- */
 export interface Delivery {
 	id: string;
 	task: string;
@@ -81,48 +62,35 @@ export interface Delivery {
 	token: string;
 }
 
-/** An order with everything the Workspace resolved about it. */
 export interface Draft {
 	order: AssignOrder;
 	requester: Member;
-	/** The bot the order names, if the team has one. */
 	bot: Member | undefined;
 	chiefOfStaff: string;
 	turn: OrderingTurn;
 }
 
-/** A task as it is stored: with the order that made it, the task its tree starts at, and its place. */
 interface Kept extends DelegatedTask {
 	order: string;
 	root: string;
 	seq: number;
 	notices: TaskUpdate[];
-	/** The turn its bot works on it in, or will. */
 	turn?: string;
-	/** The delivery that tells the requester the task stalled. */
 	alert?: string;
-	/** How often it was tried again after that. */
 	retries?: number;
-	/** The last look at it, for work `of`, and how often that work was nudged. */
 	look?: { of: string; at: number; nudges: number };
 }
 
-/**
- * The turn that has to get further for a task to: its bot's on the work, or its requester's on the
- * result. `of` names the work, which stays the same when a result is sent again.
- */
 export interface Watched {
 	task: string;
 	bot: string;
 	turn: string | undefined;
 	of: string;
 	checks: boolean;
-	/** When it last got further, or was looked at, in epoch milliseconds. */
 	since: number;
 	nudges: number;
 }
 
-/** `task` as kept before tasks had files or requirements, too. */
 const whole = (task: Kept): Kept => ({
 	...task,
 	files: task.files ?? [],
@@ -131,16 +99,15 @@ const whole = (task: Kept): Kept => ({
 });
 
 export class Tasks {
-	readonly #storage: DurableObjectStorage;
+	readonly #storage: TransactionalKv;
 
 	readonly #timeline: Timeline;
 
-	constructor(storage: DurableObjectStorage, timeline: Timeline) {
+	constructor(storage: TransactionalKv, timeline: Timeline) {
 		this.#storage = storage;
 		this.#timeline = timeline;
 	}
 
-	/** Every task, in the order they were assigned. */
 	#all(): Kept[] {
 		return [...this.#storage.kv.list<Kept>({ prefix: "task:" })]
 			.map(([, task]) => whole(task))
@@ -156,10 +123,6 @@ export class Tasks {
 		return task && whole(task);
 	}
 
-	/**
-	 * `id`, each task it was handed on from, then what the owner's decisions in the turn of the
-	 * owner's message behind them hold for: `scopeOf` that bot and turn.
-	 */
 	lineOf(id: string, scopeOf: (bot: string, turn: string) => string): string[] {
 		const line: string[] = [];
 		let task = this.#kept(id);
@@ -170,12 +133,10 @@ export class Tasks {
 		return line;
 	}
 
-	/** The task `bot` works on in turn `turn`, if another bot started that turn. */
 	ofTurn(bot: string, turn: string): DelegatedTask | undefined {
 		return this.#ofTurn(bot, turn);
 	}
 
-	/** The task `bot` works on in turn `turn`, unless a later turn has taken it over. */
 	stillIn(bot: string, turn: string): DelegatedTask | undefined {
 		const task = this.#ofTurn(bot, turn);
 		return task?.turn === undefined || task.turn === turn ? task : undefined;
@@ -187,17 +148,14 @@ export class Tasks {
 		return task?.bot.id === bot ? task : undefined;
 	}
 
-	/** The task the same order from `requester` already made. */
 	ordered(requester: string, operation: string): DelegatedTask | undefined {
 		return this.#all().find((task) => task.order === `${requester}:${operation}`);
 	}
 
-	/** The open tasks `bot` handed on. */
 	openFrom(bot: string): DelegatedTask[] {
 		return this.#all().filter((task) => task.requester.id === bot && !isFinal(task));
 	}
 
-	/** The unfinished trees `bot` has any part in, finished or not, each by the task it starts at. */
 	unfinishedWith(bot: string): DelegatedTask[] {
 		const all = this.#all();
 		const roots = new Set(all.filter((task) => !isFinal(task)).map(({ root }) => root));
@@ -209,16 +167,10 @@ export class Tasks {
 		return all.filter(({ id }) => roots.has(id) && its.has(id));
 	}
 
-	/** The unfinished tasks of the tree that starts at task `root`. */
 	openIn(root: string): DelegatedTask[] {
 		return this.#all().filter((task) => task.root === root && !isFinal(task));
 	}
 
-	/**
-	 * Why `draft` can't be assigned, for the bot that ordered it, or whose it becomes, the task it
-	 * goes under, and what it may act on: the owner's message itself, the one behind the task whose
-	 * word woke the turn, or no more than the task above may.
-	 */
 	#check({
 		order,
 		requester,
@@ -252,7 +204,6 @@ export class Tasks {
 						"This work was already handed on as far as it may go. Do it yourself, or say what you need.",
 				};
 			}
-			// A subtask's result can carry a steer the parent read before handing it on.
 			authority = woke?.parent === parent.id ? woke.authority : parent.authority;
 		} else {
 			if (requester.id !== chiefOfStaff) {
@@ -295,10 +246,6 @@ export class Tasks {
 		return "refused" in checked ? checked.refused : undefined;
 	}
 
-	/**
-	 * Keeps `draft` as a pending task and its assignment's delivery, in one write. An order that
-	 * made a task already answers that one. Answers why not.
-	 */
 	assign(draft: Draft): { assigned: DelegatedTask } | { refused: string } {
 		const { order, requester } = draft;
 		const before = this.ordered(requester.id, order.operation);
@@ -335,7 +282,6 @@ export class Tasks {
 		return { assigned: task };
 	}
 
-	/** Makes a turn on task `id` due at its bot. Answers the turn. */
 	#hand(id: string): string {
 		const turn = crypto.randomUUID();
 		this.#storage.kv.put(`taskTurn:${turn}`, id);
@@ -343,11 +289,6 @@ export class Tasks {
 		return turn;
 	}
 
-	/**
-	 * Gives stalled task `id`, which `requester` handed on, back to its bot in a new turn, or makes
-	 * its unchecked result due at `requester` again. Only Ditto, `chiefOfStaff`, gives stalled work
-	 * back. Answers why not.
-	 */
 	retry(
 		requester: string,
 		id: string,
@@ -379,7 +320,6 @@ export class Tasks {
 				this.move(id, "waiting", { waitsFor: { kind: "check" } });
 				return;
 			}
-			// The turn it stalled in, if that never reached its bot.
 			this.#storage.kv.delete(`taskDelivery:${task.turn}`);
 			this.#storage.kv.put<Kept>(`task:${id}`, { ...rest, retries, turn: this.#hand(id) });
 			this.move(id, "pending");
@@ -387,12 +327,6 @@ export class Tasks {
 		return { retried: this.#kept(id) ?? task };
 	}
 
-	/**
-	 * Moves task `id` to `state`, and has the owner's page told. The one way a task changes state:
-	 * nothing leaves a final state, only a task still on its way becomes assigned, only a stalled one
-	 * is on its way again, and only one whose last result was accepted is completed. Null when the
-	 * move isn't one.
-	 */
 	move(
 		id: string,
 		state: TaskState,
@@ -403,7 +337,6 @@ export class Tasks {
 		if (state === "assigned" && task.state !== "pending") return null;
 		if (state === "pending" && task.state !== "stalled") return null;
 		if (state === "completed" && !isAccepted(task)) return null;
-		// A turn that was given up can still meet something to ask the owner, with no one to answer.
 		if (
 			waitsOnOwner(waitsFor) &&
 			task.state === "stalled" &&
@@ -414,8 +347,6 @@ export class Tasks {
 		if (state === task.state && JSON.stringify(waitsFor) === JSON.stringify(task.waitsFor)) {
 			return null;
 		}
-		// The hand-over is one notice, which settles once the bot has the task. Ended before it got
-		// there, it stays as it was: nothing shows the bot ever had it.
 		const handedOver = task.state !== "pending" || !ENDS_HAND_OVER.includes(state);
 		const notices = task.notices.map((each) =>
 			each.state === "pending" && handedOver ? { ...each, state: "assigned" as const } : each,
@@ -428,7 +359,6 @@ export class Tasks {
 			updatedAt: new Date().toISOString(),
 			notices,
 		};
-		// So is a result, which settles on being checked or not, until nobody came to check it.
 		if (isProposed(task) && isProposed(moved) && !isOverdue(moved)) {
 			const last = notices.at(-1);
 			if (last && waitsFor) moved.notices = [...notices.slice(0, -1), { ...last, waitsFor }];
@@ -437,10 +367,6 @@ export class Tasks {
 		return moved;
 	}
 
-	/**
-	 * Cancels task `id` and every unfinished one under it, with word to stop each due in the same
-	 * write. Answers the tasks this cancelled.
-	 */
 	cancel(id: string): string[] {
 		const open = this.openIn(id);
 		this.#storage.transactionSync(() => {
@@ -452,7 +378,6 @@ export class Tasks {
 		return open.map((task) => task.id);
 	}
 
-	/** Whether the owner cancelled the task `bot` works on or checks in turn `turn`. */
 	isCancelled(bot: string, turn: string): boolean {
 		const task = this.#ofTurn(bot, turn);
 		if (task) return task.state === "cancelled";
@@ -461,10 +386,6 @@ export class Tasks {
 		return !!woke && woke.requester.id === bot && woke.state === "cancelled";
 	}
 
-	/**
-	 * Every turn the requester was given for root task `id`: each result it checked, a revised one
-	 * included, and each alert. A subtask's result is read on the parent task, in its turns.
-	 */
 	#requesterTurns(task: Kept): string[] {
 		if (task.parent) return [];
 		return [...this.#storage.kv.list<string>({ prefix: "taskWoke:" })]
@@ -472,13 +393,11 @@ export class Tasks {
 			.map(([key]) => key.slice("taskWoke:".length));
 	}
 
-	/** Keys under which the specialist and its requester recorded approvals and commands. */
 	actionKeys(id: string): string[] {
 		const task = this.#kept(id);
 		return task ? [id, ...this.#requesterTurns(task)] : [id];
 	}
 
-	/** The turns given out for task `id`, by the bot that has each. */
 	turnsOf(id: string): Map<string, string[]> {
 		const task = this.#kept(id);
 		if (!task) return new Map();
@@ -491,7 +410,6 @@ export class Tasks {
 		]);
 	}
 
-	/** Keeps `file`, which its bot published for task `id`, in place of an earlier one from its path. */
 	published(id: string, file: TaskFile): void {
 		const task = this.#kept(id);
 		if (!task) return;
@@ -499,10 +417,6 @@ export class Tasks {
 		this.#storage.transactionSync(() => this.#keep({ ...task, files }));
 	}
 
-	/**
-	 * `bot` began turn `turn` on its task, or on a result it is to check. Told late, once the turn
-	 * is over, it changes nothing.
-	 */
 	started(bot: string, turn: string): void {
 		if (this.#hasEnded(turn)) return;
 		const checked = this.readIn(bot, turn);
@@ -518,12 +432,10 @@ export class Tasks {
 		}
 	}
 
-	/** The task whose result `bot` reads in its turn `turn`, if that is still its last one. */
 	readIn(bot: string, turn: string): DelegatedTask | undefined {
 		return this.#all().find((task) => task.requester.id === bot && task.result?.delivery === turn);
 	}
 
-	/** `bot`'s turn `turn` is over: a result it read and didn't rule on waits to be checked again. */
 	#checkEnded(bot: string, turn: string): void {
 		const task = this.readIn(bot, turn);
 		if (!task) return;
@@ -531,10 +443,6 @@ export class Tasks {
 		if (isProposed(task)) this.move(task.id, "waiting", { waitsFor: { kind: "check" } });
 	}
 
-	/**
-	 * Accepts the result of task `id` delivered as `delivery`, which completes it. For the caller
-	 * that checked it: false when that result no longer waits for a ruling.
-	 */
 	accept(id: string, delivery: string, findings: Finding[]): boolean {
 		const task = this.#kept(id);
 		if (!task || !isProposed(task) || task.result?.delivery !== delivery) return false;
@@ -548,11 +456,6 @@ export class Tasks {
 		return true;
 	}
 
-	/**
-	 * Returns the result of task `id` delivered as `delivery` to its bot for what is `missing`, with
-	 * the new turn's delivery in the same write. One returned too often fails its task instead. Null
-	 * when that result no longer waits for a ruling.
-	 */
 	giveBack(id: string, delivery: string, missing: string[]): CheckOutcome | null {
 		const task = this.#kept(id);
 		if (!task || task.result?.delivery !== delivery) return null;
@@ -575,11 +478,6 @@ export class Tasks {
 		return outcome;
 	}
 
-	/**
-	 * Keeps `result` as what `bot` proposes for the task of its turn, with the task's files, and its
-	 * delivery to the requester, in one write. The one way a result enters. An operation counts
-	 * once, however often it is told.
-	 */
 	proposeResult(bot: string, { operation, turn, text }: ProposedResult): void {
 		const task = this.#ofTurn(bot, turn);
 		const seen = `taskResult:${operation}`;
@@ -613,17 +511,14 @@ export class Tasks {
 		});
 	}
 
-	/** Makes word of `task` due at its requester. Answers the delivery, the turn it is read in. */
 	#toRequester(task: Kept): string {
 		const delivery = crypto.randomUUID();
-		// The requester reads it in a turn on its own task, when this was a part of one.
 		if (task.parent) this.#storage.kv.put(`taskTurn:${delivery}`, task.parent);
 		this.#storage.kv.put(`taskWoke:${delivery}`, task.id);
 		this.#due({ id: delivery, task: task.id, kind: "result" });
 		return delivery;
 	}
 
-	/** Makes the result of task `id` due at its requester again, to be read in a new turn. */
 	#sendResult(id: string): void {
 		const task = this.#kept(id);
 		if (!task?.result) return;
@@ -631,10 +526,6 @@ export class Tasks {
 		this.#storage.kv.put<Kept>(`task:${id}`, { ...task, result });
 	}
 
-	/**
-	 * `bot`'s turn `turn` ended with nothing to propose. What it published is proposed all the same;
-	 * otherwise its task stalls, unless other work is out or a later turn carries it on.
-	 */
 	endedWithoutResult(bot: string, turn: string): void {
 		if (this.#hasEnded(turn)) return;
 		const task = this.#ofTurn(bot, turn);
@@ -654,21 +545,18 @@ export class Tasks {
 		});
 	}
 
-	/** Nobody works on `task` any more: its requester is told, once. It fails when it may not be tried again. */
 	#stall(task: Kept): void {
 		if (task.state === "stalled") return;
 		this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, alert: this.#toRequester(task) });
 		this.move(task.id, (task.retries ?? 0) < MAX_RETRIES ? "stalled" : "failed");
 	}
 
-	/** What has to get further for the tasks to, each with when it last did. The owner's answers aren't. */
 	watched(): Watched[] {
 		return this.#all().flatMap((task) => {
 			const parent = task.parent ? this.#kept(task.parent) : undefined;
 			if (parent && isFinal(parent)) return [];
 			const works = isWorkedOn(task);
 			const { result } = task;
-			// A subtask's result was taken in once the turn that read it ended.
 			const checks =
 				isProposed(task) &&
 				!isOverdue(task) &&
@@ -684,7 +572,6 @@ export class Tasks {
 		});
 	}
 
-	/** Notes a look at `watched`, whose work last got further at `at`, or was `nudged` then. */
 	looked({ task: id, of, nudges }: Watched, at: number, nudged: boolean): void {
 		const task = this.#kept(id);
 		if (!task) return;
@@ -692,18 +579,12 @@ export class Tasks {
 		this.#storage.kv.put<Kept>(`task:${id}`, { ...task, look });
 	}
 
-	/** The turn that read the result of `watched` ended with no ruling on it: it is read once more. */
 	checkAgain({ task: id, turn }: Watched): void {
 		const task = this.#kept(id);
-		// A subtask's was taken in by that turn, whatever it said.
 		if (!task || task.parent || !isProposed(task) || task.result?.delivery !== turn) return;
 		this.#storage.transactionSync(() => this.#sendResult(id));
 	}
 
-	/**
-	 * Gives up on the turn of `watched`: its task stalls, or, when that turn was to check a result
-	 * of Ditto's, the result stays and is overdue.
-	 */
 	giveUp({ task: id, bot, turn, checks }: Watched): void {
 		if (turn) this.endedWithoutResult(bot, turn);
 		const task = this.#kept(id);
@@ -725,7 +606,6 @@ export class Tasks {
 		return this.#storage.kv.get(`taskTurnEnded:${turn}`) === true;
 	}
 
-	/** Whether work `task`'s bot handed on is still out: its end, or a result of it, wasn't read yet. */
 	#awaits(task: Kept): boolean {
 		return this.#all().some((each) => {
 			if (each.parent !== task.id) return false;
@@ -734,14 +614,12 @@ export class Tasks {
 		});
 	}
 
-	/** An undelivered assignment stops being due when its attempt stalls or is replaced. */
 	assignment(id: string, task: string): Assignment | undefined {
 		const kept = this.#kept(task);
 		if (!kept || kept.turn !== id || !isWorkedOn(kept)) return undefined;
 		return assignmentOf(id, kept);
 	}
 
-	/** Result delivery `id` of task `task` as its requester receives it, while it still matters. */
 	returned(id: string, task: string): ReturnedResult | undefined {
 		const kept = this.#kept(task);
 		const parent = kept?.parent ? this.#kept(kept.parent) : undefined;
@@ -779,13 +657,11 @@ export class Tasks {
 		};
 	}
 
-	/** Stores `task`, and makes news of its tree due. */
 	#keep(task: Kept): void {
 		this.#storage.kv.put(`task:${task.id}`, task);
 		this.#due({ id: `news:${task.root}`, task: task.root, kind: "news" });
 	}
 
-	/** Something shown with task `id` changed, though not its state: has the owner's page told. */
 	changed(id: string): void {
 		const task = this.#kept(id);
 		if (task) this.#due({ id: `news:${task.root}`, task: task.root, kind: "news" });
@@ -798,23 +674,17 @@ export class Tasks {
 		});
 	}
 
-	/** What bots still have to be told. */
 	deliveries(): Delivery[] {
 		return [...this.#storage.kv.list<Delivery>({ prefix: "taskDelivery:" })].map(
 			([, delivery]) => delivery,
 		);
 	}
 
-	/** `delivery` arrived: it goes, unless the same thing fell due again meanwhile. */
 	delivered({ id, token }: Delivery): void {
 		const key = `taskDelivery:${id}`;
 		if (this.#storage.kv.get<Delivery>(key)?.token === token) this.#storage.kv.delete(key);
 	}
 
-	/**
-	 * The tasks started by the owner's word to `bot`, oldest first, each with everything under it, as
-	 * the owner's page shows them. `approvals` are the workspace's, and `actionsOf` what a task did.
-	 */
 	views(
 		bot: string,
 		approvals: ActionApproval[],
@@ -828,7 +698,6 @@ export class Tasks {
 				return {
 					...shown(root),
 					subtasks: tree.filter((task) => task !== root).map(shown),
-					// Cancelled, the parts are never put together, so each one's files are what is left.
 					files: (root.state === "cancelled" ? tree : [root]).flatMap(({ files }) =>
 						files.map(fileShown),
 					),
@@ -841,12 +710,10 @@ export class Tasks {
 	}
 }
 
-/** `task`'s notices with how it stands now. A subtask has none: it shows inside its task instead. */
 const noticed = (task: Kept): TaskUpdate[] => {
 	const { parent, notices, state, waitsFor, files, updatedAt } = task;
 	if (parent) return notices;
 	const notice: TaskUpdate = { id: `notice-${crypto.randomUUID()}`, at: updatedAt, state };
-	// The files a result came with stay on its notice, whatever is published later.
 	const proposed = isProposed(task) ? { waitsFor, files: files.map(fileShown) } : {};
 	const returned = isReturned(task) ? { waitsFor } : {};
 	const missing = missingFrom(task);
@@ -872,14 +739,12 @@ const shown = ({ id, title, bot, requester, state, waitsFor }: DelegatedTask) =>
 const isAccepted = ({ result, verdict }: DelegatedTask) =>
 	verdict?.outcome === "accepted" && verdict.delivery === result?.delivery;
 
-/** What `task` asks for, with what its last result lacked. */
 const briefOf = (task: DelegatedTask): string => {
 	const missing = missingFrom(task);
 	if (!missing) return task.brief;
 	return `${task.brief}\n\nMissing from the last result:\n${missing.map((each) => `- ${each}`).join("\n")}`;
 };
 
-/** Task `task` as its bot receives it, under delivery `id`. */
 const assignmentOf = (id: string, task: DelegatedTask & Pick<Kept, "retries">): Assignment => ({
 	id,
 	task: task.id,

@@ -17,6 +17,14 @@ Tokens and classes live in `src/system.css`, and `/design` renders them beside t
 
 # Rules
 
+## Styles that look removable
+
+- Each haze layer in Facts is only as tall as it shows, and a distant roof in Factory sinks into the dark with a gradient, not a mask. Blur and masks are redone on every frame.
+- `:is()` never matches an element of another component, such as the pause button in Factory. Give it a rule of its own.
+- The scenes share one screen, so an ended film's sky and the haze in Facts must go when their section does.
+- Sign Up flies by transforms alone. Its plate changes size and its words never do, so the browser lays out no frame in between.
+- Without script or with reduced motion the sections follow each other as an ordinary page, and with forced colors the browser's own scrollbar stays.
+
 ## The art pixel
 
 `--px` is one art pixel: **3px from 768px wide, 2px below**. The interface and the factory share a line weight.

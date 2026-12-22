@@ -50,7 +50,6 @@ function SignUp() {
 		setSending(true);
 		const result = await sendSignUpCode(next.email);
 		setSending(false);
-		// A code sent moments ago is still on its way: wait for it instead.
 		if (result.ok || result.error.code === "CODE_RECENTLY_SENT")
 			return void navigate({
 				to: "/sign-up",
@@ -62,7 +61,6 @@ function SignUp() {
 
 	const finish = (outcome: CodeOutcome) => {
 		if (outcome === "signed-in") return void navigate({ to: "/" });
-		// The address already has an account: no session, just a way to sign in.
 		void navigate({
 			to: "/sign-in",
 			search: { notice: outcome },
@@ -70,7 +68,6 @@ function SignUp() {
 		});
 	};
 
-	// A redirect's message shows once, then leaves the URL so a refresh won't repeat it.
 	useEffect(() => {
 		if (!notice) return;
 		toast(noticeToast(notice, { provider, onSignUp: () => void navigate({ to: "/sign-up" }) }));

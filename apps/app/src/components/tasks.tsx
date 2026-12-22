@@ -1,6 +1,3 @@
-// Delegated tasks. Each change arrives in the conversation as a notice from the specialist; a
-// pill above the composer opens the live ones as a short list, and each opens to its details. On a phone
-// that's the bottom sheet; on a desktop the pill itself unrolls upward and folds back.
 import { ScrollArea } from "@base-ui/react/scroll-area";
 import {
 	Alert02Icon,
@@ -34,7 +31,6 @@ import {
 	type UncertainAnswer,
 } from "#/lib/tasks.ts";
 
-/** Controls answer the finger, never the text selection or the browser's own tap flash. */
 const TAPPABLE =
 	"cursor-pointer touch-manipulation select-none outline-none [-webkit-tap-highlight-color:transparent] focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -46,7 +42,6 @@ function Face({ bot, className }: { bot: string; className?: string }) {
 	);
 }
 
-/** Repeats the line beside it as a mark; a quiet state has none. */
 function Mark({ tone }: { tone: Tone }) {
 	if (tone === "quiet") return null;
 	if (tone === "live") {
@@ -71,10 +66,6 @@ function Mark({ tone }: { tone: Tone }) {
 	);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* In the conversation                                                                          */
-
-/** What a specialist reports, said after its name. Only a checked result says it finished. */
 function report(task: Task): { before: string; after?: string } {
 	switch (task.phase) {
 		case "pending":
@@ -105,19 +96,13 @@ function report(task: Task): { before: string; after?: string } {
 	}
 }
 
-/**
- * A specialist's update, arriving in the thread when it happens. It's a notification, not one
- * of Ditto's messages: it carries the specialist's face and name and sits on its own surface.
- */
 export function TaskNotice({
 	task,
 	time,
 	onAnswer,
 }: {
-	/** The task as it was when the notice arrived; later changes send another notice. */
 	task: Task;
 	time: string;
-	/** Opens the task, while it still waits for the owner. */
 	onAnswer?: () => void;
 }) {
 	const { before, after } = report(task);
@@ -127,7 +112,6 @@ export function TaskNotice({
 		task.phase === "stalled" ||
 		task.phase === "failed" ||
 		(task.phase === "proposed" && task.next !== undefined) ||
-		// Once settled, the question says what the owner decided.
 		(task.phase === "uncertain" && task.action !== undefined && task.action.status !== "waiting");
 	const result =
 		task.phase === "proposed" || task.phase === "verifying" || isOver(task)
@@ -171,9 +155,6 @@ export function TaskNotice({
 	);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Above the composer                                                                           */
-
 function pillLabel(tasks: readonly Task[]): string {
 	const asking = tasks.filter(needsOwner);
 	const [only] = asking.length > 0 ? asking : tasks;
@@ -183,13 +164,8 @@ function pillLabel(tasks: readonly Task[]): string {
 	return quiet ? progress(quiet).line : `${tasks.length} tasks in progress`;
 }
 
-/** ease-out-strong, as Motion takes it. */
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 
-/**
- * One clock for the surface. Opening, the frame leads and what's inside follows; closing,
- * the inside leaves first and the frame folds over it, faster.
- */
 const FRAME = {
 	open: { type: "spring", duration: 0.42, bounce: 0 },
 	close: { type: "spring", duration: 0.3, bounce: 0 },
@@ -200,22 +176,15 @@ const INSIDE = {
 	leave: { duration: 0.11, ease: EASE_OUT },
 } as const;
 
-/**
- * What the closed pill adds around its label: padding, chevron and edges. It has to equal what
- * the layout gives on its own, or the pill changes width once it's measured.
- */
 const PILL_CHROME = 40;
 
-/** The open panel's width, narrower when the column is. */
 const PANEL_WIDTH = 384;
 
-/** An element's own size, followed as its content changes. */
 function useSize<T extends HTMLElement>() {
 	const [node, ref] = useState<T | null>(null);
 	const [size, setSize] = useState<{ width: number; height: number; was?: number }>();
 	useEffect(() => {
 		if (!node) return;
-		// The observer's own box keeps fractions of a pixel, and ignores transforms.
 		const observer = new ResizeObserver(([entry]) => {
 			const box = entry?.borderBoxSize[0];
 			if (!box) return;
@@ -227,14 +196,9 @@ function useSize<T extends HTMLElement>() {
 	return [ref, size] as const;
 }
 
-/**
- * Holds content to its measured height as that changes. The content hangs from the bottom edge,
- * so the frame uncovers it from the pill up instead of squashing it.
- */
 function Unroll({ folds = false, children }: { folds?: boolean; children: ReactNode }) {
 	const still = useReducedMotion();
 	const [ref, size] = useSize<HTMLDivElement>();
-	// The sheet brings its first view in itself, so only later changes of height move.
 	const placed = !folds && size?.was === undefined;
 	const shrinks = size?.was !== undefined && size.was > size.height;
 	return (
@@ -243,7 +207,6 @@ function Unroll({ folds = false, children }: { folds?: boolean; children: ReactN
 			animate={{ height: size?.height ?? (folds ? 0 : "auto") }}
 			exit={{ height: 0, transition: still ? FRAME.still : FRAME.close }}
 			transition={still || placed ? FRAME.still : shrinks ? FRAME.close : FRAME.open}
-			// Clip, not hidden: a hidden box still scrolls when focus lands in it.
 			className="relative overflow-clip"
 		>
 			<div ref={ref} className={cn("inset-x-0 bottom-0", (folds || size) && "absolute")}>
@@ -261,16 +224,12 @@ export function TaskPill({
 	onAnswer,
 }: {
 	tasks: readonly Task[];
-	/** A task's id opens straight to that task. */
 	open: boolean | string;
 	onOpenChange: (open: boolean) => void;
-	/** Without a handler, its decision isn't offered. */
 } & Partial<TaskHandlers>) {
 	const phone = useIsMobile();
 	const still = useReducedMotion();
-	/** Failures the owner has already looked at, which then live only in the conversation. */
 	const [seen, setSeen] = useState<readonly string[]>([]);
-	/** Decisions being sent, by task. Kept here so closing the panel doesn't offer them again. */
 	const [sending, setSending] = useState<Readonly<Record<string, Decision | undefined>>>({});
 	const decide = async (id: string, decision: Decision) => {
 		if (sending[id]) return;
@@ -296,14 +255,12 @@ export function TaskPill({
 		.filter((task) => !isOver(task) || (task.phase === "failed" && !seen.includes(task.id)))
 		.sort((a, b) => Number(needsOwner(b)) - Number(needsOwner(a)));
 	const isOpen = open !== false;
-	// The panel keeps what it was opened on while it leaves.
 	const [opened, setOpened] = useState(open);
 	if (isOpen && open !== opened) setOpened(open);
 	const unrolled = isOpen && !phone;
 	const change = (next: boolean) => {
 		if (!next) {
 			setSeen(tasks.filter(({ phase }) => phase === "failed").map(({ id }) => id));
-			// Focus inside the panel would leave with it.
 			if (frame.current?.contains(document.activeElement)) toggle.current?.focus();
 		}
 		onOpenChange(next);
@@ -323,14 +280,12 @@ export function TaskPill({
 		return () => document.removeEventListener("pointerdown", onPointerDown);
 	}, [unrolled]);
 
-	// A single task, or the only one asking, opens straight to its details.
 	const asking = live.filter(needsOwner);
 	const first = live.length === 1 ? live[0] : asking.length === 1 ? asking[0] : undefined;
 	const panel = (
 		<TaskPanel
 			key={String(opened)}
 			tasks={tasks}
-			// Listed as the pill counts them; a task cancelled from it stays until it is opened again.
 			listed={[...live, ...tasks.filter(({ phase }) => phase === "cancelled")]}
 			first={typeof opened === "string" ? opened : first?.id}
 			phone={phone}
@@ -351,7 +306,6 @@ export function TaskPill({
 						data-slot="task-pill"
 						className="relative flex max-w-full justify-center"
 						initial={tucked}
-						// On a phone the pill gives way to the sheet, then comes back once it has left.
 						animate={
 							phone && isOpen
 								? { ...tucked, transition: INSIDE.leave }
@@ -364,11 +318,9 @@ export function TaskPill({
 						}
 						exit={{ ...tucked, transition: { duration: 0.15, ease: EASE_OUT } }}
 					>
-						{/* Outside the button: a live region within it would take away its name. */}
 						<span role="status" className="sr-only">
 							{label}
 						</span>
-						{/* Messages passing behind the pill fade out, so its edge stays clean. */}
 						<span
 							aria-hidden
 							className="absolute -inset-x-10 -top-6 -bottom-4 -z-10 bg-radial-[closest-side] from-background from-60% to-transparent"
@@ -419,7 +371,6 @@ export function TaskPill({
 								<span className="-my-1 -ms-1 min-w-0 overflow-clip p-1 transition-[translate] duration-300 ease-out-strong group-aria-expanded/pill:translate-x-2 motion-reduce:transition-none max-md:translate-x-0! rtl:group-aria-expanded/pill:-translate-x-2">
 									<span ref={lead} className="flex w-max items-center gap-2 pe-4">
 										<span className="flex -space-x-0.5">
-											{/* Round, so each tile's curve runs parallel to the capsule's end. */}
 											<AnimatePresence initial={false} mode="popLayout">
 												{bots.map((bot) => (
 													<motion.span
@@ -487,10 +438,6 @@ type View = { at: "list" } | { at: "task" | "cancel"; id: string };
 
 const DEPTH = { list: 0, task: 1, cancel: 2 } as const;
 
-/**
- * Scrolls one view, only when it's taller than the panel may be. Each view scrolls itself, so a
- * view sliding in or out never counts as overflow. The sheet scrolls its own content.
- */
 function ViewScroll({ phone, children }: { phone: boolean; children: ReactNode }) {
 	if (phone) return children;
 	return (
@@ -505,7 +452,6 @@ function ViewScroll({ phone, children }: { phone: boolean; children: ReactNode }
 	);
 }
 
-/** One level at a time: the list, a task, then cancelling it. */
 function TaskPanel({
 	tasks,
 	listed,
@@ -516,7 +462,6 @@ function TaskPanel({
 	onDecide,
 }: {
 	tasks: readonly Task[];
-	/** The tasks the list shows, in order. A task opened from elsewhere is found in `tasks`. */
 	listed: readonly Task[];
 	first: string | undefined;
 	phone: boolean;
@@ -528,14 +473,12 @@ function TaskPanel({
 	const still = useReducedMotion();
 	const root = useRef<HTMLDivElement>(null);
 	const settled = useRef(false);
-	/** Going deeper comes in from the end side; coming back, from the start. */
 	const [way, setWay] = useState(1);
 	const go = (next: View) => {
 		setWay(DEPTH[next.at] >= DEPTH[view.at] ? 1 : -1);
 		setView(next);
 	};
 	const task = view.at === "list" ? undefined : tasks.find(({ id }) => id === view.id);
-	// A task that settles while the owner is deciding has nothing left to cancel.
 	const cancelling = view.at === "cancel" && task !== undefined && !isOver(task);
 	const id = task ? `${cancelling ? "cancel" : "task"}-${task.id}` : "list";
 	const focusStart = useCallback(
@@ -545,8 +488,6 @@ function TaskPanel({
 				?.focus({ preventScroll: true }),
 		[id],
 	);
-	// The pressed control leaves with its view, so focus follows to the new one's start. The
-	// sheet places its own focus as it opens.
 	useEffect(() => {
 		if (phone && !settled.current) {
 			settled.current = true;
@@ -556,7 +497,6 @@ function TaskPanel({
 	}, [focusStart, phone]);
 	const decide = (decision: Decision) => {
 		if (!task) return;
-		// The pressed button turns off, which would drop focus and leave Escape with nothing to close.
 		focusStart();
 		return onDecide(task.id, decision);
 	};
@@ -564,7 +504,6 @@ function TaskPanel({
 	const shift = still ? 0 : 16;
 	return (
 		<div ref={root} role="group" aria-label="Tasks" className="relative">
-			{/* Views change on the surface's base, so the one leaving holds still while the frame moves. */}
 			<AnimatePresence initial={false} mode="popLayout" anchorY="bottom" custom={way}>
 				<motion.div
 					key={id}
@@ -711,7 +650,6 @@ function TaskDetail({
 			{task.action && (
 				<Uncertain
 					action={task.action}
-					// A subtask's approval can lead the task while another waits on this answer.
 					answerable={task.phase === "uncertain" || task.action.awaited === true}
 					phone={phone}
 					sending={sending}
@@ -763,7 +701,6 @@ function TaskDetail({
 	);
 }
 
-/** Two answers of equal size: side by side, or stacked under a thumb. */
 function Answers({ phone, children }: { phone: boolean; children: ReactNode }) {
 	return <div className={cn("flex gap-2", phone ? "flex-col *:h-11" : "*:flex-1")}>{children}</div>;
 }
@@ -857,7 +794,6 @@ function CancelTask({
 	);
 }
 
-/** What a cancelled task had already done outside Ditto, with the unknowns kept apart. */
 function Effects({ task }: { task: Task }) {
 	const groups = [
 		{ label: "Already happened", items: task.confirmed },

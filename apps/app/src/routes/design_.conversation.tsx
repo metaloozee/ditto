@@ -70,9 +70,6 @@ const STATES = [
 ] as const;
 type State = (typeof STATES)[number];
 
-/* ------------------------------------------------------------------------------------------ */
-/* Example history: one lifetime conversation with Ditto over five days.                        */
-
 const HISTORY: readonly HistoryExchange[] = [
 	{
 		id: "wed-1",
@@ -150,7 +147,6 @@ const LIVE_MESSAGE = "Draft Monday’s update for when it lands, same format as 
 const LIVE_REPLY =
 	"Here’s Monday’s draft, in last week’s format.\n• Billing migration (PLAT-482) merged, pending Marco’s review today\n• SOC 2 questionnaire on track for December 12, with Priya\n• Analytics: PostHog, still waiting on the DPA and the EU hosting addendum\n• Pricing page copy is the one blocker left for the Q1 launch";
 
-/** Exchanges on the page when it opens, and per earlier page. */
 const PAGE = 4;
 
 const workspace: Workspace = {
@@ -174,7 +170,6 @@ export const Route = createFileRoute("/design_/conversation")({
 	component: ConversationDesigns,
 });
 
-/** A returning owner's lifetime conversation (#69), on local example data only. */
 function ConversationDesigns() {
 	const { state } = Route.useSearch();
 	const [statesOpen, setStatesOpen] = useState(false);
@@ -231,7 +226,6 @@ function ConversationDesigns() {
 	);
 }
 
-/** Where the live reply stands: streaming, cut off from this page, done or stopped. */
 type Live = ReplyLink | "done" | "stopped";
 
 const START: Partial<Record<State, Live>> = {
@@ -241,10 +235,6 @@ const START: Partial<Record<State, Live>> = {
 	stopped: "stopped",
 };
 
-/* ------------------------------------------------------------------------------------------ */
-/* A stand-in for the bot's search, over the same example memory the sheets show.                                          */
-
-/** Exact, case-insensitive matches: newest message first, then memory. */
 function findAll(query: string): FindResult[] {
 	const needle = query.trim().toLowerCase();
 	const messages: FindResult[] = [];
@@ -269,7 +259,6 @@ function findAll(query: string): FindResult[] {
 	return [...messages, ...memory];
 }
 
-/** `hold` keeps it loading and `fail` fails it, to judge those states. */
 type FindMode = "normal" | "hold" | "fail";
 
 function useFind(query: string, mode: FindMode) {
@@ -374,12 +363,10 @@ const FACTS: readonly RememberedFact[] = [
 	},
 ];
 
-/** Ditto's memory with one level of undo, as the bot would keep it. */
 function useExampleMemory(
 	initial: readonly RememberedFact[],
 	recent?: MemoryChange,
 ): BotMemory & {
-	/** What a share does behind the scenes: the fact moves from one memory to another. */
 	add: (fact: RememberedFact) => void;
 	remove: (id: string) => void;
 } {
@@ -432,7 +419,6 @@ function useExampleMemory(
 	};
 }
 
-/** The saved state: the owner just edited the SOC 2 fact. */
 const EDITED: readonly RememberedFact[] = FACTS.map((fact) =>
 	fact.id === "soc2"
 		? {
@@ -460,7 +446,6 @@ function Prototype({ state }: { state: State }) {
 	const [live, setLive] = useState<Live | undefined>(START[state]);
 	const streaming = live === "live" || live === "reconnecting" || live === "offline";
 
-	// History paging, and the exchange find last revealed.
 	const [count, setCount] = useState(PAGE);
 	const [highlight, setHighlight] = useState<string>();
 	const fade = useRef<number>(undefined);
@@ -477,7 +462,6 @@ function Prototype({ state }: { state: State }) {
 	const [query, setQuery] = useState(QUERIES[state] ?? "");
 	const found = useFind(query, MODES[state] ?? "normal");
 
-	// Ditto's memory, in its sheet.
 	const [jump, setJump] = useState<{ id: string; at: number }>();
 	const memory = useExampleMemory(
 		state === "memory-empty" ? [] : state === "memory-saved" ? EDITED : FACTS,
@@ -485,7 +469,6 @@ function Prototype({ state }: { state: State }) {
 	);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [memoryOpen, setMemoryOpen] = useState(remembering);
-	// Leaves memory for the conversation, at the message the fact came from.
 	const showSource = (id: string) => {
 		setMemoryOpen(false);
 		if (!matchMedia("(min-width: 64rem)").matches) setPanelOpen(false);
@@ -596,7 +579,6 @@ function Prototype({ state }: { state: State }) {
 	);
 }
 
-/** Scrolls the transcript to a message opened from memory, once it has loaded. */
 function Jumper({ jump }: { jump?: { id: string; at: number } }) {
 	const { scrollToMessage } = useMessageScroller();
 	useEffect(() => {
@@ -609,7 +591,6 @@ function Jumper({ jump }: { jump?: { id: string; at: number } }) {
 	return null;
 }
 
-/** Pages through `HISTORY` as if it came from the bot. `frozen` holds the placeholder in view. */
 function History({
 	count,
 	onCountChange,
@@ -653,10 +634,6 @@ function History({
 	);
 }
 
-/**
- * Streams the live reply. Cut off, the text freezes where it was while the bot keeps writing;
- * back online, everything written meanwhile lands at once and the stream carries on.
- */
 function LiveExchange({ live, onLiveChange }: { live: Live; onLiveChange: (next: Live) => void }) {
 	const words = useMemo(() => LIVE_REPLY.split(/(?<=\s)/), []);
 	const [shown, setShown] = useState(live === "stopped" ? 14 : 8);
@@ -701,9 +678,6 @@ function LiveExchange({ live, onLiveChange }: { live: Live; onLiveChange: (next:
 		</ExchangeItem>
 	);
 }
-
-/* ------------------------------------------------------------------------------------------ */
-/* Sharing a preference: Writer keeps it privately, then passes it to Ditto for everyone.       */
 
 const UNDER_150: RememberedFact = {
 	id: "under-150",
@@ -800,7 +774,6 @@ function SharePrototype({ state }: { state: State }) {
 	const [highlight, setHighlight] = useState<string>();
 	const [jump, setJump] = useState<{ id: string; at: number }>();
 
-	// Ditto takes a moment to update the profile; then the fact moves out of Writer's memory.
 	const move = useRef(() => {});
 	move.current = () => {
 		team.add(UNDER_150);
@@ -815,7 +788,6 @@ function SharePrototype({ state }: { state: State }) {
 		return () => window.clearTimeout(done);
 	}, [share]);
 
-	// The shared profile lives in Ditto's memory, which keeps it for the team.
 	const viewProfile = () => setSheet("ditto");
 	const showSource = (id: string) => {
 		setSheet(undefined);
@@ -916,9 +888,6 @@ function SharePrototype({ state }: { state: State }) {
 	);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Idle tidying: off by default, the owner's explicit opt-in, and back off.                     */
-
 function IdlePrototype({ state }: { state: State }) {
 	const [on, setOn] = useState(state === "idle-on");
 	const [rules, setRules] = useState<ActionRule[]>([
@@ -959,7 +928,6 @@ function IdlePrototype({ state }: { state: State }) {
 						<IdleBotsSection
 							on={on}
 							onChange={setOn}
-							// Only a run that happened: switching on from off has none yet.
 							lastTidied={
 								state === "idle-on"
 									? "Ditto last tidied today, 3:10 AM · merged 2 facts"

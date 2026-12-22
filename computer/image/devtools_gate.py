@@ -1,10 +1,3 @@
-"""Relay Chrome's DevTools without exposing raw cookies or request interception to bots.
-
-Display 0's Chrome is relayed at 9223. Extra screen N has its own gate at 9240+N, for this
-computer only. The network fence restricts each Chrome's own port to this user. The public browser and its
-whole profile live only for the lifetime of this untrusted instance.
-"""
-
 import asyncio
 import json
 import os
@@ -13,7 +6,6 @@ from functools import partial
 
 MAX_SCREENS = int(os.environ["MAX_SCREENS"])
 
-# What no client may ask Chrome: to read, set or clear cookies, or to see requests before they go.
 REFUSED = {
     "Network.getCookies",
     "Network.getAllCookies",
@@ -30,7 +22,6 @@ REFUSED = {
     "Page.getCookies",
     "Fetch.enable",
 }
-# Events Chrome sends with a request's raw headers, cookies among them.
 DROPPED = {
     "Network.requestWillBeSentExtraInfo",
     "Network.responseReceivedExtraInfo",
@@ -38,7 +29,7 @@ DROPPED = {
 }
 MAX_MESSAGE = 64 * 1024 * 1024
 class Refused(Exception):
-    """The client broke the WebSocket protocol, or asked for compression."""
+    pass
 
 
 async def read_head(reader: asyncio.StreamReader) -> bytes:
@@ -66,7 +57,6 @@ def with_headers(head: bytes, drop: set[str], add: dict[str, str]) -> bytes:
 
 
 async def read_frame(reader: asyncio.StreamReader) -> tuple[bool, int, bytes]:
-    """One frame: whether it ends its message, its opcode and its unmasked payload."""
     first, second = await reader.readexactly(2)
     if first & 0x70:
         raise Refused("compressed or extended frame")
@@ -85,7 +75,6 @@ async def read_frame(reader: asyncio.StreamReader) -> tuple[bool, int, bytes]:
 
 
 def masked(data: bytes, mask: bytes) -> bytes:
-    """`data` XORed with the repeating 4-byte `mask`, which both masks and unmasks it."""
     if not data:
         return data
     key = (mask * (len(data) // 4 + 1))[: len(data)]
@@ -107,7 +96,6 @@ def frame(opcode: int, payload: bytes, to_chrome: bool) -> bytes:
 
 
 async def messages(reader: asyncio.StreamReader):
-    """Each whole message as (opcode, payload), its fragments joined; control frames as they come."""
     parts: list[bytes] = []
     kind = 0
     while True:
@@ -162,7 +150,6 @@ async def relay(
         return
     try:
         if b"upgrade: websocket" in head.lower():
-            # No compression, so every message can be read.
             chrome.write(with_headers(head, {"sec-websocket-extensions"}, {}))
             await chrome.drain()
             answer = await read_head(chrome_reader)
@@ -174,8 +161,6 @@ async def relay(
                 from_chrome(chrome_reader, client, to_client),
             )
         else:
-            # One plain request per connection, so a later upgrade can't skip the reading above:
-            # the answer is passed on whole, then both connections close.
             chrome.write(with_headers(head, {"connection", "keep-alive"}, {"Connection": "close"}))
             await chrome.drain()
             answer = await read_head(chrome_reader)
@@ -223,7 +208,6 @@ async def from_chrome(
     reader: asyncio.StreamReader, client: asyncio.StreamWriter, to_client: asyncio.Lock
 ) -> None:
     async for opcode, payload in messages(reader):
-        # Only an event names its method early on; a reply's result never starts with it.
         start = payload[:200]
         if opcode == 0x1 and (b"ExtraInfo" in start or b"EarlyHints" in start):
             method, _ = method_of(payload)

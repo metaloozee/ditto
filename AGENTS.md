@@ -16,6 +16,14 @@ Before any UI change in `apps/app` (a component, route, style, token, or copy), 
 
 The marketing site has its own system. Before any UI, copy, art, motion or sound change in `apps/website`, read `apps/website/DESIGN.md`: all of its Rules, and the entry of each section you touch.
 
+## Code
+
+- **Reasons live in names, types, error messages, tests and ADRs.** Code has no comments, and lint rejects one. See `docs/adr/0017-keep-the-reason-out-of-comments.md`.
+- **Before you change a Durable Object** (`workspace.ts`, `bot.ts`, `credentials.ts` and what they own), read `docs/adr/0018-write-down-what-is-owed-before-acting.md`. A repeated check or an early schedule there is deliberate.
+- **Before you delete code that looks redundant**, look for it in "What the libraries make the code do" in `docs/architecture.md`, or in `computer/README.md` for the container image.
+- **UI reaches the Worker only through** `*-rpc.ts` types and server functions in `lib/`. Lint names the module that crossed.
+- **Effects and timers**: poll with `hooks/use-polling.ts`, show time passing with `hooks/use-now.ts` or `hooks/use-countdown.ts`. `scripts/effect-budget.json` holds each file's remaining count. Lower it when you remove one, and never raise it.
+
 ## Verification
 
 The full suite (`vp test run`) takes several minutes, almost all of it the browser-stage projects (`auth`, `workspace`, `models`). Scope each run to the change:
@@ -25,6 +33,8 @@ The full suite (`vp test run`) takes several minutes, almost all of it the brows
 - **The full suite** (`vp run verify`): once per spec, before its last ticket merges.
 
 A skill the user invoked sets its own test steps; follow those instead.
+
+`apps/app/tests/tasks.test.ts` and `threads.test.ts` play random orders of events against the real task and thread logic, in seconds and without Docker. After a change to `tasks.ts` or `threads.ts`, run them first. A failure prints a `seed` and `path`; pass both beside `numRuns` to replay it.
 
 When writing a spec or ticket, name the test files that verify it.
 

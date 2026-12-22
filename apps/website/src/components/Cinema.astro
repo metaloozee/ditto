@@ -110,7 +110,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 	const glyphs = signs.map(({ path }) => new Path2D(path));
 	const [DONE, FAILED] = [3, 4];
 
-	/** `ask` waits for an answer, `quiet` is the silent loop, `film` has the sound and the story. */
 	type Mode = "ask" | "quiet" | "film" | "end";
 	type Parcel = {
 		bot: Bot;
@@ -118,7 +117,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		glyph: number;
 		start: number;
 		length: number;
-		/** Its place on the pile, for bad work. */
 		slot: number;
 		landed?: boolean;
 	};
@@ -137,19 +135,15 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 	let speech: { cue: Cue; message: HTMLElement; start: number; shown: number } | undefined;
 	let paintedAt = -1;
 	let parcels: Parcel[] = [];
-	/** Bad work on the desk, left and right of Ditto. */
 	let pile = [0, 0];
 	let streak = 0;
 	let shakeUntil = 0;
-	/** The last picture of things that have just gone, on its way out. */
 	let ghost: { image: HTMLCanvasElement; since: number } | undefined;
 	const FADE_MS = 250;
-	/** A sign is held up before it is thrown, and fades once it has settled. */
 	const HOLD_MS = 130;
 	const SETTLE_MS = 180;
 	const sideOf = (bot: Bot) => (CREW.indexOf(bot) < CREW.length / 2 ? 0 : 1);
 	const clamp = (value: number) => Math.min(1, Math.max(0, value));
-	/** Even time for a flight, which only slows down in the last quarter, as if caught by hand. */
 	const softCatch = (t: number) =>
 		t < 0.75 ? t / 0.875 : 1 - (2 * (1 - t) ** 2) / 0.875;
 
@@ -160,7 +154,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		seat.toggleAttribute("data-asleep", mood === "sleepy");
 	}
 
-	/** Lets everything in the air fade out, where clearing it would cut it off. */
 	function release() {
 		const image = document.createElement("canvas");
 		image.width = canvas.width;
@@ -189,7 +182,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		for (const seat of [lead, ...seats.values()]) seat.toggleAttribute("data-talking", false);
 	}
 
-	/** Adds a message to the chat. Your messages stand on the right, the bots' on the left. */
 	function post(who: Speaker, { say = "", feeling = "calm", gift }: Cue) {
 		const message = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
 		const part = (name: string) => message.querySelector<HTMLElement>(name)!;
@@ -213,7 +205,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		follow();
 		return message;
 	}
-	/** Keeps the newest message in view. */
 	function follow() {
 		const hidden = Math.max(0, thread.offsetHeight - chat.clientHeight);
 		thread.style.translate = `0 ${-hidden}px`;
@@ -252,7 +243,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		carry(cue.done, "done");
 		carry(cue.trouble, "trouble");
 		if (cue.send) sound?.send(rage);
-		// Ditto says it first and then does it.
 		const breath = cue.effect?.startsWith("breathe") ? typingOf(cue) + spokenOf(cue) : 0;
 		if (cue.effect) sound?.effect(cue.effect, breath / 1000);
 		if (cue.effect === "slam" && !reduced.matches) shakeUntil = clock + 340;
@@ -292,7 +282,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		follow();
 	}
 
-	/** The sky moves ten times a second, which is plenty for pixels this size. */
 	function drawSky(px: number) {
 		const now = Math.floor(clock / 100);
 		const box = sky.getBoundingClientRect();
@@ -313,7 +302,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 			};
 		});
 		paintSky(skyContext, hourAt(clock), clock / 1000, [rooms.slice(0, 4), rooms.slice(4)]);
-		// Ditto's desk, high above the city.
 		const { left: start, width: length, bottom } = lead.getBoundingClientRect();
 		const x = Math.round((start + length / 2 - box.left) / px);
 		const y = Math.round((bottom - box.top) / px);
@@ -345,7 +333,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 			parcel.landed = true;
 			arrive(parcel);
 		}
-		// Bad work joins the pile where it lands. The rest settles and fades.
 		parcels = parcels.filter(
 			({ kind, landed, start, length }) =>
 				!landed || (kind !== "trouble" && clock < start + HOLD_MS + length + SETTLE_MS),
@@ -357,7 +344,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		const color = (token: string) => style.getPropertyValue(token);
 		const px = parseFloat(color("--px"));
 		const box = canvas.getBoundingClientRect();
-		// Signs keep their large pixels but move by the screen's own, or slow parts would stutter.
 		const scale = px * devicePixelRatio;
 		const width = Math.round(box.width * devicePixelRatio);
 		const height = Math.round(box.height * devicePixelRatio);
@@ -375,7 +361,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 			] as const;
 		};
 		const [x0, y0] = middle(lead);
-		// The city is built around the crew, so it waits until the crew is there.
 		if (section.dataset.stage === "city" && mode !== "quiet") drawSky(px);
 
 		if (ghost) {
@@ -389,11 +374,9 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 
 		context.scale(scale, scale);
 
-		/** Both ends of a flight are places next to a face, never on one. */
 		const words = mode === "film" ? thread : ask;
 		const half = section.clientWidth / 2 / px;
 		const clear = words.offsetWidth / 2 / px + 20;
-		/** Every line of words as half its width, top and bottom, with room for a sign around it. */
 		const lines = (mode === "film" ? [chat] : [...ask.children]).map((element) => {
 			const range = document.createRange();
 			range.selectNodeContents(element === chat ? thread : element);
@@ -403,14 +386,11 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 			return [reach / px + 16, (top - box.top) / px - 13, (bottom - box.top) / px + 13] as const;
 		});
 		const beside = (side: number) => [x0 + side * 64, y0 - 6] as const;
-		/** The place next to a bot where its work is dropped and picked up. */
 		const door = (bot: Bot, side: number) => {
 			const { left, top, width: size } = seats.get(bot)!.getBoundingClientRect();
 			const x = Math.abs((left + size / 2 - box.left) / px - x0);
 			const y = (top - box.top) / px;
-			// In the crowd it is over the bot's head.
 			if (section.dataset.stage === "crowd") {
-				// Coming in from the side, it has to pass over the taller bot there.
 				const tallest = Math.min(
 					...[...seats.values()]
 						.map((seat) => seat.getBoundingClientRect())
@@ -422,29 +402,22 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 				const free = Math.max(x, ...level.map(([reach]) => reach));
 				return [x0 + side * free, spot] as const;
 			}
-			// No room beside the chat, so the work leaves the screen on that side.
 			if (clear > half - 13) return [x0 + side * (half + 16), y0 + 10] as const;
-			// In the city it is over the roof, or beside the block that stands below the chat.
 			const roof = Math.min(...[...seats.values()].map((seat) => seat.getBoundingClientRect().top));
 			const beneath = section.clientWidth < 1100 ? size / 2 / px : -24;
 			return [x0 + side * Math.max(x, clear), (roof - box.top) / px + beneath] as const;
 		};
-		/** A toss: up and out from `here`, over the top and down to `there`, under one steady
-		    gravity. The air slows it sideways, which keeps it clear of the words. Going back is
-		    the same arc the other way. `t` runs from 0 to 1. */
 		const toss = (
 			[hereX, hereY]: readonly [number, number],
 			[thereX, thereY]: readonly [number, number],
 			side: number,
 			throwHeight: number,
 		) => {
-			// The top of the arc stays below Sign Up.
 			const height = Math.max(4, Math.min(throwHeight, hereY - 62 / px - 13));
 			const drop = thereY - hereY;
 			const lift = 2 * height + 2 * Math.sqrt(Math.max(0, height * (height + drop)));
 			const across = (t: number) => hereX + (thereX - hereX) * (1 - (1 - t) ** 1.8);
 			const down = (t: number) => hereY - lift * t + (drop + lift) * t ** 2;
-			// Words in the way push the arc out, as far as it takes and no further.
 			const swell = (t: number) => Math.sin(Math.PI * t ** 1.3);
 			let push = 0;
 			for (let t = 0.04; t < 0.98; t += 0.02) {
@@ -471,7 +444,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 			context.fill(glyphs[glyph]);
 			context.restore();
 		};
-		// Bad work stacks up on both sides of Ditto, two columns a side.
 		const slotAt = (side: number, place: number) => {
 			const x = x0 + side * (64 + (place % 2) * 27) + ((place * 7 + side) % 5) - 2;
 			return [x, y0 + 38 - (place >> 1) * 20] as const;
@@ -486,14 +458,12 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 			const place = kind === "trouble" ? slotAt(side, slot) : here;
 			const flown = clamp((age - HOLD_MS) / length);
 			const settled = clamp((age - HOLD_MS - length) / SETTLE_MS);
-			// Without motion it only shows where it ends up.
 			const t = reduced.matches ? 1 : flown;
 			const caught = softCatch(t);
 			const [x, y] = toss(place, there, side, length < 600 ? 8 : 30)(
 				kind === "task" ? caught : 1 - caught,
 			);
 			context.globalAlpha = Math.min(clamp(age / HOLD_MS), 1 - settled);
-			// It dips before the throw and sinks a little as it goes.
 			const dip = reduced.matches ? 0 : Math.sin(Math.PI * clamp(age / (HOLD_MS * 2))) * 2;
 			sign(x, y + dip * (1 - flown) + (1 - (1 - settled) ** 2) * 3, glyph);
 			context.globalAlpha = 1;
@@ -507,7 +477,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 
 	function tick(now: number) {
 		frame = 0;
-		// A long gap means the tab slept, so the story carries on from where it was.
 		if (moving()) advance(Math.min(now - last, 100));
 		last = now;
 		draw();
@@ -521,14 +490,11 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		frame = requestAnimationFrame(tick);
 	}
 
-	/** The crew is a crowd at the bottom of the screen until the film puts it in its windows.
-	    It ducks out of sight before it changes places. */
 	let moves = 0;
 	function place(stage: "crowd" | "city", then?: () => void) {
 		clearTimeout(moves);
 		const settle = () => {
 			section.dataset.stage = stage;
-			// The new place has to count before the crew shows itself in it.
 			void section.offsetWidth;
 			section.toggleAttribute("data-moving", false);
 			then?.();
@@ -546,7 +512,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 			sound?.close();
 			sound = undefined;
 		}
-		// Reduced motion keeps the quiet version still until it is asked to play.
 		setPlaying(to === "film" || (to === "quiet" && !reduced.matches));
 	}
 	function setPlaying(value: boolean) {
@@ -559,7 +524,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		wake();
 	}
 
-	/** Fetches the sounds once the reader is here, so the first line is not silent. */
 	function prepare() {
 		if (visible && !waiting()) void loadSounds();
 	}
@@ -579,7 +543,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 	function finish() {
 		hush();
 		for (const seat of seats.values()) face(seat, "happy");
-		// The last chord rings out before the sound engine closes.
 		const ringing = sound;
 		sound = undefined;
 		setTimeout(() => ringing?.close(), 1500);
@@ -603,7 +566,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		if (key === "Escape" && mode === "film") skip();
 	});
 
-	// Scrolling past without an answer counts as a no, and leaving stops the film.
 	section.addEventListener("past", () => mode === "ask" && skip());
 	section.addEventListener("deal", () => {
 		if (waiting() && mode === "film") skip();
@@ -651,12 +613,10 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		height: 100%;
 		image-rendering: pixelated;
 	}
-	/* Signs fly in front of everything, so nothing ever hides one. */
 	#film {
 		z-index: 1;
 		pointer-events: none;
 	}
-	/* A little larger than the section, so a shake never shows its edge. */
 	.sky {
 		z-index: -2;
 		inset: calc(var(--px) * -3);
@@ -669,7 +629,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		opacity: 1;
 		transition-delay: 200ms;
 	}
-	/* The scenes share one screen, so an ended film's sky must not stay behind the others. */
 	.cinema[data-waiting] .sky {
 		opacity: 0;
 		transition: opacity var(--fade) ease-out;
@@ -699,7 +658,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		grid-area: 1 / 1;
 		visibility: hidden;
 	}
-	/* The question, the chat and the ending follow each other upwards. */
 	.cinema:is([data-mode="film"], [data-mode="end"]) .ask,
 	.cinema[data-mode="end"] .chat {
 		--way: -1;
@@ -730,7 +688,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		justify-content: center;
 		gap: var(--s1);
 	}
-	/* Once answered, Skip gives up its place and Play moves to the middle. */
 	[data-skip] {
 		width: 108px;
 	}
@@ -739,8 +696,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		margin-right: calc(-108px - var(--px) - var(--s1));
 		visibility: hidden;
 	}
-	/* The chat fills the space between Ditto and the buttons. Older messages fade out on
-	   their way under the desk. */
 	@property --veil {
 		syntax: "<length>";
 		inherits: false;
@@ -809,7 +764,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 	.crew .peek {
 		display: grid;
 	}
-	/* Working and talking are the same small hop, one art pixel high. */
 	.peek:is([data-busy], [data-talking]) > :global(.bot) {
 		animation: hop 440ms steps(1) infinite;
 	}
@@ -825,9 +779,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		}
 	}
 
-	/* Until the film plays, four of the crew doze at the bottom of the screen, two a side. The
-	   outer ones are close and large, the inner ones further off, and the middle stays open.
-	   --size is one sprite pixel in CSS pixels, --at the place in its half. */
 	[data-stage="crowd"] .crew {
 		position: absolute;
 		grid-area: auto;
@@ -905,7 +856,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 			translate: 12px -36px;
 		}
 	}
-	/* Point at one and it sits up. */
 	@media (hover: hover) {
 		[data-stage="crowd"] li:hover {
 			&::after {
@@ -939,7 +889,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 	.controls :global(button) {
 		position: static;
 	}
-	/* Out of the crowd's way, across from Sign Up. */
 	[data-stage="crowd"] .controls {
 		inset: calc((var(--header) - 42px) / 2) auto auto calc((100% - var(--stage)) / 2);
 		& :global(button) {
@@ -996,7 +945,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 			--z: 2px;
 		}
 	}
-	/* Too narrow for the crew to stand beside Ditto, so it stands below. */
 	@media (width < 1100px) {
 		.cinema {
 			grid-template: "lead lead" auto "words words" 1fr "left right" auto / 1fr 1fr;
@@ -1055,8 +1003,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 		}
 	}
 
-	/* The entrance: Ditto lands at 700ms, the words follow, and then the crew from the middle
-	   outwards. After the film, the words wait for the sky to go. */
 	.cinema .ask {
 		--wait: 650ms;
 	}
@@ -1072,7 +1018,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 	[data-stage="crowd"][data-mode="quiet"] .crew li {
 		--wait: calc(440ms - var(--far) * 80ms);
 	}
-	/* It rises from below the screen and sinks back. */
 	@media (prefers-reduced-motion: no-preference) {
 		[data-stage="crowd"] .crew li {
 			--drift: 60px;
@@ -1084,7 +1029,6 @@ const sides = [CREW.slice(0, 4), CREW.slice(4)];
 			animation: none !important;
 		}
 	}
-	/* Ditto flies in from the section above, so it fades only towards the one below. */
 	.lead {
 		transition: opacity var(--fade) ease-out;
 	}

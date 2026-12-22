@@ -55,7 +55,6 @@ export const Route = createFileRoute("/design_/workspace")({
 	component: WorkspaceDesigns,
 });
 
-/** Every state of the signed-in home, full screen, one at a time. */
 function WorkspaceDesigns() {
 	const { state } = Route.useSearch();
 	return (
@@ -88,7 +87,6 @@ function WorkspaceDesigns() {
 	);
 }
 
-/** The home with a team New bot adds to. “Lost” as a name shows an order that got no answer. */
 function Home({ state }: { state: State }) {
 	const [bots, setBots] = useState(TEAMS[state] ?? []);
 	const [activeBot, setActiveBot] = useState<string>();
@@ -111,7 +109,6 @@ function Home({ state }: { state: State }) {
 			onSignOut={noop}
 			bots={bots}
 			activeBot={activeBot}
-			// A specialist has no greeting of its own.
 			messages={activeBot && <></>}
 			onSelectBot={setActiveBot}
 			onCreateBot={create}

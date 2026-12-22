@@ -1,9 +1,7 @@
-// The owner's side of an approval request (ADR-0015): answering it through the Worker.
 import * as z from "zod/mini";
 
 import { type ActionApproval, type AnsweredVia, answeredViaSchema } from "#/workspace-rpc.ts";
 
-/** How the owner may answer: run it once, run it and keep a rule allowing it, or not run it. */
 export type Decision = "approve" | "always" | "decline";
 
 export const approvalSchema: z.ZodMiniType<ActionApproval> = z.object({
@@ -24,15 +22,10 @@ export const approvalSchema: z.ZodMiniType<ActionApproval> = z.object({
 
 const refusedSchema = z.object({ error: z.string(), approval: z.optional(approvalSchema) });
 
-/** The request as the owner's answer left it, or why it wasn't taken, with the answer that was. */
 export type Answered =
 	| { approval: ActionApproval }
 	| { refused: string; approval?: ActionApproval };
 
-/**
- * Answers `approval` for the version the owner was shown, from `via`: the request as it now
- * stands, or why not, with the answer that came first when another did.
- */
 export async function answerApproval(
 	workspaceId: string,
 	approval: ActionApproval,

@@ -12,20 +12,13 @@ const shown = ({ publishedAt, bot, ...file }: PublishedFile): WorkspaceFile => (
 	bot: bot.name === null ? { name: "A deleted bot" } : { name: bot.name, deleted: bot.deleted },
 });
 
-/**
- * The workspace's published files for the bot panel, read while it is `open`, and which of the
- * files the page names by link (`named`) the owner has deleted. Turns and tasks keep what they
- * published, so a file is known to be deleted when a list read after it was named leaves it out.
- */
 export function usePublishedFiles(workspaceId: string, named: readonly string[], open: boolean) {
 	const [read, setRead] = useState<{
 		files?: readonly PublishedFile[];
-		/** Every link a read has settled: listed then, or deleted. */
 		settled: ReadonlySet<string>;
 	}>({ settled: new Set() });
 	const [failed, setFailed] = useState(false);
 	const latest = useRef(0);
-	// Deleted from this page, which a read already on its way may still list.
 	const removed = useRef(new Set<string>());
 	const current = useRef({ named, open });
 	useEffect(() => {
@@ -53,7 +46,6 @@ export function usePublishedFiles(workspaceId: string, named: readonly string[],
 	useEffect(() => {
 		if (unsettled || open) void refresh();
 	}, [unsettled, open, refresh]);
-	// One may have been deleted or published elsewhere meanwhile.
 	useEffect(() => {
 		const onVisible = () => {
 			const { named, open } = current.current;
@@ -67,15 +59,11 @@ export function usePublishedFiles(workspaceId: string, named: readonly string[],
 	const isDeleted = (link: string) =>
 		read.settled.has(link) && !read.files?.some((file) => file.link === link);
 	return {
-		/** Newest first; undefined until they are read. */
 		files,
-		/** The last read failed, and the files are as they were before it. */
 		failed,
 		refresh,
-		/** `files` a turn or a task published, each with whether it is deleted. */
 		marked: (files: readonly TurnPublication[]) =>
 			files.map((file) => ({ ...file, deleted: isDeleted(file.link) })),
-		/** Deletes a file. Answers whether it is gone. */
 		remove: async (link: string) => {
 			if (!(await deletePublishedFile(link))) return false;
 			removed.current.add(link);

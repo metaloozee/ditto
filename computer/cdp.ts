@@ -1,6 +1,3 @@
-// The bot's hands: a minimal DevTools client for the desktop's one tab. It only navigates and
-// evaluates expressions that return hosts, paths and booleans. It never reads cookies or storage.
-
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
 
 export class Tab {
@@ -24,7 +21,6 @@ export class Tab {
 			if (message.error) waiting.reject(new Error(message.error.message));
 			else waiting.resolve(message.result);
 		});
-		// DevTools answers nothing once the page is gone, so fail what is waiting instead of hanging.
 		socket.addEventListener("close", (event) => {
 			this.closed = new Error(`DevTools closed: ${event.code} ${event.reason}`.trim());
 			for (const waiting of this.pending.values()) waiting.reject(this.closed);
@@ -32,11 +28,6 @@ export class Tab {
 		});
 	}
 
-	/**
-	 * Connect to the first tab, waiting up to `timeoutMs` for one that answers. A page can be gone
-	 * by the time a client connects (#36 saw a fresh browser replace its first page within seconds),
-	 * so the tab is checked with a command, and a lost page is listed again.
-	 */
 	static async open(devtools: string, timeoutMs = 30_000): Promise<Tab> {
 		const deadline = Date.now() + timeoutMs;
 		for (;;) {
@@ -83,7 +74,6 @@ export class Tab {
 		return result.value;
 	}
 
-	/** Navigate, then wait until the document has loaded or the timeout passes. */
 	async goto(url: string, timeoutMs = 30_000): Promise<void> {
 		const { errorText } = (await this.send("Page.navigate", { url })) as { errorText?: string };
 		if (errorText) throw new Error(`Navigation failed: ${errorText}`);
@@ -95,7 +85,6 @@ export class Tab {
 		}
 	}
 
-	/** Poll a boolean expression until it holds; resolve with its last value. */
 	async waitFor(expression: string, timeoutMs = 20_000): Promise<boolean> {
 		const deadline = Date.now() + timeoutMs;
 		for (;;) {

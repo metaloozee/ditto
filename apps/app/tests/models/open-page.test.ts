@@ -1,8 +1,3 @@
-// A bot turn opens a page on the shared computer through the open_page tool, and the Workspace
-// object records each site the filter refused (#49). A refused page load
-// pauses the turn with a site request (#51). The computer is the synthetic instance, whose filter
-// refuses the hosts each test scripts; the real filter's side is in computer/filter.test.ts and
-// computer/image.test.ts.
 import type { BrowserContext } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
@@ -17,10 +12,6 @@ import {
 	workersAiConversations,
 } from "./workers-ai.ts";
 
-/**
- * Runs one turn whose model opens each of `urls` in turn, then answers, unless a refused page
- * load pauses it first. Returns the turn's ID.
- */
 async function openPages(
 	{ context, workspaceId, botId, accountId }: Awaited<ReturnType<typeof signedInOwner>>,
 	urls: string[],
@@ -40,10 +31,8 @@ async function openPages(
 	return turnId;
 }
 
-/** Reads `read` until it matches: a turn that carries on runs another model call. */
 const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 15_000 });
 
-/** Turn `turnId`'s status, once the bot stored it as `status`. */
 async function turnEnds(
 	context: BrowserContext,
 	workspaceId: string,
@@ -57,7 +46,6 @@ async function turnEnds(
 	}).toBe(status);
 }
 
-/** The owner answers Not now to the request for `host`, and the turn carries on to its end. */
 async function notNow(
 	context: BrowserContext,
 	workspaceId: string,
@@ -72,7 +60,6 @@ async function notNow(
 	await turnEnds(context, workspaceId, botId, turnId, "completed");
 }
 
-/** What the open_page tool answered the model, in the turn's last request. */
 async function toolResults(accountId: string) {
 	const last = (await workersAiConversations(accountId)).at(-1) ?? [];
 	return last.filter((said) => said.role === "tool").map((said) => said.text);
@@ -86,7 +73,6 @@ async function signedInOwner() {
 	return signedIn;
 }
 
-/** A signed-in owner on the included model, whose computer runs and refuses `blocks`. */
 async function setUp(blocks: Block[]) {
 	const signedIn = await signedInOwner();
 	await computer(signedIn.context, signedIn.workspaceId, blocks);
@@ -116,7 +102,6 @@ describe("a bot opening a page on the shared computer", () => {
 					lastAt: expect.any(String),
 				},
 			]);
-			// The model reads what the tool said once the turn carries on.
 			await replyToNextWorkersAiTurn({ account: accountId, deltas: ["I'll go on without it."] });
 			await notNow(context, workspaceId, botId, turnId, "example.org");
 			const [answer] = await toolResults(accountId);
@@ -149,7 +134,6 @@ describe("a bot opening a page on the shared computer", () => {
 	});
 
 	it("records the host the filter refused, not the one the bot asked for", async () => {
-		// A sign-in redirect: the page the bot named loads, and sends Chrome to another host.
 		const signedIn = await setUp([{ host: "accounts.example.com", kind: "navigation" }]);
 		const { context, workspaceId } = signedIn;
 		try {

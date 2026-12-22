@@ -1,29 +1,17 @@
-// Workers AI as the `AI` binding serves it through AI Gateway. The test stage's stand-in
-// binding sends each request here as `/workers-binding.ai/<path>`.
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { chatEvents, Held, type ModelReply, type Said, saidIn, stream } from "./fake-model.ts";
 
-/** The test stage's AI Gateway, as `AI_GATEWAY_ID` names it. */
 const ROUTE = "/workers-binding.ai/ai-gateway/gateways/test-gateway/workers-ai/v1/chat/completions";
 
-/** A request the included model received: what it named, and who the gateway would bill it to. */
 export type WorkersAiRequest = {
 	model: unknown;
-	/** The parsed `cf-aig-metadata` header. */
 	metadata: unknown;
-	/** Whether it carried a provider key, which the gateway would use instead of its own. */
 	authorization: boolean;
-	/** The tools it offered the model. */
 	tools: string[];
-	/** The conversation it carried. */
 	said: Said[];
 };
 
-/**
- * What Workers AI answers the next request naming `model` (or any model) with, billed to
- * `account` when it names one.
- */
 export type WorkersAiFault = { model?: string; account?: string; status: number; body?: unknown };
 
 type ChatMessage = { role: string; content?: unknown };
@@ -36,14 +24,12 @@ async function text(req: IncomingMessage) {
 	return Buffer.concat(parts).toString();
 }
 
-/** Whether `said` is a request of the bot named `bot`: its instructions, not its conversation. */
 const isBot = (said: Said[], bot: string) =>
 	said.some(
 		({ role, text }) =>
 			(role === "system" || role === "developer") && text.startsWith(`You are ${bot},`),
 	);
 
-/** Unscripted, a model offered a tool calls the first one, then answers with what it returned. */
 function unscripted(messages: ChatMessage[], tools: string[]): ModelReply {
 	const toolResult = messages.find((message) => message.role === "tool");
 	if (toolResult) return { deltas: [String(toolResult.content)] };
@@ -51,19 +37,13 @@ function unscripted(messages: ChatMessage[], tools: string[]): ModelReply {
 	return { deltas: ["pong"] };
 }
 
-/**
- * Serves Workers AI and its controls (`/__workers-ai/`): each request gets the next scripted
- * reply that matches it, or the unscripted one.
- */
 export function fakeWorkersAi() {
 	const requests: WorkersAiRequest[] = [];
 	let faults: WorkersAiFault[] = [];
 	let replies: ModelReply[] = [];
-	// Held replies by the account they are billed to, each finishing when released.
 	const held = new Held();
 	const accounts = new Map<string, "scoped" | "retired">();
 
-	/** Answers the request if it is one of Workers AI's; false otherwise. */
 	return async function serve(
 		req: IncomingMessage,
 		res: ServerResponse,
@@ -129,7 +109,6 @@ export function fakeWorkersAi() {
 			});
 			const account = (metadata as { dittoAccount?: unknown } | null)?.dittoAccount;
 			const state = typeof account === "string" ? accounts.get(account) : undefined;
-			// A turn can ask again after its test releases a held reply.
 			if (state === "retired") {
 				stream(res, chatEvents(body.model, { deltas: ["pong"] }, USAGE))();
 				return true;

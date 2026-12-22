@@ -89,30 +89,21 @@ import { MAX_SPECIALISTS, type Member } from "#/workspace-rpc.ts";
 
 const PANEL_ID = "workspace-panel";
 
-/** Collapsed, the sidebar is a rail of 40px faces; expanded, each face gets its name. */
 const SIDEBAR_STYLE = {
 	"--sidebar-width": "16rem",
 	"--sidebar-width-icon": "3.5rem",
 } as React.CSSProperties;
 
-/**
- * A face-sized menu row that stays a 40px square on the collapsed rail. Its corners and the
- * active surface match the inset main panel beside it, so the bot you're in reads as part of
- * that page.
- */
 const FACE_ROW =
 	"h-14 gap-3 rounded-xl px-2 data-active:bg-background data-active:shadow-sm data-active:hover:bg-background group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-0!";
 
-/** Ditto's first words: what a new conversation shows, and where a lifetime conversation starts. */
 export const GREETINGS = [
 	"Hi, I’m Ditto, your Chief of Staff.",
 	"Ask me for something, and I’ll hand it to the right bot and check the work before it comes back to you.",
 	"We share one computer. It starts when there’s work to do.",
 ];
-/** Uneven, tightening gaps read as one arrival rather than a metronome. */
 const GREETING_DELAYS_MS = [0, 70, 130];
 
-/** The docked panel needs room beside the conversation; narrower screens get a drawer. */
 function useDocked() {
 	return React.useSyncExternalStore(
 		(onChange) => {
@@ -126,7 +117,6 @@ function useDocked() {
 }
 export const DOCKED = "(min-width: 64rem)";
 
-/** Up to two initials, from the first and last words, split by grapheme so emoji stay whole. */
 function initials(name: string): string {
 	const words = name
 		.trim()
@@ -138,15 +128,12 @@ function initials(name: string): string {
 	return picked.map(first).join("").toUpperCase();
 }
 
-/** A message the composer's field takes back once, by its ID. */
 export interface Draft {
 	id: string;
 	message: string;
-	/** Goes ahead of what the owner typed, as a send that didn't go does. */
 	ahead?: boolean;
 }
 
-/** A specialist on the team: its face, name and role, as the sidebar and its conversation show it. */
 export interface TeamBot {
 	id: string;
 	name: string;
@@ -154,7 +141,6 @@ export interface TeamBot {
 	face: React.ReactNode;
 }
 
-/** `member` as `team` shows it; a bot no longer on the team keeps its name, as a specialist. */
 export const teamBotOf =
 	(team: readonly TeamBot[]) =>
 	({ id, name }: Member): TeamBot =>
@@ -165,7 +151,6 @@ export const teamBotOf =
 			face: <DittoMark bot={name} still />,
 		};
 
-/** The owner's face: their initials, as the account menu shows them. */
 export function OwnerFace({ account, className }: { account: Account; className?: string }) {
 	return (
 		<Avatar className={className}>
@@ -176,16 +161,12 @@ export function OwnerFace({ account, className }: { account: Account; className?
 
 const NAMES = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
-/** Names as a sentence lists them: "Writer and Researcher", "Ditto, Analyst and Researcher". */
 export const listNames = (names: readonly string[]) => NAMES.format(names);
 
-/** A conversation between the owner and the bots they chose for it. */
 export interface GroupThread {
 	id: string;
-	/** What the owner called it; an unnamed thread goes by its members. */
 	name?: string;
 	members: readonly TeamBot[];
-	/** The latest message, for the sidebar: who sent it, by the Workspace's record, and what it said. */
 	last?: { from: "owner" | TeamBot; text: string };
 }
 
@@ -195,27 +176,18 @@ export const groupThreadName = (thread: Pick<GroupThread, "name" | "members">) =
 		? listNames(thread.members.map((bot) => bot.name))
 		: "Thread with no bots");
 
-/** Group threads as the sidebar lists them, above the bots. */
 export interface ThreadLinks {
 	list: readonly GroupThread[];
-	/** The thread whose conversation is open. */
 	active?: string;
 	onSelect: (id: string) => void;
-	/** Adds a New thread action to the Threads heading. */
 	onNew?: () => void;
 }
 
-/** The team timeline as the sidebar links to it, under the Desk. */
 export interface TimelineLink {
-	/** Whether the timeline is the page in view. */
 	open: boolean;
 	onOpen: () => void;
 }
 
-/**
- * A group thread's tile, the size of one face: its first two members, the second over the first's
- * corner, or a count of the rest when there are more than two.
- */
 export function ThreadTile({
 	members,
 	className = "size-10",
@@ -223,7 +195,6 @@ export function ThreadTile({
 }: {
 	members: readonly TeamBot[];
 	className?: string;
-	/** The surface the tile sits on, so the overlap cuts out of it. */
 	cut?: string;
 }) {
 	const [first, second] = members;
@@ -290,65 +261,30 @@ export function WorkspaceView({
 	sidebarPinned: boolean;
 	panelOpen: boolean;
 	onPanelOpenChange: (open: boolean) => void;
-	/** Replaces the fixed greetings once the owner has sent something. */
 	messages?: React.ReactNode;
 	onSignOut: () => void;
 	composer?: ComposerMode;
-	/**
-	 * Called with the trimmed message when the owner sends one in `ready` mode. Text the bot
-	 * refuses comes back through `draft`.
-	 */
 	onSend?: (message: string) => void;
-	/** Called when the owner presses Stop in `running` mode. */
 	onStop?: () => void;
-	/** Shows the gear in the bot panel; the caller renders `botSettings` and opens it. */
 	onOpenBotSettings?: () => void;
 	botSettings?: React.ReactNode;
-	/** Floats over the conversation, inside its scroller, so it can move the transcript. */
 	overlay?: React.ReactNode;
-	/** Sits just above the composer's field and rises with it, such as the task pill. */
 	dock?: React.ReactNode;
-	/** Extra controls in the bot panel's top row, before the gear, such as the memory button. */
 	panelActions?: React.ReactNode;
-	/** Replaces the placeholder while the shared computer runs. */
 	screen?: React.ReactNode;
-	/** Opens the workspace's published files from the bot panel's Files tile. */
 	onOpenFiles?: () => void;
-	/** Replaces everything in the bot panel and scrolls itself, such as the published files. */
 	panelView?: React.ReactNode;
-	/** Specialists, listed under Bots in the sidebar. */
 	bots?: readonly TeamBot[];
-	/** The specialist whose conversation is open; Ditto's when unset. */
 	activeBot?: string;
-	/** Opens a bot's conversation: a specialist's id, or undefined for Ditto. */
 	onSelectBot?: (id: string | undefined) => void;
-	/** Adds New bot to the sidebar. The bot it makes is in `bots` once this answers. */
 	onCreateBot?: CreateBot;
-	/** Replaces the conversation and its panel, such as the Desk. */
 	main?: React.ReactNode;
-	/** The Desk's row in the sidebar, with its pending count. */
 	desk?: DeskLink;
-	/**
-	 * Lets the owner send while a turn runs: Send queues the message behind the turn, and
-	 * ⌘/Ctrl+Enter steers it into the turn instead, with this.
-	 */
 	onSteer?: (message: string) => void;
-	/**
-	 * Text the composer's field takes back after what the owner typed, such as unsent messages:
-	 * each message once, by its ID; plain text whenever it changes. A message that leaves the list
-	 * leaves the field too, while the owner hasn't changed what the field took back.
-	 */
 	draft?: string | readonly Draft[];
-	/**
-	 * The owner emptied the field while it held messages `ids` from the draft list, which must leave
-	 * the list now: one listed again goes back into the field.
-	 */
 	onDiscard?: (ids: string[]) => void;
-	/** The most a message may hold, in characters. */
 	maxLength?: number;
-	/** Group threads, under Threads in the sidebar; the active one's conversation is open. */
 	threads?: ThreadLinks;
-	/** The team timeline's row in the sidebar. */
 	timeline?: TimelineLink;
 }) {
 	const faces = React.useMemo(() => workspaceFaces(workspace.workspaceId), [workspace.workspaceId]);
@@ -387,14 +323,12 @@ export function WorkspaceView({
 	const filesTile = React.useRef<HTMLButtonElement>(null);
 	const viewing = Boolean(panelView);
 	const wasViewing = React.useRef(viewing);
-	// Back from a view leaves its button behind, so focus returns to the tile that opened it.
 	React.useLayoutEffect(() => {
 		if (wasViewing.current && !viewing && document.activeElement === document.body)
 			filesTile.current?.focus({ preventScroll: true });
 		wasViewing.current = viewing;
 	}, [viewing]);
 	const panel = panelView ? (
-		// A phone drawer takes its height from its content, so a view that scrolls itself needs one.
 		<div className="-mx-4 -mb-12 flex h-[70dvh] flex-col overflow-hidden pb-12 lg:m-0 lg:h-full lg:pb-0">
 			{panelView}
 		</div>
@@ -469,11 +403,6 @@ export function WorkspaceView({
 	);
 }
 
-/**
- * The shadcn sidebar collapsed to a rail of faces. Pinned, it holds its full width.
- * Collapsed, a mouse resting on the rail (or focus moving into it) opens it over the
- * conversation without moving it, until the pointer or focus leaves.
- */
 function WorkspaceSidebar({
 	account,
 	name,
@@ -497,11 +426,9 @@ function WorkspaceSidebar({
 	desk?: DeskLink;
 	threads?: ThreadLinks;
 	timeline?: TimelineLink;
-	/** Something other than a bot's conversation is open, such as a thread or the Desk. */
 	away: boolean;
 }) {
 	const { open: pinned, isMobile, setOpenMobile } = useSidebar();
-	// On a phone the sidebar is a sheet over the conversation, so choosing a bot closes it.
 	const select = (id: string | undefined) => {
 		onSelectBot?.(id);
 		setOpenMobile(false);
@@ -514,7 +441,6 @@ function WorkspaceSidebar({
 			created.current = bot.id;
 			select(bot.id);
 		},
-		// On to the new bot's row: New bot may just have closed, at the last place on the team.
 		returnFocus: () => {
 			const id = created.current;
 			created.current = undefined;
@@ -597,7 +523,6 @@ function WorkspaceSidebar({
 							threads.onSelect(id);
 							setOpenMobile(false);
 						}}
-						// On a phone the form is a drawer of its own, so the sidebar's sheet makes way.
 						onNew={
 							threads.onNew &&
 							(() => {
@@ -650,7 +575,6 @@ function WorkspaceSidebar({
 			<SidebarFooter>
 				<AccountMenu account={account} onSignOut={onSignOut} />
 			</SidebarFooter>
-			{/* On a phone the form opens over the sidebar's sheet, so it belongs inside it. */}
 			{isMobile && newBot.sheet}
 		</Sidebar>
 	);
@@ -662,10 +586,6 @@ function WorkspaceSidebar({
 	);
 }
 
-/**
- * Pins or collapses the sidebar from the Ditto row, shown while the pointer is on the row.
- * Collapsed, the rail opens on hover, so the action appears there as "keep open".
- */
 function SidebarPinAction() {
 	const { open: pinned, toggleSidebar } = useSidebar();
 	const label = pinned ? "Collapse sidebar" : "Keep sidebar open";
@@ -768,7 +688,6 @@ function ConversationPane({
 	header,
 }: {
 	name: string;
-	/** Replaces the face and name, such as a group thread's tile and name. */
 	header?: React.ReactNode;
 	panelOpen: boolean;
 	onPanelOpenChange: (open: boolean) => void;
@@ -785,9 +704,6 @@ function ConversationPane({
 	maxLength?: number;
 }) {
 	return (
-		// A sent turn rises to the top of the view with no peek of the turn before, so the
-		// reply streams into clear space. The view follows a reply that outgrows it until the
-		// owner scrolls away.
 		<MessageScrollerProvider
 			autoScroll
 			defaultScrollPosition="last-anchor"
@@ -797,7 +713,6 @@ function ConversationPane({
 				aria-label={`Conversation with ${name}`}
 				className="relative flex h-full min-w-0 flex-1 flex-col"
 			>
-				{/* Messages scroll the full height, under the floating header and composer. */}
 				<MessageScroller>
 					<MessageScrollerViewport preserveScrollOnPrepend className="px-4">
 						<MessageScrollerContent
@@ -875,18 +790,14 @@ function ConversationPane({
 	);
 }
 
-/** The Desk as the sidebar links to it. */
 export interface DeskLink {
-	/** Requests from every bot waiting for the owner. */
 	pending: number;
-	/** Whether the Desk is the page in view. */
 	open: boolean;
 	onOpen: () => void;
 }
 
 const requests = (count: number) => (count === 1 ? "1 request" : `${count} requests`);
 
-/** The pending count on the Desk's row, and on the phone's sidebar trigger. */
 function PendingCount({ count, className }: { count: number; className?: string }) {
 	return (
 		<span
@@ -901,10 +812,6 @@ function PendingCount({ count, className }: { count: number; className?: string 
 	);
 }
 
-/**
- * The Desk's row, under Ditto and in the face rows' size, so it holds its place in the rail.
- * Collapsed, the count moves onto the tile's corner.
- */
 function DeskRow({ pending, open, onOpen }: DeskLink) {
 	const waiting = pending === 0 ? "Nothing waiting" : `${requests(pending)} waiting`;
 	return (
@@ -927,7 +834,6 @@ function DeskRow({ pending, open, onOpen }: DeskLink) {
 							<span className="truncate text-caption text-muted-foreground">{waiting}</span>
 						</span>
 					</SidebarMenuButton>
-					{/* Beside the button, which clips what hangs over its corner. */}
 					{pending > 0 && (
 						<PendingCount
 							count={pending}
@@ -945,7 +851,6 @@ function DeskRow({ pending, open, onOpen }: DeskLink) {
 	);
 }
 
-/** The team timeline's row, under the Desk's and in its shape. */
 function TimelineRow({ open, onOpen }: TimelineLink) {
 	return (
 		<SidebarGroup className="pt-0 pb-0">
@@ -974,10 +879,6 @@ function TimelineRow({ open, onOpen }: TimelineLink) {
 	);
 }
 
-/**
- * A sidebar group whose heading opens and closes it, with one way to add to it at the heading's
- * end. A cookie keeps it closed, as the pinned sidebar's does, so it never flashes open.
- */
 function SidebarSection({
 	id,
 	label,
@@ -986,7 +887,6 @@ function SidebarSection({
 }: {
 	id: string;
 	label: string;
-	/** `why` says what stops the action, which stays reachable by keyboard. */
 	action?: { label: string; why?: string; onClick: () => void };
 	children: React.ReactNode;
 }) {
@@ -1017,7 +917,6 @@ function SidebarSection({
 					className="top-3 w-6 cursor-pointer aria-disabled:cursor-default aria-disabled:opacity-50"
 					onClick={() => {
 						if (action.why) return;
-						// What it adds lands here, so the section opens for it.
 						if (!open) change(true);
 						action.onClick();
 					}}
@@ -1025,7 +924,6 @@ function SidebarSection({
 					<HugeiconsIcon icon={Add01Icon} />
 				</SidebarGroupAction>
 			)}
-			{/* The padding keeps the active row's shadow and focus rings inside the clip. */}
 			<Collapsible.Panel className="-mx-2 -mt-1 -mb-2 h-(--collapsible-panel-height) overflow-hidden px-2 pt-1 pb-2 transition-[height,opacity] duration-[260ms] ease-out-strong data-ending-style:h-0 data-ending-style:opacity-0 data-ending-style:duration-[180ms] data-starting-style:h-0 data-starting-style:opacity-0 motion-reduce:transition-none">
 				{children}
 				{action?.why && (
@@ -1038,7 +936,6 @@ function SidebarSection({
 	);
 }
 
-/** What an empty sidebar section shows in place of its rows. */
 function NewRow({
 	label,
 	caption,
@@ -1069,7 +966,6 @@ function NewRow({
 	);
 }
 
-/** Group threads above the bots, each on its members' tile with its latest line. */
 function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 	return (
 		<SidebarSection
@@ -1112,7 +1008,6 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 	);
 }
 
-/** A group thread's header: its members' tile on the stage, and its name opening the bot panel. */
 function ThreadStage({
 	thread,
 	panelOpen,
@@ -1152,7 +1047,6 @@ function ThreadStage({
 	);
 }
 
-/** The phone's only way to the sidebar, carrying the Desk's count while anything waits. */
 function PhoneTrigger({ desk }: { desk?: DeskLink }) {
 	const pending = desk?.pending ?? 0;
 	return (
@@ -1169,7 +1063,6 @@ function PhoneTrigger({ desk }: { desk?: DeskLink }) {
 	);
 }
 
-/** Why `message` can't send under `maxLength`, if it can't. */
 function lengthNote(message: string, maxLength: number | undefined): string | undefined {
 	if (maxLength === undefined || message.length <= maxLength) return undefined;
 	return `Use ${maxLength.toLocaleString()} characters or fewer. This has ${message.length.toLocaleString()}.`;
@@ -1191,20 +1084,16 @@ function Composer({
 	mode: ComposerMode;
 	onSend?: (message: string) => void;
 	onStop?: () => void;
-	/** Sits just above the field. */
 	jump?: React.ReactNode;
 	dock?: React.ReactNode;
 	onSteer?: (message: string) => void;
 	draft?: string | readonly Draft[];
 	onDiscard?: (ids: string[]) => void;
-	/** Typing stops here; text given back past it stays in the field, which says so, unsent. */
 	maxLength?: number;
 }) {
 	const off = mode === "soon" || mode === "opening" || mode === "no-model" || mode === "no-bots";
-	// A running turn takes messages only when the owner can steer it; they queue behind it.
 	const takes = mode === "ready" || (mode === "running" && onSteer !== undefined);
 	const field = React.useRef<HTMLTextAreaElement>(null);
-	// Adding a bot to a thread without any takes the pressed button away; what's next is to write.
 	const lastMode = React.useRef(mode);
 	React.useLayoutEffect(() => {
 		if (lastMode.current === "no-bots" && !off && document.activeElement === document.body)
@@ -1212,12 +1101,8 @@ function Composer({
 		lastMode.current = mode;
 	}, [mode, off]);
 	const [typed, setTyped] = React.useState(false);
-	// The messages this field took back, so a draft that grows adds only what's new.
 	const applied = React.useRef(new Set<string>());
-	// The field as it last filled it from the list: what the owner had typed, the messages after
-	// it, and the whole text, which stays the same only while the owner leaves it alone.
 	const filled = React.useRef<{ before: string; drafts: Draft[]; value: string } | null>(null);
-	// Why the field's text didn't send, shown beside it until the owner changes the text or it fits.
 	const [tooLong, setTooLong] = React.useState<string>();
 	const errorId = React.useId();
 	const pill = React.useRef<HTMLDivElement>(null);
@@ -1225,7 +1110,6 @@ function Composer({
 		const input = field.current;
 		if (!input) return;
 		if (typeof draft === "string") {
-			// Plain text the field shows already isn't added again, as when the composer mounts again.
 			if (!draft || input.value.includes(draft)) return;
 			input.value = joined(input.value, [draft]);
 			setTyped(input.value.trim() !== "");
@@ -1237,10 +1121,7 @@ function Composer({
 		const fresh = list.filter(({ id }) => !applied.current.has(id));
 		for (const { id } of fresh) applied.current.add(id);
 		if (!fresh.length && (!was || kept.length === was.drafts.length)) return;
-		// Text given back joins what the owner typed meanwhile; what was sent or discarded, here or
-		// on another page, leaves it unless the owner changed it.
 		const before = was?.before ?? input.value;
-		// In the list's order, so one that comes back late lands where it was.
 		const drafts = list.filter(
 			({ id }) => kept.some((each) => each.id === id) || fresh.some((each) => each.id === id),
 		);
@@ -1253,13 +1134,10 @@ function Composer({
 		filled.current = { before, drafts, value: input.value };
 		setTyped(input.value.trim() !== "");
 	}, [draft]);
-	// What the field said about its length holds while the text it ends up with is still too long.
 	React.useEffect(() => {
 		const input = field.current;
 		if (input) setTooLong((shown) => shown && lengthNote(input.value.trim(), maxLength));
 	}, [draft, maxLength]);
-	// Empties the field into `to`, which gives back through `draft` what didn't go. Text past
-	// `maxLength` stays, unsent, and the field says why.
 	const sendWith = (to: ((message: string) => void) | undefined) => {
 		const input = field.current;
 		const message = input?.value.trim();
@@ -1287,7 +1165,6 @@ function Composer({
 			<ProgressiveBlur side="bottom" className="h-full" />
 			{jump}
 			{dock && (
-				// Takes no room of its own, so opening it never moves the field or the messages.
 				<div className="relative z-10 mx-auto w-full max-w-2xl">
 					<div className="absolute inset-x-0 bottom-2 flex justify-center">{dock}</div>
 				</div>
@@ -1333,16 +1210,12 @@ function Composer({
 						const empty = event.currentTarget.value.trim() === "";
 						setTyped(!empty);
 						if (!empty || typeof draft === "string" || !draft) return;
-						// Emptied while it held messages Stop gave back: the owner discards them.
 						const held = draft.filter(({ id }) => applied.current.has(id));
-						// The field holds none of them now, so one whose discard fails can come back, after
-						// whatever is typed since, even the same text.
 						applied.current.clear();
 						filled.current = null;
 						if (held.length) onDiscard?.(held.map(({ id }) => id));
 					}}
 					onKeyDown={(event) => {
-						// Enter sends; Shift+Enter, or Enter while composing with an IME, breaks the line.
 						if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
 						event.preventDefault();
 						if (mode === "running" && onSteer && (event.metaKey || event.ctrlKey))
@@ -1351,7 +1224,6 @@ function Composer({
 					}}
 					className="field-sizing-content max-h-40 min-h-8 flex-1 resize-none bg-transparent px-1 py-1.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed md:text-sm"
 				/>
-				{/* While a turn the owner can steer runs, Send replaces Stop once there's a message. */}
 				<SendOrStop
 					mode={mode === "running" && onSteer && typed ? "ready" : mode}
 					onStop={onStop}
@@ -1361,7 +1233,6 @@ function Composer({
 	);
 }
 
-/** `before`, what the owner typed, with `added` on the lines after it. */
 function joined(before: string, added: string[]): string {
 	if (!added.length) return before;
 	const text = added.join("\n");
@@ -1374,10 +1245,6 @@ const CONTROLS = [
 	{ label: "Changes", icon: GitCompareIcon },
 ] as const;
 
-/**
- * The bot panel: the computer's state and the bot's settings on the top row, then the screen
- * and its controls. The conversation already names the bot, and the screen says what it is.
- */
 function ComputerPanel({
 	name,
 	computer,
@@ -1464,7 +1331,6 @@ function ComputerPanel({
 	);
 }
 
-/** Shown while the workspace opens; a first visit also provisions it. */
 export function WorkspacePending() {
 	return (
 		<div className="flex h-dvh bg-sidebar md:p-2" aria-busy="true">
@@ -1492,7 +1358,6 @@ export function WorkspacePending() {
 	);
 }
 
-/** A failed open keeps the owner on the page with a way to try again. */
 export function WorkspaceFailed({ retrying, onRetry }: { retrying: boolean; onRetry: () => void }) {
 	return (
 		<main className="grid min-h-dvh place-items-center px-4 py-10 sm:px-8">

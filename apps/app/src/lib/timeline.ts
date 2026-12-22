@@ -1,4 +1,3 @@
-// The owner's side of the team timeline: reading it through the Worker, and laying it out in days.
 import * as z from "zod/mini";
 
 import { sentAt } from "#/components/conversation-history.tsx";
@@ -58,16 +57,11 @@ const recordSchema: z.ZodMiniType<TimelineRecord> = z.union([
 
 const timelineSchema = z.object({ entries: z.array(recordSchema) });
 
-/** The workspace's team timeline, oldest first, or null when it couldn't be read. */
 export async function readTimeline(workspaceId: string): Promise<TimelineRecord[] | null> {
 	const read = await fetchParsed(`/api/workspaces/${workspaceId}/timeline`, {}, timelineSchema);
 	return read?.entries ?? null;
 }
 
-/**
- * `records` as the timeline shows them, a section per day, with each bot as `botOf` gives it.
- * Times are the reader's own.
- */
 export function timelineDays(
 	records: readonly TimelineRecord[],
 	botOf: (member: Member) => TeamBot,

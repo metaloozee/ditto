@@ -1,4 +1,3 @@
-// The sample workspace the #128 previews share: screens, deleting a specialist, published files.
 import { Link, type LinkProps } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ComponentProps, type ReactNode, useState } from "react";
@@ -33,7 +32,6 @@ export const WRITER = bot("Writer", "Drafts and ships posts");
 export const RESEARCHER = bot("Researcher", "Reads vendor sites");
 export const ANALYST = bot("Analyst", "Works the numbers");
 export const TEAM = [WRITER, RESEARCHER, ANALYST];
-/** As many specialists as a team can have. */
 export const FULL_TEAM = [
 	...TEAM,
 	bot("Designer", "Draws the launch art"),
@@ -57,7 +55,6 @@ const PRICING: GroupThread = {
 	last: { from: ANALYST, text: "The Team plan wins at 40 seats." },
 };
 
-/** The states of a preview, as links. */
 export function StateNav({
 	label,
 	to,
@@ -82,7 +79,6 @@ export function StateNav({
 					key={name}
 					to={to}
 					search={{ state: name } as LinkProps["search"]}
-					// text-caption stays outside cn: tailwind-merge reads it as a colour and drops it.
 					className={`text-caption ${cn(
 						"rounded-lg px-2.5 py-1 text-muted-foreground",
 						name === state && "bg-muted text-foreground",
@@ -96,8 +92,6 @@ export function StateNav({
 		</nav>
 	);
 }
-
-/* Conversations ------------------------------------------------------------------------------ */
 
 export function Said({ you, children }: { you?: boolean; children: ReactNode }) {
 	return (
@@ -183,14 +177,12 @@ const TALK: Record<string, ReactNode> = {
 
 export const botAt = (place: string) => FULL_TEAM.find((one) => one.id === place) ?? DITTO;
 
-/** Where the owner is and whether the bot panel is open. */
 export function useHome(start: string, panel = true) {
 	const [place, setPlace] = useState(start);
 	const [panelOpen, setPanelOpen] = useState(panel);
 	return { place, setPlace, panelOpen, setPanelOpen };
 }
 
-/** The real workspace around a variant. */
 export function Home({
 	home,
 	messages,
@@ -243,8 +235,6 @@ export function Home({
 	);
 }
 
-/* Screens -------------------------------------------------------------------------------------- */
-
 type Page = "writer" | "researcher" | "analyst" | "shared";
 const PAGES: Record<Page, { tabs: string[]; url: string }> = {
 	writer: { tabs: ["Launch post · CMS"], url: "cms.acme.example/posts/launch/edit" },
@@ -260,7 +250,6 @@ const Bar = ({ w, className }: { w: string; className?: string }) => (
 	/>
 );
 
-/** A stand-in for what the live view streams: a browser on one page, drawn in container units. */
 export function MockScreen({ page }: { page: Page }) {
 	const { tabs, url } = PAGES[page];
 	return (

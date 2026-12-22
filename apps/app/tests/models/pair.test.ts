@@ -21,7 +21,6 @@ async function override(context: BrowserContext, workspaceId: string, botId: str
 	return { status: response.status(), body: (await response.json()) as unknown };
 }
 
-/** The model each turn named at the upstream, after the connect check. */
 async function turnModels(key: string) {
 	return (await openCodeRequests(key)).slice(1).map((request) => request.model);
 }
@@ -38,7 +37,6 @@ describe("a bot's pair", () => {
 		expect((await post(context, workspaceId, specialist, "Find sources")).status).toBe(200);
 		await expect(turnModels(key)).resolves.toEqual(["deepseek-v4.1-flash", "glm-5.3-flash"]);
 
-		// A new default reaches only the bot that inherits it.
 		await chooseDefault(context, { connectionId: "opencode", model: "glm-5.3" });
 		expect((await post(context, workspaceId, botId, "And tomorrow?")).status).toBe(200);
 		expect((await post(context, workspaceId, specialist, "More sources")).status).toBe(200);
@@ -49,7 +47,6 @@ describe("a bot's pair", () => {
 			"glm-5.3-flash",
 		]);
 
-		// Clearing the override hands the bot back to the default.
 		expect(await setOverride(context, workspaceId, specialist, null)).toBe(204);
 		await expect(override(context, workspaceId, specialist)).resolves.toEqual({
 			status: 200,

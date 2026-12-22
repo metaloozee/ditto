@@ -8,13 +8,8 @@ import { Button } from "#/components/ui/button.tsx";
 import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { ConversationBubble } from "#/components/ui/conversation.tsx";
 
-/**
- * Under a reply that saved something privately: what was kept, whose it is, a way to see it.
- * One quiet caption line, like the rows in the memory sheet.
- */
 export function MemoryReceipt({ name, onView }: { name: string; onView: () => void }) {
 	return (
-		// Inline flow, not flex, so a wrapped line keeps the lock, the words and View together.
 		<p className="ps-1 text-caption text-pretty wrap-break-word text-muted-foreground">
 			<HugeiconsIcon icon={SquareLock02Icon} className="me-1.5 inline size-3.5 align-[-0.15em]" />
 			Saved to {name}’s memory · only {name} uses it{" "}
@@ -30,10 +25,6 @@ export function MemoryReceipt({ name, onView }: { name: string; onView: () => vo
 	);
 }
 
-/**
- * Under a reply that followed a shared preference: what the reply did about it, that it came
- * from the shared profile, and a way to see it there. One quiet caption line, like the receipt.
- */
 export function ProfileCaption({ how, onView }: { how: string; onView: () => void }) {
 	return (
 		<p className="ps-1 text-caption text-pretty wrap-break-word text-muted-foreground">
@@ -53,11 +44,6 @@ export function ProfileCaption({ how, onView }: { how: string; onView: () => voi
 
 export type ShareState = "pending" | "shared" | "undone";
 
-/**
- * Posted by the specialist when the owner asks for a preference to apply to everyone. It names
- * the shared profile, says that Ditto is the one changing it, and settles with View and Undo.
- * Same anatomy as the interruption card: a head, the preference, a line on what it does.
- */
 export function ShareCard({
 	state,
 	preference,
@@ -68,9 +54,7 @@ export function ShareCard({
 }: {
 	state: ShareState;
 	preference: string;
-	/** The bot that passed it on. */
 	from: string;
-	/** Opens Ditto's memory, where the shared profile lives. */
 	onView: () => void;
 	onUndo: () => void;
 	onShareAgain: () => void;

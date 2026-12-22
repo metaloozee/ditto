@@ -1,6 +1,3 @@
-// The workspace egress filter (#27) on its own, under Compose. Allowing approved hosts and denying
-// the rest in the shipped image is in image.test.ts; this file holds the tunnel case,
-// which needs a raw CONNECT no browser sends.
 import { execFile } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,7 +31,6 @@ async function filterLog(): Promise<Decision[]> {
 }
 
 beforeAll(async () => {
-	// mkdtemp makes the folder private to this user; the filter reads it as its own user.
 	chmodSync(destinations, 0o755);
 	writeFileSync(path.join(destinations, `${workspace}.txt`), "example.com\n", { mode: 0o644 });
 	await compose("up", "-d", "--build", "--wait", "filter");
@@ -46,7 +42,6 @@ afterAll(async () => {
 }, 120_000);
 
 it("refuses every request in an unapproved tunnel, whatever host the request names", async () => {
-	// A Host header naming an approved site must not send the request on to the tunnel's host.
 	const { stdout } = await compose(
 		"exec",
 		"-T",

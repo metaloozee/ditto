@@ -8,7 +8,6 @@ import { describe, expect, it } from "vite-plus/test";
 import { siwcCredentials } from "./sign-in.ts";
 import { SIWC_CLIENT_ID, signingKey, simulatedProvider } from "./simulated-provider.ts";
 
-/** What the owner's browser does after consent: OpenAI redirects it to the loopback callback. */
 function browserReturns(authorizeUrl: string, code = "code-SIMULATED") {
 	const state = new URL(authorizeUrl).searchParams.get("state") ?? "";
 	const callback = `http://127.0.0.1:1455/auth/callback?code=${code}&state=${state}&client_id=${SIWC_CLIENT_ID}&scope=${encodeURIComponent("openid chatgpt.tokens.use.direct")}`;
@@ -45,7 +44,6 @@ async function signIn(options: { nonce?: (sent: string) => string } = {}) {
 			authorizeUrl = url;
 			opened();
 		},
-		// The owner never pastes the callback URL: the loopback listener receives it.
 		ask: (_message, signal) =>
 			new Promise((_resolve, reject) =>
 				signal.addEventListener("abort", () => reject(signal.reason)),

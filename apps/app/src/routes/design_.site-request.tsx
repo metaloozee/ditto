@@ -36,7 +36,6 @@ const STARTING: Partial<Record<State, SiteRequestState>> = {
 	declined: { host: HOST, status: "declined", answer: { kind: "not-now" } },
 };
 
-/** Stands in for the bot's reading: what looks like a host or URL is read, the rest isn't. */
 async function readList(text: string): Promise<ReadSiteList> {
 	const hosts = new Set<string>();
 	const unread: string[] = [];
@@ -56,7 +55,6 @@ export const Route = createFileRoute("/design_/site-request")({
 	component: SiteRequestDesigns,
 });
 
-/** The prompt Ditto posts when the filter blocks a site, inside the real workspace. */
 function SiteRequestDesigns() {
 	const { state } = Route.useSearch();
 	const [panelOpen, setPanelOpen] = useState(false);
@@ -99,7 +97,6 @@ function SiteRequestDesigns() {
 	);
 }
 
-/** The card with its answers kept on the page, as the Workspace would keep them. */
 function Preview({ state }: { state: State }) {
 	const [request, setRequest] = useState<SiteRequestState>(
 		STARTING[state] ?? { host: HOST, status: "pending" },

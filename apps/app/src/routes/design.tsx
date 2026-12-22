@@ -655,7 +655,6 @@ function DesignSystem() {
 	);
 }
 
-/** The floating side sheet: dims the page, never moves it, swipes away to the right. */
 function FloatingSheetDemo() {
 	const [open, setOpen] = useState(false);
 	return (
@@ -703,7 +702,6 @@ function DeployButton() {
 	);
 }
 
-/** One file, several files, then a long name. Their links go nowhere outside a workspace. */
 const PUBLISHED: TurnPublication[] = [
 	{ name: "Acme Q3 open deals.pdf", bytes: 12_400, link: "#acme" },
 	{ name: "deals.csv", bytes: 3_180, link: "#deals" },

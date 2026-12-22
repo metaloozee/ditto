@@ -9,10 +9,8 @@ import { auth } from "./auth.server.ts";
 import { withCookies } from "./workspace-gateway.server.ts";
 
 const MODELS = /^\/api\/models(\/.*)?$/;
-/** A connection's own path, `/<connectionId>`, such as `/opencode`. */
 const CONNECTION = /^\/(opencode|chatgpt)$/;
 
-/** What the connect form says beside the key field when the key wasn't stored. */
 const REFUSED: Record<ConnectRefusal, { status: number; error: string }> = {
 	rejected: { status: 422, error: "OpenCode didn’t accept this key. Check it and paste it again." },
 	unavailable: { status: 502, error: "OpenCode isn’t responding. Try again in a moment." },
@@ -26,7 +24,6 @@ async function body(request: Request): Promise<Record<string, unknown> | null> {
 	return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
 }
 
-/** The idle-bots setting as the owner reads it: the latest tidy-up names its bot. */
 export async function idleBotsView({ on, last }: IdleBots): Promise<IdleBotsView> {
 	if (!last) return { on };
 	const [named] = await drizzle(env.DB)
@@ -38,11 +35,6 @@ export async function idleBotsView({ on, last }: IdleBots): Promise<IdleBotsView
 	return { on, last: { bot: named?.name ?? "A bot", ...tidy } };
 }
 
-/**
- * Makes each of `accountId`'s bots due to tidy an hour from now, since a bot that was idle while
- * the setting was off has nothing else to wake it. One that can't be reached tidies after its
- * next turn instead.
- */
 async function idleSoon(accountId: string): Promise<void> {
 	const db = drizzle(env.DB);
 	const bots = await db
@@ -175,11 +167,6 @@ async function route(request: Request, accountId: string, rest: string): Promise
 	return Response.json({ error: "No such route" }, { status: 404 });
 }
 
-/**
- * Answers every request under `/api/models`, the signed-in account's model access. Resolves
- * the account from the session before anything else and reaches only that account's
- * Credentials object, so no request can name another account. Leaves other paths alone.
- */
 export async function modelAccessGateway(request: Request): Promise<Response | undefined> {
 	const matched = MODELS.exec(new URL(request.url).pathname);
 	if (!matched) return undefined;
@@ -191,7 +178,6 @@ export async function modelAccessGateway(request: Request): Promise<Response | u
 	return withCookies(await route(request, session.user.id, matched[1] ?? "/"), refreshed);
 }
 
-/** The signed-in account's Credentials object, for a server function; a visitor is sent to sign in. */
 export async function signedInCredentials(headers: Headers) {
 	const session = await auth.api.getSession({ headers });
 	if (!session) throw redirect({ to: "/sign-in" });

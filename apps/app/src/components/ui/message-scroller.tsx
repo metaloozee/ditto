@@ -1,6 +1,4 @@
 import { ScrollArea } from "@base-ui/react/scroll-area";
-// Adapted from shadcn's message-scroller (ui.shadcn.com/docs/components/base/message-scroller)
-// onto Ditto's tokens, with Base UI's overlay scrollbar in place of the native one.
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { MessageScroller as MessageScrollerPrimitive } from "@shadcn/react/message-scroller";
@@ -11,10 +9,6 @@ import { Button } from "#/components/ui/button.tsx";
 
 const MessageScrollerProvider = MessageScrollerPrimitive.Provider;
 
-/**
- * Fills its parent. The scrollbar floats over the content, above anything the parent layers
- * on top (a progressive blur), and shows only while the reader hovers or scrolls.
- */
 function MessageScroller({
 	className,
 	children,
@@ -36,7 +30,6 @@ function MessageScroller({
 	);
 }
 
-/** `preserveScrollOnPrepend` keeps the reader's place when earlier messages load above them. */
 function MessageScrollerViewport({
 	className,
 	preserveScrollOnPrepend,
@@ -60,10 +53,6 @@ function MessageScrollerViewport({
 	);
 }
 
-/**
- * Its block padding is where an anchored message comes to rest: a sent message rises to the
- * top padding, and a spacer holds the rest of the view clear for the reply.
- */
 function MessageScrollerContent({
 	className,
 	...props
@@ -77,7 +66,6 @@ function MessageScrollerContent({
 	);
 }
 
-/** One turn. Mark the owner's turns `scrollAnchor`, so each one they send rises to the top. */
 function MessageScrollerItem({
 	className,
 	...props
@@ -91,7 +79,6 @@ function MessageScrollerItem({
 	);
 }
 
-/** Shown only while there's more in its direction. The caller positions it. */
 function MessageScrollerButton({
 	direction = "end",
 	className,

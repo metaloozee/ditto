@@ -22,7 +22,6 @@ export const CREW = [
 	"Sakura",
 ] as const;
 export type Bot = (typeof CREW)[number];
-/** The color of each bot's name in the chat. */
 export const COLORS: Record<Bot, string> = {
 	Clover: "#7fd69a",
 	Luna: "#c3a0fa",
@@ -41,24 +40,17 @@ export type Cue = {
 	who?: Speaker;
 	say?: string;
 	feeling?: Feeling;
-	/** Ditto's face from this cue on. */
 	face?: Mood;
 	send?: readonly Bot[];
 	done?: readonly Bot[];
-	/** Work that comes back wrong and lands on Ditto's pile. */
 	trouble?: readonly Bot[];
-	/** The time of day when this cue starts. */
 	hour?: number;
-	/** Shows the finished website under the message. */
 	gift?: true;
-	/** Throws the whole pile back at the crew. */
 	clear?: true;
 	effect?: Effect;
-	/** Milliseconds after the line is spoken, or the whole length of a silent cue. */
 	hold?: number;
 };
 
-/** One day and one night. `hour` counts on past midnight, and the sky moves between the hours. */
 export const film: readonly Cue[] = [
 	{ hour: 7, effect: "morning", face: "neutral", hold: 900 },
 	{ who: "You", say: "Can you build a booking site for my bakery?", hold: 700 },
@@ -239,7 +231,6 @@ export const film: readonly Cue[] = [
 	{ hour: 32 },
 ];
 
-/** The quiet version: work goes out, comes back and is checked, round and round. */
 export const loop: readonly Cue[] = [
 	{ face: "neutral", send: ["Luna"], hold: 1700 },
 	{ send: ["Sakura"], hold: 1500 },
@@ -251,7 +242,6 @@ export const loop: readonly Cue[] = [
 	{ done: ["Arcade"], hold: 2400 },
 ];
 
-/** Characters a second. */
 export const PACE: Record<Feeling, number> = {
 	calm: 21,
 	busy: 27,
@@ -261,7 +251,6 @@ export const PACE: Record<Feeling, number> = {
 	proud: 18,
 };
 
-/** How long the three dots show before a message. Nobody waits to shout. */
 export function typingOf({ say, feeling }: Cue) {
 	return say && feeling !== "rage" ? 420 : 0;
 }
@@ -280,7 +269,6 @@ const hours = film.reduce<{ at: number; hour: number }[]>((found, { hour }, i) =
 	return [...found, { at, hour }];
 }, []);
 
-/** The time of day at a moment of the film, in milliseconds. */
 export function hourAt(clock: number) {
 	const next = hours.findIndex(({ at }) => at > clock);
 	const [from, to] = [hours.at(next < 0 ? -1 : next - 1), hours[next]];

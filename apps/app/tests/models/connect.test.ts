@@ -7,7 +7,6 @@ import { newVisitor, open } from "../auth/visitor.ts";
 import { openCodeKey, openCodeRequests } from "./opencode.ts";
 import { modelAccess, owner, stored, view } from "./owner.ts";
 
-/** Fills the connect form in Settings with `key` on `model` and presses Connect. */
 async function connectInSettings(page: Page, key: string, model: string) {
 	await open(page, "/settings");
 	const section = modelAccess(page);

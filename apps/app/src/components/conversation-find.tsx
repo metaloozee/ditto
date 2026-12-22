@@ -16,24 +16,14 @@ import { Kbd } from "#/components/ui/kbd.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import { cameFrom, type MemoryScope, type RememberedFact } from "#/lib/memory.ts";
 
-/** A match: a message in the conversation, or something the bot remembers. */
 export type FindResult =
 	| { kind: "message"; exchange: string }
 	| { kind: "memory"; key: string; fact: RememberedFact; scope: MemoryScope };
 
 export type FindStatus = "idle" | "loading" | "done" | "failed";
 
-/** Where a match comes to rest: just under the bar, which floats over the transcript. */
 export const UNDER_BAR = 48;
 
-/**
- * Find in a bot's conversation and memory, like find in page. A bar under the header steps
- * through matching exchanges, newest first: each one loads if needed, scrolls just under the
- * bar and rings for a moment. Memory matches wait behind a chip, each with a way to the message
- * it came from. Esc closes the bar and returns the reader to where they were.
- *
- * Render it in `WorkspaceView`'s `overlay`, inside the conversation's scroller.
- */
 export function ConversationFind({
 	name,
 	query,
@@ -50,12 +40,9 @@ export function ConversationFind({
 	query: string;
 	onQueryChange: (query: string) => void;
 	status: FindStatus;
-	/** Newest message first, then memory. */
 	results: readonly FindResult[];
 	onRetry: () => void;
-	/** Loads the exchange if needed and rings it; the bar scrolls to it. */
 	onReveal: (exchange: string) => void;
-	/** The bar closed: an exchange still loading for it should no longer move the reader. */
 	onClose?: () => void;
 	defaultOpen?: boolean;
 	defaultMemoryOpen?: boolean;
@@ -67,10 +54,8 @@ export function ConversationFind({
 	const trigger = React.useRef<HTMLButtonElement>(null);
 	const { scrollToMessage } = useMessageScroller();
 	const { currentAnchorId } = useMessageScrollerVisibility();
-	// Where the reader was when the bar opened, to go back on close.
 	const from = React.useRef<string | null>(null);
 
-	// One stop per exchange: the owner's message and the reply to it are one place to look.
 	const stops = results.filter(
 		(each, at, all) =>
 			each.kind === "message" &&
@@ -82,7 +67,6 @@ export function ConversationFind({
 	const reveal = React.useCallback(
 		(exchange: string) => {
 			onReveal(exchange);
-			// After the frame that renders it, in case it had to load first.
 			requestAnimationFrame(() =>
 				scrollToMessage(exchange, { align: "start", behavior: "smooth", scrollMargin: UNDER_BAR }),
 			);
@@ -91,7 +75,6 @@ export function ConversationFind({
 	);
 
 	const show = React.useCallback(() => {
-		// Already open: back to the field, keeping where Esc returns to.
 		if (open) {
 			field.current?.select();
 			return;
@@ -108,10 +91,8 @@ export function ConversationFind({
 		requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
 	};
 
-	// ⌘K or Ctrl+K opens find from anywhere in the workspace.
 	React.useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
-			// Not from behind a sheet or dialog, which has the owner's attention.
 			if (document.querySelector('[role="dialog"]')) return;
 			if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) {
 				event.preventDefault();
@@ -122,10 +103,8 @@ export function ConversationFind({
 		return () => window.removeEventListener("keydown", onKey);
 	}, [show]);
 
-	// Back to the newest only when the matches change, not each time the page renders them.
 	const matched = stops.map((each) => (each.kind === "message" ? each.exchange : "")).join(" ");
 	React.useEffect(() => setIndex(0), [matched]);
-	// Only a new match moves the transcript.
 	const target = open && status === "done" && current?.kind === "message" ? current.exchange : null;
 	React.useEffect(() => {
 		if (target) reveal(target);
@@ -160,7 +139,6 @@ export function ConversationFind({
 		);
 
 	return (
-		// A size container: on a phone the bar shortens its labels so the field keeps room to type.
 		<div className="@container/find pointer-events-none absolute inset-x-0 top-44 z-10 flex flex-col items-center gap-2 px-4">
 			<search
 				aria-label={`Find in ${name}’s conversation`}
@@ -243,7 +221,6 @@ export function ConversationFind({
 						<span className="@max-[28rem]/find:sr-only"> in memory</span>
 					</Button>
 				)}
-				{/* A failed find has nothing to step through; its room goes to the error and the field. */}
 				{status !== "failed" && (
 					<>
 						<Button
@@ -298,7 +275,6 @@ export function ConversationFind({
 	);
 }
 
-/** A remembered fact that matched: whose memory it is, where it came from, a way to that message. */
 function MemoryMatch({
 	fact,
 	scope,
@@ -337,7 +313,6 @@ function MemoryMatch({
 				<Button
 					variant="outline"
 					size="xs"
-					// On a phone it drops under the fact, lined up with the text.
 					className="shrink-0 @max-[28rem]/find:ms-9"
 					onClick={() => onShowSource(exchange)}
 				>
@@ -348,7 +323,6 @@ function MemoryMatch({
 	);
 }
 
-/** The query in what the reader sees, one weight step up rather than in colour. */
 function Matched({ text, query }: { text: string; query: string }) {
 	const needle = query.trim();
 	const at = text.toLowerCase().indexOf(needle.toLowerCase());

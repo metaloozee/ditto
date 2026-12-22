@@ -12,28 +12,17 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { GREETINGS } from "#/components/workspace.tsx";
 
-/** One stored exchange: the owner's message, or another bot's words, and the bot's reply, as bubbles. */
 export interface HistoryExchange {
 	id: string;
-	/** Left out when something else in the thread says it, as a task's notice does for its result. */
 	message?: string;
-	/** Whose words `message` is, when they aren't the owner's: "Task from Ditto". */
 	caption?: string;
 	replies: readonly string[];
-	/** The day it was sent, as the reader says it: "Today", "Yesterday", "Friday". */
 	day: string;
-	/** The time it was sent, formatted for the reader. */
 	time: string;
-	/** After the replies: a reply still streaming, its caption, an interruption card. */
 	after?: React.ReactNode;
-	/** What arrived before the next exchange, as its own scroller items: updates on tasks. */
 	following?: React.ReactNode;
 }
 
-/**
- * When something was sent, as the reader says it: the day ("Today", "Yesterday", a weekday
- * this past week, else the date) and the time, in the reader's own locale.
- */
 export function sentAt(at: string, now = new Date()): Pick<HistoryExchange, "day" | "time"> {
 	const date = new Date(at);
 	const midnight = (each: Date) =>
@@ -54,12 +43,6 @@ export function sentAt(at: string, now = new Date()): Pick<HistoryExchange, "day
 	return { day, time: date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) };
 }
 
-/**
- * A bot's lifetime conversation as one unbroken thread. It opens on the newest exchanges;
- * scrolling to the top loads the page before, and the reader stays where they were. A day
- * label marks the first exchange of each day. The greeting sits at the very start, once
- * nothing earlier is left.
- */
 export function ConversationHistory({
 	exchanges,
 	hasEarlier,
@@ -71,21 +54,14 @@ export function ConversationHistory({
 	greeting = true,
 	children,
 }: {
-	/** Oldest first. */
 	exchanges: readonly HistoryExchange[];
-	/** Ditto's greeting at the start; a specialist has none of its own yet. */
 	greeting?: boolean;
 	hasEarlier: boolean;
-	/** An earlier page is on its way: placeholders sit above the oldest exchange. */
 	loadingEarlier: boolean;
-	/** Asked for once each time the owner reaches the top while earlier exchanges remain. */
 	onLoadEarlier: () => void;
-	/** The earlier page didn't load: a line above the oldest exchange says so, with Try again. */
 	earlierFailed?: boolean;
 	onRetryEarlier?: () => void;
-	/** An exchange to ring for a moment, such as one opened from search. */
 	highlight?: string;
-	/** The newest end: a live exchange, an interruption, queued messages. */
 	children?: React.ReactNode;
 }) {
 	const { start } = useMessageScrollerScrollable();
@@ -135,11 +111,6 @@ export function ConversationHistory({
 	);
 }
 
-/**
- * Only the owner's own scrolling should reach the top: on mount the scroller sits at the top
- * for a moment before it settles on the newest end. A wheel, a touch, a key, or a scroll while
- * the pointer is pressed, as dragging or clicking a scrollbar does, is the owner's.
- */
 function useOwnerScrolled() {
 	const [scrolled, setScrolled] = React.useState(false);
 	React.useEffect(() => {
@@ -161,11 +132,9 @@ function useOwnerScrolled() {
 		window.addEventListener("wheel", mark, { passive: true });
 		window.addEventListener("touchmove", mark, { passive: true });
 		window.addEventListener("keydown", keys);
-		// Caught on the way down, before a scrollbar's own handler scrolls.
 		window.addEventListener("pointerdown", press, { capture: true, passive: true });
 		window.addEventListener("pointerup", release, { passive: true });
 		window.addEventListener("pointercancel", release, { passive: true });
-		// Scroll events don't bubble, so the scroller's are caught on their way down.
 		document.addEventListener("scroll", scroll, { capture: true, passive: true });
 		return () => {
 			window.removeEventListener("wheel", mark);
@@ -180,10 +149,6 @@ function useOwnerScrolled() {
 	return scrolled;
 }
 
-/**
- * One exchange as one scroller item. The day label and the earlier-messages placeholder ride
- * inside it, so a page loading above never removes the item the scroller holds the reader to.
- */
 export function ExchangeItem({
 	exchange,
 	marker,
@@ -192,11 +157,9 @@ export function ExchangeItem({
 	children,
 }: {
 	exchange: Pick<HistoryExchange, "id" | "message" | "caption" | "replies">;
-	/** Rings the exchange, then fades, so the eye lands on it after a jump. */
 	highlighted?: boolean;
 	marker?: React.ReactNode;
 	lead?: React.ReactNode;
-	/** After the replies, inside the same conversation: a caption, a card, queued messages. */
 	children?: React.ReactNode;
 }) {
 	return (
@@ -209,7 +172,6 @@ export function ExchangeItem({
 			)}
 			<Conversation
 				data-highlighted={highlighted || undefined}
-				// Focusable while ringed, so a jump from search can hand focus to it.
 				tabIndex={highlighted ? -1 : undefined}
 				className="-m-2 rounded-3xl p-2 outline-2 -outline-offset-2 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-ring/60 data-highlighted:duration-150"
 			>
@@ -236,7 +198,6 @@ export function ExchangeItem({
 	);
 }
 
-/** Ditto's first words: the start of every lifetime conversation. */
 function Greeting() {
 	return (
 		<MessageScrollerItem messageId="greeting">
@@ -251,7 +212,6 @@ function Greeting() {
 	);
 }
 
-/** Bubble-shaped placeholders in the final shape, while an earlier page loads. */
 function LoadingEarlier() {
 	return (
 		<div aria-busy className="flex flex-col gap-1 pb-4">
@@ -264,7 +224,6 @@ function LoadingEarlier() {
 	);
 }
 
-/** Where an earlier page that didn't load would be, and a way to ask for it again. */
 function EarlierFailed({ onRetry }: { onRetry?: () => void }) {
 	return (
 		<p role="alert" className="pb-4 text-center text-caption text-pretty text-muted-foreground">
@@ -276,17 +235,8 @@ function EarlierFailed({ onRetry }: { onRetry?: () => void }) {
 	);
 }
 
-/**
- * Where this page's view of a streaming reply stands. The bot keeps writing either way; only
- * the page stops seeing it.
- */
 export type ReplyLink = "live" | "reconnecting" | "offline";
 
-/**
- * The caption under a reply whose browser connection dropped. A polite live region, so a
- * screen reader hears the change without losing its place. Reconnecting fills in everything
- * written meanwhile at once, then the reply streams on.
- */
 export function ReplyConnection({
 	link,
 	name,
@@ -297,7 +247,6 @@ export function ReplyConnection({
 	onRetry: () => void;
 }) {
 	return (
-		// Inline flow, not flex, so a wrapped line keeps the dots, the words and Try now together.
 		<span
 			role="status"
 			className="block min-h-5 ps-1 text-caption text-pretty wrap-break-word text-muted-foreground"

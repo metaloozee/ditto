@@ -1,4 +1,3 @@
-// Renders the .wav files in sounds/. The two .mp3 files are recorded breaths.
 import { mkdirSync, writeFileSync } from "node:fs";
 
 const rate = 22050;
@@ -11,7 +10,6 @@ function noise() {
   return seed / 2147483648 - 1;
 }
 
-// State-variable bandpass with a moving centre and constant peak gain.
 function band() {
   let low = 0,
     mid = 0;
@@ -62,7 +60,6 @@ function render(name, seconds, rms, draw) {
   }
   draw(layer, air, strike);
 
-  // Diffuse early reflections followed by four damped room modes.
   const dry = data.slice();
   for (const delay of [293, 421, 617, 823]) {
     const line = new Float64Array(delay);
@@ -162,7 +159,6 @@ render("finale", 2.46, 0.14, (_, air, strike) => {
     strike(0.72 + i * 0.031, key, 0.74 - i * 0.08, 0.48);
 });
 
-// MIDI pitch, first and second formant scales, air, pitch scoop, octave double.
 const voices = {
   You: [55, 1, 1, 0.12, 0.1, 0],
   Ditto: [52, 0.86, 0.85, 0.045, 0.025, 0.14],
@@ -196,7 +192,6 @@ for (const [name, profile] of Object.entries(voices)) {
           const shake = sin(69 * t) * (shaky ? 0.067 : tense ? 0.033 : 0.009);
           const bend = tense ? 0.14 * sin(4 * u) : tired ? -0.22 * u : -0.04 * u;
           phase += ((tau * note(key)) / rate) * (1 - scoop * onset + shake + bend);
-          // Smooth glottal pulses with a narrower closure under strain.
           const radius = (tense ? 0.86 : 0.79) - 0.09 * u;
           const pulse = sin(phase) / (1 + radius * radius - 2 * radius * Math.cos(phase));
           const x = pulse + noise() * (air + (shaky ? 0.49 : tired ? 0.29 : 0.015));

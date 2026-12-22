@@ -1,7 +1,3 @@
-// Site sets are defined once in the Worker and chosen by reference, so the computer's list is
-// the approved sites plus the chosen sets' hosts as they are defined now; a choice reaches a
-// running computer at once. The instance is synthetic (test stage only), so the policy it is sent
-// can be read back.
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -48,7 +44,6 @@ async function approve(context: BrowserContext, workspaceId: string, hosts: stri
 	expect(response.status(), await response.text()).toBe(200);
 }
 
-/** Starts a synthetic instance that reports `hosts` behind the fence. */
 async function start(context: BrowserContext, workspaceId: string, hosts: string[]) {
 	const isolation = fenced(workspaceId, hosts);
 	const synthetic = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
@@ -78,7 +73,6 @@ describe("site sets", () => {
 		await expect(siteSets(context, workspaceId)).resolves.toContainEqual(
 			expect.objectContaining({ id: dev!.id, chosen: true }),
 		);
-		// The workspace keeps the set's name, not a copy of its hosts.
 		const stored = await context.request.get(at(workspaceId, "/hosts"));
 		await expect(stored.json()).resolves.toEqual({ hosts: approved, everySite: false });
 

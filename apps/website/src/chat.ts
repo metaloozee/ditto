@@ -1,4 +1,3 @@
-/** Runs a change that makes a bubble larger and eases it to its new size. */
 export function grow(message: HTMLElement, change: () => void) {
 	const bubble = message.querySelector<HTMLElement>(".bubble")!;
 	const size = () => ({ width: `${bubble.offsetWidth}px`, height: `${bubble.offsetHeight}px` });
