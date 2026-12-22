@@ -188,6 +188,13 @@ class Workspace {
 		return [task.requester.id, ...(parent ? this.#botsAbove(parent) : [])];
 	}
 
+	#openTurnsOf({ id }: DelegatedTask): BotTurn[] {
+		return [...this.#turns.values()].filter(
+			({ bot, id: turn, stage }) =>
+				stage !== "received" && !this.#givenUp.has(turn) && this.tasks.ofTurn(bot, turn)?.id === id,
+		);
+	}
+
 	#isBeingRead({ result }: DelegatedTask): boolean {
 		const turn = this.#turns.get(result?.delivery ?? "");
 		return turn !== undefined && turn.stage !== "received";
@@ -216,8 +223,8 @@ class Workspace {
 			expect(Boolean(task.waitsFor)).toBe(task.state === "waiting");
 			if (task.waitsFor?.kind === "check") {
 				if (task.waitsFor.checking) expect(this.#isBeingRead(task)).toBe(true);
-				const proposedAt = task.result?.at ?? "";
-				const parts = all.filter((each) => each.parent === task.id && each.createdAt <= proposedAt);
+				const parts = all.filter(({ parent }) => parent === task.id);
+				expect(this.#openTurnsOf(task)).toEqual([]);
 				expect(parts.filter((part) => this.#isUnread(part))).toEqual([]);
 			}
 			expect(task.returns).toBeLessThanOrEqual(MAX_RETURNS);
@@ -418,23 +425,52 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 		);
 	});
 
-	it.fails("keeps a task open while one of its turns waits on the owner", () => {
-		const workspace = new Workspace();
-		workspace.order(DITTO, "bo", { id: "message", message: "Compare" });
-		const nextTurnOf = (bot: string): BotTurn => {
+	describe("while an earlier turn of its bot waits on the owner", () => {
+		const nextTurnOf = (workspace: Workspace, bot: string): BotTurn => {
 			for (const due of workspace.dueToBots()) workspace.deliver(due);
 			const turn = workspace.turns("received").find((each) => each.bot === bot);
 			if (!turn) throw new Error(`${bot} has nothing to do`);
 			workspace.begin(turn);
 			return turn;
 		};
-		const asking = nextTurnOf("bo");
-		workspace.handOn(asking, "ada");
-		workspace.ask(asking);
-		workspace.end(nextTurnOf("ada"), "The part");
-		workspace.end(nextTurnOf("bo"), "All of it");
-		const task = workspace.tasks.ofTurn("bo", asking.id);
-		expect(task?.waitsFor?.kind).toBe("approval");
+		const askedThenHeard = () => {
+			const workspace = new Workspace();
+			workspace.order(DITTO, "bo", { id: "message", message: "Compare" });
+			const asking = nextTurnOf(workspace, "bo");
+			workspace.handOn(asking, "ada");
+			workspace.ask(asking);
+			workspace.end(nextTurnOf(workspace, "ada"), "The part");
+			const hearing = nextTurnOf(workspace, "bo");
+			return { workspace, asking, hearing, task: () => workspace.tasks.ofTurn("bo", asking.id) };
+		};
+
+		it.each(["All of it", ""])("keeps the task open when a later turn ends saying %j", (text) => {
+			const { workspace, asking, hearing, task } = askedThenHeard();
+			workspace.end(hearing, text);
+			expect(task()).toMatchObject({
+				state: "waiting",
+				waitsFor: { kind: "approval", id: asking.id },
+			});
+			workspace.answer(asking);
+			expect(task()?.state).toBe("running");
+			workspace.end(asking, "Paid, and all of it");
+			expect(task()).toMatchObject({
+				waitsFor: { kind: "check" },
+				result: { text: "Paid, and all of it" },
+			});
+		});
+
+		it("looks after the earlier turn again once the later one is over", () => {
+			const { workspace, asking, hearing } = askedThenHeard();
+			workspace.answer(asking);
+			workspace.end(hearing, "All of it");
+			expect(workspace.tasks.watched()).toMatchObject([{ bot: "bo", turn: asking.id }]);
+		});
+
+		it("still counts the earlier turn as one the task is in", () => {
+			const { workspace, asking, task } = askedThenHeard();
+			expect(workspace.tasks.stillIn("bo", asking.id)?.id).toBe(task()?.id);
+		});
 	});
 
 	it("returns a result at most as often as it may, then fails its task", () => {

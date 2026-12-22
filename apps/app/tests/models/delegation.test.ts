@@ -580,6 +580,48 @@ describe("interrupted actions (#103)", () => {
 		});
 	}, 60_000);
 
+	it("waits for the owner's answer though a subtask reports meanwhile", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await addSpecialist(context, workspaceId, "Checker");
+		const task = async () => (await tasks(signedIn))[0];
+		await assigns(signedIn, "Writer", "Checker", "Check the note");
+		await replyToNextTurnOf(signedIn, "Writer", {
+			calls: [{ name: "shell", arguments: { command: "rm -rf build" } }],
+		});
+		await reviewed(signedIn, "Not sure.");
+		await says(signedIn, "Checker", "Checked.", true);
+		await order(signedIn, botId, "Writer");
+		await poll(async () => (await task())?.waitsFor?.kind).toBe("approval");
+		await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+			"paused",
+		]);
+
+		await says(signedIn, "Writer", "Checker is done, so all is done.");
+		await releaseWorkersAiTurn(accountId);
+		await poll(async () =>
+			(await turns(signedIn, writer)).map(({ status }) => status).sort(),
+		).toEqual(["completed", "paused"]);
+		await poll(async () => (await task())?.subtasks[0]?.waitsFor).toEqual({ kind: "check" });
+		const [asked] = (await task())?.approvals ?? [];
+		expect(await task()).toMatchObject({
+			state: "waiting",
+			waitsFor: { kind: "approval", id: asked?.id },
+		});
+
+		await says(signedIn, "Writer", "The build stays, and all is done.");
+		await says(signedIn, "Ditto", "Writer is done.", true);
+		const declined = await context.request.post(at(workspaceId, `/approvals/${asked?.id}`), {
+			data: { decision: "decline", digest: (asked as ActionApproval).digest },
+		});
+		expect(declined.status()).toBe(200);
+		await poll(async () => (await task())?.waitsFor).toEqual({ kind: "check", checking: true });
+		const heard = (await workersAiConversations(accountId)).at(-1) ?? [];
+		expect(heard.map(({ text }) => text).join("\n")).toContain("The build stays, and all is done.");
+		await releaseWorkersAiTurn(accountId);
+	}, 60_000);
+
 	it("keeps one approval request across restarts, and spends it once", async () => {
 		const signedIn = await delegated("Not sure.");
 		const { context, workspaceId, writer } = signedIn;

@@ -76,6 +76,7 @@ interface Kept extends DelegatedTask {
 	seq: number;
 	notices: TaskUpdate[];
 	turn?: string;
+	begun?: string[];
 	alert?: string;
 	retries?: number;
 	look?: { of: string; at: number; nudges: number };
@@ -139,7 +140,8 @@ export class Tasks {
 
 	stillIn(bot: string, turn: string): DelegatedTask | undefined {
 		const task = this.#ofTurn(bot, turn);
-		return task?.turn === undefined || task.turn === turn ? task : undefined;
+		if (!task || task.turn === undefined || task.turn === turn) return task;
+		return this.#openTurns(task).includes(turn) ? task : undefined;
 	}
 
 	#ofTurn(bot: string, turn: string): Kept | undefined {
@@ -425,7 +427,8 @@ export class Tasks {
 		}
 		const task = this.#ofTurn(bot, turn);
 		if (!task) return;
-		if (task.turn !== turn) this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, turn });
+		const begun = [...new Set([...this.#openTurns(task), turn])];
+		this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, turn, begun });
 		const handedOn = task.state === "waiting" && task.waitsFor?.kind === "subtasks";
 		if (["pending", "assigned"].includes(task.state) || handedOn || isReturned(task)) {
 			this.move(task.id, "running");
@@ -497,7 +500,7 @@ export class Tasks {
 			this.#storage.kv.put(seen, true);
 			this.#end(turn);
 			this.#checkEnded(bot, turn);
-			if (isFinal(task) || isProposed(task)) return;
+			if (isFinal(task) || isProposed(task) || this.#returnToOpenTurn(task)) return;
 			if (this.#awaits(task)) {
 				this.move(task.id, "waiting", { waitsFor: { kind: "subtasks" } });
 				return;
@@ -536,7 +539,7 @@ export class Tasks {
 			this.#checkEnded(bot, turn);
 			if (!task) return;
 			this.#end(turn);
-			if (isFinal(task) || isProposed(task)) return;
+			if (isFinal(task) || isProposed(task) || this.#returnToOpenTurn(task)) return;
 			if (this.#awaits(task)) {
 				this.move(task.id, "waiting", { waitsFor: { kind: "subtasks" } });
 			} else if (task.turn === undefined || task.turn === turn || this.#hasEnded(task.turn)) {
@@ -600,6 +603,18 @@ export class Tasks {
 
 	#end(turn: string): void {
 		this.#storage.kv.put(`taskTurnEnded:${turn}`, true);
+	}
+
+	#openTurns({ begun = [] }: Kept): string[] {
+		return begun.filter((turn) => !this.#hasEnded(turn));
+	}
+
+	#returnToOpenTurn(task: Kept): boolean {
+		const turn = this.#openTurns(task).at(-1);
+		if (turn === undefined) return false;
+		this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, turn });
+		if (!waitsOnOwner(task.waitsFor)) this.move(task.id, "running");
+		return true;
 	}
 
 	#hasEnded(turn: string): boolean {

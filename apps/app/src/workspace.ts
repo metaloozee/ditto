@@ -3825,7 +3825,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const asked = await this.siteRequests(bot);
 		const delegated = this.#tasks.stillIn(bot, task);
 		if (delegated?.waitsFor?.kind !== "site") return;
-		const still = asked.find((each) => each.task === task && each.status === "pending");
+		const still = asked.find(
+			(each) =>
+				each.status === "pending" && this.#tasks.stillIn(bot, each.task)?.id === delegated.id,
+		);
 		if (!still) this.#tasks.move(delegated.id, "running");
 		else if (still.host !== delegated.waitsFor.host) {
 			this.#tasks.move(delegated.id, "waiting", { waitsFor: { kind: "site", host: still.host } });
