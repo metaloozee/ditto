@@ -22,6 +22,7 @@ import { cn } from "cn";
 import * as React from "react";
 
 import type { Account } from "#/components/account.tsx";
+import { type ComputerPower, ComputerPowerControl } from "#/components/computer-power.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { shake } from "#/components/form.tsx";
 import { FaceWorkspace, workspaceFaces } from "#/components/hoodie.tsx";
@@ -32,7 +33,6 @@ import {
 } from "#/components/model-access.tsx";
 import { type CreateBot, useNewBot } from "#/components/new-bot.tsx";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar.tsx";
-import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import {
 	Conversation,
@@ -240,6 +240,7 @@ export function WorkspaceView({
 	overlay,
 	dock,
 	panelActions,
+	power,
 	screen,
 	onOpenFiles,
 	panelView,
@@ -271,6 +272,7 @@ export function WorkspaceView({
 	overlay?: React.ReactNode;
 	dock?: React.ReactNode;
 	panelActions?: React.ReactNode;
+	power?: ComputerPower;
 	screen?: React.ReactNode;
 	onOpenFiles?: () => void;
 	panelView?: React.ReactNode;
@@ -338,6 +340,7 @@ export function WorkspaceView({
 			computer={workspace.computer}
 			onOpenSettings={onOpenBotSettings}
 			actions={panelActions}
+			power={power}
 			screen={screen}
 			onOpenFiles={onOpenFiles}
 			filesTile={filesTile}
@@ -1250,6 +1253,7 @@ function ComputerPanel({
 	computer,
 	onOpenSettings,
 	actions,
+	power,
 	screen,
 	onOpenFiles,
 	filesTile,
@@ -1260,23 +1264,14 @@ function ComputerPanel({
 	onOpenFiles?: () => void;
 	onOpenSettings?: () => void;
 	actions?: React.ReactNode;
+	power?: ComputerPower;
 	screen?: React.ReactNode;
 }) {
 	const running = computer === "running";
 	return (
 		<div className="flex flex-col gap-4">
 			<div className="flex min-h-8 items-center gap-1">
-				<Badge variant="secondary">
-					<span aria-hidden className="relative flex size-2">
-						{running ? (
-							<span className="absolute inline-flex size-full animate-ping rounded-full bg-signal opacity-75 motion-reduce:animate-none" />
-						) : null}
-						<span
-							className={`relative inline-flex size-2 rounded-full ${running ? "bg-signal" : "bg-muted-foreground/60"}`}
-						/>
-					</span>
-					{running ? "Running" : "Stopped"}
-				</Badge>
+				<ComputerPowerControl running={running} power={power} />
 				<span className="flex-1" />
 				{actions}
 				{onOpenSettings && (
@@ -1306,7 +1301,11 @@ function ComputerPanel({
 								<HugeiconsIcon icon={ComputerIcon} className="size-5" />
 							</span>
 							<p className="text-caption text-pretty">
-								{running ? "The computer is on." : "It’s off. It starts when a bot needs it."}
+								{power?.moving === "starting"
+									? "It’s starting and bringing your files back."
+									: running
+										? "The computer is on."
+										: "It’s off. It starts when a bot needs it."}
 							</p>
 						</div>
 					</div>

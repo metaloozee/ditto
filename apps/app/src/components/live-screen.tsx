@@ -9,12 +9,13 @@ import {
 	ScreenWait as ScreenWaiting,
 	ScreenWaitEnded,
 } from "#/components/bot-screen.tsx";
+import type { ComputerPower, PowerMove } from "#/components/computer-power.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { teamBotOf, type TeamBot } from "#/components/workspace.tsx";
 import { useNow } from "#/hooks/use-now.ts";
 import { usePolling } from "#/hooks/use-polling.ts";
-import type { HeldScreen, ScreenWait } from "#/workspace-rpc.ts";
+import type { HeldScreen, ScreenWait, StopLoss } from "#/workspace-rpc.ts";
 
 const RECONNECT_MS = 3_000;
 
@@ -88,7 +89,7 @@ export function LiveScreen({
 	onOpenBot,
 	seats,
 	filesLost,
-	restarting,
+	moving,
 	onRestart,
 }: {
 	workspaceId: string;
@@ -166,7 +167,7 @@ export function LiveScreen({
 	}
 	return (
 		<>
-			{filesLost && <FilesNotBack restarting={restarting} onRestart={onRestart} />}
+			{filesLost && <FilesNotBack moving={moving} onRestart={onRestart} />}
 			<BotScreens
 				screens={screens.map(({ bot }) => teamBot(bot))}
 				waiting={waits.map(({ bot }) => teamBot(bot))}
@@ -248,55 +249,120 @@ function readStatus(answer: unknown) {
 		screens,
 		waiting: waiting.map((wait) => ({ ...wait, since: now - wait.waited * 1000 })),
 	};
-	return { running: answer.computer === "running", filesLost, seats };
+	const starting = "starting" in answer && answer.starting === true;
+	return { running: answer.computer === "running", starting, filesLost, seats };
 }
+
+const LOSSES: readonly StopLoss[] = ["work", "files"];
+
+function readLosing(answer: unknown): StopLoss[] | null {
+	if (typeof answer !== "object" || answer === null || !("losing" in answer)) return null;
+	const { losing } = answer;
+	return Array.isArray(losing) ? LOSSES.filter((loss) => losing.includes(loss)) : null;
+}
+
+const MOVE_FAILED: Record<PowerMove, string> = {
+	starting: "Couldn’t start the computer",
+	stopping: "Couldn’t stop the computer",
+	restarting: "Couldn’t restart the computer",
+};
 
 export function useLiveScreen(workspaceId: string, initial: boolean, watching: boolean) {
 	const [running, setRunning] = React.useState(initial);
 	const [filesLost, setFilesLost] = React.useState(false);
 	const [seats, setSeats] = React.useState(NO_SEATS);
-	const [restarting, setRestarting] = React.useState(false);
+	const [startingElsewhere, setStartingElsewhere] = React.useState(false);
+	const underWay = React.useRef(false);
+	const [asked, setAsked] = React.useState<PowerMove>();
+	const [losing, setLosing] = React.useState<readonly StopLoss[]>([]);
+	const [confirming, setConfirming] = React.useState(false);
 	const at = (path: string) => `/api/workspaces/${workspaceId}${path}`;
 
-	const { readNow } = usePolling({
+	if (confirming && !(watching && running)) setConfirming(false);
+	const show = (status: NonNullable<ReturnType<typeof readStatus>>) => {
+		setRunning(status.running);
+		setStartingElsewhere(status.starting);
+		setFilesLost(status.filesLost);
+		setSeats(status.seats);
+	};
+	const { readNow, dropReadsUnderWay } = usePolling({
 		read: async () => {
 			const response = await fetch(at("/computer")).catch(() => null);
 			if (!response?.ok) return null;
 			return readStatus(await response.json().catch(() => null));
 		},
-		onAnswer: (status) => {
-			setRunning(status.running);
-			setFilesLost(status.filesLost);
-			setSeats(status.seats);
-		},
+		onAnswer: show,
 		everyMs: STATUS_POLL_MS,
 		enabled: watching,
 		subject: workspaceId,
 	});
 
-	const restart = async () => {
-		setRestarting(true);
+	const moving = asked ?? (startingElsewhere ? "starting" : undefined);
+	const move = async (how: PowerMove, steps: readonly string[]) => {
+		if (underWay.current) return;
+		underWay.current = true;
+		let failed = false;
+		setAsked(how);
+		setConfirming(false);
 		try {
-			for (const step of ["stop", "start"]) {
+			let answer: unknown;
+			for (const step of steps) {
 				const response = await fetch(at(`/computer/${step}`), { method: "POST" });
+				answer = await response.json().catch(() => null);
+				const kept = response.status === 409 ? readLosing(answer) : null;
+				if (kept) {
+					setLosing(kept);
+					setConfirming(true);
+					return;
+				}
 				if (!response.ok) throw new Error(step);
 			}
+			const status = readStatus(answer);
+			if (!status) throw new Error("The computer answered without its status");
+			dropReadsUnderWay();
+			show(status);
 		} catch {
-			toast({
-				id: "restart",
-				state: "error",
-				message: "Couldn’t restart the computer",
-				action: { label: "Try again", run: () => void restart() },
-			});
+			failed = true;
 		} finally {
-			setRestarting(false);
+			underWay.current = false;
+			setAsked(undefined);
+		}
+		if (failed) {
 			void readNow();
+			toast({
+				id: "computer-power",
+				state: "error",
+				message: MOVE_FAILED[how],
+				action: { label: "Try again", run: () => void move(how, steps) },
+			});
 		}
 	};
-	return { running, filesLost, seats, restarting, onRestart: () => void restart() };
+	const power: ComputerPower = {
+		moving,
+		confirming,
+		losing,
+		onStart: () => void move("starting", ["start"]),
+		onStop: () => void move("stopping", ["stop?unless=losing"]),
+		onStopAnyway: () => void move("stopping", ["stop"]),
+		onKeepRunning: () => setConfirming(false),
+	};
+	return {
+		running,
+		filesLost,
+		seats,
+		power,
+		moving,
+		onRestart: () => void move("restarting", ["stop", "start"]),
+	};
 }
 
-function FilesNotBack({ restarting, onRestart }: { restarting: boolean; onRestart: () => void }) {
+function FilesNotBack({
+	moving,
+	onRestart,
+}: {
+	moving: PowerMove | undefined;
+	onRestart: () => void;
+}) {
 	return (
 		<div role="status" className="flex min-h-7 items-center gap-2.5 px-1 pb-3">
 			<span
@@ -308,7 +374,13 @@ function FilesNotBack({ restarting, onRestart }: { restarting: boolean; onRestar
 			<p className="min-w-0 flex-1 font-medium text-pretty">
 				Your files didn’t come back, and new ones won’t be kept
 			</p>
-			<Button variant="outline" size="sm" loading={restarting} onClick={onRestart}>
+			<Button
+				variant="outline"
+				size="sm"
+				loading={moving === "restarting"}
+				disabled={moving !== undefined}
+				onClick={onRestart}
+			>
 				Restart
 			</Button>
 		</div>
