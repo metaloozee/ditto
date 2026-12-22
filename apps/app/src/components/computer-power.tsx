@@ -74,8 +74,7 @@ export function ComputerPowerControl({
 
 const LOSING: Record<StopLoss, string> = {
 	work: "A bot is using it. Stopping now cuts that work short.",
-	files:
-		"Your files didn’t come back when it started, so files made since then aren’t backed up. Stopping deletes them.",
+	files: "Your latest files aren’t backed up. Stopping deletes them.",
 };
 
 function StopAnyway({ power }: { power: ComputerPower }) {

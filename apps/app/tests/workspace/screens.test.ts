@@ -682,6 +682,52 @@ describe("the owner's power switch", () => {
 		await page.getByText("Stopped", { exact: true }).waitFor();
 	});
 
+	it("asks before it stops when the backup fails", async () => {
+		const signedIn = await setUpSynthetic();
+		const { context, workspaceId, botId } = signedIn;
+		const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+			data: {
+				isolation: fenced(workspaceId),
+				workingFiles: { [botId]: "plan 2" },
+				failsBackups: [botId],
+			},
+		});
+		expect(scripted.status()).toBe(204);
+		const page = await openPanel(signedIn);
+		await power(page).click();
+		const asks = page.getByRole("dialog", { name: "Stop the computer?" });
+		await asks.getByText("aren’t backed up").waitFor();
+		expect(await computer(signedIn)).toMatchObject({ computer: "running" });
+	});
+
+	it("takes no other action while a retry runs, even if the failed one was slow to settle", async () => {
+		const signedIn = await team();
+		const { context, workspaceId } = signedIn;
+		await synthetic(signedIn);
+		onTestFinished(() => stop(context, workspaceId));
+		const page = await openPanel(signedIn);
+		let release = () => {};
+		const released = new Promise<void>((resolve) => (release = resolve));
+		let starts = 0;
+		await page.route(at(workspaceId, "/computer/start"), async (route) => {
+			if (++starts === 1) return route.fulfill({ status: 502, json: { error: "No instance" } });
+			await released;
+			return route.continue();
+		});
+		await page.route(at(workspaceId, "/computer"), async (route) => {
+			await new Promise((resolve) => setTimeout(resolve, 1_000));
+			await route.continue();
+		});
+		await power(page).click();
+		await page.getByRole("button", { name: "Try again" }).click();
+		await expect.poll(() => starts).toBe(2);
+		await page.waitForTimeout(1_500);
+		expect(await page.getByText("Starting…", { exact: true }).isVisible()).toBe(true);
+		expect(await power(page).getAttribute("aria-disabled")).toBe("true");
+		release();
+		await page.getByText("Running", { exact: true }).waitFor();
+	});
+
 	it("says a start it didn't make is starting until the files are back", async () => {
 		const signedIn = await team();
 		const { context, workspaceId, botId } = signedIn;

@@ -108,6 +108,7 @@ const FILES_KEPT = "filesBackup:";
 const DELETED = "deletedBot:";
 const REMOVE_FOLDER_MS = 30_000;
 const RESTORE_ATTEMPTS = 2;
+const BACKUPS_BEFORE_STOP = 2;
 const MAX_PUBLISHED_PATH = 1_000;
 const MAX_PUBLISHED_BYTES = 100 * 1024 ** 2;
 const MAX_CHECKED_BYTES = 2 * 1024 ** 2;
@@ -3011,13 +3012,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 			if (route === "POST /computer/stop") {
 				if (url.searchParams.get("unless") === "losing") {
-					const losing = await this.#losingAfterBackup();
-					if (losing.length) {
-						return Response.json(
-							{ error: "Stopping would lose something", losing },
-							{ status: 409 },
-						);
-					}
+					const answer = await this.#stopUnlessLosing();
+					return "losing" in answer
+						? Response.json({ error: "Stopping would lose something", ...answer }, { status: 409 })
+						: Response.json(answer);
 				}
 				return Response.json(await this.#stop());
 			}
@@ -3463,7 +3461,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { ...(await this.#status()), reused: false };
 	}
 
-	async #stop(reason: "orderly" | "deadline" = "orderly"): Promise<ComputerStatus> {
+	async #stop(reason: "orderly" | "saved" | "deadline" = "orderly"): Promise<ComputerStatus> {
 		if (this.#instance.running) {
 			if (reason === "orderly") await this.#backUpFiles();
 			await this.#instance.destroy();
@@ -3475,11 +3473,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		};
 	}
 
-	async #losingAfterBackup(): Promise<StopLoss[]> {
-		const losing = await this.#losingToStop();
-		if (losing.length || !this.#instance.running) return losing;
-		await this.#backUpFiles();
-		return this.#losingToStop();
+	async #stopUnlessLosing(): Promise<ComputerStatus | { losing: StopLoss[] }> {
+		const before = await this.#losingToStop();
+		if (before.length) return { losing: before };
+		for (let pass = 1; pass <= BACKUPS_BEFORE_STOP; pass++) {
+			const saved = await this.#backUpFiles();
+			const losing = await this.#losingToStop();
+			if (!saved && this.#instance.running && !losing.includes("files")) losing.push("files");
+			if (losing.length) return { losing };
+		}
+		return this.#stop("saved");
 	}
 
 	async #losingToStop(): Promise<StopLoss[]> {
@@ -3533,22 +3536,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return false;
 	}
 
-	async #backUpFiles(): Promise<void> {
+	async #backUpFiles(): Promise<boolean> {
 		const ended = this.#ended;
+		let everyFolderSaved = false;
 		const [deadline] = await this.listSchedules("lifetimeEnded");
-		if (!deadline) return;
+		if (!deadline) return false;
 		const remaining = deadline.time * 1000 - Date.now();
-		if (remaining <= 0) return;
+		if (remaining <= 0) return false;
 		const controller = new AbortController();
 		const { signal } = controller;
 		const saved = this.#files.then(async () => {
+			let failed = false;
 			for (const { id } of await this.members()) {
 				if (signal.aborted || ended !== this.#ended || !this.#instance.running) return;
 				if (this.ctx.storage.kv.get<FilesRestore>("filesRestore") !== "restored") return;
 				await this.#backUpFolder(id, signal).catch((error: unknown) => {
+					failed = true;
 					console.error(`The folder of ${id} wasn't backed up:`, error);
 				});
 			}
+			everyFolderSaved = !failed && !signal.aborted;
 		});
 		this.#files = saved.catch((error: unknown) => {
 			console.error("The working files weren't backed up:", error);
@@ -3564,6 +3571,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} finally {
 			clearTimeout(timer);
 		}
+		return everyFolderSaved;
 	}
 
 	async #backUpFolder(bot: string, signal: AbortSignal): Promise<void> {

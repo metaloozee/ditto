@@ -272,6 +272,7 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 	const [filesLost, setFilesLost] = React.useState(false);
 	const [seats, setSeats] = React.useState(NO_SEATS);
 	const [startingElsewhere, setStartingElsewhere] = React.useState(false);
+	const underWay = React.useRef(false);
 	const [asked, setAsked] = React.useState<PowerMove>();
 	const [losing, setLosing] = React.useState<readonly StopLoss[]>([]);
 	const [confirming, setConfirming] = React.useState(false);
@@ -298,6 +299,9 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 
 	const moving = asked ?? (startingElsewhere ? "starting" : undefined);
 	const move = async (how: PowerMove, steps: readonly string[]) => {
+		if (underWay.current) return;
+		underWay.current = true;
+		let failed = false;
 		setAsked(how);
 		setConfirming(false);
 		try {
@@ -318,15 +322,19 @@ export function useLiveScreen(workspaceId: string, initial: boolean, watching: b
 			dropReadsUnderWay();
 			show(status);
 		} catch {
+			failed = true;
+			await readNow();
+		} finally {
+			underWay.current = false;
+			setAsked(undefined);
+		}
+		if (failed) {
 			toast({
 				id: "computer-power",
 				state: "error",
 				message: MOVE_FAILED[how],
 				action: { label: "Try again", run: () => void move(how, steps) },
 			});
-			await readNow();
-		} finally {
-			setAsked(undefined);
 		}
 	};
 	const power: ComputerPower = {
