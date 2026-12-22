@@ -5,6 +5,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { previewAccount as account, SettingsView } from "#/components/account.tsx";
 import { ActionRulesSection } from "#/components/action-rules.tsx";
+import { ApprovedSitesSection } from "#/components/approved-sites.tsx";
 import { type BotMemory, BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
 	ConversationFind,
@@ -37,7 +38,7 @@ import { type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
 import type { MemoryChange, RememberedFact } from "#/lib/memory.ts";
 import type { ModelAccess, Pair } from "#/lib/model-access.ts";
 import type { Workspace } from "#/lib/workspace.ts";
-import type { ActionRule } from "#/workspace-rpc.ts";
+import type { ActionRule, ApprovedSites } from "#/workspace-rpc.ts";
 
 const STATES = [
 	"empty",
@@ -889,6 +890,16 @@ function SharePrototype({ state }: { state: State }) {
 }
 
 function IdlePrototype({ state }: { state: State }) {
+	const [sites, setSites] = useState<ApprovedSites>({
+		hosts: ["docs.example.com", "github.com"],
+		sets: ["dev"],
+		everySite: state === "idle-on",
+		computer: "confirmed",
+	});
+	const changeSites = async (change: (now: ApprovedSites) => Partial<ApprovedSites>) => {
+		setSites((now) => ({ ...now, ...change(now) }));
+		return undefined;
+	};
 	const [on, setOn] = useState(state === "idle-on");
 	const [rules, setRules] = useState<ActionRule[]>([
 		{
@@ -942,6 +953,19 @@ function IdlePrototype({ state }: { state: State }) {
 								setRules((all) => [...all, { ...rule, id, createdAt: new Date().toISOString() }]);
 							}}
 							onRemove={(id) => setRules((all) => all.filter((each) => each.id !== id))}
+						/>
+						<ApprovedSitesSection
+							sites={sites}
+							onAdd={(host) =>
+								changeSites(({ hosts }) => ({ hosts: [...new Set([...hosts, host])] }))
+							}
+							onRemoveSite={(host) =>
+								changeSites(({ hosts }) => ({ hosts: hosts.filter((each) => each !== host) }))
+							}
+							onRemoveSet={(id) =>
+								changeSites(({ sets }) => ({ sets: sets.filter((each) => each !== id) }))
+							}
+							onLeaveEverySite={() => changeSites(() => ({ everySite: false }))}
 						/>
 					</>
 				}

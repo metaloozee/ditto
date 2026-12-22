@@ -10,6 +10,8 @@ When a bot's page load hits the filter, the Workspace records the refused host a
 
 The approved sites belong to the whole workspace, so an answer also settles every other pending request for a site it allows, whichever bot raised it. Those requests share one answer: Undo on any of them takes it back, and they all wait for the owner again. If each kept its own copy, the copies would hold the site open after Undo. Not now settles only the request it answers.
 
+Settings shows the same sites and lets the owner add a site, remove a site or a set, and leave every-site mode. Allowing every site stays on the request, beside its warning. What the owner last chose in Settings about a site stands over every earlier answer: no Undo of one brings back what they removed or takes away what they added. After a removal in Settings, no Undo of an earlier list or set brings back every-site mode either. Adding a site also answers the requests waiting for it, and Undo on one of those takes that back. A bot blocked again on a removed site asks again, in the same task too.
+
 ## Consequences
 
 - The conversation names the host the filter reported. Page text and bot output cannot approve a site. A refusal for an image or another subresource does not interrupt the task.

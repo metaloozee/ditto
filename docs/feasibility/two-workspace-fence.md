@@ -58,10 +58,10 @@ Every entry must read `resolved` for `DB`, `WORKSPACE`, `BOT`, `CREDENTIALS` and
 ## 5. Give each workspace different approved sites
 
 ```sh
-curl -s -X PUT -H "cookie: $A_COOKIE" -H 'content-type: application/json' \
-  -d '{"hosts":["example.com"]}' "$APP/api/workspaces/$A/hosts"
-curl -s -X PUT -H "cookie: $B_COOKIE" -H 'content-type: application/json' \
-  -d '{"hosts":["example.org"]}' "$APP/api/workspaces/$B/hosts"
+curl -s -X PUT -H "cookie: $A_COOKIE" \
+  "$APP/api/workspaces/$A/hosts/example.com"
+curl -s -X PUT -H "cookie: $B_COOKIE" \
+  "$APP/api/workspaces/$B/hosts/example.org"
 ```
 
 ## 6. Start both computers

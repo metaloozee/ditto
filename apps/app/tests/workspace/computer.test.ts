@@ -352,9 +352,9 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 		const attempts = [
 			bob.context.request.post(at(alice.workspaceId, "/computer/start")),
 			bob.context.request.post(at(alice.workspaceId, "/computer/stop")),
-			bob.context.request.put(at(alice.workspaceId, "/hosts"), {
-				data: { hosts: ["example.com"] },
-			}),
+			bob.context.request.put(at(alice.workspaceId, "/hosts/example.com")),
+			bob.context.request.delete(at(alice.workspaceId, "/hosts/example.com")),
+			bob.context.request.get(at(alice.workspaceId, "/sites")),
 			bob.context.request.put(at(alice.workspaceId, "/every-site"), {
 				data: { everySite: true },
 			}),

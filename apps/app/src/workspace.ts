@@ -42,6 +42,8 @@ import type {
 	ActionApproval,
 	ActionRule,
 	AnsweredAction,
+	ApprovedSites,
+	SiteChoice,
 	AssignOrder,
 	BlockedKind,
 	BlockedSite,
@@ -769,8 +771,8 @@ function parseAnswer(body: unknown): SiteAnswer | string {
 
 const PASTED_LIMIT = 4_000;
 
-function askedBy(host: string, answer: SiteAnswer | undefined): SitesAdded {
-	const asked: SitesAdded = { hosts: [], sets: [], everySite: false };
+function askedBy(host: string, answer: SiteAnswer | undefined): SiteChoice {
+	const asked: SiteChoice = { hosts: [], sets: [], everySite: false };
 	if (answer?.kind === "site") asked.hosts.push(host);
 	if (answer?.kind === "list") asked.hosts.push(...answer.hosts);
 	if (answer?.kind === "all") asked.everySite = true;
@@ -781,6 +783,30 @@ function askedBy(host: string, answer: SiteAnswer | undefined): SitesAdded {
 	return asked;
 }
 
+const joined = (a: SiteChoice, b: SiteChoice): SiteChoice => ({
+	hosts: [...new Set([...a.hosts, ...b.hosts])],
+	sets: [...new Set([...a.sets, ...b.sets])],
+	everySite: a.everySite || b.everySite,
+});
+
+const without = <T extends SiteChoice>(from: T, taken: SiteChoice): T => ({
+	...from,
+	hosts: from.hosts.filter((each) => !taken.hosts.includes(each)),
+	sets: from.sets.filter((each) => !taken.sets.includes(each)),
+	everySite: from.everySite && !taken.everySite,
+});
+
+const NO_SITES: SiteChoice = { hosts: [], sets: [], everySite: false };
+
+const stillAskedBy = ({ host, answer, overruledInSettings = NO_SITES }: BlockedSite) =>
+	without(askedBy(host, answer), overruledInSettings);
+
+const overruledBy = (change: SiteChoice, request: BlockedSite): BlockedSite => ({
+	...request,
+	...(request.added ? { added: without(request.added, change) } : {}),
+	overruledInSettings: joined(request.overruledInSettings ?? NO_SITES, change),
+});
+
 function waitingAgain(request: BlockedSite): BlockedSite {
 	const {
 		answer: _,
@@ -788,10 +814,17 @@ function waitingAgain(request: BlockedSite): BlockedSite {
 		settledBy: ___,
 		answeredAt: ____,
 		answeredVia: _____,
+		overruledInSettings: ______,
 		...asked
 	} = request;
 	return { ...asked, status: "pending" };
 }
+
+const covers = ({ hosts, sets, everySite }: SiteChoice, host: string) =>
+	everySite || hosts.includes(host) || siteSetHosts(sets).includes(host);
+
+const settles = (allowed: SiteChoice, { kind, status, host }: BlockedSite) =>
+	kind === "navigation" && status === "pending" && covers(allowed, host);
 
 const isRestriction = (answer: SiteAnswer | undefined) =>
 	answer?.kind === "set" || answer?.kind === "list";
@@ -801,7 +834,7 @@ function allowedAgain(restricted: string[], standing: Map<string, BlockedSite>) 
 		restricted.length === 0 ||
 		restricted.some((key) => {
 			const other = standing.get(key);
-			return other?.status === "allowed" && askedBy(other.host, other.answer).everySite;
+			return other?.status === "allowed" && stillAskedBy(other).everySite;
 		})
 	);
 }
@@ -3028,10 +3061,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				return await this.#instance.control(`/reach?host=${name}`, { method: "POST" });
 			}
 			if (route === "GET /hosts") return Response.json(this.#sites());
-			if (route === "PUT /hosts") {
-				const hosts = parseHosts(await request.json().catch(() => null));
-				if (typeof hosts === "string") return Response.json({ error: hosts }, { status: 400 });
-				await this.#saveSites({ hosts });
+			if (route === "GET /sites") {
+				return Response.json(this.#approvedSites(), { headers: { "cache-control": "no-store" } });
+			}
+			const sentHost = /^\/hosts\/([^/]+)$/.exec(url.pathname)?.[1];
+			if (sentHost && (request.method === "PUT" || request.method === "DELETE")) {
+				const host = exactHost(sentHost);
+				if (host === null) {
+					return Response.json({ error: "Not an exact host name" }, { status: 400 });
+				}
+				const change = request.method === "PUT" ? "allow" : "remove";
+				const made = await this.#changeInSettings(change, { kind: "site" }, { hosts: [host] });
+				if (made === "full") {
+					return Response.json({ error: `At most ${MAX_HOSTS} hosts` }, { status: 409 });
+				}
 				return Response.json(this.#sites());
 			}
 			if (route === "PUT /every-site") {
@@ -3039,8 +3082,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (typeof everySite === "string") {
 					return Response.json({ error: everySite }, { status: 400 });
 				}
-				const revision = this.#siteRevision() + 1;
-				await this.#saveSites({ everySite, siteSettingsRevision: revision }, revision);
+				await this.#changeInSettings(
+					everySite ? "allow" : "remove",
+					{ kind: "all" },
+					{ everySite: true },
+				);
 				return Response.json(this.#sites());
 			}
 			if (route === "GET /blocked-sites") {
@@ -3101,14 +3147,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (route === "GET /site-sets") return Response.json(this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
 			if (setId && (request.method === "PUT" || request.method === "DELETE")) {
-				const chosen = this.#chosenSets().filter((id) => id !== setId);
-				if (request.method === "PUT") {
-					if (!SITE_SETS.some(({ id }) => id === setId)) {
-						return Response.json({ error: "No such site set" }, { status: 404 });
-					}
-					chosen.push(setId);
+				const allows = request.method === "PUT";
+				if (allows && !SITE_SETS.some(({ id }) => id === setId)) {
+					return Response.json({ error: "No such site set" }, { status: 404 });
 				}
-				await this.#saveSites({ siteSets: chosen });
+				await this.#changeInSettings(
+					allows ? "allow" : "remove",
+					{ kind: "set", set: setId },
+					{ sets: [setId] },
+				);
 				return Response.json(this.#siteSets());
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "PUT /__test/computer/synthetic") {
@@ -3305,6 +3352,94 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { hosts, everySite } = this.#sites();
 		const chosen = siteSetHosts(this.#chosenSets());
 		return { hosts: [...new Set([...hosts, ...chosen])], everySite };
+	}
+
+	#approvedSites(): ApprovedSites {
+		const running = this.#network().verified ? "confirmed" : "unconfirmed";
+		const computer = this.#starting ? "starting" : this.#instance.running ? running : "stopped";
+		return { ...this.#siteChoice(), computer };
+	}
+
+	#siteChoice(): SiteChoice {
+		return { ...this.#sites(), sets: this.#chosenSets() };
+	}
+
+	async #changeInSettings(
+		change: "allow" | "remove",
+		answer: SiteAnswer,
+		sites: Partial<SiteChoice>,
+	): Promise<"full" | "changed"> {
+		const allows = change === "allow";
+		if (allows) await this.#tellLater();
+		const chosen = this.#siteChoice();
+		const changed: SiteChoice = { ...NO_SITES, ...sites };
+		const next = allows ? joined(chosen, changed) : without(chosen, changed);
+		if (next.hosts.length > Math.max(MAX_HOSTS, chosen.hosts.length)) return "full";
+		const asked = [...this.ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })];
+		const added = without(changed, chosen);
+		const addsNothing = !added.everySite && added.hosts.length + added.sets.length === 0;
+		const mayBeThisAddRepeated = (each: BlockedSite) =>
+			allows && addsNothing && each.answeredVia === "settings";
+		const overruled = Object.fromEntries(
+			asked.flatMap(([key, each]) =>
+				each.status === "pending" || mayBeThisAddRepeated(each)
+					? []
+					: [[key, overruledBy(changed, each)]],
+			),
+		);
+		const waiting = allows ? asked.find(([, each]) => settles(changed, each))?.[1] : undefined;
+		const answered: BlockedSite | undefined = waiting && {
+			...waiting,
+			status: "allowed",
+			answer,
+			added,
+			answeredAt: new Date().toISOString(),
+			answeredVia: "settings",
+		};
+		const settled = answered ? [answered, ...this.#settledWith(answered, changed)] : [];
+		const revision = this.#siteRevision() + 1;
+		await this.#saveSites(
+			{
+				hosts: next.hosts,
+				siteSets: next.sets,
+				everySite: next.everySite,
+				...(changed.everySite || !allows ? { siteSettingsRevision: revision } : {}),
+				...overruled,
+				...this.#changedSites(settled),
+			},
+			revision,
+		);
+		if (settled.length > 0) {
+			this.#desk.changed();
+			await this.#tellBots(settled);
+		}
+		return "changed";
+	}
+
+	#reopen(request: BlockedSite): BlockedSite {
+		const reopened = waitingAgain(request);
+		this.ctx.storage.kv.put(blockedKey(request), reopened);
+		this.#leaveAnswerToTheRest(request);
+		return reopened;
+	}
+
+	#leaveAnswerToTheRest(reopened: BlockedSite): void {
+		const lead = blockedKey(reopened);
+		const { kv } = this.ctx.storage;
+		const settled = [...kv.list<BlockedSite>({ prefix: "blocked:" })].filter(
+			([, { settledBy }]) => settledBy && blockedKey(settledBy) === lead,
+		);
+		const heir = settled.find(([, { host }]) => covers(this.#siteChoice(), host)) ?? settled[0];
+		if (!heir) return;
+		const { task, host, bot } = heir[1];
+		for (const [key, { settledBy: _, ...each }] of settled) {
+			kv.put<BlockedSite>(
+				key,
+				key === heir[0]
+					? { ...each, added: reopened.added }
+					: { ...each, settledBy: { task, host, bot } },
+			);
+		}
 	}
 
 	#siteRevision(): number {
@@ -3736,7 +3871,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		for (const { host, kind, at, screen } of refusals) {
 			if (screen !== "load") continue;
 			const key = blockedKey({ task, host, bot });
-			const kept = touched.get(key) ?? this.ctx.storage.kv.get<BlockedSite>(key);
+			const recorded = touched.get(key) ?? this.ctx.storage.kv.get<BlockedSite>(key);
+			const asksAgain =
+				kind === "navigation" &&
+				recorded?.overruledInSettings &&
+				covers(recorded.overruledInSettings, host) &&
+				!covers(this.#siteChoice(), host);
+			const kept = asksAgain ? this.#reopen(recorded) : recorded;
 			touched.set(
 				key,
 				kept
@@ -3802,9 +3943,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			restricts && everySite
 				? [...(await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" }))].flatMap(
 						([key, other]) =>
-							other.status === "allowed" && askedBy(other.host, other.answer).everySite
-								? [key]
-								: [],
+							other.status === "allowed" && stillAskedBy(other).everySite ? [key] : [],
 					)
 				: undefined;
 		const revision = this.#siteRevision() + 1;
@@ -3841,16 +3980,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return Response.json(answered);
 	}
 
-	#settledWith(answered: BlockedSite, allowed: SitesAdded): BlockedSite[] {
+	#settledWith(answered: BlockedSite, allowed: SiteChoice): BlockedSite[] {
 		const { task, host, bot, status, answer, answeredAt, answeredVia } = answered;
 		const settledBy = { task, host, bot };
-		const hosts = [...allowed.hosts, ...siteSetHosts(allowed.sets)];
 		const asked = [...this.ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })];
 		return asked.flatMap(([key, request]) =>
-			key !== blockedKey(answered) &&
-			request.kind === "navigation" &&
-			request.status === "pending" &&
-			(allowed.everySite || hosts.includes(request.host))
+			key !== blockedKey(answered) && settles(allowed, request)
 				? [{ ...request, status, answer, answeredAt, answeredVia, settledBy }]
 				: [],
 		);
@@ -3907,16 +4042,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			undone.push(each);
 			standing.delete(key);
 		}
-		const added = undone.find(({ settledBy }) => !settledBy)?.added ?? {
-			hosts: [],
-			sets: [],
-			everySite: false,
-		};
+		const added: SitesAdded = undone.find(({ settledBy }) => !settledBy)?.added ?? NO_SITES;
 		const changed: Record<string, unknown> = {};
-		const keep = (asks: (asked: SitesAdded) => boolean, take: (into: SitesAdded) => void) => {
+		const keep = (asks: (asked: SiteChoice) => boolean, take: (into: SitesAdded) => void) => {
 			for (const [key, other] of standing) {
 				if (other.status !== "allowed" || other.settledBy) continue;
-				if (!asks(askedBy(other.host, other.answer))) continue;
+				if (!asks(stillAskedBy(other))) continue;
 				const into = other.added ?? { hosts: [], sets: [], everySite: false };
 				take(into);
 				changed[key] = { ...other, added: into };

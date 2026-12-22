@@ -5,3 +5,10 @@ export function exactHost(value: unknown): string | null {
 	const name = typeof value === "string" ? value.trim().toLowerCase() : "";
 	return HOST.test(name) ? name : null;
 }
+
+export function siteTyped(text: string): string | null {
+	const typed = text.trim();
+	const address = /^https?:\/\//i.test(typed) ? typed : `https://${typed}`;
+	const host = URL.canParse(address) ? exactHost(new URL(address).hostname) : null;
+	return host?.includes(".") ? host : null;
+}

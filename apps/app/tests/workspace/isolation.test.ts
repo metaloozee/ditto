@@ -58,8 +58,8 @@ async function synthetic(
 	expect(response.status(), await response.text()).toBe(204);
 }
 
-async function replaceHosts(context: BrowserContext, workspaceId: string, hosts: string[]) {
-	const response = await context.request.put(at(workspaceId, "/hosts"), { data: { hosts } });
+async function allow(context: BrowserContext, workspaceId: string, host: string) {
+	const response = await context.request.put(at(workspaceId, `/hosts/${host}`));
 	expect(response.status(), await response.text()).toBe(200);
 }
 
@@ -189,7 +189,7 @@ describe("network checks on the shared computer", () => {
 		try {
 			await start(context, workspaceId);
 			await synthetic(context, workspaceId, fenced(workspaceId), true);
-			await replaceHosts(context, workspaceId, ["example.com"]);
+			await allow(context, workspaceId, "example.com");
 
 			await expect(status(context, workspaceId)).resolves.toMatchObject({
 				network: { verified: false, reason: "policy-mismatch" },

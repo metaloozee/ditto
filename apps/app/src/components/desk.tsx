@@ -16,11 +16,11 @@ import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
-import type { AnsweredVia, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
+import type { ReadSiteList, SiteAnswer, SiteAnsweredVia } from "#/workspace-rpc.ts";
 
 export interface DeskAnswer {
 	label: string;
-	where: AnsweredVia;
+	where: SiteAnsweredVia;
 	bot?: string;
 	at: string;
 	lost?: string;
@@ -70,10 +70,12 @@ const conversationOf = (bot: string) => `${bot}’s conversation`;
 
 const cardIn = (request: DeskRequest): Conversation => request.conversation ?? request.bot;
 
-const whereOf = (request: DeskRequest) =>
-	request.answered?.where === "desk"
-		? "on the Desk"
-		: `in ${conversationOf(request.answered?.bot ?? cardIn(request).name)}`;
+function whereOf(request: DeskRequest) {
+	const { where, bot } = request.answered ?? {};
+	if (where === "settings") return "in Settings";
+	if (where === "desk") return "on the Desk";
+	return `in ${conversationOf(bot ?? cardIn(request).name)}`;
+}
 
 const allowed = (request: DeskRequest) =>
 	request.kind === "approval"

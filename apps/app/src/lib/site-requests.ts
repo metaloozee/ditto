@@ -2,10 +2,10 @@ import * as z from "zod/mini";
 
 import {
 	type AnsweredVia,
-	answeredViaSchema,
 	type BlockedSite,
 	type ReadSiteList,
 	type SiteAnswer,
+	siteAnsweredViaSchema,
 } from "#/workspace-rpc.ts";
 
 import { refusalSchema } from "./model-access-api.ts";
@@ -30,7 +30,7 @@ export const siteRequestSchema: z.ZodMiniType<BlockedSite> = z.object({
 	),
 	settledBy: z.optional(z.object({ task: z.string(), host: z.string(), bot: z.string() })),
 	answeredAt: z.optional(z.string()),
-	answeredVia: z.optional(answeredViaSchema),
+	answeredVia: z.optional(siteAnsweredViaSchema),
 	firstAt: z.string(),
 	lastAt: z.string(),
 });

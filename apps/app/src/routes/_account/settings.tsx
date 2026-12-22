@@ -10,11 +10,20 @@ import {
 	type Method,
 } from "#/components/account.tsx";
 import { ActionRulesSection } from "#/components/action-rules.tsx";
+import { ApprovedSitesSection } from "#/components/approved-sites.tsx";
 import { oneOf, PROVIDERS, type Provider } from "#/components/auth.tsx";
 import { IdleBotsSection, lastTidiedOf } from "#/components/idle-bots.tsx";
 import { ModelAccessSection } from "#/components/model-access.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { usePolling } from "#/hooks/use-polling.ts";
 import { actionRules, addActionRule, removeActionRule } from "#/lib/action-rules-api.ts";
+import {
+	allowSite,
+	approvedSites,
+	leaveEverySite,
+	removeSite,
+	removeSiteSet,
+} from "#/lib/approved-sites-api.ts";
 import { authClient, useSignOut } from "#/lib/auth-client.ts";
 import { resendAtFrom, sendLinkEmailCode } from "#/lib/email-code-client.ts";
 import {
@@ -30,7 +39,9 @@ import {
 } from "#/lib/model-access-api.ts";
 import { OPENCODE_MODELS } from "#/lib/model-access.ts";
 import { openWorkspace } from "#/lib/workspace.ts";
-import type { ActionRule } from "#/workspace-rpc.ts";
+import type { ActionRule, ApprovedSites } from "#/workspace-rpc.ts";
+
+const SITES_POLL_MS = 10_000;
 
 type SettingsSearch = { outcome?: LinkOutcome; method?: Method };
 
@@ -93,6 +104,20 @@ function Settings() {
 			current = false;
 		};
 	}, [workspaceId]);
+
+	const [sites, setSites] = useState<ApprovedSites | null>();
+	const { readNow: readSites } = usePolling({
+		read: () => approvedSites(workspaceId),
+		onAnswer: setSites,
+		onNoAnswer: () => setSites((shown) => shown ?? null),
+		everyMs: SITES_POLL_MS,
+		subject: workspaceId,
+	});
+	async function thenReadSites(change: Promise<string | undefined>) {
+		const refused = await change;
+		await readSites();
+		return refused;
+	}
 
 	async function chooseIdle(on: boolean) {
 		setIdleOn(on);
@@ -227,6 +252,13 @@ function Settings() {
 							}
 							await reloadRules();
 						}}
+					/>
+					<ApprovedSitesSection
+						sites={sites}
+						onAdd={(host) => thenReadSites(allowSite(workspaceId, host))}
+						onRemoveSite={(host) => thenReadSites(removeSite(workspaceId, host))}
+						onRemoveSet={(id) => thenReadSites(removeSiteSet(workspaceId, id))}
+						onLeaveEverySite={() => thenReadSites(leaveEverySite(workspaceId))}
 					/>
 				</>
 			}
