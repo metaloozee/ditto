@@ -502,6 +502,7 @@ const noComments = {
 
 const SERVER_PACKAGES =
   /^(?:cloudflare:|agents(?:\/|$)|drizzle-orm(?:\/|$)|@cloudflare\/|@earendil-works\/)/;
+const SERVER_ONLY_LIBRARIES = new Set(["lib/auth.ts", "lib/email-code.ts", "lib/test-stage.ts"]);
 const BROWSER_ENTRIES = new Set(["router.tsx", "routeTree.gen.ts"]);
 
 function serverSide(file, specifier) {
@@ -511,7 +512,7 @@ function serverSide(file, specifier) {
     : specifier.startsWith(".") && resolve(dirname(file), specifier);
   if (!target) return;
   const path = relative(src, target).split(sep).join("/");
-  if (path.endsWith(".server.ts")) return "a server module";
+  if (path.endsWith(".server.ts") || SERVER_ONLY_LIBRARIES.has(path)) return "a server module";
   if (path.startsWith("..") || BROWSER_ENTRIES.has(path) || path.endsWith("-rpc.ts")) return;
   if (path.startsWith("db/")) return "the database schema";
   if (!path.includes("/") && path.endsWith(".ts")) return "a Worker module";
@@ -520,15 +521,18 @@ function serverSide(file, specifier) {
 const uiBoundary = {
   create(context) {
     const file = context.physicalFilename;
-    const inLib = relative(src, file).split(sep)[0] === "lib";
+    const path = relative(src, file).split(sep).join("/");
+    if (SERVER_ONLY_LIBRARIES.has(path)) return {};
+    const inLib = path.startsWith("lib/");
     function check(node) {
       if (typeof node.source?.value !== "string") return;
+      if (inLib && (node.importKind === "type" || node.exportKind === "type")) return;
       const crossed = serverSide(file, node.source.value);
-      if (!crossed || (inLib && crossed !== "a server module")) return;
+      if (!crossed) return;
       context.report({
         node: node.source,
         message: inLib
-          ? `This is ${crossed}, and pages import this file. Load it with a dynamic import() inside a server function, or name this file *.server.ts.`
+          ? `This is ${crossed}, and pages import this file. Take only its types with \`import type\`, load it with a dynamic import() inside a server function, or name this file *.server.ts.`
           : `This is ${crossed}. Pages, components and hooks reach the Worker through apps/app/src/lib/ and take its types from a *-rpc.ts module.`,
       });
     }

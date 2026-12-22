@@ -414,11 +414,22 @@ tester.run("ui-boundary", plugin.rules["ui-boundary"], {
 			...library('export const load = () => import("./auth.server.ts");'),
 		},
 		{
-			name: "a library file the Worker shares",
+			name: "a library that takes only a Worker module's types",
 			...library('import type { TurnSteer } from "../bot.ts";'),
 		},
 	],
 	invalid: [
+		...[
+			['import { Bot } from "../bot.ts";', /This is a Worker module, and pages import this file/],
+			['import { type TurnSteer } from "../bot.ts";', /This is a Worker module/],
+			['import { env } from "cloudflare:workers";', /This is a server package/],
+			['export { user } from "#/db/auth-schema.ts";', /This is the database schema/],
+			['import { createAuth } from "./auth.ts";', /This is a server module/],
+		].map(([code, message]) => ({
+			name: `a library a page would load that runs ${code}`,
+			...library(String(code)),
+			errors: [{ message }],
+		})),
 		{
 			name: "a Worker module",
 			...page('import { Workspace } from "#/workspace.ts";'),
@@ -447,7 +458,7 @@ tester.run("ui-boundary", plugin.rules["ui-boundary"], {
 		{
 			name: "a server module a page would load through the library",
 			...library('import { auth } from "./auth.server.ts";'),
-			errors: [{ message: /Load it with a dynamic import/ }],
+			errors: [{ message: /load it with a dynamic import/ }],
 		},
 	],
 });
