@@ -40,8 +40,10 @@ async function choose(context: BrowserContext, workspaceId: string, id: string) 
 }
 
 async function approve(context: BrowserContext, workspaceId: string, hosts: string[]) {
-	const response = await context.request.put(at(workspaceId, "/hosts"), { data: { hosts } });
-	expect(response.status(), await response.text()).toBe(200);
+	for (const host of hosts) {
+		const response = await context.request.put(at(workspaceId, `/hosts/${host}`));
+		expect(response.status(), await response.text()).toBe(200);
+	}
 }
 
 async function start(context: BrowserContext, workspaceId: string, hosts: string[]) {
@@ -67,6 +69,8 @@ describe("site sets", () => {
 		const { context, workspaceId } = await owner();
 		const approved = Array.from({ length: 200 }, (_, index) => `site-${index}.example.com`);
 		await approve(context, workspaceId, approved);
+		const over = await context.request.put(at(workspaceId, "/hosts/one-more.example.com"));
+		expect(over.status()).toBe(409);
 		const [, dev] = await siteSets(context, workspaceId);
 		await choose(context, workspaceId, dev!.id);
 

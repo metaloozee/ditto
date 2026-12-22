@@ -106,10 +106,17 @@ export type SiteAnswer =
 	| { kind: "all" }
 	| { kind: "not-now" };
 
-export interface SitesAdded {
+export interface SiteChoice {
 	hosts: string[];
 	sets: string[];
 	everySite: boolean;
+}
+
+export interface ApprovedSites extends SiteChoice {
+	computer: "stopped" | "starting" | "confirmed" | "unconfirmed";
+}
+
+export interface SitesAdded extends SiteChoice {
 	restricted?: string[];
 	restrictionRevision?: number;
 }
@@ -123,9 +130,10 @@ export interface BlockedSite {
 	status: "pending" | "allowed" | "declined";
 	answer?: SiteAnswer;
 	added?: SitesAdded;
+	overruledInSettings?: SiteChoice;
 	settledBy?: { task: string; host: string; bot: string };
 	answeredAt?: string;
-	answeredVia?: AnsweredVia;
+	answeredVia?: SiteAnsweredVia;
 	firstAt: string;
 	lastAt: string;
 }
@@ -216,6 +224,9 @@ export interface ActionApproval {
 
 export const answeredViaSchema = z.enum(["desk", "conversation"]);
 export type AnsweredVia = z.infer<typeof answeredViaSchema>;
+
+export const siteAnsweredViaSchema = z.enum([...answeredViaSchema.options, "settings"]);
+export type SiteAnsweredVia = z.infer<typeof siteAnsweredViaSchema>;
 
 export interface DeskApproval {
 	approval: ActionApproval;

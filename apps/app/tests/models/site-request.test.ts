@@ -2,11 +2,12 @@ import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
-import type { BlockedSite } from "../../src/workspace-rpc.ts";
+import type { ApprovedSites, BlockedSite } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { at, type Block, computer, start, stop } from "./computer.ts";
 import { addSpecialist, botStored, deleteBot, messages, owner, post, send } from "./owner.ts";
 import {
+	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	useIncluded,
 	workersAiConversations,
@@ -95,6 +96,16 @@ async function sites({ context, workspaceId }: Owner) {
 	const response = await context.request.get(at(workspaceId, "/hosts"));
 	expect(response.status()).toBe(200);
 	return (await response.json()) as { hosts: string[]; everySite: boolean };
+}
+
+async function inSettings(
+	{ context, workspaceId }: Owner,
+	change: "put" | "delete",
+	path: string,
+	data?: object,
+) {
+	const response = await context.request[change](at(workspaceId, path), data ? { data } : {});
+	expect(response.status(), await response.text()).toBe(200);
 }
 
 async function carryOnsWaiting({ context, workspaceId, botId }: Owner) {
@@ -190,9 +201,7 @@ describe("a site request in the conversation", () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
 		try {
-			const before = await context.request.put(at(workspaceId, "/hosts"), {
-				data: { hosts: ["www.reddit.com"] },
-			});
+			const before = await context.request.put(at(workspaceId, "/hosts/www.reddit.com"));
 			expect(before.status()).toBe(200);
 			const first = await blocked(signedIn, "Read Hacker News.");
 			await replyToNextWorkersAiTurn({ deltas: ["Reading."] });
@@ -389,6 +398,144 @@ describe("a site request in the conversation", () => {
 			await stop(context, workspaceId);
 		}
 	});
+
+	it("never lets Undo bring back what the owner removed in Settings, or take away what they added there", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const kinds = [
+			{ answer: { kind: "site" }, remove: () => inSettings(signedIn, "delete", `/hosts/${HOST}`) },
+			{
+				answer: { kind: "set", set: "reading" },
+				remove: () => inSettings(signedIn, "delete", "/site-sets/reading"),
+			},
+			{
+				answer: { kind: "all" },
+				remove: () => inSettings(signedIn, "put", "/every-site", { everySite: false }),
+			},
+		] as const;
+		const approved = async () => {
+			const response = await context.request.get(at(workspaceId, "/sites"));
+			const { computer: _, ...choice } = (await response.json()) as ApprovedSites;
+			return choice;
+		};
+		const nothing = { hosts: [], sets: [], everySite: false };
+		try {
+			for (const { answer: given, remove } of kinds) {
+				const first = await blocked(signedIn, `First, ${given.kind}.`);
+				expect((await answer(signedIn, first, HOST, given)).status).toBe(200);
+				await remove();
+				expect(await approved()).toEqual(nothing);
+				const second = await blocked(signedIn, `Second, ${given.kind}.`);
+				expect((await answer(signedIn, second, HOST, given)).status).toBe(200);
+				expect((await undo(signedIn, second, HOST)).status).toBe(200);
+				expect(await approved()).toEqual(nothing);
+				expect((await answer(signedIn, second, HOST, { kind: "not-now" })).status).toBe(200);
+			}
+
+			const third = await blocked(signedIn, "Third.");
+			expect((await answer(signedIn, third, HOST, { kind: "site" })).status).toBe(200);
+			await inSettings(signedIn, "put", `/hosts/${HOST}`);
+			expect((await undo(signedIn, third, HOST)).status).toBe(200);
+			expect(await approved()).toEqual({ ...nothing, hosts: [HOST] });
+			await inSettings(signedIn, "delete", `/hosts/${HOST}`);
+
+			const all = await blocked(signedIn, "Everything.");
+			expect((await answer(signedIn, all, HOST, { kind: "not-now" })).status).toBe(200);
+			expect((await undo(signedIn, all, HOST)).status).toBe(200);
+			const listed = await blocked(signedIn, "Just a list.");
+			expect((await answer(signedIn, listed, HOST, { kind: "not-now" })).status).toBe(200);
+			expect((await answer(signedIn, all, HOST, { kind: "all" })).status).toBe(200);
+			expect((await undo(signedIn, listed, HOST)).status).toBe(200);
+			const list = { kind: "list", hosts: [HOST] };
+			expect((await answer(signedIn, listed, HOST, list)).status).toBe(200);
+			await inSettings(signedIn, "delete", `/hosts/${HOST}`);
+			expect((await undo(signedIn, listed, HOST)).status).toBe(200);
+			expect(await approved()).toEqual(nothing);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 90_000);
+
+	it("carries on a waiting task when the owner adds its site in Settings, and Undo takes that back", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const statuses = async () => (await siteRequests(signedIn)).map(({ status }) => status);
+		try {
+			const first = await blocked(signedIn, "Read the front page.");
+			const second = await blocked(signedIn, "Count the stories.");
+			await computer(context, workspaceId, []);
+			await inSettings(signedIn, "put", "/hosts/example.org");
+			expect(await statuses()).toEqual(["pending", "pending"]);
+			for (const reply of ["All read.", "Thirty stories."]) {
+				await replyToNextWorkersAiTurn({ deltas: [reply] });
+			}
+			await inSettings(signedIn, "put", `/hosts/${HOST}`);
+			await settledTurn(signedIn, first.message, "completed");
+			await settledTurn(signedIn, second.message, "completed");
+			expect(await siteRequests(signedIn)).toEqual([
+				expect.objectContaining({ status: "allowed", answeredVia: "settings" }),
+				expect.objectContaining({ status: "allowed", answeredVia: "settings" }),
+			]);
+
+			expect((await undo(signedIn, second, HOST)).status).toBe(200);
+			expect((await sites(signedIn)).hosts).toEqual(["example.org"]);
+			expect(await statuses()).toEqual(["pending", "pending"]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
+
+	it("asks again in the same task for a site the owner removed in Settings, and Undo on a card the old answer settled leaves the new one", async () => {
+		const [writers, third] = ["example.org", "example.net"];
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const blocks = (host: string) => computer(context, workspaceId, [{ host, kind: "navigation" }]);
+		const turnOf = async (bot: string, message: string) =>
+			Object.values(await botStored(context, workspaceId, bot)).find(
+				(value) => (value as Turn | null)?.message === message,
+			) as Turn;
+		const statusOf = async (host: string) =>
+			(await siteRequests(signedIn)).find((each) => each.host === host)?.status;
+		try {
+			const asked = await blocked(signedIn, "Read the front page.");
+			const writer = await addSpecialist(context, workspaceId, "Writer");
+			await blocks(writers);
+			await opensPage(`https://${writers}/`);
+			await post(context, workspaceId, writer, "Open example.org.");
+			await poll(async () => (await turnOf(writer, "Open example.org.")).status).toBe("paused");
+
+			await blocks(third);
+			await replyToNextTurnOf(botId, {
+				calls: [{ name: "open_page", arguments: { url: `https://${third}/` } }],
+			});
+			const added = "added.example";
+			await inSettings(signedIn, "put", `/hosts/${added}`);
+			const list = { kind: "list", hosts: [HOST, writers, added] };
+			expect((await answer(signedIn, asked, HOST, list)).status).toBe(200);
+			await poll(() => statusOf(third)).toBe("pending");
+			await settledTurn(signedIn, asked.message);
+
+			await inSettings(signedIn, "delete", `/hosts/${HOST}`);
+			await blocks(HOST);
+			expect((await answer(signedIn, asked, third, { kind: "site" })).status).toBe(200);
+			await poll(() => statusOf(HOST)).toBe("pending");
+			await settledTurn(signedIn, asked.message);
+
+			await replyToNextTurnOf(botId, { deltas: ["All read."] });
+			expect((await answer(signedIn, asked, HOST, { kind: "site" })).status).toBe(200);
+			await settledTurn(signedIn, asked.message, "completed");
+			const { id } = await turnOf(writer, "Open example.org.");
+			const undone = await context.request.post(
+				at(workspaceId, `/site-requests/${id}/${writers}/undo?bot=${writer}`),
+				{ data: {} },
+			);
+			expect(undone.status()).toBe(200);
+			expect((await sites(signedIn)).hosts).toEqual([added, third, HOST]);
+			expect(await statusOf(HOST)).toBe("allowed");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 60_000);
 
 	it("refuses another account's answer, Undo and list reading alike", async () => {
 		const signedIn = await setUp();
