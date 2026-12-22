@@ -16,6 +16,7 @@ import { Route as SignUpRouteImport } from './routes/sign-up'
 import { Route as AccountIndexRouteImport } from './routes/_account/index'
 import { Route as AccountSettingsRouteImport } from './routes/_account/settings'
 import { Route as DesignApprovalRequestRouteImport } from './routes/design_.approval-request'
+import { Route as DesignAppsRouteImport } from './routes/design_.apps'
 import { Route as DesignAuthRouteImport } from './routes/design_.auth'
 import { Route as DesignConversationRouteImport } from './routes/design_.conversation'
 import { Route as DesignDeletionRouteImport } from './routes/design_.deletion'
@@ -62,6 +63,11 @@ const AccountSettingsRoute = AccountSettingsRouteImport.update({
 const DesignApprovalRequestRoute = DesignApprovalRequestRouteImport.update({
   id: '/design_/approval-request',
   path: '/design/approval-request',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DesignAppsRoute = DesignAppsRouteImport.update({
+  id: '/design_/apps',
+  path: '/design/apps',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DesignAuthRoute = DesignAuthRouteImport.update({
@@ -138,6 +144,7 @@ export interface FileRoutesByFullPath {
   '/sign-up': typeof SignUpRoute
   '/settings': typeof AccountSettingsRoute
   '/design/approval-request': typeof DesignApprovalRequestRoute
+  '/design/apps': typeof DesignAppsRoute
   '/design/auth': typeof DesignAuthRoute
   '/design/conversation': typeof DesignConversationRoute
   '/design/deletion': typeof DesignDeletionRoute
@@ -158,6 +165,7 @@ export interface FileRoutesByTo {
   '/sign-up': typeof SignUpRoute
   '/settings': typeof AccountSettingsRoute
   '/design/approval-request': typeof DesignApprovalRequestRoute
+  '/design/apps': typeof DesignAppsRoute
   '/design/auth': typeof DesignAuthRoute
   '/design/conversation': typeof DesignConversationRoute
   '/design/deletion': typeof DesignDeletionRoute
@@ -181,6 +189,7 @@ export interface FileRoutesById {
   '/sign-up': typeof SignUpRoute
   '/_account/settings': typeof AccountSettingsRoute
   '/design_/approval-request': typeof DesignApprovalRequestRoute
+  '/design_/apps': typeof DesignAppsRoute
   '/design_/auth': typeof DesignAuthRoute
   '/design_/conversation': typeof DesignConversationRoute
   '/design_/deletion': typeof DesignDeletionRoute
@@ -205,6 +214,7 @@ export interface FileRouteTypes {
     | '/sign-up'
     | '/settings'
     | '/design/approval-request'
+    | '/design/apps'
     | '/design/auth'
     | '/design/conversation'
     | '/design/deletion'
@@ -225,6 +235,7 @@ export interface FileRouteTypes {
     | '/sign-up'
     | '/settings'
     | '/design/approval-request'
+    | '/design/apps'
     | '/design/auth'
     | '/design/conversation'
     | '/design/deletion'
@@ -247,6 +258,7 @@ export interface FileRouteTypes {
     | '/sign-up'
     | '/_account/settings'
     | '/design_/approval-request'
+    | '/design_/apps'
     | '/design_/auth'
     | '/design_/conversation'
     | '/design_/deletion'
@@ -269,6 +281,7 @@ export interface RootRouteChildren {
   SignInRoute: typeof SignInRoute
   SignUpRoute: typeof SignUpRoute
   DesignApprovalRequestRoute: typeof DesignApprovalRequestRoute
+  DesignAppsRoute: typeof DesignAppsRoute
   DesignAuthRoute: typeof DesignAuthRoute
   DesignConversationRoute: typeof DesignConversationRoute
   DesignDeletionRoute: typeof DesignDeletionRoute
@@ -332,6 +345,13 @@ declare module '@tanstack/react-router' {
       path: '/design/approval-request'
       fullPath: '/design/approval-request'
       preLoaderRoute: typeof DesignApprovalRequestRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/design_/apps': {
+      id: '/design_/apps'
+      path: '/design/apps'
+      fullPath: '/design/apps'
+      preLoaderRoute: typeof DesignAppsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/design_/auth': {
@@ -449,6 +469,7 @@ const rootRouteChildren: RootRouteChildren = {
   SignInRoute: SignInRoute,
   SignUpRoute: SignUpRoute,
   DesignApprovalRequestRoute: DesignApprovalRequestRoute,
+  DesignAppsRoute: DesignAppsRoute,
   DesignAuthRoute: DesignAuthRoute,
   DesignConversationRoute: DesignConversationRoute,
   DesignDeletionRoute: DesignDeletionRoute,
