@@ -66,6 +66,7 @@ import type {
 	OpenFaults,
 	OpenedWorkspace,
 	OrderingTurn,
+	OwnerWait,
 	ProposedResult,
 	SaidToBot,
 	GroupThreadRecord,
@@ -1895,13 +1896,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			.of(task)
 			.filter((each) => each.bot === bot && each.turn === turn && each.status === "unknown");
 		const uncertain = lost.find(({ answer }) => !answer);
-		let waitsFor: DelegatedTask["waitsFor"];
+		let waitsFor: OwnerWait | undefined;
 		if (uncertain) waitsFor = { kind: "uncertain", id: uncertain.id };
 		else if (approval) waitsFor = { kind: "approval", id: approval.id };
 		else if (site) waitsFor = { kind: "site", host: site.host };
 		if (waitsFor) {
 			if (watched.checks) this.#tasks.looked(watched, Date.now(), false);
-			else this.#tasks.move(task, "waiting", { waitsFor });
+			else this.#tasks.waitOnOwner(task, turn, waitsFor);
 			return true;
 		}
 		for (const answered of approvals) await this.#toldApproval(answered);
@@ -2116,8 +2117,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const waiting = "blocked" in loaded && loaded.blocked.find((s) => s.status === "pending");
 			const delegated = this.#tasks.ofTurn(bot, task);
 			if (waiting && delegated) {
-				const waitsFor = { kind: "site", host: waiting.host } as const;
-				this.#tasks.move(delegated.id, "waiting", { waitsFor });
+				this.#tasks.waitOnOwner(delegated.id, task, { kind: "site", host: waiting.host });
 				this.#spread();
 			}
 			return loaded;
@@ -2371,8 +2371,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
 				this.#desk.changed();
 				if (delegated) {
-					const waitsFor = { kind: "approval", id: asked.id } as const;
-					this.#tasks.move(delegated.id, "waiting", { waitsFor });
+					this.#tasks.waitOnOwner(delegated.id, turn, { kind: "approval", id: asked.id });
 					this.#spread();
 				}
 				return { refused: "needs-approval", approval: asked };
@@ -2486,7 +2485,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				lostAt: sent.lostAt ?? new Date().toISOString(),
 			});
 			if (this.#tasks.get(sent.task)) {
-				this.#tasks.move(sent.task, "waiting", { waitsFor: { kind: "uncertain", id: sent.id } });
+				this.#tasks.waitOnOwner(sent.task, turn, { kind: "uncertain", id: sent.id });
 			}
 		});
 		this.#spread();
@@ -3831,7 +3830,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		);
 		if (!still) this.#tasks.move(delegated.id, "running");
 		else if (still.host !== delegated.waitsFor.host) {
-			this.#tasks.move(delegated.id, "waiting", { waitsFor: { kind: "site", host: still.host } });
+			this.#tasks.waitOnOwner(delegated.id, still.task, { kind: "site", host: still.host });
 		}
 		this.#spread();
 	}
@@ -4029,7 +4028,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const delegated = this.#tasks.stillIn(bot, task);
 		if (!waits || request.status !== "pending" || delegated?.state !== "running") return;
 		if ((await this.#siteRequest(task, host, bot))?.request.status !== "pending") return;
-		this.#tasks.move(delegated.id, "waiting", { waitsFor: { kind: "site", host } });
+		this.#tasks.waitOnOwner(delegated.id, task, { kind: "site", host });
 		this.#spread();
 	}
 

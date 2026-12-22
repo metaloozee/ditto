@@ -15,6 +15,7 @@ import {
 	MAX_TASKS_PER_MESSAGE,
 	type Member,
 	type OrderingTurn,
+	type OwnerWait,
 	type ProposedResult,
 	RESULT_LENGTH,
 	type ReturnedResult,
@@ -433,6 +434,16 @@ export class Tasks {
 		if (["pending", "assigned"].includes(task.state) || handedOn || isReturned(task)) {
 			this.move(task.id, "running");
 		}
+	}
+
+	waitOnOwner(id: string, turn: string, waitsFor: OwnerWait): DelegatedTask | null {
+		const task = this.#kept(id);
+		if (!task || isFinal(task)) return null;
+		const begun = [...new Set([...this.#openTurns(task), turn])];
+		return this.#storage.transactionSync(() => {
+			this.#storage.kv.put<Kept>(`task:${id}`, { ...task, begun });
+			return this.move(id, "waiting", { waitsFor });
+		});
 	}
 
 	readIn(bot: string, turn: string): DelegatedTask | undefined {

@@ -306,9 +306,9 @@ export type TaskWait =
 	| { kind: "check"; checking?: true; overdue?: true }
 	| { kind: "return" };
 
-export const waitsOnOwner = (
-	waitsFor: TaskWait | undefined,
-): waitsFor is Extract<TaskWait, { kind: "approval" | "uncertain" | "site" }> =>
+export type OwnerWait = Extract<TaskWait, { kind: "approval" | "uncertain" | "site" }>;
+
+export const waitsOnOwner = (waitsFor: TaskWait | undefined): waitsFor is OwnerWait =>
 	waitsFor?.kind === "approval" || waitsFor?.kind === "uncertain" || waitsFor?.kind === "site";
 
 export interface FileRequirement {

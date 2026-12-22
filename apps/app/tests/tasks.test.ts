@@ -36,6 +36,7 @@ class Workspace {
 	readonly assigned = new Set<string>();
 	readonly #received = new Set<string>();
 	readonly #givenUp = new Set<string>();
+	readonly #untold: BotTurn[] = [];
 	readonly #turns = new Map<string, BotTurn>();
 	readonly #endings: (() => void)[] = [];
 	readonly #read: { task: string; delivery: string }[] = [];
@@ -94,9 +95,25 @@ class Workspace {
 		this.#turns.set(turn.id, turn);
 	}
 
-	begin(turn: BotTurn): void {
+	isFree(bot: string): boolean {
+		return !this.turns("running").some((turn) => turn.bot === bot);
+	}
+
+	begin(turn: BotTurn, told = true): void {
 		turn.stage = "running";
+		this.#untold.push(turn);
+		if (told) this.tellStart(this.#untold.length - 1);
+	}
+
+	tellStart(at: number): void {
+		const turn = pick(this.#untold, at);
+		if (!turn) return;
+		this.#untold.splice(this.#untold.indexOf(turn), 1);
 		this.tasks.started(turn.bot, turn.id);
+	}
+
+	hasUntoldStart(): boolean {
+		return this.#untold.length > 0;
 	}
 
 	handOn({ bot, id, checks }: BotTurn, to: string): void {
@@ -114,7 +131,7 @@ class Workspace {
 	ask(turn: BotTurn): void {
 		turn.stage = "paused";
 		const task = this.tasks.ofTurn(turn.bot, turn.id);
-		if (task) this.tasks.move(task.id, "waiting", { waitsFor: { kind: "approval", id: turn.id } });
+		if (task) this.tasks.waitOnOwner(task.id, turn.id, { kind: "approval", id: turn.id });
 	}
 
 	answer(turn: BotTurn): void {
@@ -217,6 +234,7 @@ class Workspace {
 					delivery: task.result?.delivery,
 				});
 			}
+			if (isFinal(task)) expect(this.tasks.move(task.id, "running")).toBeNull();
 			if (!isFinal(task) && task.verdict?.outcome !== "accepted") {
 				expect(this.tasks.move(task.id, "completed")).toBeNull();
 			}
@@ -266,7 +284,15 @@ const step = fc.oneof(
 			acknowledged: fc.constantFrom(true, true, true, false),
 		}),
 	},
-	{ weight: 24, arbitrary: fc.record({ do: fc.constant("begin"), at }) },
+	{
+		weight: 24,
+		arbitrary: fc.record({
+			do: fc.constant("begin"),
+			at,
+			told: fc.constantFrom(true, true, true, false),
+		}),
+	},
+	{ weight: 4, arbitrary: fc.record({ do: fc.constant("tell a start"), at }) },
 	{ weight: 10, arbitrary: fc.record({ do: fc.constant("hand on"), at, to: anyone }) },
 	{ weight: 3, arbitrary: fc.record({ do: fc.constant("publish"), at }) },
 	{ weight: 3, arbitrary: fc.record({ do: fc.constant("ask"), at }) },
@@ -307,8 +333,9 @@ function take(workspace: Workspace, action: Step): void {
 			return;
 		}
 		case "begin": {
-			const turn = pick(workspace.turns("received"), action.at);
-			if (turn) workspace.begin(turn);
+			const waiting = workspace.turns("received").filter(({ bot }) => workspace.isFree(bot));
+			const turn = pick(waiting, action.at);
+			if (turn) workspace.begin(turn, action.told);
 			return;
 		}
 		case "rule": {
@@ -318,7 +345,8 @@ function take(workspace: Workspace, action: Step): void {
 			return;
 		}
 		case "answer": {
-			const turn = pick(workspace.turns("paused"), action.at);
+			const waiting = workspace.turns("paused").filter(({ bot }) => workspace.isFree(bot));
+			const turn = pick(waiting, action.at);
 			if (turn) workspace.answer(turn);
 			return;
 		}
@@ -327,6 +355,8 @@ function take(workspace: Workspace, action: Step): void {
 			if (watched) workspace.lookAfter(watched);
 			return;
 		}
+		case "tell a start":
+			return workspace.tellStart(action.at);
 		case "retell":
 			return workspace.retellAnEnding(action.at);
 		case "rule late":
@@ -376,12 +406,13 @@ function settle(workspace: Workspace): void {
 		const [paused] = workspace.turns("paused");
 		const [running] = workspace.turns("running");
 		const [watched] = tasks.watched();
-		if (delivery) workspace.deliver(delivery);
-		else if (paused) workspace.answer(paused);
+		if (workspace.hasUntoldStart()) workspace.tellStart(0);
+		else if (delivery) workspace.deliver(delivery);
 		else if (running) {
 			workspace.rule(running, true);
 			workspace.end(running, "Done");
-		} else if (received) workspace.begin(received);
+		} else if (paused) workspace.answer(paused);
+		else if (received) workspace.begin(received);
 		else if (watched) workspace.lookAfter(watched);
 		else return;
 	}
@@ -426,17 +457,17 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 	});
 
 	describe("while an earlier turn of its bot waits on the owner", () => {
-		const nextTurnOf = (workspace: Workspace, bot: string): BotTurn => {
+		const nextTurnOf = (workspace: Workspace, bot: string, told = true): BotTurn => {
 			for (const due of workspace.dueToBots()) workspace.deliver(due);
 			const turn = workspace.turns("received").find((each) => each.bot === bot);
 			if (!turn) throw new Error(`${bot} has nothing to do`);
-			workspace.begin(turn);
+			workspace.begin(turn, told);
 			return turn;
 		};
-		const askedThenHeard = () => {
+		const askedThenHeard = (told = true) => {
 			const workspace = new Workspace();
 			workspace.order(DITTO, "bo", { id: "message", message: "Compare" });
-			const asking = nextTurnOf(workspace, "bo");
+			const asking = nextTurnOf(workspace, "bo", told);
 			workspace.handOn(asking, "ada");
 			workspace.ask(asking);
 			workspace.end(nextTurnOf(workspace, "ada"), "The part");
@@ -458,6 +489,15 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 				waitsFor: { kind: "check" },
 				result: { text: "Paid, and all of it" },
 			});
+		});
+
+		it("keeps the task open though word of the earlier turn's start comes last", () => {
+			const { workspace, asking, hearing, task } = askedThenHeard(false);
+			workspace.end(hearing, "All of it");
+			const open = { state: "waiting", waitsFor: { kind: "approval", id: asking.id } };
+			expect(task()).toMatchObject(open);
+			workspace.tellStart(0);
+			expect(task()).toMatchObject(open);
 		});
 
 		it("looks after the earlier turn again once the later one is over", () => {
