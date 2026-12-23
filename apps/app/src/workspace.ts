@@ -2474,6 +2474,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		sent: unknown,
 		verdict?: Verdict | "unreviewed",
 		call?: string,
+		hasReadApp = false,
 	): Promise<GatedOutcome> {
 		const action = parseGatedAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
@@ -2510,9 +2511,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const denied =
 					this.#dispatches.unsettled(sentIn, of) ||
 					this.#approvals().some((each) => line.includes(each.task) && each.status === "declined");
-				if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
-				if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
-				if (!denied && !rule && verdict === "unreviewed") return { refused: "needs-review" };
+				if (!denied && rule?.effect !== "ask") {
+					if ((rule && !hasReadApp) || verdict === "allow") {
+						return await this.#run(send, rule ? { rule } : {});
+					}
+					if (verdict === "unreviewed") return { refused: "needs-review" };
+				}
 				const now = Date.now();
 				const asked: ActionApproval = {
 					id: `approval-${crypto.randomUUID()}`,

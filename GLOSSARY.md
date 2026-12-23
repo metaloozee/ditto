@@ -221,12 +221,12 @@ _Avoid_: Failed action, timeout
 
 **Action rule**
 
-A standing rule of the owner's that decides a kind of action before anyone reviews it: never allow it, ask first, or allow it. Never allow wins over Ask first, which wins over Allow. Answering an approval request with Always allow saves one.
+A standing rule of the owner's that decides a kind of action before anyone reviews it: never allow it, ask first, or allow it. Never allow wins over Ask first, which wins over Allow. In a turn that has read an app, Allow also needs an action review to agree. Answering an approval request with Always allow saves one.
 _Avoid_: Policy, permission
 
 **Action review**
 
-The check a shell command gets when no action rule or earlier answer decides it. A reviewer asks the owner when the command looks destructive, irreversible, unrelated to the request, or likely to send data away. Missing or unreadable reviews also ask the owner.
+The check a shell command gets when no action rule or earlier answer decides it, and, once the turn has read an app, also when a rule allows it. A reviewer asks the owner when the command looks destructive, irreversible, unrelated to the request, or likely to send data away. Missing or unreadable reviews also ask the owner.
 _Avoid_: Classifier, auto mode
 
 **Files backup**
