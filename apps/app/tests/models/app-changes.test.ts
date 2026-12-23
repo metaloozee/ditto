@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, onTestFinished } from "vite-plus/test"
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { ActionApproval, DeskAction, TaskView } from "../../src/workspace-rpc.ts";
-import type { ComposioPlan, ComposioRequest } from "../auth/fake-composio.ts";
+import type { AppConsent, ComposioPlan, ComposioRequest } from "../auth/fake-composio.ts";
 import type { ModelReply } from "../auth/fake-model.ts";
 import {
 	appAccess,
@@ -41,13 +41,13 @@ afterEach(() => plan({}));
 
 const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 20_000 });
 
-async function withGitHub() {
+async function withGitHub(consent: AppConsent = { who: "ada" }) {
 	const signedIn = await owner();
 	const { context, workspaceId, botId, accountId } = signedIn;
 	onTestFinished(() => retireWorkersAiAccount(accountId));
 	await scopeWorkersAiAccount(accountId);
 	await useIncluded(context);
-	const connection = await connected(context, "ada");
+	const connection = await connected(context, consent);
 	const access = appAccess(context, workspaceId);
 	const allow = async (bot: string) => {
 		expect(await access.turn(connection, bot, true)).toBe(204);
@@ -230,6 +230,25 @@ describe("a change in an app", () => {
 		expect(await status.json()).toMatchObject({ computer: "stopped" });
 	});
 
+	it("says when the app didn't name the account", async () => {
+		const signedIn = await withGitHub({});
+		await askedFor(signedIn);
+		const shown = card(await home(signedIn), "Approval request: Create an issue comment");
+		await shown.getByText("GitHub didn’t say which account this is").waitFor();
+	});
+
+	it("shows defaults inside its settings, and that the app may add more", async () => {
+		const signedIn = await withGitHub();
+		await askedFor(signedIn, { ...WEB, body: "Notes" }, "GITHUB_CREATE_A_RELEASE");
+		const shown = card(await home(signedIn), "Approval request: Create a release");
+		const settings = shown.getByRole("region", {
+			name: "Not set, so the app’s default applies: settings",
+		});
+		await settings.getByText("Draft").waitFor();
+		await shown.getByText("Not set, and empty by default: Settings, note").waitFor();
+		await shown.getByText("GitHub may add settings of its own that Ditto can’t show.").waitFor();
+	});
+
 	it("can be answered from the Desk", async () => {
 		const signedIn = await withGitHub();
 		const requests = await counting();
@@ -325,7 +344,95 @@ describe("an approval that came before something changed", () => {
 		await releaseWorkersAiTurn(accountId);
 		await comesTo(signedIn, "completed");
 		expect(await requests()).toEqual([]);
-		await poll(async () => (await approvals(signedIn))[0]?.tooLate).toBe(true);
+		await poll(async () => (await approvals(signedIn))[0]?.tooLate).toBe("access-ended");
+	});
+
+	const again = async ({ context, workspaceId, botId }: Owner, turn: string | undefined) => {
+		const order = { app: "github", action: COMMENT, args: FIXED };
+		const tried = await context.request.post(at(workspaceId, "/__test/call"), {
+			data: { call: "runAppAction", args: [botId, turn, order, "another-call"] },
+		});
+		return ((await tried.json()) as { answer: unknown }).answer;
+	};
+
+	const offAndOn = async (each: Owner) => {
+		await switchedOff(each);
+		expect(await each.access.turn(each.connection, each.botId, true)).toBe(204);
+	};
+	const droppedAndChosen = async (each: Owner) => {
+		await dropped(each);
+		expect(await each.access.choose(each.connection, each.botId, "acme/web")).toBe(204);
+	};
+
+	it.each([
+		["the app was off", offAndOn],
+		["the repository was dropped", droppedAndChosen],
+	])("isn't revived when access comes back after %s", async (_, takenAndGivenBack) => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		const asked = await askedFor(signedIn);
+		const page = await home(signedIn);
+		await replies(signedIn, { deltas: ["One moment."], hold: true });
+		await decide(signedIn, asked, "approve");
+		await comesTo(signedIn, "running");
+		await takenAndGivenBack(signedIn);
+		expect((await approvals(signedIn))[0]).toMatchObject({ tooLate: "access-ended" });
+		await messages(page)
+			.getByText("Ditto lost its access first. Nothing changed in GitHub.")
+			.waitFor();
+		expect(await again(signedIn, asked.turn)).toMatchObject({
+			gated: { refused: "needs-approval" },
+		});
+		await releaseWorkersAiTurn(signedIn.accountId);
+		expect(await requests()).toEqual([]);
+	});
+
+	it("stays when another repository is dropped", async () => {
+		const signedIn = await withGitHub();
+		const { access, connection, botId } = signedIn;
+		await plan({ repositories: { "acme/web": 1, "acme/api": 2 } });
+		expect(await access.choose(connection, botId, "acme/web")).toBe(204);
+		const asked = await askedFor(signedIn);
+		await replies(signedIn, { deltas: ["One moment."], hold: true });
+		await decide(signedIn, asked, "approve");
+		await comesTo(signedIn, "running");
+		expect(await access.choose(connection, botId, "acme/api", false)).toBe(204);
+		expect(await again(signedIn, asked.turn)).toMatchObject({ gated: { changed: {} } });
+		await releaseWorkersAiTurn(signedIn.accountId);
+	});
+
+	it("does nothing later when it was given while the app was off", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		const asked = await askedFor(signedIn);
+		await switchedOff(signedIn);
+		await replies(signedIn, { deltas: ["One moment."], hold: true });
+		const { body } = await decide(signedIn, asked, "approve");
+		expect(body).toMatchObject({ tooLate: "access-ended" });
+		await comesTo(signedIn, "running");
+		expect(await signedIn.access.turn(signedIn.connection, signedIn.botId, true)).toBe(204);
+		expect(await again(signedIn, asked.turn)).toMatchObject({
+			gated: { refused: "needs-approval" },
+		});
+		await releaseWorkersAiTurn(signedIn.accountId);
+		expect(await requests()).toEqual([]);
+	});
+
+	it("ends an allowed second try too", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		await answering({ [COMMENT]: [{ drops: true }] });
+		const asked = await askedFor(signedIn);
+		await changes(signedIn);
+		await decide(signedIn, asked, "approve");
+		const action = await lost(signedIn);
+		await replies(signedIn, { deltas: ["One moment."], hold: true });
+		expect((await settle(signedIn, action, "once")).status()).toBe(200);
+		await comesTo(signedIn, "running");
+		await offAndOn(signedIn);
+		expect(await again(signedIn, asked.turn)).toMatchObject({ gated: { refused: "uncertain" } });
+		await releaseWorkersAiTurn(signedIn.accountId);
+		expect(await requests()).toHaveLength(1);
 	});
 
 	const switchedOff = async ({ access, connection, botId }: Owner) =>
@@ -390,7 +497,7 @@ describe("an answer that comes after the reply ended", () => {
 			.getByText(/reply had already ended\. Nothing changed in GitHub/)
 			.waitFor();
 		expect(await shown.getByRole("button").count()).toBe(0);
-		expect((await approvals(signedIn)).find(({ id }) => id === left.id)?.tooLate).toBe(true);
+		expect((await approvals(signedIn)).find(({ id }) => id === left.id)?.tooLate).toBe("turn-over");
 		expect(await requests()).toEqual([]);
 	});
 });
@@ -485,7 +592,7 @@ describe("what came of a change", () => {
 		await comesTo(signedIn, "completed");
 		await shown.getByText(/wasn’t tried again, because the reply had already ended/).waitFor();
 		expect((await kept(signedIn, "dispatch:")).find(({ id }) => id === action.id)?.tooLate).toBe(
-			true,
+			"turn-over",
 		);
 		expect(await requests()).toHaveLength(1);
 	});

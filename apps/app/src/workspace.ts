@@ -3,7 +3,7 @@ import { and, eq, notInArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
-import { AppAccess } from "./app-access.ts";
+import { AppAccess, type EndedAccess, sameName as isSameRepository } from "./app-access.ts";
 import { AppCalls, type ProposedChange } from "./app-calls.ts";
 import { AppReconnects } from "./app-reconnects.ts";
 import { partOf } from "./app-results.ts";
@@ -908,6 +908,11 @@ const TELL_AGAIN_TEST_MS = 2_000;
 
 const APPROVAL_MS = 15 * 60_000;
 
+function repositoryOf({ args }: AppChangeAction): string {
+	const { owner, repo } = argumentsOf(args);
+	return `${String(owner)}/${String(repo)}`;
+}
+
 const retryAllowed = (sent: Dispatch) =>
 	sent.answer === "once" &&
 	!(isAppDispatch(sent) && sent.tooLate) &&
@@ -1162,6 +1167,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			isMember: (bot) => this.#member(bot) !== undefined,
 			connectedApps: () => credentials().connectedApps(),
 			repositories: (connection) => credentials().appRepositories(connection),
+			written: (change) => ctx.storage.transactionSync(change),
+			accessEnded: (ended) => this.#endPermits(ended),
 		});
 		this.#appCalls = new AppCalls(ctx.storage.kv, {
 			access: this.#appAccess,
@@ -1559,7 +1566,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					each.bot === bot &&
 					each.turn === turn,
 			)
-			.map((approval): ActionApproval => ({ ...approval, tooLate: true }));
+			.map((approval): ActionApproval => ({ ...approval, tooLate: "turn-over" }));
 		const unretried = this.#dispatches
 			.by(bot)
 			.filter(isAppDispatch)
@@ -1575,7 +1582,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.ctx.storage.transactionSync(() => {
 			for (const each of late) this.ctx.storage.kv.put(`approval:${each.id}`, each);
 			for (const sent of unretried) {
-				this.#dispatches.update(sent, { tooLate: true });
+				this.#dispatches.update(sent, { tooLate: "turn-over" });
 				if (this.#tasks.get(sent.task)) this.#tasks.changed(sent.task);
 			}
 			for (const { task } of late) if (this.#tasks.get(task)) this.#tasks.changed(task);
@@ -1583,6 +1590,45 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#desk.changed();
 		this.#spread();
 		return late;
+	}
+
+	#endPermits({ bot, connection, repositories }: EndedAccess): void {
+		const isEnded = ({ action }: { action: GatedAction }) =>
+			action.kind === "app" &&
+			action.connection === connection &&
+			(repositories?.some((each) => isSameRepository(each, repositoryOf(action))) ?? true);
+		const ended = this.#approvals()
+			.filter((each) => each.bot === bot && each.status === "approved" && !each.tooLate)
+			.filter(isEnded)
+			.map((each): ActionApproval => ({ ...each, tooLate: "access-ended" }));
+		const unretried = this.#dispatches
+			.by(bot)
+			.filter(isAppDispatch)
+			.filter((sent) => sent.status === "unknown" && sent.answer === "once" && !sent.tooLate)
+			.filter(isEnded)
+			.filter((sent) => this.#dispatches.latest(sent.task, sent.digest)?.id === sent.id);
+		if (ended.length + unretried.length === 0) return;
+		for (const each of ended) {
+			this.ctx.storage.kv.put(`approval:${each.id}`, each);
+			this.ctx.storage.kv.put(`tellApproval:${each.id}`, each);
+		}
+		for (const sent of unretried) this.#dispatches.update(sent, { tooLate: "access-ended" });
+		for (const { task } of [...ended, ...unretried]) {
+			if (this.#tasks.get(task)) this.#tasks.changed(task);
+		}
+		this.#desk.changed();
+		this.#spread();
+		this.ctx.waitUntil(
+			this.#tellLater()
+				.then(() => Promise.all(ended.map((each) => this.#toldApproval(each))))
+				.catch(console.error),
+		);
+	}
+
+	#hasAccessFor(bot: string, action: GatedAction): boolean {
+		return (
+			action.kind !== "app" || this.#appAccess.reaches(bot, action.connection, repositoryOf(action))
+		);
 	}
 
 	async endAppAccess(connection: string): Promise<void> {
@@ -2871,6 +2917,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (approval) {
 			const now = this.#approvals().find(({ id }) => id === approval.id);
 			if (now?.status === "expired") return { refused: "expired", approval: now };
+			if (now?.tooLate === "access-ended")
+				return { refused: "app-refused", why: { refused: "off" } };
 			if (now?.status !== "approved" || now.tooLate) {
 				return { refused: "app-refused", why: { refused: "cancelled" } };
 			}
@@ -3366,6 +3414,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
 			...(decision === "always" ? { always: true } : {}),
 			answeredVia: via,
+			...(approved && !this.#hasAccessFor(request.bot, request.action)
+				? { tooLate: "access-ended" }
+				: {}),
 		};
 		this.ctx.storage.kv.put(`approval:${id}`, answered);
 		this.#desk.changed();
@@ -3411,6 +3462,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				answer,
 				answeredAt: new Date().toISOString(),
 				answeredVia: via,
+				...(answer === "once" && !this.#hasAccessFor(bot, action)
+					? { tooLate: "access-ended" }
+					: {}),
 			});
 			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
 			const waitsFor = delegated?.waitsFor;
@@ -3457,7 +3511,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const key = `tellApproval:${approval.id}`;
 		const queued = this.ctx.storage.kv.get<ActionApproval>(key);
-		if (queued?.status === approval.status) this.ctx.storage.kv.delete(key);
+		if (queued?.status === approval.status && queued.tooLate === approval.tooLate)
+			this.ctx.storage.kv.delete(key);
 		return true;
 	}
 

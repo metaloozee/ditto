@@ -23,6 +23,7 @@ const ACTIONS: { [K in ActionKind]: z.ZodMiniType<ActionOf<K>> } = {
 		effect: z.enum(["change", "unmarked", "delete"]),
 		args: z.string(),
 		defaults: z.optional(z.string()),
+		mayAddMore: z.optional(z.literal(true)),
 	}),
 };
 
@@ -65,10 +66,10 @@ export const sameArguments = (a: Record<string, unknown>, b: Record<string, unkn
 
 export function identityOf(action: GatedAction): string {
 	if (action.kind === "shell") return JSON.stringify(action);
-	const { kind, connection, action: slug, effect } = action;
+	const { kind, connection, action: slug, effect, mayAddMore } = action;
 	const args = argumentsOf(action.args);
 	const defaults = action.defaults && argumentsOf(action.defaults);
-	return JSON.stringify({ kind, connection, slug, effect, args, defaults }, sortedKeys);
+	return JSON.stringify({ kind, connection, slug, effect, args, defaults, mayAddMore }, sortedKeys);
 }
 
 export function sameAction(a: GatedAction, b: GatedAction): boolean {

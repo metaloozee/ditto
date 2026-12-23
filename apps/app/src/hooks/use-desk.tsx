@@ -67,7 +67,7 @@ const RECONNECTED: Record<ReconnectRequest["status"], string> = {
 };
 
 function uncertainLabel({ status }: UncertainAction) {
-	if (status === "too-late") return "Not tried again";
+	if (status === "turn-over" || status === "access-ended") return "Not tried again";
 	return status === "once" || status === "declined" ? TRIED[status] : "Expired";
 }
 

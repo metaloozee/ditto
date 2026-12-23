@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { AppAccess } from "../src/app-access.ts";
+import { AppAccess, type EndedAccess } from "../src/app-access.ts";
 import type { AppRepository } from "../src/credentials-rpc.ts";
 import type { ActionSchema, AppAction } from "../src/workspace-rpc.ts";
 import { memoryStorage } from "./memory-storage.ts";
@@ -30,6 +30,7 @@ const repository = (id: number, name: string): AppRepository => ({ id, name });
 
 async function withGitHub(...names: string[]) {
 	let available = names.map((name, at) => repository(at + 1, name));
+	const ended: EndedAccess[] = [];
 	const access = new AppAccess(memoryStorage().storage.kv, {
 		isMember: () => true,
 		connectedApps: async () => [
@@ -40,6 +41,8 @@ async function withGitHub(...names: string[]) {
 			{ id: "mail", app: { id: "gmail", name: "Gmail", what: "", kind: "", logo: "" } },
 		],
 		repositories: async () => ({ repositories: available }),
+		written: (change) => change(),
+		accessEnded: (each) => ended.push(each),
 	});
 	const send = async (method: string, path: string, body?: unknown) => {
 		const url = `http://workspace/app-access/${path}`;
@@ -54,6 +57,7 @@ async function withGitHub(...names: string[]) {
 	await send("PUT", `${GITHUB}/bot-a`, { on: true });
 	return {
 		access,
+		ended,
 		send,
 		choose,
 		check: (asked = ISSUES, args: Record<string, unknown> = { owner: "acme", repo: "web" }) =>
@@ -248,5 +252,40 @@ describe("a connection that ends", () => {
 		access.forgetConnection(GITHUB);
 		expect((await switching).status).toBe(404);
 		expect(check()).toEqual({ refused: "off" });
+	});
+});
+
+describe("access that ends", () => {
+	const mine = { bot: "bot-a", connection: GITHUB };
+
+	it("is told when the app is switched off, and not when it is switched on", async () => {
+		const { ended, send, choose } = await withGitHub("acme/web");
+		await choose("acme/web");
+		expect(ended).toEqual([]);
+		await send("PUT", `${GITHUB}/bot-a`, { on: false });
+		expect(ended).toEqual([mine]);
+	});
+
+	it("is told for the repository dropped, and no other", async () => {
+		const { ended, choose } = await withGitHub("acme/web", "acme/api");
+		await choose("acme/web");
+		await choose("acme/api");
+		await choose("ACME/api", false);
+		expect(ended).toEqual([{ ...mine, repositories: ["acme/api"] }]);
+	});
+
+	it("is told when another repository took the name", async () => {
+		const { ended, send, choose, nowAvailable } = await withGitHub("acme/web");
+		await choose("acme/web");
+		nowAvailable([repository(9, "acme/web")]);
+		await send("GET", `${GITHUB}/bot-a/repositories`);
+		expect(ended).toEqual([{ ...mine, repositories: ["acme/web"] }]);
+	});
+
+	it("is told for every bot when the account is disconnected", async () => {
+		const { access, ended, send } = await withGitHub("acme/web");
+		await send("PUT", `${GITHUB}/bot-b`, { on: true });
+		access.forgetConnection(GITHUB);
+		expect(ended).toEqual([mine, { ...mine, bot: "bot-b" }]);
 	});
 });

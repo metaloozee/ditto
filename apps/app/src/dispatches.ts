@@ -8,6 +8,7 @@ import type {
 	ReadPart,
 	ShellAction,
 	TaskAction,
+	TooLate,
 	UncertainAnswer,
 } from "./workspace-rpc.ts";
 
@@ -42,7 +43,7 @@ export interface AppDispatch extends DispatchOf<AppChangeAction> {
 	status: "sent" | "done" | "refused" | "unknown";
 	result?: ReadPart;
 	why?: AppFailure;
-	tooLate?: true;
+	tooLate?: TooLate;
 }
 
 export type Dispatch = ShellDispatch | AppDispatch;

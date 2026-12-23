@@ -15,6 +15,14 @@ interface Surroundings {
 	isMember: (bot: string) => boolean;
 	connectedApps: () => Promise<ConnectedApp[]>;
 	repositories: (connection: string) => Promise<AppRepositories>;
+	written: (change: () => void) => void;
+	accessEnded: (ended: EndedAccess) => void;
+}
+
+export interface EndedAccess {
+	bot: string;
+	connection: string;
+	repositories?: string[];
 }
 
 const PREFIX = "appAccess:";
@@ -34,7 +42,7 @@ const FREE_TEXT = /(^|_)(body|title|content|message|description|comment|summary|
 const CLIMBS = /(^|[/\\])\.\.([/\\?#]|$)/;
 const READS_AS_ANOTHER_ADDRESS = /[%\p{Cc}]/u;
 
-const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 const comparesWithin = (owner: string, compared: string) =>
 	compared.split("...").every((side) => {
@@ -125,6 +133,12 @@ export class AppAccess {
 		return this.#all().flatMap((each) => (each.bot === bot && each.on ? [each.connection] : []));
 	}
 
+	reaches(bot: string, connection: string, repository: string): boolean {
+		const access = this.#of(bot, connection);
+		if (!this.#around.isMember(bot) || !access?.on) return false;
+		return access.repositories?.some(({ name }) => sameName(name, repository)) ?? true;
+	}
+
 	chosen(bot: string, connection: string): string[] | undefined {
 		return this.#of(bot, connection)?.repositories?.map(({ name }) => name);
 	}
@@ -142,9 +156,13 @@ export class AppAccess {
 	forgetConnection(connection: string): void {
 		this.#ended.add(connection);
 		this.#listed.delete(connection);
-		for (const each of this.#all()) {
-			if (each.connection === connection) this.#kv.delete(keyOf(each.bot, connection));
-		}
+		this.#around.written(() => {
+			for (const { bot, ...each } of this.#all()) {
+				if (each.connection !== connection) continue;
+				this.#kv.delete(keyOf(bot, connection));
+				this.#around.accessEnded({ bot, connection });
+			}
+		});
 	}
 
 	async answer(request: Request): Promise<Response | undefined> {
@@ -174,7 +192,19 @@ export class AppAccess {
 	}
 
 	#keep(bot: string, connection: string, access: StoredAccess): void {
-		this.#kv.put(keyOf(bot, connection), access);
+		const before = this.#of(bot, connection);
+		const lost = before?.repositories?.filter(
+			(each) =>
+				!access.repositories?.some(({ id, name }) => id === each.id && sameName(name, each.name)),
+		);
+		this.#around.written(() => {
+			this.#kv.put(keyOf(bot, connection), access);
+			if (!access.on) this.#around.accessEnded({ bot, connection });
+			else if (lost?.length) {
+				const repositories = lost.map(({ name }) => name);
+				this.#around.accessEnded({ bot, connection, repositories });
+			}
+		});
 	}
 
 	#all(): BotAppAccess[] {

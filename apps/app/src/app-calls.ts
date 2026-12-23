@@ -267,7 +267,7 @@ export class AppCalls {
 		const account = (await this.usable(bot)).find((each) => each.connection === connection);
 		if (!account) return { refused: "off" };
 		const { app, who } = account;
-		const defaults = filledIn(action.parameters, args);
+		const { defaults, mayAddMore } = filledIn(action.parameters, args);
 		return {
 			proposes: {
 				kind: "app",
@@ -278,6 +278,7 @@ export class AppCalls {
 				effect: effectOfChange(action),
 				args: whole,
 				...(Object.keys(defaults).length > 0 && { defaults: JSON.stringify(defaults) }),
+				...(mayAddMore && { mayAddMore }),
 			},
 			why,
 		};

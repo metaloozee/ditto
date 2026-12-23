@@ -22,6 +22,8 @@ function withMailboxes(...connected: ConnectedApp[]) {
 		isMember: () => true,
 		connectedApps: async () => connected,
 		repositories: async () => ({ repositories: [] }),
+		written: (change) => change(),
+		accessEnded: () => undefined,
 	});
 	const action = {
 		slug: FETCH,
