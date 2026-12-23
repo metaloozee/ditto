@@ -380,7 +380,7 @@ describe("a result fetched in an earlier turn", () => {
 		const asked = () => workersAiConversations(signedIn.accountId);
 		const notes = "the invoices reconcile ".repeat(1_250);
 		for (const part of [1, 2, 3]) {
-			const usage = part === 3 ? { usage: { input: 990_000 } } : {};
+			const usage = part === 3 ? { usage: { input: 1_040_000 } } : {};
 			await replyToNextWorkersAiTurn({ deltas: ["Noted."], ...usage });
 			await ask(signedIn, `Notes, part ${part}: ${notes}`);
 		}
