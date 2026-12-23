@@ -10,10 +10,10 @@ import { ConversationBubble, ConversationContent } from "#/components/ui/convers
 import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
-import type { ActionApproval, ActionOf, RuledKind } from "#/workspace-rpc.ts";
+import type { ActionApproval, ShellAction } from "#/workspace-rpc.ts";
 
 export type ApprovalState = Pick<ActionApproval, "bot" | "status" | "always"> & {
-	action: ActionOf<RuledKind>;
+	action: ShellAction;
 };
 
 export function settled({ status, always }: Pick<ApprovalState, "status" | "always">) {
@@ -41,7 +41,7 @@ export function settled({ status, always }: Pick<ApprovalState, "status" | "alwa
 		: { title: "Allowed once", detail: "Ditto is carrying on", tone: "allowed" };
 }
 
-const COPY: Record<RuledKind, { asks: string; risk: string }> = {
+const COPY: Record<ShellAction["kind"], { asks: string; risk: string }> = {
 	shell: {
 		asks: "I need your OK to run a command",
 		risk: "This command can affect files shared by all your bots.",

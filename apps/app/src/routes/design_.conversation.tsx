@@ -901,7 +901,7 @@ function IdlePrototype({ state }: { state: State }) {
 		return undefined;
 	};
 	const [on, setOn] = useState(state === "idle-on");
-	const [rules, setRules] = useState<ActionRule[]>([
+	const [rules, setRules] = useState<ActionRule<"shell">[]>([
 		{
 			id: "rule-push",
 			effect: "deny",
