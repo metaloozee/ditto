@@ -38,6 +38,7 @@ import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "
 import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { readVerdict, REVIEW_ACTION, reviewPrompt, withSteers } from "./lib/action-review.ts";
+import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
@@ -71,6 +72,7 @@ import {
 import type {
 	ActedOnScreen,
 	ActionApproval,
+	ActionKind,
 	AnsweredAction,
 	Assignment,
 	BlockedSite,
@@ -84,6 +86,7 @@ import type {
 	ReturnedResult,
 	SaidToBot,
 	SentAction,
+	ShellAction,
 	ShellJob,
 	TaskView,
 	Team,
@@ -355,7 +358,7 @@ const UNCERTAIN_BACK = "uncertain-back";
 
 interface UncertainBack {
 	accountId: string;
-	answered: AnsweredAction;
+	answered: StoredAnswer;
 }
 
 function isUncertainBack(payload: unknown): payload is UncertainBack {
@@ -379,17 +382,22 @@ const REVIEW_TIMEOUT_MS = 30_000;
 const NOT_CHECKING = "There is no result to check in this turn.";
 const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give orders.";
 
-const NOT_RUN: Partial<Record<Extract<GatedOutcome, { refused: unknown }>["refused"], string>> = {
-	stopped: "The shared computer is stopped, so the command didn't run.",
-	cancelled: "The owner cancelled this task, so the command didn't run. Stop here.",
-	"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
-	"not-an-action": "That is not a command the shell runs.",
-	denied: "The owner's rules never allow this command, so it didn't run. Don't try it another way.",
-	declined:
-		"The owner declined this command in this task, so it didn't run. Don't run it again; carry on without it or ask the owner.",
-	expired:
-		"The owner didn't answer the approval request for this command in time, so it didn't run.",
-	"computer-refused": "The computer refused the command, so it didn't run.",
+type Refused = Extract<GatedOutcome, { refused: unknown }>["refused"];
+
+const NOT_RUN: Record<ActionKind, Partial<Record<Refused, string>>> = {
+	shell: {
+		stopped: "The shared computer is stopped, so the command didn't run.",
+		cancelled: "The owner cancelled this task, so the command didn't run. Stop here.",
+		"not-a-member": "This bot is not a member of the workspace, so it can't use its computer.",
+		"not-an-action": "That is not a command the shell runs.",
+		denied:
+			"The owner's rules never allow this command, so it didn't run. Don't try it another way.",
+		declined:
+			"The owner declined this command in this task, so it didn't run. Don't run it again; carry on without it or ask the owner.",
+		expired:
+			"The owner didn't answer the approval request for this command in time, so it didn't run.",
+		"computer-refused": "The computer refused the command, so it didn't run.",
+	},
 };
 
 function describeJob(job: ShellJob): string {
@@ -434,8 +442,19 @@ function taskOf(turn: Turn): string {
 const carryingOn = (turn: Turn, note: string) =>
 	checksResult(turn) ? `${openingPrompt(turn)}\n\n${note}` : note;
 
-const lostAction = (command: string) =>
-	`The computer stopped answering after this command was sent, so nobody can tell whether it ran:\n"""\n${command}\n"""`;
+function lostAction(action: GatedAction): string {
+	switch (action.kind) {
+		case "shell":
+			return `The computer stopped answering after this command was sent, so nobody can tell whether it ran:\n"""\n${action.command}\n"""`;
+	}
+}
+
+function quoted(action: GatedAction): string {
+	switch (action.kind) {
+		case "shell":
+			return `the command:\n"""\n${action.command}\n"""`;
+	}
+}
 
 function waitingOnUncertain(
 	turn: Turn,
@@ -451,17 +470,15 @@ function waitingOnUncertain(
 	};
 }
 
-function uncertainAnswer(turn: Turn, { command, answer }: AnsweredAction): string {
+function uncertainAnswer(turn: Turn, answered: AnsweredAction): string {
 	const next =
-		answer === "once"
+		answered.answer === "once"
 			? "The owner allows one more try. Run it again now, exactly as it was, then carry on. Say that the first try may have gone through too."
 			: "The owner doesn't want it tried again, in any form. It may still have gone through: say so, and carry on without it.";
-	return carryingOn(turn, `${lostAction(command)}\nThis was in ${taskOf(turn)}\n${next}`);
+	return carryingOn(turn, `${lostAction(answered)}\nThis was in ${taskOf(turn)}\n${next}`);
 }
 
 function approvalAnswer(turn: Turn, approval: ActionApproval): string {
-	const { action } = approval;
-	const what = `the command:\n"""\n${action.command}\n"""`;
 	const answer =
 		approval.status === "approved"
 			? "approved"
@@ -472,7 +489,10 @@ function approvalAnswer(turn: Turn, approval: ActionApproval): string {
 		approval.status === "approved"
 			? "Run it again now, exactly as it was, then carry on."
 			: "It did not run. Don't try it again: carry on without it, or tell the owner what you need.";
-	return carryingOn(turn, `The owner ${answer} ${what}\nThis was in ${taskOf(turn)}\n${next}`);
+	return carryingOn(
+		turn,
+		`The owner ${answer} ${quoted(approval.action)}\nThis was in ${taskOf(turn)}\n${next}`,
+	);
 }
 
 function describeActed(acted: Exclude<ActedOnScreen, { refused: unknown }>): string {
@@ -2073,7 +2093,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	): Promise<{ text: string; pause: boolean }> {
 		try {
 			const workspace = await this.#workspace();
-			if (!workspace) return { text: NOT_RUN["not-a-member"] ?? "", pause: false };
+			if (!workspace) return { text: NOT_RUN.shell["not-a-member"] ?? "", pause: false };
 			if (sent.job !== undefined) {
 				const job = await workspace.job(this.#botId, sent.job, SHELL_WAIT_SECONDS);
 				if (job) this.#readPages(turnId, job);
@@ -2086,7 +2106,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
-	async #command(turnId: string, action: GatedAction): Promise<{ text: string; pause: boolean }> {
+	async #command(turnId: string, action: ShellAction): Promise<{ text: string; pause: boolean }> {
 		const call = crypto.randomUUID();
 		const read = async (
 			workspace: Pick<WorkspaceRpc, "job">,
@@ -2105,7 +2125,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		let why = "The computer lost track of it.";
 		try {
 			const workspace = await this.#workspace();
-			if (!workspace) return { text: NOT_RUN["not-a-member"] ?? "", pause: false };
+			if (!workspace) return { text: NOT_RUN.shell["not-a-member"] ?? "", pause: false };
 			const outcome = await this.#gated(workspace, turnId, action, call);
 			const answer = "text" in outcome ? outcome : await read(workspace, outcome);
 			if (answer) return answer;
@@ -2116,14 +2136,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const workspace = await this.#workspace();
 			const outcome = workspace ? await workspace.sent(this.#botId, turnId, call) : null;
 			if (!outcome) return { text: `The command wasn't sent: ${why}`, pause: false };
-			if ("refused" in outcome) return await this.#notRun(turnId, outcome);
+			if ("refused" in outcome) return await this.#notRun(turnId, action.kind, outcome);
 			const answer = workspace && (await read(workspace, outcome));
 			if (answer) return answer;
 		} catch (error) {
 			console.error("A command's outcome wasn't read:", error);
 		}
 		return {
-			text: `${lostAction(action.command)}\nDon't run it again: tell the owner what may have happened.`,
+			text: `${lostAction(action)}\nDon't run it again: tell the owner what may have happened.`,
 			pause: false,
 		};
 	}
@@ -2164,24 +2184,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const verdict = await this.#review(turnId, action);
 			outcome = await workspace.gated(this.#botId, turnId, action, verdict, call);
 		}
-		return "refused" in outcome ? this.#notRun(turnId, outcome) : outcome;
+		return "refused" in outcome ? this.#notRun(turnId, action.kind, outcome) : outcome;
 	}
 
 	async #notRun(
 		turnId: string,
+		kind: ActionKind,
 		outcome: Extract<GatedOutcome, { refused: unknown }>,
 	): Promise<{ text: string; pause: boolean }> {
 		if (outcome.refused === "uncertain") {
 			const lost = outcome.action;
 			await this.#annotate(turnId, (turn) => waitingOnUncertain(turn, lost));
 			return {
-				text: `${lostAction(lost.command)}\nYour task waits for the owner to say whether to try again; you'll be told.`,
+				text: `${lostAction(lost)}\n${lost.task === turnId ? "This waits" : "Your task waits"} for the owner to say whether to try again; you'll be told.`,
 				pause: true,
 			};
 		}
 		if (outcome.refused === "not-again") {
 			return {
-				text: `${lostAction(outcome.action.command)}\nThe owner doesn't want it tried again, so it wasn't. Carry on without it.`,
+				text: `${lostAction(outcome.action)}\nThe owner doesn't want it tried again, so it wasn't. Carry on without it.`,
 				pause: false,
 			};
 		}
@@ -2199,7 +2220,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				pause: true,
 			};
 		}
-		const why = NOT_RUN[outcome.refused] ?? "It didn't happen.";
+		const why = NOT_RUN[kind][outcome.refused] ?? "It didn't happen.";
 		const detail = "detail" in outcome ? outcome.detail : undefined;
 		return { text: refusal(why, detail), pause: false };
 	}
@@ -2253,7 +2274,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 	}
 
-	#uncertainBack({ accountId, answered }: UncertainBack): Promise<LifecycleJobOutcome> {
+	#uncertainBack({ accountId, answered: stored }: UncertainBack): Promise<LifecycleJobOutcome> {
+		const answered = readAnswer(stored);
 		return this.#carryOnPaused(accountId, answered.turn, {
 			waits: (turn) => turn.waitsForApproval === answered.id,
 			ready: async () => (resumed, grant, signal) =>
