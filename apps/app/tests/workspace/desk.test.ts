@@ -5,7 +5,7 @@ import type { Turn } from "../../src/bot-rpc.ts";
 import { actionText } from "../../src/lib/actions.ts";
 import type { ActionApproval, BlockedSite, TaskAction, TaskView } from "../../src/workspace-rpc.ts";
 import { at, blockedSites, computer, start, stop } from "../models/computer.ts";
-import { addSpecialist, botStored, owner, post } from "../models/owner.ts";
+import { addSpecialist, botStored, owner, post, watchEvery } from "../models/owner.ts";
 import {
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
@@ -13,6 +13,15 @@ import {
 	scopeWorkersAiAccount,
 	useIncluded,
 } from "../models/workers-ai.ts";
+import {
+	appAccess,
+	connected,
+	declineReconnecting,
+	expireAccess,
+	plan,
+	reconnect,
+	reconnectRequests,
+} from "./connect-app.ts";
 
 type Owner = Awaited<ReturnType<typeof owner>>;
 type Staged = Awaited<ReturnType<typeof setUp>>;
@@ -768,4 +777,149 @@ describe("site requests and uncertain actions on the Desk (#114)", () => {
 			await page.getByText("Requested, perhaps twice.").waitFor();
 		},
 	);
+});
+
+const lostApp = (accountId: string, name: string) =>
+	replyToNextTurnOf(
+		name,
+		{
+			calls: [
+				{
+					name: "run_app_action",
+					arguments: {
+						app: "github",
+						action: "GITHUB_LIST_REPOSITORY_ISSUES",
+						arguments: { owner: "acme", repo: "web" },
+					},
+				},
+			],
+		},
+		accountId,
+	);
+
+async function withLostApp(...names: ("Ditto" | "Writer")[]) {
+	const signedIn = await setUp();
+	const { context, workspaceId, accountId, botId, writer } = signedIn;
+	const connection = await connected(context, "ada");
+	await plan({ repositories: { "acme/web": 1 } });
+	const access = appAccess(context, workspaceId);
+	for (const name of names) {
+		const bot = name === "Ditto" ? botId : writer;
+		expect(await access.turn(connection, bot, true)).toBe(204);
+		expect(await access.choose(connection, bot, "acme/web")).toBe(204);
+	}
+	await expireAccess(accountId);
+	return signedIn;
+}
+
+const reconnectCard = (page: Page) =>
+	page
+		.getByLabel("Messages", { exact: true })
+		.getByRole("region", { name: "Sign in to GitHub again" });
+
+describe("a request to reconnect an app (#153)", () => {
+	it(
+		"shows in the conversation and on the Desk, and one answer settles both",
+		{ timeout: 90_000 },
+		async () => {
+			const signedIn = await withLostApp("Ditto", "Writer");
+			const { context, workspaceId, accountId, botId, writer } = signedIn;
+			const message = "What’s open?";
+			await lostApp(accountId, "Ditto");
+			await post(context, workspaceId, botId, message);
+			await poll(async () => (await turnFor(signedIn, botId, message))?.status).toBe("paused");
+			await lostApp(accountId, "Writer");
+			await post(context, workspaceId, writer, "Count them");
+			await poll(async () => (await turnFor(signedIn, writer, "Count them"))?.status).toBe(
+				"paused",
+			);
+
+			const page = await home(signedIn);
+			await poll(() => deskRow(page).getAttribute("aria-label")).toBe("Desk, 2 requests waiting");
+			await reconnectCard(page).getByRole("button", { name: "Reconnect" }).waitFor();
+			await openDesk(page);
+			await entry(page, "Ditto", message).getByRole("button", { name: "Reconnect" }).waitFor();
+			await entry(page, "Writer", "Count them").getByRole("button", { name: "Not now" }).waitFor();
+
+			const [asked] = (await reconnectRequests(context, workspaceId)).filter(
+				({ bot }) => bot === botId,
+			);
+			await says(signedIn, "Ditto", "Two are open.");
+			await says(signedIn, "Writer", "Counted.");
+			await reconnect(context, asked?.id ?? "", { who: "ada" });
+			await poll(() => deskRow(page).getAttribute("aria-label")).toBe("Desk, Nothing waiting");
+			expect(await page.getByRole("button", { name: "Reconnect" }).count()).toBe(0);
+			await poll(async () => (await turnFor(signedIn, botId, message))?.status).toBe("completed");
+
+			await page.getByRole("button", { name: "Open Ditto’s conversation" }).first().click();
+			await reconnectCard(page).getByText("GitHub is reconnected").waitFor();
+		},
+	);
+
+	it(
+		"comes back to the Desk it was answered on, and says why nothing changed",
+		{ timeout: 90_000 },
+		async () => {
+			const signedIn = await withLostApp("Ditto");
+			const { context, workspaceId, accountId, botId } = signedIn;
+			await lostApp(accountId, "Ditto");
+			await post(context, workspaceId, botId, "What’s open?");
+			await poll(async () => (await reconnectRequests(context, workspaceId)).length).toBe(1);
+			const [asked] = await reconnectRequests(context, workspaceId);
+			await plan({ repositories: { "acme/web": 1 } });
+			const landed = await reconnect(context, asked?.id ?? "", { cancel: true }, "desk");
+			const page = await context.newPage();
+			await page.goto(`${landed.pathname}${landed.search}`, { waitUntil: "networkidle" });
+			await page.getByRole("heading", { name: "Desk", level: 2 }).waitFor();
+			await page.getByText("You aren’t signed in again yet").waitFor();
+			const waiting = entry(page, "Ditto", "What’s open?");
+			await says(signedIn, "Ditto", "I couldn’t look.");
+			await waiting.getByRole("button", { name: "Not now" }).click();
+			await waiting.getByText(/^Answered on the Desk · /).waitFor();
+			await poll(async () => (await turnFor(signedIn, botId, "What’s open?"))?.status).toBe(
+				"completed",
+			);
+			expect(new URL(page.url()).search).toBe("");
+		},
+	);
+
+	it("shows a delegated task as waiting for the owner", { timeout: 90_000 }, async () => {
+		const signedIn = await withLostApp("Writer");
+		const { context, workspaceId, accountId, botId } = signedIn;
+		await replyToNextTurnOf(
+			"Ditto",
+			{
+				calls: [
+					{
+						name: "assign_task",
+						arguments: { bot: "Writer", title: "List the issues", brief: "Read acme/web." },
+					},
+				],
+			},
+			accountId,
+		);
+		await says(signedIn, "Ditto", "Writer is on it.");
+		await lostApp(accountId, "Writer");
+		await post(context, workspaceId, botId, "List what’s open");
+		await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).toBe("reconnect");
+		await watchEvery(context, workspaceId, 300);
+		await new Promise((done) => setTimeout(done, 2_000));
+		expect(await tasks(signedIn)).toMatchObject([
+			{ state: "waiting", waitsFor: { kind: "reconnect", app: "GitHub" } },
+		]);
+		const page = await home(signedIn);
+		await page.locator("button[aria-expanded]", { hasText: "Writer needs your OK" }).click();
+		await page
+			.getByText("Writer can’t use GitHub until you sign in to it again.")
+			.first()
+			.waitFor();
+		await openDesk(page);
+		await entry(page, "Writer", "List the issues")
+			.getByRole("button", { name: "Reconnect" })
+			.waitFor();
+		const [asked] = await reconnectRequests(context, workspaceId);
+		await says(signedIn, "Writer", "I couldn’t read them.");
+		expect(await declineReconnecting(context, workspaceId, asked?.id ?? "", "desk")).toBe(200);
+		await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).not.toBe("reconnect");
+	});
 });

@@ -4,6 +4,7 @@ import type { AppFailure, CatalogueAction, ChangeAnswer } from "./app-rpc.ts";
 import type { ConnectedApp, ConnectReturn, Disconnected, OfferedApps } from "./lib/apps.ts";
 import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
+import type { AnsweredVia } from "./workspace-rpc.ts";
 
 export interface ModelAccessView {
 	connections: (Omit<Connection, "resetsAt"> & { resetsAt?: string })[];
@@ -47,7 +48,7 @@ export interface IdleBotsView {
 	last?: Omit<Tidy, "botId"> & { bot: string };
 }
 
-export type AppConnectRefusal = "off" | "unavailable" | "not-offered";
+export type AppConnectRefusal = "off" | "unavailable" | "not-offered" | "not-asked";
 
 export interface AppReturn {
 	attemptId: string;
@@ -104,6 +105,10 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	connectApp(
 		sessionId: string,
 		app: string,
+	): Promise<{ url: string } | { refused: AppConnectRefusal }>;
+	reconnectApp(
+		sessionId: string,
+		asked: { workspaceId: string; request: string; via: AnsweredVia },
 	): Promise<{ url: string } | { refused: AppConnectRefusal }>;
 	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn>;
 	abandonConnectingApp(attemptId: string): Promise<void>;

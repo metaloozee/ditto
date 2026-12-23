@@ -11,6 +11,7 @@ import type {
 	BlockedSite,
 	Member,
 	ReadSiteList,
+	ReconnectRequest,
 	ReturnedResult,
 	TaskView,
 	ThreadDelivery,
@@ -60,6 +61,7 @@ export interface Turn {
 	waitsForApproval?: string;
 	approvals?: TurnApproval[];
 	uncertain?: TurnApproval[];
+	reconnects?: TurnApproval[];
 	steered?: TurnSteer[];
 	publications?: TurnPublication[];
 	read?: Untrusted;
@@ -232,6 +234,7 @@ export type ConversationEvent =
 			deleted?: Member[];
 			siteRequests?: BlockedSite[];
 			approvals?: ActionApproval[];
+			reconnects?: ReconnectRequest[];
 			tasks?: TaskView[];
 			unsent?: Queued[];
 	  } & Pending)
@@ -242,6 +245,7 @@ export type ConversationEvent =
 	| { type: "unsentTaken"; ids: string[] }
 	| { type: "site"; request: BlockedSite }
 	| { type: "approval"; approval: ActionApproval }
+	| { type: "reconnect"; request: ReconnectRequest }
 	| { type: "task"; task: TaskView }
 	| { type: "member"; bot: Member };
 
@@ -278,6 +282,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean>;
 	approvalAnswered(accountId: string, approval: ActionApproval): Promise<boolean>;
 	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<boolean>;
+	reconnectAnswered(accountId: string, request: ReconnectRequest): Promise<void>;
 	whyNoTasks(accountId: string): Promise<string | null>;
 	assigned(accountId: string, assignment: Assignment): Promise<void>;
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;

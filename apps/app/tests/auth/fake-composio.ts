@@ -26,6 +26,7 @@ export type ComposioPlan = {
 	repositories?: Record<string, number>;
 	repositoriesDown?: boolean;
 	answers?: Record<string, FakeAnswer[]>;
+	whenExpired?: { status?: number; failed?: number };
 	revoke?: 400 | 404 | 409 | 500 | "hold";
 	deleteDown?: boolean;
 };
@@ -48,7 +49,7 @@ type FakeAccount = {
 	owner: string;
 	toolkit: string;
 	config: string;
-	status: "INITIATED" | "ACTIVE" | "FAILED" | "REVOKED";
+	status: "INITIATED" | "ACTIVE" | "FAILED" | "REVOKED" | "EXPIRED";
 	who?: string;
 	providerId?: string;
 	label?: string;
@@ -171,6 +172,13 @@ export function fakeComposio() {
 			return json(204, null);
 		}
 		if (url.pathname === "/__composio/requests") return json(200, requests);
+		if (url.pathname === "/__composio/expire" && req.method === "POST") {
+			const { owner } = JSON.parse(await text(req)) as { owner: string };
+			for (const account of accounts.values()) {
+				if (account.owner === owner && account.status === "ACTIVE") account.status = "EXPIRED";
+			}
+			return json(204, null);
+		}
 		if (url.pathname === "/__composio/accounts") return json(200, [...accounts.values()]);
 
 		if (url.pathname.startsWith(PAGE)) {
@@ -248,6 +256,12 @@ export function fakeComposio() {
 		if (executed && method === "POST") {
 			const session = sessions.get(executed[1] ?? "");
 			if (!session) return refuse(404, "ToolRouterV2_SessionNotFound");
+			if (accounts.get(session.account)?.status === "EXPIRED") {
+				const { status, failed } = plan.whenExpired ?? { status: 400 };
+				if (status) return refuse(status, "Simulated");
+				const data = { ...(failed && { status_code: failed }), message: "Simulated" };
+				return json(200, { result_type: "failed", data, error: "Simulated" });
+			}
 			const run = ACTIONS.find(({ slug }) => slug === body.tool_slug);
 			if (session.tools && !session.tools.includes(String(body.tool_slug))) {
 				return refuse(400, "ToolRouterV2_ToolNotInEnabledList");
@@ -370,6 +384,7 @@ export function fakeComposio() {
 			if (plan.revoke) return refuse(plan.revoke, "ConnectedAccount_NotRevoked");
 			const account = accounts.get(revoking);
 			if (!account) return refuse(404, "ConnectedAccount_NotFound");
+			if (account.status === "EXPIRED") return refuse(409, "ConnectedAccount_NotRevoked");
 			const revoked_tokens = account.status === "REVOKED" ? [] : ["access_token"];
 			account.status = "REVOKED";
 			const connected_account = { id: account.id, status: account.status };

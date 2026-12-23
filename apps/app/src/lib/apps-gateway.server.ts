@@ -1,18 +1,26 @@
 import { env } from "cloudflare:workers";
+import * as z from "zod/mini";
 
 import type { AppConnectRefusal, CredentialsRpc } from "../credentials-rpc.ts";
+import { answeredViaSchema } from "../workspace-rpc.ts";
 import type { ConnectReturn } from "./apps.ts";
 import { auth } from "./auth.server.ts";
 import { personalWorkspaceId, withCookies } from "./workspace-gateway.server.ts";
 
 const APPS = /^\/api\/apps(\/.*)?$/;
 const CONNECT = /^\/([a-z0-9_-]{1,100})\/connect$/;
+const RECONNECT = /^\/reconnects\/(reconnect-[a-f0-9-]{1,64})$/;
+const reconnectSchema = z.object({ via: answeredViaSchema });
 const CONNECTION = /^\/connections\/([a-z0-9-]{1,64})$/;
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 const REFUSED: Record<AppConnectRefusal, { status: number; error: string }> = {
 	off: { status: 403, error: "Apps aren’t set up here." },
 	unavailable: { status: 502, error: "Composio isn’t responding. Try again in a moment." },
+	"not-asked": {
+		status: 409,
+		error: "This request was already answered, or the bot doesn’t have the app anymore.",
+	},
 	"not-offered": { status: 404, error: "This app can’t be connected here." },
 };
 
@@ -21,7 +29,11 @@ const fresh = (data: unknown) => Response.json(data, { headers: { "cache-control
 const goTo = (path: string) =>
 	new Response(null, { status: 303, headers: { location: path, "cache-control": "no-store" } });
 
-function backToApps({ app, outcome }: ConnectReturn): Response {
+function backToWhereItBegan({ app, outcome, askedBy }: ConnectReturn): Response {
+	if (askedBy) {
+		const { bot, via } = askedBy;
+		return goTo(`/?${new URLSearchParams({ askedBy: bot, via, outcome })}`);
+	}
 	const search = new URLSearchParams({ view: "apps", ...(app && { app }), outcome });
 	return goTo(`/?${search}`);
 }
@@ -38,7 +50,7 @@ async function finish(url: URL, signedIn: SignedIn | null): Promise<Response> {
 		if (ACCOUNT_ID.test(owner)) {
 			await env.CREDENTIALS.getByName(owner).abandonConnectingApp(attemptId);
 		}
-		return signedIn ? backToApps({ outcome: "spent" }) : goTo("/sign-in");
+		return signedIn ? backToWhereItBegan({ outcome: "spent" }) : goTo("/sign-in");
 	}
 	const finished: Awaited<ReturnType<CredentialsRpc["finishConnectingApp"]>> =
 		await env.CREDENTIALS.getByName(owner).finishConnectingApp(signedIn.sessionId, {
@@ -46,7 +58,7 @@ async function finish(url: URL, signedIn: SignedIn | null): Promise<Response> {
 			accountId: url.searchParams.get("connected_account_id") ?? undefined,
 			failed: url.searchParams.get("status") === "failed",
 		});
-	return backToApps(finished);
+	return backToWhereItBegan(finished);
 }
 
 async function disconnect(accountId: string, connection: string): Promise<Response> {
@@ -63,11 +75,18 @@ async function disconnect(accountId: string, connection: string): Promise<Respon
 	}
 }
 
+function leaving(started: { url: string } | { refused: AppConnectRefusal }): Response {
+	if (!("refused" in started)) return fresh(started);
+	const { status, error } = REFUSED[started.refused];
+	return Response.json({ error }, { status });
+}
+
 async function route(
-	{ method }: Request,
+	body: Request,
 	{ accountId, sessionId }: SignedIn,
 	rest: string,
 ): Promise<Response> {
+	const { method } = body;
 	const credentials = env.CREDENTIALS.getByName(accountId);
 	if (rest === "/" && method === "GET") return fresh(await credentials.connectedApps());
 	if (rest === "/catalogue" && method === "GET") return fresh(await credentials.offeredApps());
@@ -77,9 +96,18 @@ async function route(
 			sessionId,
 			app,
 		);
-		if (!("refused" in started)) return fresh(started);
-		const { status, error } = REFUSED[started.refused];
-		return Response.json({ error }, { status });
+		return leaving(started);
+	}
+	const request = RECONNECT.exec(rest)?.[1];
+	if (request && method === "POST") {
+		const sent = reconnectSchema.safeParse(await body.json().catch(() => null)).data;
+		if (!sent) {
+			return Response.json({ error: "Send { via: desk | conversation }" }, { status: 400 });
+		}
+		const workspaceId = await personalWorkspaceId(accountId);
+		const started: Awaited<ReturnType<CredentialsRpc["reconnectApp"]>> =
+			await credentials.reconnectApp(sessionId, { workspaceId, request, via: sent.via });
+		return leaving(started);
 	}
 	const connection = CONNECTION.exec(rest)?.[1];
 	if (connection && method === "DELETE") return disconnect(accountId, connection);

@@ -1,6 +1,7 @@
 import type { BrowserContext } from "playwright";
 import { expect, inject } from "vite-plus/test";
 
+import type { ReconnectRequest } from "../../src/workspace-rpc.ts";
 import type { AppConsent, ComposioPlan } from "../auth/fake-composio.ts";
 
 export const composio = (path: string, init?: RequestInit) =>
@@ -10,6 +11,51 @@ export async function plan(next: ComposioPlan) {
 	const set = await composio("plan", { method: "PUT", body: JSON.stringify(next) });
 	expect(set.status).toBe(204);
 }
+
+export async function expireAccess(owner: string) {
+	const expired = await composio("expire", { method: "POST", body: JSON.stringify({ owner }) });
+	expect(expired.status).toBe(204);
+}
+
+export async function reconnectRequests(context: BrowserContext, workspaceId: string) {
+	const read = await context.request.get(`/api/workspaces/${workspaceId}/reconnects`);
+	expect(read.status()).toBe(200);
+	return ((await read.json()) as { reconnects: ReconnectRequest[] }).reconnects;
+}
+
+export const startReconnecting = async (
+	context: BrowserContext,
+	request: string,
+	via = "conversation",
+) => {
+	const started = await context.request.post(`/api/apps/reconnects/${request}`, { data: { via } });
+	const { url } = (await started.json()) as { url?: string };
+	return { status: started.status(), url };
+};
+
+export async function reconnect(
+	context: BrowserContext,
+	request: string,
+	consent: AppConsent,
+	via?: string,
+) {
+	const { status, url } = await startReconnecting(context, request, via);
+	expect(status).toBe(200);
+	await plan({ repositories: { "acme/web": 1 }, consent });
+	return comeBack(context, await consentAt(context, url ?? ""));
+}
+
+export const declineReconnecting = async (
+	context: BrowserContext,
+	workspaceId: string,
+	request: string,
+	via = "conversation",
+) =>
+	(
+		await context.request.post(`/api/workspaces/${workspaceId}/reconnects/${request}`, {
+			data: { answer: "not-now", via },
+		})
+	).status();
 
 export const connections = async (context: BrowserContext) =>
 	(await (await context.request.get("/api/apps")).json()) as {

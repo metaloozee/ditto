@@ -5,6 +5,7 @@ import type { ReplyLink } from "#/components/conversation-history.tsx";
 
 import { approvalSchema } from "./approvals.ts";
 import { memberSchema } from "./bots.ts";
+import { reconnectSchema } from "./reconnects.ts";
 import { siteRequestSchema } from "./site-requests.ts";
 import { taskViewSchema } from "./tasks.ts";
 import { queuedSchema, turnSchema } from "./turn.ts";
@@ -19,6 +20,7 @@ const eventSchema: z.ZodMiniType<ConversationEvent> = z.discriminatedUnion("type
 		deleted: z.optional(z.array(memberSchema)),
 		siteRequests: z.optional(z.array(siteRequestSchema)),
 		approvals: z.optional(z.array(approvalSchema)),
+		reconnects: z.optional(z.array(reconnectSchema)),
 		tasks: z.optional(z.array(taskViewSchema)),
 		unsent: z.optional(z.array(queuedSchema)),
 	}),
@@ -29,6 +31,7 @@ const eventSchema: z.ZodMiniType<ConversationEvent> = z.discriminatedUnion("type
 	z.object({ type: z.literal("unsentTaken"), ids: z.array(z.string()) }),
 	z.object({ type: z.literal("site"), request: siteRequestSchema }),
 	z.object({ type: z.literal("approval"), approval: approvalSchema }),
+	z.object({ type: z.literal("reconnect"), request: reconnectSchema }),
 	z.object({ type: z.literal("task"), task: taskViewSchema }),
 	z.object({ type: z.literal("member"), bot: memberSchema }),
 ]);
