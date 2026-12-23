@@ -361,7 +361,9 @@ export function AppApprovalRequest({
 								outcome.tone === "declined"
 									? `${outcome.detail}. Nothing changed in ${app.name}.${tooLate ? " Ask again if you still want it." : ""}${always ? " You also chose to always allow it. See Apps." : ""}`
 									: always
-										? `Ditto asks again only when something looks off. Change that under Apps.`
+										? change.content.kind === "email"
+											? "After reading an app, a bot still asks before it sends one. Change that under Apps."
+											: "Ditto asks again only when something looks off. Change that under Apps."
 										: `${using(change)} · ${bot} is carrying on`
 							}
 						/>
@@ -455,15 +457,27 @@ export function UncertainAppRequest({
 }
 
 export function Content({ app, content }: { app: ShownApp; content: ChangeContent }) {
-	if (content.kind === "email") return <Email email={content} />;
+	if (content.kind === "email") return <Email app={app} email={content} />;
 	return <Record app={app} record={content} />;
 }
 
-function Email({ email }: { email: Extract<ChangeContent, { kind: "email" }> }) {
+const MayAddMore = ({ app }: { app: ShownApp }) => (
+	<Note>{app.name} may add settings of its own that Ditto can’t show.</Note>
+);
+
+function Email({
+	app,
+	email,
+}: {
+	app: ShownApp;
+	email: Extract<ChangeContent, { kind: "email" }>;
+}) {
 	return (
 		<div className="flex flex-col gap-3 rounded-lg bg-muted p-3">
 			<div className="flex flex-col gap-1">
-				<p className="font-semibold text-pretty wrap-anywhere">{email.subject}</p>
+				<p className="font-semibold text-pretty whitespace-pre-wrap wrap-anywhere">
+					{email.subject}
+				</p>
 				<p className="text-caption wrap-anywhere text-muted-foreground">
 					To {email.to}
 					{email.cc && (
@@ -482,6 +496,7 @@ function Email({ email }: { email: Extract<ChangeContent, { kind: "email" }> }) 
 			</div>
 			<LongText>{email.body}</LongText>
 			{email.others && email.others.length > 0 && <Fields fields={email.others} />}
+			{email.mayAddMore && <MayAddMore app={app} />}
 		</div>
 	);
 }
@@ -606,7 +621,7 @@ function Record({
 			)}
 			{mayAddMore && (
 				<div className="px-3 py-2">
-					<Note>{app.name} may add settings of its own that Ditto can’t show.</Note>
+					<MayAddMore app={app} />
 				</div>
 			)}
 		</div>

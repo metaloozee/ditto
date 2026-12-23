@@ -121,6 +121,7 @@ export type ChangeContent =
 			subject: string;
 			body: string;
 			others?: readonly Field[];
+			mayAddMore?: true;
 	  }
 	| {
 			kind: "record";

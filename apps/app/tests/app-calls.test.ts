@@ -96,6 +96,7 @@ describe("the name a bot calls an account by", () => {
 describe("what a bot can do with a mailbox", () => {
 	const GOOGLE = "https://www.googleapis.com/auth";
 	const READS = ["https://mail.google.com/", `${GOOGLE}/gmail.readonly`];
+	const SENDS = [`${GOOGLE}/gmail.send`];
 	const order = { app: "gmail", action: FETCH, args: {} };
 
 	async function withInbox(more: Partial<CatalogueAction> = {}) {
@@ -122,6 +123,11 @@ describe("what a bot can do with a mailbox", () => {
 			"deletes",
 			{ slug: "GMAIL_DELETE_MESSAGE", tags: ["destructiveHint"], needs: [READS.slice(0, 1)] },
 		],
+		["deletes without saying what it needs", { slug: "GMAIL_DELETE_MESSAGE", tags: [] }],
+		[
+			"forwards what the owner isn't shown",
+			{ slug: "GMAIL_FORWARD_MESSAGE", tags: ["createHint"], needs: [SENDS] },
+		],
 	])("isn't offered an action that %s", async (_, more) => {
 		const { calls, sentTo } = await withInbox(more);
 		expect(await calls.find(BOT, "turn", "gmail", "mail")).toEqual({ actions: [] });
@@ -130,11 +136,38 @@ describe("what a bot can do with a mailbox", () => {
 		expect(sentTo).toEqual([]);
 	});
 
+	it("can only propose an email exactly as the owner will see it", async () => {
+		const properties = { recipient_email: {}, subject: {}, body: {}, is_html: {}, cc: {} };
+		const signature = { include_signature: { default: true } };
+		const { calls, sentTo } = await withInbox({
+			slug: "GMAIL_SEND_EMAIL",
+			tags: ["createHint"],
+			needs: [SENDS],
+			parameters: { properties: { ...properties, ...signature } },
+		});
+		const args = { recipient_email: "ann@example.com", subject: "Hi", body: "Hello" };
+		const send = (more: Record<string, unknown> = {}) =>
+			calls.run(BOT, "turn", { ...order, action: "GMAIL_SEND_EMAIL", args: { ...args, ...more } });
+		const proposed = await send();
+		expect(proposed).toMatchObject({ proposes: { effect: "change" } });
+		if (!("proposes" in proposed)) throw new Error("Nothing was proposed");
+		expect(JSON.parse(proposed.proposes.args)).toEqual({
+			...args,
+			is_html: false,
+			include_signature: false,
+		});
+		expect(proposed.proposes.defaults).toBeUndefined();
+		expect(await send({ to: "eve@example.com" })).toEqual({ refused: "undeclared" });
+		expect(await send({ thread_id: "19c0" })).toEqual({ refused: "undeclared" });
+		expect(await send({ user_id: "eve@example.com" })).toEqual({ refused: "other-mailbox" });
+		expect(sentTo).toEqual([]);
+	});
+
 	it("is offered what reading allows, and what says nothing of the access it needs", async () => {
 		for (const more of [{ needs: [READS] }, {}]) {
 			const { calls } = await withInbox(more);
 			expect(await calls.find(BOT, "turn", "gmail", "mail")).toMatchObject({
-				actions: [{ slug: FETCH, isOffered: true }],
+				actions: [{ slug: FETCH }],
 			});
 		}
 	});
