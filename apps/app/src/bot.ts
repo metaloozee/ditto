@@ -86,6 +86,7 @@ import {
 import type {
 	ActedOnScreen,
 	ActionApproval,
+	ReconnectRequest,
 	ActionKind,
 	AnsweredAction,
 	Assignment,
@@ -366,6 +367,36 @@ function isApprovalBack(payload: unknown): payload is ApprovalBack {
 		typeof (approval as Partial<ActionApproval>).id === "string" &&
 		typeof (approval as Partial<ActionApproval>).task === "string"
 	);
+}
+
+const RECONNECT_BACK = "reconnect-back";
+
+interface ReconnectBack {
+	accountId: string;
+	request: ReconnectRequest;
+}
+
+function isReconnectBack(payload: unknown): payload is ReconnectBack {
+	if (typeof payload !== "object" || payload === null) return false;
+	const { accountId, request } = payload as Partial<Record<keyof ReconnectBack, unknown>>;
+	return (
+		typeof accountId === "string" &&
+		typeof request === "object" &&
+		request !== null &&
+		typeof (request as Partial<ReconnectRequest>).id === "string" &&
+		typeof (request as Partial<ReconnectRequest>).turn === "string"
+	);
+}
+
+function reconnectAnswer(turn: Turn, { app, status }: ReconnectRequest): string {
+	const { name } = app;
+	const answers: Record<ReconnectRequest["status"], string> = {
+		waiting: `The owner hasn't answered yet, so ${name} still can't be used. Carry on without it.`,
+		reconnected: `The owner signed in to ${name} again with the same account, so you can use it again. Run what you still need, then carry on.`,
+		different: `The owner signed in to ${name} with a different account. The account you used is gone, and the new one is off for you until the owner switches it on in your settings. Carry on without it, say so, and don't try another account or app instead.`,
+		declined: `The owner chose not to sign in to ${name} again for now. Carry on without it, say what is missing, and don't try another account or app instead.`,
+	};
+	return carryingOn(turn, `${answers[status]}\nThis was in ${taskOf(turn)}`);
 }
 
 const UNCERTAIN_BACK = "uncertain-back";
@@ -700,6 +731,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!turnId || !workspace) return { refused: "not-a-member" };
 			this.#appWork = { turnId };
 			const found = await workspace.findAppActions(this.#botId, turnId, app, query);
+			if ("failed" in found) await this.#waitToReconnect(turnId, found);
 			const named = appNamed(this.#apps.usable, app);
 			if (!("actions" in found) && named) this.#noteLastingProblem(turnId, found, named);
 			return found;
@@ -713,6 +745,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const step = stepOf(order);
 			if (named) await this.#useApp(turnId, named, step, { phase: "working" });
 			const read = await workspace.runAppAction(this.#botId, turnId, order);
+			if ("failed" in read) await this.#waitToReconnect(turnId, read);
 			if (!named) return read;
 			const hasOutsideWords = "part" in read || ("failed" in read && read.detail !== undefined);
 			if (hasOutsideWords) this.#read(turnId, { kind: "app", app: labelOf(named) });
@@ -769,6 +802,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === CARRY_ON) return isCarryOn(payload) ? this.#carryOn(payload) : undefined;
 		if (job.fn === APPROVAL_BACK) {
 			return isApprovalBack(payload) ? this.#approvalBack(payload) : undefined;
+		}
+		if (job.fn === RECONNECT_BACK) {
+			return isReconnectBack(payload) ? this.#reconnectBack(payload) : undefined;
 		}
 		if (job.fn === UNCERTAIN_BACK) {
 			return isUncertainBack(payload) ? this.#uncertainBack(payload) : undefined;
@@ -1342,6 +1378,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.#lifecycle.jobs.push({
 			id: `${APPROVAL_BACK}:${approval.turn ?? approval.task}`,
 			fn: APPROVAL_BACK,
+			time: Date.now(),
+			payload,
+		});
+	}
+
+	async reconnectAnswered(accountId: string, request: ReconnectRequest): Promise<void> {
+		this.#broadcast({ type: "reconnect", request });
+		const payload: ReconnectBack = { accountId, request };
+		await this.#lifecycle.jobs.push({
+			id: `${RECONNECT_BACK}:${request.id}`,
+			fn: RECONNECT_BACK,
 			time: Date.now(),
 			payload,
 		});
@@ -1955,7 +2002,22 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (wanted) await this.#annotate(turn.id, () => ({ withoutApps: wanted.app }));
 	}
 
+	async #waitToReconnect(
+		turnId: string,
+		{ reconnect }: Extract<AppRefusal, { failed: unknown }>,
+	): Promise<void> {
+		if (!reconnect) return;
+		await this.#annotate(turnId, ({ reply, reconnects = [] }) => ({
+			waitsForApproval: reconnect.id,
+			reconnects: reconnects.some(({ id }) => id === reconnect.id)
+				? reconnects
+				: [...reconnects, { id: reconnect.id, at: reply.length }],
+		}));
+		this.#broadcast({ type: "reconnect", request: reconnect });
+	}
+
 	#problemWith(turn: Turn, { ended }: Outcome): string | undefined {
+		if (turn.waitsForApproval) return undefined;
 		const work = this.#appWork?.turnId === turn.id ? this.#appWork : null;
 		if (ended === "out-of-rounds") return work ? RAN_OUT_OF_STEPS : undefined;
 		return ended === "by-a-tool" ? work?.problem : undefined;
@@ -1980,15 +2042,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests, approvals, tasks, roster, unsent] = await Promise.all([
-				this.history(null, reach),
-				this.pending(ids),
-				this.#siteRequests(),
-				this.#approvals(),
-				this.#handedOn(),
-				this.#members(),
-				this.#unsent(),
-			]);
+			const [page, pending, siteRequests, approvals, reconnects, tasks, roster, unsent] =
+				await Promise.all([
+					this.history(null, reach),
+					this.pending(ids),
+					this.#siteRequests(),
+					this.#approvals(),
+					this.#reconnects(),
+					this.#handedOn(),
+					this.#members(),
+					this.#unsent(),
+				]);
 			const more = pending.turns.filter((turn) => !page.turns.some((each) => each.id === turn.id));
 			const turns = [...page.turns, ...more];
 			synced = {
@@ -1998,6 +2062,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				...roster,
 				siteRequests,
 				approvals,
+				reconnects,
 				tasks,
 				...(unsent.length ? { unsent } : {}),
 			};
@@ -2040,6 +2105,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async #approvals(): Promise<ActionApproval[]> {
 		const workspace = await this.#workspace();
 		return workspace ? await workspace.approvalsOf(this.#botId) : [];
+	}
+
+	async #reconnects(): Promise<ReconnectRequest[]> {
+		const workspace = await this.#workspace();
+		return workspace ? await workspace.reconnectsOf(this.#botId) : [];
 	}
 
 	async #siteRequests(): Promise<BlockedSite[]> {
@@ -2102,6 +2172,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			| "publications"
 			| "approvals"
 			| "uncertain"
+			| "reconnects"
 			| "waitsForApproval"
 			| "proposed"
 			| "apps"
@@ -2383,6 +2454,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 	}
 
+	#reconnectBack({ accountId, request }: ReconnectBack): Promise<LifecycleJobOutcome> {
+		return this.#carryOnPaused(accountId, request.turn, {
+			waits: (turn) => turn.waitsForApproval === request.id,
+			ready: async () => (resumed, grant, signal) =>
+				this.#run(accountId, resumed, grant, signal, () => {}, reconnectAnswer(resumed, request)),
+		});
+	}
+
 	#uncertainBack({ accountId, answered: stored }: UncertainBack): Promise<LifecycleJobOutcome> {
 		const answered = readAnswer(stored);
 		return this.#carryOnPaused(accountId, answered.turn, {
@@ -2490,7 +2569,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const jobs = this.#lifecycle.jobs;
 		const now = Date.now();
 		for (const job of jobs.list()) {
-			const carries = [CARRY_ON, APPROVAL_BACK, UNCERTAIN_BACK].includes(job.fn);
+			const carries = [CARRY_ON, APPROVAL_BACK, UNCERTAIN_BACK, RECONNECT_BACK].includes(job.fn);
 			if (!carries || job.time <= now) continue;
 			this.ctx.waitUntil(
 				jobs.reschedule(job.id, now).catch((error: unknown) => {

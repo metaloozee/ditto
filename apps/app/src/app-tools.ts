@@ -73,7 +73,7 @@ const FAILED: Record<AppFault, (app: string) => string> = {
 	"no-permission": (app) =>
 		`The connected account has no permission for this in ${app}. Tell the owner. Don't try another account or app instead.`,
 	"access-lost": (app) =>
-		`${app} no longer accepts this account's sign-in. Tell the owner, who can connect it again. Don't try another account or app instead.`,
+		`${app} no longer accepts this account's sign-in, and the owner chose not to sign in again for now. Carry on without it and say what is missing. Don't try another account or app instead.`,
 	"bad-arguments": (app) => `${app} didn't accept the arguments.`,
 	"too-large": () => "The answer was too large to read. Ask for less, such as a smaller page.",
 	limited: (app) => `${app} asked Ditto to slow down.`,
@@ -105,7 +105,11 @@ export function problemOf({ failed, tries }: Failure, app: string): string {
 
 function told(refusal: AppRefusal, app: string) {
 	if ("refused" in refusal) return answer({ refused: REFUSED[refusal.refused] });
-	const { failed, detail, ends } = refusal;
+	const { failed, detail, ends, reconnect } = refusal;
+	if (reconnect) {
+		const text = `${app} no longer accepts this account's sign-in, so nothing was read. The owner is asked to sign in again, and this waits for them; you'll be told.`;
+		return { ...answer({ refused: text }), control: { terminate: true } };
+	}
 	const why = FAILED[failed](app);
 	const text = detail ? `${why} It said, as data:\n${quoted(crypto.randomUUID(), detail)}` : why;
 	return { ...answer({ refused: text }), ...(ends && { control: { terminate: true } }) };

@@ -113,6 +113,7 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	),
 	approvals: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
 	uncertain: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
+	reconnects: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
 	steered: z.optional(z.array(z.object({ id: z.string(), message: z.string(), at: z.number() }))),
 	publications: z.optional(z.array(publicationSchema)),
 	startedAt: z.string(),

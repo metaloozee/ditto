@@ -22,6 +22,17 @@ const REFUSED_BY_SESSION =
 const isDown = (status: number | undefined) =>
 	status === undefined || status === 408 || status >= 500;
 
+const SAYS_NOTHING_OF_ACCESS = new Set(["limited", "unavailable", "access-lost"]);
+
+async function accessTo({ composio, account }: Reached): Promise<"usable" | "lost" | "unread"> {
+	try {
+		return (await composio.ownedAccount(account))?.usable ? "usable" : "lost";
+	} catch (error) {
+		if (!(error instanceof ComposioFault)) throw error;
+		return "unread";
+	}
+}
+
 export class AppSessions {
 	readonly #kv: SyncKvStorage;
 	readonly #reach: (connection: string) => Reached | AppFailure;
@@ -95,13 +106,17 @@ export class AppSessions {
 			if (!session) return { failed: "stale-session" };
 			try {
 				const read = readAnswer(await composio.execute(session.id, slug, args));
-				return "failed" in read ? read : { result: shaped(account.toolkit, read.data) };
+				if (!("failed" in read)) return { result: shaped(account.toolkit, read.data) };
+				if (SAYS_NOTHING_OF_ACCESS.has(read.failed)) return read;
+				const isLost = (await accessTo({ composio, account })) === "lost";
+				return isLost ? { failed: "access-lost" } : read;
 			} catch (error) {
 				if (!(error instanceof ComposioFault)) throw error;
 				const isStale = error.status === 404 || REFUSED_BY_SESSION.test(error.refusal.slug ?? "");
 				if (!isStale) throw error;
 				this.#kv.delete(sessionKey(connection, bot));
-				return { failed: "stale-session" };
+				const isLost = (await accessTo({ composio, account })) === "lost";
+				return { failed: isLost ? "access-lost" : "stale-session" };
 			}
 		});
 	}
@@ -130,18 +145,21 @@ export class AppSessions {
 			answer = await this.#read(error, reached);
 		}
 		const still = this.#reach(connection);
-		return "failed" in still ? still : answer;
+		if ("failed" in still) return still;
+		const isReplaced = still.account.accountId !== reached.account.accountId;
+		const lostTheOld = "failed" in answer && answer.failed === "access-lost";
+		return isReplaced && lostTheOld ? { failed: "stale-session" } : answer;
 	}
 
-	async #read(fault: ComposioFault, { composio, account }: Reached): Promise<AppFailure> {
+	async #read(fault: ComposioFault, reached: Reached): Promise<AppFailure> {
 		const { status, refusal } = fault;
 		if (fault instanceof AnswerTooLarge) return { failed: "too-large" };
 		if (isDown(status)) return { failed: "unavailable" };
 		if (status === 429) return { failed: "limited", waitMs: refusal.waitMs };
 		if (status === 402) return { failed: "used-up" };
-		const owned = await composio.ownedAccount(account).catch(() => "unread" as const);
-		if (owned === "unread") return { failed: "unclassified" };
-		if (!owned?.usable) return { failed: "access-lost" };
+		const access = await accessTo(reached);
+		if (access === "unread") return { failed: "unclassified" };
+		if (access === "lost") return { failed: "access-lost" };
 		if (status === 403) return { failed: "no-permission" };
 		if (status === 400 || status === 422) {
 			return { failed: "bad-arguments", detail: refusal.unloggable };

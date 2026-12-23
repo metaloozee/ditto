@@ -1,4 +1,4 @@
-import type { BotAppAccess } from "#/workspace-rpc.ts";
+import type { AnsweredVia, BotAppAccess } from "#/workspace-rpc.ts";
 
 export interface App {
 	id: string;
@@ -36,7 +36,7 @@ export type OfferedApps =
 
 export type Catalogue = OfferedApps | { state: "loading" };
 
-export const CONNECT_PROBLEMS = ["cancelled", "failed", "expired", "spent"] as const;
+export const CONNECT_PROBLEMS = ["cancelled", "failed", "expired", "spent", "not-asked"] as const;
 
 export type ConnectProblem = (typeof CONNECT_PROBLEMS)[number];
 
@@ -45,6 +45,7 @@ export const CONNECT_OUTCOMES = ["connected", ...CONNECT_PROBLEMS] as const;
 export interface ConnectReturn {
 	app?: string;
 	outcome: (typeof CONNECT_OUTCOMES)[number];
+	askedBy?: { bot: string; via: AnsweredVia };
 }
 
 export type Disconnected =

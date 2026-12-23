@@ -7,6 +7,7 @@ import type { DeskLink } from "#/components/workspace.tsx";
 import { useNow } from "#/hooks/use-now.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { followDesk } from "#/lib/desk.ts";
+import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
 import {
 	answerUncertain,
@@ -20,6 +21,7 @@ import type {
 	BlockedSite,
 	DeskAction,
 	Member,
+	ReconnectRequest,
 	SiteAnswer,
 	SiteAnsweredVia,
 	TaskAction,
@@ -53,6 +55,13 @@ function siteLabel(host: string, answer: SiteAnswer | undefined) {
 	return `${host} allowed`;
 }
 
+const RECONNECTED: Record<ReconnectRequest["status"], string> = {
+	waiting: "Waiting",
+	reconnected: "Reconnected",
+	different: "Signed in with a different account",
+	declined: "Not now",
+};
+
 const uncertainLabel = ({ status }: UncertainAction) =>
 	status === "once" || status === "declined" ? TRIED[status] : "Expired";
 
@@ -79,11 +88,15 @@ export function useDesk({
 	keepApprovals,
 	siteRequests,
 	keepSiteRequests,
+	reconnects,
+	keepReconnects,
 	tasks,
 	keepTasks,
 	ditto,
 	bot,
+	opened,
 	onOpenConversation,
+	onOpenApps,
 }: {
 	workspaceId: string;
 	dropBots: (...deleted: Member[]) => void;
@@ -91,20 +104,25 @@ export function useDesk({
 	keepApprovals: (...kept: ActionApproval[]) => void;
 	siteRequests: Record<string, BlockedSite>;
 	keepSiteRequests: (...kept: BlockedSite[]) => void;
+	reconnects: Record<string, ReconnectRequest>;
+	keepReconnects: (...kept: ReconnectRequest[]) => void;
 	tasks: readonly TaskView[];
 	keepTasks: (kept: TaskView[]) => void;
 	ditto: string;
 	bot: (id: string) => { name: string; face: ReactNode };
+	opened: boolean;
 	onOpenConversation: (id: string) => void;
+	onOpenApps: (bot: string) => void;
 }): {
 	link: DeskLink;
 	main: ReactNode;
 	close: () => void;
 	uncertainCard: (id: string) => ReactNode;
 } {
-	const [open, setOpen] = useState(false);
+	const [open, setOpen] = useState(opened);
 	const [listed, setListed] = useState<readonly { id: string; title: string }[]>([]);
 	const [sites, setSites] = useState<readonly { id: string; title: string }[]>([]);
+	const [reconnecting, setReconnecting] = useState<readonly { id: string; title: string }[]>([]);
 	const [uncertainTasks, setUncertainTasks] = useState<readonly string[]>([]);
 	const [outsideTasks, setOutsideTasks] = useState<readonly DeskAction[]>([]);
 	const [lost, setLost] = useState<Record<string, string>>({});
@@ -122,13 +140,15 @@ export function useDesk({
 				if (frame.deleted) dropBots(...frame.deleted);
 				keepApprovals(...frame.requests.map(({ approval }) => approval));
 				keepSiteRequests(...frame.sites.map(({ site }) => site));
+				keepReconnects(...frame.reconnects.map(({ request }) => request));
 				if (frame.tasks.length) keepTasks(frame.tasks);
 				setListed(frame.requests.map(({ approval, title }) => ({ id: approval.id, title })));
 				setSites(frame.sites.map(({ site, title }) => ({ id: requestKey(site), title })));
+				setReconnecting(frame.reconnects.map(({ request, title }) => ({ id: request.id, title })));
 				setUncertainTasks(frame.tasks.map(({ id }) => id));
 				setOutsideTasks(frame.actions);
 			}),
-		[workspaceId, dropBots, keepApprovals, keepSiteRequests, keepTasks],
+		[workspaceId, dropBots, keepApprovals, keepSiteRequests, keepReconnects, keepTasks],
 	);
 
 	const answeredOf = (
@@ -136,7 +156,7 @@ export function useDesk({
 		label: string,
 		at: string,
 		via?: SiteAnsweredVia,
-		settledBy?: BlockedSite["settledBy"],
+		settledBy?: { bot: string },
 	) => ({
 		answered: {
 			label,
@@ -189,6 +209,24 @@ export function useDesk({
 			},
 		];
 	});
+	const reconnectEntries = reconnecting.flatMap(({ id, title }): DeskRequest[] => {
+		const reconnect = reconnects[id];
+		if (!reconnect) return [];
+		const { status, bot: by, askedAt, answeredAt, answeredVia, answeredFrom } = reconnect;
+		const at = answeredAt ?? askedAt;
+		const from = answeredFrom ? { bot: answeredFrom } : undefined;
+		return [
+			{
+				id,
+				bot: { id: by, ...bot(by) },
+				task: title,
+				waited: minutes(askedAt, status === "waiting" ? now : Date.parse(at)),
+				kind: "reconnect",
+				reconnect,
+				...(status !== "waiting" && answeredOf(id, RECONNECTED[status], at, answeredVia, from)),
+			},
+		];
+	});
 	const uncertainEntry = (
 		{ action, bot: by, title }: DeskAction,
 		uncertain: UncertainAction,
@@ -215,6 +253,7 @@ export function useDesk({
 	const requests = [
 		...approvalRequests,
 		...siteEntries,
+		...reconnectEntries,
 		...taskEntries,
 		...outsideTasks.map((each) => uncertainEntry(each, uncertainOutsideTask(each.action))),
 	];
@@ -236,7 +275,16 @@ export function useDesk({
 	};
 
 	const answer = async (id: string, decision: DeskDecision) => {
-		if (decision.kind === "reconnect") return "This request can’t be answered here";
+		if (decision.kind === "reconnect") {
+			if (decision.answer === "reconnect") return leaveToReconnect(id, "desk");
+			const seen = frames.current;
+			const { request, refused } = await declineReconnect(workspaceId, id, "desk");
+			if (request && frames.current === seen) keepReconnects(request);
+			if (!refused) return undefined;
+			if (!request || request.status === "waiting") return refused;
+			setLost((all) => ({ ...all, [id]: RECONNECTED.declined }));
+			return undefined;
+		}
 		if (decision.kind === "approval") {
 			const approval = approvals[id];
 			if (!approval) return "This request can’t be answered here";
@@ -304,6 +352,11 @@ export function useDesk({
 				onOpenConversation={(id) => {
 					setOpen(false);
 					onOpenConversation(id);
+				}}
+				onOpenApps={(id) => {
+					setOpen(false);
+					onOpenConversation(id);
+					onOpenApps(id);
 				}}
 			/>
 		) : undefined,

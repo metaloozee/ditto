@@ -9,6 +9,7 @@ import type {
 	TurnPublication,
 	TurnSteer,
 } from "./bot-rpc.ts";
+import type { App } from "./lib/apps.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
 export interface ChiefOfStaff {
@@ -243,6 +244,38 @@ export interface DeskSite {
 	title: string;
 }
 
+export interface ReconnectAnswered {
+	status: "reconnected" | "different" | "declined";
+	answeredVia: SiteAnsweredVia;
+	answeredFrom?: string;
+	signedInAs?: string;
+}
+
+export interface ReconnectRequest extends Partial<Omit<ReconnectAnswered, "status">> {
+	id: string;
+	bot: string;
+	turn: string;
+	connection: string;
+	app: App;
+	who?: string;
+	status: "waiting" | ReconnectAnswered["status"];
+	askedAt: string;
+	answeredAt?: string;
+}
+
+export interface Reconnected {
+	connection: string;
+	request: string;
+	via: AnsweredVia;
+	isSameAccount: boolean;
+	signedInAs?: string;
+}
+
+export interface DeskReconnect {
+	request: ReconnectRequest;
+	title: string;
+}
+
 export interface DeskAction {
 	action: TaskAction;
 	bot: string;
@@ -336,14 +369,17 @@ export type TaskWait =
 	| { kind: "approval"; id: string }
 	| { kind: "uncertain"; id: string }
 	| { kind: "site"; host: string }
+	| { kind: "reconnect"; id: string; app: string }
 	| { kind: "subtasks" }
 	| { kind: "check"; checking?: true; overdue?: true }
 	| { kind: "return" };
 
-export type OwnerWait = Extract<TaskWait, { kind: "approval" | "uncertain" | "site" }>;
+const OWNER_WAITS = ["approval", "uncertain", "site", "reconnect"] as const;
+
+export type OwnerWait = Extract<TaskWait, { kind: (typeof OWNER_WAITS)[number] }>;
 
 export const waitsOnOwner = (waitsFor: TaskWait | undefined): waitsFor is OwnerWait =>
-	waitsFor?.kind === "approval" || waitsFor?.kind === "uncertain" || waitsFor?.kind === "site";
+	OWNER_WAITS.some((kind) => kind === waitsFor?.kind);
 
 export interface FileRequirement {
 	name: string;
@@ -797,7 +833,10 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		query: string,
 	): Promise<FoundActions | AppRefusal>;
 	runAppAction(bot: string, turn: string, order: AppOrder): Promise<AppRead | AppRefusal>;
-	endAppAccess(connection: string): void;
+	endAppAccess(connection: string): Promise<void>;
+	reconnectsOf(bot: string): ReconnectRequest[];
+	askedToReconnect(request: string): Pick<ReconnectRequest, "bot" | "connection"> | null;
+	appReconnected(done: Reconnected): Promise<void>;
 	sharedProfile(): Fact[];
 	sharedPreferences(bot: string): string[];
 	share(
