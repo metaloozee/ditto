@@ -7,6 +7,7 @@ import type {
 	AppRead,
 	AppRefusal,
 	FoundActions,
+	MissingApp,
 	UsableApp,
 } from "./app-rpc.ts";
 import { answer, quoted } from "./team.ts";
@@ -14,15 +15,18 @@ import type { ActionSchema } from "./workspace-rpc.ts";
 
 export const FIND_APP_ACTION = "find_app_action";
 export const RUN_APP_ACTION = "run_app_action";
+const MISSING_APP = "missing_app";
 
 export interface AppOrders {
 	find(app: string, query: string): Promise<FoundActions | AppRefusal>;
 	run(order: AppOrder): Promise<AppRead | AppRefusal>;
+	missing(app: string): Promise<{ found: MissingApp; canHandOn: boolean }>;
 }
 
 export interface AppStanding {
 	usable: readonly UsableApp[];
 	hasTools: boolean;
+	isSetUp: boolean;
 }
 
 type Failure = Extract<AppRefusal, { failed: unknown }>;
@@ -152,8 +156,58 @@ const chosenAre = (repositories: readonly string[]) =>
 		? `The owner chose these repositories for you: ${repositories.join(", ")}.`
 		: "The owner hasn't chosen any repository for you yet. They can in your settings.";
 
-export function appTools({ usable, hasTools }: AppStanding, orders: AppOrders): ToolRegistration[] {
-	if (!hasTools || usable.length === 0) return [];
+const UNKNOWN: Record<Extract<MissingApp, { unknown: unknown }>["unknown"], string> = {
+	"not-offered":
+		"Ditto offers no app by that name. Check the name, and otherwise tell the owner that Ditto can't connect to it.",
+	unavailable:
+		"The list of apps couldn't be read. Tell the owner which app this needs, and that they can look for it on the Apps page, in the sidebar.",
+	off: "Apps aren't set up on this Ditto, so none can be connected. Tell the owner.",
+};
+
+function whereToGet(found: MissingApp, canHandOn: boolean): string {
+	if ("unknown" in found) return UNKNOWN[found.unknown];
+	if ("switchedOn" in found) {
+		return `${found.switchedOn.name} is switched on for you. If you have no tool for it in this reply, ask the owner to ask again.`;
+	}
+	const { missing, accounts, holders, setup } = found;
+	const { name } = missing;
+	const have = `${holders.join(", ")} ${holders.length === 1 ? "has" : "have"} it`;
+	if (holders.length && canHandOn) {
+		return `You don't have ${name}, but ${have}. Hand that part over with assign_task. A bot uses only the accounts and repositories the owner chose for it, whatever a brief says.`;
+	}
+	const where = accounts
+		? `${name} isn't switched on for you. The owner can switch it on in your settings, under Apps.${holders.length ? ` Or they can ask Ditto, since ${have}.` : ""}`
+		: setup
+			? `The owner hasn't connected ${name}, and can't yet: ${setup}`
+			: `The owner hasn't connected ${name}. They can connect it on the Apps page, in the sidebar, then switch it on in your settings, under Apps.`;
+	return `${where} Tell them so, naming the app; in a task, say it in your result. Don't guess what the app holds or look for another way in.`;
+}
+
+const missingApp = (orders: AppOrders) =>
+	defineTool({
+		name: MISSING_APP,
+		description:
+			"Says who has an app you need and don't have, or where the owner can connect it or switch it on. Pass the app's name, such as Gmail. Use it only when what you were asked for needs that app.",
+		parameters: obj({ app: str() }),
+		replay: "safe",
+		execute: async ({ app }) => {
+			const { found, canHandOn } = await orders.missing(app);
+			return answer({ text: whereToGet(found, canHandOn) });
+		},
+	});
+
+export function appTools(
+	{ usable, hasTools, isSetUp }: AppStanding,
+	orders: AppOrders,
+): ToolRegistration[] {
+	if (!hasTools) return [];
+	return [
+		...(usable.length ? usingTools(usable, orders) : []),
+		...(isSetUp ? [missingApp(orders)] : []),
+	];
+}
+
+function usingTools(usable: readonly UsableApp[], orders: AppOrders): ToolRegistration[] {
 	const nameOf = (handle: string) => appNamed(usable, handle)?.app.name ?? "The app";
 
 	const find = defineTool({
@@ -204,8 +258,13 @@ export function appsSection(standing: () => AppStanding): PromptSection {
 	return {
 		key: "apps",
 		render: () => {
-			const { usable, hasTools } = standing();
-			if (!usable.length) return undefined;
+			const { usable, hasTools, isSetUp } = standing();
+			if (!usable.length) {
+				if (!isSetUp) return undefined;
+				return hasTools
+					? `No app, such as the owner's email or code host, is switched on for you. If a request needs one, call ${MISSING_APP} with its name before you answer. The shared computer isn't signed in to the owner's accounts.`
+					: "No app, such as the owner's email or code host, is switched on for you. If a request needs one, name the app and tell the owner that they can connect it on the Apps page, in the sidebar, and switch it on in your settings, where you also need a model that can use apps. Don't guess what the app holds.";
+			}
 			const names = [...new Set(usable.map(({ app }) => app.name))].join(", ");
 			if (!hasTools) {
 				return `The owner switched these apps on for you: ${names}. The model you run on can't use apps. If a request needs one, say that apps need another model, which the owner can choose in your settings, and don't guess what the app holds.`;
@@ -214,6 +273,9 @@ export function appsSection(standing: () => AppStanding): PromptSection {
 				"The owner switched these apps on for you. You can read from them, and not change anything yet:",
 				...usable.map((each) => `- ${each.handle}: ${labelOf(each)}`),
 				`Look up an action with ${FIND_APP_ACTION}, then run it with ${RUN_APP_ACTION}. Use them instead of the shared computer, which isn't signed in to these accounts. If an app fails, say so: never fill in what it would have said, or use another account or app in its place.`,
+				...(isSetUp
+					? [`If a request needs an app that isn't listed here, call ${MISSING_APP}.`]
+					: []),
 			].join("\n");
 		},
 	};

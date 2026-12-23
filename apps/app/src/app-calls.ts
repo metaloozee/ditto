@@ -7,12 +7,15 @@ import type {
 	AppOrder,
 	AppRead,
 	AppRefusal,
+	BotApps,
 	FoundActions,
+	MissingApp,
 	UsableApp,
 } from "./app-rpc.ts";
 import type { CredentialsRpc } from "./credentials-rpc.ts";
 import type { ConnectedApp } from "./lib/apps.ts";
 import type { ReconnectRequest } from "./workspace-rpc.ts";
+import type { Member } from "./workspace-rpc.ts";
 
 type Refused = Extract<AppRefusal, { refused: unknown }>;
 
@@ -26,7 +29,12 @@ interface Surroundings {
 	) => ReconnectRequest | "declined";
 	credentials: () => Pick<
 		CredentialsRpc,
-		"connectedApps" | "findAppActions" | "appAction" | "openAppSession" | "sendAppCall"
+		| "connectedApps"
+		| "offeredApps"
+		| "findAppActions"
+		| "appAction"
+		| "openAppSession"
+		| "sendAppCall"
 	>;
 }
 
@@ -43,6 +51,14 @@ function waitBeforeNextTry({ failed, waitMs }: AppFailure, tries: number): numbe
 	const wait = waitMs ?? FIRST_WAIT_MS * 2 ** (tries - 1);
 	return wait <= LONGEST_WAIT_MS ? wait : undefined;
 }
+
+const lettersOf = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+const isNamed = (asked: string) => {
+	const wanted = lettersOf(asked);
+	return ({ id, name }: Pick<ConnectedApp["app"], "id" | "name">) =>
+		wanted !== "" && [id, name].some((each) => lettersOf(each) === wanted);
+};
 
 function withHandles(connected: readonly ConnectedApp[]): UsableApp[] {
 	return connected.map(({ id, app, who }, at) => {
@@ -72,6 +88,50 @@ export class AppCalls {
 		const connected = await this.#around.credentials().connectedApps();
 		const on = this.#around.access.switchedOn(bot);
 		return withHandles(connected.filter(({ id }) => on.includes(id)));
+	}
+
+	async heldBy(bots: readonly Member[]): Promise<BotApps[]> {
+		const { access, credentials } = this.#around;
+		if (bots.every(({ id }) => access.switchedOn(id).length === 0)) return [];
+		const connected = await credentials().connectedApps();
+		return bots.flatMap(({ id: bot, name }) => {
+			const on = access.switchedOn(bot);
+			const apps = connected.flatMap(({ id, app, who }) => {
+				if (!on.includes(id)) return [];
+				const repositories = access.chosen(bot, id);
+				return [{ app, ...(who && { who }), ...(repositories && { repositories }) }];
+			});
+			return apps.length ? [{ bot: name, apps }] : [];
+		});
+	}
+
+	async missing(bot: string, others: readonly Member[], asked: string): Promise<MissingApp> {
+		const { access, credentials } = this.#around;
+		const isAsked = isNamed(asked);
+		const accounts = (await credentials().connectedApps()).filter(({ app }) => isAsked(app));
+		const isOnFor = (id: string) => {
+			const on = access.switchedOn(id);
+			return accounts.some((each) => on.includes(each.id));
+		};
+		const [account] = accounts;
+		if (account) {
+			const { id, name, logo } = account.app;
+			const app = { id, name, logo };
+			if (isOnFor(bot)) return { switchedOn: app };
+			const holders = others.filter((each) => isOnFor(each.id)).map((each) => each.name);
+			return { missing: app, accounts: accounts.length, holders };
+		}
+		const offered = await credentials().offeredApps();
+		if (offered.state !== "ready") return { unknown: offered.state };
+		const found = offered.apps.find(isAsked);
+		if (!found) return { unknown: "not-offered" };
+		const { id, name, logo, missingSetup } = found;
+		return {
+			missing: { id, name, logo },
+			accounts: 0,
+			holders: [],
+			...(missingSetup && { setup: missingSetup }),
+		};
 	}
 
 	async find(

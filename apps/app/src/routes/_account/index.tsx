@@ -30,7 +30,7 @@ import type {
 	TurnSteer,
 } from "#/bot-rpc.ts";
 import { MESSAGE_LENGTH, searched, sharesOf } from "#/bot-rpc.ts";
-import { ModelWithoutApps } from "#/components/app-requests.tsx";
+import { MissingApp, ModelWithoutApps } from "#/components/app-requests.tsx";
 import { ReconnectRequest as ReconnectCard } from "#/components/app-requests.tsx";
 import { AppUseChip } from "#/components/app-use.tsx";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
@@ -223,6 +223,7 @@ interface Exchange {
 	publications?: Turn["publications"];
 	apps?: Turn["apps"];
 	withoutApps?: Turn["withoutApps"];
+	missingApp?: Turn["missingApp"];
 	problem?: string;
 }
 
@@ -270,6 +271,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	publications: turn.publications,
 	apps: turn.apps,
 	withoutApps: turn.withoutApps,
+	missingApp: turn.missingApp,
 	problem: turn.problem,
 });
 
@@ -1375,6 +1377,7 @@ function Home() {
 								uncertain={desk.uncertainCard}
 								reconnect={(id) => reconnectCard(id, unsettled(exchange))}
 								onChooseModel={() => setSettingsOpen(botId)}
+								onGetApp={(accounts) => (accounts === 0 ? show("apps") : setSettingsOpen(botId))}
 								name={name}
 								onViewMemory={
 									exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
@@ -1649,6 +1652,7 @@ function ExchangeAfter({
 	uncertain,
 	reconnect,
 	onChooseModel,
+	onGetApp,
 	name,
 	onViewMemory,
 	share,
@@ -1667,6 +1671,7 @@ function ExchangeAfter({
 	uncertain: (id: string) => ReactNode;
 	reconnect: (id: string) => ReactNode;
 	onChooseModel: () => void;
+	onGetApp: (accounts: number) => void;
 	name: string;
 	onViewMemory?: () => void;
 	share?: ReactNode;
@@ -1745,6 +1750,14 @@ function ExchangeAfter({
 					app={exchange.withoutApps}
 					bot={name}
 					onChoose={onChooseModel}
+				/>
+			)}
+			{exchange.missingApp && done && (
+				<MissingApp
+					app={exchange.missingApp.app}
+					bot={name}
+					accounts={exchange.missingApp.accounts}
+					onOpen={() => onGetApp(exchange.missingApp?.accounts ?? 0)}
 				/>
 			)}
 			<PublishedFiles files={publications} />

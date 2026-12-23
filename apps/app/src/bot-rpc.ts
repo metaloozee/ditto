@@ -67,6 +67,7 @@ export interface Turn {
 	read?: Untrusted;
 	apps?: TurnAppUse[];
 	withoutApps?: ShownApp;
+	missingApp?: { app: ShownApp; accounts: number };
 	problem?: string;
 	logged?: number;
 	startedAt: string;

@@ -124,6 +124,7 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	followed: z.optional(z.array(z.object({ text: z.string(), how: z.string() }))),
 	apps: z.optional(z.array(appUseSchema)),
 	withoutApps: z.optional(shownAppSchema),
+	missingApp: z.optional(z.object({ app: shownAppSchema, accounts: z.number() })),
 	problem: z.optional(z.string()),
 });
 

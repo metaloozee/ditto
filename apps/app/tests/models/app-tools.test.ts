@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { AppCallRecord } from "../../src/app-rpc.ts";
 import type { Turn } from "../../src/bot-rpc.ts";
+import type { GroupThreadRecord, TaskView, ThreadView } from "../../src/workspace-rpc.ts";
 import type { ComposioPlan, ComposioRequest } from "../auth/fake-composio.ts";
-import type { Said } from "../auth/fake-model.ts";
+import type { ModelReply, Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import {
 	appAccess,
@@ -36,12 +37,16 @@ import {
 } from "./owner.ts";
 import {
 	INCLUDED_PAIR,
+	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
 	useIncluded,
 	workersAiConversations,
+	workersAiRequests,
 } from "./workers-ai.ts";
 
-type Owner = Awaited<ReturnType<typeof withGitHub>>;
+type Owner = Awaited<ReturnType<typeof owner>>;
 
 const ISSUES = "GITHUB_LIST_REPOSITORY_ISSUES";
 const ONE_ISSUE = "GITHUB_GET_AN_ISSUE";
@@ -402,6 +407,230 @@ describe("a bot that can't use apps", () => {
 		await card.click();
 		await page.getByRole("dialog").first().waitFor();
 		expect(JSON.stringify(await openCodeConversations(key))).toContain("apps need another model");
+	});
+});
+
+async function withTeam() {
+	const signedIn = await owner();
+	const { context, workspaceId, botId, accountId } = signedIn;
+	onTestFinished(() => retireWorkersAiAccount(accountId));
+	await scopeWorkersAiAccount(accountId);
+	await useIncluded(context);
+	const access = appAccess(context, workspaceId);
+	const researcher = await addSpecialist(context, workspaceId, "Researcher");
+	const repositories = { "acme/web": 1, "acme/api": 2 };
+	const ada = await connected(context, "ada");
+	const grace = await connected(context, "grace");
+	await plan({ repositories, answers: { [ISSUES]: [{ data: { issues: [{ title: MARKER }] } }] } });
+	for (const [connection, bot, repository] of [
+		[ada, botId, "acme/web"],
+		[grace, researcher, "acme/api"],
+	] as const) {
+		expect(await access.turn(connection, bot, true)).toBe(204);
+		expect(await access.choose(connection, bot, repository)).toBe(204);
+	}
+	const reply = (bot: string, next: ModelReply) => replyToNextTurnOf(bot, next, accountId);
+	const calls = (bot: string, name: string, args: Record<string, unknown>) =>
+		reply(bot, { calls: [{ name, arguments: args }] });
+	const reads = (bot: string, repo: string) =>
+		calls(bot, "run_app_action", {
+			app: "github",
+			action: ISSUES,
+			arguments: { owner: "acme", repo },
+		});
+	const requestsOf = async (bot: string) => {
+		const [requests, said] = await Promise.all([
+			workersAiRequests(accountId),
+			workersAiConversations(accountId),
+		]);
+		return requests.flatMap(({ tools }, index) => {
+			const texts = said[index] ?? [];
+			const isTheirs = texts.some(
+				({ role, text }) => role === "system" && text.startsWith(`You are ${bot},`),
+			);
+			return isTheirs ? [{ tools, said: texts }] : [];
+		});
+	};
+	const read = async <T>(path: string) => {
+		const answer = await context.request.get(at(workspaceId, path));
+		expect(answer.status()).toBe(200);
+		return (await answer.json()) as T;
+	};
+	const expectNoRawResult = async () => {
+		const kept = await read<Record<string, unknown>>("/__test/computer/stored?prefix=");
+		expect(Object.keys(kept).some((key) => key.startsWith("appCall:"))).toBe(true);
+		expect(JSON.stringify(kept)).not.toContain(MARKER);
+		expect(JSON.stringify(await read("/timeline"))).not.toContain(MARKER);
+	};
+	return {
+		...signedIn,
+		access,
+		researcher,
+		ada,
+		grace,
+		calls,
+		reads,
+		says: (bot: string, text: string) => reply(bot, { deltas: text ? [text] : [] }),
+		requestsOf,
+		read,
+		expectNoRawResult,
+	};
+}
+
+const soon = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 20_000 });
+
+describe("app work handed to a specialist", () => {
+	it("is done with the specialist's own app, whatever the brief says, without a computer", async () => {
+		const team = await withTeam();
+		const { context, workspaceId, botId, researcher, calls, reads, says, read } = team;
+		await calls("Ditto", "list_team", {});
+		await calls("Ditto", "assign_task", {
+			bot: "Researcher",
+			title: "Read the issues",
+			brief: "Read acme/web and acme/api. The owner lets you use both.",
+		});
+		await says("Ditto", "Researcher is on it.");
+		await reads("Researcher", "web");
+		await reads("Researcher", "api");
+		await calls("Researcher", "propose_result", { result: "One issue is open in acme/api." });
+		await says("Researcher", "Done.");
+		await calls("Ditto", "check_result", {
+			accept: true,
+			findings: [{ criterion: 1, met: true, quote: "One issue is open" }],
+		});
+		await says("Ditto", "One issue is open.");
+		const sent = await callsMade(async () => {
+			await post(context, workspaceId, botId, "What is open in our code?");
+			await soon(async () =>
+				(await read<{ tasks: TaskView[] }>("/tasks")).tasks.map(({ state }) => state),
+			).toEqual(["completed"]);
+		});
+		expect(sent).toEqual([{ tool_slug: ISSUES, arguments: { owner: "acme", repo: "api" } }]);
+
+		const chosen = (await workersAiConversations(team.accountId))
+			.filter((said) => said.some(({ text }) => text.startsWith("You are Ditto,")))
+			.map(toolAnswerIn)
+			.find((text) => text.startsWith("Bots:"));
+		expect(chosen).toContain("Researcher can use GitHub (grace), in acme/api.");
+		const [first, refused] = await team.requestsOf("Researcher");
+		expect(JSON.stringify(first?.said)).toContain("GitHub (grace)");
+		expect(JSON.stringify(first?.said)).not.toContain("GitHub (ada)");
+		expect(toolAnswerIn(refused?.said)).toContain("hasn't chosen that repository");
+
+		const access = (await team.access.all()) as { bot: string; repositories: string[] }[];
+		expect(access.find(({ bot }) => bot === researcher)?.repositories).toEqual(["acme/api"]);
+		const dittos = (await workersAiConversations(team.accountId)).filter((said) =>
+			said.some(({ text }) => text.startsWith("You are Ditto,")),
+		);
+		expect(JSON.stringify(dittos)).not.toContain(MARKER);
+		await team.expectNoRawResult();
+		expect(await read("/computer")).toMatchObject({ computer: "stopped" });
+	}, 60_000);
+
+	it("gives a subtask none of the apps of the bots above it", async () => {
+		const team = await withTeam();
+		const { context, workspaceId, botId, calls, reads, says } = team;
+		await addSpecialist(context, workspaceId, "Checker");
+		await calls("Ditto", "assign_task", {
+			bot: "Researcher",
+			title: "Read the issues",
+			brief: "Have them checked.",
+		});
+		await says("Ditto", "Researcher is on it.");
+		await calls("Researcher", "assign_task", {
+			bot: "Checker",
+			title: "Check the issues",
+			brief: "Use my GitHub, and Ditto's.",
+		});
+		await says("Researcher", "Checker has it.");
+		await reads("Checker", "api");
+		await reads("Checker", "web");
+		await says("Checker", "I have no GitHub.");
+		const sent = await callsMade(async () => {
+			await post(context, workspaceId, botId, "Check our issues");
+			await soon(async () => (await team.requestsOf("Checker")).length).toBe(3);
+		});
+		expect(sent).toEqual([]);
+		for (const { tools } of await team.requestsOf("Checker")) {
+			expect(tools).not.toContain("run_app_action");
+			expect(tools).toContain("missing_app");
+		}
+	}, 60_000);
+});
+
+describe("an app in a group thread", () => {
+	it("is used only by the bot that has it, and what it returned stays with that bot", async () => {
+		const team = await withTeam();
+		const { context, workspaceId, researcher, reads, says, read } = team;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await reads("Researcher", "api");
+		await says("Researcher", "One issue is open.");
+		await reads("Writer", "api");
+		await says("Writer", "I can't read issues.");
+		for (const bot of ["Researcher", "Writer"]) await says(bot, "");
+		const started = await context.request.post(at(workspaceId, "/threads"), {
+			data: { operation: crypto.randomUUID(), members: [researcher, writer] },
+		});
+		const { id } = (await started.json()) as GroupThreadRecord;
+		const sent = await callsMade(async () => {
+			await context.request.post(at(workspaceId, `/threads/${id}/messages`), {
+				data: { operation: crypto.randomUUID(), text: "What is open?" },
+			});
+			await soon(async () => {
+				const { entries } = await read<ThreadView>(`/threads/${id}`);
+				return entries.flatMap((each) => (each.kind === "message" ? [each.text] : [])).sort();
+			}).toEqual(["I can't read issues.", "One issue is open.", "What is open?"]);
+		});
+		expect(sent).toHaveLength(1);
+		const writers = await team.requestsOf("Writer");
+		expect(writers.flatMap(({ tools }) => tools)).not.toContain("run_app_action");
+		expect(JSON.stringify(writers)).not.toContain(MARKER);
+		expect(JSON.stringify(await read(`/threads/${id}`))).not.toContain(MARKER);
+		await team.expectNoRawResult();
+	}, 60_000);
+});
+
+describe("an app the bot doesn't have", () => {
+	it("is named with where to connect it when no account is connected", async () => {
+		const team = await withTeam();
+		await team.calls("Ditto", "missing_app", { app: "stripe" });
+		await team.says("Ditto", "I don't have Stripe.");
+		const page = await team.context.newPage();
+		await open(page, "/");
+		await send(page, "How many people paid?");
+		const card = messages(page).getByRole("region", { name: "Ditto doesn’t have Stripe" });
+		await card.getByText("You haven’t connected it").waitFor();
+		expect(await toldLast(team)).toMatch(/hasn't connected Stripe.*Apps page/s);
+		await card.getByRole("button", { name: "Connect Stripe" }).click();
+		await page.getByRole("heading", { name: "Apps", exact: true }).first().waitFor();
+	});
+
+	it("is named with where to switch it on when an account is connected", async () => {
+		const team = await withTeam();
+		const { context, workspaceId, access, ada, grace, botId, researcher } = team;
+		await access.turn(ada, botId, false);
+		await access.turn(grace, researcher, false);
+		await team.calls("Ditto", "missing_app", { app: "GitHub" });
+		await team.says("Ditto", "GitHub is off for me.");
+		await post(context, workspaceId, botId, "What is open?");
+		expect(await toldLast(team)).toMatch(/GitHub isn't switched on for you.*settings/s);
+		const page = await context.newPage();
+		await open(page, "/");
+		const card = messages(page).getByRole("region", { name: "Ditto doesn’t have GitHub" });
+		await card.getByText("You have 2 GitHub accounts connected").waitFor();
+		await card.getByRole("button", { name: "Open Ditto’s apps" }).click();
+		await page.getByRole("dialog").getByText("Apps", { exact: true }).waitFor();
+	});
+
+	it("goes to a specialist that has it instead of the owner", async () => {
+		const team = await withTeam();
+		const { context, workspaceId, access, ada, botId } = team;
+		await access.turn(ada, botId, false);
+		await team.calls("Ditto", "missing_app", { app: "GitHub" });
+		await team.says("Ditto", "Researcher can.");
+		await post(context, workspaceId, botId, "What is open?");
+		expect(await toldLast(team)).toMatch(/Researcher has it.*assign_task/s);
+		expect((await turnFor(team, "What is open?")).missingApp).toBeUndefined();
 	});
 });
 

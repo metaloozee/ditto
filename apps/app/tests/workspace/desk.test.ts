@@ -4,7 +4,7 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { ActionApproval, BlockedSite, TaskAction, TaskView } from "../../src/workspace-rpc.ts";
 import { at, blockedSites, computer, start, stop } from "../models/computer.ts";
-import { addSpecialist, botStored, owner, post } from "../models/owner.ts";
+import { addSpecialist, botStored, owner, post, watchEvery } from "../models/owner.ts";
 import {
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
@@ -901,12 +901,17 @@ describe("a request to reconnect an app (#153)", () => {
 		await lostApp(accountId, "Writer");
 		await post(context, workspaceId, botId, "List what’s open");
 		await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).toBe("reconnect");
+		await watchEvery(context, workspaceId, 300);
+		await new Promise((done) => setTimeout(done, 2_000));
+		expect(await tasks(signedIn)).toMatchObject([
+			{ state: "waiting", waitsFor: { kind: "reconnect", app: "GitHub" } },
+		]);
 		const page = await home(signedIn);
+		await page.locator("button[aria-expanded]", { hasText: "Writer needs your OK" }).click();
 		await page
 			.getByText("Writer can’t use GitHub until you sign in to it again.")
 			.first()
 			.waitFor();
-		expect(await page.getByText(/stalled/i).count()).toBe(0);
 		await openDesk(page);
 		await entry(page, "Writer", "List the issues")
 			.getByRole("button", { name: "Reconnect" })
