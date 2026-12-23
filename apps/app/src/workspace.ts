@@ -8,7 +8,14 @@ import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { DeskFeed } from "./desk-feed.ts";
-import { type Dispatch, Dispatches, effectOf } from "./dispatches.ts";
+import {
+	type Dispatch,
+	Dispatches,
+	effectOf,
+	isShellDispatch,
+	type ShellDispatch,
+} from "./dispatches.ts";
+import { isActionKind, readAnswer, type StoredAnswer, unhandledKind } from "./lib/actions.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
@@ -41,6 +48,8 @@ import {
 } from "./workspace-rpc.ts";
 import type {
 	ActionApproval,
+	ActionKind,
+	ActionOf,
 	ActionRule,
 	AnsweredAction,
 	AppAction,
@@ -67,6 +76,7 @@ import type {
 	IsolationReport,
 	Judgement,
 	Member,
+	NewRule,
 	OpenedPage,
 	OpenFaults,
 	OpenedWorkspace,
@@ -85,8 +95,10 @@ import type {
 	PublishOutcome,
 	ReadPart,
 	ReadSiteList,
+	RuleTarget,
 	Deletion,
 	SentAction,
+	ShellAction,
 	ShellJob,
 	SiteAnswer,
 	SitesAdded,
@@ -874,18 +886,24 @@ const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
 const TASK_CANCEL = /^\/tasks\/(task-[a-f0-9-]+)\/cancel$/;
 const TASK_ACTION = /^\/tasks\/([^/]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
 
+type Parsers<Read extends Record<ActionKind, unknown>> = {
+	[K in ActionKind]: (sent: Record<string, unknown>) => Read[K] | string;
+};
+
+const PARSE_ACTION: Parsers<{ [K in ActionKind]: ActionOf<K> }> = {
+	shell: ({ command }) =>
+		typeof command === "string" &&
+		command.trim().length > 0 &&
+		command.length <= MAX_COMMAND &&
+		!command.includes("\0")
+			? { kind: "shell", command }
+			: `shell takes a command of up to ${MAX_COMMAND} characters`,
+};
+
 function parseGatedAction(sent: unknown): GatedAction | string {
 	const action = (sent ?? {}) as Record<string, unknown>;
-	if (action.kind === "shell") {
-		const { command } = action;
-		return typeof command === "string" &&
-			command.trim().length > 0 &&
-			command.length <= MAX_COMMAND &&
-			!command.includes("\0")
-			? { kind: "shell", command }
-			: `shell takes a command of up to ${MAX_COMMAND} characters`;
-	}
-	return "Only shell commands can be reviewed";
+	const { kind } = action;
+	return isActionKind(kind) ? PARSE_ACTION[kind](action) : "Only shell commands can be reviewed";
 }
 
 async function digestOf(bot: string, task: string, action: GatedAction): Promise<string> {
@@ -913,8 +931,29 @@ function matches(pattern: string, text: string): boolean {
 	return new RegExp(`^${parts.join("")}$`).test(text);
 }
 
+function decidedBy(rule: RuleTarget, action: GatedAction): boolean {
+	switch (rule.kind) {
+		case "shell":
+			return action.kind === rule.kind && matches(rule.pattern, action.command);
+	}
+}
+
+function targetOf(action: GatedAction): RuleTarget {
+	switch (action.kind) {
+		case "shell":
+			return { kind: action.kind, pattern: action.command.replaceAll("*", "\\*") };
+	}
+}
+
+function sameTarget(a: RuleTarget, b: RuleTarget): boolean {
+	switch (a.kind) {
+		case "shell":
+			return b.kind === a.kind && b.pattern === a.pattern;
+	}
+}
+
 function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefined {
-	const matching = rules.filter((rule) => matches(rule.pattern, action.command));
+	const matching = rules.filter((rule) => decidedBy(rule, action));
 	for (const effect of ["deny", "ask", "allow"] as const) {
 		const rule = matching.find((each) => each.effect === effect);
 		if (rule) return rule;
@@ -950,24 +989,38 @@ interface KeptScreenWait {
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-function parseRule(sent: unknown): Omit<ActionRule, "id" | "createdAt"> | string {
-	const { effect, kind, pattern } = (sent ?? {}) as Record<string, unknown>;
+const PARSE_TARGET: Parsers<{ [K in ActionKind]: RuleTarget<K> }> = {
+	shell: ({ pattern }) =>
+		typeof pattern === "string" && pattern.trim() !== "" && pattern.length <= MAX_COMMAND
+			? { kind: "shell", pattern }
+			: `pattern takes up to ${MAX_COMMAND} characters`,
+};
+
+function parseRule(sent: unknown): NewRule | string {
+	const rule = (sent ?? {}) as Record<string, unknown>;
+	const { effect, kind } = rule;
 	if (effect !== "ask" && effect !== "allow" && effect !== "deny") {
 		return "effect takes ask, allow or deny";
 	}
-	if (kind !== "shell") return "Only shell command rules are supported";
-	if (typeof pattern !== "string" || pattern.trim() === "" || pattern.length > MAX_COMMAND) {
-		return `pattern takes up to ${MAX_COMMAND} characters`;
-	}
-	return { effect, kind, pattern };
+	if (!isActionKind(kind)) return "Only shell command rules are supported";
+	const target = PARSE_TARGET[kind](rule);
+	return typeof target === "string" ? target : { ...target, effect };
 }
 
-const endOf = ({ exit, state }: ShellJob): Partial<Dispatch> => ({
+const endOf = ({ exit, state }: ShellJob): Partial<ShellDispatch> => ({
 	exit,
 	...(state === "killed" ? { stopped: true } : {}),
 });
 
-const named = ({ id, task, action }: Dispatch) => ({ id, task, command: action.command });
+type Proposed = Pick<Dispatch, "bot" | "task" | "turn" | "call" | "digest" | "action">;
+
+interface Permit {
+	approval?: ActionApproval;
+	rule?: ActionRule;
+	retry?: Dispatch;
+}
+
+const named = ({ id, task, action }: Dispatch): SentAction => ({ ...action, id, task });
 
 interface KeptJob {
 	bot: string;
@@ -1435,9 +1488,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #stopCommands(id: string): Promise<void> {
 		const stopAll = async () => {
 			for (const sent of this.#dispatches.by(id)) {
-				if (sent.status === "sent" || sent.status === "refused" || sent.exit !== undefined)
-					continue;
-				await this.#stopJob(sent);
+				if (sent.status === "sent") continue;
+				await this.#stopSent(sent);
 			}
 		};
 		await stopAll();
@@ -1975,7 +2027,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		for (const answered of approvals) await this.#toldApproval(answered);
 		for (const answered of sites) await this.#told(answered);
 		for (const { id, action, answer } of lost) {
-			if (answer) await this.#toldUncertain({ id, bot, turn, command: action.command, answer });
+			if (answer) await this.#toldUncertain({ ...action, id, bot, turn, answer });
 		}
 		return false;
 	}
@@ -2048,13 +2100,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const commands = this.#tasks.actionKeys(id).flatMap((key) => this.#dispatches.of(key));
 		for (const sent of commands) {
-			if (sent.status === "refused" || sent.exit !== undefined) continue;
 			if (sent.status === "sent") throw new Error("A cancelled command is still being sent");
-			await this.#stopJob(sent);
+			await this.#stopSent(sent);
 		}
 	}
 
-	async #stopJob(dispatch: Dispatch): Promise<void> {
+	async #stopSent(sent: Dispatch): Promise<void> {
+		if (sent.status === "refused") return;
+		if (isShellDispatch(sent)) {
+			if (sent.exit === undefined) await this.#stopJob(sent);
+			return;
+		}
+		return unhandledKind(sent);
+	}
+
+	async #stopJob(dispatch: ShellDispatch): Promise<void> {
 		let read = await this.#jobOf(dispatch);
 		if (!read) return;
 		if (!dispatch.job) this.#recovered(dispatch, read.job);
@@ -2064,7 +2124,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (read?.state === "running") throw new Error("A cancelled command is still running");
 		const { task, id } = dispatch;
 		const sent = this.#dispatches.get(task, id);
-		if (!read || !sent) return;
+		if (!read || !sent || !isShellDispatch(sent)) return;
 		this.#dispatches.update(sent, endOf(read));
 		this.#tasks.changed(task);
 	}
@@ -2464,23 +2524,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				.of(task)
 				.find((each) => each.bot === bot && each.call === call);
 			if (!dispatch || dispatch.status === "refused") return null;
-			if (dispatch.job && dispatch.exit !== undefined) {
-				const live = await this.#jobOf(dispatch).catch(() => null);
-				if (live) return { ran: { status: 201, answer: live }, by: dispatch.by, found: true };
-				const answer: ShellJob = {
-					job: dispatch.job,
-					state: dispatch.stopped ? "killed" : "exited",
-					exit: dispatch.exit,
-					output: "",
-					truncated: false,
-				};
-				return { ran: { status: 201, answer }, by: dispatch.by, found: true, ended: true };
-			}
-			const job = await this.#findJob(dispatch);
-			return job
-				? ({ ran: { status: 201, answer: job }, by: dispatch.by, found: true } as const)
-				: this.#lost(dispatch, turn);
+			if (isShellDispatch(dispatch)) return this.#sentCommand(dispatch, turn);
+			return unhandledKind(dispatch);
 		});
+	}
+
+	async #sentCommand(dispatch: ShellDispatch, turn: string): Promise<GatedOutcome> {
+		if (dispatch.job && dispatch.exit !== undefined) {
+			const live = await this.#jobOf(dispatch).catch(() => null);
+			if (live) return { ran: { status: 201, answer: live }, by: dispatch.by, found: true };
+			const answer: ShellJob = {
+				job: dispatch.job,
+				state: dispatch.stopped ? "killed" : "exited",
+				exit: dispatch.exit,
+				output: "",
+				truncated: false,
+			};
+			return { ran: { status: 201, answer }, by: dispatch.by, found: true, ended: true };
+		}
+		const job = await this.#findJob(dispatch);
+		return job
+			? ({ ran: { status: 201, answer: job }, by: dispatch.by, found: true } as const)
+			: this.#lost(dispatch, turn);
 	}
 
 	async uncertainIn(bot: string, turn: string): Promise<SentAction | null> {
@@ -2498,18 +2563,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async #unheard(sent: Dispatch, turn: string): Promise<GatedOutcome | undefined> {
+		if (sent.status === "refused") return undefined;
+		if (isShellDispatch(sent)) return this.#unheardCommand(sent, turn);
+		return unhandledKind(sent);
+	}
+
+	async #unheardCommand(sent: ShellDispatch, turn: string): Promise<GatedOutcome | undefined> {
 		const heard = sent.status === "started" && sent.read;
-		if (sent.status === "refused" || (heard && sent.exit !== undefined)) return undefined;
+		if (heard && sent.exit !== undefined) return undefined;
 		if (heard)
 			return (await this.#jobOf(sent).catch(() => null)) ? undefined : this.#lost(sent, turn);
 		const found = await this.#findJob(sent);
 		if (found) return { ran: { status: 201, answer: found }, by: sent.by, found: true };
+		return this.#unanswered(sent, turn);
+	}
+
+	#unanswered(sent: Dispatch, turn: string): GatedOutcome | undefined {
 		if (sent.status !== "unknown") return this.#lost(sent, turn);
 		if (sent.answer === "declined") return { refused: "not-again", action: named(sent) };
 		return retryAllowed(sent) ? undefined : this.#lost(sent, turn);
 	}
 
-	async #jobOf(sent: Dispatch, method: "GET" | "DELETE" = "GET"): Promise<ShellJob | null> {
+	async #jobOf(sent: ShellDispatch, method: "GET" | "DELETE" = "GET"): Promise<ShellJob | null> {
 		if (!this.#instance.running) return null;
 		const path = sent.job ? `/jobs/${sent.job}` : `/jobs?operation=${sent.id}`;
 		const response = await this.#instance.shell(path, { method });
@@ -2519,18 +2594,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return job;
 	}
 
-	async #findJob(sent: Dispatch): Promise<ShellJob | null> {
+	async #findJob(sent: ShellDispatch): Promise<ShellJob | null> {
 		const job = await this.#jobOf(sent).catch(() => null);
 		if (job) this.#recovered(sent, job.job);
 		return job;
 	}
 
-	#recovered(sent: Dispatch, job: string): void {
+	#recovered(sent: ShellDispatch, job: string): void {
 		const { answer: _, answeredAt: __, lostAt: ___, answeredVia: ____, ...found } = sent;
 		this.#started(found, job, { recovered: true });
 	}
 
-	#started(sent: Dispatch, job: string, also: Partial<Dispatch> = {}): void {
+	#started(sent: ShellDispatch, job: string, also: Partial<ShellDispatch> = {}): void {
 		const { bot, cursor, task, id } = sent;
 		this.ctx.storage.transactionSync(() => {
 			this.#dispatches.update(sent, { ...also, status: "started", job });
@@ -2559,9 +2634,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { refused: "uncertain", action: named(sent) };
 	}
 
-	async #run(
-		sent: Pick<Dispatch, "bot" | "task" | "turn" | "call" | "digest" | "action">,
-		{ approval, rule, retry }: { approval?: ActionApproval; rule?: ActionRule; retry?: Dispatch },
+	async #run(sent: Proposed, permit: Permit): Promise<GatedOutcome> {
+		const { action } = sent;
+		switch (action.kind) {
+			case "shell":
+				return this.#runCommand({ ...sent, action }, permit);
+		}
+	}
+
+	async #runCommand(
+		sent: Proposed & { action: ShellAction },
+		{ approval, rule, retry }: Permit,
 	): Promise<GatedOutcome> {
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		const cursor = await this.#shellCursor();
@@ -2667,7 +2750,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached, blocked });
 		}
 		const sent = kept.dispatch && this.#dispatches.get(kept.dispatch.task, kept.dispatch.id);
-		if (sent && sent.exit === undefined) {
+		if (sent && isShellDispatch(sent) && sent.exit === undefined) {
 			this.#dispatches.update(sent, {
 				read: true,
 				...(read.state === "running" ? {} : endOf(read)),
@@ -2769,7 +2852,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			([, each]) => each,
 		);
 		return all
-			.filter((each) => each.action.kind === "shell")
+			.filter((each) => isActionKind(each.action.kind))
 			.map(asOfNow)
 			.sort((a, b) => a.askedAt.localeCompare(b.askedAt));
 	}
@@ -2781,17 +2864,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	#rules(): ActionRule[] {
 		return [...this.ctx.storage.kv.list<ActionRule>({ prefix: "rule:" })]
-			.filter(([, rule]) => rule.kind === "shell")
+			.filter(([, rule]) => isActionKind(rule.kind))
 			.map(([, rule]) => rule)
 			.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 	}
 
-	#addRule(rule: Omit<ActionRule, "id" | "createdAt">): ActionRule | null {
+	#addRule(rule: NewRule): ActionRule | null {
 		const rules = this.#rules();
-		const same = rules.find(
-			(each) =>
-				each.effect === rule.effect && each.kind === rule.kind && each.pattern === rule.pattern,
-		);
+		const same = rules.find((each) => each.effect === rule.effect && sameTarget(each, rule));
 		if (same) return same;
 		if (rules.length >= MAX_RULES) return null;
 		const kept: ActionRule = {
@@ -2838,7 +2918,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			);
 		}
 		const kept = this.ctx.storage.kv.get<ActionApproval>(`approval:${id}`);
-		if (!kept || kept.action.kind !== "shell")
+		if (!kept || !isActionKind(kept.action.kind))
 			return Response.json({ error: "No such request" }, { status: 404 });
 		const request = asOfNow(kept);
 		if (request.status !== "pending") {
@@ -2854,9 +2934,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			);
 		}
 		if (decision === "always") {
-			const { action } = request;
-			const pattern = action.command.replaceAll("*", "\\*");
-			if (!this.#addRule({ effect: "allow", kind: action.kind, pattern })) {
+			if (!this.#addRule({ ...targetOf(request.action), effect: "allow" })) {
 				return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
 			}
 		}
@@ -2908,7 +2986,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (sent.status !== "unknown" || sent.answer) return settled("This was already settled");
 		if (delegated && isFinal(delegated)) return settled("This task is over");
 		const { bot, turn, action } = sent;
-		const told: AnsweredAction = { id, bot, turn, command: action.command, answer };
+		const told: AnsweredAction = { ...action, id, bot, turn, answer };
 		this.ctx.storage.transactionSync(() => {
 			this.#dispatches.update(sent, {
 				answer,
@@ -4178,13 +4256,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		for (const [, approval] of this.ctx.storage.kv.list<ActionApproval>({
 			prefix: "tellApproval:",
 		})) {
-			if (approval.action.kind === "shell")
+			if (isActionKind(approval.action.kind))
 				missed = !(await this.#toldApproval(approval)) || missed;
 		}
-		for (const [, answered] of this.ctx.storage.kv.list<AnsweredAction>({
+		for (const [, answered] of this.ctx.storage.kv.list<StoredAnswer>({
 			prefix: "tellUncertain:",
 		})) {
-			missed = !(await this.#toldUncertain(answered)) || missed;
+			missed = !(await this.#toldUncertain(readAnswer(answered))) || missed;
 		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
 		missed = !(await this.#deliver()) || missed;

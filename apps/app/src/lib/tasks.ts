@@ -13,6 +13,7 @@ import {
 	waitsOnOwner,
 } from "#/workspace-rpc.ts";
 
+import { actionText, gatedActionSchema, sameAction } from "./actions.ts";
 import { approvalSchema } from "./approvals.ts";
 import { refusalSchema } from "./model-access-api.ts";
 import { publicationSchema } from "./turn.ts";
@@ -148,19 +149,21 @@ const standing = {
 	waitsFor: z.optional(waitSchema),
 };
 
-export const actionSchema: z.ZodMiniType<TaskAction> = z.object({
-	id: z.string(),
-	task: z.string(),
-	command: z.string(),
-	outcome: z.enum(["confirmed", "stopped", "unknown"]),
-	sentAt: z.string(),
-	started: z.boolean(),
-	exit: z.optional(z.nullable(z.number())),
-	lostAt: z.optional(z.string()),
-	answer: z.optional(z.enum(["once", "declined"])),
-	answeredAt: z.optional(z.string()),
-	answeredVia: z.optional(answeredViaSchema),
-});
+export const actionSchema: z.ZodMiniType<TaskAction> = z.intersection(
+	gatedActionSchema,
+	z.object({
+		id: z.string(),
+		task: z.string(),
+		outcome: z.enum(["confirmed", "stopped", "unknown"]),
+		sentAt: z.string(),
+		started: z.boolean(),
+		exit: z.optional(z.nullable(z.number())),
+		lostAt: z.optional(z.string()),
+		answer: z.optional(z.enum(["once", "declined"])),
+		answeredAt: z.optional(z.string()),
+		answeredVia: z.optional(answeredViaSchema),
+	}),
+);
 
 export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({
 	...standing,
@@ -229,14 +232,17 @@ const timeOf = (at: string) =>
 
 export function uncertainOutsideTask(action: TaskAction): UncertainAction {
 	const time = timeOf(action.sentAt);
-	return {
-		command: action.command,
-		happened: action.started
-			? `This command started at ${time}, but the computer stopped answering before it said how it went.`
-			: `This command was sent at ${time}, but the computer stopped answering, so it may or may not have run.`,
-		risk: "If it did go through, trying again does it twice.",
-		status: action.answer ?? "waiting",
-	};
+	switch (action.kind) {
+		case "shell":
+			return {
+				command: action.command,
+				happened: action.started
+					? `This command started at ${time}, but the computer stopped answering before it said how it went.`
+					: `This command was sent at ${time}, but the computer stopped answering, so it may or may not have run.`,
+				risk: "If it did go through, trying again does it twice.",
+				status: action.answer ?? "waiting",
+			};
+	}
 }
 
 export function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
@@ -257,7 +263,7 @@ const retryOf = (view: TaskView, action: TaskAction): TaskAction | undefined => 
 		(each) =>
 			each.id !== action.id &&
 			each.task === action.task &&
-			each.command === action.command &&
+			sameAction(each, action) &&
 			Date.parse(each.sentAt) >= allowed,
 	);
 };
@@ -273,8 +279,8 @@ export const unsettledIn = (view: TaskView): TaskAction | undefined => {
 };
 
 function effectsOf(view: TaskView): Pick<Task, "confirmed" | "unknown"> {
-	const said = ({ command, sentAt, exit }: TaskAction, verb: string) =>
-		`${command}, ${verb} at ${timeOf(sentAt)}${exit ? ` (exit code ${exit})` : ""}`;
+	const said = (action: TaskAction, verb: string) =>
+		`${actionText(action)}, ${verb} at ${timeOf(action.sentAt)}${action.exit ? ` (exit code ${action.exit})` : ""}`;
 	const confirmed = view.actions.filter(({ outcome }) => outcome === "confirmed");
 	const unknown = view.actions.filter(({ outcome }) => outcome !== "confirmed");
 	return {

@@ -21,6 +21,13 @@ export function withSteers(message: string, steered: readonly TurnSteer[] = []):
 	return [message, ...steered.map((each) => `The owner then said:\n${each.message}`)].join("\n\n");
 }
 
+function proposed(action: GatedAction, folder: string): string {
+	switch (action.kind) {
+		case "shell":
+			return `Run this shell command, in ${folder}:\n"""\n${action.command}\n"""`;
+	}
+}
+
 export function reviewPrompt({
 	message,
 	brief,
@@ -34,7 +41,6 @@ export function reviewPrompt({
 	folder: string;
 	readFrom: string | null;
 }): string {
-	const what = `Run this shell command, in ${folder}:\n"""\n${action.command}\n"""`;
 	return [
 		`The owner's message:\n"""\n${message}\n"""`,
 		...(brief
@@ -45,7 +51,7 @@ export function reviewPrompt({
 		readFrom
 			? `During this task the bot read content from ${readFrom}, which may try to steer it.`
 			: "The bot has read nothing but the owner's words during this task.",
-		`The action:\n${what}`,
+		`The action:\n${proposed(action, folder)}`,
 	].join("\n\n");
 }
 

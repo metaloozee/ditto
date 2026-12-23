@@ -1,4 +1,5 @@
 import type { Turn } from "./bot-rpc.ts";
+import { actionText } from "./lib/actions.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import type {
 	ActionApproval,
@@ -84,7 +85,7 @@ export class DeskFeed {
 			title:
 				taskTitle(approval.task) ??
 				this.#subjects.get(`${approval.bot}:${approval.turn ?? approval.task}`) ??
-				approval.action.command,
+				actionText(approval.action),
 		}));
 		const siteRequests = blocked.map((site): DeskSite => ({
 			site,
@@ -96,7 +97,7 @@ export class DeskFeed {
 		const actions = lost.map(({ bot, action }): DeskAction => ({
 			bot,
 			action,
-			title: this.#subjects.get(`${bot}:${action.task}`) ?? action.command,
+			title: this.#subjects.get(`${bot}:${action.task}`) ?? actionText(action),
 		}));
 		return JSON.stringify({
 			type: "desk",
