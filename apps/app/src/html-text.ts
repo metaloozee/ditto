@@ -6,13 +6,34 @@ const NEVER_SHOWN = /^(title|script|style)$/;
 const STARTS_A_LINE = /^\/?(p|div|br|tr|li|ul|ol|table|blockquote|hr|pre|h[1-6])$/;
 const STARTS_A_CELL = /^t[dh]$/;
 const LEADS_SOMEWHERE = /^(https?|mailto|tel):/i;
-const ATTRIBUTE = /([^\s"'=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+const NAME = /[^\s"'=<>/]+/g;
+const GIVEN = /\s*=\s*/y;
+const UNQUOTED = /[^\s"'>]+/y;
+
+function matchAt(pattern: RegExp, text: string, at: number): string | undefined {
+	pattern.lastIndex = at;
+	return pattern.exec(text)?.[0];
+}
 
 function attributeOf(tag: string, wanted: string): string | undefined {
-	for (const [, name, double, single, bare] of tag.matchAll(ATTRIBUTE)) {
-		if (name?.toLowerCase() === wanted) return withoutEntities(double ?? single ?? bare ?? "");
+	let at = 0;
+	for (;;) {
+		const name = matchAt(NAME, tag, at);
+		if (!name) return undefined;
+		at = NAME.lastIndex;
+		if (!matchAt(GIVEN, tag, at)) continue;
+		at = GIVEN.lastIndex;
+		const quote = tag[at] ?? "";
+		const isQuoted = quote === '"' || quote === "'";
+		const closes = isQuoted ? tag.indexOf(quote, at + 1) : -1;
+		if (isQuoted && closes < 0) {
+			at += 1;
+			continue;
+		}
+		const value = isQuoted ? tag.slice(at + 1, closes) : (matchAt(UNQUOTED, tag, at) ?? "");
+		if (name.toLowerCase() === wanted) return withoutEntities(value);
+		at = isQuoted ? closes + 1 : at + value.length;
 	}
-	return undefined;
 }
 
 function endOfQuotedTag(html: string, from: number): number {
@@ -27,18 +48,25 @@ function endOfQuotedTag(html: string, from: number): number {
 	return -1;
 }
 
-const bare = (address: string) =>
+export interface Link {
+	label: string;
+	address: string;
+}
+
+export const bareAddress = (address: string) =>
 	address.replace(/^(https?:\/\/|mailto:|tel:)/i, "").replace(/\/$/, "");
 
 function withAddress(label: string, address: string): string {
 	const shown = label.trim();
-	if (bare(shown).toLowerCase() === bare(address).toLowerCase()) return label;
-	const after = /\s*$/.exec(label)?.[0] ?? "";
-	return shown ? `${label.trimEnd()} (${address})${after}` : ` (${address}) `;
+	if (bareAddress(shown).toLowerCase() === bareAddress(address).toLowerCase()) return label;
+	const before = label.trimEnd();
+	return shown ? `${before} (${address})${label.slice(before.length)}` : ` (${address}) `;
 }
 
-export function textOfHtml(html: string): string {
+export function textOfHtml(html: string): { text: string; links: Link[] } {
 	const kept: string[] = [];
+	const links: Link[] = [];
+	const neverClosed = new Set<string>();
 	let link: { address: string; from: number } | undefined;
 	let preformatted = 0;
 	let closesQuotes = true;
@@ -46,7 +74,9 @@ export function textOfHtml(html: string): string {
 		kept.push(withoutEntities(preformatted > 0 ? text : text.replace(/\s+/g, " ")));
 	const endLink = () => {
 		if (!link) return;
-		kept.push(withAddress(kept.splice(link.from).join(""), link.address));
+		const label = kept.splice(link.from).join("");
+		links.push({ label: label.replace(/\s+/g, " ").trim(), address: link.address });
+		kept.push(withAddress(label, link.address));
 		link = undefined;
 	};
 
@@ -56,9 +86,9 @@ export function textOfHtml(html: string): string {
 		keepText(html.slice(at, opens < 0 ? undefined : opens));
 		if (opens < 0) break;
 		if (html.startsWith("<!--", opens)) {
-			const ends = html.indexOf("-->", opens + 2);
-			if (ends < 0) break;
-			at = ends + 3;
+			const ends = neverClosed.has("!--") ? -1 : html.indexOf("-->", opens + 2);
+			if (ends < 0) neverClosed.add("!--");
+			at = ends < 0 ? opens + 4 : ends + 3;
 			continue;
 		}
 		const name = TAG.exec(html.slice(opens + 1, opens + 1 + TAG_NAME_LENGTH))?.[0].toLowerCase();
@@ -75,12 +105,12 @@ export function textOfHtml(html: string): string {
 		if (closes < 0) break;
 		at = closes + 1;
 		if (!name) continue;
-		if (NEVER_SHOWN.test(name)) {
+		if (NEVER_SHOWN.test(name) && !neverClosed.has(name)) {
 			const end = new RegExp(`</${name}`, "gi");
 			end.lastIndex = at;
 			const found = end.exec(html);
-			if (!found) break;
-			at = found.index;
+			if (found) at = found.index;
+			else neverClosed.add(name);
 			continue;
 		}
 		const tag = html.slice(opens + 1 + name.length, closes);
@@ -96,9 +126,10 @@ export function textOfHtml(html: string): string {
 		if (STARTS_A_CELL.test(name)) kept.push(" ");
 	}
 	endLink();
-	return kept
+	const text = kept
 		.join("")
 		.split("\n")
 		.map((line) => line.replace(/[^\S\n]+/g, " ").trim())
 		.join("\n");
+	return { text, links };
 }
