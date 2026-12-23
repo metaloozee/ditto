@@ -3,15 +3,14 @@ import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
+import { appNamed } from "./app-calls.ts";
 import { AppReferences } from "./app-references.ts";
 import type { AppOrder, AppRefusal, UsableApp } from "./app-rpc.ts";
 import {
-	appNamed,
 	type AppOrders,
 	appsSection,
 	type AppStanding,
 	appTools,
-	labelOf,
 	problemOf,
 	RAN_OUT_OF_STEPS,
 	REOPEN_APP_RESULT,
@@ -54,7 +53,7 @@ import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { readVerdict, reviewPrompt, REVIEWS, withSteers } from "./lib/action-review.ts";
 import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
-import { stepOf, whatWasDone } from "./lib/apps.ts";
+import { stepOf, whatWasDone, labelOf } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";

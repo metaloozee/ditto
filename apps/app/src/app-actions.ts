@@ -47,6 +47,10 @@ function declares(root: ActionSchema, schemas: ActionSchema[], value: unknown): 
 export const declaresAll = (schema: ActionSchema, args: Record<string, unknown>): boolean =>
 	declares(schema, [schema], args);
 
+const ACTION_NAME = /^[A-Z][A-Z0-9_]{0,199}$/;
+
+export const isActionName = (asked: string): boolean => ACTION_NAME.test(asked);
+
 const CHANGE_MARKS = ["createHint", "updateHint", "destructiveHint"];
 const MARKED_READ_ONLY_BUT_CHANGES = new Set(["GITHUB_DEPENDENCY_GRAPH_GENERATE_SBOM_REPORT"]);
 

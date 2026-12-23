@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
 import { AppAccess, type EndedAccess, sameName as isSameRepository } from "./app-access.ts";
+import { isActionName } from "./app-actions.ts";
 import { AppCalls, type ProposedChange } from "./app-calls.ts";
 import { AppReconnects } from "./app-reconnects.ts";
 import { partOf } from "./app-results.ts";
@@ -20,6 +21,7 @@ import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { DeskFeed } from "./desk-feed.ts";
+import { sha256Hex } from "./digest.ts";
 import {
 	type AppDispatch,
 	type Dispatch,
@@ -34,7 +36,6 @@ import {
 	identityOf,
 	isActionKind,
 	mayBeAlwaysAllowed,
-	isRuledKind,
 	readAnswer,
 	sameArguments,
 	type StoredAnswer,
@@ -128,6 +129,7 @@ import type {
 	Reconnected,
 	ReadSiteList,
 	RuledKind,
+	TooLate,
 	RuleTarget,
 	Deletion,
 	SentAction,
@@ -946,9 +948,7 @@ function parseShellAction(sent: unknown): ShellAction | string {
 
 async function digestOf(bot: string, task: string, action: GatedAction): Promise<string> {
 	const owned = JSON.stringify([bot, task]).slice(0, -1);
-	const named = new TextEncoder().encode(`${owned},${identityOf(action)}]`);
-	const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", named));
-	return [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+	return sha256Hex(`${owned},${identityOf(action)}]`);
 }
 
 function asOfNow(approval: ActionApproval): ActionApproval {
@@ -1041,15 +1041,13 @@ interface KeptScreenWait {
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-const ACTION_NAME = /^[A-Z][A-Z0-9_]{0,199}$/;
-
 const PARSE_TARGET: Parsers<{ [K in RuledKind]: RuleTarget<K> }> = {
 	shell: ({ pattern }) =>
 		typeof pattern === "string" && pattern.trim() !== "" && pattern.length <= MAX_COMMAND
 			? { kind: "shell", pattern }
 			: `pattern takes up to ${MAX_COMMAND} characters`,
 	app: ({ connection, action }) =>
-		typeof connection === "string" && typeof action === "string" && ACTION_NAME.test(action)
+		typeof connection === "string" && typeof action === "string" && isActionName(action)
 			? { kind: "app", connection, action }
 			: "app takes a connection and the exact name of an action",
 };
@@ -1060,7 +1058,7 @@ function parseRule(sent: unknown): NewRule | string {
 	if (effect !== "ask" && effect !== "allow" && effect !== "deny") {
 		return "effect takes ask, allow or deny";
 	}
-	if (!isRuledKind(kind)) return "Only rules for shell commands and app actions are supported";
+	if (!isActionKind(kind)) return "Only rules for shell commands and app actions are supported";
 	if (kind === "app" && effect === "allow") {
 		return "Always allow an app's action by answering its approval request";
 	}
@@ -1597,36 +1595,40 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#reconnects.drop((each) => each.status === "waiting" && each.turn === turn);
 			this.#spread();
 		}
+		return this.ctx.storage.transactionSync(() =>
+			this.#endAllowedChanges(bot, "turn-over", (each) => each.turn === turn),
+		);
+	}
+
+	#endAllowedChanges(
+		bot: string,
+		tooLate: TooLate,
+		isEnded: (allowed: { action: AppChangeAction; turn?: string }) => boolean,
+	): ActionApproval[] {
 		const late = this.#approvals()
-			.filter(
-				({ action, status, tooLate, ...each }) =>
-					action.kind === "app" &&
-					status === "approved" &&
-					!tooLate &&
-					each.bot === bot &&
-					each.turn === turn,
-			)
-			.map((approval): ActionApproval => ({ ...approval, tooLate: "turn-over" }));
+			.filter(({ status, tooLate: was, ...each }) => {
+				if (each.bot !== bot || status !== "approved" || was) return false;
+				const { action, turn } = each;
+				return action.kind === "app" && isEnded({ action, turn });
+			})
+			.map((approval): ActionApproval => ({ ...approval, tooLate }));
 		const unretried = this.#dispatches
 			.by(bot)
 			.filter(isAppDispatch)
 			.filter(
 				(sent) =>
-					sent.turn === turn &&
 					sent.status === "unknown" &&
 					sent.answer === "once" &&
 					!sent.tooLate &&
+					isEnded(sent) &&
 					this.#dispatches.latest(sent.task, sent.digest)?.id === sent.id,
 			);
 		if (late.length + unretried.length === 0) return [];
-		this.ctx.storage.transactionSync(() => {
-			for (const each of late) this.ctx.storage.kv.put(`approval:${each.id}`, each);
-			for (const sent of unretried) {
-				this.#dispatches.update(sent, { tooLate: "turn-over" });
-				if (this.#tasks.get(sent.task)) this.#tasks.changed(sent.task);
-			}
-			for (const { task } of late) if (this.#tasks.get(task)) this.#tasks.changed(task);
-		});
+		for (const each of late) this.ctx.storage.kv.put(`approval:${each.id}`, each);
+		for (const sent of unretried) this.#dispatches.update(sent, { tooLate });
+		for (const { task } of [...late, ...unretried]) {
+			if (this.#tasks.get(task)) this.#tasks.changed(task);
+		}
 		this.#desk.changed();
 		this.#spread();
 		return late;
@@ -1634,31 +1636,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	#endPermits({ bot, connection, repositories }: EndedAccess): void {
 		if (!repositories) this.#settleWithoutAccess();
-		const isEnded = ({ action }: { action: GatedAction }) =>
-			action.kind === "app" &&
-			action.connection === connection &&
-			(repositories?.some((each) => isSameRepository(each, repositoryOf(action))) ?? true);
-		const ended = this.#approvals()
-			.filter((each) => each.bot === bot && each.status === "approved" && !each.tooLate)
-			.filter(isEnded)
-			.map((each): ActionApproval => ({ ...each, tooLate: "access-ended" }));
-		const unretried = this.#dispatches
-			.by(bot)
-			.filter(isAppDispatch)
-			.filter((sent) => sent.status === "unknown" && sent.answer === "once" && !sent.tooLate)
-			.filter(isEnded)
-			.filter((sent) => this.#dispatches.latest(sent.task, sent.digest)?.id === sent.id);
-		if (ended.length + unretried.length === 0) return;
-		for (const each of ended) {
-			this.ctx.storage.kv.put(`approval:${each.id}`, each);
-			this.ctx.storage.kv.put(`tellApproval:${each.id}`, each);
-		}
-		for (const sent of unretried) this.#dispatches.update(sent, { tooLate: "access-ended" });
-		for (const { task } of [...ended, ...unretried]) {
-			if (this.#tasks.get(task)) this.#tasks.changed(task);
-		}
-		this.#desk.changed();
-		this.#spread();
+		const ended = this.#endAllowedChanges(
+			bot,
+			"access-ended",
+			({ action }) =>
+				action.connection === connection &&
+				(repositories?.some((each) => isSameRepository(each, repositoryOf(action))) ?? true),
+		);
+		if (ended.length === 0) return;
+		for (const each of ended) this.ctx.storage.kv.put(`tellApproval:${each.id}`, each);
 		this.ctx.waitUntil(
 			this.#tellLater()
 				.then(() => Promise.all(ended.map((each) => this.#toldApproval(each))))
@@ -3851,10 +3837,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (actionTask && actionId && request.method === "POST") {
 				const body: unknown = await request.json().catch(() => null);
 				return await this.#answerUncertain(actionTask, actionId, body);
-			}
-			if (route === "GET /reconnects") {
-				const reconnects = this.#reconnects.all();
-				return Response.json({ reconnects }, { headers: { "cache-control": "no-store" } });
 			}
 			const reconnect = RECONNECT.exec(url.pathname)?.[1];
 			if (reconnect && request.method === "POST") {

@@ -1,6 +1,7 @@
 import { defineTool, type PromptSection, type ToolRegistration } from "@earendil-works/pi-durable";
 import { int, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 
+import { appNamed } from "./app-calls.ts";
 import { partOf } from "./app-results.ts";
 import type {
 	AppFault,
@@ -12,7 +13,7 @@ import type {
 	MissingApp,
 	UsableApp,
 } from "./app-rpc.ts";
-import { whatWasDone } from "./lib/apps.ts";
+import { whatWasDone, labelOf } from "./lib/apps.ts";
 import { answer, quoted } from "./team.ts";
 import type { ActionSchema, ReadPart } from "./workspace-rpc.ts";
 
@@ -60,12 +61,6 @@ const EARLIER_SHOWN = 20;
 const REPLY_LENGTH = 8_000;
 const DESCRIPTION_LENGTH = 400;
 const PARAMETERS_LENGTH = 3_000;
-
-export const labelOf = ({ app, who }: Pick<UsableApp, "app" | "who">) =>
-	who ? `${app.name} (${who})` : app.name;
-
-export const appNamed = (usable: readonly UsableApp[], handle: string) =>
-	usable.find((each) => each.handle.toLowerCase() === handle.trim().toLowerCase());
 
 const REFUSED: Record<Extract<AppRefusal, { refused: unknown }>["refused"], string> = {
 	"not-a-member": "You are no longer on the owner's team, so you can't use apps.",

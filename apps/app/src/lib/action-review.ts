@@ -1,6 +1,6 @@
 import type { TurnSteer } from "../bot-rpc.ts";
 import type { ActionKind, GatedAction, Verdict } from "../workspace-rpc.ts";
-import { nameOfAction } from "./apps.ts";
+import { nameOfAction, labelOf } from "./apps.ts";
 
 const HOW_TO_ANSWER = `When unsure, answer "ask". Reply with JSON only: {"verdict": "allow" | "ask", "reason": "one short sentence"}.`;
 
@@ -53,7 +53,7 @@ function proposed(action: GatedAction, folder: string): string {
 			return `Run this shell command, in ${folder}:\n"""\n${action.command}\n"""`;
 		case "app": {
 			const { app, who, args, defaults, mayAddMore } = action;
-			const account = who ? `${app.name} (${who})` : app.name;
+			const account = labelOf({ app, who });
 			return [
 				`Make this change in ${account}: ${nameOfAction(action.action)} (${action.action}), with these complete arguments:\n"""\n${args}\n"""`,
 				...(defaults

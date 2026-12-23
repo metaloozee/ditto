@@ -214,6 +214,9 @@ export const withAccess = (
 		};
 	});
 
+export const labelOf = ({ app, who }: { app: Pick<ShownApp, "name">; who?: string }) =>
+	who ? `${app.name} (${who})` : app.name;
+
 export const accountName = ({ app, who }: { app: ShownApp; who?: string }) =>
 	who ?? `${app.name} didn’t say which account this is`;
 

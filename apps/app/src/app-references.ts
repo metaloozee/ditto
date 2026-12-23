@@ -2,6 +2,7 @@ import * as z from "zod/mini";
 
 import { sameName } from "./app-access.ts";
 import type { AppRead, EarlierResult, UsableApp } from "./app-rpc.ts";
+import { sha256Hex } from "./digest.ts";
 import { shownAppSchema } from "./lib/apps.ts";
 
 type Kept = Exclude<AppRead, { repositories: unknown }>;
@@ -45,12 +46,6 @@ interface Fetched {
 	read: Kept;
 }
 
-async function digestOf(asked: unknown): Promise<string> {
-	const bytes = new TextEncoder().encode(JSON.stringify(asked));
-	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-	return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 const resultOf = ({ result, connection, source, at }: Row): EarlierResult => ({
 	id: result,
 	connection,
@@ -86,7 +81,7 @@ export class AppReferences {
 
 	async keep({ turn, call, by, action, args, from = 0, read }: Fetched): Promise<string> {
 		const { connection, app, who } = by;
-		const asked = await digestOf([connection, action, args]);
+		const asked = await sha256Hex(JSON.stringify([connection, action, args]));
 		const quote = crypto.randomUUID();
 		const source: Source = {
 			app,

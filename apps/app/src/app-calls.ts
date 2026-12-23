@@ -1,5 +1,12 @@
 import type { AppAccess } from "./app-access.ts";
-import { effectOfChange, filledIn, isReadOnly, isWithheld, refusedForMail } from "./app-actions.ts";
+import {
+	effectOfChange,
+	filledIn,
+	isActionName,
+	isReadOnly,
+	isWithheld,
+	refusedForMail,
+} from "./app-actions.ts";
 import { partOf } from "./app-results.ts";
 import type {
 	AppCallRecord,
@@ -46,7 +53,6 @@ export interface ProposedChange {
 
 const CALLED = "appCall:";
 const LONGEST_CHANGE = 100_000;
-const ACTION = /^[A-Z][A-Z0-9_]{0,199}$/;
 const QUERY_LENGTH = 200;
 const MAX_TRIES = 3;
 const FIRST_WAIT_MS = 1_000;
@@ -59,6 +65,9 @@ function waitBeforeNextTry({ failed, waitMs }: AppFailure, tries: number): numbe
 	const wait = waitMs ?? FIRST_WAIT_MS * 2 ** (tries - 1);
 	return wait <= LONGEST_WAIT_MS ? wait : undefined;
 }
+
+export const appNamed = (usable: readonly UsableApp[], handle: string) =>
+	usable.find((each) => each.handle.toLowerCase() === handle.trim().toLowerCase());
 
 const lettersOf = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
@@ -195,7 +204,7 @@ export class AppCalls {
 		const { action: slug, from } = order;
 		const connection = await this.#named(bot, order.app);
 		if (!connection) return this.#around.barred(bot, turn) ?? { refused: "no-such-app" };
-		if (!ACTION.test(slug)) return { failed: "no-such-action" };
+		if (!isActionName(slug)) return { failed: "no-such-action" };
 		const { access, credentials } = this.#around;
 		const catalogued = await this.#persisting(
 			() => this.#around.barred(bot, turn),
@@ -336,8 +345,7 @@ export class AppCalls {
 
 	async #named(bot: string, asked: string): Promise<string | undefined> {
 		const usable = await this.usable(bot);
-		return usable.find(({ handle }) => handle.toLowerCase() === asked.trim().toLowerCase())
-			?.connection;
+		return appNamed(usable, asked)?.connection;
 	}
 
 	async #persisting<T extends object>(

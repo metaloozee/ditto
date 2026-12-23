@@ -1,7 +1,7 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
 import type { Fault } from "./credentials-rpc.ts";
-import type { ShownApp } from "./lib/apps.ts";
+import type { AppUse, ShownApp } from "./lib/apps.ts";
 import type { Pair } from "./lib/model-access.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
 import type {
@@ -80,15 +80,10 @@ export interface Turn {
 	followed?: Followed[];
 }
 
-export interface TurnAppUse {
+export interface TurnAppUse extends Omit<AppUse, "kind" | "steps"> {
 	connection: string;
-	app: ShownApp;
-	who?: string;
-	kind?: "read" | "change";
-	phase: "working" | "done" | "failed" | "earlier";
+	kind?: AppUse["kind"];
 	steps: string[];
-	at: string;
-	problem?: string;
 }
 
 export interface TurnShare {
