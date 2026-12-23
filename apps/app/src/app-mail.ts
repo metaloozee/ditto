@@ -1,10 +1,15 @@
 import { isFields } from "./app-actions.ts";
-import { textOfHtml } from "./html-text.ts";
+import { bareAddress, type Link, textOfHtml } from "./html-text.ts";
 
 type Fields = Record<string, unknown>;
 
 const LISTED_TEXT_LENGTH = 3_000;
 const TEXT_GOES_ON = "Fetch this email alone, by its messageId, for the whole text";
+
+const LONGEST_PART = 1_000_000;
+const DEEPEST_PART = 20;
+const TEXT_IS_CUT =
+	"Too long or too deeply nested to read whole, so some of this email's text may be missing";
 
 const IS_A_PAGE = /^\s*<(!doctype html|html|head|body)[\s>]/i;
 const POINTS_ELSEWHERE =
@@ -34,17 +39,29 @@ function everyPart(payload: Fields): Fields[] {
 	return parts;
 }
 
+const ENCODES_ASCII_ITS_OWN_WAY = /^iso-2022/;
+const IS_UTF16 = /^(utf-?16|ucs-?2|unicode$)/;
+
+function byteOrderOf(bytes: Uint8Array): "utf-16be" | "utf-16le" {
+	if (bytes[0] === 0xfe && bytes[1] === 0xff) return "utf-16be";
+	if (bytes[0] === 0xff && bytes[1] === 0xfe) return "utf-16le";
+	let leading = 0;
+	for (const [at, byte] of bytes.entries()) if (byte === 0) leading += at % 2 === 0 ? 1 : -1;
+	return leading > 0 ? "utf-16be" : "utf-16le";
+}
+
 function decoded(bytes: Uint8Array, charset = LEGACY): string {
-	const said = charset.toLowerCase();
-	if (!said.startsWith("iso-2022")) {
+	const isWide = IS_UTF16.test(charset);
+	if (!ENCODES_ASCII_ITS_OWN_WAY.test(charset) && !(isWide && bytes.includes(0))) {
 		try {
 			return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
 		} catch {
-			if (/^utf-?8$/.test(said)) return new TextDecoder().decode(bytes);
+			if (/^utf-?8$/.test(charset)) return new TextDecoder().decode(bytes);
 		}
 	}
 	try {
-		return new TextDecoder(said).decode(bytes);
+		const isOrdered = /[bl]e$/.test(charset);
+		return new TextDecoder(isWide && !isOrdered ? byteOrderOf(bytes) : charset).decode(bytes);
 	} catch {
 		return new TextDecoder(LEGACY).decode(bytes);
 	}
@@ -53,7 +70,8 @@ function decoded(bytes: Uint8Array, charset = LEGACY): string {
 function contentOf(part: Fields): string | undefined {
 	const data = isFields(part.body) ? textIn(part.body.data) : undefined;
 	if (!data) return undefined;
-	const charset = /charset\s*=\s*"?([^\s";]+)/i.exec(headerOf(part, "content-type") ?? "")?.[1];
+	const type = headerOf(part, "content-type") ?? "";
+	const charset = /charset\s*=\s*["']?([^\s"';]+)/i.exec(type)?.[1]?.toLowerCase();
 	try {
 		const bytes = atob(data.replaceAll("-", "+").replaceAll("_", "/"));
 		return decoded(
@@ -77,6 +95,17 @@ const isText = (part: Fields) =>
 interface Reading {
 	text: string;
 	isFormatted: boolean;
+	links: readonly Link[];
+	isCut: boolean;
+}
+
+const cutTo = (length: number, text: string) =>
+	text.length > length ? text.slice(0, length).replace(/[\uD800-\uDBFF]$/, "") : text;
+
+function read(content: string, isFormatted: boolean): Reading {
+	const source = cutTo(LONGEST_PART, content);
+	const { text, links } = isFormatted ? textOfHtml(source) : { text: source, links: [] };
+	return { text: tidy(text), isFormatted, links, isCut: source.length < content.length };
 }
 
 const wordsIn = (text: string) =>
@@ -91,42 +120,73 @@ function isStub(plain: string, formatted: string): boolean {
 	return words.length < STUB_LENGTH && POINTS_ELSEWHERE.test(words);
 }
 
+const AROUND_AN_ADDRESS = new Set("()[]{}\"'“”‘’.,;:!?*");
+
+function addressesIn(text: string): Set<string> {
+	const found = text.split(/[\s<>]+/).map((word) => {
+		let from = 0;
+		let to = word.length;
+		while (from < to && AROUND_AN_ADDRESS.has(word[from] ?? "")) from += 1;
+		while (to > from && AROUND_AN_ADDRESS.has(word[to - 1] ?? "")) to -= 1;
+		return bareAddress(word.slice(from, to));
+	});
+	return new Set(found);
+}
+
+function withLinksOf({ links }: Reading, plain: Reading): string {
+	const given = addressesIn(plain.text);
+	const missing = new Map<string, Link>();
+	for (const link of links) {
+		const address = bareAddress(link.address);
+		if (!given.has(address) && !missing.has(address)) missing.set(address, link);
+	}
+	if (missing.size === 0) return plain.text;
+	const listed = [...missing.values()].map(({ label, address }) =>
+		label ? `${label} (${address})` : address,
+	);
+	return [`${plain.text}\n\nLinks only in the formatted version:`, ...listed].join("\n");
+}
+
 function fullestOf(readings: readonly Reading[]): Reading | undefined {
 	const plain = readings.find(({ isFormatted }) => !isFormatted);
 	const formatted = readings.filter(({ isFormatted }) => isFormatted).at(-1);
 	if (!plain || !formatted) return plain ?? formatted;
-	return isStub(plain.text, formatted.text) ? formatted : plain;
+	if (isStub(plain.text, formatted.text)) return formatted;
+	return { ...plain, text: withLinksOf(formatted, plain) };
 }
 
-function readingOf(part: Fields): Reading | undefined {
-	if (isAttached(part)) return undefined;
-	if (isText(part)) {
-		const content = contentOf(part) ?? "";
-		const isFormatted = typeOf(part) === "text/html";
-		const text = tidy(isFormatted ? textOfHtml(content) : content);
-		return text ? { text, isFormatted } : undefined;
+function readingOf(part: Fields, depth = 0): Reading {
+	const nothing = { text: "", isFormatted: false, links: [], isCut: false };
+	if (isAttached(part)) return nothing;
+	if (isText(part)) return read(contentOf(part) ?? "", typeOf(part) === "text/html");
+	const parts = fieldsIn(part.parts);
+	if (depth === DEEPEST_PART) return { ...nothing, isCut: parts.length > 0 };
+	const all = parts.map((each) => readingOf(each, depth + 1));
+	const isCut = all.some((each) => each.isCut);
+	const readings = all.filter(({ text }) => text !== "");
+	if (typeOf(part) === "multipart/alternative") {
+		return { ...(fullestOf(readings) ?? nothing), isCut };
 	}
-	const readings = fieldsIn(part.parts).flatMap((each) => readingOf(each) ?? []);
-	if (typeOf(part) === "multipart/alternative") return fullestOf(readings);
-	if (readings.length === 0) return undefined;
 	return {
 		text: readings.map(({ text }) => text).join("\n\n"),
 		isFormatted: readings.some(({ isFormatted }) => isFormatted),
+		links: readings.flatMap(({ links }) => links),
+		isCut,
 	};
 }
 
-function readableText(given: string | undefined, payload: Fields): string {
+function readableText(given: string | undefined, payload: Fields): Reading {
 	const texts = everyPart(payload).filter(isText);
-	const read = readingOf(payload)?.text ?? "";
+	const inParts = readingOf(payload);
 	const isWhole = texts.every(
 		(part) => contentOf(part) !== undefined || !isFields(part.body) || !part.body.size,
 	);
-	if (!given || (read && isWhole)) return read;
+	if (!given || (inParts.text && isWhole)) return inParts;
 	const isFormatted = texts.length
 		? texts.every((part) => typeOf(part) === "text/html")
 		: IS_A_PAGE.test(given);
-	const alternative = tidy(isFormatted ? textOfHtml(given) : given);
-	return alternative.length > read.length ? alternative : read;
+	const alternative = read(given, isFormatted);
+	return alternative.text.length > inParts.text.length ? alternative : inParts;
 }
 
 function attachmentsIn(listed: unknown, parts: readonly Fields[]): string[] {
@@ -151,8 +211,8 @@ const linkTo = (link: unknown, mailbox: string | undefined) =>
 function emailInShort(email: Fields, isAlone: boolean, mailbox: string | undefined): Fields {
 	const payload = isFields(email.payload) ? email.payload : {};
 	const header = (wanted: string) => headerOf(payload, wanted);
-	const text = readableText(textIn(email.messageText), payload);
-	const isCut = !isAlone && text.length > LISTED_TEXT_LENGTH;
+	const { text, isCut } = readableText(textIn(email.messageText), payload);
+	const goesOn = !isAlone && text.length > LISTED_TEXT_LENGTH;
 	return {
 		messageId: email.messageId ?? email.id,
 		threadId: email.threadId,
@@ -164,8 +224,9 @@ function emailInShort(email: Fields, isAlone: boolean, mailbox: string | undefin
 		subject: textIn(email.subject) ?? header("subject"),
 		link: linkTo(email.display_url, mailbox),
 		attachments: attachmentsIn(email.attachmentList, everyPart(payload)),
-		text: isCut ? text.slice(0, LISTED_TEXT_LENGTH).replace(/[\uD800-\uDBFF]$/, "") : text,
-		...(isCut && { textGoesOn: TEXT_GOES_ON }),
+		text: isAlone ? text : cutTo(LISTED_TEXT_LENGTH, text),
+		...(goesOn && { textGoesOn: TEXT_GOES_ON }),
+		...(isCut && { textIsCut: TEXT_IS_CUT }),
 	};
 }
 
