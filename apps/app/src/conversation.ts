@@ -57,6 +57,8 @@ export interface Transport {
 
 export type Outcome =
 	| { ended: "answered" }
+	| { ended: "by-a-tool" }
+	| { ended: "out-of-rounds" }
 	| { ended: "stopped" }
 	| { ended: "failed"; error: string };
 
@@ -697,13 +699,13 @@ export class Conversation {
 			show(said(entries, start));
 			await steered(entries);
 			if (settled.status === "done") {
+				const last = entries.flatMap((entry) => [...(entry.model ?? [])]).at(-1);
 				if (carryOn) await this.#keepWhole(entries, start, carryOn.reply);
-				return { ended: "answered" };
+				return { ended: last?.role === "toolResult" ? "by-a-tool" : "answered" };
 			}
 			if (signal.aborted || settled.reason === "aborted") return { ended: "stopped" };
-			if (settled.reason === "turn_limit" || settled.reason === "nothing_to_answer") {
-				return { ended: "answered" };
-			}
+			if (settled.reason === "turn_limit") return { ended: "out-of-rounds" };
+			if (settled.reason === "nothing_to_answer") return { ended: "answered" };
 			return { ended: "failed", error: lastError(entries) || (settled.reason ?? "") };
 		} finally {
 			signal.removeEventListener("abort", stop);

@@ -19,6 +19,16 @@ export type ComposioPlan = {
 	catalogueDown?: boolean;
 	repositories?: Record<string, number>;
 	repositoriesDown?: boolean;
+	answers?: Record<string, FakeAnswer[]>;
+};
+
+export type FakeAnswer = {
+	data?: unknown;
+	status?: number;
+	slug?: string;
+	retryAfter?: number;
+	failed?: number;
+	afterMs?: number;
 };
 
 type FakeAuthConfig = { id: string; toolkit: string; managed: boolean; scopes?: unknown };
@@ -76,6 +86,41 @@ const TOOLKITS = [
 	toolkit("keyonly", "Key Only", "Email", "Key Only needs an API key", []),
 ];
 
+const REPOSITORY = {
+	required: ["owner", "repo"],
+	properties: {
+		owner: { type: "string" },
+		repo: { type: "string" },
+		issue_number: { type: "integer" },
+		title: { type: "string" },
+	},
+};
+
+const action = (slug: string, tags: string[], description: string, parameters = REPOSITORY) => ({
+	slug,
+	name: slug.toLowerCase(),
+	description,
+	tags: ["Issues", ...tags],
+	input_parameters: { type: "object", ...parameters },
+	output_parameters: { type: "object" },
+	toolkit: { slug: "github", name: "GitHub" },
+	is_deprecated: false,
+});
+
+const ACTIONS = [
+	action("GITHUB_LIST_REPOSITORY_ISSUES", ["readOnlyHint"], "Lists a repository's issues"),
+	action("GITHUB_GET_AN_ISSUE", ["readOnlyHint"], "Gets one issue"),
+	action("GITHUB_CREATE_AN_ISSUE", ["createHint"], "Creates an issue"),
+	action("GITHUB_CLOSE_ISSUES_UNMARKED", [], "Closes issues, though nobody marked it"),
+	action(
+		"GITHUB_DEPENDENCY_GRAPH_GENERATE_SBOM_REPORT",
+		["readOnlyHint"],
+		"Generates a report of the repository's dependencies",
+	),
+];
+
+type FakeSession = { id: string; owner: string; toolkit: string; account: string };
+
 async function text(req: IncomingMessage) {
 	const parts: Buffer[] = [];
 	for await (const part of req) parts.push(part as Buffer);
@@ -87,6 +132,7 @@ export function fakeComposio() {
 	const accounts = new Map<string, FakeAccount>();
 	const links = new Map<string, { account: FakeAccount; callback: string }>();
 	const configs: FakeAuthConfig[] = [];
+	const sessions = new Map<string, FakeSession>();
 	let plan: ComposioPlan = {};
 
 	return async function serve(
@@ -154,6 +200,39 @@ export function fakeComposio() {
 		if (path.startsWith("/toolkits/")) {
 			const found = TOOLKITS.find(({ slug }) => slug === path.slice("/toolkits/".length));
 			return found ? json(200, found) : refuse(404, "Toolkit_NotFound");
+		}
+		if (path === "/tools" && method === "GET") {
+			const app = url.searchParams.get("toolkit_slug");
+			return list(ACTIONS.filter((each) => each.toolkit.slug === app));
+		}
+		if (path.startsWith("/tools/") && method === "GET") {
+			const found = ACTIONS.find(({ slug }) => slug === path.slice("/tools/".length));
+			return found ? json(200, found) : refuse(404, "Tool_NotFound");
+		}
+		if (path === "/tool_router/session" && method === "POST") {
+			const pinned = Object.entries((body.connected_accounts ?? {}) as Record<string, string[]>);
+			const [named, [account = ""]] = pinned[0] ?? ["", []];
+			if (accounts.get(account)?.owner !== body.user_id) {
+				return refuse(400, "ToolRouterV2_InvalidConnectedAccountIds");
+			}
+			const id = `trs_${randomUUID()}`;
+			sessions.set(id, { id, owner: String(body.user_id), toolkit: named, account });
+			return json(201, { session_id: id });
+		}
+		const executed = /^\/tool_router\/session\/([^/]+)\/execute$/.exec(path);
+		if (executed && method === "POST") {
+			if (!sessions.has(executed[1] ?? "")) return refuse(404, "ToolRouterV2_SessionNotFound");
+			const answer = plan.answers?.[String(body.tool_slug)]?.shift() ?? { data: {} };
+			if (answer.afterMs) await new Promise((resolve) => setTimeout(resolve, answer.afterMs));
+			if (answer.status) {
+				if (answer.retryAfter) res.setHeader("retry-after", answer.retryAfter);
+				return refuse(answer.status, answer.slug ?? "Simulated");
+			}
+			if (answer.failed) {
+				const data = { status_code: answer.failed, message: "Simulated", http_error: "Simulated" };
+				return json(200, { result_type: "failed", data, error: "Simulated" });
+			}
+			return json(200, { result_type: "completed", data: answer.data, error: null });
 		}
 		if (path === "/auth_configs" && method === "GET") {
 			const wanted = url.searchParams.get("toolkit_slug");

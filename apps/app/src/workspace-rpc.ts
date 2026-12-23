@@ -1,5 +1,6 @@
 import * as z from "zod/mini";
 
+import type { AppOrder, AppRead, AppRefusal, FoundActions, UsableApp } from "./app-rpc.ts";
 import type {
 	Fact,
 	FactChange,
@@ -777,6 +778,14 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		action: AppAction,
 		args: Record<string, unknown>,
 	): AppCallCheck;
+	usableApps(bot: string): Promise<UsableApp[]>;
+	findAppActions(
+		bot: string,
+		turn: string,
+		app: string,
+		query: string,
+	): Promise<FoundActions | AppRefusal>;
+	runAppAction(bot: string, turn: string, order: AppOrder): Promise<AppRead | AppRefusal>;
 	sharedProfile(): Fact[];
 	sharedPreferences(bot: string): string[];
 	share(

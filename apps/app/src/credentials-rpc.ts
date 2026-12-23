@@ -1,5 +1,6 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
+import type { AppFailure, CatalogueAction } from "./app-rpc.ts";
 import type { ConnectedApp, ConnectReturn, OfferedApps } from "./lib/apps.ts";
 import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
@@ -59,9 +60,12 @@ export interface AppRepository {
 	name: string;
 }
 
-export type AppRepositories =
-	| { repositories: AppRepository[] }
-	| { refused: "not-connected" | "unavailable" };
+export interface ListedRepositories {
+	repositories: AppRepository[];
+	isCut?: true;
+}
+
+export type AppRepositories = ListedRepositories | { refused: "not-connected" | "unavailable" };
 
 export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTestRpc {
 	view(): Promise<ModelAccessView>;
@@ -104,4 +108,16 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn>;
 	abandonConnectingApp(attemptId: string): Promise<void>;
 	appRepositories(connection: string): Promise<AppRepositories>;
+	findAppActions(
+		connection: string,
+		query: string,
+	): Promise<{ actions: CatalogueAction[] } | AppFailure>;
+	appAction(connection: string, slug: string): Promise<{ action: CatalogueAction } | AppFailure>;
+	openAppSession(connection: string, bot: string): Promise<AppFailure | null>;
+	sendAppCall(
+		connection: string,
+		bot: string,
+		slug: string,
+		args: Record<string, unknown>,
+	): Promise<{ result: string | null } | AppFailure>;
 }

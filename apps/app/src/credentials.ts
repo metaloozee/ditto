@@ -4,6 +4,8 @@ import { DurableObject } from "cloudflare:workers";
 import * as z from "zod/mini";
 
 import { AppConnections } from "./app-connections.ts";
+import type { AppFailure, CatalogueAction } from "./app-rpc.ts";
+import { AppSessions } from "./app-sessions.ts";
 import type {
 	AppConnectRefusal,
 	AppRepositories,
@@ -214,6 +216,9 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		() => this.#accountId(),
 		(due) => this.#schedule(due),
 	);
+	readonly #appSessions = new AppSessions(this.ctx.storage.kv, (connection) =>
+		this.#apps.reach(connection),
+	);
 
 	override fetch(): Response {
 		return Response.json({ object: "Credentials" });
@@ -318,6 +323,30 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	appRepositories(connection: string): Promise<AppRepositories> {
 		return this.#apps.repositories(connection);
+	}
+
+	findAppActions(
+		connection: string,
+		query: string,
+	): Promise<{ actions: CatalogueAction[] } | AppFailure> {
+		return this.#appSessions.find(connection, query);
+	}
+
+	appAction(connection: string, slug: string): Promise<{ action: CatalogueAction } | AppFailure> {
+		return this.#appSessions.action(connection, slug);
+	}
+
+	openAppSession(connection: string, bot: string): Promise<AppFailure | null> {
+		return this.#appSessions.open(connection, bot);
+	}
+
+	sendAppCall(
+		connection: string,
+		bot: string,
+		slug: string,
+		args: Record<string, unknown>,
+	): Promise<{ result: string | null } | AppFailure> {
+		return this.#appSessions.send(connection, bot, slug, args);
 	}
 
 	async loseComposioKey(): Promise<void> {

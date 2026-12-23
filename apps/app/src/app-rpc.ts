@@ -1,0 +1,64 @@
+import type { ShownApp } from "./lib/apps.ts";
+import type { ActionSchema, AppAction, AppCallRefusal, ReadPart } from "./workspace-rpc.ts";
+
+export interface CatalogueAction extends AppAction {
+	name: string;
+	description: string;
+	tags: readonly string[];
+	app: string;
+}
+
+export type AppFault =
+	| "not-connected"
+	| "no-such-action"
+	| "not-found"
+	| "no-permission"
+	| "access-lost"
+	| "bad-arguments"
+	| "too-large"
+	| "limited"
+	| "unavailable"
+	| "used-up"
+	| "stale-session"
+	| "unclassified";
+
+export interface AppFailure {
+	failed: AppFault;
+	waitMs?: number;
+	detail?: string;
+}
+
+export interface UsableApp {
+	handle: string;
+	connection: string;
+	app: ShownApp;
+	who?: string;
+}
+
+export interface FoundActions {
+	actions: { slug: string; description: string; reads: boolean; parameters: ActionSchema }[];
+	repositories?: string[];
+}
+
+export interface AppOrder {
+	app: string;
+	action: string;
+	args: Record<string, unknown>;
+	from?: number;
+}
+
+export type AppRefusal =
+	| { refused: AppCallRefusal | "cancelled" | "no-such-app" | "change" }
+	| (AppFailure & { tries?: number; ends?: true });
+
+export type AppRead = { part: ReadPart } | { nothing: true } | { repositories: string[] };
+
+export interface AppCallRecord {
+	at: string;
+	bot: string;
+	app: string;
+	connection: string;
+	action: string;
+	outcome: "sent" | "answered" | "discarded" | AppFault;
+	endedAt?: string;
+}

@@ -147,13 +147,24 @@ export class AppConnections {
 			.map(({ id, app, who }) => ({ id, app: appOf(app), ...(who && { who }) }));
 	}
 
+	reach(
+		connectionId: string,
+	):
+		| { composio: Composio; account: AccountOwnership }
+		| { failed: "not-connected" | "unavailable" } {
+		const account = this.#kv.get<StoredConnection>(connectionKey(connectionId));
+		if (!account) return { failed: "not-connected" };
+		const composio = this.#composio();
+		return composio ? { composio, account } : { failed: "unavailable" };
+	}
+
 	async repositories(connectionId: string): Promise<AppRepositories> {
 		const connection = this.#kv.get<StoredConnection>(connectionKey(connectionId));
 		if (!connection) return { refused: "not-connected" };
 		const composio = this.#composio();
 		if (!composio) return { refused: "unavailable" };
 		try {
-			return { repositories: await composio.repositories(connection) };
+			return await composio.repositories(connection);
 		} catch (error) {
 			return { refused: told(error) };
 		}

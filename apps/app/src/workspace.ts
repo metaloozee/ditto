@@ -4,6 +4,8 @@ import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
 import { AppAccess } from "./app-access.ts";
+import { AppCalls } from "./app-calls.ts";
+import type { AppOrder, AppRead, AppRefusal, FoundActions, UsableApp } from "./app-rpc.ts";
 import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
@@ -1024,6 +1026,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #dispatches: Dispatches;
 	readonly #desk: DeskFeed;
 	readonly #appAccess: AppAccess;
+	readonly #appCalls: AppCalls;
 	#delivering: Promise<unknown> = Promise.resolve();
 	#listing: Promise<unknown> = Promise.resolve();
 	#files: Promise<unknown> = Promise.resolve();
@@ -1070,6 +1073,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			isMember: (bot) => this.#member(bot) !== undefined,
 			connectedApps: () => credentials().connectedApps(),
 			repositories: (connection) => credentials().appRepositories(connection),
+		});
+		this.#appCalls = new AppCalls(ctx.storage.kv, {
+			access: this.#appAccess,
+			barred: (bot, turn) => this.#barred(bot, turn),
+			credentials,
 		});
 		this.sleepAfter = Number(env.COMPUTER_IDLE_SECONDS ?? IDLE_SECONDS);
 		const container = () => {
@@ -1373,6 +1381,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		args: Record<string, unknown>,
 	): AppCallCheck {
 		return this.#appAccess.check(bot, connection, action, args);
+	}
+
+	usableApps(bot: string): Promise<UsableApp[]> {
+		return this.#appCalls.usable(bot);
+	}
+
+	findAppActions(
+		bot: string,
+		turn: string,
+		app: string,
+		query: string,
+	): Promise<FoundActions | AppRefusal> {
+		return this.#appCalls.find(bot, turn, app, query);
+	}
+
+	runAppAction(bot: string, turn: string, order: AppOrder): Promise<AppRead | AppRefusal> {
+		return this.#appCalls.run(bot, turn, order);
 	}
 
 	#toCleanUp(): DeletedBot[] {

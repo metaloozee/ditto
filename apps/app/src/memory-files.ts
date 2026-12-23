@@ -171,6 +171,8 @@ function provenance({ source, unverified }: MemoryMatch): string {
 			return `read on ${source.host}, ${checked}`;
 		case "email":
 			return `an email from ${source.from}, ${checked}`;
+		case "app":
+			return `read in ${source.app}, ${checked}`;
 		case "bot":
 			return `${source.bot}, another bot, ${checked}`;
 	}

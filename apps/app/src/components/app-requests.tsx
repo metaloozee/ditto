@@ -22,6 +22,7 @@ import {
 	type ReconnectRequestState,
 	type UncertainAppChange,
 	lowerFirst,
+	type ShownApp,
 } from "#/lib/apps.ts";
 import type { UncertainAnswer } from "#/lib/tasks.ts";
 
@@ -275,7 +276,7 @@ export function ModelWithoutApps({
 	onChoose,
 }: {
 	model: string;
-	app: App;
+	app: ShownApp;
 	bot: string;
 	onChoose: () => void;
 }) {

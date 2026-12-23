@@ -51,9 +51,10 @@ export const malformed = () => Response.json({ error: "Malformed request" }, { s
 
 function untrusted(sent: unknown): Untrusted | undefined {
 	if (typeof sent !== "object" || sent === null) return undefined;
-	const { kind, host, from, bot } = sent as Record<string, unknown>;
+	const { kind, host, from, app, bot } = sent as Record<string, unknown>;
 	if (kind === "site" && typeof host === "string" && host) return { kind, host };
 	if (kind === "email" && typeof from === "string" && from) return { kind, from };
+	if (kind === "app" && typeof app === "string" && app) return { kind, app };
 	if (kind === "bot" && typeof bot === "string" && bot) return { kind, bot };
 	return undefined;
 }

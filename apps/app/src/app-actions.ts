@@ -1,10 +1,10 @@
 import type { ActionSchema } from "./workspace-rpc.ts";
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
+export const isFields = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
 const schemasIn = (value: unknown): ActionSchema[] =>
-	(Array.isArray(value) ? value : [value]).filter(isObject);
+	(Array.isArray(value) ? value : [value]).filter(isFields);
 
 function pointedAt(root: ActionSchema, reference: unknown): ActionSchema[] {
 	if (typeof reference !== "string" || !reference.startsWith("#/")) return [];
@@ -12,7 +12,7 @@ function pointedAt(root: ActionSchema, reference: unknown): ActionSchema[] {
 		.slice(2)
 		.split("/")
 		.reduce<unknown>(
-			(at, step) => (isObject(at) && Object.hasOwn(at, step) ? at[step] : undefined),
+			(at, step) => (isFields(at) && Object.hasOwn(at, step) ? at[step] : undefined),
 			root,
 		);
 	return schemasIn(found);
@@ -36,7 +36,7 @@ function declares(root: ActionSchema, schemas: ActionSchema[], value: unknown): 
 	}
 	return Object.entries(value).every(([name, each]) => {
 		const declared = forms.flatMap(({ properties }) =>
-			isObject(properties) && Object.hasOwn(properties, name) ? schemasIn(properties[name]) : [],
+			isFields(properties) && Object.hasOwn(properties, name) ? schemasIn(properties[name]) : [],
 		);
 		return declared.length > 0 && declares(root, declared, each);
 	});
@@ -44,3 +44,11 @@ function declares(root: ActionSchema, schemas: ActionSchema[], value: unknown): 
 
 export const declaresAll = (schema: ActionSchema, args: Record<string, unknown>): boolean =>
 	declares(schema, [schema], args);
+
+const CHANGE_MARKS = ["createHint", "updateHint", "destructiveHint"];
+const MARKED_READ_ONLY_BUT_CHANGES = new Set(["GITHUB_DEPENDENCY_GRAPH_GENERATE_SBOM_REPORT"]);
+
+export const isReadOnly = ({ slug, tags }: { slug: string; tags: readonly string[] }): boolean =>
+	tags.includes("readOnlyHint") &&
+	!tags.some((tag) => CHANGE_MARKS.includes(tag)) &&
+	!MARKED_READ_ONLY_BUT_CHANGES.has(slug);

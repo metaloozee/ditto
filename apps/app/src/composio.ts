@@ -1,11 +1,16 @@
 import * as z from "zod/mini";
 
-import type { AppRepository } from "./credentials-rpc.ts";
+import type { CatalogueAction } from "./app-rpc.ts";
+import type { AppRepository, ListedRepositories } from "./credentials-rpc.ts";
 import type { AuthEnv } from "./lib/auth.ts";
+import { resetsAt } from "./lib/provider-fault.ts";
 
 const COMPOSIO = "https://backend.composio.dev";
 const VERSION = "/api/v3.1";
 const TIMEOUT_MS = 15_000;
+const ACTION_TIMEOUT_MS = 30_000;
+const MAX_ANSWER_CHARACTERS = 8_000_000;
+const ACTIONS_FOUND = 50;
 const PAGE_SIZE = { toolkits: 1000, authConfigs: 200, repositories: 100 };
 const MAX_PAGES = 10;
 const MAX_REPOSITORY_PAGES = 30;
@@ -68,6 +73,31 @@ const repositoriesSchema = z.object({
 	}),
 });
 
+const actionSchema = z.object({
+	slug: z.string(),
+	name: z.string(),
+	description: z.optional(z.nullable(z.string())),
+	tags: z.optional(z.nullable(z.array(z.string()))),
+	input_parameters: z.optional(z.nullable(z.record(z.string(), z.unknown()))),
+	toolkit: z.object({ slug: z.string() }),
+});
+
+const actionsSchema = z.object({ items: z.array(actionSchema) });
+
+const sessionSchema = z.object({ session_id: z.string() });
+
+const executedSchema = z.object({
+	result_type: z.string(),
+	data: z.optional(z.unknown()),
+	error: z.optional(z.unknown()),
+});
+
+export type Executed = z.infer<typeof executedSchema>;
+
+const faultSchema = z.object({
+	error: z.object({ slug: z.optional(z.string()), message: z.optional(z.string()) }),
+});
+
 const pageOf = <T>(item: z.ZodMiniType<T>) =>
 	z.object({ items: z.array(item), next_cursor: z.optional(z.nullable(z.string())) });
 
@@ -106,15 +136,25 @@ export interface ConnectedAccount {
 	error?: string;
 }
 
+interface Refusal {
+	slug?: string;
+	unloggable?: string;
+	waitMs?: number;
+}
+
 export class ComposioFault extends Error {
 	readonly status: number | undefined;
+	readonly refusal: Refusal;
 
-	constructor(operation: string, status?: number) {
+	constructor(operation: string, status?: number, refusal: Refusal = {}) {
 		super(`Composio ${status ? `answered ${status}` : "gave no usable answer"} to: ${operation}`);
 		this.name = "ComposioFault";
 		this.status = status;
+		this.refusal = refusal;
 	}
 }
+
+export class AnswerTooLarge extends ComposioFault {}
 
 const isSignIn = (scheme: string | undefined) =>
 	scheme !== undefined && SIGN_IN_SCHEMES.includes(scheme);
@@ -127,6 +167,44 @@ const toolkitOf = (each: z.infer<typeof toolkitSchema>): Toolkit => ({
 	category: each.meta.categories?.[0]?.name,
 	hasManagedSignIn: (each.composio_managed_auth_schemes ?? []).some(isSignIn),
 });
+
+const actionOf = (each: z.infer<typeof actionSchema>): CatalogueAction => ({
+	slug: each.slug,
+	name: each.name,
+	description: each.description ?? "",
+	tags: each.tags ?? [],
+	parameters: each.input_parameters ?? {},
+	app: each.toolkit.slug,
+});
+
+async function boundedText(response: Response, operation: string): Promise<string> {
+	let text = "";
+	if (!response.body) return text;
+	const decoder = new TextDecoder();
+	for await (const chunk of response.body) {
+		text += decoder.decode(chunk, { stream: true });
+		if (text.length > MAX_ANSWER_CHARACTERS) throw new AnswerTooLarge(operation);
+	}
+	return text + decoder.decode();
+}
+
+function decoded(text: string): unknown {
+	try {
+		return JSON.parse(text) as unknown;
+	} catch {
+		return null;
+	}
+}
+
+function refusalOf(response: Response, text: string): Refusal {
+	const { slug, message } = faultSchema.safeParse(decoded(text)).data?.error ?? {};
+	const until = resetsAt(response.headers);
+	return {
+		slug,
+		unloggable: message,
+		...(until && { waitMs: Math.max(0, Date.parse(until) - Date.now()) }),
+	};
+}
 
 interface Call {
 	method?: "GET" | "POST" | "DELETE";
@@ -248,7 +326,7 @@ export class Composio {
 		return answer.data.display_name?.trim() || undefined;
 	}
 
-	async repositories({ accountId, userId }: AccountOwnership): Promise<AppRepository[]> {
+	async repositories({ accountId, userId }: AccountOwnership): Promise<ListedRepositories> {
 		const found: AppRepository[] = [];
 		for (let page = 1; page <= MAX_REPOSITORY_PAGES; page += 1) {
 			const { data } = await this.#ask(
@@ -265,9 +343,62 @@ export class Composio {
 				},
 			);
 			found.push(...data.repositories.map(({ id, full_name }) => ({ id, name: full_name })));
-			if (data.repositories.length < PAGE_SIZE.repositories) return found;
+			if (data.repositories.length < PAGE_SIZE.repositories) return { repositories: found };
 		}
-		return found;
+		return { repositories: found, isCut: true };
+	}
+
+	async actions(app: string, query: string): Promise<CatalogueAction[]> {
+		const found = await this.#ask("find an app's actions", "/tools", actionsSchema, {
+			query: { toolkit_slug: app, query, include_deprecated: "false", limit: ACTIONS_FOUND },
+		});
+		return found.items.map(actionOf);
+	}
+
+	async action(slug: string): Promise<CatalogueAction | null> {
+		try {
+			const path = `/tools/${encodeURIComponent(slug)}`;
+			return actionOf(await this.#ask("read an action", path, actionSchema));
+		} catch (error) {
+			if (error instanceof ComposioFault && error.status === 404) return null;
+			throw error;
+		}
+	}
+
+	async createReadingSession({
+		accountId,
+		userId,
+		toolkit,
+		authConfigId,
+	}: AccountOwnership): Promise<string> {
+		const off = { enable: false };
+		const made = await this.#ask("open a bot's session", "/tool_router/session", sessionSchema, {
+			method: "POST",
+			body: {
+				user_id: userId,
+				toolkits: { enable: [toolkit] },
+				tags: { enable: ["readOnlyHint"] },
+				auth_configs: { [toolkit]: authConfigId },
+				connected_accounts: { [toolkit]: [accountId] },
+				manage_connections: off,
+				workbench: off,
+				proxy_execute: off,
+				search: off,
+				execute: { enable_multi_execute: false },
+				multi_account: off,
+				instant: false,
+			},
+		});
+		return made.session_id;
+	}
+
+	execute(session: string, slug: string, args: Record<string, unknown>): Promise<Executed> {
+		const path = `/tool_router/session/${encodeURIComponent(session)}/execute`;
+		return this.#ask("run an action", path, executedSchema, {
+			method: "POST",
+			body: { tool_slug: slug, arguments: args },
+			signal: AbortSignal.timeout(ACTION_TIMEOUT_MS),
+		});
 	}
 
 	async deleteAccount(accountId: string): Promise<void> {
@@ -319,12 +450,14 @@ export class Composio {
 			body: body === undefined ? undefined : JSON.stringify(body),
 		}).catch(() => null);
 		if (!response) throw new ComposioFault(operation);
+		const text = await boundedText(response, operation).catch((error: unknown) => {
+			if (error instanceof AnswerTooLarge) throw error;
+			return "";
+		});
 		if (!response.ok) {
-			await response.body?.cancel();
-			throw new ComposioFault(operation, response.status);
+			throw new ComposioFault(operation, response.status, refusalOf(response, text));
 		}
-		const answer: unknown = await response.json().catch(() => null);
-		const read = schema.safeParse(answer);
+		const read = schema.safeParse(decoded(text));
 		if (!read.success) throw new ComposioFault(operation);
 		return read.data;
 	}

@@ -2,7 +2,7 @@ import * as z from "zod/mini";
 
 import { declaresAll } from "./app-actions.ts";
 import { LIST_REPOSITORIES } from "./composio.ts";
-import type { AppRepositories, AppRepository } from "./credentials-rpc.ts";
+import type { AppRepositories, AppRepository, ListedRepositories } from "./credentials-rpc.ts";
 import type { ConnectedApp } from "./lib/apps.ts";
 import type { AppAction, AppCallCheck, BotAppAccess } from "./workspace-rpc.ts";
 
@@ -54,18 +54,21 @@ function staysWithin(owner: string, name: string, value: unknown): boolean {
 	return !COMPARED.test(name) || comparesWithin(owner, value);
 }
 
+const requiresARepository = ({ parameters: { required = [] } }: AppAction) =>
+	required.includes("owner") && required.includes("repo");
+
 function checkRepository(
 	chosen: readonly AppRepository[],
-	{ slug, parameters: { required = [] } }: AppAction,
+	action: AppAction,
 	args: Record<string, unknown>,
 ): AppCallCheck {
+	const { slug } = action;
 	if (slug === LIST_REPOSITORIES) {
 		return { may: "list-chosen", repositories: chosen.map(({ name }) => name) };
 	}
 	const { owner, repo, ...others } = args;
 	const named =
-		required.includes("owner") &&
-		required.includes("repo") &&
+		requiresARepository(action) &&
 		typeof owner === "string" &&
 		typeof repo === "string" &&
 		NAME.test(owner) &&
@@ -111,6 +114,20 @@ export class AppAccess {
 			: { may: "send" };
 		const isSent = "may" in checked && checked.may === "send";
 		return isSent && !declaresAll(action.parameters, args) ? { refused: "undeclared" } : checked;
+	}
+
+	switchedOn(bot: string): string[] {
+		if (!this.#around.isMember(bot)) return [];
+		return this.#all().flatMap((each) => (each.bot === bot && each.on ? [each.connection] : []));
+	}
+
+	chosen(bot: string, connection: string): string[] | undefined {
+		return this.#of(bot, connection)?.repositories?.map(({ name }) => name);
+	}
+
+	offers(bot: string, connection: string, action: AppAction): boolean {
+		if (!this.#of(bot, connection)?.repositories || action.slug === LIST_REPOSITORIES) return true;
+		return requiresARepository(action) && !LEAVES_THE_REPOSITORY.test(action.slug);
 	}
 
 	forgetBot(bot: string): void {
@@ -206,8 +223,9 @@ export class AppAccess {
 	}
 
 	async #available(bot: string, connection: string): Promise<Response> {
-		const available = await this.#read(connection);
-		if (available instanceof Response) return available;
+		const read = await this.#read(connection);
+		if (read instanceof Response) return read;
+		const { repositories: available, isCut } = read;
 		const access = this.#of(bot, connection);
 		const isReplaced = ({ id, name }: AppRepository) =>
 			available.some((each) => sameName(each.name, name) && each.id !== id);
@@ -219,10 +237,11 @@ export class AppAccess {
 		return fresh({
 			available: available.map(({ name }) => name),
 			replaced: replaced.map(({ name }) => name),
+			...(isCut && { isCut }),
 		});
 	}
 
-	async #read(connection: string): Promise<AppRepository[] | Response> {
+	async #read(connection: string): Promise<ListedRepositories | Response> {
 		const read = await this.#around.repositories(connection);
 		if ("refused" in read) {
 			return read.refused === "not-connected"
@@ -230,6 +249,6 @@ export class AppAccess {
 				: refuse(502, "The repositories couldn’t be read. Try again in a moment.");
 		}
 		this.#listed.set(connection, read.repositories);
-		return read.repositories;
+		return read;
 	}
 }
