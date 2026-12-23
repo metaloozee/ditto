@@ -38,7 +38,7 @@ const listed = (names: readonly string[]) =>
 export interface AppsHandlers {
 	onConnect: (app: string) => Promise<string | undefined>;
 	onReconnect: (connection: string) => Promise<string | undefined>;
-	onDisconnect: (connection: string) => Promise<Disconnected>;
+	onDisconnect: (connection: string) => Promise<Disconnected | { refused: string }>;
 	onAskAgain: (connection: string, rule: string) => Promise<string | undefined>;
 	onReload: () => void;
 }
@@ -495,7 +495,20 @@ function ConnectSheet({
 	);
 }
 
-type View = { at: "accounts" } | { at: "ask" | "left"; connection: AppConnection };
+type Unrevoked = Extract<Disconnected, { revoked: false }>["why"];
+type View =
+	| { at: "accounts" }
+	| { at: "ask"; connection: AppConnection }
+	| { at: "left"; connection: AppConnection; why: Unrevoked };
+
+function unrevoked({ name, accessPage }: App, account: string, why: Unrevoked): string {
+	if (why === "shared") {
+		return `Your bots lost ${account}. Ditto didn’t ask ${name} to withdraw the access, because that could also end another account you connected. Removing Composio yourself could too.`;
+	}
+	const again = why === "trying-again";
+	const where = accessPage ? "" : `: look for connected apps in ${name}’s settings`;
+	return `Your bots lost ${account}, but ${name} couldn’t be asked to withdraw the access. ${again ? "Ditto keeps trying. You can also" : "You can"} remove Composio yourself${where}.`;
+}
 
 function AppSheet({
 	app,
@@ -563,7 +576,7 @@ function AppSheet({
 			<TaskSheet
 				{...sheet}
 				title={`${app.name} may still list Composio`}
-				description={`Your bots lost ${account}, but ${app.name} couldn’t be asked to withdraw the access. Ditto keeps trying. You can also remove Composio yourself${app.accessPage ? "" : `: look for connected apps in ${app.name}’s settings`}.`}
+				description={unrevoked(app, account, view.why)}
 				actions={
 					<>
 						{app.accessPage && (
@@ -606,7 +619,7 @@ function AppSheet({
 							const ended = await onDisconnect(connection.id);
 							setEnding(false);
 							if ("refused" in ended) return refused(ended.refused);
-							if (!ended.revoked) return setView({ at: "left", connection });
+							if (!ended.revoked) return setView({ at: "left", connection, why: ended.why });
 							toast({
 								id: "notice-apps",
 								state: "success",

@@ -202,10 +202,14 @@ export type ActedOnScreen =
 			error?: string;
 	  };
 
-export interface GatedAction {
+export interface ShellAction {
 	kind: "shell";
 	command: string;
 }
+
+export type GatedAction = ShellAction;
+export type ActionKind = GatedAction["kind"];
+export type ActionOf<K extends ActionKind> = Extract<GatedAction, { kind: K }>;
 
 export interface ActionApproval {
 	id: string;
@@ -245,13 +249,22 @@ export interface DeskAction {
 	title: string;
 }
 
-export interface ActionRule {
-	id: string;
-	effect: "ask" | "allow" | "deny";
-	kind: GatedAction["kind"];
-	pattern: string;
-	createdAt: string;
+interface RuleTargets {
+	shell: { pattern: string };
 }
+
+export type RuleTarget<K extends ActionKind = ActionKind> = {
+	[Kind in K]: { kind: Kind } & RuleTargets[Kind];
+}[K];
+
+export type NewRule<K extends ActionKind = ActionKind> = RuleTarget<K> & {
+	effect: "ask" | "allow" | "deny";
+};
+
+export type ActionRule<K extends ActionKind = ActionKind> = NewRule<K> & {
+	id: string;
+	createdAt: string;
+};
 
 export type Verdict = "allow" | "ask";
 
@@ -369,10 +382,9 @@ export interface TaskVerdict {
 
 export type UncertainAnswer = "once" | "declined";
 
-export interface TaskAction {
+export type TaskAction = GatedAction & {
 	id: string;
 	task: string;
-	command: string;
 	outcome: "confirmed" | "stopped" | "unknown";
 	sentAt: string;
 	started: boolean;
@@ -381,17 +393,16 @@ export interface TaskAction {
 	answer?: UncertainAnswer;
 	answeredAt?: string;
 	answeredVia?: AnsweredVia;
-}
+};
 
-export type SentAction = Pick<TaskAction, "id" | "task" | "command">;
+export type SentAction = GatedAction & { id: string; task: string };
 
-export interface AnsweredAction {
+export type AnsweredAction = GatedAction & {
 	id: string;
 	bot: string;
 	turn: string;
-	command: string;
 	answer: UncertainAnswer;
-}
+};
 
 export interface TaskAuthority {
 	bot: string;
@@ -786,6 +797,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		query: string,
 	): Promise<FoundActions | AppRefusal>;
 	runAppAction(bot: string, turn: string, order: AppOrder): Promise<AppRead | AppRefusal>;
+	endAppAccess(connection: string): void;
 	sharedProfile(): Fact[];
 	sharedPreferences(bot: string): string[];
 	share(

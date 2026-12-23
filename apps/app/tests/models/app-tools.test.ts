@@ -5,10 +5,10 @@ import type { Turn } from "../../src/bot-rpc.ts";
 import type { ComposioPlan, ComposioRequest } from "../auth/fake-composio.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
-import { appAccess, composio, connected, plan } from "../workspace/connect-app.ts";
+import { appAccess, composio, connected, disconnectApp, plan } from "../workspace/connect-app.ts";
 import { at, computer, stop } from "./computer.ts";
 import { openCodeConversations } from "./opencode.ts";
-import { botStored, connectKey, messages, owner, post, send } from "./owner.ts";
+import { botStored, connectKey, messages, owner, post, send, stored } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
 
 type Owner = Awaited<ReturnType<typeof withGitHub>>;
@@ -53,8 +53,8 @@ const ask = ({ context, workspaceId, botId }: Owner, message: string) =>
 	post(context, workspaceId, botId, message);
 
 async function turnFor({ context, workspaceId, botId }: Owner, message: string) {
-	const stored = await botStored(context, workspaceId, botId);
-	const found = Object.entries(stored)
+	const kept = await botStored(context, workspaceId, botId);
+	const found = Object.entries(kept)
 		.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
 		.find((turn) => turn.message === message);
 	if (!found) throw new Error(`No turn for “${message}”`);
@@ -239,6 +239,24 @@ describe("what the Workspace refuses", () => {
 		expect(calls).toHaveLength(1);
 		expect(await records(signedIn)).toMatchObject([{ outcome: "discarded" }]);
 		expect(JSON.stringify(await workersAiConversations(accountId))).not.toContain(MARKER);
+	});
+});
+
+describe("an app that is disconnected during a call", () => {
+	it("drops the answer and forgets its session", async () => {
+		const signedIn = await withApps();
+		const { context, connection, accountId } = signedIn;
+		await answering({ [ISSUES]: [{ data: { title: MARKER }, afterMs: 3_000 }] });
+		await runs(ISSUES);
+		await says("It is gone.");
+		const asked = ask(signedIn, "Read them");
+		await expect.poll(async () => (await records(signedIn)).length, { timeout: 15_000 }).toBe(1);
+		expect(await stored(context)).toContain("app-session:");
+		await disconnectApp(context, connection);
+		await asked;
+		expect(await records(signedIn)).toMatchObject([{ outcome: "discarded" }]);
+		expect(JSON.stringify(await workersAiConversations(accountId))).not.toContain(MARKER);
+		expect(await stored(context)).not.toContain("app-session:");
 	});
 });
 

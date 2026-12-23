@@ -14,6 +14,12 @@ Whoever opens a connection link and signs in becomes the account behind it, so a
 
 That leaves a gap: the sender could open the return address before the other person's browser does. Composio's callback identity verifier closes it, because the account becomes active only after Ditto confirms who came back. It needs a public HTTPS address and a project-wide setting, so it would add a step for every operator and can't work on a local stage. Consider it before running Ditto for people who don't know each other.
 
+## Disconnecting
+
+Credentials deletes the connection and records what it owes in one write, so no bot can use it from then on. Next the Workspace deletes the bots' access. Only then does Ditto ask Composio to revoke the access, and after that to delete the account, because revoking needs the account to exist. Each step is tried at most six times. If the access can't be revoked, the owner is told where to do it, and the account is still deleted.
+
+A provider can treat two connections of the same person as one grant, so revoking one may end the other. Google does this across every app that uses the same OAuth client. Whether GitHub does it through Composio is unknown. Ditto therefore doesn't revoke while another connection to that provider may belong to the same person. It counts them as different people only when both have an ID from the provider and the IDs differ; a name isn't proof. It deletes the account at Composio and tells the owner why the provider may still list Composio. Disconnecting the last of them revokes the access. The cost is that some access stays authorised at the provider, though unused, when Ditto can't tell two accounts apart.
+
 ## Private results and the computer
 
 This replaces one rule of [ADR-0016](0016-keep-accounts-outside-the-shared-computer.md): that a model context with private app results has no computer tools. One bot may read an issue and reproduce it on the shared computer in the same turn. Separate contexts would make the owner carry details between them, and a bot could still write private text into a command in the next step. Approved sites and the review of commands stand between the two instead. The rest of ADR-0016 stands. Accounts, credentials and sign-ins stay outside the shared computer.

@@ -2,7 +2,7 @@ import * as z from "zod/mini";
 
 import type { BotAppAccess } from "#/workspace-rpc.ts";
 
-import type { App, ConnectedApp, OfferedApps } from "./apps.ts";
+import type { App, ConnectedApp, Disconnected, OfferedApps } from "./apps.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { refusal, UNREACHABLE } from "./model-access-api.ts";
 
@@ -83,6 +83,25 @@ export const chooseRepository = (
 	repository: string,
 	on: boolean,
 ) => put(`${accessPath(workspaceId)}/${connection}/${bot}/repositories`, { repository, on });
+
+const disconnectedSchema: z.ZodMiniType<Disconnected> = z.union([
+	z.object({ revoked: z.literal(true) }),
+	z.object({
+		revoked: z.literal(false),
+		why: z.enum(["trying-again", "not-possible", "shared"]),
+	}),
+]);
+
+export async function disconnectApp(
+	connection: string,
+): Promise<Disconnected | { refused: string }> {
+	const response = await fetch(`/api/apps/connections/${connection}`, {
+		method: "DELETE",
+	}).catch(() => null);
+	if (!response?.ok) return { refused: (await refusal(response)) ?? UNREACHABLE };
+	const ended = disconnectedSchema.safeParse(await response.json().catch(() => null));
+	return ended.data ?? { refused: UNREACHABLE };
+}
 
 export async function leaveToConnect(app: string): Promise<string | undefined> {
 	const response = await fetch(`/api/apps/${encodeURIComponent(app)}/connect`, {

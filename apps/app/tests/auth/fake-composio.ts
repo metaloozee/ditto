@@ -8,7 +8,13 @@ export const COMPOSIO_API_KEY = "ak_KEYMARKER_test";
 export type ComposioRequest = { method: string; path: string; body: Record<string, unknown> };
 
 export type AppConsent =
-	| { who?: string; label?: string; accountInReturn?: string; elsewhere?: true }
+	| {
+			who?: string;
+			providerId?: string;
+			label?: string;
+			accountInReturn?: string;
+			elsewhere?: true;
+	  }
 	| { cancel: true }
 	| { fail: true };
 
@@ -20,6 +26,8 @@ export type ComposioPlan = {
 	repositories?: Record<string, number>;
 	repositoriesDown?: boolean;
 	answers?: Record<string, FakeAnswer[]>;
+	revoke?: 400 | 404 | 409 | 500 | "hold";
+	deleteDown?: boolean;
 };
 
 export type FakeAnswer = {
@@ -38,8 +46,9 @@ type FakeAccount = {
 	owner: string;
 	toolkit: string;
 	config: string;
-	status: "INITIATED" | "ACTIVE" | "FAILED";
+	status: "INITIATED" | "ACTIVE" | "FAILED" | "REVOKED";
 	who?: string;
+	providerId?: string;
 	label?: string;
 	error?: string;
 };
@@ -168,6 +177,7 @@ export function fakeComposio() {
 			} else {
 				account.status = "ACTIVE";
 				account.who = consent.who;
+				account.providerId = consent.providerId ?? consent.who;
 				account.label = consent.label;
 				if (consent.elsewhere) account.owner = "somebody-else";
 				back.searchParams.set("status", "success");
@@ -326,14 +336,29 @@ export function fakeComposio() {
 					})),
 			);
 		}
+		const revoking = /^\/connected_accounts\/([^/]+)\/revoke$/.exec(path)?.[1];
+		if (revoking && method === "POST") {
+			if (plan.revoke === "hold") return true;
+			if (plan.revoke) return refuse(plan.revoke, "ConnectedAccount_NotRevoked");
+			const account = accounts.get(revoking);
+			if (!account) return refuse(404, "ConnectedAccount_NotFound");
+			const revoked_tokens = account.status === "REVOKED" ? [] : ["access_token"];
+			account.status = "REVOKED";
+			const connected_account = { id: account.id, status: account.status };
+			return json(200, { revoked_tokens, connected_account });
+		}
 		if (path.startsWith("/connected_accounts/") && method === "DELETE") {
+			if (plan.deleteDown) return refuse(500, "Internal");
 			const gone = accounts.delete(path.slice("/connected_accounts/".length));
 			return gone ? json(200, { success: true }) : refuse(404, "ConnectedAccount_NotFound");
 		}
 		if (path === "/tools/execute/GITHUB_WHO_AM_I" && method === "POST") {
 			const account = accounts.get(String(body.connected_account_id));
 			if (account?.owner !== body.user_id || !account?.who) return refuse(404, "Tool_NotFound");
-			const data = { display_name: account.who, data: { id: "583231", login: account.who } };
+			const data = {
+				display_name: account.who,
+				data: { id: account.providerId, login: account.who },
+			};
 			return json(200, { data, error: null, successful: true });
 		}
 		if (

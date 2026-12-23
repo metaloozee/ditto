@@ -63,8 +63,18 @@ const accountSchema = z.object({
 
 const whoAmISchema = z.object({
 	successful: z.literal(true),
-	data: z.object({ display_name: z.optional(z.nullable(z.string())) }),
+	data: z.object({
+		display_name: z.optional(z.nullable(z.string())),
+		data: z.optional(z.unknown()),
+	}),
 });
+
+const providerUserSchema = z.object({
+	id: z.optional(z.union([z.string(), z.number()])),
+	sub: z.optional(z.string()),
+});
+
+const CANNOT_BE_REVOKED = [400, 404, 409];
 
 const repositoriesSchema = z.object({
 	successful: z.literal(true),
@@ -129,10 +139,19 @@ export interface AccountOwnership {
 	authConfigId: string;
 }
 
-export interface ConnectedAccount {
+export interface ProviderUser {
+	kind: "id" | "sub";
+	id: string;
+}
+
+export interface Identity {
+	who?: string;
+	providerUser?: ProviderUser;
+}
+
+export interface ConnectedAccount extends Identity {
 	status: string;
 	usable: boolean;
-	who?: string;
 	error?: string;
 }
 
@@ -155,6 +174,12 @@ export class ComposioFault extends Error {
 }
 
 export class AnswerTooLarge extends ComposioFault {}
+
+function providerUserOf(profile: unknown): ProviderUser | undefined {
+	const { id, sub } = providerUserSchema.safeParse(profile).data ?? {};
+	if (sub) return { kind: "sub", id: sub };
+	return id ? { kind: "id", id: String(id) } : undefined;
+}
 
 const isSignIn = (scheme: string | undefined) =>
 	scheme !== undefined && SIGN_IN_SCHEMES.includes(scheme);
@@ -316,14 +341,16 @@ export class Composio {
 		};
 	}
 
-	async whoAmI({ accountId, userId, toolkit }: AccountOwnership): Promise<string | undefined> {
+	async whoAmI({ accountId, userId, toolkit }: AccountOwnership): Promise<Identity> {
 		const answer = await this.#ask(
 			"read whose account it is",
 			`/tools/execute/${encodeURIComponent(`${toolkit.toUpperCase()}_WHO_AM_I`)}`,
 			whoAmISchema,
 			{ method: "POST", body: { connected_account_id: accountId, user_id: userId, arguments: {} } },
 		);
-		return answer.data.display_name?.trim() || undefined;
+		const who = answer.data.display_name?.trim();
+		const providerUser = providerUserOf(answer.data.data);
+		return { ...(who && { who }), ...(providerUser && { providerUser }) };
 	}
 
 	async repositories({ accountId, userId }: AccountOwnership): Promise<ListedRepositories> {
@@ -399,6 +426,18 @@ export class Composio {
 			body: { tool_slug: slug, arguments: args },
 			signal: AbortSignal.timeout(ACTION_TIMEOUT_MS),
 		});
+	}
+
+	async revokeAccount(accountId: string): Promise<boolean> {
+		const path = `/connected_accounts/${encodeURIComponent(accountId)}/revoke`;
+		try {
+			await this.#ask("revoke a connected account", path, z.unknown(), { method: "POST" });
+			return true;
+		} catch (error) {
+			const status = error instanceof ComposioFault ? error.status : undefined;
+			if (status !== undefined && CANNOT_BE_REVOKED.includes(status)) return false;
+			throw error;
+		}
 	}
 
 	async deleteAccount(accountId: string): Promise<void> {

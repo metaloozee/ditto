@@ -4,8 +4,14 @@ import type { BrowserContext, Page } from "playwright";
 import { afterEach, describe, expect, inject, it } from "vite-plus/test";
 
 import type { ComposioRequest } from "../auth/fake-composio.ts";
-import { gitHubUser, newVisitor, open } from "../auth/visitor.ts";
-import { addSpecialist, owner, stored } from "../models/owner.ts";
+import {
+	gitHubUser,
+	newVisitor,
+	newVisitorContext,
+	open,
+	signInWithGitHub,
+} from "../auth/visitor.ts";
+import { addSpecialist, failNextOfCredentials, owner, stored } from "../models/owner.ts";
 import {
 	appAccess,
 	comeBack,
@@ -14,6 +20,9 @@ import {
 	connected,
 	connections,
 	consentAt,
+	disconnectApp,
+	evictCredentials,
+	makeCleanUpDue,
 	plan,
 	startConnecting,
 } from "./connect-app.ts";
@@ -26,7 +35,7 @@ async function composioRequests(accountId: string) {
 }
 
 async function composioAccounts(accountId: string) {
-	const accounts = (await (await composio("accounts")).json()) as { owner: string }[];
+	const accounts = (await (await composio("accounts")).json()) as { id: string; owner: string }[];
 	return accounts.filter((each) => each.owner === accountId);
 }
 
@@ -428,5 +437,228 @@ describe("choosing which bots use an app", () => {
 		expect(await access.turn("not-connected", botId, true)).toBe(404);
 		expect(await access.all()).toEqual([]);
 		expect(await access.check("bot-unknown", github)).toEqual({ refused: "not-a-member" });
+	});
+});
+
+describe("disconnecting an app", () => {
+	const used = async (consent: { who: string; providerId?: string }) => {
+		const { context, workspaceId, botId, ...rest } = await owner();
+		const github = await connectAnother(context, consent);
+		const access = appAccess(context, workspaceId);
+		await plan({ repositories: { "acme/web": 1 } });
+		expect(await access.turn(github, botId, true)).toBe(204);
+		expect(await access.choose(github, botId, "acme/web")).toBe(204);
+		expect(await access.check(botId, github)).toEqual({ may: "send" });
+		return { ...rest, context, workspaceId, botId, github, access };
+	};
+	const connectAnother = async (
+		context: BrowserContext,
+		consent: { who?: string; providerId?: string; label?: string },
+	) => {
+		await connect(context, consent);
+		const made = (await connections(context)).at(-1);
+		if (!made) throw new Error("GitHub didn't connect");
+		return made.id;
+	};
+	const endingCalls = async (accountIds: readonly string[]) => {
+		const requests = (await (await composio("requests")).json()) as ComposioRequest[];
+		return requests.flatMap(({ method, path }) => {
+			const of = accountIds.findIndex((id) => path.startsWith(`/connected_accounts/${id}`));
+			return of < 0 ? [] : [`${path.endsWith("/revoke") ? "revoke" : method.toLowerCase()} ${of}`];
+		});
+	};
+	const accountIdsOf = async (accountId: string) =>
+		(await composioAccounts(accountId)).map(({ id }) => id);
+	const cleanedUp = (accountId: string) =>
+		expect.poll(() => composioAccounts(accountId), { timeout: 10_000 }).toEqual([]);
+
+	it("takes it from every bot, revokes the access and deletes the account", async () => {
+		const { context, workspaceId, accountId, user, botId, github, access } = await used({
+			who: "octo-leaving",
+		});
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		expect(await access.turn(github, writer, true)).toBe(204);
+		const accounts = await accountIdsOf(accountId);
+
+		const page = await context.newPage();
+		page.setDefaultTimeout(8_000);
+		await open(page, "/?view=apps");
+		await appRow(page, "GitHub").click();
+		await page.getByRole("button", { name: "Disconnect octo-leaving" }).click();
+		const sheet = page.getByRole("dialog", { name: "Disconnect octo-leaving?" });
+		await sheet.getByText("Ditto and Writer lose it at once").waitFor();
+		await sheet.getByRole("button", { name: "Disconnect" }).click();
+		await page.getByText("octo-leaving is disconnected").waitFor();
+		await expect.poll(() => appRow(page, "GitHub").getByText("Connected").count()).toBe(0);
+
+		expect(await access.all()).toEqual([]);
+		for (const bot of [botId, writer]) {
+			expect(await access.check(bot, github)).toEqual({ refused: "off" });
+		}
+		await cleanedUp(accountId);
+		expect(await endingCalls(accounts)).toEqual(["revoke 0", "delete 0"]);
+		expect(await access.turn(github, botId, true)).toBe(404);
+
+		const signedInAgain = await newVisitorContext();
+		await signInWithGitHub(signedInAgain, user);
+		expect((await signedInAgain.request.get("/api/apps")).status()).toBe(200);
+
+		const again = await connectAnother(context, { who: "octo-leaving" });
+		expect(again).not.toBe(github);
+		for (const bot of [botId, writer]) {
+			expect(await access.check(bot, again)).toEqual({ refused: "off" });
+		}
+	});
+
+	it("ends every bot's access before it asks Composio, and finishes after an interruption", async () => {
+		const { context, accountId, botId, github, access } = await used({ who: "octo-interrupted" });
+		const accounts = await accountIdsOf(accountId);
+		await plan({ revoke: "hold" });
+		const leaving = disconnectApp(context, github);
+		await expect.poll(() => endingCalls(accounts)).toEqual(["revoke 0"]);
+		expect(await access.check(botId, github)).toEqual({ refused: "off" });
+		expect(await connections(context)).toEqual([]);
+		await evictCredentials(context);
+		expect((await leaving).status).toBe(503);
+
+		await plan({});
+		await makeCleanUpDue(context);
+		await cleanedUp(accountId);
+		expect(await endingCalls(accounts)).toEqual(["revoke 0", "revoke 0", "delete 0"]);
+		expect(await connections(context)).toEqual([]);
+		expect(await access.all()).toEqual([]);
+		expect(await disconnectApp(context, github)).toEqual({ status: 200, body: { revoked: true } });
+	});
+
+	it("says when the app couldn't be asked, with where to revoke it, and tries again", async () => {
+		const { context, accountId, access } = await used({ who: "octo-unasked" });
+		const accounts = await accountIdsOf(accountId);
+		await plan({ revoke: 500 });
+		const page = await context.newPage();
+		page.setDefaultTimeout(8_000);
+		await open(page, "/?view=apps");
+		await appRow(page, "GitHub").click();
+		await page.getByRole("button", { name: "Disconnect octo-unasked" }).click();
+		await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+		const told = page.getByRole("dialog", { name: "GitHub may still list Composio" });
+		await told.getByText("Ditto keeps trying.").waitFor();
+		const link = told.getByRole("link", { name: "Open GitHub’s access page" });
+		expect(await link.getAttribute("href")).toBe("https://github.com/settings/applications");
+		expect(await access.all()).toEqual([]);
+		expect(await composioAccounts(accountId)).toHaveLength(1);
+
+		await plan({});
+		await makeCleanUpDue(context);
+		await cleanedUp(accountId);
+		expect(await endingCalls(accounts)).toEqual(["revoke 0", "revoke 0", "delete 0"]);
+		expect(await connections(context)).toEqual([]);
+	});
+
+	it("stops asking after six tries, and still deletes the account", async () => {
+		const { context, accountId, github } = await used({ who: "octo-down" });
+		const accounts = await accountIdsOf(accountId);
+		await plan({ revoke: 500, deleteDown: true });
+		expect((await disconnectApp(context, github)).body).toEqual({
+			revoked: false,
+			why: "trying-again",
+		});
+		const revokes = async () =>
+			(await endingCalls(accounts)).filter((each) => each === "revoke 0").length;
+		const deletes = async () =>
+			(await endingCalls(accounts)).filter((each) => each === "delete 0").length;
+		for (let tries = 2; tries <= 6; tries += 1) {
+			expect(await deletes()).toBe(0);
+			await makeCleanUpDue(context);
+			await expect.poll(revokes).toBe(tries);
+		}
+		await expect.poll(deletes).toBe(1);
+		await plan({});
+		await makeCleanUpDue(context);
+		await cleanedUp(accountId);
+		expect(await revokes()).toBe(6);
+		expect((await disconnectApp(context, github)).body).toEqual({
+			revoked: false,
+			why: "not-possible",
+		});
+	});
+
+	it.each([400, 404, 409] as const)(
+		"doesn't ask again after Composio's %s, and says so",
+		async (revoke) => {
+			const { context, accountId, github } = await used({ who: "octo-expired" });
+			const accounts = await accountIdsOf(accountId);
+			await plan({ revoke });
+			expect((await disconnectApp(context, github)).body).toEqual({
+				revoked: false,
+				why: "not-possible",
+			});
+			await cleanedUp(accountId);
+			expect(await endingCalls(accounts)).toEqual(["revoke 0", "delete 0"]);
+		},
+	);
+
+	it("leaves another account and its bots alone", async () => {
+		const { context, accountId, botId, github: work, access } = await used({ who: "octo-work" });
+		const home = await connectAnother(context, { who: "octo-home" });
+		await plan({ repositories: { "acme/web": 1 } });
+		await access.turn(home, botId, true);
+		await access.choose(home, botId, "acme/web");
+		const accounts = await accountIdsOf(accountId);
+
+		expect((await disconnectApp(context, work)).body).toEqual({ revoked: true });
+		await expect.poll(() => composioAccounts(accountId)).toHaveLength(1);
+		expect(await endingCalls(accounts)).toEqual(["revoke 0", "delete 0"]);
+		expect((await connections(context)).map(({ id }) => id)).toEqual([home]);
+		expect(await access.check(botId, work)).toEqual({ refused: "off" });
+		expect(await access.check(botId, home)).toEqual({ may: "send" });
+	});
+
+	it.each([
+		["is the same person at GitHub", { who: "octo-renamed", providerId: "octo-twice" }],
+		["didn't say whose it is", {}],
+	])("doesn't revoke while another connection %s", async (_, other) => {
+		const { context, accountId, github: first } = await used({ who: "octo-twice" });
+		const second = await connectAnother(context, other);
+		const accounts = await accountIdsOf(accountId);
+		const page = await context.newPage();
+		page.setDefaultTimeout(8_000);
+		await open(page, "/?view=apps");
+		await appRow(page, "GitHub").click();
+		await page.getByRole("button", { name: "Disconnect octo-twice" }).click();
+		await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+		const told = page.getByRole("dialog", { name: "GitHub may still list Composio" });
+		await told.getByText("could also end another account you connected").waitFor();
+		await expect.poll(() => composioAccounts(accountId)).toHaveLength(1);
+		expect(await endingCalls(accounts)).toEqual(["delete 0"]);
+		expect((await disconnectApp(context, first)).body).toEqual({ revoked: false, why: "shared" });
+
+		expect((await disconnectApp(context, second)).body).toEqual({ revoked: true });
+		await cleanedUp(accountId);
+		expect(await endingCalls(accounts)).toEqual(["delete 0", "revoke 1", "delete 1"]);
+	});
+
+	it("doesn't revoke later what the owner connected again meanwhile", async () => {
+		const { context, accountId, github } = await used({ who: "octo-back" });
+		await plan({ revoke: 500 });
+		await disconnectApp(context, github);
+		const accounts = await accountIdsOf(accountId);
+		const again = await connectAnother(context, { who: "octo-back" });
+		await plan({});
+		await makeCleanUpDue(context);
+		await expect.poll(() => composioAccounts(accountId)).toHaveLength(1);
+		expect(await endingCalls(accounts)).toEqual(["revoke 0", "delete 0"]);
+		expect((await connections(context)).map(({ id }) => id)).toEqual([again]);
+	});
+
+	it("disconnects only for the owner, and leaves everything as it was when it can't start", async () => {
+		const { context, botId, github, access } = await used({ who: "octo-mine" });
+		const stranger = await owner();
+		expect((await disconnectApp(stranger.context, github)).status).toBe(404);
+		const { context: visitor } = await newVisitor();
+		expect((await disconnectApp(visitor, github)).status).toBe(401);
+		await failNextOfCredentials(context, { alarms: 1 });
+		expect((await disconnectApp(context, github)).status).toBe(503);
+		expect(await access.check(botId, github)).toEqual({ may: "send" });
+		expect(await connections(context)).toHaveLength(1);
 	});
 });

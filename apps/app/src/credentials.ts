@@ -19,7 +19,7 @@ import type {
 	ModelAccessView,
 	Tidy,
 } from "./credentials-rpc.ts";
-import type { ConnectedApp, ConnectReturn, OfferedApps } from "./lib/apps.ts";
+import type { ConnectedApp, ConnectReturn, Disconnected, OfferedApps } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import {
 	CHATGPT_MODELS,
@@ -215,6 +215,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		this.env,
 		() => this.#accountId(),
 		(due) => this.#schedule(due),
+		(workspaceId, connection) => this.env.WORKSPACE.getByName(workspaceId).endAppAccess(connection),
 	);
 	readonly #appSessions = new AppSessions(this.ctx.storage.kv, (connection) =>
 		this.#apps.reach(connection),
@@ -347,6 +348,22 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		args: Record<string, unknown>,
 	): Promise<{ result: string | null } | AppFailure> {
 		return this.#appSessions.send(connection, bot, slug, args);
+	}
+
+	async disconnectApp(connection: string, workspaceId: string): Promise<Disconnected | null> {
+		const ended = await this.#apps.disconnect(connection, workspaceId);
+		this.#appSessions.forget(connection);
+		return ended;
+	}
+
+	async makeAppCleanUpDue(): Promise<void> {
+		testStageOnly(this.env);
+		await this.#apps.makeCleanUpDue();
+	}
+
+	evict(): void {
+		testStageOnly(this.env);
+		this.ctx.abort("evicted by the test stage");
 	}
 
 	async loseComposioKey(): Promise<void> {

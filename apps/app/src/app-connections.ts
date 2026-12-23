@@ -4,10 +4,18 @@ import {
 	Composio,
 	ComposioFault,
 	type ConnectedAccount,
+	type ProviderUser,
 	type Toolkit,
 } from "./composio.ts";
 import type { AppConnectRefusal, AppRepositories, AppReturn } from "./credentials-rpc.ts";
-import type { App, ConnectedApp, ConnectProblem, ConnectReturn, OfferedApps } from "./lib/apps.ts";
+import type {
+	App,
+	ConnectedApp,
+	ConnectProblem,
+	ConnectReturn,
+	Disconnected,
+	OfferedApps,
+} from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 
 interface Particulars {
@@ -38,7 +46,18 @@ interface StoredConnection extends AccountOwnership {
 	id: string;
 	app: AppDescription;
 	who?: string;
+	providerUser?: ProviderUser;
 	connectedAt: string;
+}
+
+type Grant = Pick<StoredConnection, "toolkit" | "providerUser">;
+
+interface EndedConnection extends Grant {
+	accountId: string;
+	workspaceId: string;
+	dueAt: number;
+	tries: number;
+	outcome?: "revoked" | "not-possible" | "shared";
 }
 
 interface Attempt extends AccountOwnership {
@@ -47,15 +66,17 @@ interface Attempt extends AccountOwnership {
 	expiresAt: number;
 }
 
-interface UnadoptedAccount {
-	attemptId: string;
+interface AccountToDelete {
+	attemptId?: string;
+	toolkit: string;
 	dueAt: number;
 	deleteTries: number;
 }
 
 const connectionKey = (id: string) => `app-connection:${id}`;
+const endedKey = (id: string) => `app-ended:${id}`;
 const attemptKey = (id: string) => `app-attempt:${id}`;
-const unadoptedKey = (accountId: string) => `app-unadopted:${accountId}`;
+const toDeleteKey = (accountId: string) => `app-to-delete:${accountId}`;
 
 const LINK_LIFETIME_MS = 10 * 60_000;
 const ANSWERS_EXPIRED_FOR_MS = 10 * 60_000;
@@ -65,6 +86,11 @@ const SETTLING_READS = 6;
 const SETTLING_PAUSE_MS = 1000;
 const DELETE_AGAIN_MS = 60_000;
 const MAX_DELETE_TRIES = 6;
+const END_AGAIN_MS = 60_000;
+const MAX_END_TRIES = 6;
+const OUTCOME_KEPT_MS = 10 * 60_000;
+
+const ONE_GOOGLE_GRANT = /^(gmail$|google)/;
 
 const UNFINISHED = ["INITIALIZING", "INITIATED"];
 
@@ -102,6 +128,15 @@ function configFor(toolkit: Toolkit, configs: AuthConfig[]): AuthConfig | undefi
 	return needsOwnApp(toolkit) ? own : (own ?? usable[0]);
 }
 
+const providerOf = ({ toolkit }: Grant) => (ONE_GOOGLE_GRANT.test(toolkit) ? "google" : toolkit);
+
+function mayShareGrant(one: Grant, other: Grant): boolean {
+	if (providerOf(one) !== providerOf(other)) return false;
+	const [a, b] = [one.providerUser, other.providerUser];
+	const knownToDiffer = a && b && a.kind === b.kind && a.id !== b.id;
+	return !knownToDiffer;
+}
+
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function problemOf(account: ConnectedAccount | null): ConnectProblem {
@@ -121,18 +156,22 @@ export class AppConnections {
 	readonly #env: AuthEnv;
 	readonly #owner: () => string;
 	readonly #scheduleBy: (due: number) => Promise<void>;
+	readonly #endBotAccess: (workspaceId: string, connection: string) => Promise<void>;
+	readonly #ending = new Map<string, Promise<Disconnected | null>>();
 
 	constructor(
 		storage: DurableObjectStorage,
 		env: AuthEnv,
 		owner: () => string,
 		scheduleBy: (due: number) => Promise<void>,
+		endBotAccess: (workspaceId: string, connection: string) => Promise<void>,
 	) {
 		this.#storage = storage;
 		this.#kv = storage.kv;
 		this.#env = env;
 		this.#owner = owner;
 		this.#scheduleBy = scheduleBy;
+		this.#endBotAccess = endBotAccess;
 	}
 
 	#composio(): Composio | null {
@@ -164,7 +203,9 @@ export class AppConnections {
 		const composio = this.#composio();
 		if (!composio) return { refused: "unavailable" };
 		try {
-			return await composio.repositories(connection);
+			const listed = await composio.repositories(connection);
+			const stillConnected = this.#kv.get(connectionKey(connectionId)) !== undefined;
+			return stillConnected ? listed : { refused: "not-connected" };
 		} catch (error) {
 			return { refused: told(error) };
 		}
@@ -229,11 +270,16 @@ export class AppConnections {
 				sessionId,
 				expiresAt,
 			};
-			const unadopted: UnadoptedAccount = { attemptId, dueAt, deleteTries: 0 };
+			const owed: AccountToDelete = {
+				attemptId,
+				toolkit: toolkit.slug,
+				dueAt,
+				deleteTries: 0,
+			};
 			await this.#scheduleBy(dueAt);
 			this.#storage.transactionSync(() => {
 				this.#kv.put(attemptKey(attemptId), attempt);
-				this.#kv.put(unadoptedKey(link.accountId), unadopted);
+				this.#kv.put(toDeleteKey(link.accountId), owed);
 			});
 			await this.#scheduleBy(dueAt);
 			return { url: link.url };
@@ -271,15 +317,20 @@ export class AppConnections {
 		await this.#scheduleBy(now);
 	}
 
-	#spend(attemptId: string, { accountId }: Attempt, dueAt: number): void {
-		const unadopted: UnadoptedAccount = { attemptId, dueAt, deleteTries: 0 };
+	#spend(attemptId: string, { accountId, toolkit }: Attempt, dueAt: number): void {
+		const owed: AccountToDelete = {
+			attemptId,
+			toolkit,
+			dueAt,
+			deleteTries: 0,
+		};
 		this.#storage.transactionSync(() => {
 			this.#kv.delete(attemptKey(attemptId));
-			this.#kv.put(unadoptedKey(accountId), unadopted);
+			this.#kv.put(toDeleteKey(accountId), owed);
 		});
 	}
 
-	#adopt(attempt: Attempt, { who }: ConnectedAccount): boolean {
+	#adopt(attempt: Attempt, { who, providerUser }: ConnectedAccount): boolean {
 		const { app, accountId, userId, toolkit, authConfigId } = attempt;
 		const connection: StoredConnection = {
 			id: crypto.randomUUID(),
@@ -289,23 +340,24 @@ export class AppConnections {
 			toolkit,
 			authConfigId,
 			...(who && { who }),
+			...(providerUser && { providerUser }),
 			connectedAt: new Date().toISOString(),
 		};
 		return this.#storage.transactionSync(() => {
-			const unadopted = this.#kv.get<UnadoptedAccount>(unadoptedKey(accountId));
-			const deleting = !unadopted || unadopted.deleteTries > 0;
+			const owed = this.#kv.get<AccountToDelete>(toDeleteKey(accountId));
+			const deleting = !owed || owed.deleteTries > 0;
 			if (deleting) return false;
-			this.#kv.delete(unadoptedKey(accountId));
+			this.#kv.delete(toDeleteKey(accountId));
 			this.#kv.put(connectionKey(connection.id), connection);
 			return true;
 		});
 	}
 
 	async #deleteSoon(accountId: string): Promise<void> {
-		const unadopted = this.#kv.get<UnadoptedAccount>(unadoptedKey(accountId));
-		if (!unadopted) return;
+		const owed = this.#kv.get<AccountToDelete>(toDeleteKey(accountId));
+		if (!owed) return;
 		const dueAt = Date.now();
-		this.#kv.put(unadoptedKey(accountId), { ...unadopted, dueAt });
+		this.#kv.put(toDeleteKey(accountId), { ...owed, dueAt });
 		await this.#scheduleBy(dueAt);
 	}
 
@@ -322,8 +374,8 @@ export class AppConnections {
 					continue;
 				}
 				if (!account?.usable) return account;
-				const who = await composio.whoAmI(attempt).catch(told);
-				return who && who !== "unavailable" ? { ...account, who } : account;
+				const known = await composio.whoAmI(attempt).catch(told);
+				return known === "unavailable" ? account : { ...account, ...known };
 			}
 		} catch (error) {
 			told(error);
@@ -331,19 +383,122 @@ export class AppConnections {
 		}
 	}
 
+	async disconnect(connectionId: string, workspaceId: string): Promise<Disconnected | null> {
+		if (this.#kv.get(connectionKey(connectionId))) {
+			const dueAt = Date.now() + END_AGAIN_MS;
+			await this.#scheduleBy(dueAt);
+			this.#storage.transactionSync(() => {
+				const connection = this.#kv.get<StoredConnection>(connectionKey(connectionId));
+				if (!connection) return;
+				const { accountId, toolkit, providerUser } = connection;
+				const ended: EndedConnection = {
+					accountId,
+					toolkit,
+					...(providerUser && { providerUser }),
+					workspaceId,
+					dueAt,
+					tries: 0,
+				};
+				this.#kv.delete(connectionKey(connectionId));
+				this.#kv.put(endedKey(connectionId), ended);
+			});
+			await this.#scheduleBy(dueAt);
+		}
+		return this.#end(connectionId);
+	}
+
+	#end(connectionId: string): Promise<Disconnected | null> {
+		const underWay = this.#ending.get(connectionId);
+		if (underWay) return underWay;
+		const ending = this.#tryToEnd(connectionId).finally(() => this.#ending.delete(connectionId));
+		this.#ending.set(connectionId, ending);
+		return ending;
+	}
+
+	async #tryToEnd(connectionId: string): Promise<Disconnected | null> {
+		const key = endedKey(connectionId);
+		const ended = this.#kv.get<EndedConnection>(key);
+		if (!ended) return null;
+		let { outcome } = ended;
+		if (!outcome) {
+			const tries = ended.tries + 1;
+			const dueAt = Date.now() + END_AGAIN_MS * 2 ** ended.tries;
+			this.#kv.put(key, { ...ended, tries, dueAt });
+			const revoked =
+				tries > MAX_END_TRIES ? "trying-again" : await this.#revoke(connectionId, ended);
+			if (revoked === "trying-again" && tries < MAX_END_TRIES) {
+				return { revoked: false, why: "trying-again" };
+			}
+			outcome = revoked === "trying-again" ? "not-possible" : revoked;
+			await this.#settle(key, { ...ended, tries, outcome });
+		}
+		return outcome === "revoked" ? { revoked: true } : { revoked: false, why: outcome };
+	}
+
+	async #revoke(
+		connectionId: string,
+		ended: EndedConnection,
+	): Promise<NonNullable<EndedConnection["outcome"]> | "trying-again"> {
+		try {
+			await this.#endBotAccess(ended.workspaceId, connectionId);
+		} catch (error) {
+			console.error("The bots' access to a disconnected app wasn't deleted yet:", error);
+			return "trying-again";
+		}
+		const connections = this.#kv.list<StoredConnection>({ prefix: connectionKey("") });
+		if ([...connections].some(([, other]) => mayShareGrant(ended, other))) return "shared";
+		const beingConnected = this.#toDelete().some(
+			([, { attemptId, toolkit, deleteTries }]) =>
+				attemptId !== undefined && deleteTries === 0 && mayShareGrant(ended, { toolkit }),
+		);
+		const composio = this.#composio();
+		if (beingConnected || !composio) return "trying-again";
+		try {
+			return (await composio.revokeAccount(ended.accountId)) ? "revoked" : "not-possible";
+		} catch (error) {
+			told(error);
+			return "trying-again";
+		}
+	}
+
+	async #settle(key: string, ended: EndedConnection): Promise<void> {
+		const now = Date.now();
+		const owed: AccountToDelete = { toolkit: ended.toolkit, dueAt: now, deleteTries: 0 };
+		this.#storage.transactionSync(() => {
+			this.#kv.put(key, { ...ended, dueAt: now + OUTCOME_KEPT_MS });
+			this.#kv.put(toDeleteKey(ended.accountId), owed);
+		});
+		await this.#scheduleBy(now);
+	}
+
 	nextDue(): number {
-		return Math.min(...this.#unadopted().map(([, { dueAt }]) => dueAt));
+		const owed = [...this.#ended(), ...this.#toDelete()];
+		return Math.min(...owed.map(([, { dueAt }]) => dueAt));
+	}
+
+	async makeCleanUpDue(): Promise<void> {
+		const dueAt = Date.now();
+		for (const [key, ended] of this.#ended()) {
+			if (!ended.outcome) this.#kv.put(key, { ...ended, dueAt });
+		}
+		for (const [key, owed] of this.#toDelete()) this.#kv.put(key, { ...owed, dueAt });
+		await this.#scheduleBy(dueAt);
 	}
 
 	async cleanUp(): Promise<void> {
-		for (const [key, unadopted] of this.#unadopted()) {
-			if (unadopted.dueAt > Date.now()) continue;
-			const accountId = key.slice(unadoptedKey("").length);
-			const deleteTries = unadopted.deleteTries + 1;
-			const dueAt = Date.now() + DELETE_AGAIN_MS * 2 ** unadopted.deleteTries;
+		for (const [key, { dueAt, outcome }] of this.#ended()) {
+			if (dueAt > Date.now()) continue;
+			if (outcome) this.#kv.delete(key);
+			else await this.#end(key.slice(endedKey("").length));
+		}
+		for (const [key, owed] of this.#toDelete()) {
+			if (owed.dueAt > Date.now()) continue;
+			const accountId = key.slice(toDeleteKey("").length);
+			const deleteTries = owed.deleteTries + 1;
+			const dueAt = Date.now() + DELETE_AGAIN_MS * 2 ** owed.deleteTries;
 			this.#storage.transactionSync(() => {
-				this.#kv.delete(attemptKey(unadopted.attemptId));
-				this.#kv.put(key, { ...unadopted, dueAt, deleteTries });
+				if (owed.attemptId) this.#kv.delete(attemptKey(owed.attemptId));
+				this.#kv.put(key, { ...owed, dueAt, deleteTries });
 			});
 			const deleted = await this.#deleteAccount(accountId);
 			if (!deleted && deleteTries < MAX_DELETE_TRIES) continue;
@@ -354,8 +509,12 @@ export class AppConnections {
 		}
 	}
 
-	#unadopted(): [string, UnadoptedAccount][] {
-		return [...this.#kv.list<UnadoptedAccount>({ prefix: unadoptedKey("") })];
+	#ended(): [string, EndedConnection][] {
+		return [...this.#kv.list<EndedConnection>({ prefix: endedKey("") })];
+	}
+
+	#toDelete(): [string, AccountToDelete][] {
+		return [...this.#kv.list<AccountToDelete>({ prefix: toDeleteKey("") })];
 	}
 
 	async #deleteAccount(accountId: string): Promise<boolean> {

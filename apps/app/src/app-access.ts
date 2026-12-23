@@ -94,6 +94,7 @@ export class AppAccess {
 	readonly #kv: SyncKvStorage;
 	readonly #around: Surroundings;
 	readonly #listed = new Map<string, AppRepository[]>();
+	readonly #ended = new Set<string>();
 
 	constructor(kv: SyncKvStorage, around: Surroundings) {
 		this.#kv = kv;
@@ -133,6 +134,14 @@ export class AppAccess {
 	forgetBot(bot: string): void {
 		const held = [...this.#kv.list({ prefix: keyOf(bot, "") })].map(([key]) => key);
 		for (const key of held) this.#kv.delete(key);
+	}
+
+	forgetConnection(connection: string): void {
+		this.#ended.add(connection);
+		this.#listed.delete(connection);
+		for (const each of this.#all()) {
+			if (each.connection === connection) this.#kv.delete(keyOf(each.bot, connection));
+		}
 	}
 
 	async answer(request: Request): Promise<Response | undefined> {
@@ -180,7 +189,7 @@ export class AppAccess {
 
 	async #switchOn(bot: string, connection: string): Promise<Response> {
 		const connected = (await this.#around.connectedApps()).find(({ id }) => id === connection);
-		if (!connected) return notConnected();
+		if (!connected || this.#ended.has(connection)) return notConnected();
 		if (!this.#around.isMember(bot)) return noSuchBot();
 		const chosen = this.#of(bot, connection)?.repositories ?? [];
 		this.#keep(bot, connection, {
@@ -248,6 +257,7 @@ export class AppAccess {
 				? notConnected()
 				: refuse(502, "The repositories couldn’t be read. Try again in a moment.");
 		}
+		if (this.#ended.has(connection)) return notConnected();
 		this.#listed.set(connection, read.repositories);
 		return read;
 	}
