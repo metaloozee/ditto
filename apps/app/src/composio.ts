@@ -36,7 +36,10 @@ const authConfigSchema = z.object({
 	auth_scheme: z.optional(z.string()),
 	is_composio_managed: z.optional(z.boolean()),
 	status: z.string(),
+	credentials: z.optional(z.unknown()),
 });
+
+const askedScopesSchema = z.object({ scopes: z.union([z.string(), z.array(z.string())]) });
 
 const createdConfigSchema = z.object({ auth_config: z.object({ id: z.string() }) });
 
@@ -90,7 +93,11 @@ const actionSchema = z.object({
 	tags: z.optional(z.nullable(z.array(z.string()))),
 	input_parameters: z.optional(z.nullable(z.record(z.string(), z.unknown()))),
 	toolkit: z.object({ slug: z.string() }),
+	scope_requirements: z.optional(z.unknown()),
 });
+
+const scopeNeedsSchema = z.object({ all_of: z.array(z.unknown()) });
+const scopeChoiceSchema = z.object({ any_of: z.array(z.string()) });
 
 const actionsSchema = z.object({ items: z.array(actionSchema) });
 
@@ -124,6 +131,7 @@ export interface AuthConfig {
 	id: string;
 	toolkit: string;
 	managed: boolean;
+	scopes?: string[];
 }
 
 export interface Link {
@@ -193,12 +201,27 @@ const toolkitOf = (each: z.infer<typeof toolkitSchema>): Toolkit => ({
 	hasManagedSignIn: (each.composio_managed_auth_schemes ?? []).some(isSignIn),
 });
 
+function scopesOf(credentials: unknown): string[] | undefined {
+	const asked = askedScopesSchema.safeParse(credentials).data?.scopes;
+	const each = typeof asked === "string" ? asked.split(/[\s,]+/) : asked;
+	const named = each?.filter((scope) => scope !== "");
+	return named?.length ? named : undefined;
+}
+
+const needsOf = (requirements: unknown): string[][] =>
+	(scopeNeedsSchema.safeParse(requirements).data?.all_of ?? []).flatMap((each) => {
+		if (typeof each === "string") return [[each]];
+		const choice = scopeChoiceSchema.safeParse(each).data;
+		return choice ? [choice.any_of] : [];
+	});
+
 const actionOf = (each: z.infer<typeof actionSchema>): CatalogueAction => ({
 	slug: each.slug,
 	name: each.name,
 	description: each.description ?? "",
 	tags: each.tags ?? [],
 	parameters: each.input_parameters ?? {},
+	needs: needsOf(each.scope_requirements),
 	app: each.toolkit.slug,
 });
 
@@ -277,11 +300,15 @@ export class Composio {
 		});
 		return found
 			.filter((each) => each.status === "ENABLED" && isSignIn(each.auth_scheme))
-			.map((each) => ({
-				id: each.id,
-				toolkit: each.toolkit.slug,
-				managed: each.is_composio_managed !== false,
-			}));
+			.map((each) => {
+				const scopes = scopesOf(each.credentials);
+				return {
+					id: each.id,
+					toolkit: each.toolkit.slug,
+					managed: each.is_composio_managed !== false,
+					...(scopes && { scopes }),
+				};
+			});
 	}
 
 	async createManagedConfig(toolkit: string, scopes?: string): Promise<string> {

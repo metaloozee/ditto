@@ -1,3 +1,4 @@
+import { asksOnlyToReadAndSend } from "./app-actions.ts";
 import {
 	type AccountOwnership,
 	type AuthConfig,
@@ -151,8 +152,11 @@ function appOf(described: AppDescription): App {
 
 const needsOwnApp = ({ slug }: Toolkit) => PARTICULARS.get(slug)?.reachesGoogleMail === true;
 
+const asksForTooMuch = ({ toolkit, managed, scopes }: AuthConfig) =>
+	toolkit === "gmail" && !managed && scopes !== undefined && !asksOnlyToReadAndSend(scopes);
+
 function configFor(toolkit: Toolkit, configs: AuthConfig[]): AuthConfig | undefined {
-	const usable = configs.filter((each) => each.toolkit === toolkit.slug);
+	const usable = configs.filter((each) => each.toolkit === toolkit.slug && !asksForTooMuch(each));
 	const own = usable.find((each) => !each.managed);
 	return needsOwnApp(toolkit) ? own : (own ?? usable[0]);
 }
@@ -259,7 +263,10 @@ export class AppConnections {
 				if (configFor(toolkit, configs)) return [app];
 				if (!toolkit.hasManagedSignIn) return [];
 				if (!needsOwnApp(toolkit)) return [app];
-				const missingSetup = `${toolkit.name} needs a Google app of its own, and whoever runs this Ditto hasn’t added one.`;
+				const missingSetup =
+					configs.some(asksForTooMuch) && toolkit.slug === "gmail"
+						? "The Google app added for Gmail asks for more than reading and sending email. Whoever runs this Ditto needs to remove the rest."
+						: `${toolkit.name} needs a Google app of its own, and whoever runs this Ditto hasn’t added one.`;
 				return [{ ...app, missingSetup }];
 			});
 			return { state: "ready", apps };
