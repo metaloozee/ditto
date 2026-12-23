@@ -1,6 +1,14 @@
 import * as z from "zod/mini";
 
-import type { AppOrder, AppRead, AppRefusal, FoundActions, UsableApp } from "./app-rpc.ts";
+import type {
+	AppOrder,
+	AppRead,
+	AppRefusal,
+	BotApps,
+	FoundActions,
+	MissingApp,
+	UsableApp,
+} from "./app-rpc.ts";
 import type {
 	Fact,
 	FactChange,
@@ -790,6 +798,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		args: Record<string, unknown>,
 	): AppCallCheck;
 	usableApps(bot: string): Promise<UsableApp[]>;
+	appsOfOthers(bot: string): Promise<BotApps[]>;
+	missingApp(bot: string, asked: string): Promise<MissingApp>;
 	findAppActions(
 		bot: string,
 		turn: string,
