@@ -1406,6 +1406,37 @@ describe("an app that stops accepting its access", () => {
 		expect(await reconnectRequests(context, workspaceId)).toMatchObject([{ status: "waiting" }]);
 	});
 
+	it("is marked on the Apps page, and signing in again there carries the work on", async () => {
+		const signedIn = await withApps();
+		const { context, workspaceId, connection, access } = signedIn;
+		const before = await access.all();
+		await waitingFor(signedIn, "What's open?");
+		await settles(signedIn, "What's open?").toBe("paused");
+
+		const page = await context.newPage();
+		await open(page, "/?view=apps");
+		page.setDefaultTimeout(8_000);
+		const row = page.getByRole("main").getByRole("button", { name: /^GitHub/ });
+		await row.getByText("Sign in again").waitFor();
+		await row.click();
+		const sheet = page.getByRole("dialog", { name: "GitHub", exact: true });
+		await plan({ repositories: { "acme/web": 1 }, consent: { who: "ada" } });
+		await says("Back again.");
+		const arrived = page.waitForResponse((response) => response.status() === 303);
+		await sheet.getByRole("button", { name: "Reconnect ada" }).click();
+		await arrived;
+		await sheet.getByText("On for Ditto").waitFor();
+		expect(await sheet.getByRole("button", { name: /^Reconnect/ }).count()).toBe(0);
+		await expect.poll(() => page.getByText("Sign in again").count()).toBe(0);
+
+		expect(await connections(context)).toMatchObject([{ id: connection, who: "ada" }]);
+		expect(await access.all()).toEqual(before);
+		await settles(signedIn, "What's open?").toBe("completed");
+		expect(await reconnectRequests(context, workspaceId)).toMatchObject([
+			{ status: "reconnected" },
+		]);
+	}, 60_000);
+
 	it("doesn't take a missing permission or repository for lost access", async () => {
 		const signedIn = await withApps();
 		await answering({
