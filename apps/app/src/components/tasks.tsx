@@ -16,6 +16,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
 import { Button } from "#/components/ui/button.tsx";
+import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { Drawer, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
@@ -705,7 +706,7 @@ function Answers({ phone, children }: { phone: boolean; children: ReactNode }) {
 	return <div className={cn("flex gap-2", phone ? "flex-col *:h-11" : "*:flex-1")}>{children}</div>;
 }
 
-export function Uncertain({
+function Uncertain({
 	action,
 	answerable,
 	phone,
@@ -752,6 +753,43 @@ export function Uncertain({
 				)
 			)}
 		</div>
+	);
+}
+
+export function UncertainCard({
+	action,
+	onAnswer,
+}: {
+	action: UncertainAction;
+	onAnswer: (answer: UncertainAnswer) => Promise<string | undefined>;
+}) {
+	const phone = useIsMobile() ?? false;
+	const [sending, setSending] = useState<UncertainAnswer>();
+	return (
+		<Card className="w-full" role="region" aria-label="Uncertain action">
+			<CardPanel className="px-4">
+				<Uncertain
+					action={action}
+					answerable
+					phone={phone}
+					sending={sending}
+					onAnswer={(answer) => {
+						setSending(answer);
+						void onAnswer(answer).then((refused) => {
+							setSending(undefined);
+							if (refused) {
+								toast({
+									id: "notice-uncertain",
+									state: "error",
+									message: "Nothing changed",
+									description: refused,
+								});
+							}
+						});
+					}}
+				/>
+			</CardPanel>
+		</Card>
 	);
 }
 

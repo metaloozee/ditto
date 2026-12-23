@@ -83,6 +83,7 @@ import type {
 	ReadSiteList,
 	ReturnedResult,
 	SaidToBot,
+	SentAction,
 	ShellJob,
 	TaskView,
 	Team,
@@ -435,6 +436,20 @@ const carryingOn = (turn: Turn, note: string) =>
 
 const lostAction = (command: string) =>
 	`The computer stopped answering after this command was sent, so nobody can tell whether it ran:\n"""\n${command}\n"""`;
+
+function waitingOnUncertain(
+	turn: Turn,
+	{ id, task }: SentAction,
+): Pick<Turn, "waitsForApproval" | "uncertain"> {
+	const cards = turn.uncertain ?? [];
+	const outsideTask = task === turn.id;
+	return {
+		waitsForApproval: id,
+		...(outsideTask && !cards.some((card) => card.id === id)
+			? { uncertain: [...cards, { id, at: turn.reply.length }] }
+			: {}),
+	};
+}
 
 function uncertainAnswer(turn: Turn, { command, answer }: AnsweredAction): string {
 	const next =
@@ -1955,7 +1970,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			turn: Turn,
 		) => Pick<
 			Turn,
-			"shares" | "followed" | "publications" | "approvals" | "waitsForApproval" | "proposed"
+			| "shares"
+			| "followed"
+			| "publications"
+			| "approvals"
+			| "uncertain"
+			| "waitsForApproval"
+			| "proposed"
 		>,
 	): Promise<boolean> {
 		const turn =
@@ -2151,17 +2172,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		outcome: Extract<GatedOutcome, { refused: unknown }>,
 	): Promise<{ text: string; pause: boolean }> {
 		if (outcome.refused === "uncertain") {
-			const { id, command } = outcome.action;
-			const turn = this.#turn?.id === turnId ? this.#turn : null;
-			if (!turn?.assignment) {
-				return {
-					text: `${lostAction(command)}\nDon't run it again, in any form: tell the owner what may have happened and ask them first.`,
-					pause: false,
-				};
-			}
-			await this.#annotate(turnId, () => ({ waitsForApproval: id }));
+			const lost = outcome.action;
+			await this.#annotate(turnId, (turn) => waitingOnUncertain(turn, lost));
 			return {
-				text: `${lostAction(command)}\nYour task waits for the owner to say whether to try again; you'll be told.`,
+				text: `${lostAction(lost.command)}\nYour task waits for the owner to say whether to try again; you'll be told.`,
 				pause: true,
 			};
 		}
@@ -2458,7 +2472,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #asksAfterCutOff(turn: Turn): Promise<boolean> {
-		if (!turn.assignment) return false;
 		const lost = await this.#workspace()
 			.then((workspace) => workspace?.uncertainIn(this.#botId, turn.id))
 			.catch((error: unknown) => {
@@ -2469,7 +2482,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.#conversation.keepCutOff(turn.id, turn.reply).catch((error: unknown) => {
 			console.error("A cut-off reply wasn't kept for the model:", error);
 		});
-		await this.#pauseCutOff({ ...turn, waitsForApproval: lost.id }, turn.id);
+		await this.#pauseCutOff({ ...turn, ...waitingOnUncertain(turn, lost) }, turn.id);
 		return true;
 	}
 

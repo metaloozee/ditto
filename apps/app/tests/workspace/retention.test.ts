@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Fact } from "../../src/bot-rpc.ts";
-import type { ActionApproval, BlockedSite, TaskView } from "../../src/workspace-rpc.ts";
+import type { ActionApproval, BlockedSite, DeskAction, TaskView } from "../../src/workspace-rpc.ts";
 import { at } from "../models/computer.ts";
 import {
 	addSpecialist,
@@ -106,6 +106,7 @@ async function deskFrame({ context, workspaceId }: Setup) {
 			requests: { approval: ActionApproval }[];
 			sites: { site: BlockedSite }[];
 			tasks: TaskView[];
+			actions: DeskAction[];
 		};
 	} finally {
 		await page.close();
@@ -487,6 +488,10 @@ describe("deleting a specialist", () => {
 			expect(await gated("curl -X POST https://forms.example/quote", "allow")).toMatchObject({
 				refused: "uncertain",
 			});
+			await instance({ blocks: [{ host: blocked, kind: "navigation" }], losesReply: "unrecorded" });
+			expect(await gated("./notify.sh", "allow", "turn-own")).toMatchObject({
+				refused: "uncertain",
+			});
 			expect(await gated("rm -rf build", "ask", "turn-own")).toMatchObject({
 				refused: "needs-approval",
 			});
@@ -497,6 +502,9 @@ describe("deleting a specialist", () => {
 
 			const before = await deskFrame(setup);
 			expect(before.tasks.map(({ id }) => id)).toEqual([task]);
+			expect(before.actions).toMatchObject([
+				{ bot: writer, action: { command: "./notify.sh", outcome: "unknown" } },
+			]);
 			expect(before.sites.map(({ site }) => site.host)).toEqual([blocked]);
 			expect(before.requests.map(({ approval }) => approval.status).sort()).toEqual([
 				"approved",
@@ -507,6 +515,7 @@ describe("deleting a specialist", () => {
 			const after = await deskFrame(setup);
 			expect(after.deleted.map(({ id }) => id)).toEqual([writer]);
 			expect(after.tasks).toEqual([]);
+			expect(after.actions).toEqual([]);
 			expect(after.sites).toEqual([]);
 			expect(after.requests.map(({ approval }) => approval.status)).toEqual(["withdrawn"]);
 			const call = await context.request.post(at(workspaceId, "/__test/call"), {
@@ -514,7 +523,7 @@ describe("deleting a specialist", () => {
 			});
 			expect(await call.json()).toEqual({ answer: { refused: "not-a-member" } });
 			const shells = (await setup.get("/__test/computer/control/shells")) as string[];
-			expect(shells).toEqual(["curl -X POST https://forms.example/quote"]);
+			expect(shells).toEqual(["curl -X POST https://forms.example/quote", "./notify.sh"]);
 		} finally {
 			await setup.computer("stop");
 		}

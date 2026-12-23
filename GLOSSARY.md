@@ -216,7 +216,7 @@ _Avoid_: Permission, consent
 
 **Uncertain action**
 
-A command that was sent to the shared computer and whose answer was lost, so nobody can tell whether it ran. In a task, the owner allows one more try or none. It is not an approval request: the action was already allowed once.
+A command that was sent to the shared computer and whose answer was lost, so nobody can tell whether it ran. The owner allows one more try or none, wherever the command was sent: in a task, in the bot's own conversation or in a group thread. The bot waits for that answer. It is not an approval request: the action was already allowed once.
 _Avoid_: Failed action, timeout
 
 **Action rule**

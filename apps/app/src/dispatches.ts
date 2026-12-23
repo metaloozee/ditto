@@ -30,6 +30,19 @@ export interface Dispatch {
 	answeredVia?: AnsweredVia;
 }
 
+export const effectOf = (sent: Dispatch): TaskAction => ({
+	id: sent.id,
+	task: sent.task,
+	command: sent.action.command,
+	outcome: sent.status === "unknown" ? "unknown" : sent.stopped ? "stopped" : "confirmed",
+	sentAt: sent.sentAt,
+	started: sent.job !== undefined,
+	...(sent.exit === undefined ? {} : { exit: sent.exit }),
+	...(sent.lostAt ? { lostAt: sent.lostAt } : {}),
+	...(sent.answer ? { answer: sent.answer, answeredAt: sent.answeredAt } : {}),
+	...(sent.answeredVia ? { answeredVia: sent.answeredVia } : {}),
+});
+
 const SENDING = "sending:";
 
 const keyOf = ({ task, id }: Pick<Dispatch, "task" | "id">) => `dispatch:${task}:${id}`;
@@ -54,10 +67,18 @@ export class Dispatches {
 			.sort((a, b) => a.seq - b.seq);
 	}
 
+	#all(): Dispatch[] {
+		return [...this.#storage.kv.list<Dispatch>({ prefix: "dispatch:" })].map(
+			([, dispatch]) => dispatch,
+		);
+	}
+
 	by(bot: string): Dispatch[] {
-		return [...this.#storage.kv.list<Dispatch>({ prefix: "dispatch:" })]
-			.map(([, dispatch]) => dispatch)
-			.filter((dispatch) => dispatch.bot === bot);
+		return this.#all().filter((dispatch) => dispatch.bot === bot);
+	}
+
+	uncertain(): Dispatch[] {
+		return this.#all().filter(({ status }) => status === "unknown");
 	}
 
 	forget(bot: string, keeps: (task: string) => boolean): void {
@@ -123,25 +144,12 @@ export class Dispatches {
 	}
 
 	effects(task: string): TaskAction[] {
-		return this.of(task).flatMap((each) => {
-			const { id, action, sentAt, status, by, recovered, stopped, lostAt, answer } = each;
-			const counts =
-				status === "unknown" || (status === "started" && (by !== "review" || recovered || stopped));
-			if (!counts) return [];
-			return [
-				{
-					id,
-					task,
-					command: action.command,
-					outcome: status === "unknown" ? "unknown" : stopped ? "stopped" : "confirmed",
-					sentAt,
-					started: each.job !== undefined,
-					...(each.exit === undefined ? {} : { exit: each.exit }),
-					...(lostAt ? { lostAt } : {}),
-					...(answer ? { answer, answeredAt: each.answeredAt } : {}),
-					...(each.answeredVia ? { answeredVia: each.answeredVia } : {}),
-				} satisfies TaskAction,
-			];
-		});
+		return this.of(task)
+			.filter(
+				({ status, by, recovered, stopped }) =>
+					status === "unknown" ||
+					(status === "started" && (by !== "review" || recovered || stopped)),
+			)
+			.map(effectOf);
 	}
 }
