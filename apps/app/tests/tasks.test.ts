@@ -513,6 +513,54 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 		});
 	});
 
+	it("tells every later turn which apps the work so far was read from", () => {
+		const { storage } = memoryStorage();
+		const tasks = new Tasks(storage, new Timeline(storage));
+		const assign = (
+			requester: string,
+			bot: string,
+			turn: OrderingTurn,
+			operation = `${requester}-${bot}`,
+		) => {
+			const made = tasks.assign({
+				order: { operation, bot, title: "Compare", brief: "Compare the plans" },
+				requester: member(requester),
+				bot: member(bot),
+				chiefOfStaff: DITTO,
+				turn,
+			});
+			if ("refused" in made) throw new Error(made.refused);
+			return made.assigned.id;
+		};
+		const delivered = (kind: Delivery["kind"], task: string) => {
+			const due = tasks.deliveries().find((each) => each.kind === kind && each.task === task);
+			if (!due) throw new Error(`No ${kind} is due`);
+			tasks.delivered(due);
+			return due.id;
+		};
+		const root = assign(DITTO, "bo", { id: "message", message: "Go", appsRead: ["Gmail"] });
+		const first = delivered("assignment", root);
+		expect(tasks.assignment(first, root)?.appsRead).toEqual(["Gmail"]);
+		const part = assign("bo", "ada", { id: first, task: root, appsRead: ["Gmail"] });
+		const second = delivered("assignment", part);
+		expect(tasks.assignment(second, part)?.appsRead).toEqual(["Gmail"]);
+		tasks.endedWithoutResult("bo", first, { appsRead: ["Gmail", "Notion"] });
+		tasks.proposeResult("ada", {
+			operation: second,
+			turn: second,
+			text: "The part",
+			appsRead: ["Gmail", "GitHub"],
+		});
+		const heard = delivered("result", part);
+		expect(tasks.returned(heard, part)?.appsRead).toEqual(["Gmail", "GitHub", "Notion"]);
+		tasks.giveBack(part, heard, ["The prices"], { appsRead: ["Linear"] });
+		expect(tasks.assignment(delivered("assignment", part), part)?.appsRead).toEqual([
+			"Gmail",
+			"GitHub",
+			"Linear",
+		]);
+	});
+
 	it("returns a result at most as often as it may, then fails its task", () => {
 		const workspace = new Workspace();
 		const answer = workspace.order(DITTO, "ada", { id: "message", message: "Compare" });

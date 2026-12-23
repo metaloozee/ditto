@@ -119,7 +119,7 @@ import type {
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
-import { saidToBotSchema, threadReplySchema } from "./workspace-rpc.ts";
+import { appsReadIn, saidToBotSchema, threadReplySchema } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
 type Ended = Exclude<TurnStatus, "running">;
@@ -212,28 +212,35 @@ const receivedId = (received: Received) =>
 
 function openingOf(
 	received: Received,
-): Pick<Turn, "message" | "assignment" | "result" | "thread" | "read"> {
+): Pick<Turn, "message" | "assignment" | "result" | "thread" | "read" | "appsRead"> {
 	if ("thread" in received) {
-		const { id: _, text, at: __, thread: where, ...thread } = received.thread;
+		const { id: _, text, at: __, thread: where, appsRead, ...thread } = received.thread;
 		const post = { ...where, ...thread };
 		const bot = threadSource(post);
 		return {
 			message: thread.catchUpFor ? caughtUpText(thread.earlier) : text,
 			thread: post,
 			...(bot ? { read: { kind: "bot", bot: bot.name } } : {}),
+			...appsReadIn({ appsRead }, ...thread.earlier),
 		};
 	}
 	if ("result" in received) {
-		const { id: _, text, within, ...result } = received.result;
+		const { id: _, text, within, appsRead, ...result } = received.result;
 		return {
 			message: text,
 			...(within ? { assignment: within } : {}),
 			result,
 			read: { kind: "bot", bot: result.from.name },
+			...appsReadIn({ appsRead }),
 		};
 	}
-	const { id: _, brief, ...assignment } = received.assignment;
-	return { message: brief, assignment, read: { kind: "bot", bot: assignment.from.name } };
+	const { id: _, brief, appsRead, ...assignment } = received.assignment;
+	return {
+		message: brief,
+		assignment,
+		read: { kind: "bot", bot: assignment.from.name },
+		...appsReadIn({ appsRead }),
+	};
 }
 
 interface CarryOn {
@@ -773,7 +780,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const turn = this.#turn;
 			const workspace = await this.#workspace();
 			if (!turn?.result || !workspace) return { refused: NOT_CHECKING };
-			return await workspace.judge(this.#botId, { ...judgement, turn: turn.id });
+			return await workspace.judge(this.#botId, {
+				...judgement,
+				...appsReadIn(turn),
+				turn: turn.id,
+			});
 		},
 		propose: async (text) => {
 			const turn = this.#turn;
@@ -1803,8 +1814,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		try {
 			const workspace = await this.#workspace();
 			if (text === undefined || !turn.assignment)
-				await workspace?.endedWithoutResult(this.#botId, turnId);
-			else await workspace?.proposeResult(this.#botId, { operation: turnId, turn: turnId, text });
+				await workspace?.endedWithoutResult(this.#botId, turnId, appsReadIn(turn));
+			else {
+				await workspace?.proposeResult(this.#botId, {
+					operation: turnId,
+					turn: turnId,
+					text,
+					...appsReadIn(turn),
+				});
+			}
 			return undefined;
 		} catch (error) {
 			console.error("The Workspace wasn't told how a task's turn ended:", error);
@@ -1871,7 +1889,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (tells) await this.#upkeep(this.#tellEnd(id, Date.now() + CARRY_ON_BUSY_MS));
 		const reply = turn.thread && [turn.reply.trim(), turn.problem].filter(Boolean).join("\n\n");
 		const said: ThreadReply | undefined =
-			turn.thread && reply ? { thread: turn.thread.id, turn: id, text: reply } : undefined;
+			turn.thread && reply
+				? { thread: turn.thread.id, turn: id, text: reply, ...appsReadIn(turn) }
+				: undefined;
 		const job = said && { id: `${THREAD_REPLY}:${id}`, fn: THREAD_REPLY, payload: said };
 		if (job) {
 			const time = Date.now() + CARRY_ON_BUSY_MS;
@@ -1928,7 +1948,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const turn = this.#turn;
 		if (!turn) return null;
 		const { id, message, assignment, result, thread, steered } = turn;
-		const origin = { id, ...(steered ? { steered } : {}) };
+		const origin = { id, ...(steered ? { steered } : {}), ...appsReadIn(turn) };
 		if (assignment) return { ...origin, task: assignment.task };
 		if (thread && thread.from !== "owner") return null;
 		return result ? { ...origin, result: true } : { ...origin, message };

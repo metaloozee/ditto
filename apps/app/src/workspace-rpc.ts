@@ -449,7 +449,7 @@ export interface Finding {
 	file?: string;
 }
 
-export interface Judgement {
+export interface Judgement extends AppsRead {
 	turn: string;
 	accept: boolean;
 	missing?: string;
@@ -502,7 +502,16 @@ export interface TaskFile extends TurnPublication {
 	turn: string;
 }
 
-export interface ProposedResult {
+export interface AppsRead {
+	appsRead?: string[];
+}
+
+export function appsReadIn(...parts: (AppsRead | undefined)[]): AppsRead {
+	const read = new Set(parts.flatMap((part) => part?.appsRead ?? []));
+	return read.size > 0 ? { appsRead: [...read] } : {};
+}
+
+export interface ProposedResult extends AppsRead {
 	operation: string;
 	turn: string;
 	text: string;
@@ -568,7 +577,7 @@ export type ThreadStopRecord = { bot: Member; at: string } & (
 );
 
 export type ThreadEntry = { id: string; seq: number; at: string } & (
-	| { kind: "message"; from: Sender; text: string }
+	| ({ kind: "message"; from: Sender; text: string } & AppsRead)
 	| { kind: "started"; members: Member[] }
 	| { kind: "added"; bot: Member }
 	| { kind: "removed"; bot: Member; deleted?: boolean }
@@ -578,7 +587,7 @@ export interface ThreadView extends GroupThreadRecord {
 	entries: ThreadEntry[];
 }
 
-export interface ThreadPost {
+export interface ThreadPost extends AppsRead {
 	id: string;
 	from: Sender;
 	text: string;
@@ -595,7 +604,7 @@ export interface ThreadDelivery extends ThreadPost {
 
 export type ThreadRefused = { missing: true } | { refused: string };
 
-export interface ThreadReply {
+export interface ThreadReply extends AppsRead {
 	thread: string;
 	turn: string;
 	text: string;
@@ -605,6 +614,7 @@ export const threadReplySchema: z.ZodMiniType<ThreadReply> = z.object({
 	thread: z.string(),
 	turn: z.string(),
 	text: z.string(),
+	appsRead: z.optional(z.array(z.string())),
 });
 
 export interface SaidToBot {
@@ -619,7 +629,7 @@ export const saidToBotSchema: z.ZodMiniType<SaidToBot> = z.object({
 	at: z.string(),
 });
 
-export interface DelegatedTask {
+export interface DelegatedTask extends AppsRead {
 	id: string;
 	title: string;
 	brief: string;
@@ -660,7 +670,7 @@ export interface TaskView extends Pick<
 	actions: TaskAction[];
 }
 
-export interface Assignment {
+export interface Assignment extends AppsRead {
 	id: string;
 	task: string;
 	title: string;
@@ -674,7 +684,7 @@ export interface Assignment {
 	fromThread?: true;
 }
 
-export interface ReturnedResult {
+export interface ReturnedResult extends AppsRead {
 	id: string;
 	task: string;
 	title: string;
@@ -689,11 +699,8 @@ export interface ReturnedResult {
 	within?: Omit<Assignment, "id" | "brief">;
 }
 
-export type OrderingTurn = { id: string; steered?: TurnSteer[] } & (
-	| { message: string }
-	| { task: string }
-	| { result: true }
-);
+export type OrderingTurn = { id: string; steered?: TurnSteer[] } & AppsRead &
+	({ message: string } | { task: string } | { result: true });
 
 export interface BotOrder {
 	operation: string;
@@ -842,7 +849,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	threadPostLive(bot: string, post: string): Promise<boolean>;
 	threadPostStarted(bot: string, post: string): Promise<boolean>;
 	threadPostReleased(bot: string, post: string): Promise<void>;
-	endedWithoutResult(bot: string, turn: string): Promise<void>;
+	endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void>;
 	readResultFile(
 		bot: string,
 		turn: string,

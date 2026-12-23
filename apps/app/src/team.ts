@@ -188,7 +188,7 @@ export interface Orders {
 	retry(task: string): Promise<{ text: string } | { refused: string }>;
 	readFile(name: string, from?: number): Promise<ReadPart | { refused: string }>;
 	judge(
-		judgement: Omit<Judgement, "turn">,
+		judgement: Omit<Judgement, "turn" | "appsRead">,
 	): Promise<{ outcome: CheckOutcome } | { refused: string }>;
 	propose(text: string): Promise<{ text: string } | { refused: string }>;
 }

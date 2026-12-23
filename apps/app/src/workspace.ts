@@ -101,6 +101,7 @@ import type {
 	ScreenWait,
 	IsolationCheck,
 	IsolationReport,
+	AppsRead,
 	Judgement,
 	Member,
 	NewRule,
@@ -2096,10 +2097,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return changed ? { changed } : { missing: true };
 	}
 
-	async replyInThread(bot: string, { thread, turn, text }: ThreadReply): Promise<void> {
+	async replyInThread(bot: string, { thread, turn, text, appsRead }: ThreadReply): Promise<void> {
 		const from = this.#member(bot);
 		if (!from || !text.trim()) return;
-		await this.#postAfter(() => this.#threads.say(thread, from, turn, text));
+		await this.#postAfter(() => this.#threads.say(thread, from, turn, text, { appsRead }));
 		this.#acknowledge("thread");
 	}
 
@@ -2158,9 +2159,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return sent;
 	}
 
-	async endedWithoutResult(bot: string, turn: string): Promise<void> {
+	async endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void> {
 		if (!this.#member(bot)) return;
-		this.#tasks.endedWithoutResult(bot, turn);
+		this.#tasks.endedWithoutResult(bot, turn, read);
 		this.#spread();
 	}
 
@@ -2184,7 +2185,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async judge(
 		bot: string,
-		{ turn, accept, missing = "", findings = [] }: Judgement,
+		{ turn, accept, missing = "", findings = [], appsRead }: Judgement,
 	): Promise<{ outcome: CheckOutcome } | { refused: string }> {
 		if (!this.#member(bot)) return { refused: NOT_A_MEMBER };
 		const task = this.#tasks.readIn(bot, turn);
@@ -2200,7 +2201,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const lacking = missing.trim().slice(0, MISSING_LENGTH);
 			if (!lacking) return { refused: "Say exactly what the result is missing." };
 			const outcome = await this.#deliverAfter(() =>
-				this.#tasks.giveBack(task.id, turn, [lacking]),
+				this.#tasks.giveBack(task.id, turn, [lacking], { appsRead }),
 			);
 			return outcome ? { outcome } : over;
 		}

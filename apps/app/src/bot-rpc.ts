@@ -48,8 +48,8 @@ export interface Turn {
 	id: string;
 	pair: Pair;
 	message: string;
-	assignment?: Omit<Assignment, "id" | "brief">;
-	result?: Omit<ReturnedResult, "id" | "text" | "within">;
+	assignment?: Omit<Assignment, "id" | "brief" | "appsRead">;
+	result?: Omit<ReturnedResult, "id" | "text" | "within" | "appsRead">;
 	thread?: ThreadRef &
 		Pick<ThreadDelivery, "from" | "earlier" | "owner" | "catchUpFor" | "caughtUp">;
 	proposed?: string;
