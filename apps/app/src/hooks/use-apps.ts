@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { readAppAccess, readConnectedApps, readOfferedApps } from "#/lib/apps-api.ts";
+import {
+	disconnectApp,
+	readAppAccess,
+	readConnectedApps,
+	readOfferedApps,
+} from "#/lib/apps-api.ts";
 import { withBots, type App, type Catalogue, type ConnectedApp } from "#/lib/apps.ts";
 import type { BotAppAccess, Member } from "#/workspace-rpc.ts";
 
@@ -38,5 +43,20 @@ export function useApps(
 		void load();
 	}, [load]);
 
-	return { connections: withBots(connected.apps, connected.access, bots), catalogue, reload: load };
+	const disconnect = async (connection: string) => {
+		const ended = await disconnectApp(connection);
+		if ("refused" in ended) {
+			void load();
+		} else {
+			setConnected((was) => ({ ...was, apps: was.apps.filter(({ id }) => id !== connection) }));
+		}
+		return ended;
+	};
+
+	return {
+		connections: withBots(connected.apps, connected.access, bots),
+		catalogue,
+		reload: load,
+		disconnect,
+	};
 }

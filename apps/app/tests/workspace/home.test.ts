@@ -274,6 +274,16 @@ describe.each([
 		).toBe("https://github.com/settings/applications");
 	});
 
+	it("says why it left the access at the app when another account may share it", async () => {
+		const page = await preview("unrevoked-shared");
+		await page.getByRole("button", { name: /^GitHub ada-lovelace/ }).click();
+		await page.getByRole("button", { name: "Disconnect ada-lovelace" }).click();
+		await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+		const left = page.getByRole("dialog", { name: "GitHub may still list Composio" });
+		await left.getByText("that could also end another account you connected").waitFor();
+		expect(await left.getByText("Ditto keeps trying").count()).toBe(0);
+	});
+
 	it("takes back a saved rule under its app", async () => {
 		const page = await preview("browse");
 		await page.getByRole("button", { name: /^GitHub ada-lovelace/ }).click();

@@ -17,7 +17,7 @@ import type {
 	ModelAccessView,
 	Tidy,
 } from "./credentials-rpc.ts";
-import type { ConnectedApp, ConnectReturn, OfferedApps } from "./lib/apps.ts";
+import type { ConnectedApp, ConnectReturn, Disconnected, OfferedApps } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import {
 	CHATGPT_MODELS,
@@ -213,6 +213,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		this.env,
 		() => this.#accountId(),
 		(due) => this.#schedule(due),
+		(workspaceId, connection) => this.env.WORKSPACE.getByName(workspaceId).endAppAccess(connection),
 	);
 
 	override fetch(): Response {
@@ -318,6 +319,20 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	appRepositories(connection: string): Promise<AppRepositories> {
 		return this.#apps.repositories(connection);
+	}
+
+	disconnectApp(connection: string, workspaceId: string): Promise<Disconnected | null> {
+		return this.#apps.disconnect(connection, workspaceId);
+	}
+
+	async makeAppCleanUpDue(): Promise<void> {
+		testStageOnly(this.env);
+		await this.#apps.makeCleanUpDue();
+	}
+
+	evict(): void {
+		testStageOnly(this.env);
+		this.ctx.abort("evicted by the test stage");
 	}
 
 	async loseComposioKey(): Promise<void> {

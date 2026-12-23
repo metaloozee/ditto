@@ -3,10 +3,11 @@ import { env } from "cloudflare:workers";
 import type { AppConnectRefusal, CredentialsRpc } from "../credentials-rpc.ts";
 import type { ConnectReturn } from "./apps.ts";
 import { auth } from "./auth.server.ts";
-import { withCookies } from "./workspace-gateway.server.ts";
+import { personalWorkspaceId, withCookies } from "./workspace-gateway.server.ts";
 
 const APPS = /^\/api\/apps(\/.*)?$/;
 const CONNECT = /^\/([a-z0-9_-]{1,100})\/connect$/;
+const CONNECTION = /^\/connections\/([a-z0-9-]{1,64})$/;
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 const REFUSED: Record<AppConnectRefusal, { status: number; error: string }> = {
@@ -48,6 +49,20 @@ async function finish(url: URL, signedIn: SignedIn | null): Promise<Response> {
 	return backToApps(finished);
 }
 
+async function disconnect(accountId: string, connection: string): Promise<Response> {
+	const workspaceId = await personalWorkspaceId(accountId);
+	try {
+		const ended: Awaited<ReturnType<CredentialsRpc["disconnectApp"]>> =
+			await env.CREDENTIALS.getByName(accountId).disconnectApp(connection, workspaceId);
+		if (ended) return fresh(ended);
+		return Response.json({ error: "This account isn’t connected anymore." }, { status: 404 });
+	} catch (error) {
+		console.error("Disconnecting an app was interrupted:", error);
+		const said = "Disconnecting was interrupted. Try again to see how it went.";
+		return Response.json({ error: said }, { status: 503 });
+	}
+}
+
 async function route(
 	{ method }: Request,
 	{ accountId, sessionId }: SignedIn,
@@ -65,6 +80,16 @@ async function route(
 		if (!("refused" in started)) return fresh(started);
 		const { status, error } = REFUSED[started.refused];
 		return Response.json({ error }, { status });
+	}
+	const connection = CONNECTION.exec(rest)?.[1];
+	if (connection && method === "DELETE") return disconnect(accountId, connection);
+	if (env.TEST_HOOKS === "on" && rest === "/__test/evict" && method === "POST") {
+		await credentials.evict().catch(() => undefined);
+		return new Response(null, { status: 204 });
+	}
+	if (env.TEST_HOOKS === "on" && rest === "/__test/due" && method === "POST") {
+		await credentials.makeAppCleanUpDue();
+		return new Response(null, { status: 204 });
 	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/key" && method === "DELETE") {
 		await credentials.loseComposioKey();

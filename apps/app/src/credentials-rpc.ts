@@ -1,6 +1,6 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
-import type { ConnectedApp, ConnectReturn, OfferedApps } from "./lib/apps.ts";
+import type { ConnectedApp, ConnectReturn, Disconnected, OfferedApps } from "./lib/apps.ts";
 import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
 
@@ -104,4 +104,5 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn>;
 	abandonConnectingApp(attemptId: string): Promise<void>;
 	appRepositories(connection: string): Promise<AppRepositories>;
+	disconnectApp(connection: string, workspaceId: string): Promise<Disconnected | null>;
 }
