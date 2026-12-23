@@ -76,6 +76,7 @@ import {
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
 	bringsBotWords,
+	handsWorkOn,
 	instructions,
 	openingPrompt,
 	type Orders,
@@ -651,6 +652,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#listedIn: string | null = null;
 	readonly #orders: Orders = {
 		team: async () => (await (await this.#workspace())?.team(this.#botId)) ?? null,
+		apps: async () => (await (await this.#workspace())?.appsOfOthers(this.#botId)) ?? [],
 		listedBefore: () => {
 			const turn = this.#turn?.id ?? null;
 			return turn !== null && this.#listedIn === turn;
@@ -710,7 +712,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return { text: "Noted. It is sent once your reply ends, so end it now." };
 		},
 	};
-	#apps: AppStanding = { usable: [], hasTools: false };
+	#apps: AppStanding = { usable: [], hasTools: false, isSetUp: false };
 	#appWork: { turnId: string; problem?: string } | null = null;
 	readonly #appOrders: AppOrders = {
 		find: async (app, query) => {
@@ -744,6 +746,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				this.#noteLastingProblem(turnId, read, named);
 			} else await this.#useApp(turnId, named, step, { phase: "done" });
 			return read;
+		},
+		missing: async (asked) => {
+			const turn = this.#turn;
+			const workspace = await this.#workspace();
+			if (!turn || !workspace) return { found: { unknown: "unavailable" }, canHandOn: false };
+			const found = await workspace.missingApp(this.#botId, asked);
+			const canHandOn = this.#team !== null && handsWorkOn(this.#team, turn);
+			if ("missing" in found && !(canHandOn && found.holders.length > 0)) {
+				const { missing: app, accounts } = found;
+				await this.#annotate(turn.id, () => ({ missingApp: { app, accounts } }));
+			}
+			return { found, canHandOn };
 		},
 	};
 	#shared: { turnId: string | undefined; preferences: Promise<string[]> } | null = null;
@@ -2010,7 +2024,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			console.error("A bot's apps weren't read:", error);
 			return undefined;
 		});
-		this.#apps = { usable: usable ?? [], hasTools };
+		const isSetUp = usable !== undefined && Boolean(this.env.COMPOSIO_API_KEY);
+		this.#apps = { usable: usable ?? [], hasTools, isSetUp };
 		this.#appWork = null;
 		delete turn.problem;
 		delete turn.withoutApps;
@@ -2173,6 +2188,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			| "proposed"
 			| "apps"
 			| "withoutApps"
+			| "missingApp"
 		>,
 	): Promise<boolean> {
 		const turn =

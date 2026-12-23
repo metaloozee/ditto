@@ -13,7 +13,6 @@ import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
 import {
-	type App,
 	type AppApproval,
 	type AppChange,
 	type ChangeContent,
@@ -231,7 +230,7 @@ export function MissingApp({
 	accounts,
 	onOpen,
 }: {
-	app: App;
+	app: ShownApp;
 	bot: string;
 	accounts: number;
 	onOpen: () => void;

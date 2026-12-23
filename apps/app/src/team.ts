@@ -2,6 +2,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 
+import type { BotApps } from "./app-rpc.ts";
 import type { Turn } from "./bot-rpc.ts";
 import {
 	type AssignOrder,
@@ -172,6 +173,7 @@ export function openingPrompt({ id, message, assignment, result, thread }: Turn)
 
 export interface Orders {
 	team(): Promise<Team | null>;
+	apps(): Promise<BotApps[]>;
 	listedBefore(): boolean;
 	listed(): void;
 	createBot(operation: string, name: string): Promise<{ text: string } | { refused: string }>;
@@ -189,6 +191,9 @@ export const answer = (outcome: { text: string } | { refused: string }) =>
 		? { output: [{ type: "text" as const, text: outcome.refused }], isError: true }
 		: { output: [{ type: "text" as const, text: outcome.text }] };
 
+export const handsWorkOn = (team: Team, { assignment }: Pick<Turn, "assignment">) =>
+	assignment ? assignment.depth < MAX_TASK_DEPTH : isDitto(team);
+
 export function teamTools(
 	team: Team | null,
 	turn: Turn | null,
@@ -197,7 +202,7 @@ export function teamTools(
 	if (!team || !turn) return [];
 	const { assignment, result } = turn;
 	const owners = !assignment && !result;
-	const handsOn = assignment ? assignment.depth < MAX_TASK_DEPTH : isDitto(team);
+	const handsOn = handsWorkOn(team, turn);
 	const triesDeeper = !handsOn && assignment?.fromThread === true;
 	return [
 		...(result && !result.failed && !result.stalled
@@ -224,16 +229,38 @@ const standingOf = (state: TaskState, waitsFor?: TaskWait) => {
 const LISTED =
 	"You already have the team's standing from this turn. Asking again won't wait for a task: you are told when one moves on, after this reply. End your reply now.";
 
+const REPOSITORIES_NAMED = 10;
+
+function appHeld({ app, who, repositories }: BotApps["apps"][number]): string {
+	const name = who ? `${app.name} (${who})` : app.name;
+	if (!repositories) return name;
+	if (repositories.length === 0) return `${name}, in no repository yet`;
+	const more = repositories.length - REPOSITORIES_NAMED;
+	const named = repositories.slice(0, REPOSITORIES_NAMED).join(", ");
+	return `${name}, in ${named}${more > 0 ? ` and ${more} more` : ""}`;
+}
+
+const appsHeld = (held: readonly BotApps[] | undefined): string[] =>
+	held?.map(({ bot, apps }) => `${bot} can use ${apps.map(appHeld).join("; ")}.`) ?? [
+		"Which apps they can use couldn't be read.",
+	];
+
 const listTeam = (orders: Orders) =>
 	defineTool({
 		name: "list_team",
 		description:
-			"Lists the other bots on the team and the open tasks you assigned, with where each stands. Use it to choose a bot or to answer the owner. Don't call it again to wait for a task: you are told when something changes.",
+			"Lists the other bots on the team, the apps each can use, and the open tasks you assigned, with where each stands. Use it to choose a bot or to answer the owner. Don't call it again to wait for a task: you are told when something changes.",
 		parameters: obj({}),
 		replay: "safe",
 		execute: async () => {
 			if (orders.listedBefore()) return answer({ refused: LISTED });
-			const team = await orders.team().catch(() => null);
+			const [team, held] = await Promise.all([
+				orders.team().catch(() => null),
+				orders.apps().catch((error: unknown) => {
+					console.error("The team's apps weren't read:", error);
+					return undefined;
+				}),
+			]);
 			if (!team) return answer({ refused: "The team couldn't be read." });
 			orders.listed();
 			const others = team.specialists.filter(({ id }) => id !== team.self.id);
@@ -242,6 +269,7 @@ const listTeam = (orders: Orders) =>
 					others.length
 						? `Bots: ${others.map(({ name, role }) => (role ? `${name} (${role})` : name)).join(", ")}.`
 						: "There are no other bots on the team yet.",
+					...(others.length ? appsHeld(held) : []),
 					...team.tasks.map(
 						({ id, title, bot, state, waitsFor }) =>
 							`${id}: "${title}", with ${bot.name}, ${standingOf(state, waitsFor)}.`,

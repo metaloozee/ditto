@@ -61,6 +61,16 @@ export type AppRead = { part: ReadPart } | { nothing: true } | { repositories: s
 
 export type ChangeAnswer = { changed: string | null } | { refused: AppFailure } | { lost: true };
 
+export interface BotApps {
+	bot: string;
+	apps: (Pick<UsableApp, "app" | "who"> & { repositories?: string[] })[];
+}
+
+export type MissingApp =
+	| { missing: ShownApp; accounts: number; holders: string[]; setup?: string }
+	| { switchedOn: ShownApp }
+	| { unknown: "not-offered" | "unavailable" | "off" };
+
 export interface AppCallRecord {
 	at: string;
 	bot: string;

@@ -36,6 +36,7 @@ const toolTurn = (model: string, accountId: string) =>
 			"create_bot",
 			"assign_task",
 			"retry_task",
+			"missing_app",
 		],
 	}));
 
