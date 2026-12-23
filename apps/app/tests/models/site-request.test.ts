@@ -167,7 +167,7 @@ describe("a site request in the conversation", () => {
 			await replyToNextWorkersAiTurn({ deltas: ['{"verdict":"ask"}'] });
 			expect((await answer(signedIn, turn, HOST, { kind: "site" })).status).toBe(200);
 			const waiting = async () => (await storedTurns(signedIn)).find((each) => each.id === turn.id);
-			await poll(async () => (await waiting())?.waitsForApproval).toEqual(expect.any(String));
+			await poll(async () => (await waiting())?.waitsForAnswers).toEqual([expect.any(String)]);
 			await settledTurn(signedIn);
 			const approvals = await context.request.get(at(workspaceId, "/approvals"));
 			const [request] = (
@@ -180,7 +180,7 @@ describe("a site request in the conversation", () => {
 			await poll(() => carryOnsWaiting(signedIn)).toBe(0);
 			await expect(waiting()).resolves.toMatchObject({
 				status: "paused",
-				waitsForApproval: request.id,
+				waitsForAnswers: [request.id],
 			});
 			expect(await workersAiRequests(accountId)).toHaveLength(calls);
 			await run();

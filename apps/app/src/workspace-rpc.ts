@@ -254,7 +254,7 @@ export interface ActionApproval {
 	usedAt?: string;
 	answeredVia?: AnsweredVia;
 	tooLate?: TooLate;
-	heldUpBySignIn?: true;
+	heldUp?: true;
 }
 
 export const answeredViaSchema = z.enum(["desk", "conversation"]);
@@ -900,6 +900,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		repository?: string,
 	): Promise<Extract<AppRefusal, { refused: unknown }> | null>;
 	appTurnOver(bot: string, turn: string): ActionApproval[];
+	stopAppWork(turn: string): void;
 	endAppAccess(connection: string): Promise<void>;
 	reconnectsOf(bot: string): ReconnectRequest[];
 	askedToReconnect(request: string): Pick<ReconnectRequest, "bot" | "connection"> | null;

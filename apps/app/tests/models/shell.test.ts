@@ -109,7 +109,7 @@ describe("a bot's shell command (ADR-0015)", () => {
 			await evictBot(context, workspaceId, signedIn.botId);
 			expect(await turnFor(signedIn, message)).toMatchObject({
 				status: "paused",
-				waitsForApproval: asked.id,
+				waitsForAnswers: [asked.id],
 			});
 			expect(await shells(signedIn)).toEqual([]);
 
@@ -250,7 +250,7 @@ describe("a request nobody answers (#115)", () => {
 			expect(still?.expiresAt).toBeUndefined();
 			expect(await turnFor(signedIn, message)).toMatchObject({
 				status: "paused",
-				waitsForApproval: asked.id,
+				waitsForAnswers: [asked.id],
 			});
 			const again = await context.request.post(at(workspaceId, "/__test/computer/action"), {
 				data: { bot: botId, task: asked.task, action: asked.action, verdict: "allow" },

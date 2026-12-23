@@ -958,6 +958,31 @@ describe("answers that aren't results", () => {
 		]);
 	});
 
+	it("stops trying once the owner stops the reply, and doesn't say it read the app", async () => {
+		const signedIn = await withApps();
+		const { context, workspaceId, botId } = signedIn;
+		await answering({ [ISSUES]: [{ status: 429, retryAfter: 3 }, { data: { issues: [] } }] });
+		await runs(ISSUES);
+		const made = await callsMade(async () => {
+			const answered = ask(signedIn, "List them");
+			await expect
+				.poll(async () => (await records(signedIn)).map(({ outcome }) => outcome))
+				.toEqual(["limited"]);
+			const turn = (await turnFor(signedIn, "List them")).id;
+			const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+				data: { turn },
+			});
+			expect(stopped.status()).toBe(200);
+			await answered;
+			await new Promise((resolve) => setTimeout(resolve, 5_000));
+		});
+		expect(made).toHaveLength(1);
+		expect(await turnFor(signedIn, "List them")).toMatchObject({
+			status: "stopped",
+			apps: [{ phase: "failed", problem: "Stopped before GitHub answered" }],
+		});
+	});
+
 	it("ends the turn with the reason once its tries are spent", async () => {
 		const signedIn = await withApps();
 		await answering({ [ISSUES]: [{ status: 502 }, { status: 502 }, { status: 502 }] });

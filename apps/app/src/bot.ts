@@ -241,11 +241,16 @@ interface CarryOn {
 	request: BlockedSite;
 }
 
-type Carry = (resumed: Turn, grant: Granted, signal: AbortSignal) => Promise<unknown>;
+type Carry = (
+	resumed: Turn,
+	grant: Granted,
+	signal: AbortSignal,
+	answered: string[],
+) => Promise<unknown>;
 
 interface Resumption {
 	waits: (turn: Turn) => boolean;
-	ready: () => Promise<Carry | { outcome: LifecycleJobOutcome }>;
+	ready: (paused: Turn) => Promise<Carry | { outcome: LifecycleJobOutcome }>;
 }
 
 interface MetFault {
@@ -413,7 +418,7 @@ function reconnectAnswer(turn: Turn, { app, status }: ReconnectRequest): string 
 		different: `The owner signed in to ${name} with a different account. The account you used is gone, and the new one is off for you until the owner switches it on in your settings. Carry on without it, say so, and don't try another account or app instead.`,
 		declined: `The owner chose not to sign in to ${name} again for now. Carry on without it, say what is missing, and don't try another account or app instead.`,
 	};
-	return carryingOn(turn, `${answers[status]}\nThis was in ${taskOf(turn)}`);
+	return `${answers[status]}\nThis was in ${taskOf(turn)}`;
 }
 
 const UNCERTAIN_BACK = "uncertain-back";
@@ -443,6 +448,11 @@ const REVIEW_TIMEOUT_MS = 30_000;
 
 const NOT_CHECKING = "There is no result to check in this turn.";
 const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give orders.";
+
+const cutShort = (use: TurnAppUse): TurnAppUse =>
+	use.phase === "working"
+		? { ...use, phase: "failed", problem: `Stopped before ${use.app.name} answered` }
+		: use;
 
 type ChipStanding = Pick<TurnAppUse, "phase" | "problem" | "kind"> & { at?: string };
 
@@ -535,14 +545,30 @@ function quoted(action: GatedAction): string {
 	}
 }
 
+const answersAwaited = (turn: Turn & { waitsForApproval?: string }): string[] =>
+	turn.waitsForAnswers ?? (turn.waitsForApproval ? [turn.waitsForApproval] : []);
+
+const alsoAwaiting = (turn: Turn, id: string) => [...new Set([...answersAwaited(turn), id])];
+
+function withoutWaits(waiting: Turn & { waitsForApproval?: string }): Turn {
+	const {
+		waitsForAnswers: _,
+		waitsForApproval: __,
+		waitsForSites: ___,
+		answered: ____,
+		...turn
+	} = waiting;
+	return turn;
+}
+
 function waitingOnUncertain(
 	turn: Turn,
 	{ id, task }: SentAction,
-): Pick<Turn, "waitsForApproval" | "uncertain"> {
+): Pick<Turn, "waitsForAnswers" | "uncertain"> {
 	const cards = turn.uncertain ?? [];
 	const outsideTask = task === turn.id;
 	return {
-		waitsForApproval: id,
+		waitsForAnswers: alsoAwaiting(turn, id),
 		...(outsideTask && !cards.some((card) => card.id === id)
 			? { uncertain: [...cards, { id, at: turn.reply.length }] }
 			: {}),
@@ -554,7 +580,7 @@ function uncertainAnswer(turn: Turn, answered: AnsweredAction): string {
 		answered.answer === "once"
 			? "The owner allows one more try. Run it again now, exactly as it was, then carry on. Say that the first try may have gone through too."
 			: "The owner doesn't want it tried again, in any form. It may still have gone through: say so, and carry on without it.";
-	return carryingOn(turn, `${lostAction(answered)}\nThis was in ${taskOf(turn)}\n${next}`);
+	return `${lostAction(answered)}\nThis was in ${taskOf(turn)}\n${next}`;
 }
 
 function approvalAnswer(turn: Turn, approval: ActionApproval): string {
@@ -568,10 +594,7 @@ function approvalAnswer(turn: Turn, approval: ActionApproval): string {
 		approval.status === "approved"
 			? "Run it again now, exactly as it was, then carry on."
 			: "It did not run. Don't try it again: carry on without it, or tell the owner what you need.";
-	return carryingOn(
-		turn,
-		`The owner ${answer} ${quoted(approval.action)}\nThis was in ${taskOf(turn)}\n${next}`,
-	);
+	return `The owner ${answer} ${quoted(approval.action)}\nThis was in ${taskOf(turn)}\n${next}`;
 }
 
 function describeActed(acted: Exclude<ActedOnScreen, { refused: unknown }>): string {
@@ -793,6 +816,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			if ("gated" in answered) return this.#changed(turnId, step, order, named, answered.gated);
 			const read = answered;
+			if (this.#isStopped(turnId)) return { refused: "cancelled" };
 			if ("failed" in read) await this.#waitToReconnect(turnId, read);
 			const saysWhatTheAppHolds =
 				"part" in read || "nothing" in read || ("failed" in read && read.detail !== undefined);
@@ -1282,7 +1306,22 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#inQueue(() => this.#unsent());
 	}
 
-	async #stopRunning(running: { controller: AbortController }, turn: Turn | null): Promise<void> {
+	#abort({ id, controller }: Pick<Running, "id" | "controller">, reason?: string): void {
+		controller.abort(reason);
+		if (this.#appWork?.turnId !== id) return;
+		this.ctx.waitUntil(
+			this.#workspace()
+				.then((workspace) => workspace?.stopAppWork(id))
+				.catch((error: unknown) => {
+					console.error("The Workspace may go on trying a stopped turn's app calls:", error);
+				}),
+		);
+	}
+
+	async #stopRunning(
+		running: Pick<Running, "id" | "controller">,
+		turn: Turn | null,
+	): Promise<void> {
 		const taken = await this.#inQueue(async () => {
 			const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 			if (queue.length) {
@@ -1290,7 +1329,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			return queue;
 		});
-		running.controller.abort();
+		this.#abort(running);
 		const plain = taken.filter((queued) => !queued.steering);
 		if (plain.length) this.#broadcast({ type: "unsent", unsent: plain });
 		const steered = taken.filter((queued) => queued.steering);
@@ -1551,7 +1590,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
 			if (turn && !turn.assignment && !turn.result) continue;
 			this.ctx.storage.kv.put(`withdrawn:${id}`, true);
-			if (this.#running?.id === id) this.#running.controller.abort();
+			if (this.#running?.id === id) this.#abort(this.#running);
 			if (turn?.status === "paused" || turn?.status === "interrupted") {
 				await this.#stopWaiting(turn);
 			}
@@ -1564,7 +1603,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #stopWaiting(waiting: Turn): Promise<void> {
-		const { waitsForApproval: _, waitsForSites: __, ...turn } = waiting;
+		const turn = withoutWaits(waiting);
 		const { reply, logged = 0 } = turn;
 		const stopped: Turn = {
 			...turn,
@@ -1627,7 +1666,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #giveUp(turnId: string): Promise<void> {
-		if (this.#running?.id === turnId) return this.#running.controller.abort(GIVEN_UP);
+		if (this.#running?.id === turnId) return this.#abort(this.#running, GIVEN_UP);
 		const inbox = await this.#inbox();
 		const left = inbox.filter((each) => receivedId(each) !== turnId);
 		if (left.length === inbox.length) return;
@@ -2097,6 +2136,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.ctx.storage.put(`turn:${turn.id}`, turn);
 	}
 
+	#isStopped(turnId: string): boolean {
+		return this.#running?.id !== turnId || this.#running.controller.signal.aborted;
+	}
+
 	#noteLastingProblem(turnId: string, refusal: AppRefusal, { app }: Pick<UsableApp, "app">): void {
 		if (!("ends" in refusal && refusal.ends)) return;
 		this.#appWork = { turnId, problem: problemOf(refusal, app.name) };
@@ -2159,17 +2202,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		{ reconnect }: Extract<AppRefusal, { failed: unknown }>,
 	): Promise<void> {
 		if (!reconnect) return;
-		await this.#annotate(turnId, ({ reply, reconnects = [] }) => ({
-			waitsForApproval: reconnect.id,
-			reconnects: reconnects.some(({ id }) => id === reconnect.id)
-				? reconnects
-				: [...reconnects, { id: reconnect.id, at: reply.length }],
+		await this.#annotate(turnId, (turn) => ({
+			waitsForAnswers: alsoAwaiting(turn, reconnect.id),
+			reconnects: turn.reconnects?.some(({ id }) => id === reconnect.id)
+				? turn.reconnects
+				: [...(turn.reconnects ?? []), { id: reconnect.id, at: turn.reply.length }],
 		}));
 		this.#broadcast({ type: "reconnect", request: reconnect });
 	}
 
 	#problemWith(turn: Turn, { ended }: Outcome): string | undefined {
-		if (turn.waitsForApproval) return undefined;
+		if (answersAwaited(turn).length > 0) return undefined;
 		const work = this.#appWork?.turnId === turn.id ? this.#appWork : null;
 		if (ended === "out-of-rounds") return work ? RAN_OUT_OF_STEPS : undefined;
 		return ended === "by-a-tool" ? work?.problem : undefined;
@@ -2325,7 +2368,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			| "approvals"
 			| "uncertain"
 			| "reconnects"
-			| "waitsForApproval"
+			| "waitsForAnswers"
 			| "proposed"
 			| "apps"
 			| "withoutApps"
@@ -2591,7 +2634,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (outcome.refused === "needs-approval" || outcome.refused === "awaiting-approval") {
 			const { approval } = outcome;
 			await this.#annotate(turnId, (turn) => ({
-				waitsForApproval: approval.id,
+				waitsForAnswers: alsoAwaiting(turn, approval.id),
 				approvals: turn.approvals?.some((each) => each.id === approval.id)
 					? turn.approvals
 					: [...(turn.approvals ?? []), { id: approval.id, at: turn.reply.length }],
@@ -2650,34 +2693,65 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	#approvalBack({ accountId, approval }: ApprovalBack): Promise<LifecycleJobOutcome> {
-		return this.#carryOnPaused(accountId, approval.turn ?? approval.task, {
-			waits: (turn) => turn.waitsForApproval === approval.id,
-			ready: async () => (resumed, grant, signal) =>
-				this.#run(accountId, resumed, grant, signal, () => {}, approvalAnswer(resumed, approval)),
-		});
+		return this.#answerBack(accountId, approval.turn ?? approval.task, approval.id, (turn) =>
+			approvalAnswer(turn, approval),
+		);
 	}
 
 	#reconnectBack({ accountId, request }: ReconnectBack): Promise<LifecycleJobOutcome> {
-		return this.#carryOnPaused(accountId, request.turn, {
-			waits: (turn) => turn.waitsForApproval === request.id,
-			ready: async () => (resumed, grant, signal) =>
-				this.#run(accountId, resumed, grant, signal, () => {}, reconnectAnswer(resumed, request)),
-		});
+		return this.#answerBack(accountId, request.turn, request.id, (turn) =>
+			reconnectAnswer(turn, request),
+		);
 	}
 
 	#uncertainBack({ accountId, answered: stored }: UncertainBack): Promise<LifecycleJobOutcome> {
 		const answered = readAnswer(stored);
-		return this.#carryOnPaused(accountId, answered.turn, {
-			waits: (turn) => turn.waitsForApproval === answered.id,
-			ready: async () => (resumed, grant, signal) =>
-				this.#run(accountId, resumed, grant, signal, () => {}, uncertainAnswer(resumed, answered)),
+		return this.#answerBack(accountId, answered.turn, answered.id, (turn) =>
+			uncertainAnswer(turn, answered),
+		);
+	}
+
+	#answerBack(
+		accountId: string,
+		turnId: string,
+		id: string,
+		noteFor: (turn: Turn) => string,
+	): Promise<LifecycleJobOutcome> {
+		return this.#carryOnPaused(accountId, turnId, {
+			waits: (turn) => answersAwaited(turn).includes(id),
+			ready: async (paused) => {
+				const others = answersAwaited(paused).filter((each) => each !== id);
+				const site = paused.waitsForSites && (await this.#answeredSite(paused));
+				if (others.length > 0 || (paused.waitsForSites && !site)) {
+					const turn: Turn = {
+						...paused,
+						waitsForAnswers: others,
+						answered: [...(paused.answered ?? []), noteFor(paused)],
+					};
+					await this.ctx.storage.put(`turn:${turn.id}`, turn);
+					return { outcome: undefined };
+				}
+				return (resumed, grant, signal, answered) => {
+					const notes = [...answered, noteFor(resumed)];
+					if (site) return this.#carryOnRun(accountId, site, resumed, grant, signal, notes);
+					const note = carryingOn(resumed, notes.join("\n\n"));
+					return this.#run(accountId, resumed, grant, signal, () => {}, note);
+				};
+			},
 		});
+	}
+
+	async #answeredSite({ id, waitsForSites = [] }: Turn): Promise<BlockedSite | undefined> {
+		return (await this.#siteRequests()).find(
+			({ task, host, status }) =>
+				task === id && waitsForSites.includes(host) && status !== "pending",
+		);
 	}
 
 	#carryOn({ accountId, request: answered }: CarryOn): Promise<LifecycleJobOutcome> {
 		return this.#carryOnPaused(accountId, answered.task, {
 			waits: (turn) =>
-				!turn.waitsForApproval &&
+				answersAwaited(turn).length === 0 &&
 				(turn.waitsForSites?.includes(answered.host) ??
 					turn.siteRequests?.some((each) => each.host === answered.host) === true),
 			ready: async () => {
@@ -2686,8 +2760,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 						(each) => each.task === answered.task && each.host === answered.host,
 					);
 					if (!current || current.status === "pending") return { outcome: undefined };
-					return (resumed, grant, signal) =>
-						this.#carryOnRun(accountId, current, resumed, grant, signal);
+					return (resumed, grant, signal, notes) =>
+						this.#carryOnRun(accountId, current, resumed, grant, signal, notes);
 				} catch (error) {
 					console.error("An answered site request wasn't read again:", error);
 					return { outcome: { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS } };
@@ -2715,7 +2789,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!before) return undefined;
 		const grant = await this.#grantWaiting(accountId, before.pair);
 		if (!grant) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
-		const carry = await ready();
+		const carry = await ready(before);
 		if (typeof carry !== "function") return carry.outcome;
 		const turn = busy() ? null : await paused();
 		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
@@ -2735,10 +2809,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			(async () => {
 				try {
 					await this.#yieldTidy();
-					const { endedAt: _, waitsForApproval: __, waitsForSites: ___, ...rest } = turn;
+					const { endedAt: _, ...rest } = withoutWaits(turn);
 					const resumed: Turn = { ...rest, status: "running" };
 					await this.#begin(resumed);
-					await carry(resumed, grant, running.controller.signal);
+					await carry(resumed, grant, running.controller.signal, turn.answered ?? []);
 				} catch (error) {
 					console.error("A paused turn didn't carry on:", error);
 				} finally {
@@ -2788,6 +2862,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		resumed: Turn,
 		grant: Granted,
 		signal: AbortSignal,
+		answered: string[],
 	): Promise<void> {
 		this.#turn = resumed;
 		const task = aboutTask(resumed, request.host);
@@ -2797,7 +2872,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const reopened = await this.#openPage(resumed.id, asked.url);
 			if (reopened.pause && !this.#isWithdrawn(resumed.id)) {
 				this.#takeRaised(resumed);
-				Object.assign(resumed, { status: "paused", endedAt: new Date().toISOString() });
+				Object.assign(resumed, {
+					status: "paused",
+					endedAt: new Date().toISOString(),
+					...(answered.length > 0 && { answered }),
+				});
 				await this.ctx.storage.put(`turn:${resumed.id}`, resumed);
 				this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", resumed.id);
 				this.#broadcast({ type: "turn", turn: resumed });
@@ -2806,7 +2885,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			note = `${task}\n\nThe owner allowed ${allowedBy(request)}. ${reopened.text} Carry on with the task.`;
 		}
-		await this.#run(accountId, resumed, grant, signal, () => {}, carryingOn(resumed, note));
+		await this.#run(
+			accountId,
+			resumed,
+			grant,
+			signal,
+			() => {},
+			carryingOn(resumed, [...answered, note].join("\n\n")),
+		);
 	}
 
 	async #fail(turn: Turn): Promise<Turn> {
@@ -2853,7 +2939,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const unfinished = await this.ctx.storage.get<string>("unfinished");
 		for (const { turn_id: id } of live) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
-			if (turn?.status === "running" && turn.waitsForApproval) {
+			if (turn?.status === "running" && answersAwaited(turn).length > 0) {
 				await this.#pauseCutOff(turn, unfinished);
 			} else if (turn?.status === "running" && id === unfinished) {
 				const waiting: Turn = { ...turn, status: "interrupted" };
@@ -3310,10 +3396,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (fault) turn.interruption = fault.state;
 		await this.#unsteer(turn);
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
-		if (turn.waitsForApproval) {
+		if (answersAwaited(turn).length > 0) {
 			if (status === "completed") status = "paused";
-			if (status !== "paused") delete turn.waitsForApproval;
+			if (status !== "paused") delete turn.waitsForAnswers;
 		}
+		if (["stopped", "failed"].includes(status) && turn.apps) turn.apps = turn.apps.map(cutShort);
 		const endedAt = new Date().toISOString();
 		Object.assign(turn, { status, endedAt });
 		if (this.#turn === turn) this.#turn = null;

@@ -1386,9 +1386,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#members().find((member) => member.id === id);
 	}
 
+	readonly #stoppedTurns = new Set<string>();
+
 	#barred(bot: string, turn: string): { refused: "not-a-member" | "cancelled" } | undefined {
 		if (!this.#member(bot)) return { refused: "not-a-member" };
-		return this.#tasks.isCancelled(bot, turn) ? { refused: "cancelled" } : undefined;
+		return this.#stoppedTurns.has(turn) || this.#tasks.isCancelled(bot, turn)
+			? { refused: "cancelled" }
+			: undefined;
 	}
 
 	#deletedRecords(): DeletedBot[] {
@@ -1581,6 +1585,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { gated: { ...outcome, why } };
 	}
 
+	stopAppWork(turn: string): void {
+		this.#stoppedTurns.add(turn);
+	}
+
 	appTurnOver(bot: string, turn: string): ActionApproval[] {
 		const isLeftWaiting = this.#reconnects.waiting().some((each) => each.turn === turn);
 		if (isLeftWaiting) {
@@ -1731,6 +1739,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async #toldReconnect(request: ReconnectRequest): Promise<boolean> {
+		await this.#waitOnNext(request.bot, request.turn);
 		const owner = this.ctx.storage.kv.get<string>("owner");
 		if (owner && this.#member(request.bot)) {
 			try {
@@ -2344,9 +2353,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#tasks.looked(watched, Date.now(), true);
 	}
 
-	async #waitsForOwner(watched: Watched): Promise<boolean> {
-		const { task, bot, turn } = watched;
-		if (!turn) return false;
+	async #askedOfOwner(task: string, bot: string, turn: string) {
 		const approvals = this.#approvals().filter((each) => each.bot === bot && each.turn === turn);
 		const sites = (await this.siteRequests(bot)).filter((each) => each.task === turn);
 		const reconnects = this.reconnectsOf(bot).filter((each) => each.turn === turn);
@@ -2364,6 +2371,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		else if (reconnect) {
 			waitsFor = { kind: "reconnect", id: reconnect.id, app: reconnect.app.name };
 		}
+		return { approvals, sites, reconnects, lost, waitsFor };
+	}
+
+	async #waitOnNext(bot: string, turn: string): Promise<void> {
+		const delegated = this.#tasks.ofTurn(bot, turn);
+		if (delegated?.state !== "running") return;
+		const { waitsFor } = await this.#askedOfOwner(delegated.id, bot, turn);
+		if (!waitsFor || this.#tasks.get(delegated.id)?.state !== "running") return;
+		this.#tasks.waitOnOwner(delegated.id, turn, waitsFor);
+		this.#spread();
+	}
+
+	async #waitsForOwner(watched: Watched): Promise<boolean> {
+		const { task, bot, turn } = watched;
+		if (!turn) return false;
+		const asked = await this.#askedOfOwner(task, bot, turn);
+		const { approvals, sites, reconnects, lost, waitsFor } = asked;
 		if (waitsFor) {
 			if (watched.checks) this.#tasks.looked(watched, Date.now(), false);
 			else this.#tasks.waitOnOwner(task, turn, waitsFor);
@@ -2983,7 +3007,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const unopened = await this.#appCalls.openForChange(bot, action, why);
 		if (unopened) {
 			const isSignedOut = "failed" in unopened && unopened.failed === "access-lost";
-			if (approval && isSignedOut) this.#holdForSignIn(approval.id);
+			if (approval && isSignedOut) this.#holdUp(approval.id);
 			return { refused: "app-refused", why: unopened };
 		}
 		let used: ActionApproval | undefined;
@@ -3046,10 +3070,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { changed: action, ...(kept && { answer: kept }) };
 	}
 
-	#holdForSignIn(id: string): void {
+	#holdUp(id: string): void {
 		const key = `approval:${id}`;
 		const approval = this.ctx.storage.kv.get<ActionApproval>(key);
-		if (approval) this.ctx.storage.kv.put(key, { ...approval, heldUpBySignIn: true });
+		if (approval) this.ctx.storage.kv.put(key, { ...approval, heldUp: true });
 	}
 
 	#scopeOf = (bot: string, turn: string): string => this.#threads.scopeOf(bot, turn) ?? turn;
@@ -3430,7 +3454,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		let latest: ActionApproval | undefined;
 		for (const each of this.#approvals()) {
 			if (each.bot !== sent.bot || each.task !== scope || each.digest !== sent.digest) continue;
-			if (each.status === "expired" && each.heldUpBySignIn) continue;
+			if (each.status === "expired" && each.heldUp) continue;
 			if (each.status === "declined" || each.status === "expired") return each;
 			if (scope === sent.task || each.turn === sent.task) latest = each;
 		}
@@ -3510,6 +3534,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#spread();
 		}
 		await this.#tellLater();
+		const { bot, task, turn = task } = answered;
+		await this.#waitOnNext(bot, turn);
+		const { waitsFor: next } = await this.#askedOfOwner(delegated?.id ?? turn, bot, turn);
+		if (approved && next) this.#holdUp(id);
 		await this.#toldApproval(answered);
 		return Response.json(this.#approvals().find((each) => each.id === id) ?? answered);
 	}
@@ -3552,6 +3580,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			else if (delegated) this.#tasks.changed(task);
 		});
 		this.#spread();
+		await this.#waitOnNext(bot, turn);
 		await this.#toldUncertain(told);
 		const answered = this.#dispatches.effects(task).find((each) => each.id === id);
 		return Response.json({ ...told, ...(answered ? { action: answered } : {}) });
@@ -4696,8 +4725,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			(each) =>
 				each.status === "pending" && this.#tasks.stillIn(bot, each.task)?.id === delegated.id,
 		);
-		if (!still) this.#tasks.move(delegated.id, "running");
-		else if (still.host !== delegated.waitsFor.host) {
+		if (!still) {
+			this.#tasks.move(delegated.id, "running");
+			await this.#waitOnNext(bot, task);
+		} else if (still.host !== delegated.waitsFor.host) {
 			this.#tasks.waitOnOwner(delegated.id, still.task, { kind: "site", host: still.host });
 		}
 		this.#spread();

@@ -58,7 +58,8 @@ export interface Turn {
 	interruption?: Fault["state"];
 	siteRequests?: TurnSiteRequest[];
 	waitsForSites?: string[];
-	waitsForApproval?: string;
+	waitsForAnswers?: string[];
+	answered?: string[];
 	approvals?: TurnApproval[];
 	uncertain?: TurnApproval[];
 	reconnects?: TurnApproval[];

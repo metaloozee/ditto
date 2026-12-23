@@ -691,7 +691,7 @@ describe("group threads (#117)", () => {
 		expect(await act(writer, "rm -rf build/")).toMatchObject({ refused: "needs-approval" });
 		expect(await act(writer, "rm -rf build/*", noted.id)).toMatchObject({ ran: { status: 201 } });
 
-		const lost = (await writerTurn(post.id))?.waitsForApproval;
+		const lost = (await writerTurn(post.id))?.waitsForAnswers?.[0];
 		const settle = () =>
 			context.request.post(at(workspaceId, `/tasks/${post.id}/actions/${lost}`), {
 				data: { answer: "once", via: "desk" },

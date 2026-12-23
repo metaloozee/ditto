@@ -18,8 +18,8 @@ import {
 	reconnectRequests,
 } from "../workspace/connect-app.ts";
 import { fenced } from "../workspace/fence.ts";
-import { at, start, stop } from "./computer.ts";
-import { addSpecialist, botStored, evictBot, messages, owner, post } from "./owner.ts";
+import { at, computer, start, stop } from "./computer.ts";
+import { addSpecialist, botPath, botStored, evictBot, messages, owner, post } from "./owner.ts";
 import {
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
@@ -916,17 +916,21 @@ describe("an answer that comes after the reply ended", () => {
 	it("says that nothing was sent, on the card", async () => {
 		const signedIn = await withGitHub();
 		const requests = await counting();
-		const other = { ...FIXED, issue_number: 483 };
-		await replies(signedIn, { calls: [call(FIXED), call(other)] });
-		await ask(signedIn);
-		await comesTo(signedIn, "paused");
-		await poll(async () => (await approvals(signedIn)).length).toBe(2);
-		const awaited = (await lastTurn(signedIn))?.waitsForApproval;
-		const [first, left] = (await approvals(signedIn)).sort(({ id }) => (id === awaited ? -1 : 1));
-		if (!first || !left) throw new Error("Two changes should wait");
-		await says(signedIn, "I’ll leave both.");
-		expect((await decide(signedIn, first, "decline")).status).toBe(200);
-		await comesTo(signedIn, "completed");
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const read = call({ ...WEB, issue_number: 482 }, "GITHUB_GET_AN_ISSUE");
+		await replies(signedIn, { calls: [call(FIXED), read] });
+		await replies(signedIn, { deltas: ["One moment."], hold: true });
+		const answered = ask(signedIn);
+		await poll(async () => (await lastTurn(signedIn))?.reply).toContain("One moment.");
+		const [left] = await approvals(signedIn);
+		const turn = (await lastTurn(signedIn))?.id;
+		const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+			data: { turn },
+		});
+		expect(stopped.status()).toBe(200);
+		await answered;
+		await releaseWorkersAiTurn(accountId);
+		await comesTo(signedIn, "stopped");
 
 		const page = await home(signedIn);
 		const shown = card(page, "Approval request: Create an issue comment").last();
@@ -936,9 +940,119 @@ describe("an answer that comes after the reply ended", () => {
 			.getByText(/reply had already ended\. Nothing changed in GitHub/)
 			.waitFor();
 		expect(await shown.getByRole("button").count()).toBe(0);
-		expect((await approvals(signedIn)).find(({ id }) => id === left.id)?.tooLate).toBe("turn-over");
+		expect((await approvals(signedIn)).find(({ id }) => id === left?.id)?.tooLate).toBe(
+			"turn-over",
+		);
 		expect(await requests()).toEqual([]);
 	});
+});
+
+describe("a step that needs several answers", () => {
+	const OTHER = { ...FIXED, issue_number: 483 };
+
+	const argsOf = ({ action }: ActionApproval) =>
+		JSON.parse(action.kind === "app" ? action.args : "{}") as Record<string, unknown>;
+
+	const status = async (signedIn: Owner) => (await lastTurn(signedIn))?.status;
+
+	const answeredOf = async (signedIn: Owner) => (await lastTurn(signedIn))?.answered?.length ?? 0;
+
+	it("carries on once the owner answered both changes, and is told both answers", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		await replies(signedIn, { calls: [call(FIXED), call(OTHER)] });
+		await ask(signedIn);
+		await comesTo(signedIn, "paused");
+		const [first, second] = await approvals(signedIn);
+		if (!first || !second) throw new Error("Two changes should wait");
+		await decide(signedIn, second, "approve");
+		await poll(() => answeredOf(signedIn)).toBe(1);
+		expect(await status(signedIn)).toBe("paused");
+		const page = await home(signedIn);
+		await messages(page).getByRole("button", { name: "Allow once" }).waitFor();
+
+		await signedIn.context.request.post(
+			at(signedIn.workspaceId, "/__test/computer/expire-approvals"),
+		);
+		await changes(signedIn, argsOf(second));
+		await decide(signedIn, first, "decline");
+		await poll(async () => (await approvals(signedIn)).length).toBe(3);
+		const told = JSON.stringify(await workersAiConversations(signedIn.accountId));
+		expect(told).toContain("The owner approved this change");
+		expect(told).toContain("The owner declined this change");
+		const again = await pending(signedIn);
+		await changes(signedIn, argsOf(second));
+		await says(signedIn, "One of them is sent.");
+		await decide(signedIn, again, "approve");
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toEqual([{ tool_slug: COMMENT, arguments: argsOf(second) }]);
+	});
+
+	it.each(["approval", "sign-in"])(
+		"waits for a sign-in and a change, when the %s comes first",
+		async (earlier) => {
+			const signedIn = await withGitHub();
+			const { context, workspaceId, accountId } = signedIn;
+			await expireAccess(accountId);
+			const read = call({ ...WEB, issue_number: 482 }, "GITHUB_GET_AN_ISSUE");
+			await replies(signedIn, { calls: [call(FIXED), read] });
+			await ask(signedIn);
+			const asked = await pending(signedIn);
+			await poll(async () => (await reconnectRequests(context, workspaceId)).length).toBe(1);
+			const [request] = await reconnectRequests(context, workspaceId);
+			const signIn = () => reconnect(context, request?.id ?? "", { who: "ada" });
+			const approve = () => decide(signedIn, asked, "approve");
+			const [first, last] = earlier === "approval" ? [approve, signIn] : [signIn, approve];
+			await first();
+			await poll(() => answeredOf(signedIn)).toBe(1);
+			expect(await status(signedIn)).toBe("paused");
+			const requests = await counting();
+			await changes(signedIn);
+			await says(signedIn, "I told them.");
+			await last();
+			await comesTo(signedIn, "completed");
+			expect(await requests()).toEqual(SENT_ONCE);
+			const told = JSON.stringify(await workersAiConversations(accountId));
+			expect(told).toContain("signed in to GitHub again");
+			expect(told).toContain("The owner approved this change");
+		},
+	);
+
+	it.each(["approval", "site"])(
+		"waits for a site and a change, when the %s comes first",
+		async (earlier) => {
+			const signedIn = await withGitHub();
+			const { context, workspaceId, accountId } = signedIn;
+			await computer(context, workspaceId, [{ host: "example.org", kind: "navigation" }]);
+			await start(context, workspaceId);
+			try {
+				const opens = { name: "open_page", arguments: { url: "https://example.org/" } };
+				await replies(signedIn, { calls: [call(FIXED), opens] });
+				await ask(signedIn);
+				const asked = await pending(signedIn);
+				const refuse = () =>
+					context.request.post(
+						at(workspaceId, `/site-requests/${asked.turn ?? asked.task}/example.org`),
+						{ data: { kind: "not-now" } },
+					);
+				const approve = () => decide(signedIn, asked, "approve");
+				await (earlier === "approval" ? approve : refuse)();
+				if (earlier === "approval") await poll(() => answeredOf(signedIn)).toBe(1);
+				expect(await status(signedIn)).toBe("paused");
+				const requests = await counting();
+				await changes(signedIn);
+				await says(signedIn, "I told them.");
+				await (earlier === "approval" ? refuse : approve)();
+				await comesTo(signedIn, "completed");
+				expect(await requests()).toEqual(SENT_ONCE);
+				const told = JSON.stringify(await workersAiConversations(accountId));
+				expect(told).toContain("Not now for example.org");
+				expect(told).toContain("The owner approved this change");
+			} finally {
+				await stop(context, workspaceId);
+			}
+		},
+	);
 });
 
 describe("what came of a change", () => {
@@ -1104,7 +1218,7 @@ describe("a change beside the shared computer", () => {
 });
 
 describe("a change in a delegated task", () => {
-	const delegated = async (answers: ComposioPlan["answers"] = {}) => {
+	const delegated = async (answers: ComposioPlan["answers"] = {}, calls = [call()]) => {
 		const signedIn = await withGitHub();
 		const { context, workspaceId } = signedIn;
 		const writer = await addSpecialist(context, workspaceId, "Writer");
@@ -1119,9 +1233,9 @@ describe("a change in a delegated task", () => {
 			],
 		});
 		await says(signedIn, "Writer is on it.");
-		await replies(signedIn, { calls: [call()] }, "Writer");
+		await replies(signedIn, { calls }, "Writer");
 		await ask(signedIn);
-		await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).toBe("approval");
+		await poll(async () => (await tasks(signedIn))[0]?.approvals.length).toBe(calls.length);
 		const [asked] = (await tasks(signedIn))[0]?.approvals ?? [];
 		if (!asked) throw new Error("The task asked for nothing");
 		return { signedIn, asked };
@@ -1137,6 +1251,18 @@ describe("a change in a delegated task", () => {
 			{ kind: "app", action: COMMENT, outcome: "confirmed" },
 		]);
 		expect(await requests()).toEqual(SENT_ONCE);
+	});
+
+	it("shows the next thing the task waits for once the first is answered", async () => {
+		const { signedIn } = await delegated({}, [call(), call({ ...FIXED, issue_number: 483 })]);
+		const waits = async () => (await tasks(signedIn))[0]?.waitsFor;
+		const [first, second] = (await tasks(signedIn))[0]?.approvals ?? [];
+		if (!first || !second) throw new Error("The task should ask for two changes");
+		await decide(signedIn, first, "decline");
+		await poll(waits).toEqual({ kind: "approval", id: second.id });
+		await says(signedIn, "Neither, then.", "Writer");
+		await decide(signedIn, second, "decline");
+		await poll(waits).not.toMatchObject({ kind: "approval" });
 	});
 
 	it("waits for the owner when the answer is lost", async () => {
