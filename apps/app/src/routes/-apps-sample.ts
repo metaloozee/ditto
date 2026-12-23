@@ -103,8 +103,8 @@ export const CONNECTIONS: readonly AppConnection[] = [
 		who: "ada-lovelace",
 		bots: ["Researcher", "Tester"],
 		rules: [
-			{ id: "comment", action: "Comment on an issue" },
-			{ id: "label", action: "Add labels to an issue" },
+			{ id: "comment", action: "Comment on an issue", effect: "allow" },
+			{ id: "label", action: "Add labels to an issue", effect: "allow" },
 		],
 	},
 	{ id: "gmail-home", app: GMAIL, who: "ada@example.com", bots: ["Support"], rules: [] },

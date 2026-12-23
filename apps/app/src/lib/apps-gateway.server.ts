@@ -3,7 +3,7 @@ import * as z from "zod/mini";
 
 import type { AppConnectRefusal, CredentialsRpc } from "../credentials-rpc.ts";
 import { answeredViaSchema } from "../workspace-rpc.ts";
-import type { ConnectReturn } from "./apps.ts";
+import { type ConnectReturn, whyUnrevokedSchema } from "./apps.ts";
 import { auth } from "./auth.server.ts";
 import { personalWorkspaceId, withCookies } from "./workspace-gateway.server.ts";
 
@@ -11,6 +11,9 @@ const APPS = /^\/api\/apps(\/.*)?$/;
 const CONNECT = /^\/([a-z0-9_-]{1,100})\/connect$/;
 const RECONNECT = /^\/reconnects\/(reconnect-[a-f0-9-]{1,64})$/;
 const reconnectSchema = z.object({ via: answeredViaSchema });
+const RECONNECT_CONNECTION = /^\/connections\/([a-z0-9-]{1,64})\/reconnect$/;
+const UNREVOKED = /^\/unrevoked\/([a-z0-9-]{1,64})$/;
+const seenSchema = z.object({ why: whyUnrevokedSchema });
 const CONNECTION = /^\/connections\/([a-z0-9-]{1,64})$/;
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -21,6 +24,7 @@ const REFUSED: Record<AppConnectRefusal, { status: number; error: string }> = {
 		status: 409,
 		error: "This request was already answered, or the bot doesn’t have the app anymore.",
 	},
+	"not-connected": { status: 404, error: "This account isn’t connected anymore." },
 	"not-offered": { status: 404, error: "This app can’t be connected here." },
 };
 
@@ -90,6 +94,14 @@ async function route(
 	const credentials = env.CREDENTIALS.getByName(accountId);
 	if (rest === "/" && method === "GET") return fresh(await credentials.connectedApps());
 	if (rest === "/catalogue" && method === "GET") return fresh(await credentials.offeredApps());
+	if (rest === "/unrevoked" && method === "GET") return fresh(await credentials.unrevokedApps());
+	const unrevoked = UNREVOKED.exec(rest)?.[1];
+	if (unrevoked && method === "POST") {
+		const seen = seenSchema.safeParse(await body.json().catch(() => null)).data;
+		if (!seen) return Response.json({ error: "Send { why }" }, { status: 400 });
+		await credentials.sawUnrevokedApp(unrevoked, seen.why);
+		return new Response(null, { status: 204 });
+	}
 	const app = CONNECT.exec(rest)?.[1];
 	if (app && method === "POST") {
 		const started: Awaited<ReturnType<CredentialsRpc["connectApp"]>> = await credentials.connectApp(
@@ -107,6 +119,13 @@ async function route(
 		const workspaceId = await personalWorkspaceId(accountId);
 		const started: Awaited<ReturnType<CredentialsRpc["reconnectApp"]>> =
 			await credentials.reconnectApp(sessionId, { workspaceId, request, via: sent.via });
+		return leaving(started);
+	}
+	const lost = RECONNECT_CONNECTION.exec(rest)?.[1];
+	if (lost && method === "POST") {
+		const workspaceId = await personalWorkspaceId(accountId);
+		const started: Awaited<ReturnType<CredentialsRpc["reconnectAppFromSettings"]>> =
+			await credentials.reconnectAppFromSettings(sessionId, lost, workspaceId);
 		return leaving(started);
 	}
 	const connection = CONNECTION.exec(rest)?.[1];

@@ -94,6 +94,7 @@ import {
 	WorkspacePending,
 	WorkspaceView,
 } from "#/components/workspace.tsx";
+import { useAppTrouble } from "#/hooks/use-app-trouble.ts";
 import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/use-bot-memory.ts";
 import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
@@ -901,6 +902,7 @@ function Home() {
 		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
 		onOpenConversation: select,
 	});
+	const appTrouble = useAppTrouble(`${page} ${desk.link.pending}`);
 	const show = (view: "desk" | "timeline" | "apps" | "thread" | { bot: string | undefined }) => {
 		if (view !== "desk") desk.close();
 		if (view !== "thread") threads.close();
@@ -1519,7 +1521,7 @@ function Home() {
 				onOpen: () => show("desk"),
 			}}
 			timeline={{ open: page === "timeline", onOpen: () => show("timeline") }}
-			apps={{ open: page === "apps", onOpen: () => show("apps") }}
+			apps={{ open: page === "apps", onOpen: () => show("apps"), trouble: appTrouble }}
 			main={
 				page === "apps" ? (
 					<LiveApps

@@ -252,7 +252,8 @@ function PagePreview({ state }: { state: PageState }) {
 				if (state === "unrevoked-shared") return { revoked: false, why: "shared" };
 				return { revoked: true };
 			}}
-			onAskAgain={async (id, rule) => {
+			onSeenUnrevoked={async () => undefined}
+			onRemoveRule={async (id, rule) => {
 				setConnections((was) =>
 					was.map((each) =>
 						each.id === id ? { ...each, rules: each.rules.filter((one) => one.id !== rule) } : each,

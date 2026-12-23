@@ -301,6 +301,19 @@ describe("what can be connected", () => {
 		expect((await context.request.post("/api/apps/github/connect")).status()).toBe(403);
 	});
 
+	it("still lets the owner disconnect once the Composio key is gone", async () => {
+		const { context } = await owner();
+		await connect(context, { who: "octo-stranded" });
+		expect((await context.request.delete("/api/apps/__test/key")).status()).toBe(204);
+		const page = await context.newPage();
+		await open(page, "/?view=apps");
+		await page.getByText(/Bots can’t use the accounts you connected/).waitFor();
+		await appRow(page, "GitHub").click();
+		await page.getByRole("button", { name: "Disconnect octo-stranded" }).click();
+		await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+		await expect.poll(() => connections(context)).toEqual([]);
+	});
+
 	it("answers nobody without a session", async () => {
 		const { context } = await newVisitor();
 		const answers = await Promise.all([
@@ -565,6 +578,16 @@ describe("disconnecting an app", () => {
 		expect(await access.all()).toEqual([]);
 		expect(await composioAccounts(accountId)).toHaveLength(1);
 
+		await open(page, "/");
+		await page.getByRole("button", { name: /^Apps.*GitHub: check its access/ }).click();
+		const left = page.getByRole("region", { name: "Access that may be left" });
+		await left.getByText(/lost octo-unasked/).waitFor();
+		await left.getByRole("button", { name: "Done with octo-unasked" }).click();
+		await expect.poll(() => left.count()).toBe(0);
+		await open(page, "/?view=apps");
+		await appRow(page, "GitHub").waitFor();
+		expect(await left.count()).toBe(0);
+
 		await plan({});
 		await makeCleanUpDue(context);
 		await cleanedUp(accountId);
@@ -631,12 +654,19 @@ describe("disconnecting an app", () => {
 		expect(await access.check(botId, home)).toEqual({ may: "send" });
 	});
 
-	it.each([
-		["is the same person at GitHub", { who: "octo-renamed", providerId: "octo-twice" }],
-		["didn't say whose it is", {}],
-	])("doesn't revoke while another connection %s", async (_, other) => {
+	it("adds nothing when the owner signs in to an account that is already connected", async () => {
+		const { context, accountId, botId, github, access } = await used({ who: "octo-twice" });
+		const landed = await connect(context, { who: "octo-renamed", providerId: "octo-twice" });
+		expect(outcome(landed)).toBe("already-connected");
+		expect((await connections(context)).map(({ id }) => id)).toEqual([github]);
+		expect(await access.check(botId, github)).toEqual({ may: "send" });
+		await makeCleanUpDue(context);
+		await expect.poll(() => composioAccounts(accountId)).toHaveLength(1);
+	});
+
+	it("doesn't revoke while another connection didn't say whose it is", async () => {
 		const { context, accountId, github: first } = await used({ who: "octo-twice" });
-		const second = await connectAnother(context, other);
+		const second = await connectAnother(context, {});
 		const accounts = await accountIdsOf(accountId);
 		const page = await context.newPage();
 		page.setDefaultTimeout(8_000);

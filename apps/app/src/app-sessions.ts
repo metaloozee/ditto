@@ -8,6 +8,11 @@ interface Reached {
 	account: AccountOwnership;
 }
 
+interface Connections {
+	reach(connection: string): Reached | AppFailure;
+	foundAccess(connection: string, accountId: string, isLost: boolean): void;
+}
+
 interface StoredSession {
 	id: string;
 	accountId: string;
@@ -47,13 +52,17 @@ async function orAccessLost(failure: AppFailure, reached: Reached): Promise<AppF
 
 export class AppSessions {
 	readonly #kv: SyncKvStorage;
-	readonly #reach: (connection: string) => Reached | AppFailure;
+	readonly #connections: Connections;
 	readonly #opening = new Map<string, Promise<AppFailure | null>>();
 	readonly #catalogue = new Map<string, { action: CatalogueAction; until: number }>();
 
-	constructor(kv: SyncKvStorage, reach: (connection: string) => Reached | AppFailure) {
+	constructor(kv: SyncKvStorage, connections: Connections) {
 		this.#kv = kv;
-		this.#reach = reach;
+		this.#connections = connections;
+	}
+
+	#reach(connection: string): Reached | AppFailure {
+		return this.#connections.reach(connection);
 	}
 
 	async find(
@@ -122,9 +131,9 @@ export class AppSessions {
 			if (!session) return { failed: "stale-session" };
 			try {
 				const read = readAnswer(await composio.execute(session.id, slug, args));
-				return "failed" in read
-					? await orAccessLost(read, { composio, account })
-					: { result: shaped(account.toolkit, read.data) };
+				if ("failed" in read) return await orAccessLost(read, { composio, account });
+				this.#connections.foundAccess(connection, account.accountId, false);
+				return { result: shaped(account.toolkit, read.data) };
 			} catch (error) {
 				if (!(error instanceof ComposioFault)) throw error;
 				if (!isStale(error)) throw error;
@@ -142,6 +151,21 @@ export class AppSessions {
 	): Promise<ChangeAnswer> {
 		const reached = this.#reach(connection);
 		if ("failed" in reached) return { refused: reached };
+		const answer = await this.#change(reached, connection, bot, slug, args);
+		const isLost = "refused" in answer && answer.refused.failed === "access-lost";
+		if (isLost || "changed" in answer) {
+			this.#connections.foundAccess(connection, reached.account.accountId, isLost);
+		}
+		return answer;
+	}
+
+	async #change(
+		reached: Reached,
+		connection: string,
+		bot: string,
+		slug: string,
+		args: Record<string, unknown>,
+	): Promise<ChangeAnswer> {
 		const { composio, account } = reached;
 		const session = this.#session(connection, bot, account, slug);
 		if (!session) return { refused: { failed: "stale-session" } };
@@ -194,6 +218,7 @@ export class AppSessions {
 		if ("failed" in still) return still;
 		const isReplaced = still.account.accountId !== reached.account.accountId;
 		const lostTheOld = "failed" in answer && answer.failed === "access-lost";
+		if (lostTheOld) this.#connections.foundAccess(connection, reached.account.accountId, true);
 		return isReplaced && lostTheOld ? { failed: "stale-session" } : answer;
 	}
 

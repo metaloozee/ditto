@@ -6,8 +6,17 @@ import {
 	readAppAccess,
 	readConnectedApps,
 	readOfferedApps,
+	readUnrevokedApps,
+	sawUnrevoked,
 } from "#/lib/apps-api.ts";
-import { withBots, type App, type Catalogue, type ConnectedApp } from "#/lib/apps.ts";
+import {
+	withBots,
+	type App,
+	type Catalogue,
+	type ConnectedApp,
+	type UnrevokedApp,
+	type WhyUnrevoked,
+} from "#/lib/apps.ts";
 import type { ActionRule, BotAppAccess, Member } from "#/workspace-rpc.ts";
 
 interface Connected {
@@ -26,6 +35,7 @@ export function useApps(
 		access: [],
 		rules: [],
 	});
+	const [unrevoked, setUnrevoked] = useState<readonly UnrevokedApp[]>([]);
 	const [catalogue, setCatalogue] = useState<Catalogue>({ state: "loading" });
 	const read = useRef(onRead);
 	useEffect(() => {
@@ -35,11 +45,13 @@ export function useApps(
 	const load = useCallback(async () => {
 		setCatalogue({ state: "loading" });
 		const offering = readOfferedApps();
-		const [apps, access, rules] = await Promise.all([
+		const [apps, access, rules, left] = await Promise.all([
 			readConnectedApps(),
 			readAppAccess(workspaceId),
 			actionRules(workspaceId),
+			readUnrevokedApps(),
 		]);
+		if (left) setUnrevoked(left);
 		const known = apps && access && rules;
 		if (known) setConnected({ apps, access, rules });
 		const offered = await offering;
@@ -63,7 +75,14 @@ export function useApps(
 		return ended;
 	};
 
-	const askAgain = async (_connection: string, rule: string) => {
+	const seenUnrevoked = async (id: string, why: WhyUnrevoked) => {
+		const refused = await sawUnrevoked(id, why);
+		if (refused) return refused;
+		setUnrevoked((was) => was.filter((each) => each.id !== id));
+		return undefined;
+	};
+
+	const removeRule = async (_connection: string, rule: string) => {
 		const refused = await removeActionRule(workspaceId, rule);
 		if (refused) return refused;
 		setConnected((was) => ({ ...was, rules: was.rules.filter(({ id }) => id !== rule) }));
@@ -73,8 +92,10 @@ export function useApps(
 	return {
 		connections: withBots(connected.apps, connected.access, bots, connected.rules),
 		catalogue,
+		unrevoked,
 		reload: load,
 		disconnect,
-		askAgain,
+		removeRule,
+		seenUnrevoked,
 	};
 }

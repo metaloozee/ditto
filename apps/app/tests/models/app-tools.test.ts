@@ -976,6 +976,15 @@ describe("answers that aren't results", () => {
 			.waitFor();
 	});
 
+	it("says apps aren't set up when the deployment lost its key, without trying again", async () => {
+		const signedIn = await withApps();
+		expect((await signedIn.context.request.delete("/api/apps/__test/key")).status()).toBe(204);
+		await runs(ISSUES);
+		await says("I can't.");
+		expect(await callsMade(() => ask(signedIn, "List them"))).toEqual([]);
+		expect(await toldLast(signedIn)).toContain("aren't set up on this deployment");
+	});
+
 	it("replaces a session that went stale, once", async () => {
 		const signedIn = await withApps();
 		const stale = { status: 400, slug: "ToolRouterV2_ToolNotInEnabledList" };

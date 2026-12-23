@@ -5,11 +5,13 @@ import type { Turn } from "../../src/bot-rpc.ts";
 import type { ActionApproval, ActionRule, DeskAction, TaskView } from "../../src/workspace-rpc.ts";
 import type { AppConsent, ComposioPlan, ComposioRequest } from "../auth/fake-composio.ts";
 import type { ModelReply } from "../auth/fake-model.ts";
+import { open } from "../auth/visitor.ts";
 import {
 	appAccess,
 	composio,
 	connected,
 	disconnectApp,
+	evictCredentials,
 	expireAccess,
 	plan,
 	reconnect,
@@ -190,6 +192,33 @@ describe("a change in an app", () => {
 		await poll(async () =>
 			(await approvals(signedIn)).filter(({ status }) => status === "pending"),
 		).toHaveLength(1);
+		expect(await requests()).toEqual([]);
+		const again = await pending(signedIn);
+		await changes(signedIn);
+		await says(signedIn, "I told them.");
+		await decide(signedIn, again, "approve");
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toEqual(SENT_ONCE);
+	});
+
+	it("asks anew when signing in again took longer than the approval lasts", async () => {
+		const signedIn = await withGitHub();
+		const { context, workspaceId, accountId } = signedIn;
+		const asked = await askedFor(signedIn);
+		await expireAccess(accountId);
+		await evictCredentials(context);
+		await changes(signedIn);
+		await decide(signedIn, asked, "approve");
+		await poll(async () => (await reconnectRequests(context, workspaceId)).length).toBe(1);
+		await comesTo(signedIn, "paused");
+		expect((await approvals(signedIn)).map(({ status }) => status)).toEqual(["approved"]);
+		await context.request.post(at(workspaceId, "/__test/computer/expire-approvals"));
+
+		const [request] = await reconnectRequests(context, workspaceId);
+		const requests = await counting();
+		await changes(signedIn);
+		await reconnect(context, request?.id ?? "", { who: "ada" });
+		await poll(async () => (await approvals(signedIn)).at(-1)?.status).toBe("pending");
 		expect(await requests()).toEqual([]);
 		const again = await pending(signedIn);
 		await changes(signedIn);
@@ -491,6 +520,15 @@ describe("a change the owner always allows", () => {
 		await comesTo(signedIn, "completed");
 
 		expect((await addRule(signedIn, "deny")).status()).toBe(201);
+		const page = await signedIn.context.newPage();
+		await open(page, "/?view=apps");
+		await page
+			.getByRole("main")
+			.getByRole("button", { name: /^GitHub/ })
+			.click();
+		await page.getByRole("button", { name: "3 rules" }).click();
+		await page.getByText("Never allowed").waitFor();
+		await page.getByText("Always asks").waitFor();
 		await changes(signedIn, OTHER);
 		await says(signedIn, "Not allowed.");
 		await ask(signedIn);

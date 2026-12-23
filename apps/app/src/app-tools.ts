@@ -100,6 +100,8 @@ const REFUSED: Record<Extract<AppRefusal, { refused: unknown }>["refused"], stri
 const FAILED: Record<AppFault, (app: string) => string> = {
 	"not-connected": (app) =>
 		`${app} is no longer connected. Tell the owner, who can connect it again.`,
+	"not-set-up": (app) =>
+		`Apps aren't set up on this deployment, so nothing can reach ${app}. Trying again won't help. Tell the owner that whoever runs this Ditto needs to add a Composio key.`,
 	"no-such-action": () =>
 		`There is no such action. Look one up with ${FIND_APP_ACTION} and use its exact name.`,
 	"not-found": (app) =>
@@ -128,6 +130,8 @@ export function problemOf({ failed, tries }: Failure, app: string): string {
 			return "This Ditto has no app calls left for now.";
 		case "access-lost":
 			return `${app} no longer accepts this account`;
+		case "not-set-up":
+			return "Apps aren’t set up on this Ditto";
 		case "no-permission":
 			return `${app} doesn’t let this account do that`;
 		case "unavailable":

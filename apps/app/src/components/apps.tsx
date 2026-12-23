@@ -23,8 +23,11 @@ import {
 	type AppConnection,
 	type Catalogue,
 	type ConnectProblem,
+	type AppRule,
 	type Disconnected,
 	matchingApps,
+	type UnrevokedApp,
+	type WhyUnrevoked,
 } from "#/lib/apps.ts";
 
 const PRESS =
@@ -39,19 +42,22 @@ export interface AppsHandlers {
 	onConnect: (app: string) => Promise<string | undefined>;
 	onReconnect: (connection: string) => Promise<string | undefined>;
 	onDisconnect: (connection: string) => Promise<Disconnected | { refused: string }>;
-	onAskAgain: (connection: string, rule: string) => Promise<string | undefined>;
+	onRemoveRule: (connection: string, rule: string) => Promise<string | undefined>;
+	onSeenUnrevoked: (connection: string, why: WhyUnrevoked) => Promise<string | undefined>;
 	onReload: () => void;
 }
 
 export function AppsPage({
 	catalogue,
 	connections,
+	unrevoked = [],
 	opened,
 	problem,
 	...handlers
 }: {
 	catalogue: Catalogue;
 	connections: readonly AppConnection[];
+	unrevoked?: readonly UnrevokedApp[];
 	opened?: App;
 	problem?: ConnectProblem;
 } & AppsHandlers) {
@@ -92,6 +98,7 @@ export function AppsPage({
 						anything.
 					</p>
 				</header>
+				{unrevoked.length > 0 && <Unrevoked apps={unrevoked} onSeen={handlers.onSeenUnrevoked} />}
 				{catalogue.state === "ready" && (
 					<div className="-mt-4 flex flex-col-reverse gap-3 @3xl:flex-row @3xl:items-center @3xl:justify-between">
 						<Kinds
@@ -108,7 +115,7 @@ export function AppsPage({
 						/>
 					</div>
 				)}
-				{browsing && connected.length > 0 && catalogue.state !== "off" && (
+				{browsing && connected.length > 0 && (
 					<AppSection title="Connected">{connected.map(row)}</AppSection>
 				)}
 				{catalogue.state === "ready" ? (
@@ -157,7 +164,11 @@ export function AppsPage({
 						</p>
 					)
 				) : (
-					<NoCatalogue state={catalogue.state} onReload={handlers.onReload} />
+					<NoCatalogue
+						state={catalogue.state}
+						hasConnected={connected.length > 0}
+						onReload={handlers.onReload}
+					/>
 				)}
 			</div>
 			{shown && (
@@ -176,7 +187,7 @@ export function AppsPage({
 						accounts={accountsOf(shown)}
 						open={open !== undefined && managing}
 						onClose={close}
-						onAnother={() => setManaging(false)}
+						onAnother={catalogue.state === "off" ? undefined : () => setManaging(false)}
 						{...handlers}
 					/>
 				</>
@@ -301,9 +312,11 @@ function AppRow({
 
 function NoCatalogue({
 	state,
+	hasConnected,
 	onReload,
 }: {
 	state: Exclude<Catalogue["state"], "ready">;
+	hasConnected: boolean;
 	onReload: () => void;
 }) {
 	if (state === "loading") {
@@ -334,7 +347,7 @@ function NoCatalogue({
 					</p>
 					<p className="text-pretty text-muted-foreground">
 						{state === "off"
-							? "Whoever runs this Ditto needs to add a Composio key before anyone can connect an app."
+							? `Whoever runs this Ditto needs to add a Composio key before anyone can connect an app.${hasConnected ? " Bots can’t use the accounts you connected until then, but you can disconnect them." : ""}`
 							: "Apps you already connected keep working."}
 					</p>
 				</div>
@@ -387,6 +400,8 @@ export const PROBLEMS: Record<ConnectProblem, (app: string) => string> = {
 		"The request was already answered, or the bot lost the app meanwhile. Nothing was saved.",
 	spent: (app) =>
 		`That link to ${app} was already used, or was started somewhere else. It added nothing. Start again here.`,
+	"already-connected": (app) =>
+		`The ${app} account you signed in with is already connected, so nothing was added. To add another, sign in to that one at ${app} first.`,
 };
 
 function ConnectSheet({
@@ -497,19 +512,75 @@ function ConnectSheet({
 	);
 }
 
-type Unrevoked = Extract<Disconnected, { revoked: false }>["why"];
 type View =
 	| { at: "accounts" }
 	| { at: "ask"; connection: AppConnection }
-	| { at: "left"; connection: AppConnection; why: Unrevoked };
+	| { at: "left"; connection: AppConnection; why: WhyUnrevoked };
 
-function unrevoked({ name, accessPage }: App, account: string, why: Unrevoked): string {
+function whatIsLeft({ name, accessPage }: App, account: string, why: WhyUnrevoked): string {
 	if (why === "shared") {
 		return `Your bots lost ${account}. Ditto didn’t ask ${name} to withdraw the access, because that could also end another account you connected. Removing Composio yourself could too.`;
 	}
 	const again = why === "trying-again";
 	const where = accessPage ? "" : `: look for connected apps in ${name}’s settings`;
 	return `Your bots lost ${account}, but ${name} couldn’t be asked to withdraw the access. ${again ? "Ditto keeps trying. You can also" : "You can"} remove Composio yourself${where}.`;
+}
+
+const nameWithin = (app: App, who: string | undefined) => who ?? `this ${app.name} account`;
+
+function AccessPage({ app, variant }: { app: App; variant?: "outline" }) {
+	return (
+		app.accessPage && (
+			<a
+				href={app.accessPage}
+				target="_blank"
+				rel="noreferrer"
+				className={buttonVariants({ variant })}
+			>
+				Open {app.name}’s access page
+			</a>
+		)
+	);
+}
+
+function Unrevoked({
+	apps,
+	onSeen,
+}: {
+	apps: readonly UnrevokedApp[];
+	onSeen: AppsHandlers["onSeenUnrevoked"];
+}) {
+	return (
+		<section aria-label="Access that may be left" className="-mt-4 max-w-xl">
+			<Card>
+				{apps.map(({ id, app, who, why }) => (
+					<CardPanel key={id} className="items-start gap-3 p-4">
+						<div className="flex items-start gap-3">
+							<AppTile app={app} />
+							<div className="flex min-w-0 flex-col gap-1">
+								<p className="font-medium">{app.name} may still list Composio</p>
+								<p className="text-pretty wrap-anywhere text-muted-foreground">
+									{whatIsLeft(app, nameWithin(app, who), why)}
+								</p>
+							</div>
+						</div>
+						<div className="flex flex-wrap gap-2">
+							<AccessPage app={app} variant="outline" />
+							<Button
+								variant="ghost"
+								onClick={async () => {
+									const reason = await onSeen(id, why);
+									if (reason) refused(reason);
+								}}
+							>
+								Done<span className="sr-only"> with {who ?? app.name}</span>
+							</Button>
+						</div>
+					</CardPanel>
+				))}
+			</Card>
+		</section>
+	);
 }
 
 function AppSheet({
@@ -520,19 +591,21 @@ function AppSheet({
 	onAnother,
 	onReconnect,
 	onDisconnect,
-	onAskAgain,
+	onRemoveRule,
+	onSeenUnrevoked,
 }: {
 	app: App;
 	accounts: readonly AppConnection[];
 	open: boolean;
 	onClose: () => void;
-	onAnother: () => void;
-} & Pick<AppsHandlers, "onReconnect" | "onDisconnect" | "onAskAgain">) {
+	onAnother?: () => void;
+} & Pick<AppsHandlers, "onReconnect" | "onDisconnect" | "onRemoveRule" | "onSeenUnrevoked">) {
 	const [view, setView] = useState<View>({ at: "accounts" });
 	const [ending, setEnding] = useState(false);
 	const done = useRef<HTMLButtonElement>(null);
 	const close = () => {
 		if (ending) return;
+		if (view.at === "left") void onSeenUnrevoked(view.connection.id, view.why);
 		onClose();
 		setView({ at: "accounts" });
 	};
@@ -550,9 +623,11 @@ function AppSheet({
 						<Button key="done" ref={done} onClick={close}>
 							Done
 						</Button>
-						<Button key="another" variant="outline" onClick={onAnother}>
-							Connect another account
-						</Button>
+						{onAnother && (
+							<Button key="another" variant="outline" onClick={onAnother}>
+								Connect another account
+							</Button>
+						)}
 					</>
 				}
 			>
@@ -562,7 +637,7 @@ function AppSheet({
 							key={connection.id}
 							connection={connection}
 							onReconnect={onReconnect}
-							onAskAgain={onAskAgain}
+							onRemoveRule={onRemoveRule}
 							onDisconnect={() => setView({ at: "ask", connection })}
 						/>
 					))}
@@ -572,26 +647,16 @@ function AppSheet({
 	}
 
 	const { connection } = view;
-	const account = connection.who ?? `this ${app.name} account`;
+	const account = nameWithin(app, connection.who);
 	if (view.at === "left") {
 		return (
 			<TaskSheet
 				{...sheet}
 				title={`${app.name} may still list Composio`}
-				description={unrevoked(app, account, view.why)}
+				description={whatIsLeft(app, account, view.why)}
 				actions={
 					<>
-						{app.accessPage && (
-							<a
-								key="page"
-								href={app.accessPage}
-								target="_blank"
-								rel="noreferrer"
-								className={buttonVariants()}
-							>
-								Open {app.name}’s access page
-							</a>
-						)}
+						<AccessPage key="page" app={app} />
 						<Button key="left" autoFocus variant="ghost" onClick={close}>
 							Done
 						</Button>
@@ -652,16 +717,22 @@ function AppSheet({
 	);
 }
 
+function countOf(rules: readonly AppRule[]): string {
+	const isAllowing = rules.every(({ effect }) => effect === "allow");
+	if (!isAllowing) return rules.length === 1 ? "1 rule" : `${rules.length} rules`;
+	return rules.length === 1 ? "1 action always allowed" : `${rules.length} actions always allowed`;
+}
+
 function Account({
 	connection,
 	onReconnect,
 	onDisconnect,
-	onAskAgain,
+	onRemoveRule,
 }: {
 	connection: AppConnection;
 	onReconnect: AppsHandlers["onReconnect"];
 	onDisconnect: () => void;
-	onAskAgain: AppsHandlers["onAskAgain"];
+	onRemoveRule: AppsHandlers["onRemoveRule"];
 }) {
 	const { app, who, expired, bots, rules } = connection;
 	const [open, setOpen] = useState(false);
@@ -713,9 +784,7 @@ function Account({
 							"flex min-h-9 w-fit items-center gap-1.5 rounded-lg text-caption font-medium text-muted-foreground max-md:min-h-11",
 						)}
 					>
-						{rules.length === 1
-							? "1 action always allowed"
-							: `${rules.length} actions always allowed`}
+						{countOf(rules)}
 						<HugeiconsIcon
 							icon={ArrowDown01Icon}
 							aria-hidden
@@ -729,16 +798,26 @@ function Account({
 						<ul>
 							{rules.map((rule) => (
 								<li key={rule.id} className="flex min-h-10 items-center gap-2">
-									<span className="min-w-0 flex-1 text-pretty">{rule.action}</span>
+									<span className="flex min-w-0 flex-1 flex-col text-pretty">
+										{rule.action}
+										{rule.effect !== "allow" && (
+											<span className="text-caption text-muted-foreground">
+												{rule.effect === "deny" ? "Never allowed" : "Always asks"}
+											</span>
+										)}
+									</span>
 									<Button
 										size="sm"
 										variant="outline"
 										onClick={async () => {
-											const reason = await onAskAgain(connection.id, rule.id);
+											const reason = await onRemoveRule(connection.id, rule.id);
 											if (reason) refused(reason);
 										}}
 									>
-										Ask again<span className="sr-only"> for {rule.action}</span>
+										{rule.effect === "allow" ? "Ask again" : "Remove"}
+										<span className="sr-only">
+											{rule.effect === "allow" ? " for" : " the rule for"} {rule.action}
+										</span>
 									</Button>
 								</li>
 							))}

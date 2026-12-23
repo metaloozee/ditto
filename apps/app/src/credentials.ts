@@ -19,7 +19,14 @@ import type {
 	ModelAccessView,
 	Tidy,
 } from "./credentials-rpc.ts";
-import type { ConnectedApp, ConnectReturn, Disconnected, OfferedApps } from "./lib/apps.ts";
+import type {
+	ConnectedApp,
+	ConnectReturn,
+	Disconnected,
+	OfferedApps,
+	UnrevokedApp,
+	WhyUnrevoked,
+} from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import {
 	CHATGPT_MODELS,
@@ -217,10 +224,9 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		() => this.#accountId(),
 		(due) => this.#schedule(due),
 		(workspaceId) => this.env.WORKSPACE.getByName(workspaceId),
+		(connection) => this.#appSessions.forget(connection),
 	);
-	readonly #appSessions = new AppSessions(this.ctx.storage.kv, (connection) =>
-		this.#apps.reach(connection),
-	);
+	readonly #appSessions: AppSessions = new AppSessions(this.ctx.storage.kv, this.#apps);
 
 	override fetch(): Response {
 		return Response.json({ object: "Credentials" });
@@ -304,6 +310,14 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return this.#apps.connected();
 	}
 
+	async unrevokedApps(): Promise<UnrevokedApp[]> {
+		return this.#apps.unrevoked();
+	}
+
+	async sawUnrevokedApp(connection: string, why: WhyUnrevoked): Promise<void> {
+		this.#apps.sawUnrevoked(connection, why);
+	}
+
 	offeredApps(): Promise<OfferedApps> {
 		return this.#apps.offered();
 	}
@@ -320,6 +334,14 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		asked: { workspaceId: string; request: string; via: AnsweredVia },
 	): Promise<{ url: string } | { refused: AppConnectRefusal }> {
 		return this.#apps.startAgain(sessionId, asked);
+	}
+
+	reconnectAppFromSettings(
+		sessionId: string,
+		connection: string,
+		workspaceId: string,
+	): Promise<{ url: string } | { refused: AppConnectRefusal }> {
+		return this.#apps.startAgainFromSettings(sessionId, connection, workspaceId);
 	}
 
 	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn> {
@@ -368,9 +390,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async disconnectApp(connection: string, workspaceId: string): Promise<Disconnected | null> {
-		const ended = await this.#apps.disconnect(connection, workspaceId);
-		this.#appSessions.forget(connection);
-		return ended;
+		return this.#apps.disconnect(connection, workspaceId);
 	}
 
 	async makeAppCleanUpDue(): Promise<void> {
