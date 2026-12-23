@@ -781,6 +781,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		action: AppAction,
 		args: Record<string, unknown>,
 	): AppCallCheck;
+	endAppAccess(connection: string): void;
 	sharedProfile(): Fact[];
 	sharedPreferences(bot: string): string[];
 	share(

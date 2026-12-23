@@ -23,7 +23,7 @@ export function LiveApps({
 	const [arrival] = useState(returned);
 	const [opened, setOpened] = useState<App>();
 	const problem = arrival?.outcome === "connected" ? undefined : arrival?.outcome;
-	const { connections, catalogue, reload } = useApps(workspaceId, bots, (known) => {
+	const { connections, catalogue, reload, disconnect } = useApps(workspaceId, bots, (known) => {
 		if (!returned) return;
 		const app = known.find(({ id }) => id === returned.app);
 		setOpened(app);
@@ -46,7 +46,7 @@ export function LiveApps({
 			problem={problem}
 			onConnect={leaveToConnect}
 			onReconnect={async () => NOT_YET}
-			onDisconnect={async () => ({ refused: NOT_YET })}
+			onDisconnect={disconnect}
 			onAskAgain={async () => NOT_YET}
 			onReload={() => void reload()}
 		/>

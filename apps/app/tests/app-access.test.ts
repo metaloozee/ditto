@@ -158,3 +158,26 @@ describe("choosing repositories", () => {
 		expect(check(ISSUES, { owner: "acme", repo: "api" })).toEqual({ may: "send" });
 	});
 });
+
+describe("a connection that ends", () => {
+	it("is lost by every bot, and another connection is kept", async () => {
+		const { access, check, choose, send } = await withGitHub("acme/web");
+		await choose("acme/web");
+		await send("PUT", `${GITHUB}/bot-b`, { on: true });
+		await send("PUT", "mail/bot-a", { on: true });
+		access.forgetConnection(GITHUB);
+		expect(check()).toEqual({ refused: "off" });
+		expect(access.check("bot-a", "mail", ISSUES, {})).toEqual({ may: "send" });
+		const left = await access.answer(new Request("http://workspace/app-access"));
+		const kept = (await left?.json()) as { access: unknown[] };
+		expect(kept.access).toEqual([{ bot: "bot-a", connection: "mail", on: true }]);
+	});
+
+	it("isn't switched on by an answer that was read before it ended", async () => {
+		const { access, check, send } = await withGitHub("acme/web");
+		const switching = send("PUT", `${GITHUB}/bot-a`, { on: true });
+		access.forgetConnection(GITHUB);
+		expect((await switching).status).toBe(404);
+		expect(check()).toEqual({ refused: "off" });
+	});
+});

@@ -74,3 +74,16 @@ export function appAccess(context: BrowserContext, workspaceId: string) {
 		},
 	};
 }
+
+export async function disconnectApp(context: BrowserContext, connection: string) {
+	const answer = await context.request.delete(`/api/apps/connections/${connection}`);
+	return { status: answer.status(), body: (await answer.json()) as unknown };
+}
+
+export async function evictCredentials(context: BrowserContext) {
+	expect((await context.request.post("/api/apps/__test/evict")).status()).toBe(204);
+}
+
+export async function makeCleanUpDue(context: BrowserContext) {
+	expect((await context.request.post("/api/apps/__test/due")).status()).toBe(204);
+}

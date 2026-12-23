@@ -45,7 +45,9 @@ export interface ConnectReturn {
 	outcome: (typeof CONNECT_OUTCOMES)[number];
 }
 
-export type Disconnected = { revoked: boolean } | { refused: string };
+export type Disconnected =
+	| { revoked: true }
+	| { revoked: false; why: "trying-again" | "not-possible" | "shared" };
 
 export interface RepositoryChoice {
 	chosen: readonly string[];

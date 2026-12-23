@@ -63,6 +63,7 @@ const PAGE_STATES = [
 	"expired",
 	"disconnecting",
 	"unrevoked",
+	"unrevoked-shared",
 ] as const;
 const STATES = [
 	...PAGE_STATES,
@@ -247,7 +248,9 @@ function PagePreview({ state }: { state: PageState }) {
 			onDisconnect={async (id) => {
 				if (state === "disconnecting") return new Promise<never>(noop);
 				setConnections((was) => was.filter((each) => each.id !== id));
-				return { revoked: state !== "unrevoked" };
+				if (state === "unrevoked") return { revoked: false, why: "trying-again" };
+				if (state === "unrevoked-shared") return { revoked: false, why: "shared" };
+				return { revoked: true };
 			}}
 			onAskAgain={async (id, rule) => {
 				setConnections((was) =>
