@@ -231,7 +231,7 @@ export function MissingApp({
 	accounts,
 	onOpen,
 }: {
-	app: App;
+	app: ShownApp;
 	bot: string;
 	accounts: number;
 	onOpen: () => void;

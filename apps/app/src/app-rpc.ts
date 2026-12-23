@@ -53,6 +53,16 @@ export type AppRefusal =
 
 export type AppRead = { part: ReadPart } | { nothing: true } | { repositories: string[] };
 
+export interface BotApps {
+	bot: string;
+	apps: (Pick<UsableApp, "app" | "who"> & { repositories?: string[] })[];
+}
+
+export type MissingApp =
+	| { missing: ShownApp; accounts: number; holders: string[]; setup?: string }
+	| { switchedOn: ShownApp }
+	| { unknown: "not-offered" | "unavailable" | "off" };
+
 export interface AppCallRecord {
 	at: string;
 	bot: string;

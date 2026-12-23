@@ -5,7 +5,15 @@ import * as z from "zod/mini";
 
 import { AppAccess } from "./app-access.ts";
 import { AppCalls } from "./app-calls.ts";
-import type { AppOrder, AppRead, AppRefusal, FoundActions, UsableApp } from "./app-rpc.ts";
+import type {
+	AppOrder,
+	AppRead,
+	AppRefusal,
+	BotApps,
+	FoundActions,
+	MissingApp,
+	UsableApp,
+} from "./app-rpc.ts";
 import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
@@ -1438,6 +1446,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	usableApps(bot: string): Promise<UsableApp[]> {
 		return this.#appCalls.usable(bot);
+	}
+
+	async appsOfOthers(bot: string): Promise<BotApps[]> {
+		return this.#member(bot) ? this.#appCalls.heldBy(this.#specialistsBeside(bot)) : [];
+	}
+
+	async missingApp(bot: string, asked: string): Promise<MissingApp> {
+		if (!this.#member(bot)) return { unknown: "unavailable" };
+		return this.#appCalls.missing(bot, this.#specialistsBeside(bot), asked);
+	}
+
+	#specialistsBeside(bot: string): Member[] {
+		const specialists = this.ctx.storage.kv.get<Member[]>("specialists") ?? [];
+		return specialists.filter(({ id }) => id !== bot);
 	}
 
 	findAppActions(
