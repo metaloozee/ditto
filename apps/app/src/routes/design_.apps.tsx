@@ -426,7 +426,6 @@ function ApprovalPreview({ start }: { start: AppApproval }) {
 	return (
 		<Conversation>
 			<AppApprovalRequest
-				offersAlways
 				approval={approval}
 				bot="Support"
 				onAnswer={async (decision) => {

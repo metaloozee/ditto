@@ -2,6 +2,7 @@ import * as z from "zod/mini";
 
 import type { AppOrder, EarlierResult } from "#/app-rpc.ts";
 import type {
+	ActionRule,
 	AnsweredVia,
 	BotAppAccess,
 	ChangeEffect,
@@ -164,6 +165,7 @@ export const withBots = (
 	connected: readonly ConnectedApp[],
 	access: readonly BotAppAccess[],
 	bots: readonly { id: string; name: string }[],
+	rules: readonly ActionRule[] = [],
 ): AppConnection[] =>
 	connected.map((connection) => ({
 		...connection,
@@ -172,7 +174,11 @@ export const withBots = (
 				access.some((each) => each.on && each.bot === id && each.connection === connection.id),
 			)
 			.map(({ name }) => name),
-		rules: [],
+		rules: rules.flatMap((rule) =>
+			rule.kind === "app" && rule.effect === "allow" && rule.connection === connection.id
+				? [{ id: rule.id, action: nameOfAction(rule.action) }]
+				: [],
+		),
 	}));
 
 export const withAccess = (
