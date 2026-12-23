@@ -657,6 +657,30 @@ export interface OpenFaults {
 	failProjection?: boolean;
 }
 
+export interface BotAppAccess {
+	bot: string;
+	connection: string;
+	on: boolean;
+	repositories?: string[];
+}
+
+export interface AppAction {
+	slug: string;
+	required: readonly string[];
+}
+
+export type AppCallRefusal =
+	| "not-a-member"
+	| "off"
+	| "no-repository"
+	| "not-chosen"
+	| "other-repository";
+
+export type AppCallCheck =
+	| { may: "send" }
+	| { may: "list-chosen"; repositories: string[] }
+	| { refused: AppCallRefusal };
+
 export interface WorkspaceRpc extends WorkspaceTestRpc {
 	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
 	members(): Promise<Member[]>;
@@ -732,6 +756,12 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	publish(bot: string, turn: string, path: unknown): Promise<PublishOutcome>;
 	siteRequests(bot: string): Promise<BlockedSite[]>;
 	approvalsOf(bot: string): ActionApproval[];
+	checkAppCall(
+		bot: string,
+		connection: string,
+		action: AppAction,
+		args: Record<string, unknown>,
+	): AppCallCheck;
 	sharedProfile(): Fact[];
 	sharedPreferences(bot: string): string[];
 	share(

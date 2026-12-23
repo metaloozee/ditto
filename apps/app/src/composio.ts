@@ -1,12 +1,16 @@
 import * as z from "zod/mini";
 
+import type { AppRepository } from "./credentials-rpc.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 
 const COMPOSIO = "https://backend.composio.dev";
 const VERSION = "/api/v3.1";
 const TIMEOUT_MS = 15_000;
-const PAGE_SIZE = { toolkits: 1000, authConfigs: 200 };
+const PAGE_SIZE = { toolkits: 1000, authConfigs: 200, repositories: 100 };
 const MAX_PAGES = 10;
+const MAX_REPOSITORY_PAGES = 30;
+
+export const LIST_REPOSITORIES = "GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER";
 
 const SIGN_IN_SCHEMES = ["OAUTH2", "OAUTH1", "DCR_OAUTH", "CIMD_OAUTH"];
 
@@ -55,6 +59,13 @@ const accountSchema = z.object({
 const whoAmISchema = z.object({
 	successful: z.literal(true),
 	data: z.object({ display_name: z.optional(z.nullable(z.string())) }),
+});
+
+const repositoriesSchema = z.object({
+	successful: z.literal(true),
+	data: z.object({
+		repositories: z.array(z.object({ id: z.number(), full_name: z.string() })),
+	}),
 });
 
 const pageOf = <T>(item: z.ZodMiniType<T>) =>
@@ -235,6 +246,28 @@ export class Composio {
 			{ method: "POST", body: { connected_account_id: accountId, user_id: userId, arguments: {} } },
 		);
 		return answer.data.display_name?.trim() || undefined;
+	}
+
+	async repositories({ accountId, userId }: AccountOwnership): Promise<AppRepository[]> {
+		const found: AppRepository[] = [];
+		for (let page = 1; page <= MAX_REPOSITORY_PAGES; page += 1) {
+			const { data } = await this.#ask(
+				"list an account's repositories",
+				`/tools/execute/${LIST_REPOSITORIES}`,
+				repositoriesSchema,
+				{
+					method: "POST",
+					body: {
+						connected_account_id: accountId,
+						user_id: userId,
+						arguments: { per_page: PAGE_SIZE.repositories, page, sort: "full_name" },
+					},
+				},
+			);
+			found.push(...data.repositories.map(({ id, full_name }) => ({ id, name: full_name })));
+			if (data.repositories.length < PAGE_SIZE.repositories) return found;
+		}
+		return found;
 	}
 
 	async deleteAccount(accountId: string): Promise<void> {

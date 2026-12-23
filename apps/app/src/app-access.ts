@@ -1,0 +1,230 @@
+import * as z from "zod/mini";
+
+import { LIST_REPOSITORIES } from "./composio.ts";
+import type { AppRepositories, AppRepository } from "./credentials-rpc.ts";
+import type { ConnectedApp } from "./lib/apps.ts";
+import type { AppAction, AppCallCheck, BotAppAccess } from "./workspace-rpc.ts";
+
+interface StoredAccess {
+	on: boolean;
+	repositories?: AppRepository[];
+}
+
+interface Surroundings {
+	isMember: (bot: string) => boolean;
+	connectedApps: () => Promise<ConnectedApp[]>;
+	repositories: (connection: string) => Promise<AppRepositories>;
+}
+
+const PREFIX = "appAccess:";
+const keyOf = (bot: string, connection: string) => `${PREFIX}${bot}:${connection}`;
+
+const ROUTE = /^\/app-access(?:\/([a-z0-9-]+)\/([a-z0-9-]+)(\/repositories)?)?$/;
+const switchSchema = z.object({ on: z.boolean() });
+const choiceSchema = z.object({ repository: z.string(), on: z.boolean() });
+
+const NAME = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
+const LEAVES_THE_REPOSITORY =
+	/_(CREATE_A_FORK|CREATE_A_TEMPORARY_PRIVATE_FORK|LIST_FORKS|SYNC_FORK|TRANSFER_A_REPOSITORY|NETWORK_OF_REPOSITORIES|CREATE_A_CODESPACE|SUB_ISSUES?|PARENT|RELATES_TO|BLOCKED_BY|BLOCKING)(_|$)/;
+const NAMES_ANOTHER =
+	/(^|_)(repos?|repository|repositories|issue_id|new_owner|template_owner|organization|private_fork)$|^(repo|repository)_(ids?|names?|owners?|lists?)$|^(multi|cross)_repo_/;
+const COMPARED = /^(head|base|basehead)$/;
+const FREE_TEXT = /(^|_)(body|title|content|message|description|comment|summary|text|notes)$/;
+const CLIMBS = /(^|[/\\]|%2f|%5c)(\.|%2e){2}([/\\?#]|%2f|%5c|$)/i;
+
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+const comparesWithin = (owner: string, compared: string) =>
+	compared.split("...").every((side) => {
+		const [from = "", ...rest] = side.split(":");
+		return rest.length === 0 || (rest.length === 1 && sameName(from, owner));
+	});
+
+function staysWithin(owner: string, name: string, value: unknown): boolean {
+	if (value === null || value === undefined) return true;
+	if (NAMES_ANOTHER.test(name)) return false;
+	if (Array.isArray(value)) return value.every((each) => staysWithin(owner, name, each));
+	if (typeof value === "object") {
+		return Object.entries(value).every(([key, each]) => staysWithin(owner, key, each));
+	}
+	if (typeof value !== "string" || FREE_TEXT.test(name)) return true;
+	return !CLIMBS.test(value) && (!COMPARED.test(name) || comparesWithin(owner, value));
+}
+
+function checkRepository(
+	chosen: readonly AppRepository[],
+	{ slug, required }: AppAction,
+	args: Record<string, unknown>,
+): AppCallCheck {
+	if (slug === LIST_REPOSITORIES) {
+		return { may: "list-chosen", repositories: chosen.map(({ name }) => name) };
+	}
+	const { owner, repo, ...others } = args;
+	const named =
+		required.includes("owner") &&
+		required.includes("repo") &&
+		typeof owner === "string" &&
+		typeof repo === "string" &&
+		NAME.test(owner) &&
+		NAME.test(repo);
+	if (!named) return { refused: "no-repository" };
+	if (!chosen.some(({ name }) => sameName(name, `${owner}/${repo}`))) {
+		return { refused: "not-chosen" };
+	}
+	if (LEAVES_THE_REPOSITORY.test(slug) || !staysWithin(owner, "", others)) {
+		return { refused: "other-repository" };
+	}
+	return { may: "send" };
+}
+
+const done = () => new Response(null, { status: 204 });
+const refuse = (status: number, error: string) => Response.json({ error }, { status });
+const fresh = (data: unknown) => Response.json(data, { headers: { "cache-control": "no-store" } });
+const noSuchBot = () => refuse(404, "This bot isn’t on the team anymore.");
+const notConnected = () => refuse(404, "This account isn’t connected anymore.");
+const switchedOff = () => refuse(409, "Switch the app on for this bot first.");
+
+export class AppAccess {
+	readonly #kv: SyncKvStorage;
+	readonly #around: Surroundings;
+	readonly #listed = new Map<string, AppRepository[]>();
+
+	constructor(kv: SyncKvStorage, around: Surroundings) {
+		this.#kv = kv;
+		this.#around = around;
+	}
+
+	check(
+		bot: string,
+		connection: string,
+		action: AppAction,
+		args: Record<string, unknown>,
+	): AppCallCheck {
+		if (!this.#around.isMember(bot)) return { refused: "not-a-member" };
+		const access = this.#of(bot, connection);
+		if (!access?.on) return { refused: "off" };
+		return access.repositories
+			? checkRepository(access.repositories, action, args)
+			: { may: "send" };
+	}
+
+	forgetBot(bot: string): void {
+		const held = [...this.#kv.list({ prefix: keyOf(bot, "") })].map(([key]) => key);
+		for (const key of held) this.#kv.delete(key);
+	}
+
+	async answer(request: Request): Promise<Response | undefined> {
+		const matched = ROUTE.exec(new URL(request.url).pathname);
+		if (!matched) return undefined;
+		const [, connection, bot, repositories] = matched;
+		const { method } = request;
+		if (!connection || !bot) return method === "GET" ? fresh({ access: this.#all() }) : undefined;
+		if (!this.#around.isMember(bot)) return noSuchBot();
+		if (repositories && method === "GET") return this.#available(bot, connection);
+		if (method !== "PUT") return undefined;
+		const sent: unknown = await request.json().catch(() => null);
+		if (repositories) {
+			const choice = choiceSchema.safeParse(sent).data;
+			if (!choice) return refuse(400, "Send { repository, on }");
+			return choice.on
+				? this.#choose(bot, connection, choice.repository)
+				: this.#drop(bot, connection, choice.repository);
+		}
+		const switched = switchSchema.safeParse(sent).data;
+		if (!switched) return refuse(400, "Send { on }");
+		return switched.on ? this.#switchOn(bot, connection) : this.#switchOff(bot, connection);
+	}
+
+	#of(bot: string, connection: string): StoredAccess | undefined {
+		return this.#kv.get<StoredAccess>(keyOf(bot, connection));
+	}
+
+	#keep(bot: string, connection: string, access: StoredAccess): void {
+		this.#kv.put(keyOf(bot, connection), access);
+	}
+
+	#all(): BotAppAccess[] {
+		return [...this.#kv.list<StoredAccess>({ prefix: PREFIX })].map(([key, access]) => {
+			const [bot = "", connection = ""] = key.slice(PREFIX.length).split(":");
+			const { on, repositories } = access;
+			return {
+				bot,
+				connection,
+				on,
+				...(repositories && { repositories: repositories.map(({ name }) => name) }),
+			};
+		});
+	}
+
+	async #switchOn(bot: string, connection: string): Promise<Response> {
+		const connected = (await this.#around.connectedApps()).find(({ id }) => id === connection);
+		if (!connected) return notConnected();
+		if (!this.#around.isMember(bot)) return noSuchBot();
+		const chosen = this.#of(bot, connection)?.repositories ?? [];
+		this.#keep(bot, connection, {
+			on: true,
+			...(connected.app.hasRepositories && { repositories: chosen }),
+		});
+		return done();
+	}
+
+	#switchOff(bot: string, connection: string): Response {
+		const access = this.#of(bot, connection);
+		if (access) this.#keep(bot, connection, { ...access, on: false });
+		return done();
+	}
+
+	async #choose(bot: string, connection: string, name: string): Promise<Response> {
+		if (!this.#listed.has(connection)) {
+			const read = await this.#read(connection);
+			if (read instanceof Response) return read;
+		}
+		if (!this.#around.isMember(bot)) return noSuchBot();
+		const access = this.#of(bot, connection);
+		if (!access?.on || !access.repositories) return switchedOff();
+		const found = this.#listed.get(connection)?.find((each) => each.name === name);
+		if (!found) return refuse(409, `The connected account can’t use ${name}.`);
+		const others = access.repositories.filter(
+			(each) => each.id !== found.id && !sameName(each.name, name),
+		);
+		this.#keep(bot, connection, { ...access, repositories: [...others, found] });
+		return done();
+	}
+
+	#drop(bot: string, connection: string, name: string): Response {
+		const access = this.#of(bot, connection);
+		if (access?.repositories) {
+			const repositories = access.repositories.filter((each) => !sameName(each.name, name));
+			this.#keep(bot, connection, { ...access, repositories });
+		}
+		return done();
+	}
+
+	async #available(bot: string, connection: string): Promise<Response> {
+		const available = await this.#read(connection);
+		if (available instanceof Response) return available;
+		const access = this.#of(bot, connection);
+		const isReplaced = ({ id, name }: AppRepository) =>
+			available.some((each) => sameName(each.name, name) && each.id !== id);
+		const replaced = access?.repositories?.filter(isReplaced) ?? [];
+		if (access && replaced.length > 0) {
+			const repositories = access.repositories?.filter((each) => !replaced.includes(each));
+			this.#keep(bot, connection, { ...access, repositories });
+		}
+		return fresh({
+			available: available.map(({ name }) => name),
+			replaced: replaced.map(({ name }) => name),
+		});
+	}
+
+	async #read(connection: string): Promise<AppRepository[] | Response> {
+		const read = await this.#around.repositories(connection);
+		if ("refused" in read) {
+			return read.refused === "not-connected"
+				? notConnected()
+				: refuse(502, "The repositories couldn’t be read. Try again in a moment.");
+		}
+		this.#listed.set(connection, read.repositories);
+		return read.repositories;
+	}
+}
