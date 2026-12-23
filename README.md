@@ -4,7 +4,7 @@ The pnpm workspace contains the TanStack Start app and its Worker in `apps/app`,
 
 See the [workspace architecture and checked statechart](docs/architecture.md) for the design of delegated work, the on-demand shared computer, and recovery.
 
-The shared computer runs untrusted code. Keep credentials on your own device. Its screen is view-only. Only the included model currently gets computer tools. Owners can connect their apps from Apps in the sidebar, but bots can’t use them yet ([App connections](https://github.com/metaloozee/ditto/issues/97)).
+The shared computer runs untrusted code. Keep credentials on your own device. Its screen is view-only. Only the included model currently gets computer tools. Owners can connect their apps from Apps in the sidebar and choose which bots get each one, but bots can’t use them yet ([App connections](https://github.com/metaloozee/ditto/issues/97)).
 
 ## Getting started
 
