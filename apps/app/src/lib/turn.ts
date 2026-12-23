@@ -87,7 +87,7 @@ const appUseSchema: z.ZodMiniType<TurnAppUse> = z.object({
 	app: shownAppSchema,
 	who: z.optional(z.string()),
 	kind: z.optional(z.enum(["read", "change"])),
-	phase: z.enum(["working", "done", "failed"]),
+	phase: z.enum(["working", "done", "failed", "earlier"]),
 	steps: z.array(z.string()),
 	at: z.string(),
 	problem: z.optional(z.string()),

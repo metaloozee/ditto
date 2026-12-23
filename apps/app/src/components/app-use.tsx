@@ -149,7 +149,7 @@ export function AppUseChip({ use }: { use: AppUse }) {
 					{at && phase !== "working" && (
 						<>
 							<dt className="text-muted-foreground">When</dt>
-							<dd className="text-pretty tabular-nums">
+							<dd className="text-pretty tabular-nums first-letter:uppercase">
 								{phase === "earlier" ? `${at}. ${app.name} wasn’t asked again.` : at}
 							</dd>
 						</>
