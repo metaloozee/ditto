@@ -34,6 +34,7 @@ function withMailboxes(...connected: ConnectedApp[]) {
 	const calls = new AppCalls(kv, {
 		access,
 		barred: () => undefined,
+		askToReconnect: () => "declined",
 		credentials: () => ({
 			connectedApps: async () => connected,
 			offeredApps: async () => ({ state: "ready", apps: [] }),

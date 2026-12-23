@@ -11,7 +11,22 @@ import type {
 import type { ComposioPlan, ComposioRequest } from "../auth/fake-composio.ts";
 import type { ModelReply, Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
-import { appAccess, composio, connected, disconnectApp, plan } from "../workspace/connect-app.ts";
+import {
+	appAccess,
+	comeBack,
+	composio,
+	connected,
+	connections,
+	consentAt,
+	declineReconnecting,
+	disconnectApp,
+	expireAccess,
+	makeCleanUpDue,
+	plan,
+	reconnect,
+	reconnectRequests,
+	startReconnecting,
+} from "../workspace/connect-app.ts";
 import { at, computer, start, stop } from "./computer.ts";
 import { openCodeConversations } from "./opencode.ts";
 import {
@@ -28,6 +43,7 @@ import {
 } from "./owner.ts";
 import {
 	failNextWorkersAiRequest,
+	INCLUDED_PAIR,
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
 	retireWorkersAiAccount,
@@ -78,8 +94,8 @@ const says = (text: string) => replyToNextWorkersAiTurn({ deltas: [text] });
 const ask = ({ context, workspaceId, botId }: Owner, message: string) =>
 	post(context, workspaceId, botId, message);
 
-async function turnFor({ context, workspaceId, botId }: Owner, message: string) {
-	const kept = await botStored(context, workspaceId, botId);
+async function turnFor({ context, workspaceId, botId }: Owner, message: string, bot = botId) {
+	const kept = await botStored(context, workspaceId, bot);
 	const found = Object.entries(kept)
 		.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
 		.find((turn) => turn.message === message);
@@ -877,5 +893,243 @@ describe("an app the bot doesn't have", () => {
 		await post(context, workspaceId, botId, "What is open?");
 		expect(await toldLast(team)).toMatch(/Researcher has it.*assign_task/s);
 		expect((await turnFor(team, "What is open?")).missingApp).toBeUndefined();
+	});
+});
+
+async function waitingFor(signedIn: Owner, message: string, bot = signedIn.botId) {
+	const { context, workspaceId, accountId } = signedIn;
+	await expireAccess(accountId);
+	await runs(ISSUES);
+	await post(context, workspaceId, bot, message);
+	const asked = async () => {
+		const requests = await reconnectRequests(context, workspaceId);
+		return requests.filter((each) => each.bot === bot && each.status === "waiting");
+	};
+	await expect.poll(async () => (await asked()).length, { timeout: 15_000 }).toBe(1);
+	const [request] = await asked();
+	if (!request) throw new Error("No request to reconnect");
+	return request;
+}
+
+const statusFor = async (signedIn: Owner, message: string, bot?: string) =>
+	(await turnFor(signedIn, message, bot)).status;
+
+const settles = (signedIn: Owner, message: string, bot?: string) =>
+	expect.poll(() => statusFor(signedIn, message, bot), { timeout: 15_000 });
+
+describe("an app that stops accepting its access", () => {
+	it("asks once, waits through a restart, and carries on after the same account signs in", async () => {
+		const signedIn = await withApps();
+		const { context, workspaceId, botId, accountId, connection, access } = signedIn;
+		const before = await access.all();
+		const request = await waitingFor(signedIn, "What's open?");
+		expect(request).toMatchObject({ connection, bot: botId, who: "ada", app: { id: "github" } });
+		await settles(signedIn, "What's open?").toBe("paused");
+		await evictBot(context, workspaceId, botId);
+		await context.request.post(at(workspaceId, "/__test/evict"));
+		expect(await statusFor(signedIn, "What's open?")).toBe("paused");
+
+		await runs(ISSUES);
+		await says("Back again.");
+		await reconnect(context, request.id, { who: "ada" });
+		await settles(signedIn, "What's open?").toBe("completed");
+		const [answered, ...others] = await reconnectRequests(context, workspaceId);
+		expect(others).toEqual([]);
+		expect(answered).toMatchObject({ status: "reconnected", answeredVia: "conversation" });
+		expect(await connections(context)).toMatchObject([{ id: connection, who: "ada" }]);
+		expect(await access.all()).toEqual(before);
+		const conversations = JSON.stringify(await workersAiConversations(accountId));
+		expect(conversations).toContain("signed in to GitHub again");
+		expect((await turnFor(signedIn, "What's open?")).pair).toEqual(INCLUDED_PAIR);
+
+		const accounts = (await (await composio("accounts")).json()) as { owner: string }[];
+		await makeCleanUpDue(context);
+		await expect
+			.poll(async () => {
+				const kept = (await (await composio("accounts")).json()) as typeof accounts;
+				return kept.filter(({ owner: of }) => of === accountId).length;
+			})
+			.toBe(1);
+	});
+
+	it.each([
+		["the app says 401 while the account is active", { failed: 401 }, false],
+		["a failed answer explains nothing, and the account has expired", {}, true],
+		["a failed answer says 403, and the account has expired", { failed: 403 }, true],
+	])("asks when %s", async (_, whenExpired, expires) => {
+		const signedIn = await withApps();
+		const { context, workspaceId, accountId } = signedIn;
+		if (expires) await expireAccess(accountId);
+		await plan({ whenExpired, ...(expires ? {} : { answers: { [ISSUES]: [whenExpired] } }) });
+		await runs(ISSUES);
+		await ask(signedIn, "What's open?");
+		await settles(signedIn, "What's open?").toBe("paused");
+		expect(await reconnectRequests(context, workspaceId)).toMatchObject([{ status: "waiting" }]);
+	});
+
+	it("doesn't take a missing permission or repository for lost access", async () => {
+		const signedIn = await withApps();
+		await answering({
+			[ISSUES]: [{ failed: 403 }, { failed: 404 }, { status: 403 }, { status: 400 }],
+		});
+		for (const message of ["One", "Two", "Three", "Four"]) {
+			await runs(ISSUES);
+			await says("Noted.");
+			await ask(signedIn, message);
+			expect((await turnFor(signedIn, message)).status).toBe("completed");
+		}
+		const { context, workspaceId } = signedIn;
+		expect(await reconnectRequests(context, workspaceId)).toEqual([]);
+	});
+
+	it("carries on without the app when the owner declines, and doesn't ask again in that turn", async () => {
+		const signedIn = await withApps();
+		const { context, workspaceId } = signedIn;
+		const { id } = await waitingFor(signedIn, "What's open?");
+		await settles(signedIn, "What's open?").toBe("paused");
+		await runs(ISSUES);
+		await says("I couldn't look.");
+		expect(await declineReconnecting(context, workspaceId, id)).toBe(200);
+		await settles(signedIn, "What's open?").toBe("completed");
+		expect(await toldLast(signedIn)).toContain("chose not to sign in again");
+		expect(await reconnectRequests(context, workspaceId)).toMatchObject([{ status: "declined" }]);
+		expect(await declineReconnecting(context, workspaceId, id)).toBe(409);
+		expect((await startReconnecting(context, id)).status).toBe(409);
+	});
+
+	it("settles every turn that waits on the connection, and no other request", async () => {
+		const signedIn = await withApps();
+		const { context, workspaceId, connection, access, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const second = await connected(context, "ada-work");
+		await plan({ repositories: { "acme/web": 1 } });
+		await access.turn(connection, writer, true);
+		await access.choose(connection, writer, "acme/web");
+		const first = await waitingFor(signedIn, "What's open?");
+		await waitingFor(signedIn, "Count them", writer);
+		const reads = { calls: [{ name: "shell", arguments: { command: "pnpm build" } }] };
+		await replyToNextWorkersAiTurn(reads);
+		await replyToNextWorkersAiTurn({ deltas: ["I'm not sure."] });
+		await ask(signedIn, "Build it");
+		await settles(signedIn, "Build it").toBe("paused");
+
+		await says("Read again.");
+		await says("Read again.");
+		const openSites = await context.request.get(at(workspaceId, "/sites"));
+		const sitesBefore = JSON.stringify(await openSites.json());
+		await reconnect(context, first.id, { who: "ada" }, "desk");
+		await settles(signedIn, "What's open?").toBe("completed");
+		await settles(signedIn, "Count them", writer).toBe("completed");
+		expect(await reconnectRequests(context, workspaceId)).toMatchObject([
+			{ status: "reconnected", bot: botId, answeredVia: "desk" },
+			{ status: "reconnected", bot: writer, answeredFrom: botId },
+		]);
+		expect((await connections(context)).map(({ id }) => id)).toEqual([connection, second]);
+		expect(await statusFor(signedIn, "Build it")).toBe("paused");
+		const approvals = await context.request.get(at(workspaceId, "/approvals"));
+		expect(await approvals.json()).toMatchObject({ approvals: [{ status: "pending" }] });
+		const sites = await context.request.get(at(workspaceId, "/sites"));
+		expect(sites.status()).toBe(200);
+		expect(JSON.stringify(await sites.json())).toBe(sitesBefore);
+	});
+
+	it.each<[string, { who?: string; providerId?: string }]>([
+		["is somebody else", { who: "grace" }],
+		["took over the old name", { who: "ada", providerId: "another" }],
+		["can't be read", {}],
+	])("starts off for every bot when the account %s", async (_, consent) => {
+		const signedIn = await withApps();
+		const { context, workspaceId, connection, access, accountId } = signedIn;
+		const { id } = await waitingFor(signedIn, "What's open?");
+		await settles(signedIn, "What's open?").toBe("paused");
+		await says("It's another account.");
+		await reconnect(context, id, consent);
+		await settles(signedIn, "What's open?").toBe("completed");
+		const [request] = await reconnectRequests(context, workspaceId);
+		expect(request).toMatchObject({
+			status: "different",
+			...(consent.who && { signedInAs: consent.who }),
+		});
+		expect(await access.all()).toEqual([]);
+		const now = await connections(context);
+		expect(now).toHaveLength(1);
+		expect(now[0]?.id).not.toBe(connection);
+		const last = JSON.stringify((await workersAiConversations(accountId)).at(-1));
+		expect(last).toContain("with a different account");
+	});
+
+	it("carries on later when the bot couldn't be reached at once", async () => {
+		const signedIn = await withApps();
+		const { context, workspaceId } = signedIn;
+		const { id } = await waitingFor(signedIn, "What's open?");
+		await settles(signedIn, "What's open?").toBe("paused");
+		const failed = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+			data: { count: 1 },
+		});
+		expect(failed.status()).toBe(204);
+		await says("Late, but back.");
+		await reconnect(context, id, { who: "ada" });
+		await settles(signedIn, "What's open?").toBe("completed");
+	});
+
+	it("applies a different account once, though the Workspace's answer was lost", async () => {
+		const signedIn = await withApps();
+		const { context, workspaceId, access, botId, accountId } = signedIn;
+		const { id } = await waitingFor(signedIn, "What's open?");
+		await settles(signedIn, "What's open?").toBe("paused");
+		await context.request.put(at(workspaceId, "/__test/lose-acks"), {
+			data: { of: ["reconnect"] },
+		});
+		await says("Off for now.");
+		await reconnect(context, id, { who: "grace" });
+		await settles(signedIn, "What's open?").toBe("completed");
+		const [fresh] = await connections(context);
+		expect(await access.turn(fresh?.id ?? "", botId, true)).toBe(204);
+		await makeCleanUpDue(context);
+		const left = async () => {
+			const accounts = (await (await composio("accounts")).json()) as { owner: string }[];
+			return accounts.filter(({ owner: of }) => of === accountId).length;
+		};
+		await expect.poll(left, { timeout: 15_000 }).toBe(1);
+		expect(await access.all()).toMatchObject([{ connection: fresh?.id, bot: botId }]);
+		expect(await reconnectRequests(context, workspaceId)).toMatchObject([
+			{ status: "different", answeredVia: "conversation" },
+		]);
+	});
+
+	it("gives a link only to the owner who was asked", async () => {
+		const signedIn = await withApps();
+		const { context, workspaceId, connection } = signedIn;
+		const { id } = await waitingFor(signedIn, "What's open?");
+		const other = await owner();
+		expect((await startReconnecting(other.context, id)).status).toBe(409);
+		expect(await declineReconnecting(other.context, workspaceId, id)).toBe(404);
+
+		const { url = "" } = await startReconnecting(context, id);
+		await plan({ consent: { who: "ada" } });
+		const callback = await consentAt(context, url);
+		await other.context.request.get(callback, { maxRedirects: 0 });
+		const late = await context.request.get(callback, { maxRedirects: 0 });
+		expect(late.headers().location).toContain("outcome=spent");
+		expect(await connections(context)).toMatchObject([{ id: connection }]);
+		expect(await reconnectRequests(context, workspaceId)).toMatchObject([{ status: "waiting" }]);
+	});
+
+	it("gives no link, and takes none back, once the bot lost the app", async () => {
+		const signedIn = await withApps();
+		const { context, workspaceId, connection, access, botId } = signedIn;
+		const { id } = await waitingFor(signedIn, "What's open?");
+		await settles(signedIn, "What's open?").toBe("paused");
+		const { url = "" } = await startReconnecting(context, id);
+		await says("Without it, then.");
+		expect(await access.turn(connection, botId, false)).toBe(204);
+		await plan({ consent: { who: "ada" } });
+		const landed = await comeBack(context, await consentAt(context, url));
+		expect(landed.searchParams.get("outcome")).toBe("not-asked");
+		expect((await startReconnecting(context, id)).status).toBe(409);
+		await settles(signedIn, "What's open?").toBe("completed");
+		expect(await reconnectRequests(context, workspaceId)).toMatchObject([
+			{ status: "declined", answeredVia: "settings" },
+		]);
 	});
 });

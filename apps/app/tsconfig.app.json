@@ -10,6 +10,7 @@
     "src/credentials.ts",
     "src/app-access.ts",
     "src/app-calls.ts",
+    "src/app-reconnects.ts",
     "src/app-sessions.ts",
     "src/app-connections.ts",
     "src/composio.ts",

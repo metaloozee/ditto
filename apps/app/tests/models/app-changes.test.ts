@@ -5,7 +5,16 @@ import type { Turn } from "../../src/bot-rpc.ts";
 import type { ActionApproval, DeskAction, TaskView } from "../../src/workspace-rpc.ts";
 import type { ComposioPlan, ComposioRequest } from "../auth/fake-composio.ts";
 import type { ModelReply } from "../auth/fake-model.ts";
-import { appAccess, composio, connected, disconnectApp, plan } from "../workspace/connect-app.ts";
+import {
+	appAccess,
+	composio,
+	connected,
+	disconnectApp,
+	expireAccess,
+	plan,
+	reconnect,
+	reconnectRequests,
+} from "../workspace/connect-app.ts";
 import { fenced } from "../workspace/fence.ts";
 import { at, start, stop } from "./computer.ts";
 import { addSpecialist, botStored, evictBot, messages, owner, post } from "./owner.ts";
@@ -162,6 +171,33 @@ const card = (page: Page, name: string | RegExp) =>
 	messages(page).getByRole("region", { name: name });
 
 describe("a change in an app", () => {
+	it("waits for a new sign-in when an allowed change finds the access gone, and asks for it anew", async () => {
+		const signedIn = await withGitHub();
+		const { context, workspaceId, accountId } = signedIn;
+		const asked = await askedFor(signedIn);
+		await expireAccess(accountId);
+		await changes(signedIn);
+		await decide(signedIn, asked, "approve");
+		await poll(async () => (await reconnectRequests(context, workspaceId)).length).toBe(1);
+		await comesTo(signedIn, "paused");
+		expect((await approvals(signedIn)).map(({ status }) => status)).toEqual(["used"]);
+
+		const [request] = await reconnectRequests(context, workspaceId);
+		const requests = await counting();
+		await changes(signedIn);
+		await reconnect(context, request?.id ?? "", { who: "ada" });
+		await poll(async () =>
+			(await approvals(signedIn)).filter(({ status }) => status === "pending"),
+		).toHaveLength(1);
+		expect(await requests()).toEqual([]);
+		const again = await pending(signedIn);
+		await changes(signedIn);
+		await says(signedIn, "I told them.");
+		await decide(signedIn, again, "approve");
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toEqual(SENT_ONCE);
+	});
+
 	it("shows the account, the action and the whole content, and is sent once after a yes", async () => {
 		const signedIn = await withGitHub();
 		const requests = await counting();
@@ -297,6 +333,7 @@ describe("an approval that came before something changed", () => {
 	const replaced = async (signedIn: Owner) => {
 		const { access, botId, context } = signedIn;
 		const other = await connected(context, "grace");
+		await answering({});
 		expect(await access.turn(other, botId, true)).toBe(204);
 		expect(await access.choose(other, botId, "acme/web")).toBe(204);
 		await switchedOff(signedIn);

@@ -31,6 +31,7 @@ import {
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
 import { type CredentialsFaults, testStageOnly } from "./lib/test-stage.ts";
+import type { AnsweredVia } from "./workspace-rpc.ts";
 
 const OPENCODE = "https://opencode.ai/inference/openai/v1";
 const OPENAI_RESPONSES = "https://api.openai.com/v1/responses";
@@ -215,7 +216,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		this.env,
 		() => this.#accountId(),
 		(due) => this.#schedule(due),
-		(workspaceId, connection) => this.env.WORKSPACE.getByName(workspaceId).endAppAccess(connection),
+		(workspaceId) => this.env.WORKSPACE.getByName(workspaceId),
 	);
 	readonly #appSessions = new AppSessions(this.ctx.storage.kv, (connection) =>
 		this.#apps.reach(connection),
@@ -312,6 +313,13 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		app: string,
 	): Promise<{ url: string } | { refused: AppConnectRefusal }> {
 		return this.#apps.start(sessionId, app);
+	}
+
+	reconnectApp(
+		sessionId: string,
+		asked: { workspaceId: string; request: string; via: AnsweredVia },
+	): Promise<{ url: string } | { refused: AppConnectRefusal }> {
+		return this.#apps.startAgain(sessionId, asked);
 	}
 
 	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn> {

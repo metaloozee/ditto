@@ -6,7 +6,7 @@ import type { App, ConnectedApp, Disconnected, OfferedApps } from "./apps.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { refusal, UNREACHABLE } from "./model-access-api.ts";
 
-const appSchema: z.ZodMiniType<App> = z.object({
+export const appSchema: z.ZodMiniType<App> = z.object({
 	id: z.string(),
 	name: z.string(),
 	what: z.string(),
@@ -103,9 +103,16 @@ export async function disconnectApp(
 	return ended.data ?? { refused: UNREACHABLE };
 }
 
-export async function leaveToConnect(app: string): Promise<string | undefined> {
-	const response = await fetch(`/api/apps/${encodeURIComponent(app)}/connect`, {
+export const leaveToConnect = (app: string) =>
+	leaveThrough(`/api/apps/${encodeURIComponent(app)}/connect`);
+
+export async function leaveThrough(path: string, body?: unknown): Promise<string | undefined> {
+	const response = await fetch(path, {
 		method: "POST",
+		...(body !== undefined && {
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
+		}),
 	}).catch(() => null);
 	if (!response?.ok) return refusal(response);
 	const started = z.object({ url: z.string() }).safeParse(await response.json().catch(() => null));

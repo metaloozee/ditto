@@ -1,5 +1,11 @@
 import type { ShownApp } from "./lib/apps.ts";
-import type { ActionSchema, AppAction, AppCallRefusal, ReadPart } from "./workspace-rpc.ts";
+import type {
+	ActionSchema,
+	AppAction,
+	AppCallRefusal,
+	ReadPart,
+	ReconnectRequest,
+} from "./workspace-rpc.ts";
 
 export interface CatalogueAction extends AppAction {
 	name: string;
@@ -55,7 +61,7 @@ export interface AppOrder {
 
 export type AppRefusal =
 	| { refused: AppCallRefusal | "cancelled" | "no-such-app" | "change" | "too-long" }
-	| (AppFailure & { tries?: number; ends?: true });
+	| (AppFailure & { tries?: number; ends?: true; reconnect?: ReconnectRequest });
 
 export type AppRead = { part: ReadPart } | { nothing: true } | { repositories: string[] };
 

@@ -15,13 +15,18 @@ import type {
 } from "./app-rpc.ts";
 import type { CredentialsRpc } from "./credentials-rpc.ts";
 import type { ConnectedApp } from "./lib/apps.ts";
-import type { AppChangeAction, Member } from "./workspace-rpc.ts";
+import type { AppChangeAction, Member, ReconnectRequest } from "./workspace-rpc.ts";
 
 type Refused = Extract<AppRefusal, { refused: unknown }>;
 
 interface Surroundings {
 	access: AppAccess;
 	barred: (bot: string, turn: string) => { refused: "not-a-member" | "cancelled" } | undefined;
+	askToReconnect: (
+		bot: string,
+		turn: string,
+		connected: ConnectedApp,
+	) => ReconnectRequest | "declined";
 	credentials: () => Pick<
 		CredentialsRpc,
 		| "connectedApps"
@@ -78,15 +83,20 @@ export class AppCalls {
 		return connected
 			.filter(({ id }) => on.includes(id))
 			.map(({ id, app, who }) => ({
-				handle: this.#lastingHandle(app.id, id),
+				handle: this.#lastingHandle(bot, app.id, id),
 				connection: id,
 				app: { id: app.id, name: app.name, logo: app.logo },
 				...(who && { who }),
 			}));
 	}
 
-	#lastingHandle(app: string, connection: string): string {
-		const key = `appHandles:${app}`;
+	forgetBot(bot: string): void {
+		const named = [...this.#kv.list({ prefix: `appHandles:${bot}:` })].map(([key]) => key);
+		for (const key of named) this.#kv.delete(key);
+	}
+
+	#lastingHandle(bot: string, app: string, connection: string): string {
+		const key = `appHandles:${bot}:${app}`;
 		const named = this.#kv.get<string[]>(key) ?? [];
 		const isNew = !named.includes(connection);
 		if (isNew) this.#kv.put(key, [...named, connection]);
@@ -153,7 +163,7 @@ export class AppCalls {
 		const found = await this.#persisting(why, () =>
 			this.#around.credentials().findAppActions(connection, query.slice(0, QUERY_LENGTH)),
 		);
-		if (!("actions" in found)) return found;
+		if (!("actions" in found)) return this.orAskToReconnect(bot, turn, connection, found);
 		const repositories = access.chosen(bot, connection);
 		return {
 			actions: found.actions
@@ -183,7 +193,9 @@ export class AppCalls {
 			() => this.#around.barred(bot, turn),
 			() => credentials().appAction(connection, slug),
 		);
-		if (!("action" in catalogued)) return catalogued;
+		if (!("action" in catalogued)) {
+			return this.orAskToReconnect(bot, turn, connection, catalogued);
+		}
 		const { action } = catalogued;
 
 		const check = () =>
@@ -212,11 +224,34 @@ export class AppCalls {
 			ended(why() ? "discarded" : "failed" in sent ? sent.failed : "answered");
 			return sent;
 		});
-		if (!("result" in answer)) return answer;
+		if (!("result" in answer)) return this.orAskToReconnect(bot, turn, connection, answer);
 		if (answer.result === null) return { nothing: true };
 		const part = partOf(answer.result, from);
 		if (part.next !== undefined) this.#long.set(bot, { call, whole: answer.result });
 		return { part };
+	}
+
+	async orAskToReconnect(
+		bot: string,
+		turn: string,
+		connection: string,
+		refusal: AppRefusal,
+	): Promise<AppRefusal> {
+		if (!("failed" in refusal) || refusal.failed !== "access-lost") return refusal;
+		const { access, askToReconnect, barred, credentials } = this.#around;
+		const connected = await credentials()
+			.connectedApps()
+			.catch((error: unknown) => {
+				console.error("An app to reconnect wasn't read:", error);
+				return null;
+			});
+		const refused = barred(bot, turn);
+		if (refused) return refused;
+		if (!connected) return { failed: "unavailable" };
+		const lost = connected.find(({ id }) => id === connection);
+		if (!lost || !access.switchedOn(bot).includes(connection)) return { refused: "off" };
+		const reconnect = askToReconnect(bot, turn, lost);
+		return reconnect === "declined" ? refusal : { ...refusal, reconnect };
 	}
 
 	async #proposed(
