@@ -194,6 +194,13 @@ describe("a change in an app", () => {
 		expect(await status.json()).toMatchObject({ computer: "stopped" });
 	});
 
+	it("says when the app didn't name the account", async () => {
+		const signedIn = await withGitHub({});
+		await askedFor(signedIn);
+		const shown = card(await home(signedIn), "Approval request: Create an issue comment");
+		await shown.getByText("GitHub didn’t say which account this is").waitFor();
+	});
+
 	it("shows defaults inside its settings, and that the app may add more", async () => {
 		const signedIn = await withGitHub();
 		await askedFor(signedIn, { ...WEB, body: "Notes" }, "GITHUB_CREATE_A_RELEASE");

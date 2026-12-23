@@ -13,6 +13,7 @@ import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
 import {
+	accountName,
 	type AppApproval,
 	type AppChange,
 	type ChangeContent,
@@ -313,7 +314,7 @@ const WHY_IT_ASKS: Record<AppChange["effect"], string | undefined> = {
 	delete: "This can’t be undone from Ditto. Deleting asks every time.",
 };
 
-const using = ({ app, who }: AppChange) => (who ? `${app.name}, ${who}` : app.name);
+const using = ({ app, who }: AppChange) => (who ? `${app.name}, ${who}` : accountName({ app }));
 
 const NOT_SENT: Record<TooLate, (bot: string) => string> = {
 	"turn-over": (bot) => `${bot}’s reply had already ended`,
