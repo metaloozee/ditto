@@ -326,6 +326,7 @@ const syntheticSchema = z.object({
 interface Loading {
 	bot: string;
 	task: string;
+	url?: string;
 }
 
 const LOADING = "loading";
@@ -4520,7 +4521,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#keepRefusals();
 		const barred = this.#barred(bot, task);
 		if (barred) return barred;
-		this.ctx.storage.kv.put<Loading>(LOADING, { bot, task });
+		this.ctx.storage.kv.put<Loading>(LOADING, { bot, task, url });
 		let status: number | undefined;
 		let error: string | undefined;
 		try {
@@ -4584,7 +4585,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { refusals: refusals.blocked, cursor: { started: refusals.started, seq } };
 	}
 
-	#blockedRecords({ bot, task }: Loading, refusals: Refusal[]): Map<string, BlockedSite> {
+	#blockedRecords({ bot, task, url }: Loading, refusals: Refusal[]): Map<string, BlockedSite> {
 		const touched = new Map<string, BlockedSite>();
 		for (const { host, kind, at, screen } of refusals) {
 			if (screen !== "load") continue;
@@ -4599,8 +4600,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			touched.set(
 				key,
 				kept
-					? { ...kept, kind: kept.kind === "navigation" ? kept.kind : kind, lastAt: at }
-					: { task, bot, host, kind, screen, status: "pending", firstAt: at, lastAt: at },
+					? {
+							...kept,
+							...(url && kept.status === "pending" && { url }),
+							kind: kept.kind === "navigation" ? kept.kind : kind,
+							lastAt: at,
+						}
+					: {
+							task,
+							bot,
+							host,
+							...(url && { url }),
+							kind,
+							screen,
+							status: "pending",
+							firstAt: at,
+							lastAt: at,
+						},
 			);
 		}
 		return touched;
@@ -4647,10 +4663,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const answer = parseAnswer(body);
 		if (typeof answer === "string") return Response.json({ error: answer }, { status: 400 });
-		const { via: sentVia = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const { via: sentVia = "conversation", url } = (body ?? {}) as Record<string, unknown>;
 		const via = answeredViaSchema.safeParse(sentVia).data;
 		if (!via) {
 			return Response.json({ error: "Send via: desk | conversation" }, { status: 400 });
+		}
+		if (url !== undefined && url !== found.request.url) {
+			return Response.json(
+				{
+					error: "The bot wants to open another address by now. Look at it again",
+					request: found.request,
+				},
+				{ status: 409 },
+			);
 		}
 
 		const { hosts, everySite } = this.#sites();

@@ -2891,7 +2891,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		let note = `${task}\n\n${notNow(request.host)}`;
 		const asked = resumed.siteRequests?.find((each) => each.host === request.host);
 		if (request.status === "allowed" && asked) {
-			const reopened = await this.#openPage(resumed.id, asked.url);
+			const reopened = await this.#openPage(resumed.id, request.url ?? asked.url);
 			if (reopened.pause && !this.#isWithdrawn(resumed.id)) {
 				this.#takeRaised(resumed);
 				Object.assign(resumed, {

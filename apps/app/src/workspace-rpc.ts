@@ -135,6 +135,7 @@ export interface BlockedSite {
 	task: string;
 	bot: string;
 	host: string;
+	url?: string;
 	kind: BlockedKind;
 	screen?: BlockedSource;
 	status: "pending" | "allowed" | "declined";
