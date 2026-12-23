@@ -68,9 +68,39 @@ describe("what the owner is shown of a change", () => {
 		});
 	});
 
-	it("marks characters nobody would see", () => {
-		const args = { owner: "acme", repo: "web", body: "Fine\u202E\u200Bhidden 👩‍💻" };
-		expect(contentOf(action(args))).toMatchObject({ body: "Fine[U+202E][U+200B]hidden 👩‍💻" });
+	it.each([
+		["a turned direction", "Fine\u202E\u200Bhidden", "Fine[U+202E][U+200B]hidden"],
+		["variation selectors", "ok\uFE00\u{E0100}\u{E01EF}", "ok[U+FE00][U+E0100][U+E01EF]"],
+		["joiners on their own", "a\u200Db\u200D", "a[U+200D]b[U+200D]"],
+		["a run behind an emoji", "❤\uFE0F\uFE0F\uFE01", "❤\uFE0F[U+FE0F][U+FE01]"],
+		["a joiner that forms no emoji", "👩\u200D👩x\u200D", "👩[U+200D]👩x[U+200D]"],
+		["a tag without its flag", "x\u{E0061}\u{E007F}", "x[U+E0061][U+E007F]"],
+		["fillers", "a\u3164\u034F\u2800\u00AD", "a[U+3164][U+034F][U+2800][U+00AD]"],
+		["unusual spaces and lines", "a\u2003b\u2028c\rd", "a[U+2003]b[U+2028]c[U+000D]d"],
+	])("marks %s", (_, body, shown) => {
+		const args = { owner: "acme", repo: "web", body };
+		expect(contentOf(action(args))).toMatchObject({ body: shown });
+	});
+
+	it("leaves ordinary emoji and lines as they are", () => {
+		const body =
+			"❤\uFE0F 👩\u200D💻 👍🏽 1\uFE0F\u20E3 🇮🇳 🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}\r\n\tEnd\n";
+		const args = { owner: "acme", repo: "web", body };
+		expect(contentOf(action(args))).toMatchObject({ body });
+	});
+
+	it("marks them in text that is only spaces, and in names", () => {
+		const args = { owner: "acme", repo: "web", body: " \u2003", "a\uFE0F": "x" };
+		expect(contentOf(action(args))).toMatchObject({
+			groups: [
+				{
+					fields: [
+						["Body", '" [U+2003]"'],
+						["A[U+FE0F]", "x"],
+					],
+				},
+			],
+		});
 	});
 
 	it("includes the defaults the action fills in", () => {

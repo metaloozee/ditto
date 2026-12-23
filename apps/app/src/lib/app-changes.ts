@@ -14,17 +14,19 @@ type Rows = Extract<ChangeContent, { kind: "record" }>;
 
 const NUMBERS = ["issue_number", "pull_number"];
 
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/gu;
-const HARMLESS = new Set(["\n", "\t", "\r", "\u200D"]);
+const EMOJI = "\\p{RGI_Emoji}";
+const ORDINARY_SPACE = "[\\n\\t ]|\\r\\n";
+const UNSEEN = "[\\p{C}\\p{Z}\\p{Default_Ignorable_Code_Point}\\u{2800}\\u{16FE4}\\u{1D159}]";
+const EMOJI_SPACE_OR_UNSEEN = new RegExp(`(${EMOJI}|${ORDINARY_SPACE})|${UNSEEN}`, "gv");
 
 const visible = (text: string): string =>
-	text.replace(UNSEEN, (char) =>
-		HARMLESS.has(char)
-			? char
-			: `[U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}]`,
+	text.replace(
+		EMOJI_SPACE_OR_UNSEEN,
+		(char, ordinary?: string) =>
+			ordinary ?? `[U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}]`,
 	);
 
-const shownText = (text: string) => (text.trim() === "" ? JSON.stringify(text) : visible(text));
+const shownText = (text: string) => visible(text.trim() === "" ? JSON.stringify(text) : text);
 
 function labelOf(key: string): string {
 	const words = visible(key).replaceAll("_", " ");
@@ -92,7 +94,7 @@ export function contentOf({ app, args, defaults = "{}" }: AppChangeAction): Chan
 
 export const changeOf = (action: AppChangeAction): AppChange => ({
 	app: action.app,
-	...(action.who && { who: action.who }),
+	...(action.who && { who: visible(action.who) }),
 	action: nameOfAction(action.action),
 	effect: action.effect,
 	content: contentOf(action),
