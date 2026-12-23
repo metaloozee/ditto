@@ -312,8 +312,6 @@ describe("choosing which bots use an app", () => {
 		page.setDefaultTimeout(8_000);
 		await open(page, "/?panel=computer");
 		const settings = await openSettings(page, "Writer");
-		await new Promise((r) => setTimeout(r, 3000));
-		console.log("SNAP", await page.locator("body").ariaSnapshot());
 		await settings.getByRole("button", { name: /^Apps.*None switched on/ }).click();
 		await settings.getByRole("switch", { name: /octo-work/ }).click();
 		await settings.getByText("GitHub, no repositories yet").waitFor();
