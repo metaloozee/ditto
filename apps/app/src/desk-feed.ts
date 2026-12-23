@@ -3,6 +3,7 @@ import type { AuthEnv } from "./lib/auth.ts";
 import type {
 	ActionApproval,
 	BlockedSite,
+	DeskAction,
 	DeskApproval,
 	DeskSite,
 	Member,
@@ -18,6 +19,7 @@ export interface DeskSources {
 	approvals: () => ActionApproval[];
 	sites: () => BlockedSite[];
 	tasks: () => TaskView[];
+	actionsOutsideTasks: () => Omit<DeskAction, "title">[];
 	taskTitle: (task: string) => string | undefined;
 	turnTitle: (bot: string, turn: string) => string | undefined;
 }
@@ -64,9 +66,10 @@ export class DeskFeed {
 	}
 
 	async #frame(deleted?: Member[]): Promise<string> {
-		const { approvals, sites, tasks, taskTitle, turnTitle } = this.#sources;
+		const { approvals, sites, tasks, actionsOutsideTasks, taskTitle, turnTitle } = this.#sources;
 		const asked = approvals();
 		const blocked = sites();
+		const lost = actionsOutsideTasks();
 		await this.#readSubjects([
 			...asked.flatMap(({ bot, task, turn = task }) =>
 				taskTitle(task) === undefined ? [{ bot, turn }] : [],
@@ -74,6 +77,7 @@ export class DeskFeed {
 			...blocked.flatMap(({ bot, task: turn }) =>
 				turnTitle(bot, turn) === undefined ? [{ bot, turn }] : [],
 			),
+			...lost.map(({ bot, action }) => ({ bot, turn: action.task })),
 		]);
 		const requests = asked.map((approval): DeskApproval => ({
 			approval,
@@ -89,7 +93,19 @@ export class DeskFeed {
 				this.#subjects.get(`${site.bot}:${site.task}`) ??
 				site.host,
 		}));
-		return JSON.stringify({ type: "desk", requests, sites: siteRequests, tasks: tasks(), deleted });
+		const actions = lost.map(({ bot, action }): DeskAction => ({
+			bot,
+			action,
+			title: this.#subjects.get(`${bot}:${action.task}`) ?? action.command,
+		}));
+		return JSON.stringify({
+			type: "desk",
+			requests,
+			sites: siteRequests,
+			tasks: tasks(),
+			actions,
+			deleted,
+		});
 	}
 
 	async #readSubjects(asked: { bot: string; turn: string }[]): Promise<void> {

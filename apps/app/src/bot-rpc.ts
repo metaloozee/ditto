@@ -58,6 +58,7 @@ export interface Turn {
 	waitsForSites?: string[];
 	waitsForApproval?: string;
 	approvals?: TurnApproval[];
+	uncertain?: TurnApproval[];
 	steered?: TurnSteer[];
 	publications?: TurnPublication[];
 	read?: Untrusted;

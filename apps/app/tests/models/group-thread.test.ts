@@ -643,15 +643,26 @@ describe("group threads (#117)", () => {
 		});
 	}, 90_000);
 
-	it("keeps a command nobody can tell ran in a thread its own bot's and its own turn's", async () => {
+	it("keeps a command nobody can tell ran in a thread its own bot's and its own turn's, until the owner settles it", async () => {
 		const signedIn = await setUp();
-		const { context, workspaceId } = signedIn;
+		const { context, workspaceId, accountId } = signedIn;
 		const writer = await addSpecialist(context, workspaceId, "Writer");
 		const analyst = await addSpecialist(context, workspaceId, "Analyst");
 		await computer(context, workspaceId, [], undefined, "unrecorded");
 		await start(context, workspaceId);
 		onTestFinished(() => stop(context, workspaceId));
-		await says(signedIn, "Writer", "");
+		const tidy = () =>
+			replyToNextTurnOf(
+				"Writer",
+				{ calls: [{ name: "shell", arguments: { command: "rm -rf build" } }] },
+				accountId,
+			);
+		await tidy();
+		await replyToNextWorkersAiTurn({
+			deltas: ['{"verdict": "allow"}'],
+			match: "You review one action",
+			account: accountId,
+		});
 		await says(signedIn, "Writer", "");
 		await says(signedIn, "Analyst", "Noted.");
 		const thread = await startThread(signedIn, [writer, analyst]);
@@ -663,6 +674,10 @@ describe("group threads (#117)", () => {
 			(entry) => entry.kind === "message",
 		);
 		if (!post || !noted) throw new Error("No messages");
+		const writerTurn = async (id: string) =>
+			(await botStored(context, workspaceId, writer))[`turn:${id}`] as Turn | undefined;
+		await poll(async () => (await writerTurn(post.id))?.status).toBe("paused");
+		await poll(async () => (await writerTurn(noted.id))?.status).toBe("completed");
 		const act = async (bot: string, command: string, turn = post.id) => {
 			const response = await context.request.post(at(workspaceId, "/__test/computer/action"), {
 				data: { bot, task: turn, action: { kind: "shell", command }, verdict: "allow" },
@@ -675,6 +690,63 @@ describe("group threads (#117)", () => {
 		expect(await shells(signedIn)).toContain("ls");
 		expect(await act(writer, "rm -rf build/")).toMatchObject({ refused: "needs-approval" });
 		expect(await act(writer, "rm -rf build/*", noted.id)).toMatchObject({ ran: { status: 201 } });
+
+		const lost = (await writerTurn(post.id))?.waitsForApproval;
+		const settle = () =>
+			context.request.post(at(workspaceId, `/tasks/${post.id}/actions/${lost}`), {
+				data: { answer: "once", via: "desk" },
+			});
+		await tidy();
+		await says(signedIn, "Writer", "Tidied, perhaps twice.");
+		await says(signedIn, "Analyst", "");
+		expect((await settle()).status()).toBe(200);
+		expect((await settle()).status()).toBe(409);
+		await poll(async () => said((await readThread(signedIn, thread.id)).entries)).toContain(
+			"Writer: Tidied, perhaps twice.",
+		);
+		expect((await shells(signedIn)).filter((command) => command === "rm -rf build")).toHaveLength(
+			2,
+		);
+	}, 90_000);
+
+	it("asks about a command in a thread that a restart cut off before the bot goes on", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], undefined, "held");
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		await replyToNextTurnOf(
+			"Writer",
+			{ calls: [{ name: "shell", arguments: { command: "rm -rf build" } }] },
+			accountId,
+		);
+		await replyToNextWorkersAiTurn({
+			deltas: ['{"verdict": "allow"}'],
+			match: "You review one action",
+			account: accountId,
+		});
+		const thread = await startThread(signedIn, [writer]);
+		await say(signedIn, thread.id, "Tidy the folder");
+		await poll(() => shells(signedIn)).toEqual(["rm -rf build"]);
+
+		await evictBot(context, workspaceId, writer);
+		const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
+		expect(evicted.status()).toBe(204);
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		expect((await context.request.post("/api/workspaces/open")).status()).toBe(200);
+		const page = await context.newPage();
+		await open(page, "/");
+		await page.getByRole("button", { name: "Desk, 1 request waiting" }).click();
+		await page.getByRole("listitem", { name: "Writer, for “Tidy the folder”" }).waitFor();
+		await poll(async () =>
+			Object.entries(await botStored(context, workspaceId, writer)).flatMap(([name, value]) =>
+				name.startsWith("turn:") ? [(value as Turn).status] : [],
+			),
+		).toEqual(["paused"]);
+		expect(await given(signedIn, "Writer")).toHaveLength(1);
+		expect(await shells(signedIn)).toEqual([]);
 	}, 90_000);
 
 	it("shows a bot's claim to be the owner as that bot's, and lets it authorise nothing", async () => {

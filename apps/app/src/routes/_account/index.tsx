@@ -181,6 +181,7 @@ interface Exchange {
 	followed?: Followed[];
 	siteRequests?: Turn["siteRequests"];
 	approvals?: Turn["approvals"];
+	uncertain?: Turn["uncertain"];
 	steered?: Turn["steered"];
 	steering?: boolean;
 	publications?: Turn["publications"];
@@ -224,6 +225,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	followed: turn.followed,
 	siteRequests: turn.siteRequests,
 	approvals: turn.approvals,
+	uncertain: turn.uncertain,
 	steered: turn.steered,
 	publications: turn.publications,
 });
@@ -1282,6 +1284,7 @@ function Home() {
 								publications={published.marked(exchange.publications ?? [])}
 								siteRequest={(asked) => siteRequestCard(exchange, asked)}
 								approval={(asked) => approvalCard(asked.id, subjectOf(exchange))}
+								uncertain={desk.uncertainCard}
 								name={name}
 								onViewMemory={
 									exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
@@ -1532,6 +1535,7 @@ function ExchangeAfter({
 	publications,
 	siteRequest,
 	approval,
+	uncertain,
 	name,
 	onViewMemory,
 	share,
@@ -1547,6 +1551,7 @@ function ExchangeAfter({
 	publications: ComponentProps<typeof PublishedFiles>["files"];
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
 	approval: (asked: TurnApproval) => ReactNode;
+	uncertain: (id: string) => ReactNode;
 	name: string;
 	onViewMemory?: () => void;
 	share?: ReactNode;
@@ -1571,6 +1576,11 @@ function ExchangeAfter({
 			at: each.at,
 			key: `approval:${each.id}`,
 			card: () => approval(each),
+		})),
+		...(exchange.uncertain ?? []).map((each) => ({
+			at: each.at,
+			key: `uncertain:${each.id}`,
+			card: () => uncertain(each.id),
 		})),
 		...(exchange.steered ?? []).map((each: TurnSteer) => ({
 			at: each.at,
