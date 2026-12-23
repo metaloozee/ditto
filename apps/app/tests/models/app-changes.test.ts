@@ -1309,6 +1309,27 @@ describe("a change in a delegated task", () => {
 		await poll(waits).not.toMatchObject({ kind: "approval" });
 	});
 
+	it("stays stopped when it is cancelled while the first of two answers arrives", async () => {
+		const { signedIn } = await delegated({}, [call(), call({ ...FIXED, issue_number: 483 })]);
+		const { context, workspaceId } = signedIn;
+		const [task] = await tasks(signedIn);
+		const [first] = task?.approvals ?? [];
+		if (!task || !first) throw new Error("The task should ask for two changes");
+		const its = async () => (await turns(signedIn, first.bot)).at(-1)?.status;
+		await poll(its).toBe("paused");
+		const gate = `${botPath(workspaceId, first.bot)}/__test/carry-on`;
+		expect((await context.request.put(gate, { data: { hold: true } })).status()).toBe(204);
+		await decide(signedIn, first, "decline");
+		await poll(async () => (await context.request.get(gate)).json()).toEqual({ waiting: true });
+
+		const cancelled = await context.request.post(at(workspaceId, `/tasks/${task.id}/cancel`));
+		expect(cancelled.status()).toBe(200);
+		await poll(its).toBe("stopped");
+		expect((await context.request.put(gate, { data: { hold: false } })).status()).toBe(204);
+		await new Promise((resolve) => setTimeout(resolve, 2_000));
+		expect(await its()).toBe("stopped");
+	});
+
 	it("waits for the owner when the answer is lost", async () => {
 		const { signedIn, asked } = await delegated({ [COMMENT]: [{ drops: true }] });
 		const requests = await counting();
