@@ -2,11 +2,29 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { AppAccess } from "../src/app-access.ts";
 import type { AppRepository } from "../src/credentials-rpc.ts";
+import type { ActionSchema, AppAction } from "../src/workspace-rpc.ts";
 import { memoryStorage } from "./memory-storage.ts";
 
 const GITHUB = "github-work";
-const ISSUES = { slug: "GITHUB_LIST_REPOSITORY_ISSUES", required: ["owner", "repo"] };
-const LISTING = { slug: "GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER", required: [] };
+
+const declaring = (value: unknown): ActionSchema => {
+	if (Array.isArray(value)) return { type: "array", items: { anyOf: value.map(declaring) } };
+	if (typeof value !== "object" || value === null) return {};
+	const properties = Object.entries(value).map(([name, each]) => [name, declaring(each)] as const);
+	return { type: "object", properties: Object.fromEntries(properties) };
+};
+
+const action = (
+	slug: string,
+	required: string[] = ["owner", "repo"],
+	args: Record<string, unknown> = {},
+): AppAction => ({
+	slug,
+	parameters: { ...declaring({ owner: "", repo: "", ...args }), required },
+});
+
+const ISSUES = action("GITHUB_LIST_REPOSITORY_ISSUES");
+const LISTING = action("GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER", []);
 
 const repository = (id: number, name: string): AppRepository => ({ id, name });
 
@@ -38,8 +56,8 @@ async function withGitHub(...names: string[]) {
 		access,
 		send,
 		choose,
-		check: (action = ISSUES, args: Record<string, unknown> = { owner: "acme", repo: "web" }) =>
-			access.check("bot-a", GITHUB, action, args),
+		check: (asked = ISSUES, args: Record<string, unknown> = { owner: "acme", repo: "web" }) =>
+			access.check("bot-a", GITHUB, asked, args),
 		nowAvailable: (next: AppRepository[]) => {
 			available = next;
 		},
@@ -59,15 +77,15 @@ describe("the check before an app call", () => {
 	it.each([
 		["a search padded with a chosen repository", "GITHUB_SEARCH_CODE", ["q"], {}],
 		["an action that requires only an owner", "GITHUB_LIST_FOR_ORG", ["owner"], {}],
-		["no repository in the arguments", ISSUES.slug, ISSUES.required, { repo: undefined }],
-		["a path in place of a name", ISSUES.slug, ISSUES.required, { repo: "web/../api" }],
-		["a dot segment as a name", ISSUES.slug, ISSUES.required, { repo: ".." }],
-		["a list of names", ISSUES.slug, ISSUES.required, { repo: ["web"] }],
+		["no repository in the arguments", ISSUES.slug, ["owner", "repo"], { repo: undefined }],
+		["a path in place of a name", ISSUES.slug, ["owner", "repo"], { repo: "web/../api" }],
+		["a dot segment as a name", ISSUES.slug, ["owner", "repo"], { repo: ".." }],
+		["a list of names", ISSUES.slug, ["owner", "repo"], { repo: ["web"] }],
 	])("refuses %s, for naming no repository", async (_, slug, required, changed) => {
 		const { check, choose } = await withGitHub("acme/web");
 		await choose("acme/web");
 		const args = { owner: "acme", repo: "web", q: "repo:acme/secret", ...changed };
-		expect(check({ slug, required }, args)).toEqual({ refused: "no-repository" });
+		expect(check(action(slug, required, args), args)).toEqual({ refused: "no-repository" });
 	});
 
 	it.each<[string, Record<string, unknown>]>([
@@ -82,6 +100,10 @@ describe("the check before an app call", () => {
 		["GITHUB_SECURITY_ADVISORIES_CREATE_REPOSITORY_ADVISORY", { start_private_fork: true }],
 		["GITHUB_GET_REPOSITORY_CONTENT", { path: "../../api/contents/README.md" }],
 		["GITHUB_GET_REPOSITORY_CONTENT", { path: "docs/%2e%2e/%2E%2e/../api" }],
+		["GITHUB_COMPARE_TWO_COMMITS", { basehead: "main...other%3Amain" }],
+		["GITHUB_GET_REPOSITORY_CONTENT", { path: "docs/.\t./.\n./api" }],
+		["GITHUB_GET_REPOSITORY_CONTENT", { path: "%252e%252e/%252e%252e/api" }],
+		["GITHUB_ADD_LABELS_TO_AN_ISSUE", { labels: ["ok", "a\u0000b"] }],
 		["GITHUB_COMMIT_MULTIPLE_FILES", { upserts: [{ path: "a/../../b", content: "" }] }],
 		["GITHUB_TRANSFER_A_REPOSITORY", {}],
 		["GITHUB_CREATE_A_FORK", {}],
@@ -94,13 +116,14 @@ describe("the check before an app call", () => {
 		const { check, choose } = await withGitHub("acme/web");
 		await choose("acme/web");
 		const args = { owner: "acme", repo: "web", ...more };
-		expect(check({ slug, required: ISSUES.required }, args)).toEqual({
+		expect(check(action(slug, ["owner", "repo"], args), args)).toEqual({
 			refused: "other-repository",
 		});
 	});
 
 	it.each<[string, Record<string, unknown>]>([
 		["GITHUB_CREATE_A_PULL_REQUEST", { head: "acme:fix", base: "main", body: "Moves ../a up" }],
+		["GITHUB_CREATE_AN_ISSUE", { title: "Up 5%", body: "Steps:\n\t1. 100% CPU" }],
 		["GITHUB_COMPARE_TWO_COMMITS", { basehead: "v1.0...release/2" }],
 		["GITHUB_GET_REPOSITORY_CONTENT", { path: "docs/..hidden/a.md", ref: "main" }],
 		["GITHUB_CREATE_AN_ISSUE", { title: "Broken", parent_issue_id: null }],
@@ -110,7 +133,48 @@ describe("the check before an app call", () => {
 		const { check, choose } = await withGitHub("acme/web");
 		await choose("acme/web");
 		const args = { owner: "acme", repo: "web", ...more };
-		expect(check({ slug, required: ISSUES.required }, args)).toEqual({ may: "send" });
+		expect(check(action(slug, ["owner", "repo"], args), args)).toEqual({ may: "send" });
+	});
+
+	const NESTED: ActionSchema = {
+		type: "object",
+		required: ["owner", "repo"],
+		properties: {
+			owner: { type: "string" },
+			repo: { type: "string" },
+			files: { type: "array", items: { $ref: "#/$defs/File" } },
+			author: { anyOf: [{ type: "null" }, { type: "object", properties: { name: {} } }] },
+			inputs: { type: "object", additionalProperties: true },
+		},
+		$defs: { File: { type: "object", properties: { path: {}, content: {} } } },
+	};
+
+	it.each<[string, Record<string, unknown>]>([
+		["another spelling of a declared one", { Owner: "acme" }],
+		["one inside an object", { author: { name: "Ada", owner: "other" } }],
+		["one inside a list", { files: [{ path: "a.md", content: "" }, { owner: "other" }] }],
+		["one in an object whose names aren't declared", { inputs: { target: "other" } }],
+		["a name every object has", { constructor: "x" }],
+		["one that is null", { Repo: null }],
+	])("refuses an argument the catalogue doesn't declare: %s", async (_, more) => {
+		const { check, choose } = await withGitHub("acme/web");
+		await choose("acme/web");
+		const asked = { slug: "GITHUB_COMMIT_MULTIPLE_FILES", parameters: NESTED };
+		const args = { owner: "acme", repo: "web", ...more };
+		expect(check(asked, args)).toEqual({ refused: "undeclared" });
+	});
+
+	it("allows declared arguments at every depth", async () => {
+		const { check, choose } = await withGitHub("acme/web");
+		await choose("acme/web");
+		const asked = { slug: "GITHUB_COMMIT_MULTIPLE_FILES", parameters: NESTED };
+		const args = {
+			owner: "acme",
+			repo: "web",
+			author: { name: "Ada" },
+			files: [{ path: "docs/a.md", content: "50%" }],
+		};
+		expect(check(asked, args)).toEqual({ may: "send" });
 	});
 
 	it("answers a listing with the chosen repositories instead of sending it", async () => {
@@ -122,10 +186,13 @@ describe("the check before an app call", () => {
 
 	it("asks for no repository in an app that has none", async () => {
 		const { access, send } = await withGitHub();
-		const fetching = { slug: "GMAIL_FETCH_EMAILS", required: [] };
+		const fetching = { slug: "GMAIL_FETCH_EMAILS", parameters: declaring({ query: "" }) };
 		expect(access.check("bot-a", "mail", fetching, {})).toEqual({ refused: "off" });
 		await send("PUT", "mail/bot-a", { on: true });
 		expect(access.check("bot-a", "mail", fetching, {})).toEqual({ may: "send" });
+		expect(access.check("bot-a", "mail", fetching, { to: "x@example.com" })).toEqual({
+			refused: "undeclared",
+		});
 	});
 });
 

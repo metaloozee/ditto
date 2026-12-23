@@ -1,5 +1,6 @@
 import * as z from "zod/mini";
 
+import { declaresAll } from "./app-actions.ts";
 import { LIST_REPOSITORIES } from "./composio.ts";
 import type { AppRepositories, AppRepository } from "./credentials-rpc.ts";
 import type { ConnectedApp } from "./lib/apps.ts";
@@ -30,7 +31,8 @@ const NAMES_ANOTHER =
 	/(^|_)(repos?|repository|repositories|issue_id|new_owner|template_owner|organization|private_fork)$|^(repo|repository)_(ids?|names?|owners?|lists?)$|^(multi|cross)_repo_/;
 const COMPARED = /^(head|base|basehead)$/;
 const FREE_TEXT = /(^|_)(body|title|content|message|description|comment|summary|text|notes)$/;
-const CLIMBS = /(^|[/\\]|%2f|%5c)(\.|%2e){2}([/\\?#]|%2f|%5c|$)/i;
+const CLIMBS = /(^|[/\\])\.\.([/\\?#]|$)/;
+const READS_AS_ANOTHER_ADDRESS = /[%\p{Cc}]/u;
 
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -48,12 +50,13 @@ function staysWithin(owner: string, name: string, value: unknown): boolean {
 		return Object.entries(value).every(([key, each]) => staysWithin(owner, key, each));
 	}
 	if (typeof value !== "string" || FREE_TEXT.test(name)) return true;
-	return !CLIMBS.test(value) && (!COMPARED.test(name) || comparesWithin(owner, value));
+	if (CLIMBS.test(value) || READS_AS_ANOTHER_ADDRESS.test(value)) return false;
+	return !COMPARED.test(name) || comparesWithin(owner, value);
 }
 
 function checkRepository(
 	chosen: readonly AppRepository[],
-	{ slug, required }: AppAction,
+	{ slug, parameters: { required = [] } }: AppAction,
 	args: Record<string, unknown>,
 ): AppCallCheck {
 	if (slug === LIST_REPOSITORIES) {
@@ -103,9 +106,11 @@ export class AppAccess {
 		if (!this.#around.isMember(bot)) return { refused: "not-a-member" };
 		const access = this.#of(bot, connection);
 		if (!access?.on) return { refused: "off" };
-		return access.repositories
+		const checked: AppCallCheck = access.repositories
 			? checkRepository(access.repositories, action, args)
 			: { may: "send" };
+		const isSent = "may" in checked && checked.may === "send";
+		return isSent && !declaresAll(action.parameters, args) ? { refused: "undeclared" } : checked;
 	}
 
 	forgetBot(bot: string): void {

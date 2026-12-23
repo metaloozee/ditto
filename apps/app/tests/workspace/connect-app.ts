@@ -64,7 +64,10 @@ export function appAccess(context: BrowserContext, workspaceId: string) {
 			bot: string,
 			connection: string,
 			args: Record<string, unknown> = { owner: "acme", repo: "web" },
-			action = { slug: "GITHUB_LIST_REPOSITORY_ISSUES", required: ["owner", "repo"] },
+			action = {
+				slug: "GITHUB_LIST_REPOSITORY_ISSUES",
+				parameters: { required: ["owner", "repo"], properties: { owner: {}, repo: {} } },
+			},
 		) => {
 			const answer = await context.request.post(`/api/workspaces/${workspaceId}/__test/call`, {
 				data: { call: "checkAppCall", args: [bot, connection, action, args] },

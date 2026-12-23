@@ -672,9 +672,15 @@ export interface BotAppAccess {
 	repositories?: string[];
 }
 
+export interface ActionSchema {
+	required?: readonly string[];
+	properties?: Record<string, ActionSchema>;
+	[keyword: string]: unknown;
+}
+
 export interface AppAction {
 	slug: string;
-	required: readonly string[];
+	parameters: ActionSchema;
 }
 
 export type AppCallRefusal =
@@ -682,7 +688,8 @@ export type AppCallRefusal =
 	| "off"
 	| "no-repository"
 	| "not-chosen"
-	| "other-repository";
+	| "other-repository"
+	| "undeclared";
 
 export type AppCallCheck =
 	| { may: "send" }
