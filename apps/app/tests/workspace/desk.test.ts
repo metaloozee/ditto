@@ -726,4 +726,45 @@ describe("site requests and uncertain actions on the Desk (#114)", () => {
 			expect(await sent(signedIn, QUOTE)).toBe(1);
 		},
 	);
+
+	it(
+		"lists an uncertain action from a bot's own turn, settles it, and lets the turn carry on",
+		{ timeout: 90_000 },
+		async () => {
+			const signedIn = await setUp();
+			const { context, workspaceId, accountId, writer } = signedIn;
+			const message = "Ask Acme for a quote";
+			await computer(context, workspaceId, [], undefined, "unrecorded");
+			const page = await home(signedIn);
+			await openDesk(page);
+			await runs(signedIn, "Writer", QUOTE);
+			await replyToNextWorkersAiTurn({
+				deltas: ['{"verdict": "allow"}'],
+				match: "You review one action",
+				account: accountId,
+			});
+			await post(context, workspaceId, writer, message);
+			await poll(async () => (await turnFor(signedIn, writer, message))?.status).toBe("paused");
+			await poll(() => deskRow(page).getAttribute("aria-label")).toBe("Desk, 1 request waiting");
+			const lost = entry(page, "Writer", message);
+			expect(await lost.getByText(QUOTE).isVisible()).toBe(true);
+			expect(await lost.getByRole("button", { name: /^Open .* conversation$/ }).count()).toBe(0);
+
+			await runs(signedIn, "Writer", QUOTE);
+			await says(signedIn, "Writer", "Requested, perhaps twice.");
+			await lost.getByRole("button", { name: "Try once more" }).click();
+			await poll(() => lost.getByText(/^Answered on the Desk · /).isVisible()).toBe(true);
+			await poll(() => deskRow(page).getAttribute("aria-label")).toBe("Desk, Nothing waiting");
+			await poll(async () => (await turnFor(signedIn, writer, message))?.status).toBe("completed");
+			expect(await sent(signedIn, QUOTE)).toBe(2);
+
+			await page.getByRole("button", { name: "Open Writer’s conversation" }).click();
+			const settled = page
+				.getByLabel("Messages", { exact: true })
+				.getByRole("region", { name: "Uncertain action" });
+			await poll(() => settled.getByText(/^You allowed one more try\./).isVisible()).toBe(true);
+			expect(await settled.getByRole("button").count()).toBe(0);
+			await page.getByText("Requested, perhaps twice.").waitFor();
+		},
+	);
 });

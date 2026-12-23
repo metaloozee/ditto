@@ -238,6 +238,12 @@ export interface DeskSite {
 	title: string;
 }
 
+export interface DeskAction {
+	action: TaskAction;
+	bot: string;
+	title: string;
+}
+
 export interface ActionRule {
 	id: string;
 	effect: "ask" | "allow" | "deny";
@@ -273,7 +279,7 @@ export type GatedOutcome =
 			refused: "needs-approval" | "awaiting-approval" | "declined" | "expired";
 			approval: ActionApproval;
 	  }
-	| { refused: "uncertain" | "not-again"; action: Pick<TaskAction, "id" | "command"> }
+	| { refused: "uncertain" | "not-again"; action: SentAction }
 	| {
 			refused: "not-an-action" | "not-a-member" | "stopped" | "cancelled";
 			detail?: string;
@@ -375,6 +381,8 @@ export interface TaskAction {
 	answeredAt?: string;
 	answeredVia?: AnsweredVia;
 }
+
+export type SentAction = Pick<TaskAction, "id" | "task" | "command">;
 
 export interface AnsweredAction {
 	id: string;
@@ -751,7 +759,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		call?: string,
 	): Promise<GatedOutcome>;
 	sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null>;
-	uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null>;
+	uncertainIn(bot: string, turn: string): Promise<SentAction | null>;
 	job(bot: string, job: string, wait?: number): Promise<ShellJob | null>;
 	publish(bot: string, turn: string, path: unknown): Promise<PublishOutcome>;
 	siteRequests(bot: string): Promise<BlockedSite[]>;

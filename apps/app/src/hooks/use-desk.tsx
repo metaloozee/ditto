@@ -2,15 +2,23 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { sentAt } from "#/components/conversation-history.tsx";
 import { type DeskDecision, type DeskRequest, Desk } from "#/components/desk.tsx";
+import { UncertainCard } from "#/components/tasks.tsx";
 import type { DeskLink } from "#/components/workspace.tsx";
 import { useNow } from "#/hooks/use-now.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { followDesk } from "#/lib/desk.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
-import { answerUncertain, type UncertainAction, uncertainOf } from "#/lib/tasks.ts";
+import {
+	answerUncertain,
+	type UncertainAction,
+	uncertainOf,
+	uncertainOutsideTask,
+} from "#/lib/tasks.ts";
 import type {
 	ActionApproval,
+	AnsweredVia,
 	BlockedSite,
+	DeskAction,
 	Member,
 	SiteAnswer,
 	SiteAnsweredVia,
@@ -88,11 +96,17 @@ export function useDesk({
 	ditto: string;
 	bot: (id: string) => { name: string; face: ReactNode };
 	onOpenConversation: (id: string) => void;
-}): { link: DeskLink; main: ReactNode; close: () => void } {
+}): {
+	link: DeskLink;
+	main: ReactNode;
+	close: () => void;
+	uncertainCard: (id: string) => ReactNode;
+} {
 	const [open, setOpen] = useState(false);
 	const [listed, setListed] = useState<readonly { id: string; title: string }[]>([]);
 	const [sites, setSites] = useState<readonly { id: string; title: string }[]>([]);
 	const [uncertainTasks, setUncertainTasks] = useState<readonly string[]>([]);
+	const [outsideTasks, setOutsideTasks] = useState<readonly DeskAction[]>([]);
 	const [lost, setLost] = useState<Record<string, string>>({});
 	const now = useNow(TICK_MS, open);
 	const frames = useRef(0);
@@ -112,6 +126,7 @@ export function useDesk({
 				setListed(frame.requests.map(({ approval, title }) => ({ id: approval.id, title })));
 				setSites(frame.sites.map(({ site, title }) => ({ id: requestKey(site), title })));
 				setUncertainTasks(frame.tasks.map(({ id }) => id));
+				setOutsideTasks(frame.actions);
 			}),
 		[workspaceId, dropBots, keepApprovals, keepSiteRequests, keepTasks],
 	);
@@ -174,27 +189,51 @@ export function useDesk({
 			},
 		];
 	});
-	const uncertainEntries = uncertainIn(tasks.filter(({ id }) => uncertainTasks.includes(id))).map(
-		({ view, action, task }): DeskRequest => {
-			const uncertain = uncertainOf(view, action);
-			const waiting = uncertain.status === "waiting";
-			const asked = action.lostAt ?? action.sentAt;
-			const at = action.answeredAt ?? asked;
-			return {
-				id: action.id,
-				bot: { id: task.bot.id, ...bot(task.bot.id) },
-				...(task.bot.id === ditto ? {} : { conversation: { id: ditto, name: bot(ditto).name } }),
-				task: task.title,
-				waited: minutes(asked, waiting ? now : Date.parse(at)),
-				kind: "uncertain",
-				uncertain,
-				...(waiting
-					? {}
-					: answeredOf(action.id, uncertainLabel(uncertain), at, action.answeredVia)),
-			};
-		},
+	const uncertainEntry = (
+		{ action, bot: by, title }: DeskAction,
+		uncertain: UncertainAction,
+	): DeskRequest => {
+		const waiting = uncertain.status === "waiting";
+		const asked = action.lostAt ?? action.sentAt;
+		const at = action.answeredAt ?? asked;
+		return {
+			id: action.id,
+			bot: { id: by, ...bot(by) },
+			task: title,
+			waited: minutes(asked, waiting ? now : Date.parse(at)),
+			kind: "uncertain",
+			uncertain,
+			...(waiting ? {} : answeredOf(action.id, uncertainLabel(uncertain), at, action.answeredVia)),
+		};
+	};
+	const taskEntries = uncertainIn(tasks.filter(({ id }) => uncertainTasks.includes(id))).map(
+		({ view, action, task }): DeskRequest => ({
+			...uncertainEntry({ action, bot: task.bot.id, title: task.title }, uncertainOf(view, action)),
+			...(task.bot.id === ditto ? {} : { conversation: { id: ditto, name: bot(ditto).name } }),
+		}),
 	);
-	const requests = [...approvalRequests, ...siteEntries, ...uncertainEntries];
+	const requests = [
+		...approvalRequests,
+		...siteEntries,
+		...taskEntries,
+		...outsideTasks.map((each) => uncertainEntry(each, uncertainOutsideTask(each.action))),
+	];
+
+	const settleOutsideTask = async (
+		{ action }: DeskAction,
+		answer: UncertainAnswer,
+		via: AnsweredVia,
+	) => {
+		const seen = frames.current;
+		const settled = await answerUncertain(workspaceId, action, answer, via);
+		const { action: now } = settled;
+		if (now && frames.current === seen) {
+			setOutsideTasks((all) =>
+				all.map((each) => (each.action.id === now.id ? { ...each, action: now } : each)),
+			);
+		}
+		return settled;
+	};
 
 	const answer = async (id: string, decision: DeskDecision) => {
 		if (decision.kind === "reconnect") return "This request can’t be answered here";
@@ -225,14 +264,21 @@ export function useDesk({
 			}
 			return changed.refused;
 		}
-		const found = uncertainIn(tasks).find(({ action }) => action.id === id);
-		if (!found) return "This was already settled";
-		const seen = frames.current;
-		const settled = await answerUncertain(workspaceId, found.action, decision.decision, "desk");
-		const view = latestTasks.current.find(({ id }) => id === found.view.id);
-		if (settled.action && view && frames.current === seen) {
-			keepTasks([withAction(view, settled.action)]);
-		}
+		const settle = async () => {
+			const outside = outsideTasks.find(({ action }) => action.id === id);
+			if (outside) return settleOutsideTask(outside, decision.decision, "desk");
+			const found = uncertainIn(tasks).find(({ action }) => action.id === id);
+			if (!found) return undefined;
+			const seen = frames.current;
+			const settled = await answerUncertain(workspaceId, found.action, decision.decision, "desk");
+			const view = latestTasks.current.find(({ id }) => id === found.view.id);
+			if (settled.action && view && frames.current === seen) {
+				keepTasks([withAction(view, settled.action)]);
+			}
+			return settled;
+		};
+		const settled = await settle();
+		if (!settled) return "This was already settled";
 		if (settled.ok) return undefined;
 		if (settled.action?.answer) {
 			setLost((all) => ({ ...all, [id]: TRIED[decision.decision] }));
@@ -262,5 +308,18 @@ export function useDesk({
 			/>
 		) : undefined,
 		close: () => setOpen(false),
+		uncertainCard: (id) => {
+			const outside = outsideTasks.find(({ action }) => action.id === id);
+			if (!outside) return null;
+			return (
+				<UncertainCard
+					action={uncertainOutsideTask(outside.action)}
+					onAnswer={async (given) => {
+						const settled = await settleOutsideTask(outside, given, "conversation");
+						return settled.ok ? undefined : settled.refused;
+					}}
+				/>
+			);
+		},
 	};
 }

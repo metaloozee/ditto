@@ -8,7 +8,7 @@ import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { DeskFeed } from "./desk-feed.ts";
-import { type Dispatch, Dispatches } from "./dispatches.ts";
+import { type Dispatch, Dispatches, effectOf } from "./dispatches.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
@@ -86,6 +86,7 @@ import type {
 	ReadPart,
 	ReadSiteList,
 	Deletion,
+	SentAction,
 	ShellJob,
 	SiteAnswer,
 	SitesAdded,
@@ -871,7 +872,7 @@ const retryAllowed = (sent: Dispatch) =>
 const MAX_COMMAND = 2_000;
 const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
 const TASK_CANCEL = /^\/tasks\/(task-[a-f0-9-]+)\/cancel$/;
-const TASK_ACTION = /^\/tasks\/(task-[a-f0-9-]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
+const TASK_ACTION = /^\/tasks\/([^/]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
 
 function parseGatedAction(sent: unknown): GatedAction | string {
 	const action = (sent ?? {}) as Record<string, unknown>;
@@ -966,7 +967,7 @@ const endOf = ({ exit, state }: ShellJob): Partial<Dispatch> => ({
 	...(state === "killed" ? { stopped: true } : {}),
 });
 
-const named = ({ id, action }: Dispatch) => ({ id, command: action.command });
+const named = ({ id, task, action }: Dispatch) => ({ id, task, command: action.command });
 
 interface KeptJob {
 	bot: string;
@@ -1052,6 +1053,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					.map((view) => ({ ...view, actions: view.actions.filter((each) => !withdrawn(each)) }))
 					.filter(({ actions }) => actions.some(({ outcome }) => outcome === "unknown"));
 			},
+			actionsOutsideTasks: () =>
+				this.#dispatches
+					.uncertain()
+					.filter(({ bot, task }) => this.#member(bot) && !this.#tasks.get(task))
+					.map((sent) => ({ bot: sent.bot, action: effectOf(sent) })),
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
 		});
@@ -2477,11 +2483,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 	}
 
-	async uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null> {
-		const task = this.#member(bot) && this.#tasks.ofTurn(bot, turn);
-		if (!task) return null;
+	async uncertainIn(bot: string, turn: string): Promise<SentAction | null> {
+		if (!this.#member(bot)) return null;
+		const task = this.#tasks.ofTurn(bot, turn)?.id;
 		return this.#inLine(async () => {
-			for (const open of this.#dispatches.open(task.id)) {
+			for (const open of this.#dispatches.open(task ?? turn, task ? undefined : bot)) {
 				const outcome = await this.#unheard(open, turn);
 				if (outcome && "refused" in outcome && outcome.refused === "uncertain") {
 					return outcome.action;
@@ -2892,13 +2898,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#tellLater();
 		const delegated = this.#tasks.get(task);
 		const sent = this.#dispatches.get(task, id);
-		if (!delegated || !sent) return Response.json({ error: "No such action" }, { status: 404 });
+		if (!sent || (!delegated && !this.#member(sent.bot))) {
+			return Response.json({ error: "No such action" }, { status: 404 });
+		}
 		const settled = (error: string) => {
 			const action = this.#dispatches.effects(task).find((each) => each.id === id);
 			return Response.json({ error, ...(action ? { action } : {}) }, { status: 409 });
 		};
 		if (sent.status !== "unknown" || sent.answer) return settled("This was already settled");
-		if (isFinal(delegated)) return settled("This task is over");
+		if (delegated && isFinal(delegated)) return settled("This task is over");
 		const { bot, turn, action } = sent;
 		const told: AnsweredAction = { id, bot, turn, command: action.command, answer };
 		this.ctx.storage.transactionSync(() => {
@@ -2908,9 +2916,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				answeredVia: via,
 			});
 			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
-			const { waitsFor } = delegated;
+			const waitsFor = delegated?.waitsFor;
 			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
-			else this.#tasks.changed(task);
+			else if (delegated) this.#tasks.changed(task);
 		});
 		this.#spread();
 		await this.#toldUncertain(told);

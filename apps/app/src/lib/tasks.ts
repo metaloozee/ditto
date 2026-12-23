@@ -148,7 +148,7 @@ const standing = {
 	waitsFor: z.optional(waitSchema),
 };
 
-const actionSchema: z.ZodMiniType<TaskAction> = z.object({
+export const actionSchema: z.ZodMiniType<TaskAction> = z.object({
 	id: z.string(),
 	task: z.string(),
 	command: z.string(),
@@ -227,8 +227,7 @@ const shown = (task: Standing | TaskView["subtasks"][number]) => ({
 const timeOf = (at: string) =>
 	new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
-export function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
-	const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
+export function uncertainOutsideTask(action: TaskAction): UncertainAction {
 	const time = timeOf(action.sentAt);
 	return {
 		command: action.command,
@@ -236,7 +235,17 @@ export function uncertainOf(view: TaskView, action: TaskAction): UncertainAction
 			? `This command started at ${time}, but the computer stopped answering before it said how it went.`
 			: `This command was sent at ${time}, but the computer stopped answering, so it may or may not have run.`,
 		risk: "If it did go through, trying again does it twice.",
-		status: action.answer ?? (task && isOver(shown(task)) ? "expired" : "waiting"),
+		status: action.answer ?? "waiting",
+	};
+}
+
+export function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
+	const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
+	const uncertain = uncertainOutsideTask(action);
+	const expired = uncertain.status === "waiting" && task && isOver(shown(task));
+	return {
+		...uncertain,
+		...(expired ? { status: "expired" as const } : {}),
 		...(unsettledIn(view)?.id === action.id ? { awaited: true as const } : {}),
 	};
 }
