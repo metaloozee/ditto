@@ -117,6 +117,8 @@ export type ChangeContent =
 			body?: string;
 			groups?: readonly { title: string; fields: readonly Field[] }[];
 			empty?: readonly string[];
+			emptyDefaults?: readonly string[];
+			mayAddMore?: true;
 	  };
 
 export interface AppChange {

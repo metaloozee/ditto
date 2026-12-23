@@ -194,6 +194,18 @@ describe("a change in an app", () => {
 		expect(await status.json()).toMatchObject({ computer: "stopped" });
 	});
 
+	it("shows defaults inside its settings, and that the app may add more", async () => {
+		const signedIn = await withGitHub();
+		await askedFor(signedIn, { ...WEB, body: "Notes" }, "GITHUB_CREATE_A_RELEASE");
+		const shown = card(await home(signedIn), "Approval request: Create a release");
+		const settings = shown.getByRole("region", {
+			name: "Not set, so the app’s default applies: settings",
+		});
+		await settings.getByText("Draft").waitFor();
+		await shown.getByText("Not set, and empty by default: Settings, note").waitFor();
+		await shown.getByText("GitHub may add settings of its own that Ditto can’t show.").waitFor();
+	});
+
 	it("can be answered from the Desk", async () => {
 		const signedIn = await withGitHub();
 		const requests = await counting();

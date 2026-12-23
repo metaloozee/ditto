@@ -7,6 +7,7 @@ import {
 	type ChangeContent,
 	type Field,
 	type FieldValue,
+	lowerFirst,
 	nameOfAction,
 } from "./apps.ts";
 
@@ -62,10 +63,14 @@ function laidOut(title: string, value: object): { groups: Rows["groups"] & {}; e
 	return { groups: [...(fields.length ? [{ title, fields }] : []), ...groups], empty };
 }
 
-const titled = (groups: Rows["groups"] & {}, untitled: string) =>
-	groups.map(({ title, fields }) => ({ title: title || untitled, fields }));
+const UNSET = "Not set, so the app’s default applies";
 
-export function contentOf({ app, args, defaults = "{}" }: AppChangeAction): ChangeContent {
+export function contentOf({
+	app,
+	args,
+	defaults = "{}",
+	mayAddMore,
+}: AppChangeAction): ChangeContent {
 	const rest = argumentsOf(args);
 	const taken = (key: string) => {
 		const value = rest[key];
@@ -79,16 +84,22 @@ export function contentOf({ app, args, defaults = "{}" }: AppChangeAction): Chan
 	const object = number ? `#${taken(number)}` : isText("title") ? taken("title") : undefined;
 	const body = isText("body") ? taken("body") : undefined;
 	const { groups, empty } = laidOut("", rest);
+	const unset = laidOut("", argumentsOf(defaults));
 	return {
 		kind: "record",
 		place,
 		...(object && { object }),
 		...(body && { body }),
 		groups: [
-			...titled(groups, "Details"),
-			...titled(laidOut("", argumentsOf(defaults)).groups, "Not set, so the default is sent"),
+			...groups.map(({ title, fields }) => ({ title: title || "Details", fields })),
+			...unset.groups.map(({ title, fields }) => ({
+				title: title ? `${UNSET}: ${lowerFirst(title)}` : UNSET,
+				fields,
+			})),
 		],
 		empty,
+		...(unset.empty.length > 0 && { emptyDefaults: unset.empty }),
+		...(mayAddMore && { mayAddMore }),
 	};
 }
 

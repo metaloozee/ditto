@@ -562,7 +562,7 @@ function Fields({ fields }: { fields: readonly Field[] }) {
 
 function Record({
 	app,
-	record: { place, object, body, groups = [], empty = [] },
+	record: { place, object, body, groups = [], empty = [], emptyDefaults = [], mayAddMore },
 }: {
 	app: ShownApp;
 	record: Extract<ChangeContent, { kind: "record" }>;
@@ -596,6 +596,16 @@ function Record({
 				<p className="px-3 py-2 text-caption text-pretty text-muted-foreground">
 					Sent empty: {empty.join(", ")}
 				</p>
+			)}
+			{emptyDefaults.length > 0 && (
+				<p className="px-3 py-2 text-caption text-pretty text-muted-foreground">
+					Not set, and empty by default: {emptyDefaults.join(", ")}
+				</p>
+			)}
+			{mayAddMore && (
+				<div className="px-3 py-2">
+					<Note>{app.name} may add settings of its own that Ditto can’t show.</Note>
+				</div>
 			)}
 		</div>
 	);

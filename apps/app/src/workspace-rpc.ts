@@ -229,6 +229,7 @@ export interface AppChangeAction {
 	effect: ChangeEffect;
 	args: JsonText;
 	defaults?: JsonText;
+	mayAddMore?: true;
 }
 
 export type GatedAction = ShellAction | AppChangeAction;

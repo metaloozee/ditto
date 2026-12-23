@@ -108,7 +108,22 @@ const REPOSITORY = {
 	},
 };
 
-const action = (slug: string, tags: string[], description: string, parameters = REPOSITORY) => ({
+const RELEASE = {
+	required: REPOSITORY.required,
+	properties: {
+		...REPOSITORY.properties,
+		settings: { $ref: "#/$defs/Settings" },
+		assets: { $ref: "https://example.com/assets.json" },
+	},
+	$defs: { Settings: { properties: { draft: { default: true }, note: { default: "" } } } },
+};
+
+const action = (
+	slug: string,
+	tags: string[],
+	description: string,
+	parameters: typeof REPOSITORY = REPOSITORY,
+) => ({
 	slug,
 	name: slug.toLowerCase(),
 	description,
@@ -125,6 +140,7 @@ const ACTIONS = [
 	action("GITHUB_CREATE_AN_ISSUE", ["createHint"], "Creates an issue"),
 	action("GITHUB_CREATE_AN_ISSUE_COMMENT", ["createHint"], "Comments on an issue"),
 	action("GITHUB_REMOVE_ALL_LABELS_FROM_AN_ISSUE", ["updateHint"], "Takes labels off an issue"),
+	action("GITHUB_CREATE_A_RELEASE", ["createHint"], "Creates a release", RELEASE),
 	action("GITHUB_CLOSE_ISSUES_UNMARKED", [], "Closes issues, though nobody marked it"),
 	action(
 		"GITHUB_DEPENDENCY_GRAPH_GENERATE_SBOM_REPORT",
