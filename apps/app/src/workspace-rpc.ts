@@ -236,6 +236,9 @@ export type GatedAction = ShellAction | AppChangeAction;
 export type ActionKind = GatedAction["kind"];
 export type ActionOf<K extends ActionKind> = Extract<GatedAction, { kind: K }>;
 
+export const tooLateSchema = z.enum(["turn-over", "access-ended"]);
+export type TooLate = z.infer<typeof tooLateSchema>;
+
 export interface ActionApproval {
 	id: string;
 	bot: string;
@@ -250,7 +253,7 @@ export interface ActionApproval {
 	always?: boolean;
 	usedAt?: string;
 	answeredVia?: AnsweredVia;
-	tooLate?: true;
+	tooLate?: TooLate;
 }
 
 export const answeredViaSchema = z.enum(["desk", "conversation"]);
@@ -429,7 +432,7 @@ export type TaskAction = GatedAction & {
 	answer?: UncertainAnswer;
 	answeredAt?: string;
 	answeredVia?: AnsweredVia;
-	tooLate?: true;
+	tooLate?: TooLate;
 };
 
 export type SentAction = GatedAction & { id: string; task: string };

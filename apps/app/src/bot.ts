@@ -1377,7 +1377,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const isLate = isOver && approval.action.kind === "app" && approval.status === "approved";
 		this.#broadcast({
 			type: "approval",
-			approval: isLate ? { ...approval, tooLate: true } : approval,
+			approval: isLate ? { ...approval, tooLate: approval.tooLate ?? "turn-over" } : approval,
 		});
 		if (approval.status === "withdrawn") return isOver;
 		const payload: ApprovalBack = { accountId, approval };

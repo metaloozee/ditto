@@ -1,6 +1,11 @@
 import * as z from "zod/mini";
 
-import { type ActionApproval, type AnsweredVia, answeredViaSchema } from "#/workspace-rpc.ts";
+import {
+	type ActionApproval,
+	type AnsweredVia,
+	answeredViaSchema,
+	tooLateSchema,
+} from "#/workspace-rpc.ts";
 
 import { gatedActionSchema } from "./actions.ts";
 
@@ -20,7 +25,7 @@ export const approvalSchema: z.ZodMiniType<ActionApproval> = z.object({
 	always: z.optional(z.boolean()),
 	usedAt: z.optional(z.string()),
 	answeredVia: z.optional(answeredViaSchema),
-	tooLate: z.optional(z.literal(true)),
+	tooLate: z.optional(tooLateSchema),
 });
 
 const refusedSchema = z.object({ error: z.string(), approval: z.optional(approvalSchema) });

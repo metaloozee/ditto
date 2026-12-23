@@ -41,8 +41,8 @@ export async function connect(context: BrowserContext, consent: AppConsent, app 
 	return comeBack(context, await consentAt(context, await startConnecting(context, app)));
 }
 
-export async function connected(context: BrowserContext, who: string, app = "github") {
-	await connect(context, { who }, app);
+export async function connected(context: BrowserContext, who: string | AppConsent, app = "github") {
+	await connect(context, typeof who === "string" ? { who } : who, app);
 	const made = (await connections(context)).at(-1);
 	if (!made) throw new Error(`${app} didn't connect`);
 	return made.id;

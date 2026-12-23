@@ -24,6 +24,7 @@ import {
 	type ShownApp,
 } from "#/lib/apps.ts";
 import type { UncertainAnswer } from "#/lib/tasks.ts";
+import type { TooLate } from "#/workspace-rpc.ts";
 
 type Answer<T> = (answer: T) => Promise<string | undefined>;
 
@@ -314,6 +315,11 @@ const WHY_IT_ASKS: Record<AppChange["effect"], string | undefined> = {
 
 const using = ({ app, who }: AppChange) => (who ? `${app.name}, ${who}` : app.name);
 
+const NOT_SENT: Record<TooLate, (bot: string) => string> = {
+	"turn-over": (bot) => `${bot}’s reply had already ended`,
+	"access-ended": (bot) => `${bot} lost its access first`,
+};
+
 export function AppApprovalRequest({
 	approval,
 	bot,
@@ -333,14 +339,10 @@ export function AppApprovalRequest({
 	const narrow = useIsMobile();
 	const pending = status === "pending";
 	const outcome = tooLate
-		? { title: "Not sent", detail: `${bot}’s reply had already ended`, tone: "declined" }
+		? { title: "Not sent", detail: NOT_SENT[tooLate](bot), tone: "declined" }
 		: settled({ status, always });
 	return (
-		<RequestCard
-			label={`Approval request: ${action}`}
-			step={tooLate ? "too-late" : status}
-			bare={bare}
-		>
+		<RequestCard label={`Approval request: ${action}`} step={tooLate ?? status} bare={bare}>
 			<Step
 				head={
 					pending ? (
@@ -393,7 +395,8 @@ const TRIED = {
 	once: "You allowed one more try",
 	declined: "You chose not to try again",
 	expired: "Nobody answered in time, so it wasn’t tried again",
-	"too-late": "It wasn’t tried again, because the reply had already ended",
+	"turn-over": "It wasn’t tried again, because the reply had already ended",
+	"access-ended": "It wasn’t tried again, because access ended first",
 };
 
 export function UncertainAppRequest({
