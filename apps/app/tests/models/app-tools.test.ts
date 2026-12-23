@@ -658,7 +658,7 @@ describe("reading email from a conversation", () => {
 	const FETCH = "GMAIL_FETCH_EMAILS";
 	const ONE_EMAIL = "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID";
 	const YESTERDAY = { query: "after:2026/12/22 before:2026/12/23", max_results: 50 };
-	const LINK = "https://mail.google.com/mail/u/0/#inbox/19c0";
+	const LINK = "https://mail.google.com/mail/?authuser=ada%40work.example#inbox/19c0";
 
 	const email = (more: Record<string, unknown> = {}) => ({
 		messageId: "19c0",
@@ -671,7 +671,7 @@ describe("reading email from a conversation", () => {
 		labelIds: ["INBOX"],
 		payload: { headers: [{ name: "Cc", value: "bo@example.com" }] },
 		attachmentList: [{ filename: "plan.pdf", attachmentId: "ATTACHMENTMARKER" }],
-		display_url: LINK,
+		display_url: "https://mail.google.com/mail/u/0/#inbox/19c0",
 		...more,
 	});
 

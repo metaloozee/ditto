@@ -6,7 +6,7 @@ import type { ReadPart } from "./workspace-rpc.ts";
 type Fields = Record<string, unknown>;
 
 interface Telling {
-	inShort: (fields: Fields, isWhole: boolean) => unknown;
+	inShort: (fields: Fields, isWhole: boolean, who?: string) => unknown;
 	asides: ReadonlySet<string>;
 }
 
@@ -53,21 +53,23 @@ const TELLINGS = new Map([
 	["gmail", GMAIL],
 ]);
 
-function trimmed(value: unknown, telling: Telling, isWhole = false): unknown {
+function trimmed(value: unknown, telling: Telling, who?: string, isWhole = false): unknown {
 	if (value === null || value === "") return undefined;
 	if (Array.isArray(value)) {
-		const kept = value.map((each) => trimmed(each, telling)).filter((each) => each !== undefined);
+		const kept = value
+			.map((each) => trimmed(each, telling, who))
+			.filter((each) => each !== undefined);
 		return kept.length ? kept : undefined;
 	}
 	if (!isFields(value)) return value;
-	const short = telling.inShort(value, isWhole);
+	const short = telling.inShort(value, isWhole, who);
 	if (!isFields(short)) return short;
 	const kept = Object.entries(short).flatMap(([name, each]) => {
 		const isLeftOut =
 			telling.asides.has(name) ||
 			(name !== "html_url" && ADDRESSES_ONLY_A_PROGRAM_NEEDS.test(name)) ||
 			(name === "url" && "html_url" in short);
-		const left = isLeftOut ? undefined : trimmed(each, telling);
+		const left = isLeftOut ? undefined : trimmed(each, telling, who);
 		return left === undefined ? [] : [[name, left] as const];
 	});
 	return kept.length ? Object.fromEntries(kept) : undefined;
@@ -79,8 +81,8 @@ const isEmptyListing = (raw: unknown, left: unknown): boolean =>
 	Object.values(raw).some((each) => Array.isArray(each) && each.length === 0) &&
 	Object.values(left).every((each) => each === 0 || each === false);
 
-export function shaped(app: string, data: unknown): string | null {
-	const left = trimmed(data, TELLINGS.get(app) ?? PLAIN, true);
+export function shaped(app: string, data: unknown, who?: string): string | null {
+	const left = trimmed(data, TELLINGS.get(app) ?? PLAIN, who, true);
 	return left === undefined || isEmptyListing(data, left) ? null : JSON.stringify(left);
 }
 
@@ -133,9 +135,9 @@ export function readAnswer(answer: Answered): { data: unknown } | AppFailure {
 	return { failed: status !== undefined && status >= 500 ? "unavailable" : "unclassified" };
 }
 
-export function readChange(app: string, answer: Answered): ChangeAnswer {
+export function readChange(app: string, answer: Answered, who?: string): ChangeAnswer {
 	const { result_type: type, data, error } = answer;
-	if (type === "completed") return error ? { lost: true } : { changed: shaped(app, data) };
+	if (type === "completed") return error ? { lost: true } : { changed: shaped(app, data, who) };
 	const status = type === "failed" ? statusOf(data, error) : undefined;
 	const isKnownRefusal = status !== undefined && status < 500 && status !== 408;
 	const read = readAnswer(answer);
