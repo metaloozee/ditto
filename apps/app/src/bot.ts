@@ -3,6 +3,19 @@ import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
+import type { AppRefusal, UsableApp } from "./app-rpc.ts";
+import {
+	appNamed,
+	type AppOrders,
+	appsSection,
+	type AppStanding,
+	appTools,
+	labelOf,
+	problemOf,
+	RAN_OUT_OF_STEPS,
+	RUN_APP_ACTION,
+	stepOf,
+} from "./app-tools.ts";
 import type {
 	BotRpc,
 	ConversationEvent,
@@ -19,6 +32,7 @@ import type {
 	Queued,
 	ResumeAnswer,
 	Turn,
+	TurnAppUse,
 	TurnEvent,
 	TurnRefusal,
 	TurnShare,
@@ -595,8 +609,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				...(this.env.TEST_HOOKS === "on" ? [testScreenshot] : []),
 			],
 			instructions: () => instructions(this.#team),
-			turnTools: () => teamTools(this.#team, this.#turn, this.#orders),
+			turnTools: () => [
+				...teamTools(this.#team, this.#turn, this.#orders),
+				...appTools(this.#apps, this.#appOrders),
+			],
 			sections: [
+				appsSection(() => this.#apps),
 				memorySection(() => this.#memory),
 				sharedProfileSection(() => this.#sharedPreferences()),
 			],
@@ -605,7 +623,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				quotesUntrustedTurn(message) ||
 				bringsBotWords(message) ||
 				(message.role === "toolResult" &&
-					["shell", "use_screen", READ_RESULT_FILE].includes(message.toolName)),
+					["shell", "use_screen", READ_RESULT_FILE, RUN_APP_ACTION].includes(message.toolName)),
 		},
 	);
 	readonly #moving = new Map<string, Promise<{ shared: string } | { refused: string }>>();
@@ -671,6 +689,40 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!turn?.assignment || !text.trim()) return { refused: "Say what the result is." };
 			await this.#annotate(turn.id, () => ({ proposed: text }));
 			return { text: "Noted. It is sent once your reply ends, so end it now." };
+		},
+	};
+	#apps: AppStanding = { usable: [], hasTools: false };
+	#appWork: { turnId: string; problem?: string } | null = null;
+	readonly #appOrders: AppOrders = {
+		find: async (app, query) => {
+			const turnId = this.#turn?.id;
+			const workspace = await this.#workspace();
+			if (!turnId || !workspace) return { refused: "not-a-member" };
+			this.#appWork = { turnId };
+			const found = await workspace.findAppActions(this.#botId, turnId, app, query);
+			const named = appNamed(this.#apps.usable, app);
+			if (!("actions" in found) && named) this.#noteLastingProblem(turnId, found, named);
+			return found;
+		},
+		run: async (order) => {
+			const turnId = this.#turn?.id;
+			const workspace = await this.#workspace();
+			if (!turnId || !workspace) return { refused: "not-a-member" };
+			this.#appWork = { turnId };
+			const named = appNamed(this.#apps.usable, order.app);
+			const step = stepOf(order);
+			if (named) await this.#useApp(turnId, named, step, { phase: "working" });
+			const read = await workspace.runAppAction(this.#botId, turnId, order);
+			if (!named) return read;
+			const hasOutsideWords = "part" in read || ("failed" in read && read.detail !== undefined);
+			if (hasOutsideWords) this.#read(turnId, { kind: "app", app: labelOf(named) });
+			if ("refused" in read) await this.#useApp(turnId, named, step, null);
+			else if ("failed" in read && read.failed !== "not-found") {
+				const problem = problemOf(read, named.app.name);
+				await this.#useApp(turnId, named, step, { phase: "failed", problem });
+				this.#noteLastingProblem(turnId, read, named);
+			} else await this.#useApp(turnId, named, step, { phase: "done" });
+			return read;
 		},
 	};
 	#shared: { turnId: string | undefined; preferences: Promise<string[]> } | null = null;
@@ -1626,7 +1678,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const { id, assignment, result } = turn;
 		const tells = assignment || result;
 		if (tells) await this.#upkeep(this.#tellEnd(id, Date.now() + CARRY_ON_BUSY_MS));
-		const reply = turn.thread && turn.reply.trim();
+		const reply = turn.thread && [turn.reply.trim(), turn.problem].filter(Boolean).join("\n\n");
 		const said: ThreadReply | undefined =
 			turn.thread && reply ? { thread: turn.thread.id, turn: id, text: reply } : undefined;
 		const job = said && { id: `${THREAD_REPLY}:${id}`, fn: THREAD_REPLY, payload: said };
@@ -1854,6 +1906,61 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!turn.read || (opened && turn.read.kind === "bot")) turn.read = source;
 	}
 
+	#noteLastingProblem(turnId: string, refusal: AppRefusal, { app }: UsableApp): void {
+		if (!("ends" in refusal && refusal.ends)) return;
+		this.#appWork = { turnId, problem: problemOf(refusal, app.name) };
+	}
+
+	async #useApp(
+		turnId: string,
+		{ connection, app, who }: UsableApp,
+		step: string,
+		standing: Pick<TurnAppUse, "phase" | "problem"> | null,
+	): Promise<void> {
+		await this.#annotate(turnId, ({ apps = [] }) => {
+			const before = apps.find((each) => each.connection === connection);
+			const others = (before?.steps ?? []).filter((each) => each !== step);
+			const steps = standing ? [...others, step] : others;
+			const at = new Date().toISOString();
+			const use: TurnAppUse = {
+				connection,
+				app,
+				...(who && { who }),
+				steps,
+				at,
+				...(standing ?? { phase: "done" }),
+			};
+			if (!before) return { apps: standing ? [...apps, use] : apps };
+			return {
+				apps: apps.flatMap((each) => (each !== before ? [each] : steps.length ? [use] : [])),
+			};
+		});
+	}
+
+	async #readApps(turn: Turn, hasTools: boolean): Promise<void> {
+		const read = async () => (await this.#workspace())?.usableApps(this.#botId);
+		const usable = await read().catch((error: unknown) => {
+			console.error("A bot's apps weren't read:", error);
+			return undefined;
+		});
+		this.#apps = { usable: usable ?? [], hasTools };
+		this.#appWork = null;
+		delete turn.problem;
+		delete turn.withoutApps;
+		const isFromOwner =
+			!turn.assignment && !turn.result && (turn.thread?.from ?? "owner") === "owner";
+		if (hasTools || !isFromOwner) return;
+		const asked = turn.message.toLowerCase();
+		const wanted = this.#apps.usable.find(({ app }) => asked.includes(app.name.toLowerCase()));
+		if (wanted) await this.#annotate(turn.id, () => ({ withoutApps: wanted.app }));
+	}
+
+	#problemWith(turn: Turn, { ended }: Outcome): string | undefined {
+		const work = this.#appWork?.turnId === turn.id ? this.#appWork : null;
+		if (ended === "out-of-rounds") return work ? RAN_OUT_OF_STEPS : undefined;
+		return ended === "by-a-tool" ? work?.problem : undefined;
+	}
+
 	get #botId(): string {
 		return this.ctx.id.name ?? this.ctx.id.toString();
 	}
@@ -1997,6 +2104,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			| "uncertain"
 			| "waitsForApproval"
 			| "proposed"
+			| "apps"
+			| "withoutApps"
 		>,
 	): Promise<boolean> {
 		const turn =
@@ -2836,6 +2945,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 		try {
 			const transport = this.#transport(accountId, grant, seen);
+			await this.#readApps(turn, transport.tools);
 			const observed: typeof fetch = async (input, init) => {
 				this.#movedAt = Date.now();
 				if (note !== undefined && turn.assignment) {
@@ -2871,11 +2981,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 							(id, at) => this.#steered(turn, id, base + at),
 							() => this.#placeSteers(turn),
 						);
-			const failed = outcome.ended === "failed" ? outcome.error : null;
-			if (failed !== null && !signal.aborted) fault = faultFrom(failed);
+			const problem = this.#problemWith(turn, outcome);
+			if (problem && !signal.aborted) turn.problem = problem;
+			const failed = outcome.ended === "failed" ? outcome.error : (turn.problem ?? null);
+			if (outcome.ended === "failed" && !signal.aborted) fault = faultFrom(outcome.error);
 			status =
-				outcome.ended === "stopped" ||
-				(signal.aborted && !(nudged() && outcome.ended === "answered"))
+				outcome.ended === "stopped" || (signal.aborted && !(nudged() && outcome.ended !== "failed"))
 					? "stopped"
 					: fault
 						? "interrupted"

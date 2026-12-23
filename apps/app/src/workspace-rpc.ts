@@ -1,5 +1,6 @@
 import * as z from "zod/mini";
 
+import type { AppOrder, AppRead, AppRefusal, FoundActions, UsableApp } from "./app-rpc.ts";
 import type {
 	Fact,
 	FactChange,
@@ -683,9 +684,15 @@ export interface BotAppAccess {
 	repositories?: string[];
 }
 
+export interface ActionSchema {
+	required?: readonly string[];
+	properties?: Record<string, ActionSchema>;
+	[keyword: string]: unknown;
+}
+
 export interface AppAction {
 	slug: string;
-	required: readonly string[];
+	parameters: ActionSchema;
 }
 
 export type AppCallRefusal =
@@ -693,7 +700,8 @@ export type AppCallRefusal =
 	| "off"
 	| "no-repository"
 	| "not-chosen"
-	| "other-repository";
+	| "other-repository"
+	| "undeclared";
 
 export type AppCallCheck =
 	| { may: "send" }
@@ -781,6 +789,14 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		action: AppAction,
 		args: Record<string, unknown>,
 	): AppCallCheck;
+	usableApps(bot: string): Promise<UsableApp[]>;
+	findAppActions(
+		bot: string,
+		turn: string,
+		app: string,
+		query: string,
+	): Promise<FoundActions | AppRefusal>;
+	runAppAction(bot: string, turn: string, order: AppOrder): Promise<AppRead | AppRefusal>;
 	endAppAccess(connection: string): void;
 	sharedProfile(): Fact[];
 	sharedPreferences(bot: string): string[];

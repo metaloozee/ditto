@@ -1,6 +1,7 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
 import type { Fault } from "./credentials-rpc.ts";
+import type { ShownApp } from "./lib/apps.ts";
 import type { Pair } from "./lib/model-access.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
 import type {
@@ -62,6 +63,9 @@ export interface Turn {
 	steered?: TurnSteer[];
 	publications?: TurnPublication[];
 	read?: Untrusted;
+	apps?: TurnAppUse[];
+	withoutApps?: ShownApp;
+	problem?: string;
 	logged?: number;
 	startedAt: string;
 	endedAt?: string;
@@ -69,6 +73,16 @@ export interface Turn {
 	shares?: TurnShare[];
 	shared?: TurnShare;
 	followed?: Followed[];
+}
+
+export interface TurnAppUse {
+	connection: string;
+	app: ShownApp;
+	who?: string;
+	phase: "working" | "done" | "failed";
+	steps: string[];
+	at: string;
+	problem?: string;
 }
 
 export interface TurnShare {
@@ -138,6 +152,7 @@ export type Untrusted =
 	| { kind: "computer" }
 	| { kind: "site"; host: string }
 	| { kind: "email"; from: string }
+	| { kind: "app"; app: string }
 	| { kind: "bot"; bot: string };
 
 export function refOf(source: Untrusted | { kind: "message" }): string {
@@ -148,6 +163,8 @@ export function refOf(source: Untrusted | { kind: "message" }): string {
 			return source.host;
 		case "email":
 			return source.from;
+		case "app":
+			return source.app;
 		case "bot":
 			return source.bot;
 		case "message":

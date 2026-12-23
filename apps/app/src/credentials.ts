@@ -4,6 +4,8 @@ import { DurableObject } from "cloudflare:workers";
 import * as z from "zod/mini";
 
 import { AppConnections } from "./app-connections.ts";
+import type { AppFailure, CatalogueAction } from "./app-rpc.ts";
+import { AppSessions } from "./app-sessions.ts";
 import type {
 	AppConnectRefusal,
 	AppRepositories,
@@ -215,6 +217,9 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		(due) => this.#schedule(due),
 		(workspaceId, connection) => this.env.WORKSPACE.getByName(workspaceId).endAppAccess(connection),
 	);
+	readonly #appSessions = new AppSessions(this.ctx.storage.kv, (connection) =>
+		this.#apps.reach(connection),
+	);
 
 	override fetch(): Response {
 		return Response.json({ object: "Credentials" });
@@ -321,8 +326,34 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return this.#apps.repositories(connection);
 	}
 
-	disconnectApp(connection: string, workspaceId: string): Promise<Disconnected | null> {
-		return this.#apps.disconnect(connection, workspaceId);
+	findAppActions(
+		connection: string,
+		query: string,
+	): Promise<{ actions: CatalogueAction[] } | AppFailure> {
+		return this.#appSessions.find(connection, query);
+	}
+
+	appAction(connection: string, slug: string): Promise<{ action: CatalogueAction } | AppFailure> {
+		return this.#appSessions.action(connection, slug);
+	}
+
+	openAppSession(connection: string, bot: string): Promise<AppFailure | null> {
+		return this.#appSessions.open(connection, bot);
+	}
+
+	sendAppCall(
+		connection: string,
+		bot: string,
+		slug: string,
+		args: Record<string, unknown>,
+	): Promise<{ result: string | null } | AppFailure> {
+		return this.#appSessions.send(connection, bot, slug, args);
+	}
+
+	async disconnectApp(connection: string, workspaceId: string): Promise<Disconnected | null> {
+		const ended = await this.#apps.disconnect(connection, workspaceId);
+		this.#appSessions.forget(connection);
+		return ended;
 	}
 
 	async makeAppCleanUpDue(): Promise<void> {

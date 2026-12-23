@@ -22,6 +22,7 @@ import type {
 	Pending,
 	Queued,
 	Turn,
+	TurnAppUse,
 	TurnApproval,
 	TurnShare,
 	TurnSiteRequest,
@@ -29,6 +30,8 @@ import type {
 	TurnSteer,
 } from "#/bot-rpc.ts";
 import { MESSAGE_LENGTH, searched, sharesOf } from "#/bot-rpc.ts";
+import { ModelWithoutApps } from "#/components/app-requests.tsx";
+import { AppUseChip } from "#/components/app-use.tsx";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
@@ -91,7 +94,7 @@ import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
 import { answerApproval } from "#/lib/approvals.ts";
-import { CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
+import { type AppUse, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import { createBot, readDeletedBots } from "#/lib/bots.ts";
@@ -194,6 +197,9 @@ interface Exchange {
 	steered?: Turn["steered"];
 	steering?: boolean;
 	publications?: Turn["publications"];
+	apps?: Turn["apps"];
+	withoutApps?: Turn["withoutApps"];
+	problem?: string;
 }
 
 type OpenedBot = Awaited<ReturnType<typeof getBot>>;
@@ -237,6 +243,17 @@ const fromTurn = (turn: Turn): Exchange => ({
 	uncertain: turn.uncertain,
 	steered: turn.steered,
 	publications: turn.publications,
+	apps: turn.apps,
+	withoutApps: turn.withoutApps,
+	problem: turn.problem,
+});
+
+const appUseOf = (use: TurnAppUse, isRunning: boolean): AppUse => ({
+	...use,
+	kind: "read",
+	at: sentAt(use.at).time,
+	...(use.phase === "working" &&
+		!isRunning && { phase: "failed", problem: `${use.app.name} wasn’t read to the end` }),
 });
 
 const subjectOf = ({ result, assignment, message }: Exchange) =>
@@ -1294,6 +1311,7 @@ function Home() {
 								siteRequest={(asked) => siteRequestCard(exchange, asked)}
 								approval={(asked) => approvalCard(asked.id, subjectOf(exchange))}
 								uncertain={desk.uncertainCard}
+								onChooseModel={() => setSettingsOpen(botId)}
 								name={name}
 								onViewMemory={
 									exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
@@ -1566,6 +1584,7 @@ function ExchangeAfter({
 	siteRequest,
 	approval,
 	uncertain,
+	onChooseModel,
 	name,
 	onViewMemory,
 	share,
@@ -1582,6 +1601,7 @@ function ExchangeAfter({
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
 	approval: (asked: TurnApproval) => ReactNode;
 	uncertain: (id: string) => ReactNode;
+	onChooseModel: () => void;
 	name: string;
 	onViewMemory?: () => void;
 	share?: ReactNode;
@@ -1593,7 +1613,7 @@ function ExchangeAfter({
 	onResume: (pair: Pair) => void;
 	onCheck: (connectionId: string) => Promise<void>;
 }) {
-	const ended = ENDED[exchange.status];
+	const ended = (exchange.status === "failed" && exchange.problem) || ENDED[exchange.status];
 	const cut = exchange.status === "running" && link !== "live";
 	const done = exchange.status !== "running";
 	const asked = [
@@ -1625,6 +1645,9 @@ function ExchangeAfter({
 	const rest = exchange.reply.slice(asked.at(-1)?.at ?? 0);
 	return (
 		<>
+			{exchange.apps?.map((use) => (
+				<AppUseChip key={use.connection} use={appUseOf(use, exchange.status === "running")} />
+			))}
 			{pieces.map((piece) => (
 				<Fragment key={piece.asked.key}>
 					{piece.text && (
@@ -1645,6 +1668,14 @@ function ExchangeAfter({
 					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
 					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
 				</ConversationBubble>
+			)}
+			{exchange.withoutApps && exchange.pair && done && (
+				<ModelWithoutApps
+					model={exchange.pair.model}
+					app={exchange.withoutApps}
+					bot={name}
+					onChoose={onChooseModel}
+				/>
 			)}
 			<PublishedFiles files={publications} />
 			{onViewMemory && done && <MemoryReceipt name={name} onView={onViewMemory} />}

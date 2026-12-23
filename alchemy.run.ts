@@ -56,7 +56,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				: includedModel === "on"
 					? {
 							AI: Cloudflare.Workers.AI(),
-							AI_GATEWAY_ID: (yield* Cloudflare.AI.Gateway("gateway", { collectLogs: true }))
+							AI_GATEWAY_ID: (yield* Cloudflare.AI.Gateway("gateway", { collectLogs: false }))
 								.gatewayId,
 						}
 					: {};

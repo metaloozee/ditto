@@ -50,6 +50,8 @@ export function sourceOf(row: SourceColumns): FactSource {
 			return { kind: "site", host: row.source_ref, ...turn, at };
 		case "email":
 			return { kind: "email", from: row.source_ref, ...turn, at };
+		case "app":
+			return { kind: "app", app: row.source_ref, ...turn, at };
 		case "bot":
 			return { kind: "bot", bot: row.source_ref, ...turn, at };
 		case "message":

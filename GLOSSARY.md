@@ -164,7 +164,7 @@ _Avoid_: Document, attachment
 
 **Unverified**
 
-A fact or memory file from a website, a command, an email, or another bot. The bot keeps the source and uses an unverified fact only once the owner confirms it.
+A fact or memory file from a website, an app, a command, an email, or another bot. The bot keeps the source and uses an unverified fact only once the owner confirms it.
 _Avoid_: Unconfirmed, external
 
 **Shared profile**

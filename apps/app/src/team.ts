@@ -73,7 +73,8 @@ function stalledPrompt({
 	return `${happened}\n\nThe owner asked:\n"""\n${authority.message.slice(0, REQUEST_TOLD)}\n"""\n\n${way} Don't say the task is done. ${FOLLOW_UP}`;
 }
 
-const quoted = (id: string, text: string) => `<unverified ${id}>\n${text}\n</unverified ${id}>`;
+export const quoted = (id: string, text: string) =>
+	`<unverified ${id}>\n${text}\n</unverified ${id}>`;
 
 const senderName = (from: Sender) => (from === "owner" ? "The owner" : from.name);
 
@@ -183,7 +184,7 @@ export interface Orders {
 	propose(text: string): Promise<{ text: string } | { refused: string }>;
 }
 
-const answer = (outcome: { text: string } | { refused: string }) =>
+export const answer = (outcome: { text: string } | { refused: string }) =>
 	"refused" in outcome
 		? { output: [{ type: "text" as const, text: outcome.refused }], isError: true }
 		: { output: [{ type: "text" as const, text: outcome.text }] };

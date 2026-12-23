@@ -9,6 +9,8 @@
     "src/workspace.ts",
     "src/credentials.ts",
     "src/app-access.ts",
+    "src/app-calls.ts",
+    "src/app-sessions.ts",
     "src/app-connections.ts",
     "src/composio.ts",
     "src/bot.ts",

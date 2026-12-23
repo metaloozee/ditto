@@ -18,6 +18,7 @@ export type MemorySource =
 	| { kind: "computer"; when: string }
 	| { kind: "site"; host: string; when: string }
 	| { kind: "email"; from: string; when: string }
+	| { kind: "app"; app: string; when: string }
 	| { kind: "bot"; bot: string; when: string };
 
 export type UntrustedSource = Exclude<MemorySource, { kind: "message" }>;
@@ -30,6 +31,8 @@ export function cameFrom(source: UntrustedSource): string {
 			return `read on ${source.host}`;
 		case "email":
 			return `in an email from ${source.from}`;
+		case "app":
+			return `read in ${source.app}`;
 		case "bot":
 			return `from ${source.bot}`;
 	}

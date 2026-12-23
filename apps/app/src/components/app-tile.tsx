@@ -4,7 +4,7 @@ import { cn } from "cn";
 import { useState } from "react";
 
 import { Input } from "#/components/ui/input.tsx";
-import type { App } from "#/lib/apps.ts";
+import type { ShownApp } from "#/lib/apps.ts";
 
 const SIZES = {
 	20: ["size-5 rounded-[6px] text-[0.6875rem]", "size-3.5"],
@@ -18,7 +18,7 @@ export function AppTile({
 	size = 32,
 	className,
 }: {
-	app: App;
+	app: ShownApp;
 	size?: keyof typeof SIZES;
 	className?: string;
 }) {

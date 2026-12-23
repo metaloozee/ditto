@@ -85,6 +85,12 @@ function Origin({ source, start = false }: { source: UntrustedSource; start?: bo
 					{start ? "In" : "in"} an email from {mono(source.from)}
 				</>
 			);
+		case "app":
+			return (
+				<>
+					{start ? "Read" : "read"} in {source.app}
+				</>
+			);
 		case "bot":
 			return (
 				<>

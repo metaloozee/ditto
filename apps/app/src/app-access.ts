@@ -1,7 +1,8 @@
 import * as z from "zod/mini";
 
+import { declaresAll } from "./app-actions.ts";
 import { LIST_REPOSITORIES } from "./composio.ts";
-import type { AppRepositories, AppRepository } from "./credentials-rpc.ts";
+import type { AppRepositories, AppRepository, ListedRepositories } from "./credentials-rpc.ts";
 import type { ConnectedApp } from "./lib/apps.ts";
 import type { AppAction, AppCallCheck, BotAppAccess } from "./workspace-rpc.ts";
 
@@ -30,7 +31,8 @@ const NAMES_ANOTHER =
 	/(^|_)(repos?|repository|repositories|issue_id|new_owner|template_owner|organization|private_fork)$|^(repo|repository)_(ids?|names?|owners?|lists?)$|^(multi|cross)_repo_/;
 const COMPARED = /^(head|base|basehead)$/;
 const FREE_TEXT = /(^|_)(body|title|content|message|description|comment|summary|text|notes)$/;
-const CLIMBS = /(^|[/\\]|%2f|%5c)(\.|%2e){2}([/\\?#]|%2f|%5c|$)/i;
+const CLIMBS = /(^|[/\\])\.\.([/\\?#]|$)/;
+const READS_AS_ANOTHER_ADDRESS = /[%\p{Cc}]/u;
 
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -48,21 +50,25 @@ function staysWithin(owner: string, name: string, value: unknown): boolean {
 		return Object.entries(value).every(([key, each]) => staysWithin(owner, key, each));
 	}
 	if (typeof value !== "string" || FREE_TEXT.test(name)) return true;
-	return !CLIMBS.test(value) && (!COMPARED.test(name) || comparesWithin(owner, value));
+	if (CLIMBS.test(value) || READS_AS_ANOTHER_ADDRESS.test(value)) return false;
+	return !COMPARED.test(name) || comparesWithin(owner, value);
 }
+
+const requiresARepository = ({ parameters: { required = [] } }: AppAction) =>
+	required.includes("owner") && required.includes("repo");
 
 function checkRepository(
 	chosen: readonly AppRepository[],
-	{ slug, required }: AppAction,
+	action: AppAction,
 	args: Record<string, unknown>,
 ): AppCallCheck {
+	const { slug } = action;
 	if (slug === LIST_REPOSITORIES) {
 		return { may: "list-chosen", repositories: chosen.map(({ name }) => name) };
 	}
 	const { owner, repo, ...others } = args;
 	const named =
-		required.includes("owner") &&
-		required.includes("repo") &&
+		requiresARepository(action) &&
 		typeof owner === "string" &&
 		typeof repo === "string" &&
 		NAME.test(owner) &&
@@ -104,9 +110,25 @@ export class AppAccess {
 		if (!this.#around.isMember(bot)) return { refused: "not-a-member" };
 		const access = this.#of(bot, connection);
 		if (!access?.on) return { refused: "off" };
-		return access.repositories
+		const checked: AppCallCheck = access.repositories
 			? checkRepository(access.repositories, action, args)
 			: { may: "send" };
+		const isSent = "may" in checked && checked.may === "send";
+		return isSent && !declaresAll(action.parameters, args) ? { refused: "undeclared" } : checked;
+	}
+
+	switchedOn(bot: string): string[] {
+		if (!this.#around.isMember(bot)) return [];
+		return this.#all().flatMap((each) => (each.bot === bot && each.on ? [each.connection] : []));
+	}
+
+	chosen(bot: string, connection: string): string[] | undefined {
+		return this.#of(bot, connection)?.repositories?.map(({ name }) => name);
+	}
+
+	offers(bot: string, connection: string, action: AppAction): boolean {
+		if (!this.#of(bot, connection)?.repositories || action.slug === LIST_REPOSITORIES) return true;
+		return requiresARepository(action) && !LEAVES_THE_REPOSITORY.test(action.slug);
 	}
 
 	forgetBot(bot: string): void {
@@ -210,8 +232,9 @@ export class AppAccess {
 	}
 
 	async #available(bot: string, connection: string): Promise<Response> {
-		const available = await this.#read(connection);
-		if (available instanceof Response) return available;
+		const read = await this.#read(connection);
+		if (read instanceof Response) return read;
+		const { repositories: available, isCut } = read;
 		const access = this.#of(bot, connection);
 		const isReplaced = ({ id, name }: AppRepository) =>
 			available.some((each) => sameName(each.name, name) && each.id !== id);
@@ -223,10 +246,11 @@ export class AppAccess {
 		return fresh({
 			available: available.map(({ name }) => name),
 			replaced: replaced.map(({ name }) => name),
+			...(isCut && { isCut }),
 		});
 	}
 
-	async #read(connection: string): Promise<AppRepository[] | Response> {
+	async #read(connection: string): Promise<ListedRepositories | Response> {
 		const read = await this.#around.repositories(connection);
 		if ("refused" in read) {
 			return read.refused === "not-connected"
@@ -235,6 +259,6 @@ export class AppAccess {
 		}
 		if (this.#ended.has(connection)) return notConnected();
 		this.#listed.set(connection, read.repositories);
-		return read.repositories;
+		return read;
 	}
 }

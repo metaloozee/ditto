@@ -43,6 +43,7 @@ const accessSchema: z.ZodMiniType<BotAppAccess> = z.object({
 const availableSchema = z.object({
 	available: z.array(z.string()),
 	replaced: z.array(z.string()),
+	isCut: z.optional(z.boolean()),
 });
 
 const accessPath = (workspaceId: string) => `/api/workspaces/${workspaceId}/app-access`;
