@@ -1,0 +1,91 @@
+import { env } from "cloudflare:workers";
+
+import type { AppConnectRefusal, CredentialsRpc } from "../credentials-rpc.ts";
+import type { ConnectReturn } from "./apps.ts";
+import { auth } from "./auth.server.ts";
+import { withCookies } from "./workspace-gateway.server.ts";
+
+const APPS = /^\/api\/apps(\/.*)?$/;
+const CONNECT = /^\/([a-z0-9_-]{1,100})\/connect$/;
+const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+const REFUSED: Record<AppConnectRefusal, { status: number; error: string }> = {
+	off: { status: 403, error: "Apps aren’t set up here." },
+	unavailable: { status: 502, error: "Composio isn’t responding. Try again in a moment." },
+	"not-offered": { status: 404, error: "This app can’t be connected here." },
+};
+
+const fresh = (data: unknown) => Response.json(data, { headers: { "cache-control": "no-store" } });
+
+const goTo = (path: string) =>
+	new Response(null, { status: 303, headers: { location: path, "cache-control": "no-store" } });
+
+function backToApps({ app, outcome }: ConnectReturn): Response {
+	const search = new URLSearchParams({ view: "apps", ...(app && { app }), outcome });
+	return goTo(`/?${search}`);
+}
+
+interface SignedIn {
+	accountId: string;
+	sessionId: string;
+}
+
+async function finish(url: URL, signedIn: SignedIn | null): Promise<Response> {
+	const attemptId = url.searchParams.get("attempt") ?? "";
+	const owner = url.searchParams.get("owner") ?? "";
+	if (!signedIn || owner !== signedIn.accountId) {
+		if (ACCOUNT_ID.test(owner)) {
+			await env.CREDENTIALS.getByName(owner).abandonConnectingApp(attemptId);
+		}
+		return signedIn ? backToApps({ outcome: "spent" }) : goTo("/sign-in");
+	}
+	const finished: Awaited<ReturnType<CredentialsRpc["finishConnectingApp"]>> =
+		await env.CREDENTIALS.getByName(owner).finishConnectingApp(signedIn.sessionId, {
+			attemptId,
+			accountId: url.searchParams.get("connected_account_id") ?? undefined,
+			failed: url.searchParams.get("status") === "failed",
+		});
+	return backToApps(finished);
+}
+
+async function route(
+	{ method }: Request,
+	{ accountId, sessionId }: SignedIn,
+	rest: string,
+): Promise<Response> {
+	const credentials = env.CREDENTIALS.getByName(accountId);
+	if (rest === "/" && method === "GET") return fresh(await credentials.connectedApps());
+	if (rest === "/catalogue" && method === "GET") return fresh(await credentials.offeredApps());
+	const app = CONNECT.exec(rest)?.[1];
+	if (app && method === "POST") {
+		const started: Awaited<ReturnType<CredentialsRpc["connectApp"]>> = await credentials.connectApp(
+			sessionId,
+			app,
+		);
+		if (!("refused" in started)) return fresh(started);
+		const { status, error } = REFUSED[started.refused];
+		return Response.json({ error }, { status });
+	}
+	if (env.TEST_HOOKS === "on" && rest === "/__test/key" && method === "DELETE") {
+		await credentials.loseComposioKey();
+		return new Response(null, { status: 204 });
+	}
+	return Response.json({ error: "No such route" }, { status: 404 });
+}
+
+export async function appsGateway(request: Request): Promise<Response | undefined> {
+	const url = new URL(request.url);
+	const matched = APPS.exec(url.pathname);
+	if (!matched) return undefined;
+	const { response: session, headers: refreshed } = await auth.api.getSession({
+		headers: request.headers,
+		returnHeaders: true,
+	});
+	const signedIn = session && { accountId: session.user.id, sessionId: session.session.id };
+	const rest = matched[1] ?? "/";
+	if (rest === "/return" && request.method === "GET") {
+		return withCookies(await finish(url, signedIn), refreshed);
+	}
+	if (!signedIn) return Response.json({ error: "Sign in first" }, { status: 401 });
+	return withCookies(await route(request, signedIn, rest), refreshed);
+}

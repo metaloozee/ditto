@@ -1,5 +1,6 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
+import type { ConnectedApp, ConnectReturn, OfferedApps } from "./lib/apps.ts";
 import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
 
@@ -45,6 +46,14 @@ export interface IdleBotsView {
 	last?: Omit<Tidy, "botId"> & { bot: string };
 }
 
+export type AppConnectRefusal = "off" | "unavailable" | "not-offered";
+
+export interface AppReturn {
+	attemptId: string;
+	accountId?: string;
+	failed: boolean;
+}
+
 export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTestRpc {
 	view(): Promise<ModelAccessView>;
 	idleBots(): Promise<IdleBots>;
@@ -77,4 +86,12 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 		metAt?: string,
 	): Promise<Fault | null>;
 	check(accountId: string, connectionId: string): Promise<ConnectionState | null>;
+	connectedApps(): Promise<ConnectedApp[]>;
+	offeredApps(): Promise<OfferedApps>;
+	connectApp(
+		sessionId: string,
+		app: string,
+	): Promise<{ url: string } | { refused: AppConnectRefusal }>;
+	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn>;
+	abandonConnectingApp(attemptId: string): Promise<void>;
 }

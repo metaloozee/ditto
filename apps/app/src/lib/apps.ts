@@ -2,6 +2,7 @@ export interface App {
 	id: string;
 	name: string;
 	what: string;
+	about?: string;
 	kind: string;
 	logo: string;
 	accessPage?: string;
@@ -23,11 +24,24 @@ export interface AppConnection {
 	rules: readonly AppRule[];
 }
 
-export type Catalogue =
-	| { state: "ready"; apps: readonly App[] }
-	| { state: "loading" | "unavailable" | "off" };
+export type ConnectedApp = Pick<AppConnection, "id" | "app" | "who">;
 
-export type ConnectProblem = "cancelled" | "failed" | "expired";
+export type OfferedApps =
+	| { state: "ready"; apps: readonly App[] }
+	| { state: "unavailable" | "off" };
+
+export type Catalogue = OfferedApps | { state: "loading" };
+
+export const CONNECT_PROBLEMS = ["cancelled", "failed", "expired", "spent"] as const;
+
+export type ConnectProblem = (typeof CONNECT_PROBLEMS)[number];
+
+export const CONNECT_OUTCOMES = ["connected", ...CONNECT_PROBLEMS] as const;
+
+export interface ConnectReturn {
+	app?: string;
+	outcome: (typeof CONNECT_OUTCOMES)[number];
+}
 
 export type Disconnected = { revoked: boolean } | { refused: string };
 
@@ -110,7 +124,7 @@ export const lowerFirst = (text: string) => `${text[0]?.toLowerCase() ?? ""}${te
 
 export const matchingApps = (apps: readonly App[], query: string) => {
 	const needle = query.trim().toLowerCase();
-	return apps.filter(({ name, what, kind }) =>
-		`${name} ${what} ${kind}`.toLowerCase().includes(needle),
+	return apps.filter(({ name, what, about = "", kind }) =>
+		`${name} ${what} ${about} ${kind}`.toLowerCase().includes(needle),
 	);
 };

@@ -75,5 +75,6 @@ export interface CredentialsTestRpc {
 	evictAfterRotation(): Promise<void>;
 	stored(): Promise<Record<string, unknown>>;
 	offerIncluded(offered: boolean): Promise<void>;
+	loseComposioKey(): Promise<void>;
 	failNext(faults: CredentialsFaults): void;
 }

@@ -32,6 +32,12 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 		const includedModel = yield* Effect.orDie(
 			Config.String("INCLUDED_MODEL").pipe(Config.withDefault("off")),
 		);
+		const composioKey = yield* Effect.orDie(
+			Config.String("COMPOSIO_API_KEY").pipe(Config.withDefault("")),
+		);
+		const composio: Cloudflare.WorkerBindingProps = composioKey
+			? { COMPOSIO_API_KEY: Config.Redacted("COMPOSIO_API_KEY") }
+			: {};
 		const workersAi: Cloudflare.WorkerBindingProps =
 			stage === "test"
 				? {
@@ -76,6 +82,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				SCREEN_LIMIT: Config.String("SCREEN_LIMIT").pipe(Config.withDefault("2")),
 				CREDENTIALS_ENCRYPTION_KEY: Config.Redacted("CREDENTIALS_ENCRYPTION_KEY"),
 				...workersAi,
+				...composio,
 				INCLUDED_MODEL: includedModel,
 				...(stage === "test"
 					? {
@@ -116,6 +123,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 							COMPUTER_IDLE_SECONDS: Config.String("COMPUTER_IDLE_SECONDS"),
 							COMPUTER_CHECKPOINT_SECONDS: Config.String("COMPUTER_CHECKPOINT_SECONDS"),
 							SCREEN_WAIT_SECONDS: Config.String("SCREEN_WAIT_SECONDS"),
+							COMPOSIO_BASE_URL: Config.String("COMPOSIO_BASE_URL"),
 							OPENCODE_BASE_URL: Config.String("OPENCODE_BASE_URL"),
 							TEST_HOOKS: "on",
 						}
