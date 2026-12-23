@@ -23,8 +23,8 @@ const tellIfRefused = async (answer: Answered) => {
 
 const repositories = (count: number) => (count === 1 ? "1 repository" : `${count} repositories`);
 
-const split = ({ chosen, available }: RepositoryChoice) =>
-	typeof available === "string"
+const split = ({ chosen, available, isCut }: RepositoryChoice) =>
+	typeof available === "string" || isCut
 		? { usable: chosen, gone: [] }
 		: {
 				usable: chosen.filter((name) => available.includes(name)),
@@ -284,6 +284,12 @@ function Repositories({
 									? `None chosen. ${bot} can’t use ${connection.app.name} yet.`
 									: `${usable.length} of ${choice.available.length} chosen`}
 			</p>
+			{choice.isCut && (
+				<p className="text-caption text-pretty text-muted-foreground tabular-nums">
+					Only the first {choice.available.length.toLocaleString("en")} repositories are listed, by
+					name. {bot} can’t use the others.
+				</p>
+			)}
 			{choice.available === "unavailable" && (
 				<Button variant="outline" className="self-start" onClick={onReload}>
 					Try again

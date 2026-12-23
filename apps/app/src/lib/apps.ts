@@ -12,6 +12,8 @@ export interface App {
 	missingSetup?: string;
 }
 
+export type ShownApp = Pick<App, "id" | "name" | "logo">;
+
 export interface AppRule {
 	id: string;
 	action: string;
@@ -50,6 +52,7 @@ export type Disconnected = { revoked: boolean } | { refused: string };
 export interface RepositoryChoice {
 	chosen: readonly string[];
 	available: readonly string[] | "loading" | "unavailable";
+	isCut?: boolean;
 }
 
 export interface BotApp {
@@ -59,7 +62,7 @@ export interface BotApp {
 }
 
 export interface AppUse {
-	app: App;
+	app: ShownApp;
 	who?: string;
 	kind: "read" | "change";
 	phase: "working" | "done" | "failed" | "earlier";
@@ -150,7 +153,7 @@ export const withAccess = (
 		};
 	});
 
-export const accountName = ({ app, who }: { app: App; who?: string }) =>
+export const accountName = ({ app, who }: { app: ShownApp; who?: string }) =>
 	who ?? `${app.name} didn’t say which account this is`;
 
 export const lowerFirst = (text: string) => `${text[0]?.toLowerCase() ?? ""}${text.slice(1)}`;

@@ -51,6 +51,7 @@ export function useBotApps(workspaceId: string, bot: string) {
 					? {
 							chosen: chosen.filter((name) => !listed.replaced.includes(name)),
 							available: listed.available,
+							isCut: listed.isCut,
 						}
 					: { chosen, available: "unavailable" },
 			);
