@@ -237,7 +237,7 @@ export function fakeComposio() {
 	const configs: FakeAuthConfig[] = [];
 	const sessions = new Map<string, FakeSession>();
 	let plan: ComposioPlan = {};
-	const marked = (found: ReturnType<typeof action>) => ({
+	const marked = (found: (typeof ACTIONS)[number]) => ({
 		...found,
 		tags: plan.marks?.[found.slug] ?? found.tags,
 	});
