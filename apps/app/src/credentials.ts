@@ -6,6 +6,7 @@ import * as z from "zod/mini";
 import { AppConnections } from "./app-connections.ts";
 import type {
 	AppConnectRefusal,
+	AppRepositories,
 	AppReturn,
 	ConnectRefusal,
 	CredentialsRpc,
@@ -313,6 +314,10 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	abandonConnectingApp(attemptId: string): Promise<void> {
 		return this.#apps.abandon(attemptId);
+	}
+
+	appRepositories(connection: string): Promise<AppRepositories> {
+		return this.#apps.repositories(connection);
 	}
 
 	async loseComposioKey(): Promise<void> {

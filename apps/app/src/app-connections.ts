@@ -6,7 +6,7 @@ import {
 	type ConnectedAccount,
 	type Toolkit,
 } from "./composio.ts";
-import type { AppConnectRefusal, AppReturn } from "./credentials-rpc.ts";
+import type { AppConnectRefusal, AppRepositories, AppReturn } from "./credentials-rpc.ts";
 import type { App, ConnectedApp, ConnectProblem, ConnectReturn, OfferedApps } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 
@@ -145,6 +145,18 @@ export class AppConnections {
 			.map(([, stored]) => stored)
 			.sort((a, b) => a.connectedAt.localeCompare(b.connectedAt))
 			.map(({ id, app, who }) => ({ id, app: appOf(app), ...(who && { who }) }));
+	}
+
+	async repositories(connectionId: string): Promise<AppRepositories> {
+		const connection = this.#kv.get<StoredConnection>(connectionKey(connectionId));
+		if (!connection) return { refused: "not-connected" };
+		const composio = this.#composio();
+		if (!composio) return { refused: "unavailable" };
+		try {
+			return { repositories: await composio.repositories(connection) };
+		} catch (error) {
+			return { refused: told(error) };
+		}
 	}
 
 	async offered(): Promise<OfferedApps> {

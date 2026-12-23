@@ -54,6 +54,15 @@ export interface AppReturn {
 	failed: boolean;
 }
 
+export interface AppRepository {
+	id: number;
+	name: string;
+}
+
+export type AppRepositories =
+	| { repositories: AppRepository[] }
+	| { refused: "not-connected" | "unavailable" };
+
 export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTestRpc {
 	view(): Promise<ModelAccessView>;
 	idleBots(): Promise<IdleBots>;
@@ -94,4 +103,5 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	): Promise<{ url: string } | { refused: AppConnectRefusal }>;
 	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn>;
 	abandonConnectingApp(attemptId: string): Promise<void>;
+	appRepositories(connection: string): Promise<AppRepositories>;
 }
