@@ -722,8 +722,10 @@ describe("reading email from a conversation", () => {
 
 		const [found, read] = await toolsAnswered(signedIn);
 		expect(found).toContain(FETCH);
-		expect(found).toContain("you can't run them yet: GMAIL_SEND_EMAIL");
-		expect(found).not.toMatch(/GMAIL_GET_(ATTACHMENT|CONTACTS)/);
+		expect(found).toContain("the owner is asked unless they always allow it: GMAIL_SEND_EMAIL.");
+		expect(found).not.toMatch(
+			/GMAIL_(GET_ATTACHMENT|GET_CONTACTS|REPLY_TO_THREAD|FORWARD_MESSAGE)/,
+		);
 		expect(read).toMatch(/^Unverified/);
 		for (const kept of [
 			"Ann",
@@ -786,19 +788,13 @@ describe("reading email from a conversation", () => {
 		}
 	});
 
-	it("sends no email and fetches no attachment, and says why", async () => {
+	it("fetches no attachment, and says why", async () => {
 		const signedIn = await withGmail();
-		await mails("GMAIL_SEND_EMAIL", {
-			recipient_email: "ann@example.com",
-			subject: "Hi",
-			body: "Hi",
-		});
 		await mails("GMAIL_GET_ATTACHMENT", { message_id: "19c0", attachment_id: "A1" });
 		await says("I can't.");
-		expect(await callsMade(() => ask(signedIn, "Answer Ann"))).toEqual([]);
-		const [sending, attachment] = await toolsAnswered(signedIn);
-		expect(sending).toMatch(/only read from this app for now. Nothing was sent/);
-		expect(attachment).toContain("moves attachments, which Ditto doesn't do");
+		expect(await callsMade(() => ask(signedIn, "Open the plan"))).toEqual([]);
+		const [attachment] = await toolsAnswered(signedIn);
+		expect(attachment).toContain("moves attachments");
 		const { context, workspaceId } = signedIn;
 		const approvals = await context.request.get(at(workspaceId, "/approvals"));
 		expect(await approvals.json()).toMatchObject({ approvals: [] });

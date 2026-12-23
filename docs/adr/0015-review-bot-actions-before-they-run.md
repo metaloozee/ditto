@@ -26,6 +26,7 @@ A change in an app asks the owner unless a rule allows it, and the reviewer alon
 - An action that deletes, or that has no mark, can’t be always allowed. Ditto reads a change’s marks from Composio again each time, so a rule stops applying as soon as they get worse.
 - Never allow and Ask first win over it. After a denial, or while an uncertain action is unsettled, only the owner’s approval lets a change in that task through. The identical change asks again before it is made twice in one task.
 - Once the turn has read an app, the reviewer also looks at the complete change, and its answer counts only for that exact change.
+- Sending an email is stricter: a rule covers any recipient, so in a turn that has read an app it isn’t enough, even if the reviewer would agree. The owner is asked.
 - Bot access is checked first, as without a rule. An answer that comes after the bot lost its access saves no rule.
 - The rule is read again immediately before the change is recorded and sent.
 

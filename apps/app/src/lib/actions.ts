@@ -11,6 +11,7 @@ import type {
 } from "#/workspace-rpc.ts";
 
 import { argumentsOf, shownAppSchema, stepOf } from "./apps.ts";
+import { SEND_EMAIL } from "./outgoing-mail.ts";
 
 const ACTIONS: { [K in ActionKind]: z.ZodMiniType<ActionOf<K>> } = {
 	shell: z.object({ kind: z.literal("shell"), command: z.string() }),
@@ -40,6 +41,9 @@ export const isActionKind = (kind: unknown): kind is ActionKind =>
 
 export const isRuledKind = (kind: unknown): kind is RuledKind =>
 	typeof kind === "string" && Object.hasOwn(RULE_TARGETS, kind);
+
+export const alwaysAsksAfterReading = (action: GatedAction): boolean =>
+	action.kind === "app" && action.action === SEND_EMAIL;
 
 export const mayBeAlwaysAllowed = (action: GatedAction): boolean =>
 	action.kind !== "app" || action.effect === "change";

@@ -1,4 +1,5 @@
 import type { CatalogueAction, MailRefusal } from "./app-rpc.ts";
+import { SEND_EMAIL } from "./lib/outgoing-mail.ts";
 import type { ActionSchema, ChangeEffect } from "./workspace-rpc.ts";
 
 export const isFields = (value: unknown): value is Record<string, unknown> =>
@@ -72,8 +73,6 @@ export function effectOfChange({
 
 const REACHES_MAIL = new Set(["gmail", "googlesuper"]);
 
-export const canChange = (app: string): boolean => !REACHES_MAIL.has(app);
-
 const GOOGLE = "https://www.googleapis.com/auth";
 const GMAIL_ACCESS = [`${GOOGLE}/gmail.readonly`, `${GOOGLE}/gmail.send`];
 const SAYS_WHOSE_ACCOUNT = [
@@ -89,8 +88,10 @@ export const asksOnlyToReadAndSend = (scopes: readonly string[]): boolean =>
 
 const MOVES_ATTACHMENTS = /_ATTACHMENTS?(_|$)/;
 
-export function isWithheld({ app, slug, needs = [] }: CatalogueAction): boolean {
+export function isWithheld(action: CatalogueAction): boolean {
+	const { app, slug, needs = [] } = action;
 	if (!REACHES_MAIL.has(app)) return false;
+	if (!isReadOnly(action) && slug !== SEND_EMAIL) return true;
 	const lacksAccess =
 		app === "gmail" && !needs.every((any) => any.some((each) => GMAIL_ACCESS.includes(each)));
 	return lacksAccess || MOVES_ATTACHMENTS.test(slug);
