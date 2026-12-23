@@ -157,7 +157,9 @@ describe("reading an app from a conversation", () => {
 		const lookedUp = toolAnswerIn(found);
 		expect(lookedUp).toContain(ISSUES);
 		expect(lookedUp).toContain("acme/web");
-		expect(lookedUp).toMatch(/the owner is asked each time: GITHUB_CREATE_AN_ISSUE/);
+		expect(lookedUp).toMatch(
+			/the owner is asked unless they always allow it: GITHUB_CREATE_AN_ISSUE/,
+		);
 		const told = toolAnswerIn(read);
 		expect(told).toMatch(/^Unverified/);
 		expect(told).toContain(MARKER);
