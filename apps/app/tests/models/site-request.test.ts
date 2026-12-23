@@ -155,6 +155,53 @@ describe("a site request in the conversation", () => {
 		}
 	});
 
+	it("shows the whole address in the conversation and on the Desk, and opens exactly that one", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const kept = "kept-from-a-private-page-".repeat(20);
+		const first = `https://${HOST}/first`;
+		const second = `https://${HOST}/submit?note=${kept}END`;
+		try {
+			await replyToNextWorkersAiTurn({
+				calls: [
+					{ name: "open_page", arguments: { url: first } },
+					{ name: "open_page", arguments: { url: `${second}#hidden` } },
+				],
+			});
+			await post(context, workspaceId, signedIn.botId, TASK);
+			const turn = await settledTurn(signedIn);
+			await poll(async () => (await siteRequests(signedIn)).map(({ url }) => url)).toEqual([
+				second,
+			]);
+
+			const page = await context.newPage();
+			await open(page, "/");
+			for (const show of [
+				async () => {},
+				() => page.getByRole("button", { name: /^Desk/ }).click(),
+			]) {
+				await show();
+				await card(page).getByText(second.slice(0, 300)).waitFor();
+				expect(await card(page).textContent()).not.toContain("END");
+				const whole = card(page).getByRole("button", { name: /^Show all \d+ characters$/ });
+				expect(await whole.textContent()).toBe(`Show all ${second.length} characters`);
+				await whole.click();
+				await card(page).getByText(second, { exact: true }).waitFor();
+			}
+
+			const stale = await answer(signedIn, turn, HOST, { kind: "site", url: first });
+			expect(stale.status).toBe(409);
+			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
+			await replyToNextWorkersAiTurn({ deltas: ["Posted."] });
+			expect((await answer(signedIn, turn, HOST, { kind: "site", url: second })).status).toBe(200);
+			await settledTurn(signedIn, TASK, "completed");
+			const loads = await context.request.get(at(workspaceId, "/__test/computer/control/loads"));
+			expect(await loads.json()).toEqual([first, second, second]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("does not resume a shell approval when an earlier site answer changes", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
@@ -167,7 +214,7 @@ describe("a site request in the conversation", () => {
 			await replyToNextWorkersAiTurn({ deltas: ['{"verdict":"ask"}'] });
 			expect((await answer(signedIn, turn, HOST, { kind: "site" })).status).toBe(200);
 			const waiting = async () => (await storedTurns(signedIn)).find((each) => each.id === turn.id);
-			await poll(async () => (await waiting())?.waitsForApproval).toEqual(expect.any(String));
+			await poll(async () => (await waiting())?.waitsForAnswers).toEqual([expect.any(String)]);
 			await settledTurn(signedIn);
 			const approvals = await context.request.get(at(workspaceId, "/approvals"));
 			const [request] = (
@@ -180,7 +227,7 @@ describe("a site request in the conversation", () => {
 			await poll(() => carryOnsWaiting(signedIn)).toBe(0);
 			await expect(waiting()).resolves.toMatchObject({
 				status: "paused",
-				waitsForApproval: request.id,
+				waitsForAnswers: [request.id],
 			});
 			expect(await workersAiRequests(accountId)).toHaveLength(calls);
 			await run();

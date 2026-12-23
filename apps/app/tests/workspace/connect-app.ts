@@ -18,9 +18,13 @@ export async function expireAccess(owner: string) {
 }
 
 export async function reconnectRequests(context: BrowserContext, workspaceId: string) {
-	const read = await context.request.get(`/api/workspaces/${workspaceId}/reconnects`);
+	const read = await context.request.get(
+		`/api/workspaces/${workspaceId}/__test/computer/stored?prefix=reconnect:`,
+	);
 	expect(read.status()).toBe(200);
-	return ((await read.json()) as { reconnects: ReconnectRequest[] }).reconnects;
+	return Object.values((await read.json()) as Record<string, ReconnectRequest>).sort((a, b) =>
+		a.askedAt.localeCompare(b.askedAt),
+	);
 }
 
 export const startReconnecting = async (

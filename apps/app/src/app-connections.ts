@@ -17,8 +17,11 @@ import type {
 	ConnectReturn,
 	Disconnected,
 	OfferedApps,
+	UnrevokedApp,
+	WhyUnrevoked,
 } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
+import type { TransactionalKv } from "./timeline.ts";
 import type { AnsweredVia, Reconnected, WorkspaceRpc } from "./workspace-rpc.ts";
 
 interface Particulars {
@@ -26,6 +29,7 @@ interface Particulars {
 	hasRepositories?: boolean;
 	narrowestScopes?: string;
 	reachesGoogleMail?: boolean;
+	identifiesAccounts?: boolean;
 }
 
 const GOOGLE_ACCESS = "https://myaccount.google.com/connections";
@@ -37,10 +41,11 @@ const PARTICULARS = new Map<string, Particulars>([
 			accessPage: "https://github.com/settings/applications",
 			hasRepositories: true,
 			narrowestScopes: "repo",
+			identifiesAccounts: true,
 		},
 	],
-	["gmail", { accessPage: GOOGLE_ACCESS, reachesGoogleMail: true }],
-	["googlesuper", { accessPage: GOOGLE_ACCESS, reachesGoogleMail: true }],
+	["gmail", { accessPage: GOOGLE_ACCESS, reachesGoogleMail: true, identifiesAccounts: true }],
+	["googlesuper", { accessPage: GOOGLE_ACCESS, reachesGoogleMail: true, identifiesAccounts: true }],
 ]);
 
 type AppDescription = Pick<App, "id" | "name" | "what" | "about" | "kind" | "logo">;
@@ -50,18 +55,27 @@ interface StoredConnection extends AccountOwnership {
 	app: AppDescription;
 	who?: string;
 	providerUser?: ProviderUser;
+	expired?: true;
 	connectedAt: string;
 }
 
 type Grant = Pick<StoredConnection, "toolkit" | "providerUser">;
 
-interface EndedConnection extends Grant {
-	accountId: string;
+type EndedAccount = Grant & Pick<StoredConnection, "accountId" | "app" | "who">;
+
+interface EndedConnection extends EndedAccount {
 	workspaceId: string;
 	dueAt: number;
 	tries: number;
 	outcome?: "revoked" | "not-possible" | "shared";
+	hasLeftBots?: true;
+	seen?: WhyUnrevoked;
 }
+
+type ConnectingEnv = Pick<
+	AuthEnv,
+	"BETTER_AUTH_URL" | "COMPOSIO_API_KEY" | "COMPOSIO_BASE_URL" | "TEST_HOOKS"
+>;
 
 type ReachWorkspace = (id: string) => Pick<WorkspaceRpc, "appReconnected" | "endAppAccess"> & {
 	askedToReconnect(request: string): Promise<ReturnType<WorkspaceRpc["askedToReconnect"]>>;
@@ -73,15 +87,16 @@ interface Asked {
 	via: AnsweredVia;
 }
 
-interface Replaced extends Asked {
+interface Replaced {
+	workspaceId: string;
 	connection: string;
-	bot: string;
+	asked?: Pick<Asked, "request" | "via"> & { bot: string };
 }
 
 interface UntoldReconnection extends Reconnected {
 	workspaceId: string;
 	accountId: string;
-	ended?: Grant & { accountId: string };
+	ended?: EndedAccount;
 	dueAt: number;
 	tries: number;
 }
@@ -170,11 +185,33 @@ function mayShareGrant(one: Grant, other: Grant): boolean {
 	return !knownToDiffer;
 }
 
-function isSameAccount(one: Identity, other: Identity): boolean {
+function isProvenSame(one: StoredConnection, other: StoredConnection): boolean {
 	const [a, b] = [one.providerUser, other.providerUser];
-	if (a || b) return a !== undefined && a.kind === b?.kind && a.id === b.id;
-	return one.who !== undefined && one.who === other.who;
+	return one.toolkit === other.toolkit && a !== undefined && a.kind === b?.kind && a.id === b.id;
 }
+
+function isSameAccount(one: StoredConnection, other: StoredConnection): boolean {
+	const isKnownByName =
+		!one.providerUser &&
+		!other.providerUser &&
+		!PARTICULARS.get(one.toolkit)?.identifiesAccounts &&
+		one.who !== undefined;
+	return isKnownByName ? one.who === other.who : isProvenSame(one, other);
+}
+
+const accountOf = (connection: StoredConnection): EndedAccount => {
+	const { accountId, toolkit, providerUser, app, who } = connection;
+	return { accountId, toolkit, app, ...(providerUser && { providerUser }), ...(who && { who }) };
+};
+
+const waitAfter = (tries: number) =>
+	Math.min(END_AGAIN_MS * 2 ** (tries - 1), LONGEST_TELL_AGAIN_MS);
+
+const keptUntil = ({ outcome }: EndedConnection) =>
+	outcome === "revoked" ? Date.now() + OUTCOME_KEPT_MS : Infinity;
+
+const whyUnrevoked = ({ outcome }: EndedConnection): WhyUnrevoked | undefined =>
+	outcome === "revoked" ? undefined : (outcome ?? "trying-again");
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -190,20 +227,22 @@ function told(error: unknown): "unavailable" {
 }
 
 export class AppConnections {
-	readonly #storage: DurableObjectStorage;
-	readonly #kv: SyncKvStorage;
-	readonly #env: AuthEnv;
+	readonly #storage: TransactionalKv;
+	readonly #kv: TransactionalKv["kv"];
+	readonly #env: ConnectingEnv;
 	readonly #owner: () => string;
 	readonly #scheduleBy: (due: number) => Promise<void>;
 	readonly #workspace: ReachWorkspace;
+	readonly #forgetSessions: (connection: string) => void;
 	readonly #ending = new Map<string, Promise<Disconnected | null>>();
 
 	constructor(
-		storage: DurableObjectStorage,
-		env: AuthEnv,
+		storage: TransactionalKv,
+		env: ConnectingEnv,
 		owner: () => string,
 		scheduleBy: (due: number) => Promise<void>,
 		workspace: ReachWorkspace,
+		forgetSessions: (connection: string) => void,
 	) {
 		this.#storage = storage;
 		this.#kv = storage.kv;
@@ -211,6 +250,7 @@ export class AppConnections {
 		this.#owner = owner;
 		this.#scheduleBy = scheduleBy;
 		this.#workspace = workspace;
+		this.#forgetSessions = forgetSessions;
 	}
 
 	#composio(): Composio | null {
@@ -219,21 +259,52 @@ export class AppConnections {
 	}
 
 	connected(): ConnectedApp[] {
-		return [...this.#kv.list<StoredConnection>({ prefix: connectionKey("") })]
-			.map(([, stored]) => stored)
+		return this.#connections()
 			.sort((a, b) => a.connectedAt.localeCompare(b.connectedAt))
-			.map(({ id, app, who }) => ({ id, app: appOf(app), ...(who && { who }) }));
+			.map(({ id, app, who, expired }) => ({
+				id,
+				app: appOf(app),
+				...(who && { who }),
+				...(expired && { expired }),
+			}));
+	}
+
+	unrevoked(): UnrevokedApp[] {
+		return this.#ended().flatMap(([key, ended]) => {
+			const why = whyUnrevoked(ended);
+			if (!why || ended.seen === why) return [];
+			const { app, who } = ended;
+			const id = key.slice(endedKey("").length);
+			return [{ id, app: appOf(app), ...(who && { who }), why }];
+		});
+	}
+
+	sawUnrevoked(connectionId: string, why: WhyUnrevoked): void {
+		const key = endedKey(connectionId);
+		const ended = this.#kv.get<EndedConnection>(key);
+		if (!ended || whyUnrevoked(ended) !== why) return;
+		const isFinished = ended.outcome !== undefined && ended.hasLeftBots;
+		if (isFinished) this.#kv.delete(key);
+		else this.#kv.put<EndedConnection>(key, { ...ended, seen: why });
+	}
+
+	foundAccess(connectionId: string, accountId: string, isLost: boolean): void {
+		const key = connectionKey(connectionId);
+		const found = this.#kv.get<StoredConnection>(key);
+		if (found?.accountId !== accountId || (found.expired ?? false) === isLost) return;
+		const { expired: _, ...connection } = found;
+		this.#kv.put<StoredConnection>(key, { ...connection, ...(isLost && { expired: true }) });
 	}
 
 	reach(
 		connectionId: string,
 	):
 		| { composio: Composio; account: AccountOwnership & Pick<Identity, "who"> }
-		| { failed: "not-connected" | "unavailable" } {
+		| { failed: "not-connected" | "not-set-up" } {
 		const account = this.#kv.get<StoredConnection>(connectionKey(connectionId));
 		if (!account) return { failed: "not-connected" };
 		const composio = this.#composio();
-		return composio ? { composio, account } : { failed: "unavailable" };
+		return composio ? { composio, account } : { failed: "not-set-up" };
 	}
 
 	async repositories(connectionId: string): Promise<AppRepositories> {
@@ -286,7 +357,23 @@ export class AppConnections {
 		const waiting = await this.#workspace(asked.workspaceId).askedToReconnect(asked.request);
 		const lost = waiting && this.#kv.get<StoredConnection>(connectionKey(waiting.connection));
 		if (!lost) return { refused: "not-asked" };
-		return this.start(sessionId, lost.toolkit, { ...asked, ...waiting });
+		const { workspaceId, request, via } = asked;
+		const { bot, connection } = waiting;
+		return this.start(sessionId, lost.toolkit, {
+			workspaceId,
+			connection,
+			asked: { request, via, bot },
+		});
+	}
+
+	async startAgainFromSettings(
+		sessionId: string,
+		connection: string,
+		workspaceId: string,
+	): Promise<{ url: string } | { refused: AppConnectRefusal }> {
+		const lost = this.#kv.get<StoredConnection>(connectionKey(connection));
+		if (!lost) return { refused: "not-connected" };
+		return this.start(sessionId, lost.toolkit, { workspaceId, connection });
 	}
 
 	async start(
@@ -351,7 +438,8 @@ export class AppConnections {
 		if (!attempt) return { outcome: "spent" };
 		const { replaces } = attempt;
 		const app = attempt.app.id;
-		const askedBy = replaces && { askedBy: { bot: replaces.bot, via: replaces.via } };
+		const { asked } = replaces ?? {};
+		const askedBy = asked && { askedBy: { bot: asked.bot, via: asked.via } };
 		const ownReturn =
 			attempt.sessionId === sessionId &&
 			(returned.accountId === undefined || returned.accountId === attempt.accountId);
@@ -416,9 +504,17 @@ export class AppConnections {
 		return true;
 	}
 
-	#adopt(attempt: Attempt, account: ConnectedAccount): "connected" | "failed" {
+	#isConnectedAlready(fresh: StoredConnection): boolean {
+		return this.#connections().some((each) => isProvenSame(each, fresh));
+	}
+
+	#adopt(
+		attempt: Attempt,
+		account: ConnectedAccount,
+	): "connected" | "failed" | "already-connected" {
 		const connection = this.#connectionFrom(attempt, account);
 		return this.#storage.transactionSync(() => {
+			if (this.#isConnectedAlready(connection)) return "already-connected";
 			if (!this.#keepAccount(attempt.accountId)) return "failed";
 			this.#kv.put(connectionKey(connection.id), connection);
 			return "connected";
@@ -427,12 +523,13 @@ export class AppConnections {
 
 	async #replace(
 		attempt: Attempt,
-		{ workspaceId, request, via, connection }: Replaced,
+		{ workspaceId, connection, asked }: Replaced,
 		account: ConnectedAccount,
-	): Promise<"connected" | "failed" | "not-asked"> {
+	): Promise<"connected" | "failed" | "not-asked" | "already-connected"> {
 		try {
-			const waiting = await this.#workspace(workspaceId).askedToReconnect(request);
-			if (!waiting) return "not-asked";
+			const isAnswered =
+				asked && !(await this.#workspace(workspaceId).askedToReconnect(asked.request));
+			if (isAnswered) return "not-asked";
 		} catch (error) {
 			console.error("The request to reconnect an app wasn't read:", error);
 			return "failed";
@@ -443,8 +540,10 @@ export class AppConnections {
 		const outcome = this.#storage.transactionSync(() => {
 			const lost = this.#kv.get<StoredConnection>(connectionKey(connection));
 			if (!lost) return "not-asked";
-			if (!this.#keepAccount(attempt.accountId)) return "failed";
 			const same = isSameAccount(lost, fresh);
+			if (!same && this.#isConnectedAlready(fresh)) return "already-connected";
+			if (!this.#keepAccount(attempt.accountId)) return "failed";
+			this.#forgetSessions(connection);
 			if (same) {
 				const { id, connectedAt } = lost;
 				this.#kv.put(connectionKey(id), { ...fresh, id, connectedAt });
@@ -454,16 +553,15 @@ export class AppConnections {
 				this.#kv.delete(connectionKey(connection));
 				this.#kv.put(connectionKey(fresh.id), fresh);
 			}
-			const { accountId, toolkit, providerUser } = lost;
 			this.#kv.put<UntoldReconnection>(reconnectedKey(connection), {
 				workspaceId,
 				accountId: attempt.accountId,
 				connection,
-				request,
-				via,
+				...(asked && { request: asked.request }),
+				via: asked?.via ?? "settings",
 				isSameAccount: same,
 				...(fresh.who && { signedInAs: fresh.who }),
-				...(!same && { ended: { accountId, toolkit, ...(providerUser && { providerUser }) } }),
+				...(!same && { ended: accountOf(lost) }),
 				dueAt: dueAt + TELL_AGAIN_MS,
 				tries: 0,
 			});
@@ -485,7 +583,7 @@ export class AppConnections {
 		try {
 			await this.#workspace(workspaceId).appReconnected({
 				connection,
-				request,
+				...(request && { request }),
 				via,
 				isSameAccount,
 				...(signedInAs && { signedInAs }),
@@ -543,16 +641,14 @@ export class AppConnections {
 			this.#storage.transactionSync(() => {
 				const connection = this.#kv.get<StoredConnection>(connectionKey(connectionId));
 				if (!connection) return;
-				const { accountId, toolkit, providerUser } = connection;
 				const ended: EndedConnection = {
-					accountId,
-					toolkit,
-					...(providerUser && { providerUser }),
+					...accountOf(connection),
 					workspaceId,
 					dueAt,
 					tries: 0,
 				};
 				this.#kv.delete(connectionKey(connectionId));
+				this.#forgetSessions(connectionId);
 				this.#kv.put(endedKey(connectionId), ended);
 			});
 			await this.#scheduleBy(dueAt);
@@ -572,34 +668,46 @@ export class AppConnections {
 		const key = endedKey(connectionId);
 		const ended = this.#kv.get<EndedConnection>(key);
 		if (!ended) return null;
-		let { outcome } = ended;
-		if (!outcome) {
+		if (!ended.outcome || !ended.hasLeftBots) {
 			const tries = ended.tries + 1;
-			const dueAt = Date.now() + END_AGAIN_MS * 2 ** ended.tries;
-			this.#kv.put(key, { ...ended, tries, dueAt });
-			const revoked =
-				tries > MAX_END_TRIES ? "trying-again" : await this.#revoke(connectionId, ended);
-			if (revoked === "trying-again" && tries < MAX_END_TRIES) {
-				return { revoked: false, why: "trying-again" };
-			}
-			outcome = revoked === "trying-again" ? "not-possible" : revoked;
-			await this.#settle(key, { ...ended, tries, outcome });
+			this.#kv.put(key, { ...ended, tries, dueAt: Date.now() + waitAfter(tries) });
+			if (!ended.hasLeftBots) await this.#leaveBots(connectionId, ended);
+			if (!ended.outcome) await this.#revoke(connectionId, tries);
+			await this.#scheduleBy(this.nextDue());
 		}
-		return outcome === "revoked" ? { revoked: true } : { revoked: false, why: outcome };
+		const why = whyUnrevoked(this.#kv.get<EndedConnection>(key) ?? ended);
+		return why ? { revoked: false, why } : { revoked: true };
 	}
 
-	async #revoke(
-		connectionId: string,
-		ended: EndedConnection,
-	): Promise<NonNullable<EndedConnection["outcome"]> | "trying-again"> {
+	async #leaveBots(connectionId: string, { workspaceId }: EndedConnection): Promise<void> {
 		try {
-			await this.#workspace(ended.workspaceId).endAppAccess(connectionId);
+			await this.#workspace(workspaceId).endAppAccess(connectionId);
 		} catch (error) {
 			console.error("The bots' access to a disconnected app wasn't deleted yet:", error);
-			return "trying-again";
+			return;
 		}
-		const connections = this.#kv.list<StoredConnection>({ prefix: connectionKey("") });
-		if ([...connections].some(([, other]) => mayShareGrant(ended, other))) return "shared";
+		this.#updateEnded(connectionId, { hasLeftBots: true });
+	}
+
+	async #revoke(connectionId: string, tries: number): Promise<void> {
+		const ended = this.#kv.get<EndedConnection>(endedKey(connectionId));
+		if (!ended) return;
+		const answer = tries > MAX_END_TRIES ? "trying-again" : await this.#askToRevoke(ended);
+		if (answer === "trying-again" && tries < MAX_END_TRIES) return;
+		const outcome = answer === "trying-again" ? "not-possible" : answer;
+		const now = Date.now();
+		const owed: AccountToDelete = { toolkit: ended.toolkit, dueAt: now, deleteTries: 0 };
+		await this.#scheduleBy(now);
+		this.#storage.transactionSync(() => {
+			this.#updateEnded(connectionId, { outcome });
+			this.#kv.put(toDeleteKey(ended.accountId), owed);
+		});
+	}
+
+	async #askToRevoke(
+		ended: EndedConnection,
+	): Promise<NonNullable<EndedConnection["outcome"]> | "trying-again"> {
+		if (this.#connections().some((other) => mayShareGrant(ended, other))) return "shared";
 		const beingConnected = this.#toDelete().some(
 			([, { attemptId, toolkit, deleteTries }]) =>
 				attemptId !== undefined && deleteTries === 0 && mayShareGrant(ended, { toolkit }),
@@ -614,14 +722,18 @@ export class AppConnections {
 		}
 	}
 
-	async #settle(key: string, ended: EndedConnection): Promise<void> {
-		const now = Date.now();
-		const owed: AccountToDelete = { toolkit: ended.toolkit, dueAt: now, deleteTries: 0 };
-		this.#storage.transactionSync(() => {
-			this.#kv.put(key, { ...ended, dueAt: now + OUTCOME_KEPT_MS });
-			this.#kv.put(toDeleteKey(ended.accountId), owed);
-		});
-		await this.#scheduleBy(now);
+	#updateEnded(
+		connectionId: string,
+		change: Pick<EndedConnection, "outcome" | "hasLeftBots">,
+	): void {
+		const key = endedKey(connectionId);
+		const ended = this.#kv.get<EndedConnection>(key);
+		if (!ended) return;
+		const next: EndedConnection = { ...ended, ...change };
+		const isFinished = next.outcome !== undefined && next.hasLeftBots;
+		const isSeen = isFinished && next.seen === next.outcome;
+		if (isSeen) this.#kv.delete(key);
+		else this.#kv.put(key, { ...next, ...(isFinished && { dueAt: keptUntil(next) }) });
 	}
 
 	nextDue(): number {
@@ -633,7 +745,7 @@ export class AppConnections {
 		const dueAt = Date.now();
 		for (const [key, untold] of this.#untold()) this.#kv.put(key, { ...untold, dueAt });
 		for (const [key, ended] of this.#ended()) {
-			if (!ended.outcome) this.#kv.put(key, { ...ended, dueAt });
+			if (!ended.outcome || !ended.hasLeftBots) this.#kv.put(key, { ...ended, dueAt });
 		}
 		for (const [key, owed] of this.#toDelete()) this.#kv.put(key, { ...owed, dueAt });
 		await this.#scheduleBy(dueAt);
@@ -643,9 +755,9 @@ export class AppConnections {
 		for (const [, { connection, dueAt }] of this.#untold()) {
 			if (dueAt <= Date.now()) await this.#tellReconnected(connection);
 		}
-		for (const [key, { dueAt, outcome }] of this.#ended()) {
+		for (const [key, { dueAt, outcome, hasLeftBots }] of this.#ended()) {
 			if (dueAt > Date.now()) continue;
-			if (outcome) this.#kv.delete(key);
+			if (outcome && hasLeftBots) this.#kv.delete(key);
 			else await this.#end(key.slice(endedKey("").length));
 		}
 		for (const [key, owed] of this.#toDelete()) {
@@ -664,6 +776,11 @@ export class AppConnections {
 			}
 			this.#kv.delete(key);
 		}
+	}
+
+	#connections(): StoredConnection[] {
+		const prefix = connectionKey("");
+		return [...this.#kv.list<StoredConnection>({ prefix })].map(([, stored]) => stored);
 	}
 
 	#untold(): [string, UntoldReconnection][] {

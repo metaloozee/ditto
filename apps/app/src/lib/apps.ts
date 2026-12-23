@@ -51,6 +51,7 @@ export function stepOf({ action, args }: Pick<AppOrder, "action" | "args">): str
 export interface AppRule {
 	id: string;
 	action: string;
+	effect: ActionRule["effect"];
 }
 
 export interface AppConnection {
@@ -62,7 +63,7 @@ export interface AppConnection {
 	rules: readonly AppRule[];
 }
 
-export type ConnectedApp = Pick<AppConnection, "id" | "app" | "who">;
+export type ConnectedApp = Pick<AppConnection, "id" | "app" | "who" | "expired">;
 
 export type OfferedApps =
 	| { state: "ready"; apps: readonly App[] }
@@ -70,7 +71,14 @@ export type OfferedApps =
 
 export type Catalogue = OfferedApps | { state: "loading" };
 
-export const CONNECT_PROBLEMS = ["cancelled", "failed", "expired", "spent", "not-asked"] as const;
+export const CONNECT_PROBLEMS = [
+	"cancelled",
+	"failed",
+	"expired",
+	"spent",
+	"not-asked",
+	"already-connected",
+] as const;
 
 export type ConnectProblem = (typeof CONNECT_PROBLEMS)[number];
 
@@ -82,9 +90,15 @@ export interface ConnectReturn {
 	askedBy?: { bot: string; via: AnsweredVia };
 }
 
-export type Disconnected =
-	| { revoked: true }
-	| { revoked: false; why: "trying-again" | "not-possible" | "shared" };
+export const whyUnrevokedSchema = z.enum(["trying-again", "not-possible", "shared"]);
+
+export type WhyUnrevoked = z.infer<typeof whyUnrevokedSchema>;
+
+export type Disconnected = { revoked: true } | { revoked: false; why: WhyUnrevoked };
+
+export type UnrevokedApp = Pick<AppConnection, "id" | "app" | "who"> & {
+	why: WhyUnrevoked;
+};
 
 export interface RepositoryChoice {
 	chosen: readonly string[];
@@ -121,6 +135,8 @@ export type ChangeContent =
 			subject: string;
 			body: string;
 			others?: readonly Field[];
+			empty?: readonly string[];
+			emptyDefaults?: readonly string[];
 			mayAddMore?: true;
 	  }
 	| {
@@ -177,8 +193,8 @@ export const withBots = (
 			)
 			.map(({ name }) => name),
 		rules: rules.flatMap((rule) =>
-			rule.kind === "app" && rule.effect === "allow" && rule.connection === connection.id
-				? [{ id: rule.id, action: nameOfAction(rule.action) }]
+			rule.kind === "app" && rule.connection === connection.id
+				? [{ id: rule.id, action: nameOfAction(rule.action), effect: rule.effect }]
 				: [],
 		),
 	}));
@@ -198,6 +214,9 @@ export const withAccess = (
 			}),
 		};
 	});
+
+export const labelOf = ({ app, who }: { app: Pick<ShownApp, "name">; who?: string }) =>
+	who ? `${app.name} (${who})` : app.name;
 
 export const accountName = ({ app, who }: { app: ShownApp; who?: string }) =>
 	who ?? `${app.name} didn’t say which account this is`;

@@ -1,4 +1,4 @@
-import type { CatalogueAction, MailRefusal } from "./app-rpc.ts";
+import type { CatalogueAction, MailRefusal, UsableApp } from "./app-rpc.ts";
 import { SEND_EMAIL } from "./lib/outgoing-mail.ts";
 import type { ActionSchema, ChangeEffect } from "./workspace-rpc.ts";
 
@@ -46,6 +46,13 @@ function declares(root: ActionSchema, schemas: ActionSchema[], value: unknown): 
 
 export const declaresAll = (schema: ActionSchema, args: Record<string, unknown>): boolean =>
 	declares(schema, [schema], args);
+
+export const appNamed = (usable: readonly UsableApp[], handle: string) =>
+	usable.find((each) => each.handle.toLowerCase() === handle.trim().toLowerCase());
+
+const ACTION_NAME = /^[A-Z][A-Z0-9_]{0,199}$/;
+
+export const isActionName = (asked: string): boolean => ACTION_NAME.test(asked);
 
 const CHANGE_MARKS = ["createHint", "updateHint", "destructiveHint"];
 const MARKED_READ_ONLY_BUT_CHANGES = new Set(["GITHUB_DEPENDENCY_GRAPH_GENERATE_SBOM_REPORT"]);
@@ -153,14 +160,19 @@ function certainForms(root: ActionSchema, schemas: ActionSchema[]) {
 		}
 		for (const choice of [form.anyOf, form.oneOf]) {
 			const [only, ...others] = schemasIn(choice).filter((each) => !isNull(each));
-			if (only && others.length === 0) forms.add(only);
+			const nulls = schemasIn(choice).filter(isNull);
+			if (only && others.length === 0 && !mayHoldDefaults(root, nulls)) forms.add(only);
 			else if (mayHoldDefaults(root, choice)) isCertain = false;
 		}
 		if (NOT_FOLLOWED.some((key) => key in form && mayHoldDefaults(root, { [key]: form[key] }))) {
 			isCertain = false;
 		}
 	}
-	return { forms: [...forms], isCertain };
+	const defaults = [...forms].flatMap((form) =>
+		Object.hasOwn(form, "default") ? [JSON.stringify(form.default)] : [],
+	);
+	const agree = new Set(defaults).size <= 1;
+	return { forms: [...forms], isCertain: isCertain && agree };
 }
 
 interface FilledIn {
@@ -199,6 +211,10 @@ function filledInside(
 		forms.flatMap(({ properties }) => (isFields(properties) ? Object.keys(properties) : [])),
 	);
 	for (const name of names) {
+		if (name === "__proto__") {
+			filled.mayAddMore = true;
+			continue;
+		}
 		const declared = certainForms(
 			root,
 			forms.flatMap(({ properties }) =>
@@ -212,7 +228,11 @@ function filledInside(
 		}
 		const withDefault = declared.forms.find((form) => Object.hasOwn(form, "default"));
 		if (!withDefault) {
-			if (!declared.forms.some((form) => inside.includes(form))) enter(name, declared, {});
+			const added = declared.forms.filter((form) => !inside.includes(form));
+			if (added.length === declared.forms.length) enter(name, declared, {});
+			else if (added.some((form) => mayHoldDefaults(root, { ...form, $ref: undefined }))) {
+				filled.mayAddMore = true;
+			}
 			continue;
 		}
 		const { default: sent } = withDefault;

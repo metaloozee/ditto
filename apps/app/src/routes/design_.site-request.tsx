@@ -19,10 +19,12 @@ import { exactHost } from "#/lib/hosts.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 import type { ReadSiteList } from "#/workspace-rpc.ts";
 
-const STATES = ["waiting", "set", "list", "all", "allowed", "declined"] as const;
+const STATES = ["waiting", "long", "set", "list", "all", "allowed", "declined"] as const;
 type State = (typeof STATES)[number];
 
 const HOST = "news.ycombinator.com";
+const ADDRESS = `https://${HOST}/news?p=1`;
+const LONG_ADDRESS = `https://${HOST}/submit?note=${"the-team-notes-from-monday-".repeat(30)}`;
 
 const workspace: Workspace = {
 	workspaceId: "ws-preview",
@@ -99,7 +101,11 @@ function SiteRequestDesigns() {
 
 function Preview({ state }: { state: State }) {
 	const [request, setRequest] = useState<SiteRequestState>(
-		STARTING[state] ?? { host: HOST, status: "pending" },
+		STARTING[state] ?? {
+			host: HOST,
+			url: state === "long" ? LONG_ADDRESS : ADDRESS,
+			status: "pending",
+		},
 	);
 	return (
 		<SiteRequest
@@ -110,13 +116,14 @@ function Preview({ state }: { state: State }) {
 			onAnswer={async (answer) => {
 				setRequest({
 					host: HOST,
+					url: ADDRESS,
 					status: answer.kind === "not-now" ? "declined" : "allowed",
 					answer,
 				});
 				return undefined;
 			}}
 			onUndo={async () => {
-				setRequest({ host: HOST, status: "pending" });
+				setRequest({ host: HOST, url: ADDRESS, status: "pending" });
 				return undefined;
 			}}
 			onReadList={readList}

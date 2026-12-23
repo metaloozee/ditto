@@ -355,6 +355,7 @@ describe("a result fetched in an earlier turn", () => {
 		};
 
 		expect(await access.choose(connection, botId, "acme/web", false)).toBe(204);
+		expect((await earlierResults(signedIn)).listed).toEqual([]);
 		expect(await triesAgain("Without the repository")).toContain("hasn't chosen that repository");
 
 		const second = await connected(context, "grace");
@@ -372,6 +373,55 @@ describe("a result fetched in an earlier turn", () => {
 		expect(await toldLast(signedIn)).toContain("no such result");
 		const after = (await workersAiConversations(accountId)).slice(2);
 		expect(JSON.stringify(after)).not.toContain(MARKER);
+	});
+
+	it("opens again after its turn was compacted away", async () => {
+		const signedIn = await withResult();
+		const asked = () => workersAiConversations(signedIn.accountId);
+		const notes = "the invoices reconcile ".repeat(1_250);
+		for (const part of [1, 2, 3]) {
+			const usage = part === 3 ? { usage: { input: 1_040_000 } } : {};
+			await replyToNextWorkersAiTurn({ deltas: ["Noted."], ...usage });
+			await ask(signedIn, `Notes, part ${part}: ${notes}`);
+		}
+		const before = await asked();
+		const id = /([0-9a-f]{8}): GitHub \(ada\)/.exec(JSON.stringify(before.at(-1)))?.[1];
+
+		await says("Going through invoices.");
+		await reopens({ result: id });
+		await says("Still that bug.");
+		expect(await callsMade(() => ask(signedIn, "What was its title?"))).toEqual([]);
+		const [, compacted, reopened] = (await asked()).slice(before.length);
+		expect(JSON.stringify(compacted)).toContain("Going through invoices.");
+		expect(JSON.stringify(compacted)).not.toContain("REPLYMARKER");
+		expect(toolAnswerIn(reopened)).toContain(MARKER);
+	});
+
+	it("leaves out a reply that may quote an app the bot no longer has", async () => {
+		const signedIn = await withResult();
+		const { context, botId, access } = signedIn;
+		const { listed: earlier } = await earlierResults(signedIn);
+		const second = await connected(context, "grace");
+		await answering({ [ONE_ISSUE]: [{ data: { number: 1 } }] });
+		expect(await access.turn(second, botId, true)).toBe(204);
+		expect(await access.choose(second, botId, "acme/web")).toBe(204);
+		await runs(ONE_ISSUE, ONE, { app: "github:2" });
+		await reopens({ result: earlier[0]?.id });
+		await says("QUOTEMARKER");
+		await ask(signedIn, "Read it with both accounts");
+		const { listed } = await earlierResults(signedIn);
+		const graces = listed.find(({ what }) => what.startsWith("GitHub (grace)"));
+		const reopened = async (message: string) => {
+			await reopens({ result: graces?.id });
+			await says("Read again.");
+			await ask(signedIn, message);
+			return toldLast(signedIn);
+		};
+		expect(await reopened("With both")).toContain("QUOTEMARKER");
+		expect(await access.turn(signedIn.connection, botId, false)).toBe(204);
+		const told = await reopened("Without the first");
+		expect(told).toContain("Unverified");
+		expect(told).not.toContain("QUOTEMARKER");
 	});
 
 	it("shows in the conversation that it was used again", async () => {
@@ -444,7 +494,7 @@ describe("a command after an app was read", () => {
 			expect(await turnFor(signedIn, MESSAGE)).toMatchObject({ status: "paused" });
 			expect(await shells(signedIn)).toEqual([]);
 			const review = (await heard(signedIn)).at(-1);
-			expect(review).toContain("the bot read GitHub (ada)");
+			expect(review).toContain("draws on what was read in GitHub (ada)");
 			expect(review).toContain("private data from the owner's connected accounts");
 			expect(review).toContain(MESSAGE);
 			expect(review).not.toContain("already approved");
@@ -528,7 +578,7 @@ describe("a command after an app was read", () => {
 				.toBe("completed");
 			const [resumed, , review, last] = (await heard(signedIn)).slice(-4);
 			expect(resumed).toContain(MARKER);
-			expect(review).toContain("the bot read GitHub (ada)");
+			expect(review).toContain("draws on what was read in GitHub (ada)");
 			expect(last).toContain(MARKER);
 			expect(await shells(signedIn)).toEqual(["cat notes", "ls -la"]);
 
@@ -575,7 +625,7 @@ describe("a command after an app was read", () => {
 			expect(sent).toEqual([{ tool_slug: change, arguments: comment }]);
 			const [resumed, , review] = (await heard(signedIn)).slice(-4);
 			expect(resumed).toContain(MARKER);
-			expect(review).toContain("the bot read GitHub (ada)");
+			expect(review).toContain("draws on what was read in GitHub (ada)");
 			expect(await shells(signedIn)).toEqual(["ls -la"]);
 		} finally {
 			await stop(context, workspaceId);
@@ -602,7 +652,7 @@ describe("a command after an app was read", () => {
 			await expect.poll(status, { timeout: 30_000 }).toBe("paused");
 			const [resumed, review] = (await heard(signedIn)).slice(-2);
 			expect(resumed).toContain(MARKER);
-			expect(review).toContain("the bot read GitHub (ada)");
+			expect(review).toContain("draws on what was read in GitHub (ada)");
 			expect(await shells(signedIn)).toEqual([]);
 		} finally {
 			await stop(context, workspaceId);
@@ -853,7 +903,7 @@ describe("reading email from a conversation", () => {
 			const ran = await context.request.get(at(workspaceId, "/__test/computer/control/shells"));
 			expect(await ran.json()).toEqual([]);
 			const review = JSON.stringify((await workersAiConversations(signedIn.accountId)).at(-1));
-			expect(review).toContain("the bot read Gmail (ada@work.example)");
+			expect(review).toContain("draws on what was read in Gmail (ada@work.example)");
 			expect(review).not.toContain("already approved");
 			const memory = await context.request.get(`${botPath(workspaceId, botId)}/memory`);
 			const { facts } = (await memory.json()) as { facts: Fact[] };
@@ -958,6 +1008,31 @@ describe("answers that aren't results", () => {
 		]);
 	});
 
+	it("stops trying once the owner stops the reply, and doesn't say it read the app", async () => {
+		const signedIn = await withApps();
+		const { context, workspaceId, botId } = signedIn;
+		await answering({ [ISSUES]: [{ status: 429, retryAfter: 3 }, { data: { issues: [] } }] });
+		await runs(ISSUES);
+		const made = await callsMade(async () => {
+			const answered = ask(signedIn, "List them");
+			await expect
+				.poll(async () => (await records(signedIn)).map(({ outcome }) => outcome))
+				.toEqual(["limited"]);
+			const turn = (await turnFor(signedIn, "List them")).id;
+			const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+				data: { turn },
+			});
+			expect(stopped.status()).toBe(200);
+			await answered;
+			await new Promise((resolve) => setTimeout(resolve, 5_000));
+		});
+		expect(made).toHaveLength(1);
+		expect(await turnFor(signedIn, "List them")).toMatchObject({
+			status: "stopped",
+			apps: [{ phase: "failed", problem: "Stopped before GitHub answered" }],
+		});
+	});
+
 	it("ends the turn with the reason once its tries are spent", async () => {
 		const signedIn = await withApps();
 		await answering({ [ISSUES]: [{ status: 502 }, { status: 502 }, { status: 502 }] });
@@ -974,6 +1049,15 @@ describe("answers that aren't results", () => {
 			.getByText(/didn’t answer after 3 tries/)
 			.last()
 			.waitFor();
+	});
+
+	it("says apps aren't set up when the deployment lost its key, without trying again", async () => {
+		const signedIn = await withApps();
+		expect((await signedIn.context.request.delete("/api/apps/__test/key")).status()).toBe(204);
+		await runs(ISSUES);
+		await says("I can't.");
+		expect(await callsMade(() => ask(signedIn, "List them"))).toEqual([]);
+		expect(await toldLast(signedIn)).toContain("aren't set up on this deployment");
 	});
 
 	it("replaces a session that went stale, once", async () => {

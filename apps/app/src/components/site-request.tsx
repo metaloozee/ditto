@@ -17,6 +17,7 @@ import {
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { visible } from "#/lib/app-changes.ts";
 import { SITE_SETS } from "#/lib/site-sets.ts";
 import type { BlockedSite, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
 
@@ -32,7 +33,7 @@ export const SITE_SET_CHOICES: SiteSet[] = SITE_SETS.map(({ id, name, hosts }) =
 	hosts: hosts.map(({ host }) => host),
 }));
 
-export type SiteRequestState = Pick<BlockedSite, "host" | "status" | "answer">;
+export type SiteRequestState = Pick<BlockedSite, "host" | "url" | "status" | "answer">;
 
 type Choice = "set" | "list" | "all";
 
@@ -59,7 +60,7 @@ export function SiteRequest({
 	onReadList: (text: string) => Promise<ReadSiteList | string>;
 	bare?: boolean;
 }) {
-	const { host } = request;
+	const { host, url } = request;
 	const [choice, setChoice] = useState<Choice | null>(initialChoice ?? null);
 	const [busy, setBusy] = useState<SiteAnswer["kind"] | "undo" | null>(null);
 	const narrow = useIsMobile();
@@ -90,6 +91,7 @@ export function SiteRequest({
 			<ChoiceStep
 				choice={choice}
 				host={host}
+				url={url}
 				sets={sets}
 				narrow={narrow}
 				inDrawer={inDrawer}
@@ -115,6 +117,7 @@ export function SiteRequest({
 					) : variant === "waiting" ? (
 						<WaitingStep
 							host={host}
+							url={url}
 							narrow={narrow}
 							busy={busy}
 							onAllowSite={() => decide({ kind: "site" })}
@@ -203,14 +206,38 @@ export function Step({
 	);
 }
 
-function RequestHead({ host }: { host: string }) {
+const ADDRESS_SHOWN = 300;
+
+function Address({ url }: { url: string }) {
+	const [isWhole, setIsWhole] = useState(false);
+	const address = visible(url);
+	const isCut = !isWhole && address.length > ADDRESS_SHOWN;
 	return (
-		<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-			<span className="min-w-0 font-mono text-[0.8125rem] break-all">{host}</span>
-			<span className="flex items-center gap-1.5 text-caption text-muted-foreground">
-				<span aria-hidden className="size-1.5 rounded-full bg-signal" />
-				Waiting for you
-			</span>
+		<div className="flex flex-col items-start gap-1 text-caption text-muted-foreground">
+			<p>If you allow it, this opens at once:</p>
+			<p className="font-mono text-[0.75rem] break-all text-foreground">
+				{isCut ? `${address.slice(0, ADDRESS_SHOWN)}…` : address}
+			</p>
+			{isCut && (
+				<Button variant="link" size="xs" className="px-0" onClick={() => setIsWhole(true)}>
+					Show all {address.length.toLocaleString("en")} characters
+				</Button>
+			)}
+		</div>
+	);
+}
+
+function RequestHead({ host, url }: { host: string; url?: string }) {
+	return (
+		<div className="flex flex-col gap-3">
+			<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+				<span className="min-w-0 font-mono text-[0.8125rem] break-all">{host}</span>
+				<span className="flex items-center gap-1.5 text-caption text-muted-foreground">
+					<span aria-hidden className="size-1.5 rounded-full bg-signal" />
+					Waiting for you
+				</span>
+			</div>
+			{url && <Address key={url} url={url} />}
 		</div>
 	);
 }
@@ -230,6 +257,7 @@ export function Actions({ narrow, children }: { narrow: boolean; children: React
 
 function WaitingStep({
 	host,
+	url,
 	narrow,
 	busy,
 	onAllowSite,
@@ -237,6 +265,7 @@ function WaitingStep({
 	onChoose,
 }: {
 	host: string;
+	url?: string;
 	narrow: boolean;
 	busy: SiteAnswer["kind"] | "undo" | null;
 	onAllowSite: () => void;
@@ -253,7 +282,7 @@ function WaitingStep({
 	);
 	return (
 		<Step
-			head={<RequestHead host={host} />}
+			head={<RequestHead host={host} url={url} />}
 			actions={
 				<Actions narrow={narrow}>
 					<Button
@@ -307,6 +336,7 @@ const CHOICE_TITLES: Record<Choice, string> = {
 
 interface ChoiceProps {
 	host: string;
+	url?: string;
 	narrow: boolean;
 	inDrawer: boolean;
 	busy: SiteAnswer["kind"] | "undo" | null;
@@ -337,6 +367,7 @@ function ChoiceStep({
 
 function ChoiceStepFrame({
 	host,
+	url,
 	narrow,
 	inDrawer,
 	busy,
@@ -348,7 +379,7 @@ function ChoiceStepFrame({
 	return (
 		<Step
 			inDrawer={inDrawer}
-			head={inDrawer ? title : <RequestHead host={host} />}
+			head={inDrawer ? title : <RequestHead host={host} url={url} />}
 			actions={
 				<Actions narrow={narrow}>
 					{primary}

@@ -435,7 +435,7 @@ async function uncertainQuote(signedIn: Staged) {
 		const stored = await botStored(signedIn.context, signedIn.workspaceId, signedIn.writer);
 		turn = Object.entries(stored)
 			.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
-			.find((each) => each.status === "paused" && each.waitsForApproval === id)?.id;
+			.find((each) => each.status === "paused" && each.waitsForAnswers?.includes(id))?.id;
 		return turn;
 	}).toBeDefined();
 	if (!turn) throw new Error("No paused Writer turn");

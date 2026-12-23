@@ -727,7 +727,7 @@ function Uncertain({
 				<Content app={action.change.app} content={action.change.content} />
 			) : (
 				<code className="rounded-lg bg-muted px-3 py-2 font-mono text-[0.8125rem] wrap-anywhere whitespace-pre-wrap">
-					{action.command}
+					{action.what}
 				</code>
 			)}
 			{action.status !== "waiting" ? (

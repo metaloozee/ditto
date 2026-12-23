@@ -2,7 +2,15 @@ import * as z from "zod/mini";
 
 import type { BotAppAccess } from "#/workspace-rpc.ts";
 
-import type { App, ConnectedApp, Disconnected, OfferedApps } from "./apps.ts";
+import {
+	type App,
+	type ConnectedApp,
+	type Disconnected,
+	type OfferedApps,
+	type UnrevokedApp,
+	type WhyUnrevoked,
+	whyUnrevokedSchema,
+} from "./apps.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { refusal, UNREACHABLE } from "./model-access-api.ts";
 
@@ -20,7 +28,21 @@ export const appSchema: z.ZodMiniType<App> = z.object({
 });
 
 const connectedSchema: z.ZodMiniType<ConnectedApp[]> = z.array(
-	z.object({ id: z.string(), app: appSchema, who: z.optional(z.string()) }),
+	z.object({
+		id: z.string(),
+		app: appSchema,
+		who: z.optional(z.string()),
+		expired: z.optional(z.boolean()),
+	}),
+);
+
+const unrevokedSchema: z.ZodMiniType<UnrevokedApp[]> = z.array(
+	z.object({
+		id: z.string(),
+		app: appSchema,
+		who: z.optional(z.string()),
+		why: whyUnrevokedSchema,
+	}),
 );
 
 const offeredSchema: z.ZodMiniType<OfferedApps> = z.union([
@@ -30,6 +52,18 @@ const offeredSchema: z.ZodMiniType<OfferedApps> = z.union([
 
 export const readConnectedApps = () =>
 	fetchParsed("/api/apps", { cache: "no-store" }, connectedSchema);
+
+export const readUnrevokedApps = () =>
+	fetchParsed("/api/apps/unrevoked", { cache: "no-store" }, unrevokedSchema);
+
+export async function sawUnrevoked(id: string, why: WhyUnrevoked): Promise<string | undefined> {
+	const response = await fetch(`/api/apps/unrevoked/${id}`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ why }),
+	}).catch(() => null);
+	return refusal(response);
+}
 
 export const readOfferedApps = () =>
 	fetchParsed("/api/apps/catalogue", { cache: "no-store" }, offeredSchema);
@@ -89,7 +123,7 @@ const disconnectedSchema: z.ZodMiniType<Disconnected> = z.union([
 	z.object({ revoked: z.literal(true) }),
 	z.object({
 		revoked: z.literal(false),
-		why: z.enum(["trying-again", "not-possible", "shared"]),
+		why: whyUnrevokedSchema,
 	}),
 ]);
 
@@ -106,6 +140,9 @@ export async function disconnectApp(
 
 export const leaveToConnect = (app: string) =>
 	leaveThrough(`/api/apps/${encodeURIComponent(app)}/connect`);
+
+export const leaveToReconnect = (connection: string) =>
+	leaveThrough(`/api/apps/connections/${connection}/reconnect`);
 
 export async function leaveThrough(path: string, body?: unknown): Promise<string | undefined> {
 	const response = await fetch(path, {

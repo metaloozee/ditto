@@ -1,7 +1,14 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
 import type { AppFailure, CatalogueAction, ChangeAnswer } from "./app-rpc.ts";
-import type { ConnectedApp, ConnectReturn, Disconnected, OfferedApps } from "./lib/apps.ts";
+import type {
+	ConnectedApp,
+	ConnectReturn,
+	Disconnected,
+	OfferedApps,
+	UnrevokedApp,
+	WhyUnrevoked,
+} from "./lib/apps.ts";
 import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
@@ -48,7 +55,12 @@ export interface IdleBotsView {
 	last?: Omit<Tidy, "botId"> & { bot: string };
 }
 
-export type AppConnectRefusal = "off" | "unavailable" | "not-offered" | "not-asked";
+export type AppConnectRefusal =
+	| "off"
+	| "unavailable"
+	| "not-offered"
+	| "not-asked"
+	| "not-connected";
 
 export interface AppReturn {
 	attemptId: string;
@@ -101,6 +113,8 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	): Promise<Fault | null>;
 	check(accountId: string, connectionId: string): Promise<ConnectionState | null>;
 	connectedApps(): Promise<ConnectedApp[]>;
+	unrevokedApps(): Promise<UnrevokedApp[]>;
+	sawUnrevokedApp(connection: string, why: WhyUnrevoked): Promise<void>;
 	offeredApps(): Promise<OfferedApps>;
 	connectApp(
 		sessionId: string,
@@ -109,6 +123,11 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	reconnectApp(
 		sessionId: string,
 		asked: { workspaceId: string; request: string; via: AnsweredVia },
+	): Promise<{ url: string } | { refused: AppConnectRefusal }>;
+	reconnectAppFromSettings(
+		sessionId: string,
+		connection: string,
+		workspaceId: string,
 	): Promise<{ url: string } | { refused: AppConnectRefusal }>;
 	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn>;
 	abandonConnectingApp(attemptId: string): Promise<void>;

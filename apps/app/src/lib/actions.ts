@@ -39,9 +39,6 @@ export const ruleTargetSchema: z.ZodMiniType<RuleTarget> = z.union(Object.values
 export const isActionKind = (kind: unknown): kind is ActionKind =>
 	typeof kind === "string" && Object.hasOwn(ACTIONS, kind);
 
-export const isRuledKind = (kind: unknown): kind is RuledKind =>
-	typeof kind === "string" && Object.hasOwn(RULE_TARGETS, kind);
-
 export const alwaysAsksAfterReading = (action: GatedAction): boolean =>
 	action.kind === "app" && action.action === SEND_EMAIL;
 

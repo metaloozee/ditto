@@ -7,6 +7,7 @@ import { AppTile, SearchField } from "#/components/app-tile.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Checkbox } from "#/components/ui/checkbox.tsx";
+import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { accountName, type AppConnection, type BotApp, type RepositoryChoice } from "#/lib/apps.ts";
@@ -321,3 +322,20 @@ function RepositoryRow({
 		</li>
 	);
 }
+
+export const LoadingBotApps = ({ bot }: { bot: string }) => (
+	<div role="status">
+		<span className="sr-only">Loading {bot}’s apps</span>
+		<Skeleton className="h-12 w-full" />
+	</div>
+);
+
+export const UnreadBotApps = ({ bot, onReload }: { bot: string; onReload: () => void }) => (
+	<div role="status" className="flex flex-col items-start gap-1">
+		<p className="font-semibold">Apps</p>
+		<p className="text-pretty text-muted-foreground">{bot}’s apps didn’t load.</p>
+		<Button variant="outline" size="sm" className="mt-1 max-md:min-h-11" onClick={onReload}>
+			Try again
+		</Button>
+	</div>
+);

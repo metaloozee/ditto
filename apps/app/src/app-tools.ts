@@ -1,6 +1,7 @@
 import { defineTool, type PromptSection, type ToolRegistration } from "@earendil-works/pi-durable";
 import { int, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 
+import { appNamed } from "./app-actions.ts";
 import { partOf } from "./app-results.ts";
 import type {
 	AppFault,
@@ -12,7 +13,7 @@ import type {
 	MissingApp,
 	UsableApp,
 } from "./app-rpc.ts";
-import { whatWasDone } from "./lib/apps.ts";
+import { whatWasDone, labelOf } from "./lib/apps.ts";
 import { answer, quoted } from "./team.ts";
 import type { ActionSchema, ReadPart } from "./workspace-rpc.ts";
 
@@ -61,12 +62,6 @@ const REPLY_LENGTH = 8_000;
 const DESCRIPTION_LENGTH = 400;
 const PARAMETERS_LENGTH = 3_000;
 
-export const labelOf = ({ app, who }: Pick<UsableApp, "app" | "who">) =>
-	who ? `${app.name} (${who})` : app.name;
-
-export const appNamed = (usable: readonly UsableApp[], handle: string) =>
-	usable.find((each) => each.handle.toLowerCase() === handle.trim().toLowerCase());
-
 const REFUSED: Record<Extract<AppRefusal, { refused: unknown }>["refused"], string> = {
 	"not-a-member": "You are no longer on the owner's team, so you can't use apps.",
 	cancelled: "This task was cancelled. Stop here.",
@@ -92,6 +87,8 @@ const REFUSED: Record<Extract<AppRefusal, { refused: unknown }>["refused"], stri
 		"An email is always sent from the connected account's own address, so nothing was sent. Leave from_email out.",
 	recipients:
 		"Nothing was sent. Pass one person as recipient_email, and others in extra_recipients, cc or bcc. Each is one plain address, such as ann@example.com, without a name, and in ordinary letters: a domain in another script takes its xn-- form.",
+	encoded:
+		"Nothing was sent. The subject or an address holds an encoded word, such as =?UTF-8?B?…?=, which a mail app shows as other text than the owner sees. Write it out in plain letters.",
 	"no-text": "Nothing was sent. An email needs a subject, on one line, and its text in body.",
 	"too-long":
 		"These arguments are too long to show the owner whole, so nothing was sent. Make the change smaller.",
@@ -100,6 +97,8 @@ const REFUSED: Record<Extract<AppRefusal, { refused: unknown }>["refused"], stri
 const FAILED: Record<AppFault, (app: string) => string> = {
 	"not-connected": (app) =>
 		`${app} is no longer connected. Tell the owner, who can connect it again.`,
+	"not-set-up": (app) =>
+		`Apps aren't set up on this deployment, so nothing can reach ${app}. Trying again won't help. Tell the owner that whoever runs this Ditto needs to add a Composio key.`,
 	"no-such-action": () =>
 		`There is no such action. Look one up with ${FIND_APP_ACTION} and use its exact name.`,
 	"not-found": (app) =>
@@ -128,6 +127,8 @@ export function problemOf({ failed, tries }: Failure, app: string): string {
 			return "This Ditto has no app calls left for now.";
 		case "access-lost":
 			return `${app} no longer accepts this account`;
+		case "not-set-up":
+			return "Apps aren’t set up on this Ditto";
 		case "no-permission":
 			return `${app} doesn’t let this account do that`;
 		case "unavailable":

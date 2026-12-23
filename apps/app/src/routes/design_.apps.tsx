@@ -10,7 +10,7 @@ import {
 } from "#/components/app-requests.tsx";
 import { AppUseChip } from "#/components/app-use.tsx";
 import { AppsPage } from "#/components/apps.tsx";
-import { BotApps } from "#/components/bot-apps.tsx";
+import { BotApps, LoadingBotApps, UnreadBotApps } from "#/components/bot-apps.tsx";
 import { Desk, type DeskDecision, type DeskRequest } from "#/components/desk.tsx";
 import { BotSettings } from "#/components/model-access.tsx";
 import {
@@ -25,7 +25,9 @@ import type {
 	BotApp,
 	ReconnectRequestState,
 	UncertainAppChange,
+	UnrevokedApp,
 } from "#/lib/apps.ts";
+import { CONNECT_PROBLEMS } from "#/lib/apps.ts";
 import type { ModelAccess } from "#/lib/model-access.ts";
 
 import {
@@ -33,12 +35,15 @@ import {
 	APPS,
 	COMMENT,
 	CONNECTIONS,
+	CUT_REPOSITORIES,
 	DELETION,
 	EMAIL_CHANGE,
 	GITHUB,
 	GMAIL,
 	NO_REPOSITORIES,
+	NOT_SENT,
 	OTHER_ACCOUNT,
+	RELEASE,
 	REPOSITORIES,
 	RESEARCHER_APPS,
 	RULESET,
@@ -60,12 +65,17 @@ const PAGE_STATES = [
 	"loading",
 	"unavailable",
 	"off",
+	"off-connected",
 	"cancelled",
 	"failed",
 	"expired",
+	"spent",
+	"not-asked",
+	"already-connected",
 	"disconnecting",
 	"unrevoked",
 	"unrevoked-shared",
+	"unrevoked-notice",
 ] as const;
 const STATES = [
 	...PAGE_STATES,
@@ -73,12 +83,16 @@ const STATES = [
 	"bot-empty",
 	"no-repositories",
 	"repositories-unread",
+	"repositories-cut",
+	"bot-loading",
+	"bot-unread",
 	"used",
 	"working",
 	"reconnect",
 	"other-account",
 	"missing",
 	"approve",
+	"not-sent",
 	"uncertain",
 	"desk",
 ] as const;
@@ -121,21 +135,30 @@ const TALKS: Partial<Record<State, { bot: string; talk: (doors: Doors) => ReactN
 	reconnect: { bot: "support", talk: ReconnectTalk },
 	"other-account": { bot: "support", talk: OtherAccountTalk },
 	approve: { bot: "support", talk: ApproveTalk },
+	"not-sent": { bot: "support", talk: NotSentTalk },
 	uncertain: { bot: "support", talk: UncertainTalk },
 };
 
 const isPage = (state: State): state is PageState => PAGE_STATES.some((each) => each === state);
 type PageState = (typeof PAGE_STATES)[number];
 
+const SETTINGS_STATES: readonly State[] = [
+	"bot",
+	"bot-empty",
+	"no-repositories",
+	"repositories-unread",
+	"repositories-cut",
+	"bot-loading",
+	"bot-unread",
+];
+
+const problemIn = (state: PageState) => CONNECT_PROBLEMS.find((each) => each === state);
+
 function Preview({ state }: { state: State }) {
 	const talk = TALKS[state];
 	const start = talk?.bot ?? (state === "desk" ? "support" : "researcher");
 	const home = useHome(start, false);
-	const inBot =
-		state === "bot" ||
-		state === "bot-empty" ||
-		state === "no-repositories" ||
-		state === "repositories-unread";
+	const inBot = SETTINGS_STATES.includes(state);
 	const settingsOf = botAt(start);
 	const [settings, setSettings] = useState(inBot);
 	const [pane, setPane] = useState<"apps" | "desk" | undefined>(
@@ -196,6 +219,9 @@ function Preview({ state }: { state: State }) {
 					apps={
 						<BotPreview
 							bot={settingsOf.name}
+							read={
+								state === "bot-loading" ? "loading" : state === "bot-unread" ? "unread" : "ready"
+							}
 							start={appsIn(state)}
 							onOpenApps={() => {
 								setSettings(false);
@@ -216,30 +242,37 @@ const appsIn = (state: State) =>
 			? NO_REPOSITORIES
 			: state === "repositories-unread"
 				? UNREAD_REPOSITORIES
-				: state === "missing"
-					? WRITER_APPS
-					: state === "desk" || state === "other-account"
-						? SUPPORT_APPS
-						: RESEARCHER_APPS;
+				: state === "repositories-cut"
+					? CUT_REPOSITORIES
+					: state === "missing"
+						? WRITER_APPS
+						: state === "desk" || state === "other-account"
+							? SUPPORT_APPS
+							: RESEARCHER_APPS;
 
 function PagePreview({ state }: { state: PageState }) {
-	const problem =
-		state === "cancelled" || state === "failed" || state === "expired" ? state : undefined;
+	const problem = problemIn(state);
 	const bare =
-		state === "first" || state === "unconfirmed" || state === "off" || problem !== undefined;
+		state === "first" ||
+		state === "unconfirmed" ||
+		state === "off" ||
+		(problem !== undefined && problem !== "already-connected");
+	const [unrevoked, setUnrevoked] = useState(state === "unrevoked-notice" ? UNREVOKED : []);
 	const [connections, setConnections] = useState(bare ? [] : CONNECTIONS);
 	const [catalogue, setCatalogue] = useState<ComponentProps<typeof AppsPage>["catalogue"]>(
 		state === "loading" || state === "unavailable" || state === "off"
 			? { state }
-			: {
-					state: "ready",
-					apps:
-						state === "no-gmail"
-							? WITHOUT_GMAIL
-							: state === "unconfirmed"
-								? UNCONFIRMED_GMAIL
-								: APPS,
-				},
+			: state === "off-connected"
+				? { state: "off" }
+				: {
+						state: "ready",
+						apps:
+							state === "no-gmail"
+								? WITHOUT_GMAIL
+								: state === "unconfirmed"
+									? UNCONFIRMED_GMAIL
+									: APPS,
+					},
 	);
 	return (
 		<AppsPage
@@ -247,6 +280,7 @@ function PagePreview({ state }: { state: PageState }) {
 			connections={
 				state === "no-gmail" ? connections.filter(({ app }) => app !== GMAIL) : connections
 			}
+			unrevoked={unrevoked}
 			opened={problem ? GITHUB : undefined}
 			problem={problem}
 			onConnect={async () => "This preview doesn’t leave for a real app."}
@@ -263,7 +297,11 @@ function PagePreview({ state }: { state: PageState }) {
 				if (state === "unrevoked-shared") return { revoked: false, why: "shared" };
 				return { revoked: true };
 			}}
-			onAskAgain={async (id, rule) => {
+			onSeenUnrevoked={async (id) => {
+				setUnrevoked((was) => was.filter((each) => each.id !== id));
+				return undefined;
+			}}
+			onRemoveRule={async (id, rule) => {
 				setConnections((was) =>
 					was.map((each) =>
 						each.id === id ? { ...each, rules: each.rules.filter((one) => one.id !== rule) } : each,
@@ -276,20 +314,30 @@ function PagePreview({ state }: { state: PageState }) {
 	);
 }
 
+const UNREVOKED: readonly UnrevokedApp[] = [
+	{ id: "github-old", app: GITHUB, who: "ada-lovelace", why: "not-possible" },
+	{ id: "gmail-old", app: GMAIL, who: "ada@home.example", why: "trying-again" },
+];
+
 function BotPreview({
 	bot,
+	read: readAtFirst,
 	start,
 	onOpenApps,
 }: {
 	bot: string;
+	read: "loading" | "unread" | "ready";
 	start: readonly BotApp[];
 	onOpenApps: () => void;
 }) {
+	const [read, setRead] = useState(readAtFirst);
 	const [apps, setApps] = useState(start);
 	const change = async (id: string, next: (app: BotApp) => BotApp) => {
 		setApps((was) => was.map((app) => (app.connection.id === id ? next(app) : app)));
 		return undefined;
 	};
+	if (read === "loading") return <LoadingBotApps bot={bot} />;
+	if (read === "unread") return <UnreadBotApps bot={bot} onReload={() => setRead("ready")} />;
 	return (
 		<BotApps
 			bot={bot}
@@ -454,7 +502,18 @@ function ApproveTalk() {
 			<Said you>
 				Answer Marco, tidy up the branch rules, and tell people on 482 that it’s fixed.
 			</Said>
-			{[EMAIL_CHANGE, DELETION, RULESET, COMMENT].map((change) => (
+			{[EMAIL_CHANGE, DELETION, RULESET, COMMENT, RELEASE].map((change) => (
+				<ApprovalPreview key={change.change.action} start={change} />
+			))}
+		</Messages>
+	);
+}
+
+function NotSentTalk() {
+	return (
+		<Messages>
+			<Said you>Tell people on 482 that it’s fixed, and delete the old branch.</Said>
+			{NOT_SENT.map((change) => (
 				<ApprovalPreview key={change.change.action} start={change} />
 			))}
 		</Messages>

@@ -164,7 +164,7 @@ _Avoid_: Document, attachment
 
 **Unverified**
 
-A fact or memory file from a website, an app, a command, an email, or another bot. The bot keeps the source and uses an unverified fact only once the owner confirms it.
+A fact or memory file from a website, an app, a command, an email, or another bot. What another bot passes on also names the apps it was read from. The bot keeps the source and uses an unverified fact only once the owner confirms it.
 _Avoid_: Unconfirmed, external
 
 **Shared profile**
@@ -206,7 +206,7 @@ _Avoid_: Preset, bundle
 
 **Site request**
 
-A bot asking the owner, in the conversation, to approve a site the shared computer was blocked from reaching.
+A bot asking the owner, in the conversation, to approve a site the shared computer was blocked from reaching. It shows the whole address that opens once the owner allows the site.
 _Avoid_: Permission prompt, popup
 
 **Approval request**

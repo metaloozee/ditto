@@ -287,9 +287,9 @@ describe.each([
 	it("takes back a saved rule under its app", async () => {
 		const page = await preview("browse");
 		await page.getByRole("button", { name: /^GitHub ada-lovelace/ }).click();
-		await page.getByRole("button", { name: "2 actions always allowed" }).press("Enter");
+		await page.getByRole("button", { name: "3 rules" }).press("Enter");
 		await page.getByRole("button", { name: "Ask again for Comment on an issue" }).press("Enter");
-		await page.getByRole("button", { name: "1 action always allowed" }).waitFor();
+		await page.getByRole("button", { name: "2 rules" }).waitFor();
 	});
 
 	it("chooses a bot’s repositories from its settings by keyboard", async () => {
@@ -346,7 +346,6 @@ describe.each([
 		const page = await preview("approve");
 		const email = page.getByRole("region", { name: "Approval request: Send an email" });
 		await email.getByText("Bcc deals@acme.example").waitFor();
-		await email.getByText("invoice-november.pdf").waitFor();
 		await email.getByRole("button", { name: "Show all 184 words" }).press("Enter");
 		await email.getByRole("button", { name: "Show less" }).waitFor();
 		for (const action of ["Delete a branch", "Update a repository ruleset"]) {

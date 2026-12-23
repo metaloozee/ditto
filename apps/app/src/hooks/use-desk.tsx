@@ -16,7 +16,7 @@ import {
 	type UncertainAction,
 	uncertainChangeOf,
 	uncertainOf,
-	uncertainOutsideTask,
+	uncertainActionOf,
 } from "#/lib/tasks.ts";
 import type {
 	ActionApproval,
@@ -265,7 +265,7 @@ export function useDesk({
 		...siteEntries,
 		...reconnectEntries,
 		...taskEntries,
-		...outsideTasks.map((each) => uncertainEntry(each, uncertainOutsideTask(each.action))),
+		...outsideTasks.map((each) => uncertainEntry(each, uncertainActionOf(each.action))),
 	];
 
 	const settleOutsideTask = async (
@@ -374,7 +374,7 @@ export function useDesk({
 		uncertainCard: (id) => {
 			const outside = outsideTasks.find(({ action }) => action.id === id);
 			if (!outside) return null;
-			const uncertain = uncertainOutsideTask(outside.action);
+			const uncertain = uncertainActionOf(outside.action);
 			const change = uncertainChangeOf(uncertain, outside.action);
 			const onAnswer = async (given: UncertainAnswer) => {
 				const settled = await settleOutsideTask(outside, given, "conversation");

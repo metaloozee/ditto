@@ -1,6 +1,8 @@
 import * as z from "zod/mini";
 
+import { sameName } from "./app-access.ts";
 import type { AppRead, EarlierResult, UsableApp } from "./app-rpc.ts";
+import { sha256Hex } from "./digest.ts";
 import { shownAppSchema } from "./lib/apps.ts";
 
 type Kept = Exclude<AppRead, { repositories: unknown }>;
@@ -44,12 +46,6 @@ interface Fetched {
 	read: Kept;
 }
 
-async function digestOf(asked: unknown): Promise<string> {
-	const bytes = new TextEncoder().encode(JSON.stringify(asked));
-	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-	return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 const resultOf = ({ result, connection, source, at }: Row): EarlierResult => ({
 	id: result,
 	connection,
@@ -85,7 +81,7 @@ export class AppReferences {
 
 	async keep({ turn, call, by, action, args, from = 0, read }: Fetched): Promise<string> {
 		const { connection, app, who } = by;
-		const asked = await digestOf([connection, action, args]);
+		const asked = await sha256Hex(JSON.stringify([connection, action, args]));
 		const quote = crypto.randomUUID();
 		const source: Source = {
 			app,
@@ -123,17 +119,25 @@ export class AppReferences {
 		return quote;
 	}
 
-	before(turn: string, connections: readonly string[]): EarlierResult[] {
+	before(
+		turn: string,
+		usable: readonly Pick<UsableApp, "connection" | "repositories">[],
+	): EarlierResult[] {
+		const isStillOpen = ({ connection, repository }: EarlierResult) => {
+			const chosen = usable.find((each) => each.connection === connection)?.repositories;
+			return !chosen || chosen.some((name) => repository && sameName(name, repository));
+		};
 		return this.#sql
 			.exec<Row>(
 				`SELECT * FROM ditto_app_results
 				WHERE is_first = 1 AND turn_id <> ? AND connection IN (SELECT value FROM json_each(?))
 				ORDER BY seq DESC`,
 				turn,
-				JSON.stringify(connections),
+				JSON.stringify(usable.map(({ connection }) => connection)),
 			)
 			.toArray()
-			.map(resultOf);
+			.map(resultOf)
+			.filter(isStillOpen);
 	}
 
 	part(id: string, from?: number): EarlierPart | undefined {

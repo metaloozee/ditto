@@ -4,6 +4,7 @@ import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 
 import type { BotApps } from "./app-rpc.ts";
 import type { Turn } from "./bot-rpc.ts";
+import { labelOf } from "./lib/apps.ts";
 import {
 	type AssignOrder,
 	BOT_NAME_LENGTH,
@@ -188,7 +189,7 @@ export interface Orders {
 	retry(task: string): Promise<{ text: string } | { refused: string }>;
 	readFile(name: string, from?: number): Promise<ReadPart | { refused: string }>;
 	judge(
-		judgement: Omit<Judgement, "turn">,
+		judgement: Omit<Judgement, "turn" | "appsRead">,
 	): Promise<{ outcome: CheckOutcome } | { refused: string }>;
 	propose(text: string): Promise<{ text: string } | { refused: string }>;
 }
@@ -239,7 +240,7 @@ const LISTED =
 const REPOSITORIES_NAMED = 10;
 
 function appHeld({ app, who, repositories }: BotApps["apps"][number]): string {
-	const name = who ? `${app.name} (${who})` : app.name;
+	const name = labelOf({ app, who });
 	if (!repositories) return name;
 	if (repositories.length === 0) return `${name}, in no repository yet`;
 	const more = repositories.length - REPOSITORIES_NAMED;

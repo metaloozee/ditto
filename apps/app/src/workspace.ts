@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
 import { AppAccess, type EndedAccess, sameName as isSameRepository } from "./app-access.ts";
+import { isActionName } from "./app-actions.ts";
 import { AppCalls, type ProposedChange } from "./app-calls.ts";
 import { AppReconnects } from "./app-reconnects.ts";
 import { partOf } from "./app-results.ts";
@@ -20,6 +21,7 @@ import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { DeskFeed } from "./desk-feed.ts";
+import { sha256Hex } from "./digest.ts";
 import {
 	type AppDispatch,
 	type Dispatch,
@@ -34,7 +36,6 @@ import {
 	identityOf,
 	isActionKind,
 	mayBeAlwaysAllowed,
-	isRuledKind,
 	readAnswer,
 	sameArguments,
 	type StoredAnswer,
@@ -101,6 +102,7 @@ import type {
 	ScreenWait,
 	IsolationCheck,
 	IsolationReport,
+	AppsRead,
 	Judgement,
 	Member,
 	NewRule,
@@ -127,6 +129,7 @@ import type {
 	Reconnected,
 	ReadSiteList,
 	RuledKind,
+	TooLate,
 	RuleTarget,
 	Deletion,
 	SentAction,
@@ -325,6 +328,7 @@ const syntheticSchema = z.object({
 interface Loading {
 	bot: string;
 	task: string;
+	url?: string;
 }
 
 const LOADING = "loading";
@@ -944,9 +948,7 @@ function parseShellAction(sent: unknown): ShellAction | string {
 
 async function digestOf(bot: string, task: string, action: GatedAction): Promise<string> {
 	const owned = JSON.stringify([bot, task]).slice(0, -1);
-	const named = new TextEncoder().encode(`${owned},${identityOf(action)}]`);
-	const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", named));
-	return [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+	return sha256Hex(`${owned},${identityOf(action)}]`);
 }
 
 function asOfNow(approval: ActionApproval): ActionApproval {
@@ -1039,15 +1041,13 @@ interface KeptScreenWait {
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-const ACTION_NAME = /^[A-Z][A-Z0-9_]{0,199}$/;
-
 const PARSE_TARGET: Parsers<{ [K in RuledKind]: RuleTarget<K> }> = {
 	shell: ({ pattern }) =>
 		typeof pattern === "string" && pattern.trim() !== "" && pattern.length <= MAX_COMMAND
 			? { kind: "shell", pattern }
 			: `pattern takes up to ${MAX_COMMAND} characters`,
 	app: ({ connection, action }) =>
-		typeof connection === "string" && typeof action === "string" && ACTION_NAME.test(action)
+		typeof connection === "string" && typeof action === "string" && isActionName(action)
 			? { kind: "app", connection, action }
 			: "app takes a connection and the exact name of an action",
 };
@@ -1058,7 +1058,7 @@ function parseRule(sent: unknown): NewRule | string {
 	if (effect !== "ask" && effect !== "allow" && effect !== "deny") {
 		return "effect takes ask, allow or deny";
 	}
-	if (!isRuledKind(kind)) return "Only rules for shell commands and app actions are supported";
+	if (!isActionKind(kind)) return "Only rules for shell commands and app actions are supported";
 	if (kind === "app" && effect === "allow") {
 		return "Always allow an app's action by answering its approval request";
 	}
@@ -1355,10 +1355,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} catch (error) {
 			console.error("The bot-list projection update failed", error);
 		}
-		const untold =
-			[...this.ctx.storage.kv.list({ prefix: "tell:", limit: 1 })].length > 0 ||
-			this.#reconnects.untold().length > 0;
-		if (untold || this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
+		const isUntold = ["tell:", "tellApproval:", "tellUncertain:", "tellReconnect:"].some(
+			(prefix) => [...this.ctx.storage.kv.list({ prefix, limit: 1 })].length > 0,
+		);
+		if (isUntold || this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
 			await this.#tellLater();
 		}
 		if (this.#toCleanUp().length > 0) await this.cleanUpDeleted();
@@ -1386,9 +1386,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#members().find((member) => member.id === id);
 	}
 
+	readonly #stoppedTurns = new Set<string>();
+
 	#barred(bot: string, turn: string): { refused: "not-a-member" | "cancelled" } | undefined {
 		if (!this.#member(bot)) return { refused: "not-a-member" };
-		return this.#tasks.isCancelled(bot, turn) ? { refused: "cancelled" } : undefined;
+		return this.#stoppedTurns.has(turn) || this.#tasks.isCancelled(bot, turn)
+			? { refused: "cancelled" }
+			: undefined;
 	}
 
 	#deletedRecords(): DeletedBot[] {
@@ -1581,73 +1585,66 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { gated: { ...outcome, why } };
 	}
 
+	stopAppWork(turn: string): void {
+		this.#stoppedTurns.add(turn);
+	}
+
 	appTurnOver(bot: string, turn: string): ActionApproval[] {
 		const isLeftWaiting = this.#reconnects.waiting().some((each) => each.turn === turn);
 		if (isLeftWaiting) {
 			this.#reconnects.drop((each) => each.status === "waiting" && each.turn === turn);
 			this.#spread();
 		}
+		return this.ctx.storage.transactionSync(() =>
+			this.#endAllowedChanges(bot, "turn-over", (each) => each.turn === turn),
+		);
+	}
+
+	#endAllowedChanges(
+		bot: string,
+		tooLate: TooLate,
+		isEnded: (allowed: { action: AppChangeAction; turn?: string }) => boolean,
+	): ActionApproval[] {
 		const late = this.#approvals()
-			.filter(
-				({ action, status, tooLate, ...each }) =>
-					action.kind === "app" &&
-					status === "approved" &&
-					!tooLate &&
-					each.bot === bot &&
-					each.turn === turn,
-			)
-			.map((approval): ActionApproval => ({ ...approval, tooLate: "turn-over" }));
+			.filter(({ status, tooLate: was, ...each }) => {
+				if (each.bot !== bot || status !== "approved" || was) return false;
+				const { action, turn } = each;
+				return action.kind === "app" && isEnded({ action, turn });
+			})
+			.map((approval): ActionApproval => ({ ...approval, tooLate }));
 		const unretried = this.#dispatches
 			.by(bot)
 			.filter(isAppDispatch)
 			.filter(
 				(sent) =>
-					sent.turn === turn &&
 					sent.status === "unknown" &&
 					sent.answer === "once" &&
 					!sent.tooLate &&
+					isEnded(sent) &&
 					this.#dispatches.latest(sent.task, sent.digest)?.id === sent.id,
 			);
 		if (late.length + unretried.length === 0) return [];
-		this.ctx.storage.transactionSync(() => {
-			for (const each of late) this.ctx.storage.kv.put(`approval:${each.id}`, each);
-			for (const sent of unretried) {
-				this.#dispatches.update(sent, { tooLate: "turn-over" });
-				if (this.#tasks.get(sent.task)) this.#tasks.changed(sent.task);
-			}
-			for (const { task } of late) if (this.#tasks.get(task)) this.#tasks.changed(task);
-		});
+		for (const each of late) this.ctx.storage.kv.put(`approval:${each.id}`, each);
+		for (const sent of unretried) this.#dispatches.update(sent, { tooLate });
+		for (const { task } of [...late, ...unretried]) {
+			if (this.#tasks.get(task)) this.#tasks.changed(task);
+		}
 		this.#desk.changed();
 		this.#spread();
 		return late;
 	}
 
 	#endPermits({ bot, connection, repositories }: EndedAccess): void {
-		const isEnded = ({ action }: { action: GatedAction }) =>
-			action.kind === "app" &&
-			action.connection === connection &&
-			(repositories?.some((each) => isSameRepository(each, repositoryOf(action))) ?? true);
-		const ended = this.#approvals()
-			.filter((each) => each.bot === bot && each.status === "approved" && !each.tooLate)
-			.filter(isEnded)
-			.map((each): ActionApproval => ({ ...each, tooLate: "access-ended" }));
-		const unretried = this.#dispatches
-			.by(bot)
-			.filter(isAppDispatch)
-			.filter((sent) => sent.status === "unknown" && sent.answer === "once" && !sent.tooLate)
-			.filter(isEnded)
-			.filter((sent) => this.#dispatches.latest(sent.task, sent.digest)?.id === sent.id);
-		if (ended.length + unretried.length === 0) return;
-		for (const each of ended) {
-			this.ctx.storage.kv.put(`approval:${each.id}`, each);
-			this.ctx.storage.kv.put(`tellApproval:${each.id}`, each);
-		}
-		for (const sent of unretried) this.#dispatches.update(sent, { tooLate: "access-ended" });
-		for (const { task } of [...ended, ...unretried]) {
-			if (this.#tasks.get(task)) this.#tasks.changed(task);
-		}
-		this.#desk.changed();
-		this.#spread();
+		if (!repositories) this.#settleWithoutAccess();
+		const ended = this.#endAllowedChanges(
+			bot,
+			"access-ended",
+			({ action }) =>
+				action.connection === connection &&
+				(repositories?.some((each) => isSameRepository(each, repositoryOf(action))) ?? true),
+		);
+		if (ended.length === 0) return;
+		for (const each of ended) this.ctx.storage.kv.put(`tellApproval:${each.id}`, each);
 		this.ctx.waitUntil(
 			this.#tellLater()
 				.then(() => Promise.all(ended.map((each) => this.#toldApproval(each))))
@@ -1674,7 +1671,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async endAppAccess(connection: string): Promise<void> {
 		await this.#tellLater();
 		this.#forgetApp(connection);
-		this.#settleWithoutAccess();
 	}
 
 	reconnectsOf(bot: string): ReconnectRequest[] {
@@ -1691,8 +1687,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { connection, request, via, isSameAccount, signedInAs } = done;
 		await this.#tellLater();
 		this.ctx.storage.transactionSync(() => {
-			if (!isSameAccount) this.#forgetApp(connection);
-			const answeredFrom = this.#reconnects.get(request)?.bot;
+			const answeredFrom = request && this.#reconnects.get(request)?.bot;
 			this.#reconnects.settle(
 				this.#reconnects.waiting().filter((each) => each.connection === connection),
 				{
@@ -1702,6 +1697,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					...(signedInAs && { signedInAs }),
 				},
 			);
+			if (!isSameAccount) this.#forgetApp(connection);
 		});
 		this.#spreadReconnects();
 		this.#acknowledge("reconnect");
@@ -1731,6 +1727,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async #toldReconnect(request: ReconnectRequest): Promise<boolean> {
+		await this.#waitOnNext(request.bot, request.turn);
 		const owner = this.ctx.storage.kv.get<string>("owner");
 		if (owner && this.#member(request.bot)) {
 			try {
@@ -2087,10 +2084,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return changed ? { changed } : { missing: true };
 	}
 
-	async replyInThread(bot: string, { thread, turn, text }: ThreadReply): Promise<void> {
+	async replyInThread(bot: string, { thread, turn, text, appsRead }: ThreadReply): Promise<void> {
 		const from = this.#member(bot);
 		if (!from || !text.trim()) return;
-		await this.#postAfter(() => this.#threads.say(thread, from, turn, text));
+		await this.#postAfter(() => this.#threads.say(thread, from, turn, text, { appsRead }));
 		this.#acknowledge("thread");
 	}
 
@@ -2149,9 +2146,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return sent;
 	}
 
-	async endedWithoutResult(bot: string, turn: string): Promise<void> {
+	async endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void> {
 		if (!this.#member(bot)) return;
-		this.#tasks.endedWithoutResult(bot, turn);
+		this.#tasks.endedWithoutResult(bot, turn, read);
 		this.#spread();
 	}
 
@@ -2175,7 +2172,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async judge(
 		bot: string,
-		{ turn, accept, missing = "", findings = [] }: Judgement,
+		{ turn, accept, missing = "", findings = [], appsRead }: Judgement,
 	): Promise<{ outcome: CheckOutcome } | { refused: string }> {
 		if (!this.#member(bot)) return { refused: NOT_A_MEMBER };
 		const task = this.#tasks.readIn(bot, turn);
@@ -2191,7 +2188,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const lacking = missing.trim().slice(0, MISSING_LENGTH);
 			if (!lacking) return { refused: "Say exactly what the result is missing." };
 			const outcome = await this.#deliverAfter(() =>
-				this.#tasks.giveBack(task.id, turn, [lacking]),
+				this.#tasks.giveBack(task.id, turn, [lacking], { appsRead }),
 			);
 			return outcome ? { outcome } : over;
 		}
@@ -2344,9 +2341,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#tasks.looked(watched, Date.now(), true);
 	}
 
-	async #waitsForOwner(watched: Watched): Promise<boolean> {
-		const { task, bot, turn } = watched;
-		if (!turn) return false;
+	async #askedOfOwner(task: string, bot: string, turn: string) {
 		const approvals = this.#approvals().filter((each) => each.bot === bot && each.turn === turn);
 		const sites = (await this.siteRequests(bot)).filter((each) => each.task === turn);
 		const reconnects = this.reconnectsOf(bot).filter((each) => each.turn === turn);
@@ -2364,6 +2359,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		else if (reconnect) {
 			waitsFor = { kind: "reconnect", id: reconnect.id, app: reconnect.app.name };
 		}
+		return { approvals, sites, reconnects, lost, waitsFor };
+	}
+
+	async #waitOnNext(bot: string, turn: string): Promise<void> {
+		const delegated = this.#tasks.ofTurn(bot, turn);
+		if (delegated?.state !== "running") return;
+		const { waitsFor } = await this.#askedOfOwner(delegated.id, bot, turn);
+		if (!waitsFor || this.#tasks.get(delegated.id)?.state !== "running") return;
+		this.#tasks.waitOnOwner(delegated.id, turn, waitsFor);
+		this.#spread();
+	}
+
+	async #waitsForOwner(watched: Watched): Promise<boolean> {
+		const { task, bot, turn } = watched;
+		if (!turn) return false;
+		const asked = await this.#askedOfOwner(task, bot, turn);
+		const { approvals, sites, reconnects, lost, waitsFor } = asked;
 		if (waitsFor) {
 			if (watched.checks) this.#tasks.looked(watched, Date.now(), false);
 			else this.#tasks.waitOnOwner(task, turn, waitsFor);
@@ -2981,7 +2993,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	): Promise<ChangeOutcome> {
 		const { bot, turn, action } = sent;
 		const unopened = await this.#appCalls.openForChange(bot, action, why);
-		if (unopened) return { refused: "app-refused", why: unopened };
+		if (unopened) {
+			const isSignedOut = "failed" in unopened && unopened.failed === "access-lost";
+			if (approval && isSignedOut) this.#holdUp(approval.id);
+			return { refused: "app-refused", why: unopened };
+		}
 		let used: ActionApproval | undefined;
 		if (approval) {
 			const now = this.#approvals().find(({ id }) => id === approval.id);
@@ -3040,6 +3056,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (this.#tasks.get(sent.task)) this.#tasks.changed(sent.task);
 		this.#spread();
 		return { changed: action, ...(kept && { answer: kept }) };
+	}
+
+	#holdUp(id: string): void {
+		const key = `approval:${id}`;
+		const approval = this.ctx.storage.kv.get<ActionApproval>(key);
+		if (approval) this.ctx.storage.kv.put(key, { ...approval, heldUp: true });
 	}
 
 	#scopeOf = (bot: string, turn: string): string => this.#threads.scopeOf(bot, turn) ?? turn;
@@ -3420,6 +3442,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		let latest: ActionApproval | undefined;
 		for (const each of this.#approvals()) {
 			if (each.bot !== sent.bot || each.task !== scope || each.digest !== sent.digest) continue;
+			if (each.status === "expired" && each.heldUp) continue;
 			if (each.status === "declined" || each.status === "expired") return each;
 			if (scope === sent.task || each.turn === sent.task) latest = each;
 		}
@@ -3499,6 +3522,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#spread();
 		}
 		await this.#tellLater();
+		const { bot, task, turn = task } = answered;
+		await this.#waitOnNext(bot, turn);
+		const { waitsFor: next } = await this.#askedOfOwner(delegated?.id ?? turn, bot, turn);
+		if (approved && next) this.#holdUp(id);
 		await this.#toldApproval(answered);
 		return Response.json(this.#approvals().find((each) => each.id === id) ?? answered);
 	}
@@ -3541,6 +3568,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			else if (delegated) this.#tasks.changed(task);
 		});
 		this.#spread();
+		await this.#waitOnNext(bot, turn);
 		await this.#toldUncertain(told);
 		const answered = this.#dispatches.effects(task).find((each) => each.id === id);
 		return Response.json({ ...told, ...(answered ? { action: answered } : {}) });
@@ -3810,22 +3838,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const body: unknown = await request.json().catch(() => null);
 				return await this.#answerUncertain(actionTask, actionId, body);
 			}
-			if (route === "GET /reconnects") {
-				const reconnects = this.#reconnects.all();
-				return Response.json({ reconnects }, { headers: { "cache-control": "no-store" } });
-			}
 			const reconnect = RECONNECT.exec(url.pathname)?.[1];
 			if (reconnect && request.method === "POST") {
 				return await this.#declineReconnect(reconnect, await request.json().catch(() => null));
 			}
+			if (url.pathname.startsWith("/app-access/")) await this.#tellLater();
 			const toAppAccess = await this.#appAccess.answer(request);
-			if (toAppAccess) {
-				if (request.method === "PUT") {
-					await this.#tellLater();
-					this.#settleWithoutAccess();
-				}
-				return toAppAccess;
-			}
+			if (toAppAccess) return toAppAccess;
 			if (route === "GET /site-sets") return Response.json(this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
 			if (setId && (request.method === "PUT" || request.method === "DELETE")) {
@@ -4484,7 +4503,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#keepRefusals();
 		const barred = this.#barred(bot, task);
 		if (barred) return barred;
-		this.ctx.storage.kv.put<Loading>(LOADING, { bot, task });
+		this.ctx.storage.kv.put<Loading>(LOADING, { bot, task, url });
 		let status: number | undefined;
 		let error: string | undefined;
 		try {
@@ -4548,7 +4567,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { refusals: refusals.blocked, cursor: { started: refusals.started, seq } };
 	}
 
-	#blockedRecords({ bot, task }: Loading, refusals: Refusal[]): Map<string, BlockedSite> {
+	#blockedRecords({ bot, task, url }: Loading, refusals: Refusal[]): Map<string, BlockedSite> {
 		const touched = new Map<string, BlockedSite>();
 		for (const { host, kind, at, screen } of refusals) {
 			if (screen !== "load") continue;
@@ -4563,8 +4582,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			touched.set(
 				key,
 				kept
-					? { ...kept, kind: kept.kind === "navigation" ? kept.kind : kind, lastAt: at }
-					: { task, bot, host, kind, screen, status: "pending", firstAt: at, lastAt: at },
+					? {
+							...kept,
+							...(url && kept.status === "pending" && { url }),
+							kind: kept.kind === "navigation" ? kept.kind : kind,
+							lastAt: at,
+						}
+					: {
+							task,
+							bot,
+							host,
+							...(url && { url }),
+							kind,
+							screen,
+							status: "pending",
+							firstAt: at,
+							lastAt: at,
+						},
 			);
 		}
 		return touched;
@@ -4611,10 +4645,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const answer = parseAnswer(body);
 		if (typeof answer === "string") return Response.json({ error: answer }, { status: 400 });
-		const { via: sentVia = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const { via: sentVia = "conversation", url } = (body ?? {}) as Record<string, unknown>;
 		const via = answeredViaSchema.safeParse(sentVia).data;
 		if (!via) {
 			return Response.json({ error: "Send via: desk | conversation" }, { status: 400 });
+		}
+		if (url !== undefined && url !== found.request.url) {
+			return Response.json(
+				{
+					error: "The bot wants to open another address by now. Look at it again",
+					request: found.request,
+				},
+				{ status: 409 },
+			);
 		}
 
 		const { hosts, everySite } = this.#sites();
@@ -4690,8 +4733,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			(each) =>
 				each.status === "pending" && this.#tasks.stillIn(bot, each.task)?.id === delegated.id,
 		);
-		if (!still) this.#tasks.move(delegated.id, "running");
-		else if (still.host !== delegated.waitsFor.host) {
+		if (!still) {
+			this.#tasks.move(delegated.id, "running");
+			await this.#waitOnNext(bot, task);
+		} else if (still.host !== delegated.waitsFor.host) {
 			this.#tasks.waitOnOwner(delegated.id, still.task, { kind: "site", host: still.host });
 		}
 		this.#spread();
@@ -4823,15 +4868,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async tellBotsAgain(): Promise<void> {
 		const queued = await this.ctx.storage.list<BlockedSite>({ prefix: "tell:" });
 		let missed = false;
-		for (const [, approval] of this.ctx.storage.kv.list<ActionApproval>({
-			prefix: "tellApproval:",
-		})) {
+		const { kv } = this.ctx.storage;
+		for (const [, approval] of allUnder<ActionApproval>(kv, "tellApproval:")) {
 			if (isActionKind(approval.action.kind))
 				missed = !(await this.#toldApproval(approval)) || missed;
 		}
-		for (const [, answered] of this.ctx.storage.kv.list<StoredAnswer>({
-			prefix: "tellUncertain:",
-		})) {
+		for (const [, answered] of allUnder<StoredAnswer>(kv, "tellUncertain:")) {
 			missed = !(await this.#toldUncertain(readAnswer(answered))) || missed;
 		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;

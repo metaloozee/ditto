@@ -18,6 +18,7 @@ export interface CatalogueAction extends AppAction {
 
 export type AppFault =
 	| "not-connected"
+	| "not-set-up"
 	| "no-such-action"
 	| "not-found"
 	| "no-permission"
@@ -41,6 +42,7 @@ export interface UsableApp {
 	connection: string;
 	app: ShownApp;
 	who?: string;
+	repositories?: string[];
 }
 
 export interface FoundActions {

@@ -44,6 +44,9 @@ describe("an email as it is sent", () => {
 		["a look-alike letter", { recipient_email: "m\u0430rco@northwind.example" }, "recipients"],
 		["a copy that isn't text", { cc: [{ email: "a@b.example" }] }, "recipients"],
 		["a line break in the subject", { subject: "Hi\r\nBcc: c@d.example" }, "no-text"],
+		["encoded text in the subject", { subject: "Hi =?UTF-8?B?ZXZpbA==?=" }, "encoded"],
+		["encoded text in an address", { recipient_email: "=?utf-8?q?ceo?=@a.example" }, "encoded"],
+		["encoded text in a copy", { bcc: ["=?utf-8?Q?ceo?=@a.example"] }, "encoded"],
 		["no subject", { subject: " " }, "no-text"],
 		["no text", { body: undefined }, "no-text"],
 	])("isn't sent with %s", (_, more, refused) => {
@@ -85,6 +88,15 @@ describe("what the owner is shown of an email", () => {
 			subject: "Fixed[U+202E]",
 			body: "Hi[U+200B]",
 			others: [],
+			emptyDefaults: ["Cc"],
+		});
+	});
+
+	it("names what it sends empty", () => {
+		const defaults = JSON.stringify({ footer: "" });
+		expect(shown({ priority: "", options: { tag: null } }, { defaults })).toMatchObject({
+			empty: ["Priority", "Options, tag"],
+			emptyDefaults: ["Footer"],
 		});
 	});
 

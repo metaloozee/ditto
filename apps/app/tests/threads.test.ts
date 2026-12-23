@@ -214,6 +214,22 @@ describe("group threads, whatever order things happen in", { timeout: 30_000 }, 
 		);
 	});
 
+	it("tells the other bots which apps a post was read from, also when they hear it later", () => {
+		const thread = new Thread();
+		thread.ownerSays();
+		const [owned] = thread.messages();
+		thread.threads.say(thread.id, member("ada"), owned?.id ?? "", "Three unread", {
+			appsRead: ["Gmail"],
+		});
+		const heard = thread.threads.outgoing("bo").map(({ delivery }) => delivery);
+		expect(heard.at(-1)).toMatchObject({ text: "Three unread", appsRead: ["Gmail"] });
+
+		thread.threads.add(thread.id, member("cy"));
+		thread.ownerSays();
+		const [caughtUp] = thread.threads.outgoing("cy").map(({ delivery }) => delivery);
+		expect(caughtUp?.earlier).toMatchObject([{}, { text: "Three unread", appsRead: ["Gmail"] }]);
+	});
+
 	it("stops at exactly the number of messages bots may exchange without the owner", () => {
 		const thread = new Thread();
 		thread.ownerSays();

@@ -1,5 +1,7 @@
 import type { Timeline, TransactionalKv } from "./timeline.ts";
 import {
+	type AppsRead,
+	appsReadIn,
 	type GroupThreadRecord,
 	MAX_THREAD_HOPS,
 	MAX_THREAD_RATE,
@@ -79,7 +81,13 @@ export class Threads {
 		return thread;
 	}
 
-	say(id: string, from: Sender, operation: string, text: string): ThreadEntry | undefined {
+	say(
+		id: string,
+		from: Sender,
+		operation: string,
+		text: string,
+		read?: AppsRead,
+	): ThreadEntry | undefined {
 		const by = from === "owner" ? "owner" : from.id;
 		const seen = `threadPost:${id}:${by}:${operation}`;
 		const before = this.#kv.get<string>(seen);
@@ -92,9 +100,13 @@ export class Threads {
 		return this.#storage.transactionSync(() => {
 			const stop =
 				sender === "owner" ? undefined : (thread.stop ?? this.#limit(thread, sender, at));
-			const entry = this.#append(id, { kind: "message", from: sender, text }, at);
+			const entry = this.#append(
+				id,
+				{ kind: "message", from: sender, text, ...appsReadIn(read) },
+				at,
+			);
 			this.#kv.put(seen, this.#entryKey(id, entry.seq));
-			const post: ThreadPost = { id: entry.id, from: sender, text, at };
+			const post: ThreadPost = { id: entry.id, from: sender, text, at, ...appsReadIn(read) };
 			const { stop: _, ...rest } = thread;
 			this.#kv.put<GroupThreadRecord>(`thread:${id}`, {
 				...rest,
@@ -352,7 +364,15 @@ export class Threads {
 			entry.seq < seq &&
 			!held.includes(entry.seq) &&
 			(entry.from === "owner" || entry.from.id !== bot)
-				? [{ id: entry.id, from: entry.from, text: entry.text, at: entry.at }]
+				? [
+						{
+							id: entry.id,
+							from: entry.from,
+							text: entry.text,
+							at: entry.at,
+							...appsReadIn(entry),
+						},
+					]
 				: [],
 		);
 		const ahead = unread.slice(0, Math.max(0, unread.length - EARLIER_TOLD));

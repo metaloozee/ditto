@@ -18,10 +18,11 @@ const NUMBERS = ["issue_number", "pull_number"];
 
 const EMOJI = "\\p{RGI_Emoji}";
 const ORDINARY_SPACE = "[\\n\\t ]|\\r\\n";
-const UNSEEN = "[\\p{C}\\p{Z}\\p{Default_Ignorable_Code_Point}\\u{2800}\\u{16FE4}\\u{1D159}]";
+const UNSEEN =
+	"[\\p{C}\\p{Z}\\p{Default_Ignorable_Code_Point}\\u{2800}\\u{16FE4}\\u{1D159}\\u{13441}\\u{13442}\\u{2D7F}\\u{1107F}\\u{11A47}\\u{11A99}]";
 const EMOJI_SPACE_OR_UNSEEN = new RegExp(`(${EMOJI}|${ORDINARY_SPACE})|${UNSEEN}`, "gv");
 
-const visible = (text: string): string =>
+export const visible = (text: string): string =>
 	text.replace(
 		EMOJI_SPACE_OR_UNSEEN,
 		(char, ordinary?: string) =>
@@ -101,6 +102,10 @@ function emailOf({ args, defaults = "{}", mayAddMore }: AppChangeAction): Change
 		body,
 		...rest
 	} = argumentsOf(args);
+	const sent = withoutUsual(rest);
+	const unset = withoutUsual(argumentsOf(defaults));
+	const empty = laidOut("", sent).empty;
+	const emptyDefaults = laidOut("", unset).empty;
 	return {
 		kind: "email",
 		to: listed(to, alsoTo),
@@ -109,12 +114,11 @@ function emailOf({ args, defaults = "{}", mayAddMore }: AppChangeAction): Change
 		subject: visible(String(subject)),
 		body: visible(String(body)),
 		others: [
-			...fieldsOf(withoutUsual(rest)),
-			...fieldsOf(withoutUsual(argumentsOf(defaults))).map(([name, value]): Field => [
-				`${UNSET}: ${lowerFirst(name)}`,
-				value,
-			]),
+			...fieldsOf(sent),
+			...fieldsOf(unset).map(([name, value]): Field => [`${UNSET}: ${lowerFirst(name)}`, value]),
 		],
+		...(empty.length > 0 && { empty }),
+		...(emptyDefaults.length > 0 && { emptyDefaults }),
 		...(mayAddMore && { mayAddMore }),
 	};
 }

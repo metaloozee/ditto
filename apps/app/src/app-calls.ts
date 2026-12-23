@@ -1,5 +1,13 @@
 import type { AppAccess } from "./app-access.ts";
-import { effectOfChange, filledIn, isReadOnly, isWithheld, refusedForMail } from "./app-actions.ts";
+import {
+	appNamed,
+	effectOfChange,
+	filledIn,
+	isActionName,
+	isReadOnly,
+	isWithheld,
+	refusedForMail,
+} from "./app-actions.ts";
 import { partOf } from "./app-results.ts";
 import type {
 	AppCallRecord,
@@ -44,8 +52,8 @@ export interface ProposedChange {
 	why: () => Refused | undefined;
 }
 
+const CALLED = "appCall:";
 const LONGEST_CHANGE = 100_000;
-const ACTION = /^[A-Z][A-Z0-9_]{0,199}$/;
 const QUERY_LENGTH = 200;
 const MAX_TRIES = 3;
 const FIRST_WAIT_MS = 1_000;
@@ -83,17 +91,24 @@ export class AppCalls {
 		const on = this.#around.access.switchedOn(bot);
 		return connected
 			.filter(({ id }) => on.includes(id))
-			.map(({ id, app, who }) => ({
-				handle: this.#lastingHandle(bot, app.id, id),
-				connection: id,
-				app: { id: app.id, name: app.name, logo: app.logo },
-				...(who && { who }),
-			}));
+			.map(({ id, app, who }) => {
+				const repositories = this.#around.access.chosen(bot, id);
+				return {
+					handle: this.#lastingHandle(bot, app.id, id),
+					connection: id,
+					app: { id: app.id, name: app.name, logo: app.logo },
+					...(who && { who }),
+					...(repositories && { repositories }),
+				};
+			});
 	}
 
 	forgetBot(bot: string): void {
 		const named = [...this.#kv.list({ prefix: `appHandles:${bot}:` })].map(([key]) => key);
-		for (const key of named) this.#kv.delete(key);
+		const called = [...this.#kv.list<AppCallRecord>({ prefix: CALLED })].flatMap(([key, record]) =>
+			record.bot === bot ? [key] : [],
+		);
+		for (const key of [...named, ...called]) this.#kv.delete(key);
 	}
 
 	#lastingHandle(bot: string, app: string, connection: string): string {
@@ -187,7 +202,7 @@ export class AppCalls {
 		const { action: slug, from } = order;
 		const connection = await this.#named(bot, order.app);
 		if (!connection) return this.#around.barred(bot, turn) ?? { refused: "no-such-app" };
-		if (!ACTION.test(slug)) return { failed: "no-such-action" };
+		if (!isActionName(slug)) return { failed: "no-such-action" };
 		const { access, credentials } = this.#around;
 		const catalogued = await this.#persisting(
 			() => this.#around.barred(bot, turn),
@@ -328,8 +343,7 @@ export class AppCalls {
 
 	async #named(bot: string, asked: string): Promise<string | undefined> {
 		const usable = await this.usable(bot);
-		return usable.find(({ handle }) => handle.toLowerCase() === asked.trim().toLowerCase())
-			?.connection;
+		return appNamed(usable, asked)?.connection;
 	}
 
 	async #persisting<T extends object>(
@@ -356,14 +370,17 @@ export class AppCalls {
 
 	record(sent: Pick<AppCallRecord, "bot" | "app" | "connection" | "action">) {
 		const at = new Date().toISOString();
-		const key = `appCall:${at}:${crypto.randomUUID()}`;
+		const key = `${CALLED}${at}:${crypto.randomUUID()}`;
 		const record: AppCallRecord = { ...sent, at, outcome: "sent" };
 		this.#kv.put(key, record);
-		return (outcome: AppCallRecord["outcome"]) =>
+		return (outcome: AppCallRecord["outcome"]) => {
+			const wasForgotten = this.#kv.get(key) === undefined;
+			if (wasForgotten) return;
 			this.#kv.put<AppCallRecord>(key, {
 				...record,
 				outcome,
 				endedAt: new Date().toISOString(),
 			});
+		};
 	}
 }

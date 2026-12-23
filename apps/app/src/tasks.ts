@@ -4,6 +4,8 @@ import { whyNotRequired } from "./task-check.ts";
 import type { Timeline, TransactionalKv } from "./timeline.ts";
 import {
 	type ActionApproval,
+	type AppsRead,
+	appsReadIn,
 	type Assignment,
 	type AssignOrder,
 	type CheckOutcome,
@@ -262,6 +264,7 @@ export class Tasks {
 			id,
 			title: order.title.trim(),
 			brief: order.brief.trim(),
+			...appsReadIn(draft.turn),
 			state: "pending",
 			requester,
 			bot,
@@ -470,7 +473,7 @@ export class Tasks {
 		return true;
 	}
 
-	giveBack(id: string, delivery: string, missing: string[]): CheckOutcome | null {
+	giveBack(id: string, delivery: string, missing: string[], read?: AppsRead): CheckOutcome | null {
 		const task = this.#kept(id);
 		if (!task || task.result?.delivery !== delivery) return null;
 		if (task.verdict?.delivery === delivery) return task.verdict.outcome;
@@ -486,16 +489,30 @@ export class Tasks {
 			}
 			const returns = task.returns + 1;
 			const turn = this.#hand(id);
-			this.#storage.kv.put<Kept>(`task:${id}`, { ...task, verdict, returns, turn });
+			this.#storage.kv.put<Kept>(`task:${id}`, {
+				...task,
+				...appsReadIn(task, read),
+				verdict,
+				returns,
+				turn,
+			});
 			this.move(id, "waiting", { waitsFor: { kind: "return" } });
 		});
 		return outcome;
 	}
 
-	proposeResult(bot: string, { operation, turn, text }: ProposedResult): void {
+	#noteAppsRead(bot: string, turn: string, read: AppsRead): void {
 		const task = this.#ofTurn(bot, turn);
+		if (!task || !read.appsRead) return;
+		this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, ...appsReadIn(task, read) });
+	}
+
+	proposeResult(bot: string, { operation, turn, text, appsRead }: ProposedResult): void {
 		const seen = `taskResult:${operation}`;
-		if (!task || this.#storage.kv.get(seen)) return;
+		if (this.#storage.kv.get(seen)) return;
+		this.#noteAppsRead(bot, turn, { appsRead });
+		const task = this.#ofTurn(bot, turn);
+		if (!task) return;
 		const { files } = task;
 		const whole = text.trim();
 		const said =
@@ -540,8 +557,9 @@ export class Tasks {
 		this.#storage.kv.put<Kept>(`task:${id}`, { ...task, result });
 	}
 
-	endedWithoutResult(bot: string, turn: string): void {
+	endedWithoutResult(bot: string, turn: string, read: AppsRead = {}): void {
 		if (this.#hasEnded(turn)) return;
+		this.#noteAppsRead(bot, turn, read);
 		const task = this.#ofTurn(bot, turn);
 		if (task?.files.some((file) => file.turn === turn)) {
 			return this.proposeResult(bot, { operation: turn, turn, text: "" });
@@ -667,6 +685,7 @@ export class Tasks {
 			...(stalled ? { stalled: kept.state === "failed" ? "over" : "open" } : {}),
 			brief: briefOf(kept),
 			requires,
+			...appsReadIn(kept, parent),
 			...(failed ? { failed: missingFrom(kept) ?? [] } : {}),
 			...(within
 				? {
@@ -777,6 +796,7 @@ const assignmentOf = (id: string, task: DelegatedTask & Pick<Kept, "retries">): 
 	title: task.title,
 	brief: briefOf(task),
 	from: task.requester,
+	...appsReadIn(task),
 	depth: task.depth,
 	authority: task.authority,
 	...(task.state === "pending" && task.retries ? { again: true as const } : {}),
