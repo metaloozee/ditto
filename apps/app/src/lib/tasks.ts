@@ -38,7 +38,7 @@ export type Phase =
 	| "cancelled";
 
 export interface UncertainAction {
-	command: string;
+	what: string;
 	change?: AppChange;
 	happened: string;
 	risk: string;
@@ -242,12 +242,12 @@ const shown = (task: Standing | TaskView["subtasks"][number]) => ({
 const timeOf = (at: string) =>
 	new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
-export function uncertainOutsideTask(action: TaskAction): UncertainAction {
+export function uncertainActionOf(action: TaskAction): UncertainAction {
 	const time = timeOf(action.sentAt);
 	switch (action.kind) {
 		case "shell":
 			return {
-				command: action.command,
+				what: action.command,
 				happened: action.started
 					? `This command started at ${time}, but the computer stopped answering before it said how it went.`
 					: `This command was sent at ${time}, but the computer stopped answering, so it may or may not have run.`,
@@ -256,7 +256,7 @@ export function uncertainOutsideTask(action: TaskAction): UncertainAction {
 			};
 		case "app":
 			return {
-				command: actionText(action),
+				what: actionText(action),
 				change: changeOf(action),
 				happened: `Ditto sent this at ${time} and ${action.app.name} never answered. It may already have happened.`,
 				risk: `Check in ${action.app.name} first. Ditto can’t look it up, and trying again could do it twice.`,
@@ -278,7 +278,7 @@ export const uncertainChangeOf = (
 
 export function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
 	const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
-	const uncertain = uncertainOutsideTask(action);
+	const uncertain = uncertainActionOf(action);
 	const expired = uncertain.status === "waiting" && task && isOver(shown(task));
 	return {
 		...uncertain,
