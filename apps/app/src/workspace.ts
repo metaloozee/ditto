@@ -1375,6 +1375,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#appAccess.check(bot, connection, action, args);
 	}
 
+	endAppAccess(connection: string): void {
+		this.#appAccess.forgetConnection(connection);
+	}
+
 	#toCleanUp(): DeletedBot[] {
 		return this.#deletedRecords().filter(({ left }) => left.length > 0);
 	}
