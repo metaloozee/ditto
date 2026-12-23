@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { actionRules, removeActionRule } from "#/lib/action-rules-api.ts";
 import {
 	disconnectApp,
 	readAppAccess,
@@ -7,11 +8,12 @@ import {
 	readOfferedApps,
 } from "#/lib/apps-api.ts";
 import { withBots, type App, type Catalogue, type ConnectedApp } from "#/lib/apps.ts";
-import type { BotAppAccess, Member } from "#/workspace-rpc.ts";
+import type { ActionRule, BotAppAccess, Member } from "#/workspace-rpc.ts";
 
 interface Connected {
 	apps: readonly ConnectedApp[];
 	access: readonly BotAppAccess[];
+	rules: readonly ActionRule[];
 }
 
 export function useApps(
@@ -19,7 +21,11 @@ export function useApps(
 	bots: readonly Pick<Member, "id" | "name">[],
 	onRead: (known: readonly App[]) => void,
 ) {
-	const [connected, setConnected] = useState<Connected>({ apps: [], access: [] });
+	const [connected, setConnected] = useState<Connected>({
+		apps: [],
+		access: [],
+		rules: [],
+	});
 	const [catalogue, setCatalogue] = useState<Catalogue>({ state: "loading" });
 	const read = useRef(onRead);
 	useEffect(() => {
@@ -29,9 +35,13 @@ export function useApps(
 	const load = useCallback(async () => {
 		setCatalogue({ state: "loading" });
 		const offering = readOfferedApps();
-		const [apps, access] = await Promise.all([readConnectedApps(), readAppAccess(workspaceId)]);
-		const known = apps && access;
-		if (known) setConnected({ apps, access });
+		const [apps, access, rules] = await Promise.all([
+			readConnectedApps(),
+			readAppAccess(workspaceId),
+			actionRules(workspaceId),
+		]);
+		const known = apps && access && rules;
+		if (known) setConnected({ apps, access, rules });
 		const offered = await offering;
 		setCatalogue(known && offered ? offered : { state: "unavailable" });
 		read.current([
@@ -53,10 +63,18 @@ export function useApps(
 		return ended;
 	};
 
+	const askAgain = async (_connection: string, rule: string) => {
+		const refused = await removeActionRule(workspaceId, rule);
+		if (refused) return refused;
+		setConnected((was) => ({ ...was, rules: was.rules.filter(({ id }) => id !== rule) }));
+		return undefined;
+	};
+
 	return {
-		connections: withBots(connected.apps, connected.access, bots),
+		connections: withBots(connected.apps, connected.access, bots, connected.rules),
 		catalogue,
 		reload: load,
 		disconnect,
+		askAgain,
 	};
 }

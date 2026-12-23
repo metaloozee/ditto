@@ -312,6 +312,7 @@ export interface DeskAction {
 
 interface RuleTargets {
 	shell: { pattern: string };
+	app: { connection: string; action: string };
 }
 
 export type RuledKind = keyof RuleTargets;
@@ -356,6 +357,16 @@ export type ChangeOutcome =
 	| { changed: AppChangeAction; answer?: ReadPart; found?: true }
 	| { refused: "app-refused"; why: AppRefusal }
 	| NotRun;
+
+export interface ChangeStanding {
+	hasReadApp: boolean;
+	review?: { digest: string; verdict: Verdict };
+}
+
+export interface ReviewNeeded {
+	needsReview: AppChangeAction;
+	digest: string;
+}
 
 export type NotRun =
 	| { refused: "denied"; rule: ActionRule }
@@ -879,7 +890,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		turn: string,
 		order: AppOrder,
 		call: string,
-	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome }>;
+		standing?: ChangeStanding,
+	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome } | ReviewNeeded>;
 	appTurnOver(bot: string, turn: string): ActionApproval[];
 	endAppAccess(connection: string): Promise<void>;
 	reconnectsOf(bot: string): ReconnectRequest[];

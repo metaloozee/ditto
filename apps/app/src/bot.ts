@@ -50,7 +50,7 @@ import {
 import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
 import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
-import { readVerdict, REVIEW_ACTION, reviewPrompt, withSteers } from "./lib/action-review.ts";
+import { readVerdict, reviewPrompt, REVIEWS, withSteers } from "./lib/action-review.ts";
 import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
 import { stepOf } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
@@ -93,6 +93,7 @@ import type {
 	Assignment,
 	BlockedSite,
 	ChangeOutcome,
+	ChangeStanding,
 	GatedAction,
 	GatedOutcome,
 	Member,
@@ -459,6 +460,8 @@ const NOT_RUN: Record<ActionKind, Partial<Record<Refused, string>>> = {
 		"computer-refused": "The computer refused the command, so it didn't run.",
 	},
 	app: {
+		denied:
+			"The owner's rules never allow this change, so it wasn't made. Don't try it another way.",
 		declined:
 			"The owner declined this change, so it wasn't made. Don't ask for it again in this task; carry on without it or tell the owner what you need.",
 		expired:
@@ -775,7 +778,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				appNamed(await workspace.usableApps(this.#botId), order.app);
 			const step = stepOf(order);
 			if (named) await this.#useApp(turnId, named, step, { phase: "working" });
-			const answered = await workspace.runAppAction(this.#botId, turnId, order, call);
+			const sends = (standing: ChangeStanding) =>
+				workspace.runAppAction(this.#botId, turnId, order, call, standing);
+			let answered = await sends({ hasReadApp: this.#hasReadApp(turnId) });
+			while ("needsReview" in answered) {
+				const { needsReview, digest } = answered;
+				const verdict = await this.#review(turnId, needsReview);
+				answered = await sends({ hasReadApp: true, review: { digest, verdict } });
+			}
 			if ("gated" in answered) return this.#changed(turnId, step, order, named, answered.gated);
 			const read = answered;
 			if ("failed" in read) await this.#waitToReconnect(turnId, read);
@@ -2453,13 +2463,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	#hasReadApp(turnId: string): boolean {
+		return this.#turn?.id !== turnId || this.#turn.appsRead !== undefined;
+	}
+
 	async #gated(
 		workspace: Pick<WorkspaceRpc, "gated">,
 		turnId: string,
 		action: ShellAction,
 		call: string,
 	): Promise<Extract<GatedOutcome, { ran: unknown }> | { text: string; pause: boolean }> {
-		const hasReadApp = this.#turn?.id !== turnId || this.#turn.appsRead !== undefined;
+		const hasReadApp = this.#hasReadApp(turnId);
 		let outcome: GatedOutcome = await workspace.gated(
 			this.#botId,
 			turnId,
@@ -2566,7 +2580,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.#read(turnId, host ? { kind: "site", host } : { kind: "computer" });
 	}
 
-	async #review(turnId: string, action: ShellAction): Promise<Verdict> {
+	async #review(turnId: string, action: GatedAction): Promise<Verdict> {
 		const turn =
 			this.#turn?.id === turnId ? this.#turn : await this.ctx.storage.get<Turn>(`turn:${turnId}`);
 		if (!turn) return "ask";
@@ -2588,7 +2602,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				appsRead: turn.appsRead ?? [],
 			});
 			const answer = await this.#conversation.beside(
-				{ system: REVIEW_ACTION, prompt },
+				{ system: REVIEWS[action.kind], prompt },
 				AbortSignal.timeout(REVIEW_TIMEOUT_MS),
 			);
 			return readVerdict(answer) ?? "ask";
