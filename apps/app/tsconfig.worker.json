@@ -4,6 +4,7 @@
     "src/worker.ts",
     "src/workspace.ts",
     "src/credentials.ts",
+    "src/app-access.ts",
     "src/app-connections.ts",
     "src/composio.ts",
     "src/bot.ts",
@@ -18,6 +19,7 @@
     "src/timeline.ts",
     "src/team.ts",
     "tests/memory-storage.ts",
+    "tests/app-access.test.ts",
     "tests/tasks.test.ts",
     "tests/threads.test.ts"
   ],

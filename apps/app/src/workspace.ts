@@ -3,6 +3,7 @@ import { and, eq, notInArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
+import { AppAccess } from "./app-access.ts";
 import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
@@ -42,6 +43,8 @@ import type {
 	ActionApproval,
 	ActionRule,
 	AnsweredAction,
+	AppAction,
+	AppCallCheck,
 	ApprovedSites,
 	SiteChoice,
 	AssignOrder,
@@ -1020,6 +1023,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#posting: Promise<unknown> = Promise.resolve();
 	readonly #dispatches: Dispatches;
 	readonly #desk: DeskFeed;
+	readonly #appAccess: AppAccess;
 	#delivering: Promise<unknown> = Promise.resolve();
 	#listing: Promise<unknown> = Promise.resolve();
 	#files: Promise<unknown> = Promise.resolve();
@@ -1056,6 +1060,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					.map((sent) => ({ bot: sent.bot, action: effectOf(sent) })),
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
+		});
+		const credentials = () => {
+			const owner = ctx.storage.kv.get<string>("owner");
+			if (!owner) throw new Error("This workspace hasn't been opened yet.");
+			return env.CREDENTIALS.getByName(owner);
+		};
+		this.#appAccess = new AppAccess(ctx.storage.kv, {
+			isMember: (bot) => this.#member(bot) !== undefined,
+			connectedApps: () => credentials().connectedApps(),
+			repositories: (connection) => credentials().appRepositories(connection),
 		});
 		this.sleepAfter = Number(env.COMPUTER_IDLE_SECONDS ?? IDLE_SECONDS);
 		const container = () => {
@@ -1349,6 +1363,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (use?.held && use.bot === id) this.#useScreen(screen, { ...use, held: false });
 		}
 		this.#screenWaits.delete(id);
+		this.#appAccess.forgetBot(id);
+	}
+
+	checkAppCall(
+		bot: string,
+		connection: string,
+		action: AppAction,
+		args: Record<string, unknown>,
+	): AppCallCheck {
+		return this.#appAccess.check(bot, connection, action, args);
 	}
 
 	#toCleanUp(): DeletedBot[] {
@@ -3152,6 +3176,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const body: unknown = await request.json().catch(() => null);
 				return await this.#answerUncertain(actionTask, actionId, body);
 			}
+			const toAppAccess = await this.#appAccess.answer(request);
+			if (toAppAccess) return toAppAccess;
 			if (route === "GET /site-sets") return Response.json(this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
 			if (setId && (request.method === "PUT" || request.method === "DELETE")) {

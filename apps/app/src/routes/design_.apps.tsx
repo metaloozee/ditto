@@ -39,10 +39,12 @@ import {
 	GMAIL,
 	NO_REPOSITORIES,
 	OTHER_ACCOUNT,
+	REPOSITORIES,
 	RESEARCHER_APPS,
 	RULESET,
 	SUPPORT_APPS,
 	UNCERTAIN,
+	UNREAD_REPOSITORIES,
 	USES,
 	WITHOUT_GMAIL,
 	WRITER_APPS,
@@ -67,6 +69,7 @@ const STATES = [
 	"bot",
 	"bot-empty",
 	"no-repositories",
+	"repositories-unread",
 	"used",
 	"working",
 	"reconnect",
@@ -125,7 +128,11 @@ function Preview({ state }: { state: State }) {
 	const talk = TALKS[state];
 	const start = talk?.bot ?? (state === "desk" ? "support" : "researcher");
 	const home = useHome(start, false);
-	const inBot = state === "bot" || state === "bot-empty" || state === "no-repositories";
+	const inBot =
+		state === "bot" ||
+		state === "bot-empty" ||
+		state === "no-repositories" ||
+		state === "repositories-unread";
 	const settingsOf = botAt(start);
 	const [settings, setSettings] = useState(inBot);
 	const [pane, setPane] = useState<"apps" | "desk" | undefined>(
@@ -204,11 +211,13 @@ const appsIn = (state: State) =>
 		? []
 		: state === "no-repositories"
 			? NO_REPOSITORIES
-			: state === "missing"
-				? WRITER_APPS
-				: state === "desk" || state === "other-account"
-					? SUPPORT_APPS
-					: RESEARCHER_APPS;
+			: state === "repositories-unread"
+				? UNREAD_REPOSITORIES
+				: state === "missing"
+					? WRITER_APPS
+					: state === "desk" || state === "other-account"
+						? SUPPORT_APPS
+						: RESEARCHER_APPS;
 
 function PagePreview({ state }: { state: PageState }) {
 	const problem =
@@ -282,6 +291,12 @@ function BotPreview({
 						repositories: { ...app.repositories, chosen: on ? [...others, name] : others },
 					};
 				})
+			}
+			onReloadRepositories={(id) =>
+				void change(id, ({ repositories, ...app }) => ({
+					...app,
+					...(repositories && { repositories: { ...repositories, available: REPOSITORIES } }),
+				}))
 			}
 			onOpenApps={onOpenApps}
 		/>

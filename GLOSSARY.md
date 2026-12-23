@@ -173,7 +173,7 @@ The preferences and facts the owner explicitly shares for use by the whole team.
 
 **App connection**
 
-Permission the owner gives Ditto to use one account at an external service on their behalf. Composio holds the access. Two accounts of one app are two app connections. Access is per bot, and a new app connection is off for every bot. An app connection is separate from a Ditto sign-in method and from a model connection.
+Permission the owner gives Ditto to use one account at an external service on their behalf. Composio holds the access. Two accounts of one app are two app connections. Access is per bot: the owner switches an app connection on for each bot, and for GitHub chooses which repositories that bot can use. A new app connection is off for every bot. An app connection is separate from a Ditto sign-in method and from a model connection.
 
 **Deliverable**
 

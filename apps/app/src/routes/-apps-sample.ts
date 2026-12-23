@@ -151,6 +151,12 @@ const botApps = (
 	}));
 
 export const RESEARCHER_APPS = botApps("Researcher", ["acme/web", "acme/api", "acme/old-billing"]);
+export const UNREAD_REPOSITORIES: readonly BotApp[] = RESEARCHER_APPS.map(
+	({ repositories, ...app }) => ({
+		...app,
+		...(repositories && { repositories: { ...repositories, available: "unavailable" } }),
+	}),
+);
 export const NO_REPOSITORIES = botApps("Researcher", []);
 export const OTHER_ACCOUNT = "ada@home.example";
 export const SUPPORT_APPS = botApps(

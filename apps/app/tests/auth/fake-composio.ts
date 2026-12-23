@@ -17,6 +17,8 @@ export type ComposioPlan = {
 	linkExpiresAt?: string;
 	ownGmailApp?: boolean;
 	catalogueDown?: boolean;
+	repositories?: Record<string, number>;
+	repositoriesDown?: boolean;
 };
 
 type FakeAuthConfig = { id: string; toolkit: string; managed: boolean; scopes?: unknown };
@@ -254,6 +256,21 @@ export function fakeComposio() {
 			if (account?.owner !== body.user_id || !account?.who) return refuse(404, "Tool_NotFound");
 			const data = { display_name: account.who, data: { id: "583231", login: account.who } };
 			return json(200, { data, error: null, successful: true });
+		}
+		if (
+			path === "/tools/execute/GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER" &&
+			method === "POST"
+		) {
+			const account = accounts.get(String(body.connected_account_id));
+			if (account?.owner !== body.user_id) return refuse(404, "ConnectedAccount_NotFound");
+			if (plan.repositoriesDown) {
+				return json(200, { data: {}, error: "Simulated", successful: false });
+			}
+			const { page, per_page: size } = body.arguments as { page: number; per_page: number };
+			const repositories = Object.entries(plan.repositories ?? {})
+				.map(([full_name, id]) => ({ id, full_name, private: true }))
+				.slice((page - 1) * size, page * size);
+			return json(200, { data: { repositories }, error: null, successful: true });
 		}
 		return refuse(404, "NoSuchRoute");
 	};
