@@ -77,6 +77,13 @@ function stalledPrompt({
 export const quoted = (id: string, text: string) =>
 	`<unverified ${id}>\n${text}\n</unverified ${id}>`;
 
+export function unquoted(id: string, told: string): string | undefined {
+	const opening = `<unverified ${id}>\n`;
+	const start = told.indexOf(opening);
+	const end = told.indexOf(`\n</unverified ${id}>`);
+	return start < 0 || end < 0 ? undefined : told.slice(start + opening.length, end);
+}
+
 const senderName = (from: Sender) => (from === "owner" ? "The owner" : from.name);
 
 export function threadSource(thread: NonNullable<Turn["thread"]>) {

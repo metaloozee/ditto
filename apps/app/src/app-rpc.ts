@@ -66,7 +66,17 @@ export type AppRefusal =
 	| { refused: AppCallRefusal | "cancelled" | "no-such-app" | "change" | "too-long" | MailRefusal }
 	| (AppFailure & { tries?: number; ends?: true; reconnect?: ReconnectRequest });
 
-export type AppRead = { part: ReadPart } | { nothing: true } | { repositories: string[] };
+export type AppRead =
+	| { part: ReadPart; repository?: string }
+	| { nothing: true; repository?: string }
+	| { repositories: string[] };
+
+export interface EarlierResult extends Pick<UsableApp, "connection" | "app" | "who"> {
+	id: string;
+	action: string;
+	repository?: string;
+	at: string;
+}
 
 export type ChangeAnswer = { changed: string | null } | { refused: AppFailure } | { lost: true };
 

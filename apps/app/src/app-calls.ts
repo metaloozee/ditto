@@ -218,9 +218,14 @@ export class AppCalls {
 		if (checked.may === "list-chosen") return { repositories: checked.repositories };
 		if (!isReadOnly(action)) return this.#proposed(bot, connection, action, args, why);
 
+		const within = access.chosen(bot, connection) && {
+			repository: `${String(args.owner)}/${String(args.repo)}`,
+		};
 		const call = JSON.stringify([turn, connection, slug, args]);
 		const long = this.#long.get(bot);
-		if (from !== undefined && long?.call === call) return { part: partOf(long.whole, from) };
+		if (from !== undefined && long?.call === call) {
+			return { part: partOf(long.whole, from), ...within };
+		}
 		this.#long.delete(bot);
 
 		const answer = await this.#persisting(why, async () => {
@@ -234,10 +239,28 @@ export class AppCalls {
 			return sent;
 		});
 		if (!("result" in answer)) return this.orAskToReconnect(bot, turn, connection, answer);
-		if (answer.result === null) return { nothing: true };
+		if (answer.result === null) return { nothing: true, ...within };
 		const part = partOf(answer.result, from);
 		if (part.next !== undefined) this.#long.set(bot, { call, whole: answer.result });
-		return { part };
+		return { part, ...within };
+	}
+
+	async whyNotReopen(
+		bot: string,
+		turn: string,
+		connection: string,
+		repository?: string,
+	): Promise<Refused | null> {
+		const { access, barred } = this.#around;
+		const usable = await this.usable(bot);
+		const refused = barred(bot, turn);
+		if (refused) return refused;
+		if (!usable.some((each) => each.connection === connection)) return { refused: "off" };
+		const isChosen =
+			repository === undefined
+				? access.chosen(bot, connection) === undefined
+				: access.reaches(bot, connection, repository);
+		return isChosen ? null : { refused: "not-chosen" };
 	}
 
 	async orAskToReconnect(

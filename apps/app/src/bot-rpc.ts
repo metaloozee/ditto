@@ -84,7 +84,7 @@ export interface TurnAppUse {
 	app: ShownApp;
 	who?: string;
 	kind?: "read" | "change";
-	phase: "working" | "done" | "failed";
+	phase: "working" | "done" | "failed" | "earlier";
 	steps: string[];
 	at: string;
 	problem?: string;
