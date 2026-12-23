@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
+import { actionText } from "../../src/lib/actions.ts";
 import type { ActionApproval, BlockedSite, TaskAction, TaskView } from "../../src/workspace-rpc.ts";
 import { at, blockedSites, computer, start, stop } from "../models/computer.ts";
 import { addSpecialist, botStored, owner, post, watchEvery } from "../models/owner.ts";
@@ -102,7 +103,7 @@ async function pausedOn(
 	await asks(signedIn, name, command);
 	await post(signedIn.context, signedIn.workspaceId, bot, message);
 	await poll(async () => (await turnFor(signedIn, bot, message))?.status).toBe("paused");
-	const asked = (await approvals(signedIn)).find((each) => each.action.command === command);
+	const asked = (await approvals(signedIn)).find((each) => actionText(each.action) === command);
 	if (!asked) throw new Error(`No approval request for ${command}`);
 	return asked;
 }

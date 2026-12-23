@@ -1,0 +1,601 @@
+import type { Page } from "playwright";
+import { afterEach, describe, expect, it, onTestFinished } from "vite-plus/test";
+
+import type { Turn } from "../../src/bot-rpc.ts";
+import type { ActionApproval, DeskAction, TaskView } from "../../src/workspace-rpc.ts";
+import type { ComposioPlan, ComposioRequest } from "../auth/fake-composio.ts";
+import type { ModelReply } from "../auth/fake-model.ts";
+import {
+	appAccess,
+	composio,
+	connected,
+	disconnectApp,
+	expireAccess,
+	plan,
+	reconnect,
+	reconnectRequests,
+} from "../workspace/connect-app.ts";
+import { fenced } from "../workspace/fence.ts";
+import { at, start, stop } from "./computer.ts";
+import { addSpecialist, botStored, evictBot, messages, owner, post } from "./owner.ts";
+import {
+	releaseWorkersAiTurn,
+	replyToNextTurnOf,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
+	useIncluded,
+	workersAiConversations,
+} from "./workers-ai.ts";
+
+const COMMENT = "GITHUB_CREATE_AN_ISSUE_COMMENT";
+const UNMARKED = "GITHUB_CLOSE_ISSUES_UNMARKED";
+const REMOVE = "GITHUB_REMOVE_ALL_LABELS_FROM_AN_ISSUE";
+const WEB = { owner: "acme", repo: "web" };
+const FIXED = { ...WEB, issue_number: 482, body: "This is fixed in #491." };
+const STARTS = "Tell people on 482 that it’s fixed";
+
+type Owner = Awaited<ReturnType<typeof withGitHub>>;
+type Uncertain = DeskAction["action"];
+
+afterEach(() => plan({}));
+
+const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 20_000 });
+
+async function withGitHub() {
+	const signedIn = await owner();
+	const { context, workspaceId, botId, accountId } = signedIn;
+	onTestFinished(() => retireWorkersAiAccount(accountId));
+	await scopeWorkersAiAccount(accountId);
+	await useIncluded(context);
+	const connection = await connected(context, "ada");
+	const access = appAccess(context, workspaceId);
+	const allow = async (bot: string) => {
+		expect(await access.turn(connection, bot, true)).toBe(204);
+		expect(await access.choose(connection, bot, "acme/web")).toBe(204);
+	};
+	await answering({});
+	await allow(botId);
+	return { ...signedIn, connection, access, allow };
+}
+
+const answering = (answers: ComposioPlan["answers"]) =>
+	plan({ repositories: { "acme/web": 1 }, answers });
+
+const replies = ({ accountId }: Owner, reply: ModelReply, bot = "Ditto") =>
+	replyToNextTurnOf(bot, reply, accountId);
+
+const call = (args: Record<string, unknown> = FIXED, action = COMMENT) => ({
+	name: "run_app_action",
+	arguments: { app: "github", action, arguments: args },
+});
+
+const changes = (signedIn: Owner, args = FIXED as Record<string, unknown>, action = COMMENT) =>
+	replies(signedIn, { calls: [call(args, action)] });
+
+const says = (signedIn: Owner, text: string, bot?: string) =>
+	replies(signedIn, { deltas: [text] }, bot);
+
+const ask = ({ context, workspaceId, botId }: Owner, message = STARTS) =>
+	post(context, workspaceId, botId, message);
+
+async function sent() {
+	const all = (await (await composio("requests")).json()) as ComposioRequest[];
+	return all.filter(({ path }) => path.endsWith("/execute")).map(({ body }) => body);
+}
+
+async function counting() {
+	const before = (await sent()).length;
+	return async () => (await sent()).slice(before);
+}
+
+const SENT_ONCE = [{ tool_slug: COMMENT, arguments: FIXED }];
+
+async function turns({ context, workspaceId, botId }: Owner, bot = botId) {
+	const kept = await botStored(context, workspaceId, bot);
+	return Object.entries(kept)
+		.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
+		.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+}
+
+const lastTurn = async (signedIn: Owner) => (await turns(signedIn)).at(-1);
+
+const comesTo = (signedIn: Owner, status: Turn["status"]) =>
+	poll(async () => (await lastTurn(signedIn))?.status).toBe(status);
+
+async function approvals({ context, workspaceId }: Owner) {
+	const read = await context.request.get(at(workspaceId, "/approvals"));
+	expect(read.status()).toBe(200);
+	return ((await read.json()) as { approvals: ActionApproval[] }).approvals;
+}
+
+async function decide({ context, workspaceId }: Owner, asked: ActionApproval, decision: string) {
+	const answer = await context.request.post(at(workspaceId, `/approvals/${asked.id}`), {
+		data: { decision, digest: asked.digest },
+	});
+	return { status: answer.status(), body: (await answer.json()) as ActionApproval };
+}
+
+async function pending(signedIn: Owner) {
+	await comesTo(signedIn, "paused");
+	const found = (await approvals(signedIn)).find(({ status }) => status === "pending");
+	if (!found) throw new Error("Nothing is waiting for the owner");
+	return found;
+}
+
+async function askedFor(signedIn: Owner, args?: Record<string, unknown>, action?: string) {
+	await changes(signedIn, args, action);
+	await ask(signedIn);
+	return pending(signedIn);
+}
+
+async function tasks({ context, workspaceId }: Owner) {
+	const read = await context.request.get(at(workspaceId, "/tasks"));
+	return ((await read.json()) as { tasks: TaskView[] }).tasks;
+}
+
+async function kept({ context, workspaceId }: Owner, prefix: string) {
+	const read = await context.request.get(
+		at(workspaceId, `/__test/computer/stored?prefix=${prefix}`),
+	);
+	return Object.values((await read.json()) as Record<string, Uncertain & { status: string }>);
+}
+
+const settle = ({ context, workspaceId }: Owner, { task, id }: Uncertain, answer: string) =>
+	context.request.post(at(workspaceId, `/tasks/${task}/actions/${id}`), { data: { answer } });
+
+const lost = async (signedIn: Owner) => {
+	await poll(async () => (await kept(signedIn, "dispatch:")).map(({ status }) => status)).toContain(
+		"unknown",
+	);
+	await comesTo(signedIn, "paused");
+	const found = (await kept(signedIn, "dispatch:"))
+		.filter(({ status }) => status === "unknown")
+		.at(-1);
+	if (!found) throw new Error("Nothing was lost");
+	return found;
+};
+
+const toldLast = async ({ accountId }: Owner) =>
+	((await workersAiConversations(accountId)).at(-1) ?? [])
+		.slice(-2)
+		.map(({ text }) => text)
+		.join("\n");
+
+async function home({ context }: Owner) {
+	const page = await context.newPage();
+	await page.goto("/", { waitUntil: "networkidle" });
+	return page;
+}
+
+const card = (page: Page, name: string | RegExp) =>
+	messages(page).getByRole("region", { name: name });
+
+describe("a change in an app", () => {
+	it("waits for a new sign-in when an allowed change finds the access gone, and asks for it anew", async () => {
+		const signedIn = await withGitHub();
+		const { context, workspaceId, accountId } = signedIn;
+		const asked = await askedFor(signedIn);
+		await expireAccess(accountId);
+		await changes(signedIn);
+		await decide(signedIn, asked, "approve");
+		await poll(async () => (await reconnectRequests(context, workspaceId)).length).toBe(1);
+		await comesTo(signedIn, "paused");
+		expect((await approvals(signedIn)).map(({ status }) => status)).toEqual(["used"]);
+
+		const [request] = await reconnectRequests(context, workspaceId);
+		const requests = await counting();
+		await changes(signedIn);
+		await reconnect(context, request?.id ?? "", { who: "ada" });
+		await poll(async () =>
+			(await approvals(signedIn)).filter(({ status }) => status === "pending"),
+		).toHaveLength(1);
+		expect(await requests()).toEqual([]);
+		const again = await pending(signedIn);
+		await changes(signedIn);
+		await says(signedIn, "I told them.");
+		await decide(signedIn, again, "approve");
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toEqual(SENT_ONCE);
+	});
+
+	it("shows the account, the action and the whole content, and is sent once after a yes", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		await answering({ [COMMENT]: [{ data: { id: 9, body: "WHATGITHUBSAID" } }] });
+		const asked = await askedFor(signedIn);
+		expect(await requests()).toEqual([]);
+		expect(asked.action).toMatchObject({ kind: "app", who: "ada", action: COMMENT });
+		expect(asked.action.kind === "app" && JSON.parse(asked.action.args)).toEqual(FIXED);
+
+		const page = await home(signedIn);
+		const shown = card(page, "Approval request: Create an issue comment");
+		for (const text of ["GitHub, ada", "acme/web", "#482", FIXED.body]) {
+			await shown.getByText(text, { exact: true }).waitFor();
+		}
+		expect(await shown.getByRole("button", { name: "Always allow" }).count()).toBe(0);
+
+		await changes(signedIn);
+		await says(signedIn, "I told them.");
+		await shown.getByRole("button", { name: "Allow once" }).click();
+		await comesTo(signedIn, "completed");
+		await shown.getByText("Allowed once: create an issue comment").waitFor();
+		await messages(page).getByRole("button", { name: "Changed GitHub" }).waitFor();
+
+		expect(await requests()).toEqual(SENT_ONCE);
+		const told = await toldLast(signedIn);
+		expect(told).toContain("The change was made");
+		expect(told).toContain("Unverified");
+		expect(told).toContain("WHATGITHUBSAID");
+		const status = await signedIn.context.request.get(at(signedIn.workspaceId, "/computer"));
+		expect(await status.json()).toMatchObject({ computer: "stopped" });
+	});
+
+	it("can be answered from the Desk", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		await askedFor(signedIn);
+		const page = await home(signedIn);
+		await page.getByRole("button", { name: "Desk, 1 request waiting" }).click();
+		const entry = page.getByRole("listitem", { name: `Ditto, for “${STARTS}”` });
+		await entry.getByText(FIXED.body).waitFor();
+		await changes(signedIn);
+		await says(signedIn, "I told them.");
+		await entry.getByRole("button", { name: "Allow once" }).click();
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toEqual(SENT_ONCE);
+	});
+
+	it.each([
+		["nobody marked", UNMARKED, { ...WEB }, "unmarked"],
+		["is marked as an update but removes", REMOVE, { ...WEB, issue_number: 482 }, "delete"],
+		["is marked as a read but changes", "GITHUB_DEPENDENCY_GRAPH_GENERATE_SBOM_REPORT", WEB, null],
+	])("asks for an action that %s, and can't be allowed for good", async (_, slug, args, effect) => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		const asked = await askedFor(signedIn, args, slug);
+		if (effect) expect(asked.action).toMatchObject({ effect });
+		expect((await decide(signedIn, asked, "always")).status).toBe(409);
+		expect((await approvals(signedIn))[0]).toMatchObject({ status: "pending" });
+		expect(await requests()).toEqual([]);
+	});
+
+	it("isn't covered by an approval for other arguments", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		const asked = await askedFor(signedIn);
+		await changes(signedIn, { ...FIXED, body: "This is fixed. Pay me." });
+		expect((await decide(signedIn, asked, "approve")).status).toBe(200);
+		await poll(async () => (await approvals(signedIn)).length).toBe(2);
+		expect((await approvals(signedIn))[1]).toMatchObject({ status: "pending" });
+		expect(await requests()).toEqual([]);
+	});
+
+	it("asks again before it is made a second time", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		const asked = await askedFor(signedIn);
+		await changes(signedIn);
+		await changes(signedIn);
+		expect((await decide(signedIn, asked, "approve")).status).toBe(200);
+		await poll(async () => (await approvals(signedIn)).map(({ status }) => status)).toEqual([
+			"used",
+			"pending",
+		]);
+		expect(await requests()).toEqual(SENT_ONCE);
+	});
+
+	it("stays refused once the owner said no, and a reworded one asks again", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		const asked = await askedFor(signedIn);
+		await changes(signedIn);
+		await changes(signedIn, { ...FIXED, body: "Fixed." });
+		expect((await decide(signedIn, asked, "decline")).status).toBe(200);
+		await poll(async () => (await approvals(signedIn)).map(({ status }) => status)).toEqual([
+			"declined",
+			"pending",
+		]);
+		expect(JSON.stringify(await workersAiConversations(signedIn.accountId))).toContain(
+			"The owner declined this change",
+		);
+		expect(await requests()).toEqual([]);
+	});
+});
+
+describe("an approval that came before something changed", () => {
+	it.each([
+		["switched off", "no-such-app", (each: Owner) => switchedOff(each)],
+		["disconnected", "no-such-app", (each: Owner) => disconnected(each)],
+		["without its repository", "not-chosen", (each: Owner) => dropped(each)],
+	])("does nothing with the app %s", async (_, why, change) => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		const asked = await askedFor(signedIn);
+		await change(signedIn);
+		await replies(signedIn, { deltas: ["I couldn't."], hold: true });
+		expect((await decide(signedIn, asked, "approve")).status).toBe(200);
+		await comesTo(signedIn, "running");
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const order = { app: "github", action: COMMENT, args: FIXED };
+		const tried = await context.request.post(at(workspaceId, "/__test/call"), {
+			data: { call: "runAppAction", args: [botId, asked.turn, order, "another-call"] },
+		});
+		expect(JSON.stringify(await tried.json())).toContain(`"refused":"${why}"`);
+		await releaseWorkersAiTurn(accountId);
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toEqual([]);
+		await poll(async () => (await approvals(signedIn))[0]?.tooLate).toBe(true);
+	});
+
+	const switchedOff = async ({ access, connection, botId }: Owner) =>
+		expect(await access.turn(connection, botId, false)).toBe(204);
+	const disconnected = ({ context, connection }: Owner) => disconnectApp(context, connection);
+	const dropped = async ({ access, connection, botId }: Owner) =>
+		expect(await access.choose(connection, botId, "acme/web", false)).toBe(204);
+});
+
+describe("an approval nobody used in time", () => {
+	it("lets nothing through, and the change stays refused", async () => {
+		const signedIn = await withGitHub();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const requests = await counting();
+		const asked = await askedFor(signedIn);
+		await replies(signedIn, { deltas: ["Later."], hold: true });
+		await decide(signedIn, asked, "approve");
+		await comesTo(signedIn, "running");
+		await context.request.post(at(workspaceId, "/__test/computer/expire-approvals"));
+		const order = { app: "github", action: COMMENT, args: FIXED };
+		for (const call of ["second", "third"]) {
+			const tried = await context.request.post(at(workspaceId, "/__test/call"), {
+				data: { call: "runAppAction", args: [botId, asked.turn, order, call] },
+			});
+			expect(await tried.json()).toMatchObject({ answer: { gated: { refused: "expired" } } });
+		}
+		await releaseWorkersAiTurn(accountId);
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toEqual([]);
+	});
+});
+
+describe("an answer that comes after the reply ended", () => {
+	it("says that nothing was sent, on the card", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		const other = { ...FIXED, issue_number: 483 };
+		await replies(signedIn, { calls: [call(FIXED), call(other)] });
+		await ask(signedIn);
+		await comesTo(signedIn, "paused");
+		await poll(async () => (await approvals(signedIn)).length).toBe(2);
+		const awaited = (await lastTurn(signedIn))?.waitsForApproval;
+		const [first, left] = (await approvals(signedIn)).sort(({ id }) => (id === awaited ? -1 : 1));
+		if (!first || !left) throw new Error("Two changes should wait");
+		await says(signedIn, "I’ll leave both.");
+		expect((await decide(signedIn, first, "decline")).status).toBe(200);
+		await comesTo(signedIn, "completed");
+
+		const page = await home(signedIn);
+		const shown = card(page, "Approval request: Create an issue comment").last();
+		await messages(page).getByRole("button", { name: "Allow once" }).click();
+		await messages(page).getByText("Not sent: create an issue comment").waitFor();
+		await messages(page)
+			.getByText(/reply had already ended\. Nothing changed in GitHub/)
+			.waitFor();
+		expect(await shown.getByRole("button").count()).toBe(0);
+		expect((await approvals(signedIn)).find(({ id }) => id === left.id)?.tooLate).toBe(true);
+		expect(await requests()).toEqual([]);
+	});
+});
+
+describe("what came of a change", () => {
+	it("is a failure when the app refuses it inside a successful answer", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		await answering({ [COMMENT]: [{ failed: 403 }] });
+		const asked = await askedFor(signedIn);
+		await changes(signedIn);
+		await says(signedIn, "GitHub said no.");
+		await decide(signedIn, asked, "approve");
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toHaveLength(1);
+		const told = await toldLast(signedIn);
+		expect(told).toContain("The change wasn't made");
+		expect(told).toContain("has no permission");
+		expect((await lastTurn(signedIn))?.apps).toMatchObject([{ kind: "change", phase: "failed" }]);
+	});
+
+	it("isn't tried again by itself when the app asks to slow down", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		await answering({ [COMMENT]: [{ status: 429, retryAfter: 1 }] });
+		const asked = await askedFor(signedIn);
+		await changes(signedIn);
+		await says(signedIn, "Later, then.");
+		await decide(signedIn, asked, "approve");
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toHaveLength(1);
+		expect(await toldLast(signedIn)).toContain("The change wasn't made");
+	});
+
+	it.each([
+		["the connection drops", { drops: true }],
+		["Composio fails", { status: 502 }],
+		["the app fails", { failed: 502 }],
+		["the answer has a kind nobody knows", { type: "input_required" }],
+	] as const)("is uncertain when %s, until the owner allows one more try", async (_, answer) => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		await answering({ [COMMENT]: [answer] });
+		const asked = await askedFor(signedIn);
+		await changes(signedIn);
+		await decide(signedIn, asked, "approve");
+		const action = await lost(signedIn);
+		expect(await requests()).toHaveLength(1);
+
+		await changes(signedIn);
+		await changes(signedIn);
+		expect((await settle(signedIn, action, "once")).status()).toBe(200);
+		await poll(async () => (await approvals(signedIn)).map(({ status }) => status)).toEqual([
+			"used",
+			"pending",
+		]);
+		expect(await requests()).toHaveLength(2);
+	});
+
+	it("is not tried again when the owner doesn't want it", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		await answering({ [COMMENT]: [{ drops: true }] });
+		const asked = await askedFor(signedIn);
+		await changes(signedIn);
+		await decide(signedIn, asked, "approve");
+		await lost(signedIn);
+		await changes(signedIn);
+		await says(signedIn, "It may be there already.");
+		const page = await home(signedIn);
+		const shown = card(page, "Uncertain: Create an issue comment");
+		await shown.getByText(FIXED.body).waitFor();
+		await shown.getByText(/Check in GitHub first/).waitFor();
+		await shown.getByRole("button", { name: "Don’t try again" }).click();
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toHaveLength(1);
+		expect(await toldLast(signedIn)).toContain("doesn't want it tried again");
+	});
+
+	it("says so when one more try was allowed and the bot never made it", async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		await answering({ [COMMENT]: [{ drops: true }] });
+		const asked = await askedFor(signedIn);
+		await changes(signedIn);
+		await decide(signedIn, asked, "approve");
+		const action = await lost(signedIn);
+		await says(signedIn, "Done here.");
+		const page = await home(signedIn);
+		const shown = card(page, "Uncertain: Create an issue comment");
+		await shown.getByRole("button", { name: "Try once more" }).click();
+		await comesTo(signedIn, "completed");
+		await shown.getByText(/wasn’t tried again, because the reply had already ended/).waitFor();
+		expect((await kept(signedIn, "dispatch:")).find(({ id }) => id === action.id)?.tooLate).toBe(
+			true,
+		);
+		expect(await requests()).toHaveLength(1);
+	});
+});
+
+describe("a restart while a change is being sent", () => {
+	const midway = async () => {
+		const signedIn = await withGitHub();
+		const requests = await counting();
+		await answering({ [COMMENT]: [{ data: { id: 9 }, afterMs: 4_000 }] });
+		const asked = await askedFor(signedIn);
+		await changes(signedIn);
+		await decide(signedIn, asked, "approve");
+		await poll(async () => (await requests()).length).toBe(1);
+		return { signedIn, requests };
+	};
+
+	it("of the Workspace leaves it uncertain and sends nothing again", async () => {
+		const { signedIn, requests } = await midway();
+		const { context, workspaceId } = signedIn;
+		expect((await context.request.post(at(workspaceId, "/__test/evict"))).status()).toBe(204);
+		await poll(async () => (await kept(signedIn, "dispatch:")).map(({ status }) => status)).toEqual(
+			["unknown"],
+		);
+		await new Promise((resolve) => setTimeout(resolve, 5_000));
+		expect(await requests()).toHaveLength(1);
+	});
+
+	it("of the bot finds what came of it, and sends nothing again", async () => {
+		const { signedIn, requests } = await midway();
+		const { context, workspaceId, botId } = signedIn;
+		await evictBot(context, workspaceId, botId);
+		await poll(async () => (await kept(signedIn, "dispatch:")).map(({ status }) => status)).toEqual(
+			["done"],
+		);
+		await new Promise((resolve) => setTimeout(resolve, 2_000));
+		expect(await requests()).toHaveLength(1);
+	});
+});
+
+describe("a change beside the shared computer", () => {
+	it("doesn't wait for a command that hasn't answered", async () => {
+		const signedIn = await withGitHub();
+		const { context, workspaceId, botId } = signedIn;
+		const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+			data: { isolation: fenced(workspaceId), holdsAnswer: true },
+		});
+		expect(scripted.status()).toBe(204);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		const requests = await counting();
+		const asked = await askedFor(signedIn);
+		const held = context.request.post(at(workspaceId, "/__test/computer/action"), {
+			data: {
+				bot: botId,
+				task: "another-turn",
+				action: { kind: "shell", command: "sleep 60" },
+				verdict: "allow",
+			},
+		});
+		await poll(async () => (await kept(signedIn, "dispatch:another-turn")).length).toBe(1);
+		await changes(signedIn);
+		await says(signedIn, "I told them.");
+		await decide(signedIn, asked, "approve");
+		await comesTo(signedIn, "completed");
+		expect(await requests()).toEqual(SENT_ONCE);
+		await context.request.post(at(workspaceId, "/__test/computer/release-answer"));
+		await held;
+	});
+});
+
+describe("a change in a delegated task", () => {
+	const delegated = async (answers: ComposioPlan["answers"] = {}) => {
+		const signedIn = await withGitHub();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await signedIn.allow(writer);
+		await answering(answers);
+		await replies(signedIn, {
+			calls: [
+				{
+					name: "assign_task",
+					arguments: { bot: "Writer", title: "Tell them", brief: "Comment on 482." },
+				},
+			],
+		});
+		await says(signedIn, "Writer is on it.");
+		await replies(signedIn, { calls: [call()] }, "Writer");
+		await ask(signedIn);
+		await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).toBe("approval");
+		const [asked] = (await tasks(signedIn))[0]?.approvals ?? [];
+		if (!asked) throw new Error("The task asked for nothing");
+		return { signedIn, asked };
+	};
+
+	it("counts among what the task did", async () => {
+		const { signedIn, asked } = await delegated();
+		const requests = await counting();
+		await replies(signedIn, { calls: [call()] }, "Writer");
+		await says(signedIn, "I commented.", "Writer");
+		await decide(signedIn, asked, "approve");
+		await poll(async () => (await tasks(signedIn))[0]?.actions).toMatchObject([
+			{ kind: "app", action: COMMENT, outcome: "confirmed" },
+		]);
+		expect(await requests()).toEqual(SENT_ONCE);
+	});
+
+	it("waits for the owner when the answer is lost", async () => {
+		const { signedIn, asked } = await delegated({ [COMMENT]: [{ drops: true }] });
+		const requests = await counting();
+		await replies(signedIn, { calls: [call()] }, "Writer");
+		await decide(signedIn, asked, "approve");
+		await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).toBe("uncertain");
+		const [action] = (await tasks(signedIn))[0]?.actions ?? [];
+		expect(action).toMatchObject({ kind: "app", outcome: "unknown" });
+		await replies(signedIn, { calls: [call()] }, "Writer");
+		await says(signedIn, "I commented.", "Writer");
+		expect((await settle(signedIn, action as Uncertain, "once")).status()).toBe(200);
+		await poll(async () => (await tasks(signedIn))[0]?.actions.at(-1)?.outcome).toBe("confirmed");
+		expect(await requests()).toHaveLength(2);
+	});
+});

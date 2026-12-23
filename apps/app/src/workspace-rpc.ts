@@ -17,7 +17,7 @@ import type {
 	TurnPublication,
 	TurnSteer,
 } from "./bot-rpc.ts";
-import type { App } from "./lib/apps.ts";
+import type { App, ShownApp } from "./lib/apps.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
 export interface ChiefOfStaff {
@@ -216,7 +216,22 @@ export interface ShellAction {
 	command: string;
 }
 
-export type GatedAction = ShellAction;
+export type JsonText = string;
+
+export type ChangeEffect = "change" | "unmarked" | "delete";
+
+export interface AppChangeAction {
+	kind: "app";
+	connection: string;
+	app: ShownApp;
+	who?: string;
+	action: string;
+	effect: ChangeEffect;
+	args: JsonText;
+	defaults?: JsonText;
+}
+
+export type GatedAction = ShellAction | AppChangeAction;
 export type ActionKind = GatedAction["kind"];
 export type ActionOf<K extends ActionKind> = Extract<GatedAction, { kind: K }>;
 
@@ -234,6 +249,7 @@ export interface ActionApproval {
 	always?: boolean;
 	usedAt?: string;
 	answeredVia?: AnsweredVia;
+	tooLate?: true;
 }
 
 export const answeredViaSchema = z.enum(["desk", "conversation"]);
@@ -294,15 +310,17 @@ interface RuleTargets {
 	shell: { pattern: string };
 }
 
-export type RuleTarget<K extends ActionKind = ActionKind> = {
+export type RuledKind = keyof RuleTargets;
+
+export type RuleTarget<K extends RuledKind = RuledKind> = {
 	[Kind in K]: { kind: Kind } & RuleTargets[Kind];
 }[K];
 
-export type NewRule<K extends ActionKind = ActionKind> = RuleTarget<K> & {
+export type NewRule<K extends RuledKind = RuledKind> = RuleTarget<K> & {
 	effect: "ask" | "allow" | "deny";
 };
 
-export type ActionRule<K extends ActionKind = ActionKind> = NewRule<K> & {
+export type ActionRule<K extends RuledKind = RuledKind> = NewRule<K> & {
 	id: string;
 	createdAt: string;
 };
@@ -328,6 +346,14 @@ export type GatedOutcome =
 			found?: true;
 			ended?: true;
 	  }
+	| NotRun;
+
+export type ChangeOutcome =
+	| { changed: AppChangeAction; answer?: ReadPart; found?: true }
+	| { refused: "app-refused"; why: AppRefusal }
+	| NotRun;
+
+export type NotRun =
 	| { refused: "denied"; rule: ActionRule }
 	| { refused: "needs-review" }
 	| {
@@ -437,6 +463,7 @@ export type TaskAction = GatedAction & {
 	answer?: UncertainAnswer;
 	answeredAt?: string;
 	answeredVia?: AnsweredVia;
+	tooLate?: true;
 };
 
 export type SentAction = GatedAction & { id: string; task: string };
@@ -842,7 +869,13 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		app: string,
 		query: string,
 	): Promise<FoundActions | AppRefusal>;
-	runAppAction(bot: string, turn: string, order: AppOrder): Promise<AppRead | AppRefusal>;
+	runAppAction(
+		bot: string,
+		turn: string,
+		order: AppOrder,
+		call: string,
+	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome }>;
+	appTurnOver(bot: string, turn: string): ActionApproval[];
 	endAppAccess(connection: string): Promise<void>;
 	reconnectsOf(bot: string): ReconnectRequest[];
 	askedToReconnect(request: string): Pick<ReconnectRequest, "bot" | "connection"> | null;

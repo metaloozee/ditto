@@ -10,7 +10,7 @@ import type {
 	TurnPublication,
 } from "#/bot-rpc.ts";
 
-import type { ShownApp } from "./apps.ts";
+import { shownAppSchema } from "./apps.ts";
 import { memberSchema } from "./bots.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
@@ -82,16 +82,11 @@ const threadSchema = z.object({
 	owner: z.optional(z.string()),
 });
 
-const shownAppSchema: z.ZodMiniType<ShownApp> = z.object({
-	id: z.string(),
-	name: z.string(),
-	logo: z.string(),
-});
-
 const appUseSchema: z.ZodMiniType<TurnAppUse> = z.object({
 	connection: z.string(),
 	app: shownAppSchema,
 	who: z.optional(z.string()),
+	kind: z.optional(z.enum(["read", "change"])),
 	phase: z.enum(["working", "done", "failed"]),
 	steps: z.array(z.string()),
 	at: z.string(),

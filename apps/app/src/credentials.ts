@@ -4,7 +4,7 @@ import { DurableObject } from "cloudflare:workers";
 import * as z from "zod/mini";
 
 import { AppConnections } from "./app-connections.ts";
-import type { AppFailure, CatalogueAction } from "./app-rpc.ts";
+import type { AppFailure, CatalogueAction, ChangeAnswer } from "./app-rpc.ts";
 import { AppSessions } from "./app-sessions.ts";
 import type {
 	AppConnectRefusal,
@@ -345,8 +345,17 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return this.#appSessions.action(connection, slug);
 	}
 
-	openAppSession(connection: string, bot: string): Promise<AppFailure | null> {
-		return this.#appSessions.open(connection, bot);
+	openAppSession(connection: string, bot: string, change?: string): Promise<AppFailure | null> {
+		return this.#appSessions.open(connection, bot, change);
+	}
+
+	sendAppChange(
+		connection: string,
+		bot: string,
+		slug: string,
+		args: Record<string, unknown>,
+	): Promise<ChangeAnswer> {
+		return this.#appSessions.change(connection, bot, slug, args);
 	}
 
 	sendAppCall(

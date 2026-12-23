@@ -42,7 +42,13 @@ export interface UsableApp {
 }
 
 export interface FoundActions {
-	actions: { slug: string; description: string; reads: boolean; parameters: ActionSchema }[];
+	actions: {
+		slug: string;
+		description: string;
+		reads: boolean;
+		isOffered: boolean;
+		parameters: ActionSchema;
+	}[];
 	repositories?: string[];
 }
 
@@ -54,10 +60,12 @@ export interface AppOrder {
 }
 
 export type AppRefusal =
-	| { refused: AppCallRefusal | "cancelled" | "no-such-app" | "change" }
+	| { refused: AppCallRefusal | "cancelled" | "no-such-app" | "change" | "too-long" }
 	| (AppFailure & { tries?: number; ends?: true; reconnect?: ReconnectRequest });
 
 export type AppRead = { part: ReadPart } | { nothing: true } | { repositories: string[] };
+
+export type ChangeAnswer = { changed: string | null } | { refused: AppFailure } | { lost: true };
 
 export interface BotApps {
 	bot: string;
@@ -75,6 +83,6 @@ export interface AppCallRecord {
 	app: string;
 	connection: string;
 	action: string;
-	outcome: "sent" | "answered" | "discarded" | AppFault;
+	outcome: "sent" | "answered" | "discarded" | "lost" | AppFault;
 	endedAt?: string;
 }

@@ -1,5 +1,5 @@
-import { readAnswer, shaped } from "./app-results.ts";
-import type { AppFailure, CatalogueAction } from "./app-rpc.ts";
+import { readAnswer, readChange, shaped } from "./app-results.ts";
+import type { AppFailure, CatalogueAction, ChangeAnswer } from "./app-rpc.ts";
 import { type AccountOwnership, AnswerTooLarge, type Composio, ComposioFault } from "./composio.ts";
 
 interface Reached {
@@ -12,12 +12,18 @@ interface StoredSession {
 	accountId: string;
 }
 
-const sessionKey = (connection: string, bot: string) => `app-session:${connection}:${bot}`;
+const sessionKey = (connection: string, bot: string, change?: string) =>
+	`app-session:${connection}:${bot}${change ? `:${change}` : ""}`;
+
+const REFUSED_BEFORE_SENDING = [400, 401, 402, 403, 404, 422, 429];
 
 const CATALOGUE_KEPT_MS = 10 * 60_000;
 
 const REFUSED_BY_SESSION =
 	/^ToolRouterV2_(ToolNotInEnabledList|ToolTagNotAllowed|ToolkitNotAllowed|InvalidConnectedAccountIds|\w*Disabled\w*)$/;
+
+const isStale = ({ status, refusal }: ComposioFault) =>
+	status === 404 || REFUSED_BY_SESSION.test(refusal.slug ?? "");
 
 const isDown = (status: number | undefined) =>
 	status === undefined || status === 408 || status >= 500;
@@ -31,6 +37,11 @@ async function accessTo({ composio, account }: Reached): Promise<"usable" | "los
 		if (!(error instanceof ComposioFault)) throw error;
 		return "unread";
 	}
+}
+
+async function orAccessLost(failure: AppFailure, reached: Reached): Promise<AppFailure> {
+	if (SAYS_NOTHING_OF_ACCESS.has(failure.failed)) return failure;
+	return (await accessTo(reached)) === "lost" ? { failed: "access-lost" } : failure;
 }
 
 export class AppSessions {
@@ -69,22 +80,22 @@ export class AppSessions {
 		});
 	}
 
-	open(connection: string, bot: string): Promise<AppFailure | null> {
-		const key = sessionKey(connection, bot);
+	open(connection: string, bot: string, change?: string): Promise<AppFailure | null> {
+		const key = sessionKey(connection, bot, change);
 		const opening =
 			this.#opening.get(key) ??
-			this.#open(connection, bot).finally(() => this.#opening.delete(key));
+			this.#open(connection, bot, change).finally(() => this.#opening.delete(key));
 		this.#opening.set(key, opening);
 		return opening;
 	}
 
-	async #open(connection: string, bot: string): Promise<AppFailure | null> {
+	async #open(connection: string, bot: string, change?: string): Promise<AppFailure | null> {
 		const opened = await this.#with<{ ready: true }>(connection, async ({ composio, account }) => {
-			if (this.#session(connection, bot, account)) return { ready: true };
-			const id = await composio.createReadingSession(account);
+			if (this.#session(connection, bot, account, change)) return { ready: true };
+			const id = await composio.createSession(account, change);
 			if ("failed" in this.#reach(connection)) return { failed: "not-connected" };
 			const { accountId } = account;
-			this.#kv.put<StoredSession>(sessionKey(connection, bot), { id, accountId });
+			this.#kv.put<StoredSession>(sessionKey(connection, bot, change), { id, accountId });
 			return { ready: true };
 		});
 		return "failed" in opened ? opened : null;
@@ -106,23 +117,53 @@ export class AppSessions {
 			if (!session) return { failed: "stale-session" };
 			try {
 				const read = readAnswer(await composio.execute(session.id, slug, args));
-				if (!("failed" in read)) return { result: shaped(account.toolkit, read.data) };
-				if (SAYS_NOTHING_OF_ACCESS.has(read.failed)) return read;
-				const isLost = (await accessTo({ composio, account })) === "lost";
-				return isLost ? { failed: "access-lost" } : read;
+				return "failed" in read
+					? await orAccessLost(read, { composio, account })
+					: { result: shaped(account.toolkit, read.data) };
 			} catch (error) {
 				if (!(error instanceof ComposioFault)) throw error;
-				const isStale = error.status === 404 || REFUSED_BY_SESSION.test(error.refusal.slug ?? "");
-				if (!isStale) throw error;
+				if (!isStale(error)) throw error;
 				this.#kv.delete(sessionKey(connection, bot));
-				const isLost = (await accessTo({ composio, account })) === "lost";
-				return { failed: isLost ? "access-lost" : "stale-session" };
+				return await orAccessLost({ failed: "stale-session" }, { composio, account });
 			}
 		});
 	}
 
-	#session(connection: string, bot: string, { accountId }: AccountOwnership) {
-		const session = this.#kv.get<StoredSession>(sessionKey(connection, bot));
+	async change(
+		connection: string,
+		bot: string,
+		slug: string,
+		args: Record<string, unknown>,
+	): Promise<ChangeAnswer> {
+		const reached = this.#reach(connection);
+		if ("failed" in reached) return { refused: reached };
+		const { composio, account } = reached;
+		const session = this.#session(connection, bot, account, slug);
+		if (!session) return { refused: { failed: "stale-session" } };
+		this.#kv.delete(sessionKey(connection, bot, slug));
+		try {
+			const answer = readChange(account.toolkit, await composio.execute(session.id, slug, args));
+			return "refused" in answer
+				? { refused: await orAccessLost(answer.refused, reached) }
+				: answer;
+		} catch (error) {
+			if (!(error instanceof ComposioFault)) throw error;
+			console.error(error.message);
+			if (!REFUSED_BEFORE_SENDING.includes(error.status ?? 0)) return { lost: true };
+			if (isStale(error)) {
+				return { refused: await orAccessLost({ failed: "stale-session" }, reached) };
+			}
+			return { refused: await this.#read(error, reached) };
+		}
+	}
+
+	#session(
+		connection: string,
+		bot: string,
+		{ accountId }: AccountOwnership,
+		change?: string,
+	): StoredSession | undefined {
+		const session = this.#kv.get<StoredSession>(sessionKey(connection, bot, change));
 		return session?.accountId === accountId ? session : undefined;
 	}
 

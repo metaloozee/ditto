@@ -1,10 +1,12 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { UncertainAppRequest } from "#/components/app-requests.tsx";
 import { sentAt } from "#/components/conversation-history.tsx";
 import { type DeskDecision, type DeskRequest, Desk } from "#/components/desk.tsx";
 import { UncertainCard } from "#/components/tasks.tsx";
 import type { DeskLink } from "#/components/workspace.tsx";
 import { useNow } from "#/hooks/use-now.ts";
+import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { followDesk } from "#/lib/desk.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
@@ -12,6 +14,7 @@ import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-reques
 import {
 	answerUncertain,
 	type UncertainAction,
+	uncertainChangeOf,
 	uncertainOf,
 	uncertainOutsideTask,
 } from "#/lib/tasks.ts";
@@ -42,7 +45,8 @@ const TRIED: Record<UncertainAnswer, string> = {
 	declined: "Not tried again",
 };
 
-function labelOf({ status, always }: ActionApproval) {
+function labelOf({ status, always, tooLate }: ActionApproval) {
+	if (tooLate) return "Not sent";
 	if (status === "declined") return "Denied";
 	if (status === "expired") return "Expired";
 	if (status === "withdrawn") return "Withdrawn";
@@ -62,8 +66,10 @@ const RECONNECTED: Record<ReconnectRequest["status"], string> = {
 	declined: "Not now",
 };
 
-const uncertainLabel = ({ status }: UncertainAction) =>
-	status === "once" || status === "declined" ? TRIED[status] : "Expired";
+function uncertainLabel({ status }: UncertainAction) {
+	if (status === "too-late") return "Not tried again";
+	return status === "once" || status === "declined" ? TRIED[status] : "Expired";
+}
 
 const minutes = (from: string, to: number) =>
 	Math.max(0, Math.floor((to - Date.parse(from)) / 60_000));
@@ -172,14 +178,16 @@ export function useDesk({
 		if (!approval) return [];
 		const pending = approval.status === "pending";
 		const at = approval.answeredAt ?? approval.usedAt ?? approval.askedAt;
+		const { action, ...asked } = approval;
 		return [
 			{
 				id,
 				bot: { id: approval.bot, ...bot(approval.bot) },
 				task: title,
 				waited: minutes(approval.askedAt, pending ? now : Date.parse(at)),
-				kind: "approval",
-				approval,
+				...(action.kind === "app"
+					? { kind: "app-change" as const, approval: approvalOf(approval, action) }
+					: { kind: "approval" as const, approval: { ...asked, action } }),
 				...(pending ? {} : answeredOf(id, labelOf(approval), at, approval.answeredVia)),
 			},
 		];
@@ -234,13 +242,15 @@ export function useDesk({
 		const waiting = uncertain.status === "waiting";
 		const asked = action.lostAt ?? action.sentAt;
 		const at = action.answeredAt ?? asked;
+		const change = uncertainChangeOf(uncertain, action);
 		return {
 			id: action.id,
 			bot: { id: by, ...bot(by) },
 			task: title,
 			waited: minutes(asked, waiting ? now : Date.parse(at)),
-			kind: "uncertain",
-			uncertain,
+			...(change
+				? { kind: "app-uncertain" as const, uncertain: change }
+				: { kind: "uncertain" as const, uncertain }),
 			...(waiting ? {} : answeredOf(action.id, uncertainLabel(uncertain), at, action.answeredVia)),
 		};
 	};
@@ -364,14 +374,16 @@ export function useDesk({
 		uncertainCard: (id) => {
 			const outside = outsideTasks.find(({ action }) => action.id === id);
 			if (!outside) return null;
-			return (
-				<UncertainCard
-					action={uncertainOutsideTask(outside.action)}
-					onAnswer={async (given) => {
-						const settled = await settleOutsideTask(outside, given, "conversation");
-						return settled.ok ? undefined : settled.refused;
-					}}
-				/>
+			const uncertain = uncertainOutsideTask(outside.action);
+			const change = uncertainChangeOf(uncertain, outside.action);
+			const onAnswer = async (given: UncertainAnswer) => {
+				const settled = await settleOutsideTask(outside, given, "conversation");
+				return settled.ok ? undefined : settled.refused;
+			};
+			return change ? (
+				<UncertainAppRequest uncertain={change} onAnswer={onAnswer} />
+			) : (
+				<UncertainCard action={uncertain} onAnswer={onAnswer} />
 			);
 		},
 	};

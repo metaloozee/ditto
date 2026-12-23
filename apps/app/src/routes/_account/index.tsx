@@ -30,8 +30,12 @@ import type {
 	TurnSteer,
 } from "#/bot-rpc.ts";
 import { MESSAGE_LENGTH, searched, sharesOf } from "#/bot-rpc.ts";
-import { MissingApp, ModelWithoutApps } from "#/components/app-requests.tsx";
-import { ReconnectRequest as ReconnectCard } from "#/components/app-requests.tsx";
+import {
+	AppApprovalRequest,
+	MissingApp,
+	ModelWithoutApps,
+	ReconnectRequest as ReconnectCard,
+} from "#/components/app-requests.tsx";
 import { AppUseChip } from "#/components/app-use.tsx";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
@@ -95,7 +99,8 @@ import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
 import { useReconnectReturn } from "#/hooks/use-reconnect-return.ts";
-import { answerApproval } from "#/lib/approvals.ts";
+import { approvalOf } from "#/lib/app-changes.ts";
+import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { type AppUse, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
@@ -277,10 +282,16 @@ const fromTurn = (turn: Turn): Exchange => ({
 
 const appUseOf = (use: TurnAppUse, isRunning: boolean): AppUse => ({
 	...use,
-	kind: "read",
+	kind: use.kind ?? "read",
 	at: sentAt(use.at).time,
 	...(use.phase === "working" &&
-		!isRunning && { phase: "failed", problem: `${use.app.name} wasn’t read to the end` }),
+		!isRunning && {
+			phase: "failed",
+			problem:
+				use.kind === "change"
+					? `${use.app.name} never said whether this went through`
+					: `${use.app.name} wasn’t read to the end`,
+		}),
 });
 
 const subjectOf = ({ result, assignment, message }: Exchange) =>
@@ -1105,16 +1116,20 @@ function Home() {
 	const approvalCard = (id: string, task: string) => {
 		const approval = approvals[id];
 		if (!approval) return null;
-		return (
-			<ApprovalRequest
-				approval={approval}
-				task={task}
-				onAnswer={async (decision) => {
-					const answered = await answerApproval(workspaceId, approval, decision, "conversation");
-					if (answered.approval) keepApprovals(answered.approval);
-					return "refused" in answered ? answered.refused : undefined;
-				}}
+		const { action, ...asked } = approval;
+		const onAnswer = async (decision: Decision) => {
+			const answered = await answerApproval(workspaceId, approval, decision, "conversation");
+			if (answered.approval) keepApprovals(answered.approval);
+			return "refused" in answered ? answered.refused : undefined;
+		};
+		return action.kind === "app" ? (
+			<AppApprovalRequest
+				approval={approvalOf(approval, action)}
+				bot={nameOf(approval.bot)}
+				onAnswer={onAnswer}
 			/>
+		) : (
+			<ApprovalRequest approval={{ ...asked, action }} task={task} onAnswer={onAnswer} />
 		);
 	};
 
