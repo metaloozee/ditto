@@ -1,18 +1,20 @@
 import * as z from "zod/mini";
 
-import type { ActionRule } from "#/workspace-rpc.ts";
+import type { ActionRule, NewRule } from "#/workspace-rpc.ts";
 
+import { ruleTargetSchema } from "./actions.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 
 const rulesPath = (workspaceId: string) => `/api/workspaces/${workspaceId}/rules`;
 
-const ruleSchema: z.ZodMiniType<ActionRule> = z.object({
-	id: z.string(),
-	effect: z.enum(["ask", "allow", "deny"]),
-	kind: z.literal("shell"),
-	pattern: z.string(),
-	createdAt: z.string(),
-});
+const ruleSchema: z.ZodMiniType<ActionRule> = z.intersection(
+	ruleTargetSchema,
+	z.object({
+		id: z.string(),
+		effect: z.enum(["ask", "allow", "deny"]),
+		createdAt: z.string(),
+	}),
+);
 
 export async function actionRules(workspaceId: string): Promise<ActionRule[] | null> {
 	const listed = await fetchParsed(
@@ -23,10 +25,7 @@ export async function actionRules(workspaceId: string): Promise<ActionRule[] | n
 	return listed?.rules ?? null;
 }
 
-export async function addActionRule(
-	workspaceId: string,
-	rule: Pick<ActionRule, "effect" | "kind" | "pattern">,
-): Promise<string | void> {
+export async function addActionRule(workspaceId: string, rule: NewRule): Promise<string | void> {
 	const response = await fetch(rulesPath(workspaceId), {
 		method: "POST",
 		headers: { "content-type": "application/json" },
