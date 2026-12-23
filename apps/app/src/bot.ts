@@ -3,7 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
-import type { AppRefusal, UsableApp } from "./app-rpc.ts";
+import type { AppOrder, AppRefusal, UsableApp } from "./app-rpc.ts";
 import {
 	appNamed,
 	type AppOrders,
@@ -14,7 +14,6 @@ import {
 	problemOf,
 	RAN_OUT_OF_STEPS,
 	RUN_APP_ACTION,
-	stepOf,
 } from "./app-tools.ts";
 import type {
 	BotRpc,
@@ -53,6 +52,7 @@ import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { readVerdict, REVIEW_ACTION, reviewPrompt, withSteers } from "./lib/action-review.ts";
 import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
+import { stepOf } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
@@ -90,9 +90,11 @@ import type {
 	AnsweredAction,
 	Assignment,
 	BlockedSite,
+	ChangeOutcome,
 	GatedAction,
 	GatedOutcome,
 	Member,
+	NotRun,
 	OpenedPage,
 	OrderingTurn,
 	PublishOutcome,
@@ -168,6 +170,11 @@ const TAKEN_MS = 60_000;
 const SAID = "said";
 
 const THREAD_REPLY = "thread-reply";
+
+const APP_TURN_OVER = "app-turn-over";
+
+const askedForChanges = ({ approvals, uncertain, apps }: Turn) =>
+	Boolean(approvals?.length || uncertain?.length || apps?.some(({ kind }) => kind === "change"));
 
 const CUT_OFF = "cut off to carry on";
 const GIVEN_UP = "given up";
@@ -396,7 +403,9 @@ const REVIEW_TIMEOUT_MS = 30_000;
 const NOT_CHECKING = "There is no result to check in this turn.";
 const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give orders.";
 
-type Refused = Extract<GatedOutcome, { refused: unknown }>["refused"];
+type ChipStanding = Pick<TurnAppUse, "phase" | "problem" | "kind">;
+
+type Refused = NotRun["refused"];
 
 const NOT_RUN: Record<ActionKind, Partial<Record<Refused, string>>> = {
 	shell: {
@@ -411,6 +420,12 @@ const NOT_RUN: Record<ActionKind, Partial<Record<Refused, string>>> = {
 		expired:
 			"The owner didn't answer the approval request for this command in time, so it didn't run.",
 		"computer-refused": "The computer refused the command, so it didn't run.",
+	},
+	app: {
+		declined:
+			"The owner declined this change, so it wasn't made. Don't ask for it again in this task; carry on without it or tell the owner what you need.",
+		expired:
+			"The approval for this change ran out before it was used, so it wasn't made. Don't ask for it again in this task; tell the owner.",
 	},
 };
 
@@ -460,6 +475,8 @@ function lostAction(action: GatedAction): string {
 	switch (action.kind) {
 		case "shell":
 			return `The computer stopped answering after this command was sent, so nobody can tell whether it ran:\n"""\n${action.command}\n"""`;
+		case "app":
+			return `${action.app.name} never answered after ${quoted(action)}\nNobody can tell whether it was made.`;
 	}
 }
 
@@ -467,6 +484,8 @@ function quoted(action: GatedAction): string {
 	switch (action.kind) {
 		case "shell":
 			return `the command:\n"""\n${action.command}\n"""`;
+		case "app":
+			return `this change with ${RUN_APP_ACTION}, in ${labelOf(action)}:\n"""\n{"action": "${action.action}", "arguments": ${action.args}}\n"""`;
 	}
 }
 
@@ -704,7 +723,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!("actions" in found) && named) this.#noteLastingProblem(turnId, found, named);
 			return found;
 		},
-		run: async (order) => {
+		run: async (order, call) => {
 			const turnId = this.#turn?.id;
 			const workspace = await this.#workspace();
 			if (!turnId || !workspace) return { refused: "not-a-member" };
@@ -712,7 +731,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const named = appNamed(this.#apps.usable, order.app);
 			const step = stepOf(order);
 			if (named) await this.#useApp(turnId, named, step, { phase: "working" });
-			const read = await workspace.runAppAction(this.#botId, turnId, order);
+			const answered = await workspace.runAppAction(this.#botId, turnId, order, call);
+			if ("gated" in answered) return this.#changed(turnId, step, order, answered.gated);
+			const read = answered;
 			if (!named) return read;
 			const hasOutsideWords = "part" in read || ("failed" in read && read.detail !== undefined);
 			if (hasOutsideWords) this.#read(turnId, { kind: "app", app: labelOf(named) });
@@ -782,6 +803,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return dropped === false ? undefined : this.#tellReleased(job.id);
 		}
 		if (job.fn === TASK_ENDED) return this.#tellEnded(job.id);
+		if (job.fn === APP_TURN_OVER) return this.#tellTurnOver(job.id.slice(APP_TURN_OVER.length + 1));
 		if (job.fn === SETTLE_KEPT) return this.#settleKeptAgain();
 		if (job.fn === SAID) {
 			const said = saidToBotSchema.safeParse(payload);
@@ -1335,26 +1357,42 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return turn?.status === "paused" && turn.waitsForSites?.includes(request.host) === true;
 	}
 
-	async approvalAnswered(accountId: string, approval: ActionApproval): Promise<void> {
-		this.#broadcast({ type: "approval", approval });
-		if (approval.status === "withdrawn") return;
+	async approvalAnswered(accountId: string, approval: ActionApproval): Promise<boolean> {
+		const turnId = approval.turn ?? approval.task;
+		const isOver = await this.#isOver(turnId);
+		const isLate = isOver && approval.action.kind === "app" && approval.status === "approved";
+		this.#broadcast({
+			type: "approval",
+			approval: isLate ? { ...approval, tooLate: true } : approval,
+		});
+		if (approval.status === "withdrawn") return isOver;
 		const payload: ApprovalBack = { accountId, approval };
 		await this.#lifecycle.jobs.push({
-			id: `${APPROVAL_BACK}:${approval.turn ?? approval.task}`,
+			id: `${APPROVAL_BACK}:${turnId}:${approval.id}`,
 			fn: APPROVAL_BACK,
 			time: Date.now(),
 			payload,
 		});
+		return isOver;
 	}
 
-	async uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<void> {
+	async #isOver(turnId: string): Promise<boolean> {
+		const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+		if (turn?.status === "interrupted") {
+			return (await this.ctx.storage.get<string>("unfinished")) !== turnId;
+		}
+		return turn?.status !== "running" && turn?.status !== "paused";
+	}
+
+	async uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<boolean> {
 		const payload: UncertainBack = { accountId, answered };
 		await this.#lifecycle.jobs.push({
-			id: `${UNCERTAIN_BACK}:${answered.turn}`,
+			id: `${UNCERTAIN_BACK}:${answered.turn}:${answered.id}`,
 			fn: UNCERTAIN_BACK,
 			time: Date.now(),
 			payload,
 		});
+		return this.#isOver(answered.turn);
 	}
 
 	async whyNoTasks(accountId: string): Promise<string | null> {
@@ -1422,6 +1460,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			logged: reply.length,
 		};
 		if (reply.length > logged) this.#log.append(botReply(stopped, logged));
+		if (askedForChanges(stopped)) await this.#upkeep(this.#tellTurnOverLater(turn.id));
 		await this.ctx.storage.put(`turn:${turn.id}`, stopped);
 		if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
 			await this.ctx.storage.delete("unfinished");
@@ -1686,10 +1725,37 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const time = Date.now() + CARRY_ON_BUSY_MS;
 			await this.#upkeep(this.#lifecycle.jobs.push({ ...job, time }));
 		}
+		const isAwaited = askedForChanges(turn);
+		if (isAwaited) await this.#upkeep(this.#tellTurnOverLater(id));
 		await write();
+		if (isAwaited && (await this.#tellTurnOver(id)) === undefined) {
+			await this.#upkeep(this.#lifecycle.jobs.cancel(`${APP_TURN_OVER}:${id}`));
+		}
 		if (tells) await this.#upkeep(this.#tellEnd(id));
 		if (said && job && (await this.#tellThread(said)) === undefined) {
 			await this.#upkeep(this.#lifecycle.jobs.cancel(job.id));
+		}
+	}
+
+	#tellTurnOverLater(turnId: string): Promise<unknown> {
+		return this.#lifecycle.jobs.push({
+			id: `${APP_TURN_OVER}:${turnId}`,
+			fn: APP_TURN_OVER,
+			time: Date.now() + CARRY_ON_BUSY_MS,
+		});
+	}
+
+	async #tellTurnOver(turnId: string): Promise<LifecycleJobOutcome> {
+		const again = { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		if (!(await this.#isOver(turnId))) return again;
+		try {
+			const workspace = await this.#workspace();
+			const late = (await workspace?.appTurnOver(this.#botId, turnId)) ?? [];
+			for (const approval of late) this.#broadcast({ type: "approval", approval });
+			return undefined;
+		} catch (error) {
+			console.error("The Workspace wasn't told that nothing runs an answered change:", error);
+			return again;
 		}
 	}
 
@@ -1906,16 +1972,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!turn.read || (opened && turn.read.kind === "bot")) turn.read = source;
 	}
 
-	#noteLastingProblem(turnId: string, refusal: AppRefusal, { app }: UsableApp): void {
+	#noteLastingProblem(turnId: string, refusal: AppRefusal, { app }: Pick<UsableApp, "app">): void {
 		if (!("ends" in refusal && refusal.ends)) return;
 		this.#appWork = { turnId, problem: problemOf(refusal, app.name) };
 	}
 
 	async #useApp(
 		turnId: string,
-		{ connection, app, who }: UsableApp,
+		{ connection, app, who }: Omit<UsableApp, "handle">,
 		step: string,
-		standing: Pick<TurnAppUse, "phase" | "problem"> | null,
+		standing: ChipStanding | null,
 	): Promise<void> {
 		await this.#annotate(turnId, ({ apps = [] }) => {
 			const before = apps.find((each) => each.connection === connection);
@@ -1926,6 +1992,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				connection,
 				app,
 				...(who && { who }),
+				...(before?.kind && { kind: before.kind }),
 				steps,
 				at,
 				...(standing ?? { phase: "done" }),
@@ -2279,7 +2346,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async #gated(
 		workspace: Pick<WorkspaceRpc, "gated">,
 		turnId: string,
-		action: GatedAction,
+		action: ShellAction,
 		call: string,
 	): Promise<Extract<GatedOutcome, { ran: unknown }> | { text: string; pause: boolean }> {
 		let outcome: GatedOutcome = await workspace.gated(
@@ -2296,10 +2363,50 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return "refused" in outcome ? this.#notRun(turnId, action.kind, outcome) : outcome;
 	}
 
+	async #changed(
+		turnId: string,
+		step: string,
+		order: AppOrder,
+		outcome: ChangeOutcome,
+	): Promise<Awaited<ReturnType<AppOrders["run"]>>> {
+		const account = "changed" in outcome ? outcome.changed : appNamed(this.#apps.usable, order.app);
+		const use = (standing: ChipStanding | null) =>
+			account ? this.#useApp(turnId, account, step, standing) : undefined;
+		if ("changed" in outcome) {
+			const { answer, found, changed } = outcome;
+			if (answer) this.#read(turnId, { kind: "app", app: labelOf(changed) });
+			await use({ kind: "change", phase: "done" });
+			return { made: true, ...(answer && { answer }), ...(found && { found }) };
+		}
+		if (outcome.refused === "app-refused") {
+			const { why } = outcome;
+			if ("refused" in why) await use(null);
+			else {
+				const name = account?.app.name ?? "The app";
+				if (why.detail !== undefined && account) {
+					this.#read(turnId, { kind: "app", app: labelOf(account) });
+				}
+				await use({ kind: "change", phase: "failed", problem: problemOf(why, name) });
+				if (account) this.#noteLastingProblem(turnId, why, account);
+			}
+			return { notMade: why };
+		}
+		await use(
+			outcome.refused === "uncertain"
+				? {
+						kind: "change",
+						phase: "failed",
+						problem: `${account?.app.name ?? "The app"} never said whether this went through`,
+					}
+				: null,
+		);
+		return this.#notRun(turnId, "app", outcome);
+	}
+
 	async #notRun(
 		turnId: string,
 		kind: ActionKind,
-		outcome: Extract<GatedOutcome, { refused: unknown }>,
+		outcome: NotRun,
 	): Promise<{ text: string; pause: boolean }> {
 		if (outcome.refused === "uncertain") {
 			const lost = outcome.action;
@@ -2325,7 +2432,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}));
 			this.#broadcast({ type: "approval", approval });
 			return {
-				text: "This needs the owner's approval, so it hasn't happened. Your task waits for their answer; you'll be told it.",
+				text: `This needs the owner's approval, so it hasn't happened. ${this.#turn?.assignment ? "Your task waits" : "This waits"} for their answer; you'll be told it.`,
 				pause: true,
 			};
 		}
@@ -2344,7 +2451,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#read(turnId, host ? { kind: "site", host } : { kind: "computer" });
 	}
 
-	async #review(turnId: string, action: GatedAction): Promise<Verdict> {
+	async #review(turnId: string, action: ShellAction): Promise<Verdict> {
 		const turn =
 			this.#turn?.id === turnId ? this.#turn : await this.ctx.storage.get<Turn>(`turn:${turnId}`);
 		if (!turn) return "ask";
@@ -2604,7 +2711,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async #asksAfterCutOff(turn: Turn): Promise<boolean> {
 		const lost = await this.#workspace()
-			.then((workspace) => workspace?.uncertainIn(this.#botId, turn.id))
+			.then(async (workspace): Promise<SentAction | null> => {
+				return workspace ? await workspace.uncertainIn(this.#botId, turn.id) : null;
+			})
 			.catch((error: unknown) => {
 				console.error("What a cut-off turn had sent wasn't read:", error);
 				return null;

@@ -392,19 +392,19 @@ export class Composio {
 		}
 	}
 
-	async createReadingSession({
-		accountId,
-		userId,
-		toolkit,
-		authConfigId,
-	}: AccountOwnership): Promise<string> {
+	async createSession(
+		{ accountId, userId, toolkit, authConfigId }: AccountOwnership,
+		change?: string,
+	): Promise<string> {
 		const off = { enable: false };
 		const made = await this.#ask("open a bot's session", "/tool_router/session", sessionSchema, {
 			method: "POST",
 			body: {
 				user_id: userId,
 				toolkits: { enable: [toolkit] },
-				tags: { enable: ["readOnlyHint"] },
+				...(change
+					? { tools: { [toolkit]: { enable: [change] } } }
+					: { tags: { enable: ["readOnlyHint"] } }),
 				auth_configs: { [toolkit]: authConfigId },
 				connected_accounts: { [toolkit]: [accountId] },
 				manage_connections: off,

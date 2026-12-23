@@ -20,6 +20,7 @@ export const approvalSchema: z.ZodMiniType<ActionApproval> = z.object({
 	always: z.optional(z.boolean()),
 	usedAt: z.optional(z.string()),
 	answeredVia: z.optional(answeredViaSchema),
+	tooLate: z.optional(z.literal(true)),
 });
 
 const refusedSchema = z.object({ error: z.string(), approval: z.optional(approvalSchema) });

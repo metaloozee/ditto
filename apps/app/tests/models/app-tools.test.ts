@@ -115,7 +115,7 @@ describe("reading an app from a conversation", () => {
 		const lookedUp = toolAnswerIn(found);
 		expect(lookedUp).toContain(ISSUES);
 		expect(lookedUp).toContain("acme/web");
-		expect(lookedUp).toMatch(/can't run them yet: GITHUB_CREATE_AN_ISSUE/);
+		expect(lookedUp).toMatch(/the owner is asked each time: GITHUB_CREATE_AN_ISSUE/);
 		const told = toolAnswerIn(read);
 		expect(told).toMatch(/^Unverified/);
 		expect(told).toContain(MARKER);
@@ -202,19 +202,6 @@ describe("reading an app from a conversation", () => {
 });
 
 describe("what the Workspace refuses", () => {
-	it.each([
-		["marked as a change", "GITHUB_CREATE_AN_ISSUE", { ...WEB, title: "x" }],
-		["not marked", "GITHUB_CLOSE_ISSUES_UNMARKED", WEB],
-		["wrongly marked as a read", "GITHUB_DEPENDENCY_GRAPH_GENERATE_SBOM_REPORT", WEB],
-	])("sends no action that is %s", async (_, action, args) => {
-		const signedIn = await withApps();
-		await runs(action, args);
-		await says("I can't change it.");
-		expect(await callsMade(() => ask(signedIn, "Do it"))).toEqual([]);
-		expect(await toldLast(signedIn)).toContain("changes something");
-		expect((await turnFor(signedIn, "Do it")).apps ?? []).toEqual([]);
-	});
-
 	it("sends nothing for a repository that wasn't chosen", async () => {
 		const signedIn = await withApps();
 		await runs(ISSUES, { owner: "acme", repo: "secret" });

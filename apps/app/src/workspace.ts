@@ -4,20 +4,33 @@ import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
 import { AppAccess } from "./app-access.ts";
-import { AppCalls } from "./app-calls.ts";
+import { AppCalls, type ProposedChange } from "./app-calls.ts";
+import { partOf } from "./app-results.ts";
 import type { AppOrder, AppRead, AppRefusal, FoundActions, UsableApp } from "./app-rpc.ts";
 import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { DeskFeed } from "./desk-feed.ts";
 import {
+	type AppDispatch,
 	type Dispatch,
 	Dispatches,
 	effectOf,
+	isAppDispatch,
 	isShellDispatch,
 	type ShellDispatch,
 } from "./dispatches.ts";
-import { isActionKind, readAnswer, type StoredAnswer, unhandledKind } from "./lib/actions.ts";
+import {
+	identityOf,
+	isActionKind,
+	isRuled,
+	isRuledKind,
+	readAnswer,
+	sameArguments,
+	type StoredAnswer,
+	unhandledKind,
+} from "./lib/actions.ts";
+import { argumentsOf } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
@@ -50,12 +63,12 @@ import {
 } from "./workspace-rpc.ts";
 import type {
 	ActionApproval,
-	ActionKind,
 	ActionOf,
 	ActionRule,
 	AnsweredAction,
 	AppAction,
 	AppCallCheck,
+	AppChangeAction,
 	ApprovedSites,
 	SiteChoice,
 	AssignOrder,
@@ -63,6 +76,7 @@ import type {
 	BlockedSite,
 	BlockedSource,
 	CheckOutcome,
+	ChangeOutcome,
 	ChiefOfStaff,
 	ComputerPolicy,
 	ComputerStatus,
@@ -79,6 +93,7 @@ import type {
 	Judgement,
 	Member,
 	NewRule,
+	NotRun,
 	OpenedPage,
 	OpenFaults,
 	OpenedWorkspace,
@@ -97,6 +112,7 @@ import type {
 	PublishOutcome,
 	ReadPart,
 	ReadSiteList,
+	RuledKind,
 	RuleTarget,
 	Deletion,
 	SentAction,
@@ -882,17 +898,19 @@ const TELL_AGAIN_TEST_MS = 2_000;
 const APPROVAL_MS = 15 * 60_000;
 
 const retryAllowed = (sent: Dispatch) =>
-	sent.answer === "once" && Date.parse(sent.answeredAt ?? "") + APPROVAL_MS > Date.now();
+	sent.answer === "once" &&
+	!(isAppDispatch(sent) && sent.tooLate) &&
+	Date.parse(sent.answeredAt ?? "") + APPROVAL_MS > Date.now();
 const MAX_COMMAND = 2_000;
 const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
 const TASK_CANCEL = /^\/tasks\/(task-[a-f0-9-]+)\/cancel$/;
 const TASK_ACTION = /^\/tasks\/([^/]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
 
-type Parsers<Read extends Record<ActionKind, unknown>> = {
-	[K in ActionKind]: (sent: Record<string, unknown>) => Read[K] | string;
+type Parsers<Read extends Record<RuledKind, unknown>> = {
+	[K in RuledKind]: (sent: Record<string, unknown>) => Read[K] | string;
 };
 
-const PARSE_ACTION: Parsers<{ [K in ActionKind]: ActionOf<K> }> = {
+const PARSE_ACTION: Parsers<{ [K in RuledKind]: ActionOf<K> }> = {
 	shell: ({ command }) =>
 		typeof command === "string" &&
 		command.trim().length > 0 &&
@@ -902,20 +920,22 @@ const PARSE_ACTION: Parsers<{ [K in ActionKind]: ActionOf<K> }> = {
 			: `shell takes a command of up to ${MAX_COMMAND} characters`,
 };
 
-function parseGatedAction(sent: unknown): GatedAction | string {
+function parseGatedAction(sent: unknown): ActionOf<RuledKind> | string {
 	const action = (sent ?? {}) as Record<string, unknown>;
 	const { kind } = action;
-	return isActionKind(kind) ? PARSE_ACTION[kind](action) : "Only shell commands can be reviewed";
+	return isRuledKind(kind) ? PARSE_ACTION[kind](action) : "Only shell commands can be reviewed";
 }
 
 async function digestOf(bot: string, task: string, action: GatedAction): Promise<string> {
-	const named = new TextEncoder().encode(JSON.stringify([bot, task, action]));
+	const owned = JSON.stringify([bot, task]).slice(0, -1);
+	const named = new TextEncoder().encode(`${owned},${identityOf(action)}]`);
 	const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", named));
 	return [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function asOfNow(approval: ActionApproval): ActionApproval {
 	return approval.status === "approved" &&
+		!approval.tooLate &&
 		approval.expiresAt !== undefined &&
 		Date.parse(approval.expiresAt) <= Date.now()
 		? { ...approval, status: "expired" }
@@ -940,7 +960,7 @@ function decidedBy(rule: RuleTarget, action: GatedAction): boolean {
 	}
 }
 
-function targetOf(action: GatedAction): RuleTarget {
+function targetOf(action: ActionOf<RuledKind>): RuleTarget {
 	switch (action.kind) {
 		case "shell":
 			return { kind: action.kind, pattern: action.command.replaceAll("*", "\\*") };
@@ -991,7 +1011,7 @@ interface KeptScreenWait {
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-const PARSE_TARGET: Parsers<{ [K in ActionKind]: RuleTarget<K> }> = {
+const PARSE_TARGET: Parsers<{ [K in RuledKind]: RuleTarget<K> }> = {
 	shell: ({ pattern }) =>
 		typeof pattern === "string" && pattern.trim() !== "" && pattern.length <= MAX_COMMAND
 			? { kind: "shell", pattern }
@@ -1004,7 +1024,7 @@ function parseRule(sent: unknown): NewRule | string {
 	if (effect !== "ask" && effect !== "allow" && effect !== "deny") {
 		return "effect takes ask, allow or deny";
 	}
-	if (!isActionKind(kind)) return "Only shell command rules are supported";
+	if (!isRuledKind(kind)) return "Only shell command rules are supported";
 	const target = PARSE_TARGET[kind](rule);
 	return typeof target === "string" ? target : { ...target, effect };
 }
@@ -1014,7 +1034,10 @@ const endOf = ({ exit, state }: ShellJob): Partial<ShellDispatch> => ({
 	...(state === "killed" ? { stopped: true } : {}),
 });
 
-type Proposed = Pick<Dispatch, "bot" | "task" | "turn" | "call" | "digest" | "action">;
+type Proposed<A extends GatedAction> = Pick<
+	Dispatch,
+	"bot" | "task" | "turn" | "call" | "digest"
+> & { action: A };
 
 interface Permit {
 	approval?: ActionApproval;
@@ -1084,6 +1107,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#listing: Promise<unknown> = Promise.resolve();
 	#files: Promise<unknown> = Promise.resolve();
 	readonly #cleaning = new Map<string, Promise<void>>();
+	readonly #changing = new Map<string, Promise<void>>();
 	#lostAcks = new Set<LostAck>();
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
@@ -1117,11 +1141,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
 		});
-		const credentials = () => {
-			const owner = ctx.storage.kv.get<string>("owner");
-			if (!owner) throw new Error("This workspace hasn't been opened yet.");
-			return env.CREDENTIALS.getByName(owner);
-		};
+		const credentials = () => this.#credentials();
 		this.#appAccess = new AppAccess(ctx.storage.kv, {
 			isMember: (bot) => this.#member(bot) !== undefined,
 			connectedApps: () => credentials().connectedApps(),
@@ -1399,6 +1419,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return stored.filter(({ customMetadata }) => customMetadata?.bot === bot).length;
 	}
 
+	#credentials() {
+		const owner = this.ctx.storage.kv.get<string>("owner");
+		if (!owner) throw new Error("This workspace hasn't been opened yet.");
+		return this.env.CREDENTIALS.getByName(owner);
+	}
+
 	#forget(id: string): void {
 		const { kv } = this.ctx.storage;
 		for (const thread of this.#threads.list()) this.#threads.remove(thread.id, id, true);
@@ -1449,8 +1475,58 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#appCalls.find(bot, turn, app, query);
 	}
 
-	runAppAction(bot: string, turn: string, order: AppOrder): Promise<AppRead | AppRefusal> {
-		return this.#appCalls.run(bot, turn, order);
+	async runAppAction(
+		bot: string,
+		turn: string,
+		order: AppOrder,
+		call: string,
+	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome }> {
+		if (this.#sentBy(bot, turn, call, order)) {
+			const outcome = await this.#inChangeLine(bot, async () =>
+				this.#settledChange(this.#sentBy(bot, turn, call, order)),
+			);
+			if (outcome) return { gated: outcome };
+		}
+		const answered = await this.#appCalls.run(bot, turn, order);
+		return "proposes" in answered
+			? { gated: await this.#gatedChange(bot, turn, answered, order, call) }
+			: answered;
+	}
+
+	appTurnOver(bot: string, turn: string): ActionApproval[] {
+		const late = this.#approvals()
+			.filter(
+				({ action, status, tooLate, ...each }) =>
+					action.kind === "app" &&
+					status === "approved" &&
+					!tooLate &&
+					each.bot === bot &&
+					each.turn === turn,
+			)
+			.map((approval): ActionApproval => ({ ...approval, tooLate: true }));
+		const unretried = this.#dispatches
+			.by(bot)
+			.filter(isAppDispatch)
+			.filter(
+				(sent) =>
+					sent.turn === turn &&
+					sent.status === "unknown" &&
+					sent.answer === "once" &&
+					!sent.tooLate &&
+					this.#dispatches.latest(sent.task, sent.digest)?.id === sent.id,
+			);
+		if (late.length + unretried.length === 0) return [];
+		this.ctx.storage.transactionSync(() => {
+			for (const each of late) this.ctx.storage.kv.put(`approval:${each.id}`, each);
+			for (const sent of unretried) {
+				this.#dispatches.update(sent, { tooLate: true });
+				if (this.#tasks.get(sent.task)) this.#tasks.changed(sent.task);
+			}
+			for (const { task } of late) if (this.#tasks.get(task)) this.#tasks.changed(task);
+		});
+		this.#desk.changed();
+		this.#spread();
+		return late;
 	}
 
 	endAppAccess(connection: string): void {
@@ -1522,6 +1598,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 		};
 		await stopAll();
+		await this.#inChangeLine(id, async () => {});
 		await this.#inLine(async () => {
 			await stopAll();
 			const { kv } = this.ctx.storage;
@@ -2140,6 +2217,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (sent.exit === undefined) await this.#stopJob(sent);
 			return;
 		}
+		if (isAppDispatch(sent)) return;
 		return unhandledKind(sent);
 	}
 
@@ -2513,27 +2591,172 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
 				if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
 				if (!denied && !rule && verdict === "unreviewed") return { refused: "needs-review" };
-				const now = Date.now();
-				const asked: ActionApproval = {
-					id: `approval-${crypto.randomUUID()}`,
-					bot,
-					task: scope,
-					turn,
-					action,
-					digest,
-					status: "pending",
-					askedAt: new Date(now).toISOString(),
-				};
-				this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
-				this.#desk.changed();
-				if (delegated) {
-					this.#tasks.waitOnOwner(delegated.id, turn, { kind: "approval", id: asked.id });
-					this.#spread();
-				}
-				return { refused: "needs-approval", approval: asked };
+				return this.#askOwner({ bot, task: scope, turn, action, digest });
 			},
 			() => (this.#tasks.isCancelled(bot, turn) ? this.#spread() : undefined),
 		);
+	}
+
+	#askOwner(
+		request: Pick<ActionApproval, "bot" | "task" | "action" | "digest"> & { turn: string },
+	): NotRun {
+		const asked: ActionApproval = {
+			...request,
+			id: `approval-${crypto.randomUUID()}`,
+			status: "pending",
+			askedAt: new Date().toISOString(),
+		};
+		this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
+		this.#desk.changed();
+		const { bot, turn } = request;
+		const delegated = this.#tasks.ofTurn(bot, turn);
+		if (delegated) {
+			this.#tasks.waitOnOwner(delegated.id, turn, { kind: "approval", id: asked.id });
+			this.#spread();
+		}
+		return { refused: "needs-approval", approval: asked };
+	}
+
+	async #gatedChange(
+		bot: string,
+		turn: string,
+		{ proposes: action, why }: ProposedChange,
+		order: AppOrder,
+		call: string,
+	): Promise<ChangeOutcome> {
+		const delegated = this.#tasks.ofTurn(bot, turn);
+		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
+		const task = delegated?.id ?? turn;
+		const digest = await digestOf(bot, scope, action);
+		const send = { bot, task, turn, call, digest, action };
+		return this.#inChangeLine(bot, async (): Promise<ChangeOutcome> => {
+			const settled = this.#settledChange(this.#sentBy(bot, turn, call, order));
+			if (settled) return settled;
+			const refused = why();
+			if (refused) return { refused: "app-refused", why: refused };
+			const before = this.#dispatches.latest(task, digest);
+			const unanswered = before && this.#unheardChange(before, turn);
+			if (unanswered) return unanswered;
+			const lost =
+				delegated && this.#dispatches.open(task).find(({ status }) => status === "unknown");
+			if (lost) return this.#lost(lost, turn);
+			if (before?.status === "unknown") return this.#runChange(send, { retry: before }, why);
+			const latest = this.#approvalOf(scope, send);
+			if (latest?.status === "declined" || latest?.status === "expired") {
+				return { refused: latest.status, approval: latest };
+			}
+			if (latest?.status === "pending") {
+				const approval = { ...latest, turn };
+				this.ctx.storage.kv.put(`approval:${latest.id}`, approval);
+				return { refused: "awaiting-approval", approval };
+			}
+			if (latest?.status === "approved" && !latest.tooLate) {
+				return this.#runChange(send, { approval: latest }, why);
+			}
+			return this.#askOwner({ bot, task: scope, turn, action, digest });
+		});
+	}
+
+	#inChangeLine<T>(bot: string, work: () => Promise<T>): Promise<T> {
+		const done = (this.#changing.get(bot) ?? Promise.resolve()).then(work);
+		const line = done
+			.catch(() => {})
+			.then(() => {
+				if (this.#changing.get(bot) === line) this.#changing.delete(bot);
+			});
+		this.#changing.set(bot, line);
+		return done;
+	}
+
+	#sentBy(
+		bot: string,
+		turn: string,
+		call: string,
+		{ action, args }: Pick<AppOrder, "action" | "args">,
+	): AppDispatch | undefined {
+		return this.#dispatches
+			.of(this.#tasks.ofTurn(bot, turn)?.id ?? turn)
+			.filter(isAppDispatch)
+			.filter(
+				(sent) =>
+					sent.bot === bot &&
+					sent.turn === turn &&
+					sent.call === call &&
+					sent.action.action === action &&
+					sameArguments(argumentsOf(sent.action.args), args),
+			)
+			.at(-1);
+	}
+
+	#settledChange(sent: AppDispatch | undefined): ChangeOutcome | undefined {
+		if (sent?.status === "done") {
+			return { changed: sent.action, ...(sent.result && { answer: sent.result }), found: true };
+		}
+		return sent?.status === "refused" && sent.why
+			? { refused: "app-refused", why: sent.why }
+			: undefined;
+	}
+
+	#unheardChange(sent: Dispatch, turn: string): NotRun | undefined {
+		return sent.status === "unknown" ? this.#unanswered(sent, turn) : undefined;
+	}
+
+	async #runChange(
+		sent: Proposed<AppChangeAction>,
+		{ approval, retry }: Permit,
+		why: ProposedChange["why"],
+	): Promise<ChangeOutcome> {
+		const { bot, turn, action } = sent;
+		const unopened = await this.#appCalls.openForChange(bot, action, why);
+		if (unopened) return { refused: "app-refused", why: unopened };
+		let used: ActionApproval | undefined;
+		if (approval) {
+			const now = this.#approvals().find(({ id }) => id === approval.id);
+			if (now?.status === "expired") return { refused: "expired", approval: now };
+			if (now?.status !== "approved" || now.tooLate) {
+				return { refused: "app-refused", why: { refused: "cancelled" } };
+			}
+			used = { ...now, status: "used", usedAt: new Date().toISOString() };
+		}
+		if (retry) {
+			const now = this.#dispatches.get(retry.task, retry.id);
+			if (!now || !retryAllowed(now)) return this.#lost(now ?? retry, turn);
+		}
+		const by = used ? "approval" : "retry";
+		const dispatch = await this.#dispatches.begin({ ...sent, by } as const, used);
+		if (used) this.#desk.changed();
+		const refused = why();
+		if (refused) {
+			this.#dispatches.update<AppDispatch>(dispatch, { status: "refused" });
+			return { refused: "app-refused", why: refused };
+		}
+		const { connection, app, action: slug, args } = action;
+		const ended = this.#appCalls.record({ bot, app: app.id, connection, action: slug });
+		const answer = await this.#credentials()
+			.sendAppChange(connection, bot, slug, argumentsOf(args))
+			.catch((error: unknown) => {
+				console.error("An app change's answer was lost:", error);
+				return { lost: true } as const;
+			});
+		if ("lost" in answer) {
+			ended("lost");
+			return this.#lost(dispatch, turn);
+		}
+		if ("refused" in answer) {
+			ended(answer.refused.failed);
+			this.#dispatches.update<AppDispatch>(dispatch, { status: "refused", why: answer.refused });
+			return { refused: "app-refused", why: answer.refused };
+		}
+		const isDropped = answer.changed === null || why() !== undefined;
+		ended(isDropped && answer.changed !== null ? "discarded" : "answered");
+		const kept = isDropped ? undefined : partOf(answer.changed ?? "");
+		this.#dispatches.update<AppDispatch>(dispatch, {
+			status: "done",
+			...(kept && { result: kept }),
+		});
+		if (this.#tasks.get(sent.task)) this.#tasks.changed(sent.task);
+		this.#spread();
+		return { changed: action, ...(kept && { answer: kept }) };
 	}
 
 	#scopeOf = (bot: string, turn: string): string => this.#threads.scopeOf(bot, turn) ?? turn;
@@ -2554,6 +2777,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				.find((each) => each.bot === bot && each.call === call);
 			if (!dispatch || dispatch.status === "refused") return null;
 			if (isShellDispatch(dispatch)) return this.#sentCommand(dispatch, turn);
+			if (isAppDispatch(dispatch)) return null;
 			return unhandledKind(dispatch);
 		});
 	}
@@ -2580,6 +2804,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async uncertainIn(bot: string, turn: string): Promise<SentAction | null> {
 		if (!this.#member(bot)) return null;
 		const task = this.#tasks.ofTurn(bot, turn)?.id;
+		await this.#inChangeLine(bot, async () => {});
 		return this.#inLine(async () => {
 			for (const open of this.#dispatches.open(task ?? turn, task ? undefined : bot)) {
 				const outcome = await this.#unheard(open, turn);
@@ -2594,6 +2819,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #unheard(sent: Dispatch, turn: string): Promise<GatedOutcome | undefined> {
 		if (sent.status === "refused") return undefined;
 		if (isShellDispatch(sent)) return this.#unheardCommand(sent, turn);
+		if (isAppDispatch(sent)) return this.#unheardChange(sent, turn);
 		return unhandledKind(sent);
 	}
 
@@ -2607,7 +2833,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#unanswered(sent, turn);
 	}
 
-	#unanswered(sent: Dispatch, turn: string): GatedOutcome | undefined {
+	#unanswered(sent: Dispatch, turn: string): NotRun | undefined {
 		if (sent.status !== "unknown") return this.#lost(sent, turn);
 		if (sent.answer === "declined") return { refused: "not-again", action: named(sent) };
 		return retryAllowed(sent) ? undefined : this.#lost(sent, turn);
@@ -2647,14 +2873,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (sent.status === "unknown") this.#desk.changed();
 	}
 
-	#lost(sent: Dispatch, turn: string): GatedOutcome {
+	#lost(sent: Dispatch, turn: string): NotRun {
 		const { answer: _, answeredAt: __, answeredVia: ___, ...asked } = sent;
+		const lostAt = sent.lostAt ?? new Date().toISOString();
 		this.ctx.storage.transactionSync(() => {
-			this.#dispatches.update(asked, {
-				turn,
-				status: "unknown",
-				lostAt: sent.lostAt ?? new Date().toISOString(),
-			});
+			this.#dispatches.update(
+				{ ...asked, tooLate: undefined },
+				{ turn, status: "unknown", lostAt },
+			);
 			if (this.#tasks.get(sent.task)) {
 				this.#tasks.waitOnOwner(sent.task, turn, { kind: "uncertain", id: sent.id });
 			}
@@ -2663,7 +2889,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { refused: "uncertain", action: named(sent) };
 	}
 
-	async #run(sent: Proposed, permit: Permit): Promise<GatedOutcome> {
+	async #run(sent: Proposed<ActionOf<RuledKind>>, permit: Permit): Promise<GatedOutcome> {
 		const { action } = sent;
 		switch (action.kind) {
 			case "shell":
@@ -2672,7 +2898,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async #runCommand(
-		sent: Proposed & { action: ShellAction },
+		sent: Proposed<ShellAction>,
 		{ approval, rule, retry }: Permit,
 	): Promise<GatedOutcome> {
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
@@ -2692,7 +2918,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (used) this.#desk.changed();
 		const barredSince = barred();
 		if (barredSince) {
-			this.#dispatches.update(dispatch, { status: "refused" });
+			this.#dispatches.update<ShellDispatch>(dispatch, { status: "refused" });
 			return barredSince;
 		}
 		const response = await this.#instance
@@ -2716,7 +2942,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { ran: { status: 201, answer }, by, ...permit };
 		}
 		if (response?.status === 400 || response?.status === 409) {
-			this.#dispatches.update(dispatch, { status: "refused" });
+			this.#dispatches.update<ShellDispatch>(dispatch, { status: "refused" });
 			return { refused: "computer-refused", status: response.status, ...permit };
 		}
 		const found = await this.#findJob(dispatch);
@@ -2963,6 +3189,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			);
 		}
 		if (decision === "always") {
+			if (!isRuled(request.action)) {
+				return Response.json(
+					{ error: "A change in an app is allowed one at a time" },
+					{ status: 409 },
+				);
+			}
 			if (!this.#addRule({ ...targetOf(request.action), effect: "allow" })) {
 				return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
 			}
@@ -2990,7 +3222,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		await this.#tellLater();
 		await this.#toldApproval(answered);
-		return Response.json(answered);
+		return Response.json(this.#approvals().find((each) => each.id === id) ?? answered);
 	}
 
 	async #answerUncertain(task: string, id: string, body: unknown): Promise<Response> {
@@ -3041,7 +3273,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					this.#tellFails--;
 					throw new Error("The test stage made the bot unreachable");
 				}
-				await this.env.BOT.getByName(answered.bot).uncertainAnswered(owner, answered);
+				const { bot, turn } = answered;
+				const isOver = await this.env.BOT.getByName(bot).uncertainAnswered(owner, answered);
+				if (isOver) this.appTurnOver(bot, turn);
 			} catch (error) {
 				console.error("The bot wasn't told about its uncertain action:", error);
 				return false;
@@ -3055,7 +3289,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const owner = await this.ctx.storage.get<string>("owner");
 		if (owner && this.#member(approval.bot)) {
 			try {
-				await this.env.BOT.getByName(approval.bot).approvalAnswered(owner, approval);
+				const { bot, task, turn = task } = approval;
+				const isOver = await this.env.BOT.getByName(bot).approvalAnswered(owner, approval);
+				if (isOver) this.appTurnOver(bot, turn);
 			} catch (error) {
 				console.error("The bot wasn't told the owner answered its approval request:", error);
 				return false;

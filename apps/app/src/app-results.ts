@@ -1,5 +1,5 @@
 import { isFields } from "./app-actions.ts";
-import type { AppFailure } from "./app-rpc.ts";
+import type { AppFailure, ChangeAnswer } from "./app-rpc.ts";
 import type { ReadPart } from "./workspace-rpc.ts";
 
 type Fields = Record<string, unknown>;
@@ -93,11 +93,13 @@ function statusOf(data: unknown, error: unknown): number | undefined {
 		.find((each) => Number.isInteger(each) && each >= 400 && each < 600);
 }
 
-export function readAnswer(answer: {
+interface Answered {
 	result_type: string;
 	data?: unknown;
 	error?: unknown;
-}): { data: unknown } | AppFailure {
+}
+
+export function readAnswer(answer: Answered): { data: unknown } | AppFailure {
 	const { result_type: type, data, error } = answer;
 	if (type === "completed") return { data };
 	if (type !== "failed") return { failed: "unclassified" };
@@ -111,4 +113,13 @@ export function readAnswer(answer: {
 		return { failed: "bad-arguments", detail: told.trim().slice(0, DETAIL_LENGTH) };
 	}
 	return { failed: status !== undefined && status >= 500 ? "unavailable" : "unclassified" };
+}
+
+export function readChange(app: string, answer: Answered): ChangeAnswer {
+	const { result_type: type, data, error } = answer;
+	if (type === "completed") return error ? { lost: true } : { changed: shaped(app, data) };
+	const status = type === "failed" ? statusOf(data, error) : undefined;
+	const isKnownRefusal = status !== undefined && status < 500 && status !== 408;
+	const read = readAnswer(answer);
+	return isKnownRefusal && "failed" in read ? { refused: read } : { lost: true };
 }

@@ -5,15 +5,28 @@ import type {
 	ActionOf,
 	AnsweredAction,
 	GatedAction,
+	RuledKind,
 	RuleTarget,
 	ShellAction,
 } from "#/workspace-rpc.ts";
 
+import { argumentsOf, shownAppSchema, stepOf } from "./apps.ts";
+
 const ACTIONS: { [K in ActionKind]: z.ZodMiniType<ActionOf<K>> } = {
 	shell: z.object({ kind: z.literal("shell"), command: z.string() }),
+	app: z.object({
+		kind: z.literal("app"),
+		connection: z.string(),
+		app: shownAppSchema,
+		who: z.optional(z.string()),
+		action: z.string(),
+		effect: z.enum(["change", "unmarked", "delete"]),
+		args: z.string(),
+		defaults: z.optional(z.string()),
+	}),
 };
 
-const RULE_TARGETS: { [K in ActionKind]: z.ZodMiniType<RuleTarget<K>> } = {
+const RULE_TARGETS: { [K in RuledKind]: z.ZodMiniType<RuleTarget<K>> } = {
 	shell: z.object({ kind: z.literal("shell"), pattern: z.string() }),
 };
 
@@ -23,6 +36,12 @@ export const ruleTargetSchema: z.ZodMiniType<RuleTarget> = z.union(Object.values
 export const isActionKind = (kind: unknown): kind is ActionKind =>
 	typeof kind === "string" && Object.hasOwn(ACTIONS, kind);
 
+export const isRuledKind = (kind: unknown): kind is RuledKind =>
+	typeof kind === "string" && Object.hasOwn(RULE_TARGETS, kind);
+
+export const isRuled = (action: GatedAction): action is ActionOf<RuledKind> =>
+	isRuledKind(action.kind);
+
 export function unhandledKind(action: never): never {
 	throw new Error(`Nothing handles this kind of action: ${JSON.stringify(action)}`);
 }
@@ -31,13 +50,33 @@ export function actionText(action: GatedAction): string {
 	switch (action.kind) {
 		case "shell":
 			return action.command;
+		case "app":
+			return `${action.app.name}: ${stepOf({ action: action.action, args: argumentsOf(action.args) })}`;
 	}
+}
+
+function sortedKeys(_: string, value: unknown): unknown {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+	return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+export const sameArguments = (a: Record<string, unknown>, b: Record<string, unknown>): boolean =>
+	JSON.stringify(a, sortedKeys) === JSON.stringify(b, sortedKeys);
+
+export function identityOf(action: GatedAction): string {
+	if (action.kind === "shell") return JSON.stringify(action);
+	const { kind, connection, action: slug, effect } = action;
+	const args = argumentsOf(action.args);
+	const defaults = action.defaults && argumentsOf(action.defaults);
+	return JSON.stringify({ kind, connection, slug, effect, args, defaults }, sortedKeys);
 }
 
 export function sameAction(a: GatedAction, b: GatedAction): boolean {
 	switch (a.kind) {
 		case "shell":
 			return b.kind === a.kind && b.command === a.command;
+		case "app":
+			return b.kind === a.kind && identityOf(a) === identityOf(b);
 	}
 }
 

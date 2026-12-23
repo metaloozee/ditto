@@ -319,21 +319,29 @@ export function AppApprovalRequest({
 	approval,
 	bot,
 	bare,
+	offersAlways = false,
 	onAnswer,
 }: {
 	approval: AppApproval;
 	bot: string;
 	bare?: boolean;
+	offersAlways?: boolean;
 	onAnswer: Answer<Decision>;
 }) {
-	const { change, status, always } = approval;
+	const { change, status, always, tooLate } = approval;
 	const { app, action, effect } = change;
 	const button = useAnswer(onAnswer);
 	const narrow = useIsMobile();
 	const pending = status === "pending";
-	const outcome = settled({ status, always });
+	const outcome = tooLate
+		? { title: "Not sent", detail: `${bot}’s reply had already ended`, tone: "declined" }
+		: settled({ status, always });
 	return (
-		<RequestCard label={`Approval request: ${action}`} step={status} bare={bare}>
+		<RequestCard
+			label={`Approval request: ${action}`}
+			step={tooLate ? "too-late" : status}
+			bare={bare}
+		>
 			<Step
 				head={
 					pending ? (
@@ -351,7 +359,7 @@ export function AppApprovalRequest({
 							title={`${outcome.title}: ${lowerFirst(action)}`}
 							detail={
 								outcome.tone === "declined"
-									? `${outcome.detail}. Nothing changed in ${app.name}.`
+									? `${outcome.detail}. Nothing changed in ${app.name}.${tooLate ? " Ask again if you still want it." : ""}`
 									: always
 										? `Ditto asks again only when something looks off. Change that under Apps.`
 										: `${using(change)} · ${bot} is carrying on`
@@ -363,7 +371,7 @@ export function AppApprovalRequest({
 					pending && (
 						<Actions narrow={narrow}>
 							<Button {...button("approve")}>Allow once</Button>
-							{effect === "change" && (
+							{offersAlways && effect === "change" && (
 								<Button variant="outline" {...button("always")}>
 									Always allow
 								</Button>
@@ -386,6 +394,7 @@ const TRIED = {
 	once: "You allowed one more try",
 	declined: "You chose not to try again",
 	expired: "Nobody answered in time, so it wasn’t tried again",
+	"too-late": "It wasn’t tried again, because the reply had already ended",
 };
 
 export function UncertainAppRequest({
@@ -444,7 +453,7 @@ export function UncertainAppRequest({
 	);
 }
 
-function Content({ app, content }: { app: App; content: ChangeContent }) {
+export function Content({ app, content }: { app: ShownApp; content: ChangeContent }) {
 	if (content.kind === "email") return <Email email={content} />;
 	return <Record app={app} record={content} />;
 }
@@ -521,14 +530,14 @@ function Shown({ value }: { value: FieldValue }) {
 		);
 	}
 	if (typeof value === "string" || typeof value === "number") {
-		return <span className="wrap-anywhere tabular-nums">{value}</span>;
+		return <span className="whitespace-pre-wrap wrap-anywhere tabular-nums">{value}</span>;
 	}
 	return (
 		<span className="flex flex-wrap gap-1">
 			{value.map((each, index) => (
 				<span
 					key={`${index} ${each}`}
-					className="rounded-md bg-foreground/8 px-1.5 py-0.5 font-mono text-[0.75rem] font-normal wrap-anywhere"
+					className="rounded-md bg-foreground/8 px-1.5 py-0.5 font-mono text-[0.75rem] font-normal whitespace-pre-wrap wrap-anywhere"
 				>
 					{each}
 				</span>
@@ -556,7 +565,7 @@ function Record({
 	app,
 	record: { place, object, body, groups = [], empty = [] },
 }: {
-	app: App;
+	app: ShownApp;
 	record: Extract<ChangeContent, { kind: "record" }>;
 }) {
 	return (
@@ -564,10 +573,14 @@ function Record({
 			<p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 bg-muted px-3 py-2">
 				<AppTile app={app} size={20} className="me-0.5" />
 				<span className="wrap-anywhere text-muted-foreground">{place}</span>
-				<span aria-hidden className="text-muted-foreground">
-					/
-				</span>
-				<span className="font-medium wrap-anywhere">{object}</span>
+				{object && (
+					<>
+						<span aria-hidden className="text-muted-foreground">
+							/
+						</span>
+						<span className="font-medium wrap-anywhere">{object}</span>
+					</>
+				)}
 			</p>
 			{body && (
 				<div className="p-3">

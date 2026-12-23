@@ -92,7 +92,7 @@ function allowed(request: DeskRequest) {
 		case "approval":
 			return request.approval.status === "used" || request.approval.status === "approved";
 		case "app-change":
-			return request.approval.status === "used";
+			return ["used", "approved"].includes(request.approval.status) && !request.approval.tooLate;
 		case "site":
 			return request.site.status === "allowed";
 		case "reconnect":
