@@ -211,12 +211,12 @@ _Avoid_: Permission prompt, popup
 
 **Approval request**
 
-A bot asking the owner to approve one exact action, such as running a shell command or sending a message. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
+A bot asking the owner to approve one exact action, such as running a shell command or making a change in an app. For a change in an app it shows the account, the action and the complete arguments. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
 _Avoid_: Permission, consent
 
 **Uncertain action**
 
-A command that was sent to the shared computer and whose answer was lost, so nobody can tell whether it ran. The owner allows one more try or none, wherever the command was sent: in a task, in the bot's own conversation or in a group thread. The bot waits for that answer. It is not an approval request: the action was already allowed once.
+A command sent to the shared computer, or a change sent to an app, whose answer was lost, so nobody can tell whether it happened. A change in an app can’t be looked up. The owner allows one more try or none, wherever it was sent: in a task, in the bot's own conversation or in a group thread. The bot waits for that answer. It is not an approval request: the action was already allowed once.
 _Avoid_: Failed action, timeout
 
 **Action rule**
@@ -226,7 +226,7 @@ _Avoid_: Policy, permission
 
 **Action review**
 
-The check a shell command gets when no action rule or earlier answer decides it, and, once the turn has read an app, also when a rule allows it. A reviewer asks the owner when the command looks destructive, irreversible, unrelated to the request, or likely to send data away. Missing or unreadable reviews also ask the owner.
+The check a shell command gets when no action rule or earlier answer decides it, and, once the turn has read an app, also when a rule allows it. A reviewer asks the owner when the command looks destructive, irreversible, unrelated to the request, or likely to send data away. Missing or unreadable reviews also ask the owner. A change in an app gets no review: it always asks the owner.
 _Avoid_: Classifier, auto mode
 
 **Files backup**

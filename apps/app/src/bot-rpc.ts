@@ -66,6 +66,7 @@ export interface Turn {
 	appsRead?: string[];
 	apps?: TurnAppUse[];
 	withoutApps?: ShownApp;
+	missingApp?: { app: ShownApp; accounts: number };
 	problem?: string;
 	logged?: number;
 	startedAt: string;
@@ -80,6 +81,7 @@ export interface TurnAppUse {
 	connection: string;
 	app: ShownApp;
 	who?: string;
+	kind?: "read" | "change";
 	phase: "working" | "done" | "failed";
 	steps: string[];
 	at: string;
@@ -275,8 +277,8 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	undoFactChange(id: string): Fact[] | null;
 	searchMemory(query: string): MemoryMatch[];
 	siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean>;
-	approvalAnswered(accountId: string, approval: ActionApproval): Promise<void>;
-	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<void>;
+	approvalAnswered(accountId: string, approval: ActionApproval): Promise<boolean>;
+	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<boolean>;
 	whyNoTasks(accountId: string): Promise<string | null>;
 	assigned(accountId: string, assignment: Assignment): Promise<void>;
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;

@@ -1,4 +1,4 @@
-import type { ActionSchema } from "./workspace-rpc.ts";
+import type { ActionSchema, ChangeEffect } from "./workspace-rpc.ts";
 
 export const isFields = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
@@ -52,3 +52,42 @@ export const isReadOnly = ({ slug, tags }: { slug: string; tags: readonly string
 	tags.includes("readOnlyHint") &&
 	!tags.some((tag) => CHANGE_MARKS.includes(tag)) &&
 	!MARKED_READ_ONLY_BUT_CHANGES.has(slug);
+
+const SAYS_IT_DELETES = /(^|[^a-z])(delete|remove|revoke|clear)([^a-z]|$)/i;
+
+export function effectOfChange({
+	slug,
+	name,
+	tags,
+}: {
+	slug: string;
+	name: string;
+	tags: readonly string[];
+}): ChangeEffect {
+	const saysSo = [slug, name].some((each) => SAYS_IT_DELETES.test(each));
+	if (saysSo || tags.includes("destructiveHint")) return "delete";
+	return tags.some((tag) => CHANGE_MARKS.includes(tag)) ? "change" : "unmarked";
+}
+
+const REACHES_MAIL = new Set(["gmail", "googlesuper"]);
+
+export const canChange = (app: string): boolean => !REACHES_MAIL.has(app);
+
+const isEmpty = (value: unknown) =>
+	value === null ||
+	value === undefined ||
+	value === "" ||
+	(typeof value === "object" && Object.keys(value).length === 0);
+
+export function filledIn(
+	{ properties = {} }: ActionSchema,
+	args: Record<string, unknown>,
+): Record<string, unknown> {
+	return Object.fromEntries(
+		Object.entries(properties).flatMap(([name, schema]) =>
+			Object.hasOwn(args, name) || !isFields(schema) || isEmpty(schema.default)
+				? []
+				: [[name, schema.default]],
+		),
+	);
+}

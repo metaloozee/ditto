@@ -14,7 +14,9 @@ import {
 } from "#/workspace-rpc.ts";
 
 import { actionText, gatedActionSchema, sameAction } from "./actions.ts";
+import { changeOf } from "./app-changes.ts";
 import { approvalSchema } from "./approvals.ts";
+import type { AppChange, UncertainAppChange } from "./apps.ts";
 import { refusalSchema } from "./model-access-api.ts";
 import { publicationSchema } from "./turn.ts";
 
@@ -35,9 +37,10 @@ export type Phase =
 
 export interface UncertainAction {
 	command: string;
+	change?: AppChange;
 	happened: string;
 	risk: string;
-	status: "waiting" | "once" | "declined" | "expired";
+	status: "waiting" | "once" | "declined" | "expired" | "too-late";
 	awaited?: true;
 }
 
@@ -115,6 +118,8 @@ export const ANSWERED = {
 	declined: "It wasn’t tried again. The first request may still have gone through.",
 	expired:
 		"You didn’t answer in time, so it wasn’t tried again. The first request may still have gone through.",
+	"too-late":
+		"You allowed one more try, but the reply had already ended, so it wasn’t tried again. The first request may still have gone through.",
 } as const;
 
 const stateSchema: z.ZodMiniType<TaskState> = z.enum([
@@ -162,6 +167,7 @@ export const actionSchema: z.ZodMiniType<TaskAction> = z.intersection(
 		answer: z.optional(z.enum(["once", "declined"])),
 		answeredAt: z.optional(z.string()),
 		answeredVia: z.optional(answeredViaSchema),
+		tooLate: z.optional(z.literal(true)),
 	}),
 );
 
@@ -242,8 +248,27 @@ export function uncertainOutsideTask(action: TaskAction): UncertainAction {
 				risk: "If it did go through, trying again does it twice.",
 				status: action.answer ?? "waiting",
 			};
+		case "app":
+			return {
+				command: actionText(action),
+				change: changeOf(action),
+				happened: `Ditto sent this at ${time} and ${action.app.name} never answered. It may already have happened.`,
+				risk: `Check in ${action.app.name} first. Ditto can’t look it up, and trying again could do it twice.`,
+				status: action.tooLate ? "too-late" : (action.answer ?? "waiting"),
+			};
 	}
 }
+
+export const uncertainChangeOf = (
+	{ change, status }: UncertainAction,
+	{ sentAt }: TaskAction,
+): UncertainAppChange | undefined =>
+	change && {
+		change,
+		sentAt: timeOf(sentAt),
+		risk: "trying again could do it twice.",
+		status,
+	};
 
 export function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
 	const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
@@ -284,7 +309,9 @@ function effectsOf(view: TaskView): Pick<Task, "confirmed" | "unknown"> {
 	const confirmed = view.actions.filter(({ outcome }) => outcome === "confirmed");
 	const unknown = view.actions.filter(({ outcome }) => outcome !== "confirmed");
 	return {
-		...(confirmed.length ? { confirmed: confirmed.map((each) => said(each, "run")) } : {}),
+		...(confirmed.length
+			? { confirmed: confirmed.map((each) => said(each, each.kind === "app" ? "made" : "run")) }
+			: {}),
 		...(unknown.length
 			? {
 					unknown: unknown.map((each) =>

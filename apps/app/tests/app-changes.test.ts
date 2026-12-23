@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { effectOfChange, filledIn } from "../src/app-actions.ts";
+import { readChange } from "../src/app-results.ts";
+import { sameAction } from "../src/lib/actions.ts";
+import { contentOf } from "../src/lib/app-changes.ts";
+import type { AppChangeAction } from "../src/workspace-rpc.ts";
+
+const action = (
+	args: Record<string, unknown>,
+	more: Partial<AppChangeAction> = {},
+): AppChangeAction => ({
+	kind: "app",
+	connection: "c1",
+	app: { id: "github", name: "GitHub", logo: "" },
+	action: "GITHUB_CREATE_AN_ISSUE",
+	effect: "change",
+	args: JSON.stringify(args),
+	...more,
+});
+
+describe("what an action does", () => {
+	it.each([
+		["GITHUB_CREATE_AN_ISSUE", ["createHint"], "change"],
+		["GITHUB_CREATE_AN_ISSUE", [], "unmarked"],
+		["GITHUB_REMOVE_A_LABEL", ["updateHint"], "delete"],
+		["GITHUB_CLEAR_CACHE", [], "delete"],
+		["GITHUB_ARCHIVE", ["destructiveHint"], "delete"],
+		["GITHUB_UPDATE_CLEARANCE", ["updateHint"], "change"],
+	])("%s marked %j is %s", (slug, tags, effect) => {
+		expect(effectOfChange({ slug, name: "", tags })).toBe(effect);
+	});
+});
+
+describe("what the owner is shown of a change", () => {
+	it("holds every argument, and names what is sent empty", () => {
+		const args = {
+			owner: "acme",
+			repo: "web",
+			issue_number: 482,
+			title: "Checkout",
+			body: "Fixed.",
+			labels: ["bug", "p1"],
+			draft: false,
+			milestone: null,
+			assignees: [],
+			rules: [{ type: "pull_request", parameters: { count: 2, note: "" } }],
+		};
+		expect(contentOf(action(args, { defaults: '{"state":"open"}' }))).toEqual({
+			kind: "record",
+			place: "acme/web",
+			object: "#482",
+			body: "Fixed.",
+			groups: [
+				{
+					title: "Details",
+					fields: [
+						["Title", "Checkout"],
+						["Labels", ["bug", "p1"]],
+						["Draft", false],
+					],
+				},
+				{ title: "Rules, 1", fields: [["Type", "pull_request"]] },
+				{ title: "Rules, 1, parameters", fields: [["Count", 2]] },
+				{ title: "Not set, so the default is sent", fields: [["State", "open"]] },
+			],
+			empty: ["Milestone", "Assignees", "Rules, 1, parameters, note"],
+		});
+	});
+
+	it("marks characters nobody would see", () => {
+		const args = { owner: "acme", repo: "web", body: "Fine\u202E\u200Bhidden 👩‍💻" };
+		expect(contentOf(action(args))).toMatchObject({ body: "Fine[U+202E][U+200B]hidden 👩‍💻" });
+	});
+
+	it("includes the defaults the action fills in", () => {
+		const properties = { state: { default: "open" }, body: { default: "" }, title: {} };
+		expect(filledIn({ properties }, { title: "x" })).toEqual({ state: "open" });
+		expect(filledIn({ properties }, { state: "closed" })).toEqual({});
+	});
+});
+
+describe("whether two changes are the same one", () => {
+	const args = { a: 1, b: { c: 2, d: 3 } };
+
+	it("doesn't depend on the order of the arguments", () => {
+		expect(sameAction(action(args), action({ b: { d: 3, c: 2 }, a: 1 }))).toBe(true);
+	});
+
+	it.each([
+		["other arguments", action({ ...args, a: 2 })],
+		["another account", action(args, { connection: "c2" })],
+		["another action", action(args, { action: "GITHUB_UPDATE_AN_ISSUE" })],
+		["another default", action(args, { defaults: '{"state":"open"}' })],
+		["another effect", action(args, { effect: "delete" })],
+	])("is a no with %s", (_, other) => {
+		expect(sameAction(action(args), other)).toBe(false);
+	});
+});
+
+describe("reading what came of a change", () => {
+	const read = (result_type: string, data: unknown = {}, error: unknown = null) =>
+		readChange("github", { result_type, data, error });
+
+	it("takes only a completed answer without an error as made", () => {
+		expect(read("completed", { id: 9 })).toEqual({ changed: '{"id":9}' });
+		expect(read("completed", {}, "Something odd")).toEqual({ lost: true });
+	});
+
+	it.each([
+		["a refusal the app gave a reason for", { status_code: 422 }, "refused"],
+		["a timeout", { status_code: 408 }, "lost"],
+		["a failure of the app itself", { status_code: 502 }, "lost"],
+		["a failure without a status", {}, "lost"],
+	])("reads %s as %s", (_, data, expected) => {
+		expect(read("failed", data, "Simulated")).toHaveProperty(expected);
+	});
+});

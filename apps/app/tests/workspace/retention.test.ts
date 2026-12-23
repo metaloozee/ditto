@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Fact } from "../../src/bot-rpc.ts";
+import { actionText } from "../../src/lib/actions.ts";
 import type { ActionApproval, BlockedSite, DeskAction, TaskView } from "../../src/workspace-rpc.ts";
 import { at } from "../models/computer.ts";
 import {
@@ -623,7 +624,7 @@ describe("deleting a specialist", () => {
 			await uncertain(editor, await turnOn(assigned?.id ?? ""), "./edit.sh");
 			const unknown = (tasks: TaskView[]) =>
 				tasks.flatMap(({ actions }) =>
-					actions.filter(({ outcome }) => outcome === "unknown").map(({ command }) => command),
+					actions.filter(({ outcome }) => outcome === "unknown").map(actionText),
 				);
 			expect(unknown((await deskFrame(setup)).tasks).sort()).toEqual(["./deploy.sh", "./edit.sh"]);
 

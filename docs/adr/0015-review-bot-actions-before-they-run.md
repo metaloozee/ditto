@@ -17,6 +17,16 @@ Once a turn has read an app, it may hold private data, and an **Allow** rule was
 
 **Allow once** spends its approval at dispatch. A reply from an untrusted computer cannot make it reusable. **Always allow** also stores the literal command as a removable rule. **Deny** keeps the work so far. The owner can answer through the approval card. A message from a bot, page or command cannot answer it.
 
+## Changes in apps
+
+A change in an app always asks the owner. The reviewer never sees it and no rule allows it. An action counts as a change unless Composio marks it only as reading, so an unmarked one asks too. An action that is marked destructive, or whose name says delete, remove, revoke or clear, counts as deleting. **Always allow** is refused for all of them until rules for apps exist.
+
+A change has its own dispatch path beside the one for commands. It never starts the computer or waits behind a command, and one bot’s changes run one after another. The Workspace opens a Composio session limited to that one action, records the dispatch with the approval it spends, and sends it once. Composio has no idempotency key, so nothing retries a change by itself:
+
+- Only a completed answer without an error means it was made.
+- A refusal with a known reason, such as a missing permission or a limit, means it wasn’t made. Asking for it again asks the owner again.
+- A timeout, a server error, no answer or an answer of an unknown kind makes it an uncertain action. Ditto can’t look it up, so the owner allows one more try or none.
+
 ## Consequences
 
 An unanswered approval does not start the computer. A granted approval expires after 15 minutes if unused. The Workspace keeps the decision and retries delivery to the Bot. The Bot resumes the same turn on its original pair only if that request caused its current pause. Undo on an older card cannot answer a newer request.

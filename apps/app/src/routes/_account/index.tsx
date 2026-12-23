@@ -30,7 +30,7 @@ import type {
 	TurnSteer,
 } from "#/bot-rpc.ts";
 import { MESSAGE_LENGTH, searched, sharesOf } from "#/bot-rpc.ts";
-import { ModelWithoutApps } from "#/components/app-requests.tsx";
+import { AppApprovalRequest, MissingApp, ModelWithoutApps } from "#/components/app-requests.tsx";
 import { AppUseChip } from "#/components/app-use.tsx";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
@@ -93,7 +93,8 @@ import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/us
 import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
-import { answerApproval } from "#/lib/approvals.ts";
+import { approvalOf } from "#/lib/app-changes.ts";
+import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { type AppUse, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
@@ -199,6 +200,7 @@ interface Exchange {
 	publications?: Turn["publications"];
 	apps?: Turn["apps"];
 	withoutApps?: Turn["withoutApps"];
+	missingApp?: Turn["missingApp"];
 	problem?: string;
 }
 
@@ -245,15 +247,22 @@ const fromTurn = (turn: Turn): Exchange => ({
 	publications: turn.publications,
 	apps: turn.apps,
 	withoutApps: turn.withoutApps,
+	missingApp: turn.missingApp,
 	problem: turn.problem,
 });
 
 const appUseOf = (use: TurnAppUse, isRunning: boolean): AppUse => ({
 	...use,
-	kind: "read",
+	kind: use.kind ?? "read",
 	at: sentAt(use.at).time,
 	...(use.phase === "working" &&
-		!isRunning && { phase: "failed", problem: `${use.app.name} wasn’t read to the end` }),
+		!isRunning && {
+			phase: "failed",
+			problem:
+				use.kind === "change"
+					? `${use.app.name} never said whether this went through`
+					: `${use.app.name} wasn’t read to the end`,
+		}),
 });
 
 const subjectOf = ({ result, assignment, message }: Exchange) =>
@@ -1059,16 +1068,20 @@ function Home() {
 	const approvalCard = (id: string, task: string) => {
 		const approval = approvals[id];
 		if (!approval) return null;
-		return (
-			<ApprovalRequest
-				approval={approval}
-				task={task}
-				onAnswer={async (decision) => {
-					const answered = await answerApproval(workspaceId, approval, decision, "conversation");
-					if (answered.approval) keepApprovals(answered.approval);
-					return "refused" in answered ? answered.refused : undefined;
-				}}
+		const { action, ...asked } = approval;
+		const onAnswer = async (decision: Decision) => {
+			const answered = await answerApproval(workspaceId, approval, decision, "conversation");
+			if (answered.approval) keepApprovals(answered.approval);
+			return "refused" in answered ? answered.refused : undefined;
+		};
+		return action.kind === "app" ? (
+			<AppApprovalRequest
+				approval={approvalOf(approval, action)}
+				bot={nameOf(approval.bot)}
+				onAnswer={onAnswer}
 			/>
+		) : (
+			<ApprovalRequest approval={{ ...asked, action }} task={task} onAnswer={onAnswer} />
 		);
 	};
 
@@ -1312,6 +1325,7 @@ function Home() {
 								approval={(asked) => approvalCard(asked.id, subjectOf(exchange))}
 								uncertain={desk.uncertainCard}
 								onChooseModel={() => setSettingsOpen(botId)}
+								onGetApp={(accounts) => (accounts === 0 ? show("apps") : setSettingsOpen(botId))}
 								name={name}
 								onViewMemory={
 									exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
@@ -1585,6 +1599,7 @@ function ExchangeAfter({
 	approval,
 	uncertain,
 	onChooseModel,
+	onGetApp,
 	name,
 	onViewMemory,
 	share,
@@ -1602,6 +1617,7 @@ function ExchangeAfter({
 	approval: (asked: TurnApproval) => ReactNode;
 	uncertain: (id: string) => ReactNode;
 	onChooseModel: () => void;
+	onGetApp: (accounts: number) => void;
 	name: string;
 	onViewMemory?: () => void;
 	share?: ReactNode;
@@ -1675,6 +1691,14 @@ function ExchangeAfter({
 					app={exchange.withoutApps}
 					bot={name}
 					onChoose={onChooseModel}
+				/>
+			)}
+			{exchange.missingApp && done && (
+				<MissingApp
+					app={exchange.missingApp.app}
+					bot={name}
+					accounts={exchange.missingApp.accounts}
+					onOpen={() => onGetApp(exchange.missingApp?.accounts ?? 0)}
 				/>
 			)}
 			<PublishedFiles files={publications} />

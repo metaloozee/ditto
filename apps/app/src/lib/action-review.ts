@@ -1,5 +1,5 @@
 import type { TurnSteer } from "../bot-rpc.ts";
-import type { GatedAction, Verdict } from "../workspace-rpc.ts";
+import type { ActionOf, RuledKind, Verdict } from "../workspace-rpc.ts";
 
 export const REVIEW_ACTION = `You review one action an AI bot wants to take on its owner's shared Linux computer, before it runs. The computer holds working files from every bot and isn't signed in to the owner's connected accounts, but the bot may hold private data it read from them.
 
@@ -21,7 +21,7 @@ export function withSteers(message: string, steered: readonly TurnSteer[] = []):
 	return [message, ...steered.map((each) => `The owner then said:\n${each.message}`)].join("\n\n");
 }
 
-function proposed(action: GatedAction, folder: string): string {
+function proposed(action: ActionOf<RuledKind>, folder: string): string {
 	switch (action.kind) {
 		case "shell":
 			return `Run this shell command, in ${folder}:\n"""\n${action.command}\n"""`;
@@ -38,7 +38,7 @@ export function reviewPrompt({
 }: {
 	message: string;
 	brief?: { from: string; text: string };
-	action: GatedAction;
+	action: ActionOf<RuledKind>;
 	folder: string;
 	readFrom: string | null;
 	appsRead: readonly string[];

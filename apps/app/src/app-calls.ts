@@ -1,5 +1,5 @@
 import type { AppAccess } from "./app-access.ts";
-import { isReadOnly } from "./app-actions.ts";
+import { canChange, effectOfChange, filledIn, isReadOnly } from "./app-actions.ts";
 import { partOf } from "./app-results.ts";
 import type {
 	AppCallRecord,
@@ -7,10 +7,15 @@ import type {
 	AppOrder,
 	AppRead,
 	AppRefusal,
+	BotApps,
+	CatalogueAction,
 	FoundActions,
+	MissingApp,
 	UsableApp,
 } from "./app-rpc.ts";
 import type { CredentialsRpc } from "./credentials-rpc.ts";
+import type { ConnectedApp } from "./lib/apps.ts";
+import type { AppChangeAction, Member } from "./workspace-rpc.ts";
 
 type Refused = Extract<AppRefusal, { refused: unknown }>;
 
@@ -19,10 +24,21 @@ interface Surroundings {
 	barred: (bot: string, turn: string) => { refused: "not-a-member" | "cancelled" } | undefined;
 	credentials: () => Pick<
 		CredentialsRpc,
-		"connectedApps" | "findAppActions" | "appAction" | "openAppSession" | "sendAppCall"
+		| "connectedApps"
+		| "offeredApps"
+		| "findAppActions"
+		| "appAction"
+		| "openAppSession"
+		| "sendAppCall"
 	>;
 }
 
+export interface ProposedChange {
+	proposes: AppChangeAction;
+	why: () => Refused | undefined;
+}
+
+const LONGEST_CHANGE = 100_000;
 const ACTION = /^[A-Z][A-Z0-9_]{0,199}$/;
 const QUERY_LENGTH = 200;
 const MAX_TRIES = 3;
@@ -36,6 +52,14 @@ function waitBeforeNextTry({ failed, waitMs }: AppFailure, tries: number): numbe
 	const wait = waitMs ?? FIRST_WAIT_MS * 2 ** (tries - 1);
 	return wait <= LONGEST_WAIT_MS ? wait : undefined;
 }
+
+const lettersOf = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+const isNamed = (asked: string) => {
+	const wanted = lettersOf(asked);
+	return ({ id, name }: Pick<ConnectedApp["app"], "id" | "name">) =>
+		wanted !== "" && [id, name].some((each) => lettersOf(each) === wanted);
+};
 
 export class AppCalls {
 	readonly #kv: SyncKvStorage;
@@ -70,6 +94,50 @@ export class AppCalls {
 		return at === 0 ? app : `${app}:${at + 1}`;
 	}
 
+	async heldBy(bots: readonly Member[]): Promise<BotApps[]> {
+		const { access, credentials } = this.#around;
+		if (bots.every(({ id }) => access.switchedOn(id).length === 0)) return [];
+		const connected = await credentials().connectedApps();
+		return bots.flatMap(({ id: bot, name }) => {
+			const on = access.switchedOn(bot);
+			const apps = connected.flatMap(({ id, app, who }) => {
+				if (!on.includes(id)) return [];
+				const repositories = access.chosen(bot, id);
+				return [{ app, ...(who && { who }), ...(repositories && { repositories }) }];
+			});
+			return apps.length ? [{ bot: name, apps }] : [];
+		});
+	}
+
+	async missing(bot: string, others: readonly Member[], asked: string): Promise<MissingApp> {
+		const { access, credentials } = this.#around;
+		const isAsked = isNamed(asked);
+		const accounts = (await credentials().connectedApps()).filter(({ app }) => isAsked(app));
+		const isOnFor = (id: string) => {
+			const on = access.switchedOn(id);
+			return accounts.some((each) => on.includes(each.id));
+		};
+		const [account] = accounts;
+		if (account) {
+			const { id, name, logo } = account.app;
+			const app = { id, name, logo };
+			if (isOnFor(bot)) return { switchedOn: app };
+			const holders = others.filter((each) => isOnFor(each.id)).map((each) => each.name);
+			return { missing: app, accounts: accounts.length, holders };
+		}
+		const offered = await credentials().offeredApps();
+		if (offered.state !== "ready") return { unknown: offered.state };
+		const found = offered.apps.find(isAsked);
+		if (!found) return { unknown: "not-offered" };
+		const { id, name, logo, missingSetup } = found;
+		return {
+			missing: { id, name, logo },
+			accounts: 0,
+			holders: [],
+			...(missingSetup && { setup: missingSetup }),
+		};
+	}
+
 	async find(
 		bot: string,
 		turn: string,
@@ -94,13 +162,18 @@ export class AppCalls {
 					slug: action.slug,
 					description: action.description || action.name,
 					reads: isReadOnly(action),
+					isOffered: isReadOnly(action) || canChange(action.app),
 					parameters: action.parameters,
 				})),
 			...(repositories && { repositories }),
 		};
 	}
 
-	async run(bot: string, turn: string, order: AppOrder): Promise<AppRead | AppRefusal> {
+	async run(
+		bot: string,
+		turn: string,
+		order: AppOrder,
+	): Promise<AppRead | AppRefusal | ProposedChange> {
 		const { action: slug, args, from } = order;
 		const connection = await this.#named(bot, order.app);
 		if (!connection) return this.#around.barred(bot, turn) ?? { refused: "no-such-app" };
@@ -122,7 +195,7 @@ export class AppCalls {
 		const checked = check();
 		if ("refused" in checked) return checked;
 		if (checked.may === "list-chosen") return { repositories: checked.repositories };
-		if (!isReadOnly(action)) return { refused: "change" };
+		if (!isReadOnly(action)) return this.#proposed(bot, connection, action, args, why);
 
 		const call = JSON.stringify([turn, connection, slug, args]);
 		const long = this.#long.get(bot);
@@ -134,7 +207,7 @@ export class AppCalls {
 			if (unopened) return unopened;
 			const refused = why();
 			if (refused) return refused;
-			const ended = this.#record({ bot, app: action.app, connection, action: slug });
+			const ended = this.record({ bot, app: action.app, connection, action: slug });
 			const sent = await credentials().sendAppCall(connection, bot, slug, args);
 			ended(why() ? "discarded" : "failed" in sent ? sent.failed : "answered");
 			return sent;
@@ -144,6 +217,50 @@ export class AppCalls {
 		const part = partOf(answer.result, from);
 		if (part.next !== undefined) this.#long.set(bot, { call, whole: answer.result });
 		return { part };
+	}
+
+	async #proposed(
+		bot: string,
+		connection: string,
+		action: CatalogueAction,
+		args: Record<string, unknown>,
+		why: () => Refused | undefined,
+	): Promise<ProposedChange | AppRefusal> {
+		if (!canChange(action.app)) return { refused: "change" };
+		const whole = JSON.stringify(args);
+		if (whole.length > LONGEST_CHANGE) return { refused: "too-long" };
+		const account = (await this.usable(bot)).find((each) => each.connection === connection);
+		if (!account) return { refused: "off" };
+		const { app, who } = account;
+		const defaults = filledIn(action.parameters, args);
+		return {
+			proposes: {
+				kind: "app",
+				connection,
+				app,
+				...(who && { who }),
+				action: action.slug,
+				effect: effectOfChange(action),
+				args: whole,
+				...(Object.keys(defaults).length > 0 && { defaults: JSON.stringify(defaults) }),
+			},
+			why,
+		};
+	}
+
+	async openForChange(
+		bot: string,
+		{ connection, action }: AppChangeAction,
+		why: () => Refused | undefined,
+	): Promise<AppRefusal | null> {
+		const opened = await this.#persisting(
+			why,
+			async () =>
+				(await this.#around.credentials().openAppSession(connection, bot, action)) ?? {
+					ready: true,
+				},
+		);
+		return "ready" in opened ? null : opened;
 	}
 
 	async #named(bot: string, asked: string): Promise<string | undefined> {
@@ -174,7 +291,7 @@ export class AppCalls {
 		}
 	}
 
-	#record(sent: Pick<AppCallRecord, "bot" | "app" | "connection" | "action">) {
+	record(sent: Pick<AppCallRecord, "bot" | "app" | "connection" | "action">) {
 		const at = new Date().toISOString();
 		const key = `appCall:${at}:${crypto.randomUUID()}`;
 		const record: AppCallRecord = { ...sent, at, outcome: "sent" };

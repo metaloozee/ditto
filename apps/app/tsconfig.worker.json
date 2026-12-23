@@ -22,6 +22,7 @@
     "src/team.ts",
     "tests/memory-storage.ts",
     "tests/app-access.test.ts",
+    "tests/app-calls.test.ts",
     "tests/tasks.test.ts",
     "tests/threads.test.ts"
   ],

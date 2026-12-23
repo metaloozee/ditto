@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
+import { actionText } from "../../src/lib/actions.ts";
 import type {
 	ActionApproval,
 	AssignOrder,
@@ -219,7 +220,7 @@ describe("a denial in a delegated task (#115)", () => {
 		await poll(statuses).toEqual(["declined", "pending"]);
 		const [, reworded] = (await tasks(signedIn))[0]?.approvals ?? [];
 		expect(reworded).toMatchObject({ bot: writer, task: waiting?.id });
-		expect(reworded?.action.command).toContain("--data-binary");
+		expect(reworded && actionText(reworded.action)).toContain("--data-binary");
 		await expect
 			.poll(() => page.getByRole("button", { name: /^Desk, / }).getAttribute("aria-label"))
 			.toBe("Desk, 1 request waiting");
@@ -255,11 +256,11 @@ describe("a denial in a delegated task (#115)", () => {
 		expect((await decline(reworded)).status()).toBe(200);
 		await poll(async () =>
 			(await tasks(signedIn))[0]?.approvals.some(({ action }) =>
-				action.command.startsWith("agent-browser"),
+				actionText(action).startsWith("agent-browser"),
 			),
 		).toBe(true);
 		const browsing = (await tasks(signedIn))[0]?.approvals.find(({ action }) =>
-			action.command.startsWith("agent-browser"),
+			actionText(action).startsWith("agent-browser"),
 		);
 		expect(browsing?.status).toBe("pending");
 		expect((await decline(browsing)).status()).toBe(200);

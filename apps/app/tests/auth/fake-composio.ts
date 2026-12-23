@@ -37,6 +37,8 @@ export type FakeAnswer = {
 	retryAfter?: number;
 	failed?: number;
 	afterMs?: number;
+	drops?: true;
+	type?: string;
 };
 
 type FakeAuthConfig = { id: string; toolkit: string; managed: boolean; scopes?: unknown };
@@ -102,6 +104,7 @@ const REPOSITORY = {
 		repo: { type: "string" },
 		issue_number: { type: "integer" },
 		title: { type: "string" },
+		body: { type: "string" },
 	},
 };
 
@@ -120,6 +123,8 @@ const ACTIONS = [
 	action("GITHUB_LIST_REPOSITORY_ISSUES", ["readOnlyHint"], "Lists a repository's issues"),
 	action("GITHUB_GET_AN_ISSUE", ["readOnlyHint"], "Gets one issue"),
 	action("GITHUB_CREATE_AN_ISSUE", ["createHint"], "Creates an issue"),
+	action("GITHUB_CREATE_AN_ISSUE_COMMENT", ["createHint"], "Comments on an issue"),
+	action("GITHUB_REMOVE_ALL_LABELS_FROM_AN_ISSUE", ["updateHint"], "Takes labels off an issue"),
 	action("GITHUB_CLOSE_ISSUES_UNMARKED", [], "Closes issues, though nobody marked it"),
 	action(
 		"GITHUB_DEPENDENCY_GRAPH_GENERATE_SBOM_REPORT",
@@ -128,7 +133,14 @@ const ACTIONS = [
 	),
 ];
 
-type FakeSession = { id: string; owner: string; toolkit: string; account: string };
+type FakeSession = {
+	id: string;
+	owner: string;
+	toolkit: string;
+	account: string;
+	tools?: string[];
+	tags?: string[];
+};
 
 async function text(req: IncomingMessage) {
 	const parts: Buffer[] = [];
@@ -226,14 +238,30 @@ export function fakeComposio() {
 				return refuse(400, "ToolRouterV2_InvalidConnectedAccountIds");
 			}
 			const id = `trs_${randomUUID()}`;
-			sessions.set(id, { id, owner: String(body.user_id), toolkit: named, account });
+			const { enable: tags } = (body.tags ?? {}) as { enable?: string[] };
+			const tools = (body.tools as Record<string, { enable?: string[] }> | undefined)?.[named];
+			const owner = String(body.user_id);
+			sessions.set(id, { id, owner, toolkit: named, account, tools: tools?.enable, tags });
 			return json(201, { session_id: id });
 		}
 		const executed = /^\/tool_router\/session\/([^/]+)\/execute$/.exec(path);
 		if (executed && method === "POST") {
-			if (!sessions.has(executed[1] ?? "")) return refuse(404, "ToolRouterV2_SessionNotFound");
+			const session = sessions.get(executed[1] ?? "");
+			if (!session) return refuse(404, "ToolRouterV2_SessionNotFound");
+			const run = ACTIONS.find(({ slug }) => slug === body.tool_slug);
+			if (session.tools && !session.tools.includes(String(body.tool_slug))) {
+				return refuse(400, "ToolRouterV2_ToolNotInEnabledList");
+			}
+			if (session.tags && !session.tags.some((tag) => run?.tags.includes(tag))) {
+				return refuse(400, "ToolRouterV2_ToolTagNotAllowed");
+			}
 			const answer = plan.answers?.[String(body.tool_slug)]?.shift() ?? { data: {} };
 			if (answer.afterMs) await new Promise((resolve) => setTimeout(resolve, answer.afterMs));
+			if (answer.drops) {
+				req.socket.destroy();
+				return true;
+			}
+			if (answer.type) return json(200, { result_type: answer.type, data: answer.data });
 			if (answer.status) {
 				if (answer.retryAfter) res.setHeader("retry-after", answer.retryAfter);
 				return refuse(answer.status, answer.slug ?? "Simulated");

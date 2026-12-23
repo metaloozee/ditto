@@ -36,6 +36,7 @@ function withMailboxes(...connected: ConnectedApp[]) {
 		barred: () => undefined,
 		credentials: () => ({
 			connectedApps: async () => connected,
+			offeredApps: async () => ({ state: "ready", apps: [] }),
 			findAppActions: async () => ({ actions: [action] }),
 			appAction: async () => ({ action }),
 			openAppSession: async () => null,

@@ -1,6 +1,6 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
-import type { AppFailure, CatalogueAction } from "./app-rpc.ts";
+import type { AppFailure, CatalogueAction, ChangeAnswer } from "./app-rpc.ts";
 import type { ConnectedApp, ConnectReturn, Disconnected, OfferedApps } from "./lib/apps.ts";
 import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
@@ -113,7 +113,13 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 		query: string,
 	): Promise<{ actions: CatalogueAction[] } | AppFailure>;
 	appAction(connection: string, slug: string): Promise<{ action: CatalogueAction } | AppFailure>;
-	openAppSession(connection: string, bot: string): Promise<AppFailure | null>;
+	openAppSession(connection: string, bot: string, change?: string): Promise<AppFailure | null>;
+	sendAppChange(
+		connection: string,
+		bot: string,
+		slug: string,
+		args: Record<string, unknown>,
+	): Promise<ChangeAnswer>;
 	sendAppCall(
 		connection: string,
 		bot: string,

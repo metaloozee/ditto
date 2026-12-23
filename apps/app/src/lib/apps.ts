@@ -1,4 +1,7 @@
-import type { BotAppAccess } from "#/workspace-rpc.ts";
+import * as z from "zod/mini";
+
+import type { AppOrder } from "#/app-rpc.ts";
+import type { BotAppAccess, ChangeEffect, JsonText } from "#/workspace-rpc.ts";
 
 export interface App {
 	id: string;
@@ -13,6 +16,26 @@ export interface App {
 }
 
 export type ShownApp = Pick<App, "id" | "name" | "logo">;
+
+export const shownAppSchema: z.ZodMiniType<ShownApp> = z.object({
+	id: z.string(),
+	name: z.string(),
+	logo: z.string(),
+});
+
+export function nameOfAction(slug: string): string {
+	const words = slug.split("_").slice(1).join(" ").toLowerCase();
+	return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+}
+
+export const argumentsOf = (text: JsonText): Record<string, unknown> =>
+	z.record(z.string(), z.unknown()).parse(JSON.parse(text));
+
+export function stepOf({ action, args }: Pick<AppOrder, "action" | "args">): string {
+	const { owner, repo } = args;
+	const isInRepository = typeof owner === "string" && typeof repo === "string";
+	return isInRepository ? `${nameOfAction(action)}, in ${owner}/${repo}` : nameOfAction(action);
+}
 
 export interface AppRule {
 	id: string;
@@ -90,23 +113,24 @@ export type ChangeContent =
 	| {
 			kind: "record";
 			place: string;
-			object: string;
+			object?: string;
 			body?: string;
 			groups?: readonly { title: string; fields: readonly Field[] }[];
 			empty?: readonly string[];
 	  };
 
 export interface AppChange {
-	app: App;
+	app: ShownApp;
 	who?: string;
 	action: string;
-	effect: "change" | "unmarked" | "delete";
+	effect: ChangeEffect;
 	content: ChangeContent;
 }
 
 export interface AppApproval {
 	change: AppChange;
-	status: "pending" | "used" | "declined" | "expired" | "withdrawn";
+	status: "pending" | "approved" | "used" | "declined" | "expired" | "withdrawn";
+	tooLate?: true;
 	always?: boolean;
 }
 
@@ -114,7 +138,7 @@ export interface UncertainAppChange {
 	change: AppChange;
 	sentAt: string;
 	risk: string;
-	status: "waiting" | "once" | "declined" | "expired";
+	status: "waiting" | "once" | "declined" | "expired" | "too-late";
 }
 
 export interface ReconnectRequestState {
