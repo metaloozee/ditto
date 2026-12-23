@@ -96,6 +96,10 @@ export const WITHOUT_GMAIL = APPS.map((each) =>
 		: each,
 );
 
+export const UNCONFIRMED_GMAIL = APPS.map((each) =>
+	each.id === "gmail" ? { ...each, hasUnconfirmedAccess: true } : each,
+);
+
 export const CONNECTIONS: readonly AppConnection[] = [
 	{
 		id: "github-ada",

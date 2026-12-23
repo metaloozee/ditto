@@ -1,11 +1,17 @@
 import { isReadOnly } from "./app-actions.ts";
 import { readAnswer, readChange, shaped } from "./app-results.ts";
 import type { AppFailure, CatalogueAction, ChangeAnswer } from "./app-rpc.ts";
-import { type AccountOwnership, AnswerTooLarge, type Composio, ComposioFault } from "./composio.ts";
+import {
+	type AccountOwnership,
+	AnswerTooLarge,
+	type Composio,
+	ComposioFault,
+	type Identity,
+} from "./composio.ts";
 
 interface Reached {
 	composio: Composio;
-	account: AccountOwnership;
+	account: AccountOwnership & Pick<Identity, "who">;
 }
 
 interface Connections {
@@ -133,7 +139,7 @@ export class AppSessions {
 				const read = readAnswer(await composio.execute(session.id, slug, args));
 				if ("failed" in read) return await orAccessLost(read, { composio, account });
 				this.#connections.foundAccess(connection, account.accountId, false);
-				return { result: shaped(account.toolkit, read.data) };
+				return { result: shaped(account.toolkit, read.data, account.who) };
 			} catch (error) {
 				if (!(error instanceof ComposioFault)) throw error;
 				if (!isStale(error)) throw error;
@@ -171,7 +177,11 @@ export class AppSessions {
 		if (!session) return { refused: { failed: "stale-session" } };
 		this.#kv.delete(sessionKey(connection, bot, slug));
 		try {
-			const answer = readChange(account.toolkit, await composio.execute(session.id, slug, args));
+			const answer = readChange(
+				account.toolkit,
+				await composio.execute(session.id, slug, args),
+				account.who,
+			);
 			return "refused" in answer
 				? { refused: await orAccessLost(answer.refused, reached) }
 				: answer;

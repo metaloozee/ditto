@@ -51,6 +51,7 @@ import {
 	UNCERTAIN,
 	UNREAD_REPOSITORIES,
 	USES,
+	UNCONFIRMED_GMAIL,
 	WITHOUT_GMAIL,
 	WRITER_APPS,
 } from "./-apps-sample.ts";
@@ -60,6 +61,7 @@ const PAGE_STATES = [
 	"browse",
 	"first",
 	"no-gmail",
+	"unconfirmed",
 	"loading",
 	"unavailable",
 	"off",
@@ -252,6 +254,7 @@ function PagePreview({ state }: { state: PageState }) {
 	const problem = problemIn(state);
 	const bare =
 		state === "first" ||
+		state === "unconfirmed" ||
 		state === "off" ||
 		(problem !== undefined && problem !== "already-connected");
 	const [unrevoked, setUnrevoked] = useState(state === "unrevoked-notice" ? UNREVOKED : []);
@@ -261,7 +264,15 @@ function PagePreview({ state }: { state: PageState }) {
 			? { state }
 			: state === "off-connected"
 				? { state: "off" }
-				: { state: "ready", apps: state === "no-gmail" ? WITHOUT_GMAIL : APPS },
+				: {
+						state: "ready",
+						apps:
+							state === "no-gmail"
+								? WITHOUT_GMAIL
+								: state === "unconfirmed"
+									? UNCONFIRMED_GMAIL
+									: APPS,
+					},
 	);
 	return (
 		<AppsPage

@@ -24,6 +24,7 @@ export const appSchema: z.ZodMiniType<App> = z.object({
 	accessPage: z.optional(z.string()),
 	hasRepositories: z.optional(z.boolean()),
 	missingSetup: z.optional(z.string()),
+	hasUnconfirmedAccess: z.optional(z.boolean()),
 });
 
 const connectedSchema: z.ZodMiniType<ConnectedApp[]> = z.array(
