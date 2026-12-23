@@ -234,7 +234,7 @@ function Settings() {
 						lastTidied={idleBots.last && lastTidiedOf(idleBots.last)}
 					/>
 					<ActionRulesSection
-						rules={rules}
+						rules={rules && rules.filter((rule) => rule.kind === "shell")}
 						onAdd={async (rule) => {
 							const refused = await addActionRule(workspaceId, rule);
 							if (!refused) await reloadRules();

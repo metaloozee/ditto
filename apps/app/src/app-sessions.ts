@@ -1,3 +1,4 @@
+import { isReadOnly } from "./app-actions.ts";
 import { readAnswer, readChange, shaped } from "./app-results.ts";
 import type { AppFailure, CatalogueAction, ChangeAnswer } from "./app-rpc.ts";
 import {
@@ -79,7 +80,11 @@ export class AppSessions {
 	): Promise<{ action: CatalogueAction } | AppFailure> {
 		return this.#with(connection, async ({ composio, account }) => {
 			const kept = this.#catalogue.get(slug);
-			const action = kept && kept.until > Date.now() ? kept.action : await composio.action(slug);
+			if (kept && kept.until > Date.now() && isReadOnly(kept.action)) {
+				const { action } = kept;
+				return action.app === account.toolkit ? { action } : { failed: "no-such-action" };
+			}
+			const action = await composio.action(slug);
 			if (action?.app !== account.toolkit) return { failed: "no-such-action" };
 			this.#keep(action);
 			return { action };

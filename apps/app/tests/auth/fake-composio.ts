@@ -27,6 +27,7 @@ export type ComposioPlan = {
 	repositories?: Record<string, number>;
 	repositoriesDown?: boolean;
 	answers?: Record<string, FakeAnswer[]>;
+	marks?: Record<string, string[]>;
 	whenExpired?: { status?: number; failed?: number };
 	revoke?: 400 | 404 | 409 | 500 | "hold";
 	deleteDown?: boolean;
@@ -236,6 +237,10 @@ export function fakeComposio() {
 	const configs: FakeAuthConfig[] = [];
 	const sessions = new Map<string, FakeSession>();
 	let plan: ComposioPlan = {};
+	const marked = (found: (typeof ACTIONS)[number]) => ({
+		...found,
+		tags: plan.marks?.[found.slug] ?? found.tags,
+	});
 
 	return async function serve(
 		req: IncomingMessage,
@@ -313,11 +318,11 @@ export function fakeComposio() {
 		}
 		if (path === "/tools" && method === "GET") {
 			const app = url.searchParams.get("toolkit_slug");
-			return list(ACTIONS.filter((each) => each.toolkit.slug === app));
+			return list(ACTIONS.filter((each) => each.toolkit.slug === app).map(marked));
 		}
 		if (path.startsWith("/tools/") && method === "GET") {
 			const found = ACTIONS.find(({ slug }) => slug === path.slice("/tools/".length));
-			return found ? json(200, found) : refuse(404, "Tool_NotFound");
+			return found ? json(200, marked(found)) : refuse(404, "Tool_NotFound");
 		}
 		if (path === "/tool_router/session" && method === "POST") {
 			const pinned = Object.entries((body.connected_accounts ?? {}) as Record<string, string[]>);

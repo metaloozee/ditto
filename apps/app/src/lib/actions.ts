@@ -29,6 +29,7 @@ const ACTIONS: { [K in ActionKind]: z.ZodMiniType<ActionOf<K>> } = {
 
 const RULE_TARGETS: { [K in RuledKind]: z.ZodMiniType<RuleTarget<K>> } = {
 	shell: z.object({ kind: z.literal("shell"), pattern: z.string() }),
+	app: z.object({ kind: z.literal("app"), connection: z.string(), action: z.string() }),
 };
 
 export const gatedActionSchema: z.ZodMiniType<GatedAction> = z.union(Object.values(ACTIONS));
@@ -40,8 +41,8 @@ export const isActionKind = (kind: unknown): kind is ActionKind =>
 export const isRuledKind = (kind: unknown): kind is RuledKind =>
 	typeof kind === "string" && Object.hasOwn(RULE_TARGETS, kind);
 
-export const isRuled = (action: GatedAction): action is ActionOf<RuledKind> =>
-	isRuledKind(action.kind);
+export const mayBeAlwaysAllowed = (action: GatedAction): boolean =>
+	action.kind !== "app" || action.effect === "change";
 
 export function unhandledKind(action: never): never {
 	throw new Error(`Nothing handles this kind of action: ${JSON.stringify(action)}`);

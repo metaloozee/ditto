@@ -32,7 +32,7 @@ import {
 import {
 	identityOf,
 	isActionKind,
-	isRuled,
+	mayBeAlwaysAllowed,
 	isRuledKind,
 	readAnswer,
 	sameArguments,
@@ -72,7 +72,6 @@ import {
 } from "./workspace-rpc.ts";
 import type {
 	ActionApproval,
-	ActionOf,
 	ActionRule,
 	AnsweredAction,
 	AppAction,
@@ -86,6 +85,7 @@ import type {
 	BlockedSource,
 	CheckOutcome,
 	ChangeOutcome,
+	ChangeStanding,
 	ChiefOfStaff,
 	ComputerPolicy,
 	ComputerStatus,
@@ -120,6 +120,7 @@ import type {
 	NetworkStatus,
 	PublishOutcome,
 	ReadPart,
+	ReviewNeeded,
 	ReconnectRequest,
 	Reconnected,
 	ReadSiteList,
@@ -928,20 +929,15 @@ type Parsers<Read extends Record<RuledKind, unknown>> = {
 	[K in RuledKind]: (sent: Record<string, unknown>) => Read[K] | string;
 };
 
-const PARSE_ACTION: Parsers<{ [K in RuledKind]: ActionOf<K> }> = {
-	shell: ({ command }) =>
-		typeof command === "string" &&
+function parseShellAction(sent: unknown): ShellAction | string {
+	const { kind, command } = (sent ?? {}) as Record<string, unknown>;
+	if (kind !== "shell") return "Only shell commands can be reviewed";
+	return typeof command === "string" &&
 		command.trim().length > 0 &&
 		command.length <= MAX_COMMAND &&
 		!command.includes("\0")
-			? { kind: "shell", command }
-			: `shell takes a command of up to ${MAX_COMMAND} characters`,
-};
-
-function parseGatedAction(sent: unknown): ActionOf<RuledKind> | string {
-	const action = (sent ?? {}) as Record<string, unknown>;
-	const { kind } = action;
-	return isRuledKind(kind) ? PARSE_ACTION[kind](action) : "Only shell commands can be reviewed";
+		? { kind, command }
+		: `shell takes a command of up to ${MAX_COMMAND} characters`;
 }
 
 async function digestOf(bot: string, task: string, action: GatedAction): Promise<string> {
@@ -975,13 +971,21 @@ function decidedBy(rule: RuleTarget, action: GatedAction): boolean {
 	switch (rule.kind) {
 		case "shell":
 			return action.kind === rule.kind && matches(rule.pattern, action.command);
+		case "app":
+			return (
+				action.kind === rule.kind &&
+				action.connection === rule.connection &&
+				action.action === rule.action
+			);
 	}
 }
 
-function targetOf(action: ActionOf<RuledKind>): RuleTarget {
+function targetOf(action: GatedAction): RuleTarget {
 	switch (action.kind) {
 		case "shell":
 			return { kind: action.kind, pattern: action.command.replaceAll("*", "\\*") };
+		case "app":
+			return { kind: action.kind, connection: action.connection, action: action.action };
 	}
 }
 
@@ -989,11 +993,15 @@ function sameTarget(a: RuleTarget, b: RuleTarget): boolean {
 	switch (a.kind) {
 		case "shell":
 			return b.kind === a.kind && b.pattern === a.pattern;
+		case "app":
+			return b.kind === a.kind && b.connection === a.connection && b.action === a.action;
 	}
 }
 
 function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefined {
-	const matching = rules.filter((rule) => decidedBy(rule, action));
+	const matching = rules.filter(
+		(rule) => decidedBy(rule, action) && (rule.effect !== "allow" || mayBeAlwaysAllowed(action)),
+	);
 	for (const effect of ["deny", "ask", "allow"] as const) {
 		const rule = matching.find((each) => each.effect === effect);
 		if (rule) return rule;
@@ -1029,11 +1037,17 @@ interface KeptScreenWait {
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
+const ACTION_NAME = /^[A-Z][A-Z0-9_]{0,199}$/;
+
 const PARSE_TARGET: Parsers<{ [K in RuledKind]: RuleTarget<K> }> = {
 	shell: ({ pattern }) =>
 		typeof pattern === "string" && pattern.trim() !== "" && pattern.length <= MAX_COMMAND
 			? { kind: "shell", pattern }
 			: `pattern takes up to ${MAX_COMMAND} characters`,
+	app: ({ connection, action }) =>
+		typeof connection === "string" && typeof action === "string" && ACTION_NAME.test(action)
+			? { kind: "app", connection, action }
+			: "app takes a connection and the exact name of an action",
 };
 
 function parseRule(sent: unknown): NewRule | string {
@@ -1042,7 +1056,10 @@ function parseRule(sent: unknown): NewRule | string {
 	if (effect !== "ask" && effect !== "allow" && effect !== "deny") {
 		return "effect takes ask, allow or deny";
 	}
-	if (!isRuledKind(kind)) return "Only shell command rules are supported";
+	if (!isRuledKind(kind)) return "Only rules for shell commands and app actions are supported";
+	if (kind === "app" && effect === "allow") {
+		return "Always allow an app's action by answering its approval request";
+	}
 	const target = PARSE_TARGET[kind](rule);
 	return typeof target === "string" ? target : { ...target, effect };
 }
@@ -1526,7 +1543,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		turn: string,
 		order: AppOrder,
 		call: string,
-	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome }> {
+		standing?: ChangeStanding,
+	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome } | ReviewNeeded> {
 		const sent = this.#sentBy(bot, turn, call, order);
 		if (sent) {
 			const outcome = await this.#inChangeLine(bot, async () =>
@@ -1536,7 +1554,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const answered = await this.#appCalls.run(bot, turn, order);
 		if (!("proposes" in answered)) return answered;
-		const outcome = await this.#gatedChange(bot, turn, answered, order, call);
+		const outcome = await this.#gatedChange(bot, turn, answered, order, call, standing);
+		if ("needsReview" in outcome) return outcome;
 		return this.#changeOrReconnect(bot, turn, answered.proposes.connection, outcome);
 	}
 
@@ -1640,9 +1659,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		);
 	}
 
+	#forgetApp(connection: string): void {
+		this.ctx.storage.transactionSync(() => {
+			this.#appAccess.forgetConnection(connection);
+			for (const rule of this.#rules()) {
+				if (rule.kind !== "app" || rule.connection !== connection) continue;
+				this.ctx.storage.kv.delete(`rule:${rule.id}`);
+			}
+		});
+	}
+
 	async endAppAccess(connection: string): Promise<void> {
 		await this.#tellLater();
-		this.#appAccess.forgetConnection(connection);
+		this.#forgetApp(connection);
 		this.#settleWithoutAccess();
 	}
 
@@ -1660,7 +1689,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { connection, request, via, isSameAccount, signedInAs } = done;
 		await this.#tellLater();
 		this.ctx.storage.transactionSync(() => {
-			if (!isSameAccount) this.#appAccess.forgetConnection(connection);
+			if (!isSameAccount) this.#forgetApp(connection);
 			const answeredFrom = this.#reconnects.get(request)?.bot;
 			this.#reconnects.settle(
 				this.#reconnects.waiting().filter((each) => each.connection === connection),
@@ -2763,7 +2792,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		call?: string,
 		hasReadApp = false,
 	): Promise<GatedOutcome> {
-		const action = parseGatedAction(sent);
+		const action = parseShellAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
 		if (!this.#member(bot)) return { refused: "not-a-member" };
 		const delegated = this.#tasks.ofTurn(bot, turn);
@@ -2787,26 +2816,37 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const barredSince = this.#barred(bot, turn);
 				if (barredSince) return barredSince;
 				const send = { bot, task: sentIn, turn, call, digest, action };
-				if (sentBefore?.status === "unknown") return await this.#run(send, { retry: sentBefore });
+				if (sentBefore?.status === "unknown") {
+					return await this.#runCommand(send, { retry: sentBefore });
+				}
 				const latest = this.#approvalOf(scope, send);
 				if (latest?.status === "declined" || latest?.status === "expired") {
 					return { refused: latest.status, approval: latest };
 				}
 				if (latest?.status === "pending") return { refused: "awaiting-approval", approval: latest };
-				if (latest?.status === "approved") return await this.#run(send, { approval: latest });
-				const line = delegated ? this.#tasks.lineOf(scope, this.#scopeOf) : [scope];
-				const denied =
-					this.#dispatches.unsettled(sentIn, of) ||
-					this.#approvals().some((each) => line.includes(each.task) && each.status === "declined");
-				if (!denied && rule?.effect !== "ask") {
+				if (latest?.status === "approved") {
+					return await this.#runCommand(send, { approval: latest });
+				}
+				if (!this.#onlyOwnerDecides(bot, turn) && rule?.effect !== "ask") {
 					if ((rule && !hasReadApp) || verdict === "allow") {
-						return await this.#run(send, rule ? { rule } : {});
+						return await this.#runCommand(send, rule ? { rule } : {});
 					}
 					if (verdict === "unreviewed") return { refused: "needs-review" };
 				}
 				return this.#askOwner({ bot, task: scope, turn, action, digest });
 			},
 			() => (this.#tasks.isCancelled(bot, turn) ? this.#spread() : undefined),
+		);
+	}
+
+	#onlyOwnerDecides(bot: string, turn: string): boolean {
+		const delegated = this.#tasks.ofTurn(bot, turn);
+		const line = delegated
+			? this.#tasks.lineOf(delegated.id, this.#scopeOf)
+			: [this.#scopeOf(bot, turn)];
+		return (
+			this.#dispatches.unsettled(delegated?.id ?? turn, delegated ? undefined : bot) ||
+			this.#approvals().some((each) => line.includes(each.task) && each.status === "declined")
 		);
 	}
 
@@ -2836,17 +2876,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		{ proposes: action, why }: ProposedChange,
 		order: AppOrder,
 		call: string,
-	): Promise<ChangeOutcome> {
+		standing: ChangeStanding | undefined,
+	): Promise<ChangeOutcome | ReviewNeeded> {
 		const delegated = this.#tasks.ofTurn(bot, turn);
 		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
 		const task = delegated?.id ?? turn;
 		const digest = await digestOf(bot, scope, action);
 		const send = { bot, task, turn, call, digest, action };
-		return this.#inChangeLine(bot, async (): Promise<ChangeOutcome> => {
+		return this.#inChangeLine(bot, async (): Promise<ChangeOutcome | ReviewNeeded> => {
 			const settled = this.#settledChange(this.#sentBy(bot, turn, call, order));
 			if (settled) return settled;
 			const refused = why();
 			if (refused) return { refused: "app-refused", why: refused };
+			const rule = ruleFor(this.#rules(), action);
+			if (rule?.effect === "deny") return { refused: "denied", rule };
 			const before = this.#dispatches.latest(task, digest);
 			const unanswered = before && this.#unheardChange(before, turn);
 			if (unanswered) return unanswered;
@@ -2865,6 +2908,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 			if (latest?.status === "approved" && !latest.tooLate) {
 				return this.#runChange(send, { approval: latest }, why);
+			}
+			const isRepeated = before?.status === "done";
+			if (
+				rule?.effect === "allow" &&
+				standing &&
+				!isRepeated &&
+				!this.#onlyOwnerDecides(bot, turn)
+			) {
+				const { hasReadApp, review } = standing;
+				if (hasReadApp && !review) return { needsReview: action, digest };
+				const isReviewed = review?.verdict === "allow" && review.digest === digest;
+				if (!hasReadApp || isReviewed) return this.#runChange(send, { rule }, why);
 			}
 			return this.#askOwner({ bot, task: scope, turn, action, digest });
 		});
@@ -2916,7 +2971,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #runChange(
 		sent: Proposed<AppChangeAction>,
-		{ approval, retry }: Permit,
+		{ approval, rule, retry }: Permit,
 		why: ProposedChange["why"],
 	): Promise<ChangeOutcome> {
 		const { bot, turn, action } = sent;
@@ -2937,7 +2992,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const now = this.#dispatches.get(retry.task, retry.id);
 			if (!now || !retryAllowed(now)) return this.#lost(now ?? retry, turn);
 		}
-		const by = used ? "approval" : "retry";
+		if (rule) {
+			const now = ruleFor(this.#rules(), action);
+			if (now?.effect === "deny") return { refused: "denied", rule: now };
+			if (now?.effect !== "allow" || this.#onlyOwnerDecides(bot, turn)) {
+				const task = this.#tasks.ofTurn(bot, turn)?.id ?? this.#scopeOf(bot, turn);
+				return this.#askOwner({ bot, task, turn, action, digest: sent.digest });
+			}
+		}
+		const by = used ? "approval" : rule ? "rule" : "retry";
 		const dispatch = await this.#dispatches.begin({ ...sent, by } as const, used);
 		if (used) this.#desk.changed();
 		const refused = why();
@@ -3102,14 +3165,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#spread();
 		return { refused: "uncertain", action: named(sent) };
-	}
-
-	async #run(sent: Proposed<ActionOf<RuledKind>>, permit: Permit): Promise<GatedOutcome> {
-		const { action } = sent;
-		switch (action.kind) {
-			case "shell":
-				return this.#runCommand({ ...sent, action }, permit);
-		}
 	}
 
 	async #runCommand(
@@ -3403,13 +3458,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				{ status: 409 },
 			);
 		}
-		if (decision === "always") {
-			if (!isRuled(request.action)) {
-				return Response.json(
-					{ error: "A change in an app is allowed one at a time" },
-					{ status: 409 },
-				);
-			}
+		const hasAccess = this.#hasAccessFor(request.bot, request.action);
+		if (decision === "always" && !mayBeAlwaysAllowed(request.action)) {
+			return Response.json(
+				{ error: "This action can only be allowed one at a time" },
+				{ status: 409 },
+			);
+		}
+		const isAlways = decision === "always" && hasAccess;
+		if (isAlways) {
 			if (!this.#addRule({ ...targetOf(request.action), effect: "allow" })) {
 				return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
 			}
@@ -3421,11 +3478,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			status: approved ? "approved" : "declined",
 			answeredAt: new Date(now).toISOString(),
 			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
-			...(decision === "always" ? { always: true } : {}),
+			...(isAlways ? { always: true } : {}),
 			answeredVia: via,
-			...(approved && !this.#hasAccessFor(request.bot, request.action)
-				? { tooLate: "access-ended" }
-				: {}),
+			...(approved && !hasAccess ? { tooLate: "access-ended" } : {}),
 		};
 		this.ctx.storage.kv.put(`approval:${id}`, answered);
 		this.#desk.changed();
@@ -3720,6 +3775,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (route === "POST /rules") {
 				const rule = parseRule(await request.json().catch(() => null));
 				if (typeof rule === "string") return Response.json({ error: rule }, { status: 400 });
+				if (rule.kind === "app") {
+					const connected = await this.#credentials().connectedApps();
+					if (!connected.some(({ id }) => id === rule.connection)) {
+						return Response.json({ error: "This account isn’t connected" }, { status: 404 });
+					}
+				}
 				const kept = this.#addRule(rule);
 				if (!kept) {
 					return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });

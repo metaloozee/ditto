@@ -221,12 +221,12 @@ _Avoid_: Failed action, timeout
 
 **Action rule**
 
-A standing rule of the owner's that decides a kind of action before anyone reviews it: never allow it, ask first, or allow it. Never allow wins over Ask first, which wins over Allow. In a turn that has read an app, Allow also needs an action review to agree. Answering an approval request with Always allow saves one.
+A standing rule of the owner's that decides a kind of action before anyone reviews it: never allow it, ask first, or allow it. It covers shell commands that match a pattern, or one action on one app connection, for every bot that has the app. Never allow wins over Ask first, which wins over Allow. In a turn that has read an app, Allow also needs an action review to agree. Answering an approval request with Always allow saves one. An app action that deletes, or has no mark, can't be always allowed. A rule gives a bot no access to an app or repository, and disconnecting the account removes its rules.
 _Avoid_: Policy, permission
 
 **Action review**
 
-The check a shell command gets when no action rule or earlier answer decides it, and, once the turn has read an app, also when a rule allows it. A reviewer asks the owner when the command looks destructive, irreversible, unrelated to the request, or likely to send data away. Missing or unreadable reviews also ask the owner. A change in an app gets no review: it always asks the owner.
+The check a shell command gets when no action rule or earlier answer decides it, and, once the turn has read an app, also when a rule allows it. A reviewer asks the owner when the command looks destructive, irreversible, unrelated to the request, or likely to send data away. Missing or unreadable reviews also ask the owner. A change in an app is reviewed only when a rule allows it and the turn has read an app. Without a rule it always asks the owner.
 _Avoid_: Classifier, auto mode
 
 **Files backup**

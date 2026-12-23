@@ -325,13 +325,11 @@ export function AppApprovalRequest({
 	approval,
 	bot,
 	bare,
-	offersAlways = false,
 	onAnswer,
 }: {
 	approval: AppApproval;
 	bot: string;
 	bare?: boolean;
-	offersAlways?: boolean;
 	onAnswer: Answer<Decision>;
 }) {
 	const { change, status, always, tooLate } = approval;
@@ -361,7 +359,7 @@ export function AppApprovalRequest({
 							title={`${outcome.title}: ${lowerFirst(action)}`}
 							detail={
 								outcome.tone === "declined"
-									? `${outcome.detail}. Nothing changed in ${app.name}.${tooLate ? " Ask again if you still want it." : ""}`
+									? `${outcome.detail}. Nothing changed in ${app.name}.${tooLate ? " Ask again if you still want it." : ""}${always ? " You also chose to always allow it. See Apps." : ""}`
 									: always
 										? `Ditto asks again only when something looks off. Change that under Apps.`
 										: `${using(change)} · ${bot} is carrying on`
@@ -373,7 +371,7 @@ export function AppApprovalRequest({
 					pending && (
 						<Actions narrow={narrow}>
 							<Button {...button("approve")}>Allow once</Button>
-							{offersAlways && effect === "change" && (
+							{effect === "change" && (
 								<Button variant="outline" {...button("always")}>
 									Always allow
 								</Button>

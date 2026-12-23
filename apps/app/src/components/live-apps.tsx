@@ -23,20 +23,24 @@ export function LiveApps({
 	const [arrival] = useState(returned);
 	const [opened, setOpened] = useState<App>();
 	const problem = arrival?.outcome === "connected" ? undefined : arrival?.outcome;
-	const { connections, catalogue, reload, disconnect } = useApps(workspaceId, bots, (known) => {
-		if (!returned) return;
-		const app = known.find(({ id }) => id === returned.app);
-		setOpened(app);
-		if (!app && problem) {
-			toast({
-				id: "notice-apps",
-				state: "error",
-				message: "The app didn’t connect",
-				description: PROBLEMS[problem]("the app"),
-			});
-		}
-		onReturnShown();
-	});
+	const { connections, catalogue, reload, disconnect, askAgain } = useApps(
+		workspaceId,
+		bots,
+		(known) => {
+			if (!returned) return;
+			const app = known.find(({ id }) => id === returned.app);
+			setOpened(app);
+			if (!app && problem) {
+				toast({
+					id: "notice-apps",
+					state: "error",
+					message: "The app didn’t connect",
+					description: PROBLEMS[problem]("the app"),
+				});
+			}
+			onReturnShown();
+		},
+	);
 	return (
 		<AppsPage
 			key={opened ? `returned-${opened.id}` : "browse"}
@@ -47,7 +51,7 @@ export function LiveApps({
 			onConnect={leaveToConnect}
 			onReconnect={async () => NOT_YET}
 			onDisconnect={disconnect}
-			onAskAgain={async () => NOT_YET}
+			onAskAgain={askAgain}
 			onReload={() => void reload()}
 		/>
 	);
