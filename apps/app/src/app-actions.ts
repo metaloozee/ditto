@@ -1,3 +1,4 @@
+import type { CatalogueAction, MailRefusal } from "./app-rpc.ts";
 import type { ActionSchema, ChangeEffect } from "./workspace-rpc.ts";
 
 export const isFields = (value: unknown): value is Record<string, unknown> =>
@@ -72,6 +73,37 @@ export function effectOfChange({
 const REACHES_MAIL = new Set(["gmail", "googlesuper"]);
 
 export const canChange = (app: string): boolean => !REACHES_MAIL.has(app);
+
+const GOOGLE = "https://www.googleapis.com/auth";
+const GMAIL_ACCESS = [`${GOOGLE}/gmail.readonly`, `${GOOGLE}/gmail.send`];
+const SAYS_WHOSE_ACCOUNT = [
+	"openid",
+	"email",
+	"profile",
+	`${GOOGLE}/userinfo.email`,
+	`${GOOGLE}/userinfo.profile`,
+];
+
+export const asksOnlyToReadAndSend = (scopes: readonly string[]): boolean =>
+	scopes.every((each) => [...GMAIL_ACCESS, ...SAYS_WHOSE_ACCOUNT].includes(each));
+
+const MOVES_ATTACHMENTS = /_ATTACHMENTS?(_|$)/;
+
+export function isWithheld({ app, slug, needs = [] }: CatalogueAction): boolean {
+	if (!REACHES_MAIL.has(app)) return false;
+	const lacksAccess =
+		app === "gmail" && !needs.every((any) => any.some((each) => GMAIL_ACCESS.includes(each)));
+	return lacksAccess || MOVES_ATTACHMENTS.test(slug);
+}
+
+export function refusedForMail(
+	action: CatalogueAction,
+	args: Record<string, unknown>,
+): { refused: MailRefusal } | undefined {
+	if (isWithheld(action)) return { refused: "withheld" };
+	const namesAMailbox = REACHES_MAIL.has(action.app) && Object.hasOwn(args, "user_id");
+	return namesAMailbox && args.user_id !== "me" ? { refused: "other-mailbox" } : undefined;
+}
 
 const NOT_FOLLOWED = [
 	"if",

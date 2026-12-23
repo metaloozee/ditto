@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { AppAccess } from "../src/app-access.ts";
 import { AppCalls } from "../src/app-calls.ts";
+import type { CatalogueAction } from "../src/app-rpc.ts";
 import type { ConnectedApp } from "../src/lib/apps.ts";
 import { memoryStorage } from "./memory-storage.ts";
 
@@ -15,7 +16,7 @@ const mailbox = (id: string, who?: string): ConnectedApp => ({
 	...(who && { who }),
 });
 
-function withMailboxes(...connected: ConnectedApp[]) {
+function withMailboxes(connected: ConnectedApp[], more: Partial<CatalogueAction> = {}) {
 	const { kv } = memoryStorage().storage;
 	const sentTo: string[] = [];
 	const access = new AppAccess(kv, {
@@ -31,7 +32,8 @@ function withMailboxes(...connected: ConnectedApp[]) {
 		description: "",
 		tags: ["readOnlyHint"],
 		app: MAIL.id,
-		parameters: {},
+		parameters: { properties: { query: {}, user_id: {} } },
+		...more,
 	};
 	const calls = new AppCalls(kv, {
 		access,
@@ -65,10 +67,10 @@ function withMailboxes(...connected: ConnectedApp[]) {
 
 describe("the name a bot calls an account by", () => {
 	it("never moves to another account when the owner switches one off and another on", async () => {
-		const { calls, sentTo, turn, handles } = withMailboxes(
+		const { calls, sentTo, turn, handles } = withMailboxes([
 			mailbox("work", "ada@work"),
 			mailbox("home", "ada@home"),
-		);
+		]);
 		await turn("work", true);
 		expect(await handles()).toEqual(["gmail"]);
 		await turn("work", false);
@@ -85,8 +87,55 @@ describe("the name a bot calls an account by", () => {
 
 	it("tells two accounts with the same name apart, and two whose names can't be read", async () => {
 		const named = ["a", "b"].map((id) => mailbox(id, "ada"));
-		const { turn, handles } = withMailboxes(...named, mailbox("c"), mailbox("d"));
+		const { turn, handles } = withMailboxes([...named, mailbox("c"), mailbox("d")]);
 		for (const id of ["a", "b", "c", "d"]) await turn(id, true);
 		expect(new Set(await handles()).size).toBe(4);
+	});
+});
+
+describe("what a bot can do with a mailbox", () => {
+	const GOOGLE = "https://www.googleapis.com/auth";
+	const READS = ["https://mail.google.com/", `${GOOGLE}/gmail.readonly`];
+	const order = { app: "gmail", action: FETCH, args: {} };
+
+	async function withInbox(more: Partial<CatalogueAction> = {}) {
+		const inbox = withMailboxes([mailbox("work")], more);
+		await inbox.turn("work", true);
+		return inbox;
+	}
+
+	it("reads only the mailbox of the connected account", async () => {
+		const { calls, sentTo } = await withInbox();
+		for (const user_id of ["grace@work", "ME", "", null]) {
+			const asked = calls.run(BOT, "turn", { ...order, args: { user_id } });
+			expect(await asked).toEqual({ refused: "other-mailbox" });
+		}
+		expect(sentTo).toEqual([]);
+		const own = { ...order, args: { user_id: "me" } };
+		expect(await calls.run(BOT, "turn", own)).toHaveProperty("part");
+	});
+
+	it.each<[string, Partial<CatalogueAction>]>([
+		["needs access to contacts", { needs: [READS, [`${GOOGLE}/contacts.readonly`]] }],
+		["fetches an attachment", { slug: "GMAIL_GET_ATTACHMENT", needs: [READS] }],
+		[
+			"deletes",
+			{ slug: "GMAIL_DELETE_MESSAGE", tags: ["destructiveHint"], needs: [READS.slice(0, 1)] },
+		],
+	])("isn't offered an action that %s", async (_, more) => {
+		const { calls, sentTo } = await withInbox(more);
+		expect(await calls.find(BOT, "turn", "gmail", "mail")).toEqual({ actions: [] });
+		const asked = calls.run(BOT, "turn", { ...order, action: more.slug ?? FETCH });
+		expect(await asked).toEqual({ refused: "withheld" });
+		expect(sentTo).toEqual([]);
+	});
+
+	it("is offered what reading allows, and what says nothing of the access it needs", async () => {
+		for (const more of [{ needs: [READS] }, {}]) {
+			const { calls } = await withInbox(more);
+			expect(await calls.find(BOT, "turn", "gmail", "mail")).toMatchObject({
+				actions: [{ slug: FETCH, isOffered: true }],
+			});
+		}
 	});
 });

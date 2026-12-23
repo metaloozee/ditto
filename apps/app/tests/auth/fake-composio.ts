@@ -22,6 +22,7 @@ export type ComposioPlan = {
 	consent?: AppConsent;
 	linkExpiresAt?: string;
 	ownGmailApp?: boolean;
+	ownGmailScopes?: string;
 	catalogueDown?: boolean;
 	repositories?: Record<string, number>;
 	repositoriesDown?: boolean;
@@ -110,6 +111,34 @@ const REPOSITORY = {
 	},
 };
 
+const GMAIL = "https://www.googleapis.com/auth/gmail";
+const READS_MAIL = ["https://mail.google.com/", `${GMAIL}.modify`, `${GMAIL}.readonly`];
+const SENDS_MAIL = ["https://mail.google.com/", `${GMAIL}.modify`, `${GMAIL}.send`];
+
+const mailAction = (
+	slug: string,
+	mark: string,
+	description: string,
+	names: string[],
+	access: string[],
+) => ({
+	slug,
+	name: slug.toLowerCase(),
+	description,
+	tags: ["Email", mark],
+	input_parameters: {
+		type: "object",
+		properties: {
+			...Object.fromEntries(names.map((name) => [name, {}])),
+			user_id: { type: "string", default: "me" },
+		},
+	},
+	output_parameters: { type: "object" },
+	scope_requirements: { all_of: [{ any_of: access }] },
+	toolkit: { slug: "gmail", name: "Gmail" },
+	is_deprecated: false,
+});
+
 const RELEASE = {
 	required: REPOSITORY.required,
 	properties: {
@@ -137,6 +166,41 @@ const action = (
 });
 
 const ACTIONS = [
+	mailAction(
+		"GMAIL_FETCH_EMAILS",
+		"readOnlyHint",
+		"Fetches emails that match a search",
+		["query", "max_results", "page_token"],
+		READS_MAIL,
+	),
+	mailAction(
+		"GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID",
+		"readOnlyHint",
+		"Fetches one email",
+		["message_id", "format"],
+		READS_MAIL,
+	),
+	mailAction(
+		"GMAIL_GET_ATTACHMENT",
+		"readOnlyHint",
+		"Fetches an attachment",
+		["message_id", "attachment_id", "file_name"],
+		READS_MAIL,
+	),
+	mailAction(
+		"GMAIL_GET_CONTACTS",
+		"readOnlyHint",
+		"Lists contacts",
+		["page_token"],
+		["https://www.googleapis.com/auth/contacts.readonly"],
+	),
+	mailAction(
+		"GMAIL_SEND_EMAIL",
+		"createHint",
+		"Sends an email",
+		["recipient_email", "subject", "body"],
+		SENDS_MAIL,
+	),
 	action("GITHUB_LIST_REPOSITORY_ISSUES", ["readOnlyHint"], "Lists a repository's issues"),
 	action("GITHUB_GET_AN_ISSUE", ["readOnlyHint"], "Gets one issue"),
 	action("GITHUB_CREATE_AN_ISSUE", ["createHint"], "Creates an issue"),
@@ -321,7 +385,10 @@ export function fakeComposio() {
 						auth_scheme: "OAUTH2",
 						is_composio_managed: each.managed,
 						status: "ENABLED",
-						credentials: { client_id: "SECRETMARKER" },
+						credentials: {
+							client_id: "SECRETMARKER",
+							...(!each.managed && plan.ownGmailScopes && { scopes: plan.ownGmailScopes }),
+						},
 					})),
 			);
 		}

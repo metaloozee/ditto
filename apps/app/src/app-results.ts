@@ -1,11 +1,12 @@
 import { isFields } from "./app-actions.ts";
+import { mailInShort } from "./app-mail.ts";
 import type { AppFailure, ChangeAnswer } from "./app-rpc.ts";
 import type { ReadPart } from "./workspace-rpc.ts";
 
 type Fields = Record<string, unknown>;
 
 interface Telling {
-	inShort: (fields: Fields) => unknown;
+	inShort: (fields: Fields, isWhole: boolean) => unknown;
 	asides: ReadonlySet<string>;
 }
 
@@ -15,7 +16,8 @@ const DETAIL_LENGTH = 500;
 const ADDRESSES_ONLY_A_PROGRAM_NEEDS = /_url$|^(node_id|gravatar_id|s3url)$/;
 
 const GITHUB: Telling = {
-	inShort: (fields) => {
+	inShort: (fields, isWhole) => {
+		if (isWhole) return fields;
 		if (typeof fields.login === "string") return fields.login;
 		if (typeof fields.full_name === "string" && "owner" in fields) return fields.full_name;
 		if (typeof fields.name === "string" && "color" in fields) return fields.name;
@@ -31,9 +33,25 @@ const GITHUB: Telling = {
 	]),
 };
 
+const GMAIL: Telling = {
+	inShort: mailInShort,
+	asides: new Set([
+		"composio_execution_message",
+		"historyId",
+		"labelIds",
+		"preview",
+		"raw",
+		"resultSizeEstimate",
+		"sizeEstimate",
+	]),
+};
+
 const PLAIN: Telling = { inShort: (fields) => fields, asides: new Set() };
 
-const TELLINGS = new Map([["github", GITHUB]]);
+const TELLINGS = new Map([
+	["github", GITHUB],
+	["gmail", GMAIL],
+]);
 
 function trimmed(value: unknown, telling: Telling, isWhole = false): unknown {
 	if (value === null || value === "") return undefined;
@@ -42,7 +60,7 @@ function trimmed(value: unknown, telling: Telling, isWhole = false): unknown {
 		return kept.length ? kept : undefined;
 	}
 	if (!isFields(value)) return value;
-	const short = isWhole ? value : telling.inShort(value);
+	const short = telling.inShort(value, isWhole);
 	if (!isFields(short)) return short;
 	const kept = Object.entries(short).flatMap(([name, each]) => {
 		const isLeftOut =
