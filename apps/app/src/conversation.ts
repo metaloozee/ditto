@@ -968,6 +968,20 @@ export class Conversation {
 		});
 	}
 
+	async toolAnswer(tool: string, holding: string): Promise<string | undefined> {
+		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
+		const pages: EntryPages = (query, cursor) =>
+			root.entries(query, SCAN_PAGE, cursor, BACKGROUND_CONTEXT);
+		for await (const { model = [] } of scan(pages, { order: "descending" })) {
+			for (const message of model) {
+				if (message.role !== "toolResult" || message.toolName !== tool) continue;
+				const text = wordsOf(message);
+				if (text.includes(holding)) return text;
+			}
+		}
+		return undefined;
+	}
+
 	async usage(): Promise<{ input: number; output: number }[]> {
 		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
 		const { messages } = await root.context(BACKGROUND_CONTEXT);
