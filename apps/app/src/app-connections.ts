@@ -4,6 +4,7 @@ import {
 	Composio,
 	ComposioFault,
 	type ConnectedAccount,
+	type Identity,
 	type ProviderUser,
 	type Toolkit,
 } from "./composio.ts";
@@ -17,6 +18,7 @@ import type {
 	OfferedApps,
 } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
+import type { AnsweredVia, Reconnected, WorkspaceRpc } from "./workspace-rpc.ts";
 
 interface Particulars {
 	accessPage?: string;
@@ -60,8 +62,32 @@ interface EndedConnection extends Grant {
 	outcome?: "revoked" | "not-possible" | "shared";
 }
 
+type ReachWorkspace = (id: string) => Pick<WorkspaceRpc, "appReconnected" | "endAppAccess"> & {
+	askedToReconnect(request: string): Promise<ReturnType<WorkspaceRpc["askedToReconnect"]>>;
+};
+
+interface Asked {
+	workspaceId: string;
+	request: string;
+	via: AnsweredVia;
+}
+
+interface Replaced extends Asked {
+	connection: string;
+	bot: string;
+}
+
+interface UntoldReconnection extends Reconnected {
+	workspaceId: string;
+	accountId: string;
+	ended?: Grant & { accountId: string };
+	dueAt: number;
+	tries: number;
+}
+
 interface Attempt extends AccountOwnership {
 	app: AppDescription;
+	replaces?: Replaced;
 	sessionId: string;
 	expiresAt: number;
 }
@@ -75,6 +101,7 @@ interface AccountToDelete {
 
 const connectionKey = (id: string) => `app-connection:${id}`;
 const endedKey = (id: string) => `app-ended:${id}`;
+const reconnectedKey = (id: string) => `app-reconnected:${id}`;
 const attemptKey = (id: string) => `app-attempt:${id}`;
 const toDeleteKey = (accountId: string) => `app-to-delete:${accountId}`;
 
@@ -88,6 +115,8 @@ const DELETE_AGAIN_MS = 60_000;
 const MAX_DELETE_TRIES = 6;
 const END_AGAIN_MS = 60_000;
 const MAX_END_TRIES = 6;
+const TELL_AGAIN_MS = 60_000;
+const LONGEST_TELL_AGAIN_MS = 60 * 60_000;
 const OUTCOME_KEPT_MS = 10 * 60_000;
 
 const ONE_GOOGLE_GRANT = /^(gmail$|google)/;
@@ -137,6 +166,12 @@ function mayShareGrant(one: Grant, other: Grant): boolean {
 	return !knownToDiffer;
 }
 
+function isSameAccount(one: Identity, other: Identity): boolean {
+	const [a, b] = [one.providerUser, other.providerUser];
+	if (a || b) return a !== undefined && a.kind === b?.kind && a.id === b.id;
+	return one.who !== undefined && one.who === other.who;
+}
+
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function problemOf(account: ConnectedAccount | null): ConnectProblem {
@@ -156,7 +191,7 @@ export class AppConnections {
 	readonly #env: AuthEnv;
 	readonly #owner: () => string;
 	readonly #scheduleBy: (due: number) => Promise<void>;
-	readonly #endBotAccess: (workspaceId: string, connection: string) => Promise<void>;
+	readonly #workspace: ReachWorkspace;
 	readonly #ending = new Map<string, Promise<Disconnected | null>>();
 
 	constructor(
@@ -164,14 +199,14 @@ export class AppConnections {
 		env: AuthEnv,
 		owner: () => string,
 		scheduleBy: (due: number) => Promise<void>,
-		endBotAccess: (workspaceId: string, connection: string) => Promise<void>,
+		workspace: ReachWorkspace,
 	) {
 		this.#storage = storage;
 		this.#kv = storage.kv;
 		this.#env = env;
 		this.#owner = owner;
 		this.#scheduleBy = scheduleBy;
-		this.#endBotAccess = endBotAccess;
+		this.#workspace = workspace;
 	}
 
 	#composio(): Composio | null {
@@ -233,9 +268,20 @@ export class AppConnections {
 		}
 	}
 
+	async startAgain(
+		sessionId: string,
+		asked: Asked,
+	): Promise<{ url: string } | { refused: AppConnectRefusal }> {
+		const waiting = await this.#workspace(asked.workspaceId).askedToReconnect(asked.request);
+		const lost = waiting && this.#kv.get<StoredConnection>(connectionKey(waiting.connection));
+		if (!lost) return { refused: "not-asked" };
+		return this.start(sessionId, lost.toolkit, { ...asked, ...waiting });
+	}
+
 	async start(
 		sessionId: string,
 		appId: string,
+		replaces?: Replaced,
 	): Promise<{ url: string } | { refused: AppConnectRefusal }> {
 		const composio = this.#composio();
 		if (!composio) return { refused: "off" };
@@ -269,6 +315,7 @@ export class AppConnections {
 				authConfigId,
 				sessionId,
 				expiresAt,
+				...(replaces && { replaces }),
 			};
 			const owed: AccountToDelete = {
 				attemptId,
@@ -291,22 +338,28 @@ export class AppConnections {
 	async finish(sessionId: string, returned: AppReturn): Promise<ConnectReturn> {
 		const attempt = this.#kv.get<Attempt>(attemptKey(returned.attemptId));
 		if (!attempt) return { outcome: "spent" };
+		const { replaces } = attempt;
 		const app = attempt.app.id;
+		const askedBy = replaces && { askedBy: { bot: replaces.bot, via: replaces.via } };
 		const ownReturn =
 			attempt.sessionId === sessionId &&
 			(returned.accountId === undefined || returned.accountId === attempt.accountId);
 		if (!ownReturn || attempt.expiresAt <= Date.now()) {
 			await this.abandon(returned.attemptId);
-			return { outcome: ownReturn ? "expired" : "spent", app };
+			return ownReturn ? { outcome: "expired", app, ...askedBy } : { outcome: "spent", app };
 		}
 
 		const adoptBy = Date.now() + ADOPTION_MS;
 		this.#spend(returned.attemptId, attempt, adoptBy);
 		await this.#scheduleBy(adoptBy);
 		const account = await this.#settled(attempt, returned.failed);
-		if (account?.usable && this.#adopt(attempt, account)) return { outcome: "connected", app };
-		await this.#deleteSoon(attempt.accountId);
-		return { outcome: problemOf(account), app };
+		const outcome = !account?.usable
+			? problemOf(account)
+			: replaces
+				? await this.#replace(attempt, replaces, account)
+				: this.#adopt(attempt, account);
+		if (outcome !== "connected") await this.#deleteSoon(attempt.accountId);
+		return { outcome, app, ...askedBy };
 	}
 
 	async abandon(attemptId: string): Promise<void> {
@@ -330,9 +383,9 @@ export class AppConnections {
 		});
 	}
 
-	#adopt(attempt: Attempt, { who, providerUser }: ConnectedAccount): boolean {
+	#connectionFrom(attempt: Attempt, { who, providerUser }: ConnectedAccount): StoredConnection {
 		const { app, accountId, userId, toolkit, authConfigId } = attempt;
-		const connection: StoredConnection = {
+		return {
 			id: crypto.randomUUID(),
 			app,
 			accountId,
@@ -343,14 +396,103 @@ export class AppConnections {
 			...(providerUser && { providerUser }),
 			connectedAt: new Date().toISOString(),
 		};
+	}
+
+	#keepAccount(accountId: string): boolean {
+		const owed = this.#kv.get<AccountToDelete>(toDeleteKey(accountId));
+		if (!owed || owed.deleteTries > 0) return false;
+		this.#kv.delete(toDeleteKey(accountId));
+		return true;
+	}
+
+	#adopt(attempt: Attempt, account: ConnectedAccount): "connected" | "failed" {
+		const connection = this.#connectionFrom(attempt, account);
 		return this.#storage.transactionSync(() => {
-			const owed = this.#kv.get<AccountToDelete>(toDeleteKey(accountId));
-			const deleting = !owed || owed.deleteTries > 0;
-			if (deleting) return false;
-			this.#kv.delete(toDeleteKey(accountId));
+			if (!this.#keepAccount(attempt.accountId)) return "failed";
 			this.#kv.put(connectionKey(connection.id), connection);
-			return true;
+			return "connected";
 		});
+	}
+
+	async #replace(
+		attempt: Attempt,
+		{ workspaceId, request, via, connection }: Replaced,
+		account: ConnectedAccount,
+	): Promise<"connected" | "failed" | "not-asked"> {
+		try {
+			const waiting = await this.#workspace(workspaceId).askedToReconnect(request);
+			if (!waiting) return "not-asked";
+		} catch (error) {
+			console.error("The request to reconnect an app wasn't read:", error);
+			return "failed";
+		}
+		const fresh = this.#connectionFrom(attempt, account);
+		const dueAt = Date.now();
+		await this.#scheduleBy(dueAt + TELL_AGAIN_MS);
+		const outcome = this.#storage.transactionSync(() => {
+			const lost = this.#kv.get<StoredConnection>(connectionKey(connection));
+			if (!lost) return "not-asked";
+			if (!this.#keepAccount(attempt.accountId)) return "failed";
+			const same = isSameAccount(lost, fresh);
+			if (same) {
+				const { id, connectedAt } = lost;
+				this.#kv.put(connectionKey(id), { ...fresh, id, connectedAt });
+				const old: AccountToDelete = { toolkit: lost.toolkit, dueAt, deleteTries: 0 };
+				this.#kv.put(toDeleteKey(lost.accountId), old);
+			} else {
+				this.#kv.delete(connectionKey(connection));
+				this.#kv.put(connectionKey(fresh.id), fresh);
+			}
+			const { accountId, toolkit, providerUser } = lost;
+			this.#kv.put<UntoldReconnection>(reconnectedKey(connection), {
+				workspaceId,
+				accountId: attempt.accountId,
+				connection,
+				request,
+				via,
+				isSameAccount: same,
+				...(fresh.who && { signedInAs: fresh.who }),
+				...(!same && { ended: { accountId, toolkit, ...(providerUser && { providerUser }) } }),
+				dueAt: dueAt + TELL_AGAIN_MS,
+				tries: 0,
+			});
+			return "connected";
+		});
+		await this.#scheduleBy(dueAt);
+		if (outcome === "connected") await this.#tellReconnected(connection);
+		return outcome;
+	}
+
+	async #tellReconnected(connectionId: string): Promise<void> {
+		const key = reconnectedKey(connectionId);
+		const untold = this.#kv.get<UntoldReconnection>(key);
+		if (!untold) return;
+		const { workspaceId, accountId, connection, request, via, isSameAccount, signedInAs } = untold;
+		const tries = untold.tries + 1;
+		const wait = Math.min(TELL_AGAIN_MS * 2 ** untold.tries, LONGEST_TELL_AGAIN_MS);
+		this.#kv.put<UntoldReconnection>(key, { ...untold, tries, dueAt: Date.now() + wait });
+		try {
+			await this.#workspace(workspaceId).appReconnected({
+				connection,
+				request,
+				via,
+				isSameAccount,
+				...(signedInAs && { signedInAs }),
+			});
+		} catch (error) {
+			console.error("The Workspace wasn't told that an app is connected again:", error);
+			return;
+		}
+		const dueAt = Date.now();
+		await this.#scheduleBy(dueAt);
+		this.#storage.transactionSync(() => {
+			if (this.#kv.get<UntoldReconnection>(key)?.accountId !== accountId) return;
+			this.#kv.delete(key);
+			if (!untold.ended) return;
+			const ended: EndedConnection = { ...untold.ended, workspaceId, dueAt, tries: 0 };
+			this.#kv.put(endedKey(connectionId), ended);
+		});
+		await this.#scheduleBy(dueAt);
 	}
 
 	async #deleteSoon(accountId: string): Promise<void> {
@@ -440,7 +582,7 @@ export class AppConnections {
 		ended: EndedConnection,
 	): Promise<NonNullable<EndedConnection["outcome"]> | "trying-again"> {
 		try {
-			await this.#endBotAccess(ended.workspaceId, connectionId);
+			await this.#workspace(ended.workspaceId).endAppAccess(connectionId);
 		} catch (error) {
 			console.error("The bots' access to a disconnected app wasn't deleted yet:", error);
 			return "trying-again";
@@ -472,12 +614,13 @@ export class AppConnections {
 	}
 
 	nextDue(): number {
-		const owed = [...this.#ended(), ...this.#toDelete()];
+		const owed = [...this.#untold(), ...this.#ended(), ...this.#toDelete()];
 		return Math.min(...owed.map(([, { dueAt }]) => dueAt));
 	}
 
 	async makeCleanUpDue(): Promise<void> {
 		const dueAt = Date.now();
+		for (const [key, untold] of this.#untold()) this.#kv.put(key, { ...untold, dueAt });
 		for (const [key, ended] of this.#ended()) {
 			if (!ended.outcome) this.#kv.put(key, { ...ended, dueAt });
 		}
@@ -486,6 +629,9 @@ export class AppConnections {
 	}
 
 	async cleanUp(): Promise<void> {
+		for (const [, { connection, dueAt }] of this.#untold()) {
+			if (dueAt <= Date.now()) await this.#tellReconnected(connection);
+		}
 		for (const [key, { dueAt, outcome }] of this.#ended()) {
 			if (dueAt > Date.now()) continue;
 			if (outcome) this.#kv.delete(key);
@@ -507,6 +653,10 @@ export class AppConnections {
 			}
 			this.#kv.delete(key);
 		}
+	}
+
+	#untold(): [string, UntoldReconnection][] {
+		return [...this.#kv.list<UntoldReconnection>({ prefix: reconnectedKey("") })];
 	}
 
 	#ended(): [string, EndedConnection][] {

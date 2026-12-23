@@ -383,6 +383,8 @@ export const PROBLEMS: Record<ConnectProblem, (app: string) => string> = {
 	failed: (app) => `${app} didn’t finish connecting, and nothing was saved. Try again.`,
 	expired: (app) =>
 		`That took longer than ten minutes, so the link to ${app} stopped working. Nothing was saved. Try again.`,
+	"not-asked": () =>
+		"The request was already answered, or the bot lost the app meanwhile. Nothing was saved.",
 	spent: (app) =>
 		`That link to ${app} was already used, or was started somewhere else. It added nothing. Start again here.`,
 };

@@ -6,8 +6,10 @@ import type {
 	BlockedSite,
 	DeskAction,
 	DeskApproval,
+	DeskReconnect,
 	DeskSite,
 	Member,
+	ReconnectRequest,
 	TaskView,
 } from "./workspace-rpc.ts";
 
@@ -19,6 +21,7 @@ export interface DeskSources {
 	deletedBots: () => Promise<Member[]>;
 	approvals: () => ActionApproval[];
 	sites: () => BlockedSite[];
+	reconnects: () => ReconnectRequest[];
 	tasks: () => TaskView[];
 	actionsOutsideTasks: () => Omit<DeskAction, "title">[];
 	taskTitle: (task: string) => string | undefined;
@@ -67,10 +70,12 @@ export class DeskFeed {
 	}
 
 	async #frame(deleted?: Member[]): Promise<string> {
-		const { approvals, sites, tasks, actionsOutsideTasks, taskTitle, turnTitle } = this.#sources;
+		const { approvals, sites, reconnects, tasks, actionsOutsideTasks, taskTitle, turnTitle } =
+			this.#sources;
 		const asked = approvals();
 		const blocked = sites();
 		const lost = actionsOutsideTasks();
+		const toReconnect = reconnects();
 		await this.#readSubjects([
 			...asked.flatMap(({ bot, task, turn = task }) =>
 				taskTitle(task) === undefined ? [{ bot, turn }] : [],
@@ -79,6 +84,7 @@ export class DeskFeed {
 				turnTitle(bot, turn) === undefined ? [{ bot, turn }] : [],
 			),
 			...lost.map(({ bot, action }) => ({ bot, turn: action.task })),
+			...toReconnect.filter(({ bot, turn }) => turnTitle(bot, turn) === undefined),
 		]);
 		const requests = asked.map((approval): DeskApproval => ({
 			approval,
@@ -105,6 +111,13 @@ export class DeskFeed {
 			sites: siteRequests,
 			tasks: tasks(),
 			actions,
+			reconnects: toReconnect.map((request): DeskReconnect => ({
+				request,
+				title:
+					turnTitle(request.bot, request.turn) ??
+					this.#subjects.get(`${request.bot}:${request.turn}`) ??
+					request.app.name,
+			})),
 			deleted,
 		});
 	}

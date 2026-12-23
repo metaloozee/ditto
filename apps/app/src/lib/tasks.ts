@@ -141,6 +141,7 @@ const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("approval"), id: z.string() }),
 	z.object({ kind: z.literal("uncertain"), id: z.string() }),
 	z.object({ kind: z.literal("site"), host: z.string() }),
+	z.object({ kind: z.literal("reconnect"), id: z.string(), app: z.string() }),
 	z.object({ kind: z.literal("subtasks") }),
 	z.object({
 		kind: z.literal("check"),
@@ -225,7 +226,8 @@ function noteOf({ bot, state, waitsFor, missing }: Standing): string | undefined
 function nextOf({ bot, state, waitsFor }: Standing): string | undefined {
 	if (state === "failed") return "Ask Ditto to try another way.";
 	if (waitsFor?.kind === "check" && waitsFor.overdue) return "Ask Ditto to check it again.";
-	if (waitsFor?.kind === "site") return `Answer in ${bot.name}’s conversation.`;
+	if (waitsFor?.kind === "site" || waitsFor?.kind === "reconnect")
+		return `Answer in ${bot.name}’s conversation.`;
 	return undefined;
 }
 
@@ -348,6 +350,12 @@ export function taskOf(view: TaskView): Task {
 		...(asking?.waitsFor?.kind === "site"
 			? {
 					note: `${asking.bot.name} can’t reach ${asking.waitsFor.host} until you allow it.`,
+					next: nextOf(asking),
+				}
+			: {}),
+		...(asking?.waitsFor?.kind === "reconnect"
+			? {
+					note: `${asking.bot.name} can’t use ${asking.waitsFor.app} until you sign in to it again.`,
 					next: nextOf(asking),
 				}
 			: {}),

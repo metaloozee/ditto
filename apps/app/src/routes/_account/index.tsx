@@ -30,7 +30,12 @@ import type {
 	TurnSteer,
 } from "#/bot-rpc.ts";
 import { MESSAGE_LENGTH, searched, sharesOf } from "#/bot-rpc.ts";
-import { AppApprovalRequest, MissingApp, ModelWithoutApps } from "#/components/app-requests.tsx";
+import {
+	AppApprovalRequest,
+	MissingApp,
+	ModelWithoutApps,
+	ReconnectRequest as ReconnectCard,
+} from "#/components/app-requests.tsx";
 import { AppUseChip } from "#/components/app-use.tsx";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
@@ -93,6 +98,7 @@ import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/us
 import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
+import { useReconnectReturn } from "#/hooks/use-reconnect-return.ts";
 import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { type AppUse, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
@@ -115,6 +121,7 @@ import {
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
+import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
 import {
 	answerUncertain,
@@ -138,14 +145,33 @@ import {
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
 import {
 	type ActionApproval,
+	type AnsweredVia,
+	answeredViaSchema,
 	type BlockedSite,
+	type ReconnectRequest,
 	type Member,
 	type SiteAnswer,
 	type TaskView,
 	THREAD_MESSAGE_LENGTH,
 } from "#/workspace-rpc.ts";
 
-type HomeSearch = { panel?: "computer"; view?: "timeline" | "apps" } & Partial<ConnectReturn>;
+type HomeSearch = {
+	panel?: "computer";
+	view?: "timeline" | "apps";
+	askedBy?: string;
+	via?: AnsweredVia;
+} & Partial<Pick<ConnectReturn, "app" | "outcome">>;
+
+function appReturn(search: Record<string, unknown>): Partial<HomeSearch> {
+	const { app, outcome } = connectReturn(search);
+	return { ...(app && { app }), ...(outcome && { outcome }) };
+}
+
+function askedReturn({ askedBy, ...search }: Record<string, unknown>): Partial<HomeSearch> {
+	const { outcome } = connectReturn(search);
+	const via = answeredViaSchema.safeParse(search.via).data;
+	return outcome && via && typeof askedBy === "string" ? { outcome, askedBy, via } : {};
+}
 
 function connectReturn({ app, outcome }: Record<string, unknown>): Partial<ConnectReturn> {
 	const ended = CONNECT_OUTCOMES.find((each) => each === outcome);
@@ -156,7 +182,8 @@ export const Route = createFileRoute("/_account/")({
 	validateSearch: (search): HomeSearch => ({
 		...(search.panel === "computer" && { panel: "computer" }),
 		...(search.view === "timeline" && { view: "timeline" }),
-		...(search.view === "apps" && { view: "apps", ...connectReturn(search) }),
+		...(search.view === "apps" && { view: "apps", ...appReturn(search) }),
+		...(!search.view && askedReturn(search)),
 	}),
 	shouldReload: false,
 	loader: async () => {
@@ -195,6 +222,7 @@ interface Exchange {
 	siteRequests?: Turn["siteRequests"];
 	approvals?: Turn["approvals"];
 	uncertain?: Turn["uncertain"];
+	reconnects?: Turn["reconnects"];
 	steered?: Turn["steered"];
 	steering?: boolean;
 	publications?: Turn["publications"];
@@ -243,6 +271,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	siteRequests: turn.siteRequests,
 	approvals: turn.approvals,
 	uncertain: turn.uncertain,
+	reconnects: turn.reconnects,
 	steered: turn.steered,
 	publications: turn.publications,
 	apps: turn.apps,
@@ -365,6 +394,7 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 		}
 		case "site":
 		case "approval":
+		case "reconnect":
 		case "task":
 		case "member":
 		case "unsentTaken":
@@ -440,7 +470,8 @@ type Refused = Draft & { takes: string[] };
 function Home() {
 	const { account } = Route.useRouteContext();
 	const { workspace, access: loaded, bot: first, sidebarPinned } = Route.useLoaderData();
-	const { panel, view: page, app: returnedApp, outcome } = Route.useSearch();
+	const { panel, view: page, app: returnedApp, outcome, askedBy, via } = Route.useSearch();
+	const [cameBackTo] = useState(via);
 	const navigate = useNavigate();
 	const signOut = useSignOut();
 	const { workspaceId, chiefOfStaff: ditto } = workspace;
@@ -477,7 +508,7 @@ function Home() {
 		[...team, ...deleted].find((member) => member.id === id)?.name ?? ditto.name;
 	const faceOf = (id: string) =>
 		bots.find((bot) => bot.id === id)?.face ?? <DittoMark bot={nameOf(id)} still />;
-	const [activeBot, setActiveBot] = useState<string>();
+	const [activeBot, setActiveBot] = useState(askedBy);
 	const specialist = bots.find((bot) => bot.id === activeBot);
 	const botId = specialist?.id ?? ditto.id;
 	const name = specialist?.name ?? ditto.name;
@@ -520,6 +551,7 @@ function Home() {
 	);
 
 	const [settingsOpen, setSettingsOpen] = useState<string>();
+	useReconnectReturn(askedBy ? outcome : undefined);
 	const [deleting, setDeleting] = useState<{ bot: Member; asked: number }>();
 	const [sharedFacts, setSharedFacts] = useState(first.shared);
 
@@ -797,6 +829,15 @@ function Home() {
 	const keepApprovals = useCallback((...kept: ActionApproval[]) => {
 		setApprovals((all) => ({ ...all, ...Object.fromEntries(kept.map((each) => [each.id, each])) }));
 	}, []);
+	const [reconnects, setReconnects] = useState<Record<string, ReconnectRequest>>({});
+	const keepReconnects = useCallback((...kept: ReconnectRequest[]) => {
+		setReconnects((all) => {
+			const isOutdated = ({ id, status }: ReconnectRequest) =>
+				status === "waiting" && all[id] !== undefined && all[id].status !== "waiting";
+			const current = kept.filter((each) => !isOutdated(each));
+			return { ...all, ...Object.fromEntries(current.map((each) => [each.id, each])) };
+		});
+	}, []);
 	const [tasks, setTasks] = useState<TaskView[]>([]);
 	const [tasksOpen, setTasksOpen] = useState<boolean | string>(false);
 	const [cancelled, setCancelled] = useState<readonly string[]>([]);
@@ -845,8 +886,12 @@ function Home() {
 		keepApprovals,
 		siteRequests,
 		keepSiteRequests,
+		reconnects,
+		keepReconnects,
 		tasks,
 		keepTasks,
+		opened: cameBackTo === "desk",
+		onOpenApps: setSettingsOpen,
 		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
 		onOpenConversation: select,
 	});
@@ -989,6 +1034,8 @@ function Home() {
 				if (event.type === "sync" && event.deleted) dropBots(...event.deleted);
 				if (event.type === "approval") keepApprovals(event.approval);
 				if (event.type === "sync" && event.approvals) keepApprovals(...event.approvals);
+				if (event.type === "reconnect") keepReconnects(event.request);
+				if (event.type === "sync" && event.reconnects) keepReconnects(...event.reconnects);
 				if (event.type === "task") keepTasks([event.task]);
 				if (event.type === "sync" && event.tasks) keepTasks(event.tasks);
 				if (event.type === "member") joinTeam(event.bot);
@@ -1032,6 +1079,7 @@ function Home() {
 		waitFor,
 		keepSiteRequests,
 		keepApprovals,
+		keepReconnects,
 		keepTasks,
 		takeStock,
 		takeBack,
@@ -1082,6 +1130,24 @@ function Home() {
 			/>
 		) : (
 			<ApprovalRequest approval={{ ...asked, action }} task={task} onAnswer={onAnswer} />
+		);
+	};
+
+	const reconnectCard = (id: string, waits: boolean) => {
+		const request = reconnects[id];
+		if (!request || (request.status === "waiting" && !waits)) return null;
+		return (
+			<ReconnectCard
+				request={request}
+				bot={name}
+				onAnswer={async (answer) => {
+					if (answer === "reconnect") return leaveToReconnect(id, "conversation");
+					const declined = await declineReconnect(workspaceId, id, "conversation");
+					if (declined.request) keepReconnects(declined.request);
+					return declined.refused;
+				}}
+				onOpenApps={() => setSettingsOpen(request.bot)}
+			/>
 		);
 	};
 
@@ -1324,6 +1390,7 @@ function Home() {
 								siteRequest={(asked) => siteRequestCard(exchange, asked)}
 								approval={(asked) => approvalCard(asked.id, subjectOf(exchange))}
 								uncertain={desk.uncertainCard}
+								reconnect={(id) => reconnectCard(id, unsettled(exchange))}
 								onChooseModel={() => setSettingsOpen(botId)}
 								onGetApp={(accounts) => (accounts === 0 ? show("apps") : setSettingsOpen(botId))}
 								name={name}
@@ -1598,6 +1665,7 @@ function ExchangeAfter({
 	siteRequest,
 	approval,
 	uncertain,
+	reconnect,
 	onChooseModel,
 	onGetApp,
 	name,
@@ -1616,6 +1684,7 @@ function ExchangeAfter({
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
 	approval: (asked: TurnApproval) => ReactNode;
 	uncertain: (id: string) => ReactNode;
+	reconnect: (id: string) => ReactNode;
 	onChooseModel: () => void;
 	onGetApp: (accounts: number) => void;
 	name: string;
@@ -1647,6 +1716,11 @@ function ExchangeAfter({
 			at: each.at,
 			key: `uncertain:${each.id}`,
 			card: () => uncertain(each.id),
+		})),
+		...(exchange.reconnects ?? []).map((each) => ({
+			at: each.at,
+			key: `reconnect:${each.id}`,
+			card: () => reconnect(each.id),
 		})),
 		...(exchange.steered ?? []).map((each: TurnSteer) => ({
 			at: each.at,
