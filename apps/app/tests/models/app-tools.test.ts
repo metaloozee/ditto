@@ -28,7 +28,7 @@ import {
 	startReconnecting,
 } from "../workspace/connect-app.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { openCodeConversations } from "./opencode.ts";
+import { openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
 import {
 	addSpecialist,
 	botPath,
@@ -355,6 +355,7 @@ describe("a result fetched in an earlier turn", () => {
 		};
 
 		expect(await access.choose(connection, botId, "acme/web", false)).toBe(204);
+		expect((await earlierResults(signedIn)).listed).toEqual([]);
 		expect(await triesAgain("Without the repository")).toContain("hasn't chosen that repository");
 
 		const second = await connected(context, "grace");
@@ -372,6 +373,60 @@ describe("a result fetched in an earlier turn", () => {
 		expect(await toldLast(signedIn)).toContain("no such result");
 		const after = (await workersAiConversations(accountId)).slice(2);
 		expect(JSON.stringify(after)).not.toContain(MARKER);
+	});
+
+	it("opens again after its turn was compacted away", async () => {
+		const signedIn = await withGitHub();
+		const key = await connectKey(signedIn.context, "deepseek-v4.1-flash");
+		await answering({ [ONE_ISSUE]: [{ data: { number: 1, title: MARKER } }] });
+		const calls = (name: string, args: Record<string, unknown>) =>
+			replyToNextOpenCodeTurn({ calls: [{ name, arguments: args }] });
+		await calls("run_app_action", { app: "github", action: ONE_ISSUE, arguments: ONE });
+		await replyToNextOpenCodeTurn({ deltas: ["It is a login bug."] });
+		await ask(signedIn, "Read issue 1");
+		const notes = "the invoices reconcile ".repeat(1_250);
+		for (const part of [1, 2, 3]) {
+			const usage = part === 3 ? { usage: { input: 990_000 } } : {};
+			await replyToNextOpenCodeTurn({ deltas: ["Noted."], ...usage });
+			await ask(signedIn, `Notes, part ${part}: ${notes}`);
+		}
+		const before = await openCodeConversations(key);
+		const id = /([0-9a-f]{8}): GitHub \(ada\)/.exec(JSON.stringify(before.at(-1)))?.[1];
+
+		await replyToNextOpenCodeTurn({ deltas: ["Going through invoices."] });
+		await calls("reopen_app_result", { result: id });
+		await replyToNextOpenCodeTurn({ deltas: ["Still that bug."] });
+		expect(await callsMade(() => ask(signedIn, "What was its title?"))).toEqual([]);
+		const [, compacted, reopened] = (await openCodeConversations(key)).slice(before.length);
+		expect(JSON.stringify(compacted)).toContain("Going through invoices.");
+		expect(JSON.stringify(compacted)).not.toContain("It is a login bug.");
+		expect(toolAnswerIn(reopened)).toContain(MARKER);
+	});
+
+	it("leaves out a reply that may quote an app the bot no longer has", async () => {
+		const signedIn = await withResult();
+		const { context, botId, access } = signedIn;
+		const { listed: earlier } = await earlierResults(signedIn);
+		const second = await connected(context, "grace");
+		expect(await access.turn(second, botId, true)).toBe(204);
+		expect(await access.choose(second, botId, "acme/web")).toBe(204);
+		await runs(ONE_ISSUE, ONE, { app: "github:2" });
+		await reopens({ result: earlier[0]?.id });
+		await says("QUOTEMARKER");
+		await ask(signedIn, "Read it with both accounts");
+		const { listed } = await earlierResults(signedIn);
+		const graces = listed.find(({ what }) => what.startsWith("GitHub (grace)"));
+		const reopened = async (message: string) => {
+			await reopens({ result: graces?.id });
+			await says("Read again.");
+			await ask(signedIn, message);
+			return toldLast(signedIn);
+		};
+		expect(await reopened("With both")).toContain("QUOTEMARKER");
+		expect(await access.turn(signedIn.connection, botId, false)).toBe(204);
+		const told = await reopened("Without the first");
+		expect(told).toContain("Unverified");
+		expect(told).not.toContain("QUOTEMARKER");
 	});
 
 	it("shows in the conversation that it was used again", async () => {

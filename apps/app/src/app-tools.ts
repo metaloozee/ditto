@@ -92,6 +92,8 @@ const REFUSED: Record<Extract<AppRefusal, { refused: unknown }>["refused"], stri
 		"An email is always sent from the connected account's own address, so nothing was sent. Leave from_email out.",
 	recipients:
 		"Nothing was sent. Pass one person as recipient_email, and others in extra_recipients, cc or bcc. Each is one plain address, such as ann@example.com, without a name, and in ordinary letters: a domain in another script takes its xn-- form.",
+	encoded:
+		"Nothing was sent. The subject or an address holds an encoded word, such as =?UTF-8?B?…?=, which a mail app shows as other text than the owner sees. Write it out in plain letters.",
 	"no-text": "Nothing was sent. An email needs a subject, on one line, and its text in body.",
 	"too-long":
 		"These arguments are too long to show the owner whole, so nothing was sent. Make the change smaller.",

@@ -1,6 +1,12 @@
 export const SEND_EMAIL = "GMAIL_SEND_EMAIL";
 
-export type UnsendableMail = "attachment" | "not-plain" | "other-sender" | "recipients" | "no-text";
+export type UnsendableMail =
+	| "attachment"
+	| "not-plain"
+	| "other-sender"
+	| "recipients"
+	| "no-text"
+	| "encoded";
 
 type Arguments = Record<string, unknown>;
 
@@ -8,6 +14,8 @@ const NAMES_AN_ATTACHMENT = /attach/i;
 const ONE_ADDRESS = /^[\w.!#$%&'*+/=?^`{|}~-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
 const MARKUP = /<\/?[a-z][a-z0-9-]*([\s/>]|$)|<[!?]/i;
 const BREAKS_A_LINE = /[\p{Cc}\u2028\u2029]/u;
+
+const ENCODED_WORD = /=\?[^?]*\?[bq]\?/i;
 
 const isEmpty = (value: unknown) =>
 	value === null ||
@@ -19,6 +27,9 @@ const isText = (value: unknown): value is string =>
 	typeof value === "string" && value.trim() !== "";
 
 const isOneAddress = (value: unknown) => typeof value === "string" && ONE_ADDRESS.test(value);
+
+const readsOtherwiseInAMailApp = (value: unknown) =>
+	typeof value === "string" && ENCODED_WORD.test(value);
 
 const isOff = (value: unknown) => value === undefined || value === false;
 
@@ -34,6 +45,9 @@ export function mailAsSent(args: Arguments): { args: Arguments } | { refused: Un
 			name in given ? [[name, [given[name]].flat()]] : [],
 		),
 	);
+	if ([to, ...Object.values(copies).flat(), subject].some(readsOtherwiseInAMailApp)) {
+		return { refused: "encoded" };
+	}
 	if (![to, ...Object.values(copies).flat()].every(isOneAddress)) return { refused: "recipients" };
 	if (!isText(subject) || BREAKS_A_LINE.test(subject) || !isText(body)) {
 		return { refused: "no-text" };

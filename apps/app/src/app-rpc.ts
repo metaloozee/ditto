@@ -42,6 +42,7 @@ export interface UsableApp {
 	connection: string;
 	app: ShownApp;
 	who?: string;
+	repositories?: string[];
 }
 
 export interface FoundActions {

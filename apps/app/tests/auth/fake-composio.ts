@@ -28,6 +28,7 @@ export type ComposioPlan = {
 	repositoriesDown?: boolean;
 	answers?: Record<string, FakeAnswer[]>;
 	marks?: Record<string, string[]>;
+	opensNoneExpired?: boolean;
 	whenExpired?: { status?: number; failed?: number };
 	revoke?: 400 | 404 | 409 | 500 | "hold";
 	deleteDown?: boolean;
@@ -350,7 +351,8 @@ export function fakeComposio() {
 		if (path === "/tool_router/session" && method === "POST") {
 			const pinned = Object.entries((body.connected_accounts ?? {}) as Record<string, string[]>);
 			const [named, [account = ""]] = pinned[0] ?? ["", []];
-			if (accounts.get(account)?.owner !== body.user_id) {
+			const isExpired = accounts.get(account)?.status === "EXPIRED";
+			if (accounts.get(account)?.owner !== body.user_id || (plan.opensNoneExpired && isExpired)) {
 				return refuse(400, "ToolRouterV2_InvalidConnectedAccountIds");
 			}
 			const id = `trs_${randomUUID()}`;

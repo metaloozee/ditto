@@ -44,6 +44,7 @@ export interface ProposedChange {
 	why: () => Refused | undefined;
 }
 
+const CALLED = "appCall:";
 const LONGEST_CHANGE = 100_000;
 const ACTION = /^[A-Z][A-Z0-9_]{0,199}$/;
 const QUERY_LENGTH = 200;
@@ -83,17 +84,24 @@ export class AppCalls {
 		const on = this.#around.access.switchedOn(bot);
 		return connected
 			.filter(({ id }) => on.includes(id))
-			.map(({ id, app, who }) => ({
-				handle: this.#lastingHandle(bot, app.id, id),
-				connection: id,
-				app: { id: app.id, name: app.name, logo: app.logo },
-				...(who && { who }),
-			}));
+			.map(({ id, app, who }) => {
+				const repositories = this.#around.access.chosen(bot, id);
+				return {
+					handle: this.#lastingHandle(bot, app.id, id),
+					connection: id,
+					app: { id: app.id, name: app.name, logo: app.logo },
+					...(who && { who }),
+					...(repositories && { repositories }),
+				};
+			});
 	}
 
 	forgetBot(bot: string): void {
 		const named = [...this.#kv.list({ prefix: `appHandles:${bot}:` })].map(([key]) => key);
-		for (const key of named) this.#kv.delete(key);
+		const called = [...this.#kv.list<AppCallRecord>({ prefix: CALLED })].flatMap(([key, record]) =>
+			record.bot === bot ? [key] : [],
+		);
+		for (const key of [...named, ...called]) this.#kv.delete(key);
 	}
 
 	#lastingHandle(bot: string, app: string, connection: string): string {
@@ -356,14 +364,17 @@ export class AppCalls {
 
 	record(sent: Pick<AppCallRecord, "bot" | "app" | "connection" | "action">) {
 		const at = new Date().toISOString();
-		const key = `appCall:${at}:${crypto.randomUUID()}`;
+		const key = `${CALLED}${at}:${crypto.randomUUID()}`;
 		const record: AppCallRecord = { ...sent, at, outcome: "sent" };
 		this.#kv.put(key, record);
-		return (outcome: AppCallRecord["outcome"]) =>
+		return (outcome: AppCallRecord["outcome"]) => {
+			const wasForgotten = this.#kv.get(key) === undefined;
+			if (wasForgotten) return;
 			this.#kv.put<AppCallRecord>(key, {
 				...record,
 				outcome,
 				endedAt: new Date().toISOString(),
 			});
+		};
 	}
 }

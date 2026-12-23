@@ -76,6 +76,7 @@ describe("what the owner is shown of a change", () => {
 		["a joiner that forms no emoji", "👩\u200D👩x\u200D", "👩[U+200D]👩x[U+200D]"],
 		["a tag without its flag", "x\u{E0061}\u{E007F}", "x[U+E0061][U+E007F]"],
 		["fillers", "a\u3164\u034F\u2800\u00AD", "a[U+3164][U+034F][U+2800][U+00AD]"],
+		["signs without a shape", "a\u{13441}\u{2D7F}\u{1107F}", "a[U+13441][U+2D7F][U+1107F]"],
 		["unusual spaces and lines", "a\u2003b\u2028c\rd", "a[U+2003]b[U+2028]c[U+000D]d"],
 	])("marks %s", (_, body, shown) => {
 		const args = { owner: "acme", repo: "web", body };
@@ -155,9 +156,16 @@ describe("the defaults an action fills in", () => {
 		["a reference to nothing", { s: { $ref: "#/$defs/Gone" } }, { s: {} }],
 		["one of several shapes", { s: { oneOf: [settings, { type: "object" }] } }, { s: {} }],
 		["a condition", { s: { type: "object", if: {}, else: settings } }, { s: {} }],
+		["two parts that disagree", { s: { allOf: [{ default: 1 }, { default: 2 }] } }, {}],
+		["a reference and its own default", { s: { default: 1, $ref: "#/$defs/Two" } }, {}],
+		["a default for null alone", { s: { anyOf: [{}, { type: "null", default: null }] } }, {}],
+		["a default in one of several", { s: { anyOf: [{ default: 1 }, { type: "object" }] } }, {}],
+		["a name that can't be listed", JSON.parse('{"__proto__":{"default":1}}'), {}],
 		["a default with more inside", { s: { ...settings, default: { draft: false } } }, {}],
 	])("may be more than Ditto can show with %s", (_, properties, args) => {
-		expect(filledIn({ properties, $defs: {} }, args)).toMatchObject({ mayAddMore: true });
+		expect(filledIn({ properties, $defs: { Two: { default: 2 } } }, args)).toMatchObject({
+			mayAddMore: true,
+		});
 	});
 
 	it("end where a schema refers to itself", () => {
@@ -167,6 +175,13 @@ describe("the defaults an action fills in", () => {
 			defaults: { tree: { open: true, child: { open: true } } },
 			mayAddMore: false,
 		});
+	});
+
+	it("may be more than Ditto can show beside a schema that refers to itself", () => {
+		const child = { $ref: "#/$defs/Tree", properties: { note: { default: "x" } } };
+		const Tree = { properties: { child } };
+		const schema = { properties: { tree: { $ref: "#/$defs/Tree" } }, $defs: { Tree } };
+		expect(filledIn(schema, {})).toMatchObject({ mayAddMore: true });
 	});
 
 	it("aren't in doubt for a choice between plain values", () => {

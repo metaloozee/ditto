@@ -52,6 +52,7 @@ function withMailboxes(connected: ConnectedApp[], more: Partial<CatalogueAction>
 		}),
 	});
 	return {
+		kv,
 		calls,
 		sentTo,
 		turn: (connection: string, on: boolean) =>
@@ -90,6 +91,43 @@ describe("the name a bot calls an account by", () => {
 		const { turn, handles } = withMailboxes([...named, mailbox("c"), mailbox("d")]);
 		for (const id of ["a", "b", "c", "d"]) await turn(id, true);
 		expect(new Set(await handles()).size).toBe(4);
+	});
+});
+
+describe("the record of a bot's app calls", () => {
+	it("goes with the bot, also when a call was still open", async () => {
+		const { kv, calls, turn } = withMailboxes([mailbox("work")]);
+		const recorded = () => [...kv.list({ prefix: "appCall:" })].length;
+		await turn("work", true);
+		await calls.run(BOT, "turn", { app: "gmail", action: FETCH, args: {} });
+		const sent = { app: "gmail", connection: "work", action: FETCH };
+		calls.record({ ...sent, bot: "bot-b" });
+		const ended = calls.record({ ...sent, bot: BOT });
+		expect(recorded()).toBe(3);
+		calls.forgetBot(BOT);
+		ended("answered");
+		expect(recorded()).toBe(1);
+	});
+});
+
+describe("a change too long to show", () => {
+	it("is refused before the owner is asked", async () => {
+		const slug = "GITHUB_CREATE_AN_ISSUE";
+		const { calls, turn } = withMailboxes([mailbox("work")], {
+			slug,
+			tags: ["createHint"],
+			app: "github",
+			parameters: { properties: { body: {} } },
+		});
+		await turn("work", true);
+		const proposed = (length: number) =>
+			calls.run(BOT, "turn", {
+				app: "gmail",
+				action: slug,
+				args: { body: "a".repeat(length) },
+			});
+		expect(await proposed(99_000)).toHaveProperty("proposes");
+		expect(await proposed(100_001)).toEqual({ refused: "too-long" });
 	});
 });
 

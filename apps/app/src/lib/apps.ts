@@ -134,6 +134,8 @@ export type ChangeContent =
 			subject: string;
 			body: string;
 			others?: readonly Field[];
+			empty?: readonly string[];
+			emptyDefaults?: readonly string[];
 			mayAddMore?: true;
 	  }
 	| {

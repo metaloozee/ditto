@@ -465,6 +465,16 @@ const MayAddMore = ({ app }: { app: ShownApp }) => (
 	<Note>{app.name} may add settings of its own that Ditto can’t show.</Note>
 );
 
+const SentEmpty = ({ names }: { names: readonly string[] }) => (
+	<p className="text-caption text-pretty text-muted-foreground">Sent empty: {names.join(", ")}</p>
+);
+
+const EmptyByDefault = ({ names }: { names: readonly string[] }) => (
+	<p className="text-caption text-pretty text-muted-foreground">
+		Not set, and empty by default: {names.join(", ")}
+	</p>
+);
+
 function Email({
 	app,
 	email,
@@ -496,6 +506,8 @@ function Email({
 			</div>
 			<LongText>{email.body}</LongText>
 			{email.others && email.others.length > 0 && <Fields fields={email.others} />}
+			{email.empty && <SentEmpty names={email.empty} />}
+			{email.emptyDefaults && <EmptyByDefault names={email.emptyDefaults} />}
 			{email.mayAddMore && <MayAddMore app={app} />}
 		</div>
 	);
@@ -610,14 +622,14 @@ function Record({
 				</section>
 			))}
 			{empty.length > 0 && (
-				<p className="px-3 py-2 text-caption text-pretty text-muted-foreground">
-					Sent empty: {empty.join(", ")}
-				</p>
+				<div className="px-3 py-2">
+					<SentEmpty names={empty} />
+				</div>
 			)}
 			{emptyDefaults.length > 0 && (
-				<p className="px-3 py-2 text-caption text-pretty text-muted-foreground">
-					Not set, and empty by default: {emptyDefaults.join(", ")}
-				</p>
+				<div className="px-3 py-2">
+					<EmptyByDefault names={emptyDefaults} />
+				</div>
 			)}
 			{mayAddMore && (
 				<div className="px-3 py-2">

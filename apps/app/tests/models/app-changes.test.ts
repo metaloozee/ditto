@@ -11,7 +11,6 @@ import {
 	composio,
 	connected,
 	disconnectApp,
-	evictCredentials,
 	expireAccess,
 	plan,
 	reconnect,
@@ -205,8 +204,8 @@ describe("a change in an app", () => {
 		const signedIn = await withGitHub();
 		const { context, workspaceId, accountId } = signedIn;
 		const asked = await askedFor(signedIn);
+		await plan({ repositories: { "acme/web": 1 }, opensNoneExpired: true });
 		await expireAccess(accountId);
-		await evictCredentials(context);
 		await changes(signedIn);
 		await decide(signedIn, asked, "approve");
 		await poll(async () => (await reconnectRequests(context, workspaceId)).length).toBe(1);

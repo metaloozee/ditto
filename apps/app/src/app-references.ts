@@ -1,5 +1,6 @@
 import * as z from "zod/mini";
 
+import { sameName } from "./app-access.ts";
 import type { AppRead, EarlierResult, UsableApp } from "./app-rpc.ts";
 import { shownAppSchema } from "./lib/apps.ts";
 
@@ -123,17 +124,25 @@ export class AppReferences {
 		return quote;
 	}
 
-	before(turn: string, connections: readonly string[]): EarlierResult[] {
+	before(
+		turn: string,
+		usable: readonly Pick<UsableApp, "connection" | "repositories">[],
+	): EarlierResult[] {
+		const isStillOpen = ({ connection, repository }: EarlierResult) => {
+			const chosen = usable.find((each) => each.connection === connection)?.repositories;
+			return !chosen || chosen.some((name) => repository && sameName(name, repository));
+		};
 		return this.#sql
 			.exec<Row>(
 				`SELECT * FROM ditto_app_results
 				WHERE is_first = 1 AND turn_id <> ? AND connection IN (SELECT value FROM json_each(?))
 				ORDER BY seq DESC`,
 				turn,
-				JSON.stringify(connections),
+				JSON.stringify(usable.map(({ connection }) => connection)),
 			)
 			.toArray()
-			.map(resultOf);
+			.map(resultOf)
+			.filter(isStillOpen);
 	}
 
 	part(id: string, from?: number): EarlierPart | undefined {

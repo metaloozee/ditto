@@ -862,7 +862,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			await this.#read(turnId, { kind: "app", app: labelOf(result) });
 			await this.#quoted([kept.turn]);
 			await this.#useApp(turnId, result, whatWasDone(result), { phase: "earlier", at });
-			const reply = isFirst && kept.turn !== turnId ? before?.reply : undefined;
+			const held = (await workspace.usableApps(this.#botId)).map((each) => each.connection);
+			const mayQuote = (before?.apps ?? []).every((each) => held.includes(each.connection));
+			const isAnswered = isFirst && kept.turn !== turnId && mayQuote;
+			const reply = isAnswered ? before?.reply : undefined;
 			return { result, text, ...(reply && { reply }), ...(next && { next }) };
 		},
 		missing: async (asked) => {
@@ -2203,8 +2206,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return undefined;
 		});
 		const isSetUp = usable !== undefined && Boolean(this.env.COMPOSIO_API_KEY);
-		const connections = usable?.map(({ connection }) => connection) ?? [];
-		const earlier = this.#appResults.before(turn.id, connections);
+		const earlier = this.#appResults.before(turn.id, usable ?? []);
 		this.#apps = { usable: usable ?? [], hasTools, isSetUp, earlier };
 		this.#appWork = null;
 		delete turn.problem;
