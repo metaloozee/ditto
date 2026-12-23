@@ -19,7 +19,15 @@ Once a turn has read an app, it may hold private data, and an **Allow** rule was
 
 ## Changes in apps
 
-A change in an app always asks the owner. The reviewer never sees it and no rule allows it. An action counts as a change unless Composio marks it only as reading, so an unmarked one asks too. An action that is marked destructive, or whose name says delete, remove, revoke or clear, counts as deleting. **Always allow** is refused for all of them until rules for apps exist.
+A change in an app asks the owner unless a rule allows it, and the reviewer alone can never let one through. An action counts as a change unless Composio marks it only as reading, so an unmarked one asks too. An action that is marked destructive, or whose name says delete, remove, revoke or clear, counts as deleting.
+
+**Always allow** saves a rule for one action on one app connection, whatever its arguments. The rule covers every bot that has the app, and disconnecting the account removes it. Because it lets changes go out in the owner’s name, every doubt ends in asking:
+
+- An action that deletes, or that has no mark, can’t be always allowed. Ditto reads a change’s marks from Composio again each time, so a rule stops applying as soon as they get worse.
+- Never allow and Ask first win over it. After a denial, or while an uncertain action is unsettled, only the owner’s approval lets a change in that task through. The identical change asks again before it is made twice in one task.
+- Once the turn has read an app, the reviewer also looks at the complete change, and its answer counts only for that exact change.
+- Bot access is checked first, as without a rule. An answer that comes after the bot lost its access saves no rule.
+- The rule is read again immediately before the change is recorded and sent.
 
 A change has its own dispatch path beside the one for commands. It never starts the computer or waits behind a command, and one bot’s changes run one after another. The Workspace opens a Composio session limited to that one action, records the dispatch with the approval it spends, and sends it once. Composio has no idempotency key, so nothing retries a change by itself:
 
