@@ -1559,6 +1559,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#changeOrReconnect(bot, turn, answered.proposes.connection, outcome);
 	}
 
+	whyNotReopen(
+		bot: string,
+		turn: string,
+		connection: string,
+		repository?: string,
+	): Promise<Extract<AppRefusal, { refused: unknown }> | null> {
+		return this.#appCalls.whyNotReopen(bot, turn, connection, repository);
+	}
+
 	async #changeOrReconnect(
 		bot: string,
 		turn: string,

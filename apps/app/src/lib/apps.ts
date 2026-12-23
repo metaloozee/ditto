@@ -1,6 +1,6 @@
 import * as z from "zod/mini";
 
-import type { AppOrder } from "#/app-rpc.ts";
+import type { AppOrder, EarlierResult } from "#/app-rpc.ts";
 import type {
 	ActionRule,
 	AnsweredVia,
@@ -38,10 +38,13 @@ export function nameOfAction(slug: string): string {
 export const argumentsOf = (text: JsonText): Record<string, unknown> =>
 	z.record(z.string(), z.unknown()).parse(JSON.parse(text));
 
+export const whatWasDone = ({ action, repository }: Pick<EarlierResult, "action" | "repository">) =>
+	repository ? `${nameOfAction(action)}, in ${repository}` : nameOfAction(action);
+
 export function stepOf({ action, args }: Pick<AppOrder, "action" | "args">): string {
 	const { owner, repo } = args;
 	const isInRepository = typeof owner === "string" && typeof repo === "string";
-	return isInRepository ? `${nameOfAction(action)}, in ${owner}/${repo}` : nameOfAction(action);
+	return whatWasDone({ action, ...(isInRepository && { repository: `${owner}/${repo}` }) });
 }
 
 export interface AppRule {

@@ -892,6 +892,12 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		call: string,
 		standing?: ChangeStanding,
 	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome } | ReviewNeeded>;
+	whyNotReopen(
+		bot: string,
+		turn: string,
+		connection: string,
+		repository?: string,
+	): Promise<Extract<AppRefusal, { refused: unknown }> | null>;
 	appTurnOver(bot: string, turn: string): ActionApproval[];
 	endAppAccess(connection: string): Promise<void>;
 	reconnectsOf(bot: string): ReconnectRequest[];

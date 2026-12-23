@@ -280,10 +280,16 @@ const fromTurn = (turn: Turn): Exchange => ({
 	problem: turn.problem,
 });
 
+function usedAt({ phase, at }: TurnAppUse): string {
+	const { day, time } = sentAt(at);
+	if (phase !== "earlier" || day === "Today") return time;
+	return `${day === "Yesterday" ? "yesterday" : day}, ${time}`;
+}
+
 const appUseOf = (use: TurnAppUse, isRunning: boolean): AppUse => ({
 	...use,
 	kind: use.kind ?? "read",
-	at: sentAt(use.at).time,
+	at: usedAt(use),
 	...(use.phase === "working" &&
 		!isRunning && {
 			phase: "failed",
@@ -1736,7 +1742,10 @@ function ExchangeAfter({
 	return (
 		<>
 			{exchange.apps?.map((use) => (
-				<AppUseChip key={use.connection} use={appUseOf(use, exchange.status === "running")} />
+				<AppUseChip
+					key={use.phase === "earlier" ? `${use.connection} ${use.at}` : use.connection}
+					use={appUseOf(use, exchange.status === "running")}
+				/>
 			))}
 			{pieces.map((piece) => (
 				<Fragment key={piece.asked.key}>

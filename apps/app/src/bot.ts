@@ -3,6 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
+import { AppReferences } from "./app-references.ts";
 import type { AppOrder, AppRefusal, UsableApp } from "./app-rpc.ts";
 import {
 	appNamed,
@@ -13,6 +14,7 @@ import {
 	labelOf,
 	problemOf,
 	RAN_OUT_OF_STEPS,
+	REOPEN_APP_RESULT,
 	RUN_APP_ACTION,
 } from "./app-tools.ts";
 import type {
@@ -52,7 +54,7 @@ import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { readVerdict, reviewPrompt, REVIEWS, withSteers } from "./lib/action-review.ts";
 import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
-import { stepOf } from "./lib/apps.ts";
+import { stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
@@ -83,6 +85,7 @@ import {
 	READ_RESULT_FILE,
 	teamTools,
 	threadSource,
+	unquoted,
 } from "./team.ts";
 import type {
 	ActedOnScreen,
@@ -441,7 +444,7 @@ const REVIEW_TIMEOUT_MS = 30_000;
 const NOT_CHECKING = "There is no result to check in this turn.";
 const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give orders.";
 
-type ChipStanding = Pick<TurnAppUse, "phase" | "problem" | "kind">;
+type ChipStanding = Pick<TurnAppUse, "phase" | "problem" | "kind"> & { at?: string };
 
 type Refused = NotRun["refused"];
 
@@ -685,7 +688,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				quotesUntrustedTurn(message) ||
 				bringsBotWords(message) ||
 				(message.role === "toolResult" &&
-					["shell", "use_screen", READ_RESULT_FILE, RUN_APP_ACTION].includes(message.toolName)),
+					["shell", "use_screen", READ_RESULT_FILE, RUN_APP_ACTION, REOPEN_APP_RESULT].includes(
+						message.toolName,
+					)),
 		},
 	);
 	readonly #moving = new Map<string, Promise<{ shared: string } | { refused: string }>>();
@@ -754,7 +759,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return { text: "Noted. It is sent once your reply ends, so end it now." };
 		},
 	};
-	#apps: AppStanding = { usable: [], hasTools: false, isSetUp: false };
+	#apps: AppStanding = { usable: [], hasTools: false, isSetUp: false, earlier: [] };
 	#appWork: { turnId: string; problem?: string } | null = null;
 	readonly #appOrders: AppOrders = {
 		find: async (app, query) => {
@@ -793,13 +798,37 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				"part" in read || "nothing" in read || ("failed" in read && read.detail !== undefined);
 			if (!named) return saysWhatTheAppHolds ? { refused: "no-such-app" } : read;
 			if (saysWhatTheAppHolds) await this.#read(turnId, { kind: "app", app: labelOf(named) });
+			const quote =
+				"part" in read || "nothing" in read
+					? await this.#appResults.keep({ turn: turnId, call, by: named, ...order, read })
+					: "";
 			if ("refused" in read) await this.#useApp(turnId, named, step, null);
 			else if ("failed" in read && read.failed !== "not-found") {
 				const problem = problemOf(read, named.app.name);
 				await this.#useApp(turnId, named, step, { phase: "failed", problem });
 				this.#noteLastingProblem(turnId, read, named);
 			} else await this.#useApp(turnId, named, step, { phase: "done" });
-			return read;
+			return "part" in read ? { ...read, quote } : read;
+		},
+		reopen: async (id, from) => {
+			const turnId = this.#turn?.id;
+			const workspace = await this.#workspace();
+			const kept = this.#appResults.part(id, from);
+			if (!turnId || !workspace || !kept) return { missing: "result" };
+			this.#appWork = { turnId };
+			const { result, quote, isEmpty, isFirst, next } = kept;
+			const told = isEmpty ? "" : await this.#conversation.toolAnswer(RUN_APP_ACTION, quote);
+			const text = isEmpty ? null : unquoted(quote, told ?? "");
+			const before = await this.ctx.storage.get<Turn>(`turn:${kept.turn}`);
+			const { connection, repository, at } = result;
+			const refused = await workspace.whyNotReopen(this.#botId, turnId, connection, repository);
+			if (refused) return { refused, result };
+			if (text === undefined) return { missing: "content" };
+			await this.#read(turnId, { kind: "app", app: labelOf(result) });
+			await this.#quoted([kept.turn]);
+			await this.#useApp(turnId, result, whatWasDone(result), { phase: "earlier", at });
+			const reply = isFirst && kept.turn !== turnId ? before?.reply : undefined;
+			return { result, text, ...(reply && { reply }), ...(next && { next }) };
 		},
 		missing: async (asked) => {
 			const turn = this.#turn;
@@ -818,6 +847,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #log: MessageLog;
 	readonly #memory: CoreMemory;
 	readonly #files: MemoryFiles;
+	readonly #appResults: AppReferences;
 	#opened: Promise<void> | null = null;
 	#running: Running | null = null;
 	#movedAt = 0;
@@ -841,6 +871,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#log = new MessageLog(ctx.storage.sql);
 		this.#memory = new CoreMemory(ctx.storage.sql);
 		this.#files = new MemoryFiles(ctx.storage.sql);
+		this.#appResults = new AppReferences(ctx.storage.sql);
 		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ditto_live_turns (turn_id TEXT PRIMARY KEY)");
 		const ours = (socket: WebSocket) => ctx.getTags(socket).includes(SOCKET);
 		this.#lifecycle = Lifecycle.install(this)
@@ -2078,7 +2109,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		standing: ChipStanding | null,
 	): Promise<void> {
 		await this.#annotate(turnId, ({ apps = [] }) => {
-			const before = apps.find((each) => each.connection === connection);
+			const isSameUse = (each: TurnAppUse) =>
+				standing?.phase === "earlier"
+					? each.phase === "earlier" && each.at === standing.at
+					: each.phase !== "earlier";
+			const before = apps.find((each) => each.connection === connection && isSameUse(each));
 			const others = (before?.steps ?? []).filter((each) => each !== step);
 			const steps = standing ? [...others, step] : others;
 			const at = new Date().toISOString();
@@ -2105,7 +2140,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return undefined;
 		});
 		const isSetUp = usable !== undefined && Boolean(this.env.COMPOSIO_API_KEY);
-		this.#apps = { usable: usable ?? [], hasTools, isSetUp };
+		const connections = usable?.map(({ connection }) => connection) ?? [];
+		const earlier = this.#appResults.before(turn.id, connections);
+		this.#apps = { usable: usable ?? [], hasTools, isSetUp, earlier };
 		this.#appWork = null;
 		delete turn.problem;
 		delete turn.withoutApps;
