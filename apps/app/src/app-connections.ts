@@ -228,7 +228,7 @@ export class AppConnections {
 	reach(
 		connectionId: string,
 	):
-		| { composio: Composio; account: AccountOwnership }
+		| { composio: Composio; account: AccountOwnership & Pick<Identity, "who"> }
 		| { failed: "not-connected" | "unavailable" } {
 		const account = this.#kv.get<StoredConnection>(connectionKey(connectionId));
 		if (!account) return { failed: "not-connected" };
@@ -260,7 +260,11 @@ export class AppConnections {
 			]);
 			const apps = toolkits.flatMap((toolkit): App[] => {
 				const app = appOf(describe(toolkit));
-				if (configFor(toolkit, configs)) return [app];
+				const config = configFor(toolkit, configs);
+				if (config) {
+					const isUnconfirmed = toolkit.slug === "gmail" && !config.scopes;
+					return [{ ...app, ...(isUnconfirmed && { hasUnconfirmedAccess: true }) }];
+				}
 				if (!toolkit.hasManagedSignIn) return [];
 				if (!needsOwnApp(toolkit)) return [app];
 				const missingSetup =

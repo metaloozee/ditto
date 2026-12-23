@@ -20,6 +20,7 @@ export interface App {
 	accessPage?: string;
 	hasRepositories?: boolean;
 	missingSetup?: string;
+	hasUnconfirmedAccess?: boolean;
 }
 
 export type ShownApp = Pick<App, "id" | "name" | "logo">;

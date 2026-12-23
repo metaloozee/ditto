@@ -46,6 +46,7 @@ import {
 	UNCERTAIN,
 	UNREAD_REPOSITORIES,
 	USES,
+	UNCONFIRMED_GMAIL,
 	WITHOUT_GMAIL,
 	WRITER_APPS,
 } from "./-apps-sample.ts";
@@ -55,6 +56,7 @@ const PAGE_STATES = [
 	"browse",
 	"first",
 	"no-gmail",
+	"unconfirmed",
 	"loading",
 	"unavailable",
 	"off",
@@ -223,12 +225,21 @@ const appsIn = (state: State) =>
 function PagePreview({ state }: { state: PageState }) {
 	const problem =
 		state === "cancelled" || state === "failed" || state === "expired" ? state : undefined;
-	const bare = state === "first" || state === "off" || problem !== undefined;
+	const bare =
+		state === "first" || state === "unconfirmed" || state === "off" || problem !== undefined;
 	const [connections, setConnections] = useState(bare ? [] : CONNECTIONS);
 	const [catalogue, setCatalogue] = useState<ComponentProps<typeof AppsPage>["catalogue"]>(
 		state === "loading" || state === "unavailable" || state === "off"
 			? { state }
-			: { state: "ready", apps: state === "no-gmail" ? WITHOUT_GMAIL : APPS },
+			: {
+					state: "ready",
+					apps:
+						state === "no-gmail"
+							? WITHOUT_GMAIL
+							: state === "unconfirmed"
+								? UNCONFIRMED_GMAIL
+								: APPS,
+				},
 	);
 	return (
 		<AppsPage
