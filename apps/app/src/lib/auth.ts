@@ -29,13 +29,17 @@ type TestOnly =
 	| "COMPUTER_CHECKPOINT_SECONDS"
 	| "SCREEN_WAIT_SECONDS"
 	| "OPENCODE_BASE_URL"
+	| "COMPOSIO_BASE_URL"
 	| "TEST_HOOKS";
 
 type IncludedModelBindings = { AI?: AiBinding; AI_GATEWAY_ID?: string };
 
+type AppConnectionBindings = { COMPOSIO_API_KEY?: string };
+
 export type AuthEnv = Omit<WebsiteEnv, TestOnly> &
 	Partial<Record<TestOnly, string>> &
-	IncludedModelBindings;
+	IncludedModelBindings &
+	AppConnectionBindings;
 
 const WEEK = 60 * 60 * 24 * 7;
 

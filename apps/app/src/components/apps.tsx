@@ -24,7 +24,6 @@ import {
 	type Catalogue,
 	type ConnectProblem,
 	type Disconnected,
-	lowerFirst,
 	matchingApps,
 } from "#/lib/apps.ts";
 
@@ -379,11 +378,13 @@ function Stop({
 	);
 }
 
-const PROBLEMS: Record<ConnectProblem, (app: string) => string> = {
+export const PROBLEMS: Record<ConnectProblem, (app: string) => string> = {
 	cancelled: (app) => `You cancelled at ${app}, so nothing was saved.`,
 	failed: (app) => `${app} didn’t finish connecting, and nothing was saved. Try again.`,
 	expired: (app) =>
 		`That took longer than ten minutes, so the link to ${app} stopped working. Nothing was saved. Try again.`,
+	spent: (app) =>
+		`That link to ${app} was already used, or was started somewhere else. It added nothing. Start again here.`,
 };
 
 function ConnectSheet({
@@ -459,7 +460,7 @@ function ConnectSheet({
 					<Stop mark={<AppTile app={app} />} title={app.name}>
 						{everyRepository
 							? "Gives access to every repository you can access"
-							: `Gives access to ${lowerFirst(app.what)}`}
+							: `Gives access to your ${app.name} account`}
 					</Stop>
 					<Stop
 						mark={

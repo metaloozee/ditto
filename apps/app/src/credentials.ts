@@ -3,7 +3,10 @@ import { OPENCODE_MODELS as PI_OPENCODE_MODELS } from "@earendil-works/pi-ai/pro
 import { DurableObject } from "cloudflare:workers";
 import * as z from "zod/mini";
 
+import { AppConnections } from "./app-connections.ts";
 import type {
+	AppConnectRefusal,
+	AppReturn,
 	ConnectRefusal,
 	CredentialsRpc,
 	Deployment,
@@ -13,6 +16,7 @@ import type {
 	ModelAccessView,
 	Tidy,
 } from "./credentials-rpc.ts";
+import type { ConnectedApp, ConnectReturn, OfferedApps } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import {
 	CHATGPT_MODELS,
@@ -203,6 +207,12 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	#chatgptAccess: Promise<Access | null> | null = null;
 	#rotating = false;
 	#faults: Required<CredentialsFaults> = { alarms: 0, records: 0 };
+	readonly #apps = new AppConnections(
+		this.ctx.storage,
+		this.env,
+		() => this.#accountId(),
+		(due) => this.#schedule(due),
+	);
 
 	override fetch(): Response {
 		return Response.json({ object: "Credentials" });
@@ -282,6 +292,34 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return Boolean(license) && (selfDeployed || Boolean(approval));
 	}
 
+	async connectedApps(): Promise<ConnectedApp[]> {
+		return this.#apps.connected();
+	}
+
+	offeredApps(): Promise<OfferedApps> {
+		return this.#apps.offered();
+	}
+
+	connectApp(
+		sessionId: string,
+		app: string,
+	): Promise<{ url: string } | { refused: AppConnectRefusal }> {
+		return this.#apps.start(sessionId, app);
+	}
+
+	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn> {
+		return this.#apps.finish(sessionId, returned);
+	}
+
+	abandonConnectingApp(attemptId: string): Promise<void> {
+		return this.#apps.abandon(attemptId);
+	}
+
+	async loseComposioKey(): Promise<void> {
+		testStageOnly(this.env);
+		await this.ctx.storage.put("test:noComposioKey", true);
+	}
+
 	async deployAs(deployment: Deployment): Promise<void> {
 		testStageOnly(this.env);
 		await this.ctx.storage.put("test:deployment", deployment);
@@ -334,10 +372,14 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		}
 	}
 
-	async included(body: string): Promise<Response> {
+	#accountId(): string {
 		const accountId = this.ctx.id.name;
 		if (!accountId) throw new Error("Credentials is reached by its account ID");
-		return this.#sendIncluded(accountId, body);
+		return accountId;
+	}
+
+	async included(body: string): Promise<Response> {
+		return this.#sendIncluded(this.#accountId(), body);
 	}
 
 	async #sendIncluded(accountId: string, body: string, signal?: AbortSignal): Promise<Response> {
@@ -540,6 +582,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			const { woken } = await this.#probeOnce(name.slice(faultKey("").length), stored);
 			if (woken) wakes.push(woken);
 		}
+		await this.#apps.cleanUp();
 		await this.#schedule();
 		await Promise.all(wakes);
 	}
@@ -598,10 +641,14 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		throw new Error(`The test stage failed one of Credentials' ${of}`);
 	}
 
-	async #schedule(): Promise<void> {
+	async #schedule(planned = Infinity): Promise<void> {
 		this.#failIfAsked("alarms");
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey("") });
-		const due = Math.min(...[...faults.values()].filter(probed).map((stored) => stored.probeAt));
+		const due = Math.min(
+			planned,
+			this.#apps.nextDue(),
+			...[...faults.values()].filter(probed).map((stored) => stored.probeAt),
+		);
 		if (Number.isFinite(due)) await this.ctx.storage.setAlarm(due);
 		else await this.ctx.storage.deleteAlarm();
 	}
