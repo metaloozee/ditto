@@ -290,3 +290,99 @@ describe("a formatted email as text", () => {
 		expect(html("<html><head><title>T</title><body>Hello</body>")).toBe("Hello");
 	});
 });
+
+const CUT =
+	"Too long or too deeply nested to read whole, so some of this email's text may be missing";
+
+describe("an email made to stall or crash the reader", () => {
+	it.each<[string, () => string]>([
+		["a long attribute name", () => `<a ${"b".repeat(400_000)}>Hi</a>`],
+		[
+			"long names and spaces",
+			() => `<a ${`${"b".repeat(1_000)}${" ".repeat(1_000)}`.repeat(200)}>Hi</a>`,
+		],
+		[
+			"spaces inside a link",
+			() => `<a href="https://x.example/1">Hi${"&nbsp;".repeat(150_000)}!</a>`,
+		],
+		["unclosed styles", () => "<style>Hi".repeat(100_000)],
+		["unclosed comments", () => "<!--Hi".repeat(150_000)],
+		["quotes that never close", () => `<a ${`b='c="`.repeat(100_000)}>Hi</a>`],
+		["many links", () => `<a href="https://x.example/1">Hi`.repeat(30_000)],
+	])("is read quickly with %s", { timeout: 120_000 }, (_, body) => {
+		const page = part("text/html", body());
+		const began = performance.now();
+		expect(textOf(page)).toContain("Hi");
+		expect(textOf(joined("alternative", part("text/plain", "Hi there"), page))).toContain("Hi");
+		expect(performance.now() - began).toBeLessThan(10_000);
+	});
+
+	it("says so when it is too long to read whole", () => {
+		const long = part("text/plain", `START${"a".repeat(1_500_000)}END`);
+		const alone = read({ ...email, messageText: "", payload: long }) as Record<string, string>;
+		expect(alone.text).toMatch(/^STARTa+$/);
+		expect(alone.textIsCut).toBe(CUT);
+		const given = { ...email, messageText: `START${"a".repeat(1_500_000)}`, payload: null };
+		expect(read(given)).toMatchObject({ textIsCut: CUT });
+		const [listed] = (read({ messages: [given] }) as { messages: object[] }).messages;
+		expect(listed).toMatchObject({ textIsCut: CUT });
+	});
+
+	it("says so when it is nested too deeply, and gives the rest", () => {
+		let deep: object = part("text/plain", "DEEP");
+		for (let level = 0; level < 5_000; level += 1) deep = joined("mixed", deep);
+		const payload = joined("mixed", part("text/plain", "Hello"), deep);
+		const seen = read({ ...email, messageText: "", payload });
+		expect(seen).toMatchObject({ text: "Hello", textIsCut: CUT });
+	});
+});
+
+describe("text that must not get lost", () => {
+	it.each(["<style>", "<title>", "<script>", "<!--"])(
+		"shows what follows an unclosed %s",
+		(opened) => {
+			expect(html(`<p>Before</p>${opened}<p>After</p>`)).toBe("Before\n\nAfter");
+		},
+	);
+
+	it("adds the links only the formatted version has to the plain one", () => {
+		const said =
+			"Pay by Friday at https://x.example/pay. Ask ann@x.example or see <https://x.example/a>.";
+		const formatted = `<p>Pay by Friday <a href="https://x.example/pay">here</a>.
+			Ask <a href="mailto:ann@x.example">Ann</a> or see <a href="https://x.example/a">this</a>.
+			<a href="https://x.example/p">Terms</a> <a href="https://x.example/p">Terms</a></p>`;
+		const both = joined(
+			"alternative",
+			part("text/plain", said),
+			joined("related", part("text/html", formatted)),
+		);
+		expect(textOf(both)).toBe(
+			`${said}\n\nLinks only in the formatted version:\nTerms (https://x.example/p)`,
+		);
+	});
+});
+
+describe("less common ways to name a charset", () => {
+	const utf16 = (text: string, isBigEndian: boolean) => {
+		const bytes = Buffer.from(text, "utf16le");
+		return isBigEndian ? bytes.swap16() : bytes;
+	};
+
+	it("reads one in single quotes", () => {
+		const headers = [{ name: "Content-Type", value: "text/plain; charset='koi8-r'" }];
+		const bytes = Uint8Array.of(0xf0, 0xd2, 0xc9, 0xd7, 0xc5, 0xd4);
+		expect(textOf({ ...part("text/plain", bytes), headers })).toBe("Привет");
+	});
+
+	it.each([
+		["utf-16", "\uFEFF", false],
+		["utf-16", "\uFEFF", true],
+		["UTF-16", "", false],
+		["UTF-16", "", true],
+		["utf-16le", "", false],
+		["utf-16be", "", true],
+	])("reads %s, starting with “%s”, big-endian: %s", (charset, mark, isBigEndian) => {
+		const bytes = utf16(`${mark}Hi Zoë, 日本`, isBigEndian);
+		expect(textOf(part("text/plain", bytes, charset))).toBe("Hi Zoë, 日本");
+	});
+});
