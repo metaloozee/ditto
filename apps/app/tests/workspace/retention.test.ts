@@ -20,6 +20,7 @@ import {
 	useIncluded,
 	workersAiConversations,
 } from "../models/workers-ai.ts";
+import { appAccess, connected, plan } from "./connect-app.ts";
 import { fenced } from "./fence.ts";
 
 const ERASED = { error: expect.stringContaining("This bot was deleted.") };
@@ -215,6 +216,65 @@ describe("deleting a specialist", () => {
 		await poll(() => setup.kept("deletedBot:")).toMatchObject({
 			[`deletedBot:${writer}`]: { name: "Writer", left: [] },
 		});
+	}, 60_000);
+
+	it("ends its app access in the write that deletes it, before any cleanup works, and keeps Ditto's", async () => {
+		const setup = await setUp();
+		const { context, workspaceId, botId, writer, kept } = setup;
+		const github = await connected(context, "octo-work");
+		onTestFinished(() => plan({}));
+		await plan({ repositories: { "acme/web": 1 } });
+		const access = appAccess(context, workspaceId);
+		for (const bot of [botId, writer]) {
+			expect(await access.turn(github, bot, true)).toBe(204);
+			expect(await access.choose(github, bot, "acme/web")).toBe(204);
+			expect(await access.check(bot, github)).toEqual({ may: "send" });
+		}
+
+		await setup.failNext("listing-fails", 1);
+		await setup.failNext("tell-fails", 1);
+		expect((await setup.remove(writer)).status).toBe(200);
+		expect(await setup.late(writer)).not.toEqual(ERASED);
+		const onlyDittos = [{ bot: botId, connection: github, on: true, repositories: ["acme/web"] }];
+		const holds = async () => {
+			expect(await access.check(writer, github)).toEqual({ refused: "not-a-member" });
+			expect(Object.keys(await kept("appAccess:"))).toEqual([`appAccess:${botId}:${github}`]);
+			expect(await access.all()).toEqual(onlyDittos);
+			expect(await access.check(botId, github)).toEqual({ may: "send" });
+		};
+		await holds();
+		const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
+		expect(evicted.status()).toBe(204);
+		await holds();
+		expect(await access.turn(github, writer, true)).toBe(404);
+		await poll(() => setup.late(writer)).toEqual(ERASED);
+		await holds();
+	}, 60_000);
+
+	it("restores files without bringing back app access switched off since the backup", async () => {
+		const setup = await setUp();
+		const { context, workspaceId, writer, instance, computer, get, kept } = setup;
+		const github = await connected(context, "octo-work");
+		onTestFinished(() => plan({}));
+		const access = appAccess(context, workspaceId);
+		await access.turn(github, writer, true);
+		try {
+			await instance();
+			await computer("start");
+			await instance({ workingFiles: { [writer]: "draft" } });
+			await computer("stop");
+			expect(await setup.backup(writer)).toBe("draft");
+			await access.turn(github, writer, false);
+			const before = await kept("appAccess:");
+
+			await instance({ workingFiles: {} });
+			await computer("start");
+			expect(await get("/__test/computer/control/working-files")).toEqual({ [writer]: "draft" });
+			expect(await access.check(writer, github)).toEqual({ refused: "off" });
+			expect(await kept("appAccess:")).toEqual(before);
+		} finally {
+			await computer("stop");
+		}
 	}, 60_000);
 
 	it("removes its folder and backup while the computer runs, behind a backup under way, and restores only the others'", async () => {

@@ -3,58 +3,31 @@ import { readFile } from "node:fs/promises";
 import type { BrowserContext, Page } from "playwright";
 import { afterEach, describe, expect, inject, it } from "vite-plus/test";
 
-import type { AppConsent, ComposioPlan, ComposioRequest } from "../auth/fake-composio.ts";
+import type { ComposioRequest } from "../auth/fake-composio.ts";
 import { gitHubUser, newVisitor, open } from "../auth/visitor.ts";
-import { owner, stored } from "../models/owner.ts";
-
-const control = (path: string, init?: RequestInit) =>
-	fetch(`${inject("upstreamUrl")}/__composio/${path}`, init);
-
-async function plan(next: ComposioPlan) {
-	const set = await control("plan", { method: "PUT", body: JSON.stringify(next) });
-	expect(set.status).toBe(204);
-}
+import { addSpecialist, owner, stored } from "../models/owner.ts";
+import {
+	appAccess,
+	comeBack,
+	composio,
+	connect,
+	connected,
+	connections,
+	consentAt,
+	plan,
+	startConnecting,
+} from "./connect-app.ts";
 
 afterEach(() => plan({}));
 
 async function composioRequests(accountId: string) {
-	const requests = (await (await control("requests")).json()) as ComposioRequest[];
+	const requests = (await (await composio("requests")).json()) as ComposioRequest[];
 	return requests.filter((each) => JSON.stringify(each).includes(accountId));
 }
 
 async function composioAccounts(accountId: string) {
-	const accounts = (await (await control("accounts")).json()) as { owner: string }[];
+	const accounts = (await (await composio("accounts")).json()) as { owner: string }[];
 	return accounts.filter((each) => each.owner === accountId);
-}
-
-const connections = async (context: BrowserContext) =>
-	(await (await context.request.get("/api/apps")).json()) as {
-		id: string;
-		app: { id: string };
-		who?: string;
-	}[];
-
-async function startConnecting(context: BrowserContext, app = "github") {
-	const started = await context.request.post(`/api/apps/${app}/connect`);
-	expect(started.status(), await started.text()).toBe(200);
-	return ((await started.json()) as { url: string }).url;
-}
-
-async function consentAt(context: BrowserContext, link: string) {
-	const consented = await context.request.get(link, { maxRedirects: 0 });
-	expect(consented.status()).toBe(302);
-	return consented.headers().location ?? "";
-}
-
-async function comeBack(context: BrowserContext, callback: string) {
-	const landed = await context.request.get(callback, { maxRedirects: 0 });
-	expect(landed.status()).toBe(303);
-	return new URL(landed.headers().location ?? "", inject("appUrl"));
-}
-
-async function connect(context: BrowserContext, consent: AppConsent, app = "github") {
-	await plan({ consent, ownGmailApp: true });
-	return comeBack(context, await consentAt(context, await startConnecting(context, app)));
 }
 
 const outcome = (landed: URL) => landed.searchParams.get("outcome");
@@ -101,7 +74,7 @@ describe("connecting an app", () => {
 		const kept = await connections(context);
 		expect(kept.map(({ who }) => who)).toEqual(["octo-work", "octo-home"]);
 		expect(new Set(kept.map(({ id }) => id)).size).toBe(2);
-		const setups = ((await (await control("requests")).json()) as ComposioRequest[]).filter(
+		const setups = ((await (await composio("requests")).json()) as ComposioRequest[]).filter(
 			({ method, path }) => method === "POST" && path === "/auth_configs",
 		);
 		expect(setups).toHaveLength(1);
@@ -309,5 +282,153 @@ describe("what can be connected", () => {
 			context.request.post("/api/apps/github/connect"),
 		]);
 		expect(answers.map((each) => each.status())).toEqual([401, 401, 401]);
+	});
+});
+
+describe("choosing which bots use an app", () => {
+	const openSettings = async (page: Page, bot: string) => {
+		if (bot !== "Ditto") {
+			await page
+				.getByRole("button", { name: new RegExp(`^${bot}`) })
+				.first()
+				.click();
+		}
+		await page.getByRole("button", { name: `${bot}’s settings` }).click();
+		return page.getByRole("dialog", { name: `${bot}’s settings` });
+	};
+
+	it("starts off for every bot, and shows the same in the bot's settings and the app's sheet", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const github = await connected(context, "octo-work");
+		const access = appAccess(context, workspaceId);
+		expect(await access.all()).toEqual([]);
+		for (const bot of [botId, writer]) {
+			expect(await access.check(bot, github)).toEqual({ refused: "off" });
+		}
+
+		await plan({ repositories: { "acme/web": 1, "acme/api": 2 } });
+		const page = await context.newPage();
+		page.setDefaultTimeout(8_000);
+		await open(page, "/?panel=computer");
+		const settings = await openSettings(page, "Writer");
+		await new Promise((r) => setTimeout(r, 3000));
+		console.log("SNAP", await page.locator("body").ariaSnapshot());
+		await settings.getByRole("button", { name: /^Apps.*None switched on/ }).click();
+		await settings.getByRole("switch", { name: /octo-work/ }).click();
+		await settings.getByText("GitHub, no repositories yet").waitFor();
+		await settings.getByRole("button", { name: "Choose repositories" }).click();
+		const chooser = page.getByRole("dialog", { name: "Writer’s repositories" });
+		await chooser.getByText("None chosen. Writer can’t use GitHub yet.").waitFor();
+		expect(await access.check(writer, github)).toEqual({ refused: "not-chosen" });
+		await chooser.getByRole("checkbox", { name: "acme/web" }).click();
+		await chooser.getByText("1 of 2 chosen").waitFor();
+		await expect.poll(() => access.check(writer, github)).toEqual({ may: "send" });
+		expect(await access.check(writer, github, { owner: "acme", repo: "api" })).toEqual({
+			refused: "not-chosen",
+		});
+		expect(await access.check(botId, github)).toEqual({ refused: "off" });
+
+		await open(page, "/?view=apps");
+		await appRow(page, "GitHub").click();
+		await page
+			.getByRole("dialog", { name: "GitHub", exact: true })
+			.getByText("On for Writer")
+			.waitFor();
+
+		await open(page, "/?panel=computer");
+		const again = await openSettings(page, "Writer");
+		await again.getByRole("button", { name: /^Apps.*GitHub, 1 repository/ }).click();
+		await again.getByRole("switch", { name: /octo-work/ }).click();
+		await expect.poll(() => access.check(writer, github)).toEqual({ refused: "off" });
+		await open(page, "/?view=apps");
+		await appRow(page, "GitHub").click();
+		await page.getByText("Off for every bot").waitFor();
+	});
+
+	it("switches two accounts of one app separately", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const work = await connected(context, "octo-work");
+		const home = await connected(context, "octo-home");
+		await plan({ repositories: { "acme/web": 1 } });
+		const access = appAccess(context, workspaceId);
+		expect(await access.turn(work, botId, true)).toBe(204);
+		expect(await access.choose(work, botId, "acme/web")).toBe(204);
+		expect(await access.check(botId, work)).toEqual({ may: "send" });
+		expect(await access.check(botId, home)).toEqual({ refused: "off" });
+		expect(await access.turn(home, botId, true)).toBe(204);
+		expect(await access.check(botId, home)).toEqual({ refused: "not-chosen" });
+		const page = await context.newPage();
+		await open(page, "/?panel=computer");
+		const settings = await openSettings(page, "Ditto");
+		await settings.getByText("GitHub, 1 repository", { exact: true }).waitFor();
+		expect(await access.turn(work, botId, false)).toBe(204);
+		expect(await access.check(botId, work)).toEqual({ refused: "off" });
+		expect(await access.check(botId, home)).toEqual({ refused: "not-chosen" });
+	});
+
+	it("offers only the account's own repositories, from every page of them", async () => {
+		const { context, workspaceId, botId, accountId } = await owner();
+		const github = await connected(context, "octo-many");
+		const many = Object.fromEntries(
+			Array.from({ length: 100 }, (_, at) => [`acme/r${String(at).padStart(3, "0")}`, at + 1]),
+		);
+		await plan({ repositories: { ...many, "zeta/last": 500 } });
+		const access = appAccess(context, workspaceId);
+		expect(await access.choose(github, botId, "zeta/last")).toBe(409);
+		await access.turn(github, botId, true);
+		expect(await access.choose(github, botId, "zeta/last")).toBe(204);
+		expect(await access.choose(github, botId, "someone/else")).toBe(409);
+		expect(await access.check(botId, github, { owner: "someone", repo: "else" })).toEqual({
+			refused: "not-chosen",
+		});
+		const listings = (await composioRequests(accountId)).filter(({ path }) =>
+			path.includes("LIST_REPOSITORIES"),
+		);
+		expect(listings.map(({ body }) => body.arguments)).toMatchObject([{ page: 1 }, { page: 2 }]);
+	});
+
+	it("offers another try when the repositories don't load, and can still switch off", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const github = await connected(context, "octo-down");
+		await plan({ repositories: { "acme/web": 1 } });
+		const access = appAccess(context, workspaceId);
+		await access.turn(github, botId, true);
+		await access.choose(github, botId, "acme/web");
+
+		await plan({ repositoriesDown: true });
+		const page = await context.newPage();
+		page.setDefaultTimeout(8_000);
+		await open(page, "/?panel=computer");
+		const settings = await openSettings(page, "Ditto");
+		await settings.getByRole("button", { name: /^Apps.*GitHub, 1 repository/ }).click();
+		await settings.getByRole("button", { name: "1 repository", exact: true }).click();
+		const chooser = page.getByRole("dialog", { name: "Ditto’s repositories" });
+		await chooser.getByText("The full list didn’t load.").waitFor();
+		await plan({ repositories: { "acme/web": 1, "acme/api": 2 } });
+		await chooser.getByRole("button", { name: "Try again" }).click();
+		await chooser.getByText("1 of 2 chosen").waitFor();
+		await plan({ repositoriesDown: true });
+		expect(await access.turn(github, botId, false)).toBe(204);
+		expect(await access.check(botId, github)).toEqual({ refused: "off" });
+	});
+
+	it("takes changes only from the owner, for a connected account and a bot on the team", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const github = await connected(context, "octo-mine");
+		const access = appAccess(context, workspaceId);
+		const stranger = await owner();
+		const theirs = appAccess(stranger.context, workspaceId);
+		expect(await theirs.turn(github, botId, true)).toBe(404);
+		expect(await theirs.all()).toBe(404);
+		const { context: visitor } = await newVisitor();
+		expect(await appAccess(visitor, workspaceId).turn(github, botId, true)).toBe(401);
+		const own = appAccess(stranger.context, stranger.workspaceId);
+		expect(await own.turn(github, stranger.botId, true)).toBe(404);
+
+		expect(await access.turn(github, "bot-unknown", true)).toBe(404);
+		expect(await access.turn("not-connected", botId, true)).toBe(404);
+		expect(await access.all()).toEqual([]);
+		expect(await access.check("bot-unknown", github)).toEqual({ refused: "not-a-member" });
 	});
 });
