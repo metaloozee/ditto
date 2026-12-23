@@ -28,7 +28,7 @@ const NAME = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 const LEAVES_THE_REPOSITORY =
 	/_(CREATE_A_FORK|CREATE_A_TEMPORARY_PRIVATE_FORK|LIST_FORKS|SYNC_FORK|TRANSFER_A_REPOSITORY|NETWORK_OF_REPOSITORIES|CREATE_A_CODESPACE|SUB_ISSUES?|PARENT|RELATES_TO|BLOCKED_BY|BLOCKING)(_|$)/;
 const NAMES_ANOTHER =
-	/(^|_)(repos?|repository|repositories|issue_id|new_owner|template_owner|organization|private_fork)$|^(repo|repository)_(ids?|names?|owners?|lists?)$|^(multi|cross)_repo_/;
+	/(^|_)(repos?|repository|repositories|issue_id|new_owner|template_owner|organization|private_fork)$|^owner$|^(repo|repository)_(ids?|names?|owners?|lists?)$|^(multi|cross)_repo_/i;
 const COMPARED = /^(head|base|basehead)$/;
 const FREE_TEXT = /(^|_)(body|title|content|message|description|comment|summary|text|notes)$/;
 const CLIMBS = /(^|[/\\])\.\.([/\\?#]|$)/;
@@ -113,8 +113,11 @@ export class AppAccess {
 		const checked: AppCallCheck = access.repositories
 			? checkRepository(access.repositories, action, args)
 			: { may: "send" };
-		const isSent = "may" in checked && checked.may === "send";
-		return isSent && !declaresAll(action.parameters, args) ? { refused: "undeclared" } : checked;
+		const dependsOnArguments =
+			"may" in checked ? checked.may === "send" : checked.refused === "other-repository";
+		return dependsOnArguments && !declaresAll(action.parameters, args)
+			? { refused: "undeclared" }
+			: checked;
 	}
 
 	switchedOn(bot: string): string[] {

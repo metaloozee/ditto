@@ -709,11 +709,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const workspace = await this.#workspace();
 			if (!turnId || !workspace) return { refused: "not-a-member" };
 			this.#appWork = { turnId };
-			const named = appNamed(this.#apps.usable, order.app);
+			const named =
+				appNamed(this.#apps.usable, order.app) ??
+				appNamed(await workspace.usableApps(this.#botId), order.app);
 			const step = stepOf(order);
 			if (named) await this.#useApp(turnId, named, step, { phase: "working" });
 			const read = await workspace.runAppAction(this.#botId, turnId, order);
-			if (!named) return read;
+			if (!named) return "refused" in read ? read : { refused: "no-such-app" };
 			const hasOutsideWords = "part" in read || ("failed" in read && read.detail !== undefined);
 			if (hasOutsideWords) this.#read(turnId, { kind: "app", app: labelOf(named) });
 			if ("refused" in read) await this.#useApp(turnId, named, step, null);
