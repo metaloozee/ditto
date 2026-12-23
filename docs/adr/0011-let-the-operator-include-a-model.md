@@ -6,5 +6,6 @@ No per-account spend limit applies while Ditto is early. Every included-model re
 
 ## Consequences
 
+- Since bots can read private apps (#149), the gateway keeps no logs, because a log holds request and response bodies. Requests still name the account, but the gateway no longer adds up usage per account. A later limit has to count it in the Credentials object.
 - Until a limit exists, a hosted operator's Workers AI bill is bounded only by who they let sign in.
 - The ChatGPT plan is not an included model. Hosted Ditto still needs OpenAI's approval before owners connect their plan.
