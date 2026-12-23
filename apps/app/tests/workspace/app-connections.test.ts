@@ -259,6 +259,7 @@ describe("what can be connected", () => {
 		await open(page, "/?view=apps");
 		await appRow(page, "Gmail").click();
 		await page.getByRole("button", { name: "Continue to Gmail" }).waitFor();
+		await page.getByText(/Composio didn’t say which permissions this asks for/).waitFor();
 	});
 
 	it("offers Gmail only when that Google app asks to read and send, and no more", async () => {
@@ -277,6 +278,11 @@ describe("what can be connected", () => {
 
 		await plan({ ownGmailApp: true, ownGmailScopes: asked.join(" ") });
 		await startConnecting(context, "gmail");
+		await open(page, "/?view=apps");
+		await appRow(page, "Gmail").click();
+		const notice = page.getByRole("dialog", { name: "Connect Gmail" });
+		await notice.waitFor();
+		expect(await notice.getByText(/didn’t say which permissions/).count()).toBe(0);
 	});
 
 	it("offers another try when Composio is down, and keeps connected apps", async () => {

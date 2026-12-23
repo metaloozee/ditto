@@ -463,6 +463,13 @@ function ConnectSheet({
 						{everyRepository
 							? "Gives access to every repository you can access"
 							: `Gives access to your ${app.name} account`}
+						{app.hasUnconfirmedAccess && (
+							<span className="mt-1 flex items-start gap-1.5">
+								<HugeiconsIcon icon={Alert02Icon} aria-hidden className="mt-0.5 size-4 shrink-0" />
+								Composio didn’t say which permissions this asks for. Check them on Google’s page:
+								Ditto needs only to read and send email.
+							</span>
+						)}
 					</Stop>
 					<Stop
 						mark={
