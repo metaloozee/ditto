@@ -10,6 +10,7 @@ import {
 	lowerFirst,
 	nameOfAction,
 } from "./apps.ts";
+import { SEND_EMAIL } from "./outgoing-mail.ts";
 
 type Rows = Extract<ChangeContent, { kind: "record" }>;
 
@@ -65,12 +66,62 @@ function laidOut(title: string, value: object): { groups: Rows["groups"] & {}; e
 
 const UNSET = "Not set, so the app’s default applies";
 
-export function contentOf({
-	app,
-	args,
-	defaults = "{}",
-	mayAddMore,
-}: AppChangeAction): ChangeContent {
+const fieldsOf = (value: object): Field[] =>
+	laidOut("", value).groups.flatMap(({ title, fields }) =>
+		fields.map(([name, each]): Field => [title ? `${title}, ${name.toLowerCase()}` : name, each]),
+	);
+
+const USUAL_IN_MAIL = new Map<string, unknown>([
+	["is_html", false],
+	["include_signature", false],
+	["user_id", "me"],
+]);
+
+const withoutUsual = (args: Record<string, unknown>) =>
+	Object.fromEntries(
+		Object.entries(args).filter(
+			([name, value]) => !USUAL_IN_MAIL.has(name) || USUAL_IN_MAIL.get(name) !== value,
+		),
+	);
+
+const listed = (...addresses: unknown[]) =>
+	addresses
+		.flat()
+		.filter((each) => each !== undefined)
+		.map((each) => String(leafOf(each)))
+		.join(", ");
+
+function emailOf({ args, defaults = "{}", mayAddMore }: AppChangeAction): ChangeContent {
+	const {
+		recipient_email: to,
+		extra_recipients: alsoTo,
+		cc,
+		bcc,
+		subject,
+		body,
+		...rest
+	} = argumentsOf(args);
+	return {
+		kind: "email",
+		to: listed(to, alsoTo),
+		...(cc !== undefined && { cc: listed(cc) }),
+		...(bcc !== undefined && { bcc: listed(bcc) }),
+		subject: visible(String(subject)),
+		body: visible(String(body)),
+		others: [
+			...fieldsOf(withoutUsual(rest)),
+			...fieldsOf(withoutUsual(argumentsOf(defaults))).map(([name, value]): Field => [
+				`${UNSET}: ${lowerFirst(name)}`,
+				value,
+			]),
+		],
+		...(mayAddMore && { mayAddMore }),
+	};
+}
+
+export function contentOf(action: AppChangeAction): ChangeContent {
+	if (action.action === SEND_EMAIL) return emailOf(action);
+	const { app, args, defaults = "{}", mayAddMore } = action;
 	const rest = argumentsOf(args);
 	const taken = (key: string) => {
 		const value = rest[key];

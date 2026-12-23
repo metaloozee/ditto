@@ -30,6 +30,7 @@ import {
 	type ShellDispatch,
 } from "./dispatches.ts";
 import {
+	alwaysAsksAfterReading,
 	identityOf,
 	isActionKind,
 	mayBeAlwaysAllowed,
@@ -42,6 +43,7 @@ import {
 import { argumentsOf } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
+import { argumentsAsSent } from "./lib/outgoing-mail.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { publishedObjects } from "./lib/workspace-files.server.ts";
@@ -2914,6 +2916,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				rule?.effect === "allow" &&
 				standing &&
 				!isRepeated &&
+				!(standing.hasReadApp && alwaysAsksAfterReading(action)) &&
 				!this.#onlyOwnerDecides(bot, turn)
 			) {
 				const { hasReadApp, review } = standing;
@@ -2942,6 +2945,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		call: string,
 		{ action, args }: Pick<AppOrder, "action" | "args">,
 	): AppDispatch | undefined {
+		const asSent = argumentsAsSent(action, args);
+		if ("refused" in asSent) return undefined;
 		return this.#dispatches
 			.of(this.#tasks.ofTurn(bot, turn)?.id ?? turn)
 			.filter(isAppDispatch)
@@ -2951,7 +2956,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					sent.turn === turn &&
 					sent.call === call &&
 					sent.action.action === action &&
-					sameArguments(argumentsOf(sent.action.args), args),
+					sameArguments(argumentsOf(sent.action.args), asSent.args),
 			)
 			.at(-1);
 	}

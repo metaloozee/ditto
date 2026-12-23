@@ -1,4 +1,5 @@
 import type { ShownApp } from "./lib/apps.ts";
+import type { UnsendableMail } from "./lib/outgoing-mail.ts";
 import type {
 	ActionSchema,
 	AppAction,
@@ -47,7 +48,6 @@ export interface FoundActions {
 		slug: string;
 		description: string;
 		reads: boolean;
-		isOffered: boolean;
 		parameters: ActionSchema;
 	}[];
 	repositories?: string[];
@@ -60,10 +60,10 @@ export interface AppOrder {
 	from?: number;
 }
 
-export type MailRefusal = "withheld" | "other-mailbox";
+export type MailRefusal = "withheld" | "other-mailbox" | UnsendableMail;
 
 export type AppRefusal =
-	| { refused: AppCallRefusal | "cancelled" | "no-such-app" | "change" | "too-long" | MailRefusal }
+	| { refused: AppCallRefusal | "cancelled" | "no-such-app" | "too-long" | MailRefusal }
 	| (AppFailure & { tries?: number; ends?: true; reconnect?: ReconnectRequest });
 
 export type AppRead =

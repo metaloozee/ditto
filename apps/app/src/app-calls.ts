@@ -1,12 +1,5 @@
 import type { AppAccess } from "./app-access.ts";
-import {
-	canChange,
-	effectOfChange,
-	filledIn,
-	isReadOnly,
-	isWithheld,
-	refusedForMail,
-} from "./app-actions.ts";
+import { effectOfChange, filledIn, isReadOnly, isWithheld, refusedForMail } from "./app-actions.ts";
 import { partOf } from "./app-results.ts";
 import type {
 	AppCallRecord,
@@ -22,6 +15,7 @@ import type {
 } from "./app-rpc.ts";
 import type { CredentialsRpc } from "./credentials-rpc.ts";
 import type { ConnectedApp } from "./lib/apps.ts";
+import { argumentsAsSent } from "./lib/outgoing-mail.ts";
 import type { AppChangeAction, Member, ReconnectRequest } from "./workspace-rpc.ts";
 
 type Refused = Extract<AppRefusal, { refused: unknown }>;
@@ -179,7 +173,6 @@ export class AppCalls {
 					slug: action.slug,
 					description: action.description || action.name,
 					reads: isReadOnly(action),
-					isOffered: isReadOnly(action) || canChange(action.app),
 					parameters: action.parameters,
 				})),
 			...(repositories && { repositories }),
@@ -191,7 +184,7 @@ export class AppCalls {
 		turn: string,
 		order: AppOrder,
 	): Promise<AppRead | AppRefusal | ProposedChange> {
-		const { action: slug, args, from } = order;
+		const { action: slug, from } = order;
 		const connection = await this.#named(bot, order.app);
 		if (!connection) return this.#around.barred(bot, turn) ?? { refused: "no-such-app" };
 		if (!ACTION.test(slug)) return { failed: "no-such-action" };
@@ -204,10 +197,13 @@ export class AppCalls {
 			return this.orAskToReconnect(bot, turn, connection, catalogued);
 		}
 		const { action } = catalogued;
+		const asSent = argumentsAsSent(slug, order.args);
+		const args = "args" in asSent ? asSent.args : order.args;
 
 		const check = () =>
 			this.#around.barred(bot, turn) ??
 			refusedForMail(action, args) ??
+			("refused" in asSent ? asSent : undefined) ??
 			access.check(bot, connection, action, args);
 		const why = (): Refused | undefined => {
 			const checked = check();
@@ -293,7 +289,6 @@ export class AppCalls {
 		args: Record<string, unknown>,
 		why: () => Refused | undefined,
 	): Promise<ProposedChange | AppRefusal> {
-		if (!canChange(action.app)) return { refused: "change" };
 		const whole = JSON.stringify(args);
 		if (whole.length > LONGEST_CHANGE) return { refused: "too-long" };
 		const account = (await this.usable(bot)).find((each) => each.connection === connection);
