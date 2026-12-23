@@ -28,7 +28,7 @@ import {
 	startReconnecting,
 } from "../workspace/connect-app.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
+import { openCodeConversations } from "./opencode.ts";
 import {
 	addSpecialist,
 	botPath,
@@ -376,30 +376,24 @@ describe("a result fetched in an earlier turn", () => {
 	});
 
 	it("opens again after its turn was compacted away", async () => {
-		const signedIn = await withGitHub();
-		const key = await connectKey(signedIn.context, "deepseek-v4.1-flash");
-		await answering({ [ONE_ISSUE]: [{ data: { number: 1, title: MARKER } }] });
-		const calls = (name: string, args: Record<string, unknown>) =>
-			replyToNextOpenCodeTurn({ calls: [{ name, arguments: args }] });
-		await calls("run_app_action", { app: "github", action: ONE_ISSUE, arguments: ONE });
-		await replyToNextOpenCodeTurn({ deltas: ["It is a login bug."] });
-		await ask(signedIn, "Read issue 1");
+		const signedIn = await withResult();
+		const asked = () => workersAiConversations(signedIn.accountId);
 		const notes = "the invoices reconcile ".repeat(1_250);
 		for (const part of [1, 2, 3]) {
 			const usage = part === 3 ? { usage: { input: 990_000 } } : {};
-			await replyToNextOpenCodeTurn({ deltas: ["Noted."], ...usage });
+			await replyToNextWorkersAiTurn({ deltas: ["Noted."], ...usage });
 			await ask(signedIn, `Notes, part ${part}: ${notes}`);
 		}
-		const before = await openCodeConversations(key);
+		const before = await asked();
 		const id = /([0-9a-f]{8}): GitHub \(ada\)/.exec(JSON.stringify(before.at(-1)))?.[1];
 
-		await replyToNextOpenCodeTurn({ deltas: ["Going through invoices."] });
-		await calls("reopen_app_result", { result: id });
-		await replyToNextOpenCodeTurn({ deltas: ["Still that bug."] });
+		await says("Going through invoices.");
+		await reopens({ result: id });
+		await says("Still that bug.");
 		expect(await callsMade(() => ask(signedIn, "What was its title?"))).toEqual([]);
-		const [, compacted, reopened] = (await openCodeConversations(key)).slice(before.length);
+		const [, compacted, reopened] = (await asked()).slice(before.length);
 		expect(JSON.stringify(compacted)).toContain("Going through invoices.");
-		expect(JSON.stringify(compacted)).not.toContain("It is a login bug.");
+		expect(JSON.stringify(compacted)).not.toContain("REPLYMARKER");
 		expect(toolAnswerIn(reopened)).toContain(MARKER);
 	});
 
@@ -408,6 +402,7 @@ describe("a result fetched in an earlier turn", () => {
 		const { context, botId, access } = signedIn;
 		const { listed: earlier } = await earlierResults(signedIn);
 		const second = await connected(context, "grace");
+		await answering({ [ONE_ISSUE]: [{ data: { number: 1 } }] });
 		expect(await access.turn(second, botId, true)).toBe(204);
 		expect(await access.choose(second, botId, "acme/web")).toBe(204);
 		await runs(ONE_ISSUE, ONE, { app: "github:2" });
@@ -499,7 +494,7 @@ describe("a command after an app was read", () => {
 			expect(await turnFor(signedIn, MESSAGE)).toMatchObject({ status: "paused" });
 			expect(await shells(signedIn)).toEqual([]);
 			const review = (await heard(signedIn)).at(-1);
-			expect(review).toContain("the bot read GitHub (ada)");
+			expect(review).toContain("draws on what was read in GitHub (ada)");
 			expect(review).toContain("private data from the owner's connected accounts");
 			expect(review).toContain(MESSAGE);
 			expect(review).not.toContain("already approved");
@@ -583,7 +578,7 @@ describe("a command after an app was read", () => {
 				.toBe("completed");
 			const [resumed, , review, last] = (await heard(signedIn)).slice(-4);
 			expect(resumed).toContain(MARKER);
-			expect(review).toContain("the bot read GitHub (ada)");
+			expect(review).toContain("draws on what was read in GitHub (ada)");
 			expect(last).toContain(MARKER);
 			expect(await shells(signedIn)).toEqual(["cat notes", "ls -la"]);
 
@@ -630,7 +625,7 @@ describe("a command after an app was read", () => {
 			expect(sent).toEqual([{ tool_slug: change, arguments: comment }]);
 			const [resumed, , review] = (await heard(signedIn)).slice(-4);
 			expect(resumed).toContain(MARKER);
-			expect(review).toContain("the bot read GitHub (ada)");
+			expect(review).toContain("draws on what was read in GitHub (ada)");
 			expect(await shells(signedIn)).toEqual(["ls -la"]);
 		} finally {
 			await stop(context, workspaceId);
@@ -657,7 +652,7 @@ describe("a command after an app was read", () => {
 			await expect.poll(status, { timeout: 30_000 }).toBe("paused");
 			const [resumed, review] = (await heard(signedIn)).slice(-2);
 			expect(resumed).toContain(MARKER);
-			expect(review).toContain("the bot read GitHub (ada)");
+			expect(review).toContain("draws on what was read in GitHub (ada)");
 			expect(await shells(signedIn)).toEqual([]);
 		} finally {
 			await stop(context, workspaceId);
@@ -908,7 +903,7 @@ describe("reading email from a conversation", () => {
 			const ran = await context.request.get(at(workspaceId, "/__test/computer/control/shells"));
 			expect(await ran.json()).toEqual([]);
 			const review = JSON.stringify((await workersAiConversations(signedIn.accountId)).at(-1));
-			expect(review).toContain("the bot read Gmail (ada@work.example)");
+			expect(review).toContain("draws on what was read in Gmail (ada@work.example)");
 			expect(review).not.toContain("already approved");
 			const memory = await context.request.get(`${botPath(workspaceId, botId)}/memory`);
 			const { facts } = (await memory.json()) as { facts: Fact[] };

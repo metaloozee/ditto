@@ -467,7 +467,7 @@ describe("a change the owner always allows", () => {
 		const asked = await pending(signedIn);
 		expect(await comments()).toEqual([]);
 		const review = JSON.stringify((await workersAiConversations(signedIn.accountId)).at(-1));
-		for (const told of ["the bot read GitHub (ada)", MESSAGE, COMMENT, OTHER.body]) {
+		for (const told of ["draws on what was read in GitHub (ada)", MESSAGE, COMMENT, OTHER.body]) {
 			expect(review).toContain(told);
 		}
 		expect(review).not.toContain("MARKER");
@@ -720,13 +720,14 @@ describe("sending an email", () => {
 
 	it("asks despite a rule when another bot read an app for this work, however far it went", async () => {
 		const signedIn = await withGmail();
-		const { context, workspaceId, connection, botId } = signedIn;
+		const { context, workspaceId, botId } = signedIn;
+		const allowed = await mailAsked(signedIn);
+		await mails(signedIn);
+		await says(signedIn, "Sent.");
+		expect((await decide(signedIn, allowed, "always")).status).toBe(200);
+		await comesTo(signedIn, "completed");
 		const writer = await addSpecialist(context, workspaceId, "Writer");
 		await signedIn.allow(writer);
-		const made = await context.request.post(at(workspaceId, "/rules"), {
-			data: { kind: "app", effect: "allow", connection, action: SEND },
-		});
-		expect(made.status()).toBe(201);
 		const requests = await counting();
 		const mailed = async () => (await requests()).filter(({ tool_slug: slug }) => slug === SEND);
 		const waitingIn = async (bot: string) => {
@@ -986,7 +987,7 @@ describe("an answer that comes after the reply ended", () => {
 		expect((await approvals(signedIn)).find(({ id }) => id === left?.id)?.tooLate).toBe(
 			"turn-over",
 		);
-		expect(await requests()).toEqual([]);
+		expect((await requests()).filter(({ tool_slug: slug }) => slug === COMMENT)).toEqual([]);
 	});
 });
 

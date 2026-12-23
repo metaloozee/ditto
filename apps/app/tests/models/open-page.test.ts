@@ -95,6 +95,7 @@ describe("a bot opening a page on the shared computer", () => {
 					task: turnId,
 					bot: botId,
 					host: "example.org",
+					url: "https://example.org/inbox",
 					kind: "navigation",
 					screen: "load",
 					status: "pending",
