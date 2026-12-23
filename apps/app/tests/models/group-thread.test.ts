@@ -17,7 +17,7 @@ import type {
 import { MAX_TASK_DEPTH, MAX_THREAD_HOPS, MAX_THREAD_RATE } from "../../src/workspace-rpc.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
-import { at, computer, start, stop } from "./computer.ts";
+import { addressAsked, at, computer, start, stop } from "./computer.ts";
 import {
 	addSpecialist,
 	botPath,
@@ -584,10 +584,16 @@ describe("group threads (#117)", () => {
 		expect(await requests(writer)).toEqual([{ bot: writer, task: post.id, status: "pending" }]);
 		expect(await requests(analyst)).toEqual([{ bot: analyst, task: post.id, status: "pending" }]);
 
-		const answer = (bot: string) =>
+		const answer = async (bot: string) =>
 			context.request.post(
 				at(workspaceId, `/site-requests/${post.id}/${host}?${new URLSearchParams({ bot })}`),
-				{ data: { kind: "site", via: "desk" } },
+				{
+					data: {
+						kind: "site",
+						via: "desk",
+						url: await addressAsked(context, workspaceId, { task: post.id, host, bot }),
+					},
+				},
 			);
 		expect((await answer(writer)).status()).toBe(200);
 		await poll(async () => [await turn(writer), await turn(analyst)]).toEqual([

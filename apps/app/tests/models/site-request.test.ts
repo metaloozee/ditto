@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { ApprovedSites, BlockedSite } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
-import { at, type Block, computer, start, stop } from "./computer.ts";
+import { addressAsked, at, type Block, computer, start, stop } from "./computer.ts";
 import { addSpecialist, botStored, deleteBot, messages, owner, post, send } from "./owner.ts";
 import {
 	replyToNextTurnOf,
@@ -66,9 +66,10 @@ async function blocked(signedIn: Owner, message: string, url = `https://${HOST}/
 }
 
 async function answer({ context, workspaceId }: Owner, turn: Turn, host: string, sent: object) {
+	const url = await addressAsked(context, workspaceId, { task: turn.id, host });
 	const response = await context.request.post(
 		at(workspaceId, `/site-requests/${turn.id}/${host}`),
-		{ data: sent },
+		{ data: { url, ...sent } },
 	);
 	return { status: response.status(), body: await response.text() };
 }
@@ -197,6 +198,55 @@ describe("a site request in the conversation", () => {
 			await settledTurn(signedIn, TASK, "completed");
 			const loads = await context.request.get(at(workspaceId, "/__test/computer/control/loads"));
 			expect(await loads.json()).toEqual([first, second, second]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("opens nothing by itself for a request that was stored without its address", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const url = `https://${HOST}/first`;
+		const loads = async () =>
+			(await context.request.get(at(workspaceId, "/__test/computer/control/loads"))).json();
+		try {
+			const turn = await blocked(signedIn, TASK, url);
+			const forgotten = await context.request.post(
+				at(workspaceId, "/__test/computer/forget-addresses"),
+			);
+			expect(forgotten.status()).toBe(204);
+			const page = await context.newPage();
+			await open(page, "/");
+			await card(page)
+				.getByText(/address wasn’t kept/)
+				.waitFor();
+			await computer(context, workspaceId, []);
+			await start(context, workspaceId);
+			const before = await loads();
+			await replyToNextWorkersAiTurn({ deltas: ["I'll open it again."] });
+			await card(page)
+				.getByRole("button", { name: `Allow ${HOST}` })
+				.click();
+			await settledTurn(signedIn, TASK, "completed");
+			expect(await loads()).toEqual(before);
+			expect(await sites(signedIn)).toEqual({ hosts: [HOST], everySite: false });
+			const told = JSON.stringify((await workersAiConversations(accountId)).at(-1));
+			expect(told).toContain(`The owner allowed ${HOST}. Nothing was opened yet`);
+			expect(turn.siteRequests).toMatchObject([{ host: HOST, url }]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("refuses an answer that names no address once the request has one", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		try {
+			const turn = await blocked(signedIn, TASK);
+			const blind = await answer(signedIn, turn, HOST, { kind: "site", url: undefined });
+			expect(blind.status).toBe(409);
+			expect(blind.body).toContain("Look at it again");
+			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
 		} finally {
 			await stop(context, workspaceId);
 		}
@@ -348,9 +398,11 @@ describe("a site request in the conversation", () => {
 			for (const reply of ["Thirty stories.", "All read."]) {
 				await replyToNextWorkersAiTurn({ deltas: [reply] });
 			}
+			const task = (await its()).id;
+			const url = await addressAsked(context, workspaceId, { task, host: HOST, bot: writer });
 			const answered = await context.request.post(
-				at(workspaceId, `/site-requests/${(await its()).id}/${HOST}?bot=${writer}`),
-				{ data: { kind: "site" } },
+				at(workspaceId, `/site-requests/${task}/${HOST}?bot=${writer}`),
+				{ data: { kind: "site", url } },
 			);
 			expect(answered.status()).toBe(200);
 			await settledTurn(signedIn, asked.message, "completed");

@@ -2904,9 +2904,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#turn = resumed;
 		const task = aboutTask(resumed, request.host);
 		let note = `${task}\n\n${notNow(request.host)}`;
-		const asked = resumed.siteRequests?.find((each) => each.host === request.host);
-		if (request.status === "allowed" && asked) {
-			const reopened = await this.#openPage(resumed.id, request.url ?? asked.url);
+		if (request.status === "allowed" && !request.url) {
+			note = `${task}\n\nThe owner allowed ${allowedBy(request)}. Nothing was opened yet, because the request didn't show them the address. Call open_page again for the page you need, then carry on with the task.`;
+		} else if (request.status === "allowed" && request.url) {
+			const reopened = await this.#openPage(resumed.id, request.url);
 			if (reopened.pause && !this.#isWithdrawn(resumed.id)) {
 				this.#takeRaised(resumed);
 				Object.assign(resumed, {

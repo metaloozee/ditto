@@ -1077,7 +1077,7 @@ describe("a step that needs several answers", () => {
 				const refuse = () =>
 					context.request.post(
 						at(workspaceId, `/site-requests/${asked.turn ?? asked.task}/example.org`),
-						{ data: { kind: "not-now" } },
+						{ data: { kind: "not-now", url: "https://example.org/" } },
 					);
 				const approve = () => decide(signedIn, asked, "approve");
 				await (earlier === "approval" ? approve : refuse)();

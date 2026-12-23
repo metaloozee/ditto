@@ -3994,6 +3994,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				this.#desk.changed();
 				return new Response(null, { status: 204 });
 			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/forget-addresses") {
+				const { kv } = this.ctx.storage;
+				for (const [key, { url: _, ...rest }] of allUnder<BlockedSite>(kv, "blocked:")) {
+					kv.put<BlockedSite>(key, rest);
+				}
+				this.#desk.changed();
+				return new Response(null, { status: 204 });
+			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/pass-time") {
 				const sent: unknown = await request.json().catch(() => null);
 				const ms = typeof sent === "object" && sent !== null && "ms" in sent ? sent.ms : null;
@@ -4650,7 +4658,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!via) {
 			return Response.json({ error: "Send via: desk | conversation" }, { status: 400 });
 		}
-		if (url !== undefined && url !== found.request.url) {
+		if (url !== found.request.url) {
 			return Response.json(
 				{
 					error: "The bot wants to open another address by now. Look at it again",

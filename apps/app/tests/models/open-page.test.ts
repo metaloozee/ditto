@@ -2,7 +2,7 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
-import { at, type Block, blockedSites, computer, start, stop } from "./computer.ts";
+import { addressAsked, at, type Block, blockedSites, computer, start, stop } from "./computer.ts";
 import { botStored, owner, post, streamedReply } from "./owner.ts";
 import {
 	replyToNextWorkersAiTurn,
@@ -53,8 +53,9 @@ async function notNow(
 	turnId: string,
 	host: string,
 ) {
+	const url = await addressAsked(context, workspaceId, { task: turnId, host });
 	const answered = await context.request.post(at(workspaceId, `/site-requests/${turnId}/${host}`), {
-		data: { kind: "not-now" },
+		data: { kind: "not-now", url },
 	});
 	expect(answered.status(), await answered.text()).toBe(200);
 	await turnEnds(context, workspaceId, botId, turnId, "completed");
