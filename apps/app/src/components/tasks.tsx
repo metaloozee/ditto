@@ -13,6 +13,7 @@ import { Ring } from "loading-dev";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
+import { Content } from "#/components/app-requests.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -722,9 +723,13 @@ function Uncertain({
 	return (
 		<div role="group" aria-label="Uncertain action" className="flex flex-col gap-3 px-1">
 			<p className="text-pretty">{action.happened}</p>
-			<code className="rounded-lg bg-muted px-3 py-2 font-mono text-[0.8125rem] wrap-anywhere whitespace-pre-wrap">
-				{action.command}
-			</code>
+			{action.change ? (
+				<Content app={action.change.app} content={action.change.content} />
+			) : (
+				<code className="rounded-lg bg-muted px-3 py-2 font-mono text-[0.8125rem] wrap-anywhere whitespace-pre-wrap">
+					{action.command}
+				</code>
+			)}
 			{action.status !== "waiting" ? (
 				<p className="text-pretty text-muted-foreground">{ANSWERED[action.status]}</p>
 			) : (
