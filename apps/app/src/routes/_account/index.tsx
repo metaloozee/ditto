@@ -45,6 +45,7 @@ import {
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { FilesPanel } from "#/components/files-panel.tsx";
+import { LiveApps } from "#/components/live-apps.tsx";
 import { LiveDeleteBot } from "#/components/live-delete-bot.tsx";
 import { LiveScreen, useLiveScreen } from "#/components/live-screen.tsx";
 import { useGroupThreads } from "#/components/live-threads.tsx";
@@ -89,6 +90,7 @@ import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
 import { answerApproval } from "#/lib/approvals.ts";
+import { CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import { createBot, readDeletedBots } from "#/lib/bots.ts";
@@ -138,12 +140,18 @@ import {
 	THREAD_MESSAGE_LENGTH,
 } from "#/workspace-rpc.ts";
 
-type HomeSearch = { panel?: "computer"; view?: "timeline" };
+type HomeSearch = { panel?: "computer"; view?: "timeline" | "apps" } & Partial<ConnectReturn>;
+
+function connectReturn({ app, outcome }: Record<string, unknown>): Partial<ConnectReturn> {
+	const ended = CONNECT_OUTCOMES.find((each) => each === outcome);
+	return ended ? { outcome: ended, ...(typeof app === "string" && { app }) } : {};
+}
 
 export const Route = createFileRoute("/_account/")({
 	validateSearch: (search): HomeSearch => ({
 		...(search.panel === "computer" && { panel: "computer" }),
 		...(search.view === "timeline" && { view: "timeline" }),
+		...(search.view === "apps" && { view: "apps", ...connectReturn(search) }),
 	}),
 	shouldReload: false,
 	loader: async () => {
@@ -405,7 +413,7 @@ type Refused = Draft & { takes: string[] };
 function Home() {
 	const { account } = Route.useRouteContext();
 	const { workspace, access: loaded, bot: first, sidebarPinned } = Route.useLoaderData();
-	const { panel, view: page } = Route.useSearch();
+	const { panel, view: page, app: returnedApp, outcome } = Route.useSearch();
 	const navigate = useNavigate();
 	const signOut = useSignOut();
 	const { workspaceId, chiefOfStaff: ditto } = workspace;
@@ -815,11 +823,11 @@ function Home() {
 		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
 		onOpenConversation: select,
 	});
-	const show = (view: "desk" | "timeline" | "thread" | { bot: string | undefined }) => {
+	const show = (view: "desk" | "timeline" | "apps" | "thread" | { bot: string | undefined }) => {
 		if (view !== "desk") desk.close();
 		if (view !== "thread") threads.close();
-		if (view === "timeline") void navigate({ to: "/", search: { view: "timeline" } });
-		else if (page === "timeline") void navigate({ to: "/", search: {} });
+		if (view === "timeline" || view === "apps") void navigate({ to: "/", search: { view } });
+		else if (page) void navigate({ to: "/", search: {} });
 		if (view === "desk") desk.link.onOpen();
 		else if (typeof view === "object") select(view.bot);
 	};
@@ -1401,12 +1409,20 @@ function Home() {
 			threads={threads.links}
 			desk={{
 				...desk.link,
-				open: desk.link.open && page !== "timeline",
+				open: desk.link.open && !page,
 				onOpen: () => show("desk"),
 			}}
 			timeline={{ open: page === "timeline", onOpen: () => show("timeline") }}
+			apps={{ open: page === "apps", onOpen: () => show("apps") }}
 			main={
-				page === "timeline" ? (
+				page === "apps" ? (
+					<LiveApps
+						returned={outcome && { app: returnedApp, outcome }}
+						onReturnShown={() =>
+							void navigate({ to: "/", search: { view: "apps" }, replace: true })
+						}
+					/>
+				) : page === "timeline" ? (
 					<LiveTimeline
 						workspaceId={workspaceId}
 						owner={account}

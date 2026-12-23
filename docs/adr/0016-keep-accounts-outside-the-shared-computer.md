@@ -4,6 +4,8 @@ status: accepted
 
 # Keep accounts outside the shared computer
 
+[ADR-0019](0019-let-composio-hold-app-access.md) replaces the rule below that a model context with private app results has no computer tools, and has Composio store and refresh app access. The rest stands.
+
 The owner may ask a bot to run code from an unfamiliar repository. Assume that code can read the shared disk, observe the browser and control the desktop. Suspending bot input while the owner signs in cannot protect the resulting session. The experiment also failed to keep Google signed in reliably across restarts.
 
 The shared computer runs programs, opens public pages and produces files. The owner watches a read-only screen. Ditto never asks the owner to sign in there, injects a saved password, forwards the owner's browser session to the container or exports the browser's cookies. The browser starts with a fresh profile. The network filter still limits where working files can go.

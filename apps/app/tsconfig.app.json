@@ -8,6 +8,8 @@
     "src/worker.ts",
     "src/workspace.ts",
     "src/credentials.ts",
+    "src/app-connections.ts",
+    "src/composio.ts",
     "src/bot.ts",
     "src/conversation.ts",
     "src/core-memory.ts",
