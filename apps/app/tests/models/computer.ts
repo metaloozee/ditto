@@ -42,3 +42,17 @@ export async function blockedSites(context: BrowserContext, workspaceId: string)
 	expect(response.status()).toBe(200);
 	return ((await response.json()) as { sites: BlockedSite[] }).sites;
 }
+
+export async function addressAsked(
+	context: BrowserContext,
+	workspaceId: string,
+	asked: Pick<BlockedSite, "task" | "host"> & { bot?: string },
+) {
+	const found = (await blockedSites(context, workspaceId)).find(
+		(each) =>
+			each.task === asked.task &&
+			each.host === asked.host &&
+			(asked.bot === undefined || each.bot === asked.bot),
+	);
+	return found?.url;
+}

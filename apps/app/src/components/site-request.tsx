@@ -237,7 +237,14 @@ function RequestHead({ host, url }: { host: string; url?: string }) {
 					Waiting for you
 				</span>
 			</div>
-			{url && <Address key={url} url={url} />}
+			{url ? (
+				<Address key={url} url={url} />
+			) : (
+				<p className="text-caption text-pretty text-muted-foreground">
+					Its address wasn’t kept, so nothing opens at once. If you allow the site, the bot opens
+					the page again itself.
+				</p>
+			)}
 		</div>
 	);
 }

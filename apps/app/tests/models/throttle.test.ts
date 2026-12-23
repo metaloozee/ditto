@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import { open } from "../auth/visitor.ts";
-import { at, computer, start, stop } from "./computer.ts";
+import { addressAsked, at, computer, start, stop } from "./computer.ts";
 import {
 	clearOpenCodeFault,
 	failNextOpenCodeRequest,
@@ -262,9 +262,10 @@ describe("a paused turn whose answer comes while its model is limited", () => {
 			await failNextOfCredentials(context, { alarms: failing.alarms });
 			await failNext(context, workspaceId, botId, { grants: failing.grants });
 			await replyToNextTurnOf("Ditto", { deltas: ["Front page read."] }, accountId);
+			const url = await addressAsked(context, workspaceId, { task: paused?.id ?? "", host });
 			const answered = await context.request.post(
 				at(workspaceId, `/site-requests/${paused?.id}/${host}`),
-				{ data: { kind: "site" } },
+				{ data: { kind: "site", url } },
 			);
 			expect(answered.status(), await answered.text()).toBe(200);
 			await expect

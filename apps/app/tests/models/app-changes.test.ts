@@ -1077,7 +1077,7 @@ describe("a step that needs several answers", () => {
 				const refuse = () =>
 					context.request.post(
 						at(workspaceId, `/site-requests/${asked.turn ?? asked.task}/example.org`),
-						{ data: { kind: "not-now" } },
+						{ data: { kind: "not-now", url: "https://example.org/" } },
 					);
 				const approve = () => decide(signedIn, asked, "approve");
 				await (earlier === "approval" ? approve : refuse)();
@@ -1195,6 +1195,68 @@ describe("what came of a change", () => {
 	});
 });
 
+describe("answers to lost changes that couldn't be delivered at once", () => {
+	it("all reach their bots once those can be reached, while the owner looks at the requests", async () => {
+		const signedIn = await withGitHub();
+		const { context, workspaceId, botId } = signedIn;
+		const bots = [{ id: botId, name: "Ditto" }];
+		for (const name of ["Writer", "Analyst"]) {
+			const id = await addSpecialist(context, workspaceId, name);
+			await signedIn.allow(id);
+			bots.push({ id, name });
+		}
+		await answering({ [COMMENT]: [{ drops: true }, { drops: true }, { drops: true }] });
+		const statuses = () =>
+			Promise.all(bots.map(async ({ id }) => (await turns(signedIn, id)).at(-1)?.status));
+		const uncertain = async () =>
+			(await kept(signedIn, "dispatch:")).filter(({ status }) => status === "unknown");
+		for (const [at, { id, name }] of bots.entries()) {
+			await replies(signedIn, { calls: [call()] }, name);
+			await post(context, workspaceId, id, STARTS);
+			const waiting = async () =>
+				(await approvals(signedIn)).find((each) => each.bot === id && each.status === "pending");
+			await poll(waiting).toBeTruthy();
+			await poll(async () => (await statuses())[at]).toBe("paused");
+			const asked = await waiting();
+			if (!asked) throw new Error(`${name} should ask`);
+			await replies(signedIn, { calls: [call()] }, name);
+			await decide(signedIn, asked, "approve");
+			await poll(async () => (await uncertain()).length).toBe(at + 1);
+			await poll(async () => (await statuses())[at]).toBe("paused");
+		}
+
+		const failTelling = async (count: number) => {
+			const set = await context.request.put(at(workspaceId, "/__test/tell-fails"), {
+				data: { count },
+			});
+			expect(set.status()).toBe(204);
+		};
+		await failTelling(1_000);
+		for (const action of await uncertain()) {
+			expect((await settle(signedIn, action, "declined")).status()).toBe(200);
+		}
+		expect(await kept(signedIn, "tellUncertain:")).toHaveLength(3);
+		expect(await statuses()).toEqual(["paused", "paused", "paused"]);
+
+		for (const { id, name } of bots) {
+			await says(signedIn, "I left it.", name);
+			await evictBot(context, workspaceId, id);
+		}
+		await failTelling(0);
+		const waiting = new AbortController();
+		const reading = Promise.all(
+			Array.from({ length: 4 }, async () => {
+				while (!waiting.signal.aborted) await approvals(signedIn);
+			}),
+		);
+		await poll(statuses)
+			.toEqual(["completed", "completed", "completed"])
+			.finally(() => waiting.abort());
+		await reading;
+		expect(await kept(signedIn, "tellUncertain:")).toEqual([]);
+	});
+});
+
 describe("a restart while a change is being sent", () => {
 	const midway = async () => {
 		const signedIn = await withGitHub();
@@ -1307,6 +1369,27 @@ describe("a change in a delegated task", () => {
 		await says(signedIn, "Neither, then.", "Writer");
 		await decide(signedIn, second, "decline");
 		await poll(waits).not.toMatchObject({ kind: "approval" });
+	});
+
+	it("stays stopped when it is cancelled while the first of two answers arrives", async () => {
+		const { signedIn } = await delegated({}, [call(), call({ ...FIXED, issue_number: 483 })]);
+		const { context, workspaceId } = signedIn;
+		const [task] = await tasks(signedIn);
+		const [first] = task?.approvals ?? [];
+		if (!task || !first) throw new Error("The task should ask for two changes");
+		const its = async () => (await turns(signedIn, first.bot)).at(-1)?.status;
+		await poll(its).toBe("paused");
+		const gate = `${botPath(workspaceId, first.bot)}/__test/carry-on`;
+		expect((await context.request.put(gate, { data: { hold: true } })).status()).toBe(204);
+		await decide(signedIn, first, "decline");
+		await poll(async () => (await context.request.get(gate)).json()).toEqual({ waiting: true });
+
+		const cancelled = await context.request.post(at(workspaceId, `/tasks/${task.id}/cancel`));
+		expect(cancelled.status()).toBe(200);
+		await poll(its).toBe("stopped");
+		expect((await context.request.put(gate, { data: { hold: false } })).status()).toBe(204);
+		await new Promise((resolve) => setTimeout(resolve, 2_000));
+		expect(await its()).toBe("stopped");
 	});
 
 	it("waits for the owner when the answer is lost", async () => {

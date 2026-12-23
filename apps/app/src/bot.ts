@@ -62,6 +62,7 @@ import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
 import { SITE_SETS } from "./lib/site-sets.ts";
 import {
 	type BotFaults,
+	type HoldPoint,
 	type KeptConversation,
 	testScreenshot,
 	testStageOnly,
@@ -900,7 +901,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
 	#inboxTried: string | null = null;
 	#faults: Required<BotFaults> | null = null;
-	#threadStart: { waiting: boolean; promise: Promise<void>; resolve: () => void } | null = null;
+	readonly #held = new Map<
+		HoldPoint,
+		{ waiting: boolean; promise: Promise<void>; resolve: () => void }
+	>();
 	readonly #lifecycle: Lifecycle<AuthEnv>;
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
@@ -1600,7 +1604,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async withdraw(turns: string[]): Promise<void> {
 		await this.#open();
 		for (const id of turns) {
-			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
+			const turn = this.ctx.storage.kv.get<Turn>(`turn:${id}`);
 			if (turn && !turn.assignment && !turn.result) continue;
 			this.ctx.storage.kv.put(`withdrawn:${id}`, true);
 			if (this.#running?.id === id) this.#abort(this.#running);
@@ -2104,17 +2108,24 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		throw new Error(`The test stage failed one of the bot's ${of}`);
 	}
 
-	holdThreadStart(hold?: boolean): boolean {
+	holdAt(point: HoldPoint, hold?: boolean): boolean {
 		testStageOnly(this.env);
 		if (hold) {
 			let resolve = () => {};
 			const promise = new Promise<void>((done) => (resolve = done));
-			this.#threadStart = { waiting: false, promise, resolve };
+			this.#held.set(point, { waiting: false, promise, resolve });
 		} else if (hold === false) {
-			this.#threadStart?.resolve();
-			this.#threadStart = null;
+			this.#held.get(point)?.resolve();
+			this.#held.delete(point);
 		}
-		return this.#threadStart?.waiting ?? false;
+		return this.#held.get(point)?.waiting ?? false;
+	}
+
+	async #passHold(point: HoldPoint): Promise<void> {
+		const held = this.#held.get(point);
+		if (!held) return;
+		held.waiting = true;
+		await held.promise;
 	}
 
 	keepMemoryFile(name: string, text: string, source: Untrusted): boolean {
@@ -2738,18 +2749,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		id: string,
 		noteFor: (turn: Turn) => string,
 	): Promise<LifecycleJobOutcome> {
+		const waits = (turn: Turn) => answersAwaited(turn).includes(id);
 		return this.#carryOnPaused(accountId, turnId, {
-			waits: (turn) => answersAwaited(turn).includes(id),
-			ready: async (paused) => {
+			waits,
+			ready: async (before) => {
+				const site = before.waitsForSites && (await this.#answeredSite(before));
+				const paused = this.#pausedNow(turnId, waits);
+				if (!paused) return { outcome: undefined };
 				const others = answersAwaited(paused).filter((each) => each !== id);
-				const site = paused.waitsForSites && (await this.#answeredSite(paused));
 				if (others.length > 0 || (paused.waitsForSites && !site)) {
-					const turn: Turn = {
+					this.ctx.storage.kv.put<Turn>(`turn:${turnId}`, {
 						...paused,
 						waitsForAnswers: others,
 						answered: [...(paused.answered ?? []), noteFor(paused)],
-					};
-					await this.ctx.storage.put(`turn:${turn.id}`, turn);
+					});
 					return { outcome: undefined };
 				}
 				return (resumed, grant, signal, answered) => {
@@ -2791,6 +2804,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 	}
 
+	#pausedNow(id: string, waits: Resumption["waits"]): Turn | null {
+		const turn = this.ctx.storage.kv.get<Turn>(`turn:${id}`);
+		return turn?.status === "paused" && !this.#isWithdrawn(id) && waits(turn) ? turn : null;
+	}
+
 	async #carryOnPaused(
 		accountId: string,
 		task: string,
@@ -2798,22 +2816,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	): Promise<LifecycleJobOutcome> {
 		await this.#open();
 		const busy = () => Boolean(this.#running || this.#draining || this.#reading);
-		const paused = async () => {
-			const turn = await this.ctx.storage.get<Turn>(`turn:${task}`);
-			return turn?.status === "paused" && !this.#isWithdrawn(task) && waits(turn) ? turn : null;
-		};
 		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
 		if (await this.ctx.storage.get<string>("unfinished")) {
 			return { rescheduleAt: Date.now() + CARRY_ON_FALLBACK_MS };
 		}
-		const before = await paused();
+		const before = this.#pausedNow(task, waits);
 		if (!before) return undefined;
 		const grant = await this.#grantWaiting(accountId, before.pair);
 		if (!grant) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		await this.#passHold("carry-on");
 		const carry = await ready(before);
 		if (typeof carry !== "function") return carry.outcome;
-		const turn = busy() ? null : await paused();
 		if (busy()) return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		const turn = this.#pausedNow(task, waits);
 		if (!turn) return undefined;
 		if ("refused" in grant && grant.refused === "no-model") {
 			await this.#fail(turn);
@@ -2830,6 +2845,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			(async () => {
 				try {
 					await this.#yieldTidy();
+					if (this.#isWithdrawn(turn.id)) return;
 					const { endedAt: _, ...rest } = withoutWaits(turn);
 					const resumed: Turn = { ...rest, status: "running" };
 					await this.#begin(resumed);
@@ -2888,9 +2904,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#turn = resumed;
 		const task = aboutTask(resumed, request.host);
 		let note = `${task}\n\n${notNow(request.host)}`;
-		const asked = resumed.siteRequests?.find((each) => each.host === request.host);
-		if (request.status === "allowed" && asked) {
-			const reopened = await this.#openPage(resumed.id, request.url ?? asked.url);
+		if (request.status === "allowed" && !request.url) {
+			note = `${task}\n\nThe owner allowed ${allowedBy(request)}. Nothing was opened yet, because the request didn't show them the address. Call open_page again for the page you need, then carry on with the task.`;
+		} else if (request.status === "allowed" && request.url) {
+			const reopened = await this.#openPage(resumed.id, request.url);
 			if (reopened.pause && !this.#isWithdrawn(resumed.id)) {
 				this.#takeRaised(resumed);
 				Object.assign(resumed, {
@@ -2918,7 +2935,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async #fail(turn: Turn): Promise<Turn> {
 		const ended: Turn = { ...turn, status: "failed", endedAt: new Date().toISOString() };
-		await this.#ending(ended, () => this.ctx.storage.put(`turn:${ended.id}`, ended));
+		await this.#ending(ended, () => {
+			if (this.#isWithdrawn(turn.id)) ended.status = "stopped";
+			return this.ctx.storage.put(`turn:${ended.id}`, ended);
+		});
 		this.#broadcast({ type: "turn", turn: ended });
 		return ended;
 	}
@@ -3173,10 +3193,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					}
 					if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
 				}
-				if (this.#threadStart && "thread" in received) {
-					this.#threadStart.waiting = true;
-					await this.#threadStart.promise;
-				}
+				if ("thread" in received) await this.#passHold("thread-start");
 				if (!(await this.#inbox()).some((each) => receivedId(each) === id)) {
 					if ("thread" in received) await this.#release(id);
 					continue;
@@ -3410,12 +3427,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		fault: Fault | null,
 	): Promise<Ended> {
 		if (this.#running?.id === turn.id) this.#running.ending = true;
+		await this.#unsteer(turn);
 		if (this.#isWithdrawn(turn.id)) {
 			status = "stopped";
 			fault = null;
 		}
 		if (fault) turn.interruption = fault.state;
-		await this.#unsteer(turn);
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
 		if (answersAwaited(turn).length > 0) {
 			if (status === "completed") status = "paused";

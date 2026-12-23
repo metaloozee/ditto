@@ -14,7 +14,7 @@ import type {
 import type { ModelReply } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { fenced } from "../workspace/fence.ts";
-import { at, blockedSites, computer, start, stop } from "./computer.ts";
+import { addressAsked, at, blockedSites, computer, start, stop } from "./computer.ts";
 import {
 	addSpecialist,
 	botPath,
@@ -522,8 +522,9 @@ describe("interrupted actions (#103)", () => {
 		});
 		expect(held.status()).toBe(204);
 		const [turn] = await turns(signedIn, writer);
+		const url = await addressAsked(context, workspaceId, { task: turn?.id ?? "", host });
 		const answering = context.request
-			.post(at(workspaceId, `/site-requests/${turn?.id}/${host}`), { data: { kind: "site" } })
+			.post(at(workspaceId, `/site-requests/${turn?.id}/${host}`), { data: { kind: "site", url } })
 			.catch(() => null);
 		await poll(async () => (await blockedSites(context, workspaceId))[0]?.status).toBe("allowed");
 		await evictWorkspace(signedIn);
@@ -564,7 +565,7 @@ describe("interrupted actions (#103)", () => {
 
 		await says(signedIn, "Writer", "");
 		await says(signedIn, "Ditto", "");
-		await answers("", { kind: "not-now" });
+		await answers("", { kind: "not-now", url: `https://${first}/` });
 		await poll(async () => (await task())?.state).toBe("stalled");
 		await opens(second);
 		const retried = await context.request.post(at(workspaceId, "/__test/orders/retry"), {
@@ -574,7 +575,7 @@ describe("interrupted actions (#103)", () => {
 		await poll(async () => (await task())?.waitsFor).toEqual({ kind: "site", host: second });
 
 		await answers("/undo");
-		await answers("", { kind: "site" });
+		await answers("", { kind: "site", url: `https://${first}/` });
 		expect(await task()).toMatchObject({
 			state: "waiting",
 			waitsFor: { kind: "site", host: second },

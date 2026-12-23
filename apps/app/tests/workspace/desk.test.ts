@@ -472,7 +472,7 @@ async function blockedOn(
 async function allowSite({ context, workspaceId }: Owner, site: BlockedSite, via: string) {
 	const response = await context.request.post(
 		at(workspaceId, `/site-requests/${site.task}/${site.host}`),
-		{ data: { kind: "site", via } },
+		{ data: { kind: "site", via, url: site.url } },
 	);
 	return {
 		status: response.status(),
@@ -579,7 +579,7 @@ describe("site requests and uncertain actions on the Desk (#114)", () => {
 			await blockedOn(signedIn, "Draft a reply", [writer, "Writer"]);
 			const answered = await context.request.post(
 				at(workspaceId, `/site-requests/${site.task}/${HOST}`),
-				{ data: { kind: "site", via: "conversation" } },
+				{ data: { kind: "site", via: "conversation", url: site.url } },
 			);
 			expect(answered.status()).toBe(200);
 

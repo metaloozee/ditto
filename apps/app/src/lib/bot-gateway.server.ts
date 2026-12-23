@@ -13,6 +13,7 @@ import {
 } from "../bot-rpc.ts";
 import type { BlockedSite, Member } from "../workspace-rpc.ts";
 import type { Pair } from "./model-access.ts";
+import type { HoldPoint } from "./test-stage.ts";
 import type { Admitted } from "./workspace-gateway.server.ts";
 
 const BOT = /^\/bots\/([a-z0-9-]+)(\/.*)$/;
@@ -29,6 +30,7 @@ const faultsSchema = z.object({
 	turns: z.optional(z.number()),
 });
 const holdSchema = z.object({ hold: z.boolean() });
+const HOLD_POINT = /^\/__test\/(thread-start|carry-on)$/;
 const KEY_LIMIT = 64;
 
 const QUERY_LIMIT = 500;
@@ -325,14 +327,15 @@ export async function botRoute(
 		await bot.failNext(sent.data);
 		return new Response(null, { status: 204 });
 	}
-	if (env.TEST_HOOKS === "on" && path === "/__test/thread-start" && method === "GET") {
-		const waiting: boolean = await bot.holdThreadStart();
+	const holdPoint = HOLD_POINT.exec(path)?.[1] as HoldPoint | undefined;
+	if (env.TEST_HOOKS === "on" && holdPoint && method === "GET") {
+		const waiting: boolean = await bot.holdAt(holdPoint);
 		return Response.json({ waiting });
 	}
-	if (env.TEST_HOOKS === "on" && path === "/__test/thread-start" && method === "PUT") {
+	if (env.TEST_HOOKS === "on" && holdPoint && method === "PUT") {
 		const sent = holdSchema.safeParse(await request.json().catch(() => null));
 		if (!sent.success) return malformed();
-		await bot.holdThreadStart(sent.data.hold);
+		await bot.holdAt(holdPoint, sent.data.hold);
 		return new Response(null, { status: 204 });
 	}
 	if (env.TEST_HOOKS === "on" && path === "/__test/evict" && method === "POST") {

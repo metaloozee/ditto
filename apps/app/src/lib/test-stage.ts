@@ -43,6 +43,8 @@ export interface BotFaults {
 	turns?: number;
 }
 
+export type HoldPoint = "thread-start" | "carry-on";
+
 export interface BotTestRpc {
 	stored(): Promise<Record<string, unknown>>;
 	evict(): void;
@@ -55,7 +57,7 @@ export interface BotTestRpc {
 	makeIdleDue(): Promise<boolean>;
 	carryOnsWaiting(): number;
 	failNext(faults: BotFaults): void;
-	holdThreadStart(hold?: boolean): boolean;
+	holdAt(point: HoldPoint, hold?: boolean): boolean;
 }
 
 export interface KeptConversation {
