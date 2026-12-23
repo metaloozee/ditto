@@ -62,6 +62,10 @@ const REFUSED: Record<Extract<AppRefusal, { refused: unknown }>["refused"], stri
 		"The action doesn't take one of these arguments, so nothing was sent. Pass only the arguments the action lists.",
 	change:
 		"This action changes something, and you can only read from this app for now. Nothing was sent. Tell the owner what you would have changed.",
+	withheld:
+		"Ditto doesn't offer this action: it needs access the owner wasn't asked for, or it moves attachments, which Ditto doesn't do. Say so if they need it. An attachment's name is in the email that has it.",
+	"other-mailbox":
+		"You can only use the mailbox of the connected account, so nothing was sent. Leave user_id out.",
 	"too-long":
 		"These arguments are too long to show the owner whole, so nothing was sent. Make the change smaller.",
 };
@@ -176,6 +180,16 @@ function listed({ actions, repositories }: FoundActions): string {
 		...(repositories ? [chosenAre(repositories)] : []),
 	].join("\n\n");
 }
+
+const READING_GMAIL = [
+	"Reading Gmail:",
+	"- GMAIL_FETCH_EMAILS returns one email unless you pass max_results, up to 500. While the answer has a nextPageToken, there are more: pass it as page_token.",
+	"- Leave out verbose, ids_only, include_payload and format, or copied-in recipients and the text can be missing.",
+	"- In a query, after: and before: take YYYY/MM/DD and count whole days in UTC, and before: leaves its own day out.",
+	"- A day the owner names, such as yesterday, is a day where they are. Ditto doesn't know their time zone. Get today's date from current_time. If they told you their time zone, ask for a day more on each side and keep the emails whose date falls on their day. If not, use the day in UTC. Always say in your reply which dates you covered, and in which time zone.",
+	"- Link each email you mention. Attachments are only named: you can't open them.",
+	"- You can't send or answer an email yet. If the owner asks, say so and give them the text instead.",
+].join("\n");
 
 const chosenAre = (repositories: readonly string[]) =>
 	repositories.length
@@ -305,6 +319,7 @@ export function appsSection(standing: () => AppStanding): PromptSection {
 				"The owner switched these apps on for you. You can read from them. A change waits for the owner's approval:",
 				...usable.map((each) => `- ${each.handle}: ${labelOf(each)}`),
 				`Look up an action with ${FIND_APP_ACTION}, then run it with ${RUN_APP_ACTION}. Use them instead of the shared computer, which isn't signed in to these accounts. If an app fails, say so: never fill in what it would have said, or use another account or app in its place.`,
+				...(usable.some(({ app }) => app.id === "gmail") ? [READING_GMAIL] : []),
 				...(isSetUp
 					? [`If a request needs an app that isn't listed here, call ${MISSING_APP}.`]
 					: []),

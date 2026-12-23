@@ -261,6 +261,24 @@ describe("what can be connected", () => {
 		await page.getByRole("button", { name: "Continue to Gmail" }).waitFor();
 	});
 
+	it("offers Gmail only when that Google app asks to read and send, and no more", async () => {
+		const { context } = await owner();
+		const google = "https://www.googleapis.com/auth";
+		const asked = [`${google}/gmail.readonly`, `${google}/gmail.send`, `${google}/userinfo.email`];
+		const wider = [...asked, "https://mail.google.com/"].join(",");
+		await plan({ ownGmailApp: true, ownGmailScopes: wider });
+		const page = await context.newPage();
+		await open(page, "/?view=apps");
+		await appRow(page, "Gmail").click();
+		const sheet = page.getByRole("dialog", { name: "Gmail isn’t set up here" });
+		await sheet.getByText(/asks for more than reading and sending email/).waitFor();
+		const refused = await context.request.post("/api/apps/gmail/connect");
+		expect(refused.status()).toBe(404);
+
+		await plan({ ownGmailApp: true, ownGmailScopes: asked.join(" ") });
+		await startConnecting(context, "gmail");
+	});
+
 	it("offers another try when Composio is down, and keeps connected apps", async () => {
 		const { context } = await owner();
 		await connect(context, { who: "octo-kept" });

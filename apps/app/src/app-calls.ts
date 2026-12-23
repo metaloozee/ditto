@@ -1,5 +1,12 @@
 import type { AppAccess } from "./app-access.ts";
-import { canChange, effectOfChange, filledIn, isReadOnly } from "./app-actions.ts";
+import {
+	canChange,
+	effectOfChange,
+	filledIn,
+	isReadOnly,
+	isWithheld,
+	refusedForMail,
+} from "./app-actions.ts";
 import { partOf } from "./app-results.ts";
 import type {
 	AppCallRecord,
@@ -167,7 +174,7 @@ export class AppCalls {
 		const repositories = access.chosen(bot, connection);
 		return {
 			actions: found.actions
-				.filter((action) => access.offers(bot, connection, action))
+				.filter((action) => access.offers(bot, connection, action) && !isWithheld(action))
 				.map((action) => ({
 					slug: action.slug,
 					description: action.description || action.name,
@@ -199,7 +206,9 @@ export class AppCalls {
 		const { action } = catalogued;
 
 		const check = () =>
-			this.#around.barred(bot, turn) ?? access.check(bot, connection, action, args);
+			this.#around.barred(bot, turn) ??
+			refusedForMail(action, args) ??
+			access.check(bot, connection, action, args);
 		const why = (): Refused | undefined => {
 			const checked = check();
 			return "refused" in checked ? checked : undefined;

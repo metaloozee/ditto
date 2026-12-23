@@ -11,6 +11,7 @@ export interface CatalogueAction extends AppAction {
 	name: string;
 	description: string;
 	tags: readonly string[];
+	needs?: readonly (readonly string[])[];
 	app: string;
 }
 
@@ -59,8 +60,10 @@ export interface AppOrder {
 	from?: number;
 }
 
+export type MailRefusal = "withheld" | "other-mailbox";
+
 export type AppRefusal =
-	| { refused: AppCallRefusal | "cancelled" | "no-such-app" | "change" | "too-long" }
+	| { refused: AppCallRefusal | "cancelled" | "no-such-app" | "change" | "too-long" | MailRefusal }
 	| (AppFailure & { tries?: number; ends?: true; reconnect?: ReconnectRequest });
 
 export type AppRead = { part: ReadPart } | { nothing: true } | { repositories: string[] };
