@@ -254,6 +254,7 @@ export interface ActionApproval {
 	usedAt?: string;
 	answeredVia?: AnsweredVia;
 	tooLate?: TooLate;
+	heldUpBySignIn?: true;
 }
 
 export const answeredViaSchema = z.enum(["desk", "conversation"]);
@@ -293,8 +294,8 @@ export interface ReconnectRequest extends Partial<Omit<ReconnectAnswered, "statu
 
 export interface Reconnected {
 	connection: string;
-	request: string;
-	via: AnsweredVia;
+	request?: string;
+	via: SiteAnsweredVia;
 	isSameAccount: boolean;
 	signedInAs?: string;
 }
