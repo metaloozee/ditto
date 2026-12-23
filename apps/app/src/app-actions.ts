@@ -73,21 +73,125 @@ const REACHES_MAIL = new Set(["gmail", "googlesuper"]);
 
 export const canChange = (app: string): boolean => !REACHES_MAIL.has(app);
 
-const isEmpty = (value: unknown) =>
-	value === null ||
-	value === undefined ||
-	value === "" ||
-	(typeof value === "object" && Object.keys(value).length === 0);
+const NOT_FOLLOWED = [
+	"if",
+	"then",
+	"else",
+	"not",
+	"contains",
+	"prefixItems",
+	"patternProperties",
+	"additionalProperties",
+	"unevaluatedProperties",
+	"unevaluatedItems",
+	"additionalItems",
+	"dependentSchemas",
+	"dependencies",
+	"$dynamicRef",
+	"$recursiveRef",
+];
 
-export function filledIn(
-	{ properties = {} }: ActionSchema,
-	args: Record<string, unknown>,
-): Record<string, unknown> {
-	return Object.fromEntries(
-		Object.entries(properties).flatMap(([name, schema]) =>
-			Object.hasOwn(args, name) || !isFields(schema) || isEmpty(schema.default)
-				? []
-				: [[name, schema.default]],
-		),
-	);
+function mayHoldDefaults(root: ActionSchema, value: unknown, seen = new Set<unknown>()): boolean {
+	if (typeof value !== "object" || value === null || seen.has(value)) return false;
+	seen.add(value);
+	if (isFields(value)) {
+		if (["default", "$dynamicRef", "$recursiveRef"].some((key) => Object.hasOwn(value, key))) {
+			return true;
+		}
+		if (typeof value.$ref === "string") {
+			const found = pointedAt(root, value.$ref);
+			if (found.length === 0 || mayHoldDefaults(root, found, seen)) return true;
+		}
+	}
+	return Object.values(value).some((each) => mayHoldDefaults(root, each, seen));
 }
+
+const isNull = ({ type }: ActionSchema) => type === "null";
+
+function certainForms(root: ActionSchema, schemas: ActionSchema[]) {
+	const forms = new Set(schemas);
+	let isCertain = true;
+	for (const form of forms) {
+		for (const each of schemasIn(form.allOf)) forms.add(each);
+		if (form.$ref !== undefined) {
+			const found = pointedAt(root, form.$ref);
+			if (found.length === 0) isCertain = false;
+			for (const each of found) forms.add(each);
+		}
+		for (const choice of [form.anyOf, form.oneOf]) {
+			const [only, ...others] = schemasIn(choice).filter((each) => !isNull(each));
+			if (only && others.length === 0) forms.add(only);
+			else if (mayHoldDefaults(root, choice)) isCertain = false;
+		}
+		if (NOT_FOLLOWED.some((key) => key in form && mayHoldDefaults(root, { [key]: form[key] }))) {
+			isCertain = false;
+		}
+	}
+	return { forms: [...forms], isCertain };
+}
+
+interface FilledIn {
+	defaults: Record<string, unknown>;
+	mayAddMore: boolean;
+}
+
+function filledInside(
+	root: ActionSchema,
+	{ forms, isCertain }: ReturnType<typeof certainForms>,
+	value: object,
+	within: readonly ActionSchema[],
+): FilledIn {
+	const filled: FilledIn = { defaults: {}, mayAddMore: !isCertain };
+	const inside = [...within, ...forms];
+	const enter = (name: string, schemas: ReturnType<typeof certainForms>, each: object) => {
+		const inner = filledInside(root, schemas, each, inside);
+		if (Object.keys(inner.defaults).length > 0) filled.defaults[name] = inner.defaults;
+		filled.mayAddMore ||= inner.mayAddMore;
+	};
+	if (Array.isArray(value)) {
+		const items = certainForms(
+			root,
+			forms.flatMap((form) => (Array.isArray(form.items) ? [] : schemasIn(form.items))),
+		);
+		if (forms.some((form) => Array.isArray(form.items) && mayHoldDefaults(root, form.items))) {
+			filled.mayAddMore = true;
+		}
+		for (const [at, each] of value.entries()) {
+			if (typeof each === "object" && each !== null) enter(`${at + 1}`, items, each);
+		}
+		return filled;
+	}
+	const given = new Map(Object.entries(value));
+	const names = new Set(
+		forms.flatMap(({ properties }) => (isFields(properties) ? Object.keys(properties) : [])),
+	);
+	for (const name of names) {
+		const declared = certainForms(
+			root,
+			forms.flatMap(({ properties }) =>
+				isFields(properties) && Object.hasOwn(properties, name) ? schemasIn(properties[name]) : [],
+			),
+		);
+		const each = given.get(name);
+		if (given.has(name)) {
+			if (typeof each === "object" && each !== null) enter(name, declared, each);
+			continue;
+		}
+		const withDefault = declared.forms.find((form) => Object.hasOwn(form, "default"));
+		if (!withDefault) {
+			if (!declared.forms.some((form) => inside.includes(form))) enter(name, declared, {});
+			continue;
+		}
+		const { default: sent } = withDefault;
+		filled.defaults[name] = sent;
+		if (!declared.isCertain) filled.mayAddMore = true;
+		if (typeof sent === "object" && sent !== null) {
+			const more = filledInside(root, declared, sent, inside);
+			if (more.mayAddMore || Object.keys(more.defaults).length > 0) filled.mayAddMore = true;
+		}
+	}
+	return filled;
+}
+
+export const filledIn = (schema: ActionSchema, args: Record<string, unknown>): FilledIn =>
+	filledInside(schema, certainForms(schema, [schema]), args, []);

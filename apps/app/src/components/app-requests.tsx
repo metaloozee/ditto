@@ -13,6 +13,7 @@ import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
 import {
+	accountName,
 	type AppApproval,
 	type AppChange,
 	type ChangeContent,
@@ -24,6 +25,7 @@ import {
 	type ShownApp,
 } from "#/lib/apps.ts";
 import type { UncertainAnswer } from "#/lib/tasks.ts";
+import type { TooLate } from "#/workspace-rpc.ts";
 
 type Answer<T> = (answer: T) => Promise<string | undefined>;
 
@@ -312,7 +314,12 @@ const WHY_IT_ASKS: Record<AppChange["effect"], string | undefined> = {
 	delete: "This can’t be undone from Ditto. Deleting asks every time.",
 };
 
-const using = ({ app, who }: AppChange) => (who ? `${app.name}, ${who}` : app.name);
+const using = ({ app, who }: AppChange) => (who ? `${app.name}, ${who}` : accountName({ app }));
+
+const NOT_SENT: Record<TooLate, (bot: string) => string> = {
+	"turn-over": (bot) => `${bot}’s reply had already ended`,
+	"access-ended": (bot) => `${bot} lost its access first`,
+};
 
 export function AppApprovalRequest({
 	approval,
@@ -333,14 +340,10 @@ export function AppApprovalRequest({
 	const narrow = useIsMobile();
 	const pending = status === "pending";
 	const outcome = tooLate
-		? { title: "Not sent", detail: `${bot}’s reply had already ended`, tone: "declined" }
+		? { title: "Not sent", detail: NOT_SENT[tooLate](bot), tone: "declined" }
 		: settled({ status, always });
 	return (
-		<RequestCard
-			label={`Approval request: ${action}`}
-			step={tooLate ? "too-late" : status}
-			bare={bare}
-		>
+		<RequestCard label={`Approval request: ${action}`} step={tooLate ?? status} bare={bare}>
 			<Step
 				head={
 					pending ? (
@@ -393,7 +396,8 @@ const TRIED = {
 	once: "You allowed one more try",
 	declined: "You chose not to try again",
 	expired: "Nobody answered in time, so it wasn’t tried again",
-	"too-late": "It wasn’t tried again, because the reply had already ended",
+	"turn-over": "It wasn’t tried again, because the reply had already ended",
+	"access-ended": "It wasn’t tried again, because access ended first",
 };
 
 export function UncertainAppRequest({
@@ -562,7 +566,7 @@ function Fields({ fields }: { fields: readonly Field[] }) {
 
 function Record({
 	app,
-	record: { place, object, body, groups = [], empty = [] },
+	record: { place, object, body, groups = [], empty = [], emptyDefaults = [], mayAddMore },
 }: {
 	app: ShownApp;
 	record: Extract<ChangeContent, { kind: "record" }>;
@@ -596,6 +600,16 @@ function Record({
 				<p className="px-3 py-2 text-caption text-pretty text-muted-foreground">
 					Sent empty: {empty.join(", ")}
 				</p>
+			)}
+			{emptyDefaults.length > 0 && (
+				<p className="px-3 py-2 text-caption text-pretty text-muted-foreground">
+					Not set, and empty by default: {emptyDefaults.join(", ")}
+				</p>
+			)}
+			{mayAddMore && (
+				<div className="px-3 py-2">
+					<Note>{app.name} may add settings of its own that Ditto can’t show.</Note>
+				</div>
 			)}
 		</div>
 	);

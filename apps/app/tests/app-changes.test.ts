@@ -4,7 +4,7 @@ import { effectOfChange, filledIn } from "../src/app-actions.ts";
 import { readChange } from "../src/app-results.ts";
 import { sameAction } from "../src/lib/actions.ts";
 import { contentOf } from "../src/lib/app-changes.ts";
-import type { AppChangeAction } from "../src/workspace-rpc.ts";
+import type { ActionSchema, AppChangeAction } from "../src/workspace-rpc.ts";
 
 const action = (
 	args: Record<string, unknown>,
@@ -62,21 +62,116 @@ describe("what the owner is shown of a change", () => {
 				},
 				{ title: "Rules, 1", fields: [["Type", "pull_request"]] },
 				{ title: "Rules, 1, parameters", fields: [["Count", 2]] },
-				{ title: "Not set, so the default is sent", fields: [["State", "open"]] },
+				{ title: "Not set, so the app’s default applies", fields: [["State", "open"]] },
 			],
 			empty: ["Milestone", "Assignees", "Rules, 1, parameters, note"],
 		});
 	});
 
-	it("marks characters nobody would see", () => {
-		const args = { owner: "acme", repo: "web", body: "Fine\u202E\u200Bhidden 👩‍💻" };
-		expect(contentOf(action(args))).toMatchObject({ body: "Fine[U+202E][U+200B]hidden 👩‍💻" });
+	it.each([
+		["a turned direction", "Fine\u202E\u200Bhidden", "Fine[U+202E][U+200B]hidden"],
+		["variation selectors", "ok\uFE00\u{E0100}\u{E01EF}", "ok[U+FE00][U+E0100][U+E01EF]"],
+		["joiners on their own", "a\u200Db\u200D", "a[U+200D]b[U+200D]"],
+		["a run behind an emoji", "❤\uFE0F\uFE0F\uFE01", "❤\uFE0F[U+FE0F][U+FE01]"],
+		["a joiner that forms no emoji", "👩\u200D👩x\u200D", "👩[U+200D]👩x[U+200D]"],
+		["a tag without its flag", "x\u{E0061}\u{E007F}", "x[U+E0061][U+E007F]"],
+		["fillers", "a\u3164\u034F\u2800\u00AD", "a[U+3164][U+034F][U+2800][U+00AD]"],
+		["unusual spaces and lines", "a\u2003b\u2028c\rd", "a[U+2003]b[U+2028]c[U+000D]d"],
+	])("marks %s", (_, body, shown) => {
+		const args = { owner: "acme", repo: "web", body };
+		expect(contentOf(action(args))).toMatchObject({ body: shown });
 	});
 
-	it("includes the defaults the action fills in", () => {
-		const properties = { state: { default: "open" }, body: { default: "" }, title: {} };
-		expect(filledIn({ properties }, { title: "x" })).toEqual({ state: "open" });
-		expect(filledIn({ properties }, { state: "closed" })).toEqual({});
+	it("leaves ordinary emoji and lines as they are", () => {
+		const body =
+			"❤\uFE0F 👩\u200D💻 👍🏽 1\uFE0F\u20E3 🇮🇳 🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}\r\n\tEnd\n";
+		const args = { owner: "acme", repo: "web", body };
+		expect(contentOf(action(args))).toMatchObject({ body });
+	});
+
+	it("marks them in text that is only spaces, and in names", () => {
+		const args = { owner: "acme", repo: "web", body: " \u2003", "a\uFE0F": "x" };
+		expect(contentOf(action(args))).toMatchObject({
+			groups: [
+				{
+					fields: [
+						["Body", '" [U+2003]"'],
+						["A[U+FE0F]", "x"],
+					],
+				},
+			],
+		});
+	});
+
+	it("shows defaults inside objects, empty ones, and when more may be added", () => {
+		const defaults = JSON.stringify({ review: { draft: true, note: "" }, milestone: null });
+		const args = { owner: "acme", repo: "web" };
+		expect(contentOf(action(args, { defaults, mayAddMore: true }))).toEqual({
+			kind: "record",
+			place: "acme/web",
+			groups: [
+				{ title: "Not set, so the app’s default applies: review", fields: [["Draft", true]] },
+			],
+			empty: [],
+			emptyDefaults: ["Review, note", "Milestone"],
+			mayAddMore: true,
+		});
+	});
+});
+
+type Properties = NonNullable<ActionSchema["properties"]>;
+
+describe("the defaults an action fills in", () => {
+	const settings = {
+		type: "object",
+		properties: { draft: { default: true }, note: { default: "" } },
+	};
+	const inner = { draft: true, note: "" };
+
+	it.each<[string, Properties, Record<string, unknown>, Record<string, unknown>]>([
+		["at the top", { state: { default: "open" }, title: {} }, { title: "x" }, { state: "open" }],
+		["unless it is set", { state: { default: "open" } }, { state: "closed" }, {}],
+		["that are empty", { a: { default: null }, b: { default: [] } }, {}, { a: null, b: [] }],
+		["in an object", { s: settings }, { s: { draft: false } }, { s: { note: "" } }],
+		["in an object left out", { s: settings }, {}, { s: inner }],
+		["behind a reference", { s: { $ref: "#/$defs/S" } }, { s: {} }, { s: inner }],
+		["in one of several parts", { s: { allOf: [{}, settings] } }, { s: {} }, { s: inner }],
+		["beside a null", { s: { anyOf: [settings, { type: "null" }] } }, { s: {} }, { s: inner }],
+		["in a list", { s: { items: settings } }, { s: [{}, inner] }, { s: { 1: inner } }],
+	])("are found %s", (_, properties, args, defaults) => {
+		expect(filledIn({ properties, $defs: { S: settings } }, args)).toEqual({
+			defaults,
+			mayAddMore: false,
+		});
+	});
+
+	it("are found in what the whole schema refers to", () => {
+		const schema = { allOf: [{ $ref: "#/$defs/S" }], $defs: { S: settings } };
+		expect(filledIn(schema, {})).toEqual({ defaults: inner, mayAddMore: false });
+	});
+
+	it.each<[string, Properties, Record<string, unknown>]>([
+		["a reference elsewhere", { s: { $ref: "https://example.com/s.json" } }, {}],
+		["a reference to nothing", { s: { $ref: "#/$defs/Gone" } }, { s: {} }],
+		["one of several shapes", { s: { oneOf: [settings, { type: "object" }] } }, { s: {} }],
+		["a condition", { s: { type: "object", if: {}, else: settings } }, { s: {} }],
+		["a default with more inside", { s: { ...settings, default: { draft: false } } }, {}],
+	])("may be more than Ditto can show with %s", (_, properties, args) => {
+		expect(filledIn({ properties, $defs: {} }, args)).toMatchObject({ mayAddMore: true });
+	});
+
+	it("end where a schema refers to itself", () => {
+		const Tree = { properties: { open: { default: true }, child: { $ref: "#/$defs/Tree" } } };
+		const schema = { properties: { tree: { $ref: "#/$defs/Tree" } }, $defs: { Tree } };
+		expect(filledIn(schema, { tree: { child: {} } })).toEqual({
+			defaults: { tree: { open: true, child: { open: true } } },
+			mayAddMore: false,
+		});
+	});
+
+	it("aren't in doubt for a choice between plain values", () => {
+		const properties = { id: { anyOf: [{ type: "string" }, { type: "integer" }] } };
+		expect(filledIn({ properties }, {})).toEqual({ defaults: {}, mayAddMore: false });
 	});
 });
 
@@ -92,6 +187,7 @@ describe("whether two changes are the same one", () => {
 		["another account", action(args, { connection: "c2" })],
 		["another action", action(args, { action: "GITHUB_UPDATE_AN_ISSUE" })],
 		["another default", action(args, { defaults: '{"state":"open"}' })],
+		["settings nobody can show", action(args, { mayAddMore: true })],
 		["another effect", action(args, { effect: "delete" })],
 	])("is a no with %s", (_, other) => {
 		expect(sameAction(action(args), other)).toBe(false);

@@ -9,6 +9,8 @@ import {
 	type TaskState,
 	type TaskView,
 	type TaskWait,
+	type TooLate,
+	tooLateSchema,
 	type UncertainAnswer,
 	waitsOnOwner,
 } from "#/workspace-rpc.ts";
@@ -40,7 +42,7 @@ export interface UncertainAction {
 	change?: AppChange;
 	happened: string;
 	risk: string;
-	status: "waiting" | "once" | "declined" | "expired" | "too-late";
+	status: "waiting" | "once" | "declined" | "expired" | TooLate;
 	awaited?: true;
 }
 
@@ -118,8 +120,10 @@ export const ANSWERED = {
 	declined: "It wasn’t tried again. The first request may still have gone through.",
 	expired:
 		"You didn’t answer in time, so it wasn’t tried again. The first request may still have gone through.",
-	"too-late":
+	"turn-over":
 		"You allowed one more try, but the reply had already ended, so it wasn’t tried again. The first request may still have gone through.",
+	"access-ended":
+		"You allowed one more try, but access ended first, so it wasn’t tried again. The first request may still have gone through.",
 } as const;
 
 const stateSchema: z.ZodMiniType<TaskState> = z.enum([
@@ -168,7 +172,7 @@ export const actionSchema: z.ZodMiniType<TaskAction> = z.intersection(
 		answer: z.optional(z.enum(["once", "declined"])),
 		answeredAt: z.optional(z.string()),
 		answeredVia: z.optional(answeredViaSchema),
-		tooLate: z.optional(z.literal(true)),
+		tooLate: z.optional(tooLateSchema),
 	}),
 );
 
@@ -256,7 +260,7 @@ export function uncertainOutsideTask(action: TaskAction): UncertainAction {
 				change: changeOf(action),
 				happened: `Ditto sent this at ${time} and ${action.app.name} never answered. It may already have happened.`,
 				risk: `Check in ${action.app.name} first. Ditto can’t look it up, and trying again could do it twice.`,
-				status: action.tooLate ? "too-late" : (action.answer ?? "waiting"),
+				status: action.tooLate ?? action.answer ?? "waiting",
 			};
 	}
 }

@@ -1,7 +1,13 @@
 import * as z from "zod/mini";
 
 import type { AppOrder } from "#/app-rpc.ts";
-import type { AnsweredVia, BotAppAccess, ChangeEffect, JsonText } from "#/workspace-rpc.ts";
+import type {
+	AnsweredVia,
+	BotAppAccess,
+	ChangeEffect,
+	JsonText,
+	TooLate,
+} from "#/workspace-rpc.ts";
 
 export interface App {
 	id: string;
@@ -118,6 +124,8 @@ export type ChangeContent =
 			body?: string;
 			groups?: readonly { title: string; fields: readonly Field[] }[];
 			empty?: readonly string[];
+			emptyDefaults?: readonly string[];
+			mayAddMore?: true;
 	  };
 
 export interface AppChange {
@@ -131,7 +139,7 @@ export interface AppChange {
 export interface AppApproval {
 	change: AppChange;
 	status: "pending" | "approved" | "used" | "declined" | "expired" | "withdrawn";
-	tooLate?: true;
+	tooLate?: TooLate;
 	always?: boolean;
 }
 
@@ -139,7 +147,7 @@ export interface UncertainAppChange {
 	change: AppChange;
 	sentAt: string;
 	risk: string;
-	status: "waiting" | "once" | "declined" | "expired" | "too-late";
+	status: "waiting" | "once" | "declined" | "expired" | TooLate;
 }
 
 export interface ReconnectRequestState {
