@@ -851,6 +851,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		action: unknown,
 		verdict?: Verdict | "unreviewed",
 		call?: string,
+		hasReadApp?: boolean,
 	): Promise<GatedOutcome>;
 	sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null>;
 	uncertainIn(bot: string, turn: string): Promise<SentAction | null>;

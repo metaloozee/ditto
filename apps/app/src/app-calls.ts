@@ -66,19 +66,6 @@ const isNamed = (asked: string) => {
 		wanted !== "" && [id, name].some((each) => lettersOf(each) === wanted);
 };
 
-function withHandles(connected: readonly ConnectedApp[]): UsableApp[] {
-	return connected.map(({ id, app, who }, at) => {
-		const isOnly = connected.filter((each) => each.app.id === app.id).length === 1;
-		const { name, logo } = app;
-		return {
-			handle: isOnly ? app.id : `${app.id}:${who ?? at + 1}`,
-			connection: id,
-			app: { id: app.id, name, logo },
-			...(who && { who }),
-		};
-	});
-}
-
 export class AppCalls {
 	readonly #kv: SyncKvStorage;
 	readonly #around: Surroundings;
@@ -93,7 +80,28 @@ export class AppCalls {
 		if (this.#around.access.switchedOn(bot).length === 0) return [];
 		const connected = await this.#around.credentials().connectedApps();
 		const on = this.#around.access.switchedOn(bot);
-		return withHandles(connected.filter(({ id }) => on.includes(id)));
+		return connected
+			.filter(({ id }) => on.includes(id))
+			.map(({ id, app, who }) => ({
+				handle: this.#lastingHandle(bot, app.id, id),
+				connection: id,
+				app: { id: app.id, name: app.name, logo: app.logo },
+				...(who && { who }),
+			}));
+	}
+
+	forgetBot(bot: string): void {
+		const named = [...this.#kv.list({ prefix: `appHandles:${bot}:` })].map(([key]) => key);
+		for (const key of named) this.#kv.delete(key);
+	}
+
+	#lastingHandle(bot: string, app: string, connection: string): string {
+		const key = `appHandles:${bot}:${app}`;
+		const named = this.#kv.get<string[]>(key) ?? [];
+		const isNew = !named.includes(connection);
+		if (isNew) this.#kv.put(key, [...named, connection]);
+		const at = isNew ? named.length : named.indexOf(connection);
+		return at === 0 ? app : `${app}:${at + 1}`;
 	}
 
 	async heldBy(bots: readonly Member[]): Promise<BotApps[]> {

@@ -1481,6 +1481,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		this.#screenWaits.delete(id);
 		this.#appAccess.forgetBot(id);
+		this.#appCalls.forgetBot(id);
 		this.#reconnects.drop(({ bot }) => bot === id);
 	}
 
@@ -2751,6 +2752,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		sent: unknown,
 		verdict?: Verdict | "unreviewed",
 		call?: string,
+		hasReadApp = false,
 	): Promise<GatedOutcome> {
 		const action = parseGatedAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
@@ -2787,9 +2789,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const denied =
 					this.#dispatches.unsettled(sentIn, of) ||
 					this.#approvals().some((each) => line.includes(each.task) && each.status === "declined");
-				if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
-				if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
-				if (!denied && !rule && verdict === "unreviewed") return { refused: "needs-review" };
+				if (!denied && rule?.effect !== "ask") {
+					if ((rule && !hasReadApp) || verdict === "allow") {
+						return await this.#run(send, rule ? { rule } : {});
+					}
+					if (verdict === "unreviewed") return { refused: "needs-review" };
+				}
 				return this.#askOwner({ bot, task: scope, turn, action, digest });
 			},
 			() => (this.#tasks.isCancelled(bot, turn) ? this.#spread() : undefined),

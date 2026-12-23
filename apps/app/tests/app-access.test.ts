@@ -109,6 +109,8 @@ describe("the check before an app call", () => {
 		["GITHUB_GET_REPOSITORY_CONTENT", { path: "%252e%252e/%252e%252e/api" }],
 		["GITHUB_ADD_LABELS_TO_AN_ISSUE", { labels: ["ok", "a\u0000b"] }],
 		["GITHUB_COMMIT_MULTIPLE_FILES", { upserts: [{ path: "a/../../b", content: "" }] }],
+		["GITHUB_CREATE_A_CHECK_RUN", { output: { owner: "other" } }],
+		["GITHUB_CREATE_A_CHECK_RUN", { targets: [{ Owner: "other", Repo: "api" }] }],
 		["GITHUB_TRANSFER_A_REPOSITORY", {}],
 		["GITHUB_CREATE_A_FORK", {}],
 		["GITHUB_LIST_FORKS", {}],

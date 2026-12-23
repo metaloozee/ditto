@@ -326,6 +326,7 @@ describe("an approval that came before something changed", () => {
 		["switched off", "no-such-app", (each: Owner) => switchedOff(each)],
 		["disconnected", "no-such-app", (each: Owner) => disconnected(each)],
 		["without its repository", "not-chosen", (each: Owner) => dropped(each)],
+		["on for another account instead", "no-such-app", (each: Owner) => replaced(each)],
 	])("does nothing with the app %s", async (_, why, change) => {
 		const signedIn = await withGitHub();
 		const requests = await counting();
@@ -436,6 +437,14 @@ describe("an approval that came before something changed", () => {
 
 	const switchedOff = async ({ access, connection, botId }: Owner) =>
 		expect(await access.turn(connection, botId, false)).toBe(204);
+	const replaced = async (signedIn: Owner) => {
+		const { access, botId, context } = signedIn;
+		const other = await connected(context, "grace");
+		await answering({});
+		expect(await access.turn(other, botId, true)).toBe(204);
+		expect(await access.choose(other, botId, "acme/web")).toBe(204);
+		await switchedOff(signedIn);
+	};
 	const disconnected = ({ context, connection }: Owner) => disconnectApp(context, connection);
 	const dropped = async ({ access, connection, botId }: Owner) =>
 		expect(await access.choose(connection, botId, "acme/web", false)).toBe(204);

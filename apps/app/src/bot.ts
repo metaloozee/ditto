@@ -489,6 +489,9 @@ function describeJob(job: ShellJob): string {
 		.join("\n");
 }
 
+const hasReadBesidesBots = ({ read, appsRead }: Turn) =>
+	appsRead !== undefined || (read !== undefined && read.kind !== "bot");
+
 const checksResult = ({ result }: Turn) => result !== undefined && !result.stalled;
 
 function taskOf(turn: Turn): string {
@@ -732,7 +735,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const turn = this.#turn;
 			const workspace = await this.#workspace();
 			if (!turn?.result || !workspace) return { refused: NOT_CHECKING };
-			this.#read(turn.id, { kind: "bot", bot: turn.result.from.name });
+			await this.#read(turn.id, { kind: "bot", bot: turn.result.from.name });
 			return await workspace.readResultFile(this.#botId, turn.id, name, from);
 		},
 		judge: async (judgement) => {
@@ -767,16 +770,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const workspace = await this.#workspace();
 			if (!turnId || !workspace) return { refused: "not-a-member" };
 			this.#appWork = { turnId };
-			const named = appNamed(this.#apps.usable, order.app);
+			const named =
+				appNamed(this.#apps.usable, order.app) ??
+				appNamed(await workspace.usableApps(this.#botId), order.app);
 			const step = stepOf(order);
 			if (named) await this.#useApp(turnId, named, step, { phase: "working" });
 			const answered = await workspace.runAppAction(this.#botId, turnId, order, call);
-			if ("gated" in answered) return this.#changed(turnId, step, order, answered.gated);
+			if ("gated" in answered) return this.#changed(turnId, step, order, named, answered.gated);
 			const read = answered;
 			if ("failed" in read) await this.#waitToReconnect(turnId, read);
-			if (!named) return read;
-			const hasOutsideWords = "part" in read || ("failed" in read && read.detail !== undefined);
-			if (hasOutsideWords) this.#read(turnId, { kind: "app", app: labelOf(named) });
+			const saysWhatTheAppHolds =
+				"part" in read || "nothing" in read || ("failed" in read && read.detail !== undefined);
+			if (!named) return saysWhatTheAppHolds ? { refused: "no-such-app" } : read;
+			if (saysWhatTheAppHolds) await this.#read(turnId, { kind: "app", app: labelOf(named) });
 			if ("refused" in read) await this.#useApp(turnId, named, step, null);
 			else if ("failed" in read && read.failed !== "not-found") {
 				const problem = problemOf(read, named.app.name);
@@ -2018,7 +2024,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const turnId = this.#running?.id;
 		if (!turnId) return undefined;
 		const at = new Date().toISOString();
-		const read = this.#turn?.id === turnId ? this.#turn.read : undefined;
+		const { read: first, appsRead } = this.#turn?.id === turnId ? this.#turn : {};
+		const read: Untrusted | undefined = appsRead
+			? { kind: "app", app: appsRead.join(" and ") }
+			: first;
 		return read ? { ...read, turnId, at } : { kind: "message", turnId, at };
 	}
 
@@ -2026,16 +2035,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const turnId = this.#running?.id;
 		if (!turnId || !turnIds.length) return false;
 		const turns = await this.ctx.storage.get<Turn>(turnIds.map((id) => `turn:${id}`));
-		const read = turnIds.map((id) => turns.get(`turn:${id}`)?.read).find(Boolean);
-		if (read) this.#read(turnId, read);
+		const quoted = turnIds.flatMap((id) => turns.get(`turn:${id}`) ?? []);
+		const read = quoted.find((turn) => turn.read)?.read;
+		if (read) await this.#read(turnId, read);
+		for (const app of new Set(quoted.flatMap(({ appsRead = [] }) => appsRead))) {
+			await this.#read(turnId, { kind: "app", app });
+		}
 		return Boolean(read);
 	}
 
-	#read(turnId: string | undefined, source: Untrusted): void {
+	async #read(turnId: string | undefined, source: Untrusted): Promise<void> {
 		const turn = this.#turn;
 		if (!turnId || turn?.id !== turnId) return;
 		const opened = turn.assignment ?? turn.result;
-		if (!turn.read || (opened && turn.read.kind === "bot")) turn.read = source;
+		const isFirst = !turn.read || (opened !== undefined && turn.read.kind === "bot");
+		const isNewApp = source.kind === "app" && !turn.appsRead?.includes(source.app);
+		if (!isFirst && !isNewApp) return;
+		if (isFirst) turn.read = source;
+		if (isNewApp) turn.appsRead = [...(turn.appsRead ?? []), source.app];
+		await this.ctx.storage.put(`turn:${turn.id}`, turn);
 	}
 
 	#noteLastingProblem(turnId: string, refusal: AppRefusal, { app }: Pick<UsableApp, "app">): void {
@@ -2302,7 +2320,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!workspace) return { text: NOT_OPENED["not-a-member"], pause: false };
 			const opened = await workspace.openPage(this.#botId, turnId, url);
 			if ("refused" in opened) return { text: describeOpened(opened), pause: false };
-			this.#read(turnId, { kind: "site", host: pageOf(url) });
+			await this.#read(turnId, { kind: "site", host: pageOf(url) });
 			const waiting = opened.blocked.filter((site) => site.status === "pending");
 			if (waiting.length > 0) {
 				if (this.#raised?.turnId !== turnId) this.#raised = { turnId, requests: [] };
@@ -2336,8 +2354,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			if ("refused" in acted) return refusal(NOT_ON_SCREEN[acted.refused], acted.detail);
 			if (URL.canParse(acted.url) && /^https?:$/.test(new URL(acted.url).protocol)) {
-				this.#read(turnId, { kind: "site", host: pageOf(acted.url) });
-			} else this.#read(turnId, { kind: "computer" });
+				await this.#read(turnId, { kind: "site", host: pageOf(acted.url) });
+			} else await this.#read(turnId, { kind: "computer" });
 			return describeActed(acted);
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
@@ -2364,7 +2382,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!workspace) return { text: NOT_RUN.shell["not-a-member"] ?? "", pause: false };
 			if (sent.job !== undefined) {
 				const job = await workspace.job(this.#botId, sent.job, SHELL_WAIT_SECONDS);
-				if (job) this.#readPages(turnId, job);
+				if (job) await this.#readPages(turnId, job);
 				return { text: job ? describeJob(job) : "There is no such job of yours.", pause: false };
 			}
 			return await this.#command(turnId, { kind: "shell", command: sent.command ?? "" });
@@ -2386,7 +2404,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			const job = await workspace.job(this.#botId, ran.answer.job, SHELL_WAIT_SECONDS);
 			if (!job) return null;
-			this.#readPages(turnId, job);
+			await this.#readPages(turnId, job);
 			const before = found ? "It had already started, so it wasn't sent again.\n" : "";
 			return { text: before + describeJob(job), pause: false };
 		};
@@ -2441,16 +2459,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		action: ShellAction,
 		call: string,
 	): Promise<Extract<GatedOutcome, { ran: unknown }> | { text: string; pause: boolean }> {
+		const hasReadApp = this.#turn?.id !== turnId || this.#turn.appsRead !== undefined;
 		let outcome: GatedOutcome = await workspace.gated(
 			this.#botId,
 			turnId,
 			action,
 			"unreviewed",
 			call,
+			hasReadApp,
 		);
 		if ("refused" in outcome && outcome.refused === "needs-review") {
 			const verdict = await this.#review(turnId, action);
-			outcome = await workspace.gated(this.#botId, turnId, action, verdict, call);
+			outcome = await workspace.gated(this.#botId, turnId, action, verdict, call, hasReadApp);
 		}
 		return "refused" in outcome ? this.#notRun(turnId, action.kind, outcome) : outcome;
 	}
@@ -2459,14 +2479,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		turnId: string,
 		step: string,
 		order: AppOrder,
+		named: UsableApp | undefined,
 		outcome: ChangeOutcome,
 	): Promise<Awaited<ReturnType<AppOrders["run"]>>> {
-		const account = "changed" in outcome ? outcome.changed : appNamed(this.#apps.usable, order.app);
+		const account = "changed" in outcome ? outcome.changed : named;
 		const use = (standing: ChipStanding | null) =>
 			account ? this.#useApp(turnId, account, step, standing) : undefined;
 		if ("changed" in outcome) {
 			const { answer, found, changed } = outcome;
-			if (answer) this.#read(turnId, { kind: "app", app: labelOf(changed) });
+			if (answer) await this.#read(turnId, { kind: "app", app: labelOf(changed) });
 			await use({ kind: "change", phase: "done" });
 			return { made: true, ...(answer && { answer }), ...(found && { found }) };
 		}
@@ -2476,8 +2497,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if ("refused" in why) await use(null);
 			else {
 				const name = account?.app.name ?? "The app";
-				if (why.detail !== undefined && account) {
-					this.#read(turnId, { kind: "app", app: labelOf(account) });
+				if (why.detail !== undefined) {
+					const app = account ? labelOf(account) : order.app;
+					await this.#read(turnId, { kind: "app", app });
 				}
 				await use({ kind: "change", phase: "failed", problem: problemOf(why, name) });
 				if (account) this.#noteLastingProblem(turnId, why, account);
@@ -2534,14 +2556,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return { text: refusal(why, detail), pause: false };
 	}
 
-	#readPages(turnId: string, job: ShellJob): void {
+	async #readPages(turnId: string, job: ShellJob): Promise<void> {
 		const origin = /AGENT_BROWSER_PAGE_CONTENT nonce=\S+ origin=(\S+)/.exec(job.output)?.[1];
 		if (origin && URL.canParse(origin) && /^https?:$/.test(new URL(origin).protocol)) {
-			this.#read(turnId, { kind: "site", host: pageOf(origin) });
+			await this.#read(turnId, { kind: "site", host: pageOf(origin) });
 		}
-		if (job.reached === null) this.#read(turnId, { kind: "site", host: "the web" });
+		if (job.reached === null) await this.#read(turnId, { kind: "site", host: "the web" });
 		const [host] = job.reached ?? [];
-		this.#read(turnId, host ? { kind: "site", host } : { kind: "computer" });
+		await this.#read(turnId, host ? { kind: "site", host } : { kind: "computer" });
 	}
 
 	async #review(turnId: string, action: ShellAction): Promise<Verdict> {
@@ -2562,7 +2584,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 						: {}),
 				action,
 				folder: `/work/${this.#botId}`,
-				readFrom: turn.read ? refOf(turn.read) : null,
+				readFrom: turn.read && turn.read.kind !== "app" ? refOf(turn.read) : null,
+				appsRead: turn.appsRead ?? [],
 			});
 			const answer = await this.#conversation.beside(
 				{ system: REVIEW_ACTION, prompt },
@@ -3177,7 +3200,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					: await this.#conversation.run(
 							note === undefined
 								? { id: turn.id, message: openingPrompt(turn), reply: turn.reply }
-								: { id: turn.id, message: note, reply: "", operation: crypto.randomUUID() },
+								: {
+										id: turn.id,
+										message: note,
+										reply: "",
+										operation: crypto.randomUUID(),
+										hasRead: hasReadBesidesBots(turn),
+									},
 							{ ...transport, fetch: observed },
 							signal,
 							(text) => {

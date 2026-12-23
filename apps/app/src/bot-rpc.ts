@@ -65,6 +65,7 @@ export interface Turn {
 	steered?: TurnSteer[];
 	publications?: TurnPublication[];
 	read?: Untrusted;
+	appsRead?: string[];
 	apps?: TurnAppUse[];
 	withoutApps?: ShownApp;
 	missingApp?: { app: ShownApp; accounts: number };
