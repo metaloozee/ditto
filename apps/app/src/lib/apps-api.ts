@@ -1,5 +1,7 @@
 import * as z from "zod/mini";
 
+import type { BotAppAccess } from "#/workspace-rpc.ts";
+
 import type { App, ConnectedApp, OfferedApps } from "./apps.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { refusal, UNREACHABLE } from "./model-access-api.ts";
@@ -30,6 +32,56 @@ export const readConnectedApps = () =>
 
 export const readOfferedApps = () =>
 	fetchParsed("/api/apps/catalogue", { cache: "no-store" }, offeredSchema);
+
+const accessSchema: z.ZodMiniType<BotAppAccess> = z.object({
+	bot: z.string(),
+	connection: z.string(),
+	on: z.boolean(),
+	repositories: z.optional(z.array(z.string())),
+});
+
+const availableSchema = z.object({
+	available: z.array(z.string()),
+	replaced: z.array(z.string()),
+});
+
+const accessPath = (workspaceId: string) => `/api/workspaces/${workspaceId}/app-access`;
+
+export async function readAppAccess(workspaceId: string): Promise<BotAppAccess[] | null> {
+	const read = await fetchParsed(
+		accessPath(workspaceId),
+		{ cache: "no-store" },
+		z.object({ access: z.array(accessSchema) }),
+	);
+	return read?.access ?? null;
+}
+
+export const readAvailableRepositories = (workspaceId: string, connection: string, bot: string) =>
+	fetchParsed(
+		`${accessPath(workspaceId)}/${connection}/${bot}/repositories`,
+		{ cache: "no-store" },
+		availableSchema,
+	);
+
+async function put(path: string, body: unknown): Promise<string | undefined> {
+	const response = await fetch(path, {
+		method: "PUT",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+	}).catch(() => null);
+	return refusal(response);
+}
+
+export const switchApp = (workspaceId: string, connection: string, bot: string, on: boolean) =>
+	put(`${accessPath(workspaceId)}/${connection}/${bot}`, { on });
+
+export const chooseRepository = (
+	workspaceId: string,
+	connection: string,
+	bot: string,
+	repository: string,
+	on: boolean,
+) => put(`${accessPath(workspaceId)}/${connection}/${bot}/repositories`, { repository, on });
 
 export async function leaveToConnect(app: string): Promise<string | undefined> {
 	const response = await fetch(`/api/apps/${encodeURIComponent(app)}/connect`, {

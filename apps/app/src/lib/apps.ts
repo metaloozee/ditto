@@ -1,3 +1,5 @@
+import type { BotAppAccess } from "#/workspace-rpc.ts";
+
 export interface App {
 	id: string;
 	name: string;
@@ -47,7 +49,7 @@ export type Disconnected = { revoked: boolean } | { refused: string };
 
 export interface RepositoryChoice {
 	chosen: readonly string[];
-	available: readonly string[];
+	available: readonly string[] | "loading" | "unavailable";
 }
 
 export interface BotApp {
@@ -116,6 +118,37 @@ export interface ReconnectRequestState {
 	status: "waiting" | "reconnected" | "different" | "declined";
 	signedInAs?: string;
 }
+
+export const withBots = (
+	connected: readonly ConnectedApp[],
+	access: readonly BotAppAccess[],
+	bots: readonly { id: string; name: string }[],
+): AppConnection[] =>
+	connected.map((connection) => ({
+		...connection,
+		bots: bots
+			.filter(({ id }) =>
+				access.some((each) => each.on && each.bot === id && each.connection === connection.id),
+			)
+			.map(({ name }) => name),
+		rules: [],
+	}));
+
+export const withAccess = (
+	connected: readonly ConnectedApp[],
+	access: readonly BotAppAccess[],
+	bot: string,
+): BotApp[] =>
+	withBots(connected, access, []).map((connection) => {
+		const own = access.find((each) => each.bot === bot && each.connection === connection.id);
+		return {
+			connection,
+			on: own?.on ?? false,
+			...(connection.app.hasRepositories && {
+				repositories: { chosen: own?.repositories ?? [], available: "loading" },
+			}),
+		};
+	});
 
 export const accountName = ({ app, who }: { app: App; who?: string }) =>
 	who ?? `${app.name} didn’t say which account this is`;

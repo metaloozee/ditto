@@ -46,6 +46,7 @@ import {
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { FilesPanel } from "#/components/files-panel.tsx";
 import { LiveApps } from "#/components/live-apps.tsx";
+import { LiveBotApps } from "#/components/live-bot-apps.tsx";
 import { LiveDeleteBot } from "#/components/live-delete-bot.tsx";
 import { LiveScreen, useLiveScreen } from "#/components/live-screen.tsx";
 import { useGroupThreads } from "#/components/live-threads.tsx";
@@ -1414,6 +1415,8 @@ function Home() {
 			main={
 				page === "apps" ? (
 					<LiveApps
+						workspaceId={workspaceId}
+						bots={everyone}
 						returned={outcome && { app: returnedApp, outcome }}
 						onReturnShown={() =>
 							void navigate({ to: "/", search: { view: "apps" }, replace: true })
@@ -1456,6 +1459,17 @@ function Home() {
 						onOverrideChange={(pair) => void changeOverride(pair)}
 						open={settingsOpen === botId}
 						onOpenChange={(open) => setSettingsOpen(open ? botId : undefined)}
+						apps={
+							<LiveBotApps
+								key={botId}
+								workspaceId={workspaceId}
+								bot={{ id: botId, name }}
+								onOpenApps={() => {
+									setSettingsOpen(undefined);
+									show("apps");
+								}}
+							/>
+						}
 						onDelete={
 							specialist &&
 							(() =>

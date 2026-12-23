@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { readConnectedApps, readOfferedApps } from "#/lib/apps-api.ts";
-import type { App, AppConnection, Catalogue, ConnectedApp } from "#/lib/apps.ts";
+import { readAppAccess, readConnectedApps, readOfferedApps } from "#/lib/apps-api.ts";
+import { withBots, type App, type Catalogue, type ConnectedApp } from "#/lib/apps.ts";
+import type { BotAppAccess, Member } from "#/workspace-rpc.ts";
 
-const offForEveryBot = (connected: ConnectedApp): AppConnection => ({
-	...connected,
-	bots: [],
-	rules: [],
-});
+interface Connected {
+	apps: readonly ConnectedApp[];
+	access: readonly BotAppAccess[];
+}
 
-export function useApps(onRead: (known: readonly App[]) => void) {
-	const [connections, setConnections] = useState<readonly AppConnection[]>([]);
+export function useApps(
+	workspaceId: string,
+	bots: readonly Pick<Member, "id" | "name">[],
+	onRead: (known: readonly App[]) => void,
+) {
+	const [connected, setConnected] = useState<Connected>({ apps: [], access: [] });
 	const [catalogue, setCatalogue] = useState<Catalogue>({ state: "loading" });
 	const read = useRef(onRead);
 	useEffect(() => {
@@ -20,18 +24,19 @@ export function useApps(onRead: (known: readonly App[]) => void) {
 	const load = useCallback(async () => {
 		setCatalogue({ state: "loading" });
 		const offering = readOfferedApps();
-		const connected = await readConnectedApps();
-		if (connected) setConnections(connected.map(offForEveryBot));
+		const [apps, access] = await Promise.all([readConnectedApps(), readAppAccess(workspaceId)]);
+		const known = apps && access;
+		if (known) setConnected({ apps, access });
 		const offered = await offering;
-		setCatalogue(connected && offered ? offered : { state: "unavailable" });
+		setCatalogue(known && offered ? offered : { state: "unavailable" });
 		read.current([
-			...(connected ?? []).map(({ app }) => app),
+			...(known ? apps : []).map(({ app }) => app),
 			...(offered?.state === "ready" ? offered.apps : []),
 		]);
-	}, []);
+	}, [workspaceId]);
 	useEffect(() => {
 		void load();
 	}, [load]);
 
-	return { connections, catalogue, reload: load };
+	return { connections: withBots(connected.apps, connected.access, bots), catalogue, reload: load };
 }
