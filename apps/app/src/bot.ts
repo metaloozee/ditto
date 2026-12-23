@@ -3,7 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
-import { appNamed } from "./app-calls.ts";
+import { appNamed } from "./app-actions.ts";
 import { AppReferences } from "./app-references.ts";
 import type { AppOrder, AppRefusal, UsableApp } from "./app-rpc.ts";
 import {

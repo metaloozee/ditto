@@ -1,7 +1,7 @@
 import { defineTool, type PromptSection, type ToolRegistration } from "@earendil-works/pi-durable";
 import { int, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 
-import { appNamed } from "./app-calls.ts";
+import { appNamed } from "./app-actions.ts";
 import { partOf } from "./app-results.ts";
 import type {
 	AppFault,

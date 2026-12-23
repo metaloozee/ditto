@@ -1,5 +1,6 @@
 import type { AppAccess } from "./app-access.ts";
 import {
+	appNamed,
 	effectOfChange,
 	filledIn,
 	isActionName,
@@ -65,9 +66,6 @@ function waitBeforeNextTry({ failed, waitMs }: AppFailure, tries: number): numbe
 	const wait = waitMs ?? FIRST_WAIT_MS * 2 ** (tries - 1);
 	return wait <= LONGEST_WAIT_MS ? wait : undefined;
 }
-
-export const appNamed = (usable: readonly UsableApp[], handle: string) =>
-	usable.find((each) => each.handle.toLowerCase() === handle.trim().toLowerCase());
 
 const lettersOf = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 

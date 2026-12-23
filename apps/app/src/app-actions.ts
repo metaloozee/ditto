@@ -1,4 +1,4 @@
-import type { CatalogueAction, MailRefusal } from "./app-rpc.ts";
+import type { CatalogueAction, MailRefusal, UsableApp } from "./app-rpc.ts";
 import { SEND_EMAIL } from "./lib/outgoing-mail.ts";
 import type { ActionSchema, ChangeEffect } from "./workspace-rpc.ts";
 
@@ -46,6 +46,9 @@ function declares(root: ActionSchema, schemas: ActionSchema[], value: unknown): 
 
 export const declaresAll = (schema: ActionSchema, args: Record<string, unknown>): boolean =>
 	declares(schema, [schema], args);
+
+export const appNamed = (usable: readonly UsableApp[], handle: string) =>
+	usable.find((each) => each.handle.toLowerCase() === handle.trim().toLowerCase());
 
 const ACTION_NAME = /^[A-Z][A-Z0-9_]{0,199}$/;
 
