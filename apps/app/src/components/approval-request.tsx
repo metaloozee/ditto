@@ -10,9 +10,11 @@ import { ConversationBubble, ConversationContent } from "#/components/ui/convers
 import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
-import type { ActionApproval } from "#/workspace-rpc.ts";
+import type { ActionApproval, ShellAction } from "#/workspace-rpc.ts";
 
-export type ApprovalState = Pick<ActionApproval, "bot" | "action" | "status" | "always">;
+export type ApprovalState = Pick<ActionApproval, "bot" | "status" | "always"> & {
+	action: ShellAction;
+};
 
 export function settled({ status, always }: Pick<ApprovalState, "status" | "always">) {
 	if (status === "declined") return { title: "Denied", detail: "It didn’t run", tone: "declined" };
@@ -38,6 +40,13 @@ export function settled({ status, always }: Pick<ApprovalState, "status" | "alwa
 			}
 		: { title: "Allowed once", detail: "Ditto is carrying on", tone: "allowed" };
 }
+
+const COPY: Record<ShellAction["kind"], { asks: string; risk: string }> = {
+	shell: {
+		asks: "I need your OK to run a command",
+		risk: "This command can affect files shared by all your bots.",
+	},
+};
 
 export function ApprovalRequest({
 	approval,
@@ -107,7 +116,7 @@ export function ApprovalRequest({
 						{pending && (
 							<p className="flex items-center gap-1.5 text-caption text-muted-foreground">
 								<HugeiconsIcon icon={Alert02Icon} aria-hidden className="size-3.5 shrink-0" />
-								This command can affect files shared by all your bots.
+								{COPY[approval.action.kind].risk}
 							</p>
 						)}
 					</Step>
@@ -119,7 +128,9 @@ export function ApprovalRequest({
 	return (
 		<>
 			<ConversationBubble>
-				<ConversationContent>I need your OK to run a command for “{task}”.</ConversationContent>
+				<ConversationContent>
+					{COPY[approval.action.kind].asks} for “{task}”.
+				</ConversationContent>
 			</ConversationBubble>
 			<ConversationBubble className="w-full max-w-md">{card}</ConversationBubble>
 		</>
@@ -160,14 +171,17 @@ function SettledHead({ approval }: { approval: ApprovalState }) {
 }
 
 function ActionShown({ approval: { action, bot } }: { approval: ApprovalState }) {
-	return (
-		<div className="flex flex-col gap-1 rounded-lg bg-muted px-3 py-2">
-			<code className="font-mono text-[0.8125rem] break-all whitespace-pre-wrap">
-				{action.command}
-			</code>
-			<span className="text-caption text-muted-foreground">
-				in <span className="font-mono text-[0.75rem]">/work/{bot}</span>
-			</span>
-		</div>
-	);
+	switch (action.kind) {
+		case "shell":
+			return (
+				<div className="flex flex-col gap-1 rounded-lg bg-muted px-3 py-2">
+					<code className="font-mono text-[0.8125rem] break-all whitespace-pre-wrap">
+						{action.command}
+					</code>
+					<span className="text-caption text-muted-foreground">
+						in <span className="font-mono text-[0.75rem]">/work/{bot}</span>
+					</span>
+				</div>
+			);
+	}
 }

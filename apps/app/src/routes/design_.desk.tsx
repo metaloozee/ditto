@@ -83,7 +83,7 @@ const REQUESTS: readonly DeskRequest[] = [
 		waited: 26,
 		kind: "uncertain",
 		uncertain: {
-			command: 'curl -X POST https://forms.acme.example/quote -d "seats=40"',
+			what: 'curl -X POST https://forms.acme.example/quote -d "seats=40"',
 			happened:
 				"The quote request may already have reached Acme. It was sent at 1:51 PM and no reply came back.",
 			risk: "Trying again could send Acme a second request.",
@@ -152,7 +152,7 @@ const REQUESTS: readonly DeskRequest[] = [
 		waited: 14,
 		kind: "uncertain",
 		uncertain: {
-			command: "curl https://billing.example/api/invoices?quarter=Q3",
+			what: "curl https://billing.example/api/invoices?quarter=Q3",
 			happened: "The invoice export may already have started. No reply came back.",
 			risk: "Trying again could start a second export.",
 			status: "declined",

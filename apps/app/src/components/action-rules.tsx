@@ -17,7 +17,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select.tsx";
-import type { ActionRule } from "#/workspace-rpc.ts";
+import type { ActionRule, NewRule } from "#/workspace-rpc.ts";
 
 type Effect = ActionRule["effect"];
 
@@ -36,14 +36,14 @@ export function ActionRulesSection({
 	onRemove,
 	initialAdding = false,
 }: {
-	rules: readonly ActionRule[] | null;
-	onAdd: (rule: Pick<ActionRule, "effect" | "kind" | "pattern">) => Promise<string | void>;
+	rules: readonly ActionRule<"shell">[] | null;
+	onAdd: (rule: NewRule<"shell">) => Promise<string | void>;
 	onRemove: (id: string) => void;
 	initialAdding?: boolean;
 }) {
 	const id = useId();
 	const [adding, setAdding] = useState(initialAdding);
-	const [removing, setRemoving] = useState<ActionRule>();
+	const [removing, setRemoving] = useState<ActionRule<"shell">>();
 	return (
 		<section aria-labelledby={`${id}-heading`} className="flex flex-col gap-4">
 			<div className="flex flex-col gap-1">
@@ -164,7 +164,7 @@ function AddRuleForm({
 	onAdd,
 }: {
 	onCancel: () => void;
-	onAdd: (rule: Pick<ActionRule, "effect" | "kind" | "pattern">) => Promise<string | void>;
+	onAdd: (rule: NewRule<"shell">) => Promise<string | void>;
 }) {
 	const id = useId();
 	const field = useRef<HTMLInputElement>(null);

@@ -1,11 +1,15 @@
 import type { Turn } from "./bot-rpc.ts";
+import { actionText } from "./lib/actions.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import type {
 	ActionApproval,
 	BlockedSite,
+	DeskAction,
 	DeskApproval,
+	DeskReconnect,
 	DeskSite,
 	Member,
+	ReconnectRequest,
 	TaskView,
 } from "./workspace-rpc.ts";
 
@@ -17,7 +21,9 @@ export interface DeskSources {
 	deletedBots: () => Promise<Member[]>;
 	approvals: () => ActionApproval[];
 	sites: () => BlockedSite[];
+	reconnects: () => ReconnectRequest[];
 	tasks: () => TaskView[];
+	actionsOutsideTasks: () => Omit<DeskAction, "title">[];
 	taskTitle: (task: string) => string | undefined;
 	turnTitle: (bot: string, turn: string) => string | undefined;
 }
@@ -64,9 +70,12 @@ export class DeskFeed {
 	}
 
 	async #frame(deleted?: Member[]): Promise<string> {
-		const { approvals, sites, tasks, taskTitle, turnTitle } = this.#sources;
+		const { approvals, sites, reconnects, tasks, actionsOutsideTasks, taskTitle, turnTitle } =
+			this.#sources;
 		const asked = approvals();
 		const blocked = sites();
+		const lost = actionsOutsideTasks();
+		const toReconnect = reconnects();
 		await this.#readSubjects([
 			...asked.flatMap(({ bot, task, turn = task }) =>
 				taskTitle(task) === undefined ? [{ bot, turn }] : [],
@@ -74,13 +83,15 @@ export class DeskFeed {
 			...blocked.flatMap(({ bot, task: turn }) =>
 				turnTitle(bot, turn) === undefined ? [{ bot, turn }] : [],
 			),
+			...lost.map(({ bot, action }) => ({ bot, turn: action.task })),
+			...toReconnect.filter(({ bot, turn }) => turnTitle(bot, turn) === undefined),
 		]);
 		const requests = asked.map((approval): DeskApproval => ({
 			approval,
 			title:
 				taskTitle(approval.task) ??
 				this.#subjects.get(`${approval.bot}:${approval.turn ?? approval.task}`) ??
-				approval.action.command,
+				actionText(approval.action),
 		}));
 		const siteRequests = blocked.map((site): DeskSite => ({
 			site,
@@ -89,7 +100,26 @@ export class DeskFeed {
 				this.#subjects.get(`${site.bot}:${site.task}`) ??
 				site.host,
 		}));
-		return JSON.stringify({ type: "desk", requests, sites: siteRequests, tasks: tasks(), deleted });
+		const actions = lost.map(({ bot, action }): DeskAction => ({
+			bot,
+			action,
+			title: this.#subjects.get(`${bot}:${action.task}`) ?? actionText(action),
+		}));
+		return JSON.stringify({
+			type: "desk",
+			requests,
+			sites: siteRequests,
+			tasks: tasks(),
+			actions,
+			reconnects: toReconnect.map((request): DeskReconnect => ({
+				request,
+				title:
+					turnTitle(request.bot, request.turn) ??
+					this.#subjects.get(`${request.bot}:${request.turn}`) ??
+					request.app.name,
+			})),
+			deleted,
+		});
 	}
 
 	async #readSubjects(asked: { bot: string; turn: string }[]): Promise<void> {

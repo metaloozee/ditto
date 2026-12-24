@@ -9,11 +9,16 @@ import {
 	type TaskState,
 	type TaskView,
 	type TaskWait,
+	type TooLate,
+	tooLateSchema,
 	type UncertainAnswer,
 	waitsOnOwner,
 } from "#/workspace-rpc.ts";
 
+import { actionText, gatedActionSchema, sameAction } from "./actions.ts";
+import { changeOf } from "./app-changes.ts";
 import { approvalSchema } from "./approvals.ts";
+import type { AppChange, UncertainAppChange } from "./apps.ts";
 import { refusalSchema } from "./model-access-api.ts";
 import { publicationSchema } from "./turn.ts";
 
@@ -33,10 +38,11 @@ export type Phase =
 	| "cancelled";
 
 export interface UncertainAction {
-	command: string;
+	what: string;
+	change?: AppChange;
 	happened: string;
 	risk: string;
-	status: "waiting" | "once" | "declined" | "expired";
+	status: "waiting" | "once" | "declined" | "expired" | TooLate;
 	awaited?: true;
 }
 
@@ -114,6 +120,10 @@ export const ANSWERED = {
 	declined: "It wasn’t tried again. The first request may still have gone through.",
 	expired:
 		"You didn’t answer in time, so it wasn’t tried again. The first request may still have gone through.",
+	"turn-over":
+		"You allowed one more try, but the reply had already ended, so it wasn’t tried again. The first request may still have gone through.",
+	"access-ended":
+		"You allowed one more try, but access ended first, so it wasn’t tried again. The first request may still have gone through.",
 } as const;
 
 const stateSchema: z.ZodMiniType<TaskState> = z.enum([
@@ -131,6 +141,7 @@ const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("approval"), id: z.string() }),
 	z.object({ kind: z.literal("uncertain"), id: z.string() }),
 	z.object({ kind: z.literal("site"), host: z.string() }),
+	z.object({ kind: z.literal("reconnect"), id: z.string(), app: z.string() }),
 	z.object({ kind: z.literal("subtasks") }),
 	z.object({
 		kind: z.literal("check"),
@@ -148,19 +159,22 @@ const standing = {
 	waitsFor: z.optional(waitSchema),
 };
 
-const actionSchema: z.ZodMiniType<TaskAction> = z.object({
-	id: z.string(),
-	task: z.string(),
-	command: z.string(),
-	outcome: z.enum(["confirmed", "stopped", "unknown"]),
-	sentAt: z.string(),
-	started: z.boolean(),
-	exit: z.optional(z.nullable(z.number())),
-	lostAt: z.optional(z.string()),
-	answer: z.optional(z.enum(["once", "declined"])),
-	answeredAt: z.optional(z.string()),
-	answeredVia: z.optional(answeredViaSchema),
-});
+export const actionSchema: z.ZodMiniType<TaskAction> = z.intersection(
+	gatedActionSchema,
+	z.object({
+		id: z.string(),
+		task: z.string(),
+		outcome: z.enum(["confirmed", "stopped", "unknown"]),
+		sentAt: z.string(),
+		started: z.boolean(),
+		exit: z.optional(z.nullable(z.number())),
+		lostAt: z.optional(z.string()),
+		answer: z.optional(z.enum(["once", "declined"])),
+		answeredAt: z.optional(z.string()),
+		answeredVia: z.optional(answeredViaSchema),
+		tooLate: z.optional(tooLateSchema),
+	}),
+);
 
 export const taskViewSchema: z.ZodMiniType<TaskView> = z.object({
 	...standing,
@@ -212,7 +226,8 @@ function noteOf({ bot, state, waitsFor, missing }: Standing): string | undefined
 function nextOf({ bot, state, waitsFor }: Standing): string | undefined {
 	if (state === "failed") return "Ask Ditto to try another way.";
 	if (waitsFor?.kind === "check" && waitsFor.overdue) return "Ask Ditto to check it again.";
-	if (waitsFor?.kind === "site") return `Answer in ${bot.name}’s conversation.`;
+	if (waitsFor?.kind === "site" || waitsFor?.kind === "reconnect")
+		return `Answer in ${bot.name}’s conversation.`;
 	return undefined;
 }
 
@@ -227,16 +242,47 @@ const shown = (task: Standing | TaskView["subtasks"][number]) => ({
 const timeOf = (at: string) =>
 	new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
+export function uncertainActionOf(action: TaskAction): UncertainAction {
+	const time = timeOf(action.sentAt);
+	switch (action.kind) {
+		case "shell":
+			return {
+				what: action.command,
+				happened: action.started
+					? `This command started at ${time}, but the computer stopped answering before it said how it went.`
+					: `This command was sent at ${time}, but the computer stopped answering, so it may or may not have run.`,
+				risk: "If it did go through, trying again does it twice.",
+				status: action.answer ?? "waiting",
+			};
+		case "app":
+			return {
+				what: actionText(action),
+				change: changeOf(action),
+				happened: `Ditto sent this at ${time} and ${action.app.name} never answered. It may already have happened.`,
+				risk: `Check in ${action.app.name} first. Ditto can’t look it up, and trying again could do it twice.`,
+				status: action.tooLate ?? action.answer ?? "waiting",
+			};
+	}
+}
+
+export const uncertainChangeOf = (
+	{ change, status }: UncertainAction,
+	{ sentAt }: TaskAction,
+): UncertainAppChange | undefined =>
+	change && {
+		change,
+		sentAt: timeOf(sentAt),
+		risk: "trying again could do it twice.",
+		status,
+	};
+
 export function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
 	const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
-	const time = timeOf(action.sentAt);
+	const uncertain = uncertainActionOf(action);
+	const expired = uncertain.status === "waiting" && task && isOver(shown(task));
 	return {
-		command: action.command,
-		happened: action.started
-			? `This command started at ${time}, but the computer stopped answering before it said how it went.`
-			: `This command was sent at ${time}, but the computer stopped answering, so it may or may not have run.`,
-		risk: "If it did go through, trying again does it twice.",
-		status: action.answer ?? (task && isOver(shown(task)) ? "expired" : "waiting"),
+		...uncertain,
+		...(expired ? { status: "expired" as const } : {}),
 		...(unsettledIn(view)?.id === action.id ? { awaited: true as const } : {}),
 	};
 }
@@ -248,7 +294,7 @@ const retryOf = (view: TaskView, action: TaskAction): TaskAction | undefined => 
 		(each) =>
 			each.id !== action.id &&
 			each.task === action.task &&
-			each.command === action.command &&
+			sameAction(each, action) &&
 			Date.parse(each.sentAt) >= allowed,
 	);
 };
@@ -264,12 +310,14 @@ export const unsettledIn = (view: TaskView): TaskAction | undefined => {
 };
 
 function effectsOf(view: TaskView): Pick<Task, "confirmed" | "unknown"> {
-	const said = ({ command, sentAt, exit }: TaskAction, verb: string) =>
-		`${command}, ${verb} at ${timeOf(sentAt)}${exit ? ` (exit code ${exit})` : ""}`;
+	const said = (action: TaskAction, verb: string) =>
+		`${actionText(action)}, ${verb} at ${timeOf(action.sentAt)}${action.exit ? ` (exit code ${action.exit})` : ""}`;
 	const confirmed = view.actions.filter(({ outcome }) => outcome === "confirmed");
 	const unknown = view.actions.filter(({ outcome }) => outcome !== "confirmed");
 	return {
-		...(confirmed.length ? { confirmed: confirmed.map((each) => said(each, "run")) } : {}),
+		...(confirmed.length
+			? { confirmed: confirmed.map((each) => said(each, each.kind === "app" ? "made" : "run")) }
+			: {}),
 		...(unknown.length
 			? {
 					unknown: unknown.map((each) =>
@@ -302,6 +350,12 @@ export function taskOf(view: TaskView): Task {
 		...(asking?.waitsFor?.kind === "site"
 			? {
 					note: `${asking.bot.name} can’t reach ${asking.waitsFor.host} until you allow it.`,
+					next: nextOf(asking),
+				}
+			: {}),
+		...(asking?.waitsFor?.kind === "reconnect"
+			? {
+					note: `${asking.bot.name} can’t use ${asking.waitsFor.app} until you sign in to it again.`,
 					next: nextOf(asking),
 				}
 			: {}),

@@ -27,7 +27,7 @@ const INTRO = file("intro.md", 1830, "# Choosing a vendor\n");
 const RESEARCH = { id: "research", title: "Compare vendor pricing", bot: "Researcher" };
 const INTRO_TASK = { id: "intro", title: "Draft the report intro", bot: "Writer" };
 const QUOTE = {
-	command: 'curl -X POST https://forms.acme.example/quote -d "seats=40"',
+	what: 'curl -X POST https://forms.acme.example/quote -d "seats=40"',
 	happened:
 		"The quote request may already have reached Acme. It was sent at 2:14 PM and no reply came back.",
 	risk: "Trying again could send Acme a second request.",

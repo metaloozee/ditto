@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import type { TestProject } from "vite-plus/test/node";
 
+import { COMPOSIO_API_KEY } from "./fake-composio.ts";
 import { startFakeUpstream } from "./fake-upstream.ts";
 
 declare module "vite-plus/test" {
@@ -73,6 +74,8 @@ async function startStage() {
 			COMPUTER_CHECKPOINT_SECONDS: String(COMPUTER_CHECKPOINT_SECONDS),
 			SCREEN_WAIT_SECONDS: String(SCREEN_WAIT_SECONDS),
 			CREDENTIALS_ENCRYPTION_KEY,
+			COMPOSIO_API_KEY,
+			COMPOSIO_BASE_URL: `${upstream.url}/composio`,
 			OPENCODE_BASE_URL: `${upstream.url}/opencode.ai/inference/openai/v1`,
 		},
 	});

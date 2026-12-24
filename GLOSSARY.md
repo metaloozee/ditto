@@ -164,7 +164,7 @@ _Avoid_: Document, attachment
 
 **Unverified**
 
-A fact or memory file from a website, a command, an email, or another bot. The bot keeps the source and uses an unverified fact only once the owner confirms it.
+A fact or memory file from a website, an app, a command, an email, or another bot. What another bot passes on also names the apps it was read from. The bot keeps the source and uses an unverified fact only once the owner confirms it.
 _Avoid_: Unconfirmed, external
 
 **Shared profile**
@@ -173,7 +173,7 @@ The preferences and facts the owner explicitly shares for use by the whole team.
 
 **App connection**
 
-Permission the owner gives Ditto to use an external service on their behalf. The owner chooses which bots can use which actions. An app connection is separate from a Ditto sign-in method and from a model connection.
+Permission the owner gives Ditto to use one account at an external service on their behalf. Composio holds the access. Two accounts of one app are two app connections. Access is per bot: the owner switches an app connection on for each bot, and for GitHub chooses which repositories that bot can use. A new app connection is off for every bot. An app connection is separate from a Ditto sign-in method and from a model connection.
 
 **Deliverable**
 
@@ -206,27 +206,27 @@ _Avoid_: Preset, bundle
 
 **Site request**
 
-A bot asking the owner, in the conversation, to approve a site the shared computer was blocked from reaching.
+A bot asking the owner, in the conversation, to approve a site the shared computer was blocked from reaching. It shows the whole address that opens once the owner allows the site.
 _Avoid_: Permission prompt, popup
 
 **Approval request**
 
-A bot asking the owner to approve one exact action, such as running a shell command or sending a message. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
+A bot asking the owner to approve one exact action, such as running a shell command or making a change in an app. For a change in an app it shows the account, the action and the complete arguments. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
 _Avoid_: Permission, consent
 
 **Uncertain action**
 
-A command that was sent to the shared computer and whose answer was lost, so nobody can tell whether it ran. In a task, the owner allows one more try or none. It is not an approval request: the action was already allowed once.
+A command sent to the shared computer, or a change sent to an app, whose answer was lost, so nobody can tell whether it happened. A change in an app can’t be looked up. The owner allows one more try or none, wherever it was sent: in a task, in the bot's own conversation or in a group thread. The bot waits for that answer. It is not an approval request: the action was already allowed once.
 _Avoid_: Failed action, timeout
 
 **Action rule**
 
-A standing rule of the owner's that decides a kind of action before anyone reviews it: never allow it, ask first, or allow it. Never allow wins over Ask first, which wins over Allow. Answering an approval request with Always allow saves one.
+A standing rule of the owner's that decides a kind of action before anyone reviews it: never allow it, ask first, or allow it. It covers shell commands that match a pattern, or one action on one app connection, for every bot that has the app. Never allow wins over Ask first, which wins over Allow. In a turn that has read an app, Allow also needs an action review to agree, and never covers sending an email. Answering an approval request with Always allow saves one. An app action that deletes, or has no mark, can't be always allowed. A rule gives a bot no access to an app or repository, and disconnecting the account removes its rules.
 _Avoid_: Policy, permission
 
 **Action review**
 
-The check a shell command gets when no action rule or earlier answer decides it. A reviewer asks the owner when the command looks destructive, irreversible, unrelated to the request, or likely to send data away. Missing or unreadable reviews also ask the owner.
+The check a shell command gets when no action rule or earlier answer decides it, and, once the turn has read an app, also when a rule allows it. A reviewer asks the owner when the command looks destructive, irreversible, unrelated to the request, or likely to send data away. Missing or unreadable reviews also ask the owner. A change in an app is reviewed only when a rule allows it and the turn has read an app. Without a rule it always asks the owner.
 _Avoid_: Classifier, auto mode
 
 **Files backup**

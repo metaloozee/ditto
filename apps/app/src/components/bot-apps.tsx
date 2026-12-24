@@ -7,6 +7,7 @@ import { AppTile, SearchField } from "#/components/app-tile.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Checkbox } from "#/components/ui/checkbox.tsx";
+import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { accountName, type AppConnection, type BotApp, type RepositoryChoice } from "#/lib/apps.ts";
@@ -23,10 +24,13 @@ const tellIfRefused = async (answer: Answered) => {
 
 const repositories = (count: number) => (count === 1 ? "1 repository" : `${count} repositories`);
 
-const split = ({ chosen, available }: RepositoryChoice) => ({
-	usable: chosen.filter((name) => available.includes(name)),
-	gone: chosen.filter((name) => !available.includes(name)),
-});
+const split = ({ chosen, available, isCut }: RepositoryChoice) =>
+	typeof available === "string" || isCut
+		? { usable: chosen, gone: [] }
+		: {
+				usable: chosen.filter((name) => available.includes(name)),
+				gone: chosen.filter((name) => !available.includes(name)),
+			};
 
 export function AccountLine({ connection }: { connection: AppConnection }) {
 	const { who, expired } = connection;
@@ -50,9 +54,9 @@ export function AccountLine({ connection }: { connection: AppConnection }) {
 function summary(apps: readonly BotApp[]) {
 	const on = apps.filter((app) => app.on);
 	if (on.length === 0) return "None switched on";
-	return [...new Set(on.map(({ connection }) => connection.app))]
+	return [...new Map(on.map(({ connection }) => [connection.app.id, connection.app])).values()]
 		.map((app) => {
-			const same = on.filter(({ connection }) => connection.app === app);
+			const same = on.filter(({ connection }) => connection.app.id === app.id);
 			if (!app.hasRepositories) {
 				return same.length === 1 ? app.name : `${app.name}, ${same.length} accounts`;
 			}
@@ -71,6 +75,7 @@ export function BotApps({
 	initialOpen = false,
 	onSwitch,
 	onRepository,
+	onReloadRepositories,
 	onOpenApps,
 }: {
 	bot: string;
@@ -78,6 +83,7 @@ export function BotApps({
 	initialOpen?: boolean;
 	onSwitch: (connection: string, on: boolean) => Answered;
 	onRepository: (connection: string, repository: string, on: boolean) => Answered;
+	onReloadRepositories: (connection: string) => void;
 	onOpenApps: () => void;
 }) {
 	const id = useId();
@@ -118,6 +124,7 @@ export function BotApps({
 								onRepository={(name, next) =>
 									void tellIfRefused(onRepository(app.connection.id, name, next))
 								}
+								onReload={() => onReloadRepositories(app.connection.id)}
 							/>
 						))}
 					</ul>
@@ -147,11 +154,13 @@ function AppSwitch({
 	app: { connection, on, repositories: choice },
 	onSwitch,
 	onRepository,
+	onReload,
 }: {
 	bot: string;
 	app: BotApp;
 	onSwitch: (on: boolean) => void;
 	onRepository: (name: string, on: boolean) => void;
+	onReload: () => void;
 }) {
 	const id = useId();
 	const [choosing, setChoosing] = useState(false);
@@ -183,7 +192,13 @@ function AppSwitch({
 					description={`${bot} can use ${connection.app.name} only in the ones you choose. Changes apply right away.`}
 					actions={<Button onClick={() => setChoosing(false)}>Done</Button>}
 				>
-					<Repositories bot={bot} connection={connection} choice={choice} onChange={onRepository} />
+					<Repositories
+						bot={bot}
+						connection={connection}
+						choice={choice}
+						onChange={onRepository}
+						onReload={onReload}
+					/>
 				</TaskSheet>
 			)}
 		</li>
@@ -205,16 +220,19 @@ function Repositories({
 	connection,
 	choice,
 	onChange,
+	onReload,
 }: {
 	bot: string;
 	connection: AppConnection;
 	choice: RepositoryChoice;
 	onChange: (name: string, on: boolean) => void;
+	onReload: () => void;
 }) {
 	const [query, setQuery] = useState("");
 	const [chosenAtFirst] = useState(choice.chosen);
 	const { usable, gone } = split(choice);
-	const found = choice.available
+	const listed = typeof choice.available === "string" ? chosenAtFirst : choice.available;
+	const found = listed
 		.filter((name) => name.toLowerCase().includes(query.trim().toLowerCase()))
 		.sort(
 			(a, b) =>
@@ -255,14 +273,29 @@ function Repositories({
 				))}
 			</ul>
 			<p role="status" className="text-caption text-pretty text-muted-foreground tabular-nums">
-				{choice.available.length === 0
-					? `${connection.who ?? "This account"} has no repositories.`
-					: found.length === 0
-						? `No repository matches “${query.trim()}”.`
-						: usable.length === 0
-							? `None chosen. ${bot} can’t use ${connection.app.name} yet.`
-							: `${usable.length} of ${choice.available.length} chosen`}
+				{choice.available === "loading"
+					? "Loading repositories"
+					: choice.available === "unavailable"
+						? "The full list didn’t load."
+						: choice.available.length === 0
+							? `${connection.who ?? "This account"} has no repositories.`
+							: found.length === 0
+								? `No repository matches “${query.trim()}”.`
+								: usable.length === 0
+									? `None chosen. ${bot} can’t use ${connection.app.name} yet.`
+									: `${usable.length} of ${choice.available.length} chosen`}
 			</p>
+			{choice.isCut && (
+				<p className="text-caption text-pretty text-muted-foreground tabular-nums">
+					Only the first {choice.available.length.toLocaleString("en")} repositories are listed, by
+					name. {bot} can’t use the others.
+				</p>
+			)}
+			{choice.available === "unavailable" && (
+				<Button variant="outline" className="self-start" onClick={onReload}>
+					Try again
+				</Button>
+			)}
 		</div>
 	);
 }
@@ -289,3 +322,20 @@ function RepositoryRow({
 		</li>
 	);
 }
+
+export const LoadingBotApps = ({ bot }: { bot: string }) => (
+	<div role="status">
+		<span className="sr-only">Loading {bot}’s apps</span>
+		<Skeleton className="h-12 w-full" />
+	</div>
+);
+
+export const UnreadBotApps = ({ bot, onReload }: { bot: string; onReload: () => void }) => (
+	<div role="status" className="flex flex-col items-start gap-1">
+		<p className="font-semibold">Apps</p>
+		<p className="text-pretty text-muted-foreground">{bot}’s apps didn’t load.</p>
+		<Button variant="outline" size="sm" className="mt-1 max-md:min-h-11" onClick={onReload}>
+			Try again
+		</Button>
+	</div>
+);

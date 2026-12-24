@@ -1,7 +1,17 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
+import type { AppFailure, CatalogueAction, ChangeAnswer } from "./app-rpc.ts";
+import type {
+	ConnectedApp,
+	ConnectReturn,
+	Disconnected,
+	OfferedApps,
+	UnrevokedApp,
+	WhyUnrevoked,
+} from "./lib/apps.ts";
 import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
+import type { AnsweredVia } from "./workspace-rpc.ts";
 
 export interface ModelAccessView {
 	connections: (Omit<Connection, "resetsAt"> & { resetsAt?: string })[];
@@ -45,6 +55,31 @@ export interface IdleBotsView {
 	last?: Omit<Tidy, "botId"> & { bot: string };
 }
 
+export type AppConnectRefusal =
+	| "off"
+	| "unavailable"
+	| "not-offered"
+	| "not-asked"
+	| "not-connected";
+
+export interface AppReturn {
+	attemptId: string;
+	accountId?: string;
+	failed: boolean;
+}
+
+export interface AppRepository {
+	id: number;
+	name: string;
+}
+
+export interface ListedRepositories {
+	repositories: AppRepository[];
+	isCut?: true;
+}
+
+export type AppRepositories = ListedRepositories | { refused: "not-connected" | "unavailable" };
+
 export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTestRpc {
 	view(): Promise<ModelAccessView>;
 	idleBots(): Promise<IdleBots>;
@@ -77,4 +112,48 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 		metAt?: string,
 	): Promise<Fault | null>;
 	check(accountId: string, connectionId: string): Promise<ConnectionState | null>;
+	connectedApps(): Promise<ConnectedApp[]>;
+	unrevokedApps(): Promise<UnrevokedApp[]>;
+	sawUnrevokedApp(connection: string, why: WhyUnrevoked): Promise<void>;
+	offeredApps(): Promise<OfferedApps>;
+	connectApp(
+		sessionId: string,
+		app: string,
+	): Promise<{ url: string } | { refused: AppConnectRefusal }>;
+	reconnectApp(
+		sessionId: string,
+		asked: { workspaceId: string; request: string; via: AnsweredVia },
+	): Promise<{ url: string } | { refused: AppConnectRefusal }>;
+	reconnectAppFromSettings(
+		sessionId: string,
+		connection: string,
+		workspaceId: string,
+	): Promise<{ url: string } | { refused: AppConnectRefusal }>;
+	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn>;
+	abandonConnectingApp(attemptId: string): Promise<void>;
+	appRepositories(connection: string): Promise<AppRepositories>;
+	appRepositoryId(
+		connection: string,
+		owner: string,
+		repo: string,
+	): Promise<{ id: number } | AppFailure>;
+	findAppActions(
+		connection: string,
+		query: string,
+	): Promise<{ actions: CatalogueAction[] } | AppFailure>;
+	appAction(connection: string, slug: string): Promise<{ action: CatalogueAction } | AppFailure>;
+	openAppSession(connection: string, bot: string, change?: string): Promise<AppFailure | null>;
+	sendAppChange(
+		connection: string,
+		bot: string,
+		slug: string,
+		args: Record<string, unknown>,
+	): Promise<ChangeAnswer>;
+	sendAppCall(
+		connection: string,
+		bot: string,
+		slug: string,
+		args: Record<string, unknown>,
+	): Promise<{ result: string | null } | AppFailure>;
+	disconnectApp(connection: string, workspaceId: string): Promise<Disconnected | null>;
 }

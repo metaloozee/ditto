@@ -171,6 +171,8 @@ function provenance({ source, unverified }: MemoryMatch): string {
 			return `read on ${source.host}, ${checked}`;
 		case "email":
 			return `an email from ${source.from}, ${checked}`;
+		case "app":
+			return `read in ${source.app}, ${checked}`;
 		case "bot":
 			return `${source.bot}, another bot, ${checked}`;
 	}
@@ -187,7 +189,7 @@ export const quotesUnverified = (message: Message): boolean =>
 
 export function memorySearchTool(
 	search: (query: string, limit: number) => MemoryMatch[],
-	read: (source: Untrusted) => void,
+	read: (source: Untrusted) => Promise<void>,
 ): ToolRegistration {
 	return defineTool({
 		name: MEMORY_SEARCH,
@@ -200,7 +202,7 @@ export function memorySearchTool(
 			const untrusted = matches.flatMap((match) =>
 				match.unverified && match.source.kind !== "message" ? [match.source] : [],
 			);
-			for (const source of untrusted) read(source);
+			for (const source of untrusted) await read(source);
 			if (!matches.length) {
 				return {
 					output: [{ type: "text", text: `Nothing in your memory mentions "${query.trim()}".` }],

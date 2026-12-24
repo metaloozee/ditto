@@ -57,6 +57,8 @@ export interface Transport {
 
 export type Outcome =
 	| { ended: "answered" }
+	| { ended: "by-a-tool" }
+	| { ended: "out-of-rounds" }
 	| { ended: "stopped" }
 	| { ended: "failed"; error: string };
 
@@ -270,18 +272,95 @@ function contributions(entries: readonly EntryRecord[]): (entry: EntryRecord) =>
 	};
 }
 
+const TURN_ENTRY = "ditto.turn";
+const LEFT_OUT_ENTRY = "ditto.untrusted-left-out";
+
+interface TurnStart {
+	turn: string;
+	hasRead: boolean;
+	at: EntryId;
+}
+
+async function turnStarts(pages: EntryPages, oldest: EntryId): Promise<TurnStart[]> {
+	const newestFirst: TurnStart[] = [];
+	for await (const { id, kind, data } of scan(pages, { order: "descending" })) {
+		const { turn, hasRead } = (data ?? {}) as { turn?: unknown; hasRead?: unknown };
+		if (kind !== TURN_ENTRY || typeof turn !== "string") continue;
+		newestFirst.push({ turn, hasRead: hasRead === true, at: id });
+		if (id < oldest) break;
+	}
+	return newestFirst;
+}
+
+function changingTurns(
+	entries: readonly EntryRecord[],
+	starts: readonly TurnStart[],
+	turn: string,
+	untrusted: (message: Message) => boolean,
+): { leftOut: ContextEdit[]; putBack: ContextEdit[] } {
+	const startOf = ({ id }: EntryRecord) => starts.find(({ at }) => at < id);
+	const of = (owner: string) =>
+		entries.filter((entry) => !CompactionEntry.is(entry) && startOf(entry)?.turn === owner);
+	const before = starts[0]?.turn;
+	if (before === turn) return { leftOut: [], putBack: [] };
+	const lastRun = lastIndex(entries, (entry) => UserEntry.is(entry));
+	return {
+		leftOut: leavingOutUntrusted(
+			entries,
+			before === undefined ? entries.slice(Math.max(0, lastRun)) : of(before),
+			untrusted,
+			(entry) => startOf(entry)?.hasRead === true,
+		),
+		putBack: puttingBack(entries, of(turn)),
+	};
+}
+
+function puttingBack(entries: readonly EntryRecord[], own: readonly EntryRecord[]): ContextEdit[] {
+	return own.flatMap(({ id, model = [] }): ContextEdit[] => {
+		const edited = entries.flatMap(({ kind, edits = [] }) =>
+			edits.filter(({ target }) => target === id).map((edit) => ({ kind, edit })),
+		);
+		if (edited.at(-1)?.kind !== LEFT_OUT_ENTRY) return [];
+		const kept = edited.filter(({ kind }) => ![LEFT_OUT_ENTRY, TURN_ENTRY].includes(kind)).at(-1);
+		return [kept?.edit ?? { target: id, action: "replace", messages: model }];
+	});
+}
+
 function leavingOutUntrusted(
 	entries: readonly EntryRecord[],
+	turn: readonly EntryRecord[],
 	untrusted: (message: Message) => boolean,
-	asks: string,
+	followsReading: (entry: EntryRecord) => boolean,
 ): ContextEdit[] {
-	const asked = lastIndex(entries, (entry) => UserEntry.is(entry));
-	const run = entries.slice(asked + 1);
 	const shown = contributions(entries);
-	const opening = entries[asked];
+	const runs: EntryRecord[][] = [];
+	for (const entry of turn) {
+		if (!shown(entry).length) continue;
+		const run = runs.at(-1);
+		if (run && !UserEntry.is(entry)) run.push(entry);
+		else runs.push([entry]);
+	}
+	let hasRead = false;
+	return runs.flatMap((run) => {
+		hasRead ||= run.slice(0, 1).some(followsReading);
+		const left = leavingOutRun(entries, run, untrusted, hasRead);
+		hasRead ||= left.length > 0;
+		return left;
+	});
+}
+
+function leavingOutRun(
+	entries: readonly EntryRecord[],
+	asking: readonly EntryRecord[],
+	untrusted: (message: Message) => boolean,
+	hasRead: boolean,
+): ContextEdit[] {
+	const shown = contributions(entries);
+	const opening = UserEntry.is(asking[0]) ? asking[0] : undefined;
+	const run = opening ? asking.slice(1) : asking;
 	const [opened] = opening ? shown(opening) : [];
 	const began =
-		opening && opened?.role === "user" && untrusted(opened) && userText(opened) !== asks
+		opening && opened?.role === "user" && untrusted(opened)
 			? [
 					{
 						target: opening.id,
@@ -290,19 +369,16 @@ function leavingOutUntrusted(
 					},
 				]
 			: [];
-	if (asked < 0 && searchCheckpoint(entries)) {
-		return entries
-			.slice(1)
-			.filter((entry) => shown(entry).length)
-			.map((entry) => ({
-				target: entry.id,
-				action: "omit",
-			}));
+	if (!opening && searchCheckpoint(entries)) {
+		return run
+			.filter((entry) => !CompactionEntry.is(entry))
+			.map((entry) => ({ target: entry.id, action: "omit" }));
 	}
-	const at = began.length ? 0 : run.findIndex((entry) => shown(entry).some(untrusted));
+	const followsUntrusted = hasRead || began.length > 0;
+	const at = followsUntrusted ? 0 : run.findIndex((entry) => shown(entry).some(untrusted));
 	const first = run[at];
 	if (!first) return began;
-	const lead = began.length ? 0 : shown(first).findIndex(untrusted);
+	const lead = followsUntrusted ? 0 : shown(first).findIndex(untrusted);
 	const answered = new Set(
 		[...run.slice(0, at).flatMap(shown), ...shown(first).slice(0, lead)].flatMap((message) =>
 			message.role === "assistant"
@@ -611,7 +687,7 @@ export class Conversation {
 	}
 
 	async run(
-		turn: { id: string; message: string; reply: string; operation?: string },
+		turn: { id: string; message: string; reply: string; operation?: string; hasRead?: boolean },
 		transport: Transport,
 		signal: AbortSignal,
 		onText: (text: string) => void,
@@ -620,12 +696,7 @@ export class Conversation {
 	): Promise<Outcome> {
 		const session = this.harness.session();
 		if (!turn.reply || turn.operation) {
-			const untrusted = leavingOutUntrusted(
-				await session.messages(),
-				this.#untrusted,
-				turn.message,
-			);
-			if (untrusted.length) await this.#edit("ditto.untrusted-left-out", untrusted);
+			await this.#enter(turn, await session.messages());
 		}
 		if (!turn.reply) await this.#keepLastReplySoFar(await session.messages());
 		const abortEvenIfItsAlarmWriteFails = () => session.abort().catch(() => session.abort());
@@ -697,13 +768,13 @@ export class Conversation {
 			show(said(entries, start));
 			await steered(entries);
 			if (settled.status === "done") {
+				const last = entries.flatMap((entry) => [...(entry.model ?? [])]).at(-1);
 				if (carryOn) await this.#keepWhole(entries, start, carryOn.reply);
-				return { ended: "answered" };
+				return { ended: last?.role === "toolResult" ? "by-a-tool" : "answered" };
 			}
 			if (signal.aborted || settled.reason === "aborted") return { ended: "stopped" };
-			if (settled.reason === "turn_limit" || settled.reason === "nothing_to_answer") {
-				return { ended: "answered" };
-			}
+			if (settled.reason === "turn_limit") return { ended: "out-of-rounds" };
+			if (settled.reason === "nothing_to_answer") return { ended: "answered" };
 			return { ended: "failed", error: lastError(entries) || (settled.reason ?? "") };
 		} finally {
 			signal.removeEventListener("abort", stop);
@@ -847,6 +918,28 @@ export class Conversation {
 		await this.#write({ kind: "ditto.reply-so-far", model: [answerOf(reply)] });
 	}
 
+	async #enter(
+		{ id: turn, hasRead = false }: { id: string; hasRead?: boolean },
+		entries: readonly EntryRecord[],
+	): Promise<void> {
+		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
+		const pages: EntryPages = (query, cursor) =>
+			root.entries(query, SCAN_PAGE, cursor, BACKGROUND_CONTEXT);
+		const oldest = entries.reduce<EntryId | undefined>(
+			(least, { id }) => (least === undefined || id < least ? id : least),
+			undefined,
+		);
+		const starts = oldest === undefined ? [] : await turnStarts(pages, oldest);
+		if (starts[0]?.turn === turn && starts[0].hasRead === hasRead) return;
+		const { leftOut: left, putBack } = changingTurns(entries, starts, turn, this.#untrusted);
+		if (left.length) await this.#edit(LEFT_OUT_ENTRY, left);
+		await this.#write({
+			kind: TURN_ENTRY,
+			data: { turn, hasRead },
+			...(putBack.length && { edits: putBack }),
+		});
+	}
+
 	#edit(kind: string, edits: ContextEdit[]): Promise<void> {
 		return this.#write({ kind, edits });
 	}
@@ -873,6 +966,20 @@ export class Conversation {
 					: content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 			return [{ role: "user", text }];
 		});
+	}
+
+	async toolAnswer(tool: string, holding: string): Promise<string | undefined> {
+		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
+		const pages: EntryPages = (query, cursor) =>
+			root.entries(query, SCAN_PAGE, cursor, BACKGROUND_CONTEXT);
+		for await (const { model = [] } of scan(pages, { order: "descending" })) {
+			for (const message of model) {
+				if (message.role !== "toolResult" || message.toolName !== tool) continue;
+				const text = wordsOf(message);
+				if (text.includes(holding)) return text;
+			}
+		}
+		return undefined;
 	}
 
 	async usage(): Promise<{ input: number; output: number }[]> {

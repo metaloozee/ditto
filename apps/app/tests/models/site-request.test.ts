@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { ApprovedSites, BlockedSite } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
-import { at, type Block, computer, start, stop } from "./computer.ts";
+import { addressAsked, at, type Block, computer, start, stop } from "./computer.ts";
 import { addSpecialist, botStored, deleteBot, messages, owner, post, send } from "./owner.ts";
 import {
 	replyToNextTurnOf,
@@ -66,9 +66,10 @@ async function blocked(signedIn: Owner, message: string, url = `https://${HOST}/
 }
 
 async function answer({ context, workspaceId }: Owner, turn: Turn, host: string, sent: object) {
+	const url = await addressAsked(context, workspaceId, { task: turn.id, host });
 	const response = await context.request.post(
 		at(workspaceId, `/site-requests/${turn.id}/${host}`),
-		{ data: sent },
+		{ data: { url, ...sent } },
 	);
 	return { status: response.status(), body: await response.text() };
 }
@@ -155,6 +156,102 @@ describe("a site request in the conversation", () => {
 		}
 	});
 
+	it("shows the whole address in the conversation and on the Desk, and opens exactly that one", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const kept = "kept-from-a-private-page-".repeat(20);
+		const first = `https://${HOST}/first`;
+		const second = `https://${HOST}/submit?note=${kept}END`;
+		try {
+			await replyToNextWorkersAiTurn({
+				calls: [
+					{ name: "open_page", arguments: { url: first } },
+					{ name: "open_page", arguments: { url: `${second}#hidden` } },
+				],
+			});
+			await post(context, workspaceId, signedIn.botId, TASK);
+			const turn = await settledTurn(signedIn);
+			await poll(async () => (await siteRequests(signedIn)).map(({ url }) => url)).toEqual([
+				second,
+			]);
+
+			const page = await context.newPage();
+			await open(page, "/");
+			for (const show of [
+				async () => {},
+				() => page.getByRole("button", { name: /^Desk/ }).click(),
+			]) {
+				await show();
+				await card(page).getByText(second.slice(0, 300)).waitFor();
+				expect(await card(page).textContent()).not.toContain("END");
+				const whole = card(page).getByRole("button", { name: /^Show all \d+ characters$/ });
+				expect(await whole.textContent()).toBe(`Show all ${second.length} characters`);
+				await whole.click();
+				await card(page).getByText(second, { exact: true }).waitFor();
+			}
+
+			const stale = await answer(signedIn, turn, HOST, { kind: "site", url: first });
+			expect(stale.status).toBe(409);
+			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
+			await replyToNextWorkersAiTurn({ deltas: ["Posted."] });
+			expect((await answer(signedIn, turn, HOST, { kind: "site", url: second })).status).toBe(200);
+			await settledTurn(signedIn, TASK, "completed");
+			const loads = await context.request.get(at(workspaceId, "/__test/computer/control/loads"));
+			expect(await loads.json()).toEqual([first, second, second]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("opens nothing by itself for a request that was stored without its address", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const url = `https://${HOST}/first`;
+		const loads = async () =>
+			(await context.request.get(at(workspaceId, "/__test/computer/control/loads"))).json();
+		try {
+			const turn = await blocked(signedIn, TASK, url);
+			const forgotten = await context.request.post(
+				at(workspaceId, "/__test/computer/forget-addresses"),
+			);
+			expect(forgotten.status()).toBe(204);
+			const page = await context.newPage();
+			await open(page, "/");
+			await card(page)
+				.getByText(/address wasn’t kept/)
+				.waitFor();
+			await computer(context, workspaceId, []);
+			await start(context, workspaceId);
+			const before = await loads();
+			await replyToNextWorkersAiTurn({ deltas: ["I'll open it again."] });
+			await card(page)
+				.getByRole("button", { name: `Allow ${HOST}` })
+				.click();
+			await settledTurn(signedIn, TASK, "completed");
+			expect(await loads()).toEqual(before);
+			expect(await sites(signedIn)).toEqual({ hosts: [HOST], everySite: false });
+			const told = JSON.stringify((await workersAiConversations(accountId)).at(-1));
+			expect(told).toContain(`The owner allowed ${HOST}. Nothing was opened yet`);
+			expect(turn.siteRequests).toMatchObject([{ host: HOST, url }]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("refuses an answer that names no address once the request has one", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		try {
+			const turn = await blocked(signedIn, TASK);
+			const blind = await answer(signedIn, turn, HOST, { kind: "site", url: undefined });
+			expect(blind.status).toBe(409);
+			expect(blind.body).toContain("Look at it again");
+			expect(await sites(signedIn)).toEqual({ hosts: [], everySite: false });
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
 	it("does not resume a shell approval when an earlier site answer changes", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
@@ -167,7 +264,7 @@ describe("a site request in the conversation", () => {
 			await replyToNextWorkersAiTurn({ deltas: ['{"verdict":"ask"}'] });
 			expect((await answer(signedIn, turn, HOST, { kind: "site" })).status).toBe(200);
 			const waiting = async () => (await storedTurns(signedIn)).find((each) => each.id === turn.id);
-			await poll(async () => (await waiting())?.waitsForApproval).toEqual(expect.any(String));
+			await poll(async () => (await waiting())?.waitsForAnswers).toEqual([expect.any(String)]);
 			await settledTurn(signedIn);
 			const approvals = await context.request.get(at(workspaceId, "/approvals"));
 			const [request] = (
@@ -180,7 +277,7 @@ describe("a site request in the conversation", () => {
 			await poll(() => carryOnsWaiting(signedIn)).toBe(0);
 			await expect(waiting()).resolves.toMatchObject({
 				status: "paused",
-				waitsForApproval: request.id,
+				waitsForAnswers: [request.id],
 			});
 			expect(await workersAiRequests(accountId)).toHaveLength(calls);
 			await run();
@@ -301,9 +398,11 @@ describe("a site request in the conversation", () => {
 			for (const reply of ["Thirty stories.", "All read."]) {
 				await replyToNextWorkersAiTurn({ deltas: [reply] });
 			}
+			const task = (await its()).id;
+			const url = await addressAsked(context, workspaceId, { task, host: HOST, bot: writer });
 			const answered = await context.request.post(
-				at(workspaceId, `/site-requests/${(await its()).id}/${HOST}?bot=${writer}`),
-				{ data: { kind: "site" } },
+				at(workspaceId, `/site-requests/${task}/${HOST}?bot=${writer}`),
+				{ data: { kind: "site", url } },
 			);
 			expect(answered.status()).toBe(200);
 			await settledTurn(signedIn, asked.message, "completed");

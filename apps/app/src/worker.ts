@@ -1,5 +1,6 @@
 import handler from "@tanstack/react-start/server-entry";
 
+import { appsGateway } from "./lib/apps-gateway.server.ts";
 import { modelAccessGateway } from "./lib/model-access-gateway.server.ts";
 import { workspaceGateway } from "./lib/workspace-gateway.server.ts";
 
@@ -13,6 +14,7 @@ export default {
 		return (
 			(await workspaceGateway(request)) ??
 			(await modelAccessGateway(request)) ??
+			(await appsGateway(request)) ??
 			handler.fetch(request)
 		);
 	},

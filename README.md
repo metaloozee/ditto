@@ -4,7 +4,7 @@ The pnpm workspace contains the TanStack Start app and its Worker in `apps/app`,
 
 See the [workspace architecture and checked statechart](docs/architecture.md) for the design of delegated work, the on-demand shared computer, and recovery.
 
-The shared computer runs untrusted code. Keep credentials on your own device. Its screen is view-only. Only the included model currently gets computer tools. [App connections](https://github.com/metaloozee/ditto/issues/97) are planned.
+The shared computer runs untrusted code. Keep credentials on your own device. Its screen is view-only. Only the included model currently gets computer tools. Owners can connect their apps from Apps in the sidebar and choose which bots get each one, and bots ask before they change anything there.
 
 ## Getting started
 
@@ -28,6 +28,8 @@ Fill in `.env` before running `dev`. The Worker reads these settings at startup 
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | A GitHub OAuth app whose callback URL is `<BETTER_AUTH_URL>/api/auth/callback/github`.                                     |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | A Google OAuth client whose redirect URI is `<BETTER_AUTH_URL>/api/auth/callback/google`.                                  |
 | `RESEND_API_KEY`, `RESEND_FROM`            | A Resend API key, and a sender on a domain verified in Resend, such as `Ditto <sign-in@example.com>`.                      |
+
+To let owners connect apps, also set `COMPOSIO_API_KEY` to the key of a [Composio](https://composio.dev) project. It’s optional: without it, the Apps page says apps aren’t set up here. Composio stores the access to each connected app and may keep copies of what bots read ([ADR-0019](docs/adr/0019-let-composio-hold-app-access.md)). Gmail also needs a Google OAuth app of your own, added to that Composio project as a Gmail sign-in setup that asks only for `gmail.readonly`, `gmail.send` and `userinfo.email`. Remove the wider scopes Composio preselects. Keep it separate from the Google client Ditto uses for sign-in.
 
 `.env` is gitignored. Alchemy loads it from the repository root; pass `--env-file <path>` to use another file. The browser auth tests start their own `test` stage with fake providers and need none of these values.
 

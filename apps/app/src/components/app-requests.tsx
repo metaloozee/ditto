@@ -13,7 +13,7 @@ import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
 import {
-	type App,
+	accountName,
 	type AppApproval,
 	type AppChange,
 	type ChangeContent,
@@ -22,8 +22,10 @@ import {
 	type ReconnectRequestState,
 	type UncertainAppChange,
 	lowerFirst,
+	type ShownApp,
 } from "#/lib/apps.ts";
 import type { UncertainAnswer } from "#/lib/tasks.ts";
+import type { TooLate } from "#/workspace-rpc.ts";
 
 type Answer<T> = (answer: T) => Promise<string | undefined>;
 
@@ -230,7 +232,7 @@ export function MissingApp({
 	accounts,
 	onOpen,
 }: {
-	app: App;
+	app: ShownApp;
 	bot: string;
 	accounts: number;
 	onOpen: () => void;
@@ -275,7 +277,7 @@ export function ModelWithoutApps({
 	onChoose,
 }: {
 	model: string;
-	app: App;
+	app: ShownApp;
 	bot: string;
 	onChoose: () => void;
 }) {
@@ -312,7 +314,12 @@ const WHY_IT_ASKS: Record<AppChange["effect"], string | undefined> = {
 	delete: "This can’t be undone from Ditto. Deleting asks every time.",
 };
 
-const using = ({ app, who }: AppChange) => (who ? `${app.name}, ${who}` : app.name);
+const using = ({ app, who }: AppChange) => (who ? `${app.name}, ${who}` : accountName({ app }));
+
+const NOT_SENT: Record<TooLate, (bot: string) => string> = {
+	"turn-over": (bot) => `${bot}’s reply had already ended`,
+	"access-ended": (bot) => `${bot} lost its access first`,
+};
 
 export function AppApprovalRequest({
 	approval,
@@ -325,14 +332,16 @@ export function AppApprovalRequest({
 	bare?: boolean;
 	onAnswer: Answer<Decision>;
 }) {
-	const { change, status, always } = approval;
+	const { change, status, always, tooLate } = approval;
 	const { app, action, effect } = change;
 	const button = useAnswer(onAnswer);
 	const narrow = useIsMobile();
 	const pending = status === "pending";
-	const outcome = settled({ status, always });
+	const outcome = tooLate
+		? { title: "Not sent", detail: NOT_SENT[tooLate](bot), tone: "declined" }
+		: settled({ status, always });
 	return (
-		<RequestCard label={`Approval request: ${action}`} step={status} bare={bare}>
+		<RequestCard label={`Approval request: ${action}`} step={tooLate ?? status} bare={bare}>
 			<Step
 				head={
 					pending ? (
@@ -350,9 +359,11 @@ export function AppApprovalRequest({
 							title={`${outcome.title}: ${lowerFirst(action)}`}
 							detail={
 								outcome.tone === "declined"
-									? `${outcome.detail}. Nothing changed in ${app.name}.`
+									? `${outcome.detail}. Nothing changed in ${app.name}.${tooLate ? " Ask again if you still want it." : ""}${always ? " You also chose to always allow it. See Apps." : ""}`
 									: always
-										? `Ditto asks again only when something looks off. Change that under Apps.`
+										? change.content.kind === "email"
+											? "After reading an app, a bot still asks before it sends one. Change that under Apps."
+											: "Ditto asks again only when something looks off. Change that under Apps."
 										: `${using(change)} · ${bot} is carrying on`
 							}
 						/>
@@ -385,6 +396,8 @@ const TRIED = {
 	once: "You allowed one more try",
 	declined: "You chose not to try again",
 	expired: "Nobody answered in time, so it wasn’t tried again",
+	"turn-over": "It wasn’t tried again, because the reply had already ended",
+	"access-ended": "It wasn’t tried again, because access ended first",
 };
 
 export function UncertainAppRequest({
@@ -443,16 +456,38 @@ export function UncertainAppRequest({
 	);
 }
 
-function Content({ app, content }: { app: App; content: ChangeContent }) {
-	if (content.kind === "email") return <Email email={content} />;
+export function Content({ app, content }: { app: ShownApp; content: ChangeContent }) {
+	if (content.kind === "email") return <Email app={app} email={content} />;
 	return <Record app={app} record={content} />;
 }
 
-function Email({ email }: { email: Extract<ChangeContent, { kind: "email" }> }) {
+const MayAddMore = ({ app }: { app: ShownApp }) => (
+	<Note>{app.name} may add settings of its own that Ditto can’t show.</Note>
+);
+
+const SentEmpty = ({ names }: { names: readonly string[] }) => (
+	<p className="text-caption text-pretty text-muted-foreground">Sent empty: {names.join(", ")}</p>
+);
+
+const EmptyByDefault = ({ names }: { names: readonly string[] }) => (
+	<p className="text-caption text-pretty text-muted-foreground">
+		Not set, and empty by default: {names.join(", ")}
+	</p>
+);
+
+function Email({
+	app,
+	email,
+}: {
+	app: ShownApp;
+	email: Extract<ChangeContent, { kind: "email" }>;
+}) {
 	return (
 		<div className="flex flex-col gap-3 rounded-lg bg-muted p-3">
 			<div className="flex flex-col gap-1">
-				<p className="font-semibold text-pretty wrap-anywhere">{email.subject}</p>
+				<p className="font-semibold text-pretty whitespace-pre-wrap wrap-anywhere">
+					{email.subject}
+				</p>
 				<p className="text-caption wrap-anywhere text-muted-foreground">
 					To {email.to}
 					{email.cc && (
@@ -471,6 +506,9 @@ function Email({ email }: { email: Extract<ChangeContent, { kind: "email" }> }) 
 			</div>
 			<LongText>{email.body}</LongText>
 			{email.others && email.others.length > 0 && <Fields fields={email.others} />}
+			{email.empty && <SentEmpty names={email.empty} />}
+			{email.emptyDefaults && <EmptyByDefault names={email.emptyDefaults} />}
+			{email.mayAddMore && <MayAddMore app={app} />}
 		</div>
 	);
 }
@@ -520,14 +558,14 @@ function Shown({ value }: { value: FieldValue }) {
 		);
 	}
 	if (typeof value === "string" || typeof value === "number") {
-		return <span className="wrap-anywhere tabular-nums">{value}</span>;
+		return <span className="whitespace-pre-wrap wrap-anywhere tabular-nums">{value}</span>;
 	}
 	return (
 		<span className="flex flex-wrap gap-1">
 			{value.map((each, index) => (
 				<span
 					key={`${index} ${each}`}
-					className="rounded-md bg-foreground/8 px-1.5 py-0.5 font-mono text-[0.75rem] font-normal wrap-anywhere"
+					className="rounded-md bg-foreground/8 px-1.5 py-0.5 font-mono text-[0.75rem] font-normal whitespace-pre-wrap wrap-anywhere"
 				>
 					{each}
 				</span>
@@ -553,9 +591,9 @@ function Fields({ fields }: { fields: readonly Field[] }) {
 
 function Record({
 	app,
-	record: { place, object, body, groups = [], empty = [] },
+	record: { place, object, body, groups = [], empty = [], emptyDefaults = [], mayAddMore },
 }: {
-	app: App;
+	app: ShownApp;
 	record: Extract<ChangeContent, { kind: "record" }>;
 }) {
 	return (
@@ -563,10 +601,14 @@ function Record({
 			<p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 bg-muted px-3 py-2">
 				<AppTile app={app} size={20} className="me-0.5" />
 				<span className="wrap-anywhere text-muted-foreground">{place}</span>
-				<span aria-hidden className="text-muted-foreground">
-					/
-				</span>
-				<span className="font-medium wrap-anywhere">{object}</span>
+				{object && (
+					<>
+						<span aria-hidden className="text-muted-foreground">
+							/
+						</span>
+						<span className="font-medium wrap-anywhere">{object}</span>
+					</>
+				)}
 			</p>
 			{body && (
 				<div className="p-3">
@@ -580,9 +622,19 @@ function Record({
 				</section>
 			))}
 			{empty.length > 0 && (
-				<p className="px-3 py-2 text-caption text-pretty text-muted-foreground">
-					Sent empty: {empty.join(", ")}
-				</p>
+				<div className="px-3 py-2">
+					<SentEmpty names={empty} />
+				</div>
+			)}
+			{emptyDefaults.length > 0 && (
+				<div className="px-3 py-2">
+					<EmptyByDefault names={emptyDefaults} />
+				</div>
+			)}
+			{mayAddMore && (
+				<div className="px-3 py-2">
+					<MayAddMore app={app} />
+				</div>
 			)}
 		</div>
 	);

@@ -1,6 +1,8 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
+import type { AppSource } from "./app-rpc.ts";
 import type { Fault } from "./credentials-rpc.ts";
+import type { AppUse, ShownApp } from "./lib/apps.ts";
 import type { Pair } from "./lib/model-access.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
 import type {
@@ -10,6 +12,7 @@ import type {
 	BlockedSite,
 	Member,
 	ReadSiteList,
+	ReconnectRequest,
 	ReturnedResult,
 	TaskView,
 	ThreadDelivery,
@@ -46,8 +49,8 @@ export interface Turn {
 	id: string;
 	pair: Pair;
 	message: string;
-	assignment?: Omit<Assignment, "id" | "brief">;
-	result?: Omit<ReturnedResult, "id" | "text" | "within">;
+	assignment?: Omit<Assignment, "id" | "brief" | "appsRead">;
+	result?: Omit<ReturnedResult, "id" | "text" | "within" | "appsRead">;
 	thread?: ThreadRef &
 		Pick<ThreadDelivery, "from" | "earlier" | "owner" | "catchUpFor" | "caughtUp">;
 	proposed?: string;
@@ -56,11 +59,20 @@ export interface Turn {
 	interruption?: Fault["state"];
 	siteRequests?: TurnSiteRequest[];
 	waitsForSites?: string[];
-	waitsForApproval?: string;
+	waitsForAnswers?: string[];
+	answered?: string[];
 	approvals?: TurnApproval[];
+	uncertain?: TurnApproval[];
+	reconnects?: TurnApproval[];
 	steered?: TurnSteer[];
 	publications?: TurnPublication[];
 	read?: Untrusted;
+	appsRead?: string[];
+	appSources?: AppSource[];
+	apps?: TurnAppUse[];
+	withoutApps?: ShownApp;
+	missingApp?: { app: ShownApp; accounts: number };
+	problem?: string;
 	logged?: number;
 	startedAt: string;
 	endedAt?: string;
@@ -68,6 +80,12 @@ export interface Turn {
 	shares?: TurnShare[];
 	shared?: TurnShare;
 	followed?: Followed[];
+}
+
+export interface TurnAppUse extends Omit<AppUse, "kind" | "steps"> {
+	connection: string;
+	kind?: AppUse["kind"];
+	steps: string[];
 }
 
 export interface TurnShare {
@@ -137,6 +155,7 @@ export type Untrusted =
 	| { kind: "computer" }
 	| { kind: "site"; host: string }
 	| { kind: "email"; from: string }
+	| { kind: "app"; app: string }
 	| { kind: "bot"; bot: string };
 
 export function refOf(source: Untrusted | { kind: "message" }): string {
@@ -147,6 +166,8 @@ export function refOf(source: Untrusted | { kind: "message" }): string {
 			return source.host;
 		case "email":
 			return source.from;
+		case "app":
+			return source.app;
 		case "bot":
 			return source.bot;
 		case "message":
@@ -212,6 +233,7 @@ export type ConversationEvent =
 			deleted?: Member[];
 			siteRequests?: BlockedSite[];
 			approvals?: ActionApproval[];
+			reconnects?: ReconnectRequest[];
 			tasks?: TaskView[];
 			unsent?: Queued[];
 	  } & Pending)
@@ -222,6 +244,7 @@ export type ConversationEvent =
 	| { type: "unsentTaken"; ids: string[] }
 	| { type: "site"; request: BlockedSite }
 	| { type: "approval"; approval: ActionApproval }
+	| { type: "reconnect"; request: ReconnectRequest }
 	| { type: "task"; task: TaskView }
 	| { type: "member"; bot: Member };
 
@@ -256,8 +279,9 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	undoFactChange(id: string): Fact[] | null;
 	searchMemory(query: string): MemoryMatch[];
 	siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean>;
-	approvalAnswered(accountId: string, approval: ActionApproval): Promise<void>;
-	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<void>;
+	approvalAnswered(accountId: string, approval: ActionApproval): Promise<boolean>;
+	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<boolean>;
+	reconnectAnswered(accountId: string, request: ReconnectRequest): Promise<void>;
 	whyNoTasks(accountId: string): Promise<string | null>;
 	assigned(accountId: string, assignment: Assignment): Promise<void>;
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;

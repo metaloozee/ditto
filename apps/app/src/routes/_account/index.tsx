@@ -22,6 +22,7 @@ import type {
 	Pending,
 	Queued,
 	Turn,
+	TurnAppUse,
 	TurnApproval,
 	TurnShare,
 	TurnSiteRequest,
@@ -29,6 +30,13 @@ import type {
 	TurnSteer,
 } from "#/bot-rpc.ts";
 import { MESSAGE_LENGTH, searched, sharesOf } from "#/bot-rpc.ts";
+import {
+	AppApprovalRequest,
+	MissingApp,
+	ModelWithoutApps,
+	ReconnectRequest as ReconnectCard,
+} from "#/components/app-requests.tsx";
+import { AppUseChip } from "#/components/app-use.tsx";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
 import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
 import {
@@ -45,6 +53,8 @@ import {
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { FilesPanel } from "#/components/files-panel.tsx";
+import { LiveApps } from "#/components/live-apps.tsx";
+import { LiveBotApps } from "#/components/live-bot-apps.tsx";
 import { LiveDeleteBot } from "#/components/live-delete-bot.tsx";
 import { LiveScreen, useLiveScreen } from "#/components/live-screen.tsx";
 import { useGroupThreads } from "#/components/live-threads.tsx";
@@ -84,11 +94,15 @@ import {
 	WorkspacePending,
 	WorkspaceView,
 } from "#/components/workspace.tsx";
+import { useAppTrouble } from "#/hooks/use-app-trouble.ts";
 import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/use-bot-memory.ts";
 import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
-import { answerApproval } from "#/lib/approvals.ts";
+import { useReconnectReturn } from "#/hooks/use-reconnect-return.ts";
+import { approvalOf } from "#/lib/app-changes.ts";
+import { answerApproval, type Decision } from "#/lib/approvals.ts";
+import { type AppUse, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import { createBot, readDeletedBots } from "#/lib/bots.ts";
@@ -108,6 +122,7 @@ import {
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
+import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
 import {
 	answerUncertain,
@@ -131,19 +146,45 @@ import {
 import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
 import {
 	type ActionApproval,
+	type AnsweredVia,
+	answeredViaSchema,
 	type BlockedSite,
+	type ReconnectRequest,
 	type Member,
 	type SiteAnswer,
 	type TaskView,
 	THREAD_MESSAGE_LENGTH,
 } from "#/workspace-rpc.ts";
 
-type HomeSearch = { panel?: "computer"; view?: "timeline" };
+type HomeSearch = {
+	panel?: "computer";
+	view?: "timeline" | "apps";
+	askedBy?: string;
+	via?: AnsweredVia;
+} & Partial<Pick<ConnectReturn, "app" | "outcome">>;
+
+function appReturn(search: Record<string, unknown>): Partial<HomeSearch> {
+	const { app, outcome } = connectReturn(search);
+	return { ...(app && { app }), ...(outcome && { outcome }) };
+}
+
+function askedReturn({ askedBy, ...search }: Record<string, unknown>): Partial<HomeSearch> {
+	const { outcome } = connectReturn(search);
+	const via = answeredViaSchema.safeParse(search.via).data;
+	return outcome && via && typeof askedBy === "string" ? { outcome, askedBy, via } : {};
+}
+
+function connectReturn({ app, outcome }: Record<string, unknown>): Partial<ConnectReturn> {
+	const ended = CONNECT_OUTCOMES.find((each) => each === outcome);
+	return ended ? { outcome: ended, ...(typeof app === "string" && { app }) } : {};
+}
 
 export const Route = createFileRoute("/_account/")({
 	validateSearch: (search): HomeSearch => ({
 		...(search.panel === "computer" && { panel: "computer" }),
 		...(search.view === "timeline" && { view: "timeline" }),
+		...(search.view === "apps" && { view: "apps", ...appReturn(search) }),
+		...(!search.view && askedReturn(search)),
 	}),
 	shouldReload: false,
 	loader: async () => {
@@ -181,9 +222,15 @@ interface Exchange {
 	followed?: Followed[];
 	siteRequests?: Turn["siteRequests"];
 	approvals?: Turn["approvals"];
+	uncertain?: Turn["uncertain"];
+	reconnects?: Turn["reconnects"];
 	steered?: Turn["steered"];
 	steering?: boolean;
 	publications?: Turn["publications"];
+	apps?: Turn["apps"];
+	withoutApps?: Turn["withoutApps"];
+	missingApp?: Turn["missingApp"];
+	problem?: string;
 }
 
 type OpenedBot = Awaited<ReturnType<typeof getBot>>;
@@ -224,8 +271,34 @@ const fromTurn = (turn: Turn): Exchange => ({
 	followed: turn.followed,
 	siteRequests: turn.siteRequests,
 	approvals: turn.approvals,
+	uncertain: turn.uncertain,
+	reconnects: turn.reconnects,
 	steered: turn.steered,
 	publications: turn.publications,
+	apps: turn.apps,
+	withoutApps: turn.withoutApps,
+	missingApp: turn.missingApp,
+	problem: turn.problem,
+});
+
+function usedAt({ phase, at }: TurnAppUse): string {
+	const { day, time } = sentAt(at);
+	if (phase !== "earlier" || day === "Today") return time;
+	return `${day === "Yesterday" ? "yesterday" : day}, ${time}`;
+}
+
+const appUseOf = (use: TurnAppUse, isRunning: boolean): AppUse => ({
+	...use,
+	kind: use.kind ?? "read",
+	at: usedAt(use),
+	...(use.phase === "working" &&
+		!isRunning && {
+			phase: "failed",
+			problem:
+				use.kind === "change"
+					? `${use.app.name} never said whether this went through`
+					: `${use.app.name} wasn’t read to the end`,
+		}),
 });
 
 const subjectOf = ({ result, assignment, message }: Exchange) =>
@@ -328,6 +401,7 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 		}
 		case "site":
 		case "approval":
+		case "reconnect":
 		case "task":
 		case "member":
 		case "unsentTaken":
@@ -403,7 +477,8 @@ type Refused = Draft & { takes: string[] };
 function Home() {
 	const { account } = Route.useRouteContext();
 	const { workspace, access: loaded, bot: first, sidebarPinned } = Route.useLoaderData();
-	const { panel, view: page } = Route.useSearch();
+	const { panel, view: page, app: returnedApp, outcome, askedBy, via } = Route.useSearch();
+	const [cameBackTo] = useState(via);
 	const navigate = useNavigate();
 	const signOut = useSignOut();
 	const { workspaceId, chiefOfStaff: ditto } = workspace;
@@ -440,7 +515,7 @@ function Home() {
 		[...team, ...deleted].find((member) => member.id === id)?.name ?? ditto.name;
 	const faceOf = (id: string) =>
 		bots.find((bot) => bot.id === id)?.face ?? <DittoMark bot={nameOf(id)} still />;
-	const [activeBot, setActiveBot] = useState<string>();
+	const [activeBot, setActiveBot] = useState(askedBy);
 	const specialist = bots.find((bot) => bot.id === activeBot);
 	const botId = specialist?.id ?? ditto.id;
 	const name = specialist?.name ?? ditto.name;
@@ -483,6 +558,7 @@ function Home() {
 	);
 
 	const [settingsOpen, setSettingsOpen] = useState<string>();
+	useReconnectReturn(askedBy ? outcome : undefined);
 	const [deleting, setDeleting] = useState<{ bot: Member; asked: number }>();
 	const [sharedFacts, setSharedFacts] = useState(first.shared);
 
@@ -760,6 +836,15 @@ function Home() {
 	const keepApprovals = useCallback((...kept: ActionApproval[]) => {
 		setApprovals((all) => ({ ...all, ...Object.fromEntries(kept.map((each) => [each.id, each])) }));
 	}, []);
+	const [reconnects, setReconnects] = useState<Record<string, ReconnectRequest>>({});
+	const keepReconnects = useCallback((...kept: ReconnectRequest[]) => {
+		setReconnects((all) => {
+			const isOutdated = ({ id, status }: ReconnectRequest) =>
+				status === "waiting" && all[id] !== undefined && all[id].status !== "waiting";
+			const current = kept.filter((each) => !isOutdated(each));
+			return { ...all, ...Object.fromEntries(current.map((each) => [each.id, each])) };
+		});
+	}, []);
 	const [tasks, setTasks] = useState<TaskView[]>([]);
 	const [tasksOpen, setTasksOpen] = useState<boolean | string>(false);
 	const [cancelled, setCancelled] = useState<readonly string[]>([]);
@@ -808,16 +893,21 @@ function Home() {
 		keepApprovals,
 		siteRequests,
 		keepSiteRequests,
+		reconnects,
+		keepReconnects,
 		tasks,
 		keepTasks,
+		opened: cameBackTo === "desk",
+		onOpenApps: setSettingsOpen,
 		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
 		onOpenConversation: select,
 	});
-	const show = (view: "desk" | "timeline" | "thread" | { bot: string | undefined }) => {
+	const appTrouble = useAppTrouble(`${page} ${desk.link.pending}`);
+	const show = (view: "desk" | "timeline" | "apps" | "thread" | { bot: string | undefined }) => {
 		if (view !== "desk") desk.close();
 		if (view !== "thread") threads.close();
-		if (view === "timeline") void navigate({ to: "/", search: { view: "timeline" } });
-		else if (page === "timeline") void navigate({ to: "/", search: {} });
+		if (view === "timeline" || view === "apps") void navigate({ to: "/", search: { view } });
+		else if (page) void navigate({ to: "/", search: {} });
 		if (view === "desk") desk.link.onOpen();
 		else if (typeof view === "object") select(view.bot);
 	};
@@ -952,6 +1042,8 @@ function Home() {
 				if (event.type === "sync" && event.deleted) dropBots(...event.deleted);
 				if (event.type === "approval") keepApprovals(event.approval);
 				if (event.type === "sync" && event.approvals) keepApprovals(...event.approvals);
+				if (event.type === "reconnect") keepReconnects(event.request);
+				if (event.type === "sync" && event.reconnects) keepReconnects(...event.reconnects);
 				if (event.type === "task") keepTasks([event.task]);
 				if (event.type === "sync" && event.tasks) keepTasks(event.tasks);
 				if (event.type === "member") joinTeam(event.bot);
@@ -995,6 +1087,7 @@ function Home() {
 		waitFor,
 		keepSiteRequests,
 		keepApprovals,
+		keepReconnects,
 		keepTasks,
 		takeStock,
 		takeBack,
@@ -1031,15 +1124,37 @@ function Home() {
 	const approvalCard = (id: string, task: string) => {
 		const approval = approvals[id];
 		if (!approval) return null;
+		const { action, ...asked } = approval;
+		const onAnswer = async (decision: Decision) => {
+			const answered = await answerApproval(workspaceId, approval, decision, "conversation");
+			if (answered.approval) keepApprovals(answered.approval);
+			return "refused" in answered ? answered.refused : undefined;
+		};
+		return action.kind === "app" ? (
+			<AppApprovalRequest
+				approval={approvalOf(approval, action)}
+				bot={nameOf(approval.bot)}
+				onAnswer={onAnswer}
+			/>
+		) : (
+			<ApprovalRequest approval={{ ...asked, action }} task={task} onAnswer={onAnswer} />
+		);
+	};
+
+	const reconnectCard = (id: string, waits: boolean) => {
+		const request = reconnects[id];
+		if (!request || (request.status === "waiting" && !waits)) return null;
 		return (
-			<ApprovalRequest
-				approval={approval}
-				task={task}
-				onAnswer={async (decision) => {
-					const answered = await answerApproval(workspaceId, approval, decision, "conversation");
-					if (answered.approval) keepApprovals(answered.approval);
-					return "refused" in answered ? answered.refused : undefined;
+			<ReconnectCard
+				request={request}
+				bot={name}
+				onAnswer={async (answer) => {
+					if (answer === "reconnect") return leaveToReconnect(id, "conversation");
+					const declined = await declineReconnect(workspaceId, id, "conversation");
+					if (declined.request) keepReconnects(declined.request);
+					return declined.refused;
 				}}
+				onOpenApps={() => setSettingsOpen(request.bot)}
 			/>
 		);
 	};
@@ -1282,6 +1397,10 @@ function Home() {
 								publications={published.marked(exchange.publications ?? [])}
 								siteRequest={(asked) => siteRequestCard(exchange, asked)}
 								approval={(asked) => approvalCard(asked.id, subjectOf(exchange))}
+								uncertain={desk.uncertainCard}
+								reconnect={(id) => reconnectCard(id, unsettled(exchange))}
+								onChooseModel={() => setSettingsOpen(botId)}
+								onGetApp={(accounts) => (accounts === 0 ? show("apps") : setSettingsOpen(botId))}
 								name={name}
 								onViewMemory={
 									exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
@@ -1398,12 +1517,22 @@ function Home() {
 			threads={threads.links}
 			desk={{
 				...desk.link,
-				open: desk.link.open && page !== "timeline",
+				open: desk.link.open && !page,
 				onOpen: () => show("desk"),
 			}}
 			timeline={{ open: page === "timeline", onOpen: () => show("timeline") }}
+			apps={{ open: page === "apps", onOpen: () => show("apps"), trouble: appTrouble }}
 			main={
-				page === "timeline" ? (
+				page === "apps" ? (
+					<LiveApps
+						workspaceId={workspaceId}
+						bots={everyone}
+						returned={outcome && { app: returnedApp, outcome }}
+						onReturnShown={() =>
+							void navigate({ to: "/", search: { view: "apps" }, replace: true })
+						}
+					/>
+				) : page === "timeline" ? (
 					<LiveTimeline
 						workspaceId={workspaceId}
 						owner={account}
@@ -1440,6 +1569,17 @@ function Home() {
 						onOverrideChange={(pair) => void changeOverride(pair)}
 						open={settingsOpen === botId}
 						onOpenChange={(open) => setSettingsOpen(open ? botId : undefined)}
+						apps={
+							<LiveBotApps
+								key={botId}
+								workspaceId={workspaceId}
+								bot={{ id: botId, name }}
+								onOpenApps={() => {
+									setSettingsOpen(undefined);
+									show("apps");
+								}}
+							/>
+						}
 						onDelete={
 							specialist &&
 							(() =>
@@ -1532,6 +1672,10 @@ function ExchangeAfter({
 	publications,
 	siteRequest,
 	approval,
+	uncertain,
+	reconnect,
+	onChooseModel,
+	onGetApp,
 	name,
 	onViewMemory,
 	share,
@@ -1547,6 +1691,10 @@ function ExchangeAfter({
 	publications: ComponentProps<typeof PublishedFiles>["files"];
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
 	approval: (asked: TurnApproval) => ReactNode;
+	uncertain: (id: string) => ReactNode;
+	reconnect: (id: string) => ReactNode;
+	onChooseModel: () => void;
+	onGetApp: (accounts: number) => void;
 	name: string;
 	onViewMemory?: () => void;
 	share?: ReactNode;
@@ -1558,7 +1706,7 @@ function ExchangeAfter({
 	onResume: (pair: Pair) => void;
 	onCheck: (connectionId: string) => Promise<void>;
 }) {
-	const ended = ENDED[exchange.status];
+	const ended = (exchange.status === "failed" && exchange.problem) || ENDED[exchange.status];
 	const cut = exchange.status === "running" && link !== "live";
 	const done = exchange.status !== "running";
 	const asked = [
@@ -1571,6 +1719,16 @@ function ExchangeAfter({
 			at: each.at,
 			key: `approval:${each.id}`,
 			card: () => approval(each),
+		})),
+		...(exchange.uncertain ?? []).map((each) => ({
+			at: each.at,
+			key: `uncertain:${each.id}`,
+			card: () => uncertain(each.id),
+		})),
+		...(exchange.reconnects ?? []).map((each) => ({
+			at: each.at,
+			key: `reconnect:${each.id}`,
+			card: () => reconnect(each.id),
 		})),
 		...(exchange.steered ?? []).map((each: TurnSteer) => ({
 			at: each.at,
@@ -1585,6 +1743,12 @@ function ExchangeAfter({
 	const rest = exchange.reply.slice(asked.at(-1)?.at ?? 0);
 	return (
 		<>
+			{exchange.apps?.map((use) => (
+				<AppUseChip
+					key={use.phase === "earlier" ? `${use.connection} ${use.at}` : use.connection}
+					use={appUseOf(use, exchange.status === "running")}
+				/>
+			))}
 			{pieces.map((piece) => (
 				<Fragment key={piece.asked.key}>
 					{piece.text && (
@@ -1605,6 +1769,22 @@ function ExchangeAfter({
 					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
 					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
 				</ConversationBubble>
+			)}
+			{exchange.withoutApps && exchange.pair && done && (
+				<ModelWithoutApps
+					model={exchange.pair.model}
+					app={exchange.withoutApps}
+					bot={name}
+					onChoose={onChooseModel}
+				/>
+			)}
+			{exchange.missingApp && done && (
+				<MissingApp
+					app={exchange.missingApp.app}
+					bot={name}
+					accounts={exchange.missingApp.accounts}
+					onOpen={() => onGetApp(exchange.missingApp?.accounts ?? 0)}
+				/>
 			)}
 			<PublishedFiles files={publications} />
 			{onViewMemory && done && <MemoryReceipt name={name} onView={onViewMemory} />}

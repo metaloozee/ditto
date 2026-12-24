@@ -3,13 +3,48 @@ import { and, eq, notInArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
+import { AppAccess, type EndedAccess, sameName as isSameRepository } from "./app-access.ts";
+import { isActionName } from "./app-actions.ts";
+import { AppCalls, type ProposedChange } from "./app-calls.ts";
+import { AppReconnects } from "./app-reconnects.ts";
+import { partOf } from "./app-results.ts";
+import type {
+	AppOrder,
+	AppRead,
+	AppRefusal,
+	BotApps,
+	FoundActions,
+	MissingApp,
+	UsableApp,
+} from "./app-rpc.ts";
 import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { DeskFeed } from "./desk-feed.ts";
-import { type Dispatch, Dispatches } from "./dispatches.ts";
+import { sha256Hex } from "./digest.ts";
+import {
+	type AppDispatch,
+	type Dispatch,
+	Dispatches,
+	effectOf,
+	isAppDispatch,
+	isShellDispatch,
+	type ShellDispatch,
+} from "./dispatches.ts";
+import {
+	alwaysAsksAfterReading,
+	identityOf,
+	isActionKind,
+	mayBeAlwaysAllowed,
+	readAnswer,
+	sameArguments,
+	type StoredAnswer,
+	unhandledKind,
+} from "./lib/actions.ts";
+import { argumentsOf } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { exactHost } from "./lib/hosts.ts";
+import { argumentsAsSent } from "./lib/outgoing-mail.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { publishedObjects } from "./lib/workspace-files.server.ts";
@@ -42,6 +77,9 @@ import type {
 	ActionApproval,
 	ActionRule,
 	AnsweredAction,
+	AppAction,
+	AppCallCheck,
+	AppChangeAction,
 	ApprovedSites,
 	SiteChoice,
 	AssignOrder,
@@ -49,6 +87,8 @@ import type {
 	BlockedSite,
 	BlockedSource,
 	CheckOutcome,
+	ChangeOutcome,
+	ChangeStanding,
 	ChiefOfStaff,
 	ComputerPolicy,
 	ComputerStatus,
@@ -62,8 +102,11 @@ import type {
 	ScreenWait,
 	IsolationCheck,
 	IsolationReport,
+	AppsRead,
 	Judgement,
 	Member,
+	NewRule,
+	NotRun,
 	OpenedPage,
 	OpenFaults,
 	OpenedWorkspace,
@@ -81,8 +124,16 @@ import type {
 	NetworkStatus,
 	PublishOutcome,
 	ReadPart,
+	ReviewNeeded,
+	ReconnectRequest,
+	Reconnected,
 	ReadSiteList,
+	RuledKind,
+	TooLate,
+	RuleTarget,
 	Deletion,
+	SentAction,
+	ShellAction,
 	ShellJob,
 	SiteAnswer,
 	SitesAdded,
@@ -277,6 +328,7 @@ const syntheticSchema = z.object({
 interface Loading {
 	bot: string;
 	task: string;
+	url?: string;
 }
 
 const LOADING = "loading";
@@ -863,35 +915,45 @@ const TELL_AGAIN_TEST_MS = 2_000;
 
 const APPROVAL_MS = 15 * 60_000;
 
+function repositoryOf({ args }: AppChangeAction): string {
+	const { owner, repo } = argumentsOf(args);
+	return `${String(owner)}/${String(repo)}`;
+}
+
 const retryAllowed = (sent: Dispatch) =>
-	sent.answer === "once" && Date.parse(sent.answeredAt ?? "") + APPROVAL_MS > Date.now();
+	sent.answer === "once" &&
+	!(isAppDispatch(sent) && sent.tooLate) &&
+	Date.parse(sent.answeredAt ?? "") + APPROVAL_MS > Date.now();
 const MAX_COMMAND = 2_000;
 const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
+const RECONNECT = /^\/reconnects\/(reconnect-[a-f0-9-]+)$/;
+const declineSchema = z.object({ answer: z.literal("not-now"), via: answeredViaSchema });
 const TASK_CANCEL = /^\/tasks\/(task-[a-f0-9-]+)\/cancel$/;
-const TASK_ACTION = /^\/tasks\/(task-[a-f0-9-]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
+const TASK_ACTION = /^\/tasks\/([^/]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
 
-function parseGatedAction(sent: unknown): GatedAction | string {
-	const action = (sent ?? {}) as Record<string, unknown>;
-	if (action.kind === "shell") {
-		const { command } = action;
-		return typeof command === "string" &&
-			command.trim().length > 0 &&
-			command.length <= MAX_COMMAND &&
-			!command.includes("\0")
-			? { kind: "shell", command }
-			: `shell takes a command of up to ${MAX_COMMAND} characters`;
-	}
-	return "Only shell commands can be reviewed";
+type Parsers<Read extends Record<RuledKind, unknown>> = {
+	[K in RuledKind]: (sent: Record<string, unknown>) => Read[K] | string;
+};
+
+function parseShellAction(sent: unknown): ShellAction | string {
+	const { kind, command } = (sent ?? {}) as Record<string, unknown>;
+	if (kind !== "shell") return "Only shell commands can be reviewed";
+	return typeof command === "string" &&
+		command.trim().length > 0 &&
+		command.length <= MAX_COMMAND &&
+		!command.includes("\0")
+		? { kind, command }
+		: `shell takes a command of up to ${MAX_COMMAND} characters`;
 }
 
 async function digestOf(bot: string, task: string, action: GatedAction): Promise<string> {
-	const named = new TextEncoder().encode(JSON.stringify([bot, task, action]));
-	const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", named));
-	return [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+	const owned = JSON.stringify([bot, task]).slice(0, -1);
+	return sha256Hex(`${owned},${identityOf(action)}]`);
 }
 
 function asOfNow(approval: ActionApproval): ActionApproval {
 	return approval.status === "approved" &&
+		!approval.tooLate &&
 		approval.expiresAt !== undefined &&
 		Date.parse(approval.expiresAt) <= Date.now()
 		? { ...approval, status: "expired" }
@@ -909,8 +971,41 @@ function matches(pattern: string, text: string): boolean {
 	return new RegExp(`^${parts.join("")}$`).test(text);
 }
 
+function decidedBy(rule: RuleTarget, action: GatedAction): boolean {
+	switch (rule.kind) {
+		case "shell":
+			return action.kind === rule.kind && matches(rule.pattern, action.command);
+		case "app":
+			return (
+				action.kind === rule.kind &&
+				action.connection === rule.connection &&
+				action.action === rule.action
+			);
+	}
+}
+
+function targetOf(action: GatedAction): RuleTarget {
+	switch (action.kind) {
+		case "shell":
+			return { kind: action.kind, pattern: action.command.replaceAll("*", "\\*") };
+		case "app":
+			return { kind: action.kind, connection: action.connection, action: action.action };
+	}
+}
+
+function sameTarget(a: RuleTarget, b: RuleTarget): boolean {
+	switch (a.kind) {
+		case "shell":
+			return b.kind === a.kind && b.pattern === a.pattern;
+		case "app":
+			return b.kind === a.kind && b.connection === a.connection && b.action === a.action;
+	}
+}
+
 function ruleFor(rules: ActionRule[], action: GatedAction): ActionRule | undefined {
-	const matching = rules.filter((rule) => matches(rule.pattern, action.command));
+	const matching = rules.filter(
+		(rule) => decidedBy(rule, action) && (rule.effect !== "allow" || mayBeAlwaysAllowed(action)),
+	);
 	for (const effect of ["deny", "ask", "allow"] as const) {
 		const rule = matching.find((each) => each.effect === effect);
 		if (rule) return rule;
@@ -946,24 +1041,48 @@ interface KeptScreenWait {
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-function parseRule(sent: unknown): Omit<ActionRule, "id" | "createdAt"> | string {
-	const { effect, kind, pattern } = (sent ?? {}) as Record<string, unknown>;
+const PARSE_TARGET: Parsers<{ [K in RuledKind]: RuleTarget<K> }> = {
+	shell: ({ pattern }) =>
+		typeof pattern === "string" && pattern.trim() !== "" && pattern.length <= MAX_COMMAND
+			? { kind: "shell", pattern }
+			: `pattern takes up to ${MAX_COMMAND} characters`,
+	app: ({ connection, action }) =>
+		typeof connection === "string" && typeof action === "string" && isActionName(action)
+			? { kind: "app", connection, action }
+			: "app takes a connection and the exact name of an action",
+};
+
+function parseRule(sent: unknown): NewRule | string {
+	const rule = (sent ?? {}) as Record<string, unknown>;
+	const { effect, kind } = rule;
 	if (effect !== "ask" && effect !== "allow" && effect !== "deny") {
 		return "effect takes ask, allow or deny";
 	}
-	if (kind !== "shell") return "Only shell command rules are supported";
-	if (typeof pattern !== "string" || pattern.trim() === "" || pattern.length > MAX_COMMAND) {
-		return `pattern takes up to ${MAX_COMMAND} characters`;
+	if (!isActionKind(kind)) return "Only rules for shell commands and app actions are supported";
+	if (kind === "app" && effect === "allow") {
+		return "Always allow an app's action by answering its approval request";
 	}
-	return { effect, kind, pattern };
+	const target = PARSE_TARGET[kind](rule);
+	return typeof target === "string" ? target : { ...target, effect };
 }
 
-const endOf = ({ exit, state }: ShellJob): Partial<Dispatch> => ({
+const endOf = ({ exit, state }: ShellJob): Partial<ShellDispatch> => ({
 	exit,
 	...(state === "killed" ? { stopped: true } : {}),
 });
 
-const named = ({ id, action }: Dispatch) => ({ id, command: action.command });
+type Proposed<A extends GatedAction> = Pick<
+	Dispatch,
+	"bot" | "task" | "turn" | "call" | "digest"
+> & { action: A };
+
+interface Permit {
+	approval?: ActionApproval;
+	rule?: ActionRule;
+	retry?: Dispatch;
+}
+
+const named = ({ id, task, action }: Dispatch): SentAction => ({ ...action, id, task });
 
 interface KeptJob {
 	bot: string;
@@ -1019,10 +1138,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#posting: Promise<unknown> = Promise.resolve();
 	readonly #dispatches: Dispatches;
 	readonly #desk: DeskFeed;
+	readonly #appAccess: AppAccess;
+	readonly #appCalls: AppCalls;
+	readonly #reconnects: AppReconnects;
 	#delivering: Promise<unknown> = Promise.resolve();
 	#listing: Promise<unknown> = Promise.resolve();
 	#files: Promise<unknown> = Promise.resolve();
 	readonly #cleaning = new Map<string, Promise<void>>();
+	readonly #changing = new Map<string, Promise<void>>();
 	#lostAcks = new Set<LostAck>();
 
 	constructor(ctx: DurableObjectState<{}>, env: AuthEnv) {
@@ -1032,7 +1155,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#tasks = new Tasks(ctx.storage, this.#timeline);
 		this.#threads = new Threads(ctx.storage, this.#timeline);
 		this.#dispatches = new Dispatches(ctx.storage);
+		this.#reconnects = new AppReconnects(ctx.storage, this.#tasks);
 		this.#desk = new DeskFeed(ctx, env.BOT, {
+			reconnects: () => this.#reconnects.all(),
 			deletedBots: () => this.deletedBots(),
 			approvals: () => this.#approvals(),
 			sites: () =>
@@ -1048,8 +1173,31 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					.map((view) => ({ ...view, actions: view.actions.filter((each) => !withdrawn(each)) }))
 					.filter(({ actions }) => actions.some(({ outcome }) => outcome === "unknown"));
 			},
+			actionsOutsideTasks: () =>
+				this.#dispatches
+					.uncertain()
+					.filter(({ bot, task }) => this.#member(bot) && !this.#tasks.get(task))
+					.map((sent) => ({ bot: sent.bot, action: effectOf(sent) })),
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
+		});
+		const credentials = () => this.#credentials();
+		this.#appAccess = new AppAccess(ctx.storage.kv, {
+			isMember: (bot) => this.#member(bot) !== undefined,
+			connectedApps: () => credentials().connectedApps(),
+			repositories: (connection) => credentials().appRepositories(connection),
+			written: (change) => ctx.storage.transactionSync(change),
+			accessEnded: (ended) => this.#endPermits(ended),
+		});
+		this.#appCalls = new AppCalls(ctx.storage.kv, {
+			access: this.#appAccess,
+			barred: (bot, turn) => this.#barred(bot, turn),
+			askToReconnect: (bot, turn, connected) => {
+				const asked = this.#reconnects.ask(bot, turn, connected);
+				this.#spread();
+				return asked;
+			},
+			credentials,
 		});
 		this.sleepAfter = Number(env.COMPUTER_IDLE_SECONDS ?? IDLE_SECONDS);
 		const container = () => {
@@ -1207,8 +1355,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} catch (error) {
 			console.error("The bot-list projection update failed", error);
 		}
-		const untold = [...this.ctx.storage.kv.list({ prefix: "tell:", limit: 1 })].length > 0;
-		if (untold || this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
+		const isUntold = ["tell:", "tellApproval:", "tellUncertain:", "tellReconnect:"].some(
+			(prefix) => [...this.ctx.storage.kv.list({ prefix, limit: 1 })].length > 0,
+		);
+		if (isUntold || this.#tasks.deliveries().length > 0 || this.#threads.outgoing().length > 0) {
 			await this.#tellLater();
 		}
 		if (this.#toCleanUp().length > 0) await this.cleanUpDeleted();
@@ -1236,9 +1386,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#members().find((member) => member.id === id);
 	}
 
+	readonly #stoppedTurns = new Set<string>();
+
 	#barred(bot: string, turn: string): { refused: "not-a-member" | "cancelled" } | undefined {
 		if (!this.#member(bot)) return { refused: "not-a-member" };
-		return this.#tasks.isCancelled(bot, turn) ? { refused: "cancelled" } : undefined;
+		return this.#stoppedTurns.has(turn) || this.#tasks.isCancelled(bot, turn)
+			? { refused: "cancelled" }
+			: undefined;
 	}
 
 	#deletedRecords(): DeletedBot[] {
@@ -1318,6 +1472,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return stored.filter(({ customMetadata }) => customMetadata?.bot === bot).length;
 	}
 
+	#credentials() {
+		const owner = this.ctx.storage.kv.get<string>("owner");
+		if (!owner) throw new Error("This workspace hasn't been opened yet.");
+		return this.env.CREDENTIALS.getByName(owner);
+	}
+
 	#forget(id: string): void {
 		const { kv } = this.ctx.storage;
 		for (const thread of this.#threads.list()) this.#threads.remove(thread.id, id, true);
@@ -1343,6 +1503,265 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (use?.held && use.bot === id) this.#useScreen(screen, { ...use, held: false });
 		}
 		this.#screenWaits.delete(id);
+		this.#appAccess.forgetBot(id);
+		this.#appCalls.forgetBot(id);
+		this.#reconnects.drop(({ bot }) => bot === id);
+	}
+
+	checkAppCall(
+		bot: string,
+		connection: string,
+		action: AppAction,
+		args: Record<string, unknown>,
+	): AppCallCheck {
+		return this.#appAccess.check(bot, connection, action, args);
+	}
+
+	usableApps(bot: string): Promise<UsableApp[]> {
+		return this.#appCalls.usable(bot);
+	}
+
+	async appsOfOthers(bot: string): Promise<BotApps[]> {
+		return this.#member(bot) ? this.#appCalls.heldBy(this.#specialistsBeside(bot)) : [];
+	}
+
+	async missingApp(bot: string, asked: string): Promise<MissingApp> {
+		if (!this.#member(bot)) return { unknown: "unavailable" };
+		return this.#appCalls.missing(bot, this.#specialistsBeside(bot), asked);
+	}
+
+	#specialistsBeside(bot: string): Member[] {
+		const specialists = this.ctx.storage.kv.get<Member[]>("specialists") ?? [];
+		return specialists.filter(({ id }) => id !== bot);
+	}
+
+	findAppActions(
+		bot: string,
+		turn: string,
+		app: string,
+		query: string,
+	): Promise<FoundActions | AppRefusal> {
+		return this.#appCalls.find(bot, turn, app, query);
+	}
+
+	async runAppAction(
+		bot: string,
+		turn: string,
+		order: AppOrder,
+		call: string,
+		standing?: ChangeStanding,
+	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome } | ReviewNeeded> {
+		const sent = this.#sentBy(bot, turn, call, order);
+		if (sent) {
+			const outcome = await this.#inChangeLine(bot, async () =>
+				this.#settledChange(this.#sentBy(bot, turn, call, order)),
+			);
+			if (outcome) return this.#changeOrReconnect(bot, turn, sent.action.connection, outcome);
+		}
+		const answered = await this.#appCalls.run(bot, turn, order);
+		if (!("proposes" in answered)) return answered;
+		const outcome = await this.#gatedChange(bot, turn, answered, order, call, standing);
+		if ("needsReview" in outcome) return outcome;
+		return this.#changeOrReconnect(bot, turn, answered.proposes.connection, outcome);
+	}
+
+	whyNotReopen(
+		bot: string,
+		turn: string,
+		connection: string,
+		repository?: string,
+	): Promise<Extract<AppRefusal, { refused: unknown }> | null> {
+		return this.#appCalls.whyNotReopen(bot, turn, connection, repository);
+	}
+
+	async #changeOrReconnect(
+		bot: string,
+		turn: string,
+		connection: string,
+		outcome: ChangeOutcome,
+	): Promise<{ gated: ChangeOutcome }> {
+		if (!("why" in outcome)) return { gated: outcome };
+		const why = await this.#appCalls.orAskToReconnect(bot, turn, connection, outcome.why);
+		return { gated: { ...outcome, why } };
+	}
+
+	stopAppWork(turn: string): void {
+		this.#stoppedTurns.add(turn);
+	}
+
+	appTurnOver(bot: string, turn: string): ActionApproval[] {
+		const isLeftWaiting = this.#reconnects.waiting().some((each) => each.turn === turn);
+		if (isLeftWaiting) {
+			this.#reconnects.drop((each) => each.status === "waiting" && each.turn === turn);
+			this.#spread();
+		}
+		return this.ctx.storage.transactionSync(() =>
+			this.#endAllowedChanges(bot, "turn-over", (each) => each.turn === turn),
+		);
+	}
+
+	#endAllowedChanges(
+		bot: string,
+		tooLate: TooLate,
+		isEnded: (allowed: { action: AppChangeAction; turn?: string }) => boolean,
+	): ActionApproval[] {
+		const late = this.#approvals()
+			.filter(({ status, tooLate: was, ...each }) => {
+				if (each.bot !== bot || status !== "approved" || was) return false;
+				const { action, turn } = each;
+				return action.kind === "app" && isEnded({ action, turn });
+			})
+			.map((approval): ActionApproval => ({ ...approval, tooLate }));
+		const unretried = this.#dispatches
+			.by(bot)
+			.filter(isAppDispatch)
+			.filter(
+				(sent) =>
+					sent.status === "unknown" &&
+					sent.answer === "once" &&
+					!sent.tooLate &&
+					isEnded(sent) &&
+					this.#dispatches.latest(sent.task, sent.digest)?.id === sent.id,
+			);
+		if (late.length + unretried.length === 0) return [];
+		for (const each of late) this.ctx.storage.kv.put(`approval:${each.id}`, each);
+		for (const sent of unretried) this.#dispatches.update(sent, { tooLate });
+		for (const { task } of [...late, ...unretried]) {
+			if (this.#tasks.get(task)) this.#tasks.changed(task);
+		}
+		this.#desk.changed();
+		this.#spread();
+		return late;
+	}
+
+	#endPermits({ bot, connection, repositories }: EndedAccess): void {
+		if (!repositories) this.#settleWithoutAccess();
+		const ended = this.#endAllowedChanges(
+			bot,
+			"access-ended",
+			({ action }) =>
+				action.connection === connection &&
+				(repositories?.some((each) => isSameRepository(each, repositoryOf(action))) ?? true),
+		);
+		if (ended.length === 0) return;
+		for (const each of ended) this.ctx.storage.kv.put(`tellApproval:${each.id}`, each);
+		this.ctx.waitUntil(
+			this.#tellLater()
+				.then(() => Promise.all(ended.map((each) => this.#toldApproval(each))))
+				.catch(console.error),
+		);
+	}
+
+	#hasAccessFor(bot: string, action: GatedAction): boolean {
+		return (
+			action.kind !== "app" || this.#appAccess.reaches(bot, action.connection, repositoryOf(action))
+		);
+	}
+
+	#forgetApp(connection: string): void {
+		this.ctx.storage.transactionSync(() => {
+			this.#appAccess.forgetConnection(connection);
+			for (const rule of this.#rules()) {
+				if (rule.kind !== "app" || rule.connection !== connection) continue;
+				this.ctx.storage.kv.delete(`rule:${rule.id}`);
+			}
+		});
+	}
+
+	async endAppAccess(connection: string): Promise<void> {
+		await this.#tellLater();
+		this.#forgetApp(connection);
+	}
+
+	reconnectsOf(bot: string): ReconnectRequest[] {
+		return this.#member(bot) ? this.#reconnects.all().filter((each) => each.bot === bot) : [];
+	}
+
+	askedToReconnect(id: string): Pick<ReconnectRequest, "bot" | "connection"> | null {
+		const request = this.#reconnects.get(id);
+		if (request?.status !== "waiting" || !this.#hasAppFor(request)) return null;
+		return { bot: request.bot, connection: request.connection };
+	}
+
+	async appReconnected(done: Reconnected): Promise<void> {
+		const { connection, request, via, isSameAccount, signedInAs } = done;
+		await this.#tellLater();
+		this.ctx.storage.transactionSync(() => {
+			const answeredFrom = request && this.#reconnects.get(request)?.bot;
+			this.#reconnects.settle(
+				this.#reconnects.waiting().filter((each) => each.connection === connection),
+				{
+					status: isSameAccount ? "reconnected" : "different",
+					answeredVia: via,
+					...(answeredFrom && { answeredFrom }),
+					...(signedInAs && { signedInAs }),
+				},
+			);
+			if (!isSameAccount) this.#forgetApp(connection);
+		});
+		this.#spreadReconnects();
+		this.#acknowledge("reconnect");
+	}
+
+	#hasAppFor({ bot, connection }: ReconnectRequest): boolean {
+		return this.#appAccess.switchedOn(bot).includes(connection);
+	}
+
+	#settleWithoutAccess(): void {
+		const pointless = this.#reconnects.waiting().filter((each) => !this.#hasAppFor(each));
+		if (pointless.length === 0) return;
+		this.#reconnects.settle(pointless, { status: "declined", answeredVia: "settings" });
+		this.#spreadReconnects();
+	}
+
+	#spreadReconnects(): void {
+		this.#spread();
+		this.ctx.waitUntil(this.#toldReconnects());
+	}
+
+	async #toldReconnects(): Promise<boolean> {
+		const all = await Promise.all(
+			this.#reconnects.untold().map((each) => this.#toldReconnect(each)),
+		);
+		return all.every(Boolean);
+	}
+
+	async #toldReconnect(request: ReconnectRequest): Promise<boolean> {
+		await this.#waitOnNext(request.bot, request.turn);
+		const owner = this.ctx.storage.kv.get<string>("owner");
+		if (owner && this.#member(request.bot)) {
+			try {
+				if (this.#tellFails > 0) {
+					this.#tellFails--;
+					throw new Error("The test stage made the bot unreachable");
+				}
+				await this.env.BOT.getByName(request.bot).reconnectAnswered(owner, request);
+			} catch (error) {
+				console.error("The bot wasn't told about its request to reconnect an app:", error);
+				return false;
+			}
+		}
+		this.#reconnects.told(request);
+		return true;
+	}
+
+	async #declineReconnect(id: string, body: unknown): Promise<Response> {
+		const sent = declineSchema.safeParse(body).data;
+		if (!sent) {
+			return Response.json(
+				{ error: "Send { answer: not-now, via: desk | conversation }" },
+				{ status: 400 },
+			);
+		}
+		await this.#tellLater();
+		const request = this.#reconnects.get(id);
+		if (!request) return Response.json({ error: "No such request" }, { status: 404 });
+		if (request.status !== "waiting") {
+			return Response.json({ error: "This was already answered", request }, { status: 409 });
+		}
+		this.#reconnects.settle([request], { status: "declined", answeredVia: sent.via });
+		this.#spreadReconnects();
+		return Response.json(this.#reconnects.get(id));
 	}
 
 	#toCleanUp(): DeletedBot[] {
@@ -1405,12 +1824,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #stopCommands(id: string): Promise<void> {
 		const stopAll = async () => {
 			for (const sent of this.#dispatches.by(id)) {
-				if (sent.status === "sent" || sent.status === "refused" || sent.exit !== undefined)
-					continue;
-				await this.#stopJob(sent);
+				if (sent.status === "sent") continue;
+				await this.#stopSent(sent);
 			}
 		};
 		await stopAll();
+		await this.#inChangeLine(id, async () => {});
 		await this.#inLine(async () => {
 			await stopAll();
 			const { kv } = this.ctx.storage;
@@ -1665,10 +2084,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return changed ? { changed } : { missing: true };
 	}
 
-	async replyInThread(bot: string, { thread, turn, text }: ThreadReply): Promise<void> {
+	async replyInThread(bot: string, { thread, turn, text, appsRead }: ThreadReply): Promise<void> {
 		const from = this.#member(bot);
 		if (!from || !text.trim()) return;
-		await this.#postAfter(() => this.#threads.say(thread, from, turn, text));
+		await this.#postAfter(() => this.#threads.say(thread, from, turn, text, { appsRead }));
 		this.#acknowledge("thread");
 	}
 
@@ -1727,9 +2146,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return sent;
 	}
 
-	async endedWithoutResult(bot: string, turn: string): Promise<void> {
+	async endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void> {
 		if (!this.#member(bot)) return;
-		this.#tasks.endedWithoutResult(bot, turn);
+		this.#tasks.endedWithoutResult(bot, turn, read);
 		this.#spread();
 	}
 
@@ -1753,7 +2172,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async judge(
 		bot: string,
-		{ turn, accept, missing = "", findings = [] }: Judgement,
+		{ turn, accept, missing = "", findings = [], appsRead }: Judgement,
 	): Promise<{ outcome: CheckOutcome } | { refused: string }> {
 		if (!this.#member(bot)) return { refused: NOT_A_MEMBER };
 		const task = this.#tasks.readIn(bot, turn);
@@ -1769,7 +2188,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const lacking = missing.trim().slice(0, MISSING_LENGTH);
 			if (!lacking) return { refused: "Say exactly what the result is missing." };
 			const outcome = await this.#deliverAfter(() =>
-				this.#tasks.giveBack(task.id, turn, [lacking]),
+				this.#tasks.giveBack(task.id, turn, [lacking], { appsRead }),
 			);
 			return outcome ? { outcome } : over;
 		}
@@ -1922,11 +2341,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#tasks.looked(watched, Date.now(), true);
 	}
 
-	async #waitsForOwner(watched: Watched): Promise<boolean> {
-		const { task, bot, turn } = watched;
-		if (!turn) return false;
+	async #askedOfOwner(task: string, bot: string, turn: string) {
 		const approvals = this.#approvals().filter((each) => each.bot === bot && each.turn === turn);
 		const sites = (await this.siteRequests(bot)).filter((each) => each.task === turn);
+		const reconnects = this.reconnectsOf(bot).filter((each) => each.turn === turn);
+		const reconnect = reconnects.find(({ status }) => status === "waiting");
 		const approval = approvals.find(({ status }) => status === "pending");
 		const site = sites.find(({ status }) => status === "pending");
 		const lost = this.#dispatches
@@ -1937,6 +2356,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (uncertain) waitsFor = { kind: "uncertain", id: uncertain.id };
 		else if (approval) waitsFor = { kind: "approval", id: approval.id };
 		else if (site) waitsFor = { kind: "site", host: site.host };
+		else if (reconnect) {
+			waitsFor = { kind: "reconnect", id: reconnect.id, app: reconnect.app.name };
+		}
+		return { approvals, sites, reconnects, lost, waitsFor };
+	}
+
+	async #waitOnNext(bot: string, turn: string): Promise<void> {
+		const delegated = this.#tasks.ofTurn(bot, turn);
+		if (delegated?.state !== "running") return;
+		const { waitsFor } = await this.#askedOfOwner(delegated.id, bot, turn);
+		if (!waitsFor || this.#tasks.get(delegated.id)?.state !== "running") return;
+		this.#tasks.waitOnOwner(delegated.id, turn, waitsFor);
+		this.#spread();
+	}
+
+	async #waitsForOwner(watched: Watched): Promise<boolean> {
+		const { task, bot, turn } = watched;
+		if (!turn) return false;
+		const asked = await this.#askedOfOwner(task, bot, turn);
+		const { approvals, sites, reconnects, lost, waitsFor } = asked;
 		if (waitsFor) {
 			if (watched.checks) this.#tasks.looked(watched, Date.now(), false);
 			else this.#tasks.waitOnOwner(task, turn, waitsFor);
@@ -1944,8 +2383,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		for (const answered of approvals) await this.#toldApproval(answered);
 		for (const answered of sites) await this.#told(answered);
+		for (const answered of reconnects) await this.#toldReconnect(answered);
 		for (const { id, action, answer } of lost) {
-			if (answer) await this.#toldUncertain({ id, bot, turn, command: action.command, answer });
+			if (answer) await this.#toldUncertain({ ...action, id, bot, turn, answer });
 		}
 		return false;
 	}
@@ -2018,13 +2458,22 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const commands = this.#tasks.actionKeys(id).flatMap((key) => this.#dispatches.of(key));
 		for (const sent of commands) {
-			if (sent.status === "refused" || sent.exit !== undefined) continue;
 			if (sent.status === "sent") throw new Error("A cancelled command is still being sent");
-			await this.#stopJob(sent);
+			await this.#stopSent(sent);
 		}
 	}
 
-	async #stopJob(dispatch: Dispatch): Promise<void> {
+	async #stopSent(sent: Dispatch): Promise<void> {
+		if (sent.status === "refused") return;
+		if (isShellDispatch(sent)) {
+			if (sent.exit === undefined) await this.#stopJob(sent);
+			return;
+		}
+		if (isAppDispatch(sent)) return;
+		return unhandledKind(sent);
+	}
+
+	async #stopJob(dispatch: ShellDispatch): Promise<void> {
 		let read = await this.#jobOf(dispatch);
 		if (!read) return;
 		if (!dispatch.job) this.#recovered(dispatch, read.job);
@@ -2034,7 +2483,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (read?.state === "running") throw new Error("A cancelled command is still running");
 		const { task, id } = dispatch;
 		const sent = this.#dispatches.get(task, id);
-		if (!read || !sent) return;
+		if (!read || !sent || !isShellDispatch(sent)) return;
 		this.#dispatches.update(sent, endOf(read));
 		this.#tasks.changed(task);
 	}
@@ -2355,8 +2804,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		sent: unknown,
 		verdict?: Verdict | "unreviewed",
 		call?: string,
+		hasReadApp = false,
 	): Promise<GatedOutcome> {
-		const action = parseGatedAction(sent);
+		const action = parseShellAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
 		if (!this.#member(bot)) return { refused: "not-a-member" };
 		const delegated = this.#tasks.ofTurn(bot, turn);
@@ -2380,41 +2830,238 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const barredSince = this.#barred(bot, turn);
 				if (barredSince) return barredSince;
 				const send = { bot, task: sentIn, turn, call, digest, action };
-				if (sentBefore?.status === "unknown") return await this.#run(send, { retry: sentBefore });
+				if (sentBefore?.status === "unknown") {
+					return await this.#runCommand(send, { retry: sentBefore });
+				}
 				const latest = this.#approvalOf(scope, send);
 				if (latest?.status === "declined" || latest?.status === "expired") {
 					return { refused: latest.status, approval: latest };
 				}
 				if (latest?.status === "pending") return { refused: "awaiting-approval", approval: latest };
-				if (latest?.status === "approved") return await this.#run(send, { approval: latest });
-				const line = delegated ? this.#tasks.lineOf(scope, this.#scopeOf) : [scope];
-				const denied =
-					this.#dispatches.unsettled(sentIn, of) ||
-					this.#approvals().some((each) => line.includes(each.task) && each.status === "declined");
-				if (!denied && rule?.effect === "allow") return await this.#run(send, { rule });
-				if (!denied && !rule && verdict === "allow") return await this.#run(send, {});
-				if (!denied && !rule && verdict === "unreviewed") return { refused: "needs-review" };
-				const now = Date.now();
-				const asked: ActionApproval = {
-					id: `approval-${crypto.randomUUID()}`,
-					bot,
-					task: scope,
-					turn,
-					action,
-					digest,
-					status: "pending",
-					askedAt: new Date(now).toISOString(),
-				};
-				this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
-				this.#desk.changed();
-				if (delegated) {
-					this.#tasks.waitOnOwner(delegated.id, turn, { kind: "approval", id: asked.id });
-					this.#spread();
+				if (latest?.status === "approved") {
+					return await this.#runCommand(send, { approval: latest });
 				}
-				return { refused: "needs-approval", approval: asked };
+				if (!this.#onlyOwnerDecides(bot, turn) && rule?.effect !== "ask") {
+					if ((rule && !hasReadApp) || verdict === "allow") {
+						return await this.#runCommand(send, rule ? { rule } : {});
+					}
+					if (verdict === "unreviewed") return { refused: "needs-review" };
+				}
+				return this.#askOwner({ bot, task: scope, turn, action, digest });
 			},
 			() => (this.#tasks.isCancelled(bot, turn) ? this.#spread() : undefined),
 		);
+	}
+
+	#onlyOwnerDecides(bot: string, turn: string): boolean {
+		const delegated = this.#tasks.ofTurn(bot, turn);
+		const line = delegated
+			? this.#tasks.lineOf(delegated.id, this.#scopeOf)
+			: [this.#scopeOf(bot, turn)];
+		return (
+			this.#dispatches.unsettled(delegated?.id ?? turn, delegated ? undefined : bot) ||
+			this.#approvals().some((each) => line.includes(each.task) && each.status === "declined")
+		);
+	}
+
+	#askOwner(
+		request: Pick<ActionApproval, "bot" | "task" | "action" | "digest"> & { turn: string },
+	): NotRun {
+		const asked: ActionApproval = {
+			...request,
+			id: `approval-${crypto.randomUUID()}`,
+			status: "pending",
+			askedAt: new Date().toISOString(),
+		};
+		this.ctx.storage.kv.put(`approval:${asked.id}`, asked);
+		this.#desk.changed();
+		const { bot, turn } = request;
+		const delegated = this.#tasks.ofTurn(bot, turn);
+		if (delegated) {
+			this.#tasks.waitOnOwner(delegated.id, turn, { kind: "approval", id: asked.id });
+			this.#spread();
+		}
+		return { refused: "needs-approval", approval: asked };
+	}
+
+	async #gatedChange(
+		bot: string,
+		turn: string,
+		{ proposes: action, why }: ProposedChange,
+		order: AppOrder,
+		call: string,
+		standing: ChangeStanding | undefined,
+	): Promise<ChangeOutcome | ReviewNeeded> {
+		const delegated = this.#tasks.ofTurn(bot, turn);
+		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
+		const task = delegated?.id ?? turn;
+		const digest = await digestOf(bot, scope, action);
+		const send = { bot, task, turn, call, digest, action };
+		return this.#inChangeLine(bot, async (): Promise<ChangeOutcome | ReviewNeeded> => {
+			const settled = this.#settledChange(this.#sentBy(bot, turn, call, order));
+			if (settled) return settled;
+			const refused = why();
+			if (refused) return { refused: "app-refused", why: refused };
+			const rule = ruleFor(this.#rules(), action);
+			if (rule?.effect === "deny") return { refused: "denied", rule };
+			const before = this.#dispatches.latest(task, digest);
+			const unanswered = before && this.#unheardChange(before, turn);
+			if (unanswered) return unanswered;
+			const lost =
+				delegated && this.#dispatches.open(task).find(({ status }) => status === "unknown");
+			if (lost) return this.#lost(lost, turn);
+			if (before?.status === "unknown") return this.#runChange(send, { retry: before }, why);
+			const latest = this.#approvalOf(scope, send);
+			if (latest?.status === "declined" || latest?.status === "expired") {
+				return { refused: latest.status, approval: latest };
+			}
+			if (latest?.status === "pending") {
+				const approval = { ...latest, turn };
+				this.ctx.storage.kv.put(`approval:${latest.id}`, approval);
+				return { refused: "awaiting-approval", approval };
+			}
+			if (latest?.status === "approved" && !latest.tooLate) {
+				return this.#runChange(send, { approval: latest }, why);
+			}
+			const isRepeated = before?.status === "done";
+			if (
+				rule?.effect === "allow" &&
+				standing &&
+				!isRepeated &&
+				!(standing.hasReadApp && alwaysAsksAfterReading(action)) &&
+				!this.#onlyOwnerDecides(bot, turn)
+			) {
+				const { hasReadApp, review } = standing;
+				if (hasReadApp && !review) return { needsReview: action, digest };
+				const isReviewed = review?.verdict === "allow" && review.digest === digest;
+				if (!hasReadApp || isReviewed) return this.#runChange(send, { rule }, why);
+			}
+			return this.#askOwner({ bot, task: scope, turn, action, digest });
+		});
+	}
+
+	#inChangeLine<T>(bot: string, work: () => Promise<T>): Promise<T> {
+		const done = (this.#changing.get(bot) ?? Promise.resolve()).then(work);
+		const line = done
+			.catch(() => {})
+			.then(() => {
+				if (this.#changing.get(bot) === line) this.#changing.delete(bot);
+			});
+		this.#changing.set(bot, line);
+		return done;
+	}
+
+	#sentBy(
+		bot: string,
+		turn: string,
+		call: string,
+		{ action, args }: Pick<AppOrder, "action" | "args">,
+	): AppDispatch | undefined {
+		const asSent = argumentsAsSent(action, args);
+		if ("refused" in asSent) return undefined;
+		return this.#dispatches
+			.of(this.#tasks.ofTurn(bot, turn)?.id ?? turn)
+			.filter(isAppDispatch)
+			.filter(
+				(sent) =>
+					sent.bot === bot &&
+					sent.turn === turn &&
+					sent.call === call &&
+					sent.action.action === action &&
+					sameArguments(argumentsOf(sent.action.args), asSent.args),
+			)
+			.at(-1);
+	}
+
+	#settledChange(sent: AppDispatch | undefined): ChangeOutcome | undefined {
+		if (sent?.status === "done") {
+			return { changed: sent.action, ...(sent.result && { answer: sent.result }), found: true };
+		}
+		return sent?.status === "refused" && sent.why
+			? { refused: "app-refused", why: sent.why }
+			: undefined;
+	}
+
+	#unheardChange(sent: Dispatch, turn: string): NotRun | undefined {
+		return sent.status === "unknown" ? this.#unanswered(sent, turn) : undefined;
+	}
+
+	async #runChange(
+		sent: Proposed<AppChangeAction>,
+		{ approval, rule, retry }: Permit,
+		why: ProposedChange["why"],
+	): Promise<ChangeOutcome> {
+		const { bot, turn, action } = sent;
+		const unopened = await this.#appCalls.openForChange(bot, action, why);
+		if (unopened) {
+			const isSignedOut = "failed" in unopened && unopened.failed === "access-lost";
+			if (approval && isSignedOut) this.#holdUp(approval.id);
+			return { refused: "app-refused", why: unopened };
+		}
+		let used: ActionApproval | undefined;
+		if (approval) {
+			const now = this.#approvals().find(({ id }) => id === approval.id);
+			if (now?.status === "expired") return { refused: "expired", approval: now };
+			if (now?.tooLate === "access-ended")
+				return { refused: "app-refused", why: { refused: "off" } };
+			if (now?.status !== "approved" || now.tooLate) {
+				return { refused: "app-refused", why: { refused: "cancelled" } };
+			}
+			used = { ...now, status: "used", usedAt: new Date().toISOString() };
+		}
+		if (retry) {
+			const now = this.#dispatches.get(retry.task, retry.id);
+			if (!now || !retryAllowed(now)) return this.#lost(now ?? retry, turn);
+		}
+		if (rule) {
+			const now = ruleFor(this.#rules(), action);
+			if (now?.effect === "deny") return { refused: "denied", rule: now };
+			if (now?.effect !== "allow" || this.#onlyOwnerDecides(bot, turn)) {
+				const task = this.#tasks.ofTurn(bot, turn)?.id ?? this.#scopeOf(bot, turn);
+				return this.#askOwner({ bot, task, turn, action, digest: sent.digest });
+			}
+		}
+		const by = used ? "approval" : rule ? "rule" : "retry";
+		const dispatch = await this.#dispatches.begin({ ...sent, by } as const, used);
+		if (used) this.#desk.changed();
+		const refused = why();
+		if (refused) {
+			this.#dispatches.update<AppDispatch>(dispatch, { status: "refused" });
+			return { refused: "app-refused", why: refused };
+		}
+		const { connection, app, action: slug, args } = action;
+		const ended = this.#appCalls.record({ bot, app: app.id, connection, action: slug });
+		const answer = await this.#credentials()
+			.sendAppChange(connection, bot, slug, argumentsOf(args))
+			.catch((error: unknown) => {
+				console.error("An app change's answer was lost:", error);
+				return { lost: true } as const;
+			});
+		if ("lost" in answer) {
+			ended("lost");
+			return this.#lost(dispatch, turn);
+		}
+		if ("refused" in answer) {
+			ended(answer.refused.failed);
+			this.#dispatches.update<AppDispatch>(dispatch, { status: "refused", why: answer.refused });
+			return { refused: "app-refused", why: answer.refused };
+		}
+		const isDropped = answer.changed === null || why() !== undefined;
+		ended(isDropped && answer.changed !== null ? "discarded" : "answered");
+		const kept = isDropped ? undefined : partOf(answer.changed ?? "");
+		this.#dispatches.update<AppDispatch>(dispatch, {
+			status: "done",
+			...(kept && { result: kept }),
+		});
+		if (this.#tasks.get(sent.task)) this.#tasks.changed(sent.task);
+		this.#spread();
+		return { changed: action, ...(kept && { answer: kept }) };
+	}
+
+	#holdUp(id: string): void {
+		const key = `approval:${id}`;
+		const approval = this.ctx.storage.kv.get<ActionApproval>(key);
+		if (approval) this.ctx.storage.kv.put(key, { ...approval, heldUp: true });
 	}
 
 	#scopeOf = (bot: string, turn: string): string => this.#threads.scopeOf(bot, turn) ?? turn;
@@ -2434,30 +3081,37 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				.of(task)
 				.find((each) => each.bot === bot && each.call === call);
 			if (!dispatch || dispatch.status === "refused") return null;
-			if (dispatch.job && dispatch.exit !== undefined) {
-				const live = await this.#jobOf(dispatch).catch(() => null);
-				if (live) return { ran: { status: 201, answer: live }, by: dispatch.by, found: true };
-				const answer: ShellJob = {
-					job: dispatch.job,
-					state: dispatch.stopped ? "killed" : "exited",
-					exit: dispatch.exit,
-					output: "",
-					truncated: false,
-				};
-				return { ran: { status: 201, answer }, by: dispatch.by, found: true, ended: true };
-			}
-			const job = await this.#findJob(dispatch);
-			return job
-				? ({ ran: { status: 201, answer: job }, by: dispatch.by, found: true } as const)
-				: this.#lost(dispatch, turn);
+			if (isShellDispatch(dispatch)) return this.#sentCommand(dispatch, turn);
+			if (isAppDispatch(dispatch)) return null;
+			return unhandledKind(dispatch);
 		});
 	}
 
-	async uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null> {
-		const task = this.#member(bot) && this.#tasks.ofTurn(bot, turn);
-		if (!task) return null;
+	async #sentCommand(dispatch: ShellDispatch, turn: string): Promise<GatedOutcome> {
+		if (dispatch.job && dispatch.exit !== undefined) {
+			const live = await this.#jobOf(dispatch).catch(() => null);
+			if (live) return { ran: { status: 201, answer: live }, by: dispatch.by, found: true };
+			const answer: ShellJob = {
+				job: dispatch.job,
+				state: dispatch.stopped ? "killed" : "exited",
+				exit: dispatch.exit,
+				output: "",
+				truncated: false,
+			};
+			return { ran: { status: 201, answer }, by: dispatch.by, found: true, ended: true };
+		}
+		const job = await this.#findJob(dispatch);
+		return job
+			? ({ ran: { status: 201, answer: job }, by: dispatch.by, found: true } as const)
+			: this.#lost(dispatch, turn);
+	}
+
+	async uncertainIn(bot: string, turn: string): Promise<SentAction | null> {
+		if (!this.#member(bot)) return null;
+		const task = this.#tasks.ofTurn(bot, turn)?.id;
+		await this.#inChangeLine(bot, async () => {});
 		return this.#inLine(async () => {
-			for (const open of this.#dispatches.open(task.id)) {
+			for (const open of this.#dispatches.open(task ?? turn, task ? undefined : bot)) {
 				const outcome = await this.#unheard(open, turn);
 				if (outcome && "refused" in outcome && outcome.refused === "uncertain") {
 					return outcome.action;
@@ -2468,18 +3122,29 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async #unheard(sent: Dispatch, turn: string): Promise<GatedOutcome | undefined> {
+		if (sent.status === "refused") return undefined;
+		if (isShellDispatch(sent)) return this.#unheardCommand(sent, turn);
+		if (isAppDispatch(sent)) return this.#unheardChange(sent, turn);
+		return unhandledKind(sent);
+	}
+
+	async #unheardCommand(sent: ShellDispatch, turn: string): Promise<GatedOutcome | undefined> {
 		const heard = sent.status === "started" && sent.read;
-		if (sent.status === "refused" || (heard && sent.exit !== undefined)) return undefined;
+		if (heard && sent.exit !== undefined) return undefined;
 		if (heard)
 			return (await this.#jobOf(sent).catch(() => null)) ? undefined : this.#lost(sent, turn);
 		const found = await this.#findJob(sent);
 		if (found) return { ran: { status: 201, answer: found }, by: sent.by, found: true };
+		return this.#unanswered(sent, turn);
+	}
+
+	#unanswered(sent: Dispatch, turn: string): NotRun | undefined {
 		if (sent.status !== "unknown") return this.#lost(sent, turn);
 		if (sent.answer === "declined") return { refused: "not-again", action: named(sent) };
 		return retryAllowed(sent) ? undefined : this.#lost(sent, turn);
 	}
 
-	async #jobOf(sent: Dispatch, method: "GET" | "DELETE" = "GET"): Promise<ShellJob | null> {
+	async #jobOf(sent: ShellDispatch, method: "GET" | "DELETE" = "GET"): Promise<ShellJob | null> {
 		if (!this.#instance.running) return null;
 		const path = sent.job ? `/jobs/${sent.job}` : `/jobs?operation=${sent.id}`;
 		const response = await this.#instance.shell(path, { method });
@@ -2489,18 +3154,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return job;
 	}
 
-	async #findJob(sent: Dispatch): Promise<ShellJob | null> {
+	async #findJob(sent: ShellDispatch): Promise<ShellJob | null> {
 		const job = await this.#jobOf(sent).catch(() => null);
 		if (job) this.#recovered(sent, job.job);
 		return job;
 	}
 
-	#recovered(sent: Dispatch, job: string): void {
+	#recovered(sent: ShellDispatch, job: string): void {
 		const { answer: _, answeredAt: __, lostAt: ___, answeredVia: ____, ...found } = sent;
 		this.#started(found, job, { recovered: true });
 	}
 
-	#started(sent: Dispatch, job: string, also: Partial<Dispatch> = {}): void {
+	#started(sent: ShellDispatch, job: string, also: Partial<ShellDispatch> = {}): void {
 		const { bot, cursor, task, id } = sent;
 		this.ctx.storage.transactionSync(() => {
 			this.#dispatches.update(sent, { ...also, status: "started", job });
@@ -2513,14 +3178,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (sent.status === "unknown") this.#desk.changed();
 	}
 
-	#lost(sent: Dispatch, turn: string): GatedOutcome {
+	#lost(sent: Dispatch, turn: string): NotRun {
 		const { answer: _, answeredAt: __, answeredVia: ___, ...asked } = sent;
+		const lostAt = sent.lostAt ?? new Date().toISOString();
 		this.ctx.storage.transactionSync(() => {
-			this.#dispatches.update(asked, {
-				turn,
-				status: "unknown",
-				lostAt: sent.lostAt ?? new Date().toISOString(),
-			});
+			this.#dispatches.update(
+				{ ...asked, tooLate: undefined },
+				{ turn, status: "unknown", lostAt },
+			);
 			if (this.#tasks.get(sent.task)) {
 				this.#tasks.waitOnOwner(sent.task, turn, { kind: "uncertain", id: sent.id });
 			}
@@ -2529,9 +3194,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { refused: "uncertain", action: named(sent) };
 	}
 
-	async #run(
-		sent: Pick<Dispatch, "bot" | "task" | "turn" | "call" | "digest" | "action">,
-		{ approval, rule, retry }: { approval?: ActionApproval; rule?: ActionRule; retry?: Dispatch },
+	async #runCommand(
+		sent: Proposed<ShellAction>,
+		{ approval, rule, retry }: Permit,
 	): Promise<GatedOutcome> {
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		const cursor = await this.#shellCursor();
@@ -2550,7 +3215,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (used) this.#desk.changed();
 		const barredSince = barred();
 		if (barredSince) {
-			this.#dispatches.update(dispatch, { status: "refused" });
+			this.#dispatches.update<ShellDispatch>(dispatch, { status: "refused" });
 			return barredSince;
 		}
 		const response = await this.#instance
@@ -2574,7 +3239,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { ran: { status: 201, answer }, by, ...permit };
 		}
 		if (response?.status === 400 || response?.status === 409) {
-			this.#dispatches.update(dispatch, { status: "refused" });
+			this.#dispatches.update<ShellDispatch>(dispatch, { status: "refused" });
 			return { refused: "computer-refused", status: response.status, ...permit };
 		}
 		const found = await this.#findJob(dispatch);
@@ -2637,7 +3302,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached, blocked });
 		}
 		const sent = kept.dispatch && this.#dispatches.get(kept.dispatch.task, kept.dispatch.id);
-		if (sent && sent.exit === undefined) {
+		if (sent && isShellDispatch(sent) && sent.exit === undefined) {
 			this.#dispatches.update(sent, {
 				read: true,
 				...(read.state === "running" ? {} : endOf(read)),
@@ -2739,7 +3404,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			([, each]) => each,
 		);
 		return all
-			.filter((each) => each.action.kind === "shell")
+			.filter((each) => isActionKind(each.action.kind))
 			.map(asOfNow)
 			.sort((a, b) => a.askedAt.localeCompare(b.askedAt));
 	}
@@ -2751,17 +3416,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	#rules(): ActionRule[] {
 		return [...this.ctx.storage.kv.list<ActionRule>({ prefix: "rule:" })]
-			.filter(([, rule]) => rule.kind === "shell")
+			.filter(([, rule]) => isActionKind(rule.kind))
 			.map(([, rule]) => rule)
 			.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 	}
 
-	#addRule(rule: Omit<ActionRule, "id" | "createdAt">): ActionRule | null {
+	#addRule(rule: NewRule): ActionRule | null {
 		const rules = this.#rules();
-		const same = rules.find(
-			(each) =>
-				each.effect === rule.effect && each.kind === rule.kind && each.pattern === rule.pattern,
-		);
+		const same = rules.find((each) => each.effect === rule.effect && sameTarget(each, rule));
 		if (same) return same;
 		if (rules.length >= MAX_RULES) return null;
 		const kept: ActionRule = {
@@ -2780,6 +3442,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		let latest: ActionApproval | undefined;
 		for (const each of this.#approvals()) {
 			if (each.bot !== sent.bot || each.task !== scope || each.digest !== sent.digest) continue;
+			if (each.status === "expired" && each.heldUp) continue;
 			if (each.status === "declined" || each.status === "expired") return each;
 			if (scope === sent.task || each.turn === sent.task) latest = each;
 		}
@@ -2808,7 +3471,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			);
 		}
 		const kept = this.ctx.storage.kv.get<ActionApproval>(`approval:${id}`);
-		if (!kept || kept.action.kind !== "shell")
+		if (!kept || !isActionKind(kept.action.kind))
 			return Response.json({ error: "No such request" }, { status: 404 });
 		const request = asOfNow(kept);
 		if (request.status !== "pending") {
@@ -2823,10 +3486,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				{ status: 409 },
 			);
 		}
-		if (decision === "always") {
-			const { action } = request;
-			const pattern = action.command.replaceAll("*", "\\*");
-			if (!this.#addRule({ effect: "allow", kind: action.kind, pattern })) {
+		const hasAccess = this.#hasAccessFor(request.bot, request.action);
+		if (decision === "always" && !mayBeAlwaysAllowed(request.action)) {
+			return Response.json(
+				{ error: "This action can only be allowed one at a time" },
+				{ status: 409 },
+			);
+		}
+		const isAlways = decision === "always" && hasAccess;
+		if (isAlways) {
+			if (!this.#addRule({ ...targetOf(request.action), effect: "allow" })) {
 				return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
 			}
 		}
@@ -2837,8 +3506,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			status: approved ? "approved" : "declined",
 			answeredAt: new Date(now).toISOString(),
 			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
-			...(decision === "always" ? { always: true } : {}),
+			...(isAlways ? { always: true } : {}),
 			answeredVia: via,
+			...(approved && !hasAccess ? { tooLate: "access-ended" } : {}),
 		};
 		this.ctx.storage.kv.put(`approval:${id}`, answered);
 		this.#desk.changed();
@@ -2852,8 +3522,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#spread();
 		}
 		await this.#tellLater();
+		const { bot, task, turn = task } = answered;
+		await this.#waitOnNext(bot, turn);
+		const { waitsFor: next } = await this.#askedOfOwner(delegated?.id ?? turn, bot, turn);
+		if (approved && next) this.#holdUp(id);
 		await this.#toldApproval(answered);
-		return Response.json(answered);
+		return Response.json(this.#approvals().find((each) => each.id === id) ?? answered);
 	}
 
 	async #answerUncertain(task: string, id: string, body: unknown): Promise<Response> {
@@ -2868,27 +3542,33 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#tellLater();
 		const delegated = this.#tasks.get(task);
 		const sent = this.#dispatches.get(task, id);
-		if (!delegated || !sent) return Response.json({ error: "No such action" }, { status: 404 });
+		if (!sent || (!delegated && !this.#member(sent.bot))) {
+			return Response.json({ error: "No such action" }, { status: 404 });
+		}
 		const settled = (error: string) => {
 			const action = this.#dispatches.effects(task).find((each) => each.id === id);
 			return Response.json({ error, ...(action ? { action } : {}) }, { status: 409 });
 		};
 		if (sent.status !== "unknown" || sent.answer) return settled("This was already settled");
-		if (isFinal(delegated)) return settled("This task is over");
+		if (delegated && isFinal(delegated)) return settled("This task is over");
 		const { bot, turn, action } = sent;
-		const told: AnsweredAction = { id, bot, turn, command: action.command, answer };
+		const told: AnsweredAction = { ...action, id, bot, turn, answer };
 		this.ctx.storage.transactionSync(() => {
 			this.#dispatches.update(sent, {
 				answer,
 				answeredAt: new Date().toISOString(),
 				answeredVia: via,
+				...(answer === "once" && !this.#hasAccessFor(bot, action)
+					? { tooLate: "access-ended" }
+					: {}),
 			});
 			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
-			const { waitsFor } = delegated;
+			const waitsFor = delegated?.waitsFor;
 			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
-			else this.#tasks.changed(task);
+			else if (delegated) this.#tasks.changed(task);
 		});
 		this.#spread();
+		await this.#waitOnNext(bot, turn);
 		await this.#toldUncertain(told);
 		const answered = this.#dispatches.effects(task).find((each) => each.id === id);
 		return Response.json({ ...told, ...(answered ? { action: answered } : {}) });
@@ -2902,7 +3582,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					this.#tellFails--;
 					throw new Error("The test stage made the bot unreachable");
 				}
-				await this.env.BOT.getByName(answered.bot).uncertainAnswered(owner, answered);
+				const { bot, turn } = answered;
+				const isOver = await this.env.BOT.getByName(bot).uncertainAnswered(owner, answered);
+				if (isOver) this.appTurnOver(bot, turn);
 			} catch (error) {
 				console.error("The bot wasn't told about its uncertain action:", error);
 				return false;
@@ -2916,7 +3598,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const owner = await this.ctx.storage.get<string>("owner");
 		if (owner && this.#member(approval.bot)) {
 			try {
-				await this.env.BOT.getByName(approval.bot).approvalAnswered(owner, approval);
+				const { bot, task, turn = task } = approval;
+				const isOver = await this.env.BOT.getByName(bot).approvalAnswered(owner, approval);
+				if (isOver) this.appTurnOver(bot, turn);
 			} catch (error) {
 				console.error("The bot wasn't told the owner answered its approval request:", error);
 				return false;
@@ -2924,7 +3608,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const key = `tellApproval:${approval.id}`;
 		const queued = this.ctx.storage.kv.get<ActionApproval>(key);
-		if (queued?.status === approval.status) this.ctx.storage.kv.delete(key);
+		if (queued?.status === approval.status && queued.tooLate === approval.tooLate)
+			this.ctx.storage.kv.delete(key);
 		return true;
 	}
 
@@ -2949,6 +3634,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { kv } = this.ctx.storage;
 		return this.ctx.storage.transactionSync(() => {
 			const cancelled = this.#tasks.cancel(id).flatMap((task) => this.#tasks.actionKeys(task));
+			this.#reconnects.drop(
+				({ bot, turn, status }) => status === "waiting" && this.#tasks.isCancelled(bot, turn),
+			);
 			return this.#approvals()
 				.filter(
 					(each) => cancelled.includes(each.task) && ["pending", "approved"].includes(each.status),
@@ -3120,6 +3808,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (route === "POST /rules") {
 				const rule = parseRule(await request.json().catch(() => null));
 				if (typeof rule === "string") return Response.json({ error: rule }, { status: 400 });
+				if (rule.kind === "app") {
+					const connected = await this.#credentials().connectedApps();
+					if (!connected.some(({ id }) => id === rule.connection)) {
+						return Response.json({ error: "This account isn’t connected" }, { status: 404 });
+					}
+				}
 				const kept = this.#addRule(rule);
 				if (!kept) {
 					return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
@@ -3144,6 +3838,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const body: unknown = await request.json().catch(() => null);
 				return await this.#answerUncertain(actionTask, actionId, body);
 			}
+			const reconnect = RECONNECT.exec(url.pathname)?.[1];
+			if (reconnect && request.method === "POST") {
+				return await this.#declineReconnect(reconnect, await request.json().catch(() => null));
+			}
+			if (url.pathname.startsWith("/app-access/")) await this.#tellLater();
+			const toAppAccess = await this.#appAccess.answer(request);
+			if (toAppAccess) return toAppAccess;
 			if (route === "GET /site-sets") return Response.json(this.#siteSets());
 			const setId = /^\/site-sets\/([^/]+)$/.exec(url.pathname)?.[1];
 			if (setId && (request.method === "PUT" || request.method === "DELETE")) {
@@ -3289,6 +3990,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				const now = new Date().toISOString();
 				for (const [key, each] of kv.list<ActionApproval>({ prefix: "approval:" })) {
 					if (each.expiresAt) kv.put(key, { ...each, expiresAt: now });
+				}
+				this.#desk.changed();
+				return new Response(null, { status: 204 });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/forget-addresses") {
+				const { kv } = this.ctx.storage;
+				for (const [key, { url: _, ...rest }] of allUnder<BlockedSite>(kv, "blocked:")) {
+					kv.put<BlockedSite>(key, rest);
 				}
 				this.#desk.changed();
 				return new Response(null, { status: 204 });
@@ -3802,7 +4511,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#keepRefusals();
 		const barred = this.#barred(bot, task);
 		if (barred) return barred;
-		this.ctx.storage.kv.put<Loading>(LOADING, { bot, task });
+		this.ctx.storage.kv.put<Loading>(LOADING, { bot, task, url });
 		let status: number | undefined;
 		let error: string | undefined;
 		try {
@@ -3866,7 +4575,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { refusals: refusals.blocked, cursor: { started: refusals.started, seq } };
 	}
 
-	#blockedRecords({ bot, task }: Loading, refusals: Refusal[]): Map<string, BlockedSite> {
+	#blockedRecords({ bot, task, url }: Loading, refusals: Refusal[]): Map<string, BlockedSite> {
 		const touched = new Map<string, BlockedSite>();
 		for (const { host, kind, at, screen } of refusals) {
 			if (screen !== "load") continue;
@@ -3881,8 +4590,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			touched.set(
 				key,
 				kept
-					? { ...kept, kind: kept.kind === "navigation" ? kept.kind : kind, lastAt: at }
-					: { task, bot, host, kind, screen, status: "pending", firstAt: at, lastAt: at },
+					? {
+							...kept,
+							...(url && kept.status === "pending" && { url }),
+							kind: kept.kind === "navigation" ? kept.kind : kind,
+							lastAt: at,
+						}
+					: {
+							task,
+							bot,
+							host,
+							...(url && { url }),
+							kind,
+							screen,
+							status: "pending",
+							firstAt: at,
+							lastAt: at,
+						},
 			);
 		}
 		return touched;
@@ -3929,10 +4653,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		const answer = parseAnswer(body);
 		if (typeof answer === "string") return Response.json({ error: answer }, { status: 400 });
-		const { via: sentVia = "conversation" } = (body ?? {}) as Record<string, unknown>;
+		const { via: sentVia = "conversation", url } = (body ?? {}) as Record<string, unknown>;
 		const via = answeredViaSchema.safeParse(sentVia).data;
 		if (!via) {
 			return Response.json({ error: "Send via: desk | conversation" }, { status: 400 });
+		}
+		if (url !== found.request.url) {
+			return Response.json(
+				{
+					error: "The bot wants to open another address by now. Look at it again",
+					request: found.request,
+				},
+				{ status: 409 },
+			);
 		}
 
 		const { hosts, everySite } = this.#sites();
@@ -4008,8 +4741,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			(each) =>
 				each.status === "pending" && this.#tasks.stillIn(bot, each.task)?.id === delegated.id,
 		);
-		if (!still) this.#tasks.move(delegated.id, "running");
-		else if (still.host !== delegated.waitsFor.host) {
+		if (!still) {
+			this.#tasks.move(delegated.id, "running");
+			await this.#waitOnNext(bot, task);
+		} else if (still.host !== delegated.waitsFor.host) {
 			this.#tasks.waitOnOwner(delegated.id, still.task, { kind: "site", host: still.host });
 		}
 		this.#spread();
@@ -4141,18 +4876,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async tellBotsAgain(): Promise<void> {
 		const queued = await this.ctx.storage.list<BlockedSite>({ prefix: "tell:" });
 		let missed = false;
-		for (const [, approval] of this.ctx.storage.kv.list<ActionApproval>({
-			prefix: "tellApproval:",
-		})) {
-			if (approval.action.kind === "shell")
+		const { kv } = this.ctx.storage;
+		for (const [, approval] of allUnder<ActionApproval>(kv, "tellApproval:")) {
+			if (isActionKind(approval.action.kind))
 				missed = !(await this.#toldApproval(approval)) || missed;
 		}
-		for (const [, answered] of this.ctx.storage.kv.list<AnsweredAction>({
-			prefix: "tellUncertain:",
-		})) {
-			missed = !(await this.#toldUncertain(answered)) || missed;
+		for (const [, answered] of allUnder<StoredAnswer>(kv, "tellUncertain:")) {
+			missed = !(await this.#toldUncertain(readAnswer(answered))) || missed;
 		}
 		for (const request of queued.values()) missed = !(await this.#told(request)) || missed;
+		missed = !(await this.#toldReconnects()) || missed;
 		missed = !(await this.#deliver()) || missed;
 		missed = !(await this.#post()) || missed;
 		await this.#watch();

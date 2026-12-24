@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 
+import { fakeComposio } from "./fake-composio.ts";
 import {
 	chatChunk,
 	chatEvents,
@@ -160,6 +161,7 @@ export async function startFakeUpstream() {
 	const openCodeHungUp: string[] = [];
 	const openCodeHeld = new Held();
 	const workersAi = fakeWorkersAi();
+	const composio = fakeComposio();
 	const chatgptTokens: ChatGPTTokens[] = [];
 	const chatgptRequests: ChatGPTRequest[] = [];
 	const chatgptReplies: ModelReply[] = [];
@@ -515,6 +517,7 @@ export async function startFakeUpstream() {
 		}
 
 		if (await workersAi(req, res, url)) return;
+		if (await composio(req, res, url)) return;
 
 		json(404, { message: "Not Found" });
 	});

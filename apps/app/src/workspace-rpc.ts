@@ -1,6 +1,15 @@
 import * as z from "zod/mini";
 
 import type {
+	AppOrder,
+	AppRead,
+	AppRefusal,
+	BotApps,
+	FoundActions,
+	MissingApp,
+	UsableApp,
+} from "./app-rpc.ts";
+import type {
 	Fact,
 	FactChange,
 	FactEdit,
@@ -8,6 +17,7 @@ import type {
 	TurnPublication,
 	TurnSteer,
 } from "./bot-rpc.ts";
+import type { App, ShownApp } from "./lib/apps.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 
 export interface ChiefOfStaff {
@@ -125,6 +135,7 @@ export interface BlockedSite {
 	task: string;
 	bot: string;
 	host: string;
+	url?: string;
 	kind: BlockedKind;
 	screen?: BlockedSource;
 	status: "pending" | "allowed" | "declined";
@@ -201,10 +212,33 @@ export type ActedOnScreen =
 			error?: string;
 	  };
 
-export interface GatedAction {
+export interface ShellAction {
 	kind: "shell";
 	command: string;
 }
+
+export type JsonText = string;
+
+export type ChangeEffect = "change" | "unmarked" | "delete";
+
+export interface AppChangeAction {
+	kind: "app";
+	connection: string;
+	app: ShownApp;
+	who?: string;
+	action: string;
+	effect: ChangeEffect;
+	args: JsonText;
+	defaults?: JsonText;
+	mayAddMore?: true;
+}
+
+export type GatedAction = ShellAction | AppChangeAction;
+export type ActionKind = GatedAction["kind"];
+export type ActionOf<K extends ActionKind> = Extract<GatedAction, { kind: K }>;
+
+export const tooLateSchema = z.enum(["turn-over", "access-ended"]);
+export type TooLate = z.infer<typeof tooLateSchema>;
 
 export interface ActionApproval {
 	id: string;
@@ -220,6 +254,8 @@ export interface ActionApproval {
 	always?: boolean;
 	usedAt?: string;
 	answeredVia?: AnsweredVia;
+	tooLate?: TooLate;
+	heldUp?: true;
 }
 
 export const answeredViaSchema = z.enum(["desk", "conversation"]);
@@ -238,13 +274,63 @@ export interface DeskSite {
 	title: string;
 }
 
-export interface ActionRule {
-	id: string;
-	effect: "ask" | "allow" | "deny";
-	kind: GatedAction["kind"];
-	pattern: string;
-	createdAt: string;
+export interface ReconnectAnswered {
+	status: "reconnected" | "different" | "declined";
+	answeredVia: SiteAnsweredVia;
+	answeredFrom?: string;
+	signedInAs?: string;
 }
+
+export interface ReconnectRequest extends Partial<Omit<ReconnectAnswered, "status">> {
+	id: string;
+	bot: string;
+	turn: string;
+	connection: string;
+	app: App;
+	who?: string;
+	status: "waiting" | ReconnectAnswered["status"];
+	askedAt: string;
+	answeredAt?: string;
+}
+
+export interface Reconnected {
+	connection: string;
+	request?: string;
+	via: SiteAnsweredVia;
+	isSameAccount: boolean;
+	signedInAs?: string;
+}
+
+export interface DeskReconnect {
+	request: ReconnectRequest;
+	title: string;
+}
+
+export interface DeskAction {
+	action: TaskAction;
+	bot: string;
+	title: string;
+}
+
+interface RuleTargets {
+	shell: { pattern: string };
+	app: { connection: string; action: string };
+}
+
+export type RuledKind = keyof RuleTargets;
+
+export type RuleTarget<K extends RuledKind = RuledKind> = {
+	[Kind in K]: { kind: Kind } & RuleTargets[Kind];
+}[K];
+
+export type NewRule<K extends RuledKind = RuledKind> = RuleTarget<K> & {
+	effect: "ask" | "allow" | "deny";
+};
+
+export type ActionRule<K extends RuledKind = RuledKind> = NewRule<K> & {
+	id: string;
+	createdAt: string;
+};
 
 export type Verdict = "allow" | "ask";
 
@@ -267,13 +353,31 @@ export type GatedOutcome =
 			found?: true;
 			ended?: true;
 	  }
+	| NotRun;
+
+export type ChangeOutcome =
+	| { changed: AppChangeAction; answer?: ReadPart; found?: true }
+	| { refused: "app-refused"; why: AppRefusal }
+	| NotRun;
+
+export interface ChangeStanding {
+	hasReadApp: boolean;
+	review?: { digest: string; verdict: Verdict };
+}
+
+export interface ReviewNeeded {
+	needsReview: AppChangeAction;
+	digest: string;
+}
+
+export type NotRun =
 	| { refused: "denied"; rule: ActionRule }
 	| { refused: "needs-review" }
 	| {
 			refused: "needs-approval" | "awaiting-approval" | "declined" | "expired";
 			approval: ActionApproval;
 	  }
-	| { refused: "uncertain" | "not-again"; action: Pick<TaskAction, "id" | "command"> }
+	| { refused: "uncertain" | "not-again"; action: SentAction }
 	| {
 			refused: "not-an-action" | "not-a-member" | "stopped" | "cancelled";
 			detail?: string;
@@ -316,14 +420,17 @@ export type TaskWait =
 	| { kind: "approval"; id: string }
 	| { kind: "uncertain"; id: string }
 	| { kind: "site"; host: string }
+	| { kind: "reconnect"; id: string; app: string }
 	| { kind: "subtasks" }
 	| { kind: "check"; checking?: true; overdue?: true }
 	| { kind: "return" };
 
-export type OwnerWait = Extract<TaskWait, { kind: "approval" | "uncertain" | "site" }>;
+const OWNER_WAITS = ["approval", "uncertain", "site", "reconnect"] as const;
+
+export type OwnerWait = Extract<TaskWait, { kind: (typeof OWNER_WAITS)[number] }>;
 
 export const waitsOnOwner = (waitsFor: TaskWait | undefined): waitsFor is OwnerWait =>
-	waitsFor?.kind === "approval" || waitsFor?.kind === "uncertain" || waitsFor?.kind === "site";
+	OWNER_WAITS.some((kind) => kind === waitsFor?.kind);
 
 export interface FileRequirement {
 	name: string;
@@ -343,7 +450,7 @@ export interface Finding {
 	file?: string;
 }
 
-export interface Judgement {
+export interface Judgement extends AppsRead {
 	turn: string;
 	accept: boolean;
 	missing?: string;
@@ -362,10 +469,9 @@ export interface TaskVerdict {
 
 export type UncertainAnswer = "once" | "declined";
 
-export interface TaskAction {
+export type TaskAction = GatedAction & {
 	id: string;
 	task: string;
-	command: string;
 	outcome: "confirmed" | "stopped" | "unknown";
 	sentAt: string;
 	started: boolean;
@@ -374,15 +480,17 @@ export interface TaskAction {
 	answer?: UncertainAnswer;
 	answeredAt?: string;
 	answeredVia?: AnsweredVia;
-}
+	tooLate?: TooLate;
+};
 
-export interface AnsweredAction {
+export type SentAction = GatedAction & { id: string; task: string };
+
+export type AnsweredAction = GatedAction & {
 	id: string;
 	bot: string;
 	turn: string;
-	command: string;
 	answer: UncertainAnswer;
-}
+};
 
 export interface TaskAuthority {
 	bot: string;
@@ -395,7 +503,16 @@ export interface TaskFile extends TurnPublication {
 	turn: string;
 }
 
-export interface ProposedResult {
+export interface AppsRead {
+	appsRead?: string[];
+}
+
+export function appsReadIn(...parts: (AppsRead | undefined)[]): AppsRead {
+	const read = new Set(parts.flatMap((part) => part?.appsRead ?? []));
+	return read.size > 0 ? { appsRead: [...read] } : {};
+}
+
+export interface ProposedResult extends AppsRead {
 	operation: string;
 	turn: string;
 	text: string;
@@ -461,7 +578,7 @@ export type ThreadStopRecord = { bot: Member; at: string } & (
 );
 
 export type ThreadEntry = { id: string; seq: number; at: string } & (
-	| { kind: "message"; from: Sender; text: string }
+	| ({ kind: "message"; from: Sender; text: string } & AppsRead)
 	| { kind: "started"; members: Member[] }
 	| { kind: "added"; bot: Member }
 	| { kind: "removed"; bot: Member; deleted?: boolean }
@@ -471,7 +588,7 @@ export interface ThreadView extends GroupThreadRecord {
 	entries: ThreadEntry[];
 }
 
-export interface ThreadPost {
+export interface ThreadPost extends AppsRead {
 	id: string;
 	from: Sender;
 	text: string;
@@ -488,7 +605,7 @@ export interface ThreadDelivery extends ThreadPost {
 
 export type ThreadRefused = { missing: true } | { refused: string };
 
-export interface ThreadReply {
+export interface ThreadReply extends AppsRead {
 	thread: string;
 	turn: string;
 	text: string;
@@ -498,6 +615,7 @@ export const threadReplySchema: z.ZodMiniType<ThreadReply> = z.object({
 	thread: z.string(),
 	turn: z.string(),
 	text: z.string(),
+	appsRead: z.optional(z.array(z.string())),
 });
 
 export interface SaidToBot {
@@ -512,7 +630,7 @@ export const saidToBotSchema: z.ZodMiniType<SaidToBot> = z.object({
 	at: z.string(),
 });
 
-export interface DelegatedTask {
+export interface DelegatedTask extends AppsRead {
 	id: string;
 	title: string;
 	brief: string;
@@ -553,7 +671,7 @@ export interface TaskView extends Pick<
 	actions: TaskAction[];
 }
 
-export interface Assignment {
+export interface Assignment extends AppsRead {
 	id: string;
 	task: string;
 	title: string;
@@ -567,7 +685,7 @@ export interface Assignment {
 	fromThread?: true;
 }
 
-export interface ReturnedResult {
+export interface ReturnedResult extends AppsRead {
 	id: string;
 	task: string;
 	title: string;
@@ -582,11 +700,8 @@ export interface ReturnedResult {
 	within?: Omit<Assignment, "id" | "brief">;
 }
 
-export type OrderingTurn = { id: string; steered?: TurnSteer[] } & (
-	| { message: string }
-	| { task: string }
-	| { result: true }
-);
+export type OrderingTurn = { id: string; steered?: TurnSteer[] } & AppsRead &
+	({ message: string } | { task: string } | { result: true });
 
 export interface BotOrder {
 	operation: string;
@@ -657,6 +772,37 @@ export interface OpenFaults {
 	failProjection?: boolean;
 }
 
+export interface BotAppAccess {
+	bot: string;
+	connection: string;
+	on: boolean;
+	repositories?: string[];
+}
+
+export interface ActionSchema {
+	required?: readonly string[];
+	properties?: Record<string, ActionSchema>;
+	[keyword: string]: unknown;
+}
+
+export interface AppAction {
+	slug: string;
+	parameters: ActionSchema;
+}
+
+export type AppCallRefusal =
+	| "not-a-member"
+	| "off"
+	| "no-repository"
+	| "not-chosen"
+	| "other-repository"
+	| "undeclared";
+
+export type AppCallCheck =
+	| { may: "send" }
+	| { may: "list-chosen"; repositories: string[] }
+	| { refused: AppCallRefusal };
+
 export interface WorkspaceRpc extends WorkspaceTestRpc {
 	open(workspaceId: string, accountId: string, faults?: OpenFaults): Promise<OpenedWorkspace>;
 	members(): Promise<Member[]>;
@@ -704,7 +850,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	threadPostLive(bot: string, post: string): Promise<boolean>;
 	threadPostStarted(bot: string, post: string): Promise<boolean>;
 	threadPostReleased(bot: string, post: string): Promise<void>;
-	endedWithoutResult(bot: string, turn: string): Promise<void>;
+	endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void>;
 	readResultFile(
 		bot: string,
 		turn: string,
@@ -725,13 +871,48 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		action: unknown,
 		verdict?: Verdict | "unreviewed",
 		call?: string,
+		hasReadApp?: boolean,
 	): Promise<GatedOutcome>;
 	sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null>;
-	uncertainIn(bot: string, turn: string): Promise<Pick<TaskAction, "id" | "command"> | null>;
+	uncertainIn(bot: string, turn: string): Promise<SentAction | null>;
 	job(bot: string, job: string, wait?: number): Promise<ShellJob | null>;
 	publish(bot: string, turn: string, path: unknown): Promise<PublishOutcome>;
 	siteRequests(bot: string): Promise<BlockedSite[]>;
 	approvalsOf(bot: string): ActionApproval[];
+	checkAppCall(
+		bot: string,
+		connection: string,
+		action: AppAction,
+		args: Record<string, unknown>,
+	): AppCallCheck;
+	usableApps(bot: string): Promise<UsableApp[]>;
+	appsOfOthers(bot: string): Promise<BotApps[]>;
+	missingApp(bot: string, asked: string): Promise<MissingApp>;
+	findAppActions(
+		bot: string,
+		turn: string,
+		app: string,
+		query: string,
+	): Promise<FoundActions | AppRefusal>;
+	runAppAction(
+		bot: string,
+		turn: string,
+		order: AppOrder,
+		call: string,
+		standing?: ChangeStanding,
+	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome } | ReviewNeeded>;
+	whyNotReopen(
+		bot: string,
+		turn: string,
+		connection: string,
+		repository?: string,
+	): Promise<Extract<AppRefusal, { refused: unknown }> | null>;
+	appTurnOver(bot: string, turn: string): ActionApproval[];
+	stopAppWork(turn: string): void;
+	endAppAccess(connection: string): Promise<void>;
+	reconnectsOf(bot: string): ReconnectRequest[];
+	askedToReconnect(request: string): Pick<ReconnectRequest, "bot" | "connection"> | null;
+	appReconnected(done: Reconnected): Promise<void>;
 	sharedProfile(): Fact[];
 	sharedPreferences(bot: string): string[];
 	share(

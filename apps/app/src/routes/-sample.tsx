@@ -71,7 +71,7 @@ export function StateNav({
 	return (
 		<nav
 			aria-label={label}
-			className="fixed end-3 z-40 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10 max-md:start-14 max-md:top-3 md:bottom-3"
+			className="fixed end-3 z-40 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10 max-md:start-14 max-md:top-3 max-md:max-h-24 max-md:overflow-y-auto md:bottom-3"
 		>
 			<span className="w-10 ps-1.5 text-caption text-muted-foreground">State</span>
 			{states.map((name) => (

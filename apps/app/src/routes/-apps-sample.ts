@@ -96,6 +96,10 @@ export const WITHOUT_GMAIL = APPS.map((each) =>
 		: each,
 );
 
+export const UNCONFIRMED_GMAIL = APPS.map((each) =>
+	each.id === "gmail" ? { ...each, hasUnconfirmedAccess: true } : each,
+);
+
 export const CONNECTIONS: readonly AppConnection[] = [
 	{
 		id: "github-ada",
@@ -103,8 +107,9 @@ export const CONNECTIONS: readonly AppConnection[] = [
 		who: "ada-lovelace",
 		bots: ["Researcher", "Tester"],
 		rules: [
-			{ id: "comment", action: "Comment on an issue" },
-			{ id: "label", action: "Add labels to an issue" },
+			{ id: "comment", action: "Comment on an issue", effect: "allow" },
+			{ id: "label", action: "Add labels to an issue", effect: "ask" },
+			{ id: "merge", action: "Merge a pull request", effect: "deny" },
 		],
 	},
 	{ id: "gmail-home", app: GMAIL, who: "ada@example.com", bots: ["Support"], rules: [] },
@@ -151,6 +156,18 @@ const botApps = (
 	}));
 
 export const RESEARCHER_APPS = botApps("Researcher", ["acme/web", "acme/api", "acme/old-billing"]);
+export const UNREAD_REPOSITORIES: readonly BotApp[] = RESEARCHER_APPS.map(
+	({ repositories, ...app }) => ({
+		...app,
+		...(repositories && { repositories: { ...repositories, available: "unavailable" } }),
+	}),
+);
+export const CUT_REPOSITORIES: readonly BotApp[] = RESEARCHER_APPS.map(
+	({ repositories, ...app }) => ({
+		...app,
+		...(repositories && { repositories: { ...repositories, isCut: true } }),
+	}),
+);
 export const NO_REPOSITORIES = botApps("Researcher", []);
 export const OTHER_ACCOUNT = "ada@home.example";
 export const SUPPORT_APPS = botApps(
@@ -218,7 +235,6 @@ export const EMAIL_CHANGE = once({
 		to: "marco@northwind.example",
 		cc: "billing@acme.example",
 		bcc: "deals@acme.example",
-		others: [["Attachments", ["invoice-november.pdf"]]],
 		subject: "Checkout on Safari is fixed, and your November invoice",
 		body: EMAIL,
 	},
@@ -280,6 +296,29 @@ export const DELETION = once({
 	effect: "delete",
 	content: { kind: "record", place: "acme/web", object: "release/2.8" },
 });
+
+export const RELEASE = once({
+	app: GITHUB,
+	who: "ada-lovelace",
+	action: "Create a release",
+	effect: "change",
+	content: {
+		kind: "record",
+		place: "acme/web",
+		groups: [
+			{ title: "Details", fields: [["Tag name", "v2.9.0"]] },
+			{ title: "Not set, so the app’s default applies", fields: [["Draft", false]] },
+		],
+		empty: ["Name"],
+		emptyDefaults: ["Discussion category name"],
+		mayAddMore: true,
+	},
+});
+
+export const NOT_SENT: readonly AppApproval[] = [
+	{ ...COMMENT, status: "approved", tooLate: "turn-over" },
+	{ ...DELETION, status: "approved", tooLate: "access-ended" },
+];
 
 export const UNCERTAIN: UncertainAppChange = {
 	change: EMAIL_CHANGE.change,

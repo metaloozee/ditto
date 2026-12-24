@@ -1,7 +1,16 @@
 import * as z from "zod/mini";
 
-import type { Found, History, Queued, Turn, TurnEvent, TurnPublication } from "#/bot-rpc.ts";
+import type {
+	Found,
+	History,
+	Queued,
+	Turn,
+	TurnAppUse,
+	TurnEvent,
+	TurnPublication,
+} from "#/bot-rpc.ts";
 
+import { shownAppSchema } from "./apps.ts";
 import { memberSchema } from "./bots.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
@@ -73,6 +82,17 @@ const threadSchema = z.object({
 	owner: z.optional(z.string()),
 });
 
+const appUseSchema: z.ZodMiniType<TurnAppUse> = z.object({
+	connection: z.string(),
+	app: shownAppSchema,
+	who: z.optional(z.string()),
+	kind: z.optional(z.enum(["read", "change"])),
+	phase: z.enum(["working", "done", "failed", "earlier"]),
+	steps: z.array(z.string()),
+	at: z.string(),
+	problem: z.optional(z.string()),
+});
+
 export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	id: z.string(),
 	pair: pairSchema,
@@ -87,6 +107,8 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 		z.array(z.object({ host: z.string(), url: z.string(), at: z.number() })),
 	),
 	approvals: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
+	uncertain: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
+	reconnects: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
 	steered: z.optional(z.array(z.object({ id: z.string(), message: z.string(), at: z.number() }))),
 	publications: z.optional(z.array(publicationSchema)),
 	startedAt: z.string(),
@@ -95,6 +117,10 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	shares: z.optional(z.array(shareSchema)),
 	shared: z.optional(shareSchema),
 	followed: z.optional(z.array(z.object({ text: z.string(), how: z.string() }))),
+	apps: z.optional(z.array(appUseSchema)),
+	withoutApps: z.optional(shownAppSchema),
+	missingApp: z.optional(z.object({ app: shownAppSchema, accounts: z.number() })),
+	problem: z.optional(z.string()),
 });
 
 const historySchema: z.ZodMiniType<History> = z.object({

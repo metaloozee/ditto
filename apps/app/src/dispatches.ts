@@ -1,34 +1,99 @@
+import type { AppFailure } from "./app-rpc.ts";
+import { unhandledKind } from "./lib/actions.ts";
 import type {
 	ActionApproval,
 	AnsweredVia,
+	AppChangeAction,
 	GatedAction,
+	ReadPart,
+	ShellAction,
 	TaskAction,
+	TooLate,
 	UncertainAnswer,
 } from "./workspace-rpc.ts";
 
-export interface Dispatch {
+interface DispatchOf<A extends GatedAction> {
 	id: string;
 	bot: string;
 	task: string;
 	turn: string;
-	action: GatedAction;
+	action: A;
 	call?: string;
 	digest: string;
 	seq: number;
 	by: "approval" | "rule" | "review" | "retry";
-	status: "sent" | "started" | "refused" | "unknown";
 	sentAt: string;
+	lostAt?: string;
+	answer?: UncertainAnswer;
+	answeredAt?: string;
+	answeredVia?: AnsweredVia;
+}
+
+export interface ShellDispatch extends DispatchOf<ShellAction> {
+	status: "sent" | "started" | "refused" | "unknown";
 	cursor: { started: string; after: number } | null;
 	job?: string;
 	read?: boolean;
 	recovered?: boolean;
 	exit?: number | null;
 	stopped?: true;
-	lostAt?: string;
-	answer?: UncertainAnswer;
-	answeredAt?: string;
-	answeredVia?: AnsweredVia;
 }
+
+export interface AppDispatch extends DispatchOf<AppChangeAction> {
+	status: "sent" | "done" | "refused" | "unknown";
+	result?: ReadPart;
+	why?: AppFailure;
+	tooLate?: TooLate;
+}
+
+export type Dispatch = ShellDispatch | AppDispatch;
+
+type Unsent<D> = D extends Dispatch ? Omit<D, "id" | "seq" | "status" | "sentAt"> : never;
+
+export const isShellDispatch = (sent: Dispatch): sent is ShellDispatch =>
+	sent.action.kind === "shell";
+
+export const isAppDispatch = (sent: Dispatch): sent is AppDispatch => sent.action.kind === "app";
+
+function whatCameOf(sent: Dispatch): Pick<TaskAction, "outcome" | "started" | "exit"> {
+	if (isShellDispatch(sent)) {
+		return {
+			outcome: sent.status === "unknown" ? "unknown" : sent.stopped ? "stopped" : "confirmed",
+			started: sent.job !== undefined,
+			...(sent.exit === undefined ? {} : { exit: sent.exit }),
+		};
+	}
+	if (isAppDispatch(sent)) {
+		return {
+			outcome: sent.status === "unknown" ? "unknown" : "confirmed",
+			started: sent.status === "done",
+		};
+	}
+	return unhandledKind(sent);
+}
+
+function tookEffect(sent: Dispatch): boolean {
+	if (isShellDispatch(sent)) {
+		return (
+			sent.status === "started" &&
+			(sent.by !== "review" || Boolean(sent.recovered) || Boolean(sent.stopped))
+		);
+	}
+	if (isAppDispatch(sent)) return sent.status === "done";
+	return unhandledKind(sent);
+}
+
+export const effectOf = (sent: Dispatch): TaskAction => ({
+	...sent.action,
+	id: sent.id,
+	task: sent.task,
+	sentAt: sent.sentAt,
+	...whatCameOf(sent),
+	...(sent.lostAt ? { lostAt: sent.lostAt } : {}),
+	...(sent.answer ? { answer: sent.answer, answeredAt: sent.answeredAt } : {}),
+	...(sent.answeredVia ? { answeredVia: sent.answeredVia } : {}),
+	...(isAppDispatch(sent) && sent.tooLate ? { tooLate: sent.tooLate } : {}),
+});
 
 const SENDING = "sending:";
 
@@ -54,10 +119,18 @@ export class Dispatches {
 			.sort((a, b) => a.seq - b.seq);
 	}
 
+	#all(): Dispatch[] {
+		return [...this.#storage.kv.list<Dispatch>({ prefix: "dispatch:" })].map(
+			([, dispatch]) => dispatch,
+		);
+	}
+
 	by(bot: string): Dispatch[] {
-		return [...this.#storage.kv.list<Dispatch>({ prefix: "dispatch:" })]
-			.map(([, dispatch]) => dispatch)
-			.filter((dispatch) => dispatch.bot === bot);
+		return this.#all().filter((dispatch) => dispatch.bot === bot);
+	}
+
+	uncertain(): Dispatch[] {
+		return this.#all().filter(({ status }) => status === "unknown");
 	}
 
 	forget(bot: string, keeps: (task: string) => boolean): void {
@@ -95,15 +168,12 @@ export class Dispatches {
 		);
 	}
 
-	async begin(
-		sent: Omit<Dispatch, "id" | "seq" | "status" | "sentAt">,
-		spent?: ActionApproval,
-	): Promise<Dispatch> {
-		const dispatch: Dispatch = {
+	async begin<S extends Unsent<Dispatch>>(sent: S, spent?: ActionApproval) {
+		const dispatch = {
 			...sent,
 			id: `dispatch-${crypto.randomUUID()}`,
 			seq: (this.of(sent.task).at(-1)?.seq ?? 0) + 1,
-			status: "sent",
+			status: "sent" as const,
 			sentAt: new Date().toISOString(),
 		};
 		this.#storage.transactionSync(() => {
@@ -115,7 +185,7 @@ export class Dispatches {
 		return dispatch;
 	}
 
-	update(dispatch: Dispatch, change: Partial<Dispatch>): Dispatch {
+	update<D extends Dispatch>(dispatch: D, change: Partial<D>): D {
 		const changed = { ...dispatch, ...change };
 		this.#storage.kv.put(keyOf(changed), changed);
 		if (changed.status !== "sent") this.#storage.kv.delete(SENDING + changed.id);
@@ -123,25 +193,8 @@ export class Dispatches {
 	}
 
 	effects(task: string): TaskAction[] {
-		return this.of(task).flatMap((each) => {
-			const { id, action, sentAt, status, by, recovered, stopped, lostAt, answer } = each;
-			const counts =
-				status === "unknown" || (status === "started" && (by !== "review" || recovered || stopped));
-			if (!counts) return [];
-			return [
-				{
-					id,
-					task,
-					command: action.command,
-					outcome: status === "unknown" ? "unknown" : stopped ? "stopped" : "confirmed",
-					sentAt,
-					started: each.job !== undefined,
-					...(each.exit === undefined ? {} : { exit: each.exit }),
-					...(lostAt ? { lostAt } : {}),
-					...(answer ? { answer, answeredAt: each.answeredAt } : {}),
-					...(each.answeredVia ? { answeredVia: each.answeredVia } : {}),
-				} satisfies TaskAction,
-			];
-		});
+		return this.of(task)
+			.filter((sent) => sent.status === "unknown" || tookEffect(sent))
+			.map(effectOf);
 	}
 }

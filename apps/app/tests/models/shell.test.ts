@@ -109,7 +109,7 @@ describe("a bot's shell command (ADR-0015)", () => {
 			await evictBot(context, workspaceId, signedIn.botId);
 			expect(await turnFor(signedIn, message)).toMatchObject({
 				status: "paused",
-				waitsForApproval: asked.id,
+				waitsForAnswers: [asked.id],
 			});
 			expect(await shells(signedIn)).toEqual([]);
 
@@ -250,7 +250,7 @@ describe("a request nobody answers (#115)", () => {
 			expect(still?.expiresAt).toBeUndefined();
 			expect(await turnFor(signedIn, message)).toMatchObject({
 				status: "paused",
-				waitsForApproval: asked.id,
+				waitsForAnswers: [asked.id],
 			});
 			const again = await context.request.post(at(workspaceId, "/__test/computer/action"), {
 				data: { bot: botId, task: asked.task, action: asked.action, verdict: "allow" },
@@ -284,20 +284,30 @@ describe("a request nobody answers (#115)", () => {
 describe("a shell command whose answer is lost (#103)", () => {
 	const allow = '{"verdict": "allow"}';
 
-	it("tells the model when nobody can tell, and refuses its retry", async () => {
+	it("asks the owner in the conversation when nobody can tell, and refuses a retry they don't want", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
 		const message = "Send the form";
+		const send = "curl -X POST https://forms.example/quote";
 		try {
 			await computer(context, workspaceId, [], undefined, "unrecorded");
-			await runs("curl -X POST https://forms.example/quote");
+			await runs(send);
 			await reviews(allow);
-			await runs("curl -X POST https://forms.example/quote");
-			await says("It may have been sent. Shall I try again?");
 			await post(context, workspaceId, signedIn.botId, message);
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("paused");
+
+			await runs(send);
+			await says("It may have been sent. I left it at that.");
+			const page = await context.newPage();
+			await page.goto("/", { waitUntil: "networkidle" });
+			const lost = page
+				.getByLabel("Messages", { exact: true })
+				.getByRole("region", { name: "Uncertain action" });
+			await lost.getByRole("button", { name: "Don’t try again" }).click();
+			await poll(() => lost.getByText(/^It wasn’t tried again\./).isVisible()).toBe(true);
 			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
 			expect((await requests(accountId)).at(-1)).toContain("nobody can tell whether it ran");
-			expect(await shells(signedIn)).toEqual(["curl -X POST https://forms.example/quote"]);
+			expect(await shells(signedIn)).toEqual([send]);
 			expect(await approvals(signedIn)).toEqual([]);
 		} finally {
 			await stop(context, workspaceId);

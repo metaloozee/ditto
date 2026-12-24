@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
+import { actionText } from "../../src/lib/actions.ts";
 import type {
 	ActionApproval,
 	AssignOrder,
@@ -13,7 +14,7 @@ import type {
 import type { ModelReply } from "../auth/fake-model.ts";
 import { open } from "../auth/visitor.ts";
 import { fenced } from "../workspace/fence.ts";
-import { at, blockedSites, computer, start, stop } from "./computer.ts";
+import { addressAsked, at, blockedSites, computer, start, stop } from "./computer.ts";
 import {
 	addSpecialist,
 	botPath,
@@ -219,7 +220,7 @@ describe("a denial in a delegated task (#115)", () => {
 		await poll(statuses).toEqual(["declined", "pending"]);
 		const [, reworded] = (await tasks(signedIn))[0]?.approvals ?? [];
 		expect(reworded).toMatchObject({ bot: writer, task: waiting?.id });
-		expect(reworded?.action.command).toContain("--data-binary");
+		expect(reworded && actionText(reworded.action)).toContain("--data-binary");
 		await expect
 			.poll(() => page.getByRole("button", { name: /^Desk, / }).getAttribute("aria-label"))
 			.toBe("Desk, 1 request waiting");
@@ -255,11 +256,11 @@ describe("a denial in a delegated task (#115)", () => {
 		expect((await decline(reworded)).status()).toBe(200);
 		await poll(async () =>
 			(await tasks(signedIn))[0]?.approvals.some(({ action }) =>
-				action.command.startsWith("agent-browser"),
+				actionText(action).startsWith("agent-browser"),
 			),
 		).toBe(true);
 		const browsing = (await tasks(signedIn))[0]?.approvals.find(({ action }) =>
-			action.command.startsWith("agent-browser"),
+			actionText(action).startsWith("agent-browser"),
 		);
 		expect(browsing?.status).toBe("pending");
 		expect((await decline(browsing)).status()).toBe(200);
@@ -521,8 +522,9 @@ describe("interrupted actions (#103)", () => {
 		});
 		expect(held.status()).toBe(204);
 		const [turn] = await turns(signedIn, writer);
+		const url = await addressAsked(context, workspaceId, { task: turn?.id ?? "", host });
 		const answering = context.request
-			.post(at(workspaceId, `/site-requests/${turn?.id}/${host}`), { data: { kind: "site" } })
+			.post(at(workspaceId, `/site-requests/${turn?.id}/${host}`), { data: { kind: "site", url } })
 			.catch(() => null);
 		await poll(async () => (await blockedSites(context, workspaceId))[0]?.status).toBe("allowed");
 		await evictWorkspace(signedIn);
@@ -563,7 +565,7 @@ describe("interrupted actions (#103)", () => {
 
 		await says(signedIn, "Writer", "");
 		await says(signedIn, "Ditto", "");
-		await answers("", { kind: "not-now" });
+		await answers("", { kind: "not-now", url: `https://${first}/` });
 		await poll(async () => (await task())?.state).toBe("stalled");
 		await opens(second);
 		const retried = await context.request.post(at(workspaceId, "/__test/orders/retry"), {
@@ -573,7 +575,7 @@ describe("interrupted actions (#103)", () => {
 		await poll(async () => (await task())?.waitsFor).toEqual({ kind: "site", host: second });
 
 		await answers("/undo");
-		await answers("", { kind: "site" });
+		await answers("", { kind: "site", url: `https://${first}/` });
 		expect(await task()).toMatchObject({
 			state: "waiting",
 			waitsFor: { kind: "site", host: second },

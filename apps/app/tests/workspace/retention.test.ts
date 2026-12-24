@@ -1,7 +1,8 @@
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Fact } from "../../src/bot-rpc.ts";
-import type { ActionApproval, BlockedSite, TaskView } from "../../src/workspace-rpc.ts";
+import { actionText } from "../../src/lib/actions.ts";
+import type { ActionApproval, BlockedSite, DeskAction, TaskView } from "../../src/workspace-rpc.ts";
 import { at } from "../models/computer.ts";
 import {
 	addSpecialist,
@@ -20,6 +21,7 @@ import {
 	useIncluded,
 	workersAiConversations,
 } from "../models/workers-ai.ts";
+import { appAccess, connected, plan } from "./connect-app.ts";
 import { fenced } from "./fence.ts";
 
 const ERASED = { error: expect.stringContaining("This bot was deleted.") };
@@ -106,6 +108,7 @@ async function deskFrame({ context, workspaceId }: Setup) {
 			requests: { approval: ActionApproval }[];
 			sites: { site: BlockedSite }[];
 			tasks: TaskView[];
+			actions: DeskAction[];
 		};
 	} finally {
 		await page.close();
@@ -215,6 +218,65 @@ describe("deleting a specialist", () => {
 		await poll(() => setup.kept("deletedBot:")).toMatchObject({
 			[`deletedBot:${writer}`]: { name: "Writer", left: [] },
 		});
+	}, 60_000);
+
+	it("ends its app access in the write that deletes it, before any cleanup works, and keeps Ditto's", async () => {
+		const setup = await setUp();
+		const { context, workspaceId, botId, writer, kept } = setup;
+		const github = await connected(context, "octo-work");
+		onTestFinished(() => plan({}));
+		await plan({ repositories: { "acme/web": 1 } });
+		const access = appAccess(context, workspaceId);
+		for (const bot of [botId, writer]) {
+			expect(await access.turn(github, bot, true)).toBe(204);
+			expect(await access.choose(github, bot, "acme/web")).toBe(204);
+			expect(await access.check(bot, github)).toEqual({ may: "send" });
+		}
+
+		await setup.failNext("listing-fails", 1);
+		await setup.failNext("tell-fails", 1);
+		expect((await setup.remove(writer)).status).toBe(200);
+		expect(await setup.late(writer)).not.toEqual(ERASED);
+		const onlyDittos = [{ bot: botId, connection: github, on: true, repositories: ["acme/web"] }];
+		const holds = async () => {
+			expect(await access.check(writer, github)).toEqual({ refused: "not-a-member" });
+			expect(Object.keys(await kept("appAccess:"))).toEqual([`appAccess:${botId}:${github}`]);
+			expect(await access.all()).toEqual(onlyDittos);
+			expect(await access.check(botId, github)).toEqual({ may: "send" });
+		};
+		await holds();
+		const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
+		expect(evicted.status()).toBe(204);
+		await holds();
+		expect(await access.turn(github, writer, true)).toBe(404);
+		await poll(() => setup.late(writer)).toEqual(ERASED);
+		await holds();
+	}, 60_000);
+
+	it("restores files without bringing back app access switched off since the backup", async () => {
+		const setup = await setUp();
+		const { context, workspaceId, writer, instance, computer, get, kept } = setup;
+		const github = await connected(context, "octo-work");
+		onTestFinished(() => plan({}));
+		const access = appAccess(context, workspaceId);
+		await access.turn(github, writer, true);
+		try {
+			await instance();
+			await computer("start");
+			await instance({ workingFiles: { [writer]: "draft" } });
+			await computer("stop");
+			expect(await setup.backup(writer)).toBe("draft");
+			await access.turn(github, writer, false);
+			const before = await kept("appAccess:");
+
+			await instance({ workingFiles: {} });
+			await computer("start");
+			expect(await get("/__test/computer/control/working-files")).toEqual({ [writer]: "draft" });
+			expect(await access.check(writer, github)).toEqual({ refused: "off" });
+			expect(await kept("appAccess:")).toEqual(before);
+		} finally {
+			await computer("stop");
+		}
 	}, 60_000);
 
 	it("removes its folder and backup while the computer runs, behind a backup under way, and restores only the others'", async () => {
@@ -487,6 +549,10 @@ describe("deleting a specialist", () => {
 			expect(await gated("curl -X POST https://forms.example/quote", "allow")).toMatchObject({
 				refused: "uncertain",
 			});
+			await instance({ blocks: [{ host: blocked, kind: "navigation" }], losesReply: "unrecorded" });
+			expect(await gated("./notify.sh", "allow", "turn-own")).toMatchObject({
+				refused: "uncertain",
+			});
 			expect(await gated("rm -rf build", "ask", "turn-own")).toMatchObject({
 				refused: "needs-approval",
 			});
@@ -497,6 +563,9 @@ describe("deleting a specialist", () => {
 
 			const before = await deskFrame(setup);
 			expect(before.tasks.map(({ id }) => id)).toEqual([task]);
+			expect(before.actions).toMatchObject([
+				{ bot: writer, action: { command: "./notify.sh", outcome: "unknown" } },
+			]);
 			expect(before.sites.map(({ site }) => site.host)).toEqual([blocked]);
 			expect(before.requests.map(({ approval }) => approval.status).sort()).toEqual([
 				"approved",
@@ -507,6 +576,7 @@ describe("deleting a specialist", () => {
 			const after = await deskFrame(setup);
 			expect(after.deleted.map(({ id }) => id)).toEqual([writer]);
 			expect(after.tasks).toEqual([]);
+			expect(after.actions).toEqual([]);
 			expect(after.sites).toEqual([]);
 			expect(after.requests.map(({ approval }) => approval.status)).toEqual(["withdrawn"]);
 			const call = await context.request.post(at(workspaceId, "/__test/call"), {
@@ -514,7 +584,7 @@ describe("deleting a specialist", () => {
 			});
 			expect(await call.json()).toEqual({ answer: { refused: "not-a-member" } });
 			const shells = (await setup.get("/__test/computer/control/shells")) as string[];
-			expect(shells).toEqual(["curl -X POST https://forms.example/quote"]);
+			expect(shells).toEqual(["curl -X POST https://forms.example/quote", "./notify.sh"]);
 		} finally {
 			await setup.computer("stop");
 		}
@@ -554,7 +624,7 @@ describe("deleting a specialist", () => {
 			await uncertain(editor, await turnOn(assigned?.id ?? ""), "./edit.sh");
 			const unknown = (tasks: TaskView[]) =>
 				tasks.flatMap(({ actions }) =>
-					actions.filter(({ outcome }) => outcome === "unknown").map(({ command }) => command),
+					actions.filter(({ outcome }) => outcome === "unknown").map(actionText),
 				);
 			expect(unknown((await deskFrame(setup)).tasks).sort()).toEqual(["./deploy.sh", "./edit.sh"]);
 

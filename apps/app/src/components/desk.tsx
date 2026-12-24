@@ -1,7 +1,7 @@
 import { ArrowRight01Icon, Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "cn";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 import {
 	AppApprovalRequest,
@@ -15,11 +15,9 @@ import {
 	SITE_SET_CHOICES,
 	SiteRequest,
 } from "#/components/site-request.tsx";
-import { Uncertain } from "#/components/tasks.tsx";
+import { UncertainCard } from "#/components/tasks.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { toast } from "#/components/ui/toast.tsx";
-import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
 import type { AppApproval, ReconnectRequestState, UncertainAppChange } from "#/lib/apps.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
@@ -94,7 +92,7 @@ function allowed(request: DeskRequest) {
 		case "approval":
 			return request.approval.status === "used" || request.approval.status === "approved";
 		case "app-change":
-			return request.approval.status === "used";
+			return ["used", "approved"].includes(request.approval.status) && !request.approval.tooLate;
 		case "site":
 			return request.site.status === "allowed";
 		case "reconnect":
@@ -120,8 +118,6 @@ function OpenConversation({ bot, onOpen }: { bot: Conversation; onOpen: (bot: st
 }
 
 function RequestCard({ request, handlers }: { request: DeskRequest; handlers: DeskHandlers }) {
-	const phone = useIsMobile() ?? false;
-	const [sending, setSending] = useState<UncertainAnswer>();
 	const answer = (decision: DeskDecision) => handlers.onAnswer(request.id, decision);
 	if (request.kind === "approval") {
 		return (
@@ -177,30 +173,10 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 		);
 	}
 	return (
-		<Card className="w-full" role="region" aria-label="Uncertain action">
-			<CardPanel className="px-4">
-				<Uncertain
-					action={request.uncertain}
-					answerable
-					phone={phone}
-					sending={sending}
-					onAnswer={(decision) => {
-						setSending(decision);
-						void answer({ kind: "uncertain", decision }).then((refused) => {
-							setSending(undefined);
-							if (refused) {
-								toast({
-									id: "notice-uncertain",
-									state: "error",
-									message: "Nothing changed",
-									description: refused,
-								});
-							}
-						});
-					}}
-				/>
-			</CardPanel>
-		</Card>
+		<UncertainCard
+			action={request.uncertain}
+			onAnswer={(decision) => answer({ kind: "uncertain", decision })}
+		/>
 	);
 }
 

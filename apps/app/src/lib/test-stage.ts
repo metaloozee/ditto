@@ -25,7 +25,7 @@ export const testScreenshot: ToolRegistration = {
 	}),
 };
 
-export type LostAck = "assignment" | "proposal" | "result" | "thread";
+export type LostAck = "assignment" | "proposal" | "result" | "thread" | "reconnect";
 
 export interface WorkspaceTestRpc {
 	addSpecialist(member: Member): Promise<boolean>;
@@ -43,6 +43,8 @@ export interface BotFaults {
 	turns?: number;
 }
 
+export type HoldPoint = "thread-start" | "carry-on";
+
 export interface BotTestRpc {
 	stored(): Promise<Record<string, unknown>>;
 	evict(): void;
@@ -55,7 +57,7 @@ export interface BotTestRpc {
 	makeIdleDue(): Promise<boolean>;
 	carryOnsWaiting(): number;
 	failNext(faults: BotFaults): void;
-	holdThreadStart(hold?: boolean): boolean;
+	holdAt(point: HoldPoint, hold?: boolean): boolean;
 }
 
 export interface KeptConversation {
@@ -75,5 +77,8 @@ export interface CredentialsTestRpc {
 	evictAfterRotation(): Promise<void>;
 	stored(): Promise<Record<string, unknown>>;
 	offerIncluded(offered: boolean): Promise<void>;
+	loseComposioKey(): Promise<void>;
+	makeAppCleanUpDue(): Promise<void>;
+	evict(): void;
 	failNext(faults: CredentialsFaults): void;
 }

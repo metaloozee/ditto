@@ -1,17 +1,30 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { UncertainAppRequest } from "#/components/app-requests.tsx";
 import { sentAt } from "#/components/conversation-history.tsx";
 import { type DeskDecision, type DeskRequest, Desk } from "#/components/desk.tsx";
+import { UncertainCard } from "#/components/tasks.tsx";
 import type { DeskLink } from "#/components/workspace.tsx";
 import { useNow } from "#/hooks/use-now.ts";
+import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { followDesk } from "#/lib/desk.ts";
+import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
-import { answerUncertain, type UncertainAction, uncertainOf } from "#/lib/tasks.ts";
+import {
+	answerUncertain,
+	type UncertainAction,
+	uncertainChangeOf,
+	uncertainOf,
+	uncertainActionOf,
+} from "#/lib/tasks.ts";
 import type {
 	ActionApproval,
+	AnsweredVia,
 	BlockedSite,
+	DeskAction,
 	Member,
+	ReconnectRequest,
 	SiteAnswer,
 	SiteAnsweredVia,
 	TaskAction,
@@ -32,7 +45,8 @@ const TRIED: Record<UncertainAnswer, string> = {
 	declined: "Not tried again",
 };
 
-function labelOf({ status, always }: ActionApproval) {
+function labelOf({ status, always, tooLate }: ActionApproval) {
+	if (tooLate) return "Not sent";
 	if (status === "declined") return "Denied";
 	if (status === "expired") return "Expired";
 	if (status === "withdrawn") return "Withdrawn";
@@ -45,8 +59,17 @@ function siteLabel(host: string, answer: SiteAnswer | undefined) {
 	return `${host} allowed`;
 }
 
-const uncertainLabel = ({ status }: UncertainAction) =>
-	status === "once" || status === "declined" ? TRIED[status] : "Expired";
+const RECONNECTED: Record<ReconnectRequest["status"], string> = {
+	waiting: "Waiting",
+	reconnected: "Reconnected",
+	different: "Signed in with a different account",
+	declined: "Not now",
+};
+
+function uncertainLabel({ status }: UncertainAction) {
+	if (status === "turn-over" || status === "access-ended") return "Not tried again";
+	return status === "once" || status === "declined" ? TRIED[status] : "Expired";
+}
 
 const minutes = (from: string, to: number) =>
 	Math.max(0, Math.floor((to - Date.parse(from)) / 60_000));
@@ -71,11 +94,15 @@ export function useDesk({
 	keepApprovals,
 	siteRequests,
 	keepSiteRequests,
+	reconnects,
+	keepReconnects,
 	tasks,
 	keepTasks,
 	ditto,
 	bot,
+	opened,
 	onOpenConversation,
+	onOpenApps,
 }: {
 	workspaceId: string;
 	dropBots: (...deleted: Member[]) => void;
@@ -83,16 +110,27 @@ export function useDesk({
 	keepApprovals: (...kept: ActionApproval[]) => void;
 	siteRequests: Record<string, BlockedSite>;
 	keepSiteRequests: (...kept: BlockedSite[]) => void;
+	reconnects: Record<string, ReconnectRequest>;
+	keepReconnects: (...kept: ReconnectRequest[]) => void;
 	tasks: readonly TaskView[];
 	keepTasks: (kept: TaskView[]) => void;
 	ditto: string;
 	bot: (id: string) => { name: string; face: ReactNode };
+	opened: boolean;
 	onOpenConversation: (id: string) => void;
-}): { link: DeskLink; main: ReactNode; close: () => void } {
-	const [open, setOpen] = useState(false);
+	onOpenApps: (bot: string) => void;
+}): {
+	link: DeskLink;
+	main: ReactNode;
+	close: () => void;
+	uncertainCard: (id: string) => ReactNode;
+} {
+	const [open, setOpen] = useState(opened);
 	const [listed, setListed] = useState<readonly { id: string; title: string }[]>([]);
 	const [sites, setSites] = useState<readonly { id: string; title: string }[]>([]);
+	const [reconnecting, setReconnecting] = useState<readonly { id: string; title: string }[]>([]);
 	const [uncertainTasks, setUncertainTasks] = useState<readonly string[]>([]);
+	const [outsideTasks, setOutsideTasks] = useState<readonly DeskAction[]>([]);
 	const [lost, setLost] = useState<Record<string, string>>({});
 	const now = useNow(TICK_MS, open);
 	const frames = useRef(0);
@@ -108,12 +146,15 @@ export function useDesk({
 				if (frame.deleted) dropBots(...frame.deleted);
 				keepApprovals(...frame.requests.map(({ approval }) => approval));
 				keepSiteRequests(...frame.sites.map(({ site }) => site));
+				keepReconnects(...frame.reconnects.map(({ request }) => request));
 				if (frame.tasks.length) keepTasks(frame.tasks);
 				setListed(frame.requests.map(({ approval, title }) => ({ id: approval.id, title })));
 				setSites(frame.sites.map(({ site, title }) => ({ id: requestKey(site), title })));
+				setReconnecting(frame.reconnects.map(({ request, title }) => ({ id: request.id, title })));
 				setUncertainTasks(frame.tasks.map(({ id }) => id));
+				setOutsideTasks(frame.actions);
 			}),
-		[workspaceId, dropBots, keepApprovals, keepSiteRequests, keepTasks],
+		[workspaceId, dropBots, keepApprovals, keepSiteRequests, keepReconnects, keepTasks],
 	);
 
 	const answeredOf = (
@@ -121,7 +162,7 @@ export function useDesk({
 		label: string,
 		at: string,
 		via?: SiteAnsweredVia,
-		settledBy?: BlockedSite["settledBy"],
+		settledBy?: { bot: string },
 	) => ({
 		answered: {
 			label,
@@ -137,14 +178,16 @@ export function useDesk({
 		if (!approval) return [];
 		const pending = approval.status === "pending";
 		const at = approval.answeredAt ?? approval.usedAt ?? approval.askedAt;
+		const { action, ...asked } = approval;
 		return [
 			{
 				id,
 				bot: { id: approval.bot, ...bot(approval.bot) },
 				task: title,
 				waited: minutes(approval.askedAt, pending ? now : Date.parse(at)),
-				kind: "approval",
-				approval,
+				...(action.kind === "app"
+					? { kind: "app-change" as const, approval: approvalOf(approval, action) }
+					: { kind: "approval" as const, approval: { ...asked, action } }),
 				...(pending ? {} : answeredOf(id, labelOf(approval), at, approval.answeredVia)),
 			},
 		];
@@ -174,30 +217,84 @@ export function useDesk({
 			},
 		];
 	});
-	const uncertainEntries = uncertainIn(tasks.filter(({ id }) => uncertainTasks.includes(id))).map(
-		({ view, action, task }): DeskRequest => {
-			const uncertain = uncertainOf(view, action);
-			const waiting = uncertain.status === "waiting";
-			const asked = action.lostAt ?? action.sentAt;
-			const at = action.answeredAt ?? asked;
-			return {
-				id: action.id,
-				bot: { id: task.bot.id, ...bot(task.bot.id) },
-				...(task.bot.id === ditto ? {} : { conversation: { id: ditto, name: bot(ditto).name } }),
-				task: task.title,
-				waited: minutes(asked, waiting ? now : Date.parse(at)),
-				kind: "uncertain",
-				uncertain,
-				...(waiting
-					? {}
-					: answeredOf(action.id, uncertainLabel(uncertain), at, action.answeredVia)),
-			};
-		},
+	const reconnectEntries = reconnecting.flatMap(({ id, title }): DeskRequest[] => {
+		const reconnect = reconnects[id];
+		if (!reconnect) return [];
+		const { status, bot: by, askedAt, answeredAt, answeredVia, answeredFrom } = reconnect;
+		const at = answeredAt ?? askedAt;
+		const from = answeredFrom ? { bot: answeredFrom } : undefined;
+		return [
+			{
+				id,
+				bot: { id: by, ...bot(by) },
+				task: title,
+				waited: minutes(askedAt, status === "waiting" ? now : Date.parse(at)),
+				kind: "reconnect",
+				reconnect,
+				...(status !== "waiting" && answeredOf(id, RECONNECTED[status], at, answeredVia, from)),
+			},
+		];
+	});
+	const uncertainEntry = (
+		{ action, bot: by, title }: DeskAction,
+		uncertain: UncertainAction,
+	): DeskRequest => {
+		const waiting = uncertain.status === "waiting";
+		const asked = action.lostAt ?? action.sentAt;
+		const at = action.answeredAt ?? asked;
+		const change = uncertainChangeOf(uncertain, action);
+		return {
+			id: action.id,
+			bot: { id: by, ...bot(by) },
+			task: title,
+			waited: minutes(asked, waiting ? now : Date.parse(at)),
+			...(change
+				? { kind: "app-uncertain" as const, uncertain: change }
+				: { kind: "uncertain" as const, uncertain }),
+			...(waiting ? {} : answeredOf(action.id, uncertainLabel(uncertain), at, action.answeredVia)),
+		};
+	};
+	const taskEntries = uncertainIn(tasks.filter(({ id }) => uncertainTasks.includes(id))).map(
+		({ view, action, task }): DeskRequest => ({
+			...uncertainEntry({ action, bot: task.bot.id, title: task.title }, uncertainOf(view, action)),
+			...(task.bot.id === ditto ? {} : { conversation: { id: ditto, name: bot(ditto).name } }),
+		}),
 	);
-	const requests = [...approvalRequests, ...siteEntries, ...uncertainEntries];
+	const requests = [
+		...approvalRequests,
+		...siteEntries,
+		...reconnectEntries,
+		...taskEntries,
+		...outsideTasks.map((each) => uncertainEntry(each, uncertainActionOf(each.action))),
+	];
+
+	const settleOutsideTask = async (
+		{ action }: DeskAction,
+		answer: UncertainAnswer,
+		via: AnsweredVia,
+	) => {
+		const seen = frames.current;
+		const settled = await answerUncertain(workspaceId, action, answer, via);
+		const { action: now } = settled;
+		if (now && frames.current === seen) {
+			setOutsideTasks((all) =>
+				all.map((each) => (each.action.id === now.id ? { ...each, action: now } : each)),
+			);
+		}
+		return settled;
+	};
 
 	const answer = async (id: string, decision: DeskDecision) => {
-		if (decision.kind === "reconnect") return "This request can’t be answered here";
+		if (decision.kind === "reconnect") {
+			if (decision.answer === "reconnect") return leaveToReconnect(id, "desk");
+			const seen = frames.current;
+			const { request, refused } = await declineReconnect(workspaceId, id, "desk");
+			if (request && frames.current === seen) keepReconnects(request);
+			if (!refused) return undefined;
+			if (!request || request.status === "waiting") return refused;
+			setLost((all) => ({ ...all, [id]: RECONNECTED.declined }));
+			return undefined;
+		}
 		if (decision.kind === "approval") {
 			const approval = approvals[id];
 			if (!approval) return "This request can’t be answered here";
@@ -225,14 +322,21 @@ export function useDesk({
 			}
 			return changed.refused;
 		}
-		const found = uncertainIn(tasks).find(({ action }) => action.id === id);
-		if (!found) return "This was already settled";
-		const seen = frames.current;
-		const settled = await answerUncertain(workspaceId, found.action, decision.decision, "desk");
-		const view = latestTasks.current.find(({ id }) => id === found.view.id);
-		if (settled.action && view && frames.current === seen) {
-			keepTasks([withAction(view, settled.action)]);
-		}
+		const settle = async () => {
+			const outside = outsideTasks.find(({ action }) => action.id === id);
+			if (outside) return settleOutsideTask(outside, decision.decision, "desk");
+			const found = uncertainIn(tasks).find(({ action }) => action.id === id);
+			if (!found) return undefined;
+			const seen = frames.current;
+			const settled = await answerUncertain(workspaceId, found.action, decision.decision, "desk");
+			const view = latestTasks.current.find(({ id }) => id === found.view.id);
+			if (settled.action && view && frames.current === seen) {
+				keepTasks([withAction(view, settled.action)]);
+			}
+			return settled;
+		};
+		const settled = await settle();
+		if (!settled) return "This was already settled";
 		if (settled.ok) return undefined;
 		if (settled.action?.answer) {
 			setLost((all) => ({ ...all, [id]: TRIED[decision.decision] }));
@@ -259,8 +363,28 @@ export function useDesk({
 					setOpen(false);
 					onOpenConversation(id);
 				}}
+				onOpenApps={(id) => {
+					setOpen(false);
+					onOpenConversation(id);
+					onOpenApps(id);
+				}}
 			/>
 		) : undefined,
 		close: () => setOpen(false),
+		uncertainCard: (id) => {
+			const outside = outsideTasks.find(({ action }) => action.id === id);
+			if (!outside) return null;
+			const uncertain = uncertainActionOf(outside.action);
+			const change = uncertainChangeOf(uncertain, outside.action);
+			const onAnswer = async (given: UncertainAnswer) => {
+				const settled = await settleOutsideTask(outside, given, "conversation");
+				return settled.ok ? undefined : settled.refused;
+			};
+			return change ? (
+				<UncertainAppRequest uncertain={change} onAnswer={onAnswer} />
+			) : (
+				<UncertainCard action={uncertain} onAnswer={onAnswer} />
+			);
+		},
 	};
 }

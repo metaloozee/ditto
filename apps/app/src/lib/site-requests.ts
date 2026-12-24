@@ -22,6 +22,7 @@ export const siteRequestSchema: z.ZodMiniType<BlockedSite> = z.object({
 	task: z.string(),
 	bot: z.string(),
 	host: z.string(),
+	url: z.optional(z.string()),
 	kind: z.enum(["navigation", "subresource"]),
 	status: z.enum(["pending", "allowed", "declined"]),
 	answer: z.optional(answerSchema),
@@ -66,7 +67,9 @@ export async function changeSiteRequest(
 	const response = await fetch(requestPath(workspaceId, request, undo ? "/undo" : ""), {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify(undo ? { answeredAt: request.answeredAt } : { ...change, via }),
+		body: JSON.stringify(
+			undo ? { answeredAt: request.answeredAt } : { ...change, via, url: request.url },
+		),
 	}).catch(() => null);
 	if (!response?.ok) {
 		const answer = refusedSchema.safeParse(await response?.json().catch(() => null)).data;
