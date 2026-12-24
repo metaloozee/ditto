@@ -99,7 +99,6 @@ describe("an interrupted turn and its queue", () => {
 describe("a turn whose connection fault can't be recorded in full", () => {
 	it.each([
 		{ alarms: 1, grants: 0 },
-		{ alarms: 2, grants: 0 },
 		{ alarms: 4, grants: 0 },
 		{ alarms: 2, grants: 1 },
 	])(

@@ -106,26 +106,6 @@ async function expectTheStory(page: Page) {
 }
 
 describe("the team timeline (#116)", () => {
-	it("records a direct message, an assignment and its result in order, with who sent each to whom", async () => {
-		const signedIn = await setUp();
-		await delegate(signedIn);
-		const entries = await timeline(signedIn);
-		expect(entries[0]).toMatchObject({ kind: "message", text: ASKED, place: { kind: "direct" } });
-		expect(entries[1]).toMatchObject({ kind: "assigned", task: "Draft the post", subtask: false });
-		await poll(async () => (await timeline(signedIn))[2]).toMatchObject({
-			kind: "result",
-			verdict: { kind: "verified" },
-		});
-
-		const page = await timelinePage(signedIn);
-		await expectTheStory(page);
-		await page.getByRole("button", { name: "Open Ditto’s conversation" }).click();
-		await page.waitForURL((url) => url.pathname === "/");
-		await page.getByRole("button", { name: "Team timeline" }).click();
-		await page.waitForURL((url) => url.pathname === "/timeline");
-		await expectTheStory(page);
-	}, 90_000);
-
 	it("keeps each entry once, in order, across a reconnect and a Workspace restart", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;
@@ -134,6 +114,12 @@ describe("the team timeline (#116)", () => {
 		await post(context, workspaceId, botId, "And thank you");
 		await poll(async () => (await timeline(signedIn)).length).toBe(4);
 		const before = await timeline(signedIn);
+		expect(before[0]).toMatchObject({ kind: "message", text: ASKED, place: { kind: "direct" } });
+		expect(before[1]).toMatchObject({ kind: "assigned", task: "Draft the post", subtask: false });
+		expect(before[2]).toMatchObject({
+			kind: "result",
+			verdict: { kind: "verified" },
+		});
 
 		const evicted = await context.request.post(at(workspaceId, "/__test/evict"));
 		expect(evicted.status()).toBe(204);
@@ -143,6 +129,11 @@ describe("the team timeline (#116)", () => {
 		await expectTheStory(page);
 		await page.getByText("And thank you").waitFor();
 		expect(await timeline(signedIn)).toEqual(before);
+		await page.getByRole("button", { name: "Open Ditto’s conversation" }).first().click();
+		await page.waitForURL((url) => url.pathname === "/");
+		await page.getByRole("button", { name: "Team timeline" }).click();
+		await page.waitForURL((url) => url.pathname === "/timeline");
+		await expectTheStory(page);
 	}, 90_000);
 
 	it("drops a deleted bot's direct messages, and keeps its tasks and threads under its name", async () => {

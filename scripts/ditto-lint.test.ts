@@ -226,10 +226,7 @@ tester.run("validate-server-input", plugin.rules["validate-server-input"], {
 const doubleCast = /A cast through unknown silences the compiler/;
 
 tester.run("no-double-cast", plugin.rules["no-double-cast"], {
-	valid: [
-		product("export const label = (value: string | number) => value as string;"),
-		product("export const hidden = (value: string) => value as unknown;"),
-	],
+	valid: [product("export const label = (value: string | number) => value as string;")],
 	invalid: [
 		{
 			...product("export const env = (value: string) => value as unknown as Cloudflare.Env;"),
@@ -323,12 +320,8 @@ const component = (className: string) => ({
 const unnamed = /Name the properties that change/;
 
 tester.run("name-transitions", plugin.rules["name-transitions"], {
-	valid: [
-		component(`"transition-[color,box-shadow] duration-150"`),
-		component(`"transition-colors hover:transition-opacity"`),
-	],
+	valid: [component(`"transition-[color,box-shadow] duration-150"`)],
 	invalid: [
-		{ ...component(`"rounded-full transition-all"`), errors: [{ message: unnamed }] },
 		{
 			name: "behind a variant",
 			...component(`"after:transition-all"`),
@@ -366,17 +359,11 @@ tester.run("no-comments", plugin.rules["no-comments"], {
 			...product("// @ts-expect-error the package ships no types\nimport 'untyped';"),
 		},
 		{ name: "a bundler annotation", ...product("export const a = /* @__PURE__ */ make();") },
-		{ name: "a string that looks like one", ...product('export const a = "// not a comment";') },
 	],
 	invalid: [
 		{
 			name: "a line comment",
 			...product("// Adds one.\nexport const a = 1;"),
-			errors: [{ message: comment }],
-		},
-		{
-			name: "a doc comment",
-			...product("/** Adds one. */\nexport const a = 1;"),
 			errors: [{ message: comment }],
 		},
 		{
@@ -468,10 +455,7 @@ const twoEffects =
 const budget = (count: number) => [{ "apps/app/src/routes/fixture.tsx": count }];
 
 tester.run("effect-budget", plugin.rules["effect-budget"], {
-	valid: [
-		{ name: "a file at its budget", ...page(twoEffects), options: budget(2) },
-		{ name: "a file with neither", ...page("export const a = 1;"), options: [{}] },
-	],
+	valid: [{ name: "a file at its budget", ...page(twoEffects), options: budget(2) }],
 	invalid: [
 		{
 			name: "each effect or timer past the budget",

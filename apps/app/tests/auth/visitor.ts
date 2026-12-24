@@ -58,7 +58,26 @@ export async function clickSignOut(page: Page) {
 }
 
 export async function open(page: Page, path: string) {
-	await page.goto(path, { waitUntil: "networkidle" });
+	let failedEntry: Error | undefined;
+	const onError = (error: Error) => {
+		if (
+			error.message.includes("Failed to fetch dynamically imported module:") &&
+			error.message.includes("/@tanstack/react-start/dist/plugin/default-entry/client.tsx")
+		) {
+			failedEntry = error;
+		}
+	};
+	page.on("pageerror", onError);
+	try {
+		await page.goto(path, { waitUntil: "networkidle" });
+		if (failedEntry) {
+			failedEntry = undefined;
+			await page.reload({ waitUntil: "networkidle" });
+			if (failedEntry) throw failedEntry;
+		}
+	} finally {
+		page.off("pageerror", onError);
+	}
 }
 
 let nextId = 1000 + randomInt(1_000_000);

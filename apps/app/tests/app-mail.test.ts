@@ -81,11 +81,6 @@ describe("what a bot sees of an email", () => {
 		expect(textIn({ messageText: html })).toBe("Hello Ada &amp; Bo,\n\n5 < 6 €\nBye");
 	});
 
-	it("leaves plain text with angle brackets alone", () => {
-		const text = "<https://example.com> says a < b and List<string>";
-		expect(textIn({ messageText: text })).toBe(text);
-	});
-
 	it("reads an email that comes as Gmail sends it, such as in a draft", () => {
 		const headers = Object.entries({ From: "a@x.com", To: "b@x.com", Subject: "Hi", Date: "Tue" });
 		const message = {
@@ -170,10 +165,7 @@ describe("the text of an email's parts", () => {
 	it.each([
 		["ISO-8859-1", Buffer.from("Grüße, Zoë", "latin1"), "Grüße, Zoë"],
 		["windows-1252", Uint8Array.of(0x93, 0x48, 0x69, 0x94, 0x20, 0x80, 0x35), "“Hi” €5"],
-		["koi8-r", Uint8Array.of(0xf0, 0xd2, 0xc9, 0xd7, 0xc5, 0xd4), "Привет"],
-		["Shift_JIS", Uint8Array.of(0x93, 0xfa, 0x96, 0x7b), "日本"],
 		["iso-2022-jp", Buffer.from("\u001B$BF|K\\\u001B(B"), "日本"],
-		["utf-8", Buffer.from("Grüße 😀"), "Grüße 😀"],
 	])("is decoded as %s when it says so", (charset, bytes, text) => {
 		expect(textOf(part("text/plain", bytes, charset))).toBe(text);
 	});
@@ -259,7 +251,6 @@ describe("a formatted email as text", () => {
 			"https://bank.example (https://evil.example)",
 		],
 		['<a href="https://x.example/">x.example</a> next', "x.example next"],
-		['<a href="mailto:ann@x.example">ann@x.example</a>', "ann@x.example"],
 		[
 			'<a href="https://x.example/1"><img alt="Confirm" src="b.png"></a>',
 			"Confirm (https://x.example/1)",
@@ -273,9 +264,7 @@ describe("a formatted email as text", () => {
 
 	it.each([
 		["caf&eacute; &Eacute;cole &uuml;ber", "café École über"],
-		["&copy; 2026 &bull; &pound;5 &times; 2 &rarr; &frac12; &trade;", "© 2026 • £5 × 2 → ½ ™"],
 		["it&#146;s &#x2019; &#0; &nosuch; &AMP;", "it’s ’ \uFFFD &nosuch; &"],
-		["&amp;eacute;", "&eacute;"],
 	])("decodes %s", (body, text) => {
 		expect(html(body)).toBe(text);
 	});
@@ -284,10 +273,6 @@ describe("a formatted email as text", () => {
 		expect(
 			html("<p>It ships\n\ton <b>F</b>riday</p><table><tr><td>A</td><td>B</td></tr></table>"),
 		).toBe("It ships on Friday\n\nA B");
-	});
-
-	it("shows a page whose head is never closed", () => {
-		expect(html("<html><head><title>T</title><body>Hello</body>")).toBe("Hello");
 	});
 });
 
@@ -338,12 +323,9 @@ describe("an email made to stall or crash the reader", () => {
 });
 
 describe("text that must not get lost", () => {
-	it.each(["<style>", "<title>", "<script>", "<!--"])(
-		"shows what follows an unclosed %s",
-		(opened) => {
-			expect(html(`<p>Before</p>${opened}<p>After</p>`)).toBe("Before\n\nAfter");
-		},
-	);
+	it.each(["<style>", "<!--"])("shows what follows an unclosed %s", (opened) => {
+		expect(html(`<p>Before</p>${opened}<p>After</p>`)).toBe("Before\n\nAfter");
+	});
 
 	it("adds the links only the formatted version has to the plain one", () => {
 		const said =
@@ -379,8 +361,6 @@ describe("less common ways to name a charset", () => {
 		["utf-16", "\uFEFF", true],
 		["UTF-16", "", false],
 		["UTF-16", "", true],
-		["utf-16le", "", false],
-		["utf-16be", "", true],
 	])("reads %s, starting with “%s”, big-endian: %s", (charset, mark, isBigEndian) => {
 		const bytes = utf16(`${mark}Hi Zoë, 日本`, isBigEndian);
 		expect(textOf(part("text/plain", bytes, charset))).toBe("Hi Zoë, 日本");

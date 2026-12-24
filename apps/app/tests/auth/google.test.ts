@@ -15,19 +15,12 @@ async function methods(page: Page) {
 	return { gitHubEnabled: await enabled("GitHub"), googleEnabled: await enabled("Google") };
 }
 
-it("registers a new Google user and greets them by display name", async () => {
-	const { page } = await newVisitor();
-
-	await continueWithGoogle(page, googleUser({ name: "Grace Hopper" }), "/sign-up");
-
-	expect(new URL(page.url()).pathname).toBe("/");
-	await expect(heading(page)).resolves.toBe("Welcome back, Grace Hopper");
-});
-
 it("keeps an account private when Google has not verified its address", async () => {
-	const owner = googleUser();
+	const owner = googleUser({ name: "Grace Hopper" });
 	const ownerVisit = await newVisitor();
 	await continueWithGoogle(ownerVisit.page, owner, "/sign-up");
+	expect(new URL(ownerVisit.page.url()).pathname).toBe("/");
+	await expect(heading(ownerVisit.page)).resolves.toBe("Welcome back, Grace Hopper");
 
 	const { page } = await newVisitor();
 	await continueWithGoogle(page, googleUser({ email: owner.email, email_verified: false }));

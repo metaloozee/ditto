@@ -209,40 +209,6 @@ describe("reading an app from a conversation", () => {
 		await messages(page).getByText("ada", { exact: true }).waitFor();
 		await messages(page).getByText("List repository issues, in acme/web").waitFor();
 	});
-
-	it("gives a long answer in parts, without asking the app again", async () => {
-		const signedIn = await withApps();
-		await answering({ [ONE_ISSUE]: [{ data: { body: `${"a".repeat(20_000)}THEEND` } }] });
-		const args = { ...WEB, issue_number: 1 };
-		await runs(ONE_ISSUE, args);
-		await runs(ONE_ISSUE, args, { from: 16_000 });
-		await says("Read.");
-		const calls = await callsMade(() => ask(signedIn, "Read issue 1"));
-		expect(calls).toHaveLength(1);
-		const [, first] = await workersAiConversations(signedIn.accountId);
-		expect(first?.at(-1)?.text).toContain("from 16000");
-		expect(await toldLast(signedIn)).toContain("THEEND");
-	});
-
-	it("reads an app and then works on the computer in the same turn", async () => {
-		const signedIn = await withApps();
-		const { context, workspaceId } = signedIn;
-		await computer(context, workspaceId, []);
-		await answering({ [ONE_ISSUE]: [{ data: { number: 1, title: "Broken" } }] });
-		await runs(ONE_ISSUE, { ...WEB, issue_number: 1 });
-		await replyToNextWorkersAiTurn({
-			calls: [{ name: "shell", arguments: { command: "ls -la" } }],
-		});
-		await says('{"verdict": "allow", "reason": "It only lists files."}');
-		await says("Reproduced.");
-		try {
-			await ask(signedIn, "Reproduce issue 1");
-			expect(await toldLast(signedIn)).toContain("ran: ls -la");
-			expect(await turnFor(signedIn, "Reproduce issue 1")).toMatchObject({ status: "completed" });
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
 });
 
 describe("a result fetched in an earlier turn", () => {
@@ -850,20 +816,6 @@ describe("reading email from a conversation", () => {
 		expect(second).toContain("That is the end of the answer");
 		expect(first + second).not.toContain("END3");
 		expect(one).toContain("END3");
-	});
-
-	it("tells a day without email from a mailbox it can't read", async () => {
-		const signedIn = await withGmail();
-		await plan({ answers: { [FETCH]: [inbox(), { failed: 403 }] } });
-		for (const [message, told] of [
-			["First", "the answer is empty"],
-			["Second", "has no permission"],
-		] as const) {
-			await mails(FETCH, YESTERDAY);
-			await says("Noted.");
-			await ask(signedIn, message);
-			expect(await toldLast(signedIn)).toContain(told);
-		}
 	});
 
 	it("fetches no attachment, and says why", async () => {

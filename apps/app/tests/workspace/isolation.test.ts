@@ -82,24 +82,6 @@ async function status(context: BrowserContext, workspaceId: string) {
 }
 
 describe("network checks on the shared computer", () => {
-	it("verify the current workspace and approved sites behind the fence", async () => {
-		const { context, workspaceId } = await owner();
-		await synthetic(context, workspaceId, fenced(workspaceId));
-		try {
-			const started = await start(context, workspaceId);
-			expect(started).toMatchObject({
-				computer: "running",
-				isolation: { policy: true, fence: true },
-				network: { verified: true },
-			});
-			await expect(status(context, workspaceId)).resolves.toMatchObject({
-				network: { verified: true },
-			});
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
-
 	const failing: [string, (workspaceId: string) => IsolationReport, string][] = [
 		[
 			"the fence is reported absent",
@@ -163,7 +145,11 @@ describe("network checks on the shared computer", () => {
 		});
 		await synthetic(context, workspaceId, fenced(workspaceId));
 		try {
-			await start(context, workspaceId);
+			await expect(start(context, workspaceId)).resolves.toMatchObject({
+				computer: "running",
+				isolation: { policy: true, fence: true },
+				network: { verified: true },
+			});
 			expect((await status(context, workspaceId)).network?.verified).toBe(true);
 
 			await expect(stop(context, workspaceId)).resolves.toMatchObject({

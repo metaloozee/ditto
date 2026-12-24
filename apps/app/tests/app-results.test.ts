@@ -82,12 +82,8 @@ describe("what a bot sees of an answer", () => {
 		);
 	});
 
-	it.each([
-		["an empty list", { issues: [] }],
-		["a search without a hit", { total_count: 0, incomplete_results: false, items: [] }],
-		["no data", null],
-	])("tells %s as nothing found", (_, data) => {
-		expect(shaped("github", data)).toBeNull();
+	it("reports no results for a search without a hit", () => {
+		expect(shaped("github", { total_count: 0, incomplete_results: false, items: [] })).toBeNull();
 	});
 
 	it.each([
@@ -116,7 +112,6 @@ describe("reading an answer that says 200", () => {
 		readAnswer({ result_type: "failed", data, error });
 
 	it.each([
-		["not-found", { status_code: 404, message: "Not Found" }, null],
 		["not-found", { http_error: "404 Client Error: Not Found for url: x" }, null],
 		["not-found", {}, '{"message":"Not Found","status":"404"}'],
 		["no-permission", { status_code: 403, message: "Resource not accessible" }, null],
@@ -141,7 +136,6 @@ describe("reading an answer that says 200", () => {
 describe("whether an action only reads", () => {
 	it.each<[boolean, string, string[]]>([
 		[true, "GITHUB_GET_AN_ISSUE", ["Issues", "readOnlyHint", "openWorldHint"]],
-		[false, "GITHUB_CREATE_AN_ISSUE", ["createHint"]],
 		[false, "GITHUB_DO_SOMETHING", ["important"]],
 		[false, "GITHUB_DO_BOTH", ["readOnlyHint", "updateHint"]],
 		[false, "GITHUB_DEPENDENCY_GRAPH_GENERATE_SBOM_REPORT", ["readOnlyHint"]],

@@ -165,7 +165,7 @@ const toldLast = async ({ accountId }: Owner) =>
 
 async function home({ context }: Owner) {
 	const page = await context.newPage();
-	await page.goto("/", { waitUntil: "networkidle" });
+	await open(page, "/");
 	return page;
 }
 
@@ -427,7 +427,7 @@ describe("a change the owner always allows", () => {
 		await messages(page).getByText("Always allowed: create an issue comment").waitFor();
 		await comesTo(signedIn, "completed");
 
-		await page.goto("/?view=apps", { waitUntil: "networkidle" });
+		await open(page, "/?view=apps");
 		await page.getByRole("button", { name: /^GitHub/ }).click();
 		const sheet = page.getByRole("dialog");
 		await sheet.getByRole("button", { name: "Disconnect ada" }).waitFor();
@@ -1352,18 +1352,6 @@ describe("a change in a delegated task", () => {
 		return { signedIn, asked };
 	};
 
-	it("counts among what the task did", async () => {
-		const { signedIn, asked } = await delegated();
-		const requests = await counting();
-		await replies(signedIn, { calls: [call()] }, "Writer");
-		await says(signedIn, "I commented.", "Writer");
-		await decide(signedIn, asked, "approve");
-		await poll(async () => (await tasks(signedIn))[0]?.actions).toMatchObject([
-			{ kind: "app", action: COMMENT, outcome: "confirmed" },
-		]);
-		expect(await requests()).toEqual(SENT_ONCE);
-	});
-
 	it("shows the next thing the task waits for once the first is answered", async () => {
 		const { signedIn } = await delegated({}, [call(), call({ ...FIXED, issue_number: 483 })]);
 		const waits = async () => (await tasks(signedIn))[0]?.waitsFor;
@@ -1393,7 +1381,8 @@ describe("a change in a delegated task", () => {
 		expect(cancelled.status()).toBe(200);
 		await poll(its).toBe("stopped");
 		expect((await context.request.put(gate, { data: { hold: false } })).status()).toBe(204);
-		await new Promise((resolve) => setTimeout(resolve, 2_000));
+		const pending = `${botPath(workspaceId, first.bot)}/__test/carry-ons`;
+		await poll(async () => (await context.request.get(pending)).json()).toEqual({ waiting: 0 });
 		expect(await its()).toBe("stopped");
 	});
 

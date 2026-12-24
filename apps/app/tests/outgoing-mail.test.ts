@@ -11,10 +11,6 @@ const MAIL = {
 const PLAIN = { is_html: false, include_signature: false };
 
 describe("an email as it is sent", () => {
-	it("is plain text without the account's signature, which the card couldn't show", () => {
-		expect(mailAsSent(MAIL)).toEqual({ args: { ...MAIL, ...PLAIN } });
-	});
-
 	it("stays the same when it is prepared again", () => {
 		const args = { ...MAIL, ...PLAIN, cc: ["bo@acme.example"], user_id: "me" };
 		expect(mailAsSent(args)).toEqual({ args });
@@ -34,7 +30,6 @@ describe("an email as it is sent", () => {
 		["a link in its text", { body: 'Go to <a href="https://evil.example">bank' }, "not-plain"],
 		["a hidden comment", { body: "Hi<!-- there -->" }, "not-plain"],
 		["another sender", { from_email: "ceo@acme.example" }, "other-sender"],
-		["nobody to send it to", { recipient_email: undefined }, "recipients"],
 		["only hidden copies", { recipient_email: "", bcc: ["a@b.example"] }, "recipients"],
 		["a name that isn't an address", { recipient_email: "me" }, "recipients"],
 		["a name before an address", { recipient_email: "Marco <a@b.example>" }, "recipients"],

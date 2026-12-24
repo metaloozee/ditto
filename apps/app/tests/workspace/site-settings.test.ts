@@ -1,4 +1,4 @@
-import type { BrowserContextOptions, Page } from "playwright";
+import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { SITE_SETS } from "../../src/lib/site-sets.ts";
@@ -8,16 +8,10 @@ import { at, computer, start, stop } from "../models/computer.ts";
 import { owner } from "../models/owner.ts";
 import { fenced } from "./fence.ts";
 
-const PHONE: BrowserContextOptions = {
-	viewport: { width: 390, height: 844 },
-	isMobile: true,
-	hasTouch: true,
-};
-
 const HOST = "docs.example.com";
 
-async function settings(options: BrowserContextOptions = {}) {
-	const signedIn = await owner(options);
+async function settings() {
+	const signedIn = await owner();
 	const { context, workspaceId } = signedIn;
 	const put = async (path: string, data?: object) => {
 		const response = await context.request.put(at(workspaceId, path), data ? { data } : {});
@@ -50,12 +44,10 @@ async function add(page: Page, typed: string) {
 	await page.getByRole("button", { name: "Add site", exact: true }).click();
 }
 
-describe.each([
-	{ on: "a desktop", device: undefined },
-	{ on: "a phone", device: PHONE },
-])("the Sites section in Settings on $on", ({ device }) => {
+describe("the Sites section in Settings", () => {
 	it("adds a site to the running filter and removes it again", async () => {
-		const { context, workspaceId, page, section, enforced, decision } = await settings(device);
+		const { context, workspaceId, page, section, enforced, decision } = await settings();
+		await page.setViewportSize({ width: 390, height: 844 });
 		await computer(context, workspaceId, [{ host: HOST, kind: "navigation" }]);
 		await start(context, workspaceId);
 		try {
@@ -85,9 +77,7 @@ describe.each([
 			await stop(context, workspaceId);
 		}
 	});
-});
 
-describe("the Sites section in Settings", () => {
 	it("leaves every-site mode for the exact list, and says what a set still allows", async () => {
 		const { context, workspaceId, page, section, put, enforced } = await settings();
 		await computer(context, workspaceId, []);

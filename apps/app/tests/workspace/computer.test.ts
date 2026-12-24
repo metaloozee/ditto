@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
-import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
 import { addSpecialist, botPath, owner as modelOwner, post } from "../models/owner.ts";
 import {
 	replyToNextWorkersAiTurn,
@@ -218,7 +218,7 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 	it("keeps working files when the owner stops it with the switch, and asks first while a command runs", async () => {
 		const { context, workspaceId, botId } = await modelOwner();
 		const page = await context.newPage();
-		await page.goto("/?panel=computer", { waitUntil: "networkidle" });
+		await open(page, "/?panel=computer");
 		const power = page.getByRole("switch", { name: "Shared computer" });
 		const says = (state: string) =>
 			page.getByText(state, { exact: true }).waitFor({ timeout: 120_000 });

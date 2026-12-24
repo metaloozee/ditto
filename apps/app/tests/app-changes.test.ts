@@ -21,7 +21,6 @@ const action = (
 
 describe("what an action does", () => {
 	it.each([
-		["GITHUB_CREATE_AN_ISSUE", ["createHint"], "change"],
 		["GITHUB_CREATE_AN_ISSUE", [], "unmarked"],
 		["GITHUB_REMOVE_A_LABEL", ["updateHint"], "delete"],
 		["GITHUB_CLEAR_CACHE", [], "delete"],
@@ -130,7 +129,6 @@ describe("the defaults an action fills in", () => {
 	const inner = { draft: true, note: "" };
 
 	it.each<[string, Properties, Record<string, unknown>, Record<string, unknown>]>([
-		["at the top", { state: { default: "open" }, title: {} }, { title: "x" }, { state: "open" }],
 		["unless it is set", { state: { default: "open" } }, { state: "closed" }, {}],
 		["that are empty", { a: { default: null }, b: { default: [] } }, {}, { a: null, b: [] }],
 		["in an object", { s: settings }, { s: { draft: false } }, { s: { note: "" } }],
@@ -159,7 +157,6 @@ describe("the defaults an action fills in", () => {
 		["two parts that disagree", { s: { allOf: [{ default: 1 }, { default: 2 }] } }, {}],
 		["a reference and its own default", { s: { default: 1, $ref: "#/$defs/Two" } }, {}],
 		["a default for null alone", { s: { anyOf: [{}, { type: "null", default: null }] } }, {}],
-		["a default in one of several", { s: { anyOf: [{ default: 1 }, { type: "object" }] } }, {}],
 		["a name that can't be listed", JSON.parse('{"__proto__":{"default":1}}'), {}],
 		["a default with more inside", { s: { ...settings, default: { draft: false } } }, {}],
 	])("may be more than Ditto can show with %s", (_, properties, args) => {

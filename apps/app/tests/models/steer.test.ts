@@ -489,22 +489,6 @@ function gate() {
 const unsentNotice = (page: Page) =>
 	page.getByRole("status").filter({ hasText: "stopped before reading" });
 
-describe("dismissing what Stop gave back", () => {
-	it("discards it on the bot too, so a reload brings nothing back", async () => {
-		const { page, workspaceId, botId } = await stopWithOneQueued();
-
-		await unsentNotice(page).getByRole("button", { name: "Dismiss" }).click();
-		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
-		await poll(async () => composer(page).inputValue()).toBe("");
-
-		await page.reload();
-		await messages(page).getByText("Starting.").waitFor();
-		await expect(composer(page).inputValue()).resolves.toBe("");
-		await expect(unsentNotice(page).count()).resolves.toBe(0);
-		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
-	}, 60_000);
-});
-
 describe("what Stop gave back, open on several pages", () => {
 	it("leaves every page's field once one page sends it, unless the owner changed it there", async () => {
 		const { page, context, accountId, workspaceId, botId } = await stopWithOneQueued();
@@ -532,26 +516,7 @@ describe("what Stop gave back, open on several pages", () => {
 });
 
 describe("what Stop gave back, sent from two pages before either heard", () => {
-	it("runs once: the second copy answers with the turn the first became", async () => {
-		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
-		const [kept] = ((await botStored(page.context(), workspaceId, botId)).unsent ?? []) as Queued[];
-		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
-		const sendKept = () =>
-			page.context().request.post(`${botPath(workspaceId, botId)}/turns`, {
-				data: { message: STEER, takes: [kept?.id] },
-			});
-
-		const first = await sendKept();
-		const started = /"turnId":"([^"]+)"/.exec(await first.text())?.[1];
-		const second = await sendKept();
-		expect(second.status()).toBe(202);
-		await expect(second.json()).resolves.toEqual({ queued: started });
-		const { turns, queue } = await storedOf(page, workspaceId, botId);
-		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
-		expect(queue).toEqual([]);
-	}, 60_000);
-
-	it("runs once while the first copy's turn still runs: the second queues nothing", async () => {
+	it("runs once when a second copy arrives during the turn or after completion", async () => {
 		const { page, accountId, workspaceId, botId } = await stopWithOneQueued();
 		const [kept] = ((await botStored(page.context(), workspaceId, botId)).unsent ?? []) as Queued[];
 		await replyToNextWorkersAiTurn({ deltas: ["Noted."], hold: true, account: accountId });
@@ -577,8 +542,15 @@ describe("what Stop gave back, sent from two pages before either heard", () => {
 		} finally {
 			await releaseWorkersAiTurn(accountId);
 		}
-		expect((await first).status()).toBe(200);
-		const { turns } = await storedOf(page, workspaceId, botId);
+		const completed = await first;
+		expect(completed.status()).toBe(200);
+		const id = /"turnId":"([^"]+)"/.exec(await completed.text())?.[1];
+		expect(id).toBeTruthy();
+		const replay = await sendKept();
+		expect(replay.status()).toBe(202);
+		await expect(replay.json()).resolves.toEqual({ queued: id });
+		const { turns, queue } = await storedOf(page, workspaceId, botId);
+		expect(queue).toEqual([]);
 		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
 	}, 60_000);
 });
@@ -600,25 +572,11 @@ describe("a send of what Stop gave back whose turn can't be saved", () => {
 		const { turns } = await storedOf(page, workspaceId, botId);
 		expect(turns.map(({ message }) => message)).toEqual([ASK, STEER]);
 		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
-		await new Promise((done) => setTimeout(done, 7_000));
-		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([ASK, STEER]);
+		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([ASK, STEER]);
 	}, 60_000);
 });
 
 describe("a Stop whose alarm write fails", () => {
-	it("still stops the model", async () => {
-		const { page, context, accountId, workspaceId, botId } = await setUp();
-		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
-		await send(page, ASK);
-		await messages(page).getByText("Starting.").waitFor();
-		await failNext(context, workspaceId, botId, { alarms: 1 });
-		await page.getByRole("button", { name: "Stop", exact: true }).click();
-		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
-			"stopped",
-		);
-		await releaseWorkersAiTurn(accountId);
-	}, 60_000);
-
 	it("still answers with the steered message, for the field", async () => {
 		const { page, context, accountId, workspaceId, botId } = await setUp();
 		await replyToNextWorkersAiTurn({ deltas: ["Starting."], hold: true, account: accountId });
@@ -633,6 +591,9 @@ describe("a Stop whose alarm write fails", () => {
 		expect(stopped.status()).toBe(200);
 		await expect(stopped.json()).resolves.toMatchObject({ unsent: [{ message: STEER }] });
 		await poll(async () => composer(page).inputValue()).toBe(STEER);
+		await poll(async () => (await storedOf(page, workspaceId, botId)).turns[0]?.status).toBe(
+			"stopped",
+		);
 		await releaseWorkersAiTurn(accountId);
 	}, 60_000);
 });
@@ -863,6 +824,11 @@ describe("a discard that fails", () => {
 		await dismiss.click();
 		await poll(() => keptUnsent(page, workspaceId, botId)).toEqual([]);
 		await poll(async () => composer(page).inputValue()).toBe("");
+		await page.reload();
+		await messages(page).getByText("Starting.").waitFor();
+		await expect(composer(page).inputValue()).resolves.toBe("");
+		await expect(unsentNotice(page).count()).resolves.toBe(0);
+		await expect(keptUnsent(page, workspaceId, botId)).resolves.toEqual([]);
 	}, 60_000);
 });
 

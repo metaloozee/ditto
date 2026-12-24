@@ -38,6 +38,13 @@ A skill the user invoked sets its own test steps; follow those instead.
 
 When writing a spec or ticket, name the test files that verify it.
 
+### Rerunning failures
+
+1. Save the failing project, file, full test title and error. Fix the failure and rerun just that case from the repo root. Use the reported declaration line for a single test, e.g. `pnpm exec vp test run --project app apps/app/tests/app-results.test.ts:85`. A line can select every row of an `it.each`. To select one row use its expanded title with `-t`.
+2. Group related failures in one command. For example, `pnpm exec vp test run --project workspace apps/app/tests/workspace/screens.test.ts -t "gives each its own|says whom a waiting bot waits for|work short on a phone"`. The filter is a regular expression against the full name. Check the matched count. Even one case in `auth`, `workspace` or `models` starts the shared local stage. Run those projects together or sequentially because concurrent commands compete for the same port and state.
+3. Once green, run the affected files together, e.g. `pnpm exec vp test run --project app --project checks` for both fast projects, or the affected project for a shared helper. If a failure only appears in a group, reproduce it with the preceding files and check shared state and cleanup. A passing retry alone doesn't explain a flake.
+4. Reserve the full run for the verification point above. If it fails, repeat this scoped loop, widening to the whole suite only when the fix affects the whole suite.
+
 ## Domain and decisions
 
 Name domain concepts as `GLOSSARY.md` defines them. Read the ADRs in `docs/adr/` that touch your area, and say so when your work contradicts one.

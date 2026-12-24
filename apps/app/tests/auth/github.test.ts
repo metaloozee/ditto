@@ -3,8 +3,6 @@ import { expect, it } from "vite-plus/test";
 
 import { continueWithGitHub, gitHubUser, newVisitor, open } from "./visitor.ts";
 
-const heading = (page: Page) => page.getByRole("heading", { level: 1 }).innerText();
-
 async function settings(page: Page) {
 	await open(page, "/settings");
 	const value = (term: string) =>
@@ -20,19 +18,14 @@ async function settings(page: Page) {
 	};
 }
 
-it("registers a new GitHub user and greets them by display name", async () => {
-	const { page } = await newVisitor();
-
-	await continueWithGitHub(page, gitHubUser({ name: "Grace Hopper" }), "/sign-up");
-
-	expect(new URL(page.url()).pathname).toBe("/");
-	await expect(heading(page)).resolves.toBe("Welcome back, Grace Hopper");
-});
-
 it("returns to the same account by GitHub ID after the upstream email changes", async () => {
 	const user = gitHubUser({ name: "Linus" });
 	const first = await newVisitor();
-	await continueWithGitHub(first.page, user);
+	await continueWithGitHub(first.page, user, "/sign-up");
+	expect(new URL(first.page.url()).pathname).toBe("/");
+	await first.page
+		.getByRole("heading", { level: 1, name: "Welcome back, Linus", exact: true })
+		.waitFor();
 
 	const moved = `moved${user.id}@example.com`;
 	const again = await newVisitor();
