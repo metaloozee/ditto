@@ -925,6 +925,16 @@ describe("what the Workspace refuses", () => {
 		expect(await toldLast(signedIn)).toContain("hasn't chosen that repository");
 	});
 
+	it("sends nothing to a repository that took the chosen one's name", async () => {
+		const signedIn = await withApps();
+		await plan({ repositories: { "acme/site": 1, "acme/web": 9 } });
+		await runs(ISSUES);
+		await says("Not that one.");
+		expect(await callsMade(() => ask(signedIn, "Read them"))).toEqual([]);
+		expect(await toldLast(signedIn)).toContain("hasn't chosen that repository");
+		expect(await signedIn.access.all()).toMatchObject([{ on: true, repositories: [] }]);
+	});
+
 	it("drops an answer that arrives after the app is switched off, and sends no more", async () => {
 		const signedIn = await withApps();
 		const { access, connection, botId, accountId } = signedIn;
@@ -1399,7 +1409,8 @@ describe("an app that stops accepting its access", () => {
 		const signedIn = await withApps();
 		const { context, workspaceId, accountId } = signedIn;
 		if (expires) await expireAccess(accountId);
-		await plan({ whenExpired, ...(expires ? {} : { answers: { [ISSUES]: [whenExpired] } }) });
+		const answers = expires ? {} : { answers: { [ISSUES]: [whenExpired] } };
+		await plan({ repositories: { "acme/web": 1 }, whenExpired, ...answers });
 		await runs(ISSUES);
 		await ask(signedIn, "What's open?");
 		await settles(signedIn, "What's open?").toBe("paused");

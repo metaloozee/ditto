@@ -148,6 +148,11 @@ export class AppAccess {
 		return requiresARepository(action) && !LEAVES_THE_REPOSITORY.test(action.slug);
 	}
 
+	confirm(bot: string, connection: string, current: AppRepository): void {
+		const wasReplaced = this.#endReplaced(bot, connection, [current]).length > 0;
+		if (wasReplaced) this.#listed.delete(connection);
+	}
+
 	forgetBot(bot: string): void {
 		const held = [...this.#kv.list({ prefix: keyOf(bot, "") })].map(([key]) => key);
 		for (const key of held) this.#kv.delete(key);
@@ -205,6 +210,18 @@ export class AppAccess {
 				this.#around.accessEnded({ bot, connection, repositories });
 			}
 		});
+	}
+
+	#endReplaced(bot: string, connection: string, current: readonly AppRepository[]): string[] {
+		const access = this.#of(bot, connection);
+		const isReplaced = ({ id, name }: AppRepository) =>
+			current.some((each) => sameName(each.name, name) && each.id !== id);
+		const replaced = access?.repositories?.filter(isReplaced) ?? [];
+		if (access && replaced.length > 0) {
+			const repositories = access.repositories?.filter((each) => !replaced.includes(each));
+			this.#keep(bot, connection, { ...access, repositories });
+		}
+		return replaced.map(({ name }) => name);
 	}
 
 	#all(): BotAppAccess[] {
@@ -268,17 +285,10 @@ export class AppAccess {
 		const read = await this.#read(connection);
 		if (read instanceof Response) return read;
 		const { repositories: available, isCut } = read;
-		const access = this.#of(bot, connection);
-		const isReplaced = ({ id, name }: AppRepository) =>
-			available.some((each) => sameName(each.name, name) && each.id !== id);
-		const replaced = access?.repositories?.filter(isReplaced) ?? [];
-		if (access && replaced.length > 0) {
-			const repositories = access.repositories?.filter((each) => !replaced.includes(each));
-			this.#keep(bot, connection, { ...access, repositories });
-		}
+		const replaced = this.#endReplaced(bot, connection, available);
 		return fresh({
 			available: available.map(({ name }) => name),
-			replaced: replaced.map(({ name }) => name),
+			replaced,
 			...(isCut && { isCut }),
 		});
 	}

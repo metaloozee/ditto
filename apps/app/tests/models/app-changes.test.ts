@@ -810,6 +810,11 @@ describe("an approval that came before something changed", () => {
 		["disconnected", "no-such-app", (each: Owner) => disconnected(each)],
 		["without its repository", "not-chosen", (each: Owner) => dropped(each)],
 		["on for another account instead", "no-such-app", (each: Owner) => replaced(each)],
+		[
+			"on for a repository whose name another one took",
+			"not-chosen",
+			() => plan({ repositories: { "acme/web": 9 } }),
+		],
 	])("does nothing with the app %s", async (_, why, change) => {
 		const signedIn = await withGitHub();
 		const requests = await counting();

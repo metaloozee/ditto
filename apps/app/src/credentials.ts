@@ -356,6 +356,14 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return this.#apps.repositories(connection);
 	}
 
+	appRepositoryId(
+		connection: string,
+		owner: string,
+		repo: string,
+	): Promise<{ id: number } | AppFailure> {
+		return this.#appSessions.repositoryId(connection, owner, repo);
+	}
+
 	findAppActions(
 		connection: string,
 		query: string,

@@ -1,3 +1,5 @@
+import * as z from "zod/mini";
+
 import { isReadOnly } from "./app-actions.ts";
 import { readAnswer, readChange, shaped } from "./app-results.ts";
 import type { AppFailure, CatalogueAction, ChangeAnswer } from "./app-rpc.ts";
@@ -28,6 +30,8 @@ const sessionKey = (connection: string, bot: string, change?: string) =>
 	`app-session:${connection}:${bot}${change ? `:${change}` : ""}`;
 
 const REFUSED_BEFORE_SENDING = [400, 401, 402, 403, 404, 422, 429];
+
+const identifiedSchema = z.object({ id: z.number() });
 
 const CATALOGUE_KEPT_MS = 10 * 60_000;
 
@@ -97,6 +101,18 @@ export class AppSessions {
 			if (action?.app !== account.toolkit) return { failed: "no-such-action" };
 			this.#keep(action);
 			return { action };
+		});
+	}
+
+	async repositoryId(
+		connection: string,
+		owner: string,
+		repo: string,
+	): Promise<{ id: number } | AppFailure> {
+		return this.#with<{ id: number }>(connection, async (reached) => {
+			const read = readAnswer(await reached.composio.repository(reached.account, owner, repo));
+			if ("failed" in read) return await orAccessLost(read, reached);
+			return identifiedSchema.safeParse(read.data).data ?? { failed: "unclassified" };
 		});
 	}
 

@@ -16,6 +16,7 @@ const MAX_PAGES = 10;
 const MAX_REPOSITORY_PAGES = 30;
 
 export const LIST_REPOSITORIES = "GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER";
+const GET_REPOSITORY = "GITHUB_GET_A_REPOSITORY";
 
 const SIGN_IN_SCHEMES = ["OAUTH2", "OAUTH1", "DCR_OAUTH", "CIMD_OAUTH"];
 
@@ -84,6 +85,12 @@ const repositoriesSchema = z.object({
 	data: z.object({
 		repositories: z.array(z.object({ id: z.number(), full_name: z.string() })),
 	}),
+});
+
+const directlyExecutedSchema = z.object({
+	successful: z.boolean(),
+	data: z.optional(z.unknown()),
+	error: z.optional(z.unknown()),
 });
 
 const actionSchema = z.object({
@@ -400,6 +407,23 @@ export class Composio {
 			if (data.repositories.length < PAGE_SIZE.repositories) return { repositories: found };
 		}
 		return { repositories: found, isCut: true };
+	}
+
+	async repository(
+		{ accountId, userId }: AccountOwnership,
+		owner: string,
+		repo: string,
+	): Promise<Executed> {
+		const { successful, data, error } = await this.#ask(
+			"read a repository",
+			`/tools/execute/${GET_REPOSITORY}`,
+			directlyExecutedSchema,
+			{
+				method: "POST",
+				body: { connected_account_id: accountId, user_id: userId, arguments: { owner, repo } },
+			},
+		);
+		return { result_type: successful ? "completed" : "failed", data, error };
 	}
 
 	async actions(app: string, query: string): Promise<CatalogueAction[]> {

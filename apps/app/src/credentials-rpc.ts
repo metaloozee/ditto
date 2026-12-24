@@ -132,6 +132,11 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	finishConnectingApp(sessionId: string, returned: AppReturn): Promise<ConnectReturn>;
 	abandonConnectingApp(attemptId: string): Promise<void>;
 	appRepositories(connection: string): Promise<AppRepositories>;
+	appRepositoryId(
+		connection: string,
+		owner: string,
+		repo: string,
+	): Promise<{ id: number } | AppFailure>;
 	findAppActions(
 		connection: string,
 		query: string,

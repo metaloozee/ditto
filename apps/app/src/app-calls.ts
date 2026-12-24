@@ -22,7 +22,7 @@ import type {
 	UsableApp,
 } from "./app-rpc.ts";
 import type { CredentialsRpc } from "./credentials-rpc.ts";
-import type { ConnectedApp } from "./lib/apps.ts";
+import { argumentsOf, type ConnectedApp } from "./lib/apps.ts";
 import { argumentsAsSent } from "./lib/outgoing-mail.ts";
 import type { AppChangeAction, Member, ReconnectRequest } from "./workspace-rpc.ts";
 
@@ -42,6 +42,7 @@ interface Surroundings {
 		| "offeredApps"
 		| "findAppActions"
 		| "appAction"
+		| "appRepositoryId"
 		| "openAppSession"
 		| "sendAppCall"
 	>;
@@ -242,6 +243,8 @@ export class AppCalls {
 		const answer = await this.#persisting(why, async () => {
 			const unopened = await credentials().openAppSession(connection, bot);
 			if (unopened) return unopened;
+			const unread = await this.#confirmRepository(bot, connection, args);
+			if (unread) return unread;
 			const refused = why();
 			if (refused) return refused;
 			const ended = this.record({ bot, app: action.app, connection, action: slug });
@@ -328,17 +331,29 @@ export class AppCalls {
 
 	async openForChange(
 		bot: string,
-		{ connection, action }: AppChangeAction,
+		{ connection, action, args }: AppChangeAction,
 		why: () => Refused | undefined,
 	): Promise<AppRefusal | null> {
 		const opened = await this.#persisting(
 			why,
 			async () =>
-				(await this.#around.credentials().openAppSession(connection, bot, action)) ?? {
-					ready: true,
-				},
+				(await this.#around.credentials().openAppSession(connection, bot, action)) ??
+				(await this.#confirmRepository(bot, connection, argumentsOf(args))) ?? { ready: true },
 		);
 		return "ready" in opened ? null : opened;
+	}
+
+	async #confirmRepository(
+		bot: string,
+		connection: string,
+		{ owner, repo }: Record<string, unknown>,
+	): Promise<AppFailure | null> {
+		const { access, credentials } = this.#around;
+		if (!access.chosen(bot, connection)) return null;
+		const found = await credentials().appRepositoryId(connection, String(owner), String(repo));
+		if ("failed" in found) return found;
+		access.confirm(bot, connection, { id: found.id, name: `${String(owner)}/${String(repo)}` });
+		return null;
 	}
 
 	async #named(bot: string, asked: string): Promise<string | undefined> {

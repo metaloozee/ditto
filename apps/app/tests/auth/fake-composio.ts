@@ -532,6 +532,18 @@ export function fakeComposio() {
 				.slice((page - 1) * size, page * size);
 			return json(200, { data: { repositories }, error: null, successful: true });
 		}
+		if (path === "/tools/execute/GITHUB_GET_A_REPOSITORY" && method === "POST") {
+			const account = accounts.get(String(body.connected_account_id));
+			if (account?.owner !== body.user_id) return refuse(404, "ConnectedAccount_NotFound");
+			const { owner, repo } = body.arguments as { owner: string; repo: string };
+			const id = plan.repositories?.[`${owner}/${repo}`];
+			if (id === undefined) {
+				const data = { status_code: 404, message: "Not Found" };
+				return json(200, { data, error: "Not Found", successful: false });
+			}
+			const data = { id, full_name: `${owner}/${repo}`, private: true };
+			return json(200, { data, error: null, successful: true });
+		}
 		return refuse(404, "NoSuchRoute");
 	};
 }

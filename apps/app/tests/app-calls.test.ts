@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { AppAccess } from "../src/app-access.ts";
+import { AppAccess, type EndedAccess } from "../src/app-access.ts";
 import { AppCalls } from "../src/app-calls.ts";
-import type { CatalogueAction } from "../src/app-rpc.ts";
+import type { AppFailure, CatalogueAction } from "../src/app-rpc.ts";
+import type { AppRepository } from "../src/credentials-rpc.ts";
 import type { ConnectedApp } from "../src/lib/apps.ts";
 import { memoryStorage } from "./memory-storage.ts";
 
@@ -10,21 +11,31 @@ const BOT = "bot-a";
 const MAIL = { id: "gmail", name: "Gmail", what: "", kind: "", logo: "" };
 const FETCH = "GMAIL_FETCH_EMAILS";
 
+interface Repositories {
+	listed: AppRepository[];
+	current: { id: number } | AppFailure;
+}
+
 const mailbox = (id: string, who?: string): ConnectedApp => ({
 	id,
 	app: MAIL,
 	...(who && { who }),
 });
 
-function withMailboxes(connected: ConnectedApp[], more: Partial<CatalogueAction> = {}) {
+function withAccounts(
+	connected: ConnectedApp[],
+	more: Partial<CatalogueAction> = {},
+	{ listed, current }: Repositories = { listed: [], current: { failed: "not-found" } },
+) {
 	const { kv } = memoryStorage().storage;
 	const sentTo: string[] = [];
+	const ended: EndedAccess[] = [];
 	const access = new AppAccess(kv, {
 		isMember: () => true,
 		connectedApps: async () => connected,
-		repositories: async () => ({ repositories: [] }),
+		repositories: async () => ({ repositories: listed }),
 		written: (change) => change(),
-		accessEnded: () => undefined,
+		accessEnded: (each) => ended.push(each),
 	});
 	const action = {
 		slug: FETCH,
@@ -44,6 +55,7 @@ function withMailboxes(connected: ConnectedApp[], more: Partial<CatalogueAction>
 			offeredApps: async () => ({ state: "ready", apps: [] }),
 			findAppActions: async () => ({ actions: [action] }),
 			appAction: async () => ({ action }),
+			appRepositoryId: async () => current,
 			openAppSession: async () => null,
 			sendAppCall: async (connection) => {
 				sentTo.push(connection);
@@ -51,24 +63,28 @@ function withMailboxes(connected: ConnectedApp[], more: Partial<CatalogueAction>
 			},
 		}),
 	});
+	const put = (path: string, body: unknown) =>
+		access.answer(
+			new Request(`http://workspace/app-access/${path}`, {
+				method: "PUT",
+				body: JSON.stringify(body),
+			}),
+		);
 	return {
 		kv,
 		calls,
 		sentTo,
-		turn: (connection: string, on: boolean) =>
-			access.answer(
-				new Request(`http://workspace/app-access/${connection}/${BOT}`, {
-					method: "PUT",
-					body: JSON.stringify({ on }),
-				}),
-			),
+		ended,
+		turn: (connection: string, on: boolean) => put(`${connection}/${BOT}`, { on }),
+		choose: (connection: string, repository: string) =>
+			put(`${connection}/${BOT}/repositories`, { repository, on: true }),
 		handles: async () => (await calls.usable(BOT)).map(({ handle }) => handle),
 	};
 }
 
 describe("the name a bot calls an account by", () => {
 	it("never moves to another account when the owner switches one off and another on", async () => {
-		const { calls, sentTo, turn, handles } = withMailboxes([
+		const { calls, sentTo, turn, handles } = withAccounts([
 			mailbox("work", "ada@work"),
 			mailbox("home", "ada@home"),
 		]);
@@ -88,15 +104,57 @@ describe("the name a bot calls an account by", () => {
 
 	it("tells two accounts with the same name apart, and two whose names can't be read", async () => {
 		const named = ["a", "b"].map((id) => mailbox(id, "ada"));
-		const { turn, handles } = withMailboxes([...named, mailbox("c"), mailbox("d")]);
+		const { turn, handles } = withAccounts([...named, mailbox("c"), mailbox("d")]);
 		for (const id of ["a", "b", "c", "d"]) await turn(id, true);
 		expect(new Set(await handles()).size).toBe(4);
 	});
 });
 
+describe("a chosen repository", () => {
+	const GITHUB = { id: "github", name: "GitHub", what: "", kind: "", logo: "" };
+	const slug = "GITHUB_LIST_REPOSITORY_ISSUES";
+	const order = { app: "github", action: slug, args: { owner: "acme", repo: "web" } };
+
+	async function withRepository(current: { id: number } | AppFailure) {
+		const account = { id: "code", app: { ...GITHUB, hasRepositories: true } };
+		const code = withAccounts(
+			[account],
+			{
+				slug,
+				app: "github",
+				parameters: { required: ["owner", "repo"], properties: { owner: {}, repo: {} } },
+			},
+			{ listed: [{ id: 1, name: "acme/web" }], current },
+		);
+		await code.turn("code", true);
+		await code.choose("code", "acme/web");
+		return code;
+	}
+
+	it("is used while its name still leads to it", async () => {
+		const { calls, sentTo } = await withRepository({ id: 1 });
+		expect(await calls.run(BOT, "turn", order)).toHaveProperty("part");
+		expect(sentTo).toEqual(["code"]);
+	});
+
+	it("is lost, with nothing sent, once another repository has its name", async () => {
+		const { calls, sentTo, ended } = await withRepository({ id: 9 });
+		expect(await calls.run(BOT, "turn", order)).toEqual({ refused: "not-chosen" });
+		expect(sentTo).toEqual([]);
+		expect(ended).toEqual([{ bot: BOT, connection: "code", repositories: ["acme/web"] }]);
+	});
+
+	it("is kept, with nothing sent, when it can't be told which one has its name", async () => {
+		const { calls, sentTo, ended } = await withRepository({ failed: "unclassified" });
+		expect(await calls.run(BOT, "turn", order)).toMatchObject({ failed: "unclassified" });
+		expect(sentTo).toEqual([]);
+		expect(ended).toEqual([]);
+	});
+});
+
 describe("the record of a bot's app calls", () => {
 	it("goes with the bot, also when a call was still open", async () => {
-		const { kv, calls, turn } = withMailboxes([mailbox("work")]);
+		const { kv, calls, turn } = withAccounts([mailbox("work")]);
 		const recorded = () => [...kv.list({ prefix: "appCall:" })].length;
 		await turn("work", true);
 		await calls.run(BOT, "turn", { app: "gmail", action: FETCH, args: {} });
@@ -113,7 +171,7 @@ describe("the record of a bot's app calls", () => {
 describe("a change too long to show", () => {
 	it("is refused before the owner is asked", async () => {
 		const slug = "GITHUB_CREATE_AN_ISSUE";
-		const { calls, turn } = withMailboxes([mailbox("work")], {
+		const { calls, turn } = withAccounts([mailbox("work")], {
 			slug,
 			tags: ["createHint"],
 			app: "github",
@@ -138,7 +196,7 @@ describe("what a bot can do with a mailbox", () => {
 	const order = { app: "gmail", action: FETCH, args: {} };
 
 	async function withInbox(more: Partial<CatalogueAction> = {}) {
-		const inbox = withMailboxes([mailbox("work")], more);
+		const inbox = withAccounts([mailbox("work")], more);
 		await inbox.turn("work", true);
 		return inbox;
 	}
