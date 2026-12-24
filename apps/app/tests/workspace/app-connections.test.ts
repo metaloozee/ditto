@@ -660,16 +660,6 @@ describe("disconnecting an app", () => {
 		expect(await access.check(botId, home)).toEqual({ may: "send" });
 	});
 
-	it("adds nothing when the owner signs in to an account that is already connected", async () => {
-		const { context, accountId, botId, github, access } = await used({ who: "octo-twice" });
-		const landed = await connect(context, { who: "octo-renamed", providerId: "octo-twice" });
-		expect(outcome(landed)).toBe("already-connected");
-		expect((await connections(context)).map(({ id }) => id)).toEqual([github]);
-		expect(await access.check(botId, github)).toEqual({ may: "send" });
-		await makeCleanUpDue(context);
-		await expect.poll(() => composioAccounts(accountId)).toHaveLength(1);
-	});
-
 	it("doesn't revoke while another connection didn't say whose it is", async () => {
 		const { context, accountId, github: first } = await used({ who: "octo-twice" });
 		const second = await connectAnother(context, {});

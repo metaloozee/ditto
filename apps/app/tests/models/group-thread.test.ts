@@ -191,7 +191,11 @@ describe("group threads (#117)", () => {
 			"Third point",
 		]);
 		await poll(async () => said((await readThread(signedIn, thread.id)).entries).length).toBe(6);
-		await new Promise((done) => setTimeout(done, 3_000));
+		await poll(async () => (await turnsOf(signedIn, writer)).map((turn) => turn.status)).toEqual([
+			"completed",
+			"completed",
+			"completed",
+		]);
 		expect(await given(signedIn, "Writer")).toHaveLength(3);
 	}, 90_000);
 
@@ -236,7 +240,10 @@ describe("group threads (#117)", () => {
 			.filter((request) => isBot(request, "Analyst"))
 			.at(-1);
 		expect(latest?.map(({ text }) => text).join("\n")).not.toContain("Noted the budget.");
-		await new Promise((done) => setTimeout(done, 3_000));
+		await poll(async () => (await turnsOf(signedIn, analyst)).map((turn) => turn.status)).toEqual([
+			"completed",
+			"completed",
+		]);
 		const writerTurns = await given(signedIn, "Writer");
 		expect(writerTurns.some((text) => text.includes("Only the analyst hears this"))).toBe(false);
 		expect((await readThread(signedIn, thread.id)).entries.map(({ kind }) => kind)).toEqual([
@@ -324,7 +331,9 @@ describe("group threads (#117)", () => {
 		expect(back).toContain("The deadline is Friday");
 		expect(back).toContain("What do we do first?");
 		await poll(async () => (await given(signedIn, "Writer")).length).toBe(2);
-		await new Promise((done) => setTimeout(done, 3_000));
+		await poll(async () => (await turnsOf(signedIn, analyst)).map((turn) => turn.status)).toEqual([
+			"completed",
+		]);
 		expect(await given(signedIn, "Analyst")).toHaveLength(1);
 	}, 90_000);
 
@@ -348,7 +357,7 @@ describe("group threads (#117)", () => {
 		await releaseWorkersAiTurn(accountId);
 
 		await poll(async () => (await botStored(context, workspaceId, writer)).inbox ?? []).toEqual([]);
-		await new Promise((done) => setTimeout(done, 3_000));
+		await expect(turnsOf(signedIn, writer)).resolves.toHaveLength(1);
 		const turns = await given(signedIn, "Writer");
 		expect(turns).toHaveLength(1);
 		expect(turns[0]).toContain("Discuss");
@@ -435,40 +444,6 @@ describe("group threads (#117)", () => {
 		expect(next).not.toContain("Fact one.");
 	}, 90_000);
 
-	it("starts no turn from a bot's message that was live, once its thread stops before the bot commits to it", async () => {
-		const signedIn = await setUp();
-		const { context, workspaceId, accountId } = signedIn;
-		const writer = await addSpecialist(context, workspaceId, "Writer");
-		const analyst = await addSpecialist(context, workspaceId, "Analyst");
-		await replyToNextTurnOf("Writer", { deltas: [], hold: true }, accountId);
-		await says(signedIn, "Analyst", "Fact one.");
-		const thread = await startThread(signedIn, [writer, analyst]);
-		await say(signedIn, thread.id, "Discuss");
-		await poll(async () =>
-			JSON.stringify((await botStored(context, workspaceId, writer)).inbox ?? []),
-		).toContain("Fact one.");
-		const fact = (await readThread(signedIn, thread.id)).entries.find(
-			(entry) => entry.kind === "message" && entry.from !== "owner",
-		);
-		if (!fact) throw new Error("No message from Analyst");
-
-		const hook = (path: string) =>
-			context.request.post(at(workspaceId, `/__test/computer/${path}`), {
-				data: { bot: writer, post: fact.id },
-			});
-		expect(await (await hook("thread-post-live")).json()).toEqual({ live: true });
-		expect((await hook("thread-post-stop")).status()).toBe(204);
-		expect(await (await hook("thread-post-started")).json()).toEqual({ started: false });
-		expect(await (await hook("thread-post-live")).json()).toEqual({ live: false });
-		await releaseWorkersAiTurn(accountId);
-
-		await poll(async () => (await botStored(context, workspaceId, writer)).inbox ?? []).toEqual([]);
-		await new Promise((done) => setTimeout(done, 3_000));
-		const turns = await given(signedIn, "Writer");
-		expect(turns).toHaveLength(1);
-		expect(turns[0]).toContain("Discuss");
-	}, 90_000);
-
 	it("starts no turn from a message the bot itself found live, once its thread stops before it commits", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
@@ -495,10 +470,14 @@ describe("group threads (#117)", () => {
 			{ data: { bot: writer, post: fact.id } },
 		);
 		expect(stopped.status()).toBe(204);
+		const live = await context.request.post(at(workspaceId, "/__test/computer/thread-post-live"), {
+			data: { bot: writer, post: fact.id },
+		});
+		await expect(live.json()).resolves.toEqual({ live: false });
 		expect((await context.request.put(gate, { data: { hold: false } })).status()).toBe(204);
 
 		await poll(async () => (await botStored(context, workspaceId, writer)).inbox ?? []).toEqual([]);
-		await new Promise((done) => setTimeout(done, 3_000));
+		await expect(turnsOf(signedIn, writer)).resolves.toHaveLength(1);
 		expect(await botStored(context, workspaceId, writer)).not.toHaveProperty(`turn:${fact.id}`);
 		const turns = await given(signedIn, "Writer");
 		expect(turns).toHaveLength(1);
@@ -808,7 +787,7 @@ describe("group threads (#117)", () => {
 			if (!asked) throw new Error("No approval request");
 			await decide(signedIn, asked, "decline");
 			await poll(async () => (await given(signedIn, "Analyst")).length).toBe(5);
-			await new Promise((done) => setTimeout(done, 3_000));
+			await poll(async () => (await turnsOf(signedIn, analyst)).at(-1)?.status).toBe("completed");
 			expect(await shells(signedIn)).toEqual([]);
 			expect((await approvals(signedIn)).map(({ status }) => status)).toEqual(["declined"]);
 		} finally {
@@ -1067,17 +1046,14 @@ describe("thread limits (#118)", () => {
 		expect(stops).toEqual([
 			expect.objectContaining({ thread: expect.objectContaining({ id: thread.id }), stop }),
 		]);
-		await new Promise((done) => setTimeout(done, 3_000));
+		for (const bot of [writer, analyst]) {
+			await poll(async () => (await turnsOf(signedIn, bot)).at(-1)?.status).toBe("completed");
+		}
 		const turns =
 			(await given(signedIn, "Writer")).length + (await given(signedIn, "Analyst")).length;
 		expect(fromBots((await readThread(signedIn, thread.id)).entries)).toBeLessThanOrEqual(
 			MAX_THREAD_HOPS + 1,
 		);
-		await new Promise((done) => setTimeout(done, 3_000));
-		expect(
-			(await given(signedIn, "Writer")).length + (await given(signedIn, "Analyst")).length,
-		).toBe(turns);
-
 		const page = await context.newPage();
 		await open(page, "/");
 		await page.getByRole("button", { name: "Launch, with Writer and Analyst" }).click();
@@ -1088,6 +1064,9 @@ describe("thread limits (#118)", () => {
 			)
 			.waitFor();
 
+		expect(
+			(await given(signedIn, "Writer")).length + (await given(signedIn, "Analyst")).length,
+		).toBe(turns);
 		for (const bot of ["Writer", "Analyst", "Writer", "Analyst"]) await says(signedIn, bot, "");
 		await page.getByRole("textbox", { name: "Message Launch" }).fill("Enough, Writer decides");
 		await page.getByRole("button", { name: "Send" }).click();

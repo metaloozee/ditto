@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import type { Turn } from "../../src/bot-rpc.ts";
 import { actionText } from "../../src/lib/actions.ts";
 import type { ActionApproval, BlockedSite, TaskAction, TaskView } from "../../src/workspace-rpc.ts";
+import { open } from "../auth/visitor.ts";
 import { at, blockedSites, computer, start, stop } from "../models/computer.ts";
 import { addSpecialist, botStored, owner, post, watchEvery } from "../models/owner.ts";
 import {
@@ -110,7 +111,7 @@ async function pausedOn(
 
 async function home({ context }: Owner) {
 	const page = await context.newPage();
-	await page.goto("/", { waitUntil: "networkidle" });
+	await open(page, "/");
 	return page;
 }
 
@@ -318,7 +319,7 @@ describe("the Desk (#113)", () => {
 		expect(answered).toMatchObject({ status: 404, body: { error: "No such workspace" } });
 		const follows = async ({ context }: Owner) => {
 			const page = await context.newPage();
-			await page.goto("/", { waitUntil: "networkidle" });
+			await open(page, "/");
 			return page.evaluate(
 				(path) =>
 					new Promise<boolean>((done) => {
@@ -869,7 +870,7 @@ describe("a request to reconnect an app (#153)", () => {
 			await plan({ repositories: { "acme/web": 1 } });
 			const landed = await reconnect(context, asked?.id ?? "", { cancel: true }, "desk");
 			const page = await context.newPage();
-			await page.goto(`${landed.pathname}${landed.search}`, { waitUntil: "networkidle" });
+			await open(page, `${landed.pathname}${landed.search}`);
 			await page.getByRole("heading", { name: "Desk", level: 2 }).waitFor();
 			await page.getByText("You aren’t signed in again yet").waitFor();
 			const waiting = entry(page, "Ditto", "What’s open?");

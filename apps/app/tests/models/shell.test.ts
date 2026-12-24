@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { ActionApproval } from "../../src/workspace-rpc.ts";
+import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
 import { botStored, evictBot, owner, post } from "./owner.ts";
 import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
@@ -214,7 +215,7 @@ describe("a bot's shell command (ADR-0015)", () => {
 
 async function desk({ context }: Owner) {
 	const page = await context.newPage();
-	await page.goto("/", { waitUntil: "networkidle" });
+	await open(page, "/");
 	await page.getByRole("button", { name: /^Desk, / }).click();
 	await page.getByRole("heading", { name: "Desk", level: 2 }).waitFor();
 	return page;
@@ -299,7 +300,7 @@ describe("a shell command whose answer is lost (#103)", () => {
 			await runs(send);
 			await says("It may have been sent. I left it at that.");
 			const page = await context.newPage();
-			await page.goto("/", { waitUntil: "networkidle" });
+			await open(page, "/");
 			const lost = page
 				.getByLabel("Messages", { exact: true })
 				.getByRole("region", { name: "Uncertain action" });

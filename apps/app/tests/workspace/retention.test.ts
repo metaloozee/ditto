@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import type { Fact } from "../../src/bot-rpc.ts";
 import { actionText } from "../../src/lib/actions.ts";
 import type { ActionApproval, BlockedSite, DeskAction, TaskView } from "../../src/workspace-rpc.ts";
+import { open } from "../auth/visitor.ts";
 import { at } from "../models/computer.ts";
 import {
 	addSpecialist,
@@ -159,7 +160,7 @@ describe("deleting a specialist", () => {
 	it("removes a specialist deleted in another tab while Ditto stays open", async () => {
 		const { context, writer, remove } = await setUp();
 		const page = await context.newPage();
-		await page.goto("/", { waitUntil: "networkidle" });
+		await open(page, "/");
 		const row = page.getByRole("button", { name: /^Writer/ });
 		await row.waitFor();
 		expect((await remove(writer)).status).toBe(200);
@@ -171,7 +172,7 @@ describe("deleting a specialist", () => {
 		const { context, writer, remove } = await setUp();
 		const page = await context.newPage();
 		await page.routeWebSocket(/\/desk$/, () => {});
-		await page.goto("/", { waitUntil: "networkidle" });
+		await open(page, "/");
 		await page
 			.getByRole("button", { name: /^Writer/ })
 			.first()

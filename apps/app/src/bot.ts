@@ -2087,7 +2087,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	carryOnsWaiting(): number {
 		testStageOnly(this.env);
-		return this.#lifecycle.jobs.list().filter((job) => job.fn === CARRY_ON).length;
+		return this.#lifecycle.jobs
+			.list()
+			.filter((job) => job.fn === CARRY_ON || job.fn === APPROVAL_BACK).length;
 	}
 
 	failNext(faults: BotFaults): void {

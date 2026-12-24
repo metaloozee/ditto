@@ -7,7 +7,7 @@ import {
 	type BrowserContextOptions,
 	type Page,
 } from "playwright";
-import { afterAll, beforeAll, inject, onTestFinished } from "vite-plus/test";
+import { afterAll, beforeAll, inject, onTestFinished, vi } from "vite-plus/test";
 
 import type { GitHubAuthorization, GitHubIdentity } from "./fake-upstream.ts";
 
@@ -57,8 +57,38 @@ export async function clickSignOut(page: Page) {
 	}
 }
 
+async function loadApp(page: Page, navigate: () => Promise<unknown>) {
+	let failedEntry: Error | undefined;
+	const onError = (error: Error) => {
+		if (
+			error.message.includes("Failed to fetch dynamically imported module:") &&
+			error.message.includes("/@tanstack/react-start/dist/plugin/default-entry/client.tsx")
+		) {
+			failedEntry = error;
+		}
+	};
+	page.on("pageerror", onError);
+	try {
+		await navigate();
+		const mounted = () =>
+			page.evaluate(
+				() =>
+					window.__TSR_ROUTER__?.history.subscribers.size &&
+					!document.querySelector("link[data-tanstack-router-dev-styles]"),
+			);
+		await vi.waitUntil(() => failedEntry || mounted(), { timeout: 20_000 });
+		return failedEntry;
+	} finally {
+		page.off("pageerror", onError);
+	}
+}
+
 export async function open(page: Page, path: string) {
-	await page.goto(path, { waitUntil: "networkidle" });
+	const failed = await loadApp(page, () => page.goto(path));
+	if (failed) {
+		const error = await loadApp(page, () => page.reload());
+		if (error) throw error;
+	}
 }
 
 let nextId = 1000 + randomInt(1_000_000);

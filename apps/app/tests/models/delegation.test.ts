@@ -211,7 +211,7 @@ describe("a denial in a delegated task (#115)", () => {
 		expect(waiting?.files).toMatchObject([{ name: "quote.csv" }]);
 
 		const page = await context.newPage();
-		await page.goto("/", { waitUntil: "networkidle" });
+		await open(page, "/");
 		await page.getByRole("button", { name: /^Desk, / }).click();
 		const entry = page.getByRole("listitem", { name: "Writer, for “Request a quote”" });
 		await entry.getByRole("button", { name: "Deny" }).click();
@@ -738,28 +738,6 @@ describe("checking a result (#101)", () => {
 	const toldDitto = async ({ accountId }: Owner) =>
 		(await workersAiConversations(accountId)).at(-1)?.at(-1)?.text;
 
-	it("accepts a valid ten-row CSV once, from a final message alone", async () => {
-		const signedIn = await setUp();
-		const { context, workspaceId } = signedIn;
-		await computer(context, workspaceId, [], { "vendors.csv": PRICED });
-		const { ask } = await handOver(signedIn, { files: [VENDOR_FILE] });
-		await publishes(signedIn, "vendors.csv");
-		await says(signedIn, "Writer", "All ten are in the file.");
-		await rules(signedIn, { accept: true });
-		await says(signedIn, "Ditto", "Your vendor list is ready.");
-		await ask();
-
-		await poll(async () => (await tasks(signedIn))[0]?.state).toBe("completed");
-		const [task] = await tasks(signedIn);
-		expect(await states(signedIn)).toEqual(["assigned", "check", "completed"]);
-		expect(task?.notices.at(-1)?.files).toMatchObject([{ name: "vendors.csv" }]);
-		await poll(async () => (await waking(signedIn)).map(({ reply }) => reply)).toEqual([
-			"Your vendor list is ready.",
-		]);
-		const opened = await context.request.get(task?.files[0]?.link ?? "");
-		expect(await opened.text()).toBe(PRICED);
-	});
-
 	it("sends a CSV without a required column back to the same specialist, then takes the fix", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, accountId } = signedIn;
@@ -792,8 +770,14 @@ describe("checking a result (#101)", () => {
 		await says(signedIn, "Ditto", "Your vendor list is ready.");
 		await releaseWorkersAiTurn(accountId);
 		await poll(async () => (await tasks(signedIn))[0]?.state).toBe("completed");
-		expect(await waking(signedIn)).toHaveLength(1);
-		expect(await tasks(signedIn)).toHaveLength(1);
+		await poll(async () => (await waking(signedIn)).map(({ reply }) => reply)).toEqual([
+			"Your vendor list is ready.",
+		]);
+		const completed = await tasks(signedIn);
+		expect(completed).toHaveLength(1);
+		expect(completed[0]?.notices.at(-1)?.files).toMatchObject([{ name: "vendors.csv" }]);
+		const opened = await context.request.get(completed[0]?.files[0]?.link ?? "");
+		expect(await opened.text()).toBe(PRICED);
 	});
 
 	it("takes no one's word for a file that lacks what was required", async () => {

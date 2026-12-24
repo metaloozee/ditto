@@ -1,7 +1,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
-import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor } from "../auth/visitor.ts";
+import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
 import { computer as standInComputer } from "../models/computer.ts";
 import { addSpecialist, botConversation, owner as botOwner, post } from "../models/owner.ts";
 import {
@@ -333,7 +333,7 @@ describe("a workspace's private files", () => {
 		keepSignedIn(context);
 		await seed(context, workspaceId, "published/p-1/launch.md", "draft");
 		const page = await context.newPage();
-		await page.goto("/?panel=computer", { waitUntil: "networkidle" });
+		await open(page, "/?panel=computer");
 		await page.getByRole("button", { name: "Files", exact: true }).click();
 		const panel = page.getByRole("region", { name: "Published files" });
 		const file = panel.getByRole("link", { name: "launch.md" });
@@ -382,7 +382,7 @@ describe("a workspace's private files", () => {
 		await post(context, workspaceId, botId, "Ship the post today");
 
 		const page = await context.newPage();
-		await page.goto("/?panel=computer", { waitUntil: "networkidle" });
+		await open(page, "/?panel=computer");
 		const named = page.getByRole("list", { name: "Published files" });
 		await named.getByRole("link", { name: "Download launch.md" }).first().waitFor();
 

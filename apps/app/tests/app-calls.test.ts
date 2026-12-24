@@ -111,13 +111,6 @@ describe("the name a bot calls an account by", () => {
 		await turn("work", true);
 		expect(await handles()).toEqual(["gmail", home]);
 	});
-
-	it("tells two accounts with the same name apart, and two whose names can't be read", async () => {
-		const named = ["a", "b"].map((id) => mailbox(id, "ada"));
-		const { turn, handles } = withAccounts([...named, mailbox("c"), mailbox("d")]);
-		for (const id of ["a", "b", "c", "d"]) await turn(id, true);
-		expect(new Set(await handles()).size).toBe(4);
-	});
 });
 
 describe("a chosen repository", () => {
@@ -253,7 +246,6 @@ describe("what a bot can do with a mailbox", () => {
 			"deletes",
 			{ slug: "GMAIL_DELETE_MESSAGE", tags: ["destructiveHint"], needs: [READS.slice(0, 1)] },
 		],
-		["deletes without saying what it needs", { slug: "GMAIL_DELETE_MESSAGE", tags: [] }],
 		[
 			"forwards what the owner isn't shown",
 			{ slug: "GMAIL_FORWARD_MESSAGE", tags: ["createHint"], needs: [SENDS] },

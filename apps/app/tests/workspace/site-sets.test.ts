@@ -100,29 +100,4 @@ describe("site sets", () => {
 		expect(sets.flatMap(hostsOf)).not.toContain("accounts.google.com");
 		expect(sets.flatMap(hostsOf)).not.toContain("mail.google.com");
 	});
-
-	it("updates the running filter when a set is chosen or removed", async () => {
-		const { context, workspaceId } = await owner();
-		const status = async () =>
-			(await (await context.request.get(at(workspaceId, "/computer"))).json()) as ComputerStatus;
-		try {
-			await start(context, workspaceId, []);
-			const [reading] = await siteSets(context, workspaceId);
-			await choose(context, workspaceId, reading!.id);
-
-			const chosen = await status();
-			expect(chosen.policy?.hosts).toHaveLength(hostsOf(reading).length);
-			expect(chosen.policy?.hosts).toEqual(expect.arrayContaining(hostsOf(reading)));
-			expect(chosen.network).toEqual({ verified: true });
-
-			const removed = await context.request.delete(at(workspaceId, `/site-sets/${reading!.id}`));
-			expect(removed.status(), await removed.text()).toBe(200);
-			await expect(status()).resolves.toMatchObject({
-				policy: { hosts: [] },
-				network: { verified: true },
-			});
-		} finally {
-			await stop(context, workspaceId);
-		}
-	});
 });

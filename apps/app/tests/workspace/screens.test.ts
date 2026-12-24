@@ -8,6 +8,7 @@ import type { Turn } from "../../src/bot-rpc.ts";
 import type { ActedOnScreen, ComputerStatus } from "../../src/workspace-rpc.ts";
 import type { ModelReply } from "../auth/fake-model.ts";
 import { SCREEN_WAIT_SECONDS } from "../auth/setup.ts";
+import { open } from "../auth/visitor.ts";
 import { at, start, stop } from "../models/computer.ts";
 import { addSpecialist, botPath, botStored, owner, post } from "../models/owner.ts";
 import {
@@ -109,6 +110,16 @@ async function running({ context, workspaceId }: Owner) {
 }
 const holders = async (signedIn: Owner) => (await running(signedIn))?.screens ?? null;
 const waiting = async (signedIn: Owner) => (await running(signedIn))?.waiting ?? null;
+
+async function showComputer(page: Page) {
+	const status = page.waitForResponse(
+		(response) =>
+			response.request().method() === "GET" &&
+			new URL(response.url()).pathname.endsWith("/computer") &&
+			response.ok(),
+	);
+	await Promise.all([status, open(page, "/?panel=computer")]);
+}
 
 async function serveForm({ workspaceId }: Owner) {
 	const page =
@@ -283,7 +294,7 @@ describe("two bots on screens at once", () => {
 		await expect(act(signedIn, ditto, "t2", READ)).resolves.toMatchObject({ title: "lime" });
 
 		const page = await context.newPage();
-		await page.goto("/?panel=computer", { waitUntil: "networkidle" });
+		await showComputer(page);
 		const colour = (whose: string) => async () =>
 			page
 				.getByRole("img", { name: `${whose}’s screen, live` })
@@ -291,11 +302,13 @@ describe("two bots on screens at once", () => {
 				.evaluate((canvas: HTMLCanvasElement) => [
 					...(canvas.getContext("2d")?.getImageData(900, 650, 1, 1).data ?? []),
 				]);
+		await page.getByText(/watching only/i).waitFor();
 		await poll(colour("Ditto")).toEqual([0, 255, 0, 255]);
 		await page
 			.getByRole("button", { name: /Writer/ })
 			.first()
 			.click();
+		await page.getByText(/watching only/i).waitFor();
 		await poll(colour("Writer")).toEqual([255, 0, 0, 255]);
 
 		let slow = true;
@@ -314,7 +327,7 @@ describe("two bots on screens at once", () => {
 
 		const stranger = await owner();
 		const theirs = await stranger.context.newPage();
-		await theirs.goto("/", { waitUntil: "networkidle" });
+		await open(theirs, "/");
 		for (const screen of [1, 2]) {
 			await expect(probeScreen(page, workspaceId, screen)).resolves.toMatchObject({ width: 1280 });
 			await expect(probeScreen(theirs, workspaceId, screen)).rejects.toThrow(/closed/);
@@ -371,8 +384,7 @@ describe("a bot waiting for the screen", () => {
 		const message = "Look at the page, then clear the build";
 		const answered = post(context, workspaceId, ditto, message);
 
-		await poll(async () => (await workersAiConversations(accountId)).length).toBe(1);
-		await new Promise((resolve) => setTimeout(resolve, 4_000));
+		await poll(() => waiting(signedIn)).toMatchObject([{ bot: { id: ditto }, gaveUp: false }]);
 		expect(await workersAiConversations(accountId)).toHaveLength(1);
 		expect(await holders(signedIn)).toMatchObject([{ bot: { id: writer } }]);
 
@@ -414,7 +426,7 @@ describe("a bot waiting for the screen", () => {
 		const message = "Look at the page";
 		const answered = post(context, workspaceId, ditto, message);
 		await poll(async () => (await workersAiConversations(accountId)).length).toBe(1);
-		await poll(async () => (await turnFor(signedIn, ditto, message))?.status).toBe("running");
+		await poll(() => waiting(signedIn)).toMatchObject([{ bot: { id: ditto }, gaveUp: false }]);
 
 		const turn = (await turnFor(signedIn, ditto, message))?.id;
 		const stopped = await context.request.post(`${botPath(workspaceId, ditto)}/stop`, {
@@ -443,7 +455,7 @@ describe("a bot waiting for the screen", () => {
 			},
 		});
 		const { assigned: task } = (await assigned.json()) as { assigned: { id: string } };
-		await poll(async () => (await workersAiConversations(accountId)).length).toBe(1);
+		await poll(() => waiting(signedIn)).toMatchObject([{ bot: { id: writer }, gaveUp: false }]);
 
 		const cancelled = await context.request.post(at(workspaceId, `/tasks/${task.id}/cancel`));
 		expect(cancelled.status()).toBe(200);
@@ -468,7 +480,7 @@ describe("the live view", () => {
 			const url = new URL(socket.url());
 			if (url.pathname.endsWith("/computer/screen")) streams.push(url.search);
 		});
-		await page.goto("/?panel=computer", { waitUntil: "networkidle" });
+		await showComputer(page);
 		return { page, streams };
 	}
 
@@ -604,9 +616,10 @@ describe("the owner's power switch", () => {
 	const power = (page: Page) => page.getByRole("switch", { name: "Shared computer" });
 	const computer = async ({ context, workspaceId }: Owner) =>
 		(await (await context.request.get(at(workspaceId, "/computer"))).json()) as ComputerStatus;
-	const openPanel = async ({ context }: Owner) => {
+	const openPanel = async ({ context }: Owner, viewport?: { width: number; height: number }) => {
 		const page = await context.newPage();
-		await page.goto("/?panel=computer", { waitUntil: "networkidle" });
+		if (viewport) await page.setViewportSize(viewport);
+		await showComputer(page);
 		return page;
 	};
 
@@ -639,8 +652,8 @@ describe("the owner's power switch", () => {
 	])("asks before it cuts a bot's work short on $on", async ({ viewport }) => {
 		const signedIn = await setUpSynthetic();
 		await act(signedIn, signedIn.botId, "t1", READ);
-		const page = await openPanel(signedIn);
-		await page.setViewportSize(viewport);
+		const page = await openPanel(signedIn, viewport);
+		await page.getByText("Running", { exact: true }).waitFor();
 		await power(page).click();
 		const asks = page.getByRole("dialog", { name: "Stop the computer?" });
 		await asks.getByText("A bot is using it.").waitFor();
@@ -719,6 +732,9 @@ describe("the owner's power switch", () => {
 			await route.continue();
 		});
 		await power(page).click();
+		await page.getByText("Couldn’t start the computer").waitFor();
+		await page.getByText("Stopped", { exact: true }).waitFor();
+		expect(await power(page).isChecked()).toBe(false);
 		await page.getByRole("button", { name: "Try again" }).click();
 		await expect.poll(() => starts).toBe(2);
 		expect(await page.getByText("Starting…", { exact: true }).isVisible()).toBe(true);
@@ -771,24 +787,5 @@ describe("the owner's power switch", () => {
 		const asks = page.getByRole("dialog", { name: "Stop the computer?" });
 		await asks.getByText("A bot is using it.").waitFor();
 		expect(await computer(signedIn)).toMatchObject({ computer: "running" });
-	});
-
-	it("goes back and offers a retry when the computer doesn't start", async () => {
-		const signedIn = await team();
-		await synthetic(signedIn);
-		onTestFinished(() => stop(signedIn.context, signedIn.workspaceId));
-		const page = await openPanel(signedIn);
-		await page.route(
-			at(signedIn.workspaceId, "/computer/start"),
-			(route) => route.fulfill({ status: 502, json: { error: "No instance" } }),
-			{ times: 1 },
-		);
-		await power(page).click();
-		await page.getByText("Couldn’t start the computer").waitFor();
-		await page.getByText("Stopped", { exact: true }).waitFor();
-		expect(await power(page).isChecked()).toBe(false);
-
-		await page.getByRole("button", { name: "Try again" }).click();
-		await page.getByText("Running", { exact: true }).waitFor();
 	});
 });
