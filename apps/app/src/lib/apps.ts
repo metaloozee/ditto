@@ -36,6 +36,28 @@ export function nameOfAction(slug: string): string {
 	return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
+const INITIALISMS = /\b(ai|api|crm|erp|hr|seo|sms|url)\b/g;
+
+export function nameOfKind(category: string): string {
+	const name = category
+		.replace(INITIALISMS, (word) => word.toUpperCase())
+		.replaceAll(" & ", " and ");
+	return `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+}
+
+const ITS_VERB = /^(is (an? |the )?|provides |offers )/;
+const ASIDE =
+	/,? (that|which|featuring|offering|designed) |, (an?|the|with|providing|allowing|enabling|including|known) /;
+
+export function inShort(name: string, description: string): string {
+	const [sentence = ""] = description.split(/\.(?:\s|$)/);
+	const said = sentence.startsWith(`${name} `)
+		? sentence.slice(name.length + 1).replace(ITS_VERB, "")
+		: sentence;
+	const short = (said.split(ASIDE)[0] || name).replaceAll(/(\w)'(?=\w)/g, "$1’");
+	return `${short.charAt(0).toUpperCase()}${short.slice(1)}`;
+}
+
 export const argumentsOf = (text: JsonText): Record<string, unknown> =>
 	z.record(z.string(), z.unknown()).parse(JSON.parse(text));
 

@@ -10,7 +10,7 @@ const SIZES = {
 	20: ["size-5 rounded-[6px] text-[0.6875rem]", "size-3.5"],
 	24: ["size-6 rounded-[8px] text-[0.75rem]", "size-4"],
 	32: ["size-8 rounded-lg text-sm", "size-5"],
-	48: ["size-12 rounded-xl text-heading", "size-7"],
+	48: ["size-12 rounded-xl text-heading [box-shadow:var(--button-drop)]", "size-7 rounded-[4px]"],
 } as const;
 
 export function AppTile({

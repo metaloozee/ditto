@@ -20,6 +20,7 @@ import type {
 	UnrevokedApp,
 	WhyUnrevoked,
 } from "./lib/apps.ts";
+import { inShort, nameOfKind } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import type { TransactionalKv } from "./timeline.ts";
 import type { AnsweredVia, Reconnected, WorkspaceRpc } from "./workspace-rpc.ts";
@@ -139,20 +140,12 @@ const ONE_GOOGLE_GRANT = /^(gmail$|google)/;
 
 const UNFINISHED = ["INITIALIZING", "INITIATED"];
 
-function inShort({ name, description }: Toolkit): string {
-	const said = description.startsWith(`${name} is `)
-		? description.slice(`${name} is `.length).replace(/^(an?|the) /, "")
-		: description;
-	const short = said.split(/, |\. | that | which | offering /)[0]?.replace(/\.$/, "") || name;
-	return `${short[0]?.toUpperCase() ?? ""}${short.slice(1)}`;
-}
-
 const describe = (toolkit: Toolkit): AppDescription => ({
 	id: toolkit.slug,
 	name: toolkit.name,
-	what: inShort(toolkit),
+	what: inShort(toolkit.name, toolkit.description),
 	about: toolkit.description,
-	kind: toolkit.category ?? "Other",
+	kind: nameOfKind(toolkit.category ?? "Other"),
 	logo: toolkit.logo,
 });
 

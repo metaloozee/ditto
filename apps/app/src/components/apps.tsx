@@ -1,14 +1,14 @@
 import {
 	Alert02Icon,
 	ArrowDown01Icon,
-	ArrowRight01Icon,
 	Cancel01Icon,
 	Key01Icon,
 	Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { cn } from "cn";
-import { type ReactNode, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 
 import { AppTile, SearchField } from "#/components/app-tile.tsx";
 import { AccountLine, refused } from "#/components/bot-apps.tsx";
@@ -32,8 +32,6 @@ import {
 
 const PRESS =
 	"cursor-pointer touch-manipulation outline-none select-none [-webkit-tap-highlight-color:transparent] focus-visible:ring-3 focus-visible:ring-ring/50";
-const ROWS = "-mx-2 grid gap-x-6 gap-y-1 @2xl:grid-cols-2";
-const PER_KIND = 4;
 
 const listed = (names: readonly string[]) =>
 	names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
@@ -67,7 +65,6 @@ export function AppsPage({
 	const [shown, setShown] = useState(opened);
 	const [failed, setFailed] = useState(problem);
 	const [visit, setVisit] = useState(0);
-	const kindsRow = useRef<HTMLDivElement>(null);
 	const [managing, setManaging] = useState(
 		connections.some(({ app }) => app.id === opened?.id) && !problem,
 	);
@@ -82,94 +79,102 @@ export function AppsPage({
 	const close = () => setOpen(undefined);
 	const apps = catalogue.state === "ready" ? catalogue.apps : [];
 	const connected = [...new Map(connections.map(({ app }) => [app.id, app])).values()];
-	const row = (app: App) => (
-		<AppRow key={app.id} app={app} accounts={accountsOf(app)} onOpen={() => choose(app)} />
-	);
 	const browsing = !query.trim() && !kind;
+	const isConnected = (app: App) => accountsOf(app).length > 0;
+	const kinds = [...new Set(apps.map((app) => app.kind))].map((name) => ({
+		name,
+		apps: apps.filter((app) => app.kind === name),
+	}));
 	const found = matchingApps(apps, query).filter((app) => !kind || app.kind === kind);
+	const groups = (
+		browsing
+			? [
+					{ title: "Connected", apps: connected, isConnected: true },
+					...kinds.map(({ name, apps: all }) => ({
+						title: name,
+						apps: all.filter((app) => !isConnected(app)),
+					})),
+				]
+			: [{ title: kind ?? "Results", apps: found }]
+	).filter((group: AppGroup) => group.apps.length > 0);
+	const list = useRef<HTMLDivElement>(null);
+	const narrow = (change: () => void) => {
+		change();
+		list.current?.scrollTo({ top: 0 });
+	};
 
 	return (
-		<div className="h-full overflow-y-auto overscroll-contain">
-			<div className="@container mx-auto flex w-full max-w-5xl flex-col gap-10 px-4 pt-14 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-10">
-				<header className="flex max-w-xl flex-col gap-1">
-					<h2 className="text-title">Apps</h2>
-					<p className="text-pretty text-muted-foreground">
-						What your bots can use. They read when you ask, and check with you before changing
-						anything.
-					</p>
-				</header>
-				{unrevoked.length > 0 && <Unrevoked apps={unrevoked} onSeen={handlers.onSeenUnrevoked} />}
-				{catalogue.state === "ready" && (
-					<div className="-mt-4 flex flex-col-reverse gap-3 @3xl:flex-row @3xl:items-center @3xl:justify-between">
-						<Kinds
-							row={kindsRow}
-							kinds={[...new Set(apps.map((app) => app.kind))]}
-							chosen={kind}
-							onChoose={setKind}
-						/>
-						<SearchField
-							label="Search apps"
-							value={query}
-							onChange={setQuery}
-							className="@3xl:w-60 @3xl:shrink-0"
-						/>
-					</div>
-				)}
-				{browsing && connected.length > 0 && (
-					<AppSection title="Connected">{connected.map(row)}</AppSection>
-				)}
-				{catalogue.state === "ready" ? (
-					browsing ? (
-						[...new Set(apps.map((app) => app.kind))].map((each) => {
-							const all = apps.filter((app) => app.kind === each);
-							const others = all.filter((app) => accountsOf(app).length === 0);
-							if (others.length === 0) return null;
-							return (
-								<AppSection
-									key={each}
-									title={each}
-									action={
-										<Button
-											variant="ghost"
-											size="sm"
-											className="-me-2 text-muted-foreground max-md:h-10"
-											onClick={() => {
-												setKind(each);
-												kindsRow.current
-													?.querySelector<HTMLElement>(`[data-kind="${CSS.escape(each)}"]`)
-													?.focus();
-											}}
-										>
-											See all {all.length}
-											<span className="sr-only"> in {each}</span>
-											<HugeiconsIcon
-												icon={ArrowRight01Icon}
-												aria-hidden
-												data-icon="inline-end"
-												className="rtl:-scale-x-100"
-											/>
-										</Button>
-									}
-								>
-									{others.slice(0, PER_KIND).map(row)}
-								</AppSection>
-							);
-						})
-					) : found.length > 0 ? (
-						<AppSection title={kind ?? "Results"}>{found.map(row)}</AppSection>
-					) : (
-						<p role="status" className="py-6 text-pretty text-muted-foreground">
-							No app matches “{query.trim()}”{kind && ` in ${kind}`}. Try what it’s for, such as
-							“invoices”.
+		<div className="@container h-full">
+			<div className="flex h-full flex-col @3xl:flex-row">
+				<div className="flex shrink-0 flex-col gap-3 pt-3 @3xl:w-64 @3xl:border-e @3xl:pt-0">
+					<div>
+						<h2 className="flex min-h-7 items-center px-4 text-title max-md:ps-12 @3xl:h-13 @3xl:items-end @3xl:pb-1.5">
+							Apps
+						</h2>
+						<p className="px-4 text-caption text-pretty text-muted-foreground max-md:pt-1.5">
+							Bots ask you before they change anything in an app.
 						</p>
-					)
-				) : (
-					<NoCatalogue
-						state={catalogue.state}
-						hasConnected={connected.length > 0}
-						onReload={handlers.onReload}
-					/>
-				)}
+					</div>
+					{catalogue.state === "ready" && (
+						<>
+							<SearchField
+								label="Search apps"
+								value={query}
+								onChange={(next) => narrow(() => setQuery(next))}
+								className="mx-4 @3xl:mx-2"
+							/>
+							<Kinds
+								kinds={kinds.map(({ name, apps: all }) => ({ name, count: all.length }))}
+								total={apps.length}
+								chosen={kind}
+								onChoose={(next) => narrow(() => setKind(next))}
+							/>
+						</>
+					)}
+				</div>
+				<AppList
+					scroller={list}
+					groups={groups}
+					intro={
+						unrevoked.length > 0 && (
+							<div className="px-2 pt-5 pb-1">
+								<Unrevoked apps={unrevoked} onSeen={handlers.onSeenUnrevoked} />
+							</div>
+						)
+					}
+					connections={connections}
+					onOpen={choose}
+					end={
+						catalogue.state !== "ready" ? (
+							<NoCatalogue
+								state={catalogue.state}
+								hasConnected={connected.length > 0}
+								onReload={handlers.onReload}
+							/>
+						) : (
+							!browsing &&
+							found.length === 0 && (
+								<div role="status" className="flex flex-col items-start gap-3">
+									<p className="text-pretty text-muted-foreground">
+										No app matches “{query.trim()}”{kind && ` in ${kind}`}. Try what it’s for, such
+										as “invoices”.
+									</p>
+									<Button
+										variant="outline"
+										onClick={() =>
+											narrow(() => {
+												setQuery("");
+												setKind(undefined);
+											})
+										}
+									>
+										Show all apps
+									</Button>
+								</div>
+							)
+						)
+					}
+				/>
 			</div>
 			{shown && (
 				<>
@@ -196,62 +201,234 @@ export function AppsPage({
 	);
 }
 
-function AppSection({
-	title,
-	action,
-	children,
-}: {
+interface AppGroup {
 	title: string;
-	action?: ReactNode;
-	children: ReactNode;
+	apps: readonly App[];
+	isConnected?: boolean;
+}
+
+type ListRow =
+	| { type: "intro" }
+	| { type: "heading"; title: string }
+	| { type: "apps"; group: AppGroup; apps: readonly App[]; from: number }
+	| { type: "end" };
+
+const COLUMN_PX = 320;
+const MOST_COLUMNS = 4;
+const ROW_HEIGHTS = { intro: 52, heading: 52, apps: 64, end: 160 } as const;
+
+function rowsOf(
+	groups: readonly AppGroup[],
+	columns: number,
+	hasIntro: boolean,
+	hasEnd: boolean,
+): ListRow[] {
+	let from = 1;
+	const rows: ListRow[] = hasIntro ? [{ type: "intro" }] : [];
+	for (const group of groups) {
+		const { title, apps } = group;
+		rows.push({ type: "heading", title });
+		for (let at = 0; at < apps.length; at += columns) {
+			const beside = apps.slice(at, at + columns);
+			rows.push({ type: "apps", group, apps: beside, from });
+			from += beside.length;
+		}
+	}
+	if (hasEnd) rows.push({ type: "end" });
+	return rows;
+}
+
+function keyOf(row: ListRow): string {
+	if (row.type === "heading") return `heading ${row.title}`;
+	if (row.type === "apps") return `apps ${row.group.title} ${row.apps[0]?.id}`;
+	return row.type;
+}
+
+function AppList({
+	scroller,
+	groups,
+	intro,
+	end,
+	connections,
+	onOpen,
+}: {
+	scroller: React.RefObject<HTMLDivElement | null>;
+	groups: readonly AppGroup[];
+	intro: ReactNode;
+	end: ReactNode;
+	connections: readonly AppConnection[];
+	onOpen: (app: App) => void;
 }) {
+	const [columns, setColumns] = useState(1);
+	const watchWidth = useCallback((node: HTMLDivElement | null) => {
+		if (!node) return;
+		const fit = () =>
+			setColumns(Math.min(MOST_COLUMNS, Math.max(1, Math.floor(node.clientWidth / COLUMN_PX))));
+		fit();
+		const watching = new ResizeObserver(fit);
+		watching.observe(node);
+		return () => watching.disconnect();
+	}, []);
+	const hasEnd = Boolean(end);
+	const hasIntro = Boolean(intro);
+	const rows = useMemo(
+		() => rowsOf(groups, columns, hasIntro, hasEnd),
+		[groups, columns, hasIntro, hasEnd],
+	);
+	const total = groups.reduce((sum, { apps }) => sum + apps.length, 0);
+	const focused = useRef(0);
+	const virtualizer = useVirtualizer({
+		count: rows.length,
+		getScrollElement: () => scroller.current,
+		estimateSize: (index) => ROW_HEIGHTS[rows[index]?.type ?? "apps"],
+		getItemKey: (index) => {
+			const at = rows[index];
+			return at ? keyOf(at) : index;
+		},
+		overscan: 6,
+		rangeExtractor: (range) =>
+			[...new Set([...defaultRangeExtractor(range), Math.min(focused.current, range.count - 1)])]
+				.filter((index) => index >= 0)
+				.sort((a, b) => a - b),
+	});
+
 	return (
-		<section aria-label={title} className="flex flex-col gap-3">
-			<div className="flex min-h-8 items-center justify-between gap-3">
-				<h3 className="text-heading">{title}</h3>
-				{action}
+		<div
+			ref={scroller}
+			className="min-h-0 min-w-0 flex-1 touch-manipulation overflow-y-auto overscroll-contain px-4 @3xl:px-6 pb-[calc(3rem+env(safe-area-inset-bottom))]"
+		>
+			<div ref={watchWidth}>
+				<div
+					role="list"
+					aria-label="Apps"
+					className="relative -mx-2"
+					style={{ height: virtualizer.getTotalSize() }}
+				>
+					{virtualizer.getVirtualItems().map(({ index, key, start }) => {
+						const at = rows[index];
+						if (!at) return null;
+						return (
+							<div
+								key={key}
+								ref={
+									at.type === "intro" || at.type === "end" ? virtualizer.measureElement : undefined
+								}
+								data-index={index}
+								role={at.type === "apps" ? "presentation" : "listitem"}
+								onFocus={() => {
+									focused.current = index;
+								}}
+								className="absolute inset-x-0 top-0"
+								style={{ transform: `translateY(${start}px)` }}
+							>
+								{at.type === "intro" && intro}
+								{at.type === "heading" && (
+									<h3 className="flex h-13 items-end px-2 pb-2 text-heading">{at.title}</h3>
+								)}
+								{at.type === "apps" && (
+									<AppsRow
+										apps={at.apps}
+										from={at.from}
+										total={total}
+										columns={columns}
+										connections={connections}
+										isUnderConnected={at.group.isConnected}
+										onOpen={onOpen}
+									/>
+								)}
+								{at.type === "end" && <div className="px-2 pt-6">{end}</div>}
+							</div>
+						);
+					})}
+				</div>
 			</div>
-			<ul className={ROWS}>{children}</ul>
-		</section>
+		</div>
 	);
 }
 
+const AppsRow = memo(function AppsRow({
+	apps,
+	from,
+	total,
+	columns,
+	connections,
+	isUnderConnected = false,
+	onOpen,
+}: {
+	apps: readonly App[];
+	from: number;
+	total: number;
+	columns: number;
+	connections: readonly AppConnection[];
+	isUnderConnected?: boolean;
+	onOpen: (app: App) => void;
+}) {
+	return (
+		<div
+			role="presentation"
+			className="grid gap-x-4"
+			style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+		>
+			{apps.map((app, offset) => (
+				<div
+					key={app.id}
+					role="listitem"
+					aria-posinset={from + offset}
+					aria-setsize={total}
+					className="min-w-0"
+				>
+					<AppRow
+						app={app}
+						accounts={connections.filter((each) => each.app.id === app.id)}
+						isUnderConnected={isUnderConnected}
+						onOpen={() => onOpen(app)}
+					/>
+				</div>
+			))}
+		</div>
+	);
+});
+
 function Kinds({
-	row,
 	kinds,
+	total,
 	chosen,
 	onChoose,
 }: {
-	row: React.Ref<HTMLDivElement>;
-	kinds: readonly string[];
+	kinds: readonly { name: string; count: number }[];
+	total: number;
 	chosen: string | undefined;
 	onChoose: (kind: string | undefined) => void;
 }) {
 	return (
 		<div
-			ref={row}
 			role="group"
 			aria-label="Kinds of app"
-			className="no-scrollbar -mx-4 flex gap-1 overflow-x-auto px-4 py-1 sm:mx-0 sm:flex-wrap sm:px-0"
+			className="no-scrollbar flex shrink-0 gap-1 overflow-x-auto overscroll-contain px-4 @3xl:min-h-0 @3xl:flex-1 @3xl:flex-col @3xl:gap-0.5 @3xl:overflow-x-hidden @3xl:overflow-y-auto @3xl:px-2 @3xl:pb-2"
 		>
-			{["All", ...kinds].map((kind) => {
-				const own = kind === "All" ? undefined : kind;
+			{[{ name: "All", count: total }, ...kinds].map(({ name, count }) => {
+				const own = name === "All" ? undefined : name;
 				return (
 					<button
-						key={kind}
+						key={name}
 						type="button"
-						data-kind={kind}
 						aria-pressed={chosen === own}
 						onClick={() => onChoose(own)}
 						className={cn(
 							PRESS,
-							"flex min-h-8 shrink-0 items-center rounded-lg px-3 font-medium whitespace-nowrap transition-[background-color,scale] duration-150 ease-out active:scale-[0.97] max-md:min-h-11",
+							"flex min-h-8 shrink-0 items-center gap-2 rounded-lg px-3 text-start font-medium transition-[background-color,color] duration-150 ease-out active:bg-muted max-md:min-h-11 @max-3xl:whitespace-nowrap @3xl:px-2 @3xl:py-1.5",
 							chosen === own
-								? "bg-muted"
+								? "layer-lifted"
 								: "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted/60",
 						)}
 					>
-						{kind}
+						<span className="min-w-0 flex-1">{name}</span>
+						<span
+							aria-hidden
+							className="text-caption font-normal text-muted-foreground tabular-nums"
+						>
+							{count}
+						</span>
 					</button>
 				);
 			})}
@@ -262,51 +439,51 @@ function Kinds({
 function AppRow({
 	app,
 	accounts,
+	isUnderConnected,
 	onOpen,
 }: {
 	app: App;
 	accounts: readonly AppConnection[];
+	isUnderConnected: boolean;
 	onOpen: () => void;
 }) {
 	const expired = accounts.some((account) => account.expired);
 	return (
-		<li className="min-w-0">
-			<button
-				type="button"
-				onClick={onOpen}
-				className={cn(
-					PRESS,
-					"flex w-full items-center gap-4 rounded-3xl p-2 text-start transition-[background-color,scale] duration-150 ease-out active:scale-[0.99] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted/60",
-				)}
-			>
-				<AppTile app={app} size={48} />
-				<span className="flex min-w-0 flex-1 flex-col">
-					<span className="font-medium">{app.name}</span>
-					<span className="text-pretty wrap-anywhere text-muted-foreground">
-						{accounts.length > 1 ? `${accounts.length} accounts` : (accounts[0]?.who ?? app.what)}
-					</span>
+		<button
+			type="button"
+			onClick={onOpen}
+			className={cn(
+				PRESS,
+				"flex h-16 w-full items-center gap-3 rounded-3xl p-2 pe-4 text-start transition-[background-color,scale] duration-150 ease-out active:scale-[0.99] active:bg-muted/60 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted/60",
+			)}
+		>
+			<AppTile app={app} size={48} />
+			<span className="flex min-w-0 flex-1 flex-col">
+				<span className="truncate font-medium">{app.name}</span>
+				<span className="truncate text-caption text-muted-foreground">
+					{accounts.length > 1 ? `${accounts.length} accounts` : (accounts[0]?.who ?? app.what)}
 				</span>
-				{accounts.length > 0 ? (
-					<span
-						className={cn(
-							"flex shrink-0 items-center gap-1 text-caption",
-							expired ? "text-destructive" : "text-success",
-						)}
-					>
-						<HugeiconsIcon
-							icon={expired ? Alert02Icon : Tick02Icon}
-							aria-hidden
-							className="size-3.5 shrink-0"
-						/>
-						{expired ? "Sign in again" : "Connected"}
-					</span>
-				) : (
-					app.missingSetup && (
-						<span className="shrink-0 text-caption text-muted-foreground">Not set up</span>
+			</span>
+			{accounts.length > 0
+				? (expired || !isUnderConnected) && (
+						<span
+							className={cn(
+								"flex shrink-0 items-center gap-1 text-caption",
+								expired ? "text-destructive" : "text-success",
+							)}
+						>
+							<HugeiconsIcon
+								icon={expired ? Alert02Icon : Tick02Icon}
+								aria-hidden
+								className="size-3.5 shrink-0"
+							/>
+							{expired ? "Sign in again" : "Connected"}
+						</span>
 					)
-				)}
-			</button>
-		</li>
+				: app.missingSetup && (
+						<span className="shrink-0 text-caption text-muted-foreground">Not set up</span>
+					)}
+		</button>
 	);
 }
 
@@ -324,9 +501,9 @@ function NoCatalogue({
 			<div role="status" className="flex flex-col gap-3">
 				<span className="sr-only">Loading apps</span>
 				<Skeleton className="h-5 w-24" />
-				<div className={ROWS}>
+				<div className="-mx-2 grid gap-x-4 @3xl:grid-cols-2">
 					{Array.from({ length: 8 }, (_, index) => (
-						<div key={index} className="flex items-center gap-4 p-2">
+						<div key={index} className="flex h-16 items-center gap-3 p-2">
 							<Skeleton className="size-12 shrink-0 rounded-xl" />
 							<div className="flex flex-1 flex-col gap-2">
 								<Skeleton className="h-4 w-28" />
@@ -437,6 +614,7 @@ function ConnectSheet({
 			open={open}
 			onOpenChange={(next) => !next && !leaving && onClose()}
 			title={`Connect ${app.name}`}
+			description={app.what}
 			actions={
 				<>
 					<Button
@@ -558,7 +736,7 @@ function Unrevoked({
 	onSeen: AppsHandlers["onSeenUnrevoked"];
 }) {
 	return (
-		<section aria-label="Access that may be left" className="-mt-4 max-w-xl">
+		<section aria-label="Access that may be left" className="max-w-xl">
 			<Card>
 				{apps.map(({ id, app, who, why }) => (
 					<CardPanel key={id} className="items-start gap-3 p-4">
