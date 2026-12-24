@@ -1376,13 +1376,20 @@ describe("a change in a delegated task", () => {
 		expect((await context.request.put(gate, { data: { hold: true } })).status()).toBe(204);
 		await decide(signedIn, first, "decline");
 		await poll(async () => (await context.request.get(gate)).json()).toEqual({ waiting: true });
+		const pending = async () => {
+			const response = await context.request.get(
+				`${botPath(workspaceId, first.bot)}/__test/carry-ons`,
+			);
+			expect(response.status()).toBe(200);
+			return response.json();
+		};
+		await expect(pending()).resolves.toEqual({ waiting: 1 });
 
 		const cancelled = await context.request.post(at(workspaceId, `/tasks/${task.id}/cancel`));
 		expect(cancelled.status()).toBe(200);
 		await poll(its).toBe("stopped");
 		expect((await context.request.put(gate, { data: { hold: false } })).status()).toBe(204);
-		const pending = `${botPath(workspaceId, first.bot)}/__test/carry-ons`;
-		await poll(async () => (await context.request.get(pending)).json()).toEqual({ waiting: 0 });
+		await poll(pending).toEqual({ waiting: 0 });
 		expect(await its()).toBe("stopped");
 	});
 
