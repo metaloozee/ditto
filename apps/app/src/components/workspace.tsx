@@ -746,7 +746,7 @@ function ConversationPane({
 		>
 			<section
 				aria-label={`Conversation with ${name}`}
-				className="relative flex h-full min-w-0 flex-1 flex-col [--header:9rem]"
+				className="relative flex h-full min-w-0 flex-1 flex-col overflow-clip [--header:9rem]"
 			>
 				<MessageScroller>
 					<MessageScrollerViewport preserveScrollOnPrepend className="px-4">
@@ -780,7 +780,7 @@ function ConversationPane({
 				</MessageScroller>
 				<div
 					aria-hidden
-					className="soft-edge absolute inset-x-0 top-0 h-[calc(var(--header)+2rem)]"
+					className="soft-edge absolute -inset-x-8 -top-8 h-[calc(var(--header)+2rem)]"
 				/>
 				<PhoneTrigger desk={desk} />
 				<header className="pointer-events-none absolute inset-x-0 top-0 flex h-(--header) flex-col items-center px-12 pt-4 *:pointer-events-auto">

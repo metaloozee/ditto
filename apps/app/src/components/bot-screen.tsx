@@ -348,9 +348,11 @@ function ScreenNotice({
 		return () => announce((was) => (was === said ? undefined : was));
 	}, [announce, title, detail]);
 	return (
-		<div className="grid size-full grid-cols-1 place-items-center overflow-y-auto bg-ink/6 px-4 text-center">
+		<div className="@container-size grid size-full grid-cols-1 place-items-center overflow-y-auto bg-ink/6 px-4 text-center">
 			<div className="flex max-w-72 min-w-0 flex-col items-center gap-2">
-				<Faces of={faces} />
+				<div className="[@container(max-height:9rem)]:hidden">
+					<Faces of={faces} />
+				</div>
 				<div>
 					<p className="line-clamp-2 font-medium text-balance wrap-anywhere">{title}</p>
 					<p className="line-clamp-2 text-caption text-pretty wrap-anywhere text-ink/70">

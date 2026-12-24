@@ -526,19 +526,24 @@ function Home() {
 	const [sessions, setSessions] = useState<Record<string, Session>>(() => ({
 		[ditto.id]: opened(first),
 	}));
-	const dropBots = useCallback((...gone: Member[]) => {
-		if (!gone.length) return;
-		setSessions((all) => {
-			if (!gone.some(({ id }) => all[id])) return all;
-			const kept = { ...all };
-			for (const { id } of gone) delete kept[id];
-			return kept;
-		});
-		setDeleted((all) => {
-			const added = gone.filter(({ id }) => !all.some((bot) => bot.id === id));
-			return added.length ? [...all, ...added] : all;
-		});
-	}, []);
+	const [replies] = useState(streamedReplies);
+	const dropBots = useCallback(
+		(...gone: Member[]) => {
+			if (!gone.length) return;
+			for (const { id } of gone) replies.forget(id);
+			setSessions((all) => {
+				if (!gone.some(({ id }) => all[id])) return all;
+				const kept = { ...all };
+				for (const { id } of gone) delete kept[id];
+				return kept;
+			});
+			setDeleted((all) => {
+				const added = gone.filter(({ id }) => !all.some((bot) => bot.id === id));
+				return added.length ? [...all, ...added] : all;
+			});
+		},
+		[replies],
+	);
 	const refreshDeleted = useCallback(async () => {
 		dropBots(...(await readDeletedBots(workspaceId)));
 	}, [workspaceId, dropBots]);
@@ -645,7 +650,7 @@ function Home() {
 			.map((fact) => fact.source.turnId),
 	);
 
-	const places = useRef(new Map<string, string>());
+	const places = useRef(new Map<string, Place>());
 	const select = (id: string | undefined) => setActiveBot(id === ditto.id ? undefined : id);
 	const everyone = [
 		{ ...ditto, role: "Chief of Staff", face: <DittoMark bot={ditto.name} still /> },
@@ -736,6 +741,7 @@ function Home() {
 	}, [jumped]);
 
 	const [finding, setFinding] = useState<{ bot: string; query: string }>();
+	const [findOpenIn, setFindOpenIn] = useState<string>();
 	const query = finding?.bot === botId ? finding.query : "";
 	const found = useFound(workspaceId, botId, query, botId === ditto.id);
 	const needle = searched(query).toLowerCase();
@@ -769,6 +775,11 @@ function Home() {
 	const seen = useRef({ botId, exchanges, earlier, messages: found.messages, sharedFrom });
 	useLayoutEffect(() => {
 		seen.current = { botId, exchanges, earlier, messages: found.messages, sharedFrom };
+		if (replies.held()) {
+			replies.settle(
+				exchanges.flatMap((each) => (each.status === "running" ? [] : (each.id ?? []))),
+			);
+		}
 	});
 	const revealed = useRef(0);
 	const findJump = useRef<{ bot: string; key: string }>(undefined);
@@ -828,7 +839,6 @@ function Home() {
 
 	const [linked, setLinked] = useState<{ bot: string; link: ReplyLink }>();
 	const link = linked?.bot === botId ? linked.link : "live";
-	const [replies] = useState(streamedReplies);
 	const socket = useRef<ReturnType<typeof followConversation> | null>(null);
 	const [siteRequests, setSiteRequests] = useState<Record<string, BlockedSite>>({});
 	const keepSiteRequests = useCallback((...requests: BlockedSite[]) => {
@@ -1041,6 +1051,7 @@ function Home() {
 			after: () => seen.current.exchanges.flatMap((exchange) => exchange.id ?? []).at(-1),
 			onEvent: (event) => {
 				replies.take(
+					id,
 					event,
 					(turn) => seen.current.exchanges.find((each) => each.id === turn)?.reply,
 				);
@@ -1439,7 +1450,8 @@ function Home() {
 				greeting={botId === ditto.id}
 				ids={started.map(({ key }) => key)}
 				rowOf={(_, index) => rowOf(started[index])}
-				opensAt={jump ? undefined : () => places.current.get(botId)}
+				opensAt={jump ? undefined : () => places.current.get(botId)?.near}
+				finding={findOpenIn === botId}
 				hasEarlier={earlier !== null}
 				loadingEarlier={loadingEarlier === botId}
 				onLoadEarlier={onLoadEarlier}
@@ -1448,7 +1460,13 @@ function Home() {
 				highlight={jumped ?? rung}
 			>
 				<Jumper to={jumped} />
-				<ReadingPlace bot={botId} newest={exchanges.at(-1)?.key} places={places} restore={!jump} />
+				<ReadingPlace
+					bot={botId}
+					oldest={started[0]?.key}
+					newest={exchanges.at(-1)?.key}
+					places={places}
+					restore={!jump}
+				/>
 				{exchanges
 					.filter((exchange) => exchange.status === "queued")
 					.map((exchange) => (
@@ -1636,7 +1654,11 @@ function Home() {
 							results={results}
 							onRetry={found.retry}
 							onReveal={reveal}
-							onClose={dropReveal}
+							onOpen={() => setFindOpenIn(botId)}
+							onClose={() => {
+								dropReveal();
+								setFindOpenIn(undefined);
+							}}
 						/>
 					</>
 				)
@@ -1882,21 +1904,28 @@ function Jumper({ to }: { to?: string }) {
 	return null;
 }
 
+interface Place {
+	at: string;
+	near: string;
+}
+
 function ReadingPlace({
 	bot,
 	newest,
+	oldest,
 	places,
 	restore,
 }: {
 	bot: string;
 	newest: string | undefined;
-	places: RefObject<Map<string, string>>;
+	places: RefObject<Map<string, Place>>;
+	oldest: string | undefined;
 	restore: boolean;
 }) {
 	const { scrollToMessage } = useMessageScroller();
-	const { visibleMessageIds } = useMessageScrollerVisibility();
+	const { visibleMessageIds, currentAnchorId } = useMessageScrollerVisibility();
 	const away = newest !== undefined && !visibleMessageIds.includes(newest);
-	const arrival = useRef(restore ? places.current.get(bot) : undefined);
+	const arrival = useRef(restore ? places.current.get(bot)?.at : undefined);
 	useEffect(() => {
 		const to = arrival.current;
 		if (!to) return;
@@ -1907,11 +1936,12 @@ function ReadingPlace({
 		return () => cancelAnimationFrame(frame);
 	}, [scrollToMessage]);
 	const first = visibleMessageIds[0];
+	const near = (first === "greeting" ? oldest : currentAnchorId) ?? first;
 	useEffect(() => {
 		if (arrival.current) return;
-		if (away && first) places.current.set(bot, first);
+		if (away && first) places.current.set(bot, { at: first, near });
 		else places.current.delete(bot);
-	}, [bot, places, first, away]);
+	}, [bot, places, first, near, away]);
 	return null;
 }
 

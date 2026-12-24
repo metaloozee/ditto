@@ -68,6 +68,7 @@ export function ConversationHistory({
 	highlight,
 	greeting = true,
 	opensAt,
+	finding = false,
 	children,
 }: {
 	ids: readonly string[];
@@ -80,6 +81,7 @@ export function ConversationHistory({
 	onRetryEarlier?: () => void;
 	highlight?: string;
 	opensAt?: () => string | undefined;
+	finding?: boolean;
 	children?: React.ReactNode;
 }) {
 	const { start, end } = useMessageScrollerScrollable();
@@ -88,6 +90,9 @@ export function ConversationHistory({
 		const reading = opensAt?.();
 		return { oldest: oldestToMount(ids, reading), followsLatest: !reading };
 	});
+	const [keepsAll, setKeepsAll] = React.useState(false);
+	const isAtLatest = scrolled ? start && !end : followsLatest;
+	if (finding ? !keepsAll : keepsAll && !isAtLatest) setKeepsAll(finding);
 	const from = oldest ? Math.max(0, ids.indexOf(oldest)) : 0;
 	const sought = highlight ? ids.indexOf(highlight) : -1;
 	if (sought !== -1 && (sought < from || followsLatest)) {
@@ -95,9 +100,8 @@ export function ConversationHistory({
 			oldest: sought < from ? oldestToMount(ids, highlight) : oldest,
 			followsLatest: false,
 		});
-	} else if (ids.length - from > MOUNTED * 2 && sought === -1) {
-		const isAtLatest = scrolled ? start && !end : followsLatest;
-		if (isAtLatest) setMounted({ oldest: oldestToMount(ids), followsLatest: true });
+	} else if (isAtLatest && !finding && !keepsAll && ids.length - from > MOUNTED * 2) {
+		if (sought === -1) setMounted({ oldest: oldestToMount(ids), followsLatest: true });
 	}
 	const reached = scrolled && !start && (hasEarlier || from > 0);
 	const asked = React.useRef(false);

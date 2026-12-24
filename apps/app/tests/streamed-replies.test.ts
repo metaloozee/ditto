@@ -20,9 +20,9 @@ it("adds each piece to the reply and tells only that turn", () => {
 	const other = vi.fn();
 	replies.listen("a", mine);
 	replies.listen("b", other);
-	replies.take({ type: "turn", turn: turn("a", "") }, nothing);
-	replies.take({ type: "delta", turnId: "a", at: 0, text: "Good " }, nothing);
-	replies.take({ type: "delta", turnId: "a", at: 5, text: "morning" }, nothing);
+	replies.take("ditto", { type: "turn", turn: turn("a", "") }, nothing);
+	replies.take("ditto", { type: "delta", turnId: "a", at: 0, text: "Good " }, nothing);
+	replies.take("ditto", { type: "delta", turnId: "a", at: 5, text: "morning" }, nothing);
 
 	expect(replies.read("a")).toBe("Good morning");
 	expect(mine).toHaveBeenCalledTimes(3);
@@ -31,19 +31,31 @@ it("adds each piece to the reply and tells only that turn", () => {
 
 it("ignores a piece it already has and one that would leave a gap", () => {
 	const replies = streamedReplies();
-	replies.take({ type: "delta", turnId: "a", at: 4, text: "!" }, () => "Good");
-	replies.take({ type: "delta", turnId: "a", at: 0, text: "Go" }, nothing);
-	replies.take({ type: "delta", turnId: "a", at: 9, text: "late" }, nothing);
+	replies.take("ditto", { type: "delta", turnId: "a", at: 4, text: "!" }, () => "Good");
+	replies.take("ditto", { type: "delta", turnId: "a", at: 0, text: "Go" }, nothing);
+	replies.take("ditto", { type: "delta", turnId: "a", at: 9, text: "late" }, nothing);
 
 	expect(replies.read("a")).toBe("Good!");
 });
 
 it("ends on what the server stored", () => {
 	const replies = streamedReplies();
-	replies.take({ type: "turn", turn: turn("a", "Dra") }, nothing);
-	replies.take({ type: "turn", turn: turn("a", "Final", "completed") }, nothing);
+	replies.take("ditto", { type: "turn", turn: turn("a", "Dra") }, nothing);
+	replies.take("ditto", { type: "turn", turn: turn("a", "Final", "completed") }, nothing);
 
 	expect(replies.read("a")).toBe("Final");
-	replies.take({ type: "turn", turn: turn("old", "Stored", "completed") }, nothing);
+	replies.take("ditto", { type: "turn", turn: turn("old", "Stored", "completed") }, nothing);
 	expect(replies.read("old")).toBeUndefined();
+});
+
+it("lets go of a reply the exchange now holds, and of all a deleted bot wrote", () => {
+	const replies = streamedReplies();
+	replies.take("ditto", { type: "turn", turn: turn("a", "Mine") }, nothing);
+	replies.take("writer", { type: "turn", turn: turn("b", "Theirs") }, nothing);
+	replies.forget("writer");
+	expect(replies.read("b")).toBeUndefined();
+	expect(replies.read("a")).toBe("Mine");
+
+	replies.settle(["a", undefined]);
+	expect(replies.held()).toBe(false);
 });

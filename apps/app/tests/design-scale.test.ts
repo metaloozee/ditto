@@ -91,7 +91,7 @@ describe("the design scales", () => {
 				String.raw`\S*(?:gradient|bg-linear|bg-radial|bg-conic|mask-[a-z\[]|(?<!-)shadow-(?!none))\S*?`,
 			),
 		).toEqual([]);
-		expect(styles.replace(/@utility soft-edge \{[^}]*\}/, "")).not.toMatch(/gradient\(/);
+		expect(styles).not.toMatch(/gradient\(/);
 	});
 
 	it("keeps a colour beside a type role when classes merge", () => {

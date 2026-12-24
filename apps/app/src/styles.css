@@ -68,9 +68,8 @@
 
 @utility soft-edge {
   pointer-events: none;
-  background-color: color-mix(in oklab, var(--ground) 70%, transparent);
-  backdrop-filter: blur(12px);
-  mask-image: linear-gradient(black 55%, transparent);
+  background-color: var(--ground);
+  filter: blur(12px);
 }
 
 @utility field {

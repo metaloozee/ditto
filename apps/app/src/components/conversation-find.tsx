@@ -32,6 +32,7 @@ export function ConversationFind({
 	results,
 	onRetry,
 	onReveal,
+	onOpen,
 	onClose,
 	defaultOpen = false,
 	defaultMemoryOpen = false,
@@ -43,6 +44,7 @@ export function ConversationFind({
 	results: readonly FindResult[];
 	onRetry: () => void;
 	onReveal: (exchange: string) => void;
+	onOpen?: () => void;
 	onClose?: () => void;
 	defaultOpen?: boolean;
 	defaultMemoryOpen?: boolean;
@@ -53,7 +55,8 @@ export function ConversationFind({
 	const field = React.useRef<HTMLInputElement>(null);
 	const trigger = React.useRef<HTMLButtonElement>(null);
 	const { scrollToMessage } = useMessageScroller();
-	const { currentAnchorId } = useMessageScrollerVisibility();
+	const { currentAnchorId, visibleMessageIds } = useMessageScrollerVisibility();
+	const reading = currentAnchorId ?? visibleMessageIds[0] ?? null;
 	const from = React.useRef<string | null>(null);
 
 	const stops = results.filter(
@@ -79,10 +82,11 @@ export function ConversationFind({
 			field.current?.select();
 			return;
 		}
-		from.current = currentAnchorId;
+		from.current = reading;
+		onOpen?.();
 		setOpen(true);
 		requestAnimationFrame(() => field.current?.select());
-	}, [open, currentAnchorId]);
+	}, [open, reading, onOpen]);
 	const close = () => {
 		onClose?.();
 		setOpen(false);
@@ -139,7 +143,7 @@ export function ConversationFind({
 		);
 
 	return (
-		<div className="@container/find pointer-events-none absolute inset-x-0 top-(--header) z-10 flex flex-col items-center gap-2 px-4 pt-2 before:absolute before:inset-x-0 before:top-0 before:-z-10 before:h-24 before:soft-edge">
+		<div className="@container/find pointer-events-none absolute inset-x-0 top-(--header) z-10 flex flex-col items-center gap-2 px-4 pt-2 before:absolute before:-inset-x-8 before:top-2 before:-z-10 before:h-14 before:soft-edge">
 			<search
 				aria-label={`Find in ${name}’s conversation`}
 				className="message-in pointer-events-auto flex w-full max-w-2xl items-center gap-1 rounded-full bg-surface p-1 ps-3 ring-1 ring-ink/12 focus-within:ring-accent/50"
