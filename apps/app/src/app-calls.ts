@@ -243,8 +243,8 @@ export class AppCalls {
 		const answer = await this.#persisting(why, async () => {
 			const unopened = await credentials().openAppSession(connection, bot);
 			if (unopened) return unopened;
-			const unread = await this.#confirmRepository(bot, connection, args);
-			if (unread) return unread;
+			const unconfirmed = await this.#confirmRepository(bot, connection, args, why);
+			if (unconfirmed) return unconfirmed;
 			const refused = why();
 			if (refused) return refused;
 			const ended = this.record({ bot, app: action.app, connection, action: slug });
@@ -338,7 +338,7 @@ export class AppCalls {
 			why,
 			async () =>
 				(await this.#around.credentials().openAppSession(connection, bot, action)) ??
-				(await this.#confirmRepository(bot, connection, argumentsOf(args))) ?? { ready: true },
+				(await this.#confirmRepository(bot, connection, argumentsOf(args), why)) ?? { ready: true },
 		);
 		return "ready" in opened ? null : opened;
 	}
@@ -347,8 +347,11 @@ export class AppCalls {
 		bot: string,
 		connection: string,
 		{ owner, repo }: Record<string, unknown>,
-	): Promise<AppFailure | null> {
+		why: () => Refused | undefined,
+	): Promise<AppFailure | Refused | null> {
 		const { access, credentials } = this.#around;
+		const refused = why();
+		if (refused) return refused;
 		if (!access.chosen(bot, connection)) return null;
 		const found = await credentials().appRepositoryId(connection, String(owner), String(repo));
 		if ("failed" in found) return found;

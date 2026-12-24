@@ -30,6 +30,8 @@ function withAccounts(
 	const { kv } = memoryStorage().storage;
 	const sentTo: string[] = [];
 	const ended: EndedAccess[] = [];
+	const lookedUpIn: string[] = [];
+	const whileOpening = { run: async (): Promise<unknown> => undefined };
 	const access = new AppAccess(kv, {
 		isMember: () => true,
 		connectedApps: async () => connected,
@@ -55,8 +57,14 @@ function withAccounts(
 			offeredApps: async () => ({ state: "ready", apps: [] }),
 			findAppActions: async () => ({ actions: [action] }),
 			appAction: async () => ({ action }),
-			appRepositoryId: async () => current,
-			openAppSession: async () => null,
+			appRepositoryId: async (connection) => {
+				lookedUpIn.push(connection);
+				return current;
+			},
+			openAppSession: async () => {
+				await whileOpening.run();
+				return null;
+			},
 			sendAppCall: async (connection) => {
 				sentTo.push(connection);
 				return { result: "[]" };
@@ -75,9 +83,11 @@ function withAccounts(
 		calls,
 		sentTo,
 		ended,
+		lookedUpIn,
+		whileOpening,
 		turn: (connection: string, on: boolean) => put(`${connection}/${BOT}`, { on }),
-		choose: (connection: string, repository: string) =>
-			put(`${connection}/${BOT}/repositories`, { repository, on: true }),
+		choose: (connection: string, repository: string, on = true) =>
+			put(`${connection}/${BOT}/repositories`, { repository, on }),
 		handles: async () => (await calls.usable(BOT)).map(({ handle }) => handle),
 	};
 }
@@ -111,11 +121,15 @@ describe("the name a bot calls an account by", () => {
 });
 
 describe("a chosen repository", () => {
+	type Code = ReturnType<typeof withAccounts>;
 	const GITHUB = { id: "github", name: "GitHub", what: "", kind: "", logo: "" };
 	const slug = "GITHUB_LIST_REPOSITORY_ISSUES";
 	const order = { app: "github", action: slug, args: { owner: "acme", repo: "web" } };
 
-	async function withRepository(current: { id: number } | AppFailure) {
+	async function withRepository(
+		current: { id: number } | AppFailure,
+		more: Partial<CatalogueAction> = {},
+	) {
 		const account = { id: "code", app: { ...GITHUB, hasRepositories: true } };
 		const code = withAccounts(
 			[account],
@@ -123,6 +137,7 @@ describe("a chosen repository", () => {
 				slug,
 				app: "github",
 				parameters: { required: ["owner", "repo"], properties: { owner: {}, repo: {} } },
+				...more,
 			},
 			{ listed: [{ id: 1, name: "acme/web" }], current },
 		);
@@ -142,6 +157,25 @@ describe("a chosen repository", () => {
 		expect(await calls.run(BOT, "turn", order)).toEqual({ refused: "not-chosen" });
 		expect(sentTo).toEqual([]);
 		expect(ended).toEqual([{ bot: BOT, connection: "code", repositories: ["acme/web"] }]);
+	});
+
+	it.each([
+		["the app is switched off", "off", (code: Code) => code.turn("code", false)],
+		["it is dropped", "not-chosen", (code: Code) => code.choose("code", "acme/web", false)],
+	])("isn't looked up once %s while a session opens", async (_, refused, end) => {
+		const reading = await withRepository({ id: 1 });
+		reading.whileOpening.run = () => end(reading);
+		expect(await reading.calls.run(BOT, "turn", order)).toEqual({ refused });
+
+		const changing = await withRepository({ id: 1 }, { tags: ["createHint"] });
+		const proposed = await changing.calls.run(BOT, "turn", order);
+		if (!("proposes" in proposed)) throw new Error("Nothing was proposed");
+		changing.whileOpening.run = () => end(changing);
+		const { proposes, why } = proposed;
+		expect(await changing.calls.openForChange(BOT, proposes, why)).toEqual({ refused });
+
+		expect([...reading.lookedUpIn, ...changing.lookedUpIn]).toEqual([]);
+		expect(reading.sentTo).toEqual([]);
 	});
 
 	it("is kept, with nothing sent, when it can't be told which one has its name", async () => {
