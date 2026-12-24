@@ -741,7 +741,11 @@ function Home() {
 	}, [jumped]);
 
 	const [finding, setFinding] = useState<{ bot: string; query: string }>();
-	const [findOpenIn, setFindOpenIn] = useState<string>();
+	const [findIsOpen, setFindIsOpen] = useState(false);
+	const findBar = useCallback(() => {
+		setFindIsOpen(true);
+		return () => setFindIsOpen(false);
+	}, []);
 	const query = finding?.bot === botId ? finding.query : "";
 	const found = useFound(workspaceId, botId, query, botId === ditto.id);
 	const needle = searched(query).toLowerCase();
@@ -1451,7 +1455,7 @@ function Home() {
 				ids={started.map(({ key }) => key)}
 				rowOf={(_, index) => rowOf(started[index])}
 				opensAt={jump ? undefined : () => places.current.get(botId)?.near}
-				finding={findOpenIn === botId}
+				finding={findIsOpen}
 				hasEarlier={earlier !== null}
 				loadingEarlier={loadingEarlier === botId}
 				onLoadEarlier={onLoadEarlier}
@@ -1654,11 +1658,8 @@ function Home() {
 							results={results}
 							onRetry={found.retry}
 							onReveal={reveal}
-							onOpen={() => setFindOpenIn(botId)}
-							onClose={() => {
-								dropReveal();
-								setFindOpenIn(undefined);
-							}}
+							barRef={findBar}
+							onClose={dropReveal}
 						/>
 					</>
 				)

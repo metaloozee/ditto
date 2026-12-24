@@ -3,11 +3,12 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vite-plus/test";
 
 import type { ConversationEvent } from "../../src/bot-rpc.ts";
-import { gitHubUser, newVisitor, open, signInWithGitHub } from "../auth/visitor.ts";
+import { gitHubUser, keepSignedIn, newVisitor, open, signInWithGitHub } from "../auth/visitor.ts";
 
 it("opens the computer panel without the server and without rebuilding the conversation", async () => {
 	const { context, page } = await newVisitor();
 	await signInWithGitHub(context, gitHubUser());
+	keepSignedIn(context);
 	await open(page, "/");
 	const greeting = page.getByText("Hi, I’m Ditto, your Chief of Staff.");
 	await greeting.evaluate((element) => element.setAttribute("data-kept", ""));
@@ -27,6 +28,7 @@ const QUESTIONS = 60;
 async function longChat() {
 	const { context, page } = await newVisitor();
 	await signInWithGitHub(context, gitHubUser());
+	keepSignedIn(context);
 	const opened = await context.request.post("/api/workspaces/open");
 	const { workspaceId } = (await opened.json()) as { workspaceId: string };
 	await context.request.post(`/api/workspaces/${workspaceId}/__test/members`, {
@@ -110,4 +112,22 @@ it("goes back to where Find was opened, even from the latest message", async () 
 	expect(await mounted()).toBe(before);
 	await page.keyboard.press("Escape");
 	await expect.poll(() => inView("Question 5"), { timeout: 10_000 }).toBe(true);
+});
+
+it("lets messages go at the latest again after leaving a chat with Find open", async () => {
+	const { page, inView, mounted, wheel } = await longChat();
+	await page.getByRole("button", { name: /^Find in/ }).click();
+	await page
+		.getByRole("button", { name: /^Writer/ })
+		.first()
+		.click();
+	await page.getByRole("textbox", { name: "Message Writer" }).waitFor();
+	await page
+		.getByRole("link", { name: /^Ditto/ })
+		.first()
+		.click();
+	await page.getByRole("textbox", { name: "Message Ditto" }).waitFor();
+	await wheel(-900, () => inView("Question 0"));
+	expect(await mounted()).toBe(QUESTIONS);
+	await wheel(3000, async () => (await mounted()) <= 20);
 });

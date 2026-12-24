@@ -32,7 +32,7 @@ export function ConversationFind({
 	results,
 	onRetry,
 	onReveal,
-	onOpen,
+	barRef,
 	onClose,
 	defaultOpen = false,
 	defaultMemoryOpen = false,
@@ -44,7 +44,7 @@ export function ConversationFind({
 	results: readonly FindResult[];
 	onRetry: () => void;
 	onReveal: (exchange: string) => void;
-	onOpen?: () => void;
+	barRef?: React.RefCallback<HTMLElement>;
 	onClose?: () => void;
 	defaultOpen?: boolean;
 	defaultMemoryOpen?: boolean;
@@ -83,10 +83,9 @@ export function ConversationFind({
 			return;
 		}
 		from.current = reading;
-		onOpen?.();
 		setOpen(true);
 		requestAnimationFrame(() => field.current?.select());
-	}, [open, reading, onOpen]);
+	}, [open, reading]);
 	const close = () => {
 		onClose?.();
 		setOpen(false);
@@ -145,6 +144,7 @@ export function ConversationFind({
 	return (
 		<div className="@container/find pointer-events-none absolute inset-x-0 top-(--header) z-10 flex flex-col items-center gap-2 px-4 pt-2 before:absolute before:-inset-x-8 before:top-2 before:-z-10 before:h-14 before:soft-edge">
 			<search
+				ref={barRef}
 				aria-label={`Find in ${name}’s conversation`}
 				className="message-in pointer-events-auto flex w-full max-w-2xl items-center gap-1 rounded-full bg-surface p-1 ps-3 ring-1 ring-ink/12 focus-within:ring-accent/50"
 			>
