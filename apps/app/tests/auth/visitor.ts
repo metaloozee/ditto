@@ -7,7 +7,7 @@ import {
 	type BrowserContextOptions,
 	type Page,
 } from "playwright";
-import { afterAll, beforeAll, inject, onTestFinished } from "vite-plus/test";
+import { afterAll, beforeAll, inject, onTestFinished, vi } from "vite-plus/test";
 
 import type { GitHubAuthorization, GitHubIdentity } from "./fake-upstream.ts";
 
@@ -57,7 +57,7 @@ export async function clickSignOut(page: Page) {
 	}
 }
 
-export async function open(page: Page, path: string) {
+async function loadApp(page: Page, navigate: () => Promise<unknown>) {
 	let failedEntry: Error | undefined;
 	const onError = (error: Error) => {
 		if (
@@ -69,14 +69,25 @@ export async function open(page: Page, path: string) {
 	};
 	page.on("pageerror", onError);
 	try {
-		await page.goto(path, { waitUntil: "networkidle" });
-		if (failedEntry) {
-			failedEntry = undefined;
-			await page.reload({ waitUntil: "networkidle" });
-			if (failedEntry) throw failedEntry;
-		}
+		await navigate();
+		const mounted = () =>
+			page.evaluate(
+				() =>
+					window.__TSR_ROUTER__?.history.subscribers.size &&
+					!document.querySelector("link[data-tanstack-router-dev-styles]"),
+			);
+		await vi.waitUntil(() => failedEntry || mounted(), { timeout: 20_000 });
+		return failedEntry;
 	} finally {
 		page.off("pageerror", onError);
+	}
+}
+
+export async function open(page: Page, path: string) {
+	const failed = await loadApp(page, () => page.goto(path));
+	if (failed) {
+		const error = await loadApp(page, () => page.reload());
+		if (error) throw error;
 	}
 }
 

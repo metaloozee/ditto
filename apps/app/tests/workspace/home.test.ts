@@ -109,6 +109,7 @@ describe("the pending count on a phone", () => {
 	it("rides on the sidebar trigger, and the Desk row closes the sheet", async () => {
 		const { page } = await newVisitor(PHONE);
 		await open(page, "/design/desk?state=steer");
+		await phoneSidebar(page);
 		await page
 			.getByRole("button", { name: "Toggle Sidebar · 5 requests waiting on the Desk" })
 			.click();
@@ -118,7 +119,12 @@ describe("the pending count on a phone", () => {
 	});
 });
 
+async function phoneSidebar(page: Page) {
+	await page.locator('[data-slot="sidebar-container"]').waitFor({ state: "detached" });
+}
+
 async function showSidebar(page: Page) {
+	if (page.viewportSize()?.width === PHONE.viewport?.width) await phoneSidebar(page);
 	const trigger = page.getByRole("button", { name: /Toggle Sidebar/ });
 	if (await trigger.isVisible()) await trigger.click();
 }
@@ -487,6 +493,7 @@ describe("the screens, deletion and files previews", () => {
 		const dock = page.getByRole("group", { name: "Whose screen" });
 		expect(await dock.getByRole("button").count()).toBe(10);
 		const last = dock.getByRole("button", { name: "Tester, waiting for a screen" });
+		await dock.locator('button[tabindex="0"]').waitFor();
 		await dock.getByRole("button", { name: "Writer’s screen" }).focus();
 		await page.keyboard.press("End");
 		await expect.poll(() => focused(last)).toBe(true);

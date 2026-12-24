@@ -56,6 +56,7 @@ async function startStage() {
 		env: {
 			...process.env,
 			CI: "true",
+			DITTO_TEST_STAGE: "true",
 			BETTER_AUTH_URL: APP_URL,
 			BETTER_AUTH_SECRET: "test-only-secret-not-for-any-real-stage",
 			GITHUB_CLIENT_ID: "test-github-client",

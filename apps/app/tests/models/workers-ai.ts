@@ -49,13 +49,9 @@ export async function releaseWorkersAiTurn(account: string): Promise<void> {
 }
 
 const recorded = async (account?: string) => {
-	const all = (await (await control("requests")).json()) as WorkersAiRequest[];
-	return account === undefined
-		? all
-		: all.filter((request) => {
-				const metadata = request.metadata as { dittoAccount?: unknown } | null;
-				return metadata?.dittoAccount === account;
-			});
+	const query = account === undefined ? "" : `?account=${encodeURIComponent(account)}`;
+	const response = await control(`requests${query}`);
+	return (await response.json()) as WorkersAiRequest[];
 };
 
 export async function workersAiRequests(account?: string) {

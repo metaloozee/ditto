@@ -18,6 +18,9 @@ type ChatMessage = { role: string; content?: unknown };
 
 const USAGE = { input: 40, output: 6 };
 
+const accountOf = (metadata: unknown) =>
+	(metadata as { dittoAccount?: unknown } | null)?.dittoAccount;
+
 async function text(req: IncomingMessage) {
 	const parts: Buffer[] = [];
 	for await (const part of req) parts.push(part as Buffer);
@@ -84,7 +87,14 @@ export function fakeWorkersAi() {
 		if (req.method === "GET" && url.pathname === "/__workers-ai/held") {
 			return json(200, { held: held.count(url.searchParams.get("account") ?? "") });
 		}
-		if (url.pathname === "/__workers-ai/requests") return json(200, requests);
+		if (url.pathname === "/__workers-ai/requests") {
+			const account = url.searchParams.get("account");
+			if (account === null) return json(200, requests);
+			return json(
+				200,
+				requests.filter(({ metadata }) => accountOf(metadata) === account),
+			);
+		}
 		if (url.pathname.startsWith("/workers-binding.ai/")) {
 			if (req.method !== "POST" || url.pathname !== ROUTE)
 				return json(404, "unknown binding route");
@@ -107,7 +117,7 @@ export function fakeWorkersAi() {
 				tools,
 				said: saidIn(body.messages),
 			});
-			const account = (metadata as { dittoAccount?: unknown } | null)?.dittoAccount;
+			const account = accountOf(metadata);
 			const state = typeof account === "string" ? accounts.get(account) : undefined;
 			if (state === "retired") {
 				stream(res, chatEvents(body.model, { deltas: ["pong"] }, USAGE))();
