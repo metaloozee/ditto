@@ -199,7 +199,7 @@ describe("the team timeline (#116)", () => {
 		expect(read.status()).toBe(404);
 		expect(await read.text()).not.toContain("Only mine to read");
 		const page = await timelinePage(stranger);
-		await page.getByText("Nothing yet.", { exact: false }).waitFor();
+		await page.getByText("Nothing yet", { exact: true }).waitFor();
 		expect(await page.getByText("Only mine to read").count()).toBe(0);
 	}, 90_000);
 });

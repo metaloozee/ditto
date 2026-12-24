@@ -12,7 +12,7 @@ import { Button } from "#/components/ui/button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import { listNames, type TeamBot } from "#/components/workspace.tsx";
 
-const BEZEL = "rounded-2xl bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10";
+const BEZEL = "rounded-[1.25rem] bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10";
 const DISPLAY = "relative aspect-[8/5] overflow-hidden rounded-xl bg-sidebar";
 
 export function ScreenFrame(props: Omit<React.ComponentProps<"div">, "className">) {
@@ -303,7 +303,7 @@ function Dock({
 
 export function ScreenCaption({ busy, children }: { busy?: boolean; children: React.ReactNode }) {
 	return (
-		<div className="pointer-events-none absolute start-2 bottom-2 flex w-fit max-w-[calc(100%-1rem)] items-center gap-2 rounded-full bg-popover/95 px-3 py-2 text-caption shadow-md ring-1 ring-foreground/10">
+		<div className="pointer-events-none absolute start-2 bottom-2 flex w-fit max-w-[calc(100%-1rem)] items-center gap-2 rounded-sm bg-popover/95 px-3 py-2 text-caption shadow-md ring-1 ring-foreground/10">
 			{busy ? (
 				<Ring size={12} color="currentColor" />
 			) : (

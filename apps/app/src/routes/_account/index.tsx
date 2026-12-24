@@ -1539,6 +1539,7 @@ function Home() {
 						team={everyone}
 						onOpenBot={(id) => show({ bot: id })}
 						onOpenThread={threads.links.onSelect}
+						onMessageDitto={() => show({ bot: undefined })}
 					/>
 				) : (
 					desk.main

@@ -326,6 +326,7 @@ function Preview({ state }: { state: State }) {
 						<TeamTimeline
 							days={state === "empty" ? [] : [{ label: "Today", entries: TIMELINE }]}
 							owner={previewAccount}
+							onMessageDitto={() => open({ kind: "bot", id: undefined })}
 							onOpen={(place: TimelinePlace) =>
 								open(
 									place.kind === "thread"

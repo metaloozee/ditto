@@ -15,6 +15,7 @@ import {
 	WorkHistoryIcon,
 	PinIcon,
 	SidebarLeftIcon,
+	SidebarRightIcon,
 	UnfoldMoreIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -76,7 +77,6 @@ import {
 	SidebarInset,
 	SidebarMenu,
 	SidebarMenuAction,
-	SidebarMenuBadge,
 	SidebarMenuButton,
 	SidebarMenuItem,
 	SidebarProvider,
@@ -96,7 +96,10 @@ const SIDEBAR_STYLE = {
 } as React.CSSProperties;
 
 const FACE_ROW =
-	"h-14 gap-3 rounded-xl px-2 data-active:bg-background data-active:shadow-sm data-active:hover:bg-background group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-0!";
+	"h-14 gap-3 rounded-xl px-2 data-active:layer-lifted data-active:bg-lifted data-active:hover:bg-lifted group-data-[collapsible=icon]:size-12! group-data-[collapsible=icon]:p-1!";
+
+const RAIL_TRAY =
+	"group-data-[collapsible=icon]:-mx-1 group-data-[collapsible=icon]:w-12 group-data-[collapsible=icon]:rounded-xl group-data-[collapsible=icon]:bg-background group-data-[collapsible=icon]:shadow-edge";
 
 export const GREETINGS = [
 	"Hi, I’m Ditto, your Chief of Staff.",
@@ -155,7 +158,9 @@ export const teamBotOf =
 export function OwnerFace({ account, className }: { account: Account; className?: string }) {
 	return (
 		<Avatar className={className}>
-			<AvatarFallback>{initials(account.displayName || account.email) || "?"}</AvatarFallback>
+			<AvatarFallback className="bg-linear-to-b from-(--raised-top) to-(--raised) font-medium text-foreground">
+				{initials(account.displayName || account.email) || "?"}
+			</AvatarFallback>
 		</Avatar>
 	);
 }
@@ -383,7 +388,9 @@ export function WorkspaceView({
 						</div>
 					) : docked && panelOpen ? (
 						<ResizablePanelGroup orientation="horizontal">
-							<ResizablePanel minSize={360}>{conversation}</ResizablePanel>
+							<ResizablePanel minSize={360} className="[--scrollbar-inset:0.75rem]">
+								{conversation}
+							</ResizablePanel>
 							<ResizableHandle withHandle />
 							<ResizablePanel defaultSize={384} minSize={300} maxSize="55%">
 								<aside
@@ -488,7 +495,7 @@ function WorkspaceSidebar({
 			}}
 		>
 			<SidebarHeader>
-				<SidebarMenu>
+				<SidebarMenu className={RAIL_TRAY}>
 					<SidebarMenuItem>
 						<SidebarMenuButton
 							size="lg"
@@ -499,7 +506,7 @@ function WorkspaceSidebar({
 								select(undefined);
 							}}
 							tooltip={`${name} · Chief of Staff`}
-							className={cn(FACE_ROW, "group-has-data-[sidebar=menu-action]/menu-item:pe-14")}
+							className={cn(FACE_ROW, "group-has-data-[sidebar=menu-action]/menu-item:pe-10")}
 							render={<Link to="/" />}
 						>
 							<DittoMark bot={name} still className="size-10 shrink-0 *:size-full!" />
@@ -513,33 +520,6 @@ function WorkspaceSidebar({
 				</SidebarMenu>
 			</SidebarHeader>
 			<SidebarContent>
-				{desk && (
-					<DeskRow
-						{...desk}
-						onOpen={() => {
-							desk.onOpen();
-							setOpenMobile(false);
-						}}
-					/>
-				)}
-				{timeline && (
-					<TimelineRow
-						{...timeline}
-						onOpen={() => {
-							timeline.onOpen();
-							setOpenMobile(false);
-						}}
-					/>
-				)}
-				{apps && (
-					<AppsRow
-						{...apps}
-						onOpen={() => {
-							apps.onOpen();
-							setOpenMobile(false);
-						}}
-					/>
-				)}
 				{threads && (
 					<ThreadRows
 						{...threads}
@@ -567,7 +547,7 @@ function WorkspaceSidebar({
 						}
 					}
 				>
-					<SidebarMenu ref={botRows}>
+					<SidebarMenu ref={botRows} className={RAIL_TRAY}>
 						{bots?.map((bot) => (
 							<SidebarMenuItem key={bot.id}>
 								<SidebarMenuButton
@@ -597,7 +577,12 @@ function WorkspaceSidebar({
 				</SidebarSection>
 			</SidebarContent>
 			<SidebarFooter>
-				<AccountMenu account={account} onSignOut={onSignOut} />
+				<Places
+					desk={desk}
+					timeline={timeline}
+					apps={apps}
+					account={<AccountMenu account={account} onSignOut={onSignOut} />}
+				/>
 			</SidebarFooter>
 			{isMobile && newBot.sheet}
 		</Sidebar>
@@ -621,7 +606,7 @@ function SidebarPinAction() {
 						showOnHover
 						aria-label={label}
 						onClick={toggleSidebar}
-						className="top-1/2! end-2 size-10 w-10 -translate-y-1/2 rounded-sm text-muted-foreground transition-[opacity,background-color,color] duration-150 ease-out hover:bg-sidebar-accent hover:text-foreground"
+						className="top-1/2! end-0 h-14 w-8 -translate-y-1/2 aspect-auto rounded-xl text-muted-foreground transition-[opacity,color] duration-150 ease-out hover:bg-transparent hover:text-foreground"
 					/>
 				}
 			>
@@ -636,17 +621,14 @@ function SidebarPinAction() {
 }
 
 function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () => void }) {
-	const { isMobile } = useSidebar();
+	const isBar = usePlacesBar();
 	const label = account.displayName || account.email;
-	const identity = (
+	const names = (
 		<>
-			<OwnerFace account={account} />
-			<span className="grid min-w-0 flex-1 text-start leading-tight">
-				<span className="truncate font-medium">{label}</span>
-				{account.displayName ? (
-					<span className="truncate text-caption text-muted-foreground">{account.email}</span>
-				) : null}
-			</span>
+			<span className="truncate font-medium">{label}</span>
+			{account.displayName ? (
+				<span className="truncate text-caption text-muted-foreground">{account.email}</span>
+			) : null}
 		</>
 	);
 	return (
@@ -658,31 +640,52 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 							<SidebarMenuButton
 								size="lg"
 								aria-label="Account"
-								className="rounded-xl data-popup-open:bg-sidebar-accent group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-1!"
+								className={cn(
+									FOOTER_ROW,
+									"group/account",
+									isBar
+										? "rounded-full hover:bg-transparent active:bg-transparent data-open:hover:bg-transparent"
+										: "px-2 data-popup-open:bg-sidebar-accent",
+								)}
 							/>
 						}
 					>
-						{identity}
-						<HugeiconsIcon icon={UnfoldMoreIcon} className="ms-auto text-muted-foreground" />
+						<span className={FOOTER_ICON}>
+							<OwnerFace
+								account={account}
+								className={cn(
+									"ring-2 ring-transparent transition-shadow duration-150 ease-out",
+									isBar &&
+										"group-hover/account:ring-sidebar-border group-data-popup-open/account:ring-foreground/60",
+								)}
+							/>
+						</span>
+						<span className={cn("grid min-w-0 flex-1 text-start leading-tight", FOOTER_LABEL)}>
+							{names}
+						</span>
+						<HugeiconsIcon
+							icon={UnfoldMoreIcon}
+							className={cn("me-1 text-muted-foreground", FOOTER_LABEL)}
+						/>
 					</DropdownMenuTrigger>
 					<DropdownMenuContent
 						className="w-60"
-						side={isMobile ? "top" : "right"}
-						align="end"
+						side={isBar ? "top" : "right"}
+						align={isBar ? "start" : "end"}
 						sideOffset={8}
 					>
 						<DropdownMenuGroup>
-							<DropdownMenuLabel className="flex items-center gap-2 p-1.5 text-body font-normal text-foreground">
-								{identity}
+							<DropdownMenuLabel className="grid px-2 py-1.5 text-body leading-tight font-normal text-foreground">
+								{names}
 							</DropdownMenuLabel>
 						</DropdownMenuGroup>
 						<DropdownMenuSeparator />
 						<DropdownMenuGroup>
-							<DropdownMenuItem render={<Link to="/settings" />}>
+							<DropdownMenuItem className="min-h-8 gap-2 px-2" render={<Link to="/settings" />}>
 								<HugeiconsIcon icon={Settings01Icon} />
 								Settings
 							</DropdownMenuItem>
-							<DropdownMenuItem onClick={onSignOut}>
+							<DropdownMenuItem className="min-h-8 gap-2 px-2" onClick={onSignOut}>
 								<HugeiconsIcon icon={Logout01Icon} />
 								Sign out
 							</DropdownMenuItem>
@@ -793,6 +796,7 @@ function ConversationPane({
 					)}
 				</header>
 				{overlay}
+				<PanelTrigger open={panelOpen} onOpenChange={onPanelOpenChange} />
 				<Composer
 					name={name}
 					mode={composer}
@@ -836,104 +840,149 @@ function PendingCount({ count, className }: { count: number; className?: string 
 	);
 }
 
-function DeskRow({ pending, open, onOpen }: DeskLink) {
+function usePlacesBar() {
+	const { open: pinned, isMobile } = useSidebar();
+	return pinned || isMobile;
+}
+
+const FOOTER_MOTION =
+	"duration-[180ms] ease-out-strong group-data-peeking:duration-[260ms] group-data-[state=expanded]:duration-[260ms] motion-reduce:transition-none";
+const FOOTER_LABEL = cn(
+	"transition-opacity group-data-[collapsible=icon]:opacity-0 group-data-[state=expanded]:opacity-0 in-data-[mobile=true]:opacity-0",
+	FOOTER_MOTION,
+);
+const FOOTER_ROW =
+	"h-10 touch-manipulation gap-3 overflow-visible rounded-xl p-0 select-none group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-0! max-md:h-11";
+const FOOTER_ICON = "relative grid size-10 shrink-0 place-items-center max-md:size-11";
+const PLACE_GAP_REM = 0.25;
+const BAR_START_REM = 0.5;
+
+function Places({
+	desk,
+	timeline,
+	apps,
+	account,
+}: {
+	desk?: DeskLink;
+	timeline?: TimelineLink;
+	apps?: AppsLink;
+	account: React.ReactNode;
+}) {
+	const isBar = usePlacesBar();
+	const { isMobile } = useSidebar();
+	const size = isMobile ? 2.75 : 2.5;
+	const step = size + PLACE_GAP_REM;
+	const barWidth = isMobile ? 17.25 : 14.25;
+	const pending = desk?.pending ?? 0;
 	const waiting = pending === 0 ? "Nothing waiting" : `${requests(pending)} waiting`;
+	const places: PlaceLink[] = [
+		...(desk
+			? [
+					{
+						name: "Desk",
+						status: waiting,
+						icon: InboxIcon,
+						open: desk.open,
+						onOpen: desk.onOpen,
+						mark: pending > 0 && <PendingCount count={pending} className="ring-2 ring-sidebar" />,
+					},
+				]
+			: []),
+		...(timeline ? [{ ...timeline, name: "Team timeline", icon: WorkHistoryIcon }] : []),
+		...(apps
+			? [
+					{
+						name: "Apps",
+						status: apps.trouble,
+						icon: DashboardCircleAddIcon,
+						open: apps.open,
+						onOpen: apps.onOpen,
+						mark: apps.trouble && (
+							<span className="m-1 block size-2.5 rounded-full bg-destructive ring-2 ring-sidebar" />
+						),
+					},
+				]
+			: []),
+	];
+	const width = isBar ? `${size}rem` : "100%";
 	return (
-		<SidebarGroup className="pb-0">
+		<div
+			className={cn("relative transition-[height]", FOOTER_MOTION)}
+			style={{ height: `${isBar ? size : size + step * places.length}rem` }}
+		>
+			<div
+				className={cn("absolute bottom-0 left-0 transition-[transform,width]", FOOTER_MOTION)}
+				style={{ width, transform: `translateX(${isBar ? BAR_START_REM : 0}rem)` }}
+			>
+				{account}
+			</div>
 			<SidebarMenu>
-				<SidebarMenuItem>
-					<SidebarMenuButton
-						size="lg"
-						isActive={open}
-						tooltip={`Desk · ${waiting}`}
-						aria-label={`Desk, ${waiting}`}
-						onClick={onOpen}
-						className={cn(FACE_ROW, "group-has-data-[sidebar=menu-badge]/menu-item:pe-10")}
-					>
-						<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
-							<HugeiconsIcon icon={InboxIcon} className="size-5" />
-						</span>
-						<span className="grid min-w-0 flex-1 leading-tight">
-							<span className="truncate font-medium">Desk</span>
-							<span className="truncate text-caption text-muted-foreground">{waiting}</span>
-						</span>
-					</SidebarMenuButton>
-					{pending > 0 && (
-						<PendingCount
-							count={pending}
-							className="pointer-events-none absolute -end-1 -top-1 hidden ring-2 ring-sidebar group-data-[collapsible=icon]:grid"
+				{places.map((place, index) => {
+					const fromEnd = places.length - index;
+					const x = isBar ? barWidth - fromEnd * step + PLACE_GAP_REM : 0;
+					const y = isBar ? 0 : -fromEnd * step;
+					return (
+						<SidebarMenuItem
+							key={place.name}
+							className={cn("absolute bottom-0 left-0 transition-[transform,width]", FOOTER_MOTION)}
+							style={{ width, transform: `translate(${x}rem, ${y}rem)` }}
+						>
+							<Place {...place} />
+						</SidebarMenuItem>
+					);
+				})}
+			</SidebarMenu>
+		</div>
+	);
+}
+
+interface PlaceLink {
+	name: string;
+	status?: string;
+	icon: React.ComponentProps<typeof HugeiconsIcon>["icon"];
+	open: boolean;
+	onOpen: () => void;
+	mark?: React.ReactNode;
+}
+
+function Place({ name, status, icon, open, onOpen, mark }: PlaceLink) {
+	const { setOpenMobile } = useSidebar();
+	const isBar = usePlacesBar();
+	return (
+		<>
+			<Tooltip>
+				<TooltipTrigger
+					render={
+						<SidebarMenuButton
+							isActive={open}
+							aria-label={status ? `${name}, ${status}` : name}
+							onClick={() => {
+								onOpen();
+								setOpenMobile(false);
+							}}
+							className={cn(
+								FOOTER_ROW,
+								"text-muted-foreground transition-[width,height,padding,background-color,color,scale] active:scale-[0.97] data-active:layer-lifted data-active:bg-lifted data-active:hover:bg-lifted [&_svg]:size-5",
+								!isBar && "px-2",
+							)}
 						/>
-					)}
-					{pending > 0 && (
-						<SidebarMenuBadge className="end-3 top-1/2! -translate-y-1/2 rounded-full bg-foreground px-1.5 text-xs text-background tabular-nums peer-hover/menu-button:text-background peer-data-active/menu-button:text-background">
-							{pending}
-						</SidebarMenuBadge>
-					)}
-				</SidebarMenuItem>
-			</SidebarMenu>
-		</SidebarGroup>
-	);
-}
-
-function AppsRow({ open, onOpen, trouble }: AppsLink) {
-	const line = trouble ?? "What your bots can use";
-	return (
-		<SidebarGroup className="pt-0 pb-0">
-			<SidebarMenu>
-				<SidebarMenuItem>
-					<SidebarMenuButton
-						size="lg"
-						isActive={open}
-						tooltip={`Apps · ${line}`}
-						onClick={onOpen}
-						className={FACE_ROW}
-					>
-						<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
-							<HugeiconsIcon icon={DashboardCircleAddIcon} className="size-5" />
-						</span>
-						<span className="grid min-w-0 flex-1 leading-tight">
-							<span className="truncate font-medium">Apps</span>
-							<span
-								className={cn(
-									"truncate text-caption text-muted-foreground",
-									trouble && "text-destructive",
-								)}
-							>
-								{line}
+					}
+				>
+					<span className={FOOTER_ICON}>
+						<HugeiconsIcon icon={icon} />
+						{mark && (
+							<span aria-hidden className="absolute start-6 -top-1">
+								{mark}
 							</span>
-						</span>
-					</SidebarMenuButton>
-				</SidebarMenuItem>
-			</SidebarMenu>
-		</SidebarGroup>
-	);
-}
-
-function TimelineRow({ open, onOpen }: TimelineLink) {
-	return (
-		<SidebarGroup className="pt-0 pb-0">
-			<SidebarMenu>
-				<SidebarMenuItem>
-					<SidebarMenuButton
-						size="lg"
-						isActive={open}
-						tooltip="Team timeline · Who said what to whom"
-						onClick={onOpen}
-						className={FACE_ROW}
-					>
-						<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
-							<HugeiconsIcon icon={WorkHistoryIcon} className="size-5" />
-						</span>
-						<span className="grid min-w-0 flex-1 leading-tight">
-							<span className="truncate font-medium">Team timeline</span>
-							<span className="truncate text-caption text-muted-foreground">
-								Who said what to whom
-							</span>
-						</span>
-					</SidebarMenuButton>
-				</SidebarMenuItem>
-			</SidebarMenu>
-		</SidebarGroup>
+						)}
+					</span>
+					<span className={cn("min-w-0 font-medium", FOOTER_LABEL)}>{name}</span>
+				</TooltipTrigger>
+				<TooltipContent side={isBar ? "top" : "right"}>
+					{status ? `${name} · ${status}` : name}
+				</TooltipContent>
+			</Tooltip>
+		</>
 	);
 }
 
@@ -972,7 +1021,7 @@ function SidebarSection({
 					aria-label={action.label}
 					aria-haspopup="dialog"
 					aria-disabled={action.why ? true : undefined}
-					className="top-3 w-6 cursor-pointer aria-disabled:cursor-default aria-disabled:opacity-50"
+					className="end-3 top-3 w-6 cursor-pointer text-muted-foreground hover:bg-transparent hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-50"
 					onClick={() => {
 						if (action.why) return;
 						if (!open) change(true);
@@ -1031,7 +1080,7 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 			label="Threads"
 			action={onNew && { label: "New thread", onClick: onNew }}
 		>
-			<SidebarMenu>
+			<SidebarMenu className={RAIL_TRAY}>
 				{list.map((thread) => {
 					const name = groupThreadName(thread);
 					const members = listNames(thread.members.map((bot) => bot.name));
@@ -1102,6 +1151,37 @@ function ThreadStage({
 				</TooltipContent>
 			</Tooltip>
 		</>
+	);
+}
+
+function PanelTrigger({
+	open,
+	onOpenChange,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+}) {
+	return (
+		<Tooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						variant="ghost"
+						size="icon"
+						aria-label="Computer panel"
+						aria-expanded={open}
+						aria-controls={PANEL_ID}
+						onClick={() => onOpenChange(!open)}
+						className="absolute end-3 top-3 z-10 text-muted-foreground hover:text-foreground"
+					/>
+				}
+			>
+				<HugeiconsIcon icon={SidebarRightIcon} />
+			</TooltipTrigger>
+			<TooltipContent side="bottom" align="end">
+				{open ? "Hide computer" : "Show computer"}
+			</TooltipContent>
+		</Tooltip>
 	);
 }
 
@@ -1349,7 +1429,7 @@ function ComputerPanel({
 				)}
 			</div>
 			{screen ?? (
-				<div className="rounded-2xl bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10">
+				<div className="rounded-[1.25rem] bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10">
 					<div className="grid aspect-video place-items-center overflow-hidden rounded-xl bg-sidebar bg-[radial-gradient(circle,var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] text-muted-foreground [box-shadow:var(--screen-inset)]">
 						<div className="flex flex-col items-center gap-2 px-6 text-center">
 							<span className="grid size-10 place-items-center rounded-full bg-card ring-1 ring-foreground/10">
@@ -1391,7 +1471,7 @@ export function WorkspacePending() {
 			<span className="sr-only" role="status">
 				Opening your workspace
 			</span>
-			<div className="hidden w-64 flex-col gap-2 p-2 md:flex">
+			<div className="hidden w-64 flex-col justify-between gap-2 p-2 md:flex">
 				<div className="flex items-center gap-3 p-2">
 					<Skeleton className="size-10 rounded-xl" />
 					<div className="flex flex-1 flex-col gap-1.5">
@@ -1399,6 +1479,7 @@ export function WorkspacePending() {
 						<Skeleton className="h-3 w-24" />
 					</div>
 				</div>
+				<Skeleton className="m-1 size-8 rounded-full" />
 			</div>
 			<div className="flex flex-1 flex-col items-center gap-3 bg-background px-4 pt-8 md:rounded-xl">
 				<Skeleton className="size-24 rounded-[30%]" />

@@ -185,11 +185,27 @@ describe("the app connections preview", () => {
 		expect(await notice.getByText("You cancelled at GitHub").count()).toBe(0);
 	});
 
-	it("keeps the keyboard’s place when a whole kind is opened", async () => {
-		const page = await preview("browse");
-		await page.getByRole("button", { name: "See all 9 in Code" }).press("Enter");
+	it("draws only the apps near the view, reaches the last one, and starts a kind from its top", async () => {
+		const page = await preview("browse", PHONE);
+		const list = page.getByRole("list", { name: "Apps" });
+		const last = list.getByRole("button", { name: /^Google Analytics/ });
+		await list.getByRole("button", { name: /^GitHub/ }).waitFor();
+		expect(await last.count()).toBe(0);
+		await expect
+			.poll(async () => {
+				await list.evaluate((element) => {
+					const scroller = element.parentElement?.parentElement;
+					scroller?.scrollTo({ top: scroller.scrollHeight });
+				});
+				return last.isVisible();
+			})
+			.toBe(true);
+		expect(await list.getByRole("button", { name: /^GitHub/ }).count()).toBe(0);
+
 		const kind = page.getByRole("button", { name: "Code", exact: true });
-		await expect.poll(() => focused(kind)).toBe(true);
+		await kind.press("Enter");
+		await list.getByRole("button", { name: /^GitHub/ }).waitFor();
+		expect(await focused(kind)).toBe(true);
 		expect(await kind.getAttribute("aria-pressed")).toBe("true");
 	});
 
@@ -281,6 +297,42 @@ describe("the app connections preview", () => {
 	});
 });
 
+describe("the bot panel beside a long conversation", () => {
+	it("resizes from either side of its edge without scrolling the messages", async () => {
+		const { page } = await newVisitor({ viewport: { width: 1600, height: 600 } });
+		await open(page, "/design/conversation?state=find");
+		await page.getByRole("button", { name: "Computer panel" }).click();
+		const panel = page.getByRole("complementary", { name: "Computer" });
+		const edge = page.getByRole("separator");
+		const scrolled = () =>
+			page
+				.locator("[data-slot=message-scroller-viewport]")
+				.evaluate((viewport) => viewport.scrollTop);
+		await edge.waitFor();
+		await expect
+			.poll(async () => {
+				const before = await scrolled();
+				await page.waitForTimeout(300);
+				return (await scrolled()) - before;
+			})
+			.toBe(0);
+		for (const beside of [-7, 7]) {
+			const line = await edge.boundingBox();
+			const before = await panel.boundingBox();
+			if (!line || !before) throw new Error("The bot panel is not docked");
+			const from = await scrolled();
+			await page.mouse.move(line.x + beside, 300);
+			await page.mouse.down();
+			await page.mouse.move(line.x + beside - 40, 420, { steps: 4 });
+			await page.mouse.up();
+			await expect
+				.poll(async () => Math.round(((await panel.boundingBox())?.width ?? 0) - before.width))
+				.toBe(40);
+			expect(await scrolled()).toBe(from);
+		}
+	});
+});
+
 describe("workspace portraits", () => {
 	it("keeps each bot's expression when switching conversations, including with reduced motion", async () => {
 		const { page } = await newVisitor({ reducedMotion: "reduce" });
@@ -309,14 +361,11 @@ describe("workspace portraits", () => {
 		await page.getByRole("button", { name: "Ditto", exact: true }).click();
 		await page.getByRole("button", { name: "Ditto’s settings" }).click();
 		const sheet = page.getByRole("dialog", { name: "Ditto’s settings" });
-		await sheet.getByRole("button", { name: "Hoodie, Cobalt" }).click();
 		const choices = sheet.getByRole("radiogroup", { name: "Hoodie" });
 		const cinder = choices.getByRole("radio", { name: "Cinder" });
 		await cinder.locator("..").tap();
 		expect(await cinder.isChecked()).toBe(true);
-		await sheet.getByRole("button", { name: "Hoodie, Cinder" }).click();
 		await page.locator('header [data-hoodie="Cinder"]').waitFor();
-		await sheet.locator('[data-hoodie="Cinder"]').waitFor();
 		await open(page, "/design/workspace");
 		const header = page.locator("header [data-hoodie]");
 		await expect.poll(() => header.getAttribute("data-hoodie")).toBe("Cinder");

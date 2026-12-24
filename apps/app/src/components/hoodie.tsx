@@ -1,11 +1,8 @@
-import { ArrowDown01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { useAtom, useStore } from "jotai";
 import { atomWithStorage, RESET } from "jotai/utils";
-import { createContext, type Ref, useContext, useId, useState } from "react";
+import { createContext, type Ref, useContext, useId } from "react";
 
 import sheet from "./hoodies.png";
-import { Button } from "./ui/button.tsx";
 
 const HOODIES = [
 	"Cobalt",
@@ -132,63 +129,41 @@ export function useFace(name: string) {
 
 export function HoodieSetting({ name }: { name: string }) {
 	const { look, setLook } = useFace(name);
-	const [expanded, setExpanded] = useState(false);
 	const id = useId();
 	return (
 		<div className="flex flex-col gap-3">
-			<div className="flex items-center justify-between gap-3">
+			<div className="flex items-baseline justify-between gap-3">
 				<span className="font-semibold" id={id}>
 					Hoodie
 				</span>
-				<Button
-					variant="secondary"
-					aria-expanded={expanded}
-					aria-controls={expanded ? `${id}-choices` : undefined}
-					aria-label={`Hoodie, ${look}`}
-					onClick={() => setExpanded(!expanded)}
-					className="touch-manipulation max-md:h-11"
-				>
-					{look}
-					<HugeiconsIcon
-						icon={ArrowDown01Icon}
-						aria-hidden
-						className={expanded ? "rotate-180" : ""}
-					/>
-				</Button>
+				<span className="text-caption text-muted-foreground">{look}</span>
 			</div>
-			{expanded && (
-				<div
-					role="radiogroup"
-					aria-labelledby={id}
-					id={`${id}-choices`}
-					className="grid grid-cols-4 gap-2"
-				>
-					{HOODIES.map((option) => (
-						<label
-							key={option}
-							className="relative flex min-h-11 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-muted py-2 transition-[scale] duration-150 ease-out select-none has-checked:ring-2 has-checked:ring-foreground has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring active:scale-[0.97] motion-reduce:transition-none"
-						>
-							<input
-								className="sr-only"
-								type="radio"
-								name={id}
-								aria-label={option}
-								value={option}
-								checked={option === look}
-								onChange={() => setLook(option)}
-							/>
-							<span className="size-12">
-								<Hoodie look={option} expression={0} />
-							</span>
-							{option === look && (
-								<span className="absolute end-1 bottom-1 rounded-full bg-primary p-0.5 text-primary-foreground">
-									<HugeiconsIcon icon={Tick02Icon} aria-hidden className="size-3" />
-								</span>
-							)}
-						</label>
-					))}
-				</div>
-			)}
+			<div
+				role="radiogroup"
+				aria-labelledby={id}
+				className="field grid grid-cols-6 gap-1 rounded-xl p-1.5"
+			>
+				{HOODIES.map((option) => (
+					<label
+						key={option}
+						title={option}
+						className="grid aspect-square min-h-11 cursor-pointer touch-manipulation place-items-center rounded-md transition-[background-color,scale] duration-150 ease-out select-none [-webkit-tap-highlight-color:transparent] has-checked:layer-lifted has-checked:ring-[1.5px] has-checked:ring-foreground has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:not-has-checked:hover:bg-muted"
+					>
+						<input
+							className="sr-only"
+							type="radio"
+							name={id}
+							aria-label={option}
+							value={option}
+							checked={option === look}
+							onChange={() => setLook(option)}
+						/>
+						<span className="size-10">
+							<Hoodie look={option} expression={0} />
+						</span>
+					</label>
+				))}
+			</div>
 		</div>
 	);
 }

@@ -125,7 +125,7 @@ export function ConversationFind({
 							size="icon"
 							aria-label={`Find in ${name}’s messages and memory`}
 							onClick={show}
-							className="absolute end-3 top-3 z-10 text-muted-foreground hover:text-foreground"
+							className="absolute end-12 top-3 z-10 text-muted-foreground hover:text-foreground"
 						/>
 					}
 				>
@@ -221,34 +221,32 @@ export function ConversationFind({
 						<span className="@max-[28rem]/find:sr-only"> in memory</span>
 					</Button>
 				)}
-				{status !== "failed" && (
-					<>
+				{status !== "failed" && stops.length > 1 && (
+					<div className="flex shrink-0">
 						<Button
 							variant="ghost"
-							size="icon-sm"
-							className="rounded-full"
+							size="icon"
+							className="rounded-full text-muted-foreground hover:text-foreground"
 							aria-label="Older match"
-							disabled={stops.length < 2}
 							onClick={() => step(1)}
 						>
 							<HugeiconsIcon icon={ArrowUp01Icon} />
 						</Button>
 						<Button
 							variant="ghost"
-							size="icon-sm"
-							className="rounded-full"
+							size="icon"
+							className="rounded-full text-muted-foreground hover:text-foreground"
 							aria-label="Newer match"
-							disabled={stops.length < 2}
 							onClick={() => step(-1)}
 						>
 							<HugeiconsIcon icon={ArrowDown01Icon} />
 						</Button>
-					</>
+					</div>
 				)}
 				<Button
 					variant="ghost"
-					size="icon-sm"
-					className="rounded-full text-muted-foreground"
+					size="icon"
+					className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
 					aria-label="Close find"
 					onClick={close}
 				>

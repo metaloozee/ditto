@@ -39,12 +39,14 @@ export function LiveTimeline({
 	team,
 	onOpenBot,
 	onOpenThread,
+	onMessageDitto,
 }: {
 	workspaceId: string;
 	owner: Account;
 	team: readonly TeamBot[];
 	onOpenBot: (id: string) => void;
 	onOpenThread: (id: string) => void;
+	onMessageDitto: () => void;
 }) {
 	const records = useTimeline(workspaceId);
 	if (!records) return null;
@@ -52,6 +54,7 @@ export function LiveTimeline({
 		<TeamTimeline
 			days={timelineDays(records, teamBotOf(team))}
 			owner={owner}
+			onMessageDitto={onMessageDitto}
 			onOpen={(place) => {
 				if (place.kind === "direct") onOpenBot(place.bot.id);
 				else onOpenThread(place.thread.id);

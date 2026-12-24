@@ -10,6 +10,8 @@ import {
 	UncertainAppRequest,
 } from "#/components/app-requests.tsx";
 import { ApprovalRequest, type ApprovalState } from "#/components/approval-request.tsx";
+import { EmptyPane, GhostLines } from "#/components/empty-pane.tsx";
+import { Hoodie, useFace } from "#/components/hoodie.tsx";
 import {
 	type SiteRequestState,
 	SITE_SET_CHOICES,
@@ -277,6 +279,27 @@ function useLostRaceToasts(requests: readonly DeskRequest[]) {
 	}, [requests]);
 }
 
+const HAPPY = 1;
+
+function ClearedCards() {
+	const { look } = useFace("Ditto");
+	return (
+		<div className="relative h-38 w-64">
+			<span className="absolute start-1/2 top-0 size-12 -translate-x-1/2 rtl:translate-x-1/2">
+				<Hoodie look={look} expression={HAPPY} />
+			</span>
+			<span className="absolute inset-x-8 top-11 h-16 rounded-xl bg-background shadow-edge" />
+			<span className="absolute inset-x-4 top-14 h-16 rounded-xl bg-card shadow-edge" />
+			<span className="layer-lifted absolute inset-x-0 top-17 flex h-20 items-center gap-3 rounded-xl px-4">
+				<span className="grid size-10 shrink-0 place-items-center rounded-lg bg-success/15 text-success">
+					<HugeiconsIcon icon={Tick02Icon} className="size-5" />
+				</span>
+				<GhostLines widths={["80%", "50%"]} />
+			</span>
+		</div>
+	);
+}
+
 export function Desk({
 	requests,
 	...handlers
@@ -290,15 +313,21 @@ export function Desk({
 	const bots = [...new Set(oldest.map((request) => request.bot.id))];
 	return (
 		<div className="h-full overflow-y-auto overscroll-contain">
-			<div className="mx-auto flex w-full max-w-2xl flex-col gap-10 px-4 pt-14 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-10">
+			<div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-10 px-4 pt-14 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-10">
 				<header className="flex flex-col gap-1">
 					<h2 className="text-title">Desk</h2>
 					<p className="text-pretty text-muted-foreground" role="status">
 						{waiting === 0
-							? "Nothing is waiting for you."
+							? requests.length > 0 && "Nothing is waiting for you."
 							: `${plural(waiting, "request")} from your bots ${waiting === 1 ? "is" : "are"} waiting for you. Nothing runs until you answer.`}
 					</p>
 				</header>
+				{requests.length === 0 && (
+					<EmptyPane art={<ClearedCards />} title="You’re all caught up">
+						When a bot needs your OK, to open a site, run a command or change something in an app,
+						it asks here and waits.
+					</EmptyPane>
+				)}
 				{bots.map((botId) => {
 					const own = oldest.filter((request) => request.bot.id === botId);
 					const bot = own[0]?.bot;

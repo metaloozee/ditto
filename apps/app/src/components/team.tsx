@@ -12,6 +12,8 @@ import { cn } from "cn";
 import { useId, useRef, useState } from "react";
 
 import type { Account } from "#/components/account.tsx";
+import { DittoMark } from "#/components/ditto-mark.tsx";
+import { EmptyPane, GhostLines } from "#/components/empty-pane.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Checkbox } from "#/components/ui/checkbox.tsx";
@@ -730,27 +732,59 @@ const continues = (entry: TimelineEntry, before: TimelineEntry | undefined) =>
 	sameSender(before.from, entry.from) &&
 	placeKey(before.place) === placeKey(entry.place);
 
+function FirstEntries({ owner }: { owner: Account }) {
+	return (
+		<div className="relative flex w-64 flex-col gap-5 mask-b-from-40% before:absolute before:inset-y-3 before:start-3.5 before:w-px before:bg-border">
+			<span className="flex items-center gap-4">
+				<OwnerFace account={owner} className="size-7 ring-4 ring-background" />
+				<GhostLines widths={["40%", "85%"]} />
+			</span>
+			<span className="flex items-center gap-4">
+				<span className="relative size-7 shrink-0 bg-background ring-4 ring-background *:size-full!">
+					<DittoMark bot="Ditto" still />
+				</span>
+				<GhostLines widths={["30%", "70%"]} />
+			</span>
+			<span className="flex items-center gap-4">
+				<span className="relative size-7 shrink-0 rounded-full bg-muted ring-4 ring-background" />
+				<GhostLines widths={["35%", "75%"]} />
+			</span>
+		</div>
+	);
+}
+
 export function TeamTimeline({
 	days,
 	owner,
 	onOpen,
+	onMessageDitto,
 }: {
 	days: readonly TimelineDay[];
 	owner: Account;
 	onOpen: (place: TimelinePlace) => void;
+	onMessageDitto: () => void;
 }) {
 	const empty = days.every((day) => day.entries.length === 0);
 	return (
 		<div className="h-full overflow-y-auto overscroll-contain">
-			<div className="mx-auto flex w-full max-w-2xl flex-col gap-8 px-4 pt-14 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-10">
+			<div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-8 px-4 pt-14 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-10">
 				<header className="flex flex-col gap-1">
 					<h2 className="text-title">Team timeline</h2>
 					<p className="text-pretty text-muted-foreground">
-						{empty
-							? "Nothing yet. Messages to your bots, between them, and the tasks they assign each other appear here."
-							: "Every message, assignment and result in your workspace, oldest first. Only you can see it."}
+						Every message, assignment and result in your workspace, oldest first. Only you can see
+						it.
 					</p>
 				</header>
+				{empty && (
+					<EmptyPane
+						art={<FirstEntries owner={owner} />}
+						title="Nothing yet"
+						action={<Button onClick={onMessageDitto}>Message Ditto</Button>}
+					>
+						Send a bot a message and the record starts here, with everything your bots say and hand
+						to each other.
+					</EmptyPane>
+				)}
 				{days.map((day, index) => {
 					const id = `timeline-day-${index}`;
 					return (

@@ -29,6 +29,7 @@ const STATES = [
 	"answered",
 	"race",
 	"empty",
+	"clear",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -295,12 +296,16 @@ function useLater() {
 	};
 }
 
-const ON_DESK: readonly State[] = ["desk", "answered", "race", "empty"];
+const ON_DESK: readonly State[] = ["desk", "answered", "race", "empty", "clear"];
 
 function Preview({ state }: { state: State }) {
 	const later = useLater();
 	const [requests, setRequests] = useState<readonly DeskRequest[]>(
-		state === "empty" ? REQUESTS.filter((request) => request.answered) : REQUESTS,
+		state === "clear"
+			? []
+			: state === "empty"
+				? REQUESTS.filter((request) => request.answered)
+				: REQUESTS,
 	);
 	const [onDesk, setOnDesk] = useState(ON_DESK.includes(state));
 	const [bot, setBot] = useState<string>();

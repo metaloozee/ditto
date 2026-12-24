@@ -22,7 +22,7 @@ function MessageScroller({
 		>
 			<ScrollArea.Root className="relative flex min-h-0 flex-1 flex-col">
 				{children}
-				<ScrollArea.Scrollbar className="absolute inset-y-1 end-1 z-20 flex w-1 justify-center opacity-0 transition-opacity duration-300 ease-out data-hovering:opacity-100 data-hovering:duration-150 data-scrolling:opacity-100 data-scrolling:duration-0">
+				<ScrollArea.Scrollbar className="absolute inset-y-1 end-(--scrollbar-inset,0.25rem) z-20 flex w-1 justify-center opacity-0 transition-opacity duration-300 ease-out data-hovering:opacity-100 data-hovering:duration-150 data-scrolling:opacity-100 data-scrolling:duration-0">
 					<ScrollArea.Thumb className="w-full rounded-full bg-muted-foreground/25" />
 				</ScrollArea.Scrollbar>
 			</ScrollArea.Root>
