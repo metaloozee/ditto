@@ -2,10 +2,10 @@ import { ScrollArea } from "@base-ui/react/scroll-area";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { MessageScroller as MessageScrollerPrimitive } from "@shadcn/react/message-scroller";
-import { cn } from "cn";
 import type * as React from "react";
 
 import { Button } from "#/components/ui/button.tsx";
+import { cn } from "#/lib/cn.ts";
 
 const MessageScrollerProvider = MessageScrollerPrimitive.Provider;
 
@@ -23,7 +23,7 @@ function MessageScroller({
 			<ScrollArea.Root className="relative flex min-h-0 flex-1 flex-col">
 				{children}
 				<ScrollArea.Scrollbar className="absolute inset-y-1 end-(--scrollbar-inset,0.25rem) z-20 flex w-1 justify-center opacity-0 transition-opacity duration-300 ease-out data-hovering:opacity-100 data-hovering:duration-150 data-scrolling:opacity-100 data-scrolling:duration-0">
-					<ScrollArea.Thumb className="w-full rounded-full bg-muted-foreground/25" />
+					<ScrollArea.Thumb className="w-full rounded-full bg-ink/12" />
 				</ScrollArea.Scrollbar>
 			</ScrollArea.Root>
 		</MessageScrollerPrimitive.Root>
@@ -90,7 +90,7 @@ function MessageScrollerButton({
 			data-slot="message-scroller-button"
 			direction={direction}
 			className={cn(
-				"rounded-full shadow-md ring-1 ring-foreground/10 transition-[opacity,translate,scale] duration-200 ease-(--ease-out-strong) data-[active=false]:pointer-events-none data-[active=false]:scale-95 data-[active=false]:opacity-0 data-[active=false]:duration-150 data-[direction=end]:data-[active=false]:translate-y-1 data-[direction=start]:data-[active=false]:-translate-y-1 data-[direction=start]:[&_svg]:rotate-180",
+				"rounded-full ring-1 ring-ink/12 transition-[opacity,translate,scale] duration-200 ease-(--ease-out-strong) data-[active=false]:pointer-events-none data-[active=false]:scale-95 data-[active=false]:opacity-0 data-[active=false]:duration-150 data-[direction=end]:data-[active=false]:translate-y-1 data-[direction=start]:data-[active=false]:-translate-y-1 data-[direction=start]:[&_svg]:rotate-180",
 				className,
 			)}
 			render={<Button variant="secondary" size="icon" />}

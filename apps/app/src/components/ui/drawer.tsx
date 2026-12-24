@@ -1,5 +1,6 @@
 import { Drawer as DrawerPrimitive } from "@base-ui/react/drawer";
-import { cn } from "cn";
+
+import { cn } from "#/lib/cn.ts";
 
 function Drawer(props: DrawerPrimitive.Root.Props) {
 	return <DrawerPrimitive.Root data-slot="drawer" {...props} />;
@@ -19,14 +20,14 @@ function DrawerContent({
 			<DrawerPrimitive.Portal>
 				<DrawerPrimitive.Backdrop
 					data-slot="drawer-overlay"
-					className={cn(BACKDROP, "bg-black/40 dark:bg-black/55")}
+					className={cn(BACKDROP, "bg-ground/70")}
 				/>
 				<DrawerPrimitive.Viewport className="pointer-events-none fixed inset-0 z-50 flex justify-end p-2">
 					<DrawerPrimitive.Popup
 						data-slot="drawer-content"
 						data-side="end"
 						className={cn(
-							"sheet-motion pointer-events-auto flex h-full w-[min(26rem,100%)] flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10 outline-none data-swiping:select-none",
+							"sheet-motion pointer-events-auto flex h-full w-[min(26rem,100%)] flex-col overflow-hidden rounded-xl bg-surface text-ink ring-1 ring-ink/12 outline-none data-swiping:select-none",
 							className,
 						)}
 						{...props}
@@ -43,18 +44,18 @@ function DrawerContent({
 		<DrawerPrimitive.Portal>
 			<DrawerPrimitive.Backdrop
 				data-slot="drawer-overlay"
-				className={cn(BACKDROP, "bg-black/40")}
+				className={cn(BACKDROP, "bg-ground/70")}
 			/>
 			<DrawerPrimitive.Viewport className="fixed inset-0 z-50 flex items-end justify-center">
 				<DrawerPrimitive.Popup
 					data-slot="drawer-content"
 					className={cn(
-						"-mb-12 flex max-h-[calc(85dvh+3rem)] w-full flex-col overflow-y-auto overscroll-contain rounded-t-xl bg-popover px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px)+3rem)] text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-none [transform:translateY(var(--drawer-swipe-movement-y))] transition-transform duration-[450ms] ease-drawer data-ending-style:[transform:translateY(calc(100%-3rem+2px))] data-ending-style:duration-[calc(var(--drawer-swipe-strength)*400ms)] data-starting-style:[transform:translateY(calc(100%-3rem+2px))] data-swiping:select-none",
+						"-mb-12 flex max-h-[calc(85dvh+3rem)] w-full flex-col overflow-y-auto overscroll-contain rounded-t-xl bg-surface px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px)+3rem)] text-ink ring-1 ring-ink/12 outline-none [transform:translateY(var(--drawer-swipe-movement-y))] transition-transform duration-[450ms] ease-drawer data-ending-style:[transform:translateY(calc(100%-3rem+2px))] data-ending-style:duration-[calc(var(--drawer-swipe-strength)*400ms)] data-starting-style:[transform:translateY(calc(100%-3rem+2px))] data-swiping:select-none",
 						className,
 					)}
 					{...props}
 				>
-					<div aria-hidden className="mx-auto mb-3 h-1 w-10 shrink-0 rounded-full bg-muted" />
+					<div aria-hidden className="mx-auto mb-3 h-1 w-10 shrink-0 rounded-full bg-ink/6" />
 					<DrawerPrimitive.Content className="flex min-h-0 flex-col">
 						{children}
 					</DrawerPrimitive.Content>

@@ -1,16 +1,16 @@
 import { Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { useState } from "react";
 
 import { Input } from "#/components/ui/input.tsx";
 import type { ShownApp } from "#/lib/apps.ts";
+import { cn } from "#/lib/cn.ts";
 
 const SIZES = {
-	20: ["size-5 rounded-[6px] text-[0.6875rem]", "size-3.5"],
-	24: ["size-6 rounded-[8px] text-[0.75rem]", "size-4"],
-	32: ["size-8 rounded-lg text-sm", "size-5"],
-	48: ["size-12 rounded-xl text-heading [box-shadow:var(--button-drop)]", "size-7 rounded-[4px]"],
+	20: ["size-5 rounded-[6px] text-caption", "size-3.5"],
+	24: ["size-6 rounded-[8px] text-caption", "size-4"],
+	32: ["size-8 rounded-lg text-body", "size-5"],
+	48: ["size-12 rounded-xl text-heading", "size-7 rounded-[4px]"],
 } as const;
 
 export function AppTile({
@@ -28,7 +28,7 @@ export function AppTile({
 		<span
 			aria-hidden
 			className={cn(
-				"grid shrink-0 place-items-center bg-white font-semibold text-black outline-1 -outline-offset-1 outline-black/10 select-none",
+				"grid shrink-0 place-items-center bg-ground font-semibold text-ink dark:bg-ink dark:text-ground outline-1 -outline-offset-1 outline-ink/12 select-none",
 				tile,
 				className,
 			)}
@@ -66,7 +66,7 @@ export function SearchField({
 			<HugeiconsIcon
 				icon={Search01Icon}
 				aria-hidden
-				className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+				className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-ink/70"
 			/>
 			<Input
 				type="search"

@@ -18,6 +18,7 @@ import { Route as AccountSettingsRouteImport } from './routes/_account/settings'
 import { Route as DesignApprovalRequestRouteImport } from './routes/design_.approval-request'
 import { Route as DesignAppsRouteImport } from './routes/design_.apps'
 import { Route as DesignAuthRouteImport } from './routes/design_.auth'
+import { Route as DesignBreakRouteImport } from './routes/design_.break'
 import { Route as DesignConversationRouteImport } from './routes/design_.conversation'
 import { Route as DesignDeletionRouteImport } from './routes/design_.deletion'
 import { Route as DesignDeskRouteImport } from './routes/design_.desk'
@@ -73,6 +74,11 @@ const DesignAppsRoute = DesignAppsRouteImport.update({
 const DesignAuthRoute = DesignAuthRouteImport.update({
   id: '/design_/auth',
   path: '/design/auth',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DesignBreakRoute = DesignBreakRouteImport.update({
+  id: '/design_/break',
+  path: '/design/break',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DesignConversationRoute = DesignConversationRouteImport.update({
@@ -146,6 +152,7 @@ export interface FileRoutesByFullPath {
   '/design/approval-request': typeof DesignApprovalRequestRoute
   '/design/apps': typeof DesignAppsRoute
   '/design/auth': typeof DesignAuthRoute
+  '/design/break': typeof DesignBreakRoute
   '/design/conversation': typeof DesignConversationRoute
   '/design/deletion': typeof DesignDeletionRoute
   '/design/desk': typeof DesignDeskRoute
@@ -167,6 +174,7 @@ export interface FileRoutesByTo {
   '/design/approval-request': typeof DesignApprovalRequestRoute
   '/design/apps': typeof DesignAppsRoute
   '/design/auth': typeof DesignAuthRoute
+  '/design/break': typeof DesignBreakRoute
   '/design/conversation': typeof DesignConversationRoute
   '/design/deletion': typeof DesignDeletionRoute
   '/design/desk': typeof DesignDeskRoute
@@ -191,6 +199,7 @@ export interface FileRoutesById {
   '/design_/approval-request': typeof DesignApprovalRequestRoute
   '/design_/apps': typeof DesignAppsRoute
   '/design_/auth': typeof DesignAuthRoute
+  '/design_/break': typeof DesignBreakRoute
   '/design_/conversation': typeof DesignConversationRoute
   '/design_/deletion': typeof DesignDeletionRoute
   '/design_/desk': typeof DesignDeskRoute
@@ -216,6 +225,7 @@ export interface FileRouteTypes {
     | '/design/approval-request'
     | '/design/apps'
     | '/design/auth'
+    | '/design/break'
     | '/design/conversation'
     | '/design/deletion'
     | '/design/desk'
@@ -237,6 +247,7 @@ export interface FileRouteTypes {
     | '/design/approval-request'
     | '/design/apps'
     | '/design/auth'
+    | '/design/break'
     | '/design/conversation'
     | '/design/deletion'
     | '/design/desk'
@@ -260,6 +271,7 @@ export interface FileRouteTypes {
     | '/design_/approval-request'
     | '/design_/apps'
     | '/design_/auth'
+    | '/design_/break'
     | '/design_/conversation'
     | '/design_/deletion'
     | '/design_/desk'
@@ -283,6 +295,7 @@ export interface RootRouteChildren {
   DesignApprovalRequestRoute: typeof DesignApprovalRequestRoute
   DesignAppsRoute: typeof DesignAppsRoute
   DesignAuthRoute: typeof DesignAuthRoute
+  DesignBreakRoute: typeof DesignBreakRoute
   DesignConversationRoute: typeof DesignConversationRoute
   DesignDeletionRoute: typeof DesignDeletionRoute
   DesignDeskRoute: typeof DesignDeskRoute
@@ -359,6 +372,13 @@ declare module '@tanstack/react-router' {
       path: '/design/auth'
       fullPath: '/design/auth'
       preLoaderRoute: typeof DesignAuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/design_/break': {
+      id: '/design_/break'
+      path: '/design/break'
+      fullPath: '/design/break'
+      preLoaderRoute: typeof DesignBreakRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/design_/conversation': {
@@ -471,6 +491,7 @@ const rootRouteChildren: RootRouteChildren = {
   DesignApprovalRequestRoute: DesignApprovalRequestRoute,
   DesignAppsRoute: DesignAppsRoute,
   DesignAuthRoute: DesignAuthRoute,
+  DesignBreakRoute: DesignBreakRoute,
   DesignConversationRoute: DesignConversationRoute,
   DesignDeletionRoute: DesignDeletionRoute,
   DesignDeskRoute: DesignDeskRoute,

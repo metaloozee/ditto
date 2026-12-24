@@ -166,18 +166,16 @@ export function ExchangeItem({
 		<MessageScrollerItem messageId={exchange.id} scrollAnchor>
 			{lead}
 			{marker && (
-				<p className="pt-2 pb-4 text-center text-caption text-muted-foreground tabular-nums">
-					{marker}
-				</p>
+				<p className="pt-2 pb-4 text-center text-caption text-ink/70 tabular-nums">{marker}</p>
 			)}
 			<Conversation
 				data-highlighted={highlighted || undefined}
 				tabIndex={highlighted ? -1 : undefined}
-				className="-m-2 rounded-3xl p-2 outline-2 -outline-offset-2 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-ring/60 data-highlighted:duration-150"
+				className="-m-2 rounded-3xl p-2 outline-2 -outline-offset-2 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-accent/50 data-highlighted:duration-150"
 			>
 				{exchange.message === undefined ? null : exchange.caption ? (
 					<ConversationBubble>
-						<span className="ps-1 text-caption text-muted-foreground">{exchange.caption}</span>
+						<span className="ps-1 text-caption text-ink/70">{exchange.caption}</span>
 						<ConversationContent className="whitespace-pre-line">
 							{exchange.message}
 						</ConversationContent>
@@ -187,8 +185,8 @@ export function ExchangeItem({
 						<ConversationContent>{exchange.message}</ConversationContent>
 					</ConversationBubble>
 				)}
-				{exchange.replies.map((text) => (
-					<ConversationBubble key={text}>
+				{exchange.replies.map((text, index) => (
+					<ConversationBubble key={`${index} ${text}`}>
 						<ConversationContent className="whitespace-pre-line">{text}</ConversationContent>
 					</ConversationBubble>
 				))}
@@ -226,7 +224,7 @@ function LoadingEarlier() {
 
 function EarlierFailed({ onRetry }: { onRetry?: () => void }) {
 	return (
-		<p role="alert" className="pb-4 text-center text-caption text-pretty text-muted-foreground">
+		<p role="alert" className="pb-4 text-center text-caption text-pretty text-ink/70">
 			Earlier messages didn’t load.{" "}
 			<Button variant="link" size="xs" className="h-auto px-0 align-baseline" onClick={onRetry}>
 				Try again
@@ -249,7 +247,7 @@ export function ReplyConnection({
 	return (
 		<span
 			role="status"
-			className="block min-h-5 ps-1 text-caption text-pretty wrap-break-word text-muted-foreground"
+			className="block min-h-5 ps-1 text-caption text-pretty wrap-break-word text-ink/70"
 		>
 			{link === "reconnecting" ? (
 				<>

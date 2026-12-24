@@ -1,8 +1,9 @@
-import { cn } from "cn";
 import { OTPInput, OTPInputContext } from "input-otp";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import * as React from "react";
 import { flushSync } from "react-dom";
+
+import { cn } from "#/lib/cn.ts";
 
 type Sweep = { id: number; from: number; to: number; tone: "paste" | "success" };
 
@@ -252,7 +253,7 @@ function InputOTPRing() {
 			transition={{ x: move, y: move, width: move, height: move, opacity: appear }}
 			className={cn(
 				"pointer-events-none absolute top-0 left-0 z-20 rounded-lg ring-2",
-				invalid ? "ring-destructive" : "ring-ring",
+				invalid ? "ring-danger" : "ring-accent",
 			)}
 		/>
 	);
@@ -282,7 +283,7 @@ function InputOTPSlot({
 			data-index={index}
 			aria-invalid={invalid || undefined}
 			className={cn(
-				"relative flex h-12 min-w-0 flex-1 items-center justify-center rounded-lg field font-mono text-xl font-medium tabular-nums data-[active=true]:z-10 aria-invalid:border-destructive/50",
+				"relative flex h-12 min-w-0 flex-1 items-center justify-center rounded-lg field font-mono text-title font-medium tabular-nums data-[active=true]:z-10 aria-invalid:border-danger/50",
 				swept && sweep?.tone === "success" && "otp-bounce",
 				className,
 			)}
@@ -311,7 +312,7 @@ function InputOTPSlot({
 				<span
 					aria-hidden
 					className={cn(
-						"col-start-1 row-start-1 text-muted-foreground/40 transition-opacity duration-150 ease-out motion-reduce:transition-none",
+						"col-start-1 row-start-1 text-ink/50 transition-opacity duration-150 ease-out motion-reduce:transition-none",
 						char ? "opacity-0" : "opacity-100",
 					)}
 					style={{ transitionDelay: `${delay}s` }}
@@ -351,7 +352,7 @@ function InputOTPSlot({
 							}}
 							transition={reduceMotion ? { duration: 0 } : { ...DIGIT_SPRING, delay }}
 							style={{ transformOrigin: "center bottom", transformStyle: "preserve-3d" }}
-							className="col-start-1 row-start-1 text-foreground"
+							className="col-start-1 row-start-1 text-ink"
 						>
 							{char}
 						</motion.span>

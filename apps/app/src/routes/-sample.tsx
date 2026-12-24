@@ -1,5 +1,4 @@
 import { Link, type LinkProps } from "@tanstack/react-router";
-import { cn } from "cn";
 import { type ComponentProps, type ReactNode, useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
@@ -13,6 +12,7 @@ import {
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { type GroupThread, type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
+import { cn } from "#/lib/cn.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 
 const workspace: Workspace = {
@@ -71,17 +71,17 @@ export function StateNav({
 	return (
 		<nav
 			aria-label={label}
-			className="fixed end-3 z-40 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10 max-md:start-14 max-md:top-3 max-md:max-h-24 max-md:overflow-y-auto md:bottom-3"
+			className="fixed end-3 z-40 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl bg-surface p-1 ring-1 ring-ink/12 max-md:start-14 max-md:top-3 max-md:max-h-24 max-md:overflow-y-auto md:bottom-3"
 		>
-			<span className="w-10 ps-1.5 text-caption text-muted-foreground">State</span>
+			<span className="w-10 ps-2 text-caption text-ink/70">State</span>
 			{states.map((name) => (
 				<Link
 					key={name}
 					to={to}
 					search={{ state: name } as LinkProps["search"]}
 					className={`text-caption ${cn(
-						"rounded-lg px-2.5 py-1 text-muted-foreground",
-						name === state && "bg-muted text-foreground",
+						"rounded-lg px-2 py-1 text-ink/70",
+						name === state && "bg-ink/6 text-ink",
 					)}`}
 					aria-current={name === state ? "page" : undefined}
 				>
@@ -244,36 +244,33 @@ const PAGES: Record<Page, { tabs: string[]; url: string }> = {
 };
 
 const Bar = ({ w, className }: { w: string; className?: string }) => (
-	<span
-		className={cn("block h-[1.6cqi] rounded-full bg-foreground/15", className)}
-		style={{ width: w }}
-	/>
+	<span className={cn("block h-[1.6cqi] rounded-full bg-ink/12", className)} style={{ width: w }} />
 );
 
 export function MockScreen({ page }: { page: Page }) {
 	const { tabs, url } = PAGES[page];
 	return (
 		<div aria-hidden className="size-full [container-type:inline-size]">
-			<div className="flex size-full flex-col overflow-hidden bg-muted text-[2.4cqi] leading-none">
+			<div className="flex size-full flex-col overflow-hidden bg-ink/6 text-[2.4cqi]">
 				<div className="flex gap-[1cqi] px-[1.5cqi] pt-[1.2cqi] text-[2.2cqi]">
 					{tabs.map((tab, index) => (
 						<span
 							key={tab}
 							className={cn(
 								"rounded-t-[1cqi] px-[2cqi] py-[1.2cqi]",
-								index === 0 ? "bg-card text-foreground" : "text-muted-foreground",
+								index === 0 ? "bg-surface text-ink" : "text-ink/70",
 							)}
 						>
 							{tab}
 						</span>
 					))}
 				</div>
-				<div className="bg-card px-[1.5cqi] py-[1.2cqi]">
-					<span className="block rounded-full bg-muted px-[2cqi] py-[1.1cqi] font-mono text-[2cqi] text-muted-foreground">
+				<div className="bg-surface px-[1.5cqi] py-[1.2cqi]">
+					<span className="block rounded-full bg-ink/6 px-[2cqi] py-[1.1cqi] font-mono text-[2cqi] text-ink/70">
 						{url}
 					</span>
 				</div>
-				<div className="flex flex-1 flex-col gap-[2cqi] bg-background p-[4cqi]">
+				<div className="flex flex-1 flex-col gap-[2cqi] bg-ground p-[4cqi]">
 					{page === "writer" && (
 						<>
 							<span className="text-[4.4cqi] font-semibold">Ship faster with Acme 3</span>
@@ -304,7 +301,7 @@ export function MockScreen({ page }: { page: Page }) {
 								].map(([plan, price]) => (
 									<span
 										key={plan}
-										className="flex flex-col gap-[2cqi] rounded-[1.4cqi] border bg-card p-[2.4cqi]"
+										className="flex flex-col gap-[2cqi] rounded-[1.4cqi] border bg-surface p-[2.4cqi]"
 									>
 										{plan}
 										<span className="text-[4cqi] font-semibold">{price}</span>
@@ -321,7 +318,7 @@ export function MockScreen({ page }: { page: Page }) {
 							{"Plan,Seats,Monthly,Yearly,Hobby,40,$0,$0,Team,40,$720,$7344,Pro,40,$800,$8160,Scale,40,$1200,$12240"
 								.split(",")
 								.map((cell, index) => (
-									<span key={index} className={cn(index < 4 && "bg-muted font-medium")}>
+									<span key={index} className={cn(index < 4 && "bg-ink/6 font-medium")}>
 										{cell}
 									</span>
 								))}

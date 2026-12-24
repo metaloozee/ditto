@@ -43,10 +43,10 @@ export function ComputerPowerControl({
 				) : (
 					<span aria-hidden className="relative flex size-2">
 						{running && (
-							<span className="absolute inline-flex size-full animate-ping rounded-full bg-signal opacity-75 motion-reduce:animate-none" />
+							<span className="absolute inline-flex size-full animate-ping rounded-full bg-accent opacity-75 motion-reduce:animate-none" />
 						)}
 						<span
-							className={`relative inline-flex size-2 rounded-full ${running ? "bg-signal" : "bg-muted-foreground/60"}`}
+							className={`relative inline-flex size-2 rounded-full ${running ? "bg-accent" : "bg-ink/50"}`}
 						/>
 					</span>
 				)}
@@ -110,7 +110,7 @@ function StopAnyway({ power }: { power: ComputerPower }) {
 				{power.losing.map((loss) => (
 					<p key={loss}>{LOSING[loss]}</p>
 				))}
-				<p className="text-muted-foreground">It starts again when a bot needs it.</p>
+				<p className="text-ink/70">It starts again when a bot needs it.</p>
 			</div>
 		</TaskSheet>
 	);

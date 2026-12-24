@@ -49,14 +49,14 @@ const codeStates: [string, CodeStatus, number, "sign-in" | "sign-up", boolean?][
 	["Too many wrong sign-up codes", { kind: "locked" }, 0, "sign-up"],
 ];
 
-const link = "font-medium text-link underline-offset-4 hover:underline";
+const link = "font-medium text-accent underline-offset-4 hover:underline";
 
 function AuthDesigns() {
 	return (
-		<main className="mx-auto flex max-w-5xl flex-col gap-10 px-4 py-10 sm:px-8">
+		<main className="mx-auto flex max-w-5xl flex-col gap-8 px-4 py-8 sm:px-8">
 			<header className="flex flex-col gap-2">
 				<h1>Authentication</h1>
-				<p className="max-w-prose text-muted-foreground">
+				<p className="max-w-prose text-ink/70">
 					Sign-in, sign-up, the signed-in home, and Settings. Links open live routes and redirect
 					states. The component previews show how each screen renders with sample information.
 				</p>
@@ -126,7 +126,7 @@ function AuthDesigns() {
 			</Group>
 
 			<Group title="Toasts">
-				<p className="max-w-prose text-muted-foreground">
+				<p className="max-w-prose text-ink/70">
 					Feedback arrives as a toast. Hover, focus or hold the stack to fan it out and pause it;
 					drag a toast away to dismiss it.
 				</p>
@@ -180,14 +180,14 @@ function AuthDesigns() {
 			</Group>
 
 			<Group title="Code email">
-				<p className="max-w-prose text-muted-foreground">
+				<p className="max-w-prose text-ink/70">
 					The email behind every code step: sign-up, sign-in and linking email in Settings.
 				</p>
 				<Frame label={`Subject: ${sampleEmail.subject}`} flush>
 					<iframe
 						title="Code email preview"
 						srcDoc={sampleEmailHtml}
-						className="h-[600px] w-full bg-white"
+						className="h-[600px] w-full bg-ground"
 					/>
 				</Frame>
 			</Group>
@@ -238,12 +238,12 @@ function Frame({
 }) {
 	return (
 		<figure className="flex min-w-0 flex-col gap-2">
-			<figcaption className="font-mono text-caption text-muted-foreground">{label}</figcaption>
+			<figcaption className="font-mono text-caption text-ink/70">{label}</figcaption>
 			<div
 				className={
 					flush
-						? "overflow-hidden rounded-2xl border bg-background"
-						: "grid place-items-center rounded-2xl border bg-background px-4 py-10"
+						? "overflow-hidden rounded-2xl border bg-ground"
+						: "grid place-items-center rounded-2xl border bg-ground px-4 py-8"
 				}
 			>
 				{children}

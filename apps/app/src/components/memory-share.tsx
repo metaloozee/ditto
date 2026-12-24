@@ -1,24 +1,19 @@
 import { SquareLock02Icon, Tick02Icon, UserGroupIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { Ring } from "loading-dev";
 
 import { Morph } from "#/components/site-request.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { ConversationBubble } from "#/components/ui/conversation.tsx";
+import { cn } from "#/lib/cn.ts";
 
 export function MemoryReceipt({ name, onView }: { name: string; onView: () => void }) {
 	return (
-		<p className="ps-1 text-caption text-pretty wrap-break-word text-muted-foreground">
-			<HugeiconsIcon icon={SquareLock02Icon} className="me-1.5 inline size-3.5 align-[-0.15em]" />
+		<p className="ps-1 text-caption text-pretty wrap-break-word text-ink/70">
+			<HugeiconsIcon icon={SquareLock02Icon} className="me-2 inline size-3.5 align-[-0.15em]" />
 			Saved to {name}’s memory · only {name} uses it{" "}
-			<Button
-				variant="link"
-				size="xs"
-				className="ms-0.5 h-auto px-0 align-baseline"
-				onClick={onView}
-			>
+			<Button variant="link" size="xs" className="ms-1 h-auto px-0 align-baseline" onClick={onView}>
 				View
 			</Button>
 		</p>
@@ -27,15 +22,10 @@ export function MemoryReceipt({ name, onView }: { name: string; onView: () => vo
 
 export function ProfileCaption({ how, onView }: { how: string; onView: () => void }) {
 	return (
-		<p className="ps-1 text-caption text-pretty wrap-break-word text-muted-foreground">
-			<HugeiconsIcon icon={UserGroupIcon} className="me-1.5 inline size-3.5 align-[-0.15em]" />
+		<p className="ps-1 text-caption text-pretty wrap-break-word text-ink/70">
+			<HugeiconsIcon icon={UserGroupIcon} className="me-2 inline size-3.5 align-[-0.15em]" />
 			{how}, from your shared profile{" "}
-			<Button
-				variant="link"
-				size="xs"
-				className="ms-0.5 h-auto px-0 align-baseline"
-				onClick={onView}
-			>
+			<Button variant="link" size="xs" className="ms-1 h-auto px-0 align-baseline" onClick={onView}>
 				View
 			</Button>
 		</p>
@@ -67,12 +57,12 @@ export function ShareCard({
 						<div className="flex flex-col gap-3 py-4">
 							<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
 								<span className="flex items-center gap-2 font-medium whitespace-nowrap">
-									<HugeiconsIcon icon={UserGroupIcon} className="size-4 text-muted-foreground" />
+									<HugeiconsIcon icon={UserGroupIcon} className="size-4 text-ink/70" />
 									Shared profile
 								</span>
 								<span
 									role="status"
-									className="flex items-center gap-1.5 text-caption whitespace-nowrap text-muted-foreground"
+									className="flex items-center gap-2 text-caption whitespace-nowrap text-ink/70"
 								>
 									{state === "pending" ? (
 										<>
@@ -81,7 +71,7 @@ export function ShareCard({
 										</>
 									) : state === "shared" ? (
 										<>
-											<HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-success" />
+											<HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-ink" />
 											Added by Ditto
 										</>
 									) : (
@@ -91,14 +81,11 @@ export function ShareCard({
 							</div>
 							<p
 								dir="auto"
-								className={cn(
-									"text-pretty wrap-break-word",
-									state === "undone" && "text-muted-foreground",
-								)}
+								className={cn("text-pretty wrap-break-word", state === "undone" && "text-ink/70")}
 							>
 								{preference}
 							</p>
-							<p className="text-caption text-pretty wrap-break-word text-muted-foreground">
+							<p className="text-caption text-pretty wrap-break-word text-ink/70">
 								{state === "pending"
 									? `${from} passed this to Ditto, who keeps the preferences every bot shares.`
 									: state === "shared"

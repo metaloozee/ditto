@@ -8,7 +8,6 @@ import {
 	UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import * as React from "react";
 
 import { FACT_LENGTH } from "#/bot-rpc.ts";
@@ -25,6 +24,7 @@ import {
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { cn } from "#/lib/cn.ts";
 import type { MemoryChange, MemoryScope, RememberedFact, UntrustedSource } from "#/lib/memory.ts";
 
 export interface BotMemory {
@@ -69,7 +69,7 @@ function next(kind: MemoryChange["kind"], name: string, scope: MemoryScope) {
 }
 
 function Origin({ source, start = false }: { source: UntrustedSource; start?: boolean }) {
-	const mono = (text: string) => <span className="font-mono text-[0.75rem]">{text}</span>;
+	const mono = (text: string) => <span className="font-mono text-caption">{text}</span>;
 	switch (source.kind) {
 		case "computer":
 			return start ? "From the shared computer" : "from the shared computer";
@@ -114,16 +114,13 @@ function Caption({
 	const latest = fact.versions.at(-1);
 	const source = fact.source;
 	return (
-		<p
-			role="status"
-			className="text-caption text-pretty wrap-break-word text-muted-foreground tabular-nums"
-		>
+		<p role="status" className="text-caption text-pretty wrap-break-word text-ink/70 tabular-nums">
 			{recent ? (
 				<>
 					{recent.kind !== "forgotten" && (
 						<HugeiconsIcon
 							icon={Tick02Icon}
-							className="me-1 inline size-3.5 align-[-0.15em] text-success"
+							className="me-1 inline size-3.5 align-[-0.15em] text-ink"
 						/>
 					)}
 					{next(recent.kind, name, scope)}
@@ -163,7 +160,7 @@ function Versions({
 	onRestore: (index: number) => void;
 }) {
 	return (
-		<ol className="flex flex-col gap-2 border-s-2 border-border ps-3">
+		<ol className="flex flex-col gap-2 border-s-2 border-ink/12 ps-3">
 			{fact.versions
 				.map((version, index) => ({ version, index }))
 				.reverse()
@@ -173,11 +170,11 @@ function Versions({
 						<li key={index} className="flex flex-col gap-1">
 							<p
 								dir="auto"
-								className={cn("text-pretty wrap-break-word", !current && "text-muted-foreground")}
+								className={cn("text-pretty wrap-break-word", !current && "text-ink/70")}
 							>
 								{version.text}
 							</p>
-							<span className="flex flex-wrap items-center gap-x-2 text-caption text-muted-foreground tabular-nums">
+							<span className="flex flex-wrap items-center gap-x-2 text-caption text-ink/70 tabular-nums">
 								{current
 									? "In use"
 									: version.how === "saved"
@@ -237,9 +234,9 @@ function Editor({
 				onKeyDown={(event) => {
 					if (event.key === "Escape") onCancel();
 				}}
-				className="min-h-16"
+				className="min-h-16 focus-visible:ring-inset"
 			/>
-			<span className="text-caption text-muted-foreground">
+			<span className="text-caption text-ink/70">
 				{name} uses your wording from your next message. The old version stays in its history.
 			</span>
 			<div className="flex flex-wrap gap-2">
@@ -281,7 +278,7 @@ function FactMenu({
 						variant="ghost"
 						size="icon-sm"
 						aria-label="Memory actions"
-						className="text-muted-foreground hover:text-foreground data-popup-open:text-foreground"
+						className="text-ink/70 hover:text-ink data-popup-open:text-ink"
 					/>
 				}
 			>
@@ -354,7 +351,7 @@ function FactRow({
 		<li
 			ref={row}
 			data-highlighted={ring || undefined}
-			className="rounded-lg py-3 outline-2 outline-offset-4 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-ring/60 data-highlighted:duration-150"
+			className="rounded-lg py-3 outline-2 outline-offset-4 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-accent/50 data-highlighted:duration-150"
 		>
 			<Morph id={editing ? "edit" : "view"}>
 				{editing ? (
@@ -371,15 +368,14 @@ function FactRow({
 						}}
 					/>
 				) : (
-					<div className="flex flex-col gap-2.5">
+					<div className="flex flex-col gap-2">
 						<div className="flex items-start gap-3">
 							<div className="flex min-w-0 flex-1 flex-col gap-1">
 								<p
 									dir="auto"
 									className={cn(
 										"text-pretty wrap-break-word",
-										fact.forgotten &&
-											"text-muted-foreground line-through decoration-muted-foreground/60",
+										fact.forgotten && "text-ink/70 line-through decoration-ink/50",
 									)}
 								>
 									{currentText(fact)}
@@ -391,7 +387,7 @@ function FactRow({
 									ref={undo}
 									variant="ghost"
 									size="sm"
-									className="shrink-0 text-muted-foreground hover:text-foreground"
+									className="shrink-0 text-ink/70 hover:text-ink"
 									onClick={memory.undo}
 								>
 									Undo
@@ -431,11 +427,11 @@ function FactRow({
 function Empty({ name }: { name: string }) {
 	return (
 		<div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
-			<span className="grid size-10 place-items-center rounded-full bg-muted text-muted-foreground">
+			<span className="grid size-10 place-items-center rounded-full bg-ink/6 text-ink/70">
 				<HugeiconsIcon icon={AiBrain01Icon} className="size-5" />
 			</span>
 			<p className="font-medium">{name} hasn’t remembered anything yet</p>
-			<p className="max-w-xs text-caption text-pretty text-muted-foreground">
+			<p className="max-w-xs text-caption text-pretty text-ink/70">
 				When you tell {name} something worth keeping, like a deadline or how you like things done,
 				it shows up here.
 			</p>
@@ -449,7 +445,7 @@ export function MemoryFacts({ className, ...props }: MemoryProps & { className?:
 	);
 	if (!facts.length)
 		return props.scope === "team" ? (
-			<p className="py-3 text-caption text-pretty text-muted-foreground">
+			<p className="py-3 text-caption text-pretty text-ink/70">
 				Nothing shared yet. Ask any bot to make something the rule for everyone, and Ditto adds it
 				here.
 			</p>
@@ -457,7 +453,7 @@ export function MemoryFacts({ className, ...props }: MemoryProps & { className?:
 			<Empty name={props.name} />
 		);
 	return (
-		<ul className={cn("flex flex-col divide-y divide-border", className)}>
+		<ul className={cn("flex flex-col divide-y divide-ink/12", className)}>
 			{facts.map((fact) => (
 				<FactRow
 					key={fact.id}
@@ -485,7 +481,7 @@ export function MemoryButton({ name, onClick }: { name: string; onClick: () => v
 						size="icon"
 						aria-label={`${name}’s memory`}
 						onClick={onClick}
-						className="text-muted-foreground hover:text-foreground"
+						className="text-ink/70 hover:text-ink"
 					/>
 				}
 			>
@@ -536,14 +532,14 @@ export function BotMemorySheet({
 				<DrawerTitle className="line-clamp-2 font-semibold text-balance break-words">
 					{`${props.name}’s memory`}
 				</DrawerTitle>
-				<span className="text-caption text-muted-foreground tabular-nums">
+				<span className="text-caption text-ink/70 tabular-nums">
 					{count === 0 ? "Nothing yet" : `${count} ${count === 1 ? "thing" : "things"} remembered`}
 					{unverified > 0 && ` · ${unverified} to check`}
 				</span>
 			</div>
 			{!narrow && (
 				<DrawerClose
-					render={<Button variant="ghost" size="icon" className="-me-1 text-muted-foreground" />}
+					render={<Button variant="ghost" size="icon" className="-me-1 text-ink/70" />}
 					aria-label="Close"
 				>
 					<HugeiconsIcon icon={Cancel01Icon} />
@@ -552,7 +548,7 @@ export function BotMemorySheet({
 		</div>
 	);
 	const footer = (
-		<p className="flex gap-2 text-caption text-pretty text-muted-foreground">
+		<p className="flex gap-2 text-caption text-pretty text-ink/70">
 			{!props.shared && (
 				<HugeiconsIcon icon={SquareLock02Icon} className="mt-px size-3.5 shrink-0" />
 			)}
@@ -590,15 +586,15 @@ export function BotMemorySheet({
 					finalFocus={finalFocus}
 					className="overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom,0px)+3rem)]"
 				>
-					<div className="shrink-0 border-b border-border px-4 pb-4">{header}</div>
+					<div className="shrink-0 border-b border-ink/12 px-4 pb-4">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
-					<div className="shrink-0 border-t border-border px-4 pt-3 pb-1">{footer}</div>
+					<div className="shrink-0 border-t border-ink/12 px-4 pt-3 pb-1">{footer}</div>
 				</DrawerContent>
 			) : (
 				<DrawerContent side="end" finalFocus={finalFocus}>
-					<div className="shrink-0 border-b border-border p-4">{header}</div>
+					<div className="shrink-0 border-b border-ink/12 p-4">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
-					<div className="shrink-0 border-t border-border px-4 py-3">{footer}</div>
+					<div className="shrink-0 border-t border-ink/12 px-4 py-3">{footer}</div>
 				</DrawerContent>
 			)}
 		</Drawer>
@@ -618,11 +614,11 @@ function MemoryGroup({
 }) {
 	return (
 		<section className="flex flex-col pb-2">
-			<h3 className="flex items-center gap-1.5 text-caption font-medium text-muted-foreground">
+			<h3 className="flex items-center gap-2 text-caption font-medium text-ink/70">
 				<HugeiconsIcon icon={icon} className="size-3.5" />
 				{title}
 			</h3>
-			<p className="text-caption text-pretty text-muted-foreground">{note}</p>
+			<p className="text-caption text-pretty text-ink/70">{note}</p>
 			{children}
 		</section>
 	);

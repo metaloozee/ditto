@@ -24,12 +24,12 @@ export function Field({
 				{...props}
 			/>
 			{hint && (
-				<p id={hintId} className="text-caption text-muted-foreground">
+				<p id={hintId} className="text-caption text-ink/70">
 					{hint}
 				</p>
 			)}
 			{error && (
-				<p id={errorId} className="text-caption text-destructive">
+				<p id={errorId} className="text-caption text-danger">
 					{error}
 				</p>
 			)}

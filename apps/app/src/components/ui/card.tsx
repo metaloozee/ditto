@@ -1,5 +1,6 @@
-import { cn } from "cn";
 import * as React from "react";
+
+import { cn } from "#/lib/cn.ts";
 
 function Card({
 	className,
@@ -11,7 +12,7 @@ function Card({
 			data-slot="card"
 			data-size={size}
 			className={cn(
-				"group/card flex flex-col gap-1.5 rounded-[calc(var(--radius-lg)+--spacing(1.5))] border bg-card p-1.5 text-sm text-card-foreground [--card-spacing:--spacing(4)] data-[size=sm]:[--card-spacing:--spacing(3)]",
+				"group/card flex flex-col overflow-hidden rounded-xl border text-body text-ink [--card-spacing:--spacing(4)] data-[size=sm]:[--card-spacing:--spacing(3)]",
 				className,
 			)}
 			{...props}
@@ -24,7 +25,7 @@ function CardPanel({ className, ...props }: React.ComponentProps<"div">) {
 		<div
 			data-slot="card-panel"
 			className={cn(
-				"flex flex-col gap-(--card-spacing) overflow-hidden rounded-lg border border-panel-border bg-panel py-(--card-spacing)",
+				"flex min-w-0 flex-col gap-(--card-spacing) wrap-anywhere py-(--card-spacing) not-first:border-t",
 				className,
 			)}
 			{...props}
@@ -50,7 +51,7 @@ function CardTitle({ className, ...props }: React.ComponentProps<"div">) {
 		<div
 			data-slot="card-title"
 			className={cn(
-				"font-heading text-base leading-snug font-medium group-data-[size=sm]/card:text-sm",
+				"font-heading text-heading group-data-[size=sm]/card:text-body group-data-[size=sm]/card:font-medium",
 				className,
 			)}
 			{...props}
@@ -62,7 +63,7 @@ function CardDescription({ className, ...props }: React.ComponentProps<"div">) {
 	return (
 		<div
 			data-slot="card-description"
-			className={cn("text-sm text-muted-foreground", className)}
+			className={cn("text-body text-ink/70", className)}
 			{...props}
 		/>
 	);
@@ -89,7 +90,7 @@ function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
 		<div
 			data-slot="card-footer"
 			className={cn(
-				"flex items-center justify-center gap-2 rounded-lg border border-panel-border bg-panel p-(--card-spacing)",
+				"flex items-center justify-center gap-2 p-(--card-spacing) not-first:border-t",
 				className,
 			)}
 			{...props}

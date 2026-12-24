@@ -3,7 +3,6 @@ import { Toggle } from "@base-ui/react/toggle";
 import { ToggleGroup } from "@base-ui/react/toggle-group";
 import { ViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { Ring } from "loading-dev";
 import { AnimatePresence, motion, MotionConfig, useReducedMotion } from "motion/react";
 import * as React from "react";
@@ -11,16 +10,12 @@ import * as React from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import { listNames, type TeamBot } from "#/components/workspace.tsx";
+import { cn } from "#/lib/cn.ts";
 
-const BEZEL = "rounded-[1.25rem] bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10";
-const DISPLAY = "relative aspect-[8/5] overflow-hidden rounded-xl bg-sidebar";
+const DISPLAY = "relative aspect-[8/5] overflow-hidden rounded-xl border bg-ground";
 
 export function ScreenFrame(props: Omit<React.ComponentProps<"div">, "className">) {
-	return (
-		<div className={BEZEL}>
-			<div {...props} className={DISPLAY} />
-		</div>
-	);
+	return <div {...props} className={DISPLAY} />;
 }
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
@@ -84,11 +79,11 @@ export function BotScreens({
 					</>
 				)}
 			</div>
-			<div ref={frame} className={BEZEL}>
+			<div ref={frame}>
 				<div
 					ref={display}
 					tabIndex={-1}
-					className={cn(DISPLAY, "outline-none focus-visible:ring-2 focus-visible:ring-ring")}
+					className={cn(DISPLAY, "outline-none focus-visible:ring-2 focus-visible:ring-accent")}
 				>
 					<AnimatePresence initial={false} custom={was.way}>
 						<motion.div
@@ -204,7 +199,7 @@ function Dock({
 									setFocused(waits && event.currentTarget.matches(":focus-visible"))
 								}
 								onBlur={() => setFocused(false)}
-								className="relative flex h-9 cursor-pointer touch-manipulation items-center rounded-[10px] px-1 transition-[scale] duration-150 ease-out outline-none select-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] max-md:h-10 max-md:px-1.5"
+								className="relative flex h-9 cursor-pointer touch-manipulation items-center rounded-[10px] px-1 transition-[scale] duration-150 ease-out outline-none select-none focus-visible:ring-2 focus-visible:ring-accent active:scale-[0.97] max-md:h-10 max-md:px-2"
 							/>
 						}
 					>
@@ -214,7 +209,7 @@ function Dock({
 								"relative size-7 shrink-0 rounded-lg transition-[background-color,box-shadow] duration-200 ease-out *:size-full! *:transition-[opacity,filter] *:duration-500 *:ease-out",
 								waits && "*:grayscale",
 								waits && !here && "*:opacity-60",
-								waits && piled && "bg-card ring-2 ring-card",
+								waits && piled && "bg-surface ring-2 ring-surface",
 							)}
 						>
 							{bot.face}
@@ -226,7 +221,7 @@ function Dock({
 									initial={{ opacity: 0, x: -4 }}
 									animate={{ opacity: 1, x: 0, transition: { ...PICTURE.enter, delay: 0.14 } }}
 									exit={{ opacity: 0, transition: { duration: 0.08 } }}
-									className="relative max-w-32 truncate ps-1.5 pe-2 text-body font-medium"
+									className="relative max-w-32 truncate ps-2 pe-2 text-body font-medium"
 								>
 									{bot.name}
 								</motion.span>
@@ -245,7 +240,7 @@ function Dock({
 		<ScrollArea.Root className="relative">
 			<ScrollArea.Viewport
 				ref={scroller}
-				className="overscroll-x-contain outline-none [mask-image:linear-gradient(to_right,transparent,black_min(1.5rem,var(--scroll-area-overflow-x-start,0px)),black_calc(100%-min(1.5rem,var(--scroll-area-overflow-x-end,0px))),transparent)]"
+				className="overscroll-x-contain outline-none"
 				render={<motion.div layoutScroll />}
 			>
 				<ScrollArea.Content className="overflow-x-clip">
@@ -253,7 +248,7 @@ function Dock({
 						aria-label="Whose screen"
 						value={shown ? [shown] : []}
 						onValueChange={([id]) => id && onShow(id)}
-						className="relative flex w-max min-w-full items-center gap-1 px-0.5 pt-1.5 pb-0.5 max-md:pb-0"
+						className="relative flex w-max min-w-full items-center gap-1 px-1 pt-2 pb-1 max-md:pb-0"
 					>
 						<AnimatePresence initial={false}>
 							{pill && (
@@ -263,7 +258,7 @@ function Dock({
 									initial={{ opacity: 0, ...pill }}
 									animate={{ opacity: 1, ...pill }}
 									exit={{ opacity: 0, transition: GONE }}
-									className="absolute start-0 top-1.5 h-9 rounded-[10px] bg-background shadow-sm ring-1 ring-foreground/10 max-md:h-10"
+									className="absolute start-0 top-1.5 h-9 rounded-[10px] bg-ground ring-1 ring-ink/12 max-md:h-10"
 								/>
 							)}
 						</AnimatePresence>
@@ -277,7 +272,7 @@ function Dock({
 									animate={{ opacity: 1 }}
 									exit={{ opacity: 0, transition: GONE }}
 									aria-hidden
-									className="mx-1.5 h-5 w-px shrink-0 bg-foreground/15"
+									className="mx-2 h-5 w-px shrink-0 bg-ink/12"
 								/>
 							)}
 							{waiting.map((bot, index) => face(bot, screens.length + index))}
@@ -288,7 +283,7 @@ function Dock({
 									initial={{ opacity: 0 }}
 									animate={{ opacity: 1, transition: { ...PICTURE.enter, delay: 0.16 } }}
 									exit={{ opacity: 0, transition: GONE }}
-									className="shrink-0 ps-1 pe-2 text-caption text-nowrap text-muted-foreground tabular-nums"
+									className="shrink-0 ps-1 pe-2 text-caption text-nowrap text-ink/70 tabular-nums"
 								>
 									{waiting.length} waiting
 								</motion.span>
@@ -303,11 +298,11 @@ function Dock({
 
 export function ScreenCaption({ busy, children }: { busy?: boolean; children: React.ReactNode }) {
 	return (
-		<div className="pointer-events-none absolute start-2 bottom-2 flex w-fit max-w-[calc(100%-1rem)] items-center gap-2 rounded-sm bg-popover/95 px-3 py-2 text-caption shadow-md ring-1 ring-foreground/10">
+		<div className="pointer-events-none absolute start-2 bottom-2 flex w-fit max-w-[calc(100%-1rem)] items-center gap-2 rounded-sm bg-surface px-3 py-2 text-caption ring-1 ring-ink/12">
 			{busy ? (
 				<Ring size={12} color="currentColor" />
 			) : (
-				<HugeiconsIcon icon={ViewIcon} className="size-3.5 shrink-0 text-muted-foreground" />
+				<HugeiconsIcon icon={ViewIcon} className="size-3.5 shrink-0 text-ink/70" />
 			)}
 			<span className="min-w-0 truncate">{children}</span>
 		</div>
@@ -321,13 +316,13 @@ function Faces({ of }: { of: readonly TeamBot[] }) {
 			{shown.map((bot) => (
 				<span
 					key={bot.id}
-					className="size-8 rounded-[30%] bg-sidebar ring-2 ring-sidebar *:size-full! sm:size-10"
+					className="size-8 rounded-[30%] bg-ground ring-2 ring-ground *:size-full! sm:size-10"
 				>
 					{bot.face}
 				</span>
 			))}
 			{of.length > shown.length && (
-				<span className="grid size-8 place-items-center rounded-full bg-muted text-caption text-muted-foreground tabular-nums ring-2 ring-sidebar sm:size-10">
+				<span className="grid size-8 place-items-center rounded-full bg-ink/6 text-caption text-ink/70 tabular-nums ring-2 ring-ground sm:size-10">
 					+{of.length - shown.length}
 				</span>
 			)}
@@ -353,12 +348,14 @@ function ScreenNotice({
 		return () => announce((was) => (was === said ? undefined : was));
 	}, [announce, title, detail]);
 	return (
-		<div className="grid size-full place-items-center bg-sidebar bg-[radial-gradient(circle,var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] px-4 text-center [box-shadow:var(--screen-inset)]">
-			<div className="flex max-w-72 flex-col items-center gap-2">
+		<div className="grid size-full grid-cols-1 place-items-center overflow-y-auto bg-ink/6 px-4 text-center">
+			<div className="flex max-w-72 min-w-0 flex-col items-center gap-2">
 				<Faces of={faces} />
 				<div>
-					<p className="font-medium text-balance">{title}</p>
-					<p className="text-caption text-pretty text-muted-foreground">{detail}</p>
+					<p className="line-clamp-2 font-medium text-balance wrap-anywhere">{title}</p>
+					<p className="line-clamp-2 text-caption text-pretty wrap-anywhere text-ink/70">
+						{detail}
+					</p>
 				</div>
 				{children}
 			</div>
@@ -367,7 +364,7 @@ function ScreenNotice({
 }
 
 const NoticeButton = (props: Omit<React.ComponentProps<typeof Button>, "className">) => (
-	<Button size="sm" className="px-2.5 max-md:h-10" {...props} />
+	<Button size="sm" className="px-2 max-md:h-10" {...props} />
 );
 
 export function ScreenTaken({
@@ -391,7 +388,7 @@ export function ScreenTaken({
 				why === "idle" ? `${bot.name} hadn’t used it for 5 minutes.` : `${bot.name} gave it back.`
 			}
 		>
-			<div className="flex justify-center gap-1">
+			<div className="flex max-w-full flex-wrap justify-center gap-1">
 				<NoticeButton variant="outline" onClick={onWatch}>
 					Watch {by.name}
 				</NoticeButton>
@@ -424,7 +421,7 @@ export function ScreenWait({
 				holders.length === 1 ? `${names} is using the only one.` : `${names} are using them all.`
 			}
 		>
-			<p className="flex items-center gap-2 text-caption text-muted-foreground tabular-nums">
+			<p className="flex items-center gap-2 text-caption text-ink/70 tabular-nums">
 				<Ring size={12} color="currentColor" />
 				{clock(waited)} of 5:00
 			</p>

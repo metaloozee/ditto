@@ -1,5 +1,4 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useState } from "react";
 
 import { previewAccount, type SettingsSection, SettingsView } from "#/components/account.tsx";
@@ -18,6 +17,7 @@ import {
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { WorkspaceView } from "#/components/workspace.tsx";
+import { cn } from "#/lib/cn.ts";
 import {
 	canMessage,
 	type Connection,
@@ -170,12 +170,12 @@ function ModelDesigns() {
 		<>
 			<nav
 				aria-label="Model access states"
-				className="fixed end-3 bottom-3 z-40 max-w-[calc(100vw-1.5rem)] rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10 sm:max-w-xl"
+				className="fixed end-3 bottom-3 z-40 max-w-[calc(100vw-1.5rem)] rounded-xl bg-surface p-1 ring-1 ring-ink/12 sm:max-w-xl"
 			>
 				<details open className="group">
-					<summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-2.5 py-1 text-caption text-muted-foreground select-none [&::-webkit-details-marker]:hidden">
+					<summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-2 py-1 text-caption text-ink/70 select-none [&::-webkit-details-marker]:hidden">
 						<span>
-							State: <span className="text-foreground">{state}</span>
+							State: <span className="text-ink">{state}</span>
 						</span>
 						<span className="group-open:hidden">Show</span>
 						<span className="hidden group-open:inline">Hide</span>
@@ -372,15 +372,15 @@ function Switcher<T extends State>({
 }) {
 	return (
 		<div className="flex flex-wrap items-center gap-1">
-			<span className="w-14 ps-1.5 text-caption text-muted-foreground">{label}</span>
+			<span className="w-14 ps-2 text-caption text-ink/70">{label}</span>
 			{items.map((name) => (
 				<Link
 					key={name}
 					to="/design/models"
 					search={{ state: name }}
 					className={cn(
-						"rounded-lg px-2.5 py-1 text-caption text-muted-foreground",
-						name === current && "bg-muted text-foreground",
+						"rounded-lg px-2 py-1 text-caption text-ink/70",
+						name === current && "bg-ink/6 text-ink",
 					)}
 					aria-current={name === current ? "page" : undefined}
 				>

@@ -1,5 +1,4 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useEffect, useRef, useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
@@ -24,6 +23,7 @@ import {
 	type TeamBot,
 	WorkspaceView,
 } from "#/components/workspace.tsx";
+import { cn } from "#/lib/cn.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 
 const STATES = ["thread", "members", "new", "hops", "rate", "depth", "timeline", "empty"] as const;
@@ -227,17 +227,17 @@ function TeamDesigns() {
 		<>
 			<nav
 				aria-label="Team states"
-				className="fixed end-3 top-3 z-40 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10 max-md:start-14"
+				className="fixed end-3 top-3 z-40 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl bg-surface p-1 ring-1 ring-ink/12 max-md:start-14"
 			>
-				<span className="w-10 ps-1.5 text-caption text-muted-foreground">State</span>
+				<span className="w-10 ps-2 text-caption text-ink/70">State</span>
 				{STATES.map((name) => (
 					<Link
 						key={name}
 						to="/design/team"
 						search={{ state: name }}
 						className={`text-caption ${cn(
-							"rounded-lg px-2.5 py-1 text-muted-foreground",
-							name === state && "bg-muted text-foreground",
+							"rounded-lg px-2 py-1 text-ink/70",
+							name === state && "bg-ink/6 text-ink",
 						)}`}
 						aria-current={name === state ? "page" : undefined}
 					>

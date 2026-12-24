@@ -8,7 +8,6 @@ import {
 	Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { Ring } from "loading-dev";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -21,6 +20,7 @@ import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { Drawer, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { cn } from "#/lib/cn.ts";
 import {
 	ANSWERED,
 	isOver,
@@ -34,7 +34,7 @@ import {
 } from "#/lib/tasks.ts";
 
 const TAPPABLE =
-	"cursor-pointer touch-manipulation select-none outline-none [-webkit-tap-highlight-color:transparent] focus-visible:ring-2 focus-visible:ring-ring";
+	"cursor-pointer touch-manipulation select-none outline-none [-webkit-tap-highlight-color:transparent] focus-visible:ring-2 focus-visible:ring-accent";
 
 function Face({ bot, className }: { bot: string; className?: string }) {
 	return (
@@ -48,21 +48,21 @@ function Mark({ tone }: { tone: Tone }) {
 	if (tone === "quiet") return null;
 	if (tone === "live") {
 		return (
-			<span aria-hidden className="text-signal">
+			<span aria-hidden className="text-accent">
 				<Ring size={14} color="currentColor" />
 			</span>
 		);
 	}
 	if (tone === "you")
-		return <span aria-hidden className="block size-2 shrink-0 rounded-full bg-signal" />;
+		return <span aria-hidden className="block size-2 shrink-0 rounded-full bg-accent" />;
 	return (
 		<HugeiconsIcon
 			icon={tone === "done" ? Tick02Icon : tone === "bad" ? Alert02Icon : Cancel01Icon}
 			aria-hidden
 			className={cn(
-				"size-4 text-muted-foreground",
-				tone === "done" && "text-success",
-				tone === "bad" && "text-destructive",
+				"size-4 text-ink/70",
+				tone === "done" && "text-ink",
+				tone === "bad" && "text-danger",
 			)}
 		/>
 	);
@@ -122,21 +122,21 @@ export function TaskNotice({
 	return (
 		<article
 			aria-label={`Update from ${task.bot}`}
-			className="message-in flex w-fit max-w-full gap-3 rounded-xl border bg-card p-3 pe-4 sm:max-w-[80%]"
+			className="message-in flex w-fit max-w-full gap-3 rounded-xl border bg-surface p-3 pe-4 sm:max-w-[80%]"
 		>
 			<Face bot={task.bot} className="size-9" />
 			<div className="flex min-w-0 flex-col gap-2">
-				<div>
-					<p className="flex items-center gap-1.5 text-caption text-muted-foreground">
-						<span className="font-medium text-foreground">{task.bot}</span>
-						<time className="tabular-nums">{time}</time>
+				<div className="min-w-0">
+					<p className="flex items-center gap-2 text-caption text-ink/70">
+						<span className="truncate font-medium text-ink">{task.bot}</span>
+						<time className="shrink-0 tabular-nums">{time}</time>
 						{tone !== "live" && <Mark tone={tone} />}
 					</p>
 					<p className="text-pretty">
 						{before} <span className="font-medium">{task.title}</span>.{after && ` ${after}`}
 					</p>
 					{explained && (
-						<p className="text-pretty text-muted-foreground">
+						<p className="text-pretty text-ink/70">
 							{task.note ??
 								(task.action &&
 									task.action.status !== "waiting" &&
@@ -323,10 +323,6 @@ export function TaskPill({
 						<span role="status" className="sr-only">
 							{label}
 						</span>
-						<span
-							aria-hidden
-							className="absolute -inset-x-10 -top-6 -bottom-4 -z-10 bg-radial-[closest-side] from-background from-60% to-transparent"
-						/>
 						<motion.div
 							ref={frame}
 							initial={false}
@@ -339,7 +335,7 @@ export function TaskPill({
 								event.stopPropagation();
 								change(false);
 							}}
-							className="pointer-events-auto max-w-full overflow-clip rounded-[23px] border border-foreground/10 bg-popover bg-clip-padding text-popover-foreground shadow-lg transition-[scale] duration-200 ease-out-strong has-[>button[aria-expanded=false]:active]:scale-97 md:rounded-[19px]"
+							className="pointer-events-auto max-w-full overflow-clip rounded-[23px] border border-ink/12 bg-surface bg-clip-padding text-ink transition-[scale] duration-200 ease-out-strong has-[>button[aria-expanded=false]:active]:scale-97 md:rounded-[19px]"
 						>
 							<AnimatePresence initial={false}>
 								{unrolled && (
@@ -348,7 +344,7 @@ export function TaskPill({
 											initial={{ opacity: 0, y: still ? 0 : 12 }}
 											animate={{ opacity: 1, y: 0, transition: INSIDE.enter }}
 											exit={{ opacity: 0, transition: INSIDE.leave }}
-											className="p-1.5"
+											className="p-2"
 										>
 											{panel}
 										</motion.div>
@@ -363,16 +359,16 @@ export function TaskPill({
 								onClick={() => change(!isOpen)}
 								className={cn(
 									TAPPABLE,
-									"group/pill relative flex h-11 w-full items-center justify-between rounded-[inherit] aria-expanded:rounded-t-none ps-1.5 pe-3 text-body font-medium transition-colors duration-150 hover:bg-muted focus-visible:ring-inset md:h-9",
+									"group/pill relative flex h-11 w-full items-center justify-between rounded-[inherit] aria-expanded:rounded-t-none ps-2 pe-3 text-body font-medium transition-colors duration-150 hover:bg-ink/6 focus-visible:ring-inset md:h-9",
 								)}
 							>
 								<span
 									aria-hidden
-									className="absolute inset-x-3.5 top-0 h-px bg-border opacity-0 transition-opacity duration-200 group-aria-expanded/pill:opacity-100"
+									className="absolute inset-x-3.5 top-0 h-px bg-ink/12 opacity-0 transition-opacity duration-200 group-aria-expanded/pill:opacity-100"
 								/>
 								<span className="-my-1 -ms-1 min-w-0 overflow-clip p-1 transition-[translate] duration-300 ease-out-strong group-aria-expanded/pill:translate-x-2 motion-reduce:transition-none max-md:translate-x-0! rtl:group-aria-expanded/pill:-translate-x-2">
 									<span ref={lead} className="flex w-max items-center gap-2 pe-4">
-										<span className="flex -space-x-0.5">
+										<span className="flex -space-x-1">
 											<AnimatePresence initial={false} mode="popLayout">
 												{bots.map((bot) => (
 													<motion.span
@@ -386,7 +382,7 @@ export function TaskPill({
 													>
 														<Face
 															bot={bot}
-															className="size-8 rounded-full ring-2 ring-popover *:rounded-full md:size-6"
+															className="size-8 rounded-full ring-2 ring-surface *:rounded-full md:size-6"
 														/>
 													</motion.span>
 												))}
@@ -403,7 +399,7 @@ export function TaskPill({
 														transition: { ...INSIDE.enter, delay: 0.05 },
 													}}
 													exit={{ opacity: 0, y: still ? 0 : -4, transition: INSIDE.leave }}
-													className="whitespace-nowrap"
+													className="max-w-72 truncate"
 												>
 													{label}
 												</motion.span>
@@ -415,7 +411,7 @@ export function TaskPill({
 								<HugeiconsIcon
 									icon={ArrowUp01Icon}
 									aria-hidden
-									className="size-4 shrink-0 text-muted-foreground transition-[rotate,translate] duration-300 ease-out-strong group-aria-expanded/pill:-translate-x-1 group-aria-expanded/pill:rotate-180 rtl:group-aria-expanded/pill:translate-x-1 motion-reduce:transition-none"
+									className="size-4 shrink-0 text-ink/70 transition-[rotate,translate] duration-300 ease-out-strong group-aria-expanded/pill:-translate-x-1 group-aria-expanded/pill:rotate-180 rtl:group-aria-expanded/pill:translate-x-1 motion-reduce:transition-none"
 								/>
 							</button>
 						</motion.div>
@@ -444,11 +440,11 @@ function ViewScroll({ phone, children }: { phone: boolean; children: ReactNode }
 	if (phone) return children;
 	return (
 		<ScrollArea.Root className="relative">
-			<ScrollArea.Viewport className="max-h-[min(30rem,55dvh)] overscroll-contain rounded-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+			<ScrollArea.Viewport className="max-h-[min(30rem,55dvh)] overscroll-contain rounded-[12px] outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset">
 				{children}
 			</ScrollArea.Viewport>
 			<ScrollArea.Scrollbar className="absolute inset-y-1 end-0.5 flex w-1 justify-center">
-				<ScrollArea.Thumb className="w-full rounded-full bg-muted-foreground/25" />
+				<ScrollArea.Thumb className="w-full rounded-full bg-ink/12" />
 			</ScrollArea.Scrollbar>
 		</ScrollArea.Root>
 	);
@@ -571,18 +567,13 @@ function TaskRow({ task, start, onOpen }: { task: Task; start: boolean; onOpen: 
 			onClick={onOpen}
 			className={cn(
 				TAPPABLE,
-				"flex min-h-15 w-full items-center gap-3 rounded-[12px] px-2 py-2 text-start focus-visible:ring-inset transition-colors duration-150 hover:bg-muted active:bg-muted",
+				"flex min-h-15 w-full items-center gap-3 rounded-[12px] px-2 py-2 text-start focus-visible:ring-inset transition-colors duration-150 hover:bg-ink/6 active:bg-ink/6",
 			)}
 		>
 			<Face bot={task.bot} className="size-9" />
 			<span className="flex min-w-0 flex-1 flex-col">
 				<span className="truncate font-medium">{task.title}</span>
-				<span
-					className={cn(
-						"truncate text-caption text-muted-foreground",
-						tone === "bad" && "text-destructive",
-					)}
-				>
+				<span className={cn("truncate text-caption text-ink/70", tone === "bad" && "text-danger")}>
 					{line}
 				</span>
 			</span>
@@ -590,7 +581,7 @@ function TaskRow({ task, start, onOpen }: { task: Task; start: boolean; onOpen: 
 			<HugeiconsIcon
 				icon={ArrowRight01Icon}
 				aria-hidden
-				className="size-4 shrink-0 text-muted-foreground rtl:rotate-180"
+				className="size-4 shrink-0 text-ink/70 rtl:rotate-180"
 			/>
 		</button>
 	);
@@ -632,10 +623,7 @@ function TaskDetail({
 					</h2>
 					<p
 						role="status"
-						className={cn(
-							"text-caption text-muted-foreground",
-							tone === "bad" && "text-destructive",
-						)}
+						className={cn("text-caption text-ink/70", tone === "bad" && "text-danger")}
 					>
 						{line}
 					</p>
@@ -645,8 +633,8 @@ function TaskDetail({
 				</span>
 			</div>
 			{(task.note ?? task.next) && (
-				<p className="px-1 text-pretty text-muted-foreground">
-					{task.note} {task.next && <span className="text-foreground">{task.next}</span>}
+				<p className="px-1 text-pretty text-ink/70">
+					{task.note} {task.next && <span className="text-ink">{task.next}</span>}
 				</p>
 			)}
 			{task.action && (
@@ -663,13 +651,13 @@ function TaskDetail({
 					{task.subtasks.map((subtask) => {
 						const { line, tone } = progress(subtask);
 						return (
-							<li key={subtask.id} className="flex items-start gap-2.5">
+							<li key={subtask.id} className="flex items-start gap-2">
 								<span className="grid h-lh w-4 shrink-0 place-items-center">
 									<Mark tone={tone} />
 								</span>
 								<span className="min-w-0 text-pretty">
 									{subtask.title}
-									<span className="text-muted-foreground">{` · ${line}`}</span>
+									<span className="text-ink/70">{` · ${line}`}</span>
 								</span>
 							</li>
 						);
@@ -690,7 +678,7 @@ function TaskDetail({
 				<Button
 					variant="outline"
 					size={phone ? "default" : "sm"}
-					className="mx-1 text-muted-foreground hover:text-destructive max-md:h-11 md:self-start"
+					className="mx-1 text-ink/70 hover:text-danger max-md:h-11 md:self-start"
 					loading={sending === "cancel"}
 					disabled={sending !== undefined}
 					onClick={onCancel}
@@ -726,12 +714,12 @@ function Uncertain({
 			{action.change ? (
 				<Content app={action.change.app} content={action.change.content} />
 			) : (
-				<code className="rounded-lg bg-muted px-3 py-2 font-mono text-[0.8125rem] wrap-anywhere whitespace-pre-wrap">
+				<code className="rounded-lg bg-ink/6 px-3 py-2 font-mono text-caption wrap-anywhere whitespace-pre-wrap">
 					{action.what}
 				</code>
 			)}
 			{action.status !== "waiting" ? (
-				<p className="text-pretty text-muted-foreground">{ANSWERED[action.status]}</p>
+				<p className="text-pretty text-ink/70">{ANSWERED[action.status]}</p>
 			) : (
 				answerable && (
 					<>
@@ -818,7 +806,7 @@ function CancelTask({
 				<h2 data-start tabIndex={-1} className="font-medium text-balance outline-none">
 					Cancel “{task.title}”?
 				</h2>
-				<p className="text-pretty text-muted-foreground">
+				<p className="text-pretty text-ink/70">
 					{unfinished.length > 0
 						? `${task.lead ?? task.bot} stops, and so does ${unfinished.map(({ title, bot }) => `${bot}’s “${title}”`).join(" and ")}.`
 						: `${task.lead ?? task.bot} stops working on it.`}{" "}
@@ -847,9 +835,9 @@ function Effects({ task }: { task: Task }) {
 		<dl className="flex flex-col gap-2">
 			{groups.map(({ label, items }) => (
 				<div key={label}>
-					<dt className="text-caption text-muted-foreground">{label}</dt>
+					<dt className="text-caption text-ink/70">{label}</dt>
 					{items?.map((item) => (
-						<dd key={item} className="text-pretty text-foreground">
+						<dd key={item} className="text-pretty text-ink">
 							{item}
 						</dd>
 					))}

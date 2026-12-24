@@ -20,7 +20,6 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import * as React from "react";
 
 import type { Account } from "#/components/account.tsx";
@@ -60,7 +59,6 @@ import {
 	MessageScrollerProvider,
 	MessageScrollerViewport,
 } from "#/components/ui/message-scroller.tsx";
-import { ProgressiveBlur } from "#/components/ui/progressive-blur.tsx";
 import {
 	ResizableHandle,
 	ResizablePanel,
@@ -85,6 +83,7 @@ import {
 } from "#/components/ui/sidebar.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
+import { cn } from "#/lib/cn.ts";
 import { getSectionOpen, type Workspace } from "#/lib/workspace.ts";
 import { MAX_SPECIALISTS, type Member } from "#/workspace-rpc.ts";
 
@@ -96,10 +95,10 @@ const SIDEBAR_STYLE = {
 } as React.CSSProperties;
 
 const FACE_ROW =
-	"h-14 gap-3 rounded-xl px-2 data-active:layer-lifted data-active:bg-lifted data-active:hover:bg-lifted group-data-[collapsible=icon]:size-12! group-data-[collapsible=icon]:p-1!";
+	"h-14 gap-3 rounded-xl px-2 data-active:bg-ink/12 data-active:bg-ink/12 data-active:hover:bg-ink/12 group-data-[collapsible=icon]:size-12! group-data-[collapsible=icon]:p-1!";
 
 const RAIL_TRAY =
-	"group-data-[collapsible=icon]:-mx-1 group-data-[collapsible=icon]:w-12 group-data-[collapsible=icon]:rounded-xl group-data-[collapsible=icon]:bg-background group-data-[collapsible=icon]:shadow-edge";
+	"group-data-[collapsible=icon]:-mx-1 group-data-[collapsible=icon]:w-12 group-data-[collapsible=icon]:rounded-xl group-data-[collapsible=icon]:bg-ink/6";
 
 export const GREETINGS = [
 	"Hi, I’m Ditto, your Chief of Staff.",
@@ -158,7 +157,7 @@ export const teamBotOf =
 export function OwnerFace({ account, className }: { account: Account; className?: string }) {
 	return (
 		<Avatar className={className}>
-			<AvatarFallback className="bg-linear-to-b from-(--raised-top) to-(--raised) font-medium text-foreground">
+			<AvatarFallback className="bg-ink/12 font-medium text-ink">
 				{initials(account.displayName || account.email) || "?"}
 			</AvatarFallback>
 		</Avatar>
@@ -203,7 +202,7 @@ export interface TimelineLink {
 export function ThreadTile({
 	members,
 	className = "size-10",
-	cut = "bg-sidebar ring-sidebar",
+	cut = "bg-ground ring-ground",
 }: {
 	members: readonly TeamBot[];
 	className?: string;
@@ -216,7 +215,7 @@ export function ThreadTile({
 			className={cn("relative block shrink-0 [container-type:inline-size]", className)}
 		>
 			{!first && (
-				<span className="absolute inset-0 rounded-[30%] border border-dashed border-input" />
+				<span className="absolute inset-0 rounded-[30%] border border-dashed border-ink/50" />
 			)}
 			{first && (
 				<span className="absolute start-0 top-0 size-[66cqi] *:size-full!">{first.face}</span>
@@ -224,7 +223,7 @@ export function ThreadTile({
 			{second && (
 				<span className={cn("absolute end-0 bottom-0 size-[66cqi] rounded-[30%] ring-2", cut)}>
 					{members.length > 2 ? (
-						<span className="grid size-full place-items-center rounded-[30%] bg-muted text-[30cqi] font-medium text-muted-foreground tabular-nums">
+						<span className="grid size-full place-items-center rounded-[30%] bg-ink/6 text-[30cqi] font-medium text-ink/70 tabular-nums">
 							+{members.length - 1}
 						</span>
 					) : (
@@ -377,14 +376,16 @@ export function WorkspaceView({
 					apps={apps}
 					away={Boolean(thread || desk?.open || timeline?.open || apps?.open)}
 				/>
-				<SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
+				<SidebarInset className="h-dvh overflow-hidden">
 					<h1 className="sr-only">
 						{account.displayName ? `Welcome back, ${account.displayName}` : "Welcome back"}
 					</h1>
 					{main ? (
-						<div className="relative h-full min-h-0">
-							<PhoneTrigger desk={desk} />
-							{main}
+						<div className="flex h-full min-h-0 flex-col">
+							<div className="relative h-16 shrink-0 md:hidden">
+								<PhoneTrigger desk={desk} />
+							</div>
+							<div className="min-h-0 flex-1">{main}</div>
 						</div>
 					) : docked && panelOpen ? (
 						<ResizablePanelGroup orientation="horizontal">
@@ -506,13 +507,13 @@ function WorkspaceSidebar({
 								select(undefined);
 							}}
 							tooltip={`${name} · Chief of Staff`}
-							className={cn(FACE_ROW, "group-has-data-[sidebar=menu-action]/menu-item:pe-10")}
+							className={cn(FACE_ROW, "group-has-data-[sidebar=menu-action]/menu-item:pe-8")}
 							render={<Link to="/" />}
 						>
 							<DittoMark bot={name} still className="size-10 shrink-0 *:size-full!" />
-							<span className="grid min-w-0 flex-1 leading-tight">
+							<span className="grid min-w-0 flex-1">
 								<span className="truncate font-medium">{name}</span>
-								<span className="truncate text-caption text-muted-foreground">Chief of Staff</span>
+								<span className="truncate text-caption text-ink/70">Chief of Staff</span>
 							</span>
 						</SidebarMenuButton>
 						<SidebarPinAction />
@@ -559,9 +560,9 @@ function WorkspaceSidebar({
 									onClick={() => select(bot.id)}
 								>
 									<span className="size-10 shrink-0 *:size-full!">{bot.face}</span>
-									<span className="grid min-w-0 flex-1 leading-tight">
+									<span className="grid min-w-0 flex-1">
 										<span className="truncate font-medium">{bot.name}</span>
-										<span className="truncate text-caption text-muted-foreground">{bot.role}</span>
+										<span className="truncate text-caption text-ink/70">{bot.role}</span>
 									</span>
 								</SidebarMenuButton>
 							</SidebarMenuItem>
@@ -606,7 +607,7 @@ function SidebarPinAction() {
 						showOnHover
 						aria-label={label}
 						onClick={toggleSidebar}
-						className="top-1/2! end-0 h-14 w-8 -translate-y-1/2 aspect-auto rounded-xl text-muted-foreground transition-[opacity,color] duration-150 ease-out hover:bg-transparent hover:text-foreground"
+						className="top-1/2! end-0 h-14 w-8 -translate-y-1/2 aspect-auto rounded-xl text-ink/70 transition-[opacity,color] duration-150 ease-out hover:bg-transparent hover:text-ink"
 					/>
 				}
 			>
@@ -627,7 +628,7 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 		<>
 			<span className="truncate font-medium">{label}</span>
 			{account.displayName ? (
-				<span className="truncate text-caption text-muted-foreground">{account.email}</span>
+				<span className="truncate text-caption text-ink/70">{account.email}</span>
 			) : null}
 		</>
 	);
@@ -645,7 +646,7 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 									"group/account",
 									isBar
 										? "rounded-full hover:bg-transparent active:bg-transparent data-open:hover:bg-transparent"
-										: "px-2 data-popup-open:bg-sidebar-accent",
+										: "px-2 data-popup-open:bg-ink/6",
 								)}
 							/>
 						}
@@ -656,17 +657,12 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 								className={cn(
 									"ring-2 ring-transparent transition-shadow duration-150 ease-out",
 									isBar &&
-										"group-hover/account:ring-sidebar-border group-data-popup-open/account:ring-foreground/60",
+										"group-hover/account:ring-ink/12 group-data-popup-open/account:ring-ink/50",
 								)}
 							/>
 						</span>
-						<span className={cn("grid min-w-0 flex-1 text-start leading-tight", FOOTER_LABEL)}>
-							{names}
-						</span>
-						<HugeiconsIcon
-							icon={UnfoldMoreIcon}
-							className={cn("me-1 text-muted-foreground", FOOTER_LABEL)}
-						/>
+						<span className={cn("grid min-w-0 flex-1 text-start", FOOTER_LABEL)}>{names}</span>
+						<HugeiconsIcon icon={UnfoldMoreIcon} className={cn("me-1 text-ink/70", FOOTER_LABEL)} />
 					</DropdownMenuTrigger>
 					<DropdownMenuContent
 						className="w-60"
@@ -675,7 +671,7 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 						sideOffset={8}
 					>
 						<DropdownMenuGroup>
-							<DropdownMenuLabel className="grid px-2 py-1.5 text-body leading-tight font-normal text-foreground">
+							<DropdownMenuLabel className="grid px-2 py-2 text-body font-normal text-ink">
 								{names}
 							</DropdownMenuLabel>
 						</DropdownMenuGroup>
@@ -738,12 +734,15 @@ function ConversationPane({
 		>
 			<section
 				aria-label={`Conversation with ${name}`}
-				className="relative flex h-full min-w-0 flex-1 flex-col"
+				className="relative flex h-full min-w-0 flex-1 flex-col [--header:9rem]"
 			>
 				<MessageScroller>
 					<MessageScrollerViewport preserveScrollOnPrepend className="px-4">
 						<MessageScrollerContent
-							className={cn("mx-auto w-full max-w-2xl pt-47 pb-32", dock && "pb-42")}
+							className={cn(
+								"mx-auto w-full max-w-2xl pt-[calc(var(--header)+1.5rem)] pb-6",
+								dock && "pb-12",
+							)}
 						>
 							{messages ?? (
 								<MessageScrollerItem messageId="greeting">
@@ -767,31 +766,15 @@ function ConversationPane({
 						</MessageScrollerContent>
 					</MessageScrollerViewport>
 				</MessageScroller>
-				<ProgressiveBlur side="top" className="h-51" />
+				<div className="pointer-events-none absolute inset-x-0 top-0 h-(--header) border-b bg-ground/70 backdrop-blur-xl" />
 				<PhoneTrigger desk={desk} />
-				<header className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center px-4 pt-8 *:pointer-events-auto">
+				<header className="pointer-events-none absolute inset-x-0 top-0 flex h-(--header) flex-col items-center px-12 pt-4 *:pointer-events-auto">
 					{header ?? (
 						<>
-							<DittoMark bot={name} className="bot-in size-24" />
-							<Tooltip>
-								<TooltipTrigger
-									render={
-										<Button
-											variant="secondary"
-											size="sm"
-											className="bot-name-in relative -mt-4 h-8 rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
-											aria-expanded={panelOpen}
-											aria-controls={PANEL_ID}
-											onClick={() => onPanelOpenChange(!panelOpen)}
-										/>
-									}
-								>
-									{name}
-								</TooltipTrigger>
-								<TooltipContent side="bottom">
-									{panelOpen ? "Hide computer" : "Show computer"}
-								</TooltipContent>
-							</Tooltip>
+							<DittoMark bot={name} className="bot-in size-24 shrink-0" />
+							<PanelName open={panelOpen} onOpenChange={onPanelOpenChange}>
+								{name}
+							</PanelName>
 						</>
 					)}
 				</header>
@@ -831,7 +814,7 @@ function PendingCount({ count, className }: { count: number; className?: string 
 		<span
 			aria-hidden
 			className={cn(
-				"grid h-4.5 min-w-4.5 place-items-center rounded-full bg-foreground px-1 text-xs font-medium text-background tabular-nums",
+				"grid h-4.5 min-w-4.5 place-items-center rounded-full bg-ink px-1 text-caption font-medium text-ground tabular-nums",
 				className,
 			)}
 		>
@@ -884,7 +867,7 @@ function Places({
 						icon: InboxIcon,
 						open: desk.open,
 						onOpen: desk.onOpen,
-						mark: pending > 0 && <PendingCount count={pending} className="ring-2 ring-sidebar" />,
+						mark: pending > 0 && <PendingCount count={pending} className="ring-2 ring-ground" />,
 					},
 				]
 			: []),
@@ -898,7 +881,7 @@ function Places({
 						open: apps.open,
 						onOpen: apps.onOpen,
 						mark: apps.trouble && (
-							<span className="m-1 block size-2.5 rounded-full bg-destructive ring-2 ring-sidebar" />
+							<span className="m-1 block size-2.5 rounded-full bg-danger ring-2 ring-ground" />
 						),
 					},
 				]
@@ -962,7 +945,7 @@ function Place({ name, status, icon, open, onOpen, mark }: PlaceLink) {
 							}}
 							className={cn(
 								FOOTER_ROW,
-								"text-muted-foreground transition-[width,height,padding,background-color,color,scale] active:scale-[0.97] data-active:layer-lifted data-active:bg-lifted data-active:hover:bg-lifted [&_svg]:size-5",
+								"text-ink/70 transition-[width,height,padding,background-color,color,scale] active:scale-[0.97] data-active:bg-ink/12 data-active:bg-ink/12 data-active:hover:bg-ink/12 [&_svg]:size-5",
 								!isBar && "px-2",
 							)}
 						/>
@@ -1005,7 +988,7 @@ function SidebarSection({
 	return (
 		<Collapsible.Root open={open} onOpenChange={change} render={<SidebarGroup />}>
 			<SidebarGroupLabel
-				className="group/section w-full cursor-pointer touch-manipulation gap-1 pe-9 hover:text-sidebar-foreground group-data-[collapsible=icon]:pointer-events-none"
+				className="group/section w-full cursor-pointer touch-manipulation gap-1 pe-8 hover:text-ink group-data-[collapsible=icon]:pointer-events-none"
 				render={<Collapsible.Trigger />}
 			>
 				{label}
@@ -1021,7 +1004,7 @@ function SidebarSection({
 					aria-label={action.label}
 					aria-haspopup="dialog"
 					aria-disabled={action.why ? true : undefined}
-					className="end-3 top-3 w-6 cursor-pointer text-muted-foreground hover:bg-transparent hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-50"
+					className="end-3 top-3 w-6 cursor-pointer text-ink/70 hover:bg-transparent hover:text-ink aria-disabled:cursor-default aria-disabled:opacity-50"
 					onClick={() => {
 						if (action.why) return;
 						if (!open) change(true);
@@ -1034,7 +1017,7 @@ function SidebarSection({
 			<Collapsible.Panel className="-mx-2 -mt-1 -mb-2 h-(--collapsible-panel-height) overflow-hidden px-2 pt-1 pb-2 transition-[height,opacity] duration-[260ms] ease-out-strong data-ending-style:h-0 data-ending-style:opacity-0 data-ending-style:duration-[180ms] data-starting-style:h-0 data-starting-style:opacity-0 motion-reduce:transition-none">
 				{children}
 				{action?.why && (
-					<p className="px-2 pt-2 text-caption text-muted-foreground group-data-[collapsible=icon]:hidden">
+					<p className="px-2 pt-2 text-caption text-ink/70 group-data-[collapsible=icon]:hidden">
 						{action.why}
 					</p>
 				)}
@@ -1061,12 +1044,12 @@ function NewRow({
 				className={FACE_ROW}
 				onClick={onClick}
 			>
-				<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-sidebar-border text-muted-foreground">
+				<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-ink/12 text-ink/70">
 					<HugeiconsIcon icon={Add01Icon} />
 				</span>
-				<span className="grid min-w-0 flex-1 leading-tight">
+				<span className="grid min-w-0 flex-1">
 					<span className="truncate font-medium">{label}</span>
-					<span className="truncate text-caption text-muted-foreground">{caption}</span>
+					<span className="truncate text-caption text-ink/70">{caption}</span>
 				</span>
 			</SidebarMenuButton>
 		</SidebarMenuItem>
@@ -1099,9 +1082,9 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 								onClick={() => onSelect(thread.id)}
 							>
 								<ThreadTile members={thread.members} />
-								<span className="grid min-w-0 flex-1 leading-tight">
+								<span className="grid min-w-0 flex-1">
 									<span className="truncate font-medium">{name}</span>
-									<span className="truncate text-caption text-muted-foreground">{caption}</span>
+									<span className="truncate text-caption text-ink/70">{caption}</span>
 								</span>
 							</SidebarMenuButton>
 						</SidebarMenuItem>
@@ -1128,29 +1111,42 @@ function ThreadStage({
 		<>
 			<ThreadTile
 				members={thread.members}
-				className="bot-in size-24"
-				cut="bg-background ring-background"
+				className="bot-in size-24 shrink-0"
+				cut="bg-ground ring-ground"
 			/>
-			<Tooltip>
-				<TooltipTrigger
-					render={
-						<Button
-							variant="secondary"
-							size="sm"
-							className="bot-name-in relative -mt-4 h-8 max-w-[calc(100vw-6rem)] rounded-full px-4 text-body font-semibold aria-expanded:brightness-110"
-							aria-expanded={panelOpen}
-							aria-controls={PANEL_ID}
-							onClick={() => onPanelOpenChange(!panelOpen)}
-						/>
-					}
-				>
-					<span className="truncate">{groupThreadName(thread)}</span>
-				</TooltipTrigger>
-				<TooltipContent side="bottom">
-					{panelOpen ? "Hide computer" : "Show computer"}
-				</TooltipContent>
-			</Tooltip>
+			<PanelName open={panelOpen} onOpenChange={onPanelOpenChange}>
+				{groupThreadName(thread)}
+			</PanelName>
 		</>
+	);
+}
+
+function PanelName({
+	open,
+	onOpenChange,
+	children,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	children: React.ReactNode;
+}) {
+	return (
+		<Tooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						variant="outline"
+						className="bot-name-in relative -mt-4 max-w-full rounded-full bg-surface px-4 font-semibold hover:bg-surface aria-expanded:border-ink/50 aria-expanded:bg-surface"
+						aria-expanded={open}
+						aria-controls={PANEL_ID}
+						onClick={() => onOpenChange(!open)}
+					/>
+				}
+			>
+				<span className="truncate">{children}</span>
+			</TooltipTrigger>
+			<TooltipContent side="bottom">{open ? "Hide computer" : "Show computer"}</TooltipContent>
+		</Tooltip>
 	);
 }
 
@@ -1172,7 +1168,7 @@ function PanelTrigger({
 						aria-expanded={open}
 						aria-controls={PANEL_ID}
 						onClick={() => onOpenChange(!open)}
-						className="absolute end-3 top-3 z-10 text-muted-foreground hover:text-foreground"
+						className="absolute end-3 top-4 z-10 text-ink/70 hover:text-ink"
 					/>
 				}
 			>
@@ -1188,14 +1184,14 @@ function PanelTrigger({
 function PhoneTrigger({ desk }: { desk?: DeskLink }) {
 	const pending = desk?.pending ?? 0;
 	return (
-		<div className="absolute start-3 top-3 z-10 md:hidden">
+		<div className="absolute start-2 top-4 z-10 md:hidden">
 			<SidebarTrigger
 				aria-label={
 					pending > 0 ? `Toggle Sidebar · ${requests(pending)} waiting on the Desk` : undefined
 				}
 			/>
 			{pending > 0 && (
-				<PendingCount count={pending} className="absolute -end-1 -top-1 ring-2 ring-background" />
+				<PendingCount count={pending} className="absolute -end-1 -top-1 ring-2 ring-ground" />
 			)}
 		</div>
 	);
@@ -1294,13 +1290,12 @@ function Composer({
 	return (
 		<form
 			noValidate
-			className="group/composer pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-10 pb-4"
+			className="group/composer pointer-events-none relative shrink-0 px-4 pb-4"
 			onSubmit={(event) => {
 				event.preventDefault();
 				if (takes) sendWith(onSend);
 			}}
 		>
-			<ProgressiveBlur side="bottom" className="h-full" />
 			{jump}
 			{dock && (
 				<div className="relative z-10 mx-auto w-full max-w-2xl">
@@ -1311,7 +1306,7 @@ function Composer({
 				<p
 					id={errorId}
 					role="alert"
-					className="pointer-events-auto relative mx-auto mb-2 w-full max-w-2xl px-4 text-caption text-destructive"
+					className="pointer-events-auto relative mx-auto mb-2 w-full max-w-2xl px-4 text-caption text-danger"
 				>
 					{tooLong}
 				</p>
@@ -1319,8 +1314,8 @@ function Composer({
 			<div
 				ref={pill}
 				className={cn(
-					"pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-3xl bg-popover p-1.5 shadow-lg ring-1 transition-shadow",
-					tooLong ? "ring-destructive/60" : "ring-foreground/10 focus-within:ring-ring/60",
+					"pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-3xl bg-surface p-2 ring-1 transition-shadow",
+					tooLong ? "ring-danger/50" : "ring-ink/12 focus-within:ring-accent/50",
 				)}
 			>
 				<Button
@@ -1360,7 +1355,7 @@ function Composer({
 							sendWith(onSteer);
 						else event.currentTarget.form?.requestSubmit();
 					}}
-					className="field-sizing-content max-h-40 min-h-8 flex-1 resize-none bg-transparent px-1 py-1.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed md:text-sm"
+					className="field-sizing-content max-h-40 min-h-8 flex-1 resize-none bg-transparent px-1 py-2 text-heading font-normal outline-none placeholder:text-ink/70 disabled:cursor-not-allowed md:text-body"
 				/>
 				<SendOrStop
 					mode={mode === "running" && onSteer && typed ? "ready" : mode}
@@ -1418,7 +1413,7 @@ function ComputerPanel({
 									size="icon"
 									aria-label={`${name}’s settings`}
 									onClick={onOpenSettings}
-									className="-me-1.5 text-muted-foreground hover:text-foreground"
+									className="-me-2 text-ink/70 hover:text-ink"
 								/>
 							}
 						>
@@ -1429,10 +1424,10 @@ function ComputerPanel({
 				)}
 			</div>
 			{screen ?? (
-				<div className="rounded-[1.25rem] bg-linear-to-b from-muted to-card p-1.5 ring-1 ring-foreground/10">
-					<div className="grid aspect-video place-items-center overflow-hidden rounded-xl bg-sidebar bg-[radial-gradient(circle,var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] text-muted-foreground [box-shadow:var(--screen-inset)]">
+				<div className="overflow-hidden rounded-xl border">
+					<div className="grid aspect-video place-items-center bg-ink/6 text-ink/70">
 						<div className="flex flex-col items-center gap-2 px-6 text-center">
-							<span className="grid size-10 place-items-center rounded-full bg-card ring-1 ring-foreground/10">
+							<span className="grid size-10 place-items-center rounded-full bg-surface ring-1 ring-ink/12">
 								<HugeiconsIcon icon={ComputerIcon} className="size-5" />
 							</span>
 							<p className="text-caption text-pretty">
@@ -1452,7 +1447,7 @@ function ComputerPanel({
 						key={label}
 						ref={label === "Files" ? filesTile : undefined}
 						variant="outline"
-						className="h-auto flex-col gap-1.5 py-3"
+						className="h-auto flex-col gap-2 py-3"
 						disabled={label !== "Files" || !onOpenFiles}
 						onClick={label === "Files" ? onOpenFiles : undefined}
 					>
@@ -1467,26 +1462,28 @@ function ComputerPanel({
 
 export function WorkspacePending() {
 	return (
-		<div className="flex h-dvh bg-sidebar md:p-2" aria-busy="true">
+		<div className="flex h-dvh bg-ground" aria-busy="true">
 			<span className="sr-only" role="status">
 				Opening your workspace
 			</span>
 			<div className="hidden w-64 flex-col justify-between gap-2 p-2 md:flex">
 				<div className="flex items-center gap-3 p-2">
 					<Skeleton className="size-10 rounded-xl" />
-					<div className="flex flex-1 flex-col gap-1.5">
+					<div className="flex flex-1 flex-col gap-2">
 						<Skeleton className="h-3.5 w-16" />
 						<Skeleton className="h-3 w-24" />
 					</div>
 				</div>
 				<Skeleton className="m-1 size-8 rounded-full" />
 			</div>
-			<div className="flex flex-1 flex-col items-center gap-3 bg-background px-4 pt-8 md:rounded-xl">
-				<Skeleton className="size-24 rounded-[30%]" />
-				<Skeleton className="-mt-7 h-8 w-20 rounded-full ring-4 ring-background" />
-				<div className="mt-6 flex w-full max-w-2xl flex-col gap-1">
-					<Skeleton className="h-10 w-2/5 rounded-2xl" />
-					<Skeleton className="h-10 w-3/5 rounded-2xl" />
+			<div className="flex min-w-0 flex-1 flex-col md:border-s">
+				<div className="flex h-36 shrink-0 flex-col items-center border-b pt-4">
+					<Skeleton className="size-24 rounded-[30%]" />
+					<Skeleton className="-mt-4 h-8 w-20 rounded-full bg-surface ring-1 ring-ink/12" />
+				</div>
+				<div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-4 py-6">
+					<Skeleton className="h-4 w-2/5" />
+					<Skeleton className="h-4 w-3/5" />
 				</div>
 			</div>
 		</div>
@@ -1495,14 +1492,12 @@ export function WorkspacePending() {
 
 export function WorkspaceFailed({ retrying, onRetry }: { retrying: boolean; onRetry: () => void }) {
 	return (
-		<main className="grid min-h-dvh place-items-center px-4 py-10 sm:px-8">
+		<main className="grid min-h-dvh place-items-center px-4 py-8 sm:px-8">
 			<div role="alert" className="flex max-w-sm flex-col items-start gap-4">
-				<HugeiconsIcon icon={Alert02Icon} className="size-6 text-destructive" />
-				<div className="flex flex-col gap-1.5">
+				<HugeiconsIcon icon={Alert02Icon} className="size-6 text-danger" />
+				<div className="flex flex-col gap-2">
 					<h1>We couldn’t open your workspace</h1>
-					<p className="text-muted-foreground">
-						Something went wrong on our side. Try again in a moment.
-					</p>
+					<p className="text-ink/70">Something went wrong on our side. Try again in a moment.</p>
 				</div>
 				<Button loading={retrying} onClick={onRetry}>
 					Try again

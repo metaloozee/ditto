@@ -22,23 +22,23 @@ function html({ to, code, expiresIn }: CodeEmail) {
 <meta name="supported-color-schemes" content="light">
 <title>Your Ditto code</title>
 </head>
-<body style="margin:0;padding:0;background:#f7f8f9;">
+<body style="margin:0;padding:0;background:#f2f2f4;">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">${code} is your Ditto code. It expires in ${lifetime(expiresIn)}.</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f7f8f9;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f2f4;">
 <tr><td align="center" style="padding:40px 16px;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:440px;background:#fdfdfe;border:1px solid #dddee0;border-radius:16px;">
-<tr><td align="center" style="padding:40px 32px 32px;font-family:${SANS};color:#161617;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:440px;background:#fdfdfe;border:1px solid #e1e2e2;border-radius:14px;">
+<tr><td align="center" style="padding:48px 32px 32px;font-family:${SANS};color:#161617;">
 <img src="cid:${MARK_ID}" width="48" height="48" alt="Ditto" style="display:block;border:0;margin:0 auto 24px;">
-<h1 style="margin:0 0 8px;font-size:24px;line-height:1.2;font-weight:600;letter-spacing:-0.01em;color:#161617;">Your Ditto code</h1>
-<p style="margin:0 0 24px;font-size:14px;line-height:1.5;color:#626366;">Enter it on the page where you asked for it.</p>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#19191a;border:1px solid #3e3e40;border-radius:16px;">
-<tr><td align="center" style="padding:24px 16px;font-family:${MONO};font-size:36px;line-height:1;font-weight:600;letter-spacing:8px;color:#9fbdff;">${code}</td></tr>
+<h1 style="margin:0 0 8px;font-size:24px;line-height:32px;font-weight:600;letter-spacing:-0.01em;color:#161617;">Your Ditto code</h1>
+<p style="margin:0 0 24px;font-size:14px;line-height:20px;color:#5b5b5d;">Enter it on the page where you asked for it.</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f2f4;border-radius:14px;">
+<tr><td align="center" style="padding:24px 16px;font-family:${MONO};font-size:24px;line-height:32px;font-weight:600;letter-spacing:8px;color:#161617;">${code}</td></tr>
 </table>
-<p style="margin:12px 0 0;font-size:13px;line-height:1.4;color:#626366;">Expires in ${lifetime(expiresIn)}</p>
-<p style="margin:32px 0 0;padding-top:24px;border-top:1px solid #dddee0;font-size:13px;line-height:1.4;color:#626366;">If you didn’t ask for this code, you can ignore this email.</p>
+<p style="margin:12px 0 0;font-size:12px;line-height:16px;color:#5b5b5d;">Expires in ${lifetime(expiresIn)}</p>
+<p style="margin:32px 0 0;padding-top:24px;border-top:1px solid #e1e2e2;font-size:12px;line-height:16px;color:#5b5b5d;">If you didn’t ask for this code, you can ignore this email.</p>
 </td></tr>
 </table>
-<p style="margin:16px 0 0;font-family:${SANS};font-size:12px;line-height:1.4;color:#858689;">Ditto · sent to ${escapeHtml(to)}</p>
+<p style="margin:16px 0 0;font-family:${SANS};font-size:12px;line-height:16px;color:#5b5b5d;">Ditto · sent to ${escapeHtml(to)}</p>
 </td></tr>
 </table>
 </body>

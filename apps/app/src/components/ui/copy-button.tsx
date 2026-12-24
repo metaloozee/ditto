@@ -1,10 +1,10 @@
 import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import * as React from "react";
 import { TextMorph } from "torph/react";
 
 import { Button } from "#/components/ui/button.tsx";
+import { cn } from "#/lib/cn.ts";
 
 const RESET_AFTER_MS = 1600;
 

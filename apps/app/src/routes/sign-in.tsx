@@ -68,7 +68,7 @@ function SignIn() {
 	if (step === "verify" && !hydrated) return null;
 
 	return (
-		<main className="grid min-h-dvh place-items-center px-4 py-10 sm:px-8">
+		<main className="grid min-h-dvh place-items-center px-4 py-8 sm:px-8">
 			{step === "verify" && email ? (
 				<VerifyStep
 					key={email}

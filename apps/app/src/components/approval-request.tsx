@@ -1,6 +1,5 @@
 import { Alert02Icon, Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { useState } from "react";
 
 import { Actions, Morph, Step } from "#/components/site-request.tsx";
@@ -10,6 +9,7 @@ import { ConversationBubble, ConversationContent } from "#/components/ui/convers
 import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import type { Decision } from "#/lib/approvals.ts";
+import { cn } from "#/lib/cn.ts";
 import type { ActionApproval, ShellAction } from "#/workspace-rpc.ts";
 
 export type ApprovalState = Pick<ActionApproval, "bot" | "status" | "always"> & {
@@ -114,7 +114,7 @@ export function ApprovalRequest({
 					>
 						<ActionShown approval={approval} />
 						{pending && (
-							<p className="flex items-center gap-1.5 text-caption text-muted-foreground">
+							<p className="flex items-center gap-2 text-caption text-ink/70">
 								<HugeiconsIcon icon={Alert02Icon} aria-hidden className="size-3.5 shrink-0" />
 								{COPY[approval.action.kind].risk}
 							</p>
@@ -141,8 +141,8 @@ function WaitingHead() {
 	return (
 		<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
 			<span className="font-medium">Approval request</span>
-			<span className="flex items-center gap-1.5 text-caption text-muted-foreground">
-				<span aria-hidden className="size-1.5 rounded-full bg-signal" />
+			<span className="flex items-center gap-2 text-caption text-ink/70">
+				<span aria-hidden className="size-1.5 rounded-full bg-accent" />
 				Waiting for you
 			</span>
 		</div>
@@ -157,14 +157,14 @@ function SettledHead({ approval }: { approval: ApprovalState }) {
 				aria-hidden
 				className={cn(
 					"grid size-8 shrink-0 place-items-center rounded-full",
-					tone === "allowed" ? "bg-success/15 text-success" : "bg-muted text-muted-foreground",
+					tone === "allowed" ? "bg-ink/6 text-ink" : "bg-ink/6 text-ink/70",
 				)}
 			>
 				<HugeiconsIcon icon={tone === "allowed" ? Tick02Icon : Cancel01Icon} className="size-4" />
 			</span>
-			<div className="flex min-w-0 flex-1 flex-col gap-0.5" role="status">
+			<div className="flex min-w-0 flex-1 flex-col gap-0" role="status">
 				<p className="font-medium text-balance">{title}</p>
-				<p className="text-caption text-pretty text-muted-foreground">{detail}</p>
+				<p className="text-caption text-pretty text-ink/70">{detail}</p>
 			</div>
 		</div>
 	);
@@ -174,12 +174,12 @@ function ActionShown({ approval: { action, bot } }: { approval: ApprovalState })
 	switch (action.kind) {
 		case "shell":
 			return (
-				<div className="flex flex-col gap-1 rounded-lg bg-muted px-3 py-2">
-					<code className="font-mono text-[0.8125rem] break-all whitespace-pre-wrap">
+				<div className="flex flex-col gap-1 rounded-lg bg-ink/6 px-3 py-2">
+					<code className="font-mono text-caption break-all whitespace-pre-wrap">
 						{action.command}
 					</code>
-					<span className="text-caption text-muted-foreground">
-						in <span className="font-mono text-[0.75rem]">/work/{bot}</span>
+					<span className="text-caption text-ink/70">
+						in <span className="font-mono text-caption">/work/{bot}</span>
 					</span>
 				</div>
 			);

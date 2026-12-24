@@ -72,14 +72,14 @@ function WorkspaceDesigns() {
 		<>
 			<nav
 				aria-label="Workspace states"
-				className="fixed end-3 bottom-3 z-40 flex flex-wrap gap-1 rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10"
+				className="fixed end-3 bottom-3 z-40 flex flex-wrap gap-1 rounded-xl bg-surface p-1 ring-1 ring-ink/12"
 			>
 				{STATES.map((name) => (
 					<Link
 						key={name}
 						to="/design/workspace"
 						search={{ state: name }}
-						className="rounded-lg px-2.5 py-1 text-caption text-muted-foreground aria-[current=page]:bg-muted aria-[current=page]:text-foreground"
+						className="rounded-lg px-2 py-1 text-caption text-ink/70 aria-[current=page]:bg-ink/6 aria-[current=page]:text-ink"
 						aria-current={name === state ? "page" : undefined}
 						activeOptions={{ includeSearch: true }}
 					>

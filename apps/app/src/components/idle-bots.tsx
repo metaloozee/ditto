@@ -44,21 +44,21 @@ export function IdleBotsSection({
 		<section aria-labelledby={`${id}-heading`} className="flex flex-col gap-4">
 			<div className="flex flex-col gap-1">
 				<h2 id={`${id}-heading`}>Idle bots</h2>
-				<p className="text-muted-foreground">
+				<p className="text-ink/70">
 					Whether bots may use your models when you haven’t messaged them.
 				</p>
 			</div>
 			<Card>
-				<CardPanel className="gap-1.5 px-4">
+				<CardPanel className="gap-2 px-4">
 					<label className="flex cursor-pointer items-start justify-between gap-4">
-						<span className="flex min-w-0 flex-col gap-0.5">
+						<span className="flex min-w-0 flex-col gap-0">
 							<span id={`${id}-title`} className="font-medium">
 								Let idle bots tidy their memory
 							</span>
 							<span
 								id={`${id}-caption`}
 								role="status"
-								className="text-caption text-pretty text-muted-foreground"
+								className="text-caption text-pretty text-ink/70"
 							>
 								{caption}
 							</span>
@@ -71,13 +71,11 @@ export function IdleBotsSection({
 								setTurnedOff(!next);
 								onChange(next);
 							}}
-							className="mt-0.5"
+							className="relative top-0.5"
 						/>
 					</label>
 					{on && lastTidied && (
-						<p className="text-caption wrap-break-word text-muted-foreground tabular-nums">
-							{lastTidied}
-						</p>
+						<p className="text-caption wrap-break-word text-ink/70 tabular-nums">{lastTidied}</p>
 					)}
 				</CardPanel>
 			</Card>

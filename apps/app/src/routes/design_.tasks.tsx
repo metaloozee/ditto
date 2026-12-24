@@ -215,14 +215,14 @@ function TaskDesigns() {
 		<>
 			<nav
 				aria-label="Task states"
-				className="fixed end-3 top-3 z-40 flex max-w-[calc(100%-4.5rem)] gap-1 overflow-x-auto rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10 lg:flex-col"
+				className="fixed end-3 top-3 z-40 flex max-w-[calc(100%-4.5rem)] gap-1 overflow-x-auto rounded-xl bg-surface p-1 ring-1 ring-ink/12 lg:flex-col"
 			>
 				{STATE_NAMES.map((name) => (
 					<Link
 						key={name}
 						to="/design/tasks"
 						search={{ state: name }}
-						className="rounded-lg px-2.5 py-1 text-caption text-muted-foreground aria-[current=page]:bg-muted aria-[current=page]:text-foreground"
+						className="rounded-lg px-2 py-1 text-caption text-ink/70 aria-[current=page]:bg-ink/6 aria-[current=page]:text-ink"
 						aria-current={name === state ? "page" : undefined}
 						activeOptions={{ includeSearch: true }}
 					>
@@ -437,7 +437,7 @@ function Preview({ state }: { state: State }) {
 									</ConversationBubble>
 									<ConversationBubble>
 										{entry.reply === "Stopped" ? (
-											<span className="text-caption text-muted-foreground">Stopped</span>
+											<span className="text-caption text-ink/70">Stopped</span>
 										) : (
 											<ConversationContent>
 												{entry.reply ?? "Thinking it over…"}

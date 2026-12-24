@@ -1767,7 +1767,7 @@ function ExchangeAfter({
 					{rest && (
 						<ConversationContent className="whitespace-pre-line">{rest}</ConversationContent>
 					)}
-					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
+					{ended && <span className="ps-1 text-caption text-ink/70">{ended}</span>}
 					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
 				</ConversationBubble>
 			)}
@@ -1828,7 +1828,7 @@ function Opening({
 	return (
 		<MessageScrollerItem messageId="opening">
 			{failed ? (
-				<p role="alert" className="text-center text-caption text-pretty text-muted-foreground">
+				<p role="alert" className="text-center text-caption text-pretty text-ink/70">
 					{name}’s conversation didn’t open.{" "}
 					<Button variant="link" size="xs" className="h-auto px-0 align-baseline" onClick={onRetry}>
 						Try again

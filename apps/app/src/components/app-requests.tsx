@@ -1,6 +1,5 @@
 import { Alert02Icon, Cancel01Icon, Delete02Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 
 import { AppTile } from "#/components/app-tile.tsx";
@@ -24,6 +23,7 @@ import {
 	lowerFirst,
 	type ShownApp,
 } from "#/lib/apps.ts";
+import { cn } from "#/lib/cn.ts";
 import type { UncertainAnswer } from "#/lib/tasks.ts";
 import type { TooLate } from "#/workspace-rpc.ts";
 
@@ -91,14 +91,12 @@ function Head({
 				{mark}
 				<div className="flex min-w-0 flex-col">
 					<span className="font-medium text-pretty">{title}</span>
-					<span className="text-caption text-pretty wrap-anywhere text-muted-foreground">
-						{detail}
-					</span>
+					<span className="text-caption text-pretty wrap-anywhere text-ink/70">{detail}</span>
 				</div>
 			</div>
 			{waiting && (
-				<span className="flex items-center gap-1.5 text-caption text-muted-foreground">
-					<span aria-hidden className="size-1.5 rounded-full bg-signal" />
+				<span className="flex items-center gap-2 text-caption text-ink/70">
+					<span aria-hidden className="size-1.5 rounded-full bg-accent" />
 					Waiting for you
 				</span>
 			)}
@@ -113,14 +111,14 @@ function Outcome({ good, title, detail }: { good: boolean; title: string; detail
 				aria-hidden
 				className={cn(
 					"grid size-8 shrink-0 place-items-center rounded-full",
-					good ? "bg-success/15 text-success" : "bg-muted text-muted-foreground",
+					good ? "bg-ink/6 text-ink" : "bg-ink/6 text-ink/70",
 				)}
 			>
 				<HugeiconsIcon icon={good ? Tick02Icon : Cancel01Icon} className="size-4" />
 			</span>
-			<div className="flex min-w-0 flex-1 flex-col gap-0.5" role="status">
+			<div className="flex min-w-0 flex-1 flex-col gap-0" role="status">
 				<p className="font-medium text-balance">{title}</p>
-				<p className="text-caption text-pretty wrap-anywhere text-muted-foreground">{detail}</p>
+				<p className="text-caption text-pretty wrap-anywhere text-ink/70">{detail}</p>
 			</div>
 		</div>
 	);
@@ -131,7 +129,7 @@ const AlertMark = ({ icon, bad }: { icon: typeof Alert02Icon; bad?: boolean }) =
 		aria-hidden
 		className={cn(
 			"grid size-8 shrink-0 place-items-center rounded-lg",
-			bad ? "bg-destructive/15 text-destructive" : "bg-muted text-muted-foreground",
+			bad ? "bg-danger/12 text-danger" : "bg-ink/6 text-ink/70",
 		)}
 	>
 		<HugeiconsIcon icon={icon} className="size-4" />
@@ -139,14 +137,14 @@ const AlertMark = ({ icon, bad }: { icon: typeof Alert02Icon; bad?: boolean }) =
 );
 
 const Note = ({ children }: { children: ReactNode }) => (
-	<p className="flex items-start gap-1.5 text-caption text-pretty text-muted-foreground">
-		<HugeiconsIcon icon={Alert02Icon} aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+	<p className="flex items-start gap-2 text-caption text-pretty text-ink/70">
+		<HugeiconsIcon icon={Alert02Icon} aria-hidden className="relative top-0.5 size-3.5 shrink-0" />
 		{children}
 	</p>
 );
 
 const Muted = ({ children }: { children: ReactNode }) => (
-	<p className="text-pretty text-muted-foreground">{children}</p>
+	<p className="text-pretty text-ink/70">{children}</p>
 );
 
 export type ReconnectAnswer = "reconnect" | "not-now";
@@ -466,11 +464,11 @@ const MayAddMore = ({ app }: { app: ShownApp }) => (
 );
 
 const SentEmpty = ({ names }: { names: readonly string[] }) => (
-	<p className="text-caption text-pretty text-muted-foreground">Sent empty: {names.join(", ")}</p>
+	<p className="text-caption text-pretty text-ink/70">Sent empty: {names.join(", ")}</p>
 );
 
 const EmptyByDefault = ({ names }: { names: readonly string[] }) => (
-	<p className="text-caption text-pretty text-muted-foreground">
+	<p className="text-caption text-pretty text-ink/70">
 		Not set, and empty by default: {names.join(", ")}
 	</p>
 );
@@ -483,12 +481,12 @@ function Email({
 	email: Extract<ChangeContent, { kind: "email" }>;
 }) {
 	return (
-		<div className="flex flex-col gap-3 rounded-lg bg-muted p-3">
+		<div className="flex flex-col gap-3 rounded-lg bg-ink/6 p-3">
 			<div className="flex flex-col gap-1">
 				<p className="font-semibold text-pretty whitespace-pre-wrap wrap-anywhere">
 					{email.subject}
 				</p>
-				<p className="text-caption wrap-anywhere text-muted-foreground">
+				<p className="text-caption wrap-anywhere text-ink/70">
 					To {email.to}
 					{email.cc && (
 						<>
@@ -522,15 +520,7 @@ function LongText({ children }: { children: string }) {
 	if (words < FOLDED_FROM) return text;
 	return (
 		<div className="flex flex-col items-start gap-1">
-			<div
-				className={cn(
-					"w-full",
-					!open &&
-						"max-h-36 overflow-hidden mask-[linear-gradient(black_calc(100%-3rem),transparent)]",
-				)}
-			>
-				{text}
-			</div>
+			<div className={cn("w-full", !open && "line-clamp-6")}>{text}</div>
 			<Button
 				variant="link"
 				size="xs"
@@ -551,7 +541,7 @@ function Shown({ value }: { value: FieldValue }) {
 				<HugeiconsIcon
 					icon={value ? Tick02Icon : Cancel01Icon}
 					aria-hidden
-					className="size-3.5 text-muted-foreground"
+					className="size-3.5 text-ink/70"
 				/>
 				{value ? "Yes" : "No"}
 			</span>
@@ -565,7 +555,7 @@ function Shown({ value }: { value: FieldValue }) {
 			{value.map((each, index) => (
 				<span
 					key={`${index} ${each}`}
-					className="rounded-md bg-foreground/8 px-1.5 py-0.5 font-mono text-[0.75rem] font-normal whitespace-pre-wrap wrap-anywhere"
+					className="rounded-md bg-ink/6 px-2 py-1 font-mono text-caption font-normal whitespace-pre-wrap wrap-anywhere"
 				>
 					{each}
 				</span>
@@ -576,11 +566,11 @@ function Shown({ value }: { value: FieldValue }) {
 
 function Fields({ fields }: { fields: readonly Field[] }) {
 	return (
-		<dl className="flex flex-col gap-1.5">
+		<dl className="flex flex-col gap-2">
 			{fields.map(([name, value]) => (
 				<div key={name} className="flex flex-wrap items-baseline justify-between gap-x-4">
-					<dt>{name}</dt>
-					<dd className="font-medium">
+					<dt className="min-w-0 wrap-anywhere">{name}</dt>
+					<dd className="min-w-0 font-medium wrap-anywhere">
 						<Shown value={value} />
 					</dd>
 				</div>
@@ -597,13 +587,13 @@ function Record({
 	record: Extract<ChangeContent, { kind: "record" }>;
 }) {
 	return (
-		<div className="flex flex-col divide-y divide-panel-border overflow-hidden rounded-lg border border-panel-border">
-			<p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 bg-muted px-3 py-2">
-				<AppTile app={app} size={20} className="me-0.5" />
-				<span className="wrap-anywhere text-muted-foreground">{place}</span>
+		<div className="flex flex-col divide-y divide-ink/12 overflow-hidden rounded-lg border border-ink/12">
+			<p className="flex flex-wrap items-center gap-x-2 gap-y-1 bg-ink/6 px-3 py-2">
+				<AppTile app={app} size={20} className="me-1" />
+				<span className="wrap-anywhere text-ink/70">{place}</span>
 				{object && (
 					<>
-						<span aria-hidden className="text-muted-foreground">
+						<span aria-hidden className="text-ink/70">
 							/
 						</span>
 						<span className="font-medium wrap-anywhere">{object}</span>
@@ -616,8 +606,8 @@ function Record({
 				</div>
 			)}
 			{groups.map(({ title, fields }) => (
-				<section key={title} aria-label={title} className="flex flex-col gap-1.5 p-3">
-					<h4 className="text-caption font-medium text-muted-foreground">{title}</h4>
+				<section key={title} aria-label={title} className="flex flex-col gap-2 p-3">
+					<h4 className="text-caption font-medium text-ink/70">{title}</h4>
 					<Fields fields={fields} />
 				</section>
 			))}

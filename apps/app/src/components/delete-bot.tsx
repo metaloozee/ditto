@@ -30,7 +30,7 @@ function Work({ of }: { of: readonly UnfinishedTask[] }) {
 				<li key={id} className="flex flex-col">
 					<span className="text-pretty wrap-anywhere">{title}</span>
 					{others.length > 0 && (
-						<span className="text-caption text-pretty wrap-anywhere text-muted-foreground">
+						<span className="text-caption text-pretty wrap-anywhere text-ink/70">
 							{alsoStops(others)}
 						</span>
 					)}
@@ -99,7 +99,7 @@ export function DeleteBot({
 		>
 			<div className="flex flex-col gap-4">
 				{work.length > 0 && (
-					<section className="flex flex-col gap-2 rounded-lg bg-muted p-3">
+					<section className="flex flex-col gap-2 rounded-lg bg-ink/6 p-3">
 						<h3 className="text-body font-medium">
 							{work.length === 1
 								? "1 unfinished task will be cancelled"
@@ -109,10 +109,14 @@ export function DeleteBot({
 					</section>
 				)}
 				<p className="text-pretty">{stays(name, files)}</p>
-				<p className="text-caption text-pretty text-muted-foreground">{COPIES}</p>
+				<p className="text-caption text-pretty text-ink/70">{COPIES}</p>
 				{state === "failed" && (
-					<p role="alert" className="flex gap-2 text-pretty text-destructive">
-						<HugeiconsIcon icon={Alert02Icon} aria-hidden className="mt-0.5 size-4 shrink-0" />
+					<p role="alert" className="flex gap-2 text-pretty text-danger">
+						<HugeiconsIcon
+							icon={Alert02Icon}
+							aria-hidden
+							className="relative top-0.5 size-4 shrink-0"
+						/>
 						{name} wasn’t deleted, and nothing changed. Try again.
 					</p>
 				)}

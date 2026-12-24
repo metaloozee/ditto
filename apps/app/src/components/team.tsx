@@ -8,13 +8,13 @@ import {
 	UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { useId, useRef, useState } from "react";
 
 import type { Account } from "#/components/account.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { EmptyPane, GhostLines } from "#/components/empty-pane.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
+import { PageHeader } from "#/components/page-header.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Checkbox } from "#/components/ui/checkbox.tsx";
 import {
@@ -35,6 +35,7 @@ import {
 	ThreadTile,
 } from "#/components/workspace.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { cn } from "#/lib/cn.ts";
 
 export type Sender = "owner" | TeamBot;
 
@@ -103,16 +104,16 @@ export function ThreadStopped({ stop }: { stop: ThreadStop }) {
 	const { reason, next } = stopReason(stop);
 	return (
 		<div role="status" className="my-4 flex flex-col items-center gap-1 text-center">
-			<p className="flex w-full items-center gap-3 text-caption text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
-				<span className="flex items-center gap-1.5">
-					<HugeiconsIcon icon={PauseIcon} aria-hidden className="size-3.5" />
-					<span>
-						<span className="font-medium text-foreground">{stop.bot.name}</span> stopped the thread
+			<p className="flex w-full items-center gap-3 text-caption text-ink/70 before:h-px before:flex-1 before:bg-ink/12 after:h-px after:flex-1 after:bg-ink/12">
+				<span className="flex min-w-0 items-center gap-2">
+					<HugeiconsIcon icon={PauseIcon} aria-hidden className="size-3.5 shrink-0" />
+					<span className="min-w-0 wrap-anywhere">
+						<span className="font-medium text-ink">{stop.bot.name}</span> stopped the thread
 					</span>
-					<time className="tabular-nums">{stop.at}</time>
+					<time className="shrink-0 tabular-nums">{stop.at}</time>
 				</span>
 			</p>
-			<p className="max-w-md text-pretty text-caption text-muted-foreground">
+			<p className="w-full max-w-md text-caption text-pretty wrap-anywhere text-ink/70">
 				{reason} {next}
 			</p>
 		</div>
@@ -149,7 +150,7 @@ export function GroupThreadMessages({
 					return (
 						<p
 							key={run.id}
-							className="my-3 self-center text-center text-pretty text-caption text-muted-foreground"
+							className="my-3 max-w-full self-center text-center text-pretty text-caption text-ink/70"
 						>
 							{run.text} <time className="tabular-nums">{run.at}</time>
 						</p>
@@ -173,11 +174,11 @@ export function GroupThreadMessages({
 						aria-label={`${run.from.name}, ${first?.at}`}
 						className="mt-3 grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-2"
 					>
-						<p className="col-start-2 mb-1 flex items-baseline gap-1.5 ps-1 text-caption text-muted-foreground">
-							<span className="font-medium text-foreground">{run.from.name}</span>
-							<time className="tabular-nums">{first?.at}</time>
+						<p className="col-start-2 mb-1 flex items-baseline gap-2 ps-1 text-caption text-ink/70">
+							<span className="truncate font-medium text-ink">{run.from.name}</span>
+							<time className="shrink-0 tabular-nums">{first?.at}</time>
 						</p>
-						<span className="col-start-1 row-start-2 mb-0.5 size-7 self-end *:size-full!">
+						<span className="col-start-1 row-start-2 mb-1 size-7 self-end *:size-full!">
 							{run.from.face}
 						</span>
 						<Conversation className="col-start-2 row-start-2">
@@ -201,9 +202,9 @@ function Person({ face, name, detail }: { face: React.ReactNode; name: string; d
 	return (
 		<>
 			{face}
-			<span className="grid min-w-0 flex-1 leading-tight">
+			<span className="grid min-w-0 flex-1">
 				<span className="truncate font-medium">{name}</span>
-				<span className="truncate text-caption text-muted-foreground">{detail}</span>
+				<span className="truncate text-caption text-ink/70">{detail}</span>
 			</span>
 		</>
 	);
@@ -219,7 +220,7 @@ export function MembersButton({ thread, onClick }: { thread: GroupThread; onClic
 						size="icon"
 						aria-label={`${groupThreadName(thread)} members`}
 						onClick={onClick}
-						className="text-muted-foreground hover:text-foreground"
+						className="text-ink/70 hover:text-ink"
 					/>
 				}
 			>
@@ -253,18 +254,18 @@ export function ThreadMembersSheet({
 	const count = thread.members.length;
 	const header = (
 		<div className="flex items-center gap-3">
-			<ThreadTile members={thread.members} cut="bg-popover ring-popover" />
+			<ThreadTile members={thread.members} cut="bg-surface ring-surface" />
 			<div className="flex min-w-0 flex-1 flex-col">
 				<DrawerTitle className="font-semibold text-balance break-words">
 					{`${groupThreadName(thread)} members`}
 				</DrawerTitle>
-				<span className="text-caption text-muted-foreground tabular-nums">
+				<span className="text-caption text-ink/70 tabular-nums">
 					{count === 0 ? "Only you" : count === 1 ? "You and 1 bot" : `You and ${count} bots`}
 				</span>
 			</div>
 			{!narrow && (
 				<DrawerClose
-					render={<Button variant="ghost" size="icon" className="-me-1 text-muted-foreground" />}
+					render={<Button variant="ghost" size="icon" className="-me-1 text-ink/70" />}
 					aria-label="Close"
 				>
 					<HugeiconsIcon icon={Cancel01Icon} />
@@ -275,7 +276,7 @@ export function ThreadMembersSheet({
 	const body = (
 		<div className="flex flex-col gap-6 py-4">
 			<section aria-labelledby="members-in" className="flex flex-col">
-				<h3 id="members-in" className="mb-1 text-caption font-medium text-muted-foreground">
+				<h3 id="members-in" className="mb-1 text-caption font-medium text-ink/70">
 					In this thread
 				</h3>
 				<ul className="flex flex-col">
@@ -305,7 +306,7 @@ export function ThreadMembersSheet({
 			</section>
 			{rest.length > 0 && (
 				<section aria-labelledby="members-add" className="flex flex-col">
-					<h3 id="members-add" className="mb-1 text-caption font-medium text-muted-foreground">
+					<h3 id="members-add" className="mb-1 text-caption font-medium text-ink/70">
 						Add a bot
 					</h3>
 					<ul className="flex flex-col">
@@ -333,7 +334,7 @@ export function ThreadMembersSheet({
 		</div>
 	);
 	const footer = (
-		<p className="flex gap-2 text-caption text-pretty text-muted-foreground">
+		<p className="flex gap-2 text-caption text-pretty text-ink/70">
 			<HugeiconsIcon icon={UserGroupIcon} className="mt-px size-3.5 shrink-0" />
 			Everyone here reads every message in this thread, including a bot you add, which reads what
 			was said before it joined.
@@ -343,15 +344,15 @@ export function ThreadMembersSheet({
 		<Drawer open={open} onOpenChange={onOpenChange} swipeDirection={narrow ? "down" : "right"}>
 			{narrow ? (
 				<DrawerContent className="overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom,0px)+3rem)]">
-					<div className="shrink-0 border-b border-border px-4 pb-4">{header}</div>
+					<div className="shrink-0 border-b border-ink/12 px-4 pb-4">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
-					<div className="shrink-0 border-t border-border px-4 pt-3 pb-1">{footer}</div>
+					<div className="shrink-0 border-t border-ink/12 px-4 pt-3 pb-1">{footer}</div>
 				</DrawerContent>
 			) : (
 				<DrawerContent side="end">
-					<div className="shrink-0 border-b border-border p-4">{header}</div>
+					<div className="shrink-0 border-b border-ink/12 p-4">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
-					<div className="shrink-0 border-t border-border px-4 py-3">{footer}</div>
+					<div className="shrink-0 border-t border-ink/12 px-4 py-3">{footer}</div>
 				</DrawerContent>
 			)}
 		</Drawer>
@@ -374,12 +375,12 @@ export function ThreadWithoutBots({
 	return (
 		<section
 			aria-labelledby={id}
-			className="mx-auto mt-4 flex w-full max-w-md flex-col rounded-xl border bg-card p-4"
+			className="mx-auto mt-4 flex w-full max-w-md flex-col rounded-xl border bg-surface p-4"
 		>
 			<h3 id={id} className="text-body font-medium">
 				No bots are left in this thread
 			</h3>
-			<p className="text-caption text-pretty text-muted-foreground">
+			<p className="text-caption text-pretty text-ink/70">
 				Add one to keep talking. It reads everything said here before it joined.
 			</p>
 			<ul ref={list} className="mt-2 flex flex-col">
@@ -406,7 +407,7 @@ export function ThreadWithoutBots({
 				<Button
 					variant="ghost"
 					size="sm"
-					className="mt-1 self-center text-muted-foreground max-md:h-10"
+					className="mt-1 self-center text-ink/70 max-md:h-10"
 					onClick={() => {
 						setAll(true);
 						requestAnimationFrame(() => list.current?.querySelectorAll("button")[OFFERED]?.focus());
@@ -468,7 +469,7 @@ export function NewThread({
 		>
 			<form
 				id={id}
-				className="flex flex-col gap-5"
+				className="flex flex-col gap-4"
 				onSubmit={async (event) => {
 					event.preventDefault();
 					if (members.length === 0 || pending) return;
@@ -485,7 +486,7 @@ export function NewThread({
 					{bots.map((bot) => (
 						<label
 							key={bot.id}
-							className="-mx-2 flex min-h-12 cursor-pointer items-center gap-3 rounded-lg px-2 select-none hover:bg-muted has-focus-visible:bg-muted"
+							className="-mx-2 flex min-h-12 cursor-pointer items-center gap-3 rounded-lg px-2 select-none hover:bg-ink/6 has-focus-visible:bg-ink/6"
 						>
 							<Checkbox
 								checked={picked.includes(bot.id)}
@@ -511,11 +512,11 @@ export function NewThread({
 							members.length > 0 ? listNames(members.map((bot) => bot.name)) : "Launch post"
 						}
 						autoComplete="off"
-						className="max-md:text-base"
+						className="max-md:text-heading max-md:font-normal"
 					/>
 				</div>
 				{refused && (
-					<p role="alert" className="text-caption text-destructive">
+					<p role="alert" className="text-caption text-danger">
 						{refused}
 					</p>
 				)}
@@ -574,7 +575,7 @@ const placeKey = (place: TimelinePlace) =>
 const EVENT_ICONS = { assigned: TaskEdit01Icon, result: TaskDone01Icon, stopped: PauseIcon };
 
 function EventSentence({ entry }: { entry: Event }) {
-	const task = (title: string) => <span className="font-medium text-foreground">{title}</span>;
+	const task = (title: string) => <span className="font-medium text-ink">{title}</span>;
 	switch (entry.kind) {
 		case "assigned":
 			return entry.subtask ? (
@@ -606,31 +607,31 @@ function Outcome({ entry }: { entry: Extract<TimelineEntry, { kind: "result" }> 
 	const { verdict } = entry;
 	const back = verdict?.kind === "returned";
 	return (
-		<div className="flex flex-col gap-1.5">
-			<ul aria-label="Files" className="flex flex-wrap gap-1.5">
+		<div className="flex flex-col gap-2">
+			<ul aria-label="Files" className="flex flex-wrap gap-2">
 				{entry.files.map((file) => (
 					<li
 						key={file}
-						className="flex h-6 items-center gap-1 rounded-md bg-muted px-2 text-foreground"
+						className="flex h-6 max-w-full items-center gap-1 rounded-md bg-ink/6 px-2 text-ink"
 					>
 						<HugeiconsIcon
 							icon={File02Icon}
 							aria-hidden
-							className="size-3.5 text-muted-foreground"
+							className="size-3.5 shrink-0 text-ink/70"
 						/>
-						{file}
+						<span className="truncate">{file}</span>
 					</li>
 				))}
 			</ul>
-			<p className="flex items-start gap-1.5 text-pretty">
+			<p className="flex items-start gap-2 text-pretty">
 				{verdict && (
 					<HugeiconsIcon
 						icon={back ? ArrowTurnBackwardIcon : TaskDone01Icon}
 						aria-hidden
-						className={cn("mt-0.5 size-3.5 shrink-0", !back && "text-success")}
+						className={cn("relative top-0.5 size-3.5 shrink-0", !back && "text-ink")}
 					/>
 				)}
-				<span>
+				<span className="min-w-0 wrap-anywhere">
 					{verdict
 						? `${entry.to.name} ${back ? "sent it back" : "verified it"}. ${verdict.note}`
 						: "Not checked yet."}
@@ -652,49 +653,45 @@ function RailEntry({
 	onOpen: (place: TimelinePlace) => void;
 }) {
 	const time = (
-		<time className="text-caption whitespace-nowrap text-muted-foreground tabular-nums">
-			{entry.at}
-		</time>
+		<time className="text-caption whitespace-nowrap text-ink/70 tabular-nums">{entry.at}</time>
 	);
 	const node = follows ? (
-		<span aria-hidden className="relative mt-2.5 size-1.5 rounded-full bg-border" />
+		<span aria-hidden className="relative mt-2 size-1.5 rounded-full bg-ink/12" />
 	) : entry.kind === "message" ? (
 		<Face
 			sender={entry.from}
 			owner={owner}
-			className="relative mt-0.5 size-7 ring-4 ring-background"
+			className="relative top-0.5 size-7 ring-4 ring-ground"
 		/>
 	) : (
 		<span
 			aria-hidden
-			className="relative mt-0.5 grid size-7 place-items-center rounded-full bg-muted text-muted-foreground ring-4 ring-background"
+			className="relative top-0.5 grid size-7 place-items-center rounded-full bg-ink/6 text-ink/70 ring-4 ring-ground"
 		>
 			<HugeiconsIcon icon={EVENT_ICONS[entry.kind]} className="size-3.5" />
 		</span>
 	);
 	return (
 		<li className="grid grid-cols-[4.5rem_2rem_minmax(0,1fr)] gap-x-3 max-sm:grid-cols-[2rem_minmax(0,1fr)]">
-			<span className="pt-1.5 text-end max-sm:hidden">{!follows && time}</span>
+			<span className="pt-2 text-end max-sm:hidden">{!follows && time}</span>
 			<div className="relative flex justify-center">
-				<span aria-hidden className="absolute inset-y-0 w-px bg-border" />
+				<span aria-hidden className="absolute inset-y-0 w-px bg-ink/12" />
 				{node}
 			</div>
-			<div className={cn("flex min-w-0 flex-col gap-1 pb-5", follows && "-mt-3")}>
+			<div className={cn("flex min-w-0 flex-col gap-1 pb-4", follows && "-mt-3")}>
 				{entry.kind === "message" ? (
 					<>
 						{!follows && (
 							<div className="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-								<p className="text-pretty">
+								<p className="min-w-0 text-pretty wrap-anywhere">
 									<span className="font-medium">{subjectName(entry.from)}</span>{" "}
-									<span className="text-muted-foreground">
-										to {listNames(entry.to.map(objectName))}
-									</span>
+									<span className="text-ink/70">to {listNames(entry.to.map(objectName))}</span>
 									<span className="ms-2 sm:hidden">{time}</span>
 								</p>
 								<Button
 									variant="ghost"
 									size="xs"
-									className="h-6 max-w-full shrink-0 justify-start rounded-full bg-muted px-2 text-muted-foreground hover:text-foreground max-md:h-8"
+									className="h-6 max-w-full shrink-0 justify-start rounded-full bg-ink/6 px-2 text-ink/70 hover:text-ink max-md:h-8"
 									aria-label={`Open ${placeName(entry.place)}`}
 									onClick={() => onOpen(entry.place)}
 								>
@@ -713,8 +710,8 @@ function RailEntry({
 						</p>
 					</>
 				) : (
-					<div className="flex min-h-8 flex-col justify-center gap-1.5 pt-1.5 text-caption text-muted-foreground">
-						<p className="text-pretty">
+					<div className="flex min-h-8 flex-col justify-center gap-2 pt-2 text-caption text-ink/70">
+						<p className="text-pretty wrap-anywhere">
 							<EventSentence entry={entry} />
 							<span className="ms-2 sm:hidden">{time}</span>
 						</p>
@@ -734,19 +731,19 @@ const continues = (entry: TimelineEntry, before: TimelineEntry | undefined) =>
 
 function FirstEntries({ owner }: { owner: Account }) {
 	return (
-		<div className="relative flex w-64 flex-col gap-5 mask-b-from-40% before:absolute before:inset-y-3 before:start-3.5 before:w-px before:bg-border">
+		<div className="relative flex w-64 flex-col gap-4 before:absolute before:inset-y-3 before:start-3.5 before:w-px before:bg-ink/12">
 			<span className="flex items-center gap-4">
-				<OwnerFace account={owner} className="size-7 ring-4 ring-background" />
+				<OwnerFace account={owner} className="size-7 ring-4 ring-ground" />
 				<GhostLines widths={["40%", "85%"]} />
 			</span>
 			<span className="flex items-center gap-4">
-				<span className="relative size-7 shrink-0 bg-background ring-4 ring-background *:size-full!">
+				<span className="relative size-7 shrink-0 bg-ground ring-4 ring-ground *:size-full!">
 					<DittoMark bot="Ditto" still />
 				</span>
 				<GhostLines widths={["30%", "70%"]} />
 			</span>
 			<span className="flex items-center gap-4">
-				<span className="relative size-7 shrink-0 rounded-full bg-muted ring-4 ring-background" />
+				<span className="relative size-7 shrink-0 rounded-full bg-ink/6 ring-4 ring-ground" />
 				<GhostLines widths={["35%", "75%"]} />
 			</span>
 		</div>
@@ -767,14 +764,10 @@ export function TeamTimeline({
 	const empty = days.every((day) => day.entries.length === 0);
 	return (
 		<div className="h-full overflow-y-auto overscroll-contain">
-			<div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-8 px-4 pt-14 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-10">
-				<header className="flex flex-col gap-1">
-					<h2 className="text-title">Team timeline</h2>
-					<p className="text-pretty text-muted-foreground">
-						Every message, assignment and result in your workspace, oldest first. Only you can see
-						it.
-					</p>
-				</header>
+			<div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-8 px-4 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-8">
+				<PageHeader title="Team timeline">
+					Every message, assignment and result in your workspace, oldest first. Only you can see it.
+				</PageHeader>
 				{empty && (
 					<EmptyPane
 						art={<FirstEntries owner={owner} />}

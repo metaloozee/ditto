@@ -136,18 +136,18 @@ export function HoodieSetting({ name }: { name: string }) {
 				<span className="font-semibold" id={id}>
 					Hoodie
 				</span>
-				<span className="text-caption text-muted-foreground">{look}</span>
+				<span className="text-caption text-ink/70">{look}</span>
 			</div>
 			<div
 				role="radiogroup"
 				aria-labelledby={id}
-				className="field grid grid-cols-6 gap-1 rounded-xl p-1.5"
+				className="field grid grid-cols-6 gap-1 rounded-xl p-2"
 			>
 				{HOODIES.map((option) => (
 					<label
 						key={option}
 						title={option}
-						className="grid aspect-square min-h-11 cursor-pointer touch-manipulation place-items-center rounded-md transition-[background-color,scale] duration-150 ease-out select-none [-webkit-tap-highlight-color:transparent] has-checked:layer-lifted has-checked:ring-[1.5px] has-checked:ring-foreground has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:not-has-checked:hover:bg-muted"
+						className="grid aspect-square min-h-11 cursor-pointer touch-manipulation place-items-center rounded-md transition-[background-color,scale] duration-150 ease-out select-none [-webkit-tap-highlight-color:transparent] has-checked:bg-ink/12 has-checked:ring-[1.5px] has-checked:ring-ink has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:not-has-checked:hover:bg-ink/6"
 					>
 						<input
 							className="sr-only"

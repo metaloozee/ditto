@@ -15,7 +15,6 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { Ring } from "loading-dev";
 import { useEffect, useId, useRef, useState } from "react";
 
@@ -47,6 +46,7 @@ import {
 	SelectValue,
 } from "#/components/ui/select.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { cn } from "#/lib/cn.ts";
 import {
 	type Connection,
 	type ConnectionProvider,
@@ -74,14 +74,11 @@ export function StateBadge({ connection }: { connection: Parameters<typeof state
 	return (
 		<Badge variant="secondary">
 			{view.tone === "busy" ? (
-				<Ring size={10} color="currentColor" className="-ms-0.5 text-muted-foreground" />
+				<Ring size={10} color="currentColor" className="-ms-1 text-ink/70" />
 			) : (
 				<span
 					aria-hidden
-					className={cn(
-						"size-1.5 rounded-full",
-						view.tone === "success" ? "bg-success" : "bg-muted-foreground/60",
-					)}
+					className={cn("size-1.5 rounded-full", view.tone === "success" ? "bg-ink" : "bg-ink/50")}
 				/>
 			)}
 			{view.label}
@@ -134,19 +131,19 @@ export function PairSelect({
 				{...labelling}
 				title={value ? pairLabel(access, value) : undefined}
 				className={cn(
-					"flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg field ps-2.5 pe-2 text-start text-sm transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:border-ring/60",
+					"flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg field ps-2 pe-2 text-start text-body transition-colors outline-none select-none focus-visible:border-accent focus-visible:ring-3 focus-visible:ring-accent/50 data-popup-open:border-accent/50",
 					className,
 				)}
 			>
 				{value ? (
 					<>
-						<ConnectionMark provider={current?.provider} className="text-muted-foreground" />
+						<ConnectionMark provider={current?.provider} className="text-ink/70" />
 						<span className="min-w-0 flex-1 truncate">{pairLabel(access, value)}</span>
 					</>
 				) : (
-					<span className="min-w-0 flex-1 truncate text-muted-foreground">Choose a model</span>
+					<span className="min-w-0 flex-1 truncate text-ink/70">Choose a model</span>
 				)}
-				<HugeiconsIcon icon={UnfoldMoreIcon} className="size-4 shrink-0 text-muted-foreground" />
+				<HugeiconsIcon icon={UnfoldMoreIcon} className="size-4 shrink-0 text-ink/70" />
 			</Popover.Trigger>
 			<Popover.Portal>
 				<Popover.Positioner
@@ -158,7 +155,7 @@ export function PairSelect({
 				>
 					<Popover.Popup
 						aria-label="Models"
-						className="pop-motion flex w-[min(26rem,calc(100vw-2rem))] overflow-hidden rounded-xl bg-(--field) text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-none"
+						className="pop-motion flex w-[min(26rem,calc(100vw-2rem))] overflow-hidden rounded-xl bg-surface text-ink ring-1 ring-ink/12 outline-none"
 					>
 						<PairPicker
 							access={access}
@@ -223,7 +220,7 @@ function PairPicker({
 		return (
 			<div className="flex flex-1 flex-col items-start gap-1 p-4">
 				<p className="font-medium">No models yet</p>
-				<p className="text-caption text-pretty text-muted-foreground">
+				<p className="text-caption text-pretty text-ink/70">
 					Connect one in Model access, and its models appear here.
 				</p>
 				<Link
@@ -243,7 +240,7 @@ function PairPicker({
 				role="tablist"
 				aria-orientation="vertical"
 				aria-label="Connections"
-				className="flex shrink-0 flex-col gap-1 border-e border-border p-1"
+				className="flex shrink-0 flex-col gap-1 border-e border-ink/12 p-1"
 				onKeyDown={(event) => {
 					if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
 					event.preventDefault();
@@ -275,8 +272,8 @@ function PairPicker({
 								setActive(0);
 							}}
 							className={cn(
-								"relative grid size-10 cursor-pointer touch-manipulation place-items-center rounded-lg text-muted-foreground transition-[background-color,color,scale] duration-150 ease-out outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 active:scale-[0.96] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted/60 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
-								selected && "bg-muted text-foreground",
+								"relative grid size-10 cursor-pointer touch-manipulation place-items-center rounded-lg text-ink/70 transition-[background-color,color,scale] duration-150 ease-out outline-none select-none focus-visible:ring-3 focus-visible:ring-accent/50 active:scale-[0.96] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink",
+								selected && "bg-ink/6 text-ink",
 							)}
 						>
 							<ConnectionMark
@@ -287,15 +284,15 @@ function PairPicker({
 								<span
 									aria-hidden
 									className={cn(
-										"absolute end-1.5 top-1.5 size-2 rounded-full ring-2 ring-(--field)",
-										mark?.state === "ReconnectNeeded" ? "bg-destructive" : "bg-muted-foreground",
+										"absolute end-1.5 top-1.5 size-2 rounded-full ring-2 ring-surface",
+										mark?.state === "ReconnectNeeded" ? "bg-danger" : "bg-ink/50",
 									)}
 								/>
 							)}
 							<span
 								aria-hidden
 								className={cn(
-									"absolute -end-1 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-foreground transition-[opacity,scale] duration-200 ease-out-strong",
+									"absolute -end-1 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-ink transition-[opacity,scale] duration-200 ease-out-strong",
 									selected ? "scale-y-100 opacity-100" : "scale-y-50 opacity-0",
 								)}
 							/>
@@ -309,7 +306,7 @@ function PairPicker({
 				aria-labelledby={group ? `${id}-tab-${group.key}` : undefined}
 				className="flex min-w-0 flex-1 flex-col"
 			>
-				<label className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3 text-muted-foreground focus-within:text-foreground">
+				<label className="flex h-11 shrink-0 items-center gap-2 border-b border-ink/12 px-3 text-ink/70 focus-within:text-ink">
 					<HugeiconsIcon icon={Search01Icon} className="size-4 shrink-0" />
 					<input
 						autoFocus
@@ -341,14 +338,14 @@ function PairPicker({
 								if (pair) onPick(pair);
 							}
 						}}
-						className="min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground md:text-sm [&::-webkit-search-cancel-button]:hidden"
+						className="min-w-0 flex-1 bg-transparent text-heading font-normal text-ink outline-none placeholder:text-ink/70 md:text-body [&::-webkit-search-cancel-button]:hidden"
 					/>
 				</label>
 				<div
 					id={`${id}-list`}
 					role="listbox"
 					aria-label={searching ? "Matching models" : `${group?.label ?? ""} models`}
-					className="flex max-h-64 min-h-36 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1"
+					className="flex max-h-64 min-h-36 flex-col gap-0 overflow-y-auto overscroll-contain p-1"
 				>
 					{options.map((pair, index) => {
 						const chosen = value !== undefined && pairKey(pair) === pairKey(value);
@@ -362,11 +359,11 @@ function PairPicker({
 								title={pair.model}
 								onPointerMove={() => setActive(index)}
 								onClick={() => onPick(pair)}
-								className="flex h-9 shrink-0 cursor-pointer touch-manipulation items-center gap-2 rounded-lg px-2.5 select-none data-active:bg-muted"
+								className="flex h-9 shrink-0 cursor-pointer touch-manipulation items-center gap-2 rounded-lg px-2 select-none data-active:bg-ink/6"
 							>
 								<span className="min-w-0 flex-1 truncate">{pair.model}</span>
 								{searching && (
-									<span className="truncate text-caption text-muted-foreground">
+									<span className="truncate text-caption text-ink/70">
 										{pairSource(access, pair)}
 									</span>
 								)}
@@ -379,13 +376,13 @@ function PairPicker({
 						);
 					})}
 					{options.length === 0 && (
-						<div className="flex flex-1 flex-col items-start justify-center gap-1 px-2.5 py-3">
+						<div className="flex flex-1 flex-col items-start justify-center gap-1 px-2 py-3">
 							{searching ? (
-								<p className="text-muted-foreground">No models match “{query.trim()}”.</p>
+								<p className="text-ink/70">No models match “{query.trim()}”.</p>
 							) : connection ? (
 								<>
 									<p className="font-medium">{group?.status}</p>
-									<p className="text-caption text-pretty text-muted-foreground">
+									<p className="text-caption text-pretty text-ink/70">
 										{stateView(connection).detail}
 									</p>
 									<Link
@@ -401,7 +398,7 @@ function PairPicker({
 					)}
 				</div>
 				{!searching && group && (
-					<div className="flex h-9 shrink-0 items-center gap-2 border-t border-border px-3 text-caption text-muted-foreground">
+					<div className="flex h-9 shrink-0 items-center gap-2 border-t border-ink/12 px-3 text-caption text-ink/70">
 						<span className="min-w-0 truncate">{group.label}</span>
 						{connection && (
 							<>
@@ -448,11 +445,11 @@ export function TaskSheet({
 				<DrawerContent initialFocus={initialFocus} finalFocus={finalFocus}>
 					<div className="flex flex-col gap-1">
 						<DrawerTitle className="text-heading font-semibold">{title}</DrawerTitle>
-						{description && <p className="text-pretty text-muted-foreground">{description}</p>}
+						{description && <p className="text-pretty text-ink/70">{description}</p>}
 					</div>
-					{children && <div className="mt-5">{children}</div>}
+					{children && <div className="mt-4">{children}</div>}
 					{actions && (
-						<div className="sticky bottom-[calc(-1rem-env(safe-area-inset-bottom,0px))] mt-3 mb-[calc(-1rem-env(safe-area-inset-bottom,0px))] flex flex-col gap-2 bg-popover pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] *:data-[slot=button]:h-10">
+						<div className="sticky bottom-[calc(-1rem-env(safe-area-inset-bottom,0px))] mt-3 mb-[calc(-1rem-env(safe-area-inset-bottom,0px))] flex flex-col gap-2 bg-surface pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] *:data-[slot=button]:h-10">
 							{actions}
 						</div>
 					)}
@@ -465,15 +462,15 @@ export function TaskSheet({
 			<DialogContent
 				initialFocus={initialFocus}
 				finalFocus={finalFocus}
-				className="gap-0 p-5 sm:max-w-md"
+				className="gap-0 p-4 sm:max-w-md"
 			>
 				<div className="flex flex-col gap-1 pe-8">
-					<DialogTitle className="text-heading leading-snug font-semibold">{title}</DialogTitle>
+					<DialogTitle className="text-heading font-semibold">{title}</DialogTitle>
 					{description && (
 						<DialogDescription className="text-pretty">{description}</DialogDescription>
 					)}
 				</div>
-				{children && <div className="mt-5">{children}</div>}
+				{children && <div className="mt-4">{children}</div>}
 				{actions && <div className="mt-6 flex flex-wrap items-center gap-2">{actions}</div>}
 			</DialogContent>
 		</Dialog>
@@ -485,10 +482,10 @@ function ProviderTile({ provider }: { provider: ConnectionProvider | "add" }) {
 		<span
 			aria-hidden
 			className={cn(
-				"grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground",
+				"grid size-8 shrink-0 place-items-center rounded-lg text-ink/70",
 				provider === "add"
-					? "border border-dashed border-panel-border"
-					: "border border-panel-border bg-card",
+					? "border border-dashed border-ink/12"
+					: "border border-ink/12 bg-surface",
 			)}
 		>
 			{provider === "add" ? (
@@ -522,11 +519,11 @@ function Row({
 		<CardPanel className="flex-row flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
 			<ProviderTile provider={provider} />
 			<div className="flex min-w-0 flex-1 basis-40 flex-col">
-				<span className={cn("font-medium", muted && "text-muted-foreground")}>{title}</span>
-				{detail && <span className="text-caption text-pretty text-muted-foreground">{detail}</span>}
+				<span className={cn("font-medium", muted && "text-ink/70")}>{title}</span>
+				{detail && <span className="text-caption text-pretty text-ink/70">{detail}</span>}
 			</div>
 			{trailing && (
-				<div className="ms-11 flex items-center gap-2 @max-lg:w-full @max-lg:justify-between @lg:ms-auto">
+				<div className="flex flex-wrap items-center gap-2 @max-lg:w-full @max-lg:justify-between @max-lg:ps-12 @lg:ms-auto">
 					{trailing}
 				</div>
 			)}
@@ -636,23 +633,23 @@ export function ModelAccessSection({
 		<section className="@container flex flex-col gap-4" aria-labelledby={`${labelId}-heading`}>
 			<div className="flex flex-col gap-1">
 				<h2 id={`${labelId}-heading`}>Model access</h2>
-				<p className="text-pretty text-muted-foreground">
+				<p className="text-pretty text-ink/70">
 					Your bots think with these. Connecting one never changes how you sign in.
 				</p>
 			</div>
 			{access.included && (
-				<p className="flex items-start gap-2 text-caption text-muted-foreground">
+				<p className="flex items-start gap-2 text-caption text-ink/70">
 					<HugeiconsIcon icon={SparklesIcon} className="mt-px size-3.5 shrink-0" />
-					<span>
-						Included model: <span className="text-foreground">{access.included}</span>, provided by
-						this deployment
+					<span className="min-w-0 wrap-anywhere">
+						Included model: <span className="text-ink">{access.included}</span>, provided by this
+						deployment
 					</span>
 				</p>
 			)}
 			{pickable && (
 				<Card>
 					<CardPanel className="grid gap-x-6 gap-y-2 px-4 @md:grid-cols-[8rem_minmax(0,1fr)] @md:items-center">
-						<Label id={labelId} className="text-muted-foreground">
+						<Label id={labelId} className="text-ink/70">
 							Default model
 						</Label>
 						<PairSelect
@@ -756,7 +753,7 @@ function ConnectKeyPanel({
 					<button
 						type="button"
 						onClick={() => onOpenChange(true)}
-						className="flex w-full cursor-pointer touch-manipulation items-center gap-3 px-4 py-3 text-start transition-[background-color] duration-150 ease-out outline-none select-none focus-visible:bg-accent [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent"
+						className="flex w-full cursor-pointer touch-manipulation items-center gap-3 px-4 py-3 text-start transition-[background-color] duration-150 ease-out outline-none select-none focus-visible:bg-ink/6 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6"
 					>
 						<ProviderTile provider="add" />
 						<span className="font-medium">Connect an OpenCode API key</span>
@@ -810,7 +807,7 @@ function ConnectKeyForm({
 			}}
 		>
 			<h3 className="font-semibold">Connect an OpenCode API key</h3>
-			<div className="flex flex-col gap-1.5">
+			<div className="flex flex-col gap-2">
 				<Label htmlFor={`${id}-key`}>API key</Label>
 				<Input
 					ref={field}
@@ -833,15 +830,12 @@ function ConnectKeyForm({
 				/>
 				<p
 					id={`${id}-key-note`}
-					className={cn(
-						"text-caption text-pretty",
-						error ? "text-destructive" : "text-muted-foreground",
-					)}
+					className={cn("text-caption text-pretty", error ? "text-danger" : "text-ink/70")}
 				>
 					{error ?? "Ditto keeps it encrypted. It never appears in a conversation."}
 				</p>
 			</div>
-			<div className="flex flex-col gap-1.5">
+			<div className="flex flex-col gap-2">
 				<Label id={`${id}-model`}>Model</Label>
 				<Select value={model} onValueChange={(next) => typeof next === "string" && setModel(next)}>
 					<SelectTrigger className="w-full" aria-labelledby={`${id}-model`}>
@@ -909,12 +903,12 @@ export function BotSettings({
 			<span className="size-10 shrink-0 *:size-full!">{face}</span>
 			<div className="flex min-w-0 flex-1 flex-col">
 				<DrawerTitle className="line-clamp-2 font-semibold text-balance break-words">{`${name}’s settings`}</DrawerTitle>
-				<span className="line-clamp-2 text-caption text-muted-foreground">{role}</span>
+				<span className="line-clamp-2 text-caption text-ink/70">{role}</span>
 			</div>
 			{onDelete && <BotMenu name={name} onDelete={onDelete} />}
 			{!narrow && (
 				<DrawerClose
-					render={<Button variant="ghost" size="icon" className="-me-1 text-muted-foreground" />}
+					render={<Button variant="ghost" size="icon" className="-me-1 text-ink/70" />}
 					aria-label="Close"
 				>
 					<HugeiconsIcon icon={Cancel01Icon} />
@@ -940,11 +934,11 @@ export function BotSettings({
 			{narrow ? (
 				<DrawerContent>
 					{header}
-					<div className="mt-5">{body}</div>
+					<div className="mt-4">{body}</div>
 				</DrawerContent>
 			) : (
 				<DrawerContent side="end">
-					<div className="shrink-0 border-b border-border p-4">{header}</div>
+					<div className="shrink-0 border-b border-ink/12 p-4">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">{body}</div>
 				</DrawerContent>
 			)}
@@ -960,7 +954,7 @@ function BotMenu({ name, onDelete }: { name: string; onDelete: () => void }) {
 					<Button
 						variant="ghost"
 						size="icon"
-						className="text-muted-foreground max-md:size-10"
+						className="text-ink/70 max-md:size-10"
 						aria-label={`More for ${name}`}
 					/>
 				}
@@ -1000,16 +994,16 @@ function ModelSetting({
 	};
 	return (
 		<fieldset className="flex flex-col gap-3">
-			<legend className="mb-1 flex w-full flex-col gap-0.5">
+			<legend className="mb-1 flex w-full flex-col gap-0">
 				<span className="font-semibold">Model</span>
-				<span className="text-caption text-pretty text-muted-foreground">
+				<span className="text-caption text-pretty text-ink/70">
 					Changes apply from {name}’s next turn. A turn already running finishes on its model.
 				</span>
 			</legend>
 			<RadioGroup
 				value={choosing ? "choose" : "default"}
 				onValueChange={(value) => choose(value === "choose")}
-				className="-mx-2.5 w-auto gap-1"
+				className="-mx-2 w-auto gap-1"
 			>
 				<Choice
 					id={`${id}-default`}
@@ -1060,16 +1054,21 @@ function Choice({
 			onClick={(event) => {
 				if (!(event.target as Element).closest("[data-choice-control]")) onSelect();
 			}}
-			className="flex cursor-pointer touch-manipulation gap-3 rounded-lg p-2.5 transition-[background-color] duration-150 ease-out select-none has-data-checked:bg-muted [@media(hover:hover)_and_(pointer:fine)]:not-has-data-checked:hover:bg-foreground/4"
+			className="flex cursor-pointer touch-manipulation gap-3 rounded-lg p-2 transition-[background-color] duration-150 ease-out select-none has-data-checked:bg-ink/6 [@media(hover:hover)_and_(pointer:fine)]:not-has-data-checked:hover:bg-ink/6"
 		>
-			<RadioGroupItem id={id} value={value} aria-labelledby={`${id}-label`} className="mt-0.5" />
+			<RadioGroupItem
+				id={id}
+				value={value}
+				aria-labelledby={`${id}-label`}
+				className="relative top-0.5"
+			/>
 			<div className="flex min-w-0 flex-1 flex-col">
 				<span id={`${id}-label`} className="font-medium">
 					{label}
 				</span>
-				{detail && <span className="text-caption text-muted-foreground">{detail}</span>}
+				{detail && <span className="text-caption text-ink/70">{detail}</span>}
 				{control && (
-					<div data-choice-control className="mt-1.5 cursor-auto">
+					<div data-choice-control className="mt-2 cursor-auto">
 						{control}
 					</div>
 				)}
@@ -1089,7 +1088,7 @@ export function QueuedBubble({
 		<ConversationBubble variant="sent">
 			<ConversationContent>{children}</ConversationContent>
 			<span className="flex items-center gap-1 self-end ps-1 pe-1">
-				<span className="text-caption text-muted-foreground">Queued</span>
+				<span className="text-caption text-ink/70">Queued</span>
 				{onSteer && (
 					<Button variant="ghost" size="xs" onClick={onSteer}>
 						Steer now
@@ -1104,7 +1103,7 @@ export function SteeredBubble({ name, children }: { name: string; children: Reac
 	return (
 		<ConversationBubble variant="sent">
 			<ConversationContent>{children}</ConversationContent>
-			<span className="self-end pe-1 text-caption text-muted-foreground">
+			<span className="self-end pe-1 text-caption wrap-anywhere text-ink/70">
 				Steered · {name} read it mid-reply
 			</span>
 		</ConversationBubble>
@@ -1123,9 +1122,9 @@ export function UnsentNotice({
 	return (
 		<div
 			role="status"
-			className="pointer-events-auto flex min-h-9.5 items-center gap-2 rounded-full bg-popover py-1 ps-4 pe-1 text-caption shadow-md ring-1 ring-foreground/10"
+			className="pointer-events-auto flex min-h-9.5 max-w-full items-center gap-2 rounded-2xl bg-surface py-1 ps-4 pe-1 text-caption ring-1 ring-ink/12"
 		>
-			<span className="text-pretty">
+			<span className="min-w-0 text-pretty wrap-anywhere">
 				{count === 1
 					? `${name} stopped before reading this, so it’s back in your message.`
 					: `${name} stopped before reading these, so they’re back in your message.`}
@@ -1183,7 +1182,7 @@ export function InterruptionCard({
 							<div className="flex items-center gap-3 p-4" role="status">
 								<span
 									aria-hidden
-									className="grid size-8 shrink-0 place-items-center rounded-full bg-success/15 text-success"
+									className="grid size-8 shrink-0 place-items-center rounded-full bg-ink/6 text-ink"
 								>
 									<HugeiconsIcon icon={Tick02Icon} className="size-4" />
 								</span>
@@ -1194,7 +1193,7 @@ export function InterruptionCard({
 						) : (
 							<Step
 								head={
-									<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+									<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
 										<span className="min-w-0 font-medium">{pairLabel(access, turnPair)}</span>
 										{health && <StateBadge connection={health} />}
 									</div>
@@ -1265,7 +1264,7 @@ export function InterruptionCard({
 									</Actions>
 								}
 							>
-								{view?.detail && <p className="text-pretty text-muted-foreground">{view.detail}</p>}
+								{view?.detail && <p className="text-pretty text-ink/70">{view.detail}</p>}
 							</Step>
 						)}
 					</Morph>

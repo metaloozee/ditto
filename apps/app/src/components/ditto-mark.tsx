@@ -1,6 +1,7 @@
-import { cn } from "cn";
 import { useAtom } from "jotai";
 import * as React from "react";
+
+import { cn } from "#/lib/cn.ts";
 
 import { Hoodie, useFace } from "./hoodie.tsx";
 
@@ -254,7 +255,7 @@ function DittoMark({
 			onPointerLeave={() => ditto.current?.cancel()}
 			onPointerCancel={() => ditto.current?.cancel()}
 			className={cn(
-				"cursor-pointer touch-manipulation rounded-[28%] outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+				"cursor-pointer touch-manipulation rounded-[28%] outline-none focus-visible:ring-3 focus-visible:ring-accent/50",
 				className,
 			)}
 			{...props}

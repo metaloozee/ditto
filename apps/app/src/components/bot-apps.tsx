@@ -35,13 +35,17 @@ const split = ({ chosen, available, isCut }: RepositoryChoice) =>
 export function AccountLine({ connection }: { connection: AppConnection }) {
 	const { who, expired } = connection;
 	if (who && !expired) {
-		return <span className="text-caption wrap-anywhere text-muted-foreground">{who}</span>;
+		return <span className="text-caption wrap-anywhere text-ink/70">{who}</span>;
 	}
 	return (
 		<span
-			className={`flex items-start gap-1.5 text-caption ${expired ? "text-destructive" : "text-muted-foreground"}`}
+			className={`flex items-start gap-2 text-caption ${expired ? "text-danger" : "text-ink/70"}`}
 		>
-			<HugeiconsIcon icon={Alert02Icon} aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+			<HugeiconsIcon
+				icon={Alert02Icon}
+				aria-hidden
+				className="relative top-0.5 size-3.5 shrink-0"
+			/>
 			<span className="min-w-0 wrap-anywhere">
 				{expired
 					? `${who ?? connection.app.name} needs you to sign in again`
@@ -94,12 +98,14 @@ export function BotApps({
 			render={<section aria-labelledby={`${id}-heading`} />}
 			className="flex flex-col"
 		>
-			<Collapsible.Trigger className="group/apps -mx-2 flex min-h-12 cursor-pointer touch-manipulation items-center gap-3 rounded-lg px-2 text-start transition-[background-color] duration-150 ease-out outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-foreground/4">
+			<Collapsible.Trigger className="group/apps -mx-2 flex min-h-12 cursor-pointer touch-manipulation items-center gap-3 rounded-lg px-2 text-start transition-[background-color] duration-150 ease-out outline-none select-none focus-visible:ring-3 focus-visible:ring-accent/50 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6">
 				<span className="flex min-w-0 flex-1 flex-col">
 					<span id={`${id}-heading`} className="font-semibold">
 						Apps
 					</span>
-					<span className="text-caption text-pretty text-muted-foreground">{summary(apps)}</span>
+					<span className="text-caption text-pretty wrap-anywhere text-ink/70">
+						{summary(apps)}
+					</span>
 				</span>
 				<span className="flex gap-1">
 					{on.slice(0, 4).map(([app, { connection }]) => (
@@ -109,7 +115,7 @@ export function BotApps({
 				<HugeiconsIcon
 					icon={ArrowDown01Icon}
 					aria-hidden
-					className="size-4 shrink-0 text-muted-foreground transition-[rotate] duration-200 ease-out-strong group-data-panel-open/apps:rotate-180 motion-reduce:transition-none"
+					className="size-4 shrink-0 text-ink/70 transition-[rotate] duration-200 ease-out-strong group-data-panel-open/apps:rotate-180 motion-reduce:transition-none"
 				/>
 			</Collapsible.Trigger>
 			<Collapsible.Panel className="-mx-2 h-(--collapsible-panel-height) overflow-hidden px-2 transition-[height,opacity] duration-250 ease-out-strong data-ending-style:h-0 data-ending-style:opacity-0 data-ending-style:duration-150 data-starting-style:h-0 data-starting-style:opacity-0 motion-reduce:transition-none">
@@ -129,8 +135,8 @@ export function BotApps({
 						))}
 					</ul>
 				)}
-				<div className="flex flex-col items-start gap-1 pb-2">
-					<p className="text-caption text-pretty text-muted-foreground">
+				<div className="flex flex-col items-start gap-1 pb-2 wrap-anywhere">
+					<p className="text-caption text-pretty text-ink/70">
 						{apps.length === 0
 							? "No apps are connected yet."
 							: `Changes apply from ${bot}’s next step, even in the middle of a reply.`}
@@ -183,7 +189,7 @@ function AppSwitch({
 					</Button>
 				)}
 			</div>
-			<Switch id={id} checked={on} onCheckedChange={onSwitch} className="mt-1.5" />
+			<Switch id={id} checked={on} onCheckedChange={onSwitch} className="mt-2" />
 			{choice && (
 				<TaskSheet
 					open={choosing}
@@ -242,15 +248,11 @@ function Repositories({
 		<div className="flex flex-col gap-3">
 			<SearchField label="Search repositories" value={query} onChange={setQuery} />
 			{gone.map((name) => (
-				<div key={name} className="flex items-center gap-3 rounded-lg bg-muted px-3 py-2">
-					<HugeiconsIcon
-						icon={Alert02Icon}
-						aria-hidden
-						className="size-4 shrink-0 text-muted-foreground"
-					/>
+				<div key={name} className="flex items-center gap-3 rounded-lg bg-ink/6 px-3 py-2">
+					<HugeiconsIcon icon={Alert02Icon} aria-hidden className="size-4 shrink-0 text-ink/70" />
 					<span className="flex min-w-0 flex-1 flex-col">
-						<span className="font-mono text-[0.75rem] wrap-anywhere">{name}</span>
-						<span className="text-caption text-pretty text-muted-foreground">
+						<span className="font-mono text-caption wrap-anywhere">{name}</span>
+						<span className="text-caption text-pretty text-ink/70">
 							No longer available to {connection.who ?? "this account"}
 						</span>
 					</span>
@@ -272,7 +274,7 @@ function Repositories({
 					/>
 				))}
 			</ul>
-			<p role="status" className="text-caption text-pretty text-muted-foreground tabular-nums">
+			<p role="status" className="text-caption text-pretty text-ink/70 tabular-nums">
 				{choice.available === "loading"
 					? "Loading repositories"
 					: choice.available === "unavailable"
@@ -286,7 +288,7 @@ function Repositories({
 									: `${usable.length} of ${choice.available.length} chosen`}
 			</p>
 			{choice.isCut && (
-				<p className="text-caption text-pretty text-muted-foreground tabular-nums">
+				<p className="text-caption text-pretty text-ink/70 tabular-nums">
 					Only the first {choice.available.length.toLocaleString("en")} repositories are listed, by
 					name. {bot} can’t use the others.
 				</p>
@@ -311,11 +313,11 @@ function RepositoryRow({
 }) {
 	const id = useId();
 	return (
-		<li className="flex items-center gap-3 rounded-lg px-2 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted">
+		<li className="flex items-center gap-3 rounded-lg px-2 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6">
 			<Checkbox id={id} checked={chosen} onCheckedChange={onChange} />
 			<label
 				htmlFor={id}
-				className="flex min-h-9 flex-1 cursor-pointer items-center font-mono text-[0.75rem] wrap-anywhere select-none max-md:min-h-11"
+				className="flex min-h-9 flex-1 cursor-pointer items-center font-mono text-caption wrap-anywhere select-none max-md:min-h-11"
 			>
 				{name}
 			</label>
@@ -333,7 +335,7 @@ export const LoadingBotApps = ({ bot }: { bot: string }) => (
 export const UnreadBotApps = ({ bot, onReload }: { bot: string; onReload: () => void }) => (
 	<div role="status" className="flex flex-col items-start gap-1">
 		<p className="font-semibold">Apps</p>
-		<p className="text-pretty text-muted-foreground">{bot}’s apps didn’t load.</p>
+		<p className="text-pretty text-ink/70">{bot}’s apps didn’t load.</p>
 		<Button variant="outline" size="sm" className="mt-1 max-md:min-h-11" onClick={onReload}>
 			Try again
 		</Button>

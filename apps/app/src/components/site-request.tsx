@@ -1,6 +1,5 @@
 import { Alert02Icon, MoreHorizontalIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "#/components/ui/button.tsx";
@@ -18,6 +17,7 @@ import { Textarea } from "#/components/ui/textarea.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import { visible } from "#/lib/app-changes.ts";
+import { cn } from "#/lib/cn.ts";
 import { SITE_SETS } from "#/lib/site-sets.ts";
 import type { BlockedSite, ReadSiteList, SiteAnswer } from "#/workspace-rpc.ts";
 
@@ -149,7 +149,7 @@ export function SiteRequest({
 		<>
 			<ConversationBubble>
 				<ConversationContent>
-					I need <span className="font-mono text-[0.8125rem]">{host}</span> to finish “{task}”. Our
+					I need <span className="font-mono text-caption">{host}</span> to finish “{task}”. Our
 					computer can’t reach it yet.
 				</ConversationContent>
 			</ConversationBubble>
@@ -213,9 +213,9 @@ function Address({ url }: { url: string }) {
 	const address = visible(url);
 	const isCut = !isWhole && address.length > ADDRESS_SHOWN;
 	return (
-		<div className="flex flex-col items-start gap-1 text-caption text-muted-foreground">
+		<div className="flex flex-col items-start gap-1 text-caption text-ink/70">
 			<p>If you allow it, this opens at once:</p>
-			<p className="font-mono text-[0.75rem] break-all text-foreground">
+			<p className="font-mono text-caption break-all text-ink">
 				{isCut ? `${address.slice(0, ADDRESS_SHOWN)}…` : address}
 			</p>
 			{isCut && (
@@ -231,16 +231,16 @@ function RequestHead({ host, url }: { host: string; url?: string }) {
 	return (
 		<div className="flex flex-col gap-3">
 			<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-				<span className="min-w-0 font-mono text-[0.8125rem] break-all">{host}</span>
-				<span className="flex items-center gap-1.5 text-caption text-muted-foreground">
-					<span aria-hidden className="size-1.5 rounded-full bg-signal" />
+				<span className="min-w-0 font-mono text-caption break-all">{host}</span>
+				<span className="flex items-center gap-2 text-caption text-ink/70">
+					<span aria-hidden className="size-1.5 rounded-full bg-accent" />
 					Waiting for you
 				</span>
 			</div>
 			{url ? (
 				<Address key={url} url={url} />
 			) : (
-				<p className="text-caption text-pretty text-muted-foreground">
+				<p className="text-caption text-pretty text-ink/70">
 					Its address wasn’t kept, so nothing opens at once. If you allow the site, the bot opens
 					the page again itself.
 				</p>
@@ -363,9 +363,9 @@ function ChoiceStep({
 	onReadList: (text: string) => Promise<ReadSiteList | string>;
 }) {
 	const title = props.inDrawer ? (
-		<DrawerTitle className="text-sm font-semibold">{CHOICE_TITLES[choice]}</DrawerTitle>
+		<DrawerTitle className="text-body font-semibold">{CHOICE_TITLES[choice]}</DrawerTitle>
 	) : (
-		<h3 className="text-sm font-semibold">{CHOICE_TITLES[choice]}</h3>
+		<h3 className="text-body font-semibold">{CHOICE_TITLES[choice]}</h3>
 	);
 	if (choice === "set") return <SetChoice {...props} title={title} sets={sets} />;
 	if (choice === "list") return <ListChoice {...props} title={title} onReadList={onReadList} />;
@@ -425,7 +425,7 @@ function SetChoice({ onDecide, sets, ...frame }: ChoiceProps & { sets: SiteSet[]
 			<fieldset className="-mx-2 flex flex-col gap-1">
 				<legend className="sr-only">Sets</legend>
 				{sets.map((set) => (
-					<div key={set.id} className="flex flex-col rounded-lg has-checked:bg-muted">
+					<div key={set.id} className="flex flex-col rounded-lg has-checked:bg-ink/6">
 						<div className="flex items-center gap-3 px-2 py-2">
 							<label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
 								<input
@@ -436,7 +436,7 @@ function SetChoice({ onDecide, sets, ...frame }: ChoiceProps & { sets: SiteSet[]
 									onChange={() => setPicked(set)}
 								/>
 								<span className="min-w-0 flex-1">{set.name}</span>
-								<span className="text-caption text-muted-foreground tabular-nums">
+								<span className="text-caption text-ink/70 tabular-nums">
 									{countSites(set.hosts.length)}
 								</span>
 							</label>
@@ -451,7 +451,7 @@ function SetChoice({ onDecide, sets, ...frame }: ChoiceProps & { sets: SiteSet[]
 							</Button>
 						</div>
 						{viewing === set.id && (
-							<p className="ps-9 pe-2 pb-2.5 font-mono text-[0.75rem] leading-relaxed text-muted-foreground">
+							<p className="ps-8 pe-2 pb-2 font-mono text-caption text-ink/70">
 								{set.hosts.join(" · ")}
 							</p>
 						)}
@@ -459,8 +459,11 @@ function SetChoice({ onDecide, sets, ...frame }: ChoiceProps & { sets: SiteSet[]
 				))}
 			</fieldset>
 			{picked && (
-				<p className="flex items-start gap-1.5 text-caption text-muted-foreground">
-					<HugeiconsIcon icon={Tick02Icon} className="mt-0.5 size-3.5 shrink-0 text-success" />
+				<p className="flex items-start gap-2 text-caption text-ink/70">
+					<HugeiconsIcon
+						icon={Tick02Icon}
+						className="relative top-0.5 size-3.5 shrink-0 text-ink"
+					/>
 					<span>
 						<span className="font-mono">{host}</span>{" "}
 						{picked.hosts.includes(host)
@@ -530,22 +533,22 @@ function ListChoice({
 				enterKeyHint="done"
 				className="min-h-20 font-mono"
 			/>
-			{error && <p className="text-caption text-destructive">{error}</p>}
+			{error && <p className="text-caption text-danger">{error}</p>}
 			{read && (
 				<div className="flex flex-col gap-2">
-					<p className="text-caption text-muted-foreground">Ditto read this as</p>
+					<p className="text-caption text-ink/70">Ditto read this as</p>
 					{hosts.length > 0 ? (
-						<ul className="flex flex-wrap gap-1.5" aria-label="Sites Ditto read">
+						<ul className="flex flex-wrap gap-2" aria-label="Sites Ditto read">
 							{hosts.map((host) => (
 								<li key={host}>
 									<button
 										type="button"
 										onClick={() => setRemoved(new Set(removed).add(host))}
 										aria-label={`Remove ${host}`}
-										className={cn(CHIP, "gap-1.5 pe-2 touch-manipulation select-none", CHIP_PRESS)}
+										className={cn(CHIP, "gap-2 pe-2 touch-manipulation select-none", CHIP_PRESS)}
 									>
 										{host}
-										<span aria-hidden className="text-muted-foreground">
+										<span aria-hidden className="text-ink/70">
 											×
 										</span>
 									</button>
@@ -556,7 +559,7 @@ function ListChoice({
 						<p className="text-caption">No sites yet.</p>
 					)}
 					{read.unread.length > 0 && (
-						<p className="text-caption text-destructive">Couldn’t read: {read.unread.join(", ")}</p>
+						<p className="text-caption text-danger">Couldn’t read: {read.unread.join(", ")}</p>
 					)}
 				</div>
 			)}
@@ -579,7 +582,7 @@ function AllChoice({ onDecide, ...frame }: ChoiceProps) {
 				</Button>
 			}
 		>
-			<p className="text-pretty text-muted-foreground">
+			<p className="text-pretty text-ink/70">
 				All bots could reach any site and send files from the shared computer there. This doesn’t
 				connect any of your accounts.
 			</p>
@@ -587,10 +590,9 @@ function AllChoice({ onDecide, ...frame }: ChoiceProps) {
 	);
 }
 
-const CHIP =
-	"inline-flex h-6 items-center rounded-full bg-muted px-2.5 font-mono text-[0.75rem] leading-none";
+const CHIP = "inline-flex h-6 items-center rounded-full bg-ink/6 px-2 font-mono text-caption";
 const CHIP_PRESS =
-	"transition-[scale,background-color] duration-150 ease-out active:scale-[0.96] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent";
+	"transition-[scale,background-color] duration-150 ease-out active:scale-[0.96] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6";
 
 function allowedHosts(host: string, answer: SiteAnswer | undefined, sets: SiteSet[]): string[] {
 	if (answer?.kind === "list") return answer.hosts;
@@ -637,22 +639,22 @@ function SettledStep({
 						className={cn(
 							"grid size-8 shrink-0 place-items-center rounded-full",
 							all
-								? "bg-destructive/15 text-destructive"
+								? "bg-danger/12 text-danger"
 								: declined
-									? "bg-muted text-muted-foreground"
-									: "bg-success/15 text-success",
+									? "bg-ink/6 text-ink/70"
+									: "bg-ink/6 text-ink",
 						)}
 					>
 						<HugeiconsIcon icon={all || declined ? Alert02Icon : Tick02Icon} className="size-4" />
 					</span>
-					<div className="flex min-w-0 flex-1 flex-col gap-0.5" role="status">
+					<div className="flex min-w-0 flex-1 flex-col gap-0" role="status">
 						<p className="font-medium text-balance">
-							<span className={cn(title === host && "font-mono text-[0.8125rem] break-all")}>
+							<span className={cn(title === host && "font-mono text-caption break-all")}>
 								{title}
 							</span>{" "}
 							{declined ? "not allowed" : "allowed"}
 						</p>
-						<p className="text-caption text-pretty text-muted-foreground">{detail}</p>
+						<p className="text-caption text-pretty text-ink/70">{detail}</p>
 					</div>
 					<Button variant="outline" size="sm" loading={undoing} onClick={onUndo}>
 						Undo
@@ -662,13 +664,13 @@ function SettledStep({
 			actions={null}
 		>
 			{hosts.length > 1 && (
-				<ul className="flex flex-wrap gap-1.5 ps-11" aria-label="Allowed sites">
+				<ul className="flex flex-wrap gap-2 ps-12" aria-label="Allowed sites">
 					{shown.map((name) => (
-						<li key={name} className={cn(CHIP, "gap-1 text-muted-foreground")}>
+						<li key={name} className={cn(CHIP, "gap-1 text-ink/70")}>
 							{name === host && (
-								<HugeiconsIcon icon={Tick02Icon} className="-ms-0.5 size-3 text-success" />
+								<HugeiconsIcon icon={Tick02Icon} className="-ms-1 size-3 text-ink" />
 							)}
-							<span className={cn(name === host && "text-foreground")}>{name}</span>
+							<span className={cn(name === host && "text-ink")}>{name}</span>
 						</li>
 					))}
 					{hosts.length > shown.length && (
@@ -678,7 +680,7 @@ function SettledStep({
 								onClick={() => setShowAll(true)}
 								className={cn(
 									CHIP,
-									"bg-transparent font-sans text-link ring-1 ring-panel-border touch-manipulation select-none",
+									"bg-transparent font-sans text-accent ring-1 ring-ink/12 touch-manipulation select-none",
 									CHIP_PRESS,
 								)}
 							>

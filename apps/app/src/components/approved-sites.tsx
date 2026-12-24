@@ -1,6 +1,5 @@
 import { Add01Icon, Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { type ReactNode, useId, useRef, useState } from "react";
 
 import { shake } from "#/components/form.tsx";
@@ -10,6 +9,7 @@ import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { cn } from "#/lib/cn.ts";
 import { siteTyped } from "#/lib/hosts.ts";
 import { SITE_SETS, type SiteSet } from "#/lib/site-sets.ts";
 import type { ApprovedSites } from "#/workspace-rpc.ts";
@@ -87,8 +87,10 @@ export function ApprovedSitesSection({
 	return (
 		<section aria-labelledby={`${id}-heading`} className="flex flex-col gap-4">
 			<div className="flex flex-col gap-1">
-				<h2 id={`${id}-heading`}>Sites</h2>
-				<p className="text-pretty text-muted-foreground">
+				<h2 id={`${id}-heading`} className="text-title">
+					Sites
+				</h2>
+				<p className="text-pretty text-ink/70">
 					What your bots’ shared computer can reach. Reaching a site doesn’t let a bot use an
 					account you have there.
 				</p>
@@ -98,16 +100,16 @@ export function ApprovedSitesSection({
 					<CardPanel className="flex-row items-start gap-3 px-4 py-3">
 						<span
 							aria-hidden
-							className="grid size-8 shrink-0 place-items-center rounded-full bg-destructive/15 text-destructive"
+							className="grid size-8 shrink-0 place-items-center rounded-full bg-danger/12 text-danger"
 						>
 							<HugeiconsIcon icon={Alert02Icon} className="size-4" />
 						</span>
 						<div className="flex min-w-0 flex-1 flex-wrap items-start gap-3">
-							<div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
-								<h3 id={`${id}-every-site`} className="text-sm font-medium">
+							<div className="flex min-w-0 flex-1 basis-48 flex-col gap-0">
+								<h3 id={`${id}-every-site`} className="text-body font-medium">
 									Every site is allowed
 								</h3>
-								<p className="text-caption text-pretty text-muted-foreground">
+								<p className="text-caption text-pretty text-ink/70">
 									All bots can reach any site and send files from the shared computer there. Once
 									you turn this off, they reach only the sites listed here.
 								</p>
@@ -141,11 +143,9 @@ export function ApprovedSitesSection({
 						const within = setsWith(host);
 						return (
 							<Row key={host} name={host} onRemove={() => setRemoving({ kind: "site", host })}>
-								<span className="font-mono text-sm wrap-anywhere">{host}</span>
+								<span className="font-mono text-body wrap-anywhere">{host}</span>
 								{within.length > 0 && (
-									<span className="text-caption text-muted-foreground">
-										Also in {named.format(within)}
-									</span>
+									<span className="text-caption text-ink/70">Also in {named.format(within)}</span>
 								)}
 							</Row>
 						);
@@ -160,11 +160,11 @@ export function ApprovedSitesSection({
 								ref={addButton}
 								type="button"
 								onClick={() => setAdding(true)}
-								className="flex w-full cursor-pointer touch-manipulation items-center gap-3 px-4 py-3 text-start transition-[background-color] duration-150 ease-out outline-none select-none focus-visible:bg-accent [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent"
+								className="flex w-full cursor-pointer touch-manipulation items-center gap-3 px-4 py-3 text-start transition-[background-color] duration-150 ease-out outline-none select-none focus-visible:bg-ink/6 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6"
 							>
 								<span
 									aria-hidden
-									className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-panel-border text-muted-foreground"
+									className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-ink/12 text-ink/70"
 								>
 									<HugeiconsIcon icon={Add01Icon} />
 								</span>
@@ -175,7 +175,7 @@ export function ApprovedSitesSection({
 					<p
 						role="status"
 						data-unconfirmed={sites.computer === "unconfirmed" || undefined}
-						className="text-caption text-pretty text-muted-foreground data-unconfirmed:text-destructive"
+						className="text-caption text-pretty text-ink/70 data-unconfirmed:text-danger"
 					>
 						{COMPUTER[sites.computer]}
 					</p>
@@ -258,7 +258,7 @@ function RemovalNote({
 	kept: number;
 }) {
 	const name = (
-		<span className={cn(removing.kind === "site" && "font-mono text-[0.75rem] wrap-anywhere")}>
+		<span className={cn(removing.kind === "site" && "font-mono text-caption wrap-anywhere")}>
 			{nameOf(removing)}
 		</span>
 	);
@@ -285,7 +285,7 @@ function RemovalNote({
 function Quiet({ children }: { children: ReactNode }) {
 	return (
 		<Card>
-			<CardPanel className="px-4 py-3 text-caption text-muted-foreground">{children}</CardPanel>
+			<CardPanel className="px-4 py-3 text-caption text-ink/70">{children}</CardPanel>
 		</Card>
 	);
 }
@@ -293,7 +293,7 @@ function Quiet({ children }: { children: ReactNode }) {
 function Group({ id, name, children }: { id: string; name: string; children: ReactNode }) {
 	return (
 		<div role="group" aria-labelledby={id} className="flex flex-col gap-2">
-			<h3 id={id} className="text-caption font-medium text-muted-foreground">
+			<h3 id={id} className="text-caption font-medium text-ink/70">
 				{name}
 			</h3>
 			<Card>{children}</Card>
@@ -333,14 +333,14 @@ function SetRow({ set, onRemove }: { set: SiteSet; onRemove: () => void }) {
 			onRemove={onRemove}
 			below={
 				open && (
-					<p className="font-mono text-[0.75rem] leading-relaxed wrap-anywhere text-muted-foreground">
+					<p className="font-mono text-caption wrap-anywhere text-ink/70">
 						{set.hosts.map(({ host }) => host).join(" · ")}
 					</p>
 				)
 			}
 		>
 			<span className="font-medium">{set.name}</span>
-			<span className="flex items-center gap-2 text-caption text-muted-foreground tabular-nums">
+			<span className="flex items-center gap-2 text-caption text-ink/70 tabular-nums">
 				{set.hosts.length} sites
 				<Button
 					variant="link"
@@ -389,7 +389,7 @@ function AddSiteForm({
 				if (refused) refuse(refused);
 			}}
 		>
-			<div className="flex flex-col gap-1.5">
+			<div className="flex flex-col gap-2">
 				<Label htmlFor={`${id}-site`}>Site</Label>
 				<Input
 					ref={field}
@@ -414,7 +414,7 @@ function AddSiteForm({
 				<p
 					id={`${id}-site-note`}
 					data-error={error ? true : undefined}
-					className="text-caption text-pretty text-muted-foreground data-error:text-destructive"
+					className="text-caption text-pretty text-ink/70 data-error:text-danger"
 				>
 					{error ?? "Only this exact name is allowed. example.com doesn’t cover www.example.com."}
 				</p>
