@@ -231,6 +231,20 @@ describe("the app connections preview", () => {
 		expect(await left.getByText("Ditto keeps trying").count()).toBe(0);
 	});
 
+	it("keeps the space between what a bot did and the app it used", async () => {
+		const used = await preview("used", PHONE);
+		await used.getByRole("button", { name: "Read GitHub" }).waitFor();
+		const working = await preview("working", PHONE);
+		const chip = working.getByRole("button", { name: "Reading GitHub" });
+		const gap = await chip.getByText("GitHub", { exact: true }).evaluate((app) => {
+			const name = document.createRange();
+			name.setStart(app.lastChild ?? app, 0);
+			name.setEnd(app.lastChild ?? app, app.lastChild?.textContent?.length ?? 0);
+			return name.getBoundingClientRect().left - app.getBoundingClientRect().left;
+		});
+		expect(gap).toBeGreaterThan(2);
+	});
+
 	it("chooses a bot’s repositories from its settings by keyboard", async () => {
 		const page = await preview("bot");
 		const settings = page.getByRole("dialog", { name: /Researcher/ }).first();

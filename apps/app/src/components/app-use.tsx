@@ -22,7 +22,7 @@ function sentence({ app, kind, phase, at, problem }: AppUse) {
 const Ending = ({ on, children }: { on: boolean; children: string }) => (
 	<span
 		className={cn(
-			"inline-grid transition-[grid-template-columns,opacity] duration-250 ease-out-strong motion-reduce:transition-none",
+			"inline-grid shrink-0 transition-[grid-template-columns,opacity] duration-250 ease-out-strong motion-reduce:transition-none",
 			on ? "grid-cols-[1fr]" : "grid-cols-[0fr] opacity-0",
 		)}
 	>
@@ -47,7 +47,7 @@ function Label({ use }: { use: AppUse }) {
 			{stem}
 			<Ending on={phase === "working"}>{doing}</Ending>
 			{did && <Ending on={phase === "done"}>{did}</Ending>}
-			<span className="truncate"> {app.name}</span>
+			<span className="overflow-hidden text-ellipsis"> {app.name}</span>
 		</span>
 	);
 }
@@ -110,7 +110,7 @@ export function AppUseChip({ use }: { use: AppUse }) {
 		<Collapsible.Root className="flex w-full flex-col items-start">
 			<Collapsible.Trigger
 				aria-label={said}
-				className="group/use relative flex min-h-9 max-w-full cursor-pointer touch-manipulation items-center gap-2 rounded-[14px] bg-ink/6 ps-2 pe-2 text-caption font-medium transition-[background-color,scale] duration-150 ease-out outline-none select-none [-webkit-tap-highlight-color:transparent] after:absolute after:inset-x-0 after:-inset-y-1 focus-visible:ring-3 focus-visible:ring-accent/50 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6"
+				className="group/use relative flex min-h-9 max-w-full cursor-pointer touch-manipulation items-center gap-2 rounded-[14px] bg-ink/6 ps-2 pe-2 text-caption font-medium transition-[background-color,scale] duration-150 ease-out outline-none select-none [-webkit-tap-highlight-color:transparent] after:absolute after:inset-x-0 after:-inset-y-1 focus-visible:ring-3 focus-visible:ring-accent/50 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/12"
 			>
 				<span aria-hidden className="relative shrink-0">
 					<AppTile app={app} size={24} />

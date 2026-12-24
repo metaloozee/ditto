@@ -648,8 +648,8 @@ function SettledStep({
 						<HugeiconsIcon icon={all || declined ? Alert02Icon : Tick02Icon} className="size-4" />
 					</span>
 					<div className="flex min-w-0 flex-1 flex-col gap-0" role="status">
-						<p className="font-medium text-balance">
-							<span className={cn(title === host && "font-mono text-caption break-all")}>
+						<p className="font-medium text-pretty">
+							<span className={cn(title === host && "font-mono text-caption wrap-anywhere")}>
 								{title}
 							</span>{" "}
 							{declined ? "not allowed" : "allowed"}

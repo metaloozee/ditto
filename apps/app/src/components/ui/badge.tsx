@@ -10,7 +10,7 @@ const badgeVariants = cva(
 		variants: {
 			variant: {
 				default: "bg-ink text-ground [a]:hover:bg-ink/70",
-				secondary: "bg-ink/6 text-ink [a]:hover:bg-ink/6",
+				secondary: "bg-ink/6 text-ink [a]:hover:bg-ink/12",
 				destructive: "bg-danger/12 text-danger focus-visible:ring-danger/50 [a]:hover:bg-danger/12",
 				outline: "border-ink/12 text-ink [a]:hover:bg-ink/6 [a]:hover:text-ink/70",
 				ghost: "hover:bg-ink/6 hover:text-ink/70",
