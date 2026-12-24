@@ -228,6 +228,7 @@ function PairPicker({
 				</p>
 				<Link
 					to="/settings"
+					search={{ section: "models" }}
 					className={cn(buttonVariants({ variant: "link", size: "xs" }), "h-auto px-0")}
 				>
 					Open Model access
@@ -389,6 +390,7 @@ function PairPicker({
 									</p>
 									<Link
 										to="/settings"
+										search={{ section: "models" }}
 										className={cn(buttonVariants({ variant: "link", size: "xs" }), "h-auto px-0")}
 									>
 										Open Model access
@@ -1221,6 +1223,7 @@ export function InterruptionCard({
 														<Link
 															key="settings"
 															to="/settings"
+															search={{ section: "models" }}
 															className={buttonVariants({
 																variant: actions.length > 1 ? "ghost" : "outline",
 															})}
@@ -1248,7 +1251,12 @@ export function InterruptionCard({
 													);
 												case "reconnect":
 													return (
-														<Link key="reconnect" to="/settings" className={buttonVariants()}>
+														<Link
+															key="reconnect"
+															to="/settings"
+															search={{ section: "models" }}
+															className={buttonVariants()}
+														>
 															Reconnect
 														</Link>
 													);

@@ -194,7 +194,7 @@ function AuthDesigns() {
 
 			<Group title="Signed in">
 				<Frame label="Settings" flush>
-					<SettingsView account={previewAccount} onLink={noop} onSignOut={noop} />
+					<SettingsView account={previewAccount} section="account" onLink={noop} onSignOut={noop} />
 				</Frame>
 			</Group>
 

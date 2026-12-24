@@ -94,7 +94,7 @@ describe("a turn on the ChatGPT plan", () => {
 		expect(imported.status()).toBe(204);
 		answers.push(imported.text());
 		answers.push(post(context, workspaceId, botId, "Summarize my week.").then(({ body }) => body));
-		await open(page, "/settings");
+		await open(page, "/settings?section=models");
 		await modelAccess(page).getByText("Connected", { exact: true }).waitFor();
 		answers.push((await context.request.get("/api/models")).text());
 

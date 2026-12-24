@@ -5,9 +5,11 @@ import {
 	LINK_OUTCOMES,
 	linkOutcomeToast,
 	METHOD_KEYS,
+	SETTINGS_SECTIONS,
 	SettingsView,
 	type LinkOutcome,
 	type Method,
+	type SettingsSection,
 } from "#/components/account.tsx";
 import { ActionRulesSection } from "#/components/action-rules.tsx";
 import { ApprovedSitesSection } from "#/components/approved-sites.tsx";
@@ -43,11 +45,12 @@ import type { ActionRule, ApprovedSites } from "#/workspace-rpc.ts";
 
 const SITES_POLL_MS = 10_000;
 
-type SettingsSearch = { outcome?: LinkOutcome; method?: Method };
+type SettingsSearch = { section?: SettingsSection; outcome?: LinkOutcome; method?: Method };
 
 export const Route = createFileRoute("/_account/settings")({
 	head: () => ({ meta: [{ title: "Settings · Ditto" }] }),
 	validateSearch: (search): SettingsSearch => ({
+		section: oneOf(SETTINGS_SECTIONS, search.section) ?? (search.method ? "account" : undefined),
 		outcome: search.error ? oauthLinkOutcome(search.error) : oneOf(LINK_OUTCOMES, search.outcome),
 		method: oneOf(METHOD_KEYS, search.method),
 	}),
@@ -89,7 +92,7 @@ function oauthLinkOutcome(error: unknown): LinkOutcome {
 
 function Settings() {
 	const { account } = Route.useRouteContext();
-	const { outcome, method } = Route.useSearch();
+	const { section, outcome, method } = Route.useSearch();
 	const { access: modelAccess, chatgptOffered, idleBots, workspaceId } = Route.useLoaderData();
 	const navigate = useNavigate();
 	const router = useRouter();
@@ -139,7 +142,7 @@ function Settings() {
 		if (outcome !== "linked" || account.methods.includes(method)) {
 			toast(linkOutcomeToast(outcome, method, account.email));
 		}
-		void navigate({ to: "/settings", replace: true });
+		void navigate({ to: "/settings", search: { section: "account" }, replace: true });
 	}, [outcome, method, navigate, account.email, account.methods]);
 
 	async function linkProvider(provider: Provider) {
@@ -183,56 +186,61 @@ function Settings() {
 	return (
 		<SettingsView
 			account={account}
+			section={section}
 			onLink={(next) => void (next === "email" ? linkEmail() : linkProvider(next))}
 			onSignOut={() => void signOut()}
-			modelAccess={
-				<>
-					<ModelAccessSection
-						access={accessOf(modelAccess)}
-						chatgptOffered={chatgptOffered}
-						opencodeModels={OPENCODE_MODELS}
-						defaultPair={modelAccess.defaultPair ?? undefined}
-						onDefaultPairChange={async (pair) => {
-							const refused = await chooseDefaultPair(pair);
-							if (refused) {
-								toast({
-									id: "notice-default-model",
-									state: "error",
-									message: "The default model didn’t change",
-									description: refused,
-								});
-							}
-							await router.invalidate();
-						}}
-						onConnectKey={async (key, model) => {
-							const refused = await connectOpenCodeKey(key, model);
-							if (!refused) await router.invalidate();
-							return refused;
-						}}
-						onDisconnect={async (connectionId) => {
-							const refused = await disconnectModel(connectionId);
-							if (refused) {
-								toast({
-									id: "notice-disconnect",
-									state: "error",
-									message: "The connection is still there",
-									description: refused,
-								});
-							}
-							await router.invalidate();
-						}}
-						onCheck={async (connectionId) => {
-							await checkConnection(connectionId);
-							await router.invalidate();
-						}}
-						onConnectChatGPT={showChatGPTImport}
-						onReconnect={showChatGPTImport}
-					/>
-					<IdleBotsSection
-						on={idleOn}
-						onChange={(on) => void chooseIdle(on)}
-						lastTidied={idleBots.last && lastTidiedOf(idleBots.last)}
-					/>
+			panels={{
+				models: (
+					<>
+						<ModelAccessSection
+							access={accessOf(modelAccess)}
+							chatgptOffered={chatgptOffered}
+							opencodeModels={OPENCODE_MODELS}
+							defaultPair={modelAccess.defaultPair ?? undefined}
+							onDefaultPairChange={async (pair) => {
+								const refused = await chooseDefaultPair(pair);
+								if (refused) {
+									toast({
+										id: "notice-default-model",
+										state: "error",
+										message: "The default model didn’t change",
+										description: refused,
+									});
+								}
+								await router.invalidate();
+							}}
+							onConnectKey={async (key, model) => {
+								const refused = await connectOpenCodeKey(key, model);
+								if (!refused) await router.invalidate();
+								return refused;
+							}}
+							onDisconnect={async (connectionId) => {
+								const refused = await disconnectModel(connectionId);
+								if (refused) {
+									toast({
+										id: "notice-disconnect",
+										state: "error",
+										message: "The connection is still there",
+										description: refused,
+									});
+								}
+								await router.invalidate();
+							}}
+							onCheck={async (connectionId) => {
+								await checkConnection(connectionId);
+								await router.invalidate();
+							}}
+							onConnectChatGPT={showChatGPTImport}
+							onReconnect={showChatGPTImport}
+						/>
+						<IdleBotsSection
+							on={idleOn}
+							onChange={(on) => void chooseIdle(on)}
+							lastTidied={idleBots.last && lastTidiedOf(idleBots.last)}
+						/>
+					</>
+				),
+				rules: (
 					<ActionRulesSection
 						rules={rules && rules.filter((rule) => rule.kind === "shell")}
 						onAdd={async (rule) => {
@@ -253,6 +261,8 @@ function Settings() {
 							await reloadRules();
 						}}
 					/>
+				),
+				sites: (
 					<ApprovedSitesSection
 						sites={sites}
 						onAdd={(host) => thenReadSites(allowSite(workspaceId, host))}
@@ -260,8 +270,8 @@ function Settings() {
 						onRemoveSet={(id) => thenReadSites(removeSiteSet(workspaceId, id))}
 						onLeaveEverySite={() => thenReadSites(leaveEverySite(workspaceId))}
 					/>
-				</>
-			}
+				),
+			}}
 		/>
 	);
 }

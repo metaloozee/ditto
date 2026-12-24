@@ -8,7 +8,7 @@ import { openCodeKey, openCodeRequests } from "./opencode.ts";
 import { modelAccess, owner, stored, view } from "./owner.ts";
 
 async function connectInSettings(page: Page, key: string, model: string) {
-	await open(page, "/settings");
+	await open(page, "/settings?section=models");
 	const section = modelAccess(page);
 	await section.getByRole("button", { name: "Connect an OpenCode API key" }).click();
 	await section.getByLabel("API key").fill(key);
@@ -32,7 +32,7 @@ describe("the stored key", () => {
 
 		await connectInSettings(page, key, "deepseek-v4.1-flash");
 		await modelAccess(page).getByText("Connected", { exact: true }).waitFor();
-		await open(page, "/settings");
+		await open(page, "/settings?section=models");
 		answers.push((await context.request.get("/api/models")).text());
 
 		const marker = key.slice("sk-oc-MARKER-".length);
@@ -62,7 +62,7 @@ describe("the stored key", () => {
 		});
 		expect(borrowed.status()).toBe(404);
 		const page = await bob.context.newPage();
-		await open(page, "/settings");
+		await open(page, "/settings?section=models");
 		await modelAccess(page).getByRole("button", { name: "Connect an OpenCode API key" }).waitFor();
 
 		await expect(openCodeRequests(key)).resolves.toHaveLength(1);

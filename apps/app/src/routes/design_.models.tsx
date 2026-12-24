@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useState } from "react";
 
-import { previewAccount, SettingsView } from "#/components/account.tsx";
+import { previewAccount, type SettingsSection, SettingsView } from "#/components/account.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import {
 	BotSettings,
@@ -198,6 +198,7 @@ function ModelDesigns() {
 
 function SettingsPrototype({ state }: { state: (typeof SETTINGS)[number] }) {
 	const start = settingsStart(state);
+	const [section, setSection] = useState<SettingsSection | undefined>("models");
 	const [access, setAccess] = useState(start.access);
 	const [defaultPair, setDefaultPair] = useState(start.defaultPair);
 	const setConnection = (id: string, next: Partial<Connection> | null) =>
@@ -208,12 +209,14 @@ function SettingsPrototype({ state }: { state: (typeof SETTINGS)[number] }) {
 				: current.connections.filter((each) => each.id !== id),
 		}));
 	return (
-		<div className="pb-40">
-			<SettingsView
-				account={previewAccount}
-				onLink={noop}
-				onSignOut={noop}
-				modelAccess={
+		<SettingsView
+			account={previewAccount}
+			section={section}
+			onOpen={setSection}
+			onLink={noop}
+			onSignOut={noop}
+			panels={{
+				models: (
 					<ModelAccessSection
 						access={access}
 						chatgptOffered={start.chatgptOffered}
@@ -250,9 +253,9 @@ function SettingsPrototype({ state }: { state: (typeof SETTINGS)[number] }) {
 						initialDisconnecting={state === "disconnect" ? "oc" : undefined}
 						pairSelectOpen={state === "select"}
 					/>
-				}
-			/>
-		</div>
+				),
+			}}
+		/>
 	);
 }
 

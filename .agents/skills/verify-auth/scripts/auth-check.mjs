@@ -685,7 +685,7 @@ J["session-switch-account"] = {
 		const key = `sk-oc-session-switch-${randomUUID()}`;
 		const issued = await up("/__opencode/keys", { method: "POST", body: JSON.stringify({ key }) });
 		t.eq("fake OpenCode key registered", issued.status, 204);
-		await t.open(page, "/settings");
+		await t.open(page, "/settings?section=models");
 		const models = page.getByRole("region", { name: "Model access" });
 		await models.getByRole("button", { name: "Connect an OpenCode API key" }).click();
 		await models.getByLabel("API key").fill(key);

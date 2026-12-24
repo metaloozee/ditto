@@ -6,7 +6,7 @@ import { openCodeRequests } from "./opencode.ts";
 import { connectKey, modelAccess, owner, post, stored, view } from "./owner.ts";
 
 async function disconnectInSettings(page: Page) {
-	await open(page, "/settings");
+	await open(page, "/settings?section=models");
 	await modelAccess(page).getByRole("button", { name: "Disconnect OpenCode" }).click();
 	const confirm = page.getByRole("dialog", { name: "Disconnect OpenCode?" });
 	await confirm.getByRole("button", { name: "Disconnect", exact: true }).click();
@@ -35,7 +35,7 @@ describe("disconnecting OpenCode in Settings", () => {
 		expect(atRest).not.toContain("connection:opencode");
 		expect(atRest).not.toContain(markerOf(key));
 
-		await open(page, "/settings");
+		await open(page, "/settings?section=models");
 		await modelAccess(page).getByRole("button", { name: "Connect an OpenCode API key" }).waitFor();
 	});
 });

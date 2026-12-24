@@ -1,11 +1,22 @@
-import { CheckmarkCircle02Icon, Mail01Icon } from "@hugeicons/core-free-icons";
+import {
+	ArrowLeft01Icon,
+	ArrowRight01Icon,
+	CheckmarkCircle02Icon,
+	CpuIcon,
+	Globe02Icon,
+	Logout01Icon,
+	Mail01Icon,
+	Shield01Icon,
+	UserIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 
 import { PROVIDERS, type Provider } from "#/components/auth.tsx";
 import { BrandIcon } from "#/components/brand-icons.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
-import { Button, buttonVariants } from "#/components/ui/button.tsx";
+import { Button } from "#/components/ui/button.tsx";
 import { Card, CardPanel } from "#/components/ui/card.tsx";
 import type { ToastInput } from "#/components/ui/toast.tsx";
 
@@ -29,22 +40,90 @@ function MethodIcon({ method }: { method: Method }) {
 
 const methodName = (method: Method) => METHODS[method].name;
 
-function AppHeader({ onSignOut }: { onSignOut: () => void }) {
+export const SETTINGS_SECTIONS = ["account", "models", "rules", "sites"] as const;
+
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+
+const SECTIONS = {
+	account: { name: "Account", icon: UserIcon },
+	models: { name: "Models", icon: CpuIcon },
+	rules: { name: "Action rules", icon: Shield01Icon },
+	sites: { name: "Sites", icon: Globe02Icon },
+} as const;
+
+const NAV_ROW =
+	"flex min-h-9 w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-md px-2 text-start outline-none select-none transition-[background-color,color] duration-150 ease-out [-webkit-tap-highlight-color:transparent] hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring active:bg-sidebar-accent max-md:min-h-12 max-md:px-3";
+
+function SettingsNav({
+	section,
+	onOpen,
+	onSignOut,
+}: {
+	section: SettingsSection | undefined;
+	onOpen?: (section: SettingsSection) => void;
+	onSignOut: () => void;
+}) {
 	return (
-		<header className="flex min-h-14 items-center justify-between gap-4 border-b px-4 sm:px-8">
-			<Link to="/" className="flex items-center gap-2 rounded-md font-medium">
-				<img src="/logo.svg" alt="" className="size-6" />
-				Ditto
+		<nav
+			aria-label="Settings"
+			className={cn(
+				"flex w-full shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:w-64",
+				section && "max-md:hidden",
+			)}
+		>
+			<Link to="/" className={cn(NAV_ROW, "text-muted-foreground")}>
+				<HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden className="size-4 rtl:-scale-x-100" />
+				Back to workspace
 			</Link>
-			<nav className="flex items-center gap-2">
-				<Link to="/settings" className={buttonVariants({ variant: "ghost" })}>
-					Settings
-				</Link>
-				<Button variant="outline" onClick={onSignOut}>
-					Sign out
-				</Button>
-			</nav>
-		</header>
+			<div className="flex flex-col gap-2">
+				<h1 className="px-2 text-heading max-md:px-3 max-md:text-title">Settings</h1>
+				<ul className="flex flex-col gap-0.5">
+					{SETTINGS_SECTIONS.map((each) => {
+						const current = each === (section ?? "account");
+						return (
+							<li key={each}>
+								<Link
+									to="/settings"
+									search={{ section: each }}
+									aria-current={current ? "page" : undefined}
+									onClick={(event) => {
+										if (!onOpen) return;
+										event.preventDefault();
+										onOpen(each);
+									}}
+									className={cn(
+										NAV_ROW,
+										current
+											? "md:layer-lifted md:font-medium md:hover:bg-lifted"
+											: "md:text-muted-foreground",
+									)}
+								>
+									<HugeiconsIcon
+										icon={SECTIONS[each].icon}
+										aria-hidden
+										className="size-4 shrink-0"
+									/>
+									<span className="min-w-0 flex-1">{SECTIONS[each].name}</span>
+									<HugeiconsIcon
+										icon={ArrowRight01Icon}
+										aria-hidden
+										className="size-4 shrink-0 text-muted-foreground md:hidden rtl:-scale-x-100"
+									/>
+								</Link>
+							</li>
+						);
+					})}
+				</ul>
+			</div>
+			<button
+				type="button"
+				onClick={onSignOut}
+				className={cn(NAV_ROW, "mt-auto text-muted-foreground")}
+			>
+				<HugeiconsIcon icon={Logout01Icon} aria-hidden className="size-4 shrink-0" />
+				Sign out
+			</button>
+		</nav>
 	);
 }
 
@@ -88,53 +167,100 @@ function MethodRow({
 	);
 }
 
-export function SettingsView({
+function ProfileRow({ term, children }: { term: string; children: string }) {
+	return (
+		<div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-0.5">
+			<dt className="text-muted-foreground">{term}</dt>
+			<dd className="min-w-0 font-medium wrap-anywhere">{children}</dd>
+		</div>
+	);
+}
+
+function AccountSettings({
 	account,
 	onLink,
-	onSignOut,
-	modelAccess,
 }: {
 	account: Account;
 	onLink: (method: Method) => void;
-	onSignOut: () => void;
-	modelAccess?: React.ReactNode;
 }) {
 	return (
-		<div className="flex min-h-dvh flex-col">
-			<AppHeader onSignOut={onSignOut} />
-			<main className="mx-auto flex w-full max-w-2xl flex-col gap-10 px-4 py-10 sm:px-8">
-				<h1>Settings</h1>
-				<section className="flex flex-col gap-4">
-					<h2>Profile</h2>
-					<Card>
-						<CardPanel className="px-4">
-							<dl className="flex flex-col gap-4 sm:gap-3">
-								<div className="grid gap-1 sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-6">
-									<dt className="text-muted-foreground">Display name</dt>
-									<dd className="font-medium wrap-anywhere">{account.displayName}</dd>
-								</div>
-								<div className="grid gap-1 sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-6">
-									<dt className="text-muted-foreground">Email</dt>
-									<dd className="font-medium wrap-anywhere">{account.email}</dd>
-								</div>
-							</dl>
-						</CardPanel>
-					</Card>
-				</section>
-				<section className="flex flex-col gap-4">
-					<div className="flex flex-col gap-1">
-						<h2>Sign-in methods</h2>
-						<p className="text-muted-foreground">
-							Any enabled method opens this account. Link another so you have a way back in.
-						</p>
-					</div>
-					<Card>
-						{METHOD_KEYS.map((method) => (
-							<MethodRow key={method} method={method} account={account} onLink={onLink} />
-						))}
-					</Card>
-				</section>
-				{modelAccess}
+		<>
+			<section className="flex flex-col gap-4">
+				<h2>Profile</h2>
+				<Card>
+					<CardPanel className="px-4">
+						<dl className="flex flex-col gap-3">
+							<ProfileRow term="Display name">{account.displayName}</ProfileRow>
+							<ProfileRow term="Email">{account.email}</ProfileRow>
+						</dl>
+					</CardPanel>
+				</Card>
+			</section>
+			<section className="flex flex-col gap-4">
+				<div className="flex flex-col gap-1">
+					<h2>Sign-in methods</h2>
+					<p className="text-pretty text-muted-foreground">
+						Any enabled method opens this account. Link another so you have a way back in.
+					</p>
+				</div>
+				<Card>
+					{METHOD_KEYS.map((method) => (
+						<MethodRow key={method} method={method} account={account} onLink={onLink} />
+					))}
+				</Card>
+			</section>
+		</>
+	);
+}
+
+export function SettingsView({
+	account,
+	section,
+	onOpen,
+	onLink,
+	onSignOut,
+	panels,
+}: {
+	account: Account;
+	section: SettingsSection | undefined;
+	onOpen?: (section: SettingsSection | undefined) => void;
+	onLink: (method: Method) => void;
+	onSignOut: () => void;
+	panels?: Partial<Record<Exclude<SettingsSection, "account">, React.ReactNode>>;
+}) {
+	const shown = section ?? "account";
+	return (
+		<div className="flex h-dvh bg-sidebar">
+			<SettingsNav section={section} onOpen={onOpen} onSignOut={onSignOut} />
+			<main
+				key={shown}
+				className={cn(
+					"min-w-0 flex-1 overflow-y-auto overscroll-contain bg-background md:m-2 md:ms-0 md:rounded-xl md:shadow-sm",
+					!section && "max-md:hidden",
+				)}
+			>
+				<div className="sticky top-0 z-10 bg-background p-2 md:hidden">
+					<Link
+						to="/settings"
+						search={{}}
+						onClick={(event) => {
+							if (!onOpen) return;
+							event.preventDefault();
+							onOpen(undefined);
+						}}
+						className={cn(NAV_ROW, "w-fit max-md:min-h-11 max-md:pe-4 max-md:ps-2")}
+					>
+						<HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden className="size-4 rtl:-scale-x-100" />
+						Settings
+					</Link>
+				</div>
+				<div className="mx-auto flex w-full max-w-2xl flex-col gap-10 px-4 pt-4 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-10">
+					{shown === "account" ? (
+						<AccountSettings account={account} onLink={onLink} />
+					) : (
+						panels?.[shown]
+					)}
+				</div>
 			</main>
 		</div>
 	);

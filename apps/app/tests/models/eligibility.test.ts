@@ -28,7 +28,7 @@ async function connections(context: BrowserContext) {
 }
 
 async function expectNotOffered(page: Page) {
-	await open(page, "/settings");
+	await open(page, "/settings?section=models");
 	const section = modelAccess(page);
 	await section.getByText("Not offered on this deployment.").waitFor();
 	await expect(section.getByRole("button", { name: /ChatGPT plan/ }).count()).resolves.toBe(0);

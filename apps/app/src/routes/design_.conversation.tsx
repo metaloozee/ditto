@@ -3,7 +3,11 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { previewAccount as account, SettingsView } from "#/components/account.tsx";
+import {
+	previewAccount as account,
+	type SettingsSection,
+	SettingsView,
+} from "#/components/account.tsx";
 import { ActionRulesSection } from "#/components/action-rules.tsx";
 import { ApprovedSitesSection } from "#/components/approved-sites.tsx";
 import { type BotMemory, BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
@@ -917,13 +921,16 @@ function IdlePrototype({ state }: { state: State }) {
 			createdAt: "2026-12-08T10:00:00Z",
 		},
 	]);
+	const [section, setSection] = useState<SettingsSection | undefined>("models");
 	return (
-		<div className="pb-40">
-			<SettingsView
-				account={account}
-				onLink={noop}
-				onSignOut={noop}
-				modelAccess={
+		<SettingsView
+			account={account}
+			section={section}
+			onOpen={setSection}
+			onLink={noop}
+			onSignOut={noop}
+			panels={{
+				models: (
 					<>
 						<ModelAccessSection
 							access={connected}
@@ -946,30 +953,34 @@ function IdlePrototype({ state }: { state: State }) {
 							}
 							initialTurnedOff={state === "idle-off-again"}
 						/>
-						<ActionRulesSection
-							rules={rules}
-							onAdd={async (rule) => {
-								const id = `rule-${crypto.randomUUID()}`;
-								setRules((all) => [...all, { ...rule, id, createdAt: new Date().toISOString() }]);
-							}}
-							onRemove={(id) => setRules((all) => all.filter((each) => each.id !== id))}
-						/>
-						<ApprovedSitesSection
-							sites={sites}
-							onAdd={(host) =>
-								changeSites(({ hosts }) => ({ hosts: [...new Set([...hosts, host])] }))
-							}
-							onRemoveSite={(host) =>
-								changeSites(({ hosts }) => ({ hosts: hosts.filter((each) => each !== host) }))
-							}
-							onRemoveSet={(id) =>
-								changeSites(({ sets }) => ({ sets: sets.filter((each) => each !== id) }))
-							}
-							onLeaveEverySite={() => changeSites(() => ({ everySite: false }))}
-						/>
 					</>
-				}
-			/>
-		</div>
+				),
+				rules: (
+					<ActionRulesSection
+						rules={rules}
+						onAdd={async (rule) => {
+							const id = `rule-${crypto.randomUUID()}`;
+							setRules((all) => [...all, { ...rule, id, createdAt: new Date().toISOString() }]);
+						}}
+						onRemove={(id) => setRules((all) => all.filter((each) => each.id !== id))}
+					/>
+				),
+				sites: (
+					<ApprovedSitesSection
+						sites={sites}
+						onAdd={(host) =>
+							changeSites(({ hosts }) => ({ hosts: [...new Set([...hosts, host])] }))
+						}
+						onRemoveSite={(host) =>
+							changeSites(({ hosts }) => ({ hosts: hosts.filter((each) => each !== host) }))
+						}
+						onRemoveSet={(id) =>
+							changeSites(({ sets }) => ({ sets: sets.filter((each) => each !== id) }))
+						}
+						onLeaveEverySite={() => changeSites(() => ({ everySite: false }))}
+					/>
+				),
+			}}
+		/>
 	);
 }

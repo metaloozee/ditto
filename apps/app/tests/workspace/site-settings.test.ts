@@ -51,7 +51,7 @@ describe("the Sites section in Settings", () => {
 		await computer(context, workspaceId, [{ host: HOST, kind: "navigation" }]);
 		await start(context, workspaceId);
 		try {
-			await open(page, "/settings");
+			await open(page, "/settings?section=sites");
 			await section.getByText("No sites yet.").waitFor();
 			expect(await decision(HOST)).toBe("deny");
 
@@ -89,7 +89,7 @@ describe("the Sites section in Settings", () => {
 			await put(`/hosts/${HOST}`);
 			await put("/site-sets/dev");
 			await put("/every-site", { everySite: true });
-			await open(page, "/settings");
+			await open(page, "/settings?section=sites");
 
 			await section.getByRole("button", { name: "Turn off every site" }).click();
 			await expect.poll(() => section.getByText("Every site is allowed").count()).toBe(0);
@@ -120,7 +120,7 @@ describe("the Sites section in Settings", () => {
 		await computer(context, workspaceId, []);
 		await start(context, workspaceId);
 		try {
-			await open(page, "/settings");
+			await open(page, "/settings?section=sites");
 			await section.getByText("The running computer is using this list.").waitFor();
 			const deaf = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
 				data: { isolation: fenced(workspaceId), ignoresPolicy: true },
