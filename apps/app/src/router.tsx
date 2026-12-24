@@ -1,6 +1,6 @@
 import { createRouter } from "@tanstack/react-router";
 
-import { whenAccountChanges } from "#/lib/known-account.ts";
+import { followAccount } from "#/lib/known-account.ts";
 
 import { routeTree } from "./routeTree.gen";
 
@@ -27,7 +27,11 @@ export function getRouter() {
 			},
 		},
 	});
-	whenAccountChanges(() => void router.invalidate());
+	followAccount({
+		rendered: () =>
+			router.state.matches.find((match) => match.routeId === "/_account")?.context.account,
+		changed: () => void router.invalidate(),
+	});
 	return router;
 }
 

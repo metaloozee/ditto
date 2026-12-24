@@ -7,6 +7,13 @@ export function accountMemory(read: () => Promise<Account | null>) {
 	let known: Account | undefined;
 	let turn = 0;
 	let changed = () => {};
+	let rendered = (): Account | undefined => undefined;
+
+	const takeRendered = () => {
+		const account = rendered();
+		rendered = () => undefined;
+		return account;
+	};
 
 	const readAnew = async () => {
 		const mine = turn;
@@ -25,17 +32,20 @@ export function accountMemory(read: () => Promise<Account | null>) {
 
 	return {
 		recall: async () => {
-			const shown = known;
+			const shown = known ?? takeRendered();
 			if (!shown) return readAnew();
+			known = shown;
 			void checkBehind(shown);
 			return shown;
 		},
 		forget: () => {
 			turn += 1;
 			known = undefined;
+			rendered = () => undefined;
 		},
-		whenChanged: (tell: () => void) => {
-			changed = tell;
+		follow: (page: { rendered: () => Account | undefined; changed: () => void }) => {
+			rendered = page.rendered;
+			changed = page.changed;
 		},
 	};
 }
@@ -44,7 +54,7 @@ const browserMemory = accountMemory(() => getAccount());
 
 export const forgetAccount = browserMemory.forget;
 
-export const whenAccountChanges = createIsomorphicFn().client(browserMemory.whenChanged);
+export const followAccount = createIsomorphicFn().client(browserMemory.follow);
 
 export const knownAccount = createIsomorphicFn()
 	.server(() => getAccount())

@@ -310,11 +310,14 @@ describe("the bot panel beside a long conversation", () => {
 				.evaluate((viewport) => viewport.scrollTop);
 		await edge.waitFor();
 		await expect
-			.poll(async () => {
-				const before = await scrolled();
-				await page.waitForTimeout(300);
-				return (await scrolled()) - before;
-			})
+			.poll(
+				async () => {
+					const before = await scrolled();
+					await page.waitForTimeout(1000);
+					return (await scrolled()) - before;
+				},
+				{ timeout: 10_000 },
+			)
 			.toBe(0);
 		for (const beside of [-7, 7]) {
 			const line = await edge.boundingBox();

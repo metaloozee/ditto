@@ -21,7 +21,7 @@ it("tells the router once the session has ended, and then asks again", async () 
 	const read = vi.fn<() => Promise<Account | null>>().mockResolvedValueOnce(ada);
 	const memory = accountMemory(read);
 	const changed = vi.fn();
-	memory.whenChanged(changed);
+	memory.follow({ rendered: () => undefined, changed });
 	await memory.recall();
 	read.mockResolvedValue(null);
 	await memory.recall();
@@ -34,7 +34,7 @@ it("keeps showing the account when the server can’t be reached", async () => {
 	const read = vi.fn<() => Promise<Account | null>>().mockResolvedValueOnce(ada);
 	const memory = accountMemory(read);
 	const changed = vi.fn();
-	memory.whenChanged(changed);
+	memory.follow({ rendered: () => undefined, changed });
 	await memory.recall();
 	read.mockRejectedValue(new Error("offline"));
 	await memory.recall();
@@ -56,5 +56,16 @@ it("drops an answer that was asked for before signing out", async () => {
 	answer(ada);
 	await asked;
 
+	await expect(memory.recall()).resolves.toBeNull();
+});
+
+it("starts from the account the server rendered, and only once", async () => {
+	const read = vi.fn<() => Promise<Account | null>>().mockResolvedValue(null);
+	const memory = accountMemory(read);
+	const changed = vi.fn();
+	memory.follow({ rendered: () => ada, changed });
+
+	await expect(memory.recall()).resolves.toEqual(ada);
+	await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
 	await expect(memory.recall()).resolves.toBeNull();
 });
