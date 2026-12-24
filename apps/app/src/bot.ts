@@ -4,8 +4,8 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
 import { appNamed } from "./app-actions.ts";
-import { AppReferences } from "./app-references.ts";
-import type { AppOrder, AppRefusal, UsableApp } from "./app-rpc.ts";
+import { AppReferences, isStillOpen } from "./app-references.ts";
+import type { AppOrder, AppRefusal, AppSource, UsableApp } from "./app-rpc.ts";
 import {
 	type AppOrders,
 	appsSection,
@@ -53,7 +53,7 @@ import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { readVerdict, reviewPrompt, REVIEWS, withSteers } from "./lib/action-review.ts";
 import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
-import { stepOf, whatWasDone, labelOf } from "./lib/apps.ts";
+import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
@@ -832,7 +832,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const saysWhatTheAppHolds =
 				"part" in read || "nothing" in read || ("failed" in read && read.detail !== undefined);
 			if (!named) return saysWhatTheAppHolds ? { refused: "no-such-app" } : read;
-			if (saysWhatTheAppHolds) await this.#read(turnId, { kind: "app", app: labelOf(named) });
+			if (saysWhatTheAppHolds) {
+				const { connection } = named;
+				await this.#read(turnId, { kind: "app", app: labelOf(named) });
+				await this.#drawOn(turnId, [{ connection, ...repositoryIn(order.args) }]);
+			}
 			const quote =
 				"part" in read || "nothing" in read
 					? await this.#appResults.keep({ turn: turnId, call, by: named, ...order, read })
@@ -862,8 +866,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			await this.#read(turnId, { kind: "app", app: labelOf(result) });
 			await this.#quoted([kept.turn]);
 			await this.#useApp(turnId, result, whatWasDone(result), { phase: "earlier", at });
-			const held = (await workspace.usableApps(this.#botId)).map((each) => each.connection);
-			const mayQuote = (before?.apps ?? []).every((each) => held.includes(each.connection));
+			const usable = await workspace.usableApps(this.#botId);
+			const mayQuote = before?.appSources?.every((source) => isStillOpen(usable, source));
 			const isAnswered = isFirst && kept.turn !== turnId && mayQuote;
 			const reply = isAnswered ? before?.reply : undefined;
 			return { result, text, ...(reply && { reply }), ...(next && { next }) };
@@ -2154,7 +2158,24 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		for (const app of new Set(quoted.flatMap(({ appsRead = [] }) => appsRead))) {
 			await this.#read(turnId, { kind: "app", app });
 		}
+		await this.#drawOn(
+			turnId,
+			quoted.flatMap(({ appSources = [] }) => appSources),
+		);
 		return Boolean(read);
+	}
+
+	async #drawOn(turnId: string, sources: readonly AppSource[]): Promise<void> {
+		const turn = this.#turn;
+		if (turn?.id !== turnId || sources.length === 0) return;
+		const drawnOn = [...(turn.appSources ?? []), ...sources];
+		turn.appSources = drawnOn.filter(
+			({ connection, repository }, at) =>
+				drawnOn.findIndex(
+					(each) => each.connection === connection && each.repository === repository,
+				) === at,
+		);
+		await this.ctx.storage.put(`turn:${turn.id}`, turn);
 	}
 
 	async #read(turnId: string | undefined, source: Untrusted): Promise<void> {
@@ -2609,8 +2630,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		outcome: ChangeOutcome,
 	): Promise<Awaited<ReturnType<AppOrders["run"]>>> {
 		const account = "changed" in outcome ? outcome.changed : named;
-		const use = (standing: ChipStanding | null) =>
-			account ? this.#useApp(turnId, account, step, standing) : undefined;
+		const use = async (standing: ChipStanding | null) => {
+			if (!account) return;
+			const source = { connection: account.connection, ...repositoryIn(order.args) };
+			if (standing) await this.#drawOn(turnId, [source]);
+			await this.#useApp(turnId, account, step, standing);
+		};
 		if ("changed" in outcome) {
 			const { answer, found, changed } = outcome;
 			if (answer) await this.#read(turnId, { kind: "app", app: labelOf(changed) });

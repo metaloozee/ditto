@@ -1,7 +1,7 @@
 import * as z from "zod/mini";
 
 import { sameName } from "./app-access.ts";
-import type { AppRead, EarlierResult, UsableApp } from "./app-rpc.ts";
+import type { AppRead, AppSource, EarlierResult, UsableApp } from "./app-rpc.ts";
 import { sha256Hex } from "./digest.ts";
 import { shownAppSchema } from "./lib/apps.ts";
 
@@ -52,6 +52,18 @@ const resultOf = ({ result, connection, source, at }: Row): EarlierResult => ({
 	at,
 	...sourceSchema.parse(JSON.parse(source)),
 });
+
+type Reached = Pick<UsableApp, "connection" | "repositories">;
+
+export const isStillOpen = (
+	usable: readonly Reached[],
+	{ connection, repository }: AppSource,
+): boolean => {
+	const account = usable.find((each) => each.connection === connection);
+	if (!account) return false;
+	const { repositories: chosen } = account;
+	return !chosen || chosen.some((name) => repository && sameName(name, repository));
+};
 
 export class AppReferences {
 	readonly #sql: SqlStorage;
@@ -119,14 +131,7 @@ export class AppReferences {
 		return quote;
 	}
 
-	before(
-		turn: string,
-		usable: readonly Pick<UsableApp, "connection" | "repositories">[],
-	): EarlierResult[] {
-		const isStillOpen = ({ connection, repository }: EarlierResult) => {
-			const chosen = usable.find((each) => each.connection === connection)?.repositories;
-			return !chosen || chosen.some((name) => repository && sameName(name, repository));
-		};
+	before(turn: string, usable: readonly Reached[]): EarlierResult[] {
 		return this.#sql
 			.exec<Row>(
 				`SELECT * FROM ditto_app_results
@@ -137,7 +142,7 @@ export class AppReferences {
 			)
 			.toArray()
 			.map(resultOf)
-			.filter(isStillOpen);
+			.filter((result) => isStillOpen(usable, result));
 	}
 
 	part(id: string, from?: number): EarlierPart | undefined {

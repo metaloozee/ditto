@@ -42,11 +42,13 @@ export const argumentsOf = (text: JsonText): Record<string, unknown> =>
 export const whatWasDone = ({ action, repository }: Pick<EarlierResult, "action" | "repository">) =>
 	repository ? `${nameOfAction(action)}, in ${repository}` : nameOfAction(action);
 
-export function stepOf({ action, args }: Pick<AppOrder, "action" | "args">): string {
-	const { owner, repo } = args;
+export function repositoryIn({ owner, repo }: AppOrder["args"]): { repository?: string } {
 	const isInRepository = typeof owner === "string" && typeof repo === "string";
-	return whatWasDone({ action, ...(isInRepository && { repository: `${owner}/${repo}` }) });
+	return isInRepository ? { repository: `${owner}/${repo}` } : {};
 }
+
+export const stepOf = ({ action, args }: Pick<AppOrder, "action" | "args">) =>
+	whatWasDone({ action, ...repositoryIn(args) });
 
 export interface AppRule {
 	id: string;

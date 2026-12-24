@@ -80,6 +80,8 @@ export interface EarlierResult extends Pick<UsableApp, "connection" | "app" | "w
 	at: string;
 }
 
+export type AppSource = Pick<EarlierResult, "connection" | "repository">;
+
 export type ChangeAnswer = { changed: string | null } | { refused: AppFailure } | { lost: true };
 
 export interface BotApps {

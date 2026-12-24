@@ -1,5 +1,6 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
+import type { AppSource } from "./app-rpc.ts";
 import type { Fault } from "./credentials-rpc.ts";
 import type { AppUse, ShownApp } from "./lib/apps.ts";
 import type { Pair } from "./lib/model-access.ts";
@@ -67,6 +68,7 @@ export interface Turn {
 	publications?: TurnPublication[];
 	read?: Untrusted;
 	appsRead?: string[];
+	appSources?: AppSource[];
 	apps?: TurnAppUse[];
 	withoutApps?: ShownApp;
 	missingApp?: { app: ShownApp; accounts: number };

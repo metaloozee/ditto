@@ -424,6 +424,34 @@ describe("a result fetched in an earlier turn", () => {
 		expect(told).not.toContain("QUOTEMARKER");
 	});
 
+	it("leaves out a reply that may quote a repository the bot no longer has", async () => {
+		const signedIn = await withApps();
+		const { botId, access, connection } = signedIn;
+		await plan({
+			repositories: { "acme/web": 1, "acme/private": 2 },
+			answers: { [ONE_ISSUE]: [{ data: { number: 1 } }, { data: { title: MARKER } }] },
+		});
+		expect(await access.available(connection, botId)).toContain("acme/private");
+		expect(await access.choose(connection, botId, "acme/private")).toBe(204);
+		await runs(ONE_ISSUE, ONE);
+		await runs(ONE_ISSUE, { ...ONE, repo: "private" });
+		await says("QUOTEMARKER");
+		await ask(signedIn, "Read both");
+		const { listed } = await earlierResults(signedIn);
+		const web = listed.find(({ what }) => what.includes("acme/web"));
+		const reopened = async (message: string) => {
+			await reopens({ result: web?.id });
+			await says("Read again.");
+			await ask(signedIn, message);
+			return toldLast(signedIn);
+		};
+		expect(await reopened("With both")).toContain("QUOTEMARKER");
+		expect(await access.choose(connection, botId, "acme/private", false)).toBe(204);
+		const told = await reopened("Without the private one");
+		expect(told).toContain("Unverified");
+		expect(told).not.toContain("QUOTEMARKER");
+	});
+
 	it("shows in the conversation that it was used again", async () => {
 		const signedIn = await withResult();
 		const { listed } = await earlierResults(signedIn);

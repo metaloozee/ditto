@@ -108,6 +108,11 @@ export function appAccess(context: BrowserContext, workspaceId: string) {
 			return read.ok() ? ((await read.json()) as { access: unknown[] }).access : read.status();
 		},
 		turn: (connection: string, bot: string, on: boolean) => put(`${connection}/${bot}`, { on }),
+		available: async (connection: string, bot: string) => {
+			const read = await context.request.get(`${path}/${connection}/${bot}/repositories`);
+			expect(read.status()).toBe(200);
+			return ((await read.json()) as { available: string[] }).available;
+		},
 		choose: (connection: string, bot: string, repository: string, on = true) =>
 			put(`${connection}/${bot}/repositories`, { repository, on }),
 		check: async (
