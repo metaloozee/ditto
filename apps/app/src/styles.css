@@ -46,6 +46,8 @@
   --color-success: var(--success);
   --color-destructive: var(--destructive);
   --color-panel: var(--panel);
+  --color-lifted: var(--lifted);
+  --color-ghost: var(--ghost);
   --color-bubble-received: var(--bubble-received);
   --color-bubble-sent: var(--bubble-sent);
   --color-bubble-sent-foreground: var(--bubble-sent-foreground);
@@ -135,6 +137,9 @@
   --raised-edge: oklch(0 0 0 / 12%);
   --raised-highlight: oklch(1 0 0);
   --raised-hover: brightness(0.98);
+  --lifted: var(--gray-1);
+  --lifted-highlight: oklch(1 0 0);
+  --ghost: oklch(0 0 0 / 7%);
   --button-drop: 0 1px 2px oklch(0 0 0 / 8%), 0 2px 4px -1px oklch(0 0 0 / 6%);
   --screen-inset: inset 0 2px 12px oklch(0 0 0 / 12%);
   --input: var(--gray-9);
@@ -196,6 +201,9 @@
   --raised-edge: oklch(1 0 0 / 10%);
   --raised-highlight: oklch(1 0 0 / 10%);
   --raised-hover: brightness(1.12);
+  --lifted: var(--gray-5);
+  --lifted-highlight: oklch(1 0 0 / 6%);
+  --ghost: oklch(1 0 0 / 9%);
   --button-drop: 0 1px 2px oklch(0 0 0 / 35%), 0 2px 6px -2px oklch(0 0 0 / 30%);
   --screen-inset: inset 0 2px 12px oklch(0 0 0 / 35%);
   --link: var(--blue-11);
@@ -226,6 +234,15 @@
   &:hover {
     filter: var(--raised-hover);
   }
+}
+
+@utility layer-lifted {
+  background-color: var(--lifted);
+  color: var(--foreground);
+  --tw-shadow: inset 0 1px 0 var(--lifted-highlight), 0 0 0 1px var(--edge), var(--button-drop);
+  box-shadow:
+    var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow),
+    var(--tw-ring-shadow), var(--tw-shadow);
 }
 
 @utility field {
