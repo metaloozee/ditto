@@ -8,6 +8,7 @@ import {
 	useEmailCode,
 	verifyLinkEmailCode,
 } from "#/lib/email-code-client.ts";
+import { forgetAccount } from "#/lib/known-account.ts";
 
 export const Route = createFileRoute("/_account/settings_/verify-email")({
 	head: () => ({ meta: [{ title: "Add email sign-in · Ditto" }] }),
@@ -24,6 +25,7 @@ function VerifyEmail() {
 		send: sendLinkEmailCode,
 		verify: verifyLinkEmailCode,
 		onOutcome: () => {
+			forgetAccount();
 			void router
 				.invalidate()
 				.then(() => navigate({ to: "/settings", search: { outcome: "linked", method: "email" } }));

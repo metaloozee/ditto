@@ -1,6 +1,7 @@
+import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
-import viteReact from "@vitejs/plugin-react";
+import viteReact, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { defineConfig, lazyPlugins, minify, type Plugin } from "vite-plus";
 
 const testDependencies: Plugin = {
@@ -24,6 +25,7 @@ export default defineConfig({
 		tailwindcss(),
 		tanstackStart(),
 		viteReact(),
+		babel({ presets: [reactCompilerPreset()] }),
 		process.env.DITTO_TEST_STAGE === "true" && testDependencies,
 	]),
 });

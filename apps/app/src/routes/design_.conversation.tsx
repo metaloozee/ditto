@@ -626,9 +626,11 @@ function History({
 		if (frozen) requestAnimationFrame(() => scrollToStart());
 	}, [frozen, scrollToStart]);
 
+	const loaded = HISTORY.slice(HISTORY.length - count);
 	return (
 		<ConversationHistory
-			exchanges={HISTORY.slice(HISTORY.length - count)}
+			ids={loaded.map(({ id }) => id)}
+			rowOf={(_, index) => loaded[index]}
 			hasEarlier={count < HISTORY.length}
 			loadingEarlier={loading && count < HISTORY.length}
 			onLoadEarlier={loadEarlier}

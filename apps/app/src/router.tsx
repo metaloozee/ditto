@@ -1,11 +1,13 @@
 import { createRouter } from "@tanstack/react-router";
 
+import { whenAccountChanges } from "#/lib/known-account.ts";
+
 import { routeTree } from "./routeTree.gen";
 
 const TIMELINE = "/timeline";
 
 export function getRouter() {
-	return createRouter({
+	const router = createRouter({
 		routeTree,
 		scrollRestoration: true,
 		rewrite: {
@@ -25,6 +27,8 @@ export function getRouter() {
 			},
 		},
 	});
+	whenAccountChanges(() => void router.invalidate());
+	return router;
 }
 
 declare module "@tanstack/react-router" {

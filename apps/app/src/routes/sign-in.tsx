@@ -21,6 +21,7 @@ import {
 	useEmailCodeHistory,
 	verifySignInCode,
 } from "#/lib/email-code-client.ts";
+import { forgetAccount } from "#/lib/known-account.ts";
 
 type SignInSearch = {
 	step?: "verify";
@@ -74,7 +75,10 @@ function SignIn() {
 					key={email}
 					email={email}
 					resendAt={resendAt}
-					onVerified={() => void navigate({ to: "/" })}
+					onVerified={() => {
+						forgetAccount();
+						void navigate({ to: "/" });
+					}}
 					onChangeEmail={() => void navigate({ to: "/sign-in", state: { email } })}
 				/>
 			) : (

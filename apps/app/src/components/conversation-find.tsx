@@ -139,7 +139,7 @@ export function ConversationFind({
 		);
 
 	return (
-		<div className="@container/find pointer-events-none absolute inset-x-0 top-(--header) z-10 flex flex-col items-center gap-2 px-4 pt-2 before:absolute before:inset-x-0 before:top-0 before:-z-10 before:h-14 before:border-b before:border-ink/12 before:bg-ground">
+		<div className="@container/find pointer-events-none absolute inset-x-0 top-(--header) z-10 flex flex-col items-center gap-2 px-4 pt-2 before:absolute before:inset-x-0 before:top-0 before:-z-10 before:h-24 before:soft-edge">
 			<search
 				aria-label={`Find in ${name}’s conversation`}
 				className="message-in pointer-events-auto flex w-full max-w-2xl items-center gap-1 rounded-full bg-surface p-1 ps-3 ring-1 ring-ink/12 focus-within:ring-accent/50"

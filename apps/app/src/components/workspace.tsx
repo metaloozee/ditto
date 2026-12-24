@@ -258,6 +258,7 @@ export function WorkspaceView({
 	bots,
 	activeBot,
 	onSelectBot,
+	onApproachBot,
 	onCreateBot,
 	main,
 	desk,
@@ -291,6 +292,7 @@ export function WorkspaceView({
 	bots?: readonly TeamBot[];
 	activeBot?: string;
 	onSelectBot?: (id: string | undefined) => void;
+	onApproachBot?: (id: string) => void;
 	onCreateBot?: CreateBot;
 	main?: React.ReactNode;
 	desk?: DeskLink;
@@ -304,6 +306,7 @@ export function WorkspaceView({
 }) {
 	const faces = React.useMemo(() => workspaceFaces(workspace.workspaceId), [workspace.workspaceId]);
 	const docked = useDocked();
+	const beside = docked && panelOpen;
 	const thread = threads?.list.find((one) => one.id === threads.active);
 	const specialist = thread ? undefined : bots?.find((bot) => bot.id === activeBot);
 	const name = thread ? groupThreadName(thread) : (specialist?.name ?? workspace.chiefOfStaff.name);
@@ -368,6 +371,7 @@ export function WorkspaceView({
 					bots={bots}
 					activeBot={specialist?.id}
 					onSelectBot={onSelectBot}
+					onApproachBot={onApproachBot}
 					onCreateBot={onCreateBot}
 					onSignOut={onSignOut}
 					desk={desk}
@@ -387,27 +391,31 @@ export function WorkspaceView({
 							</div>
 							<div className="min-h-0 flex-1">{main}</div>
 						</div>
-					) : docked && panelOpen ? (
+					) : (
 						<ResizablePanelGroup orientation="horizontal">
-							<ResizablePanel minSize={360} className="[--scrollbar-inset:0.75rem]">
+							<ResizablePanel
+								id="conversation"
+								minSize={beside ? 360 : 0}
+								className="[--scrollbar-inset:0.75rem]"
+							>
 								{conversation}
 							</ResizablePanel>
-							<ResizableHandle withHandle />
-							<ResizablePanel defaultSize={384} minSize={300} maxSize="55%">
-								<aside
-									id={PANEL_ID}
-									aria-label="Computer"
-									className={cn(
-										"panel-in h-full",
-										panelView ? "overflow-hidden" : "overflow-y-auto overscroll-contain p-4",
-									)}
-								>
-									{panel}
-								</aside>
-							</ResizablePanel>
+							{beside && <ResizableHandle withHandle />}
+							{beside && (
+								<ResizablePanel id="computer" defaultSize={384} minSize={300} maxSize="55%">
+									<aside
+										id={PANEL_ID}
+										aria-label="Computer"
+										className={cn(
+											"panel-in h-full",
+											panelView ? "overflow-hidden" : "overflow-y-auto overscroll-contain p-4",
+										)}
+									>
+										{panel}
+									</aside>
+								</ResizablePanel>
+							)}
 						</ResizablePanelGroup>
-					) : (
-						conversation
 					)}
 				</SidebarInset>
 				{docked ? null : (
@@ -430,6 +438,7 @@ function WorkspaceSidebar({
 	bots,
 	activeBot,
 	onSelectBot,
+	onApproachBot,
 	onCreateBot,
 	onSignOut,
 	desk,
@@ -443,6 +452,7 @@ function WorkspaceSidebar({
 	bots?: readonly TeamBot[];
 	activeBot?: string;
 	onSelectBot?: (id: string | undefined) => void;
+	onApproachBot?: (id: string) => void;
 	onCreateBot?: CreateBot;
 	onSignOut: () => void;
 	desk?: DeskLink;
@@ -557,6 +567,8 @@ function WorkspaceSidebar({
 									isActive={bot.id === activeBot}
 									tooltip={`${bot.name} · ${bot.role}`}
 									className={FACE_ROW}
+									onPointerEnter={() => onApproachBot?.(bot.id)}
+									onFocus={() => onApproachBot?.(bot.id)}
 									onClick={() => select(bot.id)}
 								>
 									<span className="size-10 shrink-0 *:size-full!">{bot.face}</span>
@@ -766,7 +778,10 @@ function ConversationPane({
 						</MessageScrollerContent>
 					</MessageScrollerViewport>
 				</MessageScroller>
-				<div className="pointer-events-none absolute inset-x-0 top-0 h-(--header) border-b bg-ground/70 backdrop-blur-xl" />
+				<div
+					aria-hidden
+					className="soft-edge absolute inset-x-0 top-0 h-[calc(var(--header)+2rem)]"
+				/>
 				<PhoneTrigger desk={desk} />
 				<header className="pointer-events-none absolute inset-x-0 top-0 flex h-(--header) flex-col items-center px-12 pt-4 *:pointer-events-auto">
 					{header ?? (
@@ -1477,7 +1492,7 @@ export function WorkspacePending() {
 				<Skeleton className="m-1 size-8 rounded-full" />
 			</div>
 			<div className="flex min-w-0 flex-1 flex-col md:border-s">
-				<div className="flex h-36 shrink-0 flex-col items-center border-b pt-4">
+				<div className="flex h-36 shrink-0 flex-col items-center pt-4">
 					<Skeleton className="size-24 rounded-[30%]" />
 					<Skeleton className="-mt-4 h-8 w-20 rounded-full bg-surface ring-1 ring-ink/12" />
 				</div>

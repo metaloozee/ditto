@@ -23,6 +23,15 @@ export interface HistoryExchange {
 	following?: React.ReactNode;
 }
 
+const WEEKDAY = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const DATE = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const DATE_AND_YEAR = new Intl.DateTimeFormat(undefined, {
+	month: "short",
+	day: "numeric",
+	year: "numeric",
+});
+const TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
 export function sentAt(at: string, now = new Date()): Pick<HistoryExchange, "day" | "time"> {
 	const date = new Date(at);
 	const midnight = (each: Date) =>
@@ -34,17 +43,23 @@ export function sentAt(at: string, now = new Date()): Pick<HistoryExchange, "day
 			: days === 1
 				? "Yesterday"
 				: days > 1 && days < 7
-					? date.toLocaleDateString(undefined, { weekday: "long" })
-					: date.toLocaleDateString(undefined, {
-							month: "short",
-							day: "numeric",
-							...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
-						});
-	return { day, time: date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) };
+					? WEEKDAY.format(date)
+					: (date.getFullYear() === now.getFullYear() ? DATE : DATE_AND_YEAR).format(date);
+	return { day, time: TIME.format(date) };
+}
+
+const MOUNTED = 20;
+
+function oldestToMount(ids: readonly string[], reading?: string) {
+	const latest = ids.length - MOUNTED;
+	const place = reading ? ids.indexOf(reading) : -1;
+	const first = place === -1 ? latest : Math.min(latest, place - MOUNTED / 2);
+	return first > 0 ? ids[first] : undefined;
 }
 
 export function ConversationHistory({
-	exchanges,
+	ids,
+	rowOf,
 	hasEarlier,
 	loadingEarlier,
 	onLoadEarlier,
@@ -52,9 +67,11 @@ export function ConversationHistory({
 	onRetryEarlier,
 	highlight,
 	greeting = true,
+	opensAt,
 	children,
 }: {
-	exchanges: readonly HistoryExchange[];
+	ids: readonly string[];
+	rowOf: (id: string, index: number) => HistoryExchange;
 	greeting?: boolean;
 	hasEarlier: boolean;
 	loadingEarlier: boolean;
@@ -62,11 +79,27 @@ export function ConversationHistory({
 	earlierFailed?: boolean;
 	onRetryEarlier?: () => void;
 	highlight?: string;
+	opensAt?: () => string | undefined;
 	children?: React.ReactNode;
 }) {
-	const { start } = useMessageScrollerScrollable();
+	const { start, end } = useMessageScrollerScrollable();
 	const scrolled = useOwnerScrolled();
-	const reached = scrolled && !start && hasEarlier;
+	const [{ oldest, followsLatest }, setMounted] = React.useState(() => {
+		const reading = opensAt?.();
+		return { oldest: oldestToMount(ids, reading), followsLatest: !reading };
+	});
+	const from = oldest ? Math.max(0, ids.indexOf(oldest)) : 0;
+	const sought = highlight ? ids.indexOf(highlight) : -1;
+	if (sought !== -1 && (sought < from || followsLatest)) {
+		setMounted({
+			oldest: sought < from ? oldestToMount(ids, highlight) : oldest,
+			followsLatest: false,
+		});
+	} else if (ids.length - from > MOUNTED * 2 && sought === -1) {
+		const isAtLatest = scrolled ? start && !end : followsLatest;
+		if (isAtLatest) setMounted({ oldest: oldestToMount(ids), followsLatest: true });
+	}
+	const reached = scrolled && !start && (hasEarlier || from > 0);
 	const asked = React.useRef(false);
 	React.useEffect(() => {
 		if (!reached) {
@@ -75,14 +108,17 @@ export function ConversationHistory({
 		}
 		if (asked.current) return;
 		asked.current = true;
-		onLoadEarlier();
-	}, [reached, onLoadEarlier]);
+		if (from > 0) {
+			setMounted({ oldest: ids[Math.max(0, from - MOUNTED)], followsLatest: false });
+		} else onLoadEarlier();
+	}, [reached, onLoadEarlier, from, ids]);
+	const mounted = ids.slice(from).map((id, index) => rowOf(id, from + index));
 
 	return (
 		<>
-			{!hasEarlier && greeting && <Greeting />}
-			{exchanges.map((exchange, index) => {
-				const before = exchanges[index - 1];
+			{!hasEarlier && from === 0 && greeting && <Greeting />}
+			{mounted.map((exchange, index) => {
+				const before = mounted[index - 1];
 				return (
 					<React.Fragment key={exchange.id}>
 						<ExchangeItem
