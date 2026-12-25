@@ -725,6 +725,7 @@ export const MAX_RETRIES = 2;
 export interface BotActivity {
 	turn: string;
 	status: TurnStatus;
+	at: string;
 	subject: string;
 	seen?: true;
 }

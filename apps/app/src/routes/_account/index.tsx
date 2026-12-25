@@ -98,7 +98,12 @@ import {
 	WorkspaceView,
 } from "#/components/workspace.tsx";
 import { useAppTrouble } from "#/hooks/use-app-trouble.ts";
-import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/use-bot-memory.ts";
+import {
+	found as foundFact,
+	shown as shownFact,
+	useBotMemory,
+	useMemoryChanges,
+} from "#/hooks/use-bot-memory.ts";
 import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
@@ -630,7 +635,9 @@ function Home() {
 	const sheetSession = sessions[sheet.bot];
 	const exchangeOf = (turnId: string) =>
 		sheetSession?.exchanges.find((each) => each.id === turnId)?.key ?? turnId;
+	const changes = useMemoryChanges();
 	const memory = useBotMemory({
+		changes,
 		path: botMemoryPath(workspaceId, sheet.bot),
 		name: nameOf(sheet.bot),
 		facts: sheetSession?.memory ?? NO_FACTS,
@@ -638,6 +645,7 @@ function Home() {
 		exchangeOf,
 	});
 	const ownMemory = useBotMemory({
+		changes,
 		path: botMemoryPath(workspaceId, botId),
 		name: nameOf(botId),
 		facts: session?.memory ?? NO_FACTS,
@@ -648,6 +656,7 @@ function Home() {
 		sharedFacts.find((fact) => fact.source.kind === "message" && fact.source.turnId === exchange)
 			?.shared?.by.id;
 	const shared = useBotMemory({
+		changes,
 		path: sharedProfilePath(workspaceId),
 		name: ditto.name,
 		facts: sharedFacts,

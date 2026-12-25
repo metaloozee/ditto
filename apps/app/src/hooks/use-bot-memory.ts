@@ -67,21 +67,28 @@ export const found = (
 	forgotten: false,
 });
 
+type Changes = Readonly<Record<string, FactChange | undefined>>;
+export type MemoryChanges = ReturnType<typeof useMemoryChanges>;
+
+export const useMemoryChanges = () => useState<Changes>({});
+
 export function useBotMemory({
 	path,
 	name,
 	facts,
 	onFacts,
 	exchangeOf,
+	changes: [changes, setChanges],
 }: {
 	path: string;
 	name: string;
 	facts: Fact[];
 	onFacts: (facts: Fact[]) => void;
 	exchangeOf: (turnId: string) => string | undefined;
+	changes: MemoryChanges;
 }): BotMemory {
-	const [latest, setLatest] = useState<{ path: string; change: FactChange }>();
-	const recent = latest?.path === path ? latest.change : undefined;
+	const recent = changes[path];
+	const setLatest = (latest?: FactChange) => setChanges((all) => ({ ...all, [path]: latest }));
 	const failed = () =>
 		toast({
 			id: "notice-memory",
@@ -93,7 +100,7 @@ export function useBotMemory({
 		void changeFact(path, id, edit).then((changed) => {
 			if (!changed) return failed();
 			onFacts(changed.facts);
-			setLatest({ path, change: changed.change });
+			setLatest(changed.change);
 		});
 	return {
 		facts: facts.map((fact) => shown(fact, name, exchangeOf)),
@@ -107,7 +114,7 @@ export function useBotMemory({
 			void undoFactChange(path, recent.id).then((undone) => {
 				if (!undone) return failed();
 				onFacts(undone);
-				setLatest(undefined);
+				setLatest();
 			});
 		},
 	};

@@ -2334,6 +2334,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const activity: BotActivity = {
 			turn: turn.id,
 			status: turn.status,
+			at: (turn.status !== "running" && turn.endedAt) || new Date().toISOString(),
 			subject: oneLine(subjectOf(turn)).slice(0, SUBJECT_LENGTH),
 			...(isReadElsewhere ? { seen: true } : {}),
 		};

@@ -5,6 +5,7 @@ import type { BotActivity } from "#/workspace-rpc.ts";
 export const activitySchema: z.ZodMiniType<BotActivity> = z.object({
 	turn: z.string(),
 	status: z.enum(["running", "completed", "stopped", "failed", "interrupted", "paused"]),
+	at: z.string(),
 	subject: z.string(),
 	seen: z.optional(z.literal(true)),
 });
@@ -46,6 +47,13 @@ export function shownActivity(
 	}
 	for (const bot of waiting) shown[bot] = { ...shown[bot], state: "waiting" };
 	return shown;
+}
+
+export function isNewsAfter(was: BotActivity, told: BotActivity): boolean {
+	if (told.turn === was.turn) return told.status !== was.status;
+	const isOldTurnEdited = told.at < was.at;
+	const isOldTurnEndedMeanwhile = was.status === "running" && told.status !== "running";
+	return !isOldTurnEdited && !isOldTurnEndedMeanwhile;
 }
 
 export async function markSeen(

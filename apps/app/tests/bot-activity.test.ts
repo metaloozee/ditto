@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isUnseen, mostUrgent, shownActivity } from "../src/lib/bot-activity.ts";
+import { isNewsAfter, isUnseen, mostUrgent, shownActivity } from "../src/lib/bot-activity.ts";
 import type { BotActivity } from "../src/workspace-rpc.ts";
 
 const latest = (status: BotActivity["status"], seen?: true): BotActivity => ({
 	turn: "turn-1",
 	status,
+	at: "2026-12-25T06:00:00.000Z",
 	subject: "Ship the launch post",
 	...(seen ? { seen } : {}),
 });
@@ -50,6 +51,32 @@ describe("what the sidebar says a bot is doing", () => {
 		expect(isUnseen(latest("completed", true))).toBe(false);
 		expect(isUnseen(latest("running"))).toBe(false);
 		expect(isUnseen(undefined)).toBe(false);
+	});
+
+	it("keeps a bot's latest turn when an older one is edited, stopped or told again", () => {
+		const older = (status: BotActivity["status"], at: string): BotActivity => ({
+			...latest(status),
+			turn: "turn-0",
+			at,
+		});
+		const before = "2026-12-25T05:00:00.000Z";
+		const after = "2026-12-25T07:00:00.000Z";
+		expect(isNewsAfter(latest("running"), older("completed", before))).toBe(false);
+		expect(isNewsAfter(latest("completed", true), older("completed", before))).toBe(false);
+		expect(isNewsAfter(latest("running"), older("stopped", after))).toBe(false);
+		expect(isNewsAfter(latest("completed", true), latest("completed"))).toBe(false);
+	});
+
+	it("follows the latest turn as it moves, a new one, and an old one carried on", () => {
+		const other = (status: BotActivity["status"]): BotActivity => ({
+			...latest(status),
+			turn: "turn-0",
+			at: "2026-12-25T07:00:00.000Z",
+		});
+		expect(isNewsAfter(latest("running"), latest("completed"))).toBe(true);
+		expect(isNewsAfter(latest("completed"), other("running"))).toBe(true);
+		expect(isNewsAfter(latest("running"), other("running"))).toBe(true);
+		expect(isNewsAfter(latest("paused"), other("completed"))).toBe(true);
 	});
 
 	it("speaks for a closed section with its most urgent bot", () => {

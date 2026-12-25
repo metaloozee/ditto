@@ -43,6 +43,7 @@ import {
 } from "./lib/actions.ts";
 import { argumentsOf } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
+import { isNewsAfter } from "./lib/bot-activity.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { argumentsAsSent } from "./lib/outgoing-mail.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
@@ -2038,7 +2039,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	turnMoved(bot: string, activity: BotActivity): void {
 		if (!this.#member(bot)) return;
-		this.ctx.storage.kv.put<BotActivity>(ACTIVITY + bot, activity);
+		const { kv } = this.ctx.storage;
+		const was = kv.get<BotActivity>(ACTIVITY + bot);
+		if (was && !isNewsAfter(was, activity)) return;
+		kv.put<BotActivity>(ACTIVITY + bot, activity);
 		this.#desk.changed();
 	}
 
