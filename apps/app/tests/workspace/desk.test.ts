@@ -312,7 +312,7 @@ describe("the Desk (#113)", () => {
 		const [asked] = await approvals(signedIn);
 		if (!asked) throw new Error("Nothing asked");
 		await says(signedIn, "Writer", "It stays unpushed.");
-		expect((await answer(signedIn, asked, "deny", "desk")).status).toBe(200);
+		expect((await answer(signedIn, asked, "decline", "desk")).status).toBe(200);
 		await row(page).getByText("Finished, not seen yet").waitFor();
 		await row(other).getByText("Finished, not seen yet").waitFor();
 

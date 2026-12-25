@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { SettingsView } from "#/components/account.tsx";
 import { ActionRulesSection } from "#/components/action-rules.tsx";
@@ -92,8 +92,10 @@ import {
 	ThreadTile,
 	WorkspaceFailed,
 	WorkspacePending,
+	WorkspaceView,
 } from "#/components/workspace.tsx";
 import type { AppChange, AppConnection, BotApp, ShownApp } from "#/lib/apps.ts";
+import type { BotState } from "#/lib/bot-activity.ts";
 import type { Task } from "#/lib/tasks.ts";
 
 import { appNamed, APPS, GITHUB } from "./-apps-sample.ts";
@@ -1000,6 +1002,16 @@ const PARTS: Record<string, Part> = {
 			/>
 		),
 	},
+	sidebar: {
+		page: true,
+		text: (text) => <Crowded text={text} count={7} />,
+		count: { typical: 7, show: (count) => <Crowded text="Writer" count={count} /> },
+		states: {
+			"Huge counts": <Crowded text="Writer" count={7} pending={123_456} />,
+			"Every bot waiting": <Crowded text="Writer" count={7} states={["waiting"]} />,
+			"No reply yet": <Crowded text="Writer" count={7} isLoading />,
+		},
+	},
 	workspace: {
 		page: true,
 		text: (text) => <Bots text={text} count={3} />,
@@ -1012,6 +1024,62 @@ const PARTS: Record<string, Part> = {
 		},
 	},
 };
+
+const BOT_STATES: readonly BotState[] = ["waiting", "working", "done", "failed", "paused"];
+
+function Crowded({
+	text,
+	count,
+	pending = count,
+	states = BOT_STATES,
+	isLoading,
+}: {
+	text: string;
+	count: number;
+	pending?: number;
+	states?: readonly BotState[];
+	isLoading?: boolean;
+}) {
+	const [open, setOpen] = useState("");
+	const place = (id: string) => ({ open: open === id, onOpen: () => setOpen(id) });
+	const bots = names(count).map((id) => teamBot(text, text, id));
+	const shown = [...bots.map(({ id }) => id), "bot-break"].map((id, at) => [
+		id,
+		{ state: states[at % states.length] ?? "working", about: text },
+	]);
+	return (
+		<WorkspaceView
+			account={account(text)}
+			workspace={{
+				workspaceId: "ws-break",
+				chiefOfStaff: { id: "bot-break", name: "Ditto" },
+				computer: "stopped",
+			}}
+			sidebarPinned
+			panelOpen={false}
+			onPanelOpenChange={noop}
+			onSignOut={noop}
+			bots={isLoading ? undefined : bots}
+			activity={isLoading ? undefined : Object.fromEntries(shown)}
+			activeBot={open}
+			onSelectBot={(id) => setOpen(id ?? "")}
+			threads={{
+				list: names(count, "Thread").map((id) => ({
+					id,
+					name: text,
+					members: bots.slice(0, 3),
+					last: { from: teamBot(text), text },
+				})),
+				active: open,
+				onSelect: setOpen,
+				onNew: noop,
+			}}
+			desk={{ pending, ...place("desk") }}
+			timeline={place("timeline")}
+			apps={{ trouble: text || undefined, ...place("apps") }}
+		/>
+	);
+}
 
 function Facts({ text, count }: { text: string; count: number }) {
 	return (

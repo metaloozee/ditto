@@ -626,6 +626,35 @@ describe("the screens, deletion and files previews", () => {
 		await page.getByText("Writer is deleted").waitFor();
 	});
 
+	it("keeps every bot within reach under 70 threads in a short window, and picks a model from the keyboard", async () => {
+		const page = await preview("break?part=sidebar&at=12", {
+			viewport: { width: 1000, height: 420 },
+		});
+		const threads = page.getByRole("button", { name: /^Writer, with / });
+		await expect.poll(() => threads.count()).toBe(5);
+		await page.getByRole("button", { name: "Show 65 more" }).press("Enter");
+		await expect.poll(() => threads.count()).toBe(70);
+		await page.getByRole("button", { name: "Show fewer" }).press("Enter");
+		await expect.poll(() => threads.count()).toBe(5);
+		const last = page.locator("[data-bot]").last();
+		await last.click();
+		await expect.poll(() => last.getAttribute("data-active")).not.toBeNull();
+
+		await open(page, "/design/models?state=reconnect");
+		const field = page.getByRole("button", { name: "Default model" });
+		await field.press("Enter");
+		const models = page.getByRole("listbox", { name: "Models" });
+		await expect.poll(() => focused(models)).toBe(true);
+		await page
+			.getByRole("dialog", { name: "Models" })
+			.getByRole("link", { name: "Reconnect" })
+			.waitFor();
+		await page.keyboard.press("ArrowDown");
+		await page.keyboard.press("Enter");
+		await models.waitFor({ state: "detached" });
+		await field.getByText("Model B").waitFor();
+	});
+
 	it("takes messages in a thread left without bots once one is added", async () => {
 		const page = await preview("deletion?state=full-team");
 		const card = page.getByRole("region", { name: "No bots are left in this thread" });

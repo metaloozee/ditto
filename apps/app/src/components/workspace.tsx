@@ -512,9 +512,9 @@ function WorkspaceSidebar({
 						<SidebarPinAction />
 					</SidebarMenuItem>
 				</SidebarMenu>
-				<Places desk={desk} timeline={timeline} apps={apps} />
 			</SidebarHeader>
-			<SidebarContent>
+			<SidebarContent className="scroll-pt-36 [@media(max-height:36rem)]:scroll-pt-0">
+				<Places desk={desk} timeline={timeline} apps={apps} />
 				{threads && (
 					<ThreadRows
 						{...threads}
@@ -531,48 +531,50 @@ function WorkspaceSidebar({
 						}
 					/>
 				)}
-				<SidebarSection
-					id="bots"
-					label="Bots"
-					count={bots?.length}
-					state={mostUrgent((bots ?? []).map((bot) => activity?.[bot.id]?.state))}
-					note={full ? `Your team is full at ${MAX_SPECIALISTS}` : undefined}
-					action={
-						onCreateBot && !full && bots?.length
-							? { label: "New bot", onClick: newBot.openForm }
-							: undefined
-					}
-				>
-					<SidebarMenu ref={botRows}>
-						{bots?.map((bot) => (
-							<SidebarMenuItem key={bot.id}>
-								<SidebarMenuButton
-									data-bot={bot.id}
-									size="lg"
-									isActive={bot.id === activeBot}
-									className={FACE_ROW}
-									onPointerEnter={() => onApproachBot?.(bot.id)}
-									onFocus={() => onApproachBot?.(bot.id)}
-									onClick={() => select(bot.id)}
-								>
-									<FaceRow
-										face={bot.face}
-										name={bot.name}
-										caption={bot.role}
-										activity={activity?.[bot.id]}
-									/>
-								</SidebarMenuButton>
-							</SidebarMenuItem>
-						))}
-						{!bots?.length && onCreateBot && (
-							<NewRow
-								label="New bot"
-								caption="Ditto can assign it work"
-								onClick={newBot.openForm}
-							/>
-						)}
-					</SidebarMenu>
-				</SidebarSection>
+				{(bots?.length || onCreateBot) && (
+					<SidebarSection
+						id="bots"
+						label="Bots"
+						count={bots?.length}
+						state={mostUrgent((bots ?? []).map((bot) => activity?.[bot.id]?.state))}
+						note={full ? `Your team is full at ${MAX_SPECIALISTS}` : undefined}
+						action={
+							onCreateBot && !full && bots?.length
+								? { label: "New bot", onClick: newBot.openForm }
+								: undefined
+						}
+					>
+						<SidebarMenu ref={botRows}>
+							{bots?.map((bot) => (
+								<SidebarMenuItem key={bot.id}>
+									<SidebarMenuButton
+										data-bot={bot.id}
+										size="lg"
+										isActive={bot.id === activeBot}
+										className={FACE_ROW}
+										onPointerEnter={() => onApproachBot?.(bot.id)}
+										onFocus={() => onApproachBot?.(bot.id)}
+										onClick={() => select(bot.id)}
+									>
+										<FaceRow
+											face={bot.face}
+											name={bot.name}
+											caption={bot.role}
+											activity={activity?.[bot.id]}
+										/>
+									</SidebarMenuButton>
+								</SidebarMenuItem>
+							))}
+							{!bots?.length && onCreateBot && (
+								<NewRow
+									label="New bot"
+									caption="Ditto can assign it work"
+									onClick={newBot.openForm}
+								/>
+							)}
+						</SidebarMenu>
+					</SidebarSection>
+				)}
 			</SidebarContent>
 			<SidebarFooter>
 				<AccountMenu account={account} onSignOut={onSignOut} />
@@ -631,7 +633,11 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 						<span className="grid size-10 shrink-0 place-items-center">
 							<OwnerFace account={account} />
 						</span>
-						<span className="min-w-0 flex-1 truncate">{label}</span>
+						<span className="flex min-w-0 flex-1">
+							<span dir="auto" className="truncate">
+								{label}
+							</span>
+						</span>
 						<HugeiconsIcon icon={UnfoldMoreIcon} />
 					</DropdownMenuTrigger>
 					<DropdownMenuContent
@@ -792,7 +798,7 @@ function PendingCount({ count, className }: { count: number; className?: string 
 				className,
 			)}
 		>
-			{count}
+			{count > 99 ? "99+" : count}
 		</span>
 	);
 }
@@ -847,9 +853,15 @@ function FaceRow({
 	return (
 		<>
 			<span className="size-10 shrink-0 *:size-full!">{face}</span>
-			<span className="grid min-w-0 flex-1">
-				<span className="truncate font-medium">{name}</span>
-				{line && <span className="truncate text-caption text-ink/70">{line}</span>}
+			<span className="grid min-w-0 flex-1 justify-items-start">
+				<span dir="auto" className="max-w-full truncate font-medium">
+					{name}
+				</span>
+				{line && (
+					<span dir="auto" className="max-w-full truncate text-caption text-ink/70">
+						{line}
+					</span>
+				)}
 			</span>
 			{activity && <StateIcon state={activity.state} />}
 		</>
@@ -868,7 +880,7 @@ function Places({
 	if (!desk && !timeline && !apps) return null;
 	const pending = desk?.pending ?? 0;
 	return (
-		<SidebarMenu>
+		<SidebarMenu className="sticky top-0 z-10 shrink-0 bg-ground px-1 pt-1 [@media(max-height:36rem)]:static">
 			{desk && (
 				<Place
 					name="Desk"
@@ -891,7 +903,10 @@ function Places({
 				>
 					{apps.trouble && (
 						<>
-							<span className="min-w-0 truncate text-caption text-danger group-data-[collapsible=icon]:hidden">
+							<span
+								dir="auto"
+								className="min-w-0 truncate text-caption text-danger group-data-[collapsible=icon]:hidden"
+							>
 								{apps.trouble}
 							</span>
 							<span className="absolute end-2 top-1 hidden size-2 rounded-full bg-danger group-data-[collapsible=icon]:block" />
@@ -1033,7 +1048,13 @@ function NewRow({
 	);
 }
 
+const NEWEST_THREADS = 5;
+
 function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
+	const [isWhole, setIsWhole] = React.useState(false);
+	const shown = isWhole
+		? list
+		: list.filter((thread, index) => index < NEWEST_THREADS || thread.id === active);
 	return (
 		<SidebarSection
 			id="threads"
@@ -1042,7 +1063,7 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 			action={onNew && list.length > 0 ? { label: "New thread", onClick: onNew } : undefined}
 		>
 			<SidebarMenu>
-				{list.map((thread) => {
+				{shown.map((thread) => {
 					const name = groupThreadName(thread);
 					const members = listNames(thread.members.map((bot) => bot.name));
 					const { last } = thread;
@@ -1067,6 +1088,18 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 						</SidebarMenuItem>
 					);
 				})}
+				{(isWhole || shown.length < list.length) && (
+					<SidebarMenuItem>
+						<SidebarMenuButton
+							aria-expanded={isWhole}
+							onClick={() => setIsWhole(!isWhole)}
+							className="h-8 gap-2 rounded-xl p-0 pe-3 text-caption whitespace-nowrap text-ink/70 group-data-[collapsible=icon]:invisible max-md:h-11"
+						>
+							<span aria-hidden className="w-12 shrink-0" />
+							{isWhole ? "Show fewer" : `Show ${list.length - shown.length} more`}
+						</SidebarMenuButton>
+					</SidebarMenuItem>
+				)}
 				{list.length === 0 && onNew && (
 					<NewRow label="New thread" caption="Talk to several bots at once" onClick={onNew} />
 				)}
