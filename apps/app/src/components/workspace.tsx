@@ -1046,7 +1046,7 @@ function NewRow({
 				className={FACE_ROW}
 				onClick={onClick}
 			>
-				<span className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-ink/12 text-ink/70">
+				<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-ink/6 text-ink/70">
 					<HugeiconsIcon icon={Add01Icon} />
 				</span>
 				<span className="grid min-w-0 flex-1">

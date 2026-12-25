@@ -154,7 +154,7 @@
   }
 }
 
-@keyframes otp-bounce {
+@keyframes otp-lift {
   0% {
     transform: translateY(0);
     animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
@@ -162,14 +162,7 @@
   22%,
   38% {
     transform: translateY(-6px);
-    animation-timing-function: cubic-bezier(0.4, 0, 0.5, 1);
-  }
-  60% {
-    transform: translateY(1.8px);
-    animation-timing-function: cubic-bezier(0.33, 0, 0.67, 1);
-  }
-  78% {
-    transform: translateY(-0.9px);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   }
   100% {
     transform: translateY(0);
@@ -197,8 +190,8 @@
     calc(var(--otp-trail-index) * 48ms) forwards;
 }
 
-@utility otp-bounce {
-  animation: otp-bounce 420ms linear calc(var(--otp-trail-index) * 48ms) forwards;
+@utility otp-lift {
+  animation: otp-lift 420ms linear calc(var(--otp-trail-index) * 48ms) forwards;
   will-change: transform;
 }
 
@@ -210,7 +203,7 @@
 @media (prefers-reduced-motion: reduce) {
   .otp-trail,
   .otp-trail-success,
-  .otp-bounce,
+  .otp-lift,
   .otp-processing {
     animation: none;
   }

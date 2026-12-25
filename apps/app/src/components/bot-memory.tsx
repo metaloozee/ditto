@@ -1,11 +1,8 @@
 import {
-	AiBrain01Icon,
 	Alert02Icon,
 	Cancel01Icon,
 	MoreHorizontalIcon,
-	SquareLock02Icon,
 	Tick02Icon,
-	UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import * as React from "react";
@@ -151,6 +148,13 @@ function Caption({
 	);
 }
 
+const MADE: Record<RememberedFact["versions"][number]["how"], string> = {
+	saved: "Saved",
+	edited: "Edited",
+	restored: "Restored",
+	tidied: "Tidied",
+};
+
 function Versions({
 	fact,
 	onRestore,
@@ -159,45 +163,28 @@ function Versions({
 	onRestore: (index: number) => void;
 }) {
 	return (
-		<ol className="flex flex-col gap-2 border-s-2 border-ink/12 ps-3">
+		<ol aria-label="Earlier versions" className="flex flex-col gap-3 rounded-lg bg-ink/6 p-3">
 			{fact.versions
-				.map((version, index) => ({ version, index }))
-				.reverse()
-				.map(({ version, index }) => {
-					const current = index === fact.versions.length - 1;
-					return (
-						<li key={index} className="flex flex-col gap-1">
-							<p
-								dir="auto"
-								className={cn("text-pretty wrap-break-word", !current && "text-ink/70")}
+				.slice(0, -1)
+				.map((version, index) => (
+					<li key={index} className="flex flex-col gap-1">
+						<p dir="auto" className="text-pretty wrap-break-word">
+							{version.text}
+						</p>
+						<span className="flex flex-wrap items-center gap-x-2 text-caption text-ink/70 tabular-nums">
+							{MADE[version.how]} · {version.when}
+							<Button
+								variant="link"
+								size="xs"
+								className="h-auto px-0"
+								onClick={() => onRestore(index)}
 							>
-								{version.text}
-							</p>
-							<span className="flex flex-wrap items-center gap-x-2 text-caption text-ink/70 tabular-nums">
-								{current
-									? "In use"
-									: version.how === "saved"
-										? "Saved"
-										: version.how === "edited"
-											? "Edited"
-											: version.how === "restored"
-												? "Restored"
-												: "Tidied"}{" "}
-								· {version.when}
-								{!current && (
-									<Button
-										variant="link"
-										size="xs"
-										className="h-auto px-0"
-										onClick={() => onRestore(index)}
-									>
-										Use this one
-									</Button>
-								)}
-							</span>
-						</li>
-					);
-				})}
+								Use this one
+							</Button>
+						</span>
+					</li>
+				))
+				.reverse()}
 		</ol>
 	);
 }
@@ -292,7 +279,9 @@ function FactMenu({
 				)}
 				{fact.versions.length > 1 && (
 					<DropdownMenuItem onClick={onVersions}>
-						{versionsOpen ? "Hide versions" : `See versions (${fact.versions.length})`}
+						{versionsOpen
+							? "Hide earlier versions"
+							: `Earlier versions (${fact.versions.length - 1})`}
 					</DropdownMenuItem>
 				)}
 				<DropdownMenuSeparator />
@@ -427,12 +416,9 @@ function FactRow({
 
 function Empty({ name }: { name: string }) {
 	return (
-		<div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
-			<span className="grid size-10 place-items-center rounded-full bg-ink/6 text-ink/70">
-				<HugeiconsIcon icon={AiBrain01Icon} className="size-5" />
-			</span>
+		<div className="flex flex-col gap-1 py-3">
 			<p className="font-medium">{name} hasn’t remembered anything yet</p>
-			<p className="max-w-xs text-caption text-pretty text-ink/70">
+			<p className="max-w-sm text-caption text-pretty text-ink/70">
 				When you tell {name} something worth keeping, like a deadline or how you like things done,
 				it shows up here.
 			</p>
@@ -454,7 +440,7 @@ export function MemoryFacts({ className, ...props }: MemoryProps & { className?:
 			<Empty name={props.name} />
 		);
 	return (
-		<ul className={cn("flex flex-col divide-y divide-ink/12", className)}>
+		<ul className={cn("flex flex-col", className)}>
 			{facts.map((fact) => (
 				<FactRow
 					key={fact.id}
@@ -484,14 +470,11 @@ export function memoryCount(memory: BotMemory, shared?: BotMemory) {
 
 type MemoryViewProps = MemoryProps & { shared?: BotMemory };
 
-function MemoryReach({ name, shared }: MemoryViewProps) {
+function MemoryReach({ name, memory, shared }: MemoryViewProps) {
+	if (memoryCount(memory, shared).count === 0) return null;
 	return (
-		<p className="flex gap-2 text-caption text-pretty text-ink/70">
-			{!shared && <HugeiconsIcon icon={SquareLock02Icon} className="mt-px size-3.5 shrink-0" />}
-			{shared
-				? `Shared ones reach every bot; the rest stay with ${name}.`
-				: `Only ${name} uses these.`}{" "}
-			Changes apply from your next message.
+		<p className="pt-1 pb-4 text-caption text-pretty text-ink/70">
+			{!shared && `Only ${name} uses these. `}Changes apply from your next message.
 		</p>
 	);
 }
@@ -500,18 +483,10 @@ function MemoryGroups({ shared, ...props }: MemoryViewProps) {
 	if (!shared) return <MemoryFacts {...props} />;
 	return (
 		<div className="flex flex-col gap-2 pt-4">
-			<MemoryGroup
-				icon={UserGroupIcon}
-				title="Shared profile"
-				note="Every bot uses these. Ditto keeps them for you."
-			>
+			<MemoryGroup title="Shared profile" note="Every bot uses these. Ditto keeps them for you.">
 				<MemoryFacts {...props} memory={shared} scope="team" />
 			</MemoryGroup>
-			<MemoryGroup
-				icon={SquareLock02Icon}
-				title={`Only ${props.name}`}
-				note={`${props.name} keeps these to itself.`}
-			>
+			<MemoryGroup title={`Only ${props.name}`} note={`${props.name} keeps these to itself.`}>
 				<MemoryFacts {...props} />
 			</MemoryGroup>
 		</div>
@@ -524,10 +499,8 @@ export function MemoryPanel(props: MemoryViewProps) {
 			<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
 				<div className={props.shared ? "-mt-4" : "-mt-3"}>
 					<MemoryGroups {...props} />
+					<MemoryReach {...props} />
 				</div>
-			</div>
-			<div className="shrink-0 border-t border-ink/12 px-4 pt-3">
-				<MemoryReach {...props} />
 			</div>
 		</section>
 	);
@@ -585,8 +558,12 @@ export function BotMemorySheet({
 			)}
 		</div>
 	);
-	const footer = <MemoryReach {...props} />;
-	const body = <MemoryGroups {...props} />;
+	const body = (
+		<>
+			<MemoryGroups {...props} />
+			<MemoryReach {...props} />
+		</>
+	);
 	return (
 		<Drawer open={open} onOpenChange={onOpenChange} swipeDirection={narrow ? "down" : "right"}>
 			{narrow ? (
@@ -594,15 +571,13 @@ export function BotMemorySheet({
 					finalFocus={finalFocus}
 					className="overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom,0px)+3rem)]"
 				>
-					<div className="shrink-0 border-b border-ink/12 px-4 pb-4">{header}</div>
+					<div className="shrink-0 px-4 pb-3">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
-					<div className="shrink-0 border-t border-ink/12 px-4 pt-3 pb-1">{footer}</div>
 				</DrawerContent>
 			) : (
 				<DrawerContent side="end" finalFocus={finalFocus}>
-					<div className="shrink-0 border-b border-ink/12 p-4">{header}</div>
+					<div className="shrink-0 px-4 pt-4 pb-3">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
-					<div className="shrink-0 border-t border-ink/12 px-4 py-3">{footer}</div>
 				</DrawerContent>
 			)}
 		</Drawer>
@@ -610,22 +585,17 @@ export function BotMemorySheet({
 }
 
 function MemoryGroup({
-	icon,
 	title,
 	note,
 	children,
 }: {
-	icon: typeof UserGroupIcon;
 	title: string;
 	note: string;
 	children: React.ReactNode;
 }) {
 	return (
 		<section className="flex flex-col pb-2">
-			<h3 className="flex items-center gap-2 text-caption font-medium text-ink/70">
-				<HugeiconsIcon icon={icon} className="size-3.5" />
-				{title}
-			</h3>
+			<h3 className="text-body font-medium">{title}</h3>
 			<p className="text-caption text-pretty text-ink/70">{note}</p>
 			{children}
 		</section>

@@ -74,32 +74,14 @@ function RequestCard({
 	return <ConversationBubble className="w-full max-w-md">{card}</ConversationBubble>;
 }
 
-function Head({
-	mark,
-	title,
-	detail,
-	waiting = false,
-}: {
-	mark: ReactNode;
-	title: string;
-	detail: ReactNode;
-	waiting?: boolean;
-}) {
+function Head({ mark, title, detail }: { mark: ReactNode; title: string; detail: ReactNode }) {
 	return (
-		<div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
-			<div className="flex min-w-0 flex-1 basis-48 items-start gap-3">
-				{mark}
-				<div className="flex min-w-0 flex-col">
-					<span className="font-medium text-pretty">{title}</span>
-					<span className="text-caption text-pretty wrap-anywhere text-ink/70">{detail}</span>
-				</div>
+		<div className="flex items-start gap-3">
+			{mark}
+			<div className="flex min-w-0 flex-1 flex-col">
+				<span className="font-medium text-pretty">{title}</span>
+				<span className="text-caption text-pretty wrap-anywhere text-ink/70">{detail}</span>
 			</div>
-			{waiting && (
-				<span className="flex items-center gap-2 text-caption text-ink/70">
-					<span aria-hidden className="size-1.5 rounded-full bg-accent" />
-					Waiting for you
-				</span>
-			)}
 		</div>
 	);
 }
@@ -107,15 +89,11 @@ function Head({
 function Outcome({ good, title, detail }: { good: boolean; title: string; detail: string }) {
 	return (
 		<div className="flex items-start gap-3">
-			<span
+			<HugeiconsIcon
+				icon={good ? Tick02Icon : Cancel01Icon}
 				aria-hidden
-				className={cn(
-					"grid size-8 shrink-0 place-items-center rounded-full",
-					good ? "bg-ink/6 text-ink" : "bg-ink/6 text-ink/70",
-				)}
-			>
-				<HugeiconsIcon icon={good ? Tick02Icon : Cancel01Icon} className="size-4" />
-			</span>
+				className={cn("relative top-0.5 size-4 shrink-0", !good && "text-ink/70")}
+			/>
 			<div className="flex min-w-0 flex-1 flex-col gap-0" role="status">
 				<p className="font-medium text-balance">{title}</p>
 				<p className="text-caption text-pretty wrap-anywhere text-ink/70">{detail}</p>
@@ -184,7 +162,6 @@ export function ReconnectRequest({
 				head={
 					status === "waiting" ? (
 						<Head
-							waiting
 							mark={<AppTile app={app} />}
 							title={`Sign in to ${app.name} again`}
 							detail={account}
@@ -344,7 +321,6 @@ export function AppApprovalRequest({
 				head={
 					pending ? (
 						<Head
-							waiting
 							mark={
 								effect === "delete" ? <AlertMark bad icon={Delete02Icon} /> : <AppTile app={app} />
 							}
@@ -417,7 +393,6 @@ export function UncertainAppRequest({
 				head={
 					waiting ? (
 						<Head
-							waiting
 							mark={<AppTile app={app} />}
 							title={`${action}: did it happen?`}
 							detail={using(change)}
@@ -587,8 +562,8 @@ function Record({
 	record: Extract<ChangeContent, { kind: "record" }>;
 }) {
 	return (
-		<div className="flex flex-col divide-y divide-ink/12 overflow-hidden rounded-lg border border-ink/12">
-			<p className="flex flex-wrap items-center gap-x-2 gap-y-1 bg-ink/6 px-3 py-2">
+		<div className="flex flex-col rounded-lg bg-ink/6 pb-2">
+			<p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pt-3 pb-1">
 				<AppTile app={app} size={20} className="me-1" />
 				<span className="wrap-anywhere text-ink/70">{place}</span>
 				{object && (

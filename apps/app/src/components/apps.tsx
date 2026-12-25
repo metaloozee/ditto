@@ -106,7 +106,7 @@ export function AppsPage({
 	return (
 		<div className="@container h-full">
 			<div className="flex h-full flex-col @3xl:flex-row">
-				<div className="flex shrink-0 flex-col gap-3 @3xl:w-64 @3xl:border-e md:pt-8">
+				<div className="flex shrink-0 flex-col gap-3 @3xl:w-64 md:pt-8">
 					<div>
 						<h2 className="px-4 text-title">Apps</h2>
 						<p className="px-4 pt-1 text-caption text-pretty text-ink/70">
@@ -550,15 +550,7 @@ function Stop({
 }) {
 	return (
 		<li className="flex gap-3">
-			<span className="flex flex-col items-center">
-				{mark}
-				{!last && (
-					<span
-						aria-hidden
-						className="my-1 min-h-3 w-px flex-1 border-s border-dashed border-ink/50"
-					/>
-				)}
-			</span>
+			<span className="flex flex-col items-center">{mark}</span>
 			<span className={cn("flex min-w-0 flex-1 flex-col", !last && "pb-4")}>
 				<span className="font-medium text-pretty">{title}</span>
 				<span className="text-caption text-pretty text-ink/70">{children}</span>
@@ -671,7 +663,7 @@ function ConnectSheet({
 						mark={
 							<span
 								aria-hidden
-								className="grid size-8 shrink-0 place-items-center rounded-lg border border-ink/12 bg-surface text-ink/70"
+								className="grid size-8 shrink-0 place-items-center rounded-lg bg-ink/6 text-ink/70"
 							>
 								<HugeiconsIcon icon={Key01Icon} className="size-4" />
 							</span>

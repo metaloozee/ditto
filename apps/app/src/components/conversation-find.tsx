@@ -291,12 +291,10 @@ function MemoryMatch({
 	const exchange = source.kind === "message" ? source.exchange : undefined;
 	return (
 		<div className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg px-2 py-2">
-			<span className="grid size-6 shrink-0 place-items-center rounded-full bg-ink/6 text-ink/70">
-				<HugeiconsIcon
-					icon={scope === "team" ? UserGroupIcon : AiBrain01Icon}
-					className="size-3.5"
-				/>
-			</span>
+			<HugeiconsIcon
+				icon={scope === "team" ? UserGroupIcon : AiBrain01Icon}
+				className="relative top-px size-4 shrink-0 text-ink/70"
+			/>
 			<div className="flex min-w-0 flex-1 basis-48 flex-col gap-0">
 				<span className="text-caption font-medium wrap-break-word text-ink/70">
 					{scope === "team" ? "Shared profile" : `${name}’s memory`} ·{" "}

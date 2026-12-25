@@ -3,7 +3,6 @@ import {
 	Delete02Icon,
 	Download04Icon,
 	File01Icon,
-	Folder01Icon,
 	MoreHorizontalIcon,
 	Search01Icon,
 } from "@hugeicons/core-free-icons";
@@ -318,12 +317,9 @@ function Ask({
 }
 
 const Nothing = () => (
-	<div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
-		<span className="grid size-10 place-items-center rounded-full bg-ink/6 text-ink/70">
-			<HugeiconsIcon icon={Folder01Icon} className="size-5" />
-		</span>
+	<div className="flex flex-col gap-1 px-4 py-3">
 		<p className="font-medium">No published files yet</p>
-		<p className="max-w-64 text-caption text-pretty text-ink/70">
+		<p className="max-w-sm text-caption text-pretty text-ink/70">
 			Ask a bot to publish a file and it appears here. It stays even if you delete the bot.
 		</p>
 	</div>

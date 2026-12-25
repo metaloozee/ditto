@@ -104,7 +104,7 @@ export function ThreadStopped({ stop }: { stop: ThreadStop }) {
 	const { reason, next } = stopReason(stop);
 	return (
 		<div role="status" className="my-4 flex flex-col items-center gap-1 text-center">
-			<p className="flex w-full items-center gap-3 text-caption text-ink/70 before:h-px before:flex-1 before:bg-ink/12 after:h-px after:flex-1 after:bg-ink/12">
+			<p className="flex w-full items-center justify-center text-caption text-ink/70">
 				<span className="flex min-w-0 items-center gap-2">
 					<HugeiconsIcon icon={PauseIcon} aria-hidden className="size-3.5 shrink-0" />
 					<span className="min-w-0 wrap-anywhere">
@@ -318,28 +318,23 @@ export function ThreadMembersSheet({
 					</ul>
 				</section>
 			)}
+			<p className="text-caption text-pretty text-ink/70">
+				Everyone here reads every message in this thread, including a bot you add, which reads what
+				was said before it joined.
+			</p>
 		</div>
-	);
-	const footer = (
-		<p className="flex gap-2 text-caption text-pretty text-ink/70">
-			<HugeiconsIcon icon={UserGroupIcon} className="mt-px size-3.5 shrink-0" />
-			Everyone here reads every message in this thread, including a bot you add, which reads what
-			was said before it joined.
-		</p>
 	);
 	return (
 		<Drawer open={open} onOpenChange={onOpenChange} swipeDirection={narrow ? "down" : "right"}>
 			{narrow ? (
 				<DrawerContent className="overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom,0px)+3rem)]">
-					<div className="shrink-0 border-b border-ink/12 px-4 pb-4">{header}</div>
+					<div className="shrink-0 px-4 pb-3">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
-					<div className="shrink-0 border-t border-ink/12 px-4 pt-3 pb-1">{footer}</div>
 				</DrawerContent>
 			) : (
 				<DrawerContent side="end">
-					<div className="shrink-0 border-b border-ink/12 p-4">{header}</div>
+					<div className="shrink-0 px-4 pt-4 pb-3">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
-					<div className="shrink-0 border-t border-ink/12 px-4 py-3">{footer}</div>
 				</DrawerContent>
 			)}
 		</Drawer>
@@ -362,7 +357,7 @@ export function ThreadWithoutBots({
 	return (
 		<section
 			aria-labelledby={id}
-			className="mx-auto mt-4 flex w-full max-w-md flex-col rounded-xl border bg-surface p-4"
+			className="mx-auto mt-4 flex w-full max-w-md flex-col rounded-xl bg-surface p-4"
 		>
 			<h3 id={id} className="text-body font-medium">
 				No bots are left in this thread
@@ -642,29 +637,17 @@ function RailEntry({
 	const time = (
 		<time className="text-caption whitespace-nowrap text-ink/70 tabular-nums">{entry.at}</time>
 	);
-	const node = follows ? (
-		<span aria-hidden className="relative mt-2 size-1.5 rounded-full bg-ink/12" />
-	) : entry.kind === "message" ? (
-		<Face
-			sender={entry.from}
-			owner={owner}
-			className="relative top-0.5 size-7 ring-4 ring-ground"
-		/>
+	const node = follows ? null : entry.kind === "message" ? (
+		<Face sender={entry.from} owner={owner} className="relative top-0.5 size-7" />
 	) : (
-		<span
-			aria-hidden
-			className="relative top-0.5 grid size-7 place-items-center rounded-full bg-ink/6 text-ink/70 ring-4 ring-ground"
-		>
-			<HugeiconsIcon icon={EVENT_ICONS[entry.kind]} className="size-3.5" />
+		<span aria-hidden className="relative top-0.5 grid size-7 place-items-center text-ink/70">
+			<HugeiconsIcon icon={EVENT_ICONS[entry.kind]} className="size-4" />
 		</span>
 	);
 	return (
 		<li className="grid grid-cols-[4.5rem_2rem_minmax(0,1fr)] gap-x-3 max-sm:grid-cols-[2rem_minmax(0,1fr)]">
 			<span className="pt-2 text-end max-sm:hidden">{!follows && time}</span>
-			<div className="relative flex justify-center">
-				<span aria-hidden className="absolute inset-y-0 w-px bg-ink/12" />
-				{node}
-			</div>
+			<div className="flex justify-center">{node}</div>
 			<div className={cn("flex min-w-0 flex-col gap-1 pb-4", follows && "-mt-3")}>
 				{entry.kind === "message" ? (
 					<>
@@ -718,19 +701,19 @@ const continues = (entry: TimelineEntry, before: TimelineEntry | undefined) =>
 
 function FirstEntries({ owner }: { owner: Account }) {
 	return (
-		<div className="relative flex w-64 flex-col gap-4 before:absolute before:inset-y-3 before:start-3.5 before:w-px before:bg-ink/12">
+		<div className="flex w-64 flex-col gap-4">
 			<span className="flex items-center gap-4">
-				<OwnerFace account={owner} className="size-7 ring-4 ring-ground" />
+				<OwnerFace account={owner} className="size-7" />
 				<GhostLines widths={["40%", "85%"]} />
 			</span>
 			<span className="flex items-center gap-4">
-				<span className="relative size-7 shrink-0 bg-ground ring-4 ring-ground *:size-full!">
+				<span className="size-7 shrink-0 *:size-full!">
 					<DittoMark bot="Ditto" still />
 				</span>
 				<GhostLines widths={["30%", "70%"]} />
 			</span>
 			<span className="flex items-center gap-4">
-				<span className="relative size-7 shrink-0 rounded-full bg-ink/6 ring-4 ring-ground" />
+				<span className="size-7 shrink-0 rounded-full bg-ink/6" />
 				<GhostLines widths={["35%", "75%"]} />
 			</span>
 		</div>

@@ -356,7 +356,7 @@ export function Desk({
 						<Heading id="desk-answered" count={answered.length}>
 							Answered
 						</Heading>
-						<ul className="flex flex-col divide-y divide-ink/12">
+						<ul className="flex flex-col">
 							{answered.map((request) => (
 								<AnsweredLine
 									key={request.id}

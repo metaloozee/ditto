@@ -695,7 +695,7 @@ function FloatingSheetDemo() {
 			</Button>
 			<Drawer open={open} onOpenChange={setOpen} swipeDirection="right">
 				<DrawerContent side="end">
-					<div className="flex items-center justify-between gap-3 border-b border-ink/12 p-4">
+					<div className="flex items-center justify-between gap-3 p-4">
 						<DrawerTitle className="font-semibold">Sheet</DrawerTitle>
 						<DrawerClose
 							render={<Button variant="ghost" size="icon" className="-me-1 text-ink/70" />}

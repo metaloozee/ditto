@@ -280,13 +280,13 @@ function Dock({
 							{screens.map(face)}
 							{screens.length > 0 && waiting.length > 0 && (
 								<motion.span
-									key="hairline"
+									key="gap"
 									layout="position"
 									initial={{ opacity: 0 }}
 									animate={{ opacity: 1 }}
 									exit={{ opacity: 0, transition: GONE }}
 									aria-hidden
-									className="mx-2 h-5 w-px shrink-0 bg-ink/12"
+									className="w-3 shrink-0"
 								/>
 							)}
 							{waiting.map((bot, index) => face(bot, screens.length + index))}
@@ -312,7 +312,7 @@ function Dock({
 
 export function ScreenCaption({ busy, children }: { busy?: boolean; children: React.ReactNode }) {
 	return (
-		<div className="flex h-9 items-center gap-2 border-t bg-ground px-3 text-caption text-ink/70">
+		<div className="flex h-9 items-center gap-2 bg-ground px-3 text-caption text-ink/70">
 			{busy ? (
 				<Ring size={12} color="currentColor" />
 			) : (

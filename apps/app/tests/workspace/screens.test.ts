@@ -612,8 +612,8 @@ describe("the live view", () => {
 	}, 240_000);
 });
 
-describe("the owner's power switch", () => {
-	const power = (page: Page) => page.getByRole("switch", { name: "Shared computer" });
+describe("the owner's power button", () => {
+	const power = (page: Page) => page.getByRole("button", { name: /^(Start|Stop) computer$/ });
 	const computer = async ({ context, workspaceId }: Owner) =>
 		(await (await context.request.get(at(workspaceId, "/computer"))).json()) as ComputerStatus;
 	const openPanel = async ({ context }: Owner, viewport?: { width: number; height: number }) => {
@@ -629,12 +629,12 @@ describe("the owner's power switch", () => {
 		onTestFinished(() => stop(signedIn.context, signedIn.workspaceId));
 		const page = await openPanel(signedIn);
 		await page.getByText("Stopped", { exact: true }).waitFor();
-		expect(await power(page).isChecked()).toBe(false);
+		expect(await power(page).textContent()).toBe("Start");
 		expect(await computer(signedIn)).toMatchObject({ computer: "stopped" });
 
 		await power(page).click();
 		await page.getByText("Running", { exact: true }).waitFor();
-		expect(await power(page).isChecked()).toBe(true);
+		expect(await power(page).textContent()).toBe("Stop");
 		expect(await computer(signedIn)).toMatchObject({ computer: "running" });
 
 		await power(page).click();
@@ -643,7 +643,7 @@ describe("the owner's power switch", () => {
 
 		await act(signedIn, signedIn.botId, "t1", READ);
 		await page.getByText("Running", { exact: true }).waitFor();
-		expect(await power(page).isChecked()).toBe(true);
+		expect(await power(page).textContent()).toBe("Stop");
 	});
 
 	it.each([
@@ -661,7 +661,7 @@ describe("the owner's power switch", () => {
 
 		await asks.getByRole("button", { name: "Keep it running" }).click();
 		await asks.waitFor({ state: "hidden" });
-		expect(await power(page).isChecked()).toBe(true);
+		expect(await power(page).textContent()).toBe("Stop");
 		expect(await computer(signedIn)).toMatchObject({ computer: "running" });
 
 		await power(page).click();
@@ -734,7 +734,7 @@ describe("the owner's power switch", () => {
 		await power(page).click();
 		await page.getByText("Couldn’t start the computer").waitFor();
 		await page.getByText("Stopped", { exact: true }).waitFor();
-		expect(await power(page).isChecked()).toBe(false);
+		expect(await power(page).textContent()).toBe("Start");
 		await page.getByRole("button", { name: "Try again" }).click();
 		await expect.poll(() => starts).toBe(2);
 		expect(await page.getByText("Starting…", { exact: true }).isVisible()).toBe(true);

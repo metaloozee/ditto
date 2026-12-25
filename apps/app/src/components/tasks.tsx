@@ -122,7 +122,7 @@ export function TaskNotice({
 	return (
 		<article
 			aria-label={`Update from ${task.bot}`}
-			className="message-in flex w-fit max-w-full gap-3 rounded-xl border bg-surface p-3 pe-4 sm:max-w-[80%]"
+			className="message-in flex w-fit max-w-full gap-3 rounded-xl bg-surface p-3 pe-4 sm:max-w-[80%]"
 		>
 			<Face bot={task.bot} className="size-9" />
 			<div className="flex min-w-0 flex-col gap-2">
@@ -362,10 +362,6 @@ export function TaskPill({
 									"group/pill relative flex h-11 w-full items-center justify-between rounded-[inherit] aria-expanded:rounded-t-none ps-2 pe-3 text-body font-medium transition-colors duration-150 hover:bg-ink/6 focus-visible:ring-inset md:h-9",
 								)}
 							>
-								<span
-									aria-hidden
-									className="absolute inset-x-3.5 top-0 h-px bg-ink/12 opacity-0 transition-opacity duration-200 group-aria-expanded/pill:opacity-100"
-								/>
 								<span className="-my-1 -ms-1 min-w-0 overflow-clip p-1 transition-[translate] duration-300 ease-out-strong group-aria-expanded/pill:translate-x-2 motion-reduce:transition-none max-md:translate-x-0! rtl:group-aria-expanded/pill:-translate-x-2">
 									<span ref={lead} className="flex w-max items-center gap-2 pe-4">
 										<span className="flex -space-x-1">

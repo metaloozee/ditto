@@ -1,7 +1,7 @@
 import * as React from "react";
 
 import { sentAt } from "#/components/conversation-history.tsx";
-import { Card, CardPanel } from "#/components/ui/card.tsx";
+import { CardPanel, Rows } from "#/components/ui/card.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
 
 const facts = (count: number) => `${count} ${count === 1 ? "fact" : "facts"}`;
@@ -48,7 +48,7 @@ export function IdleBotsSection({
 					Whether bots may use your models when you haven’t messaged them.
 				</p>
 			</div>
-			<Card>
+			<Rows>
 				<CardPanel className="gap-2 px-4">
 					<label className="flex cursor-pointer items-start justify-between gap-4">
 						<span className="flex min-w-0 flex-col gap-0">
@@ -78,7 +78,7 @@ export function IdleBotsSection({
 						<p className="text-caption wrap-break-word text-ink/70 tabular-nums">{lastTidied}</p>
 					)}
 				</CardPanel>
-			</Card>
+			</Rows>
 		</section>
 	);
 }

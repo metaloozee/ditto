@@ -101,4 +101,14 @@ describe("the design scales", () => {
 	it("merges classes only through the app’s own cn", () => {
 		expect(files.filter(({ text }) => /from "cn"/.test(text)).map(({ name }) => name)).toEqual([]);
 	});
+
+	it("separates with space, not with lines, stripes, pulses or blurred backdrops", () => {
+		const scaffolding = classes(
+			String.raw`border-[tb](?:-\d)?|border-[se]-\d|divide-[xy](?:-\d)?|animate-ping|backdrop-blur(?:-\w+)?`,
+		);
+		const drawn = scaffolding.filter(
+			({ at }) => !/^routes\/-sample|^components\/ui\/sheet/.test(at),
+		);
+		expect(drawn).toEqual([]);
+	});
 });

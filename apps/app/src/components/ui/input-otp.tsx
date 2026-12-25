@@ -284,7 +284,7 @@ function InputOTPSlot({
 			aria-invalid={invalid || undefined}
 			className={cn(
 				"relative flex h-12 min-w-0 flex-1 items-center justify-center rounded-lg field font-mono text-title font-medium tabular-nums data-[active=true]:z-10 aria-invalid:border-danger/50",
-				swept && sweep?.tone === "success" && "otp-bounce",
+				swept && sweep?.tone === "success" && "otp-lift",
 				className,
 			)}
 			style={

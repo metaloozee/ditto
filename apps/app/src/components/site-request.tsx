@@ -230,13 +230,7 @@ function Address({ url }: { url: string }) {
 function RequestHead({ host, url }: { host: string; url?: string }) {
 	return (
 		<div className="flex flex-col gap-3">
-			<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-				<span className="min-w-0 font-mono text-caption break-all">{host}</span>
-				<span className="flex items-center gap-2 text-caption text-ink/70">
-					<span aria-hidden className="size-1.5 rounded-full bg-accent" />
-					Waiting for you
-				</span>
-			</div>
+			<span className="font-mono text-body font-medium break-all">{host}</span>
 			{url ? (
 				<Address key={url} url={url} />
 			) : (
@@ -634,19 +628,14 @@ function SettledStep({
 		<Step
 			head={
 				<div className="flex items-start gap-3">
-					<span
+					<HugeiconsIcon
+						icon={all || declined ? Alert02Icon : Tick02Icon}
 						aria-hidden
 						className={cn(
-							"grid size-8 shrink-0 place-items-center rounded-full",
-							all
-								? "bg-danger/12 text-danger"
-								: declined
-									? "bg-ink/6 text-ink/70"
-									: "bg-ink/6 text-ink",
+							"relative top-0.5 size-4 shrink-0",
+							all ? "text-danger" : declined && "text-ink/70",
 						)}
-					>
-						<HugeiconsIcon icon={all || declined ? Alert02Icon : Tick02Icon} className="size-4" />
-					</span>
+					/>
 					<div className="flex min-w-0 flex-1 flex-col gap-0" role="status">
 						<p className="font-medium text-pretty">
 							<span className={cn(title === host && "font-mono text-caption wrap-anywhere")}>

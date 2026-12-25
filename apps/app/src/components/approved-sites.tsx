@@ -5,7 +5,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { shake } from "#/components/form.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import { Card, CardPanel } from "#/components/ui/card.tsx";
+import { CardPanel, Rows } from "#/components/ui/card.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
 import { toast } from "#/components/ui/toast.tsx";
@@ -96,14 +96,13 @@ export function ApprovedSitesSection({
 				</p>
 			</div>
 			{sites?.everySite && (
-				<Card role="group" aria-labelledby={`${id}-every-site`}>
+				<Rows role="group" aria-labelledby={`${id}-every-site`}>
 					<CardPanel className="flex-row items-start gap-3 px-4 py-3">
-						<span
+						<HugeiconsIcon
+							icon={Alert02Icon}
 							aria-hidden
-							className="grid size-8 shrink-0 place-items-center rounded-full bg-danger/12 text-danger"
-						>
-							<HugeiconsIcon icon={Alert02Icon} className="size-4" />
-						</span>
+							className="relative top-0.5 size-4 shrink-0 text-danger"
+						/>
 						<div className="flex min-w-0 flex-1 flex-wrap items-start gap-3">
 							<div className="flex min-w-0 flex-1 basis-48 flex-col gap-0">
 								<h3 id={`${id}-every-site`} className="text-body font-medium">
@@ -125,7 +124,7 @@ export function ApprovedSitesSection({
 							</Button>
 						</div>
 					</CardPanel>
-				</Card>
+				</Rows>
 			)}
 			{sites === null && <Quiet>Your sites couldn’t be loaded.</Quiet>}
 			{sites === undefined && <Quiet>Loading your sites…</Quiet>}
@@ -154,24 +153,15 @@ export function ApprovedSitesSection({
 			)}
 			{sites && (
 				<div className="flex flex-col gap-2">
-					<Card>
-						<CardPanel className="gap-0 py-0">
-							<button
-								ref={addButton}
-								type="button"
-								onClick={() => setAdding(true)}
-								className="flex w-full cursor-pointer touch-manipulation items-center gap-3 px-4 py-3 text-start transition-[background-color] duration-150 ease-out outline-none select-none focus-visible:bg-ink/6 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6"
-							>
-								<span
-									aria-hidden
-									className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-ink/12 text-ink/70"
-								>
-									<HugeiconsIcon icon={Add01Icon} />
-								</span>
-								<span className="font-medium">Add a site</span>
-							</button>
-						</CardPanel>
-					</Card>
+					<Button
+						ref={addButton}
+						variant="outline"
+						className="self-start max-md:h-10"
+						onClick={() => setAdding(true)}
+					>
+						<HugeiconsIcon icon={Add01Icon} data-icon="inline-start" />
+						Add a site
+					</Button>
 					<p
 						role="status"
 						data-unconfirmed={sites.computer === "unconfirmed" || undefined}
@@ -283,20 +273,16 @@ function RemovalNote({
 }
 
 function Quiet({ children }: { children: ReactNode }) {
-	return (
-		<Card>
-			<CardPanel className="px-4 py-3 text-caption text-ink/70">{children}</CardPanel>
-		</Card>
-	);
+	return <p className="text-ink/70">{children}</p>;
 }
 
 function Group({ id, name, children }: { id: string; name: string; children: ReactNode }) {
 	return (
 		<div role="group" aria-labelledby={id} className="flex flex-col gap-2">
-			<h3 id={id} className="text-caption font-medium text-ink/70">
+			<h3 id={id} className="text-body font-medium">
 				{name}
 			</h3>
-			<Card>{children}</Card>
+			<Rows>{children}</Rows>
 		</div>
 	);
 }

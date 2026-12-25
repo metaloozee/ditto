@@ -5,9 +5,9 @@ import { useRef } from "react";
 
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import { Switch } from "#/components/ui/switch.tsx";
 import { listNames } from "#/components/workspace.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { cn } from "#/lib/cn.ts";
 import type { StopLoss } from "#/workspace-rpc.ts";
 
 export type PowerMove = "starting" | "stopping" | "restarting";
@@ -38,7 +38,7 @@ export function ComputerPowerControl({
 	using?: readonly string[] | undefined;
 }) {
 	const moving = power?.moving;
-	const on = moving ? moving !== "stopping" : running;
+	const on = moving ? moving !== "starting" : running;
 	const detail = moving
 		? undefined
 		: !running
@@ -50,23 +50,16 @@ export function ComputerPowerControl({
 		<div className="flex shrink-0 items-center gap-3">
 			<span
 				aria-hidden
-				className="relative grid size-10 shrink-0 place-items-center rounded-lg bg-ink/6 text-ink/70"
+				className={cn(
+					"grid size-10 shrink-0 place-items-center rounded-lg bg-ink/6",
+					running ? "text-ink" : "text-ink/50",
+				)}
 			>
-				<HugeiconsIcon icon={ComputerIcon} className="size-5" />
-				<span className="absolute -end-1 -bottom-1 grid size-4 place-items-center rounded-full bg-surface lg:bg-ground">
-					{moving ? (
-						<Ring size={10} color="currentColor" />
-					) : (
-						<span className="relative flex size-2">
-							{running && (
-								<span className="absolute inline-flex size-full animate-ping rounded-full bg-accent opacity-75 motion-reduce:animate-none" />
-							)}
-							<span
-								className={`relative inline-flex size-2 rounded-full ${running ? "bg-accent" : "bg-ink/50"}`}
-							/>
-						</span>
-					)}
-				</span>
+				{moving ? (
+					<Ring size={18} color="currentColor" />
+				) : (
+					<HugeiconsIcon icon={ComputerIcon} className="size-5" />
+				)}
 			</span>
 			<div className="min-w-0 flex-1">
 				<h2 className="text-body font-medium">Shared computer</h2>
@@ -77,17 +70,19 @@ export function ComputerPowerControl({
 			</div>
 			{power && (
 				<>
-					<Switch
-						aria-label="Shared computer"
-						checked={on}
+					<Button
+						variant="outline"
+						aria-label={on ? "Stop computer" : "Start computer"}
 						aria-disabled={moving ? true : undefined}
-						className="aria-disabled:cursor-progress aria-disabled:opacity-50"
-						onCheckedChange={(next) => {
+						className="aria-disabled:cursor-progress aria-disabled:opacity-50 max-md:h-10"
+						onClick={() => {
 							if (moving) return;
-							if (next) power.onStart();
-							else power.onStop();
+							if (on) power.onStop();
+							else power.onStart();
 						}}
-					/>
+					>
+						{on ? "Stop" : "Start"}
+					</Button>
 					<StopAnyway power={power} />
 				</>
 			)}

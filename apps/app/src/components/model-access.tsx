@@ -1,6 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
 import {
-	Add01Icon,
 	Alert02Icon,
 	Cancel01Icon,
 	ArrowUp02Icon,
@@ -8,7 +7,7 @@ import {
 	Delete02Icon,
 	MoreHorizontalIcon,
 	Search01Icon,
-	SparklesIcon,
+	ServerStack01Icon,
 	StopIcon,
 	Tick02Icon,
 	UnfoldMoreIcon,
@@ -24,7 +23,7 @@ import { HoodieSetting } from "#/components/hoodie.tsx";
 import { Actions, Morph, Step } from "#/components/site-request.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
-import { Card, CardPanel } from "#/components/ui/card.tsx";
+import { Card, CardPanel, Rows } from "#/components/ui/card.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "#/components/ui/dialog.tsx";
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
@@ -75,12 +74,7 @@ export function StateBadge({ connection }: { connection: Parameters<typeof state
 		<Badge variant="secondary">
 			{view.tone === "busy" ? (
 				<Ring size={10} color="currentColor" className="-ms-1 text-ink/70" />
-			) : (
-				<span
-					aria-hidden
-					className={cn("size-1.5 rounded-full", view.tone === "success" ? "bg-ink" : "bg-ink/50")}
-				/>
-			)}
+			) : null}
 			{view.label}
 		</Badge>
 	);
@@ -99,7 +93,7 @@ function ConnectionMark({
 		return <BrandIcon brand="opencode" className={cn("size-4", className)} />;
 	return (
 		<HugeiconsIcon
-			icon={provider === "chatgpt" ? ChatGptIcon : SparklesIcon}
+			icon={provider === "chatgpt" ? ChatGptIcon : ServerStack01Icon}
 			className={cn("size-4", className)}
 		/>
 	);
@@ -240,7 +234,7 @@ function PairPicker({
 				role="tablist"
 				aria-orientation="vertical"
 				aria-label="Connections"
-				className="flex shrink-0 flex-col gap-1 border-e border-ink/12 p-1"
+				className="flex shrink-0 flex-col gap-1 bg-ink/6 p-1"
 				onKeyDown={(event) => {
 					if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
 					event.preventDefault();
@@ -306,7 +300,7 @@ function PairPicker({
 				aria-labelledby={group ? `${id}-tab-${group.key}` : undefined}
 				className="flex min-w-0 flex-1 flex-col"
 			>
-				<label className="flex h-11 shrink-0 items-center gap-2 border-b border-ink/12 px-3 text-ink/70 focus-within:text-ink">
+				<label className="flex h-11 shrink-0 items-center gap-2 px-3 text-ink/70 focus-within:text-ink">
 					<HugeiconsIcon icon={Search01Icon} className="size-4 shrink-0" />
 					<input
 						autoFocus
@@ -398,7 +392,7 @@ function PairPicker({
 					)}
 				</div>
 				{!searching && group && (
-					<div className="flex h-9 shrink-0 items-center gap-2 border-t border-ink/12 px-3 text-caption text-ink/70">
+					<div className="flex h-9 shrink-0 items-center gap-2 px-3 text-caption text-ink/70">
 						<span className="min-w-0 truncate">{group.label}</span>
 						{connection && (
 							<>
@@ -477,22 +471,13 @@ export function TaskSheet({
 	);
 }
 
-function ProviderTile({ provider }: { provider: ConnectionProvider | "add" }) {
+function ProviderTile({ provider }: { provider: ConnectionProvider }) {
 	return (
 		<span
 			aria-hidden
-			className={cn(
-				"grid size-8 shrink-0 place-items-center rounded-lg text-ink/70",
-				provider === "add"
-					? "border border-dashed border-ink/12"
-					: "border border-ink/12 bg-surface",
-			)}
+			className="grid size-8 shrink-0 place-items-center rounded-lg bg-ink/6 text-ink/70"
 		>
-			{provider === "add" ? (
-				<HugeiconsIcon icon={Add01Icon} />
-			) : (
-				<ConnectionMark provider={provider} />
-			)}
+			<ConnectionMark provider={provider} />
 		</span>
 	);
 }
@@ -509,7 +494,7 @@ function Row({
 	trailing,
 	muted,
 }: {
-	provider: ConnectionProvider | "add";
+	provider: ConnectionProvider;
 	title: React.ReactNode;
 	detail?: React.ReactNode;
 	trailing?: React.ReactNode;
@@ -523,7 +508,7 @@ function Row({
 				{detail && <span className="text-caption text-pretty text-ink/70">{detail}</span>}
 			</div>
 			{trailing && (
-				<div className="flex flex-wrap items-center gap-2 @max-lg:w-full @max-lg:justify-between @max-lg:ps-12 @lg:ms-auto">
+				<div className="ms-auto flex flex-wrap items-center gap-2 @max-lg:has-data-[slot=badge]:w-full @max-lg:has-data-[slot=badge]:justify-between @max-lg:has-data-[slot=badge]:ps-12">
 					{trailing}
 				</div>
 			)}
@@ -638,16 +623,13 @@ export function ModelAccessSection({
 				</p>
 			</div>
 			{access.included && (
-				<p className="flex items-start gap-2 text-caption text-ink/70">
-					<HugeiconsIcon icon={SparklesIcon} className="mt-px size-3.5 shrink-0" />
-					<span className="min-w-0 wrap-anywhere">
-						Included model: <span className="text-ink">{access.included}</span>, provided by this
-						deployment
-					</span>
+				<p className="text-caption wrap-anywhere text-ink/70">
+					Included model: <span className="text-ink">{access.included}</span>, provided by this
+					deployment
 				</p>
 			)}
 			{pickable && (
-				<Card>
+				<Rows>
 					<CardPanel className="grid gap-x-6 gap-y-2 px-4 @md:grid-cols-[8rem_minmax(0,1fr)] @md:items-center">
 						<Label id={labelId} className="text-ink/70">
 							Default model
@@ -660,9 +642,9 @@ export function ModelAccessSection({
 							defaultOpen={pairSelectOpen}
 						/>
 					</CardPanel>
-				</Card>
+				</Rows>
 			)}
-			<Card>
+			<Rows>
 				{opencode && <ConnectionRow {...rowProps(opencode)} />}
 				{chatgpt ? (
 					<ConnectionRow {...rowProps(chatgpt)} />
@@ -702,7 +684,7 @@ export function ModelAccessSection({
 						}}
 					/>
 				)}
-			</Card>
+			</Rows>
 			<TaskSheet
 				open={leaving !== undefined}
 				onOpenChange={(open) => !open && setDisconnecting(undefined)}
@@ -750,14 +732,21 @@ function ConnectKeyPanel({
 						onConnect={onConnect}
 					/>
 				) : (
-					<button
-						type="button"
-						onClick={() => onOpenChange(true)}
-						className="flex w-full cursor-pointer touch-manipulation items-center gap-3 px-4 py-3 text-start transition-[background-color] duration-150 ease-out outline-none select-none focus-visible:bg-ink/6 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6"
-					>
-						<ProviderTile provider="add" />
-						<span className="font-medium">Connect an OpenCode API key</span>
-					</button>
+					<Row
+						provider="opencode"
+						title="OpenCode API key"
+						detail="Use the models on your own OpenCode account."
+						trailing={
+							<Button
+								size="sm"
+								variant="outline"
+								className="@max-lg:ms-auto"
+								onClick={() => onOpenChange(true)}
+							>
+								Connect<span className="sr-only"> an OpenCode API key</span>
+							</Button>
+						}
+					/>
 				)}
 			</Morph>
 		</CardPanel>
@@ -938,8 +927,10 @@ export function BotSettings({
 				</DrawerContent>
 			) : (
 				<DrawerContent side="end">
-					<div className="shrink-0 border-b border-ink/12 p-4">{header}</div>
-					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">{body}</div>
+					<div className="shrink-0 px-4 pt-4 pb-3">{header}</div>
+					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-4">
+						{body}
+					</div>
 				</DrawerContent>
 			)}
 		</Drawer>
@@ -1180,12 +1171,7 @@ export function InterruptionCard({
 					<Morph id={current}>
 						{settled ? (
 							<div className="flex items-center gap-3 p-4" role="status">
-								<span
-									aria-hidden
-									className="grid size-8 shrink-0 place-items-center rounded-full bg-ink/6 text-ink"
-								>
-									<HugeiconsIcon icon={Tick02Icon} className="size-4" />
-								</span>
+								<HugeiconsIcon icon={Tick02Icon} aria-hidden className="size-4 shrink-0" />
 								<p className="min-w-0 text-pretty">
 									Carried on with <span className="font-medium">{pairLabel(access, settled)}</span>
 								</p>

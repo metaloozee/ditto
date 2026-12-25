@@ -5,7 +5,7 @@ import { useId, useRef, useState } from "react";
 import { shake } from "#/components/form.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import { Card, CardPanel } from "#/components/ui/card.tsx";
+import { CardPanel, Rows } from "#/components/ui/card.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
 import {
@@ -55,13 +55,7 @@ export function ActionRulesSection({
 					or asks you about.
 				</p>
 			</div>
-			{rules === null && (
-				<Card>
-					<CardPanel className="px-4 py-3 text-caption text-ink/70">
-						Your rules couldn’t be loaded.
-					</CardPanel>
-				</Card>
-			)}
+			{rules === null && <p className="text-ink/70">Your rules couldn’t be loaded.</p>}
 			{EFFECTS.map(([effect, name]) => {
 				const grouped = (rules ?? []).filter((rule) => rule.effect === effect);
 				if (grouped.length === 0) return null;
@@ -72,10 +66,10 @@ export function ActionRulesSection({
 						aria-labelledby={`${id}-${effect}`}
 						className="flex flex-col gap-2"
 					>
-						<h3 id={`${id}-${effect}`} className="text-caption font-medium text-ink/70">
+						<h3 id={`${id}-${effect}`} className="text-body font-medium">
 							{name}
 						</h3>
-						<Card>
+						<Rows>
 							{grouped.map((rule) => (
 								<CardPanel
 									key={rule.id}
@@ -92,27 +86,14 @@ export function ActionRulesSection({
 									</Button>
 								</CardPanel>
 							))}
-						</Card>
+						</Rows>
 					</div>
 				);
 			})}
-			<Card>
-				<CardPanel className="gap-0 py-0">
-					<button
-						type="button"
-						onClick={() => setAdding(true)}
-						className="flex w-full cursor-pointer touch-manipulation items-center gap-3 px-4 py-3 text-start transition-[background-color] duration-150 ease-out outline-none select-none focus-visible:bg-ink/6 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6"
-					>
-						<span
-							aria-hidden
-							className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-ink/12 text-ink/70"
-						>
-							<HugeiconsIcon icon={Add01Icon} />
-						</span>
-						<span className="font-medium">Add a rule</span>
-					</button>
-				</CardPanel>
-			</Card>
+			<Button variant="outline" className="self-start max-md:h-10" onClick={() => setAdding(true)}>
+				<HugeiconsIcon icon={Add01Icon} data-icon="inline-start" />
+				Add a rule
+			</Button>
 			<TaskSheet
 				open={adding}
 				onOpenChange={setAdding}

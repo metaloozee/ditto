@@ -80,7 +80,13 @@ export function ApprovalRequest({
 			<CardPanel className="gap-0 py-0">
 				<Morph id={pending ? "pending" : approval.status}>
 					<Step
-						head={pending ? <WaitingHead /> : <SettledHead approval={approval} />}
+						head={
+							pending ? (
+								<span className="font-medium">Approval request</span>
+							) : (
+								<SettledHead approval={approval} />
+							)
+						}
 						actions={
 							pending && (
 								<Actions narrow={narrow}>
@@ -137,31 +143,15 @@ export function ApprovalRequest({
 	);
 }
 
-function WaitingHead() {
-	return (
-		<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-			<span className="font-medium">Approval request</span>
-			<span className="flex items-center gap-2 text-caption text-ink/70">
-				<span aria-hidden className="size-1.5 rounded-full bg-accent" />
-				Waiting for you
-			</span>
-		</div>
-	);
-}
-
 function SettledHead({ approval }: { approval: ApprovalState }) {
 	const { title, detail, tone } = settled(approval);
 	return (
 		<div className="flex items-start gap-3">
-			<span
+			<HugeiconsIcon
+				icon={tone === "allowed" ? Tick02Icon : Cancel01Icon}
 				aria-hidden
-				className={cn(
-					"grid size-8 shrink-0 place-items-center rounded-full",
-					tone === "allowed" ? "bg-ink/6 text-ink" : "bg-ink/6 text-ink/70",
-				)}
-			>
-				<HugeiconsIcon icon={tone === "allowed" ? Tick02Icon : Cancel01Icon} className="size-4" />
-			</span>
+				className={cn("relative top-0.5 size-4 shrink-0", tone !== "allowed" && "text-ink/70")}
+			/>
 			<div className="flex min-w-0 flex-1 flex-col gap-0" role="status">
 				<p className="font-medium text-balance">{title}</p>
 				<p className="text-caption text-pretty text-ink/70">{detail}</p>

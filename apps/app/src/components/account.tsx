@@ -17,7 +17,7 @@ import { BrandIcon } from "#/components/brand-icons.tsx";
 import { PageHeader } from "#/components/page-header.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import { Card, CardPanel } from "#/components/ui/card.tsx";
+import { CardPanel, Rows } from "#/components/ui/card.tsx";
 import type { ToastInput } from "#/components/ui/toast.tsx";
 import { cn } from "#/lib/cn.ts";
 
@@ -141,7 +141,7 @@ function MethodRow({
 				: `Its verified email must be ${account.email}.`;
 	return (
 		<CardPanel className="flex-row items-center gap-3 px-4 py-3">
-			<span className="grid size-8 shrink-0 place-items-center rounded-lg border border-ink/12 bg-surface text-ink/70">
+			<span className="grid size-8 shrink-0 place-items-center rounded-lg bg-ink/6 text-ink/70">
 				<MethodIcon method={method} />
 			</span>
 			<div className="flex min-w-0 flex-1 flex-col">
@@ -164,7 +164,7 @@ function MethodRow({
 
 function ProfileRow({ term, children }: { term: string; children: string }) {
 	return (
-		<div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-0">
+		<div className="grid gap-x-6 gap-y-0 sm:grid-cols-[8rem_minmax(0,1fr)]">
 			<dt className="text-ink/70">{term}</dt>
 			<dd className="min-w-0 font-medium wrap-anywhere">{children}</dd>
 		</div>
@@ -182,14 +182,14 @@ function AccountSettings({
 		<>
 			<section className="flex flex-col gap-4">
 				<h2>Profile</h2>
-				<Card>
+				<Rows>
 					<CardPanel className="px-4">
 						<dl className="flex flex-col gap-3">
 							<ProfileRow term="Display name">{account.displayName}</ProfileRow>
 							<ProfileRow term="Email">{account.email}</ProfileRow>
 						</dl>
 					</CardPanel>
-				</Card>
+				</Rows>
 			</section>
 			<section className="flex flex-col gap-4">
 				<div className="flex flex-col gap-1">
@@ -198,11 +198,11 @@ function AccountSettings({
 						Any enabled method opens this account. Link another so you have a way back in.
 					</p>
 				</div>
-				<Card>
+				<Rows>
 					{METHOD_KEYS.map((method) => (
 						<MethodRow key={method} method={method} account={account} onLink={onLink} />
 					))}
-				</Card>
+				</Rows>
 			</section>
 		</>
 	);

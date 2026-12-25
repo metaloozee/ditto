@@ -20,12 +20,22 @@ function Card({
 	);
 }
 
+function Rows({ className, ...props }: React.ComponentProps<"div">) {
+	return (
+		<div
+			data-slot="rows"
+			className={cn("-mx-4 flex flex-col text-body [--card-spacing:--spacing(3)]", className)}
+			{...props}
+		/>
+	);
+}
+
 function CardPanel({ className, ...props }: React.ComponentProps<"div">) {
 	return (
 		<div
 			data-slot="card-panel"
 			className={cn(
-				"flex min-w-0 flex-col gap-(--card-spacing) wrap-anywhere py-(--card-spacing) not-first:border-t",
+				"flex min-w-0 flex-col gap-(--card-spacing) wrap-anywhere py-(--card-spacing)",
 				className,
 			)}
 			{...props}
@@ -89,10 +99,7 @@ function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
 	return (
 		<div
 			data-slot="card-footer"
-			className={cn(
-				"flex items-center justify-center gap-2 p-(--card-spacing) not-first:border-t",
-				className,
-			)}
+			className={cn("flex items-center justify-center gap-2 p-(--card-spacing)", className)}
 			{...props}
 		/>
 	);
@@ -101,6 +108,7 @@ function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
 export {
 	Card,
 	CardPanel,
+	Rows,
 	CardHeader,
 	CardFooter,
 	CardTitle,
