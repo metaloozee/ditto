@@ -1,6 +1,6 @@
 import * as z from "zod/mini";
 
-import { THREAD_MESSAGE_LENGTH, type ThreadRefused } from "../workspace-rpc.ts";
+import { THREAD_MESSAGE_LENGTH, type ThreadRead, type ThreadRefused } from "../workspace-rpc.ts";
 import { malformed } from "./bot-gateway.server.ts";
 import type { Admitted } from "./workspace-gateway.server.ts";
 
@@ -47,8 +47,9 @@ export async function threadRoute(
 	const [, id = "", part, bot] = THREAD.exec(rest) ?? [];
 	if (!id) return Response.json({ error: "No such route" }, { status: 404 });
 	if (!part && !bot && method === "GET") {
-		const view = await workspace.thread(id);
-		return view ? Response.json(view) : NO_SUCH_THREAD();
+		const after = Number(new URL(request.url).searchParams.get("after"));
+		const read: ThreadRead | null = await workspace.thread(id, after);
+		return read ? Response.json(read) : NO_SUCH_THREAD();
 	}
 	if (part === "messages" && !bot && method === "POST") {
 		const sent = saySchema.safeParse(await request.json().catch(() => null));
