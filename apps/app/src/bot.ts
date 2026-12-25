@@ -39,7 +39,7 @@ import type {
 	TurnStatus,
 	Untrusted,
 } from "./bot-rpc.ts";
-import { BOT_ERASED, refOf, searched, sharesOf } from "./bot-rpc.ts";
+import { BOT_ERASED, refOf, searched, sharesOf, SUBJECT_LENGTH, subjectOf } from "./bot-rpc.ts";
 import {
 	Conversation,
 	historySearchTool,
@@ -115,11 +115,12 @@ import type {
 	ThreadDelivery,
 	ThreadPost,
 	ThreadReply,
+	BotActivity,
 	TurnStanding,
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
-import { appsReadIn, saidToBotSchema, threadReplySchema } from "./workspace-rpc.ts";
+import { appsReadIn, oneLine, saidToBotSchema, threadReplySchema } from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
 type Ended = Exclude<TurnStatus, "running">;
@@ -901,6 +902,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#recoverAfter: string | null = null;
 	#resuming: string | null = null;
 	#changes = 0;
+	#toldActivity: string | undefined;
+	#tellingActivity: Promise<void> = Promise.resolve();
 	#raised: { turnId: string; requests: { host: string; url: string }[] } | null = null;
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
 	#inboxTried: string | null = null;
@@ -2323,7 +2326,30 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return new Response(null, { status: 101, webSocket: client });
 	}
 
+	#tellActivity(turn: Turn): void {
+		const moved = `${turn.id}:${turn.status}`;
+		if (this.#toldActivity === moved || turn.thread?.catchUpFor) return;
+		this.#toldActivity = moved;
+		const isReadElsewhere = turn.status === "stopped" || Boolean(turn.thread);
+		const activity: BotActivity = {
+			turn: turn.id,
+			status: turn.status,
+			subject: oneLine(subjectOf(turn)).slice(0, SUBJECT_LENGTH),
+			...(isReadElsewhere ? { seen: true } : {}),
+		};
+		this.#tellingActivity = this.#tellingActivity.then(async () => {
+			try {
+				await (await this.#workspace())?.turnMoved(this.#botId, activity);
+			} catch (error) {
+				if (this.#toldActivity === moved) this.#toldActivity = undefined;
+				console.error("The Workspace wasn't told what a bot is doing:", error);
+			}
+		});
+		this.ctx.waitUntil(this.#tellingActivity);
+	}
+
 	#broadcast(event: ConversationEvent): void {
+		if (event.type === "turn") this.#tellActivity(event.turn);
 		this.#changes += 1;
 		const frame = JSON.stringify(event);
 		for (const socket of this.ctx.getWebSockets(SOCKET)) {

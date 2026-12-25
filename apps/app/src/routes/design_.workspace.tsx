@@ -16,7 +16,7 @@ import {
 import type { Workspace } from "#/lib/workspace.ts";
 import { MAX_SPECIALISTS } from "#/workspace-rpc.ts";
 
-import { MockScreen, sampleTabs } from "./-sample.tsx";
+import { ACTIVITY, FULL_TEAM, LAUNCH, MockScreen, PRICING, sampleTabs } from "./-sample.tsx";
 
 const STATES = [
 	"opened",
@@ -31,6 +31,8 @@ const STATES = [
 	"failed",
 	"bots",
 	"full-team",
+	"activity",
+	"activity-unpinned",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -54,7 +56,10 @@ const teamBot = (name: string, role = "Specialist"): TeamBot => ({
 	face: <DittoMark bot={name} still />,
 });
 const BUBBLE = teamBot("Bubble", "Reads vendor sites");
+const IS_BUSY: readonly State[] = ["activity", "activity-unpinned"];
 const TEAMS: Partial<Record<State, TeamBot[]>> = {
+	activity: FULL_TEAM,
+	"activity-unpinned": FULL_TEAM,
 	bots: [BUBBLE],
 	"full-team": [
 		BUBBLE,
@@ -105,7 +110,10 @@ function WorkspaceDesigns() {
 function Home({ state }: { state: State }) {
 	const [bots, setBots] = useState(TEAMS[state] ?? []);
 	const [activeBot, setActiveBot] = useState<string>();
+	const isBusy = IS_BUSY.includes(state);
 	const [running, setRunning] = useState(ON.includes(state));
+	const [place, setPlace] = useState<"desk" | "timeline" | "apps">();
+	const [thread, setThread] = useState<string>();
 	const [tab, setTab] = useState<PanelTab["id"]>("files");
 	const [confirming, setConfirming] = useState(state === "stop-asks");
 	const stopped = () => {
@@ -134,7 +142,7 @@ function Home({ state }: { state: State }) {
 				onStopAnyway: stopped,
 				onKeepRunning: () => setConfirming(false),
 			}}
-			sidebarPinned={state !== "unpinned"}
+			sidebarPinned={!state.endsWith("unpinned")}
 			panelOpen={state === "panel" || state === "starting" || ON.includes(state)}
 			onPanelOpenChange={noop}
 			onOpenBotSettings={noop}
@@ -152,7 +160,32 @@ function Home({ state }: { state: State }) {
 			bots={bots}
 			activeBot={activeBot}
 			messages={activeBot && <></>}
-			onSelectBot={setActiveBot}
+			onSelectBot={(id) => {
+				setActiveBot(id);
+				setPlace(undefined);
+				setThread(undefined);
+			}}
+			activity={
+				isBusy
+					? { ...ACTIVITY, [workspace.chiefOfStaff.id]: ACTIVITY.ditto ?? { state: "working" } }
+					: undefined
+			}
+			threads={{
+				list: isBusy ? [LAUNCH, PRICING] : [],
+				active: thread,
+				onSelect: (id) => {
+					setThread(id);
+					setPlace(undefined);
+				},
+				onNew: noop,
+			}}
+			desk={{ pending: isBusy ? 1 : 0, open: place === "desk", onOpen: () => setPlace("desk") }}
+			timeline={{ open: place === "timeline", onOpen: () => setPlace("timeline") }}
+			apps={{
+				open: place === "apps",
+				onOpen: () => setPlace("apps"),
+				trouble: isBusy ? "Gmail: sign in again" : undefined,
+			}}
 			onCreateBot={create}
 		/>
 	);

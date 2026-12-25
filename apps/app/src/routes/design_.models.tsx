@@ -44,6 +44,8 @@ const SETTINGS = [
 	"reconnect-key",
 	"not-offered",
 	"select",
+	"select-many",
+	"select-limited",
 	"disconnect",
 ] as const;
 const BOT = ["bot-default", "bot-override"] as const;
@@ -60,6 +62,11 @@ const STATES = [...SETTINGS, ...BOT, ...CHAT] as const;
 type State = (typeof STATES)[number];
 
 const OPENCODE_MODELS = ["Model A", "Model B"];
+const MANY_MODELS = Array.from(
+	{ length: 24 },
+	(_, index) =>
+		`Model ${index + 1}${index % 5 === 3 ? " with a much longer name that has to be cut" : ""}`,
+);
 const INCLUDED_MODEL = "Model C";
 const PAIR_A: Pair = { connectionId: "oc", model: "Model A" };
 const PAIR_B: Pair = { connectionId: "oc", model: "Model B" };
@@ -134,6 +141,27 @@ function settingsStart(state: (typeof SETTINGS)[number]): {
 				},
 				chatgptOffered: true,
 				defaultPair: PAIR_A,
+			};
+		case "select-many":
+			return {
+				access: {
+					connections: [
+						{ ...opencode("Connected"), models: MANY_MODELS },
+						{ ...chatgpt("Connected"), models: ["Model D", "Model E", "Model F"] },
+					],
+					included: INCLUDED_MODEL,
+				},
+				chatgptOffered: true,
+				defaultPair: { connectionId: "gpt", model: "Model E" },
+			};
+		case "select-limited":
+			return {
+				access: {
+					connections: [opencode("Throttled", RESETS_AT), chatgpt("Unavailable")],
+					included: INCLUDED_MODEL,
+				},
+				chatgptOffered: true,
+				defaultPair: { connectionId: INCLUDED, model: INCLUDED_MODEL },
 			};
 		case "reconnect-key":
 			return {
@@ -253,7 +281,7 @@ function SettingsPrototype({ state }: { state: (typeof SETTINGS)[number] }) {
 						onReconnect={(id) => setConnection(id, { state: "Connected" })}
 						initialConnecting={state === "connect"}
 						initialDisconnecting={state === "disconnect" ? "oc" : undefined}
-						pairSelectOpen={state === "select"}
+						pairSelectOpen={state.startsWith("select")}
 					/>
 				),
 			}}
@@ -270,8 +298,8 @@ const INTERRUPTIONS: Partial<Record<State, Interruption>> = {
 };
 
 function WorkspacePrototype({ state }: { state: State }) {
-	const [panelOpen, setPanelOpen] = useState(state === "bot-default" || state === "bot-override");
-	const [settingsOpen, setSettingsOpen] = useState(panelOpen);
+	const [panelOpen, setPanelOpen] = useState(false);
+	const [settingsOpen, setSettingsOpen] = useState(state.startsWith("bot"));
 	const [override, setOverride] = useState<Pair | undefined>(
 		state === "bot-override" ? PAIR_B : undefined,
 	);

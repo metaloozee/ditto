@@ -103,10 +103,12 @@ import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
 import { useReconnectReturn } from "#/hooks/use-reconnect-return.ts";
+import { useVisible } from "#/hooks/use-visible.ts";
 import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { type AppUse, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
+import { isUnseen, markSeen, shownActivity } from "#/lib/bot-activity.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import { createBot, readDeletedBots } from "#/lib/bots.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
@@ -204,6 +206,7 @@ export const Route = createFileRoute("/_account/")({
 });
 
 const FOLLOW_MS = 1000;
+const SEEN_RETRY_MS = 5000;
 
 const FIND_DELAY_MS = 250;
 
@@ -512,7 +515,7 @@ function Home() {
 		.map((member) => ({
 			id: member.id,
 			name: member.name,
-			role: member.role ?? "Specialist",
+			role: member.role,
 			face: <DittoMark bot={member.name} still />,
 		}));
 	const nameOf = (id: string) =>
@@ -940,6 +943,16 @@ function Home() {
 		onOpenApps: setSettingsOpen,
 		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
 		onOpenConversation: select,
+	});
+	const isVisible = useVisible();
+	const isRead = isVisible && ready && !page && !desk.link.open && !threads.thread;
+	const latest = desk.activity[botId];
+	usePolling({
+		read: async () => latest && markSeen(workspaceId, botId, latest.turn),
+		onAnswer: () => {},
+		everyMs: SEEN_RETRY_MS,
+		enabled: isRead && isUnseen(latest),
+		subject: latest?.turn,
 	});
 	const appTrouble = useAppTrouble(`${page} ${desk.link.pending}`);
 	const show = (view: "desk" | "timeline" | "apps" | "thread" | { bot: string | undefined }) => {
@@ -1584,6 +1597,7 @@ function Home() {
 			onSignOut={() => void signOut()}
 			bots={bots}
 			activeBot={specialist?.id}
+			activity={shownActivity(desk.activity, desk.waiting, isRead ? botId : undefined)}
 			onSelectBot={(id) => show({ bot: id })}
 			onApproachBot={openConversation}
 			threads={threads.links}
@@ -1634,7 +1648,7 @@ function Home() {
 				<>
 					<BotSettings
 						name={name}
-						role={specialist ? specialist.role : "Chief of Staff"}
+						role={specialist ? (specialist.role ?? "Specialist") : "Chief of Staff"}
 						face={faceOf(botId)}
 						access={access}
 						defaultPair={view.defaultPair ?? undefined}

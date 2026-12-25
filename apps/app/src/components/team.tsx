@@ -198,13 +198,13 @@ export function GroupThreadMessages({
 
 const LAST_BOT = "A thread needs at least one bot.";
 
-function Person({ face, name, detail }: { face: React.ReactNode; name: string; detail: string }) {
+function Person({ face, name, detail }: { face: React.ReactNode; name: string; detail?: string }) {
 	return (
 		<>
 			{face}
 			<span className="grid min-w-0 flex-1">
 				<span className="truncate font-medium">{name}</span>
-				<span className="truncate text-caption text-ink/70">{detail}</span>
+				{detail && <span className="truncate text-caption text-ink/70">{detail}</span>}
 			</span>
 		</>
 	);
@@ -241,7 +241,7 @@ export function ThreadMembersSheet({
 	const count = thread.members.length;
 	const header = (
 		<div className="flex items-center gap-3">
-			<ThreadTile members={thread.members} cut="bg-surface ring-surface" />
+			<ThreadTile members={thread.members} />
 			<div className="flex min-w-0 flex-1 flex-col">
 				<DrawerTitle className="font-semibold text-balance break-words">
 					{`${groupThreadName(thread)} members`}

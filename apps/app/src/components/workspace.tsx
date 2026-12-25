@@ -4,6 +4,9 @@ import {
 	Add01Icon,
 	Alert02Icon,
 	ArrowDown01Icon,
+	CheckmarkCircle02Icon,
+	HandIcon,
+	PauseCircleIcon,
 	Logout01Icon,
 	Settings01Icon,
 	InboxIcon,
@@ -15,6 +18,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
+import { Ring } from "loading-dev";
 import * as React from "react";
 
 import type { Account } from "#/components/account.tsx";
@@ -43,7 +47,6 @@ import {
 	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuLabel,
-	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
 import { Kbd } from "#/components/ui/kbd.tsx";
@@ -79,8 +82,9 @@ import {
 } from "#/components/ui/sidebar.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
+import { type BotState, mostUrgent, type ShownActivity } from "#/lib/bot-activity.ts";
 import { cn } from "#/lib/cn.ts";
-import { getSectionOpen, type Workspace } from "#/lib/workspace.ts";
+import { getSectionOpen, getSidebarPinned, type Workspace } from "#/lib/workspace.ts";
 import { MAX_SPECIALISTS, type Member } from "#/workspace-rpc.ts";
 
 const PANEL_ID = "workspace-panel";
@@ -91,10 +95,7 @@ const SIDEBAR_STYLE = {
 } as React.CSSProperties;
 
 const FACE_ROW =
-	"h-14 gap-3 rounded-xl px-2 data-active:bg-ink/12 data-active:bg-ink/12 data-active:hover:bg-ink/12 group-data-[collapsible=icon]:size-12! group-data-[collapsible=icon]:p-1!";
-
-const RAIL_TRAY =
-	"group-data-[collapsible=icon]:-mx-1 group-data-[collapsible=icon]:w-12 group-data-[collapsible=icon]:rounded-xl group-data-[collapsible=icon]:bg-ink/6";
+	"h-12 gap-3 rounded-xl p-1 pe-3 group-data-[collapsible=icon]:size-12! group-data-[collapsible=icon]:p-1!";
 
 export const GREETINGS = [
 	"Hi, I’m Ditto, your Chief of Staff.",
@@ -136,7 +137,7 @@ export interface Draft {
 export interface TeamBot {
 	id: string;
 	name: string;
-	role: string;
+	role?: string;
 	face: React.ReactNode;
 }
 
@@ -146,7 +147,6 @@ export const teamBotOf =
 		team.find((bot) => bot.id === id) ?? {
 			id,
 			name,
-			role: "Specialist",
 			face: <DittoMark bot={name} still />,
 		};
 
@@ -198,34 +198,23 @@ export interface TimelineLink {
 export function ThreadTile({
 	members,
 	className = "size-10",
-	cut = "bg-ground ring-ground",
 }: {
 	members: readonly TeamBot[];
 	className?: string;
-	cut?: string;
 }) {
 	const [first, second] = members;
 	return (
-		<span
-			aria-hidden
-			className={cn("relative block shrink-0 [container-type:inline-size]", className)}
-		>
-			{!first && (
-				<span className="absolute inset-0 rounded-[30%] border border-dashed border-ink/50" />
-			)}
+		<span aria-hidden className={cn("relative block shrink-0", className)}>
+			{!first && <span className="absolute inset-0 rounded-[30%] bg-ink/6" />}
 			{first && (
-				<span className="absolute start-0 top-0 size-[66cqi] *:size-full!">{first.face}</span>
+				<span
+					className={cn("absolute start-0 top-0 *:size-full!", second ? "size-3/5" : "size-full")}
+				>
+					{first.face}
+				</span>
 			)}
 			{second && (
-				<span className={cn("absolute end-0 bottom-0 size-[66cqi] rounded-[30%] ring-2", cut)}>
-					{members.length > 2 ? (
-						<span className="grid size-full place-items-center rounded-[30%] bg-ink/6 text-[30cqi] font-medium text-ink/70 tabular-nums">
-							+{members.length - 1}
-						</span>
-					) : (
-						<span className="block size-full *:size-full!">{second.face}</span>
-					)}
-				</span>
+				<span className="absolute end-0 bottom-0 size-3/5 *:size-full!">{second.face}</span>
 			)}
 		</span>
 	);
@@ -254,6 +243,7 @@ export function WorkspaceView({
 	panelTab,
 	onPanelTabChange,
 	bots,
+	activity,
 	activeBot,
 	onSelectBot,
 	onApproachBot,
@@ -290,6 +280,7 @@ export function WorkspaceView({
 	panelTab?: PanelTab["id"];
 	onPanelTabChange?: (tab: PanelTab["id"]) => void;
 	bots?: readonly TeamBot[];
+	activity?: Readonly<Record<string, ShownActivity>>;
 	activeBot?: string;
 	onSelectBot?: (id: string | undefined) => void;
 	onApproachBot?: (id: string) => void;
@@ -357,8 +348,10 @@ export function WorkspaceView({
 			<SidebarProvider defaultOpen={sidebarPinned} style={SIDEBAR_STYLE}>
 				<WorkspaceSidebar
 					account={account}
+					chiefId={workspace.chiefOfStaff.id}
 					name={workspace.chiefOfStaff.name}
 					bots={bots}
+					activity={activity}
 					activeBot={specialist?.id}
 					onSelectBot={onSelectBot}
 					onApproachBot={onApproachBot}
@@ -421,8 +414,10 @@ export function WorkspaceView({
 
 function WorkspaceSidebar({
 	account,
+	chiefId,
 	name,
 	bots,
+	activity,
 	activeBot,
 	onSelectBot,
 	onApproachBot,
@@ -435,8 +430,10 @@ function WorkspaceSidebar({
 	away,
 }: {
 	account: Account;
+	chiefId: string;
 	name: string;
 	bots?: readonly TeamBot[];
+	activity?: Readonly<Record<string, ShownActivity>>;
 	activeBot?: string;
 	onSelectBot?: (id: string | undefined) => void;
 	onApproachBot?: (id: string) => void;
@@ -471,7 +468,6 @@ function WorkspaceSidebar({
 		},
 	});
 	const full = (bots?.length ?? 0) >= MAX_SPECIALISTS;
-	const fullWhy = `Your team is full at ${MAX_SPECIALISTS}`;
 	const [peek, setPeek] = React.useState(false);
 	const timer = React.useRef<number>(undefined);
 	const peekAfter = (next: boolean, ms: number) => {
@@ -493,7 +489,7 @@ function WorkspaceSidebar({
 			}}
 		>
 			<SidebarHeader>
-				<SidebarMenu className={RAIL_TRAY}>
+				<SidebarMenu>
 					<SidebarMenuItem>
 						<SidebarMenuButton
 							size="lg"
@@ -503,19 +499,20 @@ function WorkspaceSidebar({
 								event.preventDefault();
 								select(undefined);
 							}}
-							tooltip={`${name} · Chief of Staff`}
-							className={cn(FACE_ROW, "group-has-data-[sidebar=menu-action]/menu-item:pe-8")}
+							className={cn(FACE_ROW, "group-has-data-[sidebar=menu-action]/menu-item:pe-12")}
 							render={<Link to="/" />}
 						>
-							<DittoMark bot={name} still className="size-10 shrink-0 *:size-full!" />
-							<span className="grid min-w-0 flex-1">
-								<span className="truncate font-medium">{name}</span>
-								<span className="truncate text-caption text-ink/70">Chief of Staff</span>
-							</span>
+							<FaceRow
+								face={<DittoMark bot={name} still />}
+								name={name}
+								caption="Chief of Staff"
+								activity={activity?.[chiefId]}
+							/>
 						</SidebarMenuButton>
 						<SidebarPinAction />
 					</SidebarMenuItem>
 				</SidebarMenu>
+				<Places desk={desk} timeline={timeline} apps={apps} />
 			</SidebarHeader>
 			<SidebarContent>
 				{threads && (
@@ -537,32 +534,33 @@ function WorkspaceSidebar({
 				<SidebarSection
 					id="bots"
 					label="Bots"
+					count={bots?.length}
+					state={mostUrgent((bots ?? []).map((bot) => activity?.[bot.id]?.state))}
+					note={full ? `Your team is full at ${MAX_SPECIALISTS}` : undefined}
 					action={
-						onCreateBot && {
-							label: "New bot",
-							why: full ? fullWhy : undefined,
-							onClick: newBot.openForm,
-						}
+						onCreateBot && !full && bots?.length
+							? { label: "New bot", onClick: newBot.openForm }
+							: undefined
 					}
 				>
-					<SidebarMenu ref={botRows} className={RAIL_TRAY}>
+					<SidebarMenu ref={botRows}>
 						{bots?.map((bot) => (
 							<SidebarMenuItem key={bot.id}>
 								<SidebarMenuButton
 									data-bot={bot.id}
 									size="lg"
 									isActive={bot.id === activeBot}
-									tooltip={`${bot.name} · ${bot.role}`}
 									className={FACE_ROW}
 									onPointerEnter={() => onApproachBot?.(bot.id)}
 									onFocus={() => onApproachBot?.(bot.id)}
 									onClick={() => select(bot.id)}
 								>
-									<span className="size-10 shrink-0 *:size-full!">{bot.face}</span>
-									<span className="grid min-w-0 flex-1">
-										<span className="truncate font-medium">{bot.name}</span>
-										<span className="truncate text-caption text-ink/70">{bot.role}</span>
-									</span>
+									<FaceRow
+										face={bot.face}
+										name={bot.name}
+										caption={bot.role}
+										activity={activity?.[bot.id]}
+									/>
 								</SidebarMenuButton>
 							</SidebarMenuItem>
 						))}
@@ -577,12 +575,7 @@ function WorkspaceSidebar({
 				</SidebarSection>
 			</SidebarContent>
 			<SidebarFooter>
-				<Places
-					desk={desk}
-					timeline={timeline}
-					apps={apps}
-					account={<AccountMenu account={account} onSignOut={onSignOut} />}
-				/>
+				<AccountMenu account={account} onSignOut={onSignOut} />
 			</SidebarFooter>
 			{isMobile && newBot.sheet}
 		</Sidebar>
@@ -603,10 +596,9 @@ function SidebarPinAction() {
 			<TooltipTrigger
 				render={
 					<SidebarMenuAction
-						showOnHover
 						aria-label={label}
 						onClick={toggleSidebar}
-						className="top-1/2! end-0 h-14 w-8 -translate-y-1/2 aspect-auto rounded-xl text-ink/70 transition-[opacity,color] duration-150 ease-out hover:bg-transparent hover:text-ink"
+						className="top-0! end-0 h-12 w-10 aspect-auto rounded-xl text-ink/50 transition-[color] duration-150 ease-out hover:bg-transparent hover:text-ink"
 					/>
 				}
 			>
@@ -621,16 +613,8 @@ function SidebarPinAction() {
 }
 
 function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () => void }) {
-	const isBar = usePlacesBar();
+	const { isMobile } = useSidebar();
 	const label = account.displayName || account.email;
-	const names = (
-		<>
-			<span className="truncate font-medium">{label}</span>
-			{account.displayName ? (
-				<span className="truncate text-caption text-ink/70">{account.email}</span>
-			) : null}
-		</>
-	);
 	return (
 		<SidebarMenu>
 			<SidebarMenuItem>
@@ -640,41 +624,29 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 							<SidebarMenuButton
 								size="lg"
 								aria-label="Account"
-								className={cn(
-									FOOTER_ROW,
-									"group/account",
-									isBar
-										? "rounded-full hover:bg-transparent active:bg-transparent data-open:hover:bg-transparent"
-										: "px-2 data-popup-open:bg-ink/6",
-								)}
+								className={cn(FACE_ROW, "text-ink/70 data-popup-open:bg-ink/12")}
 							/>
 						}
 					>
-						<span className={FOOTER_ICON}>
-							<OwnerFace
-								account={account}
-								className={cn(
-									"ring-2 ring-transparent transition-shadow duration-150 ease-out",
-									isBar &&
-										"group-hover/account:ring-ink/12 group-data-popup-open/account:ring-ink/50",
-								)}
-							/>
+						<span className="grid size-10 shrink-0 place-items-center">
+							<OwnerFace account={account} />
 						</span>
-						<span className={cn("grid min-w-0 flex-1 text-start", FOOTER_LABEL)}>{names}</span>
-						<HugeiconsIcon icon={UnfoldMoreIcon} className={cn("me-1 text-ink/70", FOOTER_LABEL)} />
+						<span className="min-w-0 flex-1 truncate">{label}</span>
+						<HugeiconsIcon icon={UnfoldMoreIcon} />
 					</DropdownMenuTrigger>
 					<DropdownMenuContent
 						className="w-60"
-						side={isBar ? "top" : "right"}
-						align={isBar ? "start" : "end"}
+						side={isMobile ? "top" : "right"}
+						align={isMobile ? "start" : "end"}
 						sideOffset={8}
 					>
-						<DropdownMenuGroup>
-							<DropdownMenuLabel className="grid px-2 py-2 text-body font-normal text-ink">
-								{names}
-							</DropdownMenuLabel>
-						</DropdownMenuGroup>
-						<DropdownMenuSeparator />
+						{account.displayName && (
+							<DropdownMenuGroup>
+								<DropdownMenuLabel className="truncate px-2 py-2 text-caption font-normal text-ink/70">
+									{account.email}
+								</DropdownMenuLabel>
+							</DropdownMenuGroup>
+						)}
 						<DropdownMenuGroup>
 							<DropdownMenuItem className="min-h-8 gap-2 px-2" render={<Link to="/settings" />}>
 								<HugeiconsIcon icon={Settings01Icon} />
@@ -825,161 +797,164 @@ function PendingCount({ count, className }: { count: number; className?: string 
 	);
 }
 
-function usePlacesBar() {
-	const { open: pinned, isMobile } = useSidebar();
-	return pinned || isMobile;
+const ON_ITS_CORNER =
+	"group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:top-0 group-data-[collapsible=icon]:end-0";
+
+const STATES: Record<
+	BotState,
+	{ name: string; icon?: React.ComponentProps<typeof HugeiconsIcon>["icon"]; className: string }
+> = {
+	waiting: { name: "Waiting for you", icon: HandIcon, className: "text-ink" },
+	failed: { name: "Failed", icon: Alert02Icon, className: "text-danger" },
+	working: { name: "Working", className: "text-accent" },
+	done: { name: "Finished, not seen yet", icon: CheckmarkCircle02Icon, className: "text-ink" },
+	paused: { name: "Paused", icon: PauseCircleIcon, className: "text-ink/50" },
+};
+
+function StateIcon({ state }: { state: BotState }) {
+	const { name, icon, className } = STATES[state];
+	return (
+		<span
+			title={name}
+			className={cn(
+				"grid size-4 shrink-0 place-items-center [&_svg]:size-4 group-data-[collapsible=icon]:size-5 group-data-[collapsible=icon]:rounded-full group-data-[collapsible=icon]:bg-ground",
+				ON_ITS_CORNER,
+				className,
+			)}
+		>
+			<span className="sr-only">{name}</span>
+			{icon ? (
+				<HugeiconsIcon icon={icon} aria-hidden />
+			) : (
+				<Ring size={16} color="currentColor" aria-hidden />
+			)}
+		</span>
+	);
 }
 
-const FOOTER_MOTION =
-	"duration-[180ms] ease-out-strong group-data-peeking:duration-[260ms] group-data-[state=expanded]:duration-[260ms] motion-reduce:transition-none";
-const FOOTER_LABEL = cn(
-	"transition-opacity group-data-[collapsible=icon]:opacity-0 group-data-[state=expanded]:opacity-0 in-data-[mobile=true]:opacity-0",
-	FOOTER_MOTION,
-);
-const FOOTER_ROW =
-	"h-10 touch-manipulation gap-3 overflow-visible rounded-xl p-0 select-none group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-0! max-md:h-11";
-const FOOTER_ICON = "relative grid size-10 shrink-0 place-items-center max-md:size-11";
-const PLACE_GAP_REM = 0.25;
-const BAR_START_REM = 0.5;
+function FaceRow({
+	face,
+	name,
+	caption,
+	activity,
+}: {
+	face: React.ReactNode;
+	name: string;
+	caption?: string;
+	activity?: ShownActivity;
+}) {
+	const line = activity?.about ?? caption;
+	return (
+		<>
+			<span className="size-10 shrink-0 *:size-full!">{face}</span>
+			<span className="grid min-w-0 flex-1">
+				<span className="truncate font-medium">{name}</span>
+				{line && <span className="truncate text-caption text-ink/70">{line}</span>}
+			</span>
+			{activity && <StateIcon state={activity.state} />}
+		</>
+	);
+}
 
 function Places({
 	desk,
 	timeline,
 	apps,
-	account,
 }: {
 	desk?: DeskLink;
 	timeline?: TimelineLink;
 	apps?: AppsLink;
-	account: React.ReactNode;
 }) {
-	const isBar = usePlacesBar();
-	const { isMobile } = useSidebar();
-	const size = isMobile ? 2.75 : 2.5;
-	const step = size + PLACE_GAP_REM;
-	const barWidth = isMobile ? 17.25 : 14.25;
+	if (!desk && !timeline && !apps) return null;
 	const pending = desk?.pending ?? 0;
-	const waiting = pending === 0 ? "Nothing waiting" : `${requests(pending)} waiting`;
-	const places: PlaceLink[] = [
-		...(desk
-			? [
-					{
-						name: "Desk",
-						status: waiting,
-						icon: InboxIcon,
-						open: desk.open,
-						onOpen: desk.onOpen,
-						mark: pending > 0 && <PendingCount count={pending} className="ring-2 ring-ground" />,
-					},
-				]
-			: []),
-		...(timeline ? [{ ...timeline, name: "Team timeline", icon: WorkHistoryIcon }] : []),
-		...(apps
-			? [
-					{
-						name: "Apps",
-						status: apps.trouble,
-						icon: DashboardCircleAddIcon,
-						open: apps.open,
-						onOpen: apps.onOpen,
-						mark: apps.trouble && (
-							<span className="m-1 block size-2.5 rounded-full bg-danger ring-2 ring-ground" />
-						),
-					},
-				]
-			: []),
-	];
-	const width = isBar ? `${size}rem` : "100%";
 	return (
-		<div
-			className={cn("relative transition-[height]", FOOTER_MOTION)}
-			style={{ height: `${isBar ? size : size + step * places.length}rem` }}
-		>
-			<div
-				className={cn("absolute bottom-0 left-0 transition-[transform,width]", FOOTER_MOTION)}
-				style={{ width, transform: `translateX(${isBar ? BAR_START_REM : 0}rem)` }}
-			>
-				{account}
-			</div>
-			<SidebarMenu>
-				{places.map((place, index) => {
-					const fromEnd = places.length - index;
-					const x = isBar ? barWidth - fromEnd * step + PLACE_GAP_REM : 0;
-					const y = isBar ? 0 : -fromEnd * step;
-					return (
-						<SidebarMenuItem
-							key={place.name}
-							className={cn("absolute bottom-0 left-0 transition-[transform,width]", FOOTER_MOTION)}
-							style={{ width, transform: `translate(${x}rem, ${y}rem)` }}
-						>
-							<Place {...place} />
-						</SidebarMenuItem>
-					);
-				})}
-			</SidebarMenu>
-		</div>
+		<SidebarMenu>
+			{desk && (
+				<Place
+					name="Desk"
+					status={pending > 0 ? `${requests(pending)} waiting` : "Nothing waiting"}
+					icon={InboxIcon}
+					open={desk.open}
+					onOpen={desk.onOpen}
+				>
+					{pending > 0 && <PendingCount count={pending} className={ON_ITS_CORNER} />}
+				</Place>
+			)}
+			{timeline && <Place name="Team timeline" icon={WorkHistoryIcon} {...timeline} />}
+			{apps && (
+				<Place
+					name="Apps"
+					status={apps.trouble}
+					icon={DashboardCircleAddIcon}
+					open={apps.open}
+					onOpen={apps.onOpen}
+				>
+					{apps.trouble && (
+						<>
+							<span className="min-w-0 truncate text-caption text-danger group-data-[collapsible=icon]:hidden">
+								{apps.trouble}
+							</span>
+							<span className="absolute end-2 top-1 hidden size-2 rounded-full bg-danger group-data-[collapsible=icon]:block" />
+						</>
+					)}
+				</Place>
+			)}
+		</SidebarMenu>
 	);
 }
 
-interface PlaceLink {
+function Place({
+	name,
+	status,
+	icon,
+	open,
+	onOpen,
+	children,
+}: {
 	name: string;
 	status?: string;
 	icon: React.ComponentProps<typeof HugeiconsIcon>["icon"];
 	open: boolean;
 	onOpen: () => void;
-	mark?: React.ReactNode;
-}
-
-function Place({ name, status, icon, open, onOpen, mark }: PlaceLink) {
+	children?: React.ReactNode;
+}) {
 	const { setOpenMobile } = useSidebar();
-	const isBar = usePlacesBar();
 	return (
-		<>
-			<Tooltip>
-				<TooltipTrigger
-					render={
-						<SidebarMenuButton
-							isActive={open}
-							aria-label={status ? `${name}, ${status}` : name}
-							onClick={() => {
-								onOpen();
-								setOpenMobile(false);
-							}}
-							className={cn(
-								FOOTER_ROW,
-								"text-ink/70 transition-[width,height,padding,background-color,color,scale] active:scale-[0.97] data-active:bg-ink/12 data-active:bg-ink/12 data-active:hover:bg-ink/12 [&_svg]:size-5",
-								!isBar && "px-2",
-							)}
-						/>
-					}
-				>
-					<span className={FOOTER_ICON}>
-						<HugeiconsIcon icon={icon} />
-						{mark && (
-							<span aria-hidden className="absolute start-6 -top-1">
-								{mark}
-							</span>
-						)}
-					</span>
-					<span className={cn("min-w-0 font-medium", FOOTER_LABEL)}>{name}</span>
-				</TooltipTrigger>
-				<TooltipContent side={isBar ? "top" : "right"}>
-					{status ? `${name} · ${status}` : name}
-				</TooltipContent>
-			</Tooltip>
-		</>
+		<SidebarMenuItem>
+			<SidebarMenuButton
+				isActive={open}
+				aria-label={status ? `${name}, ${status}` : name}
+				onClick={() => {
+					onOpen();
+					setOpenMobile(false);
+				}}
+				className="h-10 touch-manipulation gap-2 rounded-xl p-0 pe-3 text-ink/70 group-data-[collapsible=icon]:h-10! group-data-[collapsible=icon]:w-12! group-data-[collapsible=icon]:p-0! max-md:h-11 [&_svg]:size-5"
+			>
+				<span className="grid w-12 shrink-0 place-items-center">
+					<HugeiconsIcon icon={icon} />
+				</span>
+				<span className="flex-1 whitespace-nowrap">{name}</span>
+				{children}
+			</SidebarMenuButton>
+		</SidebarMenuItem>
 	);
 }
 
 function SidebarSection({
 	id,
 	label,
+	count = 0,
+	state,
+	note,
 	action,
 	children,
 }: {
 	id: string;
 	label: string;
-	action?: { label: string; why?: string; onClick: () => void };
+	count?: number;
+	state?: BotState;
+	note?: string;
+	action?: { label: string; onClick: () => void };
 	children: React.ReactNode;
 }) {
 	const [open, setOpen] = React.useState(() => getSectionOpen(id));
@@ -990,25 +965,29 @@ function SidebarSection({
 	return (
 		<Collapsible.Root open={open} onOpenChange={change} render={<SidebarGroup />}>
 			<SidebarGroupLabel
-				className="group/section w-full cursor-pointer touch-manipulation gap-1 pe-8 hover:text-ink group-data-[collapsible=icon]:pointer-events-none"
+				className="group/section w-full cursor-pointer touch-manipulation gap-1 px-3 hover:text-ink max-md:h-10"
 				render={<Collapsible.Trigger />}
 			>
 				{label}
 				<HugeiconsIcon
 					icon={ArrowDown01Icon}
 					aria-hidden
-					className="size-3.5! -rotate-90 transition-[rotate] duration-[180ms] ease-out-strong group-data-panel-open/section:rotate-0 motion-reduce:transition-none"
+					className="size-3.5! -rotate-90 transition-[rotate,opacity] duration-[180ms] ease-out-strong group-data-panel-open/section:rotate-0 group-data-panel-open/section:opacity-0 group-hover/section:opacity-100 group-focus-visible/section:opacity-100 motion-reduce:transition-none"
 				/>
+				{!open && count > 0 && (
+					<span aria-hidden className="tabular-nums">
+						{count}
+					</span>
+				)}
+				{!open && state && <StateIcon state={state} />}
 			</SidebarGroupLabel>
 			{action && (
 				<SidebarGroupAction
-					title={action.why ?? action.label}
+					title={action.label}
 					aria-label={action.label}
 					aria-haspopup="dialog"
-					aria-disabled={action.why ? true : undefined}
-					className="end-3 top-3 w-6 cursor-pointer text-ink/70 hover:bg-transparent hover:text-ink aria-disabled:cursor-default aria-disabled:opacity-50"
+					className="end-1 top-2 h-8 w-10 cursor-pointer aspect-auto text-ink/70 hover:bg-transparent hover:text-ink max-md:h-10"
 					onClick={() => {
-						if (action.why) return;
 						if (!open) change(true);
 						action.onClick();
 					}}
@@ -1016,11 +995,11 @@ function SidebarSection({
 					<HugeiconsIcon icon={Add01Icon} />
 				</SidebarGroupAction>
 			)}
-			<Collapsible.Panel className="-mx-2 -mt-1 -mb-2 h-(--collapsible-panel-height) overflow-hidden px-2 pt-1 pb-2 transition-[height,opacity] duration-[260ms] ease-out-strong data-ending-style:h-0 data-ending-style:opacity-0 data-ending-style:duration-[180ms] data-starting-style:h-0 data-starting-style:opacity-0 motion-reduce:transition-none">
+			<Collapsible.Panel className="-mx-1 -mt-1 -mb-1 h-(--collapsible-panel-height) overflow-hidden px-1 pt-1 pb-1 transition-[height,opacity] duration-[260ms] ease-out-strong data-ending-style:h-0 data-ending-style:opacity-0 data-ending-style:duration-[180ms] data-starting-style:h-0 data-starting-style:opacity-0 motion-reduce:transition-none">
 				{children}
-				{action?.why && (
-					<p className="px-2 pt-2 text-caption text-ink/70 group-data-[collapsible=icon]:hidden">
-						{action.why}
+				{note && (
+					<p className="px-3 pt-2 text-caption whitespace-nowrap text-ink/70 group-data-[collapsible=icon]:invisible">
+						{note}
 					</p>
 				)}
 			</Collapsible.Panel>
@@ -1039,20 +1018,16 @@ function NewRow({
 }) {
 	return (
 		<SidebarMenuItem>
-			<SidebarMenuButton
-				size="lg"
-				tooltip={label}
-				aria-haspopup="dialog"
-				className={FACE_ROW}
-				onClick={onClick}
-			>
-				<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-ink/6 text-ink/70">
-					<HugeiconsIcon icon={Add01Icon} />
-				</span>
-				<span className="grid min-w-0 flex-1">
-					<span className="truncate font-medium">{label}</span>
-					<span className="truncate text-caption text-ink/70">{caption}</span>
-				</span>
+			<SidebarMenuButton size="lg" aria-haspopup="dialog" className={FACE_ROW} onClick={onClick}>
+				<FaceRow
+					face={
+						<span className="grid place-items-center rounded-xl bg-ink/6 text-ink/70">
+							<HugeiconsIcon icon={Add01Icon} />
+						</span>
+					}
+					name={label}
+					caption={caption}
+				/>
 			</SidebarMenuButton>
 		</SidebarMenuItem>
 	);
@@ -1063,9 +1038,10 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 		<SidebarSection
 			id="threads"
 			label="Threads"
-			action={onNew && { label: "New thread", onClick: onNew }}
+			count={list.length}
+			action={onNew && list.length > 0 ? { label: "New thread", onClick: onNew } : undefined}
 		>
-			<SidebarMenu className={RAIL_TRAY}>
+			<SidebarMenu>
 				{list.map((thread) => {
 					const name = groupThreadName(thread);
 					const members = listNames(thread.members.map((bot) => bot.name));
@@ -1078,16 +1054,15 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 							<SidebarMenuButton
 								size="lg"
 								isActive={thread.id === active}
-								tooltip={`${name} · ${caption}`}
 								aria-label={thread.name ? `${name}, with ${members}` : `Thread with ${members}`}
 								className={FACE_ROW}
 								onClick={() => onSelect(thread.id)}
 							>
-								<ThreadTile members={thread.members} />
-								<span className="grid min-w-0 flex-1">
-									<span className="truncate font-medium">{name}</span>
-									<span className="truncate text-caption text-ink/70">{caption}</span>
-								</span>
+								<FaceRow
+									face={<ThreadTile members={thread.members} />}
+									name={name}
+									caption={caption}
+								/>
 							</SidebarMenuButton>
 						</SidebarMenuItem>
 					);
@@ -1111,11 +1086,7 @@ function ThreadStage({
 }) {
 	return (
 		<>
-			<ThreadTile
-				members={thread.members}
-				className="bot-in size-24 shrink-0"
-				cut="bg-ground ring-ground"
-			/>
+			<ThreadTile members={thread.members} className="bot-in size-24 shrink-0" />
 			<PanelName open={panelOpen} onOpenChange={onPanelOpenChange}>
 				{groupThreadName(thread)}
 			</PanelName>
@@ -1374,21 +1345,48 @@ function joined(before: string, added: string[]): string {
 	return before.trim() ? `${before.trimEnd()}\n${text}` : text;
 }
 
+function FaceSkeleton({ name, caption }: { name: string; caption: string }) {
+	return (
+		<div className="flex h-10 items-center gap-3">
+			<Skeleton className="size-10 shrink-0 rounded-xl" />
+			<div className="flex shrink-0 flex-col gap-2">
+				<Skeleton className={cn("h-3.5", name)} />
+				<Skeleton className={cn("h-3", caption)} />
+			</div>
+		</div>
+	);
+}
+
 export function WorkspacePending() {
+	const [pinned] = React.useState(getSidebarPinned);
 	return (
 		<div className="flex h-dvh bg-ground" aria-busy="true">
 			<span className="sr-only" role="status">
 				Opening your workspace
 			</span>
-			<div className="hidden w-64 flex-col justify-between gap-2 p-2 md:flex">
-				<div className="flex items-center gap-3 p-2">
-					<Skeleton className="size-10 rounded-xl" />
-					<div className="flex flex-1 flex-col gap-2">
-						<Skeleton className="h-3.5 w-16" />
-						<Skeleton className="h-3 w-24" />
+			<div
+				className={cn(
+					"hidden shrink-0 flex-col justify-between overflow-hidden px-4 py-3 md:flex",
+					pinned ? "w-64" : "w-18",
+				)}
+			>
+				<div className="flex flex-col gap-2">
+					<FaceSkeleton name="w-12" caption="w-24" />
+					<div className="flex flex-col pb-8">
+						{["w-10", "w-24", "w-12"].map((width, index) => (
+							<div key={index} className="flex h-10 items-center gap-4 ps-2">
+								<Skeleton className="size-6 shrink-0 rounded-lg" />
+								<Skeleton className={cn("h-3.5 shrink-0", width)} />
+							</div>
+						))}
 					</div>
+					<FaceSkeleton name="w-16" caption="w-32" />
+					<FaceSkeleton name="w-24" caption="w-24" />
 				</div>
-				<Skeleton className="m-1 size-8 rounded-full" />
+				<div className="flex h-10 items-center gap-4 ps-1">
+					<Skeleton className="size-8 shrink-0 rounded-full" />
+					<Skeleton className="h-3.5 w-24 shrink-0" />
+				</div>
 			</div>
 			<div className="flex min-w-0 flex-1 flex-col md:border-s">
 				<div className="flex h-36 shrink-0 flex-col items-center pt-4">

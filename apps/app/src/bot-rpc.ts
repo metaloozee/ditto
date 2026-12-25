@@ -95,6 +95,9 @@ export interface TurnShare {
 	returned?: string;
 }
 
+export const subjectOf = (turn: Pick<Turn, "result" | "assignment" | "message">) =>
+	(turn.result ?? turn.assignment)?.title ?? turn.message;
+
 export const sharesOf = (turn: Pick<Turn, "shares" | "shared">): TurnShare[] =>
 	turn.shares ?? (turn.shared ? [turn.shared] : []);
 
@@ -148,6 +151,8 @@ export const searched = (query: string) => query.trim().replace(/^["“”](.+)[
 export const FACT_LIMIT = 40;
 
 export const FACT_LENGTH = 400;
+
+export const SUBJECT_LENGTH = 200;
 
 export const MESSAGE_LENGTH = 32_000;
 

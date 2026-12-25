@@ -1,9 +1,10 @@
-import type { Turn } from "./bot-rpc.ts";
+import { subjectOf } from "./bot-rpc.ts";
 import { actionText } from "./lib/actions.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import type {
 	ActionApproval,
 	BlockedSite,
+	BotActivity,
 	DeskAction,
 	DeskApproval,
 	DeskReconnect,
@@ -15,8 +16,6 @@ import type {
 
 const TAG = "desk";
 
-const subjectOf = (turn: Turn) => (turn.result ?? turn.assignment)?.title ?? turn.message;
-
 export interface DeskSources {
 	deletedBots: () => Promise<Member[]>;
 	approvals: () => ActionApproval[];
@@ -26,6 +25,8 @@ export interface DeskSources {
 	actionsOutsideTasks: () => Omit<DeskAction, "title">[];
 	taskTitle: (task: string) => string | undefined;
 	turnTitle: (bot: string, turn: string) => string | undefined;
+	activity: () => Record<string, BotActivity>;
+	recheckActivity: () => Promise<boolean>;
 }
 
 export class DeskFeed {
@@ -45,6 +46,11 @@ export class DeskFeed {
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.#ctx.acceptWebSocket(server, [TAG]);
 		this.#send(() => [server], "all");
+		this.#ctx.waitUntil(
+			this.#sources.recheckActivity().then((moved) => {
+				if (moved) this.changed();
+			}, console.error),
+		);
 		return new Response(null, { status: 101, webSocket: client });
 	}
 
@@ -118,6 +124,7 @@ export class DeskFeed {
 					this.#subjects.get(`${request.bot}:${request.turn}`) ??
 					request.app.name,
 			})),
+			activity: this.#sources.activity(),
 			deleted,
 		});
 	}

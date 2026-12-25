@@ -56,6 +56,7 @@ import {
 	pairGroups,
 	pairLabel,
 	pairSource,
+	samePair,
 	PROVIDER_NAMES,
 	stateView,
 } from "#/lib/model-access.ts";
@@ -125,14 +126,17 @@ export function PairSelect({
 				{...labelling}
 				title={value ? pairLabel(access, value) : undefined}
 				className={cn(
-					"flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg field ps-2 pe-2 text-start text-body transition-colors outline-none select-none focus-visible:border-accent focus-visible:ring-3 focus-visible:ring-accent/50 data-popup-open:border-accent/50",
+					"flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg field ps-2 pe-2 max-md:h-10 text-start text-body transition-colors outline-none select-none focus-visible:border-accent focus-visible:ring-3 focus-visible:ring-accent/50 data-popup-open:border-accent/50",
 					className,
 				)}
 			>
 				{value ? (
 					<>
 						<ConnectionMark provider={current?.provider} className="text-ink/70" />
-						<span className="min-w-0 flex-1 truncate">{pairLabel(access, value)}</span>
+						<span className="min-w-0 truncate">{value.model}</span>
+						<span className="min-w-0 flex-1 shrink-0 truncate text-caption text-ink/70">
+							{pairSource(access, value)}
+						</span>
 					</>
 				) : (
 					<span className="min-w-0 flex-1 truncate text-ink/70">Choose a model</span>
@@ -149,12 +153,13 @@ export function PairSelect({
 				>
 					<Popover.Popup
 						aria-label="Models"
-						className="pop-motion flex w-[min(26rem,calc(100vw-2rem))] overflow-hidden rounded-xl bg-surface text-ink ring-1 ring-ink/12 outline-none"
+						className="pop-motion flex w-(--anchor-width) min-w-72 flex-col overflow-hidden rounded-xl bg-surface text-ink ring-1 ring-ink/12 outline-none"
 					>
 						<PairPicker
 							access={access}
 							value={value}
 							connectionOf={connectionOf}
+							onClose={() => setOpen(false)}
 							onPick={(pair) => {
 								onValueChange(pair);
 								setOpen(false);
@@ -167,52 +172,72 @@ export function PairSelect({
 	);
 }
 
+const SEARCH_FROM = 8;
+
+function ProviderHeading({
+	id,
+	provider,
+	label,
+	children,
+}: {
+	id: string;
+	provider?: ConnectionProvider;
+	label: string;
+	children?: React.ReactNode;
+}) {
+	return (
+		<div className="sticky top-0 flex h-9 items-center gap-2 bg-surface px-2 text-caption text-ink/70">
+			<ConnectionMark provider={provider} />
+			<span id={id} className="flex-1 truncate font-medium">
+				{label}
+			</span>
+			{children}
+		</div>
+	);
+}
+
 function PairPicker({
 	access,
 	value,
 	connectionOf,
 	onPick,
+	onClose,
 }: {
 	access: ModelAccess;
 	value: Pair | undefined;
 	connectionOf: (key: string) => Connection | undefined;
 	onPick: (pair: Pair) => void;
+	onClose: () => void;
 }) {
 	const id = useId();
-	const groups = pairGroups(access);
-	const [tab, setTab] = useState(
-		value?.connectionId ?? groups.find((group) => !group.disabled)?.key ?? groups[0]?.key,
-	);
 	const [query, setQuery] = useState("");
-	const searching = query.trim().length > 0;
-	const group = groups.find((each) => each.key === tab) ?? groups[0];
-	const options = searching
-		? groups
-				.filter((each) => !each.disabled)
-				.flatMap((each) =>
-					each.pairs.filter((pair) =>
-						pair.model.toLowerCase().includes(query.trim().toLowerCase()),
-					),
-				)
-		: group && !group.disabled
+	const sought = query.trim().toLowerCase();
+	const all = pairGroups(access);
+	const hasSearch = all.reduce((sum, { pairs }) => sum + pairs.length, 0) >= SEARCH_FROM;
+	const groups = all.flatMap((group) => {
+		if (group.disabled) return [];
+		const pairs = group.label.toLowerCase().includes(sought)
 			? group.pairs
-			: [];
+			: group.pairs.filter(({ model }) => model.toLowerCase().includes(sought));
+		return pairs.length > 0 ? [{ ...group, pairs }] : [];
+	});
+	const unusable = sought ? [] : all.filter((group) => group.disabled);
+	const options = groups.flatMap(({ pairs }) => pairs);
 	const [active, setActive] = useState(() =>
 		Math.max(
 			0,
-			options.findIndex((pair) => pairKey(pair) === (value && pairKey(value))),
+			options.findIndex((pair) => samePair(pair, value)),
 		),
 	);
 	const at = Math.min(active, options.length - 1);
 	const optionId = (index: number) => `${id}-option-${index}`;
-	const connection = group ? connectionOf(group.key) : undefined;
 	useEffect(() => {
 		document.getElementById(optionId(at))?.scrollIntoView({ block: "nearest" });
 	}, [at]);
 
-	if (groups.length === 0) {
+	if (all.length === 0) {
 		return (
-			<div className="flex flex-1 flex-col items-start gap-1 p-4">
+			<div className="flex flex-col items-start gap-1 p-4">
 				<p className="font-medium">No models yet</p>
 				<p className="text-caption text-pretty text-ink/70">
 					Connect one in Model access, and its models appear here.
@@ -220,6 +245,7 @@ function PairPicker({
 				<Link
 					to="/settings"
 					search={{ section: "models" }}
+					onClick={onClose}
 					className={cn(buttonVariants({ variant: "link", size: "xs" }), "h-auto px-0")}
 				>
 					Open Model access
@@ -228,78 +254,22 @@ function PairPicker({
 		);
 	}
 
+	const onKeyDown = (event: React.KeyboardEvent) => {
+		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+			event.preventDefault();
+			if (options.length === 0) return;
+			const step = event.key === "ArrowDown" ? 1 : -1;
+			setActive((at + step + options.length) % options.length);
+		} else if (event.key === "Enter" && event.target === event.currentTarget) {
+			event.preventDefault();
+			const pair = options[at];
+			if (pair) onPick(pair);
+		}
+	};
+	const activeOption = options.length > 0 ? optionId(at) : undefined;
 	return (
 		<>
-			<div
-				role="tablist"
-				aria-orientation="vertical"
-				aria-label="Connections"
-				className="flex shrink-0 flex-col gap-1 bg-ink/6 p-1"
-				onKeyDown={(event) => {
-					if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-					event.preventDefault();
-					const index = groups.findIndex((each) => each.key === tab);
-					const next =
-						groups[(index + (event.key === "ArrowDown" ? 1 : -1) + groups.length) % groups.length];
-					if (!next) return;
-					setTab(next.key);
-					setActive(0);
-					document.getElementById(`${id}-tab-${next.key}`)?.focus();
-				}}
-			>
-				{groups.map((each) => {
-					const selected = !searching && each.key === group?.key;
-					const mark = connectionOf(each.key);
-					return (
-						<button
-							key={each.key}
-							id={`${id}-tab-${each.key}`}
-							type="button"
-							role="tab"
-							aria-selected={selected}
-							aria-controls={`${id}-panel`}
-							aria-label={each.status ? `${each.label}, ${each.status}` : each.label}
-							tabIndex={selected || (searching && each.key === groups[0]?.key) ? 0 : -1}
-							onClick={() => {
-								setTab(each.key);
-								setQuery("");
-								setActive(0);
-							}}
-							className={cn(
-								"relative grid size-10 cursor-pointer touch-manipulation place-items-center rounded-lg text-ink/70 transition-[background-color,color,scale] duration-150 ease-out outline-none select-none focus-visible:ring-3 focus-visible:ring-accent/50 active:scale-[0.96] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink",
-								selected && "bg-ink/6 text-ink",
-							)}
-						>
-							<ConnectionMark
-								provider={mark?.provider}
-								className={cn(each.disabled && "opacity-45")}
-							/>
-							{each.disabled && (
-								<span
-									aria-hidden
-									className={cn(
-										"absolute end-1.5 top-1.5 size-2 rounded-full ring-2 ring-surface",
-										mark?.state === "ReconnectNeeded" ? "bg-danger" : "bg-ink/50",
-									)}
-								/>
-							)}
-							<span
-								aria-hidden
-								className={cn(
-									"absolute -end-1 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-ink transition-[opacity,scale] duration-200 ease-out-strong",
-									selected ? "scale-y-100 opacity-100" : "scale-y-50 opacity-0",
-								)}
-							/>
-						</button>
-					);
-				})}
-			</div>
-			<div
-				id={`${id}-panel`}
-				role="tabpanel"
-				aria-labelledby={group ? `${id}-tab-${group.key}` : undefined}
-				className="flex min-w-0 flex-1 flex-col"
-			>
+			{hasSearch && (
 				<label className="flex h-11 shrink-0 items-center gap-2 px-3 text-ink/70 focus-within:text-ink">
 					<HugeiconsIcon icon={Search01Icon} className="size-4 shrink-0" />
 					<input
@@ -308,9 +278,9 @@ function PairPicker({
 						role="combobox"
 						aria-expanded
 						aria-controls={`${id}-list`}
-						aria-activedescendant={options.length > 0 ? optionId(at) : undefined}
+						aria-activedescendant={activeOption}
 						aria-label="Search models"
-						placeholder="Search models…"
+						placeholder="Search models"
 						autoComplete="off"
 						autoCorrect="off"
 						spellCheck={false}
@@ -320,93 +290,94 @@ function PairPicker({
 							setQuery(event.target.value);
 							setActive(0);
 						}}
-						onKeyDown={(event) => {
-							if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-								event.preventDefault();
-								if (options.length === 0) return;
-								const step = event.key === "ArrowDown" ? 1 : -1;
-								setActive((at + step + options.length) % options.length);
-							} else if (event.key === "Enter") {
-								event.preventDefault();
-								const pair = options[at];
-								if (pair) onPick(pair);
-							}
-						}}
+						onKeyDown={onKeyDown}
 						className="min-w-0 flex-1 bg-transparent text-heading font-normal text-ink outline-none placeholder:text-ink/70 md:text-body [&::-webkit-search-cancel-button]:hidden"
 					/>
 				</label>
-				<div
-					id={`${id}-list`}
-					role="listbox"
-					aria-label={searching ? "Matching models" : `${group?.label ?? ""} models`}
-					className="flex max-h-64 min-h-36 flex-col gap-0 overflow-y-auto overscroll-contain p-1"
-				>
-					{options.map((pair, index) => {
-						const chosen = value !== undefined && pairKey(pair) === pairKey(value);
-						return (
-							<div
-								key={pairKey(pair)}
-								id={optionId(index)}
-								role="option"
-								aria-selected={chosen}
-								data-active={index === at || undefined}
-								title={pair.model}
-								onPointerMove={() => setActive(index)}
-								onClick={() => onPick(pair)}
-								className="flex h-9 shrink-0 cursor-pointer touch-manipulation items-center gap-2 rounded-lg px-2 select-none data-active:bg-ink/6"
+			)}
+			<div className="flex max-h-80 flex-col gap-2 overflow-y-auto overscroll-contain px-1 pb-1">
+				{options.length > 0 && (
+					<div
+						id={`${id}-list`}
+						role="listbox"
+						aria-label="Models"
+						{...(hasSearch
+							? {}
+							: { tabIndex: 0, "aria-activedescendant": activeOption, onKeyDown })}
+						className="flex flex-col gap-2 outline-none"
+					>
+						{groups.map((group) => {
+							const first = options.findIndex((pair) => pair.connectionId === group.key);
+							return (
+								<div key={group.key} role="group" aria-labelledby={`${id}-${group.key}`}>
+									<ProviderHeading
+										id={`${id}-${group.key}`}
+										provider={connectionOf(group.key)?.provider}
+										label={group.label}
+									/>
+									{group.pairs.map((pair, offset) => {
+										const index = first + offset;
+										const chosen = samePair(pair, value);
+										return (
+											<div
+												key={pairKey(pair)}
+												id={optionId(index)}
+												role="option"
+												aria-selected={chosen}
+												data-active={index === at || undefined}
+												title={pair.model}
+												onPointerMove={() => setActive(index)}
+												onClick={() => onPick(pair)}
+												className="flex h-9 shrink-0 cursor-pointer scroll-mt-12 touch-manipulation items-center gap-2 rounded-lg ps-8 pe-2 select-none data-active:bg-ink/6 max-md:h-11"
+											>
+												<span className="min-w-0 flex-1 truncate">{pair.model}</span>
+												{chosen && (
+													<HugeiconsIcon
+														icon={Tick02Icon}
+														aria-hidden
+														className="size-4 shrink-0"
+													/>
+												)}
+											</div>
+										);
+									})}
+								</div>
+							);
+						})}
+					</div>
+				)}
+				{unusable.map((group) => {
+					const connection = connectionOf(group.key);
+					const view = connection && stateView(connection);
+					return (
+						<section key={group.key} aria-labelledby={`${id}-${group.key}`}>
+							<ProviderHeading
+								id={`${id}-${group.key}`}
+								provider={connection?.provider}
+								label={group.label}
 							>
-								<span className="min-w-0 flex-1 truncate">{pair.model}</span>
-								{searching && (
-									<span className="truncate text-caption text-ink/70">
-										{pairSource(access, pair)}
-									</span>
-								)}
-								<HugeiconsIcon
-									icon={Tick02Icon}
-									aria-hidden
-									className={cn("size-4 shrink-0", chosen ? "opacity-100" : "opacity-0")}
-								/>
-							</div>
-						);
-					})}
-					{options.length === 0 && (
-						<div className="flex flex-1 flex-col items-start justify-center gap-1 px-2 py-3">
-							{searching ? (
-								<p className="text-ink/70">No models match “{query.trim()}”.</p>
-							) : connection ? (
-								<>
-									<p className="font-medium">{group?.status}</p>
-									<p className="text-caption text-pretty text-ink/70">
-										{stateView(connection).detail}
-									</p>
+								<span className={cn("shrink-0", view?.tone === "destructive" && "text-danger")}>
+									{view?.label}
+								</span>
+							</ProviderHeading>
+							<div className="flex items-center gap-3 ps-8 pe-2 pb-1 text-caption text-ink/70">
+								<p className="flex-1 text-pretty">{view?.detail}</p>
+								{view?.action?.kind === "reconnect" && (
 									<Link
 										to="/settings"
 										search={{ section: "models" }}
-										className={cn(buttonVariants({ variant: "link", size: "xs" }), "h-auto px-0")}
+										onClick={onClose}
+										className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
 									>
-										Open Model access
+										{view.action.label}
 									</Link>
-								</>
-							) : null}
-						</div>
-					)}
-				</div>
-				{!searching && group && (
-					<div className="flex h-9 shrink-0 items-center gap-2 px-3 text-caption text-ink/70">
-						<span className="min-w-0 truncate">{group.label}</span>
-						{connection && (
-							<>
-								<span aria-hidden>·</span>
-								<span className="truncate">{stateView(connection).label}</span>
-							</>
-						)}
-						{!connection && (
-							<>
-								<span aria-hidden>·</span>
-								<span className="truncate">Provided by this deployment</span>
-							</>
-						)}
-					</div>
+								)}
+							</div>
+						</section>
+					);
+				})}
+				{sought && options.length === 0 && (
+					<p className="px-2 py-3 text-ink/70">No models match “{query.trim()}”.</p>
 				)}
 			</div>
 		</>

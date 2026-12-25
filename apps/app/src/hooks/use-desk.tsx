@@ -22,6 +22,7 @@ import type {
 	ActionApproval,
 	AnsweredVia,
 	BlockedSite,
+	BotActivity,
 	DeskAction,
 	Member,
 	ReconnectRequest,
@@ -121,6 +122,8 @@ export function useDesk({
 	onOpenApps: (bot: string) => void;
 }): {
 	link: DeskLink;
+	activity: Readonly<Record<string, BotActivity>>;
+	waiting: string[];
 	main: ReactNode;
 	close: () => void;
 	uncertainCard: (id: string) => ReactNode;
@@ -131,6 +134,7 @@ export function useDesk({
 	const [reconnecting, setReconnecting] = useState<readonly { id: string; title: string }[]>([]);
 	const [uncertainTasks, setUncertainTasks] = useState<readonly string[]>([]);
 	const [outsideTasks, setOutsideTasks] = useState<readonly DeskAction[]>([]);
+	const [activity, setActivity] = useState<Readonly<Record<string, BotActivity>>>({});
 	const [lost, setLost] = useState<Record<string, string>>({});
 	const now = useNow(TICK_MS, open);
 	const frames = useRef(0);
@@ -153,6 +157,7 @@ export function useDesk({
 				setReconnecting(frame.reconnects.map(({ request, title }) => ({ id: request.id, title })));
 				setUncertainTasks(frame.tasks.map(({ id }) => id));
 				setOutsideTasks(frame.actions);
+				if (frame.activity) setActivity(frame.activity);
 			}),
 		[workspaceId, dropBots, keepApprovals, keepSiteRequests, keepReconnects, keepTasks],
 	);
@@ -345,9 +350,12 @@ export function useDesk({
 		return settled.refused;
 	};
 
+	const unanswered = requests.filter((request) => !request.answered);
 	return {
+		activity,
+		waiting: unanswered.flatMap(({ bot, conversation }) => [bot.id, conversation?.id ?? bot.id]),
 		link: {
-			pending: requests.filter((request) => !request.answered).length,
+			pending: unanswered.length,
 			open,
 			onOpen: () => setOpen(true),
 		},

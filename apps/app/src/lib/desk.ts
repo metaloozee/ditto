@@ -1,6 +1,7 @@
 import * as z from "zod/mini";
 
 import type {
+	BotActivity,
 	DeskAction,
 	DeskApproval,
 	DeskReconnect,
@@ -10,6 +11,7 @@ import type {
 } from "#/workspace-rpc.ts";
 
 import { approvalSchema } from "./approvals.ts";
+import { activitySchema } from "./bot-activity.ts";
 import { memberSchema } from "./bots.ts";
 import { reconnectSchema } from "./reconnects.ts";
 import { siteRequestSchema } from "./site-requests.ts";
@@ -22,6 +24,7 @@ const frameSchema = z.object({
 	tasks: z.array(taskViewSchema),
 	actions: z.array(z.object({ action: actionSchema, bot: z.string(), title: z.string() })),
 	reconnects: z.array(z.object({ request: reconnectSchema, title: z.string() })),
+	activity: z.optional(z.record(z.string(), activitySchema)),
 	deleted: z.optional(z.array(memberSchema)),
 });
 
@@ -31,6 +34,7 @@ export interface DeskFrame {
 	tasks: TaskView[];
 	actions: DeskAction[];
 	reconnects: DeskReconnect[];
+	activity?: Record<string, BotActivity>;
 	deleted?: Member[];
 }
 

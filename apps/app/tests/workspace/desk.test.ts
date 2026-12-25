@@ -299,6 +299,33 @@ describe("the Desk (#113)", () => {
 		},
 	);
 
+	it("shows each bot's state in the sidebar, and forgets a finished one once it is opened, on every page", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, writer } = signedIn;
+		const page = await home(signedIn);
+		const other = await home(signedIn);
+		const row = (on: Page) => on.getByRole("button", { name: /^Writer/ });
+
+		await pausedOn(signedIn, [writer, "Writer"], "Ship the launch post", "git push origin main");
+		await row(page).getByText("Waiting for you").waitFor();
+		await row(page).getByText("Ship the launch post").waitFor();
+		const [asked] = await approvals(signedIn);
+		if (!asked) throw new Error("Nothing asked");
+		await says(signedIn, "Writer", "It stays unpushed.");
+		expect((await answer(signedIn, asked, "deny", "desk")).status).toBe(200);
+		await row(page).getByText("Finished, not seen yet").waitFor();
+		await row(other).getByText("Finished, not seen yet").waitFor();
+
+		await row(page).click();
+		await row(page).getByText("Finished, not seen yet").waitFor({ state: "detached" });
+		await row(other).getByText("Finished, not seen yet").waitFor({ state: "detached" });
+
+		const notLatest = await context.request.post(
+			at(workspaceId, `/bots/${writer}/turns/not-the-latest/seen`),
+		);
+		expect(notLatest.status()).toBe(409);
+	});
+
 	it("lets no other owner read or answer the requests", async () => {
 		const signedIn = await setUp();
 		const build = await pausedOn(
