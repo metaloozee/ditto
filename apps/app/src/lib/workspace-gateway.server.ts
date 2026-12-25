@@ -35,6 +35,23 @@ export async function personalWorkspaceId(accountId: string): Promise<string> {
 	return mapping.workspaceId;
 }
 
+const MOST_REMEMBERED_OWNERS = 1_000;
+const confirmedWorkspaceOf = new Map<string, string>();
+
+async function ownsWorkspace(accountId: string, workspaceId: string): Promise<boolean> {
+	if (confirmedWorkspaceOf.get(accountId) === workspaceId) return true;
+	const [confirmed] = await drizzle(env.DB)
+		.select({ workspaceId: personalWorkspace.workspaceId })
+		.from(personalWorkspace)
+		.where(
+			and(eq(personalWorkspace.userId, accountId), eq(personalWorkspace.workspaceId, workspaceId)),
+		);
+	if (!confirmed) return false;
+	if (confirmedWorkspaceOf.size >= MOST_REMEMBERED_OWNERS) confirmedWorkspaceOf.clear();
+	confirmedWorkspaceOf.set(accountId, confirmed.workspaceId);
+	return true;
+}
+
 export interface Admitted {
 	accountId: string;
 	workspaceId: string;
@@ -66,22 +83,8 @@ async function admitRefreshing(
 	if (!session) return Response.json({ error: "Sign in first" }, { status: 401 });
 	const accountId = session.user.id;
 
-	let owned: string | undefined;
-	if (workspaceId === null) {
-		owned = await personalWorkspaceId(accountId);
-	} else {
-		const [row] = await drizzle(env.DB)
-			.select({ workspaceId: personalWorkspace.workspaceId })
-			.from(personalWorkspace)
-			.where(
-				and(
-					eq(personalWorkspace.userId, accountId),
-					eq(personalWorkspace.workspaceId, workspaceId),
-				),
-			);
-		owned = row?.workspaceId;
-	}
-	if (owned === undefined) return notFound();
+	if (workspaceId !== null && !(await ownsWorkspace(accountId, workspaceId))) return notFound();
+	const owned = workspaceId ?? (await personalWorkspaceId(accountId));
 	return {
 		admitted: { accountId, workspaceId: owned, workspace: env.WORKSPACE.getByName(owned) },
 		refreshed,
