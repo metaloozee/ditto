@@ -17,6 +17,7 @@ import { continueWith } from "#/lib/auth-client.ts";
 import {
 	resendAtFrom,
 	sendSignInCode,
+	useDownloadHome,
 	useEmailCode,
 	useEmailCodeHistory,
 	verifySignInCode,
@@ -46,6 +47,7 @@ function SignIn() {
 	const { lastUsed } = Route.useLoaderData();
 	const { hydrated, value: email, resendAt } = useEmailCodeHistory("email");
 	const navigate = useNavigate();
+	const downloadHome = useDownloadHome();
 	const [sending, setSending] = useState(false);
 	const requestCode = async (address: string) => {
 		if (sending) return;
@@ -58,6 +60,7 @@ function SignIn() {
 			search: { step: "verify" },
 			state: { email: address, resendAt: resendAtFrom(result) },
 		});
+		downloadHome();
 	};
 
 	useEffect(() => {
