@@ -127,7 +127,11 @@ describe("the team timeline (#116)", () => {
 		await expectTheStory(page);
 		await page.reload({ waitUntil: "networkidle" });
 		await expectTheStory(page);
-		await page.getByText("And thank you").waitFor();
+		await page
+			.getByRole("listitem")
+			.filter({ hasText: "You to Ditto" })
+			.getByText("And thank you")
+			.waitFor();
 		expect(await timeline(signedIn)).toEqual(before);
 		await page.getByRole("button", { name: "Open Ditto’s conversation" }).first().click();
 		await page.waitForURL((url) => url.pathname === "/");
