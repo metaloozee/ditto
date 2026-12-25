@@ -37,13 +37,17 @@ function statement(sql: string, values: SQLInputValue[] = []): D1Statement {
 
 vi.mock("cloudflare:workers", () => ({
 	env: {
-		DB: { prepare: (sql: string) => statement(sql) },
+		DB: {
+			prepare: (sql: string) => statement(sql),
+			batch: (statements: D1Statement[]) => Promise.all(statements.map((each) => each.all())),
+		},
 		WORKSPACE: {
 			getByName: (name: string) => ({
 				fetch: async () => {
 					reached.push(name);
 					return new Response("reached");
 				},
+				open: async (workspaceId: string) => ({ workspaceId }),
 			}),
 		},
 		BETTER_AUTH_URL: appUrl,
@@ -75,7 +79,7 @@ const addWorkspace = (accountId: string, workspaceId: string) =>
 		.prepare("INSERT INTO personal_workspace (user_id, workspace_id) VALUES (?, ?)")
 		.run(accountId, workspaceId);
 
-async function ask(accountId: string | null, workspaceId: string) {
+async function send(accountId: string | null, path: string, method = "GET") {
 	const headers = new Headers();
 	if (accountId) {
 		const token = `token-${accountId}`;
@@ -86,10 +90,17 @@ async function ask(accountId: string | null, workspaceId: string) {
 		);
 	}
 	queries = [];
-	const response = await gateway(
-		new Request(`${appUrl}/api/workspaces/${workspaceId}`, { headers }),
-	);
-	return response?.status;
+	return gateway(new Request(`${appUrl}/api/workspaces/${path}`, { method, headers }));
+}
+
+const ask = async (accountId: string | null, workspaceId: string) =>
+	(await send(accountId, workspaceId))?.status;
+
+async function openAs(accountId: string) {
+	const response = await send(accountId, "open", "POST");
+	if (!response) throw new Error("The gateway didn't answer an open");
+	const { workspaceId } = (await response.json()) as { workspaceId?: string };
+	return { status: response.status, workspaceId };
 }
 
 const asked = (table: string) => queries.filter((sql) => sql.includes(`"${table}"`)).length;
@@ -166,6 +177,31 @@ it("remembers no failure to ask", async () => {
 
 	await expect(ask("bob", "ws-ada")).resolves.toBe(404);
 	await expect(ask("ada", "ws-ada")).resolves.toBe(200);
+});
+
+it("opens a workspace without asking D1 again, and only for the account that owns it", async () => {
+	addAccount("cleo");
+	const first = await openAs("cleo");
+	expect(first.status).toBe(200);
+	expect(asked("personal_workspace")).toBeGreaterThan(0);
+
+	await expect(openAs("cleo")).resolves.toEqual(first);
+	expect(asked("personal_workspace")).toBe(0);
+	expect(asked("session")).toBeGreaterThan(0);
+	await expect(ask("bob", first.workspaceId ?? "")).resolves.toBe(404);
+	await expect(openAs("bob")).resolves.toEqual({ status: 200, workspaceId: "ws-bob" });
+
+	sqlite.exec("DELETE FROM session WHERE user_id = 'cleo'");
+	await expect(openAs("cleo")).resolves.toEqual({ status: 401, workspaceId: undefined });
+});
+
+it("remembers no failed open", async () => {
+	isD1Down = true;
+	await expect(openAs("ada")).rejects.toThrow();
+	isD1Down = false;
+
+	await expect(openAs("ada")).resolves.toEqual({ status: 200, workspaceId: "ws-ada" });
+	expect(asked("personal_workspace")).toBeGreaterThan(0);
 });
 
 it("forgets confirmed owners rather than growing without end", async () => {
