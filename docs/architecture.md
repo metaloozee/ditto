@@ -53,6 +53,7 @@ Each of these looks removable and isn't.
 | `lib/*.ts` loaded by pages         | Load `*.server.ts` with `import()` inside a server function           | A page such as `/design` renders on a plain Vite server, which has no `cloudflare:workers`                         |
 | `/design/break`, `validateSearch`  | Keeps an unknown part, which the page itself then replaces            | The router loads it on every page, so checking it there against `PARTS` sends the whole gallery to `/sign-in`      |
 | `workspace-pending.tsx`            | Holds the pending screen outside `workspace.tsx`                      | The router loads it on every page, so importing it from there sends the whole workspace to `/sign-in`              |
+| `useDownloadHome`                  | Loads home's code with `loadRouteChunk`, not `preloadRoute`           | `preloadRoute` checks the account first, and that redirects a signed-out visitor before any code loads             |
 | `alchemy.run.ts`, marketing site   | Sets `PUBLIC_APP_URL` with `env` in the command                       | Alchemy's `env` prop would also bind the value to the Worker                                                       |
 | `alchemy.run.ts`, `observability`  | Restates Alchemy's own log settings beside `redactQueryString`        | Alchemy drops its whole default once the prop is set, `invocationLogs` included                                    |
 

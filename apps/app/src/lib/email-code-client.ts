@@ -1,4 +1,4 @@
-import { useHydrated, useLocation, type HistoryState } from "@tanstack/react-router";
+import { useHydrated, useLocation, useRouter, type HistoryState } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import * as z from "zod/mini";
 
@@ -26,6 +26,11 @@ export function useEmailCodeHistory<K extends "email" | "signUp">(key: K) {
 	const last = useRef(saved);
 	if (saved) last.current = saved;
 	return { hydrated, value: hydrated ? last.current : undefined, resendAt };
+}
+
+export function useDownloadHome() {
+	const router = useRouter();
+	return () => void router.loadRouteChunk(router.routesById["/_account/"])?.catch(() => {});
 }
 
 export type CodeFailure = { code?: string; attemptsLeft?: number; retryAfter?: number };

@@ -1,9 +1,18 @@
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { expect, it } from "vite-plus/test";
 
-import { enterCode, inbox, latestCode, newAddress, requestSignIn, signUpByEmail } from "./email.ts";
+import {
+	enterCode,
+	inbox,
+	latestCode,
+	newAddress,
+	requestSignIn,
+	requestSignUpCode,
+	signUpByEmail,
+} from "./email.ts";
 import { appUrl, gitHubUser, newVisitor, signInWithGitHub } from "./visitor.ts";
 
+const HOME_COMPONENT = "/src/routes/_account/index.tsx?tsr-split=component";
 const names = { firstName: "Ada", lastName: "Lovelace" };
 const send = (context: BrowserContext, email: string) =>
 	context.request.post("/api/auth/email-otp/send-verification-otp", {
@@ -95,3 +104,32 @@ it("locks the challenge after three incorrect codes across independent browsers"
 	expect(await locked.json()).toEqual(await unknown.json());
 	await expect(session(another.context)).resolves.toBeNull();
 });
+
+it.each([
+	{
+		form: "/sign-in",
+		sent: "/email-otp/send-verification-otp",
+		requestCode: (page: Page) => requestSignIn(page, newAddress()),
+	},
+	{
+		form: "/sign-up",
+		sent: "/email-code/sign-up/send",
+		requestCode: (page: Page) => requestSignUpCode(page, { ...names, email: newAddress() }),
+	},
+])(
+	"downloads home from $form only once a code is sent, without reading an account",
+	async ({ sent, requestCode }) => {
+		const { page } = await newVisitor();
+		const requested: string[] = [];
+		page.on("request", (request) => requested.push(request.url()));
+		const at = (part: string) => requested.findIndex((url) => url.includes(part));
+
+		await requestCode(page);
+
+		await expect.poll(() => at(HOME_COMPONENT)).toBeGreaterThan(-1);
+		await page.waitForLoadState("networkidle");
+		expect(at(sent)).toBeGreaterThan(-1);
+		expect(at(HOME_COMPONENT)).toBeGreaterThan(at(sent));
+		expect(requested.filter((url) => url.includes("/_serverFn/"))).toEqual([]);
+	},
+);
