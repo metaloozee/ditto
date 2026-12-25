@@ -1185,11 +1185,27 @@ describe("a steered message Stop kept before an eviction cut it short", () => {
 });
 
 describe("an owner's message while the bot list misses the bot", () => {
-	it("reaches the team timeline once the list is repaired", async () => {
+	it("reaches the team timeline at once when the bot already looked its workspace up", async () => {
 		const { page, accountId, workspaceId } = await setUp();
+		await replyToNextWorkersAiTurn({ deltas: ["Ready."], account: accountId });
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		await send(page, LATER);
+		await messages(page).getByText("Ready.").waitFor({ timeout: 15_000 });
+		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([LATER]);
+		const damaged = await page.context().request.delete(at(workspaceId, "/__test/bot-list"));
+		expect(damaged.status()).toBe(204);
+
+		await send(page, ASK);
+		await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
+		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([LATER, ASK]);
+	}, 60_000);
+
+	it("reaches the team timeline once the list is repaired, when the bot woke without it", async () => {
+		const { page, accountId, workspaceId, botId } = await setUp();
 		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
 		const damaged = await page.context().request.delete(at(workspaceId, "/__test/bot-list"));
 		expect(damaged.status()).toBe(204);
+		await evictBot(page.context(), workspaceId, botId);
 
 		await send(page, ASK);
 		await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
