@@ -1,24 +1,23 @@
-import { redirect } from "@tanstack/react-router";
 import { createIsomorphicFn, createServerFn } from "@tanstack/react-start";
-import { getCookie, getRequestHeaders } from "@tanstack/react-start/server";
+import { getCookie } from "@tanstack/react-start/server";
 
+import type { OpenedBot } from "#/lib/bot-model.ts";
 import type { OpenedWorkspace } from "#/workspace-rpc.ts";
 
 export type Workspace = Exclude<OpenedWorkspace, { refused: string }>;
 
 export const openWorkspace = createServerFn({ method: "POST" }).handler(
 	async (): Promise<Workspace> => {
-		const { env } = await import("cloudflare:workers");
 		const { openPersonalWorkspace } = await import("./workspace.server.ts");
-		if (env.TEST_HOOKS === "on" && getCookie("test-fail-open")) {
-			throw new Error("The test stage failed this open");
-		}
-		const opened = await openPersonalWorkspace(getRequestHeaders());
-		if (opened instanceof Response && opened.status === 401) throw redirect({ to: "/sign-in" });
-		if (opened instanceof Response || "refused" in opened) {
-			throw new Error("This workspace belongs to another account");
-		}
-		return opened;
+		return (await openPersonalWorkspace()).opened;
+	},
+);
+
+export const openHome = createServerFn({ method: "POST" }).handler(
+	async (): Promise<{ workspace: Workspace; bot: OpenedBot }> => {
+		const { openPersonalWorkspace, readBot } = await import("./workspace.server.ts");
+		const { admitted, opened } = await openPersonalWorkspace();
+		return { workspace: opened, bot: await readBot(admitted, opened.chiefOfStaff.id) };
 	},
 );
 

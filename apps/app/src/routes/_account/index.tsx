@@ -114,7 +114,7 @@ import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { type AppUse, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { isUnseen, markSeen, shownActivity } from "#/lib/bot-activity.ts";
-import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
+import { chooseBotOverride, getBot, type OpenedBot } from "#/lib/bot-model.ts";
 import { createBot, readDeletedBots } from "#/lib/bots.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
 import {
@@ -154,7 +154,7 @@ import {
 	steerQueued,
 	stopTurn,
 } from "#/lib/turn.ts";
-import { getSidebarPinned, openWorkspace } from "#/lib/workspace.ts";
+import { getSidebarPinned, openHome } from "#/lib/workspace.ts";
 import {
 	type ActionApproval,
 	type AnsweredVia,
@@ -199,10 +199,7 @@ export const Route = createFileRoute("/_account/")({
 	}),
 	shouldReload: false,
 	loader: async () => {
-		const [workspace, access] = await Promise.all([openWorkspace(), getModelAccess()]);
-		const bot = await getBot({
-			data: { workspaceId: workspace.workspaceId, botId: workspace.chiefOfStaff.id },
-		});
+		const [{ workspace, bot }, access] = await Promise.all([openHome(), getModelAccess()]);
 		return { workspace, access, bot, sidebarPinned: getSidebarPinned() };
 	},
 	pendingComponent: WorkspacePending,
@@ -244,8 +241,6 @@ interface Exchange {
 	missingApp?: Turn["missingApp"];
 	problem?: string;
 }
-
-type OpenedBot = Awaited<ReturnType<typeof getBot>>;
 
 interface Session {
 	exchanges: Exchange[];

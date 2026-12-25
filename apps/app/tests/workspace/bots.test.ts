@@ -192,6 +192,41 @@ describe("deleting a bot (#133)", () => {
 	});
 });
 
+describe("a bot's opened conversation", () => {
+	it("is refused to another account, without a session, and for a bot outside the team", async () => {
+		const owner = await signedIn();
+		keepSignedIn(owner);
+		const { workspaceId, chiefOfStaff } = await openWorkspace(owner);
+		const { created } = await createBot(owner, workspaceId, chiefOfStaff.id, "Bubble");
+		const id = created?.id ?? "";
+		const page = await owner.newPage();
+		await open(page, "/");
+		const asking = page.waitForRequest((request) => request.url().includes(id));
+		await page
+			.getByRole("button", { name: /^Bubble/ })
+			.first()
+			.click();
+		const asked = await asking;
+		const { cookie: _, ...headers } = await asked.allHeaders();
+		const ask = async (context: BrowserContext, url = asked.url()) =>
+			(await context.request.get(url, { headers })).text();
+		const other = await signedIn();
+		const { context: signedOut } = await newVisitor();
+
+		await expect(ask(owner)).resolves.toContain("history");
+		for (const refused of [
+			await ask(other),
+			await ask(owner, asked.url().replace(id, "bot-unknown")),
+		]) {
+			expect(refused).toContain("isNotFound");
+			expect(refused).not.toContain("history");
+		}
+		const signIn = await ask(signedOut);
+		expect(signIn).toContain("/sign-in");
+		expect(signIn).not.toContain("history");
+	});
+});
+
 describe("the owner creating a bot", () => {
 	const order = (
 		context: BrowserContext,

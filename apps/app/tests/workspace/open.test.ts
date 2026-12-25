@@ -1,6 +1,14 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+	enterCode,
+	inbox,
+	latestCode,
+	newAddress,
+	requestSignIn,
+	signUpByEmail,
+} from "../auth/email.ts";
 import { gitHubUser, newVisitor, signInWithGitHub } from "../auth/visitor.ts";
 
 interface OpenedWorkspace {
@@ -73,5 +81,28 @@ describe("opening the personal workspace", () => {
 
 		expect(completed.workspaceId).toBe(mapped);
 		expect(fromAnotherDevice).toEqual(completed);
+	});
+});
+
+describe("home after an email sign-in", () => {
+	it("opens in three requests, reading its bot in the one that opens the workspace", async () => {
+		const email = newAddress();
+		await signUpByEmail((await newVisitor()).page, {
+			firstName: "Ada",
+			lastName: "Lovelace",
+			email,
+		});
+		const { page } = await newVisitor();
+		await requestSignIn(page, email);
+		await expect.poll(() => inbox(email)).toHaveLength(2);
+		const asked: string[] = [];
+		page.on("request", (request) => {
+			if (request.url().includes("/_serverFn/")) asked.push(request.url());
+		});
+
+		await enterCode(page, await latestCode(email));
+		await page.getByRole("heading", { name: "Welcome back, Ada Lovelace" }).waitFor();
+
+		expect(asked).toHaveLength(3);
 	});
 });
