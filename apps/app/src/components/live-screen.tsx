@@ -364,10 +364,10 @@ function FilesNotBack({
 	onRestart: () => void;
 }) {
 	return (
-		<div role="status" className="flex min-h-7 items-center gap-2.5 px-1 pb-3">
+		<div role="status" className="flex min-h-7 items-center gap-2 px-1 pb-3">
 			<span
 				aria-hidden
-				className="grid size-6 shrink-0 place-items-center rounded-full bg-destructive/15 text-destructive"
+				className="grid size-6 shrink-0 place-items-center rounded-full bg-danger/12 text-danger"
 			>
 				<HugeiconsIcon icon={Alert02Icon} className="size-3.5" />
 			</span>

@@ -208,7 +208,7 @@ function Preview({ state }: { state: State }) {
 			botSettings={
 				<BotSettings
 					name={settingsOf.name}
-					role={settingsOf.role}
+					role={settingsOf.role ?? "Specialist"}
 					face={settingsOf.face}
 					access={access}
 					defaultPair={{ connectionId: "oc", model: "Model A" }}

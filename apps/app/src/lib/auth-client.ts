@@ -5,6 +5,7 @@ import { createAuthClient } from "better-auth/react";
 import { signOutFailedToast, signedOutToast } from "#/components/account.tsx";
 import { oauthFailedToast, type Provider } from "#/components/auth.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { forgetAccount } from "#/lib/known-account.ts";
 
 export const authClient = createAuthClient({
 	plugins: [emailOTPClient(), lastLoginMethodClient()],
@@ -18,6 +19,7 @@ export function useSignOut() {
 			toast(signOutFailedToast);
 			return;
 		}
+		forgetAccount();
 		await router.navigate({ to: "/sign-in" });
 		router.clearCache();
 		toast(signedOutToast);

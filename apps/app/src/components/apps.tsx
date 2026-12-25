@@ -7,7 +7,6 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { cn } from "cn";
 import { memo, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 
 import { AppTile, SearchField } from "#/components/app-tile.tsx";
@@ -29,9 +28,10 @@ import {
 	type UnrevokedApp,
 	type WhyUnrevoked,
 } from "#/lib/apps.ts";
+import { cn } from "#/lib/cn.ts";
 
 const PRESS =
-	"cursor-pointer touch-manipulation outline-none select-none [-webkit-tap-highlight-color:transparent] focus-visible:ring-3 focus-visible:ring-ring/50";
+	"cursor-pointer touch-manipulation outline-none select-none [-webkit-tap-highlight-color:transparent] focus-visible:ring-3 focus-visible:ring-accent/50";
 
 const listed = (names: readonly string[]) =>
 	names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
@@ -106,12 +106,10 @@ export function AppsPage({
 	return (
 		<div className="@container h-full">
 			<div className="flex h-full flex-col @3xl:flex-row">
-				<div className="flex shrink-0 flex-col gap-3 pt-3 @3xl:w-64 @3xl:border-e @3xl:pt-0">
+				<div className="flex shrink-0 flex-col gap-3 @3xl:w-64 md:pt-8">
 					<div>
-						<h2 className="flex min-h-7 items-center px-4 text-title max-md:ps-12 @3xl:h-13 @3xl:items-end @3xl:pb-1.5">
-							Apps
-						</h2>
-						<p className="px-4 text-caption text-pretty text-muted-foreground max-md:pt-1.5">
+						<h2 className="px-4 text-title">Apps</h2>
+						<p className="px-4 pt-1 text-caption text-pretty text-ink/70">
 							Bots ask you before they change anything in an app.
 						</p>
 					</div>
@@ -137,7 +135,7 @@ export function AppsPage({
 					groups={groups}
 					intro={
 						unrevoked.length > 0 && (
-							<div className="px-2 pt-5 pb-1">
+							<div className="px-2 pt-4 pb-1">
 								<Unrevoked apps={unrevoked} onSeen={handlers.onSeenUnrevoked} />
 							</div>
 						)
@@ -151,11 +149,15 @@ export function AppsPage({
 								hasConnected={connected.length > 0}
 								onReload={handlers.onReload}
 							/>
+						) : apps.length === 0 && groups.length === 0 ? (
+							<p role="status" className="text-pretty text-ink/70">
+								No apps are available here yet.
+							</p>
 						) : (
 							!browsing &&
 							found.length === 0 && (
 								<div role="status" className="flex flex-col items-start gap-3">
-									<p className="text-pretty text-muted-foreground">
+									<p className="text-pretty text-ink/70">
 										No app matches “{query.trim()}”{kind && ` in ${kind}`}. Try what it’s for, such
 										as “invoices”.
 									</p>
@@ -295,7 +297,7 @@ function AppList({
 	return (
 		<div
 			ref={scroller}
-			className="min-h-0 min-w-0 flex-1 touch-manipulation overflow-y-auto overscroll-contain px-4 @3xl:px-6 pb-[calc(3rem+env(safe-area-inset-bottom))]"
+			className="min-h-0 min-w-0 flex-1 touch-manipulation overflow-y-auto overscroll-contain px-4 @3xl:px-6 @3xl:pt-4 pb-[calc(3rem+env(safe-area-inset-bottom))]"
 		>
 			<div ref={watchWidth}>
 				<div
@@ -323,7 +325,9 @@ function AppList({
 							>
 								{at.type === "intro" && intro}
 								{at.type === "heading" && (
-									<h3 className="flex h-13 items-end px-2 pb-2 text-heading">{at.title}</h3>
+									<h3 className="flex h-13 items-end px-2 pb-2 text-heading">
+										<span className="truncate">{at.title}</span>
+									</h3>
 								)}
 								{at.type === "apps" && (
 									<AppsRow
@@ -404,7 +408,7 @@ function Kinds({
 		<div
 			role="group"
 			aria-label="Kinds of app"
-			className="no-scrollbar flex shrink-0 gap-1 overflow-x-auto overscroll-contain px-4 @3xl:min-h-0 @3xl:flex-1 @3xl:flex-col @3xl:gap-0.5 @3xl:overflow-x-hidden @3xl:overflow-y-auto @3xl:px-2 @3xl:pb-2"
+			className="no-scrollbar flex shrink-0 gap-1 overflow-x-auto overscroll-contain px-4 @3xl:min-h-0 @3xl:flex-1 @3xl:flex-col @3xl:gap-0 @3xl:overflow-x-hidden @3xl:overflow-y-auto @3xl:px-2 @3xl:pb-2"
 		>
 			{[{ name: "All", count: total }, ...kinds].map(({ name, count }) => {
 				const own = name === "All" ? undefined : name;
@@ -416,17 +420,14 @@ function Kinds({
 						onClick={() => onChoose(own)}
 						className={cn(
 							PRESS,
-							"flex min-h-8 shrink-0 items-center gap-2 rounded-lg px-3 text-start font-medium transition-[background-color,color] duration-150 ease-out active:bg-muted max-md:min-h-11 @max-3xl:whitespace-nowrap @3xl:px-2 @3xl:py-1.5",
+							"flex min-h-8 shrink-0 items-center gap-2 rounded-lg px-3 text-start font-medium transition-[background-color,color] duration-150 ease-out active:bg-ink/6 max-md:min-h-11 @max-3xl:whitespace-nowrap @3xl:px-2 @3xl:py-2",
 							chosen === own
-								? "layer-lifted"
-								: "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted/60",
+								? "bg-ink/12"
+								: "text-ink/70 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6",
 						)}
 					>
-						<span className="min-w-0 flex-1">{name}</span>
-						<span
-							aria-hidden
-							className="text-caption font-normal text-muted-foreground tabular-nums"
-						>
+						<span className="max-w-64 min-w-0 flex-1 truncate">{name}</span>
+						<span aria-hidden className="text-caption font-normal text-ink/70 tabular-nums">
 							{count}
 						</span>
 					</button>
@@ -454,13 +455,13 @@ function AppRow({
 			onClick={onOpen}
 			className={cn(
 				PRESS,
-				"flex h-16 w-full items-center gap-3 rounded-3xl p-2 pe-4 text-start transition-[background-color,scale] duration-150 ease-out active:scale-[0.99] active:bg-muted/60 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted/60",
+				"flex h-16 w-full items-center gap-3 rounded-3xl p-2 pe-4 text-start transition-[background-color,scale] duration-150 ease-out active:scale-[0.99] active:bg-ink/6 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/6",
 			)}
 		>
 			<AppTile app={app} size={48} />
 			<span className="flex min-w-0 flex-1 flex-col">
 				<span className="truncate font-medium">{app.name}</span>
-				<span className="truncate text-caption text-muted-foreground">
+				<span className="truncate text-caption text-ink/70">
 					{accounts.length > 1 ? `${accounts.length} accounts` : (accounts[0]?.who ?? app.what)}
 				</span>
 			</span>
@@ -469,7 +470,7 @@ function AppRow({
 						<span
 							className={cn(
 								"flex shrink-0 items-center gap-1 text-caption",
-								expired ? "text-destructive" : "text-success",
+								expired ? "text-danger" : "text-ink",
 							)}
 						>
 							<HugeiconsIcon
@@ -480,9 +481,7 @@ function AppRow({
 							{expired ? "Sign in again" : "Connected"}
 						</span>
 					)
-				: app.missingSetup && (
-						<span className="shrink-0 text-caption text-muted-foreground">Not set up</span>
-					)}
+				: app.missingSetup && <span className="shrink-0 text-caption text-ink/70">Not set up</span>}
 		</button>
 	);
 }
@@ -522,7 +521,7 @@ function NoCatalogue({
 					<p className="font-medium">
 						{state === "off" ? "Apps aren’t set up here" : "The list of apps didn’t load"}
 					</p>
-					<p className="text-pretty text-muted-foreground">
+					<p className="text-pretty text-ink/70">
 						{state === "off"
 							? `Whoever runs this Ditto needs to add a Composio key before anyone can connect an app.${hasConnected ? " Bots can’t use the accounts you connected until then, but you can disconnect them." : ""}`
 							: "Apps you already connected keep working."}
@@ -551,18 +550,10 @@ function Stop({
 }) {
 	return (
 		<li className="flex gap-3">
-			<span className="flex flex-col items-center">
-				{mark}
-				{!last && (
-					<span
-						aria-hidden
-						className="my-1 min-h-3 w-px flex-1 border-s border-dashed border-muted-foreground/50"
-					/>
-				)}
-			</span>
+			<span className="flex flex-col items-center">{mark}</span>
 			<span className={cn("flex min-w-0 flex-1 flex-col", !last && "pb-4")}>
 				<span className="font-medium text-pretty">{title}</span>
-				<span className="text-caption text-pretty text-muted-foreground">{children}</span>
+				<span className="text-caption text-pretty text-ink/70">{children}</span>
 			</span>
 		</li>
 	);
@@ -639,14 +630,14 @@ function ConnectSheet({
 					<p
 						role={cancelled ? "status" : "alert"}
 						className={cn(
-							"flex items-start gap-1.5 text-pretty",
-							cancelled ? "text-muted-foreground" : "text-destructive",
+							"flex items-start gap-2 text-pretty",
+							cancelled ? "text-ink/70" : "text-danger",
 						)}
 					>
 						<HugeiconsIcon
 							icon={cancelled ? Cancel01Icon : Alert02Icon}
 							aria-hidden
-							className="mt-0.5 size-4 shrink-0"
+							className="relative top-0.5 size-4 shrink-0"
 						/>
 						{error}
 					</p>
@@ -657,8 +648,12 @@ function ConnectSheet({
 							? "Gives access to every repository you can access"
 							: `Gives access to your ${app.name} account`}
 						{app.hasUnconfirmedAccess && (
-							<span className="mt-1 flex items-start gap-1.5">
-								<HugeiconsIcon icon={Alert02Icon} aria-hidden className="mt-0.5 size-4 shrink-0" />
+							<span className="mt-1 flex items-start gap-2">
+								<HugeiconsIcon
+									icon={Alert02Icon}
+									aria-hidden
+									className="relative top-0.5 size-4 shrink-0"
+								/>
 								Composio didn’t say which permissions this asks for. Check them on Google’s page:
 								Ditto needs only to read and send email.
 							</span>
@@ -668,7 +663,7 @@ function ConnectSheet({
 						mark={
 							<span
 								aria-hidden
-								className="grid size-8 shrink-0 place-items-center rounded-lg border border-panel-border bg-card text-muted-foreground"
+								className="grid size-8 shrink-0 place-items-center rounded-lg bg-ink/6 text-ink/70"
 							>
 								<HugeiconsIcon icon={Key01Icon} className="size-4" />
 							</span>
@@ -744,7 +739,7 @@ function Unrevoked({
 							<AppTile app={app} />
 							<div className="flex min-w-0 flex-col gap-1">
 								<p className="font-medium">{app.name} may still list Composio</p>
-								<p className="text-pretty wrap-anywhere text-muted-foreground">
+								<p className="text-pretty wrap-anywhere text-ink/70">
 									{whatIsLeft(app, nameWithin(app, who), why)}
 								</p>
 							</div>
@@ -895,7 +890,7 @@ function AppSheet({
 				</>
 			}
 		>
-			<p className="text-pretty text-muted-foreground">
+			<p className="text-pretty text-ink/70">
 				Past answers, files, your models and how you sign in to Ditto stay as they are.
 			</p>
 		</TaskSheet>
@@ -923,7 +918,7 @@ function Account({
 	const [open, setOpen] = useState(false);
 	const [leaving, setLeaving] = useState(false);
 	return (
-		<li className="flex flex-col gap-1 rounded-lg bg-muted p-3">
+		<li className="flex flex-col gap-1 rounded-lg bg-ink/6 p-3">
 			<div className="flex flex-wrap items-start gap-x-3 gap-y-2">
 				<div className="flex min-w-0 flex-1 basis-40 flex-col">
 					{who && !expired ? (
@@ -931,7 +926,7 @@ function Account({
 					) : (
 						<AccountLine connection={connection} />
 					)}
-					<span className="text-caption text-pretty text-muted-foreground">
+					<span className="text-caption text-pretty text-ink/70">
 						{bots.length === 0
 							? "Off for every bot"
 							: `On for ${bots.length > 3 ? `${bots.length} bots` : listed(bots)}`}
@@ -966,7 +961,7 @@ function Account({
 						onClick={() => setOpen(!open)}
 						className={cn(
 							PRESS,
-							"flex min-h-9 w-fit items-center gap-1.5 rounded-lg text-caption font-medium text-muted-foreground max-md:min-h-11",
+							"flex min-h-9 w-fit items-center gap-2 rounded-lg text-caption font-medium text-ink/70 max-md:min-h-11",
 						)}
 					>
 						{countOf(rules)}
@@ -986,7 +981,7 @@ function Account({
 									<span className="flex min-w-0 flex-1 flex-col text-pretty">
 										{rule.action}
 										{rule.effect !== "allow" && (
-											<span className="text-caption text-muted-foreground">
+											<span className="text-caption text-ink/70">
 												{rule.effect === "deny" ? "Never allowed" : "Always asks"}
 											</span>
 										)}

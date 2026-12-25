@@ -18,7 +18,7 @@ import type {
 	UsableApp,
 } from "./app-rpc.ts";
 import { BOT_ERASED } from "./bot-rpc.ts";
-import type { Fact, FactChange, FactEdit, MovedFact } from "./bot-rpc.ts";
+import type { Fact, FactChange, FactEdit, MovedFact, Turn } from "./bot-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { DeskFeed } from "./desk-feed.ts";
 import { sha256Hex } from "./digest.ts";
@@ -43,6 +43,7 @@ import {
 } from "./lib/actions.ts";
 import { argumentsOf } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
+import { isNewsAfter } from "./lib/bot-activity.ts";
 import { exactHost } from "./lib/hosts.ts";
 import { argumentsAsSent } from "./lib/outgoing-mail.ts";
 import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
@@ -142,6 +143,7 @@ import type {
 	TaskView,
 	Team,
 	StopLoss,
+	BotActivity,
 	UnfinishedTask,
 	Verdict,
 	WorkspaceRpc,
@@ -159,6 +161,9 @@ const IDLE_SECONDS = 5 * 60;
 const CHECKPOINT_SECONDS = 60;
 const FILES_KEPT = "filesBackup:";
 const DELETED = "deletedBot:";
+const ACTIVITY = "activity:";
+const hasEnded = ({ status }: BotActivity) =>
+	status === "completed" || status === "failed" || status === "stopped";
 const REMOVE_FOLDER_MS = 30_000;
 const RESTORE_ATTEMPTS = 2;
 const BACKUPS_BEFORE_STOP = 2;
@@ -1180,6 +1185,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					.map((sent) => ({ bot: sent.bot, action: effectOf(sent) })),
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
+			activity: () => this.#activity(),
+			recheckActivity: () => this.#recheckActivity(),
 		});
 		const credentials = () => this.#credentials();
 		this.#appAccess = new AppAccess(ctx.storage.kv, {
@@ -1482,6 +1489,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { kv } = this.ctx.storage;
 		for (const thread of this.#threads.list()) this.#threads.remove(thread.id, id, true);
 		this.#timeline.forget(id);
+		kv.delete(ACTIVITY + id);
 		for (const [key, approval] of allUnder<ActionApproval>(kv, "approval:")) {
 			if (approval.bot !== id) continue;
 			if (!this.#tasks.get(approval.task)) kv.delete(key);
@@ -2027,6 +2035,58 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async recordMessage(bot: string, said: SaidToBot): Promise<void> {
 		const member = this.#member(bot);
 		if (member) this.#timeline.said(member, said);
+	}
+
+	turnMoved(bot: string, activity: BotActivity): void {
+		if (!this.#member(bot)) return;
+		const { kv } = this.ctx.storage;
+		const was = kv.get<BotActivity>(ACTIVITY + bot);
+		if (was && !isNewsAfter(was, activity)) return;
+		kv.put<BotActivity>(ACTIVITY + bot, activity);
+		this.#desk.changed();
+	}
+
+	turnSeen(bot: string, turn: string): boolean {
+		const { kv } = this.ctx.storage;
+		const activity = kv.get<BotActivity>(ACTIVITY + bot);
+		if (activity?.turn !== turn || !hasEnded(activity)) return false;
+		if (activity.seen) return true;
+		kv.put<BotActivity>(ACTIVITY + bot, { ...activity, seen: true });
+		this.#desk.changed();
+		return true;
+	}
+
+	#activity(): Record<string, BotActivity> {
+		return Object.fromEntries(
+			[...this.ctx.storage.kv.list<BotActivity>({ prefix: ACTIVITY })]
+				.map(([key, activity]) => [key.slice(ACTIVITY.length), activity] as const)
+				.filter(([bot]) => this.#member(bot)),
+		);
+	}
+
+	async #recheckActivity(): Promise<boolean> {
+		const { kv } = this.ctx.storage;
+		const rechecked = await Promise.all(
+			Object.entries(this.#activity()).map(async ([bot, was]) => {
+				if (hasEnded(was)) return false;
+				const read = await this.env.BOT.getByName(bot)
+					.pending([was.turn])
+					.catch((error: unknown) => {
+						console.error("What a bot is doing wasn't read again:", error);
+						return null;
+					});
+				if (!read) return false;
+				const turns: Pick<Turn, "id" | "status">[] = read.turns;
+				const status = turns.find(({ id }) => id === was.turn)?.status ?? "stopped";
+				const now = kv.get<BotActivity>(ACTIVITY + bot);
+				if (now?.turn !== was.turn || now.status !== was.status || status === was.status) {
+					return false;
+				}
+				kv.put<BotActivity>(ACTIVITY + bot, { ...now, status });
+				return true;
+			}),
+		);
+		return rechecked.includes(true);
 	}
 
 	async timeline(): Promise<TimelineRecord[]> {

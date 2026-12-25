@@ -1,5 +1,4 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
@@ -15,6 +14,7 @@ import {
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { WorkspaceView } from "#/components/workspace.tsx";
+import { cn } from "#/lib/cn.ts";
 import { exactHost } from "#/lib/hosts.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 import type { ReadSiteList } from "#/workspace-rpc.ts";
@@ -64,7 +64,7 @@ function SiteRequestDesigns() {
 		<>
 			<nav
 				aria-label="Site request states"
-				className="fixed end-3 bottom-3 z-40 flex flex-col gap-1 rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10"
+				className="fixed end-3 bottom-3 z-40 flex flex-col gap-1 rounded-xl bg-surface p-1 ring-1 ring-ink/12"
 			>
 				<Switcher items={STATES} current={state} to={(name) => ({ state: name })} label="State" />
 			</nav>
@@ -144,15 +144,15 @@ function Switcher<T extends string>({
 }) {
 	return (
 		<div className="flex flex-wrap items-center gap-1">
-			<span className="w-10 ps-1.5 text-caption text-muted-foreground">{label}</span>
+			<span className="w-10 ps-2 text-caption text-ink/70">{label}</span>
 			{items.map((name) => (
 				<Link
 					key={name}
 					to="/design/site-request"
 					search={to(name)}
 					className={cn(
-						"rounded-lg px-2.5 py-1 text-caption text-muted-foreground",
-						name === current && "bg-muted text-foreground",
+						"rounded-lg px-2 py-1 text-caption text-ink/70",
+						name === current && "bg-ink/6 text-ink",
 					)}
 					aria-current={name === current ? "page" : undefined}
 				>

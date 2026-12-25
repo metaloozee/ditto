@@ -146,7 +146,7 @@ export function useNewBot({
 					</p>
 				)}
 				{lost && (
-					<p role="alert" className="text-caption text-destructive">
+					<p role="alert" className="text-caption text-danger">
 						We couldn’t create the bot. Try again.
 					</p>
 				)}
@@ -156,4 +156,4 @@ export function useNewBot({
 	return { openForm: () => change(true), sheet };
 }
 
-const FIELD = "pointer-coarse:text-base max-md:h-10";
+const FIELD = "pointer-coarse:text-heading pointer-coarse:font-normal max-md:h-10";

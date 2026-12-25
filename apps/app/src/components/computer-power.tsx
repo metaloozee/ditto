@@ -1,11 +1,13 @@
+import { ComputerIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { Ring } from "loading-dev";
 import { useRef } from "react";
 
 import { TaskSheet } from "#/components/model-access.tsx";
-import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import { Switch } from "#/components/ui/switch.tsx";
+import { listNames } from "#/components/workspace.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { cn } from "#/lib/cn.ts";
 import type { StopLoss } from "#/workspace-rpc.ts";
 
 export type PowerMove = "starting" | "stopping" | "restarting";
@@ -29,42 +31,58 @@ const MOVING: Record<PowerMove, string> = {
 export function ComputerPowerControl({
 	running,
 	power,
+	using = [],
 }: {
 	running: boolean;
 	power?: ComputerPower | undefined;
+	using?: readonly string[] | undefined;
 }) {
 	const moving = power?.moving;
-	const on = moving ? moving !== "stopping" : running;
+	const on = moving ? moving !== "starting" : running;
+	const detail = moving
+		? undefined
+		: !running
+			? "starts when a bot needs it"
+			: using.length > 0
+				? `${listNames([...using])} ${using.length === 1 ? "is" : "are"} using it`
+				: "ready for any bot";
 	return (
-		<div className="flex items-center gap-2">
-			<Badge variant="secondary" role="status">
-				{moving ? (
-					<Ring size={10} color="currentColor" />
-				) : (
-					<span aria-hidden className="relative flex size-2">
-						{running && (
-							<span className="absolute inline-flex size-full animate-ping rounded-full bg-signal opacity-75 motion-reduce:animate-none" />
-						)}
-						<span
-							className={`relative inline-flex size-2 rounded-full ${running ? "bg-signal" : "bg-muted-foreground/60"}`}
-						/>
-					</span>
+		<div className="flex shrink-0 items-center gap-3">
+			<span
+				aria-hidden
+				className={cn(
+					"grid size-10 shrink-0 place-items-center rounded-lg bg-ink/6",
+					running ? "text-ink" : "text-ink/50",
 				)}
-				{moving ? MOVING[moving] : running ? "Running" : "Stopped"}
-			</Badge>
+			>
+				{moving ? (
+					<Ring size={18} color="currentColor" />
+				) : (
+					<HugeiconsIcon icon={ComputerIcon} className="size-5" />
+				)}
+			</span>
+			<div className="min-w-0 flex-1">
+				<h2 className="text-body font-medium">Shared computer</h2>
+				<p className="line-clamp-2 text-caption text-ink/70">
+					<span role="status">{moving ? MOVING[moving] : running ? "Running" : "Stopped"}</span>
+					{detail && ` · ${detail}`}
+				</p>
+			</div>
 			{power && (
 				<>
-					<Switch
-						aria-label="Shared computer"
-						checked={on}
+					<Button
+						variant="outline"
+						aria-label={on ? "Stop computer" : "Start computer"}
 						aria-disabled={moving ? true : undefined}
-						className="aria-disabled:cursor-progress aria-disabled:opacity-50"
-						onCheckedChange={(next) => {
+						className="aria-disabled:cursor-progress aria-disabled:opacity-50 max-md:h-10"
+						onClick={() => {
 							if (moving) return;
-							if (next) power.onStart();
-							else power.onStop();
+							if (on) power.onStop();
+							else power.onStart();
 						}}
-					/>
+					>
+						{on ? "Stop" : "Start"}
+					</Button>
 					<StopAnyway power={power} />
 				</>
 			)}
@@ -110,7 +128,7 @@ function StopAnyway({ power }: { power: ComputerPower }) {
 				{power.losing.map((loss) => (
 					<p key={loss}>{LOSING[loss]}</p>
 				))}
-				<p className="text-muted-foreground">It starts again when a bot needs it.</p>
+				<p className="text-ink/70">It starts again when a bot needs it.</p>
 			</div>
 		</TaskSheet>
 	);

@@ -77,6 +77,7 @@ cmd_up() {
 			GITHUB_CLIENT_ID=test-github-client GITHUB_CLIENT_SECRET=test-github-secret \
 			GOOGLE_CLIENT_ID=test-google-client GOOGLE_CLIENT_SECRET=test-google-secret \
 			OAUTH_UPSTREAM="$upstream" OPENCODE_BASE_URL="$upstream/opencode.ai/inference/openai/v1" \
+			COMPOSIO_API_KEY=ak_KEYMARKER_test COMPOSIO_BASE_URL="$upstream/composio" \
 			CREDENTIALS_ENCRYPTION_KEY=verify-auth-only-model-key TEST_AI_PORT=0 \
 			RESEND_API_KEY=re_test RESEND_FROM="Ditto <sign-in@test.example>" RESEND_BASE_URL="$upstream/resend" \
 			SESSION_EXPIRES_IN="${VERIFY_AUTH_SESSION_EXPIRES_IN:-30}" \

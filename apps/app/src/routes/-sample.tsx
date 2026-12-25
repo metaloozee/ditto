@@ -1,10 +1,11 @@
 import { Link, type LinkProps } from "@tanstack/react-router";
-import { cn } from "cn";
 import { type ComponentProps, type ReactNode, useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
-import { MemoryButton } from "#/components/bot-memory.tsx";
+import { type BotMemory, memoryCount, MemoryPanel } from "#/components/bot-memory.tsx";
+import type { PanelTab } from "#/components/computer-panel.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
+import { FilesPanel, type WorkspaceFile } from "#/components/files-panel.tsx";
 import { GroupThreadMessages, MembersButton, type ThreadItem } from "#/components/team.tsx";
 import {
 	Conversation,
@@ -13,6 +14,8 @@ import {
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { type GroupThread, type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
+import type { ShownActivity } from "#/lib/bot-activity.ts";
+import { cn } from "#/lib/cn.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 
 const workspace: Workspace = {
@@ -43,17 +46,114 @@ export const FULL_TEAM = [
 	bot("Tester", "Clicks through every release"),
 ];
 
-const LAUNCH: GroupThread = {
+export const LAUNCH: GroupThread = {
 	id: "launch",
 	name: "Launch post",
 	members: [WRITER, RESEARCHER],
 	last: { from: RESEARCHER, text: "Stripe is right. Checking Vercel now." },
 };
-const PRICING: GroupThread = {
+export const PRICING: GroupThread = {
 	id: "pricing",
 	members: [DITTO, ANALYST, RESEARCHER],
 	last: { from: ANALYST, text: "The Team plan wins at 40 seats." },
 };
+
+export const ACTIVITY: Record<string, ShownActivity> = {
+	ditto: { state: "working", about: "Ship the launch post today" },
+	writer: { state: "waiting", about: "Put the launch post in the CMS" },
+	researcher: { state: "working", about: "Check what Vercel charges per seat" },
+	analyst: { state: "done", about: "Work out what 40 seats cost on each plan" },
+	designer: { state: "failed", about: "Draw the launch hero" },
+	translator: { state: "paused", about: "Put the launch post in German" },
+};
+
+export const SCOUT = { name: "Scout", deleted: true };
+export const sampleFile = (
+	name: string,
+	bytes: number,
+	day: string,
+	time: string,
+	bot: WorkspaceFile["bot"],
+): WorkspaceFile => ({ link: `/design/files?file=${name}`, name, bytes, day, time, bot });
+
+export const RECENT_FILES = [
+	sampleFile("launch.md", 4_300, "Today", "2:14 PM", { name: "Writer" }),
+	sampleFile("pricing-table.html", 11_264, "Today", "1:50 PM", { name: "Writer" }),
+	sampleFile("vendor-prices.csv", 2_867, "Today", "10:31 AM", { name: "Researcher" }),
+	sampleFile("seats-40-comparison.xlsx", 38_912, "Today", "10:12 AM", { name: "Analyst" }),
+	sampleFile("launch-hero.png", 1_468_006, "Yesterday", "4:20 PM", { name: "Writer" }),
+	sampleFile("dpa-summary.pdf", 217_088, "Yesterday", "11:24 AM", { name: "Researcher" }),
+	sampleFile("q4-usage-export-all-workspaces-2026-12-01.csv", 6_396_313, "Monday", "9:40 AM", {
+		name: "Analyst",
+	}),
+	sampleFile("competitor-notes.md", 18_432, "December 9", "3:05 PM", SCOUT),
+];
+
+export const filesTab = (count: number, content: ReactNode): PanelTab => ({
+	id: "files",
+	label: "Files",
+	count,
+	content,
+});
+
+export function memoryTab({
+	name,
+	memory,
+	shared,
+	onShowSource = () => {},
+}: {
+	name: string;
+	memory: BotMemory;
+	shared?: BotMemory;
+	onShowSource?: (exchange: string) => void;
+}): PanelTab {
+	const { count, unverified } = memoryCount(memory, shared);
+	return {
+		id: "memory",
+		label: "Memory",
+		count,
+		waiting: unverified ? `${unverified} to check` : undefined,
+		content: (
+			<MemoryPanel name={name} memory={memory} shared={shared} onShowSource={onShowSource} />
+		),
+	};
+}
+
+const nothing = () => {};
+const REMEMBERED: BotMemory = {
+	facts: [
+		{
+			id: "short",
+			versions: [{ text: "Keep updates under 150 words.", how: "saved", when: "Today, 9:14 AM" }],
+			source: { kind: "message", when: "Today, 9:14 AM" },
+			unverified: false,
+			forgotten: false,
+		},
+		{
+			id: "hosting",
+			versions: [
+				{
+					text: "PostHog includes the EU hosting addendum on its Scale plan.",
+					how: "saved",
+					when: "Yesterday, 4:02 PM",
+				},
+			],
+			source: { kind: "site", host: "posthog.com/pricing", when: "Yesterday, 4:02 PM" },
+			unverified: true,
+			forgotten: false,
+		},
+	],
+	edit: nothing,
+	restore: nothing,
+	confirm: nothing,
+	forget: nothing,
+	undo: nothing,
+};
+
+export const sampleTabs = (name: string): PanelTab[] => [
+	filesTab(5, <FilesPanel files={RECENT_FILES.slice(0, 5)} onDelete={async () => false} />),
+	memoryTab({ name, memory: REMEMBERED }),
+];
 
 export function StateNav({
 	label,
@@ -71,17 +171,17 @@ export function StateNav({
 	return (
 		<nav
 			aria-label={label}
-			className="fixed end-3 z-40 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10 max-md:start-14 max-md:top-3 max-md:max-h-24 max-md:overflow-y-auto md:bottom-3"
+			className="fixed end-3 z-40 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl bg-surface p-1 ring-1 ring-ink/12 max-md:start-14 max-md:top-3 max-md:max-h-24 max-md:overflow-y-auto md:bottom-3"
 		>
-			<span className="w-10 ps-1.5 text-caption text-muted-foreground">State</span>
+			<span className="w-10 ps-2 text-caption text-ink/70">State</span>
 			{states.map((name) => (
 				<Link
 					key={name}
 					to={to}
 					search={{ state: name } as LinkProps["search"]}
 					className={`text-caption ${cn(
-						"rounded-lg px-2.5 py-1 text-muted-foreground",
-						name === state && "bg-muted text-foreground",
+						"rounded-lg px-2 py-1 text-ink/70",
+						name === state && "bg-ink/6 text-ink",
 					)}`}
 					aria-current={name === state ? "page" : undefined}
 				>
@@ -200,6 +300,7 @@ export function Home({
 	const { place, setPlace, panelOpen, setPanelOpen } = home;
 	const thread = threads.find((one) => one.id === place);
 	const here = botAt(place);
+	const [tab, setTab] = useState<PanelTab["id"]>("files");
 	return (
 		<WorkspaceView
 			account={previewAccount}
@@ -219,13 +320,11 @@ export function Home({
 			}}
 			desk={{ pending: 0, open: false, onOpen: () => {} }}
 			timeline={{ open: false, onOpen: () => {} }}
-			panelActions={
-				thread ? (
-					<MembersButton thread={thread} onClick={onMembers ?? (() => {})} />
-				) : (
-					<MemoryButton name={here.name} onClick={() => {}} />
-				)
-			}
+			panelTab={tab}
+			onPanelTabChange={setTab}
+			panelTabs={thread ? sampleTabs(here.name).slice(0, 1) : sampleTabs(here.name)}
+			using={["Writer"]}
+			panelActions={thread && <MembersButton thread={thread} onClick={onMembers ?? (() => {})} />}
 			onOpenBotSettings={thread ? undefined : (onOpenSettings ?? (() => {}))}
 			messages={messages ?? TALK[place]}
 			composer="ready"
@@ -244,36 +343,33 @@ const PAGES: Record<Page, { tabs: string[]; url: string }> = {
 };
 
 const Bar = ({ w, className }: { w: string; className?: string }) => (
-	<span
-		className={cn("block h-[1.6cqi] rounded-full bg-foreground/15", className)}
-		style={{ width: w }}
-	/>
+	<span className={cn("block h-[1.6cqi] rounded-full bg-ink/12", className)} style={{ width: w }} />
 );
 
 export function MockScreen({ page }: { page: Page }) {
 	const { tabs, url } = PAGES[page];
 	return (
 		<div aria-hidden className="size-full [container-type:inline-size]">
-			<div className="flex size-full flex-col overflow-hidden bg-muted text-[2.4cqi] leading-none">
+			<div className="flex size-full flex-col overflow-hidden bg-ink/6 text-[2.4cqi]">
 				<div className="flex gap-[1cqi] px-[1.5cqi] pt-[1.2cqi] text-[2.2cqi]">
 					{tabs.map((tab, index) => (
 						<span
 							key={tab}
 							className={cn(
 								"rounded-t-[1cqi] px-[2cqi] py-[1.2cqi]",
-								index === 0 ? "bg-card text-foreground" : "text-muted-foreground",
+								index === 0 ? "bg-surface text-ink" : "text-ink/70",
 							)}
 						>
 							{tab}
 						</span>
 					))}
 				</div>
-				<div className="bg-card px-[1.5cqi] py-[1.2cqi]">
-					<span className="block rounded-full bg-muted px-[2cqi] py-[1.1cqi] font-mono text-[2cqi] text-muted-foreground">
+				<div className="bg-surface px-[1.5cqi] py-[1.2cqi]">
+					<span className="block rounded-full bg-ink/6 px-[2cqi] py-[1.1cqi] font-mono text-[2cqi] text-ink/70">
 						{url}
 					</span>
 				</div>
-				<div className="flex flex-1 flex-col gap-[2cqi] bg-background p-[4cqi]">
+				<div className="flex flex-1 flex-col gap-[2cqi] bg-ground p-[4cqi]">
 					{page === "writer" && (
 						<>
 							<span className="text-[4.4cqi] font-semibold">Ship faster with Acme 3</span>
@@ -304,7 +400,7 @@ export function MockScreen({ page }: { page: Page }) {
 								].map(([plan, price]) => (
 									<span
 										key={plan}
-										className="flex flex-col gap-[2cqi] rounded-[1.4cqi] border bg-card p-[2.4cqi]"
+										className="flex flex-col gap-[2cqi] rounded-[1.4cqi] border bg-surface p-[2.4cqi]"
 									>
 										{plan}
 										<span className="text-[4cqi] font-semibold">{price}</span>
@@ -321,7 +417,7 @@ export function MockScreen({ page }: { page: Page }) {
 							{"Plan,Seats,Monthly,Yearly,Hobby,40,$0,$0,Team,40,$720,$7344,Pro,40,$800,$8160,Scale,40,$1200,$12240"
 								.split(",")
 								.map((cell, index) => (
-									<span key={index} className={cn(index < 4 && "bg-muted font-medium")}>
+									<span key={index} className={cn(index < 4 && "bg-ink/6 font-medium")}>
 										{cell}
 									</span>
 								))}

@@ -21,6 +21,7 @@ import {
 	verifySignUpCode,
 	type CodeOutcome,
 } from "#/lib/email-code-client.ts";
+import { forgetAccount } from "#/lib/known-account.ts";
 
 const SIGN_UP_NOTICES = ["cancelled", "delivery-failed"] as const satisfies AuthNotice[];
 
@@ -60,7 +61,10 @@ function SignUp() {
 	};
 
 	const finish = (outcome: CodeOutcome) => {
-		if (outcome === "signed-in") return void navigate({ to: "/" });
+		if (outcome === "signed-in") {
+			forgetAccount();
+			return void navigate({ to: "/" });
+		}
 		void navigate({
 			to: "/sign-in",
 			search: { notice: outcome },
@@ -77,7 +81,7 @@ function SignUp() {
 	if (step === "verify" && !hydrated) return null;
 
 	return (
-		<main className="grid min-h-dvh place-items-center px-4 py-10 sm:px-8">
+		<main className="grid min-h-dvh place-items-center px-4 py-8 sm:px-8">
 			{step === "verify" && details ? (
 				<VerifyStep
 					details={details}

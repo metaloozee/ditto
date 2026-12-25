@@ -1,6 +1,5 @@
 import { ArrowRight01Icon, Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { useEffect, useRef } from "react";
 
 import {
@@ -12,6 +11,7 @@ import {
 import { ApprovalRequest, type ApprovalState } from "#/components/approval-request.tsx";
 import { EmptyPane, GhostLines } from "#/components/empty-pane.tsx";
 import { Hoodie, useFace } from "#/components/hoodie.tsx";
+import { PageHeader } from "#/components/page-header.tsx";
 import {
 	type SiteRequestState,
 	SITE_SET_CHOICES,
@@ -22,6 +22,7 @@ import { Button } from "#/components/ui/button.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import type { Decision } from "#/lib/approvals.ts";
 import type { AppApproval, ReconnectRequestState, UncertainAppChange } from "#/lib/apps.ts";
+import { cn } from "#/lib/cn.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
 import type { ReadSiteList, SiteAnswer, SiteAnsweredVia } from "#/workspace-rpc.ts";
 
@@ -111,9 +112,9 @@ function OpenConversation({ bot, onOpen }: { bot: Conversation; onOpen: (bot: st
 			variant="link"
 			size="xs"
 			onClick={() => onOpen(bot.id)}
-			className="h-auto w-fit shrink-0 touch-manipulation px-0 has-data-[icon=inline-end]:pr-0"
+			className="h-auto w-fit max-w-full shrink-0 touch-manipulation px-0 has-data-[icon=inline-end]:pr-0"
 		>
-			Open {conversationOf(bot.name)}
+			<span className="truncate">Open {conversationOf(bot.name)}</span>
 			<HugeiconsIcon icon={ArrowRight01Icon} aria-hidden data-icon="inline-end" />
 		</Button>
 	);
@@ -186,8 +187,8 @@ function Entry({ request, handlers }: { request: DeskRequest; handlers: DeskHand
 	const { answered } = request;
 	return (
 		<li className="flex flex-col gap-2" aria-label={`${request.bot.name}, for “${request.task}”`}>
-			<p className="flex flex-wrap items-baseline justify-between gap-x-3 text-caption text-muted-foreground">
-				<span className="text-pretty">For “{request.task}”</span>
+			<p className="flex flex-wrap items-baseline justify-between gap-x-3 text-caption text-ink/70">
+				<span className="min-w-0 text-pretty wrap-anywhere">For “{request.task}”</span>
 				<span className="tabular-nums">
 					{answered
 						? `Answered ${whereOf(request)} · ${answered.at}`
@@ -218,18 +219,18 @@ function AnsweredLine({
 				aria-hidden
 				className={cn(
 					"grid size-6 shrink-0 place-items-center rounded-full",
-					good ? "bg-success/15 text-success" : "bg-muted text-muted-foreground",
+					good ? "bg-ink/6 text-ink" : "bg-ink/6 text-ink/70",
 				)}
 			>
 				<HugeiconsIcon icon={good ? Tick02Icon : Cancel01Icon} className="size-3.5" />
 			</span>
-			<div className="flex min-w-0 flex-1 flex-col gap-0.5">
+			<div className="flex min-w-0 flex-1 flex-col gap-0">
 				<p className="text-pretty">
 					<span className="font-medium">{request.bot.name} · </span>
 					{answered.label}
-					<span className="text-muted-foreground"> for “{request.task}”</span>
+					<span className="text-ink/70"> for “{request.task}”</span>
 				</p>
-				<p className="text-caption text-muted-foreground tabular-nums">
+				<p className="text-caption text-ink/70 tabular-nums">
 					Answered {whereOf(request)} · {answered.at}
 				</p>
 				<span className="pt-1">
@@ -251,8 +252,8 @@ function Heading({
 }) {
 	return (
 		<h3 id={id} className="flex items-baseline gap-2 text-heading">
-			{children}
-			<span className="text-caption font-normal text-muted-foreground tabular-nums">{count}</span>
+			<span className="min-w-0 wrap-anywhere">{children}</span>
+			<span className="text-caption font-normal text-ink/70 tabular-nums">{count}</span>
 		</h3>
 	);
 }
@@ -288,10 +289,10 @@ function ClearedCards() {
 			<span className="absolute start-1/2 top-0 size-12 -translate-x-1/2 rtl:translate-x-1/2">
 				<Hoodie look={look} expression={HAPPY} />
 			</span>
-			<span className="absolute inset-x-8 top-11 h-16 rounded-xl bg-background shadow-edge" />
-			<span className="absolute inset-x-4 top-14 h-16 rounded-xl bg-card shadow-edge" />
-			<span className="layer-lifted absolute inset-x-0 top-17 flex h-20 items-center gap-3 rounded-xl px-4">
-				<span className="grid size-10 shrink-0 place-items-center rounded-lg bg-success/15 text-success">
+			<span className="absolute inset-x-8 top-11 h-16 rounded-xl border bg-ground" />
+			<span className="absolute inset-x-4 top-14 h-16 rounded-xl border bg-ground" />
+			<span className="absolute inset-x-0 top-17 flex h-20 items-center gap-3 rounded-xl border bg-surface px-4">
+				<span className="grid size-10 shrink-0 place-items-center rounded-lg bg-ink/6 text-ink">
 					<HugeiconsIcon icon={Tick02Icon} className="size-5" />
 				</span>
 				<GhostLines widths={["80%", "50%"]} />
@@ -313,15 +314,12 @@ export function Desk({
 	const bots = [...new Set(oldest.map((request) => request.bot.id))];
 	return (
 		<div className="h-full overflow-y-auto overscroll-contain">
-			<div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-10 px-4 pt-14 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-10">
-				<header className="flex flex-col gap-1">
-					<h2 className="text-title">Desk</h2>
-					<p className="text-pretty text-muted-foreground" role="status">
-						{waiting === 0
-							? requests.length > 0 && "Nothing is waiting for you."
-							: `${plural(waiting, "request")} from your bots ${waiting === 1 ? "is" : "are"} waiting for you. Nothing runs until you answer.`}
-					</p>
-				</header>
+			<div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-8 px-4 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-8">
+				<PageHeader title="Desk" live>
+					{waiting === 0
+						? requests.length > 0 && "Nothing is waiting for you."
+						: `${plural(waiting, "request")} from your bots ${waiting === 1 ? "is" : "are"} waiting for you. Nothing runs until you answer.`}
+				</PageHeader>
 				{requests.length === 0 && (
 					<EmptyPane art={<ClearedCards />} title="You’re all caught up">
 						When a bot needs your OK, to open a site, run a command or change something in an app,
@@ -345,7 +343,7 @@ export function Desk({
 								</span>
 								<OpenConversation bot={bot} onOpen={handlers.onOpenConversation} />
 							</div>
-							<ul className="ms-4 flex flex-col gap-8 border-s border-border ps-4">
+							<ul className="flex flex-col gap-6">
 								{own.map((request) => (
 									<Entry key={request.id} request={request} handlers={handlers} />
 								))}
@@ -358,7 +356,7 @@ export function Desk({
 						<Heading id="desk-answered" count={answered.length}>
 							Answered
 						</Heading>
-						<ul className="flex flex-col divide-y divide-border">
+						<ul className="flex flex-col">
 							{answered.map((request) => (
 								<AnsweredLine
 									key={request.id}

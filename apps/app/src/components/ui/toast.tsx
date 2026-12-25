@@ -5,7 +5,6 @@ import {
 	InformationCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { Ring } from "loading-dev";
 import {
 	animate,
@@ -32,6 +31,7 @@ import {
 } from "react";
 
 import { Button } from "#/components/ui/button.tsx";
+import { cn } from "#/lib/cn.ts";
 
 const EVENT = "ditto:toast";
 const LIFETIME = 2400;
@@ -134,9 +134,9 @@ function fanSlot(index: number, heights: readonly number[]): StackSlot {
 }
 
 const MARKS = {
-	success: { icon: CheckmarkCircle02Icon, ink: "text-success" },
-	error: { icon: Alert02Icon, ink: "text-destructive" },
-	info: { icon: InformationCircleIcon, ink: "text-muted-foreground" },
+	success: { icon: CheckmarkCircle02Icon, ink: "text-ink" },
+	error: { icon: Alert02Icon, ink: "text-danger" },
+	info: { icon: InformationCircleIcon, ink: "text-ink/70" },
 } as const;
 
 function ToastGlyph({ state }: { state: ToastState }) {
@@ -254,7 +254,7 @@ function ToastDetail({ text, reveal, from }: { text: string; reveal: boolean; fr
 			transition={MORPH}
 			className={cn("overflow-hidden", fading && "absolute inset-x-0 top-0")}
 		>
-			<p className="pb-1 text-pretty text-muted-foreground">
+			<p className="pb-1 text-pretty text-ink/70">
 				{revealed ? <RevealText text={text} words after={REVEAL.after} /> : text}
 			</p>
 		</motion.div>
@@ -323,11 +323,11 @@ function ToastPill({
 				if (far || fast) onDismiss();
 			}}
 			className={cn(
-				"toast-surface relative flex max-w-[min(32rem,100%)] overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10",
+				"toast-surface relative flex max-w-[min(32rem,100%)] overflow-hidden rounded-xl bg-surface text-ink ring-1 ring-ink/12",
 				behind ? "pointer-events-none" : "pointer-events-auto cursor-grab active:cursor-grabbing",
-				inline ? "pe-1.5" : "pe-4",
+				inline ? "pe-2" : "pe-4",
 				state ? "ps-3" : "ps-4",
-				description && "pt-0.5",
+				description && "pt-1",
 			)}
 		>
 			<motion.div
@@ -346,7 +346,7 @@ function ToastPill({
 								transition={MORPH}
 								className="flex justify-end"
 							>
-								<div className="flex w-max items-center pe-2.5">
+								<div className="flex w-max items-center pe-2">
 									<AnimatePresence initial={false} mode="popLayout">
 										<motion.span
 											key={state}
@@ -354,7 +354,7 @@ function ToastPill({
 											transition={MORPH}
 											className={cn(
 												"flex size-4 shrink-0 items-center justify-center",
-												state === "pending" && "text-muted-foreground",
+												state === "pending" && "text-ink/70",
 											)}
 										>
 											<ToastGlyph state={state} />
@@ -434,7 +434,7 @@ function ToastPill({
 								transition={MORPH}
 								className="overflow-hidden"
 							>
-								<div className="pt-0.5 pb-3">
+								<div className="pt-1 pb-3">
 									<Button type="button" size="xs" onClick={onAction}>
 										{action.label}
 									</Button>

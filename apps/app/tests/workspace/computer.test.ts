@@ -215,11 +215,11 @@ print((keys[key // 8][0] >> (key % 8)) & 1)
 		}
 	}, 420_000);
 
-	it("keeps working files when the owner stops it with the switch, and asks first while a command runs", async () => {
+	it("keeps working files when the owner stops it from the panel, and asks first while a command runs", async () => {
 		const { context, workspaceId, botId } = await modelOwner();
 		const page = await context.newPage();
 		await open(page, "/?panel=computer");
-		const power = page.getByRole("switch", { name: "Shared computer" });
+		const power = page.getByRole("button", { name: /^(Start|Stop) computer$/ });
 		const says = (state: string) =>
 			page.getByText(state, { exact: true }).waitFor({ timeout: 120_000 });
 		try {

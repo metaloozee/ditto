@@ -32,6 +32,7 @@ export function ConversationFind({
 	results,
 	onRetry,
 	onReveal,
+	barRef,
 	onClose,
 	defaultOpen = false,
 	defaultMemoryOpen = false,
@@ -43,6 +44,7 @@ export function ConversationFind({
 	results: readonly FindResult[];
 	onRetry: () => void;
 	onReveal: (exchange: string) => void;
+	barRef?: React.RefCallback<HTMLElement>;
 	onClose?: () => void;
 	defaultOpen?: boolean;
 	defaultMemoryOpen?: boolean;
@@ -53,7 +55,8 @@ export function ConversationFind({
 	const field = React.useRef<HTMLInputElement>(null);
 	const trigger = React.useRef<HTMLButtonElement>(null);
 	const { scrollToMessage } = useMessageScroller();
-	const { currentAnchorId } = useMessageScrollerVisibility();
+	const { currentAnchorId, visibleMessageIds } = useMessageScrollerVisibility();
+	const reading = currentAnchorId ?? visibleMessageIds[0] ?? null;
 	const from = React.useRef<string | null>(null);
 
 	const stops = results.filter(
@@ -79,10 +82,10 @@ export function ConversationFind({
 			field.current?.select();
 			return;
 		}
-		from.current = currentAnchorId;
+		from.current = reading;
 		setOpen(true);
 		requestAnimationFrame(() => field.current?.select());
-	}, [open, currentAnchorId]);
+	}, [open, reading]);
 	const close = () => {
 		onClose?.();
 		setOpen(false);
@@ -125,7 +128,7 @@ export function ConversationFind({
 							size="icon"
 							aria-label={`Find in ${name}’s messages and memory`}
 							onClick={show}
-							className="absolute end-12 top-3 z-10 text-muted-foreground hover:text-foreground"
+							className="absolute end-12 top-4 z-10 text-ink/70 hover:text-ink"
 						/>
 					}
 				>
@@ -139,12 +142,13 @@ export function ConversationFind({
 		);
 
 	return (
-		<div className="@container/find pointer-events-none absolute inset-x-0 top-44 z-10 flex flex-col items-center gap-2 px-4">
+		<div className="@container/find pointer-events-none absolute inset-x-0 top-(--header) z-10 flex flex-col items-center gap-2 px-4 pt-2 before:absolute before:-inset-x-8 before:top-2 before:-z-10 before:h-14 before:soft-edge">
 			<search
+				ref={barRef}
 				aria-label={`Find in ${name}’s conversation`}
-				className="message-in pointer-events-auto flex w-full max-w-2xl items-center gap-1 rounded-full bg-popover p-1 ps-3 shadow-lg ring-1 ring-foreground/10 focus-within:ring-ring/60"
+				className="message-in pointer-events-auto flex w-full max-w-2xl items-center gap-1 rounded-full bg-surface p-1 ps-3 ring-1 ring-ink/12 focus-within:ring-accent/50"
 			>
-				<span className="grid size-4 shrink-0 place-items-center text-muted-foreground">
+				<span className="grid size-4 shrink-0 place-items-center text-ink/70">
 					{status === "loading" ? (
 						<Ring size={14} color="currentColor" />
 					) : (
@@ -175,15 +179,12 @@ export function ConversationFind({
 							close();
 						}
 					}}
-					className="h-8 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground md:text-sm"
+					className="h-8 min-w-0 flex-1 bg-transparent text-heading font-normal outline-none placeholder:text-ink/70 md:text-body"
 				/>
-				<span
-					role="status"
-					className="shrink-0 px-1 text-caption text-muted-foreground tabular-nums"
-				>
+				<span role="status" className="shrink-0 px-1 text-caption text-ink/70 tabular-nums">
 					{status === "failed" ? (
-						<span className="flex items-center gap-1.5">
-							<span className="text-destructive">
+						<span className="flex items-center gap-2">
+							<span className="text-danger">
 								<span className="@max-[28rem]/find:sr-only">Find </span>
 								<span className="@max-[28rem]/find:capitalize">didn’t</span> finish
 							</span>
@@ -226,7 +227,7 @@ export function ConversationFind({
 						<Button
 							variant="ghost"
 							size="icon"
-							className="rounded-full text-muted-foreground hover:text-foreground"
+							className="rounded-full text-ink/70 hover:text-ink"
 							aria-label="Older match"
 							onClick={() => step(1)}
 						>
@@ -235,7 +236,7 @@ export function ConversationFind({
 						<Button
 							variant="ghost"
 							size="icon"
-							className="rounded-full text-muted-foreground hover:text-foreground"
+							className="rounded-full text-ink/70 hover:text-ink"
 							aria-label="Newer match"
 							onClick={() => step(-1)}
 						>
@@ -246,7 +247,7 @@ export function ConversationFind({
 				<Button
 					variant="ghost"
 					size="icon"
-					className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+					className="shrink-0 rounded-full text-ink/70 hover:text-ink"
 					aria-label="Close find"
 					onClick={close}
 				>
@@ -254,7 +255,7 @@ export function ConversationFind({
 				</Button>
 			</search>
 			{memoryOpen && memories.length > 0 && (
-				<div className="message-in pointer-events-auto flex max-h-[50dvh] w-full max-w-2xl flex-col gap-1 overflow-y-auto overscroll-contain rounded-2xl bg-popover p-1.5 shadow-lg ring-1 ring-foreground/10">
+				<div className="message-in pointer-events-auto flex max-h-[50dvh] w-full max-w-2xl flex-col gap-1 overflow-y-auto overscroll-contain rounded-2xl bg-surface p-2 ring-1 ring-ink/12">
 					{memories.map((result) =>
 						result.kind === "memory" ? (
 							<MemoryMatch
@@ -289,21 +290,19 @@ function MemoryMatch({
 	const source = fact.source;
 	const exchange = source.kind === "message" ? source.exchange : undefined;
 	return (
-		<div className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg px-2.5 py-2">
-			<span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground">
-				<HugeiconsIcon
-					icon={scope === "team" ? UserGroupIcon : AiBrain01Icon}
-					className="size-3.5"
-				/>
-			</span>
-			<div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
-				<span className="text-caption font-medium wrap-break-word text-muted-foreground">
+		<div className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg px-2 py-2">
+			<HugeiconsIcon
+				icon={scope === "team" ? UserGroupIcon : AiBrain01Icon}
+				className="relative top-px size-4 shrink-0 text-ink/70"
+			/>
+			<div className="flex min-w-0 flex-1 basis-48 flex-col gap-0">
+				<span className="text-caption font-medium wrap-break-word text-ink/70">
 					{scope === "team" ? "Shared profile" : `${name}’s memory`} ·{" "}
 					{source.kind !== "message"
 						? `${cameFrom(source)}${fact.unverified ? ", unverified" : ""}`
 						: `from your message${source.via ? ` to ${source.via}` : ""}, ${source.when}`}
 				</span>
-				<p dir="auto" className="text-pretty wrap-break-word text-muted-foreground">
+				<p dir="auto" className="text-pretty wrap-break-word text-ink/70">
 					<Matched text={fact.versions.at(-1)?.text ?? ""} query={query} />
 				</p>
 			</div>
@@ -311,7 +310,7 @@ function MemoryMatch({
 				<Button
 					variant="outline"
 					size="xs"
-					className="shrink-0 @max-[28rem]/find:ms-9"
+					className="shrink-0 @max-[28rem]/find:ms-8"
 					onClick={() => onShowSource(exchange)}
 				>
 					Show the message
@@ -328,7 +327,7 @@ function Matched({ text, query }: { text: string; query: string }) {
 	return (
 		<>
 			{text.slice(0, at)}
-			<span className="font-medium text-foreground">{text.slice(at, at + needle.length)}</span>
+			<span className="font-medium text-ink">{text.slice(at, at + needle.length)}</span>
 			{text.slice(at + needle.length)}
 		</>
 	);

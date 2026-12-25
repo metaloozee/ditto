@@ -1,6 +1,5 @@
 import { useMessageScroller } from "@shadcn/react/message-scroller";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -10,7 +9,8 @@ import {
 } from "#/components/account.tsx";
 import { ActionRulesSection } from "#/components/action-rules.tsx";
 import { ApprovedSitesSection } from "#/components/approved-sites.tsx";
-import { type BotMemory, BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
+import { type BotMemory, BotMemorySheet } from "#/components/bot-memory.tsx";
+import type { PanelTab } from "#/components/computer-panel.tsx";
 import {
 	ConversationFind,
 	type FindResult,
@@ -39,10 +39,13 @@ import {
 } from "#/components/model-access.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
 import { type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
+import { cn } from "#/lib/cn.ts";
 import type { MemoryChange, RememberedFact } from "#/lib/memory.ts";
 import type { ModelAccess, Pair } from "#/lib/model-access.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 import type { ActionRule, ApprovedSites } from "#/workspace-rpc.ts";
+
+import { memoryTab, sampleTabs } from "./-sample.tsx";
 
 const STATES = [
 	"empty",
@@ -63,6 +66,8 @@ const STATES = [
 	"memory-edit",
 	"memory-saved",
 	"memory-versions",
+	"memory-panel",
+	"share-panel",
 	"share-private",
 	"share-pending",
 	"share-done",
@@ -184,12 +189,12 @@ function ConversationDesigns() {
 		<>
 			<nav
 				aria-label="Conversation states"
-				className="fixed end-3 bottom-3 z-40 flex w-56 flex-col rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10"
+				className="fixed end-3 bottom-3 z-40 flex w-56 flex-col rounded-xl bg-surface p-1 ring-1 ring-ink/12"
 			>
 				{statesOpen && (
 					<div
 						id="design-states"
-						className="flex max-h-[50dvh] flex-col gap-0.5 overflow-y-auto pb-1"
+						className="flex max-h-[50dvh] flex-col gap-0 overflow-y-auto pb-1"
 					>
 						{STATES.map((name) => (
 							<Link
@@ -197,8 +202,8 @@ function ConversationDesigns() {
 								to="/design/conversation"
 								search={{ state: name }}
 								className={cn(
-									"rounded-lg px-2.5 py-1 text-caption text-muted-foreground",
-									name === state && "bg-muted text-foreground",
+									"rounded-lg px-2 py-1 text-caption text-ink/70",
+									name === state && "bg-ink/6 text-ink",
 								)}
 								aria-current={name === state ? "page" : undefined}
 							>
@@ -212,10 +217,10 @@ function ConversationDesigns() {
 					aria-expanded={statesOpen}
 					aria-controls="design-states"
 					onClick={() => setStatesOpen((open) => !open)}
-					className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-1 text-caption text-muted-foreground"
+					className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2 py-1 text-caption text-ink/70"
 				>
 					<span>
-						State: <span className="text-foreground">{state}</span>
+						State: <span className="text-ink">{state}</span>
 					</span>
 					<span>{statesOpen ? "Hide" : "Show"}</span>
 				</button>
@@ -446,8 +451,8 @@ const connected: ModelAccess = {
 };
 
 function Prototype({ state }: { state: State }) {
-	const remembering = state.startsWith("memory");
-	const [panelOpen, setPanelOpen] = useState(false);
+	const remembering = state.startsWith("memory") && state !== "memory-panel";
+	const [panelOpen, setPanelOpen] = useState(state === "memory-panel");
 	const [live, setLive] = useState<Live | undefined>(START[state]);
 	const streaming = live === "live" || live === "reconnecting" || live === "offline";
 
@@ -474,6 +479,7 @@ function Prototype({ state }: { state: State }) {
 	);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [memoryOpen, setMemoryOpen] = useState(remembering);
+	const [tab, setTab] = useState<PanelTab["id"]>(state === "memory-panel" ? "memory" : "files");
 	const showSource = (id: string) => {
 		setMemoryOpen(false);
 		if (!matchMedia("(min-width: 64rem)").matches) setPanelOpen(false);
@@ -487,7 +493,7 @@ function Prototype({ state }: { state: State }) {
 				<button
 					type="button"
 					onClick={() => setLive(live === "live" ? "reconnecting" : "live")}
-					className="fixed end-3 bottom-14 z-40 w-56 rounded-xl bg-popover px-3 py-2 text-start text-caption text-muted-foreground shadow-md ring-1 ring-foreground/10 hover:text-foreground"
+					className="fixed end-3 bottom-14 z-40 w-56 rounded-xl bg-surface px-3 py-2 text-start text-caption text-ink/70 ring-1 ring-ink/12 hover:text-ink"
 				>
 					{live === "live" ? "Drop the connection" : "Come back online"}
 				</button>
@@ -528,7 +534,12 @@ function Prototype({ state }: { state: State }) {
 						/>
 					</>
 				}
-				panelActions={<MemoryButton name="Ditto" onClick={() => setMemoryOpen(true)} />}
+				panelTab={tab}
+				onPanelTabChange={setTab}
+				panelTabs={[
+					...sampleTabs("Ditto").slice(0, 1),
+					memoryTab({ name: "Ditto", memory, onShowSource: showSource }),
+				]}
 				overlay={
 					state === "empty" ? undefined : (
 						<>
@@ -626,9 +637,11 @@ function History({
 		if (frozen) requestAnimationFrame(() => scrollToStart());
 	}, [frozen, scrollToStart]);
 
+	const loaded = HISTORY.slice(HISTORY.length - count);
 	return (
 		<ConversationHistory
-			exchanges={HISTORY.slice(HISTORY.length - count)}
+			ids={loaded.map(({ id }) => id)}
+			rowOf={(_, index) => loaded[index]}
 			hasEarlier={count < HISTORY.length}
 			loadingEarlier={loading && count < HISTORY.length}
 			onLoadEarlier={loadEarlier}
@@ -675,7 +688,7 @@ function LiveExchange({ live, onLiveChange }: { live: Live; onLiveChange: (next:
 					{words.slice(0, shown).join("")}
 				</ConversationContent>
 				{live === "stopped" ? (
-					<span className="ps-1 text-caption text-muted-foreground">Stopped</span>
+					<span className="ps-1 text-caption text-ink/70">Stopped</span>
 				) : live !== "done" ? (
 					<ReplyConnection link={live} name="Ditto" onRetry={() => onLiveChange("reconnecting")} />
 				) : null}
@@ -763,9 +776,9 @@ type Sheet = "ditto" | "writer" | "researcher";
 
 function SharePrototype({ state }: { state: State }) {
 	const [activeBot, setActiveBot] = useState<string | undefined>(
-		state === "share-researcher" ? "researcher" : "writer",
+		state === "share-panel" ? undefined : state === "share-researcher" ? "researcher" : "writer",
 	);
-	const [panelOpen, setPanelOpen] = useState(false);
+	const [panelOpen, setPanelOpen] = useState(state === "share-panel");
 	const asked = state !== "share-private";
 	const [share, setShare] = useState<ShareState | undefined>(
 		!asked ? undefined : state === "share-pending" ? "pending" : "shared",
@@ -775,6 +788,7 @@ function SharePrototype({ state }: { state: State }) {
 	const ditto = useExampleMemory(FACTS);
 	const researcher = useExampleMemory([]);
 	const opensProfile = state === "share-profile" || state === "share-edit";
+	const [tab, setTab] = useState<PanelTab["id"]>("memory");
 	const [sheet, setSheet] = useState<Sheet | undefined>(opensProfile ? "ditto" : undefined);
 	const [highlight, setHighlight] = useState<string>();
 	const [jump, setJump] = useState<{ id: string; at: number }>();
@@ -859,12 +873,17 @@ function SharePrototype({ state }: { state: State }) {
 			onSignOut={noop}
 			composer="ready"
 			onSend={noop}
-			panelActions={
-				<MemoryButton
-					name={specialist?.name ?? "Ditto"}
-					onClick={() => setSheet((specialist?.id as Sheet | undefined) ?? "ditto")}
-				/>
-			}
+			panelTab={tab}
+			onPanelTabChange={setTab}
+			panelTabs={[
+				...sampleTabs("Ditto").slice(0, 1),
+				memoryTab({
+					name: specialist?.name ?? "Ditto",
+					memory: activeBot === "writer" ? writer : activeBot === "researcher" ? researcher : ditto,
+					shared: specialist ? undefined : team,
+					onShowSource: showSource,
+				}),
+			]}
 			botSettings={
 				<BotMemorySheet
 					name={sheetBot?.name ?? "Ditto"}

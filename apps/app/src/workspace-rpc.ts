@@ -16,6 +16,7 @@ import type {
 	MovedFact,
 	TurnPublication,
 	TurnSteer,
+	TurnStatus,
 } from "./bot-rpc.ts";
 import type { App, ShownApp } from "./lib/apps.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
@@ -721,6 +722,14 @@ export const TASK_QUIET_MS = 10 * 60_000;
 export const MAX_REVIVALS = 2;
 export const MAX_RETRIES = 2;
 
+export interface BotActivity {
+	turn: string;
+	status: TurnStatus;
+	at: string;
+	subject: string;
+	seen?: true;
+}
+
 export type TurnStanding = { movedAt: number } | "paused" | "over" | "quiet";
 
 export const MAX_TASK_DEPTH = 2;
@@ -830,6 +839,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	taskStarted(bot: string, turn: string): Promise<void>;
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
+	turnMoved(bot: string, activity: BotActivity): void;
+	turnSeen(bot: string, turn: string): boolean;
 	timeline(): Promise<TimelineRecord[]>;
 	threads(): Promise<GroupThreadRecord[]>;
 	thread(id: string): Promise<ThreadView | null>;

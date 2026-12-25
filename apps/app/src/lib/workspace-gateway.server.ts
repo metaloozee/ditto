@@ -261,6 +261,7 @@ const botOrderSchema = z.object({
 
 const PROFILE_FACT = /^\/profile\/([a-z0-9-]+)(\/restore)?$/;
 const DELETE_BOT = /^\/bots\/([a-z0-9-]+)(\/deletion)?$/;
+const SEEN_TURN = /^\/bots\/([a-z0-9-]+)\/turns\/([a-z0-9-]+)\/seen$/;
 const shownSchema = z.object({ shown: z.array(z.templateLiteral(["task-", z.uuid()])) });
 const UNSHARE = /^\/profile\/([a-z0-9-]+)\/unshare$/;
 
@@ -348,6 +349,14 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 		return "refused" in answer
 			? Response.json({ error: answer.refused, work: answer.work }, { status: 409 })
 			: Response.json(answer);
+	}
+	const seen = SEEN_TURN.exec(rest);
+	if (seen && method === "POST") {
+		const [, bot = "", turn = ""] = seen;
+		const isSeen = await admitted.workspace.turnSeen(bot, turn);
+		return isSeen
+			? new Response(null, { status: 204 })
+			: Response.json({ error: "That turn isn’t the bot’s latest" }, { status: 409 });
 	}
 	if (rest === "/reconcile" && method === "POST") {
 		await admitted.workspace.reconcileBotList();

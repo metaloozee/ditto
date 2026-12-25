@@ -137,7 +137,7 @@ function Preview({ state }: { state: State }) {
 			/>
 			<BotSettings
 				name={here.name}
-				role={here.role}
+				role={here.role ?? "Specialist"}
 				face={here.face}
 				access={ACCESS}
 				defaultPair={PAIR}

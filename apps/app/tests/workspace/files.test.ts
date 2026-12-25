@@ -334,7 +334,6 @@ describe("a workspace's private files", () => {
 		await seed(context, workspaceId, "published/p-1/launch.md", "draft");
 		const page = await context.newPage();
 		await open(page, "/?panel=computer");
-		await page.getByRole("button", { name: "Files", exact: true }).click();
 		const panel = page.getByRole("region", { name: "Published files" });
 		const file = panel.getByRole("link", { name: "launch.md" });
 		await file.waitFor();
@@ -386,7 +385,6 @@ describe("a workspace's private files", () => {
 		const named = page.getByRole("list", { name: "Published files" });
 		await named.getByRole("link", { name: "Download launch.md" }).first().waitFor();
 
-		await page.getByRole("button", { name: "Files", exact: true }).click();
 		const panel = page.getByRole("region", { name: "Published files" });
 		await panel.getByText(/^Writer · 5 B · /).waitFor();
 		await panel.getByRole("button", { name: "More for launch.md" }).click();

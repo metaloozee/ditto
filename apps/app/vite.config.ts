@@ -23,7 +23,7 @@ export default defineConfig({
 	plugins: lazyPlugins(() => [
 		tailwindcss(),
 		tanstackStart(),
-		viteReact(),
+		viteReact({ compiler: true }),
 		process.env.DITTO_TEST_STAGE === "true" && testDependencies,
 	]),
 });

@@ -7,7 +7,18 @@ import { PublishedFiles } from "#/components/published-files.tsx";
 import { TaskNotice } from "#/components/tasks.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 
-import { Home, Messages, MockScreen, Said, StateNav, useHome } from "./-sample.tsx";
+import {
+	filesTab,
+	Home,
+	Messages,
+	MockScreen,
+	RECENT_FILES,
+	Said,
+	sampleFile,
+	SCOUT,
+	StateNav,
+	useHome,
+} from "./-sample.tsx";
 
 const STATES = ["many", "few", "empty", "fails", "named", "task"] as const;
 type State = (typeof STATES)[number];
@@ -30,36 +41,15 @@ function FileDesigns() {
 	);
 }
 
-const SCOUT = { name: "Scout", deleted: true };
-const file = (
-	name: string,
-	bytes: number,
-	day: string,
-	time: string,
-	bot: WorkspaceFile["bot"],
-): WorkspaceFile => ({ link: `/design/files?file=${name}`, name, bytes, day, time, bot });
-
-const RECENT = [
-	file("launch.md", 4_300, "Today", "2:14 PM", { name: "Writer" }),
-	file("pricing-table.html", 11_264, "Today", "1:50 PM", { name: "Writer" }),
-	file("vendor-prices.csv", 2_867, "Today", "10:31 AM", { name: "Researcher" }),
-	file("seats-40-comparison.xlsx", 38_912, "Today", "10:12 AM", { name: "Analyst" }),
-	file("launch-hero.png", 1_468_006, "Yesterday", "4:20 PM", { name: "Writer" }),
-	file("dpa-summary.pdf", 217_088, "Yesterday", "11:24 AM", { name: "Researcher" }),
-	file("q4-usage-export-all-workspaces-2026-12-01.csv", 6_396_313, "Monday", "9:40 AM", {
-		name: "Analyst",
-	}),
-	file("competitor-notes.md", 18_432, "December 9", "3:05 PM", SCOUT),
-];
 const OLDER = Array.from({ length: 20 }, (_, week) => {
 	const day = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric" }).format(
 		new Date(2026, 11, 4 - week * 7),
 	);
 	const of = 49 - week;
 	return [
-		file(`weekly-update-${of}.md`, 1_946, day, "5:00 PM", { name: "Writer" }),
-		file(`churn-week-${of}.csv`, 24_576, day, "9:00 AM", { name: "Analyst" }),
-		file(`interviews-week-${of}.zip`, 25_165_824, day, "8:30 AM", SCOUT),
+		sampleFile(`weekly-update-${of}.md`, 1_946, day, "5:00 PM", { name: "Writer" }),
+		sampleFile(`churn-week-${of}.csv`, 24_576, day, "9:00 AM", { name: "Analyst" }),
+		sampleFile(`interviews-week-${of}.zip`, 25_165_824, day, "8:30 AM", SCOUT),
 	];
 }).flat();
 
@@ -71,26 +61,31 @@ const NAMED = [
 function Preview({ state }: { state: State }) {
 	const named = state === "named" || state === "task";
 	const home = useHome(state === "task" ? "ditto" : "writer", !named);
-	const [open, setOpen] = useState(!named);
 	const [files, setFiles] = useState<readonly WorkspaceFile[]>(
-		state === "empty" ? [] : state === "few" ? RECENT.slice(0, 5) : [...RECENT, ...OLDER],
+		state === "empty"
+			? []
+			: state === "few"
+				? RECENT_FILES.slice(0, 5)
+				: [...RECENT_FILES, ...OLDER],
 	);
 	const fails = useRef(state === "fails");
 	return (
 		<Home
 			home={home}
 			screen={
-				<ScreenFrame role="img" aria-label="Writer’s screen, live">
+				<ScreenFrame
+					role="img"
+					aria-label="Writer’s screen, live"
+					caption={<ScreenCaption>Writer’s screen · watching only</ScreenCaption>}
+				>
 					<MockScreen page="writer" />
-					<ScreenCaption>Watching only</ScreenCaption>
 				</ScreenFrame>
 			}
-			onOpenFiles={() => setOpen(true)}
-			panelView={
-				open ? (
+			panelTabs={[
+				filesTab(
+					files.length,
 					<FilesPanel
 						files={files}
-						onBack={() => setOpen(false)}
 						onDelete={async (gone) => {
 							await new Promise((done) => setTimeout(done, 500));
 							if (fails.current) {
@@ -101,9 +96,9 @@ function Preview({ state }: { state: State }) {
 							toast({ id: "file-deleted", state: "success", message: `${gone.name} is deleted` });
 							return true;
 						}}
-					/>
-				) : undefined
-			}
+					/>,
+				),
+			]}
 			messages={
 				state === "named" && home.place === "writer" ? (
 					<Messages>

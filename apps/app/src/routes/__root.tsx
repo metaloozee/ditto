@@ -1,6 +1,7 @@
 import { createRootRoute, HeadContent, Scripts } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
+import { NotFound } from "#/components/not-found.tsx";
 import { Toasts } from "#/components/ui/toast.tsx";
 
 import appCss from "../styles.css?url";
@@ -25,6 +26,7 @@ export const Route = createRootRoute({
 		],
 	}),
 	shellComponent: RootDocument,
+	notFoundComponent: NotFound,
 });
 
 const themeScript = `(() => {

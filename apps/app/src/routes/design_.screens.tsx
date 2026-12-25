@@ -246,7 +246,7 @@ function BotPreview({ state }: { state: "own" | "taken" | "released" | "waiting"
 						<Said you>Lay out the pricing table in the CMS.</Said>
 						<Said>The copy is ready. I’ll open the CMS and lay out the table.</Said>
 						{waiting ? (
-							<span className="ps-1 text-muted-foreground">
+							<span className="ps-1 text-ink/70">
 								<LinearDots size={14} color="currentColor" />
 							</span>
 						) : (

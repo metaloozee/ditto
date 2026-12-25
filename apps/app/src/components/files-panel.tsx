@@ -1,14 +1,13 @@
 import { ScrollArea } from "@base-ui/react/scroll-area";
 import {
-	ArrowLeft01Icon,
 	Delete02Icon,
 	Download04Icon,
-	Folder01Icon,
+	File01Icon,
 	MoreHorizontalIcon,
 	Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { fileSize } from "#/components/published-files.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -30,6 +29,8 @@ export interface WorkspaceFile {
 	time: string;
 }
 
+const kindOf = (name: string) => /[^.]\.([a-z0-9]{1,4})$/i.exec(name)?.[1];
+
 type Question = "asking" | "deleting" | "failed";
 
 const SEARCH_FROM = 9;
@@ -40,13 +41,11 @@ export function FilesPanel({
 	files: read,
 	failed,
 	onRetry,
-	onBack,
 	onDelete,
 }: {
 	files: readonly WorkspaceFile[] | undefined;
 	failed?: boolean;
 	onRetry?: () => void;
-	onBack: () => void;
 	onDelete: (file: WorkspaceFile) => Promise<boolean>;
 }) {
 	const files = read ?? [];
@@ -59,9 +58,8 @@ export function FilesPanel({
 			else next.delete(link);
 			return next;
 		});
-	const back = useRef<HTMLButtonElement>(null);
+	const panel = useRef<HTMLElement>(null);
 	const list = useRef<HTMLDivElement>(null);
-	useEffect(() => back.current?.focus({ preventScroll: true }), []);
 
 	const words = query.trim().toLowerCase();
 	const found = words
@@ -78,7 +76,7 @@ export function FilesPanel({
 		focusNext.current = undefined;
 		const row =
 			link && list.current?.querySelector(`[data-file="${CSS.escape(link)}"] [aria-haspopup]`);
-		(row instanceof HTMLElement ? row : back.current)?.focus();
+		(row instanceof HTMLElement ? row : panel.current)?.focus();
 	}, [asked]);
 	const remove = async (file: WorkspaceFile) => {
 		if (asked.get(file.link) === "deleting") return;
@@ -94,36 +92,17 @@ export function FilesPanel({
 
 	return (
 		<section
-			aria-labelledby="files-title"
-			className="flex min-h-0 flex-1 flex-col transition-[opacity,translate] duration-300 ease-out-strong starting:translate-x-4 starting:opacity-0 motion-reduce:starting:translate-x-0"
+			ref={panel}
+			tabIndex={-1}
+			aria-label="Published files"
+			className="-mx-4 flex min-h-0 flex-1 flex-col outline-none"
 		>
-			<header className="flex shrink-0 flex-col gap-3 px-4 pb-3 lg:pt-4">
-				<div className="flex items-center gap-2">
-					<Button
-						ref={back}
-						variant="ghost"
-						size="icon"
-						className="-ms-1.5 text-muted-foreground max-md:size-10"
-						aria-label="Back to the computer"
-						onClick={onBack}
-					>
-						<HugeiconsIcon icon={ArrowLeft01Icon} />
-					</Button>
-					<h2 id="files-title" className="min-w-0 flex-1 text-heading font-semibold">
-						Published files
-					</h2>
-					{files.length > 0 && (
-						<span role="status" className="text-caption text-muted-foreground tabular-nums">
-							{words ? `${found.length} of ${files.length}` : files.length}
-							<span className="sr-only"> files</span>
-						</span>
-					)}
-				</div>
-				{files.length >= SEARCH_FROM && (
-					<div className="relative">
+			{files.length >= SEARCH_FROM && (
+				<div className="mx-4 mb-1 flex shrink-0 items-center">
+					<div className="relative min-w-0 flex-1">
 						<HugeiconsIcon
 							icon={Search01Icon}
-							className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+							className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-ink/70"
 						/>
 						<Input
 							type="search"
@@ -134,12 +113,20 @@ export function FilesPanel({
 							className="ps-8 max-md:h-10 [&::-webkit-search-cancel-button]:hidden"
 						/>
 					</div>
-				)}
-			</header>
+					<span role="status" className="shrink-0 text-caption text-ink/70 tabular-nums">
+						{words && (
+							<span className="ps-3">
+								{`${found.length} of ${files.length}`}
+								<span className="sr-only"> files</span>
+							</span>
+						)}
+					</span>
+				</div>
+			)}
 			{failed && (
 				<p
 					role="alert"
-					className={`shrink-0 px-6 text-center text-pretty text-muted-foreground ${read ? "pb-3" : "py-12"}`}
+					className={`shrink-0 px-6 text-center text-pretty text-ink/70 ${read ? "pb-3" : "py-12"}`}
 				>
 					{read ? "The file list didn’t refresh." : "Your files didn’t load."}{" "}
 					<Button variant="link" size="sm" className="h-auto px-0 align-baseline" onClick={onRetry}>
@@ -153,9 +140,9 @@ export function FilesPanel({
 						<span className="sr-only" role="status">
 							Loading files
 						</span>
-						<Skeleton className="h-11" />
-						<Skeleton className="h-11" />
-						<Skeleton className="h-11" />
+						<Skeleton className="h-12" />
+						<Skeleton className="h-12" />
+						<Skeleton className="h-12" />
 					</div>
 				)
 			) : files.length === 0 ? (
@@ -171,12 +158,12 @@ export function FilesPanel({
 				<ScrollArea.Root className="relative flex min-h-0 flex-1 flex-col">
 					<ScrollArea.Viewport
 						ref={list}
-						className="min-h-0 flex-1 overscroll-contain outline-none [mask-image:linear-gradient(to_top,transparent,black_min(3rem,var(--scroll-area-overflow-y-end,0px)))] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+						className="min-h-0 flex-1 overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
 					>
 						<ScrollArea.Content className="flex flex-col gap-2 px-4 pb-4" style={{ minWidth: 0 }}>
 							{days.map((group) => (
 								<section key={group.day} aria-label={group.day}>
-									<h3 className="sticky top-0 z-10 bg-popover py-1.5 text-caption font-medium text-muted-foreground lg:bg-background">
+									<h3 className="sticky top-0 z-10 bg-surface py-2 text-caption font-medium text-ink/70 lg:bg-ground">
 										{group.day}
 									</h3>
 									<ul className="flex flex-col">
@@ -215,7 +202,7 @@ export function FilesPanel({
 						</ScrollArea.Content>
 					</ScrollArea.Viewport>
 					<ScrollArea.Scrollbar className="absolute inset-y-1 end-1 z-20 flex w-1 justify-center opacity-0 transition-opacity duration-300 ease-out data-hovering:opacity-100 data-hovering:duration-150 data-scrolling:opacity-100 data-scrolling:duration-0">
-						<ScrollArea.Thumb className="w-full rounded-full bg-muted-foreground/25" />
+						<ScrollArea.Thumb className="w-full rounded-full bg-ink/12" />
 					</ScrollArea.Scrollbar>
 				</ScrollArea.Root>
 			)}
@@ -227,19 +214,25 @@ function Row({ file, onAsk }: { file: WorkspaceFile; onAsk: () => void }) {
 	return (
 		<li
 			data-file={file.link}
-			className="relative -mx-2 flex min-h-13 items-center gap-2 rounded-lg ps-2 pe-1 transition-[background-color] duration-150 ease-out [contain-intrinsic-size:auto_3.25rem] [content-visibility:auto] hover:bg-foreground/4"
+			className="relative -mx-2 flex min-h-14 items-center gap-3 rounded-lg ps-2 pe-1 transition-[background-color] duration-150 ease-out [contain-intrinsic-size:auto_3.5rem] [content-visibility:auto] hover:bg-ink/6"
 		>
-			<div className="grid min-w-0 flex-1 py-1.5 leading-tight">
+			<span
+				aria-hidden
+				className="grid h-10 w-12 shrink-0 place-items-center rounded-md bg-ink/6 text-caption font-medium text-ink/70 uppercase"
+			>
+				{kindOf(file.name) ?? <HugeiconsIcon icon={File01Icon} className="size-5" />}
+			</span>
+			<div className="grid min-w-0 flex-1 py-2">
 				<a
 					href={file.link}
 					target="_blank"
 					rel="noopener"
 					title={file.name}
-					className="truncate font-medium outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+					className="truncate font-medium outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset"
 				>
 					{file.name}
 				</a>
-				<span className="truncate text-caption text-muted-foreground tabular-nums">
+				<span className="truncate text-caption text-ink/70 tabular-nums">
 					{byName(file)} · {fileSize(file.bytes)} · {file.time}
 				</span>
 			</div>
@@ -249,7 +242,7 @@ function Row({ file, onAsk }: { file: WorkspaceFile; onAsk: () => void }) {
 						<Button
 							variant="ghost"
 							size="icon"
-							className="relative z-1 shrink-0 text-muted-foreground max-md:size-10"
+							className="relative z-1 shrink-0 text-ink/70 max-md:size-10"
 							aria-label={`More for ${file.name}`}
 						/>
 					}
@@ -287,7 +280,7 @@ function Ask({
 			role="group"
 			data-file={file.link}
 			aria-label={`Delete ${file.name}?`}
-			className="-mx-2 my-1 flex flex-col gap-3 rounded-lg bg-muted p-3"
+			className="-mx-2 my-1 flex flex-col gap-3 rounded-lg bg-ink/6 p-3"
 			onKeyDown={(event) => {
 				if (event.key !== "Escape" || state === "deleting") return;
 				event.stopPropagation();
@@ -296,11 +289,11 @@ function Ask({
 		>
 			<div>
 				<p className="font-medium wrap-anywhere">Delete {file.name}?</p>
-				<p className="text-caption text-pretty text-muted-foreground">
+				<p className="text-caption text-pretty text-ink/70">
 					You can’t undo this. Links to it stop working.
 				</p>
 				{state === "failed" && (
-					<p role="alert" className="mt-1 text-caption text-pretty text-destructive">
+					<p role="alert" className="mt-1 text-caption text-pretty text-danger">
 						The file wasn’t deleted. Try again.
 					</p>
 				)}
@@ -324,12 +317,9 @@ function Ask({
 }
 
 const Nothing = () => (
-	<div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
-		<span className="grid size-10 place-items-center rounded-full bg-muted text-muted-foreground">
-			<HugeiconsIcon icon={Folder01Icon} className="size-5" />
-		</span>
+	<div className="flex flex-col gap-1 px-4 py-3">
 		<p className="font-medium">No published files yet</p>
-		<p className="max-w-64 text-caption text-pretty text-muted-foreground">
+		<p className="max-w-sm text-caption text-pretty text-ink/70">
 			Ask a bot to publish a file and it appears here. It stays even if you delete the bot.
 		</p>
 	</div>

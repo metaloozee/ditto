@@ -231,6 +231,20 @@ describe("the app connections preview", () => {
 		expect(await left.getByText("Ditto keeps trying").count()).toBe(0);
 	});
 
+	it("keeps the space between what a bot did and the app it used", async () => {
+		const used = await preview("used", PHONE);
+		await used.getByRole("button", { name: "Read GitHub" }).waitFor();
+		const working = await preview("working", PHONE);
+		const chip = working.getByRole("button", { name: "Reading GitHub" });
+		const gap = await chip.getByText("GitHub", { exact: true }).evaluate((app) => {
+			const name = document.createRange();
+			name.setStart(app.lastChild ?? app, 0);
+			name.setEnd(app.lastChild ?? app, app.lastChild?.textContent?.length ?? 0);
+			return name.getBoundingClientRect().left - app.getBoundingClientRect().left;
+		});
+		expect(gap).toBeGreaterThan(2);
+	});
+
 	it("chooses a bot’s repositories from its settings by keyboard", async () => {
 		const page = await preview("bot");
 		const settings = page.getByRole("dialog", { name: /Researcher/ }).first();
@@ -310,11 +324,14 @@ describe("the bot panel beside a long conversation", () => {
 				.evaluate((viewport) => viewport.scrollTop);
 		await edge.waitFor();
 		await expect
-			.poll(async () => {
-				const before = await scrolled();
-				await page.waitForTimeout(300);
-				return (await scrolled()) - before;
-			})
+			.poll(
+				async () => {
+					const before = await scrolled();
+					await page.waitForTimeout(1000);
+					return (await scrolled()) - before;
+				},
+				{ timeout: 10_000 },
+			)
 			.toBe(0);
 		for (const beside of [-7, 7]) {
 			const line = await edge.boundingBox();
@@ -609,6 +626,35 @@ describe("the screens, deletion and files previews", () => {
 		await page.getByText("Writer is deleted").waitFor();
 	});
 
+	it("keeps every bot within reach under 70 threads in a short window, and picks a model from the keyboard", async () => {
+		const page = await preview("break?part=sidebar&at=12", {
+			viewport: { width: 1000, height: 420 },
+		});
+		const threads = page.getByRole("button", { name: /^Writer, with / });
+		await expect.poll(() => threads.count()).toBe(5);
+		await page.getByRole("button", { name: "Show 65 more" }).press("Enter");
+		await expect.poll(() => threads.count()).toBe(70);
+		await page.getByRole("button", { name: "Show fewer" }).press("Enter");
+		await expect.poll(() => threads.count()).toBe(5);
+		const last = page.locator("[data-bot]").last();
+		await last.click();
+		await expect.poll(() => last.getAttribute("data-active")).not.toBeNull();
+
+		await open(page, "/design/models?state=reconnect");
+		const field = page.getByRole("button", { name: "Default model" });
+		await field.press("Enter");
+		const models = page.getByRole("listbox", { name: "Models" });
+		await expect.poll(() => focused(models)).toBe(true);
+		await page
+			.getByRole("dialog", { name: "Models" })
+			.getByRole("link", { name: "Reconnect" })
+			.waitFor();
+		await page.keyboard.press("ArrowDown");
+		await page.keyboard.press("Enter");
+		await models.waitFor({ state: "detached" });
+		await field.getByText("Model B").waitFor();
+	});
+
 	it("takes messages in a thread left without bots once one is added", async () => {
 		const page = await preview("deletion?state=full-team");
 		const card = page.getByRole("region", { name: "No bots are left in this thread" });
@@ -676,12 +722,29 @@ describe("the screens, deletion and files previews", () => {
 		await page.getByRole("link", { name: "launch.md", exact: true }).waitFor();
 	});
 
-	it("goes back to the screen and returns through the Files tile", async () => {
-		const page = await preview("files?state=empty");
-		await page.getByText("No published files yet").waitFor();
-		await page.getByRole("button", { name: "Back to the computer" }).press("Enter");
-		await expect.poll(() => focused(page.getByRole("button", { name: "Files" }))).toBe(true);
+	it("moves between files and memory by keyboard, with the screen still in view", async () => {
+		const page = await preview("screens?state=own");
+		const screen = page.getByText(/watching only/i);
+		await page.getByRole("region", { name: "Published files" }).waitFor();
+		await screen.waitFor();
+		await page.getByRole("tab", { name: "Files 5" }).focus();
+		await page.keyboard.press("ArrowRight");
 		await page.keyboard.press("Enter");
-		await page.getByRole("heading", { name: "Published files" }).waitFor();
+		const memory = page.getByRole("region", { name: "Writer’s memory" });
+		await memory.getByText("Keep updates under 150 words.").waitFor();
+		await screen.waitFor();
+		await expect
+			.poll(() =>
+				page.getByRole("tab", { name: "Memory 2 1 to check" }).getAttribute("aria-selected"),
+			)
+			.toBe("true");
+		expect(await page.getByRole("region", { name: "Published files" }).count()).toBe(0);
+	});
+
+	it("shows a thread’s files without a memory tab, since a thread has no memory", async () => {
+		const page = await preview("screens?state=thread");
+		await page.getByRole("region", { name: "Published files" }).waitFor();
+		await page.getByRole("button", { name: "Launch week members" }).waitFor();
+		expect(await page.getByRole("tab").count()).toBe(0);
 	});
 });

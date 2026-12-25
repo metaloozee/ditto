@@ -1,5 +1,4 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useState } from "react";
 
 import { previewAccount, type SettingsSection, SettingsView } from "#/components/account.tsx";
@@ -18,6 +17,7 @@ import {
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { WorkspaceView } from "#/components/workspace.tsx";
+import { cn } from "#/lib/cn.ts";
 import {
 	canMessage,
 	type Connection,
@@ -28,6 +28,8 @@ import {
 	type Pair,
 } from "#/lib/model-access.ts";
 import type { Workspace } from "#/lib/workspace.ts";
+
+import { sampleTabs } from "./-sample.tsx";
 
 const SETTINGS = [
 	"none",
@@ -42,6 +44,8 @@ const SETTINGS = [
 	"reconnect-key",
 	"not-offered",
 	"select",
+	"select-many",
+	"select-limited",
 	"disconnect",
 ] as const;
 const BOT = ["bot-default", "bot-override"] as const;
@@ -58,6 +62,11 @@ const STATES = [...SETTINGS, ...BOT, ...CHAT] as const;
 type State = (typeof STATES)[number];
 
 const OPENCODE_MODELS = ["Model A", "Model B"];
+const MANY_MODELS = Array.from(
+	{ length: 24 },
+	(_, index) =>
+		`Model ${index + 1}${index % 5 === 3 ? " with a much longer name that has to be cut" : ""}`,
+);
 const INCLUDED_MODEL = "Model C";
 const PAIR_A: Pair = { connectionId: "oc", model: "Model A" };
 const PAIR_B: Pair = { connectionId: "oc", model: "Model B" };
@@ -133,6 +142,27 @@ function settingsStart(state: (typeof SETTINGS)[number]): {
 				chatgptOffered: true,
 				defaultPair: PAIR_A,
 			};
+		case "select-many":
+			return {
+				access: {
+					connections: [
+						{ ...opencode("Connected"), models: MANY_MODELS },
+						{ ...chatgpt("Connected"), models: ["Model D", "Model E", "Model F"] },
+					],
+					included: INCLUDED_MODEL,
+				},
+				chatgptOffered: true,
+				defaultPair: { connectionId: "gpt", model: "Model E" },
+			};
+		case "select-limited":
+			return {
+				access: {
+					connections: [opencode("Throttled", RESETS_AT), chatgpt("Unavailable")],
+					included: INCLUDED_MODEL,
+				},
+				chatgptOffered: true,
+				defaultPair: { connectionId: INCLUDED, model: INCLUDED_MODEL },
+			};
 		case "reconnect-key":
 			return {
 				access: { connections: [opencode("ReconnectNeeded")], included: INCLUDED_MODEL },
@@ -170,12 +200,12 @@ function ModelDesigns() {
 		<>
 			<nav
 				aria-label="Model access states"
-				className="fixed end-3 bottom-3 z-40 max-w-[calc(100vw-1.5rem)] rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10 sm:max-w-xl"
+				className="fixed end-3 bottom-3 z-40 max-w-[calc(100vw-1.5rem)] rounded-xl bg-surface p-1 ring-1 ring-ink/12 sm:max-w-xl"
 			>
 				<details open className="group">
-					<summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-2.5 py-1 text-caption text-muted-foreground select-none [&::-webkit-details-marker]:hidden">
+					<summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-2 py-1 text-caption text-ink/70 select-none [&::-webkit-details-marker]:hidden">
 						<span>
-							State: <span className="text-foreground">{state}</span>
+							State: <span className="text-ink">{state}</span>
 						</span>
 						<span className="group-open:hidden">Show</span>
 						<span className="hidden group-open:inline">Hide</span>
@@ -251,7 +281,7 @@ function SettingsPrototype({ state }: { state: (typeof SETTINGS)[number] }) {
 						onReconnect={(id) => setConnection(id, { state: "Connected" })}
 						initialConnecting={state === "connect"}
 						initialDisconnecting={state === "disconnect" ? "oc" : undefined}
-						pairSelectOpen={state === "select"}
+						pairSelectOpen={state.startsWith("select")}
 					/>
 				),
 			}}
@@ -268,8 +298,8 @@ const INTERRUPTIONS: Partial<Record<State, Interruption>> = {
 };
 
 function WorkspacePrototype({ state }: { state: State }) {
-	const [panelOpen, setPanelOpen] = useState(state === "bot-default" || state === "bot-override");
-	const [settingsOpen, setSettingsOpen] = useState(panelOpen);
+	const [panelOpen, setPanelOpen] = useState(false);
+	const [settingsOpen, setSettingsOpen] = useState(state.startsWith("bot"));
 	const [override, setOverride] = useState<Pair | undefined>(
 		state === "bot-override" ? PAIR_B : undefined,
 	);
@@ -304,6 +334,7 @@ function WorkspacePrototype({ state }: { state: State }) {
 			onSignOut={noop}
 			composer={composer}
 			onOpenBotSettings={() => setSettingsOpen(true)}
+			panelTabs={sampleTabs("Ditto").slice(0, 1)}
 			botSettings={
 				<BotSettings
 					name="Ditto"
@@ -372,15 +403,15 @@ function Switcher<T extends State>({
 }) {
 	return (
 		<div className="flex flex-wrap items-center gap-1">
-			<span className="w-14 ps-1.5 text-caption text-muted-foreground">{label}</span>
+			<span className="w-14 ps-2 text-caption text-ink/70">{label}</span>
 			{items.map((name) => (
 				<Link
 					key={name}
 					to="/design/models"
 					search={{ state: name }}
 					className={cn(
-						"rounded-lg px-2.5 py-1 text-caption text-muted-foreground",
-						name === current && "bg-muted text-foreground",
+						"rounded-lg px-2 py-1 text-caption text-ink/70",
+						name === current && "bg-ink/6 text-ink",
 					)}
 					aria-current={name === current ? "page" : undefined}
 				>

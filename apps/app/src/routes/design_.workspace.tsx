@@ -2,6 +2,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
+import { ScreenCaption, ScreenFrame } from "#/components/bot-screen.tsx";
+import type { PanelTab } from "#/components/computer-panel.tsx";
 import type { ComputerPower } from "#/components/computer-power.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import type { CreateBot } from "#/components/new-bot.tsx";
@@ -13,6 +15,8 @@ import {
 } from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
 import { MAX_SPECIALISTS } from "#/workspace-rpc.ts";
+
+import { ACTIVITY, FULL_TEAM, LAUNCH, MockScreen, PRICING, sampleTabs } from "./-sample.tsx";
 
 const STATES = [
 	"opened",
@@ -27,6 +31,8 @@ const STATES = [
 	"failed",
 	"bots",
 	"full-team",
+	"activity",
+	"activity-unpinned",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -50,7 +56,10 @@ const teamBot = (name: string, role = "Specialist"): TeamBot => ({
 	face: <DittoMark bot={name} still />,
 });
 const BUBBLE = teamBot("Bubble", "Reads vendor sites");
+const IS_BUSY: readonly State[] = ["activity", "activity-unpinned"];
 const TEAMS: Partial<Record<State, TeamBot[]>> = {
+	activity: FULL_TEAM,
+	"activity-unpinned": FULL_TEAM,
 	bots: [BUBBLE],
 	"full-team": [
 		BUBBLE,
@@ -72,14 +81,14 @@ function WorkspaceDesigns() {
 		<>
 			<nav
 				aria-label="Workspace states"
-				className="fixed end-3 bottom-3 z-40 flex flex-wrap gap-1 rounded-xl bg-popover p-1 shadow-md ring-1 ring-foreground/10"
+				className="fixed end-3 bottom-3 z-40 flex flex-wrap gap-1 rounded-xl bg-surface p-1 ring-1 ring-ink/12"
 			>
 				{STATES.map((name) => (
 					<Link
 						key={name}
 						to="/design/workspace"
 						search={{ state: name }}
-						className="rounded-lg px-2.5 py-1 text-caption text-muted-foreground aria-[current=page]:bg-muted aria-[current=page]:text-foreground"
+						className="rounded-lg px-2 py-1 text-caption text-ink/70 aria-[current=page]:bg-ink/6 aria-[current=page]:text-ink"
 						aria-current={name === state ? "page" : undefined}
 						activeOptions={{ includeSearch: true }}
 					>
@@ -101,7 +110,11 @@ function WorkspaceDesigns() {
 function Home({ state }: { state: State }) {
 	const [bots, setBots] = useState(TEAMS[state] ?? []);
 	const [activeBot, setActiveBot] = useState<string>();
+	const isBusy = IS_BUSY.includes(state);
 	const [running, setRunning] = useState(ON.includes(state));
+	const [place, setPlace] = useState<"desk" | "timeline" | "apps">();
+	const [thread, setThread] = useState<string>();
+	const [tab, setTab] = useState<PanelTab["id"]>("files");
 	const [confirming, setConfirming] = useState(state === "stop-asks");
 	const stopped = () => {
 		setConfirming(false);
@@ -129,14 +142,50 @@ function Home({ state }: { state: State }) {
 				onStopAnyway: stopped,
 				onKeepRunning: () => setConfirming(false),
 			}}
-			sidebarPinned={state !== "unpinned"}
+			sidebarPinned={!state.endsWith("unpinned")}
 			panelOpen={state === "panel" || state === "starting" || ON.includes(state)}
 			onPanelOpenChange={noop}
+			onOpenBotSettings={noop}
+			panelTab={tab}
+			onPanelTabChange={setTab}
+			panelTabs={sampleTabs(bots?.find(({ id }) => id === activeBot)?.name ?? "Ditto")}
+			screen={
+				running && (
+					<ScreenFrame caption={<ScreenCaption>Shared browser · watching only</ScreenCaption>}>
+						<MockScreen page="shared" />
+					</ScreenFrame>
+				)
+			}
 			onSignOut={noop}
 			bots={bots}
 			activeBot={activeBot}
 			messages={activeBot && <></>}
-			onSelectBot={setActiveBot}
+			onSelectBot={(id) => {
+				setActiveBot(id);
+				setPlace(undefined);
+				setThread(undefined);
+			}}
+			activity={
+				isBusy
+					? { ...ACTIVITY, [workspace.chiefOfStaff.id]: ACTIVITY.ditto ?? { state: "working" } }
+					: undefined
+			}
+			threads={{
+				list: isBusy ? [LAUNCH, PRICING] : [],
+				active: thread,
+				onSelect: (id) => {
+					setThread(id);
+					setPlace(undefined);
+				},
+				onNew: noop,
+			}}
+			desk={{ pending: isBusy ? 1 : 0, open: place === "desk", onOpen: () => setPlace("desk") }}
+			timeline={{ open: place === "timeline", onOpen: () => setPlace("timeline") }}
+			apps={{
+				open: place === "apps",
+				onOpen: () => setPlace("apps"),
+				trouble: isBusy ? "Gmail: sign in again" : undefined,
+			}}
 			onCreateBot={create}
 		/>
 	);

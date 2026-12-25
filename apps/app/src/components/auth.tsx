@@ -34,11 +34,11 @@ export function AuthPanel({
 }) {
 	return (
 		<div className="flex w-full max-w-sm flex-col gap-8 duration-300 ease-out motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1">
-			<header className="flex flex-col items-start gap-5">
+			<header className="flex flex-col items-start gap-4">
 				<DittoMark className="size-12" />
-				<div className="flex flex-col gap-1.5">
+				<div className="flex flex-col gap-2">
 					<h1>{title}</h1>
-					<p className="text-pretty text-muted-foreground">{description}</p>
+					<p className="text-pretty text-ink/70">{description}</p>
 				</div>
 			</header>
 			{children}
@@ -49,7 +49,7 @@ export function AuthPanel({
 function LastUsed({ method, lastUsed }: { method: Method; lastUsed?: Method }) {
 	return (
 		method === lastUsed && (
-			<Badge className="absolute end-3 top-0 -translate-y-1/2 in-[.layer-primary]:ring-2 in-[.layer-primary]:ring-background">
+			<Badge className="absolute end-3 top-0 -translate-y-1/2 in-data-[variant=default]:ring-2 in-data-[variant=default]:ring-ground">
 				Last used
 			</Badge>
 		)
@@ -114,10 +114,10 @@ const checkCode = (code: string) =>
 			? undefined
 			: "The code is 6 digits.";
 
-const inlineLink = "font-medium text-link underline-offset-4 hover:underline";
+const inlineLink = "font-medium text-accent underline-offset-4 hover:underline";
 
 function SwitchFlow({ children }: { children: ReactNode }) {
-	return <p className="text-center text-muted-foreground">{children}</p>;
+	return <p className="text-center text-ink/70">{children}</p>;
 }
 
 export function SignInForm({
@@ -338,7 +338,7 @@ export function CodeForm({
 									</InputOTP>
 								</div>
 								{error && (
-									<p id={`${id}-error`} className="text-caption text-destructive">
+									<p id={`${id}-error`} className="text-caption text-danger">
 										{error}
 									</p>
 								)}
@@ -350,7 +350,7 @@ export function CodeForm({
 					{submitLabel}
 				</Button>
 			</form>
-			<div className="flex flex-col gap-2 text-center text-muted-foreground">
+			<div className="flex flex-col gap-2 text-center text-ink/70">
 				<p>
 					{needsNewCode ? "Need a new code? " : "Didn’t get it? "}
 					{resendIn > 0 ? (
@@ -358,7 +358,7 @@ export function CodeForm({
 					) : (
 						<button
 							type="button"
-							className={`${inlineLink} disabled:pointer-events-none disabled:text-muted-foreground`}
+							className={`${inlineLink} disabled:pointer-events-none disabled:text-ink/70`}
 							disabled={resending}
 							onClick={() => {
 								resendRequested.current = true;
@@ -376,7 +376,7 @@ export function CodeForm({
 }
 
 export function CodeSentTo({ email, conditional }: { email: string; conditional?: boolean }) {
-	const address = <span className="font-medium text-foreground wrap-anywhere">{email}</span>;
+	const address = <span className="font-medium text-ink wrap-anywhere">{email}</span>;
 	return conditional ? (
 		<>If {address} has email sign-in, a code is on its way. It expires in 5 minutes.</>
 	) : (

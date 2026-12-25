@@ -1,14 +1,10 @@
 import {
-	AiBrain01Icon,
 	Alert02Icon,
 	Cancel01Icon,
 	MoreHorizontalIcon,
-	SquareLock02Icon,
 	Tick02Icon,
-	UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import * as React from "react";
 
 import { FACT_LENGTH } from "#/bot-rpc.ts";
@@ -23,8 +19,8 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
 import { Textarea } from "#/components/ui/textarea.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
+import { cn } from "#/lib/cn.ts";
 import type { MemoryChange, MemoryScope, RememberedFact, UntrustedSource } from "#/lib/memory.ts";
 
 export interface BotMemory {
@@ -69,7 +65,7 @@ function next(kind: MemoryChange["kind"], name: string, scope: MemoryScope) {
 }
 
 function Origin({ source, start = false }: { source: UntrustedSource; start?: boolean }) {
-	const mono = (text: string) => <span className="font-mono text-[0.75rem]">{text}</span>;
+	const mono = (text: string) => <span className="font-mono text-caption">{text}</span>;
 	switch (source.kind) {
 		case "computer":
 			return start ? "From the shared computer" : "from the shared computer";
@@ -114,16 +110,13 @@ function Caption({
 	const latest = fact.versions.at(-1);
 	const source = fact.source;
 	return (
-		<p
-			role="status"
-			className="text-caption text-pretty wrap-break-word text-muted-foreground tabular-nums"
-		>
+		<p role="status" className="text-caption text-pretty wrap-break-word text-ink/70 tabular-nums">
 			{recent ? (
 				<>
 					{recent.kind !== "forgotten" && (
 						<HugeiconsIcon
 							icon={Tick02Icon}
-							className="me-1 inline size-3.5 align-[-0.15em] text-success"
+							className="me-1 inline size-3.5 align-[-0.15em] text-ink"
 						/>
 					)}
 					{next(recent.kind, name, scope)}
@@ -155,6 +148,13 @@ function Caption({
 	);
 }
 
+const MADE: Record<RememberedFact["versions"][number]["how"], string> = {
+	saved: "Saved",
+	edited: "Edited",
+	restored: "Restored",
+	tidied: "Tidied",
+};
+
 function Versions({
 	fact,
 	onRestore,
@@ -163,45 +163,28 @@ function Versions({
 	onRestore: (index: number) => void;
 }) {
 	return (
-		<ol className="flex flex-col gap-2 border-s-2 border-border ps-3">
+		<ol aria-label="Earlier versions" className="flex flex-col gap-3 rounded-lg bg-ink/6 p-3">
 			{fact.versions
-				.map((version, index) => ({ version, index }))
-				.reverse()
-				.map(({ version, index }) => {
-					const current = index === fact.versions.length - 1;
-					return (
-						<li key={index} className="flex flex-col gap-1">
-							<p
-								dir="auto"
-								className={cn("text-pretty wrap-break-word", !current && "text-muted-foreground")}
+				.slice(0, -1)
+				.map((version, index) => (
+					<li key={index} className="flex flex-col gap-1">
+						<p dir="auto" className="text-pretty wrap-break-word">
+							{version.text}
+						</p>
+						<span className="flex flex-wrap items-center gap-x-2 text-caption text-ink/70 tabular-nums">
+							{MADE[version.how]} · {version.when}
+							<Button
+								variant="link"
+								size="xs"
+								className="h-auto px-0"
+								onClick={() => onRestore(index)}
 							>
-								{version.text}
-							</p>
-							<span className="flex flex-wrap items-center gap-x-2 text-caption text-muted-foreground tabular-nums">
-								{current
-									? "In use"
-									: version.how === "saved"
-										? "Saved"
-										: version.how === "edited"
-											? "Edited"
-											: version.how === "restored"
-												? "Restored"
-												: "Tidied"}{" "}
-								· {version.when}
-								{!current && (
-									<Button
-										variant="link"
-										size="xs"
-										className="h-auto px-0"
-										onClick={() => onRestore(index)}
-									>
-										Use this one
-									</Button>
-								)}
-							</span>
-						</li>
-					);
-				})}
+								Use this one
+							</Button>
+						</span>
+					</li>
+				))
+				.reverse()}
 		</ol>
 	);
 }
@@ -237,9 +220,9 @@ function Editor({
 				onKeyDown={(event) => {
 					if (event.key === "Escape") onCancel();
 				}}
-				className="min-h-16"
+				className="min-h-16 focus-visible:ring-inset"
 			/>
-			<span className="text-caption text-muted-foreground">
+			<span className="text-caption text-ink/70">
 				{name} uses your wording from your next message. The old version stays in its history.
 			</span>
 			<div className="flex flex-wrap gap-2">
@@ -281,7 +264,7 @@ function FactMenu({
 						variant="ghost"
 						size="icon-sm"
 						aria-label="Memory actions"
-						className="text-muted-foreground hover:text-foreground data-popup-open:text-foreground"
+						className="text-ink/70 hover:text-ink data-popup-open:text-ink"
 					/>
 				}
 			>
@@ -296,7 +279,9 @@ function FactMenu({
 				)}
 				{fact.versions.length > 1 && (
 					<DropdownMenuItem onClick={onVersions}>
-						{versionsOpen ? "Hide versions" : `See versions (${fact.versions.length})`}
+						{versionsOpen
+							? "Hide earlier versions"
+							: `Earlier versions (${fact.versions.length - 1})`}
 					</DropdownMenuItem>
 				)}
 				<DropdownMenuSeparator />
@@ -329,7 +314,7 @@ function FactRow({
 }) {
 	const [editing, setEditing] = React.useState(defaultEditing);
 	const [versions, setVersions] = React.useState(defaultVersions);
-	const row = React.useRef<HTMLLIElement>(null);
+	const row = React.useRef<HTMLDivElement>(null);
 	const [ring, setRing] = React.useState(ringed);
 	React.useEffect(() => {
 		if (!ringed) return;
@@ -351,91 +336,89 @@ function FactRow({
 	}, [recent]);
 	if (fact.forgotten && !recent) return null;
 	return (
-		<li
-			ref={row}
-			data-highlighted={ring || undefined}
-			className="rounded-lg py-3 outline-2 outline-offset-4 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-ring/60 data-highlighted:duration-150"
-		>
-			<Morph id={editing ? "edit" : "view"}>
-				{editing ? (
-					<Editor
-						fact={fact}
-						name={scope === "team" ? "Every bot" : name}
-						onSave={(text) => {
-							memory.edit(fact.id, text);
-							setEditing(false);
-						}}
-						onCancel={() => {
-							setEditing(false);
-							requestAnimationFrame(() => menu.current?.focus({ preventScroll: true }));
-						}}
-					/>
-				) : (
-					<div className="flex flex-col gap-2.5">
-						<div className="flex items-start gap-3">
-							<div className="flex min-w-0 flex-1 flex-col gap-1">
-								<p
-									dir="auto"
-									className={cn(
-										"text-pretty wrap-break-word",
-										fact.forgotten &&
-											"text-muted-foreground line-through decoration-muted-foreground/60",
-									)}
-								>
-									{currentText(fact)}
-								</p>
-								<Caption fact={fact} name={name} scope={scope} recent={recent} />
+		<li className="py-3">
+			<div
+				ref={row}
+				data-highlighted={ring || undefined}
+				className="rounded-lg outline-2 outline-offset-4 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-accent/50 data-highlighted:duration-150"
+			>
+				<Morph id={editing ? "edit" : "view"}>
+					{editing ? (
+						<Editor
+							fact={fact}
+							name={scope === "team" ? "Every bot" : name}
+							onSave={(text) => {
+								memory.edit(fact.id, text);
+								setEditing(false);
+							}}
+							onCancel={() => {
+								setEditing(false);
+								requestAnimationFrame(() => menu.current?.focus({ preventScroll: true }));
+							}}
+						/>
+					) : (
+						<div className="flex flex-col gap-2">
+							<div className="flex items-start gap-3">
+								<div className="flex min-w-0 flex-1 flex-col gap-1">
+									<p
+										dir="auto"
+										className={cn(
+											"text-pretty wrap-break-word",
+											fact.forgotten && "text-ink/70 line-through decoration-ink/50",
+										)}
+									>
+										{currentText(fact)}
+									</p>
+									<Caption fact={fact} name={name} scope={scope} recent={recent} />
+								</div>
+								{recent ? (
+									<Button
+										ref={undo}
+										variant="ghost"
+										size="sm"
+										className="shrink-0 text-ink/70 hover:text-ink"
+										onClick={memory.undo}
+									>
+										Undo
+									</Button>
+								) : (
+									<FactMenu
+										fact={fact}
+										trigger={menu}
+										versionsOpen={versions}
+										onEdit={() => setEditing(true)}
+										onShowSource={onShowSource}
+										onVersions={() => setVersions((open) => !open)}
+										onForget={() => memory.forget(fact.id)}
+									/>
+								)}
 							</div>
-							{recent ? (
-								<Button
-									ref={undo}
-									variant="ghost"
-									size="sm"
-									className="shrink-0 text-muted-foreground hover:text-foreground"
-									onClick={memory.undo}
-								>
-									Undo
-								</Button>
-							) : (
-								<FactMenu
-									fact={fact}
-									trigger={menu}
-									versionsOpen={versions}
-									onEdit={() => setEditing(true)}
-									onShowSource={onShowSource}
-									onVersions={() => setVersions((open) => !open)}
-									onForget={() => memory.forget(fact.id)}
-								/>
+							{fact.unverified && !recent && (
+								<div className="flex flex-wrap gap-2">
+									<Button variant="outline" size="xs" onClick={() => memory.confirm(fact.id)}>
+										It’s right
+									</Button>
+									<Button variant="ghost" size="xs" onClick={() => memory.forget(fact.id)}>
+										Forget it
+									</Button>
+								</div>
+							)}
+							{versions && !fact.forgotten && fact.versions.length > 1 && (
+								<Versions fact={fact} onRestore={(index) => memory.restore(fact.id, index)} />
 							)}
 						</div>
-						{fact.unverified && !recent && (
-							<div className="flex flex-wrap gap-2">
-								<Button variant="outline" size="xs" onClick={() => memory.confirm(fact.id)}>
-									It’s right
-								</Button>
-								<Button variant="ghost" size="xs" onClick={() => memory.forget(fact.id)}>
-									Forget it
-								</Button>
-							</div>
-						)}
-						{versions && !fact.forgotten && fact.versions.length > 1 && (
-							<Versions fact={fact} onRestore={(index) => memory.restore(fact.id, index)} />
-						)}
-					</div>
-				)}
-			</Morph>
+					)}
+				</Morph>
+			</div>
 		</li>
 	);
 }
 
 function Empty({ name }: { name: string }) {
 	return (
-		<div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
-			<span className="grid size-10 place-items-center rounded-full bg-muted text-muted-foreground">
-				<HugeiconsIcon icon={AiBrain01Icon} className="size-5" />
-			</span>
+		<div className="flex flex-col gap-1 py-3">
 			<p className="font-medium">{name} hasn’t remembered anything yet</p>
-			<p className="max-w-xs text-caption text-pretty text-muted-foreground">
+			<p className="max-w-sm text-caption text-pretty text-ink/70">
 				When you tell {name} something worth keeping, like a deadline or how you like things done,
 				it shows up here.
 			</p>
@@ -449,7 +432,7 @@ export function MemoryFacts({ className, ...props }: MemoryProps & { className?:
 	);
 	if (!facts.length)
 		return props.scope === "team" ? (
-			<p className="py-3 text-caption text-pretty text-muted-foreground">
+			<p className="py-3 text-caption text-pretty text-ink/70">
 				Nothing shared yet. Ask any bot to make something the rule for everyone, and Ditto adds it
 				here.
 			</p>
@@ -457,7 +440,7 @@ export function MemoryFacts({ className, ...props }: MemoryProps & { className?:
 			<Empty name={props.name} />
 		);
 	return (
-		<ul className={cn("flex flex-col divide-y divide-border", className)}>
+		<ul className={cn("flex flex-col", className)}>
 			{facts.map((fact) => (
 				<FactRow
 					key={fact.id}
@@ -475,24 +458,51 @@ export function MemoryFacts({ className, ...props }: MemoryProps & { className?:
 	);
 }
 
-export function MemoryButton({ name, onClick }: { name: string; onClick: () => void }) {
+const kept = (memory: BotMemory | undefined) =>
+	memory?.facts.filter((fact) => !fact.forgotten) ?? [];
+
+export function memoryCount(memory: BotMemory, shared?: BotMemory) {
+	return {
+		count: kept(memory).length + kept(shared).length,
+		unverified: kept(memory).filter((fact) => fact.unverified).length,
+	};
+}
+
+type MemoryViewProps = MemoryProps & { shared?: BotMemory };
+
+function MemoryReach({ name, memory, shared }: MemoryViewProps) {
+	if (memoryCount(memory, shared).count === 0) return null;
 	return (
-		<Tooltip>
-			<TooltipTrigger
-				render={
-					<Button
-						variant="ghost"
-						size="icon"
-						aria-label={`${name}’s memory`}
-						onClick={onClick}
-						className="text-muted-foreground hover:text-foreground"
-					/>
-				}
-			>
-				<HugeiconsIcon icon={AiBrain01Icon} />
-			</TooltipTrigger>
-			<TooltipContent side="bottom">Memory</TooltipContent>
-		</Tooltip>
+		<p className="pt-1 pb-4 text-caption text-pretty text-ink/70">
+			{!shared && `Only ${name} uses these. `}Changes apply from your next message.
+		</p>
+	);
+}
+
+function MemoryGroups({ shared, ...props }: MemoryViewProps) {
+	if (!shared) return <MemoryFacts {...props} />;
+	return (
+		<div className="flex flex-col gap-2 pt-4">
+			<MemoryGroup title="Shared profile" note="Every bot uses these. Ditto keeps them for you.">
+				<MemoryFacts {...props} memory={shared} scope="team" />
+			</MemoryGroup>
+			<MemoryGroup title={`Only ${props.name}`} note={`${props.name} keeps these to itself.`}>
+				<MemoryFacts {...props} />
+			</MemoryGroup>
+		</div>
+	);
+}
+
+export function MemoryPanel(props: MemoryViewProps) {
+	return (
+		<section aria-label={`${props.name}’s memory`} className="-mx-4 flex min-h-0 flex-1 flex-col">
+			<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
+				<div className={props.shared ? "-mt-4" : "-mt-3"}>
+					<MemoryGroups {...props} />
+					<MemoryReach {...props} />
+				</div>
+			</div>
+		</section>
 	);
 }
 
@@ -525,10 +535,7 @@ export function BotMemorySheet({
 		);
 	};
 	const props = { ...given, onShowSource: showSource };
-	const count = [...props.memory.facts, ...(props.shared?.facts ?? [])].filter(
-		(fact) => !fact.forgotten,
-	).length;
-	const unverified = props.memory.facts.filter((fact) => !fact.forgotten && fact.unverified).length;
+	const { count, unverified } = memoryCount(props.memory, props.shared);
 	const header = (
 		<div className="flex items-center gap-3">
 			<span className="size-10 shrink-0 *:size-full!">{face}</span>
@@ -536,14 +543,14 @@ export function BotMemorySheet({
 				<DrawerTitle className="line-clamp-2 font-semibold text-balance break-words">
 					{`${props.name}’s memory`}
 				</DrawerTitle>
-				<span className="text-caption text-muted-foreground tabular-nums">
+				<span className="text-caption text-ink/70 tabular-nums">
 					{count === 0 ? "Nothing yet" : `${count} ${count === 1 ? "thing" : "things"} remembered`}
 					{unverified > 0 && ` · ${unverified} to check`}
 				</span>
 			</div>
 			{!narrow && (
 				<DrawerClose
-					render={<Button variant="ghost" size="icon" className="-me-1 text-muted-foreground" />}
+					render={<Button variant="ghost" size="icon" className="-me-1 text-ink/70" />}
 					aria-label="Close"
 				>
 					<HugeiconsIcon icon={Cancel01Icon} />
@@ -551,37 +558,11 @@ export function BotMemorySheet({
 			)}
 		</div>
 	);
-	const footer = (
-		<p className="flex gap-2 text-caption text-pretty text-muted-foreground">
-			{!props.shared && (
-				<HugeiconsIcon icon={SquareLock02Icon} className="mt-px size-3.5 shrink-0" />
-			)}
-			{props.shared
-				? `Shared ones reach every bot; the rest stay with ${props.name}.`
-				: `Only ${props.name} uses these.`}{" "}
-			Changes apply from your next message.
-		</p>
-	);
-	const shared = props.shared;
-	const body = shared ? (
-		<div className="flex flex-col gap-2 pt-4">
-			<MemoryGroup
-				icon={UserGroupIcon}
-				title="Shared profile"
-				note="Every bot uses these. Ditto keeps them for you."
-			>
-				<MemoryFacts {...props} memory={shared} scope="team" />
-			</MemoryGroup>
-			<MemoryGroup
-				icon={SquareLock02Icon}
-				title={`Only ${props.name}`}
-				note={`${props.name} keeps these to itself.`}
-			>
-				<MemoryFacts {...props} />
-			</MemoryGroup>
-		</div>
-	) : (
-		<MemoryFacts {...props} />
+	const body = (
+		<>
+			<MemoryGroups {...props} />
+			<MemoryReach {...props} />
+		</>
 	);
 	return (
 		<Drawer open={open} onOpenChange={onOpenChange} swipeDirection={narrow ? "down" : "right"}>
@@ -590,15 +571,13 @@ export function BotMemorySheet({
 					finalFocus={finalFocus}
 					className="overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom,0px)+3rem)]"
 				>
-					<div className="shrink-0 border-b border-border px-4 pb-4">{header}</div>
+					<div className="shrink-0 px-4 pb-3">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
-					<div className="shrink-0 border-t border-border px-4 pt-3 pb-1">{footer}</div>
 				</DrawerContent>
 			) : (
 				<DrawerContent side="end" finalFocus={finalFocus}>
-					<div className="shrink-0 border-b border-border p-4">{header}</div>
+					<div className="shrink-0 px-4 pt-4 pb-3">{header}</div>
 					<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{body}</div>
-					<div className="shrink-0 border-t border-border px-4 py-3">{footer}</div>
 				</DrawerContent>
 			)}
 		</Drawer>
@@ -606,23 +585,18 @@ export function BotMemorySheet({
 }
 
 function MemoryGroup({
-	icon,
 	title,
 	note,
 	children,
 }: {
-	icon: typeof UserGroupIcon;
 	title: string;
 	note: string;
 	children: React.ReactNode;
 }) {
 	return (
 		<section className="flex flex-col pb-2">
-			<h3 className="flex items-center gap-1.5 text-caption font-medium text-muted-foreground">
-				<HugeiconsIcon icon={icon} className="size-3.5" />
-				{title}
-			</h3>
-			<p className="text-caption text-pretty text-muted-foreground">{note}</p>
+			<h3 className="text-body font-medium">{title}</h3>
+			<p className="text-caption text-pretty text-ink/70">{note}</p>
 			{children}
 		</section>
 	);

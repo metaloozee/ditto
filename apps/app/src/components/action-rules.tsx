@@ -1,12 +1,11 @@
 import { Add01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { cn } from "cn";
 import { useId, useRef, useState } from "react";
 
 import { shake } from "#/components/form.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import { Card, CardPanel } from "#/components/ui/card.tsx";
+import { CardPanel, Rows } from "#/components/ui/card.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
 import {
@@ -17,6 +16,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select.tsx";
+import { cn } from "#/lib/cn.ts";
 import type { ActionRule, NewRule } from "#/workspace-rpc.ts";
 
 type Effect = ActionRule["effect"];
@@ -47,19 +47,15 @@ export function ActionRulesSection({
 	return (
 		<section aria-labelledby={`${id}-heading`} className="flex flex-col gap-4">
 			<div className="flex flex-col gap-1">
-				<h2 id={`${id}-heading`}>Action rules</h2>
-				<p className="text-pretty text-muted-foreground">
+				<h2 id={`${id}-heading`} className="text-title">
+					Action rules
+				</h2>
+				<p className="text-pretty text-ink/70">
 					Rules decide before Ditto’s reviewer. Anything they don’t cover, the reviewer lets through
 					or asks you about.
 				</p>
 			</div>
-			{rules === null && (
-				<Card>
-					<CardPanel className="px-4 py-3 text-caption text-muted-foreground">
-						Your rules couldn’t be loaded.
-					</CardPanel>
-				</Card>
-			)}
+			{rules === null && <p className="text-ink/70">Your rules couldn’t be loaded.</p>}
 			{EFFECTS.map(([effect, name]) => {
 				const grouped = (rules ?? []).filter((rule) => rule.effect === effect);
 				if (grouped.length === 0) return null;
@@ -70,18 +66,18 @@ export function ActionRulesSection({
 						aria-labelledby={`${id}-${effect}`}
 						className="flex flex-col gap-2"
 					>
-						<h3 id={`${id}-${effect}`} className="text-caption font-medium text-muted-foreground">
+						<h3 id={`${id}-${effect}`} className="text-body font-medium">
 							{name}
 						</h3>
-						<Card>
+						<Rows>
 							{grouped.map((rule) => (
 								<CardPanel
 									key={rule.id}
 									className="flex-row flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3"
 								>
 									<div className="flex min-w-0 flex-1 basis-40 flex-col">
-										<span className="wrap-break-word font-mono text-sm">{rule.pattern}</span>
-										<span className="text-caption text-muted-foreground tabular-nums">
+										<span className="wrap-break-word font-mono text-body">{rule.pattern}</span>
+										<span className="text-caption text-ink/70 tabular-nums">
 											{addedOn(rule.createdAt)}
 										</span>
 									</div>
@@ -90,27 +86,14 @@ export function ActionRulesSection({
 									</Button>
 								</CardPanel>
 							))}
-						</Card>
+						</Rows>
 					</div>
 				);
 			})}
-			<Card>
-				<CardPanel className="gap-0 py-0">
-					<button
-						type="button"
-						onClick={() => setAdding(true)}
-						className="flex w-full cursor-pointer touch-manipulation items-center gap-3 px-4 py-3 text-start transition-[background-color] duration-150 ease-out outline-none select-none focus-visible:bg-accent [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent"
-					>
-						<span
-							aria-hidden
-							className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-panel-border text-muted-foreground"
-						>
-							<HugeiconsIcon icon={Add01Icon} />
-						</span>
-						<span className="font-medium">Add a rule</span>
-					</button>
-				</CardPanel>
-			</Card>
+			<Button variant="outline" className="self-start max-md:h-10" onClick={() => setAdding(true)}>
+				<HugeiconsIcon icon={Add01Icon} data-icon="inline-start" />
+				Add a rule
+			</Button>
 			<TaskSheet
 				open={adding}
 				onOpenChange={setAdding}
@@ -199,7 +182,7 @@ function AddRuleForm({
 				}
 			}}
 		>
-			<div className="flex flex-col gap-1.5">
+			<div className="flex flex-col gap-2">
 				<Label id={`${id}-effect`}>What Ditto does</Label>
 				<Select
 					value={effect}
@@ -229,7 +212,7 @@ function AddRuleForm({
 					</SelectContent>
 				</Select>
 			</div>
-			<div className="flex flex-col gap-1.5">
+			<div className="flex flex-col gap-2">
 				<Label htmlFor={`${id}-pattern`}>Command</Label>
 				<Input
 					ref={field}
@@ -251,10 +234,7 @@ function AddRuleForm({
 				/>
 				<p
 					id={`${id}-pattern-note`}
-					className={cn(
-						"text-caption text-pretty",
-						error ? "text-destructive" : "text-muted-foreground",
-					)}
+					className={cn("text-caption text-pretty", error ? "text-danger" : "text-ink/70")}
 				>
 					{error ?? "* matches any text, so git push * covers every push."}
 				</p>

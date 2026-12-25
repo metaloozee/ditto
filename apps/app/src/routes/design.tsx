@@ -79,29 +79,35 @@ export const Route = createFileRoute("/design")({
 });
 
 const swatches = [
-	["background", "bg-background"],
-	["card", "bg-card"],
-	["panel", "bg-panel"],
-	["popover", "bg-popover"],
-	["muted", "bg-muted"],
-	["bubble-received", "bg-bubble-received"],
-	["bubble-sent", "bg-bubble-sent"],
+	["ground", "bg-ground"],
+	["surface", "bg-surface"],
+	["ink", "bg-ink"],
 	["accent", "bg-accent"],
-	["border", "bg-border"],
-	["input", "bg-input"],
-	["muted-foreground", "bg-muted-foreground"],
-	["foreground", "bg-foreground"],
-	["primary", "bg-primary"],
-	["link", "bg-link"],
-	["destructive", "bg-destructive"],
+	["danger", "bg-danger"],
+] as const;
+
+const steps = [
+	["ink/70", "bg-ink/70"],
+	["ink/50", "bg-ink/50"],
+	["ink/12", "bg-ink/12"],
+	["ink/6", "bg-ink/6"],
+] as const;
+
+const spacing = [
+	["4", "w-1"],
+	["8", "w-2"],
+	["12", "w-3"],
+	["16", "w-4"],
+	["24", "w-6"],
+	["32", "w-8"],
+	["48", "w-12"],
 ] as const;
 
 const typeScale = [
-	["display", "text-display", "Sandboxed agents for your projects"],
 	["title", "text-title", "Session history"],
 	["heading", "text-heading", "Recent runs"],
 	["body", "text-body", "The agent rebuilt the worker and every test passed."],
-	["caption", "text-caption text-muted-foreground", "Updated 2 minutes ago"],
+	["caption", "text-caption text-ink/70", "Updated 2 minutes ago"],
 ] as const;
 
 const sessions = [
@@ -210,27 +216,47 @@ function DesignSystem() {
 			<main className="mx-auto flex max-w-4xl flex-col gap-12 px-4 py-12 sm:px-8">
 				<header className="flex flex-col gap-2">
 					<h1>Design system</h1>
-					<p className="max-w-prose text-muted-foreground">
-						Charcoal neutrals and one blue signal, built on shadcn with Base UI and HugeIcons. The
-						written spec is at /design.md. Change your OS appearance to see the other mode.
+					<p className="max-w-prose text-ink/70">
+						Five colours, four type roles and seven spacing steps, built on shadcn with Base UI and
+						HugeIcons. The written spec is at /design.md. Change your OS appearance to see the other
+						mode.
 					</p>
 				</header>
 
 				<Section title="Brand">
 					<div className="flex flex-wrap items-center gap-6">
 						<DittoMark className="size-32" />
-						<p className="max-w-xs text-muted-foreground">
+						<p className="max-w-xs text-ink/70">
 							The eyes follow your pointer. Click the mark to change its mood.
 						</p>
 					</div>
 				</Section>
 
 				<Section title="Color">
-					<div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+					<div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
 						{swatches.map(([name, className]) => (
-							<div key={name} className="flex flex-col gap-1.5">
-								<div className={`h-12 rounded-md ring-1 ring-foreground/10 ${className}`} />
-								<code className="text-caption text-muted-foreground">{name}</code>
+							<div key={name} className="flex flex-col gap-2">
+								<div className={`h-12 rounded-md ring-1 ring-ink/12 ${className}`} />
+								<code className="text-caption text-ink/70">{name}</code>
+							</div>
+						))}
+					</div>
+					<div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+						{steps.map(([name, className]) => (
+							<div key={name} className="flex flex-col gap-2">
+								<div className={`h-12 rounded-md ring-1 ring-ink/12 ${className}`} />
+								<code className="text-caption text-ink/70">{name}</code>
+							</div>
+						))}
+					</div>
+				</Section>
+
+				<Section title="Spacing">
+					<div className="flex flex-wrap items-end gap-4">
+						{spacing.map(([name, className]) => (
+							<div key={name} className="flex flex-col gap-2">
+								<div className={`h-12 bg-ink ${className}`} />
+								<code className="text-caption text-ink/70">{name}</code>
 							</div>
 						))}
 					</div>
@@ -240,12 +266,12 @@ function DesignSystem() {
 					<div className="flex flex-col gap-4">
 						{typeScale.map(([name, className, sample]) => (
 							<div key={name} className="grid gap-1 sm:grid-cols-[6rem_1fr] sm:items-baseline">
-								<code className="text-caption text-muted-foreground">{name}</code>
+								<code className="text-caption text-ink/70">{name}</code>
 								<p className={className}>{sample}</p>
 							</div>
 						))}
 						<div className="grid gap-1 sm:grid-cols-[6rem_1fr] sm:items-baseline">
-							<code className="text-caption text-muted-foreground">mono</code>
+							<code className="text-caption text-ink/70">mono</code>
 							<code className="text-body">pnpm vp run @ditto/app#build</code>
 						</div>
 					</div>
@@ -269,7 +295,7 @@ function DesignSystem() {
 					<div className="flex flex-wrap items-center gap-2">
 						<CopyButton value="pnpm vp run @ditto/app#build" />
 						<CopyButton value="pnpm vp run @ditto/app#build" label="Copy command" />
-						<span className="text-caption text-muted-foreground">
+						<span className="text-caption text-ink/70">
 							Click to copy. The icon morphs to a check, and the label morphs with torph.
 						</span>
 					</div>
@@ -299,11 +325,11 @@ function DesignSystem() {
 						</Button>
 					</div>
 					<Card>
-						<div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+						<div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
 							{loaders.map(({ name, Loader }) => (
-								<CardPanel key={name} className="items-center gap-3 py-5">
+								<CardPanel key={name} className="items-center gap-3 py-4">
 									<Loader size={20} color="currentColor" />
-									<span className="text-caption text-muted-foreground">{name}</span>
+									<span className="text-caption text-ink/70">{name}</span>
 								</CardPanel>
 							))}
 						</div>
@@ -311,12 +337,12 @@ function DesignSystem() {
 				</Section>
 
 				<Section title="Toasts">
-					<p className="max-w-prose text-muted-foreground">
+					<p className="max-w-prose text-ink/70">
 						The result of an action or a redirect, at the bottom-end corner. Hover, focus or hold
 						the stack to fan it out and pause it; drag a toast away to dismiss it.
 					</p>
 					<Card>
-						<div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+						<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
 							{toastDemos.map(({ name, use, fire }) => (
 								<CardPanel key={name}>
 									<CardHeader>
@@ -332,29 +358,29 @@ function DesignSystem() {
 							))}
 						</div>
 					</Card>
-					<pre className="overflow-x-auto rounded-lg border bg-card p-4 text-caption text-muted-foreground">
+					<pre className="overflow-x-auto rounded-lg border bg-surface p-4 text-caption text-ink/70">
 						{toastUsage}
 					</pre>
 				</Section>
 
 				<Section title="Forms">
 					<div className="grid gap-4 sm:grid-cols-2">
-						<div className="flex flex-col gap-1.5">
+						<div className="flex flex-col gap-2">
 							<Label htmlFor="ds-search">Search</Label>
 							<div className="relative">
 								<HugeiconsIcon
 									icon={Search01Icon}
-									className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
+									className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-ink/70"
 								/>
-								<Input id="ds-search" placeholder="worker.ts" className="pl-7" />
+								<Input id="ds-search" placeholder="worker.ts" className="pl-6" />
 							</div>
 						</div>
-						<div className="flex flex-col gap-1.5">
+						<div className="flex flex-col gap-2">
 							<Label htmlFor="ds-invalid">Branch name</Label>
 							<Input id="ds-invalid" defaultValue="feat/ui" aria-invalid />
-							<p className="text-caption text-destructive">That branch already exists.</p>
+							<p className="text-caption text-danger">That branch already exists.</p>
 						</div>
-						<div className="flex flex-col gap-1.5">
+						<div className="flex flex-col gap-2">
 							<Label>Model</Label>
 							<Select items={models} defaultValue="opus">
 								<SelectTrigger className="w-full">
@@ -369,7 +395,7 @@ function DesignSystem() {
 								</SelectContent>
 							</Select>
 						</div>
-						<div className="flex flex-col gap-1.5">
+						<div className="flex flex-col gap-2">
 							<Label htmlFor="ds-prompt">Prompt</Label>
 							<Textarea id="ds-prompt" placeholder="Add a health check route to the worker" />
 						</div>
@@ -396,7 +422,7 @@ function DesignSystem() {
 				</Section>
 
 				<Section title="Cards">
-					<p className="max-w-prose text-muted-foreground">
+					<p className="max-w-prose text-ink/70">
 						A card is a shell holding one or more panels. Compose panels in a column, a row, or a
 						list; the footer is its own panel.
 					</p>
@@ -464,18 +490,18 @@ function DesignSystem() {
 						</Card>
 
 						<Card>
-							<div className="grid flex-1 grid-cols-2 gap-1.5">
+							<div className="grid flex-1 grid-cols-2 gap-2">
 								<CardPanel className="min-h-48 items-center justify-center gap-3 px-4 text-center">
-									<span className="flex size-10 items-center justify-center rounded-full bg-muted">
+									<span className="flex size-10 items-center justify-center rounded-full bg-ink/6">
 										<HugeiconsIcon icon={Robot01Icon} className="size-5" />
 									</span>
-									<span className="text-caption text-muted-foreground">Sandbox agent</span>
+									<span className="text-caption text-ink/70">Sandbox agent</span>
 								</CardPanel>
 								<CardPanel className="min-h-48 items-center justify-center gap-3 px-4 text-center">
-									<span className="flex size-10 items-center justify-center rounded-lg bg-muted">
+									<span className="flex size-10 items-center justify-center rounded-lg bg-ink/6">
 										<HugeiconsIcon icon={GitBranchIcon} className="size-5" />
 									</span>
-									<span className="text-caption text-muted-foreground">Own branch</span>
+									<span className="text-caption text-ink/70">Own branch</span>
 								</CardPanel>
 							</div>
 							<CardFooter>
@@ -488,14 +514,12 @@ function DesignSystem() {
 						<Card>
 							{sessions.map((session) => (
 								<CardPanel key={session.title} className="flex-row items-center gap-3 px-4">
-									<span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted">
+									<span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-ink/6">
 										<HugeiconsIcon icon={BubbleChatIcon} className="size-4" />
 									</span>
 									<div className="flex min-w-0 flex-col">
 										<span className="truncate font-medium">{session.title}</span>
-										<span className="truncate text-caption text-muted-foreground">
-											{session.meta}
-										</span>
+										<span className="truncate text-caption text-ink/70">{session.meta}</span>
 									</div>
 								</CardPanel>
 							))}
@@ -505,9 +529,9 @@ function DesignSystem() {
 							<Tabs
 								defaultValue="diff"
 								orientation="vertical"
-								className="grid flex-1 grid-cols-[7rem_minmax(0,1fr)] gap-1.5"
+								className="grid flex-1 grid-cols-[7rem_minmax(0,1fr)] gap-2"
 							>
-								<CardPanel className="px-1.5 py-1.5">
+								<CardPanel className="px-2 py-2">
 									<TabsList variant="line" className="w-full items-stretch">
 										<TabsTrigger value="diff">Diff</TabsTrigger>
 										<TabsTrigger value="logs">Logs</TabsTrigger>
@@ -525,7 +549,7 @@ function DesignSystem() {
 											{"✓ 1 test passed\n✓ built in 240ms"}
 										</pre>
 									</TabsContent>
-									<TabsContent value="files" className="text-muted-foreground">
+									<TabsContent value="files" className="text-ink/70">
 										2 files changed
 									</TabsContent>
 								</CardPanel>
@@ -555,7 +579,7 @@ function DesignSystem() {
 							<ConversationContent>Yes, all of them.</ConversationContent>
 						</ConversationBubble>
 					</Conversation>
-					<h3 className="text-caption text-muted-foreground">Published files</h3>
+					<h3 className="text-caption text-ink/70">Published files</h3>
 					<Conversation className="max-w-md">
 						<ConversationBubble>
 							<ConversationContent>Here’s the report.</ConversationContent>
@@ -671,18 +695,16 @@ function FloatingSheetDemo() {
 			</Button>
 			<Drawer open={open} onOpenChange={setOpen} swipeDirection="right">
 				<DrawerContent side="end">
-					<div className="flex items-center justify-between gap-3 border-b border-border p-4">
+					<div className="flex items-center justify-between gap-3 p-4">
 						<DrawerTitle className="font-semibold">Sheet</DrawerTitle>
 						<DrawerClose
-							render={
-								<Button variant="ghost" size="icon" className="-me-1 text-muted-foreground" />
-							}
+							render={<Button variant="ghost" size="icon" className="-me-1 text-ink/70" />}
 							aria-label="Close"
 						>
 							<HugeiconsIcon icon={Cancel01Icon} />
 						</DrawerClose>
 					</div>
-					<p className="p-4 text-pretty text-muted-foreground">
+					<p className="p-4 text-pretty text-ink/70">
 						Settings that will grow live here, in sections that scroll.
 					</p>
 				</DrawerContent>
@@ -732,10 +754,10 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 function Row({ icon, label, meta }: { icon: typeof Folder01Icon; label: string; meta: string }) {
 	return (
-		<div className="flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-accent">
-			<HugeiconsIcon icon={icon} className="size-3.5 text-muted-foreground" />
+		<div className="flex items-center gap-2 rounded-md px-2 py-1 hover:bg-ink/6">
+			<HugeiconsIcon icon={icon} className="size-3.5 text-ink/70" />
 			<span className="flex-1 truncate font-mono text-caption">{label}</span>
-			<span className="text-caption text-muted-foreground">{meta}</span>
+			<span className="text-caption text-ink/70">{meta}</span>
 		</div>
 	);
 }

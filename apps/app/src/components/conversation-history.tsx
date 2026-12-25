@@ -23,6 +23,15 @@ export interface HistoryExchange {
 	following?: React.ReactNode;
 }
 
+const WEEKDAY = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const DATE = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const DATE_AND_YEAR = new Intl.DateTimeFormat(undefined, {
+	month: "short",
+	day: "numeric",
+	year: "numeric",
+});
+const TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
 export function sentAt(at: string, now = new Date()): Pick<HistoryExchange, "day" | "time"> {
 	const date = new Date(at);
 	const midnight = (each: Date) =>
@@ -34,17 +43,23 @@ export function sentAt(at: string, now = new Date()): Pick<HistoryExchange, "day
 			: days === 1
 				? "Yesterday"
 				: days > 1 && days < 7
-					? date.toLocaleDateString(undefined, { weekday: "long" })
-					: date.toLocaleDateString(undefined, {
-							month: "short",
-							day: "numeric",
-							...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
-						});
-	return { day, time: date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) };
+					? WEEKDAY.format(date)
+					: (date.getFullYear() === now.getFullYear() ? DATE : DATE_AND_YEAR).format(date);
+	return { day, time: TIME.format(date) };
+}
+
+const MOUNTED = 20;
+
+function oldestToMount(ids: readonly string[], reading?: string) {
+	const latest = ids.length - MOUNTED;
+	const place = reading ? ids.indexOf(reading) : -1;
+	const first = place === -1 ? latest : Math.min(latest, place - MOUNTED / 2);
+	return first > 0 ? ids[first] : undefined;
 }
 
 export function ConversationHistory({
-	exchanges,
+	ids,
+	rowOf,
 	hasEarlier,
 	loadingEarlier,
 	onLoadEarlier,
@@ -52,9 +67,12 @@ export function ConversationHistory({
 	onRetryEarlier,
 	highlight,
 	greeting = true,
+	opensAt,
+	finding = false,
 	children,
 }: {
-	exchanges: readonly HistoryExchange[];
+	ids: readonly string[];
+	rowOf: (id: string, index: number) => HistoryExchange;
 	greeting?: boolean;
 	hasEarlier: boolean;
 	loadingEarlier: boolean;
@@ -62,11 +80,30 @@ export function ConversationHistory({
 	earlierFailed?: boolean;
 	onRetryEarlier?: () => void;
 	highlight?: string;
+	opensAt?: () => string | undefined;
+	finding?: boolean;
 	children?: React.ReactNode;
 }) {
-	const { start } = useMessageScrollerScrollable();
+	const { start, end } = useMessageScrollerScrollable();
 	const scrolled = useOwnerScrolled();
-	const reached = scrolled && !start && hasEarlier;
+	const [{ oldest, followsLatest }, setMounted] = React.useState(() => {
+		const reading = opensAt?.();
+		return { oldest: oldestToMount(ids, reading), followsLatest: !reading };
+	});
+	const [keepsAll, setKeepsAll] = React.useState(false);
+	const isAtLatest = scrolled ? start && !end : followsLatest;
+	if (finding ? !keepsAll : keepsAll && !isAtLatest) setKeepsAll(finding);
+	const from = oldest ? Math.max(0, ids.indexOf(oldest)) : 0;
+	const sought = highlight ? ids.indexOf(highlight) : -1;
+	if (sought !== -1 && (sought < from || followsLatest)) {
+		setMounted({
+			oldest: sought < from ? oldestToMount(ids, highlight) : oldest,
+			followsLatest: false,
+		});
+	} else if (isAtLatest && !finding && !keepsAll && ids.length - from > MOUNTED * 2) {
+		if (sought === -1) setMounted({ oldest: oldestToMount(ids), followsLatest: true });
+	}
+	const reached = scrolled && !start && (hasEarlier || from > 0);
 	const asked = React.useRef(false);
 	React.useEffect(() => {
 		if (!reached) {
@@ -75,14 +112,17 @@ export function ConversationHistory({
 		}
 		if (asked.current) return;
 		asked.current = true;
-		onLoadEarlier();
-	}, [reached, onLoadEarlier]);
+		if (from > 0) {
+			setMounted({ oldest: ids[Math.max(0, from - MOUNTED)], followsLatest: false });
+		} else onLoadEarlier();
+	}, [reached, onLoadEarlier, from, ids]);
+	const mounted = ids.slice(from).map((id, index) => rowOf(id, from + index));
 
 	return (
 		<>
-			{!hasEarlier && greeting && <Greeting />}
-			{exchanges.map((exchange, index) => {
-				const before = exchanges[index - 1];
+			{!hasEarlier && from === 0 && greeting && <Greeting />}
+			{mounted.map((exchange, index) => {
+				const before = mounted[index - 1];
 				return (
 					<React.Fragment key={exchange.id}>
 						<ExchangeItem
@@ -166,18 +206,16 @@ export function ExchangeItem({
 		<MessageScrollerItem messageId={exchange.id} scrollAnchor>
 			{lead}
 			{marker && (
-				<p className="pt-2 pb-4 text-center text-caption text-muted-foreground tabular-nums">
-					{marker}
-				</p>
+				<p className="pt-2 pb-4 text-center text-caption text-ink/70 tabular-nums">{marker}</p>
 			)}
 			<Conversation
 				data-highlighted={highlighted || undefined}
 				tabIndex={highlighted ? -1 : undefined}
-				className="-m-2 rounded-3xl p-2 outline-2 -outline-offset-2 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-ring/60 data-highlighted:duration-150"
+				className="-m-2 rounded-3xl p-2 outline-2 -outline-offset-2 outline-transparent transition-[outline-color] duration-1000 ease-out data-highlighted:outline-accent/50 data-highlighted:duration-150"
 			>
 				{exchange.message === undefined ? null : exchange.caption ? (
 					<ConversationBubble>
-						<span className="ps-1 text-caption text-muted-foreground">{exchange.caption}</span>
+						<span className="ps-1 text-caption text-ink/70">{exchange.caption}</span>
 						<ConversationContent className="whitespace-pre-line">
 							{exchange.message}
 						</ConversationContent>
@@ -187,8 +225,8 @@ export function ExchangeItem({
 						<ConversationContent>{exchange.message}</ConversationContent>
 					</ConversationBubble>
 				)}
-				{exchange.replies.map((text) => (
-					<ConversationBubble key={text}>
+				{exchange.replies.map((text, index) => (
+					<ConversationBubble key={`${index} ${text}`}>
 						<ConversationContent className="whitespace-pre-line">{text}</ConversationContent>
 					</ConversationBubble>
 				))}
@@ -226,7 +264,7 @@ function LoadingEarlier() {
 
 function EarlierFailed({ onRetry }: { onRetry?: () => void }) {
 	return (
-		<p role="alert" className="pb-4 text-center text-caption text-pretty text-muted-foreground">
+		<p role="alert" className="pb-4 text-center text-caption text-pretty text-ink/70">
 			Earlier messages didn’t load.{" "}
 			<Button variant="link" size="xs" className="h-auto px-0 align-baseline" onClick={onRetry}>
 				Try again
@@ -249,7 +287,7 @@ export function ReplyConnection({
 	return (
 		<span
 			role="status"
-			className="block min-h-5 ps-1 text-caption text-pretty wrap-break-word text-muted-foreground"
+			className="block min-h-5 ps-1 text-caption text-pretty wrap-break-word text-ink/70"
 		>
 			{link === "reconnecting" ? (
 				<>

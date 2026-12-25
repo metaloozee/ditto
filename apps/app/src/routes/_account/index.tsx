@@ -4,12 +4,13 @@ import {
 	type ComponentProps,
 	Fragment,
 	type ReactNode,
+	type RefObject,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
-	useMemo,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react";
 
 import type {
@@ -38,7 +39,8 @@ import {
 } from "#/components/app-requests.tsx";
 import { AppUseChip } from "#/components/app-use.tsx";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
-import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
+import { BotMemorySheet, memoryCount, MemoryPanel } from "#/components/bot-memory.tsx";
+import type { PanelTab } from "#/components/computer-panel.tsx";
 import {
 	ConversationFind,
 	type FindResult,
@@ -47,6 +49,7 @@ import {
 } from "#/components/conversation-find.tsx";
 import {
 	ConversationHistory,
+	type HistoryExchange,
 	ReplyConnection,
 	sentAt,
 	type ReplyLink,
@@ -95,15 +98,22 @@ import {
 	WorkspaceView,
 } from "#/components/workspace.tsx";
 import { useAppTrouble } from "#/hooks/use-app-trouble.ts";
-import { found as foundFact, shown as shownFact, useBotMemory } from "#/hooks/use-bot-memory.ts";
+import {
+	found as foundFact,
+	shown as shownFact,
+	useBotMemory,
+	useMemoryChanges,
+} from "#/hooks/use-bot-memory.ts";
 import { useDesk } from "#/hooks/use-desk.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
 import { useReconnectReturn } from "#/hooks/use-reconnect-return.ts";
+import { useVisible } from "#/hooks/use-visible.ts";
 import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { type AppUse, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
+import { isUnseen, markSeen, shownActivity } from "#/lib/bot-activity.ts";
 import { chooseBotOverride, getBot } from "#/lib/bot-model.ts";
 import { createBot, readDeletedBots } from "#/lib/bots.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
@@ -124,6 +134,7 @@ import {
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
+import { type StreamedReplies, streamedReplies } from "#/lib/streamed-replies.ts";
 import {
 	answerUncertain,
 	isOver,
@@ -200,6 +211,7 @@ export const Route = createFileRoute("/_account/")({
 });
 
 const FOLLOW_MS = 1000;
+const SEEN_RETRY_MS = 5000;
 
 const FIND_DELAY_MS = 250;
 
@@ -379,14 +391,6 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 			return exchanges.filter(
 				(exchange) => !event.unsent.some((queued) => queued.id === exchange.id),
 			);
-		case "delta":
-			return exchanges.map((exchange) =>
-				exchange.id !== event.turnId ||
-				event.at > exchange.reply.length ||
-				event.at + event.text.length <= exchange.reply.length
-					? exchange
-					: { ...exchange, reply: exchange.reply.slice(0, event.at) + event.text },
-			);
 		case "sync": {
 			const stored = [...event.turns.map(fromTurn), ...event.queue.map(fromQueued)];
 			const shown = exchanges.flatMap((exchange) => {
@@ -399,6 +403,7 @@ function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
 				.sort((a, b) => a.at.localeCompare(b.at));
 			return [...shown, ...added];
 		}
+		case "delta":
 		case "site":
 		case "approval":
 		case "reconnect":
@@ -472,6 +477,13 @@ function FindJumper({ stop }: { stop?: { key: string; at: number } }) {
 	return null;
 }
 
+const NO_EXCHANGES: Exchange[] = [];
+const NO_FACTS: Fact[] = [];
+
+function without<T>(all: Record<string, T>, key: string): Record<string, T> {
+	return Object.fromEntries(Object.entries(all).filter(([each]) => each !== key));
+}
+
 type Refused = Draft & { takes: string[] };
 
 function Home() {
@@ -508,7 +520,7 @@ function Home() {
 		.map((member) => ({
 			id: member.id,
 			name: member.name,
-			role: member.role ?? "Specialist",
+			role: member.role,
 			face: <DittoMark bot={member.name} still />,
 		}));
 	const nameOf = (id: string) =>
@@ -523,24 +535,29 @@ function Home() {
 	const [sessions, setSessions] = useState<Record<string, Session>>(() => ({
 		[ditto.id]: opened(first),
 	}));
-	const dropBots = useCallback((...gone: Member[]) => {
-		if (!gone.length) return;
-		setSessions((all) => {
-			if (!gone.some(({ id }) => all[id])) return all;
-			const kept = { ...all };
-			for (const { id } of gone) delete kept[id];
-			return kept;
-		});
-		setDeleted((all) => {
-			const added = gone.filter(({ id }) => !all.some((bot) => bot.id === id));
-			return added.length ? [...all, ...added] : all;
-		});
-	}, []);
+	const [replies] = useState(streamedReplies);
+	const dropBots = useCallback(
+		(...gone: Member[]) => {
+			if (!gone.length) return;
+			for (const { id } of gone) replies.forget(id);
+			setSessions((all) => {
+				if (!gone.some(({ id }) => all[id])) return all;
+				const kept = { ...all };
+				for (const { id } of gone) delete kept[id];
+				return kept;
+			});
+			setDeleted((all) => {
+				const added = gone.filter(({ id }) => !all.some((bot) => bot.id === id));
+				return added.length ? [...all, ...added] : all;
+			});
+		},
+		[replies],
+	);
 	const refreshDeleted = useCallback(async () => {
 		dropBots(...(await readDeletedBots(workspaceId)));
 	}, [workspaceId, dropBots]);
 	const session = sessions[botId];
-	const exchanges = session?.exchanges ?? [];
+	const exchanges = session?.exchanges ?? NO_EXCHANGES;
 	const earlier = session?.earlier ?? null;
 	const override = session?.override;
 	const change = useCallback(
@@ -566,14 +583,17 @@ function Home() {
 	const opening = useRef(new Set<string>());
 	const fresh = useRef(new Set([ditto.id]));
 	const ready = Boolean(session);
-	useEffect(() => {
-		if (ready || failedOpen === botId || opening.current.has(botId)) return;
-		opening.current.add(botId);
-		const id = botId;
+	const inView = useRef(botId);
+	useLayoutEffect(() => {
+		inView.current = botId;
+	}, [botId]);
+	const openConversation = (id: string) => {
+		if (sessions[id] || opening.current.has(id)) return;
+		opening.current.add(id);
 		void getBot({ data: { workspaceId, botId: id } }).then(
 			(bot) => {
 				opening.current.delete(id);
-				fresh.current.add(id);
+				if (inView.current === id) fresh.current.add(id);
 				setSessions((all) => (all[id] ? all : { ...all, [id]: opened(bot) }));
 				setSharedFacts(bot.shared);
 				dropBots(...bot.deleted);
@@ -584,11 +604,14 @@ function Home() {
 			},
 			() => {
 				opening.current.delete(id);
-				setFailedOpen(id);
+				if (inView.current === id) setFailedOpen(id);
 				void refreshDeleted();
 			},
 		);
-	}, [ready, failedOpen, botId, workspaceId, dropBots, refreshDeleted]);
+	};
+	useEffect(() => {
+		if (!ready && failedOpen !== botId) openConversation(botId);
+	});
 
 	const refreshShared = useCallback(
 		() =>
@@ -612,30 +635,56 @@ function Home() {
 	const sheetSession = sessions[sheet.bot];
 	const exchangeOf = (turnId: string) =>
 		sheetSession?.exchanges.find((each) => each.id === turnId)?.key ?? turnId;
+	const changes = useMemoryChanges();
 	const memory = useBotMemory({
+		changes,
 		path: botMemoryPath(workspaceId, sheet.bot),
 		name: nameOf(sheet.bot),
-		facts: sheetSession?.memory ?? [],
+		facts: sheetSession?.memory ?? NO_FACTS,
 		onFacts: (facts) => change(sheet.bot, () => ({ memory: facts })),
 		exchangeOf,
+	});
+	const ownMemory = useBotMemory({
+		changes,
+		path: botMemoryPath(workspaceId, botId),
+		name: nameOf(botId),
+		facts: session?.memory ?? NO_FACTS,
+		onFacts: (facts) => change(botId, () => ({ memory: facts })),
+		exchangeOf: (turnId) => exchanges.find((each) => each.id === turnId)?.key ?? turnId,
 	});
 	const sharedFrom = (exchange: string) =>
 		sharedFacts.find((fact) => fact.source.kind === "message" && fact.source.turnId === exchange)
 			?.shared?.by.id;
 	const shared = useBotMemory({
+		changes,
 		path: sharedProfilePath(workspaceId),
 		name: ditto.name,
 		facts: sharedFacts,
 		onFacts: setSharedFacts,
 		exchangeOf: (turnId) => (isDeleted(sharedFrom(turnId)) ? undefined : exchangeOf(turnId)),
 	});
-	const openSheet = (bot: string, at?: string) => setSheet({ bot, at, open: true });
+	const ownShared = botId === ditto.id ? shared : undefined;
+	const remembered = memoryCount(ownMemory, ownShared);
+	const [tab, setTab] = useState<{ id: PanelTab["id"]; at?: string; asked: number }>({
+		id: "files",
+		asked: 0,
+	});
+	const openSheet = (bot: string, at?: string) => {
+		if (panel === "computer" && bot === botId && !threads.thread)
+			setTab((was) => ({ id: "memory", at, asked: was.asked + 1 }));
+		else setSheet({ bot, at, open: true });
+	};
 	const saved = new Set(
-		(session?.memory ?? []).filter((fact) => !fact.forgotten).map((fact) => fact.source.turnId),
+		(session?.memory ?? NO_FACTS)
+			.filter((fact) => !fact.forgotten)
+			.map((fact) => fact.source.turnId),
 	);
 
-	const places = useRef(new Map<string, string>());
-	const select = (id: string | undefined) => setActiveBot(id === ditto.id ? undefined : id);
+	const places = useRef(new Map<string, Place>());
+	const select = (id: string | undefined) => {
+		setActiveBot(id === ditto.id ? undefined : id);
+		setTab(({ id, asked }) => ({ id, asked }));
+	};
 	const everyone = [
 		{ ...ditto, role: "Chief of Staff", face: <DittoMark bot={ditto.name} still /> },
 		...bots,
@@ -653,8 +702,8 @@ function Home() {
 		jump?.bot === botId
 			? exchanges.find((each) => each.key === jump.key || each.id === jump.key)?.key
 			: undefined;
-	const showMessage = (exchange: string) => {
-		const bot = sharedFrom(exchange) ?? sheet.bot;
+	const showMessage = (exchange: string, remembering = sheet.bot) => {
+		const bot = sharedFrom(exchange) ?? remembering;
 		setSheet((was) => ({ ...was, open: false }));
 		if (panel === "computer" && !matchMedia(DOCKED).matches) {
 			void navigate({ to: "/", search: {}, replace: true });
@@ -691,36 +740,33 @@ function Home() {
 
 	const [loadingEarlier, setLoadingEarlier] = useState<string>();
 	const [earlierFailed, setEarlierFailed] = useState<string>();
-	const loadEarlier = useCallback(
-		(again = false) => {
-			if (earlier === null || loadingEarlier === botId || (earlierFailed === botId && !again)) {
+	const loadEarlier = (again = false) => {
+		if (earlier === null || loadingEarlier === botId || (earlierFailed === botId && !again)) {
+			return;
+		}
+		setEarlierFailed(undefined);
+		const id = botId;
+		setLoadingEarlier(id);
+		void historyTurns(workspaceId, id, earlier).then((page) => {
+			setLoadingEarlier((now) => (now === id ? undefined : now));
+			if (!page) {
+				setEarlierFailed(id);
 				return;
 			}
-			setEarlierFailed(undefined);
-			const id = botId;
-			setLoadingEarlier(id);
-			void historyTurns(workspaceId, id, earlier).then((page) => {
-				setLoadingEarlier((now) => (now === id ? undefined : now));
-				if (!page) {
-					setEarlierFailed(id);
-					return;
-				}
-				change(id, (was) => ({
-					exchanges: prepend(page.turns.map(fromTurn), was.exchanges),
-					earlier: page.earlier,
-				}));
-			});
-		},
-		[earlier, loadingEarlier, earlierFailed, workspaceId, botId, change],
-	);
+			change(id, (was) => ({
+				exchanges: prepend(page.turns.map(fromTurn), was.exchanges),
+				earlier: page.earlier,
+			}));
+		});
+	};
 
 	useEffect(() => {
 		if (!jump || jump.bot !== botId || !ready || jumped) return;
 		if (earlier === null) setJump(undefined);
 		else loadEarlier();
 	}, [jump, botId, ready, jumped, earlier, loadEarlier]);
-	const onLoadEarlier = useCallback(() => loadEarlier(), [loadEarlier]);
-	const retryEarlier = useCallback(() => loadEarlier(true), [loadEarlier]);
+	const onLoadEarlier = () => loadEarlier();
+	const retryEarlier = () => loadEarlier(true);
 	useEffect(() => {
 		if (!jumped) return;
 		const timer = window.setTimeout(() => setJump(undefined), 1800);
@@ -728,6 +774,11 @@ function Home() {
 	}, [jumped]);
 
 	const [finding, setFinding] = useState<{ bot: string; query: string }>();
+	const [findIsOpen, setFindIsOpen] = useState(false);
+	const findBar = useCallback(() => {
+		setFindIsOpen(true);
+		return () => setFindIsOpen(false);
+	}, []);
 	const query = finding?.bot === botId ? finding.query : "";
 	const found = useFound(workspaceId, botId, query, botId === ditto.id);
 	const needle = searched(query).toLowerCase();
@@ -761,6 +812,11 @@ function Home() {
 	const seen = useRef({ botId, exchanges, earlier, messages: found.messages, sharedFrom });
 	useLayoutEffect(() => {
 		seen.current = { botId, exchanges, earlier, messages: found.messages, sharedFrom };
+		if (replies.held()) {
+			replies.settle(
+				exchanges.flatMap((each) => (each.status === "running" ? [] : (each.id ?? []))),
+			);
+		}
 	});
 	const revealed = useRef(0);
 	const findJump = useRef<{ bot: string; key: string }>(undefined);
@@ -818,10 +874,6 @@ function Home() {
 		);
 	}, []);
 
-	const shown = useRef(exchanges);
-	useEffect(() => {
-		shown.current = exchanges;
-	}, [exchanges]);
 	const [linked, setLinked] = useState<{ bot: string; link: ReplyLink }>();
 	const link = linked?.bot === botId ? linked.link : "live";
 	const socket = useRef<ReturnType<typeof followConversation> | null>(null);
@@ -867,7 +919,6 @@ function Home() {
 		},
 		[keepApprovals, joinTeam],
 	);
-	const [filesOpen, setFilesOpen] = useState(false);
 	const published = usePublishedFiles(
 		workspaceId,
 		[
@@ -881,7 +932,7 @@ function Home() {
 				].map(({ link }) => link),
 			),
 		],
-		panel === "computer" && filesOpen,
+		panel === "computer",
 	);
 	const withDeleted = (task: Task): Task =>
 		task.files ? { ...task, files: published.marked(task.files) } : task;
@@ -901,6 +952,16 @@ function Home() {
 		onOpenApps: setSettingsOpen,
 		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
 		onOpenConversation: select,
+	});
+	const isVisible = useVisible();
+	const isRead = isVisible && ready && !page && !desk.link.open && !threads.thread;
+	const latest = desk.activity[botId];
+	usePolling({
+		read: async () => latest && markSeen(workspaceId, botId, latest.turn),
+		onAnswer: () => {},
+		everyMs: SEEN_RETRY_MS,
+		enabled: isRead && isUnseen(latest),
+		subject: latest?.turn,
 	});
 	const appTrouble = useAppTrouble(`${page} ${desk.link.pending}`);
 	const show = (view: "desk" | "timeline" | "apps" | "thread" | { bot: string | undefined }) => {
@@ -926,15 +987,13 @@ function Home() {
 	const [failed, setFailed] = useState<Record<string, Refused>>({});
 	const refused = useRef<Record<string, Refused>>({});
 	const fail = useCallback((bot: string, text?: Refused) => {
-		const { [bot]: _, ...rest } = refused.current;
-		refused.current = text ? { ...rest, [bot]: text } : rest;
+		refused.current = text ? { ...refused.current, [bot]: text } : without(refused.current, bot);
 		setFailed(refused.current);
 	}, []);
 	const [drafts, setDrafts] = useState<Record<string, Queued[]>>({});
 	const held = useRef<Record<string, Queued[]>>({});
 	const hold = useCallback((bot: string, kept: Queued[]) => {
-		const { [bot]: _, ...rest } = held.current;
-		held.current = kept.length ? { ...rest, [bot]: kept } : rest;
+		held.current = kept.length ? { ...held.current, [bot]: kept } : without(held.current, bot);
 		setDrafts(held.current);
 	}, []);
 	const gone = useRef(new Set<string>());
@@ -1033,9 +1092,16 @@ function Home() {
 		if (!ready) return;
 		const id = botId;
 		const followed = followConversation(workspaceId, id, {
-			following: () => shown.current.filter(unsettled).flatMap((exchange) => exchange.id ?? []),
-			after: () => shown.current.flatMap((exchange) => exchange.id ?? []).at(-1),
+			following: () =>
+				seen.current.exchanges.filter(unsettled).flatMap((exchange) => exchange.id ?? []),
+			after: () => seen.current.exchanges.flatMap((exchange) => exchange.id ?? []).at(-1),
 			onEvent: (event) => {
+				replies.take(
+					id,
+					event,
+					(turn) => seen.current.exchanges.find((each) => each.id === turn)?.reply,
+				);
+				if (event.type === "delta") return;
 				if (event.type === "site") keepSiteRequests(event.request);
 				if (event.type === "sync" && event.siteRequests) keepSiteRequests(...event.siteRequests);
 				if (event.type === "sync" && event.members) joinTeam(...event.members);
@@ -1097,6 +1163,7 @@ function Home() {
 		dropBots,
 		ditto.id,
 		refreshDeleted,
+		replies,
 	]);
 
 	const changeRequest = async (request: BlockedSite, made: SiteAnswer | "undo") => {
@@ -1338,16 +1405,9 @@ function Home() {
 			: [];
 	const shownUnsent = !inThread && noticed.has(botId) ? drafts[botId]?.length : undefined;
 	const botFailed = failed[botId];
-	const botDraft = useMemo(
-		() =>
-			botFailed
-				? [
-						botFailed,
-						...(drafts[botId] ?? []).filter((queued) => !botFailed.takes.includes(queued.id)),
-					]
-				: drafts[botId],
-		[botFailed, drafts, botId],
-	);
+	const botDraft = botFailed
+		? [botFailed, ...(drafts[botId] ?? []).filter((queued) => !botFailed.takes.includes(queued.id))]
+		: drafts[botId];
 	const openTasks =
 		botId === ditto.id
 			? tasks
@@ -1360,77 +1420,84 @@ function Home() {
 					)
 			: [];
 
+	const showsRequests = botId !== ditto.id;
+	const followingOf = (key: string) =>
+		updates
+			.filter(({ after }) => after === key)
+			.sort((a, b) => a.at.localeCompare(b.at))
+			.map(({ id, at, task, approval, waits, root }) => (
+				<MessageScrollerItem key={id} messageId={id}>
+					<Conversation>
+						<TaskNotice
+							task={withDeleted(task)}
+							time={sentAt(at).time}
+							onAnswer={waits ? () => setTasksOpen(root) : undefined}
+						/>
+						{approval && approvalCard(approval.id, task.title)}
+					</Conversation>
+				</MessageScrollerItem>
+			));
+
+	const rowOf = (exchange: Exchange): HistoryExchange => {
+		const cards = exchange.shares.flatMap((share) => {
+			const card = cardOf(exchange, share);
+			return card ? [{ card, key: share.factId }] : [];
+		});
+		return {
+			id: exchange.key,
+			message: exchange.result && !showsRequests ? undefined : exchange.message,
+			caption: captionOf(exchange),
+			replies: [],
+			...sentAt(exchange.at),
+			following: followingOf(exchange.key),
+			after: (
+				<ExchangeAfter
+					exchange={exchange}
+					replies={replies}
+					publications={published.marked(exchange.publications ?? [])}
+					siteRequest={(asked) => siteRequestCard(exchange, asked)}
+					approval={(asked) => approvalCard(asked.id, subjectOf(exchange))}
+					uncertain={desk.uncertainCard}
+					reconnect={(id) => reconnectCard(id, unsettled(exchange))}
+					onChooseModel={() => setSettingsOpen(botId)}
+					onGetApp={(accounts) => (accounts === 0 ? show("apps") : setSettingsOpen(botId))}
+					name={name}
+					onViewMemory={exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined}
+					share={cards.map(({ card, key }) => (
+						<ShareCard
+							key={key}
+							state={card.state}
+							preference={card.preference}
+							from={name}
+							onView={card.onView ?? (() => openSheet(ditto.id))}
+							onUndo={() => void card.onUndo?.()}
+							onShareAgain={() => card.onShareAgain?.()}
+						/>
+					))}
+					onViewProfile={(followed) => openSheet(ditto.id, followedFact(followed))}
+					access={access}
+					botPair={override ?? view.defaultPair ?? undefined}
+					link={link}
+					onRetry={() => socket.current?.retry()}
+					onResume={(pair) => void resume(exchange, pair)}
+					onCheck={async (connectionId) => {
+						await checkConnection(connectionId);
+						const latest = await readModelAccess();
+						if (latest) setView(latest);
+					}}
+				/>
+			),
+		};
+	};
 	let messages: ReactNode;
 	if (session) {
 		messages = (
 			<ConversationHistory
 				greeting={botId === ditto.id}
-				exchanges={started.map((exchange) => {
-					const cards = exchange.shares.flatMap((share) => {
-						const card = cardOf(exchange, share);
-						return card ? [{ card, key: share.factId }] : [];
-					});
-					return {
-						id: exchange.key,
-						message: exchange.result && botId === ditto.id ? undefined : exchange.message,
-						caption: captionOf(exchange),
-						following: updates
-							.filter(({ after }) => after === exchange.key)
-							.sort((a, b) => a.at.localeCompare(b.at))
-							.map(({ id, at, task, approval, waits, root }) => (
-								<MessageScrollerItem key={id} messageId={id}>
-									<Conversation>
-										<TaskNotice
-											task={withDeleted(task)}
-											time={sentAt(at).time}
-											onAnswer={waits ? () => setTasksOpen(root) : undefined}
-										/>
-										{approval && approvalCard(approval.id, task.title)}
-									</Conversation>
-								</MessageScrollerItem>
-							)),
-						replies: [],
-						...sentAt(exchange.at),
-						after: (
-							<ExchangeAfter
-								exchange={exchange}
-								publications={published.marked(exchange.publications ?? [])}
-								siteRequest={(asked) => siteRequestCard(exchange, asked)}
-								approval={(asked) => approvalCard(asked.id, subjectOf(exchange))}
-								uncertain={desk.uncertainCard}
-								reconnect={(id) => reconnectCard(id, unsettled(exchange))}
-								onChooseModel={() => setSettingsOpen(botId)}
-								onGetApp={(accounts) => (accounts === 0 ? show("apps") : setSettingsOpen(botId))}
-								name={name}
-								onViewMemory={
-									exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined
-								}
-								share={cards.map(({ card, key }) => (
-									<ShareCard
-										key={key}
-										state={card.state}
-										preference={card.preference}
-										from={name}
-										onView={card.onView ?? (() => openSheet(ditto.id))}
-										onUndo={() => void card.onUndo?.()}
-										onShareAgain={() => card.onShareAgain?.()}
-									/>
-								))}
-								onViewProfile={(followed) => openSheet(ditto.id, followedFact(followed))}
-								access={access}
-								botPair={override ?? view.defaultPair ?? undefined}
-								link={link}
-								onRetry={() => socket.current?.retry()}
-								onResume={(pair) => void resume(exchange, pair)}
-								onCheck={async (connectionId) => {
-									await checkConnection(connectionId);
-									const latest = await readModelAccess();
-									if (latest) setView(latest);
-								}}
-							/>
-						),
-					};
-				})}
+				ids={started.map(({ key }) => key)}
+				rowOf={(_, index) => rowOf(started[index])}
+				opensAt={jump ? undefined : () => places.current.get(botId)?.near}
+				finding={findIsOpen}
 				hasEarlier={earlier !== null}
 				loadingEarlier={loadingEarlier === botId}
 				onLoadEarlier={onLoadEarlier}
@@ -1441,8 +1508,9 @@ function Home() {
 				<Jumper to={jumped} />
 				<ReadingPlace
 					bot={botId}
+					oldest={started[0]?.key}
 					newest={exchanges.at(-1)?.key}
-					places={places.current}
+					places={places}
 					restore={!jump}
 				/>
 				{exchanges
@@ -1490,30 +1558,57 @@ function Home() {
 			sidebarPinned={sidebarPinned}
 			panelOpen={panel === "computer"}
 			onPanelOpenChange={(open) => {
-				if (open) setFilesOpen(false);
 				void navigate({ to: "/", search: open ? { panel: "computer" } : {}, replace: true });
 			}}
-			onOpenFiles={() => setFilesOpen(true)}
-			panelView={
-				filesOpen ? (
-					<FilesPanel
-						files={published.files}
-						failed={published.failed}
-						onRetry={() => void published.refresh()}
-						onBack={() => setFilesOpen(false)}
-						onDelete={async ({ link, name }) => {
-							const gone = await published.remove(link);
-							if (gone)
-								toast({ id: "file-deleted", state: "success", message: `${name} is deleted` });
-							return gone;
-						}}
-					/>
-				) : undefined
-			}
+			using={computer.seats.screens.map(({ bot }) => bot.name)}
+			panelTab={tab.id}
+			onPanelTabChange={(id) => setTab((was) => ({ id, asked: was.asked }))}
+			panelTabs={[
+				{
+					id: "files",
+					label: "Files",
+					count: published.files?.length,
+					content: (
+						<FilesPanel
+							files={published.files}
+							failed={published.failed}
+							onRetry={() => void published.refresh()}
+							onDelete={async ({ link, name }) => {
+								const gone = await published.remove(link);
+								if (gone)
+									toast({ id: "file-deleted", state: "success", message: `${name} is deleted` });
+								return gone;
+							}}
+						/>
+					),
+				},
+				...(inThread
+					? []
+					: [
+							{
+								id: "memory" as const,
+								label: "Memory",
+								count: remembered.count,
+								waiting: remembered.unverified ? `${remembered.unverified} to check` : undefined,
+								content: (
+									<MemoryPanel
+										key={`${botId} ${tab.asked}`}
+										name={name}
+										memory={ownMemory}
+										shared={ownShared}
+										at={tab.at}
+										onShowSource={(exchange) => showMessage(exchange, botId)}
+									/>
+								),
+							},
+						]),
+			]}
 			onSignOut={() => void signOut()}
 			bots={bots}
 			activeBot={specialist?.id}
+			activity={shownActivity(desk.activity, desk.waiting, isRead ? botId : undefined)}
 			onSelectBot={(id) => show({ bot: id })}
+			onApproachBot={openConversation}
 			threads={threads.links}
 			desk={{
 				...desk.link,
@@ -1562,7 +1657,7 @@ function Home() {
 				<>
 					<BotSettings
 						name={name}
-						role={specialist ? specialist.role : "Chief of Staff"}
+						role={specialist ? (specialist.role ?? "Specialist") : "Chief of Staff"}
 						face={faceOf(botId)}
 						access={access}
 						defaultPair={view.defaultPair ?? undefined}
@@ -1615,9 +1710,7 @@ function Home() {
 					{threads.sheets}
 				</>
 			}
-			panelActions={
-				threads.panelActions ?? <MemoryButton name={name} onClick={() => openSheet(botId)} />
-			}
+			panelActions={threads.panelActions}
 			overlay={
 				!inThread &&
 				exchanges.length > 0 && (
@@ -1631,6 +1724,7 @@ function Home() {
 							results={results}
 							onRetry={found.retry}
 							onReveal={reveal}
+							barRef={findBar}
 							onClose={dropReveal}
 						/>
 					</>
@@ -1668,8 +1762,11 @@ function Home() {
 	);
 }
 
+const noStream = () => undefined;
+
 function ExchangeAfter({
 	exchange,
+	replies,
 	publications,
 	siteRequest,
 	approval,
@@ -1689,6 +1786,7 @@ function ExchangeAfter({
 	onCheck,
 }: {
 	exchange: Exchange;
+	replies: StreamedReplies;
 	publications: ComponentProps<typeof PublishedFiles>["files"];
 	siteRequest: (asked: TurnSiteRequest) => ReactNode;
 	approval: (asked: TurnApproval) => ReactNode;
@@ -1707,6 +1805,9 @@ function ExchangeAfter({
 	onResume: (pair: Pair) => void;
 	onCheck: (connectionId: string) => Promise<void>;
 }) {
+	const { id } = exchange;
+	const listen = useCallback((tell: () => void) => replies.listen(id, tell), [replies, id]);
+	const reply = useSyncExternalStore(listen, () => replies.read(id), noStream) ?? exchange.reply;
 	const ended = (exchange.status === "failed" && exchange.problem) || ENDED[exchange.status];
 	const cut = exchange.status === "running" && link !== "live";
 	const done = exchange.status !== "running";
@@ -1739,9 +1840,9 @@ function ExchangeAfter({
 	].sort((a, b) => a.at - b.at);
 	const pieces = asked.map((each, index) => ({
 		asked: each,
-		text: exchange.reply.slice(asked[index - 1]?.at ?? 0, each.at),
+		text: reply.slice(asked[index - 1]?.at ?? 0, each.at),
 	}));
-	const rest = exchange.reply.slice(asked.at(-1)?.at ?? 0);
+	const rest = reply.slice(asked.at(-1)?.at ?? 0);
 	return (
 		<>
 			{exchange.apps?.map((use) => (
@@ -1767,7 +1868,7 @@ function ExchangeAfter({
 					{rest && (
 						<ConversationContent className="whitespace-pre-line">{rest}</ConversationContent>
 					)}
-					{ended && <span className="ps-1 text-caption text-muted-foreground">{ended}</span>}
+					{ended && <span className="ps-1 text-caption text-ink/70">{ended}</span>}
 					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
 				</ConversationBubble>
 			)}
@@ -1828,7 +1929,7 @@ function Opening({
 	return (
 		<MessageScrollerItem messageId="opening">
 			{failed ? (
-				<p role="alert" className="text-center text-caption text-pretty text-muted-foreground">
+				<p role="alert" className="text-center text-caption text-pretty text-ink/70">
 					{name}’s conversation didn’t open.{" "}
 					<Button variant="link" size="xs" className="h-auto px-0 align-baseline" onClick={onRetry}>
 						Try again
@@ -1870,21 +1971,28 @@ function Jumper({ to }: { to?: string }) {
 	return null;
 }
 
+interface Place {
+	at: string;
+	near: string;
+}
+
 function ReadingPlace({
 	bot,
 	newest,
+	oldest,
 	places,
 	restore,
 }: {
 	bot: string;
 	newest: string | undefined;
-	places: Map<string, string>;
+	places: RefObject<Map<string, Place>>;
+	oldest: string | undefined;
 	restore: boolean;
 }) {
 	const { scrollToMessage } = useMessageScroller();
-	const { visibleMessageIds } = useMessageScrollerVisibility();
+	const { visibleMessageIds, currentAnchorId } = useMessageScrollerVisibility();
 	const away = newest !== undefined && !visibleMessageIds.includes(newest);
-	const arrival = useRef(restore ? places.get(bot) : undefined);
+	const arrival = useRef(restore ? places.current.get(bot)?.at : undefined);
 	useEffect(() => {
 		const to = arrival.current;
 		if (!to) return;
@@ -1895,11 +2003,12 @@ function ReadingPlace({
 		return () => cancelAnimationFrame(frame);
 	}, [scrollToMessage]);
 	const first = visibleMessageIds[0];
+	const near = (first === "greeting" ? oldest : currentAnchorId) ?? first;
 	useEffect(() => {
 		if (arrival.current) return;
-		if (away && first) places.set(bot, first);
-		else places.delete(bot);
-	}, [bot, places, first, away]);
+		if (away && first) places.current.set(bot, { at: first, near });
+		else places.current.delete(bot);
+	}, [bot, places, first, near, away]);
 	return null;
 }
 
