@@ -1182,18 +1182,20 @@ function scenariosOf({ text, count, states }: Part): Scenario[] {
 }
 
 const PART_NAMES = Object.keys(PARTS);
+const DEFAULT_PART = "button";
 
 export const Route = createFileRoute("/design_/break")({
 	head: () => ({ meta: [{ title: "Break harness · Ditto" }] }),
 	validateSearch: (search): { part: string; at?: number } => ({
-		part: PART_NAMES.find((name) => name === search.part) ?? "button",
+		part: typeof search.part === "string" ? search.part : DEFAULT_PART,
 		...(Number.isInteger(search.at) && { at: Number(search.at) }),
 	}),
 	component: BreakHarness,
 });
 
 function BreakHarness() {
-	const { part, at } = Route.useSearch();
+	const { part: askedPart, at } = Route.useSearch();
+	const part = PART_NAMES.find((name) => name === askedPart) ?? DEFAULT_PART;
 	const shownPart = PARTS[part];
 	if (!shownPart) return null;
 	const scenarios = scenariosOf(shownPart);
@@ -1207,6 +1209,7 @@ function BreakHarness() {
 						key={name}
 						to="/design/break"
 						search={{ part: name }}
+						aria-current={name === part ? "page" : undefined}
 						className="text-ink/70 aria-[current=page]:text-ink"
 					>
 						{name}
