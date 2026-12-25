@@ -88,13 +88,13 @@ import {
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { WorkspacePending } from "#/components/workspace-pending.tsx";
 import {
 	DOCKED,
 	type Draft,
 	listNames,
 	type TeamBot,
 	WorkspaceFailed,
-	WorkspacePending,
 	WorkspaceView,
 } from "#/components/workspace.tsx";
 import { useAppTrouble } from "#/hooks/use-app-trouble.ts";
