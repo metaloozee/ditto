@@ -902,6 +902,60 @@ describe("group threads (#117)", () => {
 		await poll(async () => bubbles(page)).toHaveLength(4);
 		expect(reads.filter((read) => "entries" in read)).toHaveLength(2);
 	}, 120_000);
+
+	it("shows what a hidden page missed as soon as it is shown again, and an older answer can’t undo it", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await says(signedIn, "Ditto", "Hello.");
+		await post(context, workspaceId, botId, "Said before midnight");
+
+		const page = await context.newPage();
+		await page.clock.install();
+		let listsAsked = 0;
+		let isHoldingNext = false;
+		let answerLate: (() => void) | undefined;
+		await page.route("**/threads", async (route) => {
+			listsAsked++;
+			if (!isHoldingNext) return route.continue();
+			isHoldingNext = false;
+			const response = await route.fetch();
+			await new Promise<void>((resolve) => (answerLate = resolve));
+			await route.fulfill({ response });
+		});
+		const turn = (state: "visible" | "hidden") =>
+			page.evaluate((visibilityState) => {
+				Object.defineProperty(document, "visibilityState", {
+					configurable: true,
+					value: visibilityState,
+				});
+				document.dispatchEvent(new Event("visibilitychange"));
+			}, state);
+
+		await open(page, "/");
+		await page.getByText(/^Today, /).waitFor();
+		await turn("hidden");
+		await page.clock.pauseAt(Date.now() + 86_400_000);
+		await page.getByText(/^Yesterday, /).waitFor();
+
+		isHoldingNext = true;
+		const beforeTheMinute = listsAsked;
+		await page.clock.runFor(60_000);
+		await poll(async () => answerLate !== undefined).toBe(true);
+		expect(listsAsked).toBe(beforeTheMinute + 1);
+
+		await startThread(signedIn, [writer], "Launch");
+		const launch = page.getByRole("button", { name: "Launch, with Writer" });
+		await turn("visible");
+		await launch.waitFor();
+		expect(listsAsked).toBe(beforeTheMinute + 2);
+
+		const late = page.waitForResponse("**/threads");
+		answerLate?.();
+		await (await late).finished();
+		await page.clock.runFor(1_000);
+		await expect(launch.count()).resolves.toBe(1);
+	}, 120_000);
 });
 
 const bubbles = (page: Page) =>
