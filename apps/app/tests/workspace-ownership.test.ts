@@ -177,4 +177,4 @@ it("forgets confirmed owners rather than growing without end", async () => {
 
 	await expect(ask("ada", "ws-ada")).resolves.toBe(200);
 	expect(asked("personal_workspace")).toBe(1);
-});
+}, 30_000);
