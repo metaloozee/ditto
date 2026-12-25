@@ -65,6 +65,11 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 			rootDir: path.join(import.meta.dirname, "apps/app"),
 			main: "src/worker.ts",
 			compatibility: { date: PINNED_WORKERD_DATE },
+			observability: {
+				enabled: true,
+				redactQueryString: true,
+				logs: { enabled: true, invocationLogs: true },
+			},
 			dev: { port: Number(origin.port) || 1337, strictPort: true },
 			env: {
 				DB: AuthDatabase,
