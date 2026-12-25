@@ -385,7 +385,8 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 		if (rest !== "/timeline" || method !== "GET") {
 			return Response.json({ error: "The team timeline can't be changed" }, { status: 405 });
 		}
-		return Response.json({ entries: await admitted.workspace.timeline() });
+		const known = new URL(request.url).searchParams.get("revision") ?? undefined;
+		return Response.json(await admitted.workspace.timeline(known));
 	}
 	const toThread = await threadRoute(request, admitted, rest);
 	if (toThread) return toThread;

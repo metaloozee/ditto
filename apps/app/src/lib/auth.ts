@@ -187,6 +187,7 @@ export function createAuth(env: AuthEnv, waitUntil?: (task: Promise<unknown>) =>
 			backgroundTasks: waitUntil ? { handler: waitUntil } : undefined,
 			useSecureCookies: env.BETTER_AUTH_URL.startsWith("https://"),
 			ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
+			database: { joins: true },
 		},
 		telemetry: { enabled: false },
 		plugins: [

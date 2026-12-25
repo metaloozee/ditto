@@ -7,6 +7,7 @@ import type {
 	ThreadPost,
 	ThreadRef,
 	ThreadStopRecord,
+	TimelineRead,
 	TimelineRecord,
 } from "./workspace-rpc.ts";
 
@@ -21,6 +22,11 @@ export class Timeline {
 
 	constructor(storage: TransactionalKv) {
 		this.#kv = storage.kv;
+	}
+
+	read(knownRevision?: string): TimelineRead {
+		const revision = this.#kv.get<string>("timelineRevision") ?? this.#revisionBeforeAnyWasKept();
+		return revision === knownRevision ? { unchanged: true } : { revision, entries: this.entries() };
 	}
 
 	entries(): TimelineRecord[] {
@@ -91,15 +97,18 @@ export class Timeline {
 		const kind = verdict.outcome === "accepted" ? "verified" : "returned";
 		const note = (verdict.missing ?? []).join(" ");
 		this.#kv.put<TimelineRecord>(key, { ...record, verdict: { kind, note } });
+		this.#revise();
 	}
 
 	forget(bot: string): void {
-		const entries = [...this.#kv.list<TimelineRecord>({ prefix: "timeline:" })];
-		for (const [key, record] of entries) {
-			if (record.kind !== "message" || record.place.bot.id !== bot) continue;
+		const theirs = [...this.#kv.list<TimelineRecord>({ prefix: "timeline:" })].filter(
+			([, record]) => record.kind === "message" && record.place.bot.id === bot,
+		);
+		for (const [key, record] of theirs) {
 			this.#kv.delete(key);
 			this.#kv.delete(`timelineEntry:${record.id}`);
 		}
+		if (theirs.length) this.#revise();
 	}
 
 	#add(record: TimelineRecord): void {
@@ -110,5 +119,14 @@ export class Timeline {
 		this.#kv.put("timelineSeq", seq);
 		this.#kv.put(key, record);
 		this.#kv.put(seen, key);
+		this.#revise();
+	}
+
+	#revise(): void {
+		this.#kv.put("timelineRevision", crypto.randomUUID());
+	}
+
+	#revisionBeforeAnyWasKept(): string {
+		return `seq:${this.#kv.get<number>("timelineSeq") ?? 0}`;
 	}
 }

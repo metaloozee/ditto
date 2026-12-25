@@ -11,6 +11,7 @@ import type {
 	OrderingTurn,
 	TaskView,
 	ThreadEntry,
+	ThreadRead,
 	ThreadView,
 	TimelineRecord,
 } from "../../src/workspace-rpc.ts";
@@ -26,6 +27,7 @@ import {
 	evictBot,
 	failNext,
 	owner,
+	post,
 } from "./owner.ts";
 import {
 	releaseWorkersAiTurn,
@@ -848,6 +850,57 @@ describe("group threads (#117)", () => {
 		await sheet.getByRole("button", { name: "Remove Analyst" }).click();
 		await page.getByText("You removed Analyst. Analyst won’t see new messages here.").waitFor();
 		await second.getByText("You removed Analyst. Analyst won’t see new messages here.").waitFor();
+	}, 120_000);
+
+	it("sends an open page only what is new in the thread, and still renames Today at midnight", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await says(signedIn, "Ditto", "Hello.");
+		await post(context, workspaceId, botId, "Said before midnight");
+		const thread = await startThread(signedIn, [writer], "Launch");
+		await says(signedIn, "Writer", "Outline first.");
+		await say(signedIn, thread.id, "Plan the launch post");
+		await poll(async () => said((await readThread(signedIn, thread.id)).entries).length).toBe(2);
+
+		const page = await context.newPage();
+		await page.clock.install();
+		const reads: ThreadRead[] = [];
+		let listsRead = 0;
+		page.on("response", async (response) => {
+			if (response.url().endsWith("/threads")) listsRead++;
+			if (new URL(response.url()).pathname.endsWith(`/threads/${thread.id}`) && response.ok()) {
+				reads.push((await response.json()) as ThreadRead);
+			}
+		});
+		await open(page, "/");
+		await page.getByText("Said before midnight").waitFor();
+		await page.getByText(/^Today, /).waitFor();
+		const settled = listsRead + 3;
+		await poll(async () => listsRead).toBeGreaterThanOrEqual(settled);
+		await page.clock.setSystemTime(Date.now() + 86_400_000);
+		await page.getByText(/^Yesterday, /).waitFor();
+
+		await page.getByRole("button", { name: "Launch, with Writer" }).click();
+		const launch = page.getByRole("region", { name: "Conversation with Launch" });
+		await launch.getByText("Outline first.").waitFor();
+		await poll(async () => reads.at(-1)).toMatchObject({ after: 3, newEntries: [] });
+		await says(signedIn, "Writer", "Then the numbers.");
+		await say(signedIn, thread.id, "And after that?");
+		await launch.getByText("Then the numbers.").waitFor();
+		expect(await bubbles(page)).toEqual([
+			"Plan the launch post",
+			"Outline first.",
+			"And after that?",
+			"Then the numbers.",
+		]);
+		expect(reads.filter((read) => "entries" in read)).toHaveLength(1);
+
+		await page.getByRole("link", { name: /^Ditto / }).click();
+		await page.getByText("Said before midnight").waitFor();
+		await page.getByRole("button", { name: "Launch, with Writer" }).click();
+		await poll(async () => bubbles(page)).toHaveLength(4);
+		expect(reads.filter((read) => "entries" in read)).toHaveLength(2);
 	}, 120_000);
 });
 

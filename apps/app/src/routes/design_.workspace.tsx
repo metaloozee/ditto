@@ -7,12 +7,8 @@ import type { PanelTab } from "#/components/computer-panel.tsx";
 import type { ComputerPower } from "#/components/computer-power.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import type { CreateBot } from "#/components/new-bot.tsx";
-import {
-	type TeamBot,
-	WorkspaceFailed,
-	WorkspacePending,
-	WorkspaceView,
-} from "#/components/workspace.tsx";
+import { WorkspacePending } from "#/components/workspace-pending.tsx";
+import { type TeamBot, WorkspaceFailed, WorkspaceView } from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
 import { MAX_SPECIALISTS } from "#/workspace-rpc.ts";
 
