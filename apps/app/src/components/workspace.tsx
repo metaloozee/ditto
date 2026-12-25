@@ -4,13 +4,8 @@ import {
 	Add01Icon,
 	Alert02Icon,
 	ArrowDown01Icon,
-	ComputerIcon,
-	ComputerTerminal01Icon,
-	Folder01Icon,
-	GitCompareIcon,
 	Logout01Icon,
 	Settings01Icon,
-	Settings02Icon,
 	InboxIcon,
 	WorkHistoryIcon,
 	PinIcon,
@@ -23,7 +18,8 @@ import { Link } from "@tanstack/react-router";
 import * as React from "react";
 
 import type { Account } from "#/components/account.tsx";
-import { type ComputerPower, ComputerPowerControl } from "#/components/computer-power.tsx";
+import { ComputerPanel, type PanelTab } from "#/components/computer-panel.tsx";
+import type { ComputerPower } from "#/components/computer-power.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { shake } from "#/components/form.tsx";
 import { FaceWorkspace, workspaceFaces } from "#/components/hoodie.tsx";
@@ -253,8 +249,10 @@ export function WorkspaceView({
 	panelActions,
 	power,
 	screen,
-	onOpenFiles,
-	panelView,
+	using,
+	panelTabs,
+	panelTab,
+	onPanelTabChange,
 	bots,
 	activeBot,
 	onSelectBot,
@@ -287,8 +285,10 @@ export function WorkspaceView({
 	panelActions?: React.ReactNode;
 	power?: ComputerPower;
 	screen?: React.ReactNode;
-	onOpenFiles?: () => void;
-	panelView?: React.ReactNode;
+	using?: readonly string[];
+	panelTabs?: readonly PanelTab[];
+	panelTab?: PanelTab["id"];
+	onPanelTabChange?: (tab: PanelTab["id"]) => void;
 	bots?: readonly TeamBot[];
 	activeBot?: string;
 	onSelectBot?: (id: string | undefined) => void;
@@ -338,28 +338,18 @@ export function WorkspaceView({
 			maxLength={maxLength}
 		/>
 	);
-	const filesTile = React.useRef<HTMLButtonElement>(null);
-	const viewing = Boolean(panelView);
-	const wasViewing = React.useRef(viewing);
-	React.useLayoutEffect(() => {
-		if (wasViewing.current && !viewing && document.activeElement === document.body)
-			filesTile.current?.focus({ preventScroll: true });
-		wasViewing.current = viewing;
-	}, [viewing]);
-	const panel = panelView ? (
-		<div className="-mx-4 -mb-12 flex h-[70dvh] flex-col overflow-hidden pb-12 lg:m-0 lg:h-full lg:pb-0">
-			{panelView}
-		</div>
-	) : (
+	const panel = (
 		<ComputerPanel
 			name={name}
-			computer={workspace.computer}
-			onOpenSettings={onOpenBotSettings}
-			actions={panelActions}
+			running={workspace.computer === "running"}
 			power={power}
+			using={using}
 			screen={screen}
-			onOpenFiles={onOpenFiles}
-			filesTile={filesTile}
+			tabs={panelTabs}
+			tab={panelTab}
+			onTabChange={onPanelTabChange}
+			actions={panelActions}
+			onOpenSettings={onOpenBotSettings}
 		/>
 	);
 	return (
@@ -406,10 +396,7 @@ export function WorkspaceView({
 									<aside
 										id={PANEL_ID}
 										aria-label="Computer"
-										className={cn(
-											"panel-in h-full",
-											panelView ? "overflow-hidden" : "overflow-y-auto overscroll-contain p-4",
-										)}
+										className="panel-in h-full overflow-y-auto overscroll-contain p-4"
 									>
 										{panel}
 									</aside>
@@ -1385,94 +1372,6 @@ function joined(before: string, added: string[]): string {
 	if (!added.length) return before;
 	const text = added.join("\n");
 	return before.trim() ? `${before.trimEnd()}\n${text}` : text;
-}
-
-const CONTROLS = [
-	{ label: "Terminal", icon: ComputerTerminal01Icon },
-	{ label: "Files", icon: Folder01Icon },
-	{ label: "Changes", icon: GitCompareIcon },
-] as const;
-
-function ComputerPanel({
-	name,
-	computer,
-	onOpenSettings,
-	actions,
-	power,
-	screen,
-	onOpenFiles,
-	filesTile,
-}: {
-	name: string;
-	computer: Workspace["computer"];
-	filesTile: React.Ref<HTMLButtonElement>;
-	onOpenFiles?: () => void;
-	onOpenSettings?: () => void;
-	actions?: React.ReactNode;
-	power?: ComputerPower;
-	screen?: React.ReactNode;
-}) {
-	const running = computer === "running";
-	return (
-		<div className="flex flex-col gap-4">
-			<div className="flex min-h-8 items-center gap-1">
-				<ComputerPowerControl running={running} power={power} />
-				<span className="flex-1" />
-				{actions}
-				{onOpenSettings && (
-					<Tooltip>
-						<TooltipTrigger
-							render={
-								<Button
-									variant="ghost"
-									size="icon"
-									aria-label={`${name}’s settings`}
-									onClick={onOpenSettings}
-									className="-me-2 text-ink/70 hover:text-ink"
-								/>
-							}
-						>
-							<HugeiconsIcon icon={Settings02Icon} />
-						</TooltipTrigger>
-						<TooltipContent side="bottom">Settings</TooltipContent>
-					</Tooltip>
-				)}
-			</div>
-			{screen ?? (
-				<div className="overflow-hidden rounded-xl border">
-					<div className="grid aspect-video place-items-center bg-ink/6 text-ink/70">
-						<div className="flex flex-col items-center gap-2 px-6 text-center">
-							<span className="grid size-10 place-items-center rounded-full bg-surface ring-1 ring-ink/12">
-								<HugeiconsIcon icon={ComputerIcon} className="size-5" />
-							</span>
-							<p className="text-caption text-pretty">
-								{power?.moving === "starting"
-									? "It’s starting and bringing your files back."
-									: running
-										? "The computer is on."
-										: "It’s off. It starts when a bot needs it."}
-							</p>
-						</div>
-					</div>
-				</div>
-			)}
-			<div className="grid grid-cols-3 gap-2">
-				{CONTROLS.map(({ label, icon }) => (
-					<Button
-						key={label}
-						ref={label === "Files" ? filesTile : undefined}
-						variant="outline"
-						className="h-auto flex-col gap-2 py-3"
-						disabled={label !== "Files" || !onOpenFiles}
-						onClick={label === "Files" ? onOpenFiles : undefined}
-					>
-						<HugeiconsIcon icon={icon} className="size-5" />
-						<span className="text-caption">{label}</span>
-					</Button>
-				))}
-			</div>
-		</div>
-	);
 }
 
 export function WorkspacePending() {

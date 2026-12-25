@@ -39,7 +39,8 @@ import {
 } from "#/components/app-requests.tsx";
 import { AppUseChip } from "#/components/app-use.tsx";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
-import { BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
+import { BotMemorySheet, memoryCount, MemoryPanel } from "#/components/bot-memory.tsx";
+import type { PanelTab } from "#/components/computer-panel.tsx";
 import {
 	ConversationFind,
 	type FindResult,
@@ -633,6 +634,13 @@ function Home() {
 		onFacts: (facts) => change(sheet.bot, () => ({ memory: facts })),
 		exchangeOf,
 	});
+	const ownMemory = useBotMemory({
+		path: botMemoryPath(workspaceId, botId),
+		name: nameOf(botId),
+		facts: session?.memory ?? NO_FACTS,
+		onFacts: (facts) => change(botId, () => ({ memory: facts })),
+		exchangeOf: (turnId) => exchanges.find((each) => each.id === turnId)?.key ?? turnId,
+	});
 	const sharedFrom = (exchange: string) =>
 		sharedFacts.find((fact) => fact.source.kind === "message" && fact.source.turnId === exchange)
 			?.shared?.by.id;
@@ -643,7 +651,17 @@ function Home() {
 		onFacts: setSharedFacts,
 		exchangeOf: (turnId) => (isDeleted(sharedFrom(turnId)) ? undefined : exchangeOf(turnId)),
 	});
-	const openSheet = (bot: string, at?: string) => setSheet({ bot, at, open: true });
+	const ownShared = botId === ditto.id ? shared : undefined;
+	const remembered = memoryCount(ownMemory, ownShared);
+	const [tab, setTab] = useState<{ id: PanelTab["id"]; at?: string; asked: number }>({
+		id: "files",
+		asked: 0,
+	});
+	const openSheet = (bot: string, at?: string) => {
+		if (panel === "computer" && bot === botId && !threads.thread)
+			setTab((was) => ({ id: "memory", at, asked: was.asked + 1 }));
+		else setSheet({ bot, at, open: true });
+	};
 	const saved = new Set(
 		(session?.memory ?? NO_FACTS)
 			.filter((fact) => !fact.forgotten)
@@ -651,7 +669,10 @@ function Home() {
 	);
 
 	const places = useRef(new Map<string, Place>());
-	const select = (id: string | undefined) => setActiveBot(id === ditto.id ? undefined : id);
+	const select = (id: string | undefined) => {
+		setActiveBot(id === ditto.id ? undefined : id);
+		setTab(({ id, asked }) => ({ id, asked }));
+	};
 	const everyone = [
 		{ ...ditto, role: "Chief of Staff", face: <DittoMark bot={ditto.name} still /> },
 		...bots,
@@ -669,8 +690,8 @@ function Home() {
 		jump?.bot === botId
 			? exchanges.find((each) => each.key === jump.key || each.id === jump.key)?.key
 			: undefined;
-	const showMessage = (exchange: string) => {
-		const bot = sharedFrom(exchange) ?? sheet.bot;
+	const showMessage = (exchange: string, remembering = sheet.bot) => {
+		const bot = sharedFrom(exchange) ?? remembering;
 		setSheet((was) => ({ ...was, open: false }));
 		if (panel === "computer" && !matchMedia(DOCKED).matches) {
 			void navigate({ to: "/", search: {}, replace: true });
@@ -886,7 +907,6 @@ function Home() {
 		},
 		[keepApprovals, joinTeam],
 	);
-	const [filesOpen, setFilesOpen] = useState(false);
 	const published = usePublishedFiles(
 		workspaceId,
 		[
@@ -900,7 +920,7 @@ function Home() {
 				].map(({ link }) => link),
 			),
 		],
-		panel === "computer" && filesOpen,
+		panel === "computer",
 	);
 	const withDeleted = (task: Task): Task =>
 		task.files ? { ...task, files: published.marked(task.files) } : task;
@@ -1516,26 +1536,51 @@ function Home() {
 			sidebarPinned={sidebarPinned}
 			panelOpen={panel === "computer"}
 			onPanelOpenChange={(open) => {
-				if (open) setFilesOpen(false);
 				void navigate({ to: "/", search: open ? { panel: "computer" } : {}, replace: true });
 			}}
-			onOpenFiles={() => setFilesOpen(true)}
-			panelView={
-				filesOpen ? (
-					<FilesPanel
-						files={published.files}
-						failed={published.failed}
-						onRetry={() => void published.refresh()}
-						onBack={() => setFilesOpen(false)}
-						onDelete={async ({ link, name }) => {
-							const gone = await published.remove(link);
-							if (gone)
-								toast({ id: "file-deleted", state: "success", message: `${name} is deleted` });
-							return gone;
-						}}
-					/>
-				) : undefined
-			}
+			using={computer.seats.screens.map(({ bot }) => bot.name)}
+			panelTab={tab.id}
+			onPanelTabChange={(id) => setTab((was) => ({ id, asked: was.asked }))}
+			panelTabs={[
+				{
+					id: "files",
+					label: "Files",
+					count: published.files?.length,
+					content: (
+						<FilesPanel
+							files={published.files}
+							failed={published.failed}
+							onRetry={() => void published.refresh()}
+							onDelete={async ({ link, name }) => {
+								const gone = await published.remove(link);
+								if (gone)
+									toast({ id: "file-deleted", state: "success", message: `${name} is deleted` });
+								return gone;
+							}}
+						/>
+					),
+				},
+				...(inThread
+					? []
+					: [
+							{
+								id: "memory" as const,
+								label: "Memory",
+								count: remembered.count,
+								waiting: remembered.unverified ? `${remembered.unverified} to check` : undefined,
+								content: (
+									<MemoryPanel
+										key={`${botId} ${tab.asked}`}
+										name={name}
+										memory={ownMemory}
+										shared={ownShared}
+										at={tab.at}
+										onShowSource={(exchange) => showMessage(exchange, botId)}
+									/>
+								),
+							},
+						]),
+			]}
 			onSignOut={() => void signOut()}
 			bots={bots}
 			activeBot={specialist?.id}
@@ -1642,9 +1687,7 @@ function Home() {
 					{threads.sheets}
 				</>
 			}
-			panelActions={
-				threads.panelActions ?? <MemoryButton name={name} onClick={() => openSheet(botId)} />
-			}
+			panelActions={threads.panelActions}
 			overlay={
 				!inThread &&
 				exchanges.length > 0 && (

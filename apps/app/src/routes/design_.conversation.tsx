@@ -9,7 +9,8 @@ import {
 } from "#/components/account.tsx";
 import { ActionRulesSection } from "#/components/action-rules.tsx";
 import { ApprovedSitesSection } from "#/components/approved-sites.tsx";
-import { type BotMemory, BotMemorySheet, MemoryButton } from "#/components/bot-memory.tsx";
+import { type BotMemory, BotMemorySheet } from "#/components/bot-memory.tsx";
+import type { PanelTab } from "#/components/computer-panel.tsx";
 import {
 	ConversationFind,
 	type FindResult,
@@ -44,6 +45,8 @@ import type { ModelAccess, Pair } from "#/lib/model-access.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 import type { ActionRule, ApprovedSites } from "#/workspace-rpc.ts";
 
+import { memoryTab, sampleTabs } from "./-sample.tsx";
+
 const STATES = [
 	"empty",
 	"returning",
@@ -63,6 +66,8 @@ const STATES = [
 	"memory-edit",
 	"memory-saved",
 	"memory-versions",
+	"memory-panel",
+	"share-panel",
 	"share-private",
 	"share-pending",
 	"share-done",
@@ -446,8 +451,8 @@ const connected: ModelAccess = {
 };
 
 function Prototype({ state }: { state: State }) {
-	const remembering = state.startsWith("memory");
-	const [panelOpen, setPanelOpen] = useState(false);
+	const remembering = state.startsWith("memory") && state !== "memory-panel";
+	const [panelOpen, setPanelOpen] = useState(state === "memory-panel");
 	const [live, setLive] = useState<Live | undefined>(START[state]);
 	const streaming = live === "live" || live === "reconnecting" || live === "offline";
 
@@ -474,6 +479,7 @@ function Prototype({ state }: { state: State }) {
 	);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [memoryOpen, setMemoryOpen] = useState(remembering);
+	const [tab, setTab] = useState<PanelTab["id"]>(state === "memory-panel" ? "memory" : "files");
 	const showSource = (id: string) => {
 		setMemoryOpen(false);
 		if (!matchMedia("(min-width: 64rem)").matches) setPanelOpen(false);
@@ -528,7 +534,12 @@ function Prototype({ state }: { state: State }) {
 						/>
 					</>
 				}
-				panelActions={<MemoryButton name="Ditto" onClick={() => setMemoryOpen(true)} />}
+				panelTab={tab}
+				onPanelTabChange={setTab}
+				panelTabs={[
+					...sampleTabs("Ditto").slice(0, 1),
+					memoryTab({ name: "Ditto", memory, onShowSource: showSource }),
+				]}
 				overlay={
 					state === "empty" ? undefined : (
 						<>
@@ -765,9 +776,9 @@ type Sheet = "ditto" | "writer" | "researcher";
 
 function SharePrototype({ state }: { state: State }) {
 	const [activeBot, setActiveBot] = useState<string | undefined>(
-		state === "share-researcher" ? "researcher" : "writer",
+		state === "share-panel" ? undefined : state === "share-researcher" ? "researcher" : "writer",
 	);
-	const [panelOpen, setPanelOpen] = useState(false);
+	const [panelOpen, setPanelOpen] = useState(state === "share-panel");
 	const asked = state !== "share-private";
 	const [share, setShare] = useState<ShareState | undefined>(
 		!asked ? undefined : state === "share-pending" ? "pending" : "shared",
@@ -777,6 +788,7 @@ function SharePrototype({ state }: { state: State }) {
 	const ditto = useExampleMemory(FACTS);
 	const researcher = useExampleMemory([]);
 	const opensProfile = state === "share-profile" || state === "share-edit";
+	const [tab, setTab] = useState<PanelTab["id"]>("memory");
 	const [sheet, setSheet] = useState<Sheet | undefined>(opensProfile ? "ditto" : undefined);
 	const [highlight, setHighlight] = useState<string>();
 	const [jump, setJump] = useState<{ id: string; at: number }>();
@@ -861,12 +873,17 @@ function SharePrototype({ state }: { state: State }) {
 			onSignOut={noop}
 			composer="ready"
 			onSend={noop}
-			panelActions={
-				<MemoryButton
-					name={specialist?.name ?? "Ditto"}
-					onClick={() => setSheet((specialist?.id as Sheet | undefined) ?? "ditto")}
-				/>
-			}
+			panelTab={tab}
+			onPanelTabChange={setTab}
+			panelTabs={[
+				...sampleTabs("Ditto").slice(0, 1),
+				memoryTab({
+					name: specialist?.name ?? "Ditto",
+					memory: activeBot === "writer" ? writer : activeBot === "researcher" ? researcher : ditto,
+					shared: specialist ? undefined : team,
+					onShowSource: showSource,
+				}),
+			]}
 			botSettings={
 				<BotMemorySheet
 					name={sheetBot?.name ?? "Ditto"}

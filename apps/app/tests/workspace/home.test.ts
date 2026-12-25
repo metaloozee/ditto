@@ -693,12 +693,29 @@ describe("the screens, deletion and files previews", () => {
 		await page.getByRole("link", { name: "launch.md", exact: true }).waitFor();
 	});
 
-	it("goes back to the screen and returns through the Files tile", async () => {
-		const page = await preview("files?state=empty");
-		await page.getByText("No published files yet").waitFor();
-		await page.getByRole("button", { name: "Back to the computer" }).press("Enter");
-		await expect.poll(() => focused(page.getByRole("button", { name: "Files" }))).toBe(true);
+	it("moves between files and memory by keyboard, with the screen still in view", async () => {
+		const page = await preview("screens?state=own");
+		const screen = page.getByText(/watching only/i);
+		await page.getByRole("region", { name: "Published files" }).waitFor();
+		await screen.waitFor();
+		await page.getByRole("tab", { name: "Files 5" }).focus();
+		await page.keyboard.press("ArrowRight");
 		await page.keyboard.press("Enter");
-		await page.getByRole("heading", { name: "Published files" }).waitFor();
+		const memory = page.getByRole("region", { name: "Writer’s memory" });
+		await memory.getByText("Keep updates under 150 words.").waitFor();
+		await screen.waitFor();
+		await expect
+			.poll(() =>
+				page.getByRole("tab", { name: "Memory 2 1 to check" }).getAttribute("aria-selected"),
+			)
+			.toBe("true");
+		expect(await page.getByRole("region", { name: "Published files" }).count()).toBe(0);
+	});
+
+	it("shows a thread’s files without a memory tab, since a thread has no memory", async () => {
+		const page = await preview("screens?state=thread");
+		await page.getByRole("region", { name: "Published files" }).waitFor();
+		await page.getByRole("button", { name: "Launch week members" }).waitFor();
+		expect(await page.getByRole("tab").count()).toBe(0);
 	});
 });

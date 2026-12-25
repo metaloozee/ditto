@@ -2,6 +2,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
+import { ScreenCaption, ScreenFrame } from "#/components/bot-screen.tsx";
+import type { PanelTab } from "#/components/computer-panel.tsx";
 import type { ComputerPower } from "#/components/computer-power.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import type { CreateBot } from "#/components/new-bot.tsx";
@@ -13,6 +15,8 @@ import {
 } from "#/components/workspace.tsx";
 import type { Workspace } from "#/lib/workspace.ts";
 import { MAX_SPECIALISTS } from "#/workspace-rpc.ts";
+
+import { MockScreen, sampleTabs } from "./-sample.tsx";
 
 const STATES = [
 	"opened",
@@ -102,6 +106,7 @@ function Home({ state }: { state: State }) {
 	const [bots, setBots] = useState(TEAMS[state] ?? []);
 	const [activeBot, setActiveBot] = useState<string>();
 	const [running, setRunning] = useState(ON.includes(state));
+	const [tab, setTab] = useState<PanelTab["id"]>("files");
 	const [confirming, setConfirming] = useState(state === "stop-asks");
 	const stopped = () => {
 		setConfirming(false);
@@ -132,6 +137,17 @@ function Home({ state }: { state: State }) {
 			sidebarPinned={state !== "unpinned"}
 			panelOpen={state === "panel" || state === "starting" || ON.includes(state)}
 			onPanelOpenChange={noop}
+			onOpenBotSettings={noop}
+			panelTab={tab}
+			onPanelTabChange={setTab}
+			panelTabs={sampleTabs(bots?.find(({ id }) => id === activeBot)?.name ?? "Ditto")}
+			screen={
+				running && (
+					<ScreenFrame caption={<ScreenCaption>Shared browser · watching only</ScreenCaption>}>
+						<MockScreen page="shared" />
+					</ScreenFrame>
+				)
+			}
 			onSignOut={noop}
 			bots={bots}
 			activeBot={activeBot}

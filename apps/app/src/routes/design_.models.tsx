@@ -29,6 +29,8 @@ import {
 } from "#/lib/model-access.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 
+import { sampleTabs } from "./-sample.tsx";
+
 const SETTINGS = [
 	"none",
 	"included",
@@ -304,6 +306,7 @@ function WorkspacePrototype({ state }: { state: State }) {
 			onSignOut={noop}
 			composer={composer}
 			onOpenBotSettings={() => setSettingsOpen(true)}
+			panelTabs={sampleTabs("Ditto").slice(0, 1)}
 			botSettings={
 				<BotSettings
 					name="Ditto"

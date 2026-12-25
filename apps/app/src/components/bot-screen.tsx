@@ -12,10 +12,22 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip
 import { listNames, type TeamBot } from "#/components/workspace.tsx";
 import { cn } from "#/lib/cn.ts";
 
-const DISPLAY = "relative aspect-[8/5] overflow-hidden rounded-xl border bg-ground";
+const DISPLAY = "relative flex flex-col overflow-hidden rounded-xl border bg-ground";
+const PICTURE_SIZE = "relative aspect-[8/5] w-full";
 
-export function ScreenFrame(props: Omit<React.ComponentProps<"div">, "className">) {
-	return <div {...props} className={DISPLAY} />;
+export function ScreenFrame({
+	caption,
+	children,
+	...props
+}: Omit<React.ComponentProps<"div">, "className"> & { caption?: React.ReactNode }) {
+	return (
+		<div className={DISPLAY}>
+			<div {...props} className={PICTURE_SIZE}>
+				{children}
+			</div>
+			{caption}
+		</div>
+	);
 }
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
@@ -85,6 +97,8 @@ export function BotScreens({
 					tabIndex={-1}
 					className={cn(DISPLAY, "outline-none focus-visible:ring-2 focus-visible:ring-accent")}
 				>
+					<div aria-hidden className="aspect-[8/5] w-full" />
+					<div aria-hidden className="h-9" />
 					<AnimatePresence initial={false} custom={was.way}>
 						<motion.div
 							key={view}
@@ -102,12 +116,12 @@ export function BotScreens({
 							initial="enter"
 							animate="here"
 							exit="leave"
-							className="absolute inset-0"
+							className={cn("absolute inset-x-0 top-0", caption ? "bottom-9" : "bottom-0")}
 						>
 							<Announce value={setSaid}>{children}</Announce>
 						</motion.div>
 					</AnimatePresence>
-					{caption}
+					{caption && <div className="absolute inset-x-0 bottom-0">{caption}</div>}
 				</div>
 				<AnimatePresence initial={false}>
 					{order.length > 1 && (
@@ -298,11 +312,11 @@ function Dock({
 
 export function ScreenCaption({ busy, children }: { busy?: boolean; children: React.ReactNode }) {
 	return (
-		<div className="pointer-events-none absolute start-2 bottom-2 flex w-fit max-w-[calc(100%-1rem)] items-center gap-2 rounded-sm bg-surface px-3 py-2 text-caption ring-1 ring-ink/12">
+		<div className="flex h-9 items-center gap-2 border-t bg-ground px-3 text-caption text-ink/70">
 			{busy ? (
 				<Ring size={12} color="currentColor" />
 			) : (
-				<HugeiconsIcon icon={ViewIcon} className="size-3.5 shrink-0 text-ink/70" />
+				<HugeiconsIcon icon={ViewIcon} className="size-3.5 shrink-0" />
 			)}
 			<span className="min-w-0 truncate">{children}</span>
 		</div>

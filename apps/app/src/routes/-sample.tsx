@@ -2,8 +2,10 @@ import { Link, type LinkProps } from "@tanstack/react-router";
 import { type ComponentProps, type ReactNode, useState } from "react";
 
 import { previewAccount } from "#/components/account.tsx";
-import { MemoryButton } from "#/components/bot-memory.tsx";
+import { type BotMemory, memoryCount, MemoryPanel } from "#/components/bot-memory.tsx";
+import type { PanelTab } from "#/components/computer-panel.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
+import { FilesPanel, type WorkspaceFile } from "#/components/files-panel.tsx";
 import { GroupThreadMessages, MembersButton, type ThreadItem } from "#/components/team.tsx";
 import {
 	Conversation,
@@ -54,6 +56,94 @@ const PRICING: GroupThread = {
 	members: [DITTO, ANALYST, RESEARCHER],
 	last: { from: ANALYST, text: "The Team plan wins at 40 seats." },
 };
+
+export const SCOUT = { name: "Scout", deleted: true };
+export const sampleFile = (
+	name: string,
+	bytes: number,
+	day: string,
+	time: string,
+	bot: WorkspaceFile["bot"],
+): WorkspaceFile => ({ link: `/design/files?file=${name}`, name, bytes, day, time, bot });
+
+export const RECENT_FILES = [
+	sampleFile("launch.md", 4_300, "Today", "2:14 PM", { name: "Writer" }),
+	sampleFile("pricing-table.html", 11_264, "Today", "1:50 PM", { name: "Writer" }),
+	sampleFile("vendor-prices.csv", 2_867, "Today", "10:31 AM", { name: "Researcher" }),
+	sampleFile("seats-40-comparison.xlsx", 38_912, "Today", "10:12 AM", { name: "Analyst" }),
+	sampleFile("launch-hero.png", 1_468_006, "Yesterday", "4:20 PM", { name: "Writer" }),
+	sampleFile("dpa-summary.pdf", 217_088, "Yesterday", "11:24 AM", { name: "Researcher" }),
+	sampleFile("q4-usage-export-all-workspaces-2026-12-01.csv", 6_396_313, "Monday", "9:40 AM", {
+		name: "Analyst",
+	}),
+	sampleFile("competitor-notes.md", 18_432, "December 9", "3:05 PM", SCOUT),
+];
+
+export const filesTab = (count: number, content: ReactNode): PanelTab => ({
+	id: "files",
+	label: "Files",
+	count,
+	content,
+});
+
+export function memoryTab({
+	name,
+	memory,
+	shared,
+	onShowSource = () => {},
+}: {
+	name: string;
+	memory: BotMemory;
+	shared?: BotMemory;
+	onShowSource?: (exchange: string) => void;
+}): PanelTab {
+	const { count, unverified } = memoryCount(memory, shared);
+	return {
+		id: "memory",
+		label: "Memory",
+		count,
+		waiting: unverified ? `${unverified} to check` : undefined,
+		content: (
+			<MemoryPanel name={name} memory={memory} shared={shared} onShowSource={onShowSource} />
+		),
+	};
+}
+
+const nothing = () => {};
+const REMEMBERED: BotMemory = {
+	facts: [
+		{
+			id: "short",
+			versions: [{ text: "Keep updates under 150 words.", how: "saved", when: "Today, 9:14 AM" }],
+			source: { kind: "message", when: "Today, 9:14 AM" },
+			unverified: false,
+			forgotten: false,
+		},
+		{
+			id: "hosting",
+			versions: [
+				{
+					text: "PostHog includes the EU hosting addendum on its Scale plan.",
+					how: "saved",
+					when: "Yesterday, 4:02 PM",
+				},
+			],
+			source: { kind: "site", host: "posthog.com/pricing", when: "Yesterday, 4:02 PM" },
+			unverified: true,
+			forgotten: false,
+		},
+	],
+	edit: nothing,
+	restore: nothing,
+	confirm: nothing,
+	forget: nothing,
+	undo: nothing,
+};
+
+export const sampleTabs = (name: string): PanelTab[] => [
+	filesTab(5, <FilesPanel files={RECENT_FILES.slice(0, 5)} onDelete={async () => false} />),
+	memoryTab({ name, memory: REMEMBERED }),
+];
 
 export function StateNav({
 	label,
@@ -200,6 +290,7 @@ export function Home({
 	const { place, setPlace, panelOpen, setPanelOpen } = home;
 	const thread = threads.find((one) => one.id === place);
 	const here = botAt(place);
+	const [tab, setTab] = useState<PanelTab["id"]>("files");
 	return (
 		<WorkspaceView
 			account={previewAccount}
@@ -219,13 +310,11 @@ export function Home({
 			}}
 			desk={{ pending: 0, open: false, onOpen: () => {} }}
 			timeline={{ open: false, onOpen: () => {} }}
-			panelActions={
-				thread ? (
-					<MembersButton thread={thread} onClick={onMembers ?? (() => {})} />
-				) : (
-					<MemoryButton name={here.name} onClick={() => {}} />
-				)
-			}
+			panelTab={tab}
+			onPanelTabChange={setTab}
+			panelTabs={thread ? sampleTabs(here.name).slice(0, 1) : sampleTabs(here.name)}
+			using={["Writer"]}
+			panelActions={thread && <MembersButton thread={thread} onClick={onMembers ?? (() => {})} />}
 			onOpenBotSettings={thread ? undefined : (onOpenSettings ?? (() => {}))}
 			messages={messages ?? TALK[place]}
 			composer="ready"

@@ -11,6 +11,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useId, useRef, useState } from "react";
 
 import type { Account } from "#/components/account.tsx";
+import { PanelAction } from "#/components/computer-panel.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { EmptyPane, GhostLines } from "#/components/empty-pane.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
@@ -25,7 +26,6 @@ import {
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
 import {
 	type GroupThread,
 	groupThreadName,
@@ -212,22 +212,9 @@ function Person({ face, name, detail }: { face: React.ReactNode; name: string; d
 
 export function MembersButton({ thread, onClick }: { thread: GroupThread; onClick: () => void }) {
 	return (
-		<Tooltip>
-			<TooltipTrigger
-				render={
-					<Button
-						variant="ghost"
-						size="icon"
-						aria-label={`${groupThreadName(thread)} members`}
-						onClick={onClick}
-						className="text-ink/70 hover:text-ink"
-					/>
-				}
-			>
-				<HugeiconsIcon icon={UserGroupIcon} />
-			</TooltipTrigger>
-			<TooltipContent side="bottom">Members</TooltipContent>
-		</Tooltip>
+		<PanelAction icon={UserGroupIcon} name={`${groupThreadName(thread)} members`} onClick={onClick}>
+			Members
+		</PanelAction>
 	);
 }
 

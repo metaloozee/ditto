@@ -25,6 +25,7 @@ import {
 	ScreenWait,
 	ScreenWaitEnded,
 } from "#/components/bot-screen.tsx";
+import { ComputerPanel } from "#/components/computer-panel.tsx";
 import { ComputerPowerControl } from "#/components/computer-power.tsx";
 import { ExchangeItem } from "#/components/conversation-history.tsx";
 import { Desk, type DeskRequest } from "#/components/desk.tsx";
@@ -96,7 +97,7 @@ import type { AppChange, AppConnection, BotApp, ShownApp } from "#/lib/apps.ts";
 import type { Task } from "#/lib/tasks.ts";
 
 import { appNamed, APPS, GITHUB } from "./-apps-sample.ts";
-import { Home, MockScreen, Said, useHome } from "./-sample.tsx";
+import { Home, MockScreen, sampleTabs, Said, useHome } from "./-sample.tsx";
 
 const LONG_WORD = "Donaudampfschiffahrtsgesellschaftskapitänswitwenrentenauszahlung";
 const TEXTS = {
@@ -840,21 +841,16 @@ const PARTS: Record<string, Part> = {
 	},
 	"files-panel": {
 		text: (text) => (
-			<div className="h-96">
-				<FilesPanel
-					files={[file(text), file(text, 1)]}
-					onBack={noop}
-					onDelete={async () => false}
-				/>
+			<div className="flex h-96 flex-col px-4">
+				<FilesPanel files={[file(text), file(text, 1)]} onDelete={async () => false} />
 			</div>
 		),
 		count: {
 			typical: 7,
 			show: (count) => (
-				<div className="h-96">
+				<div className="flex h-96 flex-col px-4">
 					<FilesPanel
 						files={names(count, "report").map((name, at) => file(name, at + 2))}
-						onBack={noop}
 						onDelete={async () => false}
 					/>
 				</div>
@@ -862,19 +858,13 @@ const PARTS: Record<string, Part> = {
 		},
 		states: {
 			Loading: (
-				<div className="h-96">
-					<FilesPanel files={undefined} onBack={noop} onDelete={async () => false} />
+				<div className="flex h-96 flex-col px-4">
+					<FilesPanel files={undefined} onDelete={async () => false} />
 				</div>
 			),
 			Error: (
-				<div className="h-96">
-					<FilesPanel
-						files={undefined}
-						failed
-						onRetry={noop}
-						onBack={noop}
-						onDelete={async () => false}
-					/>
+				<div className="flex h-96 flex-col px-4">
+					<FilesPanel files={undefined} failed onRetry={noop} onDelete={async () => false} />
 				</div>
 			),
 		},
@@ -882,9 +872,8 @@ const PARTS: Record<string, Part> = {
 	screen: {
 		text: (text) => (
 			<div className="flex flex-col gap-3">
-				<ScreenFrame>
+				<ScreenFrame caption={<ScreenCaption busy>{text}</ScreenCaption>}>
 					<MockScreen page="writer" />
-					<ScreenCaption busy>{text}</ScreenCaption>
 				</ScreenFrame>
 				<ScreenFrame>
 					<ScreenTaken
@@ -904,7 +893,37 @@ const PARTS: Record<string, Part> = {
 			</div>
 		),
 	},
+	"computer-panel": {
+		text: (text) => (
+			<div className="h-[48rem] p-4">
+				<ComputerPanel
+					name={text}
+					running
+					using={[text, "Writer"]}
+					power={{
+						moving: undefined,
+						confirming: false,
+						losing: [],
+						onStart: noop,
+						onStop: noop,
+						onStopAnyway: noop,
+						onKeepRunning: noop,
+					}}
+					screen={
+						<ScreenFrame
+							caption={<ScreenCaption>{`${text}’s screen · watching only`}</ScreenCaption>}
+						>
+							<MockScreen page="writer" />
+						</ScreenFrame>
+					}
+					tabs={sampleTabs(text)}
+					onOpenSettings={noop}
+				/>
+			</div>
+		),
+	},
 	"computer-power": {
+		text: (text) => <ComputerPowerControl running using={[text, "Writer"]} />,
 		states: {
 			Running: <ComputerPowerControl running />,
 			Stopped: <ComputerPowerControl running={false} />,

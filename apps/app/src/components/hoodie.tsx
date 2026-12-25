@@ -138,11 +138,7 @@ export function HoodieSetting({ name }: { name: string }) {
 				</span>
 				<span className="text-caption text-ink/70">{look}</span>
 			</div>
-			<div
-				role="radiogroup"
-				aria-labelledby={id}
-				className="field grid grid-cols-6 gap-1 rounded-xl p-2"
-			>
+			<div role="radiogroup" aria-labelledby={id} className="-mx-1 grid grid-cols-6 gap-1">
 				{HOODIES.map((option) => (
 					<label
 						key={option}
