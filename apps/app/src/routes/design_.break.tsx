@@ -86,12 +86,12 @@ import { Switch } from "#/components/ui/switch.tsx";
 import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs.tsx";
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { WorkspacePending } from "#/components/workspace-pending.tsx";
 import {
 	type GroupThread,
 	type TeamBot,
 	ThreadTile,
 	WorkspaceFailed,
-	WorkspacePending,
 	WorkspaceView,
 } from "#/components/workspace.tsx";
 import type { AppChange, AppConnection, BotApp, ShownApp } from "#/lib/apps.ts";

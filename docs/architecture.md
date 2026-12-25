@@ -51,6 +51,7 @@ Each of these looks removable and isn't.
 | `credentials.ts`, included model   | Builds the gateway headers itself                                     | The gateway bills the account its metadata names, and a provider key in the request would replace the operator's   |
 | `lib/*.ts` loaded by pages         | Load `*.server.ts` with `import()` inside a server function           | A page such as `/design` renders on a plain Vite server, which has no `cloudflare:workers`                         |
 | `/design/break`, `validateSearch`  | Keeps an unknown part, which the page itself then replaces            | The router loads it on every page, so checking it there against `PARTS` sends the whole gallery to `/sign-in`      |
+| `workspace-pending.tsx`            | Holds the pending screen outside `workspace.tsx`                      | The router loads it on every page, so importing it from there sends the whole workspace to `/sign-in`              |
 | `alchemy.run.ts`, marketing site   | Sets `PUBLIC_APP_URL` with `env` in the command                       | Alchemy's `env` prop would also bind the value to the Worker                                                       |
 
 ## Target architecture for delegated work
