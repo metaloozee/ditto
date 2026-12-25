@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { readFrame } from "../src/lib/conversation-socket.ts";
 import { sendSignUpCode } from "../src/lib/email-code-client.ts";
+import { readTimeline } from "../src/lib/timeline.ts";
 import { resumeTurn, startTurn } from "../src/lib/turn.ts";
 
 const answers = (body: unknown, status = 200) =>
@@ -59,4 +60,15 @@ describe("an email code request", () => {
 			error: { code: "TOO_MANY_ATTEMPTS", attemptsLeft: undefined, retryAfter: undefined },
 		});
 	});
+});
+
+it("sends the timeline revision it has, and takes 'unchanged' for an answer", async () => {
+	const asked = vi.fn(async (_url: string) => Response.json({ unchanged: true }));
+	vi.stubGlobal("fetch", asked);
+	await expect(readTimeline("w1", "seq:3")).resolves.toEqual({ unchanged: true });
+	await readTimeline("w1");
+	expect(asked.mock.calls.map(([url]) => url)).toEqual([
+		"/api/workspaces/w1/timeline?revision=seq%3A3",
+		"/api/workspaces/w1/timeline",
+	]);
 });

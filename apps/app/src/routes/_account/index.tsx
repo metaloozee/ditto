@@ -1629,6 +1629,7 @@ function Home() {
 					/>
 				) : page === "timeline" ? (
 					<LiveTimeline
+						key={workspaceId}
 						workspaceId={workspaceId}
 						owner={account}
 						team={everyone}

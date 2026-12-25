@@ -176,6 +176,40 @@ describe("the team timeline (#116)", () => {
 		expect(shape(after)).toContain("message: owner -> Ditto");
 	}, 90_000);
 
+	it("answers an open page's next read without the entries until something changes", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		await says(signedIn, "Ditto", "Hello.");
+		await post(context, workspaceId, botId, "Said before midnight");
+		await poll(async () => (await timeline(signedIn)).length).toBe(1);
+
+		const page = await context.newPage();
+		await page.clock.install();
+		const answers: string[] = [];
+		page.on("response", async (response) => {
+			if (new URL(response.url()).pathname.endsWith("/timeline") && response.ok()) {
+				if (response.url().includes("/api/")) answers.push(await response.text());
+			}
+		});
+		await open(page, "/timeline");
+		const shown = page.getByRole("region");
+		await shown.getByText("Said before midnight").waitFor();
+		await shown.getByText("Today", { exact: true }).waitFor();
+		await poll(async () => answers.at(-1)).toBe('{"unchanged":true}');
+
+		const full = () => answers.filter((answer) => answer.includes("entries")).length;
+		const beforeMidnight = { full: full(), all: answers.length };
+		await page.clock.fastForward("24:00:00");
+		await shown.getByText("Yesterday", { exact: true }).waitFor();
+		await poll(async () => answers.length).toBeGreaterThan(beforeMidnight.all);
+		expect(full()).toBe(beforeMidnight.full);
+
+		await says(signedIn, "Ditto", "Hello again.");
+		await post(context, workspaceId, botId, "Said while it was open");
+		await shown.getByText("Said while it was open").waitFor();
+		await shown.getByText("Said before midnight").waitFor();
+	}, 90_000);
+
 	it("shows the timeline to its owner alone, and lets nothing change it", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;

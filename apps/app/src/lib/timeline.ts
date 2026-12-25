@@ -3,7 +3,7 @@ import * as z from "zod/mini";
 import { sentAt } from "#/components/conversation-history.tsx";
 import type { Sender, TimelineDay, TimelineEntry } from "#/components/team.tsx";
 import type { TeamBot } from "#/components/workspace.tsx";
-import type { Member, TimelineRecord } from "#/workspace-rpc.ts";
+import type { Member, TimelineRead, TimelineRecord } from "#/workspace-rpc.ts";
 
 import { fetchParsed } from "./fetch-parsed.ts";
 import { memberSchema, senderSchema, stopSchema, threadRefSchema, threadStop } from "./threads.ts";
@@ -55,11 +55,17 @@ const recordSchema: z.ZodMiniType<TimelineRecord> = z.union([
 	}),
 ]);
 
-const timelineSchema = z.object({ entries: z.array(recordSchema) });
+const timelineSchema: z.ZodMiniType<TimelineRead> = z.union([
+	z.object({ unchanged: z.literal(true) }),
+	z.object({ revision: z.string(), entries: z.array(recordSchema) }),
+]);
 
-export async function readTimeline(workspaceId: string): Promise<TimelineRecord[] | null> {
-	const read = await fetchParsed(`/api/workspaces/${workspaceId}/timeline`, {}, timelineSchema);
-	return read?.entries ?? null;
+export function readTimeline(
+	workspaceId: string,
+	knownRevision?: string,
+): Promise<TimelineRead | null> {
+	const known = knownRevision ? `?revision=${encodeURIComponent(knownRevision)}` : "";
+	return fetchParsed(`/api/workspaces/${workspaceId}/timeline${known}`, {}, timelineSchema);
 }
 
 export function timelineDays(
