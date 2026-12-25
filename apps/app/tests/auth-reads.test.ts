@@ -99,6 +99,16 @@ it("refuses an expired session, and a revoked one on the very next request", asy
 	await expect(sessionFor("live")).resolves.toBeNull();
 });
 
+it.each([undefined, null, ""])("matches nobody's session or sign-in by %j", async (missing) => {
+	const { internalAdapter } = await auth.$context;
+	const key = missing as string;
+	const refused = () => null;
+	await expect(internalAdapter.findSession(key).catch(refused)).resolves.toBeNull();
+	await expect(
+		internalAdapter.findAccountOwnerByKey({ providerId: "github", accountId: key }).catch(refused),
+	).resolves.toBeNull();
+});
+
 it("finds an account by its email with every sign-in method, in one query", async () => {
 	const { internalAdapter } = await auth.$context;
 	const found = await internalAdapter.findUserByEmail("ada@example.com", { includeAccounts: true });
