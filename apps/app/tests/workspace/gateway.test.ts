@@ -120,6 +120,26 @@ describe("the workspace gateway", () => {
 		});
 	});
 
+	it("refuses a signed-out owner's cookie for a workspace it just reached", async () => {
+		const alice = await owner();
+		const cookie = (await alice.context.cookies(appUrl))
+			.map((c) => `${c.name}=${c.value}`)
+			.join("; ");
+		await reached(alice.context, alice.workspaceId);
+
+		const signedOut = await alice.context.request.post("/api/auth/sign-out", {
+			headers: { origin: appUrl },
+			data: {},
+		});
+		expect(signedOut.status()).toBe(200);
+
+		const replayed = await fetch(`${appUrl}${workspacePath(alice.workspaceId)}`, {
+			headers: { cookie },
+		});
+		expect(replayed.status).toBe(401);
+		await expect(upgrade(alice.workspaceId, { cookie })).resolves.toMatchObject({ status: 401 });
+	});
+
 	it("refuses a request or upgrade with an expired session, before forwarding", async () => {
 		const alice = await owner();
 		const cookie = (await alice.context.cookies(appUrl))
