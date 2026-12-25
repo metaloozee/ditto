@@ -7,6 +7,7 @@ import type {
 	GroupThreadRecord,
 	Member,
 	ThreadEntry,
+	ThreadRead,
 	ThreadRef,
 	ThreadStopRecord,
 	ThreadView,
@@ -31,14 +32,16 @@ export const stopSchema: z.ZodMiniType<ThreadStopRecord> = z.union([
 	stopped("depth", { task: z.string(), max: z.number() }),
 ]);
 
-const threadSchema: z.ZodMiniType<GroupThreadRecord> = z.object({
+const recordShape = {
 	id: z.string(),
 	name: z.optional(z.string()),
 	members: z.array(memberSchema),
 	createdAt: z.string(),
 	last: z.optional(z.object({ from: senderSchema, text: z.string() })),
 	stop: z.optional(stopSchema),
-});
+};
+
+const threadSchema: z.ZodMiniType<GroupThreadRecord> = z.object(recordShape);
 
 const entry = <K extends string, T extends z.core.$ZodLooseShape>(kind: K, shape: T) =>
 	z.object({ id: z.string(), seq: z.number(), at: z.string(), kind: z.literal(kind), ...shape });
@@ -51,14 +54,14 @@ const entrySchema: z.ZodMiniType<ThreadEntry> = z.union([
 ]);
 
 const viewSchema: z.ZodMiniType<ThreadView> = z.object({
-	id: z.string(),
-	name: z.optional(z.string()),
-	members: z.array(memberSchema),
-	createdAt: z.string(),
-	last: z.optional(z.object({ from: senderSchema, text: z.string() })),
-	stop: z.optional(stopSchema),
+	...recordShape,
 	entries: z.array(entrySchema),
 });
+
+const readSchema: z.ZodMiniType<ThreadRead> = z.union([
+	viewSchema,
+	z.object({ ...recordShape, after: z.number(), newEntries: z.array(entrySchema) }),
+]);
 
 const refusalSchema = z.object({ error: z.string() });
 
@@ -73,8 +76,12 @@ export async function listThreads(workspaceId: string): Promise<GroupThreadRecor
 	return read?.threads ?? null;
 }
 
-export const readThread = (workspaceId: string, id: string) =>
-	fetchParsed(`${base(workspaceId)}/${id}`, {}, viewSchema);
+export const readThread = (workspaceId: string, id: string, after?: number) =>
+	fetchParsed(
+		`${base(workspaceId)}/${id}${after === undefined ? "" : `?after=${after}`}`,
+		{},
+		readSchema,
+	);
 
 async function change<T>(
 	path: string,

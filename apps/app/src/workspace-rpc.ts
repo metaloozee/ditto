@@ -591,6 +591,13 @@ export interface ThreadView extends GroupThreadRecord {
 	entries: ThreadEntry[];
 }
 
+export interface ThreadContinuation extends GroupThreadRecord {
+	after: number;
+	newEntries: ThreadEntry[];
+}
+
+export type ThreadRead = ThreadView | ThreadContinuation;
+
 export interface ThreadPost extends AppsRead {
 	id: string;
 	from: Sender;
@@ -845,7 +852,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	turnSeen(bot: string, turn: string): boolean;
 	timeline(knownRevision?: string): Promise<TimelineRead>;
 	threads(): Promise<GroupThreadRecord[]>;
-	thread(id: string): Promise<ThreadView | null>;
+	thread(id: string, after?: number): Promise<ThreadRead | null>;
 	startThread(order: {
 		operation: string;
 		members: string[];

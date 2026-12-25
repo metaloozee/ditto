@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { readFrame } from "../src/lib/conversation-socket.ts";
 import { sendSignUpCode } from "../src/lib/email-code-client.ts";
+import { readThread } from "../src/lib/threads.ts";
 import { readTimeline } from "../src/lib/timeline.ts";
 import { resumeTurn, startTurn } from "../src/lib/turn.ts";
 
@@ -70,5 +71,18 @@ it("sends the timeline revision it has, and takes 'unchanged' for an answer", as
 	expect(asked.mock.calls.map(([url]) => url)).toEqual([
 		"/api/workspaces/w1/timeline?revision=seq%3A3",
 		"/api/workspaces/w1/timeline",
+	]);
+});
+
+it("asks for a thread's entries after the last one it has, and takes an answer that holds only those", async () => {
+	const record = { id: "t1", members: [], createdAt: "2026-12-25T09:00:00.000Z" };
+	const answer = { ...record, after: 3, newEntries: [] };
+	const asked = vi.fn(async (_url: string) => Response.json(answer));
+	vi.stubGlobal("fetch", asked);
+	await expect(readThread("w1", "t1", 3)).resolves.toEqual(answer);
+	await readThread("w1", "t1");
+	expect(asked.mock.calls.map(([url]) => url)).toEqual([
+		"/api/workspaces/w1/threads/t1?after=3",
+		"/api/workspaces/w1/threads/t1",
 	]);
 });

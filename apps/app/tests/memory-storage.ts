@@ -29,9 +29,9 @@ export function memoryStorage() {
 		get: <T>(key: string) => rows.get(key) as T | undefined,
 		put: <T>(key: string, value: T) => void rows.set(key, frozenCopy(value)),
 		delete: (key: string) => rows.delete(key),
-		list: <T>({ prefix = "" }: { prefix?: string } = {}) =>
+		list: <T>({ prefix = "", startAfter = "" }: { prefix?: string; startAfter?: string } = {}) =>
 			[...rows]
-				.filter((row): row is [string, T] => row[0].startsWith(prefix))
+				.filter((row): row is [string, T] => row[0].startsWith(prefix) && row[0] > startAfter)
 				.sort(([a], [b]) => (a < b ? -1 : 1))
 				.values(),
 	};

@@ -13,6 +13,7 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { type GroupThread, type TeamBot, teamBotOf } from "#/components/workspace.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
+import { followed, keptIfSame } from "#/lib/follow-thread.ts";
 import { UNREACHABLE } from "#/lib/model-access-api.ts";
 import {
 	addToThread,
@@ -27,6 +28,8 @@ import {
 import type { GroupThreadRecord, ThreadView } from "#/workspace-rpc.ts";
 
 const FOLLOW_MS = 2000;
+
+const dateToday = () => new Date().toDateString();
 
 function operationFor(tried: { current?: { input: string; operation: string } }, input: string) {
 	if (tried.current?.input !== input) tried.current = { input, operation: crypto.randomUUID() };
@@ -53,17 +56,21 @@ export function useGroupThreads({
 	const said = useRef<{ input: string; operation: string }>(undefined);
 	const started = useRef<{ input: string; operation: string }>(undefined);
 
+	const [, redrawDayLabelsOnceTheDateChanges] = useState(dateToday);
+	const open = view && view.id === active ? view : undefined;
+
 	const { readNow, dropReadsUnderWay } = usePolling({
 		read: async () => {
-			const [list, open] = await Promise.all([
+			const [list, read] = await Promise.all([
 				listThreads(workspaceId),
-				active ? readThread(workspaceId, active) : undefined,
+				active ? readThread(workspaceId, active, open?.entries.at(-1)?.seq) : undefined,
 			]);
-			return list || open ? { list, open } : null;
+			return list || read ? { list, read } : null;
 		},
-		onAnswer: ({ list, open }) => {
-			if (list) setRecords(list);
-			if (open) setView(open);
+		onAnswer: ({ list, read }) => {
+			redrawDayLabelsOnceTheDateChanges(dateToday());
+			if (list) setRecords((held) => keptIfSame(held, list));
+			if (read) setView((held) => followed(held, read));
 		},
 		everyMs: FOLLOW_MS,
 		subject: `${workspaceId} ${active ?? ""}`,
@@ -84,7 +91,6 @@ export function useGroupThreads({
 			: {}),
 	});
 	const list = records.map(shown);
-	const open = view && view.id === active ? view : undefined;
 	const thread = open ? shown(open) : list.find(({ id }) => id === active);
 
 	const select = (id: string | undefined) => {

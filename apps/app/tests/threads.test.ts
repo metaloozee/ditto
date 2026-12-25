@@ -1,6 +1,7 @@
 import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { followed } from "../src/lib/follow-thread.ts";
 import { type Outgoing, Threads } from "../src/threads.ts";
 import { Timeline } from "../src/timeline.ts";
 import {
@@ -9,6 +10,8 @@ import {
 	type Member,
 	type ThreadDelivery,
 	type ThreadEntry,
+	type ThreadRead,
+	type ThreadView,
 } from "../src/workspace-rpc.ts";
 import { memoryStorage, replayableIds } from "./memory-storage.ts";
 
@@ -187,15 +190,38 @@ function take(thread: Thread, action: Step): void {
 	}
 }
 
-function play(steps: Step[]): Thread {
+function play(steps: Step[], afterEach?: (thread: Thread) => void): Thread {
 	replayableIds();
 	const thread = new Thread();
 	for (const action of steps) {
 		vi.advanceTimersByTime(1);
 		take(thread, action);
 		thread.expectRulesHold();
+		afterEach?.(thread);
 	}
 	return thread;
+}
+
+class OpenPage {
+	readonly #thread: Thread;
+	readonly #underWay: ThreadRead[] = [];
+	held: ThreadView | undefined;
+
+	constructor(thread: Thread) {
+		this.#thread = thread;
+	}
+
+	ask(): void {
+		const read = this.#thread.threads.read(this.#thread.id, this.held?.entries.at(-1)?.seq);
+		if (read) this.#underWay.push(read);
+	}
+
+	hearUntil(underWay: number, newestFirst: boolean): void {
+		while (this.#underWay.length > underWay) {
+			const read = newestFirst ? this.#underWay.pop() : this.#underWay.shift();
+			if (read) this.held = followed(this.held, read);
+		}
+	}
 }
 
 describe("group threads, whatever order things happen in", { timeout: 30_000 }, () => {
@@ -278,5 +304,100 @@ describe("group threads, whatever order things happen in", { timeout: 30_000 }, 
 			}),
 			{ numRuns: 100 },
 		);
+	});
+});
+
+describe("a page that follows an open thread", () => {
+	beforeEach(() => void vi.useFakeTimers({ now: Date.parse("2026-12-01T09:00:00Z") }));
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	const following = () => {
+		const thread = new Thread();
+		thread.ownerSays();
+		const held = thread.threads.view(thread.id);
+		const last = held?.entries.at(-1)?.seq;
+		if (!held || !last) throw new Error("The thread has no entries");
+		return { thread, held, last, read: () => thread.threads.read(thread.id, last) };
+	};
+
+	it("shows every entry once and in order while its reads overlap or arrive in reverse, whatever happens in the thread", async () => {
+		await fc.assert(
+			fc.property(anyOrder, fc.nat({ max: 3 }), fc.boolean(), (steps, late, newestFirst) => {
+				let page: OpenPage | undefined;
+				const thread = play(steps, (played) => {
+					page ??= new OpenPage(played);
+					page.ask();
+					page.hearUntil(late, newestFirst);
+					const now = played.threads.view(played.id)?.entries ?? [];
+					const shown = page.held?.entries ?? [];
+					expect(shown).toEqual(now.slice(0, shown.length));
+				});
+				page?.hearUntil(0, newestFirst);
+				page?.ask();
+				page?.hearUntil(0, newestFirst);
+				expect(page?.held).toEqual(thread.threads.view(thread.id));
+			}),
+			{ numRuns: 100 },
+		);
+	}, 30_000);
+
+	it("hears that nothing is new without a kept entry being read", () => {
+		const { thread, held, last, read } = following();
+		const { kv } = thread.store.storage;
+		const list = kv.list;
+		const rowsRead: string[] = [];
+		vi.spyOn(kv, "list").mockImplementation((options) => {
+			const rows = [...list(options)];
+			rowsRead.push(...rows.map(([key]) => key));
+			return rows.values() as ReturnType<typeof list>;
+		});
+		const { entries: _, ...record } = held;
+		expect(read()).toEqual({ ...record, after: last, newEntries: [] });
+		expect(rowsRead).toEqual([]);
+	});
+
+	it("shows a stop and a changed member list that came without a message", () => {
+		const { thread, held, read } = following();
+		const stop = { kind: "rate", bot: member("ada"), at: held.createdAt, count: 9 } as const;
+		thread.threads.stop(thread.id, stop);
+		const stopped = read();
+		expect(stopped).toMatchObject({ stop, newEntries: [] });
+		expect(stopped && followed(held, stopped)).toEqual({ ...held, stop });
+
+		thread.threads.remove(thread.id, "ada");
+		const removed = read();
+		expect(removed).toMatchObject({ members: [member("bo")], newEntries: [{ kind: "removed" }] });
+		expect(removed && followed(held, removed)).toEqual(thread.threads.view(thread.id));
+	});
+
+	it.each([0, -1, 1.5, Number.NaN, 3])(
+		"gets the whole thread for %s, which names no entry",
+		(after) => {
+			const { thread, held } = following();
+			expect(thread.threads.read(thread.id, after)).toEqual(held);
+		},
+	);
+
+	it("keeps what it shows when nothing is new, so the page isn't drawn again", () => {
+		const { thread, held, read } = following();
+		const unchanged = read();
+		expect(unchanged && followed(held, unchanged)).toBe(held);
+		const whole = thread.threads.read(thread.id);
+		expect(whole && followed(held, structuredClone(whole))).toBe(held);
+	});
+
+	it("never extends another thread, nothing at all, or a thread it holds too little of", () => {
+		const { thread, held, last } = following();
+		thread.ownerSays();
+		const read = thread.threads.read(thread.id, last);
+		if (!read) throw new Error("The thread vanished");
+		const other = { ...held, id: "another" };
+		const behind = { ...held, entries: held.entries.slice(0, -1) };
+		expect(followed(other, read)).toBe(other);
+		expect(followed(undefined, read)).toBeUndefined();
+		expect(followed(behind, read)).toBe(behind);
 	});
 });

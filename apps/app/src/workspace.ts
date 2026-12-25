@@ -119,6 +119,7 @@ import type {
 	ThreadEntry,
 	ThreadRefused,
 	ThreadReply,
+	ThreadRead,
 	ThreadView,
 	TimelineRead,
 	IsolationFailure,
@@ -2097,8 +2098,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#threads.list();
 	}
 
-	async thread(id: string): Promise<ThreadView | null> {
-		return this.#threads.view(id);
+	async thread(id: string, after?: number): Promise<ThreadRead | null> {
+		return this.#threads.read(id, after);
 	}
 
 	async startThread(order: {

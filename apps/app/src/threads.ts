@@ -11,6 +11,7 @@ import {
 	type ThreadDelivery,
 	type ThreadEntry,
 	type ThreadPost,
+	type ThreadRead,
 	type Sender,
 	type ThreadView,
 } from "./workspace-rpc.ts";
@@ -60,6 +61,13 @@ export class Threads {
 		const thread = this.get(id);
 		if (!thread) return null;
 		return { ...thread, entries: this.#entries(id) };
+	}
+
+	read(id: string, after = 0): ThreadRead | null {
+		const thread = this.get(id);
+		const isKnownEntry = Number.isInteger(after) && after > 0 && after <= this.#lastSeq(id);
+		if (!thread || !isKnownEntry) return this.view(id);
+		return { ...thread, after, newEntries: this.#entries(id, after) };
 	}
 
 	start(operation: string, members: Member[], name?: string): GroupThreadRecord {
@@ -335,18 +343,20 @@ export class Threads {
 		});
 	}
 
-	#entries(id: string): ThreadEntry[] {
-		return [...this.#kv.list<ThreadEntry>({ prefix: `threadEntry:${id}:` })].map(
-			([, entry]) => entry,
-		);
+	#entries(id: string, after = 0): ThreadEntry[] {
+		const prefix = `threadEntry:${id}:`;
+		const startAfter = this.#entryKey(id, after);
+		return [...this.#kv.list<ThreadEntry>({ prefix, startAfter })].map(([, entry]) => entry);
 	}
+
+	#lastSeq = (id: string) => this.#kv.get<number>(`threadSeq:${id}`) ?? 0;
 
 	#seqs = (id: string) => new Map(this.#entries(id).map((entry) => [entry.id, entry.seq]));
 
 	#entryKey = (id: string, seq: number) => `threadEntry:${id}:${pad(seq)}`;
 
 	#append(id: string, entry: DistributiveOmit<ThreadEntry, "id" | "seq" | "at">, at: string) {
-		const seq = (this.#kv.get<number>(`threadSeq:${id}`) ?? 0) + 1;
+		const seq = this.#lastSeq(id) + 1;
 		const kept = { ...entry, id: crypto.randomUUID(), seq, at } as ThreadEntry;
 		this.#kv.put(`threadSeq:${id}`, seq);
 		this.#kv.put(this.#entryKey(id, seq), kept);
