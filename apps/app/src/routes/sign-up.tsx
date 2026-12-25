@@ -16,6 +16,7 @@ import { continueWith } from "#/lib/auth-client.ts";
 import {
 	resendAtFrom,
 	sendSignUpCode,
+	useDownloadHome,
 	useEmailCode,
 	useEmailCodeHistory,
 	verifySignUpCode,
@@ -45,18 +46,21 @@ function SignUp() {
 	const { step, notice, provider } = Route.useSearch();
 	const { hydrated, value: details, resendAt } = useEmailCodeHistory("signUp");
 	const navigate = useNavigate();
+	const downloadHome = useDownloadHome();
 	const [sending, setSending] = useState(false);
 
 	const requestCode = async (next: SignUpDetails) => {
 		setSending(true);
 		const result = await sendSignUpCode(next.email);
 		setSending(false);
-		if (result.ok || result.error.code === "CODE_RECENTLY_SENT")
-			return void navigate({
+		if (result.ok || result.error.code === "CODE_RECENTLY_SENT") {
+			void navigate({
 				to: "/sign-up",
 				search: { step: "verify" },
 				state: { signUp: next, resendAt: resendAtFrom(result) },
 			});
+			return downloadHome();
+		}
 		toast(noticeToast("delivery-failed", { onSignUp: () => {} }));
 	};
 
