@@ -216,9 +216,9 @@ class OpenPage {
 		if (read) this.#underWay.push(read);
 	}
 
-	hearUntil(underWay: number): void {
+	hearUntil(underWay: number, newestFirst: boolean): void {
 		while (this.#underWay.length > underWay) {
-			const read = this.#underWay.shift();
+			const read = newestFirst ? this.#underWay.pop() : this.#underWay.shift();
 			if (read) this.held = followed(this.held, read);
 		}
 	}
@@ -323,20 +323,21 @@ describe("a page that follows an open thread", () => {
 		return { thread, held, last, read: () => thread.threads.read(thread.id, last) };
 	};
 
-	it("shows every entry once and in order while its reads overlap, whatever happens in the thread", async () => {
+	it("shows every entry once and in order while its reads overlap or arrive in reverse, whatever happens in the thread", async () => {
 		await fc.assert(
-			fc.property(anyOrder, fc.nat({ max: 3 }), (steps, late) => {
+			fc.property(anyOrder, fc.nat({ max: 3 }), fc.boolean(), (steps, late, newestFirst) => {
 				let page: OpenPage | undefined;
 				const thread = play(steps, (played) => {
 					page ??= new OpenPage(played);
 					page.ask();
-					page.hearUntil(late);
+					page.hearUntil(late, newestFirst);
 					const now = played.threads.view(played.id)?.entries ?? [];
 					const shown = page.held?.entries ?? [];
 					expect(shown).toEqual(now.slice(0, shown.length));
 				});
+				page?.hearUntil(0, newestFirst);
 				page?.ask();
-				page?.hearUntil(0);
+				page?.hearUntil(0, newestFirst);
 				expect(page?.held).toEqual(thread.threads.view(thread.id));
 			}),
 			{ numRuns: 100 },
