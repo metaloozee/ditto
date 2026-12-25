@@ -648,6 +648,7 @@ const botReply = (turn: Turn, from = 0): LoggedMessage => ({
 });
 
 const ERASED = "erased";
+const WORKSPACE_ID = "workspaceId";
 
 function unerased(ctx: DurableObjectState): DurableObjectState {
 	if (ctx.storage.kv.get(ERASED)) throw new Error(BOT_ERASED);
@@ -892,6 +893,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #files: MemoryFiles;
 	readonly #appResults: AppReferences;
 	#workspaceId: Promise<string | undefined> | null = null;
+	#isErasing = false;
 	#opened: Promise<void> | null = null;
 	#running: Running | null = null;
 	#movedAt = 0;
@@ -1702,6 +1704,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async erase(): Promise<void> {
+		this.#isErasing = true;
 		for (const socket of this.ctx.getWebSockets()) socket.close(1000, BOT_ERASED);
 		await this.ctx.storage.deleteAlarm();
 		await this.ctx.storage.deleteAll();
@@ -2373,10 +2376,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #listedWorkspaceId(): Promise<string | undefined> {
+		const { kv } = this.ctx.storage;
+		const kept = kv.get<string>(WORKSPACE_ID);
+		if (kept) return kept;
 		const [membership] = await drizzle(this.env.DB)
 			.select({ workspaceId: workspaceBot.workspaceId })
 			.from(workspaceBot)
 			.where(eq(workspaceBot.botId, this.#botId));
+		if (membership && !this.#isErasing) kv.put(WORKSPACE_ID, membership.workspaceId);
 		return membership?.workspaceId;
 	}
 
