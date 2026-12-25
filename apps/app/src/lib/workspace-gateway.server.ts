@@ -21,14 +21,16 @@ import { requestedFileKey } from "./workspace-files.ts";
 
 export async function personalWorkspaceId(accountId: string): Promise<string> {
 	const db = drizzle(env.DB);
-	await db
-		.insert(personalWorkspace)
-		.values({ userId: accountId, workspaceId: `ws-${crypto.randomUUID()}` })
-		.onConflictDoNothing();
-	const [mapping] = await db
-		.select({ workspaceId: personalWorkspace.workspaceId })
-		.from(personalWorkspace)
-		.where(eq(personalWorkspace.userId, accountId));
+	const [, [mapping]] = await db.batch([
+		db
+			.insert(personalWorkspace)
+			.values({ userId: accountId, workspaceId: `ws-${crypto.randomUUID()}` })
+			.onConflictDoNothing(),
+		db
+			.select({ workspaceId: personalWorkspace.workspaceId })
+			.from(personalWorkspace)
+			.where(eq(personalWorkspace.userId, accountId)),
+	]);
 	if (!mapping) throw new Error("The personal workspace mapping vanished");
 	return mapping.workspaceId;
 }
