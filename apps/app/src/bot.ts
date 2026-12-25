@@ -891,6 +891,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #memory: CoreMemory;
 	readonly #files: MemoryFiles;
 	readonly #appResults: AppReferences;
+	#workspaceId: Promise<string | undefined> | null = null;
 	#opened: Promise<void> | null = null;
 	#running: Running | null = null;
 	#movedAt = 0;
@@ -2361,11 +2362,22 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #workspace() {
+		const lookup = (this.#workspaceId ??= this.#listedWorkspaceId());
+		let id: string | undefined;
+		try {
+			id = await lookup;
+		} finally {
+			if (!id && this.#workspaceId === lookup) this.#workspaceId = null;
+		}
+		return id ? this.env.WORKSPACE.getByName(id) : null;
+	}
+
+	async #listedWorkspaceId(): Promise<string | undefined> {
 		const [membership] = await drizzle(this.env.DB)
 			.select({ workspaceId: workspaceBot.workspaceId })
 			.from(workspaceBot)
 			.where(eq(workspaceBot.botId, this.#botId));
-		return membership ? this.env.WORKSPACE.getByName(membership.workspaceId) : null;
+		return membership?.workspaceId;
 	}
 
 	async #members(): Promise<{ members: Member[]; deleted: Member[] }> {
