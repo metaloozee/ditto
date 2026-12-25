@@ -31,7 +31,8 @@
     "tests/app-connections.test.ts",
     "tests/app-calls.test.ts",
     "tests/tasks.test.ts",
-    "tests/threads.test.ts"
+    "tests/threads.test.ts",
+    "tests/timeline.test.ts"
   ],
   "compilerOptions": {
     "target": "ES2022",

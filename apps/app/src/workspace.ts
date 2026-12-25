@@ -120,7 +120,7 @@ import type {
 	ThreadRefused,
 	ThreadReply,
 	ThreadView,
-	TimelineRecord,
+	TimelineRead,
 	IsolationFailure,
 	NetworkStatus,
 	PublishOutcome,
@@ -2089,8 +2089,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return rechecked.includes(true);
 	}
 
-	async timeline(): Promise<TimelineRecord[]> {
-		return this.#timeline.entries();
+	async timeline(knownRevision?: string): Promise<TimelineRead> {
+		return this.#timeline.read(knownRevision);
 	}
 
 	async threads(): Promise<GroupThreadRecord[]> {

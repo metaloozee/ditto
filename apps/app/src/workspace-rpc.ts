@@ -560,6 +560,8 @@ export type TimelineRecord = { id: string; at: string } & (
 	| { kind: "thread-stopped"; thread: ThreadRef; stop: ThreadStopRecord }
 );
 
+export type TimelineRead = { unchanged: true } | { revision: string; entries: TimelineRecord[] };
+
 export interface ThreadRef {
 	id: string;
 	name?: string;
@@ -841,7 +843,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
 	turnMoved(bot: string, activity: BotActivity): void;
 	turnSeen(bot: string, turn: string): boolean;
-	timeline(): Promise<TimelineRecord[]>;
+	timeline(knownRevision?: string): Promise<TimelineRead>;
 	threads(): Promise<GroupThreadRecord[]>;
 	thread(id: string): Promise<ThreadView | null>;
 	startThread(order: {
