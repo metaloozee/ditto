@@ -53,6 +53,7 @@ import type { Fault, Grant } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { readVerdict, reviewPrompt, REVIEWS, withSteers } from "./lib/action-review.ts";
 import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
+import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, type Pair } from "./lib/model-access.ts";
@@ -3356,10 +3357,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return {
 				provider: "cloudflare-workers-ai",
 				model: grant.included,
-				fetch: async (_url, init) =>
-					through.included(
-						typeof init?.body === "string" ? init.body : "",
-						new Headers(init?.headers).get("x-session-affinity") ?? undefined,
+				fetch: (_url, init) =>
+					answerOrAbort(
+						() =>
+							through.included(
+								typeof init?.body === "string" ? init.body : "",
+								new Headers(init?.headers).get("x-session-affinity") ?? undefined,
+							),
+						init?.signal,
 					),
 				tools: true,
 			};
