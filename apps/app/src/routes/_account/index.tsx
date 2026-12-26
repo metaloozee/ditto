@@ -207,7 +207,7 @@ export const Route = createFileRoute("/_account/")({
 	component: Home,
 });
 
-const FOLLOW_MS = 1000;
+const FOLLOW_MS = 5000;
 const SEEN_RETRY_MS = 5000;
 
 const FIND_DELAY_MS = 250;
