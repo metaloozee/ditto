@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { open } from "../auth/visitor.ts";
 import { failNextOpenCodeRequest, openCodeKey, openCodeRequests } from "./opencode.ts";
-import { composer, messages, owner, post, send } from "./owner.ts";
+import { addSpecialist, composer, messages, owner, post, send } from "./owner.ts";
 import {
 	failNextWorkersAiRequest,
 	offerIncluded,
@@ -19,6 +19,7 @@ const toolTurn = (model: string, accountId: string) =>
 		model: each,
 		metadata: { dittoAccount: accountId },
 		authorization: false,
+		session: expect.stringMatching(/./),
 		tools: [
 			"current_time",
 			"open_page",
@@ -52,6 +53,31 @@ describe("the included model", () => {
 		await page.getByRole("button", { name: "Send" }).waitFor();
 
 		await expect(workersAiRequests(accountId)).resolves.toEqual(toolTurn(DEEPSEEK, accountId));
+	});
+
+	it("keeps each bot's requests on one Workers AI session, apart from other bots'", async () => {
+		const { context, accountId, workspaceId, botId } = await owner();
+		await useIncluded(context);
+		const researcher = await addSpecialist(context, workspaceId);
+
+		await post(context, workspaceId, botId, "What time is it?");
+		await post(context, workspaceId, botId, "And now?");
+		const dittos = await workersAiRequests(accountId);
+		await post(context, workspaceId, researcher, "What time is it?");
+		const researchers = (await workersAiRequests(accountId)).slice(dittos.length);
+
+		const [dittoSession, ...otherDittoSessions] = new Set(dittos.map(({ session }) => session));
+		const [researcherSession, ...otherResearcherSessions] = new Set(
+			researchers.map(({ session }) => session),
+		);
+		expect(dittos.length).toBeGreaterThan(2);
+		expect(researchers).toHaveLength(2);
+		expect([otherDittoSessions, otherResearcherSessions]).toEqual([[], []]);
+		expect(dittoSession).toBeTruthy();
+		expect(researcherSession).toBeTruthy();
+		expect(researcherSession).not.toBe(dittoSession);
+		expect([accountId, workspaceId, botId, researcher]).not.toContain(dittoSession);
+		expect([...dittos, ...researchers].some(({ authorization }) => authorization)).toBe(false);
 	});
 });
 

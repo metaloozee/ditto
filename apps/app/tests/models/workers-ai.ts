@@ -55,10 +55,11 @@ const recorded = async (account?: string) => {
 };
 
 export async function workersAiRequests(account?: string) {
-	return (await recorded(account)).map(({ model, metadata, authorization, tools }) => ({
+	return (await recorded(account)).map(({ model, metadata, authorization, session, tools }) => ({
 		model,
 		metadata,
 		authorization,
+		session,
 		tools,
 	}));
 }
