@@ -13,6 +13,8 @@ export type WorkersAiRequest = {
 	said: Said[];
 };
 
+export type WorkersAiReply = ModelReply & { holdHeaders?: boolean };
+
 export type WorkersAiFault = { model?: string; account?: string; status: number; body?: unknown };
 
 type ChatMessage = { role: string; content?: unknown };
@@ -34,7 +36,7 @@ const isBot = (said: Said[], bot: string) =>
 			(role === "system" || role === "developer") && text.startsWith(`You are ${bot},`),
 	);
 
-function unscripted(messages: ChatMessage[], tools: string[]): ModelReply {
+function unscripted(messages: ChatMessage[], tools: string[]): WorkersAiReply {
 	const toolResult = messages.find((message) => message.role === "tool");
 	if (toolResult) return { deltas: [String(toolResult.content)] };
 	if (tools[0]) return { calls: [{ name: tools[0], id: "call_fake" }] };
@@ -44,7 +46,7 @@ function unscripted(messages: ChatMessage[], tools: string[]): ModelReply {
 export function fakeWorkersAi() {
 	const requests: WorkersAiRequest[] = [];
 	let faults: WorkersAiFault[] = [];
-	let replies: ModelReply[] = [];
+	let replies: WorkersAiReply[] = [];
 	const held = new Held();
 	const accounts = new Map<string, "scoped" | "retired">();
 
@@ -64,7 +66,7 @@ export function fakeWorkersAi() {
 			return json(204, null);
 		}
 		if (req.method === "POST" && url.pathname === "/__workers-ai/reply-next") {
-			const reply = JSON.parse(await text(req)) as ModelReply;
+			const reply = JSON.parse(await text(req)) as WorkersAiReply;
 			replies.push(reply);
 			return json(204, null);
 		}
@@ -143,7 +145,12 @@ export function fakeWorkersAi() {
 					matchesAccount(billed),
 			);
 			const reply = replies.splice(next, next < 0 ? 0 : 1)[0] ?? unscripted(body.messages, tools);
-			const finish = stream(res, chatEvents(body.model, reply, USAGE));
+			const events = chatEvents(body.model, reply, USAGE);
+			if (reply.holdHeaders && typeof account === "string") {
+				held.add(account, () => stream(res, events)());
+				return true;
+			}
+			const finish = stream(res, events);
 			if (reply.hold && typeof account === "string") held.add(account, finish);
 			else finish();
 			return true;

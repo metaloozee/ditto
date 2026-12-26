@@ -949,6 +949,45 @@ describe("Stop sent while the turn waits for its model", () => {
 	);
 });
 
+describe("Stop sent before the included model starts to answer", () => {
+	it("ends the turn at once, and leaves the late answer out of the next one", async () => {
+		const signedIn = await ownerWithIncluded();
+		const { context, accountId, workspaceId, botId } = signedIn;
+		await replyToNextWorkersAiTurn({
+			deltas: ["Too late."],
+			holdHeaders: true,
+			account: accountId,
+		});
+		const key = crypto.randomUUID();
+		const turn = context.request.post(`${botPath(workspaceId, botId)}/turns`, {
+			data: { message: ASK, key },
+		});
+		await poll(async () => (await workersAiConversations(accountId)).length).toBe(1);
+
+		const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+			data: { turn: key },
+		});
+		expect(stopped.status()).toBe(200);
+		const kept = () => keptBy(signedIn);
+		await poll(async () => (await kept()).turns.map(({ status }) => status)).toEqual(["stopped"]);
+		expect((await kept()).turns[0]?.interruption).toBeUndefined();
+		const stored = await botStored(context, workspaceId, botId);
+		expect(stored).not.toHaveProperty("unfinished");
+		expect(stored).not.toHaveProperty("unrecorded");
+
+		await releaseWorkersAiTurn(accountId);
+		await expect((await turn).text()).resolves.toContain('"status":"stopped"');
+		await replyToNextWorkersAiTurn({ deltas: ["Linked."], account: accountId });
+		const next = await post(context, workspaceId, botId, LATER);
+		expect(streamedReply(next.body)).toBe("Linked.");
+		expect((await kept()).turns.map(({ reply, status }) => [reply, status])).toEqual([
+			["", "stopped"],
+			["Linked.", "completed"],
+		]);
+		await expect(workersAiConversations(accountId)).resolves.toHaveLength(2);
+	}, 60_000);
+});
+
 async function startingTurn(ask: string, plan: { fail?: boolean } = {}) {
 	const signedIn = await owner();
 	const credential = await chatgptCredential({ expired: true });

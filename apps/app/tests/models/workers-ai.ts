@@ -1,8 +1,8 @@
 import type { BrowserContext } from "playwright";
 import { expect, inject } from "vite-plus/test";
 
-import type { ModelReply, Said } from "../auth/fake-model.ts";
-import type { WorkersAiFault, WorkersAiRequest } from "../auth/fake-workers-ai.ts";
+import type { Said } from "../auth/fake-model.ts";
+import type { WorkersAiFault, WorkersAiReply, WorkersAiRequest } from "../auth/fake-workers-ai.ts";
 
 const control = (path: string, init?: RequestInit) =>
 	fetch(`${inject("upstreamUrl")}/__workers-ai/${path}`, init);
@@ -25,12 +25,12 @@ export async function failNextWorkersAiRequest(fault: WorkersAiFault): Promise<v
 	if (!response.ok) throw new Error(`Queuing a Workers AI fault failed: ${response.status}`);
 }
 
-export async function replyToNextWorkersAiTurn(reply: ModelReply): Promise<void> {
+export async function replyToNextWorkersAiTurn(reply: WorkersAiReply): Promise<void> {
 	const response = await control("reply-next", { method: "POST", body: JSON.stringify(reply) });
 	if (!response.ok) throw new Error(`Queuing a Workers AI reply failed: ${response.status}`);
 }
 
-export const replyToNextTurnOf = (bot: string, reply: ModelReply, account?: string) =>
+export const replyToNextTurnOf = (bot: string, reply: WorkersAiReply, account?: string) =>
 	replyToNextWorkersAiTurn({ ...reply, bot, ...(account === undefined ? {} : { account }) });
 
 export async function scopeWorkersAiAccount(account: string): Promise<void> {
