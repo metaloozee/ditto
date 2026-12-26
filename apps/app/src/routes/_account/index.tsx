@@ -1126,9 +1126,10 @@ function Home() {
 						fail(id);
 					}
 				}
-				const shown = seen.current.exchanges;
-				const nothingWaitsNow = shown.some(waits) && !apply(shown, event).some(waits);
-				if (nothingWaitsNow) void refreshAccess();
+				const waited = seen.current.exchanges.filter(waits);
+				const stillWait = apply(waited, event).filter(waits);
+				const someWaitEnded = waited.some(({ key }) => !stillWait.some((each) => each.key === key));
+				if (someWaitEnded) void refreshAccess();
 				changeExchanges(id, (all) => apply(all, event));
 				const ended = event.type === "turn" && event.turn.status !== "running";
 				const rejoined = event.type === "sync" && !fresh.current.delete(id);
