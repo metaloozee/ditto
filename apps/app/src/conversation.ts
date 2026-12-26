@@ -828,8 +828,12 @@ export class Conversation {
 			watch = await session.watch();
 			const start = watch.value.entries.at(-1)?.id ?? watch.value.before ?? 0;
 			let shown = "";
+			let aside: number | undefined;
 			const show = (now: Spoken, isWhole = false) => {
 				const mayBeBehind = !isWhole && shown.startsWith(now.text);
+				if (!mayBeBehind || now.text === shown) {
+					aside = now.leadsToWork ? now.lastPartFrom : undefined;
+				}
 				if (mayBeBehind || now.text === shown) return;
 				shown = now.text;
 				onSpoken(now);
@@ -846,12 +850,8 @@ export class Conversation {
 				if (call.kind !== "value") return;
 				const live = call.value.docs["pi.live"] as { generation?: { message?: AssistantMessage } };
 				const partial = live.generation?.message;
-				const now = spoken(call.value.entries, start, partial);
-				show(now);
-				onStep(
-					stepIn(call.value.entries, start, partial),
-					now.leadsToWork ? now.lastPartFrom : undefined,
-				);
+				show(spoken(call.value.entries, start, partial));
+				onStep(stepIn(call.value.entries, start, partial), aside);
 				await steered(call.value.entries);
 			});
 			signal.addEventListener("abort", stop, { once: true });

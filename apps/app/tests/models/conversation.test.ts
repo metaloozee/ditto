@@ -2,6 +2,7 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { History } from "../../src/bot-rpc.ts";
+import { HELD_MS } from "../../src/lib/steady-text.ts";
 import type { TaskView } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { fenced } from "../workspace/fence.ts";
@@ -123,7 +124,7 @@ describe("what a reply shows before its words come", () => {
 });
 
 describe("what a bot says before it uses a tool", () => {
-	it("never shows while it works, and the status gives way to the answer alone", async () => {
+	it("never shows while it works, even when the answer opens with the same word and stalls", async () => {
 		const { context, accountId } = await owner();
 		await useIncluded(context);
 		await replyToNextTurnOf(
@@ -131,7 +132,11 @@ describe("what a bot says before it uses a tool", () => {
 			{ deltas: ["Let me check ", "the clock."], calls: [{ name: "current_time" }] },
 			accountId,
 		);
-		await replyToNextTurnOf("Ditto", { hold: true, resume: ["It is noon."] }, accountId);
+		await replyToNextTurnOf(
+			"Ditto",
+			{ deltas: ["Let "], hold: true, resume: ["us say noon."] },
+			accountId,
+		);
 		const page = await context.newPage();
 		await open(page, "/");
 		await page.evaluate(() => {
@@ -145,6 +150,7 @@ describe("what a bot says before it uses a tool", () => {
 		});
 		await send(page, "What time is it?");
 		await messages(page).getByRole("status").getByText("Thinking").first().waitFor();
+		await page.waitForTimeout(HELD_MS + 3000);
 		await expect
 			.poll(
 				() =>
@@ -155,7 +161,7 @@ describe("what a bot says before it uses a tool", () => {
 				{ timeout: 15_000 },
 			)
 			.toBe("released");
-		await messages(page).getByText("It is noon.", { exact: true }).waitFor();
+		await messages(page).getByText("Let us say noon.", { exact: true }).waitFor();
 		await page.getByRole("button", { name: "Send" }).waitFor();
 		const seen = await page.evaluate(() => [...(window as Window & { seen?: Set<string> }).seen!]);
 		expect(seen.some((shown) => shown.includes("Thinking"))).toBe(true);
