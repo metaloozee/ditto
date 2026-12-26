@@ -207,7 +207,7 @@ export const Route = createFileRoute("/_account/")({
 	component: Home,
 });
 
-const FOLLOW_MS = 1000;
+const FOLLOW_MS = 5000;
 const SEEN_RETRY_MS = 5000;
 
 const FIND_DELAY_MS = 250;
@@ -496,6 +496,14 @@ function Home() {
 	);
 	const [view, setView] = useState(loaded);
 	const access = accessOf(view);
+	const accessReads = useRef({ started: 0, shown: 0 });
+	const refreshAccess = useCallback(async () => {
+		const read = ++accessReads.current.started;
+		const latest = await readModelAccess();
+		if (!latest || read < accessReads.current.shown) return;
+		accessReads.current.shown = read;
+		setView(latest);
+	}, []);
 
 	const [team, setTeam] = useState(first.team);
 	const joinTeam = useCallback((...members: Member[]) => {
@@ -1118,6 +1126,10 @@ function Home() {
 						fail(id);
 					}
 				}
+				const waited = seen.current.exchanges.filter(waits);
+				const stillWait = apply(waited, event).filter(waits);
+				const someWaitEnded = waited.some(({ key }) => !stillWait.some((each) => each.key === key));
+				if (someWaitEnded) void refreshAccess();
 				changeExchanges(id, (all) => apply(all, event));
 				const ended = event.type === "turn" && event.turn.status !== "running";
 				const rejoined = event.type === "sync" && !fresh.current.delete(id);
@@ -1143,6 +1155,7 @@ function Home() {
 		workspaceId,
 		botId,
 		changeExchanges,
+		refreshAccess,
 		refreshMemory,
 		refreshShared,
 		waitFor,
@@ -1245,7 +1258,12 @@ function Home() {
 	};
 
 	const waiting = exchanges.some(waits);
-	usePolling({ read: readModelAccess, onAnswer: setView, everyMs: FOLLOW_MS, enabled: waiting });
+	usePolling({
+		read: refreshAccess,
+		onAnswer: () => {},
+		everyMs: FOLLOW_MS,
+		enabled: waiting,
+	});
 
 	const stopAndTakeBack = async () => {
 		const id = botId;
@@ -1477,8 +1495,7 @@ function Home() {
 					onResume={(pair) => void resume(exchange, pair)}
 					onCheck={async (connectionId) => {
 						await checkConnection(connectionId);
-						const latest = await readModelAccess();
-						if (latest) setView(latest);
+						await refreshAccess();
 					}}
 				/>
 			),

@@ -65,6 +65,14 @@ export async function openCodeConversations(key: string): Promise<Said[][]> {
 	return (await requests()).filter((request) => request.key === key).map(({ said }) => said);
 }
 
+export async function failOpenCode(key: string, fault: OpenCodeFault): Promise<void> {
+	const response = await control("fault", {
+		method: "POST",
+		body: JSON.stringify({ ...fault, key }),
+	});
+	if (!response.ok) throw new Error(`Setting an OpenCode fault failed: ${response.status}`);
+}
+
 export async function clearOpenCodeFault(key: string): Promise<void> {
 	const response = await control("fault", { method: "DELETE", body: JSON.stringify({ key }) });
 	if (!response.ok) throw new Error(`Clearing an OpenCode fault failed: ${response.status}`);
