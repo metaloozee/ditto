@@ -9,6 +9,29 @@ interface Polling<T> {
 	subject?: string | undefined;
 }
 
+const HIDDEN_PAGE_READS_EVERY_MS = 60_000;
+
+export function readAtThePagePace(read: () => void, everyMs: number): () => void {
+	let timer: number | undefined;
+	const isHidden = () => document.visibilityState === "hidden";
+	const keepPace = () => {
+		window.clearInterval(timer);
+		const pace = isHidden() ? Math.max(everyMs, HIDDEN_PAGE_READS_EVERY_MS) : everyMs;
+		timer = window.setInterval(read, pace);
+	};
+	const onVisibilityChange = () => {
+		if (!isHidden()) read();
+		keepPace();
+	};
+	read();
+	keepPace();
+	document.addEventListener("visibilitychange", onVisibilityChange);
+	return () => {
+		window.clearInterval(timer);
+		document.removeEventListener("visibilitychange", onVisibilityChange);
+	};
+}
+
 export function usePolling<T>({
 	read,
 	onAnswer,
@@ -39,10 +62,9 @@ export function usePolling<T>({
 
 	useEffect(() => {
 		if (!enabled) return;
-		void readNow();
-		const timer = window.setInterval(() => void readNow(), everyMs);
+		const stop = readAtThePagePace(() => void readNow(), everyMs);
 		return () => {
-			window.clearInterval(timer);
+			stop();
 			dropReadsUnderWay();
 		};
 	}, [enabled, everyMs, subject, readNow, dropReadsUnderWay]);

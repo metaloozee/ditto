@@ -55,11 +55,16 @@ const STEERED = "Steered · Ditto read it mid-reply";
 
 const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 15_000 });
 
-async function setUp() {
+async function ownerWithIncluded() {
 	const signedIn = await owner();
 	onTestFinished(() => retireWorkersAiAccount(signedIn.accountId));
 	await scopeWorkersAiAccount(signedIn.accountId);
 	await useIncluded(signedIn.context);
+	return signedIn;
+}
+
+async function setUp() {
+	const signedIn = await ownerWithIncluded();
 	const page = await signedIn.context.newPage();
 	await open(page, "/");
 	return { ...signedIn, page };
@@ -1200,15 +1205,32 @@ describe("an owner's message while the bot list misses the bot", () => {
 		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([LATER, ASK]);
 	}, 60_000);
 
-	it("reaches the team timeline once the list is repaired, when the bot woke without it", async () => {
-		const { page, accountId, workspaceId, botId } = await setUp();
+	it("reaches the team timeline at once when the bot found its workspace before an eviction", async () => {
+		const { context, accountId, workspaceId, botId } = await ownerWithIncluded();
+		const page = await context.newPage();
+		await replyToNextWorkersAiTurn({ deltas: ["Ready."], account: accountId });
 		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
-		const damaged = await page.context().request.delete(at(workspaceId, "/__test/bot-list"));
+		await post(context, workspaceId, botId, LATER);
+		await poll(() => saidOnTimeline(page, workspaceId)).toEqual([LATER]);
+		await evictBot(context, workspaceId, botId);
+		const damaged = await context.request.delete(at(workspaceId, "/__test/bot-list"));
 		expect(damaged.status()).toBe(204);
-		await evictBot(page.context(), workspaceId, botId);
 
-		await send(page, ASK);
-		await messages(page).getByText("Noted.").waitFor({ timeout: 15_000 });
+		const { body } = await post(context, workspaceId, botId, ASK);
+		expect(streamedReply(body)).toBe("Noted.");
+		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([LATER, ASK]);
+	}, 60_000);
+
+	it("reaches the team timeline once the list is repaired, when the bot never found its workspace", async () => {
+		const { context, accountId, workspaceId, botId } = await ownerWithIncluded();
+		const page = await context.newPage();
+		await replyToNextWorkersAiTurn({ deltas: ["Noted."], account: accountId });
+		const damaged = await context.request.delete(at(workspaceId, "/__test/bot-list"));
+		expect(damaged.status()).toBe(204);
+		await evictBot(context, workspaceId, botId);
+
+		const { body } = await post(context, workspaceId, botId, ASK);
+		expect(streamedReply(body)).toBe("Noted.");
 		await expect(saidOnTimeline(page, workspaceId)).resolves.toEqual([]);
 
 		const opened = await page.context().request.post("/api/workspaces/open");
