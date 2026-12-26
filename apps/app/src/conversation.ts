@@ -172,13 +172,14 @@ const textOf = (message: Pick<AssistantMessage, "content">) =>
 interface Spoken {
 	text: string;
 	lastPartFrom: number;
+	leadsToWork: boolean;
 }
 
 function spokenParts(
 	entries: readonly EntryRecord[],
 	after: number,
 	partial?: AssistantMessage,
-): { entry: EntryId | undefined; text: string }[] {
+): { entry: EntryId | undefined; text: string; leadsToWork: boolean }[] {
 	const kept = entries.filter((entry) => entry.id > after && AssistantEntry.is(entry));
 	const parts: { entry: EntryId | undefined; message: Message }[] = [
 		...kept.flatMap(({ id, model = [] }) => model.map((message) => ({ entry: id, message }))),
@@ -204,22 +205,36 @@ function spoken(
 	after: number,
 	partial?: AssistantMessage,
 ): Spoken {
-	const texts = spokenParts(entries, after, partial).map(({ text }) => text);
-	const text = texts.join("");
-	return { text, lastPartFrom: text.length - (texts.filter(Boolean).at(-1)?.length ?? 0) };
+	const parts = spokenParts(entries, after, partial).filter(({ text }) => text);
+	const text = parts.map((part) => part.text).join("");
+	const last = parts.at(-1);
+	return {
+		text,
+		lastPartFrom: text.length - (last?.text.length ?? 0),
+		leadsToWork: last?.leadsToWork ?? false,
+	};
 }
 
 export type Step = { does: "thinks" | "writes" } | { does: "calls"; tool: string };
 
 function stepIn(entries: readonly EntryRecord[], after: number, partial?: AssistantMessage): Step {
-	if (partial) return { does: textOf(partial).trim() ? "writes" : "thinks" };
+	if (partial) {
+		const call = partial.content.find((part) => part.type === "toolCall");
+		if (call?.type === "toolCall") return { does: "calls", tool: call.name };
+		return { does: textOf(partial).trim() ? "writes" : "thinks" };
+	}
 	const messages = entries.flatMap(({ id, model = [] }) => (id > after ? model : []));
 	const last = messages.flatMap((each) => (each.role === "assistant" ? [each] : [])).at(-1);
 	const answered = new Set(
 		messages.flatMap((message) => (message.role === "toolResult" ? [message.toolCallId] : [])),
 	);
 	const open = last?.content.find((part) => part.type === "toolCall" && !answered.has(part.id));
-	return open?.type === "toolCall" ? { does: "calls", tool: open.name } : { does: "thinks" };
+	if (open?.type === "toolCall") return { does: "calls", tool: open.name };
+	const hasAnswered =
+		last !== undefined &&
+		textOf(last).trim() !== "" &&
+		!last.content.some((part) => part.type === "toolCall");
+	return { does: hasAnswered ? "writes" : "thinks" };
 }
 
 const STEER_ENTRY = "ditto.steer";
@@ -785,7 +800,7 @@ export class Conversation {
 		onSpoken: (spoken: Spoken) => void,
 		onSteered: (id: string, at: number) => Promise<void> = async () => {},
 		onStarted: () => Promise<void> = async () => {},
-		onStep: (step: Step) => void = () => {},
+		onStep: (step: Step, aside?: number) => void = () => {},
 	): Promise<Outcome> {
 		const session = this.harness.session();
 		if (!turn.reply || turn.operation) {
@@ -831,8 +846,12 @@ export class Conversation {
 				if (call.kind !== "value") return;
 				const live = call.value.docs["pi.live"] as { generation?: { message?: AssistantMessage } };
 				const partial = live.generation?.message;
-				show(spoken(call.value.entries, start, partial));
-				onStep(stepIn(call.value.entries, start, partial));
+				const now = spoken(call.value.entries, start, partial);
+				show(now);
+				onStep(
+					stepIn(call.value.entries, start, partial),
+					now.leadsToWork ? now.lastPartFrom : undefined,
+				);
 				await steered(call.value.entries);
 			});
 			signal.addEventListener("abort", stop, { once: true });

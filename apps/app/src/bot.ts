@@ -1274,9 +1274,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	#asItWorks(stored: Turn): Turn {
-		const { work, ...turn } = stored;
-		const live = this.#turn?.id === turn.id && turn.status === "running" ? this.#turn.work : work;
-		return live ? { ...turn, work: live } : turn;
+		const { work, aside, ...turn } = stored;
+		const isLive = this.#turn?.id === turn.id && turn.status === "running";
+		const now = isLive && this.#turn ? this.#turn : { work, aside };
+		return {
+			...turn,
+			...(now.work && { work: now.work }),
+			...(now.aside !== undefined && { aside: now.aside }),
+		};
 	}
 
 	async search(query: string): Promise<Found> {
@@ -2476,10 +2481,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.ctx.waitUntil(this.#tellingActivity);
 	}
 
-	#shows(turn: Turn, work: TurnWork | undefined): void {
-		if (this.#turn !== turn || turn.work === work) return;
+	#shows(turn: Turn, work: TurnWork | undefined, aside: number | undefined): void {
+		if (this.#turn !== turn || (turn.work === work && turn.aside === aside)) return;
 		if (work) turn.work = work;
 		else delete turn.work;
+		if (aside === undefined) delete turn.aside;
+		else turn.aside = aside;
 		this.#broadcast({ type: "turn", turn });
 	}
 
@@ -3625,7 +3632,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 							},
 							(id, at) => this.#steered(turn, id, base + at),
 							() => this.#placeSteers(turn),
-							(step) => this.#shows(turn, workOf(step)),
+							(step, aside) =>
+								this.#shows(turn, workOf(step), aside === undefined ? undefined : base + aside),
 						);
 			const problem = this.#problemWith(turn, outcome);
 			if (problem && !signal.aborted) turn.problem = problem;
@@ -3660,6 +3668,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	): Promise<Ended> {
 		if (this.#running?.id === turn.id) this.#running.ending = true;
 		delete turn.work;
+		delete turn.aside;
 		await this.#unsteer(turn);
 		if (this.#isWithdrawn(turn.id)) {
 			status = "stopped";

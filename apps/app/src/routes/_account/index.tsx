@@ -238,6 +238,7 @@ interface Exchange {
 	apps?: Turn["apps"];
 	missingApp?: Turn["missingApp"];
 	work?: Turn["work"];
+	aside?: Turn["aside"];
 	problem?: string;
 }
 
@@ -284,6 +285,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	apps: turn.apps,
 	missingApp: turn.missingApp,
 	work: turn.work,
+	aside: turn.aside,
 	problem: turn.problem,
 });
 
@@ -1850,15 +1852,16 @@ function ExchangeAfter({
 			at: each.at,
 			key: `steer:${each.id}`,
 			card: () => <SteeredBubble name={name}>{each.message}</SteeredBubble>,
+			isFromOwner: true,
 		})),
 	].sort((a, b) => a.at - b.at);
+	const running = exchange.status === "running";
+	const said = running ? reply.slice(0, exchange.aside) : reply;
 	const pieces = asked.map((each, index) => ({
 		asked: each,
-		text: reply.slice(asked[index - 1]?.at ?? 0, each.at),
+		text: ("isFromOwner" in each ? said : reply).slice(asked[index - 1]?.at ?? 0, each.at),
 	}));
-	const rest = reply.slice(asked.at(-1)?.at ?? 0);
-	const running = exchange.status === "running";
-	const work = running && !cut && (exchange.work ?? (rest.trim() ? false : "thinking"));
+	const rest = said.slice(asked.at(-1)?.at ?? 0);
 	const inUse = running && exchange.apps?.filter(({ phase }) => phase === "working").at(-1);
 	const used = exchange.apps?.filter(({ phase }) => !running || phase !== "working");
 	return (
@@ -1881,11 +1884,11 @@ function ExchangeAfter({
 					{piece.asked.card()}
 				</Fragment>
 			))}
-			{(rest || ended || cut || work) && (
+			{(rest || ended || running) && (
 				<ReplyBubble
 					text={rest}
 					running={running}
-					work={work}
+					work={cut ? false : exchange.work}
 					use={inUse ? appUseOf(inUse, running) : undefined}
 				>
 					{ended && <ReplyEnded>{ended}</ReplyEnded>}

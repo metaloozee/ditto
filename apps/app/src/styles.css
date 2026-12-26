@@ -238,16 +238,6 @@
   }
 }
 
-@keyframes answer-in {
-  from {
-    opacity: 0;
-  }
-}
-
-@utility answer-in {
-  animation: answer-in 200ms var(--ease-out-strong);
-}
-
 @utility message-in {
   transform-origin: bottom left;
   animation: message-in 400ms var(--ease-out-strong) var(--enter-delay, 0ms) both;

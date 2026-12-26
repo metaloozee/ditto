@@ -122,6 +122,47 @@ describe("what a reply shows before its words come", () => {
 	}, 60_000);
 });
 
+describe("what a bot says before it uses a tool", () => {
+	it("never shows while it works, and the status gives way to the answer alone", async () => {
+		const { context, accountId } = await owner();
+		await useIncluded(context);
+		await replyToNextTurnOf(
+			"Ditto",
+			{ deltas: ["Let me check ", "the clock."], calls: [{ name: "current_time" }] },
+			accountId,
+		);
+		await replyToNextTurnOf("Ditto", { hold: true, resume: ["It is noon."] }, accountId);
+		const page = await context.newPage();
+		await open(page, "/");
+		await page.evaluate(() => {
+			const seen = new Set<string>();
+			Object.assign(window, { seen });
+			const look = () => {
+				seen.add(document.body.innerText);
+				requestAnimationFrame(look);
+			};
+			look();
+		});
+		await send(page, "What time is it?");
+		await messages(page).getByRole("status").getByText("Thinking").first().waitFor();
+		await expect
+			.poll(
+				() =>
+					releaseWorkersAiTurn(accountId).then(
+						() => "released",
+						() => "not held yet",
+					),
+				{ timeout: 15_000 },
+			)
+			.toBe("released");
+		await messages(page).getByText("It is noon.", { exact: true }).waitFor();
+		await page.getByRole("button", { name: "Send" }).waitFor();
+		const seen = await page.evaluate(() => [...(window as Window & { seen?: Set<string> }).seen!]);
+		expect(seen.some((shown) => shown.includes("Thinking"))).toBe(true);
+		expect(seen.filter((shown) => shown.includes("Let me"))).toEqual([]);
+	}, 60_000);
+});
+
 describe("a turn an eviction cuts off", () => {
 	it("ends with its reply so far, which the model sees, and the owner can send again", async () => {
 		const { context, workspaceId, botId } = await owner();
