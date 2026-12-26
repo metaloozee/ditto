@@ -6,6 +6,7 @@ import { addressAsked, at, computer, start, stop } from "./computer.ts";
 import {
 	clearOpenCodeFault,
 	failNextOpenCodeRequest,
+	failOpenCode,
 	openCodeAsked,
 	replyToNextOpenCodeTurn,
 } from "./opencode.ts";
@@ -13,6 +14,7 @@ import {
 	addSpecialist,
 	botPath,
 	botStored,
+	composer,
 	connectKey,
 	failNext,
 	evictBot,
@@ -93,6 +95,51 @@ describe("an interrupted turn and its queue", () => {
 			"Then the summary.",
 		]);
 		await messages(page).getByText("Summary ready.").waitFor();
+	}, 60_000);
+});
+
+describe("an owner whose only model stops answering", () => {
+	it("can write again once it answers, whatever an older read says after that", async () => {
+		const { context } = await owner();
+		const key = await connectKey(context);
+		const page = await context.newPage();
+		await open(page, "/");
+		await failOpenCode(key, { status: 503 });
+		const saysUnavailable = async (response: { url(): string; text(): Promise<string> }) =>
+			response.url().endsWith("/api/models") && (await response.text()).includes("Unavailable");
+		const shownUnavailable = page.waitForResponse(saysUnavailable);
+		await send(page, "Write the brief.");
+		await messages(page).getByText("Unavailable", { exact: true }).waitFor();
+		await shownUnavailable;
+
+		let answerOlderRead = () => {};
+		const released = new Promise<void>((resolve) => {
+			answerOlderRead = resolve;
+		});
+		await new Promise<void>((held) => {
+			void page.route(
+				"**/api/models",
+				async (route) => {
+					const response = await route.fetch();
+					held();
+					await released;
+					await route.fulfill({ response });
+				},
+				{ times: 1 },
+			);
+		});
+
+		await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+		await clearOpenCodeFault(key);
+		await messages(page).getByText("All done.").waitFor({ timeout: 20_000 });
+		await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+		await expect.poll(async () => composer(page).isEnabled(), { timeout: 5_000 }).toBe(true);
+
+		const olderAnswer = page.waitForResponse(saysUnavailable);
+		answerOlderRead();
+		await olderAnswer;
+		await page.waitForTimeout(500);
+		expect(await composer(page).isEnabled()).toBe(true);
 	}, 60_000);
 });
 
