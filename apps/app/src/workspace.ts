@@ -1,5 +1,5 @@
 import { Container } from "@cloudflare/containers";
-import { and, eq, notInArray } from "drizzle-orm";
+import { and, eq, ne, notInArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
@@ -1355,14 +1355,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			await this.ctx.storage.put("chiefOfStaff", chiefOfStaff);
 		}
 
-		try {
-			if (faults.failProjection && this.env.TEST_HOOKS === "on") {
-				throw new Error("The test stage failed the bot-list update");
-			}
-			await this.reconcileBotList();
-		} catch (error) {
+		const isListed = this.#recordedAsListed();
+		const repaired = this.#repairOnOpen(faults).catch((error: unknown) => {
 			console.error("The bot-list projection update failed", error);
-		}
+		});
+		if (isListed) this.ctx.waitUntil(repaired);
+		else await repaired;
 		const isUntold = ["tell:", "tellApproval:", "tellUncertain:", "tellReconnect:"].some(
 			(prefix) => [...this.ctx.storage.kv.list({ prefix, limit: 1 })].length > 0,
 		);
@@ -2555,9 +2553,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return updated;
 	}
 
+	async #repairOnOpen(faults: OpenFaults): Promise<void> {
+		if (faults.failProjection && this.env.TEST_HOOKS === "on") {
+			throw new Error("The test stage failed the bot-list update");
+		}
+		await this.reconcileBotList();
+	}
+
+	#recordedAsListed(): boolean {
+		return this.ctx.storage.kv.get("listed") === listedAs(this.#members());
+	}
+
 	async #repairBotList(): Promise<void> {
-		const listed = this.ctx.storage.kv.get("listed");
-		if (listed !== listedAs(this.#members())) await this.reconcileBotList();
+		if (!this.#recordedAsListed()) await this.reconcileBotList();
 	}
 
 	async #listBots(): Promise<void> {
@@ -2586,6 +2594,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					.onConflictDoUpdate({
 						target: [workspaceBot.workspaceId, workspaceBot.botId],
 						set: { name: member.name },
+						setWhere: ne(workspaceBot.name, member.name),
 					}),
 			),
 		]);

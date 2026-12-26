@@ -246,7 +246,10 @@ describe("stopping a turn", () => {
 		await messages(page).getByText("Stopped", { exact: true }).waitFor();
 		await page.getByRole("button", { name: "Send" }).waitFor();
 		await expect.poll(() => openCodeTurnHungUp(key), { timeout: 10_000 }).toBe(true);
-		const turns = Object.values(await botStored(context, workspaceId, botId));
+		const stored = await botStored(context, workspaceId, botId);
+		const turns = Object.entries(stored).flatMap(([name, value]) =>
+			name.startsWith("turn:") ? [value] : [],
+		);
 		expect(turns).toEqual([
 			expect.objectContaining({ reply: "Reading the notes now.", status: "stopped" }),
 		]);

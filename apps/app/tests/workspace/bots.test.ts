@@ -56,6 +56,28 @@ async function createBot(
 }
 
 describe("the workspace bot list", () => {
+	it("is repaired after an open whose team hasn't changed, whatever damaged it outside", async () => {
+		const context = await signedIn();
+		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
+		const { created: bubble } = await createBot(context, workspaceId, chiefOfStaff.id, "Bubble");
+		const { id: ditto } = chiefOfStaff;
+		const damage = `/api/workspaces/${workspaceId}/__test/bot-list`;
+		expect((await context.request.delete(damage)).status()).toBe(204);
+		for (const data of [
+			{ id: ditto, name: "Misnamed" },
+			{ id: `bot-${crypto.randomUUID()}`, name: "Stranger" },
+		]) {
+			expect((await context.request.post(damage, { data })).status()).toBe(204);
+		}
+		const names = async () => (await botList(context, workspaceId)).map(({ name }) => name).sort();
+		expect(await names()).toEqual(["Misnamed", "Stranger"]);
+
+		await openWorkspace(context);
+
+		await expect.poll(names, { timeout: 10_000 }).toEqual(["Bubble", "Ditto"]);
+		await expect(members(context, workspaceId)).resolves.toEqual([chiefOfStaff, bubble]);
+	});
+
 	it("is readable and repairable only by the workspace's owner", async () => {
 		const owner = await signedIn();
 		keepSignedIn(owner);
