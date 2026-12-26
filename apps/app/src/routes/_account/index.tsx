@@ -34,7 +34,6 @@ import { MESSAGE_LENGTH, searched, sharesOf } from "#/bot-rpc.ts";
 import {
 	AppApprovalRequest,
 	MissingApp,
-	ModelWithoutApps,
 	ReconnectRequest as ReconnectCard,
 } from "#/components/app-requests.tsx";
 import { AppUseChip } from "#/components/app-use.tsx";
@@ -237,7 +236,6 @@ interface Exchange {
 	steering?: boolean;
 	publications?: Turn["publications"];
 	apps?: Turn["apps"];
-	withoutApps?: Turn["withoutApps"];
 	missingApp?: Turn["missingApp"];
 	problem?: string;
 }
@@ -283,7 +281,6 @@ const fromTurn = (turn: Turn): Exchange => ({
 	steered: turn.steered,
 	publications: turn.publications,
 	apps: turn.apps,
-	withoutApps: turn.withoutApps,
 	missingApp: turn.missingApp,
 	problem: turn.problem,
 });
@@ -1472,7 +1469,6 @@ function Home() {
 					approval={(asked) => approvalCard(asked.id, subjectOf(exchange))}
 					uncertain={desk.uncertainCard}
 					reconnect={(id) => reconnectCard(id, unsettled(exchange))}
-					onChooseModel={() => setSettingsOpen(botId)}
 					onGetApp={(accounts) => (accounts === 0 ? show("apps") : setSettingsOpen(botId))}
 					name={name}
 					onViewMemory={exchange.id && saved.has(exchange.id) ? () => openSheet(botId) : undefined}
@@ -1785,7 +1781,6 @@ function ExchangeAfter({
 	approval,
 	uncertain,
 	reconnect,
-	onChooseModel,
 	onGetApp,
 	name,
 	onViewMemory,
@@ -1805,7 +1800,6 @@ function ExchangeAfter({
 	approval: (asked: TurnApproval) => ReactNode;
 	uncertain: (id: string) => ReactNode;
 	reconnect: (id: string) => ReactNode;
-	onChooseModel: () => void;
 	onGetApp: (accounts: number) => void;
 	name: string;
 	onViewMemory?: () => void;
@@ -1884,14 +1878,6 @@ function ExchangeAfter({
 					{ended && <span className="ps-1 text-caption text-ink/70">{ended}</span>}
 					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
 				</ConversationBubble>
-			)}
-			{exchange.withoutApps && exchange.pair && done && (
-				<ModelWithoutApps
-					model={exchange.pair.model}
-					app={exchange.withoutApps}
-					bot={name}
-					onChoose={onChooseModel}
-				/>
 			)}
 			{exchange.missingApp && done && (
 				<MissingApp

@@ -4,7 +4,6 @@ import { type ComponentProps, type ReactNode, useState } from "react";
 import {
 	AppApprovalRequest,
 	MissingApp,
-	ModelWithoutApps,
 	ReconnectRequest,
 	UncertainAppRequest,
 } from "#/components/app-requests.tsx";
@@ -462,10 +461,6 @@ function MissingTalk({ onSettings, onApps }: Doors) {
 			<Said you>Did anyone answer in Slack?</Said>
 			<Conversation>
 				<MissingApp app={appNamed("slack")} bot="Writer" accounts={0} onOpen={onApps} />
-			</Conversation>
-			<Said you>Then list my open pull requests.</Said>
-			<Conversation>
-				<ModelWithoutApps model="Model B" app={GITHUB} bot="Writer" onChoose={onSettings} />
 			</Conversation>
 		</Messages>
 	);

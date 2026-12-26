@@ -6,7 +6,6 @@ import { ActionRulesSection } from "#/components/action-rules.tsx";
 import {
 	AppApprovalRequest,
 	MissingApp,
-	ModelWithoutApps,
 	ReconnectRequest,
 	UncertainAppRequest,
 } from "#/components/app-requests.tsx";
@@ -606,7 +605,6 @@ const PARTS: Record<string, Part> = {
 					onAnswer={never}
 				/>
 				<MissingApp app={shown(text)} bot={text} accounts={2} onOpen={noop} />
-				<ModelWithoutApps model={text} app={shown(text)} bot={text} onChoose={noop} />
 			</div>
 		),
 		count: {

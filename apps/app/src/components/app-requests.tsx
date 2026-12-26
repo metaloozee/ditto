@@ -245,44 +245,6 @@ export function MissingApp({
 	);
 }
 
-export function ModelWithoutApps({
-	model,
-	app,
-	bot,
-	onChoose,
-}: {
-	model: string;
-	app: ShownApp;
-	bot: string;
-	onChoose: () => void;
-}) {
-	const narrow = useIsMobile();
-	return (
-		<RequestCard label={`${model} can’t use apps`} step="model">
-			<Step
-				head={
-					<Head
-						mark={<AlertMark icon={Alert02Icon} />}
-						title={`${model} can’t use apps`}
-						detail={`${bot}’s model`}
-					/>
-				}
-				actions={
-					<Actions narrow={narrow}>
-						<Button variant="outline" onClick={onChoose}>
-							Choose another model
-						</Button>
-					</Actions>
-				}
-			>
-				<Muted>
-					{bot} needs a model that can work with apps to use {app.name}.
-				</Muted>
-			</Step>
-		</RequestCard>
-	);
-}
-
 const WHY_IT_ASKS: Record<AppChange["effect"], string | undefined> = {
 	change: undefined,
 	unmarked: "Ditto can’t tell how risky this action is, so it asks every time.",

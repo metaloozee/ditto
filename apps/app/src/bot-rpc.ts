@@ -70,7 +70,6 @@ export interface Turn {
 	appsRead?: string[];
 	appSources?: AppSource[];
 	apps?: TurnAppUse[];
-	withoutApps?: ShownApp;
 	missingApp?: { app: ShownApp; accounts: number };
 	problem?: string;
 	logged?: number;
