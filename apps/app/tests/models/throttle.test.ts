@@ -1,3 +1,4 @@
+import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
@@ -98,6 +99,36 @@ describe("an interrupted turn and its queue", () => {
 	}, 60_000);
 });
 
+async function framesArriveTogether(page: Page) {
+	await page.addInitScript(() => {
+		let holding = false;
+		const held: (() => void)[] = [];
+		window.addEventListener("test:hold-frames", () => {
+			holding = true;
+		});
+		window.addEventListener("test:deliver-frames", () => {
+			holding = false;
+			for (const deliver of held.splice(0)) deliver();
+		});
+		window.WebSocket = class extends WebSocket {
+			constructor(url: string | URL, protocols?: string | string[]) {
+				super(url, protocols);
+				this.addEventListener("message", (event) => {
+					if (!holding) return;
+					event.stopImmediatePropagation();
+					held.push(() => this.dispatchEvent(new MessageEvent("message", { data: event.data })));
+				});
+			}
+		};
+	});
+	const tell = async (name: string) =>
+		page.evaluate((type) => void window.dispatchEvent(new Event(type)), name);
+	return {
+		hold: async () => tell("test:hold-frames"),
+		deliver: async () => tell("test:deliver-frames"),
+	};
+}
+
 describe("an owner whose only model stops answering", () => {
 	it("can write again once it answers, whatever an older read says after that", async () => {
 		const { context } = await owner();
@@ -140,6 +171,47 @@ describe("an owner whose only model stops answering", () => {
 		await olderAnswer;
 		await page.waitForTimeout(500);
 		expect(await composer(page).isEnabled()).toBe(true);
+	}, 60_000);
+
+	it("can write again when the turn and the queue behind it catch up in one go", async () => {
+		const { context } = await owner();
+		const key = await connectKey(context);
+		const page = await context.newPage();
+		const frames = await framesArriveTogether(page);
+		const caughtUp = new Promise<void>((resolve) => {
+			page.on("websocket", (socket) =>
+				socket.on("framereceived", ({ payload }) => {
+					const isLast =
+						payload.includes('"status":"completed"') && payload.includes("Summary ready.");
+					if (isLast) resolve();
+				}),
+			);
+		});
+		await open(page, "/");
+		await failOpenCode(key, { status: 503 });
+		const outage = page.waitForResponse(
+			async (response) =>
+				response.url().endsWith("/api/models") && (await response.text()).includes("Unavailable"),
+		);
+		await send(page, "Write the brief.");
+		const body = await (await outage).text();
+		await send(page, "Then the summary.");
+		await messages(page).getByText("Queued", { exact: true }).waitFor();
+
+		await page.route("**/api/models", async (route) =>
+			route.fulfill({ contentType: "application/json", body }),
+		);
+		await frames.hold();
+		await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+		await replyToNextOpenCodeTurn({ deltas: ["Summary ready."] });
+		await clearOpenCodeFault(key);
+		await caughtUp;
+		await page.unroute("**/api/models");
+		await frames.deliver();
+
+		await messages(page).getByText("Summary ready.").waitFor();
+		await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+		await expect.poll(async () => composer(page).isEnabled(), { timeout: 5_000 }).toBe(true);
 	}, 60_000);
 });
 
