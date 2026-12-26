@@ -106,6 +106,17 @@ export interface ModelAccess {
 	included?: string;
 }
 
+type Offered = Pick<ModelAccess, "included"> & {
+	connections: readonly Pick<Connection, "id" | "models">[];
+};
+
+export function offersPair({ connections, included }: Offered, pair: Pair): boolean {
+	if (pair.connectionId === INCLUDED) return pair.model === included;
+	return connections.some(
+		({ id, models }) => id === pair.connectionId && models.includes(pair.model),
+	);
+}
+
 export function isUsable(state: ConnectionState): boolean {
 	return state === "Connected" || state === "Refreshing";
 }

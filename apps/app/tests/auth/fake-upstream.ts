@@ -92,6 +92,7 @@ export type ChatGPTRequest = {
 	fields: string[];
 	roles: string[];
 	said: Said[];
+	tools: string[];
 };
 
 const CHATGPT_USAGE = { input: 5, output: 1 };
@@ -113,9 +114,49 @@ export type ChatGPTRefresh = {
 
 const SIWC_UNSUPPORTED = ["temperature", "max_output_tokens", "previous_response_id", "prompt"];
 
-function siwcRefusal(sent: Record<string, unknown>, roles: string[]) {
-	const field = SIWC_UNSUPPORTED.find((name) => name in sent);
-	const param = field ?? (roles.includes("system") ? "input" : undefined);
+type SentItem = {
+	type?: unknown;
+	role?: unknown;
+	name?: unknown;
+	namespace?: unknown;
+	tools?: SentItem[];
+};
+
+const addedTools = (input: unknown) =>
+	Array.isArray(input)
+		? (input as SentItem[]).flatMap((item) =>
+				item.type === "additional_tools" ? toolNames(item.tools) : [],
+			)
+		: [];
+
+function siwcTools(sent: Record<string, unknown>, input: SentItem[]) {
+	const top = Array.isArray(sent.tools) ? (sent.tools as SentItem[]) : [];
+	const namespaces = new Map(
+		top.flatMap(({ type, name, tools = [] }) =>
+			type === "namespace" ? tools.map((tool) => [String(tool.name), String(name)] as const) : [],
+		),
+	);
+	return {
+		names: [...addedTools(input), ...namespaces.keys()],
+		namespaces,
+		bare: top.some(({ type }) => type === "function" || type === "custom"),
+	};
+}
+
+function siwcRefusal(
+	sent: Record<string, unknown>,
+	roles: string[],
+	input: SentItem[],
+	{ namespaces, bare }: ReturnType<typeof siwcTools>,
+) {
+	const field = SIWC_UNSUPPORTED.find((name) => name in sent) ?? (bare ? "tools" : undefined);
+	const misplaced = input.some(
+		({ type, name, namespace }) =>
+			type === "function_call" &&
+			namespaces.has(String(name)) &&
+			namespaces.get(String(name)) !== namespace,
+	);
+	const param = field ?? (misplaced || roles.includes("system") ? "input" : undefined);
 	const unsupported = param ?? (sent.store !== false || sent.stream !== true ? "store" : undefined);
 	if (!unsupported) return undefined;
 	return {
@@ -288,7 +329,7 @@ export async function startFakeUpstream() {
 				model,
 				asked: askedText(sent),
 				said: saidIn(sent),
-				tools: toolNames(tools),
+				tools: [...toolNames(tools), ...addedTools(sent)],
 			});
 			const queued = openCodeFaults.findIndex((each) => each.key === key);
 			const fault =
@@ -448,8 +489,10 @@ export async function startFakeUpstream() {
 			const token = req.headers.authorization?.replace(/^Bearer /i, "") ?? null;
 			const parsed: unknown = JSON.parse((await body(req)) || "{}");
 			const sent = (typeof parsed === "object" && parsed ? parsed : {}) as Record<string, unknown>;
-			const input = Array.isArray(sent.input) ? (sent.input as { role?: unknown }[]) : [];
-			const roles = input.flatMap((item) => (typeof item.role === "string" ? [item.role] : []));
+			const input = Array.isArray(sent.input) ? (sent.input as SentItem[]) : [];
+			const messages = input.filter(({ type }) => type !== "additional_tools");
+			const roles = messages.flatMap(({ role }) => (typeof role === "string" ? [role] : []));
+			const offered = siwcTools(sent, input);
 			chatgptRequests.push({
 				path: url.pathname,
 				token,
@@ -457,6 +500,7 @@ export async function startFakeUpstream() {
 				fields: Object.keys(sent),
 				roles,
 				said: saidIn(sent.input),
+				tools: offered.names,
 			});
 			if (req.method !== "POST" || url.pathname !== "/api.openai.com/v1/responses") {
 				return json(404, { error: { message: "Not the plan-usage endpoint" } });
@@ -464,10 +508,13 @@ export async function startFakeUpstream() {
 			if (!chatgptTokens.some((issued) => issued.access === token)) {
 				return json(401, { error: { code: "subscription_sharing_invalid_user" } });
 			}
-			const refused = siwcRefusal(sent, roles);
+			const refused = siwcRefusal(sent, roles, input, offered);
 			if (refused) return json(400, refused);
 			const reply = chatgptReplies.shift() ?? { deltas: ["pong"] };
-			const finish = streamReply(res, responsesEvents(sent.model, reply, CHATGPT_USAGE));
+			const finish = streamReply(
+				res,
+				responsesEvents(sent.model, reply, CHATGPT_USAGE, offered.namespaces),
+			);
 			if (reply.hold && token) chatgptHeld.add(token, finish);
 			else finish();
 			return;

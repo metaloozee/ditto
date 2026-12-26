@@ -48,7 +48,6 @@ export type ChangeTold =
 
 export interface AppStanding {
 	usable: readonly UsableApp[];
-	hasTools: boolean;
 	isSetUp: boolean;
 	earlier: readonly EarlierResult[];
 }
@@ -308,10 +307,9 @@ const missingApp = (orders: AppOrders) =>
 	});
 
 export function appTools(
-	{ usable, hasTools, isSetUp, earlier }: AppStanding,
+	{ usable, isSetUp, earlier }: AppStanding,
 	orders: AppOrders,
 ): ToolRegistration[] {
-	if (!hasTools) return [];
 	return [
 		...(usable.length ? usingTools(usable, earlier, orders) : []),
 		...(isSetUp ? [missingApp(orders)] : []),
@@ -399,16 +397,10 @@ export function appsSection(standing: () => AppStanding): PromptSection {
 	return {
 		key: "apps",
 		render: () => {
-			const { usable, hasTools, isSetUp, earlier } = standing();
+			const { usable, isSetUp, earlier } = standing();
 			if (!usable.length) {
 				if (!isSetUp) return undefined;
-				return hasTools
-					? `No app, such as the owner's email or code host, is switched on for you. If a request needs one, call ${MISSING_APP} with its name before you answer. The shared computer isn't signed in to the owner's accounts.`
-					: "No app, such as the owner's email or code host, is switched on for you. If a request needs one, name the app and tell the owner that they can connect it on the Apps page, in the sidebar, and switch it on in your settings, where you also need a model that can use apps. Don't guess what the app holds.";
-			}
-			const names = [...new Set(usable.map(({ app }) => app.name))].join(", ");
-			if (!hasTools) {
-				return `The owner switched these apps on for you: ${names}. The model you run on can't use apps. If a request needs one, say that apps need another model, which the owner can choose in your settings, and don't guess what the app holds.`;
+				return `No app, such as the owner's email or code host, is switched on for you. If a request needs one, call ${MISSING_APP} with its name before you answer. The shared computer isn't signed in to the owner's accounts.`;
 			}
 			return [
 				"The owner switched these apps on for you. You can read from them. A change waits for the owner's approval, unless they always allow it:",

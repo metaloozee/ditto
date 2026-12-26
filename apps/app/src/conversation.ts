@@ -42,6 +42,7 @@ import {
 	searched,
 	type TranscriptMessage,
 } from "./bot-rpc.ts";
+import { inTheNamespaceThePlanNeeds } from "./chatgpt-plan-tools.ts";
 import { SCREEN_KEYS, SCREEN_LIMITS, SCREEN_SIZE } from "./workspace-rpc.ts";
 
 export type ProviderId = "openai" | "opencode" | "cloudflare-workers-ai";
@@ -52,7 +53,6 @@ export interface Transport {
 	credential?: Credential;
 	fetch: typeof globalThis.fetch;
 	baseUrl?: string;
-	tools: boolean;
 }
 
 export type Outcome =
@@ -605,6 +605,10 @@ export class Conversation {
 						const sent = withoutEarlierScreenshots(this.#carryingOn(messages));
 						return { messages: await this.#withReferences(sent, pages) };
 					},
+					beforeProviderRequest: async ({ model, payload }) =>
+						model.provider === "openai"
+							? { payload: inTheNamespaceThePlanNeeds(payload) }
+							: undefined,
 				}),
 				hook(CompactionTask, {
 					beforeCompact: async ({ entries, messages }, api, context) => {
@@ -712,9 +716,8 @@ export class Conversation {
 				const credential = transport.credential;
 				await this.#credentials.modify(transport.provider, async () => credential);
 			}
-			if (transport.tools) this.#registry.install(this.#tools);
-			else this.#registry.uninstall(this.#tools);
-			const tools = transport.tools ? this.#turnTools() : [];
+			this.#registry.install(this.#tools);
+			const tools = this.#turnTools();
 			const turnTools: Extension = { name: "ditto.turn-tools", tools };
 			if (tools.length) this.#registry.install(turnTools);
 			else this.#registry.uninstall(turnTools);

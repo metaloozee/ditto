@@ -19,6 +19,7 @@ import {
 	addSpecialist,
 	botPath,
 	botStored,
+	connectKey,
 	deleteBot,
 	evictBot,
 	owner,
@@ -700,6 +701,20 @@ describe("interrupted actions (#103)", () => {
 		} finally {
 			await stop(context, workspaceId);
 		}
+	});
+});
+
+describe("which bots can take a task", () => {
+	it("is every bot with a model, on the owner's own connection too", async () => {
+		const signedIn = await owner();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		expect(await order(signedIn, botId, "Writer")).toEqual({
+			refused: expect.stringContaining("no model to work with"),
+		});
+		await connectKey(context);
+		expect(await order(signedIn, botId, "Writer")).toHaveProperty("assigned");
+		await poll(async () => (await turns(signedIn, writer))[0]?.status).toBe("completed");
 	});
 });
 

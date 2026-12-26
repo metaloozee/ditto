@@ -65,6 +65,10 @@ export async function openCodeConversations(key: string): Promise<Said[][]> {
 	return (await requests()).filter((request) => request.key === key).map(({ said }) => said);
 }
 
+export async function openCodeTools(key: string): Promise<string[][]> {
+	return (await requests()).filter((request) => request.key === key).map(({ tools }) => tools);
+}
+
 export async function failOpenCode(key: string, fault: OpenCodeFault): Promise<void> {
 	const response = await control("fault", {
 		method: "POST",

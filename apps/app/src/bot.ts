@@ -56,7 +56,7 @@ import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
 import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
-import { INCLUDED, type Pair } from "./lib/model-access.ts";
+import { offersPair, type Pair } from "./lib/model-access.ts";
 import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
 import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
@@ -796,7 +796,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return { text: "Noted. It is sent once your reply ends, so end it now." };
 		},
 	};
-	#apps: AppStanding = { usable: [], hasTools: false, isSetUp: false, earlier: [] };
+	#apps: AppStanding = { usable: [], isSetUp: false, earlier: [] };
 	#appWork: { turnId: string; problem?: string } | null = null;
 	readonly #appOrders: AppOrders = {
 		find: async (app, query) => {
@@ -1466,13 +1466,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			this.ctx.waitUntil(this.recover(accountId));
 			return true;
 		}
-		const { connections, included } = await this.#credentials(accountId).view();
-		const connection = connections.find((each) => each.id === pair.connectionId);
-		const offered =
-			pair.connectionId === INCLUDED
-				? pair.model === included
-				: Boolean(connection?.models.includes(pair.model));
-		if (!offered) return false;
+		if (!offersPair(await this.#credentials(accountId).view(), pair)) return false;
 		await this.ctx.storage.put("override", { connectionId: pair.connectionId, model: pair.model });
 		this.ctx.waitUntil(this.recover(accountId));
 		return true;
@@ -1576,11 +1570,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async whyNoTasks(accountId: string): Promise<string | null> {
-		const { defaultPair, included } = await this.#credentials(accountId).view();
-		const pair = (await this.override()) ?? defaultPair;
-		if (!pair) return "That bot has no model to work with. The owner can choose one in settings.";
-		if (pair.connectionId === INCLUDED && pair.model === included) return null;
-		return "That bot's model can't use Ditto's tools yet, so it can't take a task. The owner can switch it to the included model.";
+		const access = await this.#credentials(accountId).view();
+		const pair = (await this.override()) ?? access.defaultPair;
+		if (pair && offersPair(access, pair)) return null;
+		return "That bot has no model to work with. The owner can choose one in settings.";
 	}
 
 	assigned(accountId: string, assignment: Assignment): Promise<void> {
@@ -2240,7 +2233,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 	}
 
-	async #readApps(turn: Turn, hasTools: boolean): Promise<void> {
+	async #readApps(turn: Turn): Promise<void> {
 		const read = async () => (await this.#workspace())?.usableApps(this.#botId);
 		const usable = await read().catch((error: unknown) => {
 			console.error("A bot's apps weren't read:", error);
@@ -2248,16 +2241,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 		const isSetUp = usable !== undefined && Boolean(this.env.COMPOSIO_API_KEY);
 		const earlier = this.#appResults.before(turn.id, usable ?? []);
-		this.#apps = { usable: usable ?? [], hasTools, isSetUp, earlier };
+		this.#apps = { usable: usable ?? [], isSetUp, earlier };
 		this.#appWork = null;
 		delete turn.problem;
-		delete turn.withoutApps;
-		const isFromOwner =
-			!turn.assignment && !turn.result && (turn.thread?.from ?? "owner") === "owner";
-		if (hasTools || !isFromOwner) return;
-		const asked = turn.message.toLowerCase();
-		const wanted = this.#apps.usable.find(({ app }) => asked.includes(app.name.toLowerCase()));
-		if (wanted) await this.#annotate(turn.id, () => ({ withoutApps: wanted.app }));
 	}
 
 	async #waitToReconnect(
@@ -2473,7 +2459,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			| "waitsForAnswers"
 			| "proposed"
 			| "apps"
-			| "withoutApps"
 			| "missingApp"
 		>,
 	): Promise<boolean> {
@@ -3366,7 +3351,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 							),
 						init?.signal,
 					),
-				tools: true,
 			};
 		}
 		if (grant.pair.connectionId === "chatgpt") {
@@ -3393,7 +3377,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				model: grant.pair.model,
 				credential: grant.credential,
 				fetch,
-				tools: false,
 			};
 		}
 		return {
@@ -3402,7 +3385,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			credential: grant.credential,
 			fetch: (input, init) => fetch(input, init),
 			baseUrl: this.env.OPENCODE_BASE_URL,
-			tools: false,
 		};
 	}
 
@@ -3434,7 +3416,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 		try {
 			const transport = this.#transport(accountId, grant, seen);
-			await this.#readApps(turn, transport.tools);
+			await this.#readApps(turn);
 			const observed: typeof fetch = async (input, init) => {
 				this.#movedAt = Date.now();
 				if (note !== undefined && turn.assignment) {

@@ -28,7 +28,7 @@ import {
 	startReconnecting,
 } from "../workspace/connect-app.ts";
 import { at, computer, start, stop } from "./computer.ts";
-import { openCodeConversations } from "./opencode.ts";
+import { openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
 import {
 	addSpecialist,
 	botPath,
@@ -1078,7 +1078,7 @@ describe("answers that aren't results", () => {
 	});
 });
 
-describe("a bot that can't use apps", () => {
+describe("which bots can use apps", () => {
 	it("isn't told of apps while none is on for it", async () => {
 		const signedIn = await withApps();
 		await signedIn.access.turn(signedIn.connection, signedIn.botId, false);
@@ -1088,16 +1088,22 @@ describe("a bot that can't use apps", () => {
 		expect(JSON.stringify(said)).not.toContain("github");
 	});
 
-	it("says that apps need another model when its model has no tools", async () => {
+	it("reads from an app on the owner's own connection", async () => {
 		const signedIn = await withGitHub();
 		const key = await connectKey(signedIn.context);
-		const page = await signedIn.context.newPage();
-		await open(page, "/");
-		await send(page, "What's open on GitHub?");
-		const card = messages(page).getByRole("button", { name: "Choose another model" });
-		await card.click();
-		await page.getByRole("dialog").first().waitFor();
-		expect(JSON.stringify(await openCodeConversations(key))).toContain("apps need another model");
+		await answering({ [ISSUES]: [{ data: { issues: [{ title: MARKER }] } }] });
+		await replyToNextOpenCodeTurn({
+			calls: [
+				{ name: "run_app_action", arguments: { app: "github", action: ISSUES, arguments: WEB } },
+			],
+		});
+		await replyToNextOpenCodeTurn({ deltas: ["One is open."] });
+		await ask(signedIn, "What's open on GitHub?");
+		expect(await turnFor(signedIn, "What's open on GitHub?")).toMatchObject({
+			status: "completed",
+			reply: "One is open.",
+		});
+		expect(JSON.stringify((await openCodeConversations(key)).at(-1))).toContain(MARKER);
 	});
 });
 

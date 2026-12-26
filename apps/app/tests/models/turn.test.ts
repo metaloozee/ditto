@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import type { BrowserContext } from "playwright";
 import { describe, expect, inject, it } from "vite-plus/test";
 
-import type { Pair } from "../../src/lib/model-access.ts";
+import { CHATGPT_MODELS, type Pair } from "../../src/lib/model-access.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { newVisitor, open } from "../auth/visitor.ts";
 import {
@@ -15,7 +15,9 @@ import {
 import {
 	openCodeApis,
 	openCodeAsked,
+	openCodeConversations,
 	openCodeRequests,
+	openCodeTools,
 	openCodeTurnHungUp,
 	releaseOpenCodeTurn,
 	replyToNextOpenCodeTurn,
@@ -112,7 +114,7 @@ describe("a turn on the default pair", () => {
 });
 
 describe("what a turn sends on each route", () => {
-	it("on the ChatGPT plan: the instructions as a developer item, no tools, none of the refused fields, and a long reply kept whole", async () => {
+	it("on the ChatGPT plan: the instructions as a developer item, none of the refused fields, and a long reply kept whole", async () => {
 		const { context, workspaceId, botId } = await owner();
 		const credential = await chatgptCredential();
 		const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
@@ -135,7 +137,6 @@ describe("what a turn sends on each route", () => {
 		]);
 		for (const { fields } of requests) {
 			for (const refused of [
-				"tools",
 				"temperature",
 				"max_output_tokens",
 				"previous_response_id",
@@ -144,6 +145,60 @@ describe("what a turn sends on each route", () => {
 				expect(fields).not.toContain(refused);
 			}
 		}
+	});
+});
+
+describe("a tool on each connection", () => {
+	const callsTheClock = { calls: [{ name: "current_time" }] };
+	const told = (said: Said[] = []) => said.find(({ role }) => role === "tool")?.text;
+
+	it.each(["deepseek-v4.1-flash", "gpt-6-luna"])("runs for %s on OpenCode", async (model) => {
+		const { context, workspaceId, botId } = await owner();
+		const key = await connectKey(context, model);
+		const checked = (await openCodeRequests(key)).length;
+		await replyToNextOpenCodeTurn(callsTheClock);
+		await replyToNextOpenCodeTurn({ deltas: ["It is noon."] });
+
+		const turn = await post(context, workspaceId, botId, "What time is it?");
+		expect(streamedReply(turn.body)).toBe("It is noon.");
+		expect((await openCodeTools(key))[checked]).toEqual(
+			expect.arrayContaining(["open_page", "use_screen", "shell"]),
+		);
+		expect(told((await openCodeConversations(key)).at(-1))).toMatch(/^\d{4}-\d\d-\d\dT/);
+	});
+
+	it.each(CHATGPT_MODELS)("runs for %s on the ChatGPT plan", async (model) => {
+		const { context, workspaceId, botId } = await owner();
+		const credential = await chatgptCredential();
+		const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
+		expect(imported.status()).toBe(204);
+		await chooseDefault(context, { connectionId: "chatgpt", model });
+		await replyToNextChatGPTTurn(callsTheClock);
+		await replyToNextChatGPTTurn({ deltas: ["It is noon."] });
+
+		const turn = await post(context, workspaceId, botId, "What time is it?");
+		expect(streamedReply(turn.body)).toBe("It is noon.");
+		const requests = await chatgptRequests(credential.access);
+		expect(requests).toHaveLength(2);
+		expect(requests[0]?.tools).toEqual(
+			expect.arrayContaining(["open_page", "use_screen", "shell"]),
+		);
+		expect(told(requests[1]?.said)).toMatch(/^\d{4}-\d\d-\d\dT/);
+	});
+
+	it("still runs on the ChatGPT plan after the bot used it on another model", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await connectKey(context);
+		await replyToNextOpenCodeTurn(callsTheClock);
+		await replyToNextOpenCodeTurn({ deltas: ["It is noon."] });
+		await post(context, workspaceId, botId, "What time is it?");
+		const credential = await chatgptCredential();
+		await context.request.post("/api/models/chatgpt", { data: { credential } });
+		await chooseDefault(context, { connectionId: "chatgpt", model: "gpt-5.4" });
+
+		await replyToNextChatGPTTurn({ deltas: ["Still noon."] });
+		const next = await post(context, workspaceId, botId, "And now?");
+		expect(streamedReply(next.body)).toBe("Still noon.");
 	});
 });
 
