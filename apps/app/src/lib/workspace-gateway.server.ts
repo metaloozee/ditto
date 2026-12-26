@@ -19,7 +19,17 @@ import {
 } from "./workspace-files.server.ts";
 import { requestedFileKey } from "./workspace-files.ts";
 
+const MOST_REMEMBERED_OWNERS = 1_000;
+const confirmedWorkspaceOf = new Map<string, string>();
+
+function remember(accountId: string, workspaceId: string) {
+	if (confirmedWorkspaceOf.size >= MOST_REMEMBERED_OWNERS) confirmedWorkspaceOf.clear();
+	confirmedWorkspaceOf.set(accountId, workspaceId);
+}
+
 export async function personalWorkspaceId(accountId: string): Promise<string> {
+	const confirmed = confirmedWorkspaceOf.get(accountId);
+	if (confirmed) return confirmed;
 	const db = drizzle(env.DB);
 	const [, [mapping]] = await db.batch([
 		db
@@ -32,11 +42,9 @@ export async function personalWorkspaceId(accountId: string): Promise<string> {
 			.where(eq(personalWorkspace.userId, accountId)),
 	]);
 	if (!mapping) throw new Error("The personal workspace mapping vanished");
+	remember(accountId, mapping.workspaceId);
 	return mapping.workspaceId;
 }
-
-const MOST_REMEMBERED_OWNERS = 1_000;
-const confirmedWorkspaceOf = new Map<string, string>();
 
 async function ownsWorkspace(accountId: string, workspaceId: string): Promise<boolean> {
 	if (confirmedWorkspaceOf.get(accountId) === workspaceId) return true;
@@ -47,8 +55,7 @@ async function ownsWorkspace(accountId: string, workspaceId: string): Promise<bo
 			and(eq(personalWorkspace.userId, accountId), eq(personalWorkspace.workspaceId, workspaceId)),
 		);
 	if (!confirmed) return false;
-	if (confirmedWorkspaceOf.size >= MOST_REMEMBERED_OWNERS) confirmedWorkspaceOf.clear();
-	confirmedWorkspaceOf.set(accountId, confirmed.workspaceId);
+	remember(accountId, confirmed.workspaceId);
 	return true;
 }
 
