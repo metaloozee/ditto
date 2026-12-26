@@ -717,9 +717,10 @@ const PARTS: Record<string, Part> = {
 			/>
 		),
 		states: Object.fromEntries(
-			(["Connected", "Refreshing", "Throttled", "Unavailable", "ReconnectNeeded"] as const).map(
-				(state) => [state, <StateBadge key={state} connection={{ provider: "opencode", state }} />],
-			),
+			(["Refreshing", "Throttled", "Unavailable", "ReconnectNeeded"] as const).map((state) => [
+				state,
+				<StateBadge key={state} connection={{ provider: "opencode", state }} />,
+			]),
 		),
 	},
 	"idle-bots": {

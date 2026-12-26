@@ -95,7 +95,7 @@ describe("a turn on the ChatGPT plan", () => {
 		answers.push(imported.text());
 		answers.push(post(context, workspaceId, botId, "Summarize my week.").then(({ body }) => body));
 		await open(page, "/settings?section=models");
-		await modelAccess(page).getByText("Connected", { exact: true }).waitFor();
+		await modelAccess(page).getByRole("button", { name: "Disconnect ChatGPT plan" }).waitFor();
 		answers.push((await context.request.get("/api/models")).text());
 
 		const refresh = markerOf(credential.refresh);

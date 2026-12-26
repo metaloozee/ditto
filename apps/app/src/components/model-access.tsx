@@ -63,6 +63,7 @@ import {
 
 export function StateBadge({ connection }: { connection: Parameters<typeof stateView>[0] }) {
 	const view = stateView(connection);
+	if (view.tone === "success") return null;
 	if (view.tone === "destructive") {
 		return (
 			<Badge variant="destructive">

@@ -31,7 +31,7 @@ describe("the stored key", () => {
 		page.on("response", (response) => answers.push(response.text().catch(() => "")));
 
 		await connectInSettings(page, key, "deepseek-v4.1-flash");
-		await modelAccess(page).getByText("Connected", { exact: true }).waitFor();
+		await modelAccess(page).getByRole("button", { name: "Disconnect OpenCode" }).waitFor();
 		await open(page, "/settings?section=models");
 		answers.push((await context.request.get("/api/models")).text());
 

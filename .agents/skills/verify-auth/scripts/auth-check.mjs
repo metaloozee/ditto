@@ -692,7 +692,7 @@ J["session-switch-account"] = {
 		await models.getByRole("combobox", { name: "Model" }).click();
 		await page.getByRole("option", { name: "deepseek-v4.1-flash", exact: true }).click();
 		await models.getByRole("button", { name: "Connect", exact: true }).click();
-		await models.getByText("Connected", { exact: true }).waitFor();
+		await models.getByRole("button", { name: "Disconnect OpenCode" }).waitFor();
 
 		await t.open(page, "/");
 		const message = "Private conversation for the outgoing account";
