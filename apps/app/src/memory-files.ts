@@ -224,14 +224,14 @@ export function memorySearchTool(
 
 export function writeFileTool(
 	files: () => MemoryFiles,
-	source: () => FactSource | undefined,
+	source: (saving: string) => FactSource | undefined,
 ): ToolRegistration {
 	return defineTool({
 		name: "write_memory_file",
 		description: `Keeps a longer note, such as the details of a place, a vendor or a project, in a memory file of your own under a short name, at most ${FILE_LENGTH} characters. It is not in front of you later: find it with memory_search. Writing a name again replaces that file.`,
 		parameters: obj({ name: str(), text: str() }),
 		execute: async ({ name, text }) => {
-			const from = source();
+			const from = source(text);
 			const written = from
 				? files().write(name, text, from)
 				: { refused: "Nothing can be kept outside the owner's turn." };

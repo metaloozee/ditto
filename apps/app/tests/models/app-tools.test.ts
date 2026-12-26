@@ -506,24 +506,31 @@ describe("a command after an app was read", () => {
 		}
 	});
 
-	it("runs by its Allow rule once the reviewer agrees, and by rule alone in a turn without an app", async () => {
+	it("runs by its Allow rule once the reviewer agrees, also in a later turn that recalls the reply, and by rule alone before any app", async () => {
 		const signedIn = await withComputer();
 		try {
 			await rule(signedIn, "allow", "ls*");
+			await commands("ls src");
+			await commands("ls docs");
+			await says("Listed.");
+			await ask(signedIn, "List the folders");
+			expect(await shells(signedIn)).toEqual(["ls src", "ls docs"]);
+			expect(await heard(signedIn)).toHaveLength(3);
+
 			await runs(ONE_ISSUE, READ_ONE);
 			await commands("ls -la");
 			await says('{"verdict": "allow"}');
 			await says("Listed.");
 			await ask(signedIn, MESSAGE);
-			expect(await shells(signedIn)).toEqual(["ls -la"]);
-			expect(await heard(signedIn)).toHaveLength(4);
-
-			await commands("ls src");
-			await commands("ls docs");
-			await says("Listed.");
-			await ask(signedIn, "List the folders");
-			expect(await shells(signedIn)).toEqual(["ls -la", "ls src", "ls docs"]);
+			expect(await shells(signedIn)).toEqual(["ls src", "ls docs", "ls -la"]);
 			expect(await heard(signedIn)).toHaveLength(7);
+
+			await commands("ls lib");
+			await says('{"verdict": "allow"}');
+			await says("Listed.");
+			await ask(signedIn, "And the library");
+			expect(await shells(signedIn)).toEqual(["ls src", "ls docs", "ls -la", "ls lib"]);
+			expect(await heard(signedIn)).toHaveLength(10);
 		} finally {
 			await stop(signedIn.context, signedIn.workspaceId);
 		}
@@ -581,7 +588,7 @@ describe("a command after an app was read", () => {
 			const later = (await heard(signedIn)).at(-1);
 			expect(later).toContain(MESSAGE);
 			expect(later).not.toContain(MARKER);
-			expect(later).not.toContain("ECHOMARKER");
+			expect(later).toContain("ECHOMARKER");
 		} finally {
 			await stop(context, workspaceId);
 		}
@@ -1065,16 +1072,38 @@ describe("answers that aren't results", () => {
 		expect(await turnFor(signedIn, "Again")).toMatchObject({ status: "failed" });
 	});
 
-	it("says so when app work takes more steps than a reply may have", async () => {
+	it("answers with what it found when app work takes more steps than a reply may have", async () => {
 		const signedIn = await withApps();
 		await answering({
-			[ISSUES]: Array.from({ length: 8 }, (_, number) => ({ data: { number } })),
+			[ISSUES]: Array.from({ length: 30 }, (_, number) => ({ data: { number } })),
 		});
-		for (let round = 0; round < 8; round += 1) await runs(ISSUES);
+		for (let round = 0; round < 30; round += 1) await runs(ISSUES);
+		await says("I read thirty of them. **The rest** is missing.");
 		await ask(signedIn, "Read everything");
-		const turn = await turnFor(signedIn, "Read everything");
-		expect(turn.status).toBe("failed");
-		expect(turn.problem).toContain("more steps than one reply may have");
+		expect(await turnFor(signedIn, "Read everything")).toMatchObject({
+			status: "completed",
+			reply: "I read thirty of them. The rest is missing.",
+		});
+		const last = (await workersAiConversations(signedIn.accountId)).at(-1);
+		expect(last?.at(-1)?.text).toContain("Answer now with what you found");
+	}, 60_000);
+
+	it("keeps only the answer of a reply that said what it was about to do first", async () => {
+		const signedIn = await withApps();
+		await answering({ [ISSUES]: [{ data: { issues: [] } }] });
+		await replyToNextWorkersAiTurn({
+			deltas: ["Let me check GitHub."],
+			calls: [
+				{ name: "run_app_action", arguments: { app: "github", action: ISSUES, arguments: WEB } },
+			],
+		});
+		await says("Nothing is open.");
+		await ask(signedIn, "Anything open?");
+		expect((await turnFor(signedIn, "Anything open?")).reply).toBe("Nothing is open.");
+		await says("Still nothing.");
+		await ask(signedIn, "Sure?");
+		const said = (await workersAiConversations(signedIn.accountId)).at(-1) ?? [];
+		expect(said.filter(({ role }) => role === "assistant").at(-1)?.text).toBe("Nothing is open.");
 	});
 });
 
@@ -1271,12 +1300,12 @@ describe("an app in a group thread", () => {
 		const { id } = (await started.json()) as GroupThreadRecord;
 		const sent = await callsMade(async () => {
 			await context.request.post(at(workspaceId, `/threads/${id}/messages`), {
-				data: { operation: crypto.randomUUID(), text: "What is open?" },
+				data: { operation: crypto.randomUUID(), text: "@everyone What is open?" },
 			});
 			await soon(async () => {
 				const { entries } = await read<ThreadView>(`/threads/${id}`);
 				return entries.flatMap((each) => (each.kind === "message" ? [each.text] : [])).sort();
-			}).toEqual(["I can't read issues.", "One issue is open.", "What is open?"]);
+			}).toEqual(["I can't read issues.", "One issue is open.", "@everyone What is open?"].sort());
 		});
 		expect(sent).toHaveLength(1);
 		const writers = await team.requestsOf("Writer");

@@ -35,6 +35,7 @@ const toolTurn = (model: string, accountId: string) =>
 			"test_screenshot",
 			"list_team",
 			"create_bot",
+			"offer_bot",
 			"assign_task",
 			"retry_task",
 			"missing_app",

@@ -34,7 +34,7 @@ import {
 	UserEntry,
 } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
+import { PiHarness } from "agents/harness/pi";
 
 import {
 	type FoundMessage,
@@ -43,6 +43,7 @@ import {
 	type TranscriptMessage,
 } from "./bot-rpc.ts";
 import { inTheNamespaceThePlanNeeds } from "./chatgpt-plan-tools.ts";
+import { plainText } from "./plain-text.ts";
 import { SCREEN_KEYS, SCREEN_LIMITS, SCREEN_SIZE } from "./workspace-rpc.ts";
 
 export type ProviderId = "openai" | "opencode" | "cloudflare-workers-ai";
@@ -64,7 +65,12 @@ export type Outcome =
 
 const CUT_OFF_WAIT_MS = 10_000;
 
-const TOOL_ROUNDS = 8;
+const TOOL_ROUNDS = 30;
+
+const ANSWER_NOW =
+	"You have used every step this reply may take, so your tools are gone. Answer now with what you found, and say plainly what is still missing.";
+
+const REPLIES_RECALLED = 20;
 
 const NO_USAGE: AssistantMessage["usage"] = {
 	input: 0,
@@ -163,12 +169,57 @@ const currentTime: ToolRegistration = {
 const textOf = (message: Pick<AssistantMessage, "content">) =>
 	message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 
-function said(entries: readonly EntryRecord[], after: number): string {
-	return entries
-		.filter((entry) => entry.id > after && AssistantEntry.is(entry))
-		.flatMap((entry) => entry.model ?? [])
-		.flatMap((message) => (message.role === "assistant" ? [textOf(message)] : []))
-		.join("");
+interface Spoken {
+	text: string;
+	lastPartFrom: number;
+}
+
+function spokenParts(
+	entries: readonly EntryRecord[],
+	after: number,
+	partial?: AssistantMessage,
+): { entry: EntryId | undefined; text: string }[] {
+	const kept = entries.filter((entry) => entry.id > after && AssistantEntry.is(entry));
+	const parts: { entry: EntryId | undefined; message: Message }[] = [
+		...kept.flatMap(({ id, model = [] }) => model.map((message) => ({ entry: id, message }))),
+		...(partial ? [{ entry: undefined, message: partial }] : []),
+	];
+	const said = parts.flatMap(({ entry, message }) =>
+		message.role === "assistant"
+			? [
+					{
+						entry,
+						text: plainText(textOf(message)),
+						leadsToWork: message.content.some(({ type }) => type === "toolCall"),
+					},
+				]
+			: [],
+	);
+	const latest = lastIndex(said, ({ text }) => text.trim() !== "");
+	return said.filter(({ leadsToWork }, index) => !leadsToWork || index >= latest);
+}
+
+function spoken(
+	entries: readonly EntryRecord[],
+	after: number,
+	partial?: AssistantMessage,
+): Spoken {
+	const texts = spokenParts(entries, after, partial).map(({ text }) => text);
+	const text = texts.join("");
+	return { text, lastPartFrom: text.length - (texts.filter(Boolean).at(-1)?.length ?? 0) };
+}
+
+export type Step = { does: "thinks" | "writes" } | { does: "calls"; tool: string };
+
+function stepIn(entries: readonly EntryRecord[], after: number, partial?: AssistantMessage): Step {
+	if (partial) return { does: textOf(partial).trim() ? "writes" : "thinks" };
+	const messages = entries.flatMap(({ id, model = [] }) => (id > after ? model : []));
+	const last = messages.flatMap((each) => (each.role === "assistant" ? [each] : [])).at(-1);
+	const answered = new Set(
+		messages.flatMap((message) => (message.role === "toolResult" ? [message.toolCallId] : [])),
+	);
+	const open = last?.content.find((part) => part.type === "toolCall" && !answered.has(part.id));
+	return open?.type === "toolCall" ? { does: "calls", tool: open.name } : { does: "thinks" };
 }
 
 const STEER_ENTRY = "ditto.steer";
@@ -176,11 +227,12 @@ const STEER_ENTRY = "ditto.steer";
 const steerOperation = (id: string) => `steer:${id}`;
 
 function steersIn(entries: readonly EntryRecord[], after: number): { id: string; at: number }[] {
+	const parts = spokenParts(entries, after);
 	return entries.flatMap((entry) => {
 		const data = entry.data as { id?: unknown } | undefined;
 		if (entry.id <= after || entry.kind !== STEER_ENTRY || typeof data?.id !== "string") return [];
-		const before = entries.filter((each) => each.id < entry.id);
-		return [{ id: data.id, at: said(before, after).length }];
+		const before = parts.filter((part) => part.entry !== undefined && part.entry < entry.id);
+		return [{ id: data.id, at: before.reduce((length, { text }) => length + text.length, 0) }];
 	});
 }
 
@@ -252,6 +304,16 @@ const UNTRUSTED_OPENING_LEFT_OUT: TextContent = {
 const SAID_AFTER_UNTRUSTED =
 	"(Your earlier response to unverified content was left out. The owner saw your reply. Search the conversation if you need it.)";
 
+const saidAfterUntrusted = (turn: string | undefined) =>
+	turn === undefined ? SAID_AFTER_UNTRUSTED : `${SAID_AFTER_UNTRUSTED} [turn ${turn}]`;
+
+function turnLeftOut(message: Message): string | undefined {
+	if (message.role !== "assistant") return undefined;
+	const text = textOf(message);
+	const opening = `${SAID_AFTER_UNTRUSTED} [turn `;
+	return text.startsWith(opening) ? text.slice(opening.length, -1) : undefined;
+}
+
 const SEARCH_CHECKPOINT =
 	"Earlier messages were compacted after reading unverified notes. Search again if you need those notes.";
 
@@ -297,6 +359,7 @@ function changingTurns(
 	starts: readonly TurnStart[],
 	turn: string,
 	untrusted: (message: Message) => boolean,
+	repeatedRecalled: boolean,
 ): { leftOut: ContextEdit[]; putBack: ContextEdit[] } {
 	const startOf = ({ id }: EntryRecord) => starts.find(({ at }) => at < id);
 	const of = (owner: string) =>
@@ -309,7 +372,8 @@ function changingTurns(
 			entries,
 			before === undefined ? entries.slice(Math.max(0, lastRun)) : of(before),
 			untrusted,
-			(entry) => startOf(entry)?.hasRead === true,
+			(entry) => repeatedRecalled || startOf(entry)?.hasRead === true,
+			before,
 		),
 		putBack: puttingBack(entries, of(turn)),
 	};
@@ -331,6 +395,7 @@ function leavingOutUntrusted(
 	turn: readonly EntryRecord[],
 	untrusted: (message: Message) => boolean,
 	followsReading: (entry: EntryRecord) => boolean,
+	turnId: string | undefined,
 ): ContextEdit[] {
 	const shown = contributions(entries);
 	const runs: EntryRecord[][] = [];
@@ -343,7 +408,7 @@ function leavingOutUntrusted(
 	let hasRead = false;
 	return runs.flatMap((run) => {
 		hasRead ||= run.slice(0, 1).some(followsReading);
-		const left = leavingOutRun(entries, run, untrusted, hasRead);
+		const left = leavingOutRun(entries, run, untrusted, hasRead, turnId);
 		hasRead ||= left.length > 0;
 		return left;
 	});
@@ -354,6 +419,7 @@ function leavingOutRun(
 	asking: readonly EntryRecord[],
 	untrusted: (message: Message) => boolean,
 	hasRead: boolean,
+	turnId: string | undefined,
 ): ContextEdit[] {
 	const shown = contributions(entries);
 	const opening = UserEntry.is(asking[0]) ? asking[0] : undefined;
@@ -400,7 +466,11 @@ function leavingOutRun(
 			noted = true;
 			const { errorMessage: _, ...said } = message;
 			return [
-				{ ...said, content: [{ type: "text", text: SAID_AFTER_UNTRUSTED }], stopReason: "stop" },
+				{
+					...said,
+					content: [{ type: "text", text: saidAfterUntrusted(turnId) }],
+					stopReason: "stop",
+				},
 			];
 		});
 		const same = kept.length === messages.length && kept.every((each, i) => each === messages[i]);
@@ -554,6 +624,9 @@ export class Conversation {
 	readonly #turnTools: () => ToolRegistration[];
 
 	readonly #untrusted: (message: Message) => boolean;
+	readonly #recall: (turnId: string) => Promise<string | undefined>;
+	readonly #repeatedRecalled: (turnId: string) => Promise<boolean>;
+	#mustAnswer = false;
 
 	constructor(
 		computer: Computer,
@@ -563,16 +636,22 @@ export class Conversation {
 			turnTools = () => [],
 			sections = [],
 			untrusted = () => false,
+			recall = async () => undefined,
+			repeatedRecalled = async () => false,
 		}: {
 			tools?: ToolRegistration[];
 			instructions: () => string;
 			turnTools?: () => ToolRegistration[];
 			sections?: PromptSection[];
 			untrusted?: (message: Message) => boolean;
+			recall?: (turnId: string) => Promise<string | undefined>;
+			repeatedRecalled?: (turnId: string) => Promise<boolean>;
 		},
 	) {
 		this.#turnTools = turnTools;
 		this.#untrusted = untrusted;
+		this.#recall = recall;
+		this.#repeatedRecalled = repeatedRecalled;
 		const parameters = obj({ url: str() });
 		const openPage: ToolRegistration<typeof parameters> = {
 			name: "open_page",
@@ -602,8 +681,10 @@ export class Conversation {
 					beforeRequest: async ({ messages }, api, context) => {
 						const pages: EntryPages = (query, cursor) =>
 							api.entries(query, SCAN_PAGE, cursor, context);
-						const sent = withoutEarlierScreenshots(this.#carryingOn(messages));
-						return { messages: await this.#withReferences(sent, pages) };
+						const recalled = await this.#recalling(messages);
+						const sent = withoutEarlierScreenshots(this.#carryingOn(recalled));
+						const asked = await this.#withReferences(sent, pages);
+						return { messages: this.#mustAnswer ? [...asked, answerNow()] : asked };
 					},
 					beforeProviderRequest: async ({ model, payload }) =>
 						model.provider === "openai"
@@ -685,18 +766,26 @@ export class Conversation {
 	}
 
 	async open(): Promise<void> {
-		const sessions = await this.harness.sessions.list();
-		if (sessions.some((session) => session.id === ROOT_SESSION)) return;
-		await this.harness.root();
+		const { created } = await this.harness.root();
+		if (!created) await this.#takeTheCurrentLimit();
+	}
+
+	async #takeTheCurrentLimit(): Promise<void> {
+		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
+		const { maxTurns } = await root.agent(BACKGROUND_CONTEXT);
+		if (maxTurns !== TOOL_ROUNDS) {
+			await root.configure({ maxTurns: TOOL_ROUNDS }, BACKGROUND_CONTEXT);
+		}
 	}
 
 	async run(
 		turn: { id: string; message: string; reply: string; operation?: string; hasRead?: boolean },
 		transport: Transport,
 		signal: AbortSignal,
-		onText: (text: string) => void,
+		onSpoken: (spoken: Spoken) => void,
 		onSteered: (id: string, at: number) => Promise<void> = async () => {},
 		onStarted: () => Promise<void> = async () => {},
+		onStep: (step: Step) => void = () => {},
 	): Promise<Outcome> {
 		const session = this.harness.session();
 		if (!turn.reply || turn.operation) {
@@ -724,10 +813,11 @@ export class Conversation {
 			watch = await session.watch();
 			const start = watch.value.entries.at(-1)?.id ?? watch.value.before ?? 0;
 			let shown = "";
-			const show = (text: string) => {
-				if (!text.startsWith(shown) || text === shown) return;
-				onText(text.slice(shown.length));
-				shown = text;
+			const show = (now: Spoken, isWhole = false) => {
+				const mayBeBehind = !isWhole && shown.startsWith(now.text);
+				if (mayBeBehind || now.text === shown) return;
+				shown = now.text;
+				onSpoken(now);
 			};
 			const placed = new Set<string>();
 			const steered = async (entries: readonly EntryRecord[]) => {
@@ -741,7 +831,8 @@ export class Conversation {
 				if (call.kind !== "value") return;
 				const live = call.value.docs["pi.live"] as { generation?: { message?: AssistantMessage } };
 				const partial = live.generation?.message;
-				show(said(call.value.entries, start) + (partial ? textOf(partial) : ""));
+				show(spoken(call.value.entries, start, partial));
+				onStep(stepIn(call.value.entries, start, partial));
 				await steered(call.value.entries);
 			});
 			signal.addEventListener("abort", stop, { once: true });
@@ -760,6 +851,7 @@ export class Conversation {
 			if (signal.aborted) stop();
 			let settled = await session.wait(operation);
 			let entries = await session.messages();
+			const isOutOfRounds = () => settled.status !== "done" && settled.reason === "turn_limit";
 			const waited = new Set<string>();
 			for (;;) {
 				const next = steersIn(entries, start).find(({ id }) => !waited.has(id));
@@ -768,7 +860,16 @@ export class Conversation {
 				settled = await session.wait(steerOperation(next.id));
 				entries = await session.messages();
 			}
-			show(said(entries, start));
+			if (isOutOfRounds() && !signal.aborted) {
+				this.#registry.uninstall(this.#tools);
+				this.#registry.uninstall(turnTools);
+				this.#mustAnswer = true;
+				const answering = await session.continue({ operationId: crypto.randomUUID() });
+				if (signal.aborted) stop();
+				settled = await session.wait(answering.operationId);
+				entries = await session.messages();
+			}
+			show(spoken(entries, start), settled.status === "done");
 			await steered(entries);
 			if (settled.status === "done") {
 				const last = entries.flatMap((entry) => [...(entry.model ?? [])]).at(-1);
@@ -776,13 +877,14 @@ export class Conversation {
 				return { ended: last?.role === "toolResult" ? "by-a-tool" : "answered" };
 			}
 			if (signal.aborted || settled.reason === "aborted") return { ended: "stopped" };
-			if (settled.reason === "turn_limit") return { ended: "out-of-rounds" };
+			if (isOutOfRounds()) return { ended: "out-of-rounds" };
 			if (settled.reason === "nothing_to_answer") return { ended: "answered" };
 			return { ended: "failed", error: lastError(entries) || (settled.reason ?? "") };
 		} finally {
 			signal.removeEventListener("abort", stop);
 			await watch?.stop();
 			this.#carryOn = null;
+			this.#mustAnswer = false;
 			this.#transport = null;
 			this.#turnId = null;
 			if (transport.credential) await this.#credentials.delete(transport.provider);
@@ -934,7 +1036,14 @@ export class Conversation {
 		);
 		const starts = oldest === undefined ? [] : await turnStarts(pages, oldest);
 		if (starts[0]?.turn === turn && starts[0].hasRead === hasRead) return;
-		const { leftOut: left, putBack } = changingTurns(entries, starts, turn, this.#untrusted);
+		const before = starts[0]?.turn;
+		const { leftOut: left, putBack } = changingTurns(
+			entries,
+			starts,
+			turn,
+			this.#untrusted,
+			before !== undefined && (await this.#repeatedRecalled(before)),
+		);
 		if (left.length) await this.#edit(LEFT_OUT_ENTRY, left);
 		await this.#write({
 			kind: TURN_ENTRY,
@@ -993,6 +1102,24 @@ export class Conversation {
 				? [{ input: message.usage.input, output: message.usage.output }]
 				: [],
 		);
+	}
+
+	async #recalling(messages: readonly Message[]): Promise<readonly Message[]> {
+		const recalled = new Map<string, string>();
+		const newestFirst: Message[] = [];
+		for (const message of [...messages].reverse()) {
+			const turn = turnLeftOut(message);
+			const isNew = turn !== undefined && !recalled.has(turn);
+			const reply =
+				isNew && recalled.size < REPLIES_RECALLED ? await this.#recall(turn) : undefined;
+			if (turn === undefined || reply === undefined || message.role !== "assistant") {
+				newestFirst.push(message);
+				continue;
+			}
+			recalled.set(turn, reply);
+			newestFirst.push({ ...message, content: [{ type: "text", text: reply }] });
+		}
+		return newestFirst.reverse();
 	}
 
 	#carryingOn(messages: readonly Message[]): readonly Message[] {
@@ -1069,6 +1196,8 @@ export class Conversation {
 		return count;
 	}
 }
+
+const answerNow = (): Message => ({ role: "user", content: ANSWER_NOW, timestamp: Date.now() });
 
 const answerOf = (text: string): AssistantMessage => ({
 	role: "assistant",

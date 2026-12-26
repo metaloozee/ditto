@@ -410,14 +410,14 @@ export class CoreMemory {
 
 export function rememberTool(
 	memory: () => CoreMemory,
-	source: () => FactSource | undefined,
+	source: (saving: string) => FactSource | undefined,
 ): ToolRegistration {
 	return defineTool({
 		name: "remember",
 		description: `Keeps one thing the owner asked you to remember, such as a preference or a deadline, in your own memory: only you use it, from the next message on. Write it as one short sentence that stands on its own, at most ${FACT_LENGTH} characters. When the owner corrects something you remember, put its words as you remember them in \`replaces\`: the correction takes their place.`,
 		parameters: obj({ text: str(), replaces: opt(str()) }),
 		execute: async (args) => {
-			const from = source();
+			const from = source(args.text);
 			const saved = !from
 				? { refused: "Nothing can be saved outside the owner's turn." }
 				: args.replaces === undefined

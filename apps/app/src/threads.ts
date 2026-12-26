@@ -1,3 +1,4 @@
+import { isStopOrder, whoAnswersBot, whoAnswersOwner } from "./thread-orders.ts";
 import type { Timeline, TransactionalKv } from "./timeline.ts";
 import {
 	type AppsRead,
@@ -36,12 +37,24 @@ export interface Outgoing {
 	delivery: ThreadDelivery;
 }
 
+export interface Stopping {
+	key: string;
+	bot: string;
+	posts: string[];
+}
+
 export class Threads {
 	readonly #storage: TransactionalKv;
 	readonly #kv: SyncKvStorage;
 	readonly #timeline: Timeline;
+	readonly #isLead: (bot: string) => boolean;
 
-	constructor(storage: TransactionalKv, timeline: Timeline) {
+	constructor(
+		storage: TransactionalKv,
+		timeline: Timeline,
+		isLead: (bot: string) => boolean = () => false,
+	) {
+		this.#isLead = isLead;
 		this.#storage = storage;
 		this.#kv = storage.kv;
 		this.#timeline = timeline;
@@ -105,9 +118,16 @@ export class Threads {
 		if (from !== "owner" && !this.#answers(thread, from.id, operation)) return undefined;
 		const at = new Date().toISOString();
 		const sender = from === "owner" ? from : member(from);
+		const isStop = from === "owner" && isStopOrder(text);
+		const asked =
+			from === "owner"
+				? whoAnswersOwner(text, thread.members, this.#isLead)
+				: whoAnswersBot(text, from.id, thread.members);
 		return this.#storage.transactionSync(() => {
 			const stop =
-				sender === "owner" ? undefined : (thread.stop ?? this.#limit(thread, sender, at));
+				sender === "owner"
+					? undefined
+					: (thread.stop ?? this.#limit(thread, sender, at, asked.length > 0));
 			const entry = this.#append(
 				id,
 				{ kind: "message", from: sender, text, ...appsReadIn(read) },
@@ -130,12 +150,48 @@ export class Threads {
 				if (!thread.stop) this.#halt(thread, stop);
 				return entry;
 			}
-			for (const bot of thread.members) {
-				if (from !== "owner" && bot.id === from.id) continue;
-				this.#send(thread, bot.id, post, entry.seq);
-			}
+			if (isStop) this.#stopAll(thread);
+			else for (const bot of asked) this.#send(thread, bot.id, post, entry.seq);
 			return entry;
 		});
+	}
+
+	failed(id: string, from: Member, turn: string, text: string): void {
+		const seen = `threadFailed:${id}:${from.id}:${turn}`;
+		const thread = this.get(id);
+		if (!thread || this.#kv.get(seen) || !this.#answers(thread, from.id, turn)) return;
+		this.#storage.transactionSync(() => {
+			this.#append(id, { kind: "failed", bot: member(from), text }, new Date().toISOString());
+			this.#kv.put(seen, true);
+		});
+	}
+
+	#stopAll({ id }: GroupThreadRecord): void {
+		const seqs = this.#seqs(id);
+		for (const { key, bot, delivery } of this.#unstarted()) {
+			if (delivery.thread.id !== id) continue;
+			this.#kv.delete(key);
+			this.#unsend(id, bot, delivery, seqs);
+		}
+		const underWay = new Map<string, string[]>();
+		for (const [key] of this.#kv.list({ prefix: "threadBegun:" })) {
+			const [, bot = "", ...post] = key.split(":");
+			const begun = post.join(":");
+			const hasAnswered = this.#kv.get(`threadPost:${id}:${bot}:${begun}`) !== undefined;
+			if (hasAnswered || this.threadOf(bot, begun) !== id) continue;
+			underWay.set(bot, [...(underWay.get(bot) ?? []), begun]);
+		}
+		for (const [bot, posts] of underWay) {
+			this.#kv.put<string[]>(`threadStopping:${bot}:${id}`, posts);
+		}
+	}
+
+	stopping(): Stopping[] {
+		return [...this.#kv.list<string[]>({ prefix: "threadStopping:" })].map(([key, posts]) => ({
+			key,
+			bot: key.split(":")[1] ?? "",
+			posts,
+		}));
 	}
 
 	#answers(thread: GroupThreadRecord, bot: string, turn: string): boolean {
@@ -149,24 +205,29 @@ export class Threads {
 		return started !== undefined && started > joined;
 	}
 
-	#limit(thread: GroupThreadRecord, from: Member, at: string): ThreadStopRecord | undefined {
+	#limit(
+		thread: GroupThreadRecord,
+		from: Member,
+		at: string,
+		wakesBots: boolean,
+	): ThreadStopRecord | undefined {
+		if (!wakesBots) return undefined;
 		const since: Member[] = [];
 		for (const entry of this.#entries(thread.id).reverse()) {
 			if (entry.kind !== "message") continue;
 			if (entry.from === "owner") break;
 			since.push(entry.from);
 		}
-		const toBots = thread.members.some(({ id }) => id !== from.id);
 		const rateKey = `threadRate:${thread.id}`;
 		const cleared = this.#kv.get<string>(`threadCleared:${thread.id}`) ?? "";
 		const after = new Date(Date.parse(at) - THREAD_RATE_WINDOW_MS).toISOString();
 		const recent = (this.#kv.get<string[]>(rateKey) ?? []).filter(
 			(each) => each > after && each > cleared,
 		);
-		if (toBots) recent.push(at);
+		recent.push(at);
 		this.#kv.put(rateKey, recent);
 		const bot = member(from);
-		if (toBots && recent.length >= MAX_THREAD_RATE) {
+		if (recent.length >= MAX_THREAD_RATE) {
 			return { kind: "rate", bot, at, count: recent.length };
 		}
 		if (since.length + 1 >= MAX_THREAD_HOPS) {
@@ -228,6 +289,19 @@ export class Threads {
 			delivery,
 		}));
 		return [...this.outgoing(bot), ...accepted];
+	}
+
+	answering(id: string, running: Readonly<Record<string, string>>): string[] {
+		const asked = this.#unstarted().flatMap(({ bot, delivery }) =>
+			delivery.thread.id === id ? [bot] : [],
+		);
+		const atWork = Object.entries(running).flatMap(([bot, turn]) =>
+			this.threadOf(bot, turn) === id ? [bot] : [],
+		);
+		const members = this.get(id)?.members ?? [];
+		return members.flatMap(({ id: bot }) =>
+			asked.includes(bot) || atWork.includes(bot) ? [bot] : [],
+		);
 	}
 
 	live(bot: string, post: string): boolean {

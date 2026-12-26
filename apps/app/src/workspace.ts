@@ -1159,7 +1159,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#profile = new SharedProfile(ctx.storage.sql);
 		this.#timeline = new Timeline(ctx.storage);
 		this.#tasks = new Tasks(ctx.storage, this.#timeline);
-		this.#threads = new Threads(ctx.storage, this.#timeline);
+		this.#threads = new Threads(
+			ctx.storage,
+			this.#timeline,
+			(bot) => ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff")?.id === bot,
+		);
 		this.#dispatches = new Dispatches(ctx.storage);
 		this.#reconnects = new AppReconnects(ctx.storage, this.#tasks);
 		this.#desk = new DeskFeed(ctx, env.BOT, {
@@ -2097,7 +2101,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async thread(id: string, after?: number): Promise<ThreadRead | null> {
-		return this.#threads.read(id, after);
+		const read = this.#threads.read(id, after);
+		if (!read) return null;
+		const running = Object.entries(this.#activity()).flatMap(([bot, { status, turn }]) =>
+			status === "running" ? [[bot, turn]] : [],
+		);
+		return { ...read, answering: this.#threads.answering(id, Object.fromEntries(running)) };
 	}
 
 	async startThread(order: {
@@ -2143,10 +2152,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return changed ? { changed } : { missing: true };
 	}
 
-	async replyInThread(bot: string, { thread, turn, text, appsRead }: ThreadReply): Promise<void> {
+	async replyInThread(
+		bot: string,
+		{ thread, turn, text, failure, appsRead }: ThreadReply,
+	): Promise<void> {
 		const from = this.#member(bot);
-		if (!from || !text.trim()) return;
-		await this.#postAfter(() => this.#threads.say(thread, from, turn, text, { appsRead }));
+		if (!from) return;
+		await this.#postAfter(() => {
+			if (text.trim()) this.#threads.say(thread, from, turn, text, { appsRead });
+			if (failure) this.#threads.failed(thread, from, turn, failure);
+		});
 		this.#acknowledge("thread");
 	}
 
@@ -2175,6 +2190,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const sent = this.#posting.then(async () => {
 			const owner = await this.ctx.storage.get<string>("owner");
 			const missed = new Set<string>();
+			for (const { key, bot, posts } of this.#threads.stopping()) {
+				try {
+					if (this.#member(bot)) await this.env.BOT.getByName(bot).withdraw(posts);
+					this.#threads.delivered(key);
+				} catch (error) {
+					console.error("A bot wasn't told to stop its work in a thread:", error);
+					missed.add(bot);
+				}
+			}
 			for (const { key, bot, delivery } of this.#threads.outgoing()) {
 				if (missed.has(bot)) continue;
 				try {

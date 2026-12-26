@@ -50,17 +50,24 @@ const entrySchema: z.ZodMiniType<ThreadEntry> = z.union([
 	entry("message", { from: senderSchema, text: z.string() }),
 	entry("started", { members: z.array(memberSchema) }),
 	entry("added", { bot: memberSchema }),
+	entry("failed", { bot: memberSchema, text: z.string() }),
 	entry("removed", { bot: memberSchema, deleted: z.optional(z.boolean()) }),
 ]);
 
 const viewSchema: z.ZodMiniType<ThreadView> = z.object({
 	...recordShape,
+	answering: z.optional(z.array(z.string())),
 	entries: z.array(entrySchema),
 });
 
 const readSchema: z.ZodMiniType<ThreadRead> = z.union([
 	viewSchema,
-	z.object({ ...recordShape, after: z.number(), newEntries: z.array(entrySchema) }),
+	z.object({
+		...recordShape,
+		answering: z.optional(z.array(z.string())),
+		after: z.number(),
+		newEntries: z.array(entrySchema),
+	}),
 ]);
 
 const refusalSchema = z.object({ error: z.string() });
@@ -142,6 +149,13 @@ export function threadItems(
 					kind: "note",
 					at,
 					text: `You added ${each.bot.name}. ${each.bot.name} can read the whole thread.`,
+				};
+			case "failed":
+				return {
+					id: each.id,
+					kind: "note",
+					at,
+					text: `${each.bot.name} couldn’t finish. ${each.text} Only you see this.`,
 				};
 			case "removed":
 				return {

@@ -1,10 +1,11 @@
 import type { BrowserContext } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { History } from "../../src/bot-rpc.ts";
 import type { TaskView } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
-import { at as workspaceAt, computer } from "./computer.ts";
+import { fenced } from "../workspace/fence.ts";
+import { at as workspaceAt, computer, start, stop } from "./computer.ts";
 import { openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
 import {
 	addSpecialist,
@@ -19,7 +20,13 @@ import {
 	send,
 	streamedReply,
 } from "./owner.ts";
-import { replyToNextTurnOf, useIncluded, workersAiConversations } from "./workers-ai.ts";
+import {
+	releaseWorkersAiTurn,
+	replyToNextTurnOf,
+	replyToNextWorkersAiTurn,
+	useIncluded,
+	workersAiConversations,
+} from "./workers-ai.ts";
 
 async function history(
 	context: BrowserContext,
@@ -62,6 +69,57 @@ describe("a bot's lifetime conversation", () => {
 			{ speaker: "bot", text: "PLAT-482 ships Monday." },
 		]);
 	});
+});
+
+describe("what a reply shows before its words come", () => {
+	it("says what the bot is doing, on a page opened meanwhile too, until the words come", async () => {
+		const { context, workspaceId, botId, accountId } = await owner();
+		await useIncluded(context);
+		const held = await context.request.put(workspaceAt(workspaceId, "/__test/computer/synthetic"), {
+			data: { isolation: fenced(workspaceId), holdsAnswer: true },
+		});
+		expect(held.status()).toBe(204);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		await replyToNextTurnOf(
+			"Ditto",
+			{ hold: true, calls: [{ name: "shell", arguments: { command: "ls" } }] },
+			accountId,
+		);
+		await replyToNextWorkersAiTurn({
+			deltas: ['{"verdict": "allow"}'],
+			match: "You review one action",
+			account: accountId,
+		});
+		await replyToNextTurnOf("Ditto", { deltas: ["Just your notes."] }, accountId);
+		const page = await context.newPage();
+		await open(page, "/");
+		await send(page, "What is in the folder?");
+		const status = messages(page).getByRole("status");
+		await status.getByText("Thinking").first().waitFor();
+		await expect
+			.poll(
+				() =>
+					releaseWorkersAiTurn(accountId).then(
+						() => "released",
+						() => "not held yet",
+					),
+				{ timeout: 15_000 },
+			)
+			.toBe("released");
+		await status.getByText("Using the computer").first().waitFor();
+		await page.reload();
+		await status.getByText("Using the computer").first().waitFor();
+
+		const released = await context.request.post(
+			workspaceAt(workspaceId, "/__test/computer/release-answer"),
+		);
+		expect(released.status()).toBe(204);
+		await messages(page).getByText("Just your notes.", { exact: true }).waitFor();
+		await page.getByRole("button", { name: "Send" }).waitFor();
+		expect(await status.filter({ hasText: /Thinking|Using/ }).count()).toBe(0);
+		expect((await history(context, workspaceId, botId)).turns[0]?.work).toBeUndefined();
+	}, 60_000);
 });
 
 describe("a turn an eviction cuts off", () => {

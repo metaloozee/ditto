@@ -51,8 +51,19 @@ async function setUp() {
 	return signedIn;
 }
 
-const says = ({ accountId }: Owner, bot: string, text: string) =>
-	replyToNextTurnOf(bot, { deltas: text ? [text] : [] }, accountId);
+const CALLS_THE_OTHERS = " @Writer @Analyst";
+const TO_EVERYONE = "@everyone ";
+
+const says = ({ accountId }: Owner, bot: string, text: string) => {
+	const isInPair = CALLS_THE_OTHERS.includes(`@${bot}`);
+	const said = isInPair ? text + CALLS_THE_OTHERS : text;
+	return replyToNextTurnOf(bot, { deltas: text ? [said] : [] }, accountId);
+};
+
+const saysOnly = ({ accountId }: Owner, bot: string, text: string) =>
+	replyToNextTurnOf(bot, { deltas: [text] }, accountId);
+
+const withoutCalls = (text: string) => text.replace(TO_EVERYONE, "").replace(CALLS_THE_OTHERS, "");
 
 async function startThread({ context, workspaceId }: Owner, members: string[], name?: string) {
 	const response = await context.request.post(at(workspaceId, "/threads"), {
@@ -62,7 +73,10 @@ async function startThread({ context, workspaceId }: Owner, members: string[], n
 	return (await response.json()) as GroupThreadRecord;
 }
 
-async function say({ context, workspaceId }: Owner, thread: string, text: string) {
+const say = (owner: Owner, thread: string, text: string) =>
+	sayAsWritten(owner, thread, TO_EVERYONE + text);
+
+async function sayAsWritten({ context, workspaceId }: Owner, thread: string, text: string) {
 	const response = await context.request.post(at(workspaceId, `/threads/${thread}/messages`), {
 		data: { operation: crypto.randomUUID(), text },
 	});
@@ -78,7 +92,7 @@ async function readThread({ context, workspaceId }: Owner, thread: string) {
 const said = (entries: readonly ThreadEntry[]) =>
 	entries.flatMap((entry) =>
 		entry.kind === "message"
-			? [`${entry.from === "owner" ? "owner" : entry.from.name}: ${entry.text}`]
+			? [`${entry.from === "owner" ? "owner" : entry.from.name}: ${withoutCalls(entry.text)}`]
 			: [],
 	);
 
@@ -96,6 +110,57 @@ async function given({ accountId }: Owner, bot: string) {
 		.filter((request) => isBot(request, bot))
 		.map((request) => request.filter(({ role }) => role === "user").at(-1)?.text ?? "");
 }
+
+describe("who answers in a group thread", () => {
+	it("asks only the bot the owner names, or Ditto, and tells the others when they are asked next", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await saysOnly(signedIn, "Ditto", "It ships on Friday.");
+		const thread = await startThread(signedIn, [writer, botId], "Launch");
+		await sayAsWritten(signedIn, thread.id, "When does it ship?");
+		await poll(async () => said((await readThread(signedIn, thread.id)).entries)).toEqual([
+			"owner: When does it ship?",
+			"Ditto: It ships on Friday.",
+		]);
+		expect(await given(signedIn, "Writer")).toEqual([]);
+
+		await saysOnly(signedIn, "Writer", "Then I start today.");
+		await sayAsWritten(signedIn, thread.id, "Writer, when do you start?");
+		await poll(async () => said((await readThread(signedIn, thread.id)).entries).at(-1)).toBe(
+			"Writer: Then I start today.",
+		);
+		const [asked] = await given(signedIn, "Writer");
+		expect(asked).toContain("When does it ship?");
+		expect(asked).toContain("It ships on Friday.");
+		expect(await given(signedIn, "Ditto")).toHaveLength(1);
+	}, 90_000);
+
+	it("ends a bot's work when the owner says stop, and posts nothing of it", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await replyToNextTurnOf("Writer", { deltas: ["A long ans"], hold: true }, accountId);
+		const thread = await startThread(signedIn, [writer]);
+		await sayAsWritten(signedIn, thread.id, "Research everything");
+		await poll(async () => (await turnsOf(signedIn, writer)).map(({ reply }) => reply)).toEqual([
+			"A long ans",
+		]);
+		await sayAsWritten(signedIn, thread.id, "Okay. Stop.");
+		await poll(async () => (await turnsOf(signedIn, writer)).map(({ status }) => status)).toEqual([
+			"stopped",
+		]);
+		await releaseWorkersAiTurn(accountId);
+		await saysOnly(signedIn, "Writer", "Hello again.");
+		await sayAsWritten(signedIn, thread.id, "Are you there?");
+		await poll(async () => said((await readThread(signedIn, thread.id)).entries)).toEqual([
+			"owner: Research everything",
+			"owner: Okay. Stop.",
+			"owner: Are you there?",
+			"Writer: Hello again.",
+		]);
+	}, 90_000);
+});
 
 describe("group threads (#117)", () => {
 	it("carries each message to every other bot in the thread, attributed to its real sender, and records it on the timeline", async () => {
@@ -139,7 +204,7 @@ describe("group threads (#117)", () => {
 		expect(
 			recorded.map((each) =>
 				each.kind === "thread-message"
-					? `${each.from === "owner" ? "owner" : each.from.name} -> ${names(each.to).join(", ")}: ${each.text}`
+					? `${each.from === "owner" ? "owner" : each.from.name} -> ${names(each.to).join(", ")}: ${withoutCalls(each.text)}`
 					: "",
 			),
 		).toEqual(
@@ -187,11 +252,9 @@ describe("group threads (#117)", () => {
 		const owners = (await readThread(signedIn, thread.id)).entries.filter(
 			(entry) => entry.kind === "message" && entry.from === "owner",
 		);
-		expect(owners.map((entry) => (entry.kind === "message" ? entry.text : ""))).toEqual([
-			"First point",
-			"Second point",
-			"Third point",
-		]);
+		expect(
+			owners.map((entry) => (entry.kind === "message" ? withoutCalls(entry.text) : "")),
+		).toEqual(["First point", "Second point", "Third point"]);
 		await poll(async () => said((await readThread(signedIn, thread.id)).entries).length).toBe(6);
 		await poll(async () => (await turnsOf(signedIn, writer)).map((turn) => turn.status)).toEqual([
 			"completed",
@@ -726,7 +789,7 @@ describe("group threads (#117)", () => {
 		const page = await context.newPage();
 		await open(page, "/");
 		await page.getByRole("button", { name: "Desk, 1 request waiting" }).click();
-		await page.getByRole("listitem", { name: "Writer, for “Tidy the folder”" }).waitFor();
+		await page.getByRole("listitem", { name: "Writer, for “@everyone Tidy the folder”" }).waitFor();
 		await poll(async () =>
 			Object.entries(await botStored(context, workspaceId, writer)).flatMap(([name, value]) =>
 				name.startsWith("turn:") ? [(value as Turn).status] : [],
@@ -766,7 +829,7 @@ describe("group threads (#117)", () => {
 				`Writer: ${claim}`,
 			);
 			const fromWriter = (await timeline(signedIn)).find(
-				(each) => each.kind === "thread-message" && each.text === claim,
+				(each) => each.kind === "thread-message" && withoutCalls(each.text) === claim,
 			);
 			if (fromWriter?.kind !== "thread-message") throw new Error("No message from Writer");
 			expect(fromWriter.from).toMatchObject({ name: "Writer" });
@@ -958,11 +1021,13 @@ describe("group threads (#117)", () => {
 	}, 120_000);
 });
 
-const bubbles = (page: Page) =>
-	page
-		.getByRole("region", { name: "Conversation with Launch" })
-		.locator("[data-slot=conversation-bubble]")
-		.allInnerTexts();
+const bubbles = async (page: Page) =>
+	(
+		await page
+			.getByRole("region", { name: "Conversation with Launch" })
+			.locator("[data-slot=conversation-bubble]:not(:has([role=status]))")
+			.allInnerTexts()
+	).map(withoutCalls);
 
 async function approvals({ context, workspaceId }: Owner) {
 	const response = await context.request.get(at(workspaceId, "/approvals"));
@@ -993,11 +1058,13 @@ async function turnsOf({ context, workspaceId }: Owner, bot: string) {
 }
 
 const told = (turns: readonly Turn[]) =>
-	turns.flatMap(({ thread, message }) =>
-		thread
-			? [...thread.earlier.map(({ text }) => text), ...(thread.catchUpFor ? [] : [message])]
-			: [],
-	);
+	turns
+		.flatMap(({ thread, message }) =>
+			thread
+				? [...thread.earlier.map(({ text }) => text), ...(thread.catchUpFor ? [] : [message])]
+				: [],
+		)
+		.map(withoutCalls);
 
 const caughtUp = (turns: readonly Turn[]) => turns.filter((turn) => turn.thread?.catchUpFor);
 const answered = (turns: readonly Turn[]) => turns.filter((turn) => !turn.thread?.catchUpFor);
@@ -1053,7 +1120,7 @@ describe("a bot behind on more than one delivery holds (#117)", () => {
 	async function answeredBy(signedIn: Awaited<ReturnType<typeof behind>>, messages: string[]) {
 		await poll(async () =>
 			answered(await turnsOf(signedIn, signedIn.analyst)).map(({ message, status }) => ({
-				message,
+				message: withoutCalls(message),
 				status,
 			})),
 		).toEqual(messages.map((message) => ({ message, status: "completed" })));
@@ -1082,7 +1149,7 @@ describe("a bot behind on more than one delivery holds (#117)", () => {
 			const ahead = parts.reduce((sum, each) => sum + each, 0);
 			if (ahead) {
 				expect(asked).toContain(`Before these, ${ahead} older`);
-				expect(asked).not.toContain(`"""\nKickoff\n"""`);
+				expect(asked).not.toContain(`"""\n@everyone Kickoff\n"""`);
 			}
 			expect(said((await readThread(signedIn, signedIn.thread.id)).entries)).not.toContainEqual(
 				expect.stringMatching(/^Analyst:/),

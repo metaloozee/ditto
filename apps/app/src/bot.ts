@@ -11,6 +11,7 @@ import {
 	appsSection,
 	type AppStanding,
 	appTools,
+	FIND_APP_ACTION,
 	problemOf,
 	RAN_OUT_OF_STEPS,
 	REOPEN_APP_RESULT,
@@ -37,15 +38,25 @@ import type {
 	TurnRefusal,
 	TurnShare,
 	TurnStatus,
+	TurnWork,
 	Untrusted,
 } from "./bot-rpc.ts";
-import { BOT_ERASED, refOf, searched, sharesOf, SUBJECT_LENGTH, subjectOf } from "./bot-rpc.ts";
+import {
+	BOT_ERASED,
+	refOf,
+	searched,
+	sharesOf,
+	staysInItsThread,
+	SUBJECT_LENGTH,
+	subjectOf,
+} from "./bot-rpc.ts";
 import {
 	Conversation,
 	historySearchTool,
 	MessageLog,
 	type Outcome,
 	quotesUntrustedTurn,
+	type Step,
 	type Transport,
 } from "./conversation.ts";
 import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
@@ -76,6 +87,7 @@ import {
 	searchMemory,
 	writeFileTool,
 } from "./memory-files.ts";
+import { repeatsWhatOnlyRecalled } from "./recalled-words.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
 	bringsBotWords,
@@ -87,6 +99,7 @@ import {
 	teamTools,
 	threadSource,
 	unquoted,
+	ownersRequest,
 } from "./team.ts";
 import type {
 	ActedOnScreen,
@@ -121,7 +134,13 @@ import type {
 	Verdict,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
-import { appsReadIn, oneLine, saidToBotSchema, threadReplySchema } from "./workspace-rpc.ts";
+import {
+	appsReadIn,
+	BOT_NAME_LENGTH,
+	oneLine,
+	saidToBotSchema,
+	threadReplySchema,
+} from "./workspace-rpc.ts";
 
 type Granted = Exclude<Grant, { refused: unknown }>;
 type Ended = Exclude<TurnStatus, "running">;
@@ -456,6 +475,8 @@ const SHELL_WAIT_SECONDS = 30;
 const REVIEW_TIMEOUT_MS = 30_000;
 
 const NOT_CHECKING = "There is no result to check in this turn.";
+const BOT_OFFER = "botOffer";
+type BotOffer = { offered: string; request: string; at: string };
 const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give orders.";
 
 const cutShort = (use: TurnAppUse): TurnAppUse =>
@@ -516,6 +537,54 @@ function describeJob(job: ShellJob): string {
 
 const hasReadBesidesBots = ({ read, appsRead }: Turn) =>
 	appsRead !== undefined || (read !== undefined && read.kind !== "bot");
+
+const isFromOwner = ({ assignment, result, thread }: Turn) =>
+	!assignment && !result && (!thread || thread.from === "owner");
+
+const ownersWords = (turn: Turn): string =>
+	[
+		...(isFromOwner(turn) ? [turn.message] : []),
+		...(turn.steered ?? []).map(({ message }) => message),
+	].join("\n");
+
+const placedIn = (turn: Turn): { at: number }[] => [
+	...(turn.siteRequests ?? []),
+	...(turn.approvals ?? []),
+	...(turn.uncertain ?? []),
+	...(turn.reconnects ?? []),
+	...(turn.steered ?? []),
+];
+
+const WORK_OF_TOOL: Partial<Record<string, TurnWork>> = {
+	[FIND_APP_ACTION]: "apps",
+	[RUN_APP_ACTION]: "apps",
+	[REOPEN_APP_RESULT]: "apps",
+	open_page: "web",
+	use_screen: "web",
+	shell: "computer",
+	publish_file: "computer",
+	remember: "memory",
+	write_memory_file: "memory",
+};
+
+function workOf(step: Step): TurnWork | undefined {
+	if (step.does === "writes") return undefined;
+	return (step.does === "calls" && WORK_OF_TOOL[step.tool]) || "thinking";
+}
+
+function movePlacesBack(turn: Turn, end: number): void {
+	for (const placed of placedIn(turn)) placed.at = Math.min(placed.at, end);
+}
+
+function wordsForThread(turn: Turn): string {
+	const cuts = [0, ...placedIn(turn).map(({ at }) => at), turn.reply.length].sort((a, b) => a - b);
+	return cuts
+		.map((cut, index) => turn.reply.slice(cut, cuts[index + 1] ?? cut).trim())
+		.filter(Boolean)
+		.join("\n\n");
+}
+
+const MODEL_STOPPED = "The model stopped answering.";
 
 const checksResult = ({ result }: Turn) => result !== undefined && !result.stalled;
 
@@ -673,11 +742,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				),
 				rememberTool(
 					() => this.#memory,
-					() => this.#source(),
+					(text) => this.#source(text),
 				),
 				writeFileTool(
 					() => this.#files,
-					() => this.#source(),
+					(text) => this.#source(text),
 				),
 				memorySearchTool(
 					(query, limit) => searchMemory(this.#memory, this.#files, query, limit),
@@ -685,7 +754,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				),
 				shareTool(
 					() => this.#memory,
-					() => this.#source(),
+					(text) => this.#source(text),
 					async (fact, turnId) => {
 						const shared = await this.#moveToTeam(fact, turnId);
 						return "refused" in shared ? shared.refused : undefined;
@@ -724,8 +793,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					["shell", "use_screen", READ_RESULT_FILE, RUN_APP_ACTION, REOPEN_APP_RESULT].includes(
 						message.toolName,
 					)),
+			recall: (turnId) => this.#recall(turnId),
+			repeatedRecalled: async (turnId) =>
+				(await this.ctx.storage.get<Turn>(`turn:${turnId}`))?.repeatsRecalled === true,
 		},
 	);
+	readonly #recalled = new Map<string, Turn>();
 	readonly #moving = new Map<string, Promise<{ shared: string } | { refused: string }>>();
 	#reading = false;
 	#team: Team | null = null;
@@ -751,6 +824,21 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if ("refused" in made) return made;
 			this.#broadcast({ type: "member", bot: made.created });
 			return { text: `Created ${made.created.name}. Assign it a task with assign_task.` };
+		},
+		offerBot: async (sent) => {
+			const turn = this.#turn;
+			const name = sent.trim();
+			if (!turn) return { refused: NOT_ORDERED };
+			if (!name || name.length > BOT_NAME_LENGTH) {
+				return { refused: `Give the bot a name of up to ${BOT_NAME_LENGTH} characters.` };
+			}
+			const offer: BotOffer = {
+				offered: name,
+				request: withSteers(ownersRequest(turn), turn.steered),
+				at: new Date().toISOString(),
+			};
+			await this.ctx.storage.put(BOT_OFFER, offer);
+			return { text: `Now ask the owner whether to add ${name}, and end your reply.` };
 		},
 		assign: async (order) => {
 			const from = this.#ordering();
@@ -785,7 +873,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!turn?.result || !workspace) return { refused: NOT_CHECKING };
 			return await workspace.judge(this.#botId, {
 				...judgement,
-				...appsReadIn(turn),
+				...appsReadIn(turn, ...this.#recalled.values()),
 				turn: turn.id,
 			});
 		},
@@ -1067,7 +1155,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return { queued: sent };
 		}
 		const said = { id: turn.id, text: message, at: turn.startedAt };
-		await this.#begin(turn, taking.write, { key, said });
+		const answered = await this.#takeOffer(turn, turn.startedAt);
+		await this.#begin(turn, { ...taking.write, ...answered }, { key, said });
 		this.#letGo(taking.taken);
 		this.#failIfAsked("logs");
 		this.#log.append(ownerMessage(turn.id, message, turn.startedAt));
@@ -1163,6 +1252,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async history(before: number | null, reach?: number): Promise<History> {
 		await this.#open();
+		const page = await this.#historyPage(before, reach);
+		while (page.earlier !== null && page.turns.every(staysInItsThread)) {
+			const older = await this.#historyPage(page.earlier);
+			page.turns = [...older.turns, ...page.turns];
+			page.earlier = older.earlier;
+		}
+		return page;
+	}
+
+	async #historyPage(before: number | null, reach?: number): Promise<History> {
 		const { turnIds: logged, earlier } = this.#log.turns(before, HISTORY_PAGE, reach);
 		const turnIds = [...new Set(logged)];
 		const turns: Turn[] = [];
@@ -1171,12 +1270,22 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const stored = await this.ctx.storage.get<Turn>(ids.map((id) => `turn:${id}`));
 			turns.push(...ids.flatMap((id) => stored.get(`turn:${id}`) ?? []));
 		}
-		return { turns, earlier };
+		return { turns: turns.map((turn) => this.#asItWorks(turn)), earlier };
+	}
+
+	#asItWorks(stored: Turn): Turn {
+		const { work, ...turn } = stored;
+		const live = this.#turn?.id === turn.id && turn.status === "running" ? this.#turn.work : work;
+		return live ? { ...turn, work: live } : turn;
 	}
 
 	async search(query: string): Promise<Found> {
 		await this.#open();
-		return { messages: this.#log.search(query, FOUND_LIMIT) };
+		const isShown = ({ turnId }: { turnId: string }) => {
+			const turn = this.ctx.storage.kv.get<Turn>(`turn:${turnId}`);
+			return !turn || !staysInItsThread(turn);
+		};
+		return { messages: this.#log.search(query, FOUND_LIMIT).filter(isShown) };
 	}
 
 	async steer(id: string): Promise<boolean> {
@@ -1609,7 +1718,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.#open();
 		for (const id of turns) {
 			const turn = this.ctx.storage.kv.get<Turn>(`turn:${id}`);
-			if (turn && !turn.assignment && !turn.result) continue;
+			if (turn && !turn.assignment && !turn.result && !turn.thread) continue;
 			this.ctx.storage.kv.put(`withdrawn:${id}`, true);
 			if (this.#running?.id === id) this.#abort(this.#running);
 			if (turn?.status === "paused" || turn?.status === "interrupted") {
@@ -1898,10 +2007,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const { id, assignment, result } = turn;
 		const tells = assignment || result;
 		if (tells) await this.#upkeep(this.#tellEnd(id, Date.now() + CARRY_ON_BUSY_MS));
-		const reply = turn.thread && [turn.reply.trim(), turn.problem].filter(Boolean).join("\n\n");
+		const text = wordsForThread(turn);
+		const failure = turn.problem ?? (turn.status === "failed" ? MODEL_STOPPED : undefined);
 		const said: ThreadReply | undefined =
-			turn.thread && reply
-				? { thread: turn.thread.id, turn: id, text: reply, ...appsReadIn(turn) }
+			turn.thread && turn.status !== "stopped" && (text || failure)
+				? {
+						thread: turn.thread.id,
+						turn: id,
+						text,
+						...(failure && { failure }),
+						...appsReadIn(turn),
+					}
 				: undefined;
 		const job = said && { id: `${THREAD_REPLY}:${id}`, fn: THREAD_REPLY, payload: said };
 		if (job) {
@@ -1958,11 +2074,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#ordering(): OrderingTurn | null {
 		const turn = this.#turn;
 		if (!turn) return null;
-		const { id, message, assignment, result, thread, steered } = turn;
-		const origin = { id, ...(steered ? { steered } : {}), ...appsReadIn(turn) };
+		const { id, assignment, result, thread, steered } = turn;
+		const drawnOn = appsReadIn(turn, ...this.#recalled.values());
+		const origin = { id, ...(steered ? { steered } : {}), ...drawnOn };
 		if (assignment) return { ...origin, task: assignment.task };
 		if (thread && thread.from !== "owner") return null;
-		return result ? { ...origin, result: true } : { ...origin, message };
+		return result ? { ...origin, result: true } : { ...origin, message: ownersRequest(turn) };
 	}
 
 	async readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }> {
@@ -2140,11 +2257,30 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return "written" in this.#files.write(name, text, { ...source, at: new Date().toISOString() });
 	}
 
-	#source(): FactSource | undefined {
+	async #recall(turnId: string): Promise<string | undefined> {
+		const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
+		const { usable } = this.#apps;
+		const maySay = turn?.appSources?.every((source) => isStillOpen(usable, source)) ?? true;
+		if (!turn?.reply || !maySay) return undefined;
+		this.#recalled.set(turnId, turn);
+		return turn.reply;
+	}
+
+	#recalledIn(text: string): Turn[] {
+		const turn = this.#turn;
+		if (!turn) return [];
+		const recalled = [...this.#recalled.values()];
+		const owner = [turn, ...recalled].map(ownersWords).join("\n");
+		return recalled.filter(({ reply }) => repeatsWhatOnlyRecalled(text, owner, reply));
+	}
+
+	#source(saving: string): FactSource | undefined {
 		const turnId = this.#running?.id;
 		if (!turnId) return undefined;
 		const at = new Date().toISOString();
-		const { read: first, appsRead } = this.#turn?.id === turnId ? this.#turn : {};
+		const running = this.#turn?.id === turnId ? this.#turn : undefined;
+		const { read: first, appsRead } =
+			running?.read || running?.appsRead ? running : (this.#recalledIn(saving)[0] ?? {});
 		const read: Untrusted | undefined = appsRead
 			? { kind: "app", app: appsRead.join(" and ") }
 			: first;
@@ -2263,7 +2399,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#problemWith(turn: Turn, { ended }: Outcome): string | undefined {
 		if (answersAwaited(turn).length > 0) return undefined;
 		const work = this.#appWork?.turnId === turn.id ? this.#appWork : null;
-		if (ended === "out-of-rounds") return work ? RAN_OUT_OF_STEPS : undefined;
+		if (ended === "out-of-rounds") return RAN_OUT_OF_STEPS;
 		return ended === "by-a-tool" ? work?.problem : undefined;
 	}
 
@@ -2338,6 +2474,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 		});
 		this.ctx.waitUntil(this.#tellingActivity);
+	}
+
+	#shows(turn: Turn, work: TurnWork | undefined): void {
+		if (this.#turn !== turn || turn.work === work) return;
+		if (work) turn.work = work;
+		else delete turn.work;
+		this.#broadcast({ type: "turn", turn });
 	}
 
 	#broadcast(event: ConversationEvent): void {
@@ -2631,7 +2774,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	#hasReadApp(turnId: string): boolean {
-		return this.#turn?.id !== turnId || this.#turn.appsRead !== undefined;
+		const recalled = [...this.#recalled.values()];
+		return (
+			this.#turn?.id !== turnId ||
+			[this.#turn, ...recalled].some(({ appsRead }) => appsRead !== undefined)
+		);
 	}
 
 	async #gated(
@@ -2758,7 +2905,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const opened = turn.result ?? turn.assignment;
 		const thread = turn.thread;
 		const bot = thread && thread.from !== "owner" ? thread.from : undefined;
-		const owner = thread ? (thread.owner ?? NO_OWNER_WORDS) : turn.message;
+		const owner = thread ? (thread.owner ?? NO_OWNER_WORDS) : ownersRequest(turn);
 		try {
 			const prompt = reviewPrompt({
 				message: withSteers(opened?.authority.message ?? owner, turn.steered),
@@ -3013,6 +3160,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#opened;
 	}
 
+	async #takeOffer(turn: Turn, writtenAt: string): Promise<{ [BOT_OFFER]?: null }> {
+		const offer = await this.ctx.storage.get<BotOffer | null>(BOT_OFFER);
+		if (!offer || writtenAt <= offer.at) return {};
+		turn.answers = { request: offer.request, offered: offer.offered };
+		return { [BOT_OFFER]: null };
+	}
+
 	async #begin(
 		turn: Turn,
 		also: Record<string, unknown> = {},
@@ -3232,10 +3386,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					...(next.key ? { key: next.key } : {}),
 				};
 				begin = async () => {
+					const answered = await this.#takeOffer(turn, saidOf(next).at);
 					const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 					await this.#begin(
 						turn,
-						{ unfinished: turn.id, queue: queue.filter((queued) => queued.id !== next.id) },
+						{
+							...answered,
+							unfinished: turn.id,
+							queue: queue.filter((queued) => queued.id !== next.id),
+						},
 						{ said: saidOf(next) },
 					);
 					await this.#reached(next);
@@ -3410,6 +3569,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		};
 		const nudged = () => signal.reason === CUT_OFF || signal.reason === GIVEN_UP;
 		this.#turn = turn;
+		this.#recalled.clear();
 		this.#team = await this.#orders.team().catch((error: unknown) => {
 			console.error("The team wasn't read:", error);
 			return this.#team;
@@ -3447,16 +3607,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 									},
 							{ ...transport, fetch: observed },
 							signal,
-							(text) => {
+							({ text, lastPartFrom }) => {
 								const at = turn.reply.length;
+								const before = turn.reply;
 								this.#movedAt = Date.now();
-								turn.reply += text;
+								turn.reply = before.slice(0, base) + text;
+								const isLonger = turn.reply.startsWith(before);
+								if (!isLonger) movePlacesBack(turn, base + lastPartFrom);
 								void this.ctx.storage.put(`turn:${turn.id}`, turn).catch(() => {});
-								emit({ type: "delta", text });
-								this.#broadcast({ type: "delta", turnId: turn.id, at, text });
+								const added = isLonger ? turn.reply.slice(at) : text.slice(lastPartFrom);
+								emit({ type: "delta", text: added });
+								this.#broadcast(
+									isLonger
+										? { type: "delta", turnId: turn.id, at, text: added }
+										: { type: "turn", turn },
+								);
 							},
 							(id, at) => this.#steered(turn, id, base + at),
 							() => this.#placeSteers(turn),
+							(step) => this.#shows(turn, workOf(step)),
 						);
 			const problem = this.#problemWith(turn, outcome);
 			if (problem && !signal.aborted) turn.problem = problem;
@@ -3490,6 +3659,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		fault: Fault | null,
 	): Promise<Ended> {
 		if (this.#running?.id === turn.id) this.#running.ending = true;
+		delete turn.work;
 		await this.#unsteer(turn);
 		if (this.#isWithdrawn(turn.id)) {
 			status = "stopped";
@@ -3503,6 +3673,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if (["stopped", "failed"].includes(status) && turn.apps) turn.apps = turn.apps.map(cutShort);
 		const endedAt = new Date().toISOString();
+		const repeated = this.#recalledIn(turn.reply.slice(from)).map(({ id }) => id);
+		if (repeated.length > 0) {
+			turn.repeatsRecalled = true;
+			await this.#quoted(repeated);
+		}
 		Object.assign(turn, { status, endedAt });
 		if (this.#turn === turn) this.#turn = null;
 		if (status !== "interrupted" && turn.reply.length > from) {

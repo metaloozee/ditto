@@ -584,14 +584,17 @@ export type ThreadEntry = { id: string; seq: number; at: string } & (
 	| ({ kind: "message"; from: Sender; text: string } & AppsRead)
 	| { kind: "started"; members: Member[] }
 	| { kind: "added"; bot: Member }
+	| { kind: "failed"; bot: Member; text: string }
 	| { kind: "removed"; bot: Member; deleted?: boolean }
 );
 
 export interface ThreadView extends GroupThreadRecord {
+	answering?: string[];
 	entries: ThreadEntry[];
 }
 
 export interface ThreadContinuation extends GroupThreadRecord {
+	answering?: string[];
 	after: number;
 	newEntries: ThreadEntry[];
 }
@@ -619,12 +622,14 @@ export interface ThreadReply extends AppsRead {
 	thread: string;
 	turn: string;
 	text: string;
+	failure?: string;
 }
 
 export const threadReplySchema: z.ZodMiniType<ThreadReply> = z.object({
 	thread: z.string(),
 	turn: z.string(),
 	text: z.string(),
+	failure: z.optional(z.string()),
 	appsRead: z.optional(z.array(z.string())),
 });
 

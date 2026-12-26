@@ -45,12 +45,27 @@ class Thread {
 		return entries.filter((entry) => entry.kind === "message");
 	}
 
+	ownerStops(): void {
+		this.threads.say(this.id, "owner", `owner-${this.#said++}`, "Okay. Stop.");
+		expect(this.threads.outgoing()).toEqual([]);
+		for (const { bot, posts } of this.threads.stopping()) {
+			for (const turn of this.held) {
+				if (turn.bot === bot && posts.includes(turn.delivery.id)) turn.stage = "over";
+			}
+		}
+		expect(this.held.filter(({ stage }) => stage === "running")).toEqual([]);
+		for (const { bot, delivery } of this.held.filter(({ stage }) => stage === "received")) {
+			expect(this.threads.live(bot, delivery.id)).toBe(false);
+		}
+	}
+
 	ownerSays(): void {
 		const operation = `owner-${this.#said++}`;
-		const said = this.threads.say(this.id, "owner", operation, operation);
+		const text = `@everyone ${operation}`;
+		const said = this.threads.say(this.id, "owner", operation, text);
 		expect(this.record().stop).toBeUndefined();
 		const rows = this.store.rows();
-		expect(this.threads.say(this.id, "owner", operation, operation)).toEqual(said);
+		expect(this.threads.say(this.id, "owner", operation, text)).toEqual(said);
 		expect(this.store.rows()).toEqual(rows);
 	}
 
@@ -84,7 +99,8 @@ class Thread {
 	reply(turn: Held): void {
 		turn.stage = "over";
 		if (turn.delivery.catchUpFor) return;
-		const text = `reply-${this.#said++}`;
+		const others = BOTS.filter((bot) => bot !== turn.bot).map((bot) => `@${bot}`);
+		const text = `reply-${this.#said++} ${others.join(" ")}`;
 		this.threads.say(this.id, member(turn.bot), turn.delivery.id, text);
 	}
 
@@ -130,6 +146,7 @@ const step = fc.oneof(
 	{ weight: 6, arbitrary: fc.record({ do: fc.constant("reply"), at }) },
 	{ weight: 1, arbitrary: fc.record({ do: fc.constant("release"), at }) },
 	{ weight: 1, arbitrary: fc.record({ do: fc.constant("stop") }) },
+	{ weight: 1, arbitrary: fc.record({ do: fc.constant("owner stops") }) },
 	{
 		weight: 1,
 		arbitrary: fc.record({ do: fc.constant("add"), bot: fc.constantFrom(...BOTS) }),
@@ -154,6 +171,8 @@ function take(thread: Thread, action: Step): void {
 	switch (action.do) {
 		case "owner says":
 			return thread.ownerSays();
+		case "owner stops":
+			return thread.ownerStops();
 		case "receive": {
 			const next = pick(threads.outgoing(), action.at);
 			const first = next && threads.outgoing(next.bot)[0];
@@ -244,16 +263,65 @@ describe("group threads, whatever order things happen in", { timeout: 30_000 }, 
 		const thread = new Thread();
 		thread.ownerSays();
 		const [owned] = thread.messages();
-		thread.threads.say(thread.id, member("ada"), owned?.id ?? "", "Three unread", {
+		thread.threads.say(thread.id, member("ada"), owned?.id ?? "", "Three unread, @bo", {
 			appsRead: ["Gmail"],
 		});
 		const heard = thread.threads.outgoing("bo").map(({ delivery }) => delivery);
-		expect(heard.at(-1)).toMatchObject({ text: "Three unread", appsRead: ["Gmail"] });
+		expect(heard.at(-1)).toMatchObject({ text: "Three unread, @bo", appsRead: ["Gmail"] });
 
 		thread.threads.add(thread.id, member("cy"));
 		thread.ownerSays();
 		const [caughtUp] = thread.threads.outgoing("cy").map(({ delivery }) => delivery);
-		expect(caughtUp?.earlier).toMatchObject([{}, { text: "Three unread", appsRead: ["Gmail"] }]);
+		expect(caughtUp?.earlier).toMatchObject([
+			{},
+			{ text: "Three unread, @bo", appsRead: ["Gmail"] },
+		]);
+	});
+
+	it("asks one bot: whom the owner names, else the lead, and a bot only when another calls it", () => {
+		const { storage } = memoryStorage();
+		const threads = new Threads(storage, new Timeline(storage), (bot) => bot === "ditto");
+		const team = ["Sky", "Ditto", "Seicho"].map((name) => ({ id: name.toLowerCase(), name }));
+		const { id } = threads.start("start", team);
+		const asked = (from: "owner" | Member, text: string) => {
+			const before = new Set(threads.outgoing().map(({ key }) => key));
+			threads.say(id, from, from === "owner" ? text : opened, text);
+			return threads
+				.outgoing()
+				.filter(({ key }) => !before.has(key))
+				.map(({ bot }) => bot);
+		};
+		const opened = threads.say(id, "owner", "first", "@everyone hello")?.id ?? "";
+		expect(
+			threads
+				.outgoing()
+				.map(({ bot }) => bot)
+				.sort(),
+		).toEqual(["ditto", "seicho", "sky"]);
+		expect(asked("owner", "What's on today?")).toEqual(["ditto"]);
+		expect(asked("owner", "Sky, what's on today?")).toEqual(["sky"]);
+		expect(asked("owner", "@seicho find it, Ditto is busy")).toEqual(["seicho"]);
+		expect(asked("owner", "The sky is blue")).toEqual(["ditto"]);
+		expect(asked({ id: "sky", name: "Sky" }, "Done. Seicho knows more.")).toEqual([]);
+		expect(asked({ id: "ditto", name: "Ditto" }, "@Seicho please check.")).toEqual(["seicho"]);
+	});
+
+	it("tells the owner alone that a bot couldn't finish", () => {
+		const thread = new Thread();
+		thread.ownerSays();
+		const [next] = thread.threads.outgoing("ada");
+		if (!next) throw new Error("Ada has nothing to answer");
+		thread.receive(next);
+		thread.begin(thread.held[0] as Held);
+		const waiting = thread.threads.outgoing();
+		for (const _ of [1, 2]) {
+			thread.threads.failed(thread.id, member("ada"), next.delivery.id, "It broke.");
+		}
+		const entries = thread.threads.view(thread.id)?.entries ?? [];
+		expect(entries.filter(({ kind }) => kind === "failed")).toMatchObject([{ text: "It broke." }]);
+		expect(thread.threads.outgoing()).toEqual(waiting);
+		thread.ownerSays();
+		expect(JSON.stringify(thread.threads.outgoing())).not.toContain("It broke.");
 	});
 
 	it("stops at exactly the number of messages bots may exchange without the owner", () => {
@@ -380,6 +448,22 @@ describe("a page that follows an open thread", () => {
 			expect(thread.threads.read(thread.id, after)).toEqual(held);
 		},
 	);
+
+	it("names who is answering from the message until their turn ends, and nobody who isn't in the thread", () => {
+		const { thread } = following();
+		const { threads, id } = thread;
+		const [first] = threads.outgoing("ada");
+		if (!first) throw new Error("Nothing was sent to ada");
+		expect(threads.answering(id, {})).toEqual(["ada", "bo"]);
+
+		threads.started("ada", first.delivery.id);
+		expect(threads.answering(id, { ada: first.delivery.id })).toEqual(["ada", "bo"]);
+		expect(threads.answering(id, { ada: "a turn in ada's own chat" })).toEqual(["bo"]);
+
+		threads.remove(id, "bo");
+		expect(threads.answering(id, {})).toEqual([]);
+		expect(threads.answering("another", { ada: first.delivery.id })).toEqual([]);
+	});
 
 	it("keeps what it shows when nothing is new, so the page isn't drawn again", () => {
 		const { thread, held, read } = following();

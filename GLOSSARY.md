@@ -79,7 +79,7 @@ Ditto, the permanent bot in a workspace. The owner can ask it to assign work to 
 
 **Specialist**
 
-A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder and files backup go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
+A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. When longer work fits none of them, Ditto offers to add one and waits for the owner's answer. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder and files backup go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
 _Avoid_: Subagent, worker
 
 **Task**
@@ -186,7 +186,7 @@ _Avoid_: Queue, notifications
 
 **Group thread**
 
-A conversation between the owner and the bots the owner chose for it. Every message shows who sent it, and every bot in it reads the whole thread, including what was said before it joined.
+A conversation between the owner and the bots the owner chose for it. Every message shows who sent it, and every bot in it reads the whole thread, including what was said before it joined. One bot answers: the one the owner names, otherwise Ditto. The others speak when they are asked.
 _Avoid_: Group chat, channel, room
 
 **Team timeline**

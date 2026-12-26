@@ -299,7 +299,7 @@ describe("a steered message", () => {
 		60_000,
 	);
 
-	it("reaches the running turn at its next step, marked where it arrived, after a reload too", async () => {
+	it("reaches the running turn at its next step, ahead of the answer that replaces what was said first, after a reload too", async () => {
 		const { page, accountId, workspaceId, botId } = await setUp();
 		await replyToNextWorkersAiTurn({
 			deltas: ["Starting."],
@@ -323,10 +323,10 @@ describe("a steered message", () => {
 		expect(turns).toHaveLength(1);
 		expect(turns[0]).toMatchObject({
 			message: ASK,
-			reply: "Starting. Switched to pnpm.",
+			reply: " Switched to pnpm.",
 			status: "completed",
 			pair: INCLUDED_PAIR,
-			steered: [expect.objectContaining({ message: STEER, at: "Starting.".length })],
+			steered: [expect.objectContaining({ message: STEER, at: 0 })],
 		});
 		const asked = await workersAiConversations(accountId);
 		expect(asked).toHaveLength(2);
@@ -342,10 +342,10 @@ describe("a steered message", () => {
 			(await messages(page).innerText()).match(
 				/Starting\.|Use pnpm, not npm\.|Switched to pnpm\./g,
 			);
-		await expect(order()).resolves.toEqual(["Starting.", STEER, "Switched to pnpm."]);
+		await expect(order()).resolves.toEqual([STEER, "Switched to pnpm."]);
 		await page.reload();
 		await messages(page).getByText(STEERED).waitFor();
-		await expect(order()).resolves.toEqual(["Starting.", STEER, "Switched to pnpm."]);
+		await expect(order()).resolves.toEqual([STEER, "Switched to pnpm."]);
 		await expect(messages(page).getByText("Queued", { exact: true }).count()).resolves.toBe(0);
 	}, 60_000);
 });

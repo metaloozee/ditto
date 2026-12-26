@@ -33,6 +33,8 @@ export interface TurnSteer {
 	at: number;
 }
 
+export type TurnWork = "thinking" | "apps" | "web" | "computer" | "memory";
+
 export interface TurnPublication {
 	name: string;
 	bytes: number;
@@ -49,6 +51,7 @@ export interface Turn {
 	id: string;
 	pair: Pair;
 	message: string;
+	answers?: { request: string; offered: string };
 	assignment?: Omit<Assignment, "id" | "brief" | "appsRead">;
 	result?: Omit<ReturnedResult, "id" | "text" | "within" | "appsRead">;
 	thread?: ThreadRef &
@@ -69,8 +72,10 @@ export interface Turn {
 	read?: Untrusted;
 	appsRead?: string[];
 	appSources?: AppSource[];
+	repeatsRecalled?: boolean;
 	apps?: TurnAppUse[];
 	missingApp?: { app: ShownApp; accounts: number };
+	work?: TurnWork;
 	problem?: string;
 	logged?: number;
 	startedAt: string;
@@ -80,6 +85,30 @@ export interface Turn {
 	shared?: TurnShare;
 	followed?: Followed[];
 }
+
+export const staysInItsThread = (
+	turn: Pick<
+		Turn,
+		| "thread"
+		| "siteRequests"
+		| "approvals"
+		| "uncertain"
+		| "reconnects"
+		| "publications"
+		| "missingApp"
+		| "interruption"
+	>,
+): boolean =>
+	Boolean(turn.thread) &&
+	![
+		turn.siteRequests?.length,
+		turn.approvals?.length,
+		turn.uncertain?.length,
+		turn.reconnects?.length,
+		turn.publications?.length,
+		turn.missingApp,
+		turn.interruption,
+	].some(Boolean);
 
 export interface TurnAppUse extends Omit<AppUse, "kind" | "steps"> {
 	connection: string;

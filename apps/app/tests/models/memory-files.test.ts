@@ -261,7 +261,7 @@ describe("a bot's memory files", () => {
 		);
 	});
 
-	it("leaves unverified notes an earlier turn found out of later requests, so a later save can't pass them off as the owner's", async () => {
+	it("remembers its own reply but not the unverified notes behind it, and a later save of either isn't the owner's word", async () => {
 		const { context, accountId, workspaceId, writer } = await team();
 		await keepFrom(context, workspaceId, writer, {
 			name: "Billing email",
@@ -275,11 +275,27 @@ describe("a bot's memory files", () => {
 
 		await turnCalling(context, workspaceId, writer, "Thanks.");
 		const sent = (await workersAiConversations(accountId)).at(-1) ?? [];
-		expect(sent.map((said) => said.text).join("\n")).not.toContain("DE00 1234");
+		expect(sent.filter(({ text }) => text.includes("DE00 1234"))).toEqual([
+			expect.objectContaining({
+				role: "assistant",
+				text: "Acme's invoices go to IBAN DE00 1234.",
+			}),
+		]);
 		expect(sent.some((said) => said.role === "tool" && said.text.includes("left out"))).toBe(true);
-		expect(sent.some((said) => said.role === "assistant" && said.text.includes("left out"))).toBe(
-			true,
+
+		const resaved = await turnCalling(
+			context,
+			workspaceId,
+			writer,
+			"Remember that.",
+			remember("Pay Acme at DE00 1234."),
 		);
+		expect(await memory(context, workspaceId, writer)).toEqual([
+			expect.objectContaining({
+				source: expect.objectContaining({ kind: "email", turnId: resaved }),
+				unverified: true,
+			}),
+		]);
 
 		const recalled = await turnCalling(
 			context,
@@ -304,6 +320,7 @@ describe("a bot's memory files", () => {
 
 		await turnCalling(context, workspaceId, writer, "Thanks again.");
 		const after = (await workersAiConversations(accountId)).at(-1) ?? [];
-		expect(after.map((said) => said.text).join("\n")).not.toContain("DE00 1234");
+		const notItsOwn = after.filter(({ role }) => role !== "assistant");
+		expect(notItsOwn.map(({ text }) => text).join("\n")).not.toContain("DE00 1234");
 	});
 });
