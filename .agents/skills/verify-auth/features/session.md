@@ -1,6 +1,6 @@
 # Sessions
 
-`/`, `/timeline`, `/settings` and `/settings/verify-email` require a session, checked on the server. `/timeline` is `/?view=timeline` under another URL. `/design.md` and every `/design` page stay public; the journey samples `/design`, `/design/auth`, `/design/workspace?state=opened` and `/design/site-request?state=waiting`. A session survives a refresh, and each device has its own. Sign-out revokes the current session on the server, so a copied cookie stops working. A session ends after `SESSION_EXPIRES_IN` of inactivity. An open workspace tab keeps it alive, because the tab refreshes its group threads every 2s and each read counts as use.
+`/`, `/timeline`, `/settings` and `/settings/verify-email` require a session, checked on the server. `/timeline` is `/?view=timeline` under another URL. `/design.md` and every `/design` page stay public; the journey samples `/design`, `/design/auth`, `/design/workspace?state=opened` and `/design/site-request?state=waiting`. A session survives a refresh, and each device has its own. Sign-out revokes the current session on the server, so a copied cookie stops working. A session ends after `SESSION_EXPIRES_IN` of inactivity. An open workspace tab keeps it alive, because the tab refreshes its group threads every 2s, or every minute while it is hidden, and each read counts as use.
 
 ## Sub-features
 
