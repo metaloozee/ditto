@@ -90,7 +90,7 @@ function MessageScrollerButton({
 			data-slot="message-scroller-button"
 			direction={direction}
 			className={cn(
-				"rounded-full ring-1 ring-ink/12 transition-[opacity,translate,scale] duration-200 ease-(--ease-out-strong) data-[active=false]:pointer-events-none data-[active=false]:scale-95 data-[active=false]:opacity-0 data-[active=false]:duration-150 data-[direction=end]:data-[active=false]:translate-y-1 data-[direction=start]:data-[active=false]:-translate-y-1 data-[direction=start]:[&_svg]:rotate-180",
+				"rounded-full border-ink/12 bg-surface transition-[opacity,translate,scale,border-color] duration-200 ease-(--ease-out-strong) data-[active=false]:pointer-events-none data-[active=false]:scale-95 data-[active=false]:opacity-0 data-[active=false]:duration-150 data-[direction=end]:data-[active=false]:translate-y-1 data-[direction=start]:data-[active=false]:-translate-y-1 data-[direction=start]:[&_svg]:rotate-180",
 				className,
 			)}
 			render={<Button variant="secondary" size="icon" />}

@@ -769,11 +769,7 @@ function ConversationPane({
 					draft={draft}
 					onDiscard={onDiscard}
 					maxLength={maxLength}
-					jump={
-						<div className="absolute inset-x-0 -top-2 flex justify-center group-has-data-[slot=task-pill]/composer:-top-13">
-							<MessageScrollerButton className="pointer-events-auto" />
-						</div>
-					}
+					jump={<MessageScrollerButton className="pointer-events-auto" />}
 				/>
 			</section>
 		</MessageScrollerProvider>
@@ -1301,12 +1297,12 @@ function Composer({
 				if (takes) sendWith(onSend);
 			}}
 		>
-			{jump}
-			{dock && (
-				<div className="relative z-10 mx-auto w-full max-w-2xl">
-					<div className="absolute inset-x-0 bottom-2 flex justify-center">{dock}</div>
+			<div className="relative z-10 mx-auto w-full max-w-2xl">
+				<div className="absolute inset-x-0 bottom-2 flex flex-col items-center gap-2">
+					{jump}
+					{dock}
 				</div>
-			)}
+			</div>
 			{tooLong && (
 				<p
 					id={errorId}
@@ -1319,15 +1315,15 @@ function Composer({
 			<div
 				ref={pill}
 				className={cn(
-					"pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-3xl bg-surface p-2 ring-1 transition-shadow",
+					"pointer-events-auto relative mx-auto flex w-full max-w-2xl items-end gap-1 rounded-[26px] bg-surface p-2 ring-1 max-md:rounded-[28px] transition-shadow",
 					tooLong ? "ring-danger/50" : "ring-ink/12 focus-within:ring-accent/50",
 				)}
 			>
 				<Button
 					type="button"
 					variant="ghost"
-					size="icon"
-					className="rounded-full"
+					size="icon-lg"
+					className="rounded-full max-md:size-10"
 					aria-label="Attach"
 					disabled={off}
 				>

@@ -393,6 +393,35 @@ describe("workspace portraits", () => {
 	});
 });
 
+describe("the button that jumps to the latest message", () => {
+	it.each([
+		["over the composer", "conversation?state=returning"],
+		["over the running tasks", "tasks?state=working"],
+	])("can be pressed %s", async (_, path) => {
+		const { page } = await newVisitor({ viewport: { width: 1280, height: 420 } });
+		await open(page, `/design/${path}`);
+		const messages = page.locator("[data-slot=message-scroller-viewport]");
+		const jump = page.locator("[data-slot=message-scroller-button][data-active=true]");
+		await messages.hover({ position: { x: 300, y: 200 } });
+		await expect
+			.poll(
+				async () => {
+					await page.mouse.wheel(0, -2_000);
+					return jump.count();
+				},
+				{ timeout: 10_000, interval: 500 },
+			)
+			.toBe(1);
+		await jump.click({ timeout: 5_000 });
+		await expect
+			.poll(() =>
+				messages.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop)),
+			)
+			.toBeLessThan(2);
+		await expect.poll(() => jump.count()).toBe(0);
+	});
+});
+
 describe("the group thread and timeline preview", () => {
 	const preview = async (state: string, device?: BrowserContextOptions) => {
 		const { page } = await newVisitor(device);

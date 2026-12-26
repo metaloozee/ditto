@@ -1256,8 +1256,8 @@ export function SendOrStop({ mode, onStop }: { mode: ComposerMode; onStop?: () =
 		<Button
 			type="button"
 			onClick={(event) => (running ? onStop?.() : event.currentTarget.form?.requestSubmit())}
-			size="icon"
-			className="grid rounded-full"
+			size="icon-lg"
+			className="grid rounded-full max-md:size-10"
 			aria-label={running ? "Stop" : "Send"}
 			disabled={mode === "soon" || mode === "no-model" || mode === "no-bots"}
 		>
