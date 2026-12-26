@@ -474,11 +474,15 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return accountId;
 	}
 
-	async included(body: string): Promise<Response> {
-		return this.#sendIncluded(this.#accountId(), body);
+	async included(body: string, session?: string): Promise<Response> {
+		return this.#sendIncluded(this.#accountId(), body, { session });
 	}
 
-	async #sendIncluded(accountId: string, body: string, signal?: AbortSignal): Promise<Response> {
+	async #sendIncluded(
+		accountId: string,
+		body: string,
+		{ session, signal }: { session?: string; signal?: AbortSignal },
+	): Promise<Response> {
 		const request = completionRequest.parse(JSON.parse(body));
 		const send = this.env.AI && createAiBindingFetch(this.env.AI);
 		for (
@@ -494,6 +498,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 					headers: {
 						"content-type": "application/json",
 						"cf-aig-metadata": JSON.stringify({ dittoAccount: accountId }),
+						...(session ? { "x-session-affinity": session } : {}),
 					},
 					body: JSON.stringify({ ...request, model: model.id }),
 				},
@@ -763,11 +768,9 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	async #probeIncluded(stored: StoredFault): Promise<Response | "unreachable" | null> {
 		if (!(await this.#includedModel())) return null;
 		const body = JSON.stringify({ messages: [{ role: "user", content: PROBE }] });
-		const response = await this.#sendIncluded(
-			stored.accountId,
-			body,
-			AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-		).catch(() => "unreachable" as const);
+		const response = await this.#sendIncluded(stored.accountId, body, {
+			signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+		}).catch(() => "unreachable" as const);
 		if (response !== "unreachable") await response.body?.cancel();
 		return response;
 	}

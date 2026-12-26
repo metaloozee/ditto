@@ -8,6 +8,7 @@ export type WorkersAiRequest = {
 	model: unknown;
 	metadata: unknown;
 	authorization: boolean;
+	session?: string;
 	tools: string[];
 	said: Said[];
 };
@@ -114,6 +115,7 @@ export function fakeWorkersAi() {
 				model: body.model,
 				metadata,
 				authorization: req.headers.authorization !== undefined,
+				session: req.headers["x-session-affinity"]?.toString(),
 				tools,
 				said: saidIn(body.messages),
 			});

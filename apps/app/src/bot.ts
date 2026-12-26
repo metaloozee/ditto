@@ -3357,7 +3357,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				provider: "cloudflare-workers-ai",
 				model: grant.included,
 				fetch: async (_url, init) =>
-					through.included(typeof init?.body === "string" ? init.body : ""),
+					through.included(
+						typeof init?.body === "string" ? init.body : "",
+						new Headers(init?.headers).get("x-session-affinity") ?? undefined,
+					),
 				tools: true,
 			};
 		}

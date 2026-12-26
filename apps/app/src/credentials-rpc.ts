@@ -103,7 +103,7 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 		accountId: string,
 		refused: string,
 	): Promise<{ key: string } | { fault: Fault } | null>;
-	included(body: string): Promise<Response>;
+	included(body: string, session?: string): Promise<Response>;
 	recordFault(
 		accountId: string,
 		botId: string | null,
