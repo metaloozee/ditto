@@ -1,5 +1,6 @@
 import * as z from "zod/mini";
 
+import { bestFirst, phraseOf, wordsToSearchAlone } from "./action-search.ts";
 import type { CatalogueAction } from "./app-rpc.ts";
 import type { AppRepository, ListedRepositories } from "./credentials-rpc.ts";
 import type { AuthEnv } from "./lib/auth.ts";
@@ -10,7 +11,9 @@ const VERSION = "/api/v3.1";
 const TIMEOUT_MS = 15_000;
 const ACTION_TIMEOUT_MS = 30_000;
 const MAX_ANSWER_CHARACTERS = 8_000_000;
+const ACTIONS_ASKED_FOR = 200;
 const ACTIONS_FOUND = 50;
+const ENOUGH_ACTIONS = 20;
 const PAGE_SIZE = { toolkits: 1000, authConfigs: 200, repositories: 100 };
 const MAX_PAGES = 10;
 const MAX_REPOSITORY_PAGES = 30;
@@ -427,8 +430,20 @@ export class Composio {
 	}
 
 	async actions(app: string, query: string): Promise<CatalogueAction[]> {
+		const having = await this.#actionsHaving(app, phraseOf(query, app));
+		const alone = having.length < ENOUGH_ACTIONS ? wordsToSearchAlone(query, app) : [];
+		const more = await Promise.all(alone.map((word) => this.#actionsHaving(app, word)));
+		return bestFirst([having, ...more].flat(), query, app).slice(0, ACTIONS_FOUND);
+	}
+
+	async #actionsHaving(app: string, everyWord: string): Promise<CatalogueAction[]> {
 		const found = await this.#ask("find an app's actions", "/tools", actionsSchema, {
-			query: { toolkit_slug: app, query, include_deprecated: "false", limit: ACTIONS_FOUND },
+			query: {
+				toolkit_slug: app,
+				query: everyWord,
+				include_deprecated: "false",
+				limit: ACTIONS_ASKED_FOR,
+			},
 		});
 		return found.items.map(actionOf);
 	}
