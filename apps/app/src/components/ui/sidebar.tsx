@@ -221,8 +221,10 @@ function Sidebar({
 				className={cn(
 					"fixed inset-y-0 z-10 hidden h-svh group-data-peeking:z-30 w-(--sidebar-width) transition-[left,right,width] duration-[180ms] ease-out-strong group-data-peeking:duration-[260ms] group-data-[state=expanded]:duration-[260ms] motion-reduce:transition-none data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex",
 					variant === "floating" || variant === "inset"
-						? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
+						? "bg-ground p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))]"
 						: "group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l",
+					variant === "inset" &&
+						"after:absolute after:inset-y-0 after:w-px after:bg-ink/12 data-[side=left]:after:left-full data-[side=right]:after:right-full",
 					className,
 				)}
 				{...props}
@@ -230,7 +232,7 @@ function Sidebar({
 				<div
 					data-sidebar="sidebar"
 					data-slot="sidebar-inner"
-					className="flex size-full flex-col bg-ground group-data-peeking:rounded-xl group-data-peeking:ring-1 group-data-peeking:ring-ink/12 group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-ink/12"
+					className="flex size-full flex-col bg-ground group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-ink/12"
 				>
 					{children}
 				</div>
@@ -290,10 +292,7 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
 	return (
 		<main
 			data-slot="sidebar-inset"
-			className={cn(
-				"relative flex w-full flex-1 flex-col bg-ground min-w-0 md:border-s",
-				className,
-			)}
+			className={cn("relative flex w-full flex-1 flex-col bg-ground min-w-0", className)}
 			{...props}
 		/>
 	);

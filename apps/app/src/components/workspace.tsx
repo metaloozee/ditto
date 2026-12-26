@@ -4,6 +4,8 @@ import {
 	Add01Icon,
 	Alert02Icon,
 	ArrowDown01Icon,
+	BotIcon,
+	BubbleChatAddIcon,
 	CheckmarkCircle02Icon,
 	HandIcon,
 	PauseCircleIcon,
@@ -530,7 +532,10 @@ function WorkspaceSidebar({
 						}
 					/>
 				)}
-				{(bots?.length || onCreateBot) && (
+				{!bots?.length && onCreateBot && (
+					<NewRow label="New bot" icon={BotIcon} onClick={newBot.openForm} />
+				)}
+				{Boolean(bots?.length) && (
 					<SidebarSection
 						id="bots"
 						label="Bots"
@@ -538,9 +543,7 @@ function WorkspaceSidebar({
 						state={mostUrgent((bots ?? []).map((bot) => activity?.[bot.id]?.state))}
 						note={full ? `Your team is full at ${MAX_SPECIALISTS}` : undefined}
 						action={
-							onCreateBot && !full && bots?.length
-								? { label: "New bot", onClick: newBot.openForm }
-								: undefined
+							onCreateBot && !full ? { label: "New bot", onClick: newBot.openForm } : undefined
 						}
 					>
 						<SidebarMenu ref={botRows}>
@@ -564,13 +567,6 @@ function WorkspaceSidebar({
 									</SidebarMenuButton>
 								</SidebarMenuItem>
 							))}
-							{!bots?.length && onCreateBot && (
-								<NewRow
-									label="New bot"
-									caption="Ditto can assign it work"
-									onClick={newBot.openForm}
-								/>
-							)}
 						</SidebarMenu>
 					</SidebarSection>
 				)}
@@ -913,6 +909,26 @@ function Places({
 	);
 }
 
+const ICON_ROW =
+	"h-10 touch-manipulation gap-2 rounded-xl p-0 pe-3 text-ink/70 group-data-[collapsible=icon]:h-10! group-data-[collapsible=icon]:w-12! group-data-[collapsible=icon]:p-0! max-md:h-11 [&_svg]:size-5";
+
+function IconRowLabel({
+	icon,
+	label,
+}: {
+	icon: React.ComponentProps<typeof HugeiconsIcon>["icon"];
+	label: string;
+}) {
+	return (
+		<>
+			<span className="grid w-12 shrink-0 place-items-center">
+				<HugeiconsIcon icon={icon} />
+			</span>
+			<span className="flex-1 whitespace-nowrap">{label}</span>
+		</>
+	);
+}
+
 function Place({
 	name,
 	status,
@@ -938,12 +954,9 @@ function Place({
 					onOpen();
 					setOpenMobile(false);
 				}}
-				className="h-10 touch-manipulation gap-2 rounded-xl p-0 pe-3 text-ink/70 group-data-[collapsible=icon]:h-10! group-data-[collapsible=icon]:w-12! group-data-[collapsible=icon]:p-0! max-md:h-11 [&_svg]:size-5"
+				className={ICON_ROW}
 			>
-				<span className="grid w-12 shrink-0 place-items-center">
-					<HugeiconsIcon icon={icon} />
-				</span>
-				<span className="flex-1 whitespace-nowrap">{name}</span>
+				<IconRowLabel icon={icon} label={name} />
 				{children}
 			</SidebarMenuButton>
 		</SidebarMenuItem>
@@ -973,9 +986,9 @@ function SidebarSection({
 		document.cookie = `sidebar_${id}=${next}; path=/; max-age=31536000; samesite=lax`;
 	};
 	return (
-		<Collapsible.Root open={open} onOpenChange={change} render={<SidebarGroup />}>
+		<Collapsible.Root open={open} onOpenChange={change} render={<SidebarGroup className="pb-0" />}>
 			<SidebarGroupLabel
-				className="group/section w-full cursor-pointer touch-manipulation gap-1 px-3 hover:text-ink max-md:h-10"
+				className="group/section h-6 w-full cursor-pointer touch-manipulation gap-1 px-3 hover:text-ink max-md:h-10"
 				render={<Collapsible.Trigger />}
 			>
 				{label}
@@ -996,7 +1009,7 @@ function SidebarSection({
 					title={action.label}
 					aria-label={action.label}
 					aria-haspopup="dialog"
-					className="end-1 top-2 h-8 w-10 cursor-pointer aspect-auto text-ink/70 hover:bg-transparent hover:text-ink max-md:h-10"
+					className="end-1 top-1 h-8 w-10 cursor-pointer aspect-auto text-ink/70 hover:bg-transparent hover:text-ink max-md:top-2 max-md:h-10"
 					onClick={() => {
 						if (!open) change(true);
 						action.onClick();
@@ -1019,27 +1032,21 @@ function SidebarSection({
 
 function NewRow({
 	label,
-	caption,
+	icon,
 	onClick,
 }: {
 	label: string;
-	caption: string;
+	icon: React.ComponentProps<typeof HugeiconsIcon>["icon"];
 	onClick: () => void;
 }) {
 	return (
-		<SidebarMenuItem>
-			<SidebarMenuButton size="lg" aria-haspopup="dialog" className={FACE_ROW} onClick={onClick}>
-				<FaceRow
-					face={
-						<span className="grid place-items-center rounded-xl bg-ink/6 text-ink/70">
-							<HugeiconsIcon icon={Add01Icon} />
-						</span>
-					}
-					name={label}
-					caption={caption}
-				/>
-			</SidebarMenuButton>
-		</SidebarMenuItem>
+		<SidebarMenu className="shrink-0 px-1 pt-px">
+			<SidebarMenuItem>
+				<SidebarMenuButton aria-haspopup="dialog" className={ICON_ROW} onClick={onClick}>
+					<IconRowLabel icon={icon} label={label} />
+				</SidebarMenuButton>
+			</SidebarMenuItem>
+		</SidebarMenu>
 	);
 }
 
@@ -1047,6 +1054,8 @@ const NEWEST_THREADS = 5;
 
 function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 	const [isWhole, setIsWhole] = React.useState(false);
+	if (list.length === 0)
+		return onNew && <NewRow label="New thread" icon={BubbleChatAddIcon} onClick={onNew} />;
 	const shown = isWhole
 		? list
 		: list.filter((thread, index) => index < NEWEST_THREADS || thread.id === active);
@@ -1055,7 +1064,7 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 			id="threads"
 			label="Threads"
 			count={list.length}
-			action={onNew && list.length > 0 ? { label: "New thread", onClick: onNew } : undefined}
+			action={onNew && { label: "New thread", onClick: onNew }}
 		>
 			<SidebarMenu>
 				{shown.map((thread) => {
@@ -1094,9 +1103,6 @@ function ThreadRows({ list, active, onSelect, onNew }: ThreadLinks) {
 							{isWhole ? "Show fewer" : `Show ${list.length - shown.length} more`}
 						</SidebarMenuButton>
 					</SidebarMenuItem>
-				)}
-				{list.length === 0 && onNew && (
-					<NewRow label="New thread" caption="Talk to several bots at once" onClick={onNew} />
 				)}
 			</SidebarMenu>
 		</SidebarSection>
