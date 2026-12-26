@@ -180,6 +180,7 @@ describe("deleting a bot (#133)", () => {
 
 	it("deletes it from its settings, with the Hoodie and mood this browser kept for its name", async () => {
 		const context = await signedIn();
+		keepSignedIn(context);
 		const { workspaceId, chiefOfStaff } = await openWorkspace(context);
 		await createBot(context, workspaceId, chiefOfStaff.id, "Bubble");
 		const page = await context.newPage();
