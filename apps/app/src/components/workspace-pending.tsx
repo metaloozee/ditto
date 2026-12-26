@@ -16,6 +16,25 @@ function FaceSkeleton({ name, caption }: { name: string; caption: string }) {
 	);
 }
 
+const BUBBLES = [
+	"h-10 w-2/5 self-end",
+	"h-16 w-3/5",
+	"h-10 w-1/3 self-end",
+	"h-22 w-7/12",
+	"h-16 w-1/2 self-end",
+	"h-10 w-2/5",
+];
+
+export function MessagesSkeleton({ className }: { className?: string }) {
+	return (
+		<div aria-hidden className={cn("flex flex-col gap-4", className)}>
+			{BUBBLES.map((bubble, index) => (
+				<Skeleton key={index} className={cn("shrink-0 rounded-2xl", bubble)} />
+			))}
+		</div>
+	);
+}
+
 export function WorkspacePending() {
 	const [pinned] = React.useState(getSidebarPinned);
 	return (
@@ -31,10 +50,12 @@ export function WorkspacePending() {
 			>
 				<div className="flex flex-col gap-2">
 					<FaceSkeleton name="w-12" caption="w-24" />
-					<div className="flex flex-col pb-8">
+					<div className="flex flex-col gap-1 pb-8">
 						{["w-10", "w-24", "w-12"].map((width, index) => (
-							<div key={index} className="flex h-10 items-center gap-4 ps-2">
-								<Skeleton className="size-6 shrink-0 rounded-lg" />
+							<div key={index} className="flex h-10 items-center gap-3">
+								<span className={cn("flex w-10 shrink-0", !pinned && "justify-center")}>
+									<Skeleton className="size-6 rounded-lg" />
+								</span>
 								<Skeleton className={cn("h-3.5 shrink-0", width)} />
 							</div>
 						))}
@@ -42,8 +63,10 @@ export function WorkspacePending() {
 					<FaceSkeleton name="w-16" caption="w-32" />
 					<FaceSkeleton name="w-24" caption="w-24" />
 				</div>
-				<div className="flex h-10 items-center gap-4 ps-1">
-					<Skeleton className="size-8 shrink-0 rounded-full" />
+				<div className="flex h-10 items-center gap-3">
+					<span className={cn("flex w-10 shrink-0", !pinned && "justify-center")}>
+						<Skeleton className="size-8 rounded-full" />
+					</span>
 					<Skeleton className="h-3.5 w-24 shrink-0" />
 				</div>
 			</div>
@@ -52,9 +75,9 @@ export function WorkspacePending() {
 					<Skeleton className="size-24 rounded-[30%]" />
 					<Skeleton className="-mt-4 h-8 w-20 rounded-full bg-surface ring-1 ring-ink/12" />
 				</div>
-				<div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-4 py-6">
-					<Skeleton className="h-4 w-2/5" />
-					<Skeleton className="h-4 w-3/5" />
+				<div className="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col px-4 pb-4">
+					<MessagesSkeleton className="min-h-0 flex-1 justify-end overflow-hidden pt-6 pb-6" />
+					<Skeleton className="h-13 shrink-0 rounded-full max-md:h-14" />
 				</div>
 			</div>
 		</div>

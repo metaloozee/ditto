@@ -26,6 +26,7 @@ import {
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
+import { WorkStatus } from "#/components/work-status.tsx";
 import {
 	type GroupThread,
 	groupThreadName,
@@ -139,9 +140,11 @@ function runsOf(items: readonly ThreadItem[]): Run[] {
 export function GroupThreadMessages({
 	items,
 	stop,
+	answering = [],
 }: {
 	items: readonly ThreadItem[];
 	stop?: ThreadStop;
+	answering?: readonly TeamBot[];
 }) {
 	return (
 		<Conversation>
@@ -159,7 +162,7 @@ export function GroupThreadMessages({
 				const [first] = run.messages;
 				if (run.from === "owner") {
 					return (
-						<Conversation key={first?.id} className="mt-3">
+						<Conversation key={first?.id} className="mt-8">
 							{run.messages.map((message) => (
 								<ConversationBubble key={message.id} variant="sent">
 									<ConversationContent>{message.text}</ConversationContent>
@@ -172,18 +175,22 @@ export function GroupThreadMessages({
 					<article
 						key={first?.id}
 						aria-label={`${run.from.name}, ${first?.at}`}
-						className="mt-3 grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-2"
+						tabIndex={-1}
+						className="group/run relative mt-8 grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-2 outline-none sm:grid-cols-[1.75rem_fit-content(calc(80%-1.75rem))_minmax(0,1fr)]"
 					>
-						<p className="col-start-2 mb-1 flex items-baseline gap-2 ps-1 text-caption text-ink/70">
-							<span className="truncate font-medium text-ink">{run.from.name}</span>
+						<p
+							aria-hidden
+							className="pointer-events-none absolute start-9 end-0 bottom-full mb-1 flex flex-wrap items-baseline gap-x-2 ps-1 text-caption text-ink/70 opacity-0 transition-opacity duration-150 ease-out sm:static sm:col-start-3 sm:row-start-1 sm:mb-0 sm:self-center group-focus/run:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/run:opacity-100"
+						>
+							<span className="max-w-full truncate font-medium text-ink">{run.from.name}</span>
 							<time className="shrink-0 tabular-nums">{first?.at}</time>
 						</p>
-						<span className="col-start-1 row-start-2 mb-1 size-7 self-end *:size-full!">
+						<span className="col-start-1 row-start-1 mb-1 size-7 self-end *:size-full!">
 							{run.from.face}
 						</span>
-						<Conversation className="col-start-2 row-start-2">
+						<Conversation className="col-start-2 row-start-1">
 							{run.messages.map((message) => (
-								<ConversationBubble key={message.id}>
+								<ConversationBubble key={message.id} className="sm:max-w-full">
 									<ConversationContent>{message.text}</ConversationContent>
 								</ConversationBubble>
 							))}
@@ -191,6 +198,19 @@ export function GroupThreadMessages({
 					</article>
 				);
 			})}
+			{answering.map((bot) => (
+				<div
+					key={bot.id}
+					title={bot.name}
+					className="mt-8 grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-2"
+				>
+					<span className="sr-only">{bot.name}</span>
+					<span className="col-start-1 mb-1 size-7 self-end *:size-full!">{bot.face}</span>
+					<ConversationBubble className="col-start-2">
+						<WorkStatus />
+					</ConversationBubble>
+				</div>
+			))}
 			{stop && <ThreadStopped stop={stop} />}
 		</Conversation>
 	);

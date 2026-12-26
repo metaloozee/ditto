@@ -19,6 +19,7 @@ import {
 	UnfoldMoreIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useMessageScroller } from "@shadcn/react/message-scroller";
 import { Link } from "@tanstack/react-router";
 import { Ring } from "loading-dev";
 import * as React from "react";
@@ -83,6 +84,7 @@ import {
 	useSidebar,
 } from "#/components/ui/sidebar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip.tsx";
+import { MessagesSkeleton } from "#/components/workspace-pending.tsx";
 import { type BotState, mostUrgent, type ShownActivity } from "#/lib/bot-activity.ts";
 import { cn } from "#/lib/cn.ts";
 import { getSectionOpen, type Workspace } from "#/lib/workspace.ts";
@@ -94,6 +96,9 @@ const SIDEBAR_STYLE = {
 	"--sidebar-width": "16rem",
 	"--sidebar-width-icon": "3.5rem",
 } as React.CSSProperties;
+
+const SLIDES_TO_THE_FACES_EDGE =
+	"transition-transform duration-[180ms] ease-out-strong group-data-peeking:duration-[260ms] group-data-[state=expanded]:duration-[260ms] motion-reduce:transition-none group-data-[collapsible=icon]:translate-x-0";
 
 const FACE_ROW =
 	"h-12 gap-3 rounded-xl p-1 pe-3 group-data-[collapsible=icon]:size-12! group-data-[collapsible=icon]:p-1!";
@@ -626,7 +631,10 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 						}
 					>
 						<span className="grid size-10 shrink-0 place-items-center">
-							<OwnerFace account={account} />
+							<OwnerFace
+								account={account}
+								className={cn("-translate-x-1", SLIDES_TO_THE_FACES_EDGE)}
+							/>
 						</span>
 						<span className="flex min-w-0 flex-1">
 							<span dir="auto" className="truncate">
@@ -699,23 +707,14 @@ function ConversationPane({
 	maxLength?: number;
 }) {
 	return (
-		<MessageScrollerProvider
-			autoScroll
-			defaultScrollPosition="last-anchor"
-			scrollPreviousItemPeek={0}
-		>
+		<MessageScrollerProvider autoScroll defaultScrollPosition="end">
 			<section
 				aria-label={`Conversation with ${name}`}
-				className="relative flex h-full min-w-0 flex-1 flex-col overflow-clip [--header:9rem]"
+				className="group/pane relative flex h-full min-w-0 flex-1 flex-col overflow-clip [--header:9rem]"
 			>
 				<MessageScroller>
 					<MessageScrollerViewport preserveScrollOnPrepend className="px-4">
-						<MessageScrollerContent
-							className={cn(
-								"mx-auto w-full max-w-2xl pt-[calc(var(--header)+1.5rem)] pb-6",
-								dock && "pb-12",
-							)}
-						>
+						<MessageScrollerContent className="mx-auto w-full max-w-2xl justify-end pt-[calc(var(--header)+1.5rem)] pb-6 group-has-[[data-slot=dock]>*]/pane:pb-[3.75rem]">
 							{messages ?? (
 								<MessageScrollerItem messageId="greeting">
 									<Conversation>
@@ -738,10 +737,10 @@ function ConversationPane({
 						</MessageScrollerContent>
 					</MessageScrollerViewport>
 				</MessageScroller>
-				<div
-					aria-hidden
-					className="soft-edge absolute -inset-x-8 -top-8 h-[calc(var(--header)+2rem)]"
-				/>
+				<div className="pointer-events-none absolute inset-x-0 top-0 hidden h-[calc(100%-4.25rem)] justify-center overflow-hidden px-4 pt-(--header) group-has-data-pending-scroll/pane:flex">
+					<MessagesSkeleton className="w-full max-w-2xl justify-end pb-6" />
+				</div>
+				<ProgressiveFade from="top" layers={HEADER_FADE} />
 				<PhoneTrigger desk={desk} />
 				<header className="pointer-events-none absolute inset-x-0 top-0 flex h-(--header) flex-col items-center px-12 pt-4 *:pointer-events-auto">
 					{header ?? (
@@ -922,7 +921,7 @@ function IconRowLabel({
 	return (
 		<>
 			<span className="grid w-12 shrink-0 place-items-center">
-				<HugeiconsIcon icon={icon} />
+				<HugeiconsIcon icon={icon} className={cn("-translate-x-2", SLIDES_TO_THE_FACES_EDGE)} />
 			</span>
 			<span className="flex-1 whitespace-nowrap">{label}</span>
 		</>
@@ -986,12 +985,21 @@ function SidebarSection({
 		document.cookie = `sidebar_${id}=${next}; path=/; max-age=31536000; samesite=lax`;
 	};
 	return (
-		<Collapsible.Root open={open} onOpenChange={change} render={<SidebarGroup className="pb-0" />}>
+		<Collapsible.Root
+			open={open}
+			onOpenChange={change}
+			render={<SidebarGroup className="pt-4 pb-0" />}
+		>
 			<SidebarGroupLabel
-				className="group/section h-6 w-full cursor-pointer touch-manipulation gap-1 px-3 hover:text-ink max-md:h-10"
+				className="group/section relative h-6 w-full cursor-pointer touch-manipulation gap-1 px-1 after:absolute after:inset-x-0 after:-inset-y-1 group-data-[collapsible=icon]:opacity-100 group-data-[collapsible=icon]:*:not-data-divider:hidden hover:text-ink max-md:h-10"
 				render={<Collapsible.Trigger />}
 			>
-				{label}
+				<span
+					aria-hidden
+					data-divider
+					className="mx-2 mt-1 hidden w-full self-start border-t border-ink/12 group-data-[collapsible=icon]:block"
+				/>
+				<span>{label}</span>
 				<HugeiconsIcon
 					icon={ArrowDown01Icon}
 					aria-hidden
@@ -1009,7 +1017,7 @@ function SidebarSection({
 					title={action.label}
 					aria-label={action.label}
 					aria-haspopup="dialog"
-					className="end-1 top-1 h-8 w-10 cursor-pointer aspect-auto text-ink/70 hover:bg-transparent hover:text-ink max-md:top-2 max-md:h-10"
+					className="end-1 top-3 h-8 w-10 cursor-pointer aspect-auto text-ink/70 hover:bg-transparent hover:text-ink max-md:top-4 max-md:h-10"
 					onClick={() => {
 						if (!open) change(true);
 						action.onClick();
@@ -1209,6 +1217,34 @@ function lengthNote(message: string, maxLength: number | undefined): string | un
 	return `Use ${maxLength.toLocaleString()} characters or fewer. This has ${message.length.toLocaleString()}.`;
 }
 
+type FadeLayer = { reach: number; opacity: number };
+
+const HEADER_FADE: FadeLayer[] = [
+	{ reach: 148, opacity: 0.25 },
+	{ reach: 120, opacity: 0.35 },
+	{ reach: 92, opacity: 0.5 },
+	{ reach: 64, opacity: 0.6 },
+	{ reach: 36, opacity: 0.75 },
+];
+
+const COMPOSER_FADE: FadeLayer[] = [
+	{ reach: 24, opacity: 0.25 },
+	{ reach: 16, opacity: 0.45 },
+	{ reach: 8, opacity: 0.7 },
+	{ reach: 4, opacity: 1 },
+];
+
+function ProgressiveFade({ from, layers }: { from: "top" | "bottom"; layers: FadeLayer[] }) {
+	return layers.map(({ reach, opacity }) => (
+		<div
+			key={reach}
+			aria-hidden
+			className={cn("soft-edge absolute -inset-x-8", from === "top" ? "-top-8" : "-bottom-8")}
+			style={from === "top" ? { height: reach + 32, opacity } : { top: -reach, opacity }}
+		/>
+	));
+}
+
 function Composer({
 	name,
 	mode,
@@ -1234,6 +1270,7 @@ function Composer({
 }) {
 	const off = mode === "soon" || mode === "opening" || mode === "no-model" || mode === "no-bots";
 	const takes = mode === "ready" || (mode === "running" && onSteer !== undefined);
+	const { scrollToEnd } = useMessageScroller();
 	const field = React.useRef<HTMLTextAreaElement>(null);
 	const lastMode = React.useRef(mode);
 	React.useLayoutEffect(() => {
@@ -1293,6 +1330,7 @@ function Composer({
 		input.value = "";
 		setTyped(false);
 		to(message);
+		scrollToEnd({ behavior: "smooth" });
 	};
 	return (
 		<form
@@ -1303,10 +1341,13 @@ function Composer({
 				if (takes) sendWith(onSend);
 			}}
 		>
+			<ProgressiveFade from="bottom" layers={COMPOSER_FADE} />
 			<div className="relative z-10 mx-auto w-full max-w-2xl">
 				<div className="absolute inset-x-0 bottom-2 flex flex-col items-center gap-2">
 					{jump}
-					{dock}
+					<div data-slot="dock" className="contents">
+						{dock}
+					</div>
 				</div>
 			</div>
 			{tooLong && (

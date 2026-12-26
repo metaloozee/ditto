@@ -30,7 +30,7 @@ import type {
 	TurnStatus,
 	TurnSteer,
 } from "#/bot-rpc.ts";
-import { MESSAGE_LENGTH, searched, sharesOf } from "#/bot-rpc.ts";
+import { MESSAGE_LENGTH, searched, sharesOf, staysInItsThread } from "#/bot-rpc.ts";
 import {
 	AppApprovalRequest,
 	MissingApp,
@@ -85,9 +85,9 @@ import {
 	ConversationContent,
 } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
-import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { toast } from "#/components/ui/toast.tsx";
-import { WorkspacePending } from "#/components/workspace-pending.tsx";
+import { ReplyBubble, ReplyEnded } from "#/components/work-status.tsx";
+import { MessagesSkeleton, WorkspacePending } from "#/components/workspace-pending.tsx";
 import {
 	DOCKED,
 	type Draft,
@@ -237,6 +237,7 @@ interface Exchange {
 	publications?: Turn["publications"];
 	apps?: Turn["apps"];
 	missingApp?: Turn["missingApp"];
+	work?: Turn["work"];
 	problem?: string;
 }
 
@@ -282,6 +283,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	publications: turn.publications,
 	apps: turn.apps,
 	missingApp: turn.missingApp,
+	work: turn.work,
 	problem: turn.problem,
 });
 
@@ -1401,7 +1403,12 @@ function Home() {
 	const followedFact = (followed: Followed) =>
 		sharedFacts.find((fact) => !fact.forgotten && wording(fact) === followed.text)?.id;
 
-	const started = exchanges.filter((exchange) => exchange.status !== "queued");
+	const isJumpedTo = ({ key, id }: Exchange) =>
+		[key, id].some((each) => each !== undefined && (each === stop?.key || each === jump?.key));
+	const started = exchanges.filter(
+		(exchange) =>
+			exchange.status !== "queued" && (!staysInItsThread(exchange) || isJumpedTo(exchange)),
+	);
 	const updates =
 		botId === ditto.id
 			? tasks
@@ -1524,7 +1531,7 @@ function Home() {
 				{exchanges
 					.filter((exchange) => exchange.status === "queued")
 					.map((exchange) => (
-						<MessageScrollerItem key={exchange.key} messageId={exchange.key} scrollAnchor>
+						<MessageScrollerItem key={exchange.key} messageId={exchange.key}>
 							<Conversation>
 								<QueuedBubble
 									onSteer={
@@ -1850,12 +1857,16 @@ function ExchangeAfter({
 		text: reply.slice(asked[index - 1]?.at ?? 0, each.at),
 	}));
 	const rest = reply.slice(asked.at(-1)?.at ?? 0);
+	const running = exchange.status === "running";
+	const work = running && !cut && (exchange.work ?? (rest.trim() ? false : "thinking"));
+	const inUse = running && exchange.apps?.filter(({ phase }) => phase === "working").at(-1);
+	const used = exchange.apps?.filter(({ phase }) => !running || phase !== "working");
 	return (
 		<>
-			{exchange.apps?.map((use) => (
+			{used?.map((use) => (
 				<AppUseChip
 					key={use.phase === "earlier" ? `${use.connection} ${use.at}` : use.connection}
-					use={appUseOf(use, exchange.status === "running")}
+					use={appUseOf(use, running)}
 				/>
 			))}
 			{pieces.map((piece) => (
@@ -1870,14 +1881,16 @@ function ExchangeAfter({
 					{piece.asked.card()}
 				</Fragment>
 			))}
-			{(rest || ended || cut) && (
-				<ConversationBubble aria-busy={exchange.status === "running"}>
-					{rest && (
-						<ConversationContent className="whitespace-pre-line">{rest}</ConversationContent>
-					)}
-					{ended && <span className="ps-1 text-caption text-ink/70">{ended}</span>}
+			{(rest || ended || cut || work) && (
+				<ReplyBubble
+					text={rest}
+					running={running}
+					work={work}
+					use={inUse ? appUseOf(inUse, running) : undefined}
+				>
+					{ended && <ReplyEnded>{ended}</ReplyEnded>}
 					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
-				</ConversationBubble>
+				</ReplyBubble>
 			)}
 			{exchange.missingApp && done && (
 				<MissingApp
@@ -1926,7 +1939,7 @@ function Opening({
 	onRetry: () => void;
 }) {
 	return (
-		<MessageScrollerItem messageId="opening">
+		<MessageScrollerItem messageId="opening" className={failed ? undefined : "mt-auto"}>
 			{failed ? (
 				<p role="alert" className="text-center text-caption text-pretty text-ink/70">
 					{name}’s conversation didn’t open.{" "}
@@ -1935,12 +1948,11 @@ function Opening({
 					</Button>
 				</p>
 			) : (
-				<div aria-busy className="flex flex-col gap-1">
+				<div aria-busy>
 					<span className="sr-only" role="status">
 						Opening {name}’s conversation
 					</span>
-					<Skeleton className="h-10 w-2/5 self-end rounded-2xl" />
-					<Skeleton className="h-16 w-3/5 rounded-2xl" />
+					<MessagesSkeleton />
 				</div>
 			)}
 		</MessageScrollerItem>
@@ -1989,7 +2001,7 @@ function ReadingPlace({
 	restore: boolean;
 }) {
 	const { scrollToMessage } = useMessageScroller();
-	const { visibleMessageIds, currentAnchorId } = useMessageScrollerVisibility();
+	const { visibleMessageIds } = useMessageScrollerVisibility();
 	const away = newest !== undefined && !visibleMessageIds.includes(newest);
 	const arrival = useRef(restore ? places.current.get(bot)?.at : undefined);
 	useEffect(() => {
@@ -2002,7 +2014,7 @@ function ReadingPlace({
 		return () => cancelAnimationFrame(frame);
 	}, [scrollToMessage]);
 	const first = visibleMessageIds[0];
-	const near = (first === "greeting" ? oldest : currentAnchorId) ?? first;
+	const near = (first === "greeting" ? oldest : undefined) ?? first;
 	useEffect(() => {
 		if (arrival.current) return;
 		if (away && first) places.current.set(bot, { at: first, near });

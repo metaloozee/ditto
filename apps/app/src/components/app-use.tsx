@@ -37,7 +37,7 @@ function Label({ use }: { use: AppUse }) {
 		return (
 			<span className="flex min-w-0 gap-1">
 				<span className="truncate">{app.name}</span>
-				<span className="shrink-0 font-normal text-ink/70 tabular-nums">from {at}</span>
+				<span className="shrink-0 tabular-nums">from {at}</span>
 			</span>
 		);
 	}
@@ -110,10 +110,10 @@ export function AppUseChip({ use }: { use: AppUse }) {
 		<Collapsible.Root className="flex w-full flex-col items-start">
 			<Collapsible.Trigger
 				aria-label={said}
-				className="group/use relative flex min-h-9 max-w-full cursor-pointer touch-manipulation items-center gap-2 rounded-[14px] bg-ink/6 ps-2 pe-2 text-caption font-medium transition-[background-color,scale] duration-150 ease-out outline-none select-none [-webkit-tap-highlight-color:transparent] after:absolute after:inset-x-0 after:-inset-y-1 focus-visible:ring-3 focus-visible:ring-accent/50 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-ink/12"
+				className="group/use relative flex min-h-9 max-w-full cursor-pointer touch-manipulation items-center gap-2 rounded-lg ps-1 pe-2 text-body text-ink/70 transition-[color,scale] duration-150 ease-out outline-none select-none [-webkit-tap-highlight-color:transparent] after:absolute after:inset-x-0 after:-inset-y-1 focus-visible:ring-3 focus-visible:ring-accent/50 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
 			>
 				<span aria-hidden className="relative shrink-0">
-					<AppTile app={app} size={24} />
+					<AppTile app={app} size={20} />
 					<Badge phase={phase} />
 				</span>
 				<Label use={use} />
@@ -121,7 +121,7 @@ export function AppUseChip({ use }: { use: AppUse }) {
 					icon={ArrowDown01Icon}
 					aria-hidden
 					strokeWidth={2}
-					className="-ms-1 size-3.5 shrink-0 text-ink/70 transition-[rotate] duration-200 ease-out-strong group-data-panel-open/use:rotate-180 motion-reduce:transition-none"
+					className="-ms-1 size-3.5 shrink-0 transition-[rotate] duration-200 ease-out-strong group-data-panel-open/use:rotate-180 motion-reduce:transition-none"
 				/>
 			</Collapsible.Trigger>
 			<span role="status" className="sr-only">

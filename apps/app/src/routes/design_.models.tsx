@@ -349,7 +349,7 @@ function WorkspacePrototype({ state }: { state: State }) {
 				/>
 			}
 			messages={
-				<MessageScrollerItem messageId="draft" scrollAnchor>
+				<MessageScrollerItem messageId="draft">
 					<Conversation>
 						<ConversationBubble variant="sent">
 							<ConversationContent>

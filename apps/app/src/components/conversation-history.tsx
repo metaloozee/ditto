@@ -11,6 +11,7 @@ import {
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { GREETINGS } from "#/components/workspace.tsx";
+import { cn } from "#/lib/cn.ts";
 
 export interface HistoryExchange {
 	id: string;
@@ -203,10 +204,15 @@ export function ExchangeItem({
 	children?: React.ReactNode;
 }) {
 	return (
-		<MessageScrollerItem messageId={exchange.id} scrollAnchor>
+		<MessageScrollerItem messageId={exchange.id}>
 			{lead}
 			{marker && (
 				<p className="pt-2 pb-4 text-center text-caption text-ink/70 tabular-nums">{marker}</p>
+			)}
+			{exchange.message !== undefined && exchange.caption && (
+				<p className={cn("pb-4 text-center text-caption text-ink/70", !marker && "pt-4")}>
+					{exchange.caption}
+				</p>
 			)}
 			<Conversation
 				data-highlighted={highlighted || undefined}
@@ -215,7 +221,6 @@ export function ExchangeItem({
 			>
 				{exchange.message === undefined ? null : exchange.caption ? (
 					<ConversationBubble>
-						<span className="ps-1 text-caption text-ink/70">{exchange.caption}</span>
 						<ConversationContent className="whitespace-pre-line">
 							{exchange.message}
 						</ConversationContent>

@@ -34,7 +34,7 @@
     "drizzle-orm": "1.0.0-rc.5",
     "input-otp": "^1.5.0",
     "jotai": "^3.0.2",
-    "loading-dev": "0.3.8",
+    "loading-dev": "0.6.0",
     "motion": "^14.14.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

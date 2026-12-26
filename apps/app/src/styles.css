@@ -30,6 +30,8 @@
   --color-ink: var(--ink);
   --color-accent: var(--accent);
   --color-danger: var(--danger);
+  --color-sent: var(--sent);
+  --color-on-sent: var(--on-sent);
 
   --shadow-*: initial;
   --inset-shadow-*: initial;
@@ -54,6 +56,8 @@
   --ink: oklch(0.2 0.003 275);
   --accent: oklch(0.53 0.22 266);
   --danger: oklch(0.5 0.18 25);
+  --sent: var(--accent);
+  --on-sent: var(--ground);
   --radius: 0.625rem;
 }
 
@@ -64,6 +68,8 @@
   --ink: oklch(0.965 0.001 275);
   --accent: oklch(0.72 0.14 266);
   --danger: oklch(0.8 0.11 25);
+  --sent: oklch(0.5 0.18 266);
+  --on-sent: var(--ink);
 }
 
 @utility soft-edge {
@@ -230,6 +236,16 @@
     transform: translateY(8px) scale(0.98);
     filter: blur(4px);
   }
+}
+
+@keyframes answer-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@utility answer-in {
+  animation: answer-in 200ms var(--ease-out-strong);
 }
 
 @utility message-in {

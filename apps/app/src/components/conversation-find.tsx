@@ -55,8 +55,8 @@ export function ConversationFind({
 	const field = React.useRef<HTMLInputElement>(null);
 	const trigger = React.useRef<HTMLButtonElement>(null);
 	const { scrollToMessage } = useMessageScroller();
-	const { currentAnchorId, visibleMessageIds } = useMessageScrollerVisibility();
-	const reading = currentAnchorId ?? visibleMessageIds[0] ?? null;
+	const { visibleMessageIds } = useMessageScrollerVisibility();
+	const reading = visibleMessageIds[0] ?? null;
 	const from = React.useRef<string | null>(null);
 
 	const stops = results.filter(

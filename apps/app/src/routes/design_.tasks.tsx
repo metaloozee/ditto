@@ -426,11 +426,7 @@ function Preview({ state }: { state: State }) {
 								/>
 							</MessageScrollerItem>
 						) : (
-							<MessageScrollerItem
-								key={entry.key}
-								messageId={entry.key}
-								scrollAnchor={entry.key !== "follow-up"}
-							>
+							<MessageScrollerItem key={entry.key} messageId={entry.key}>
 								<Conversation>
 									<ConversationBubble variant="sent">
 										<ConversationContent>{entry.text}</ConversationContent>

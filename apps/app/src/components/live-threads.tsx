@@ -146,6 +146,7 @@ export function useGroupThreads({
 			<MessageScrollerItem messageId={thread.id}>
 				<GroupThreadMessages
 					items={open ? threadItems(open.entries, botOf) : []}
+					answering={open?.members.filter(({ id }) => open.answering?.includes(id)).map(botOf)}
 					{...(open?.stop ? { stop: threadStop(open.stop, botOf) } : {})}
 				/>
 				{open?.members.length === 0 && <ThreadWithoutBots bots={team} onAdd={add} />}

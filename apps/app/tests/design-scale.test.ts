@@ -25,6 +25,7 @@ function classes(pattern: string) {
 }
 
 const STEPS = new Set(["0", "px", "1", "2", "3", "4", "6", "8", "12"]);
+const SENT_BUBBLE = ["sent", "on-sent"];
 const COLOURS = new Set([
 	"ground",
 	"ground/70",
@@ -39,6 +40,7 @@ const COLOURS = new Set([
 	"danger",
 	"danger/12",
 	"danger/50",
+	...SENT_BUBBLE,
 	"transparent",
 	"current",
 ]);
@@ -68,7 +70,7 @@ describe("the design scales", () => {
 		]);
 	});
 
-	it("colours with five tokens at fixed strengths", () => {
+	it("colours with five tokens and the sent bubble’s pair at fixed strengths", () => {
 		const coloured = classes(
 			String.raw`(?:bg|text|border(?:-[xytrbse])?|ring|outline|fill|stroke|divide|from|to|via|decoration|caret)-(?:ground|surface|ink|accent|danger|white|black|(?:gray|neutral|zinc|slate|red|green|blue|amber|yellow)-\d+|foreground|muted\S*?|primary|card|popover|signal|success|destructive)(?:/\d+)?`,
 		);
@@ -76,12 +78,13 @@ describe("the design scales", () => {
 		expect(
 			coloured.filter(({ name }) => !COLOURS.has(name.replace(/^[a-z]+(?:-[xytrbse](?=-))?-/, ""))),
 		).toEqual([]);
-		expect([...styles.matchAll(/--color-([a-z]+): var/g)].map(([, name]) => name)).toEqual([
+		expect([...styles.matchAll(/--color-([a-z-]+): var/g)].map(([, name]) => name)).toEqual([
 			"ground",
 			"surface",
 			"ink",
 			"accent",
 			"danger",
+			...SENT_BUBBLE,
 		]);
 	});
 
@@ -109,6 +112,10 @@ describe("the design scales", () => {
 		const drawn = scaffolding.filter(
 			({ at }) => !/^routes\/-sample|^components\/ui\/sheet/.test(at),
 		);
-		expect(drawn).toEqual([]);
+		const headingOnTheClosedRail = {
+			at: expect.stringMatching(/^components\/workspace\.tsx:/),
+			name: "border-t",
+		};
+		expect(drawn).toEqual([headingOnTheClosedRail]);
 	});
 });

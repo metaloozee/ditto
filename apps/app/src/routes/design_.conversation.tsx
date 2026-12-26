@@ -37,7 +37,8 @@ import {
 	ModelAccessSection,
 	QueuedBubble,
 } from "#/components/model-access.tsx";
-import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
+import { ConversationBubble } from "#/components/ui/conversation.tsx";
+import { ReplyBubble, ReplyEnded } from "#/components/work-status.tsx";
 import { type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
 import { cn } from "#/lib/cn.ts";
 import type { MemoryChange, RememberedFact } from "#/lib/memory.ts";
@@ -51,6 +52,7 @@ const STATES = [
 	"empty",
 	"returning",
 	"earlier",
+	"working",
 	"streaming",
 	"reconnecting",
 	"offline",
@@ -505,7 +507,7 @@ function Prototype({ state }: { state: State }) {
 				panelOpen={panelOpen}
 				onPanelOpenChange={setPanelOpen}
 				onSignOut={noop}
-				composer={streaming ? "running" : "ready"}
+				composer={streaming || state === "working" ? "running" : "ready"}
 				onSend={noop}
 				onStop={() => setLive("stopped")}
 				onOpenBotSettings={() => setSettingsOpen(true)}
@@ -568,6 +570,19 @@ function Prototype({ state }: { state: State }) {
 						>
 							{live !== undefined ? (
 								<LiveExchange live={live} onLiveChange={setLive} />
+							) : state === "working" ? (
+								<ExchangeItem exchange={{ id: LIVE_ID, message: LIVE_MESSAGE, replies: [] }}>
+									<ReplyBubble text="" running work="thinking" />
+									<ReplyBubble
+										text=""
+										running
+										work="apps"
+										use={{ kind: "read", app: { name: "Notion" } }}
+									/>
+									<ReplyBubble text="" running work="web" />
+									<ReplyBubble text="" running work="computer" />
+									<ReplyBubble text="" running work="memory" />
+								</ExchangeItem>
 							) : state === "interrupted" ? (
 								<ExchangeItem
 									exchange={{
@@ -683,16 +698,16 @@ function LiveExchange({ live, onLiveChange }: { live: Live; onLiveChange: (next:
 
 	return (
 		<ExchangeItem exchange={{ id: LIVE_ID, message: LIVE_MESSAGE, replies: [] }}>
-			<ConversationBubble aria-busy={live !== "done" && live !== "stopped"}>
-				<ConversationContent className="whitespace-pre-line">
-					{words.slice(0, shown).join("")}
-				</ConversationContent>
+			<ReplyBubble
+				text={words.slice(0, shown).join("")}
+				running={live !== "done" && live !== "stopped"}
+			>
 				{live === "stopped" ? (
-					<span className="ps-1 text-caption text-ink/70">Stopped</span>
+					<ReplyEnded>Stopped</ReplyEnded>
 				) : live !== "done" ? (
 					<ReplyConnection link={live} name="Ditto" onRetry={() => onLiveChange("reconnecting")} />
 				) : null}
-			</ConversationBubble>
+			</ReplyBubble>
 		</ExchangeItem>
 	);
 }

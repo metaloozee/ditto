@@ -23,8 +23,9 @@ const bubbleVariants = cva(
 	{
 		variants: {
 			variant: {
-				received: "sm:max-w-[80%] max-w-full",
-				sent: "max-w-[80%] *:data-[slot=conversation-content]:rounded-2xl *:data-[slot=conversation-content]:rounded-ee-md *:data-[slot=conversation-content]:bg-surface *:data-[slot=conversation-content]:px-4 *:data-[slot=conversation-content]:py-2",
+				received:
+					"sm:max-w-[80%] max-w-full [&:not(:has(+[data-align=start]))>[data-slot=conversation-content]:not(:has(~[data-slot=conversation-content]))]:rounded-es-md",
+				sent: "max-w-[80%] [&:not(:has(+[data-align=end]))>[data-slot=conversation-content]:not(:has(~[data-slot=conversation-content]))]:rounded-ee-md",
 			},
 		},
 		defaultVariants: { variant: "received" },
@@ -53,7 +54,7 @@ function ConversationContent({ className, render, ...props }: useRender.Componen
 		props: mergeProps<"div">(
 			{
 				className: cn(
-					"w-fit max-w-full min-w-0 py-1 text-pretty wrap-break-word text-ink [unicode-bidi:plaintext] group-data-[align=end]/bubble:self-end",
+					"w-fit max-w-full min-w-0 rounded-2xl bg-surface px-4 py-2 text-heading font-normal text-pretty wrap-break-word text-ink [unicode-bidi:plaintext] group-data-[align=end]/bubble:self-end group-data-[variant=sent]/bubble:bg-sent group-data-[variant=sent]/bubble:text-on-sent group-data-[variant=sent]/bubble:selection:bg-on-sent group-data-[variant=sent]/bubble:selection:text-sent",
 					className,
 				),
 			},
