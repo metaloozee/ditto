@@ -669,6 +669,8 @@ describe("the screens, deletion and files previews", () => {
 		await last.click();
 		await expect.poll(() => last.getAttribute("data-active")).not.toBeNull();
 
+		page.setDefaultTimeout(5000);
+		await page.mouse.move(0, 0);
 		await open(page, "/design/models?state=bot-override");
 		const field = page.getByRole("button", { name: "Ditto’s model" });
 		await field.press("Enter");
@@ -681,16 +683,21 @@ describe("the screens, deletion and files previews", () => {
 		await page.keyboard.press("ArrowUp");
 		await page.keyboard.press("Enter");
 		await models.waitFor({ state: "detached" });
-		await field.getByText("Model A").waitFor();
+		await expect.poll(() => field.textContent()).toContain("Model A");
 	});
 
 	it("says a bot’s own model is no longer offered, until another is picked", async () => {
 		const page = await preview("models?state=bot-lost-model");
+		page.setDefaultTimeout(5000);
 		const lost = page.getByText("Model E is no longer offered. Choose another model.");
 		await lost.waitFor();
-		await page.getByRole("button", { name: "Ditto’s model" }).click();
-		await page.getByRole("option", { name: "Model B" }).click();
+		await page.getByRole("button", { name: "Ditto’s model" }).press("Enter");
+		const models = page.getByRole("listbox", { name: "Models" });
+		await expect.poll(() => focused(models)).toBe(true);
+		await page.keyboard.press("ArrowDown");
+		await page.keyboard.press("Enter");
 		await lost.waitFor({ state: "detached" });
+		await page.getByRole("button", { name: "Ditto’s model" }).getByText("Model A").waitFor();
 	});
 
 	it("takes messages in a thread left without bots once one is added", async () => {

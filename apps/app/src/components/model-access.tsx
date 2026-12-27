@@ -287,6 +287,10 @@ function ModelSetting({
 	);
 }
 
+const keepArrowsFromRadios = (event: React.KeyboardEvent) => {
+	if (event.key.startsWith("Arrow")) event.stopPropagation();
+};
+
 function Choice({
 	id,
 	value,
@@ -321,7 +325,7 @@ function Choice({
 				</span>
 				{detail && <span className="text-caption text-ink/70">{detail}</span>}
 				{control && (
-					<div data-choice-control className="mt-2 cursor-auto">
+					<div data-choice-control onKeyDown={keepArrowsFromRadios} className="mt-2 cursor-auto">
 						{control}
 					</div>
 				)}
