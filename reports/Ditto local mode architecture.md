@@ -4,22 +4,23 @@
 
 - **ChatGPT plans can work in Local without OpenAI verifying you.** Verification applies to paid or remotely hosted apps. OpenAI documents a separate flow for open-source and locally hosted apps, and Ditto already implements it.
 - **Claude plans are not safe to ship yet.** They work and draw on the plan today, but Anthropic does not let third-party products offer plan login or limits without prior approval. Ship Claude with an API key first.
-- **The computer is the biggest risk.** A bot shell on the host can read the user's files unless it is sandboxed. Start with Ditto's Docker image, then make host Chrome plus a sandboxed shell the default.
+- **Keep v1 simple, as T3 Code does.** The bot gets a normal shell running as the user, so `gh` and other signed-in CLIs work. Private data such as email comes through connectors and MCP servers, never through a sign-in in the bot's browser.
 
 The main unknown is the runtime: **Ditto's own build has not been run on plain `workerd`.** That is the first spike.
 
-Evidence labels: **[T]** tested on one Linux x86-64 machine, **[C]** read in code, **[D]** read in documentation, **[I]** inferred. Product terms were read on 26 December 2026. This is a reading of public terms, not legal advice.
+Evidence labels: **[T]** tested on one Linux x86-64 machine, **[C]** read in code, **[D]** read in documentation, **[I]** inferred. Product terms were read on 26 and 27 December 2026. This is a reading of public terms, not legal advice.
 
 ## Recommended design: one codebase, two modes
 
-|                         | Cloud                      | Local                                                      |
-| ----------------------- | -------------------------- | ---------------------------------------------------------- |
-| Runs on                 | Cloudflare                 | `workerd`, supervised by the `ditto` CLI                   |
-| Model access            | API key or included model  | The user's ChatGPT plan, or an API key                     |
-| Computer                | Cloudflare Container       | Docker image first, then host Chrome and a sandboxed shell |
-| Sign-in                 | GitHub, Google, email code | Device pairing                                             |
-| Other devices           | Public URL                 | Tailscale first, then a Cloudflare Tunnel per machine      |
-| When the machine sleeps | Not affected               | Offline; overdue work runs on return                       |
+|                         | Cloud                      | Local                                                            |
+| ----------------------- | -------------------------- | ---------------------------------------------------------------- |
+| Runs on                 | Cloudflare                 | `workerd`, supervised by the `ditto` CLI                         |
+| Model access            | API key or included model  | The user's ChatGPT plan, or an API key                           |
+| Computer                | Cloudflare Container       | The user's shell, and Chrome with a separate Ditto profile       |
+| Private data            | Apps through Composio      | Signed-in CLIs, MCP servers, or Composio with the user's own key |
+| Sign-in                 | GitHub, Google, email code | Device pairing                                                   |
+| Other devices           | Public URL                 | Tailscale first, then a Cloudflare Tunnel per machine            |
+| When the machine sleeps | Not affected               | Offline; overdue work runs on return                             |
 
 ```mermaid
 flowchart LR
@@ -30,8 +31,9 @@ flowchart LR
   subgraph M[User's machine]
     CLI[ditto CLI: start, pair, supervise, back up] --> W
     W[workerd: same Worker, Bot, Workspace, Credentials] -->|external binding| D[Computer service]
-    D --> K[Docker image, or Chrome + sandboxed shell]
+    D --> K[Shell as the user, and Chrome with a Ditto profile]
   end
+  W -->|MCP over HTTPS| C[Connectors: Gmail, Linear and others]
   W -->|user's own credential| O[OpenAI or another model API]
 ```
 
@@ -44,14 +46,15 @@ The page, API and WebSocket should all come from the machine's own address. A ho
 
 ## Your ideas, checked
 
-| Your idea                                              | Verdict                                  | What to do                                                       |
-| ------------------------------------------------------ | ---------------------------------------- | ---------------------------------------------------------------- |
-| A CLI that starts a tunnel                             | **Right**                                | T3 Code and DuskBot are both built this way                      |
-| ChatGPT sign-in can't work because you aren't verified | **True for Cloud, not for Local**        | Use OpenAI's local flow (next section)                           |
-| Own subscription only through Local or an API key      | **Mostly right**                         | ChatGPT plan in Local. Claude by API key for now                 |
-| Local Chromium                                         | **Right for browsing, not enough alone** | Use a separate Ditto profile. The shell needs its own sandbox    |
-| OpenAI Codex SDK                                       | **Not this one**                         | Keep Ditto's own loop. If you need Codex, use `codex app-server` |
-| Claude through `--non-interactive`                     | **Flag doesn't exist; it is `-p`**       | API key now. After approval, use the Claude Agent SDK            |
+| Your idea                                              | Verdict                            | What to do                                                       |
+| ------------------------------------------------------ | ---------------------------------- | ---------------------------------------------------------------- |
+| A CLI that starts a tunnel                             | **Right**                          | T3 Code and DuskBot are both built this way                      |
+| ChatGPT sign-in can't work because you aren't verified | **True for Cloud, not for Local**  | Use OpenAI's local flow (next section)                           |
+| Own subscription only through Local or an API key      | **Mostly right**                   | ChatGPT plan in Local. Claude by API key for now                 |
+| Local Chromium                                         | **Right**                          | Use a separate Ditto profile that stays signed out               |
+| Connectors or MCP for email and similar data           | **Right**                          | Add an MCP client; see "Connectors" below                        |
+| OpenAI Codex SDK                                       | **Not this one**                   | Keep Ditto's own loop. If you need Codex, use `codex app-server` |
+| Claude through `--non-interactive`                     | **Flag doesn't exist; it is `-p`** | API key now. After approval, use the Claude Agent SDK            |
 
 **Codex SDK.** It [can't grant approvals](https://github.com/openai/codex/blob/main/sdk/typescript/src/appServer.ts), and its custom tools [return only strings](https://github.com/openai/codex/blob/main/sdk/typescript/src/functionTools.ts), so they can't return a screenshot. `codex app-server` [handles approvals and custom tools](https://learn.chatgpt.com/docs/app-server), though its custom-tool API is experimental. **[C, D]**
 
@@ -106,13 +109,13 @@ Ditto's [sign-in script](../scripts/chatgpt/sign-in.ts) already uses this flow. 
 
 | Product                                              | How it works                                                                                                                                                                                                           | Copy                                                                                      | Avoid                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [T3 Code](https://github.com/pingdotgg/t3code) (MIT) | One server per machine drives vendor CLIs. Its cloud [gives each machine a Cloudflare Tunnel](https://github.com/pingdotgg/t3code/blob/main/docs/internals/06_t3-connect.md); app traffic goes straight to the machine | Pairing, tunnel broker, background service, per-provider adapters                         | [Full access by default](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md); a separate adapter for every vendor on day one                                                                                                                                                                                                                                                                                         |
+| [T3 Code](https://github.com/pingdotgg/t3code) (MIT) | One server per machine drives vendor CLIs. Its cloud [gives each machine a Cloudflare Tunnel](https://github.com/pingdotgg/t3code/blob/main/docs/internals/06_t3-connect.md); app traffic goes straight to the machine | Pairing, tunnel broker, background service, per-provider adapters                         | Full access as the [default mode](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md), because Ditto's bots read email and web pages; a separate adapter for every vendor on day one                                                                                                                                                                                                                                 |
 | [Linear](https://linear.app/docs/workbench)          | "Linear Code" is its cloud agent, billed in credits. **You probably mean Workbench local agents**, which run Codex or Claude Code on a connected computer with the user's plan                                         | Clear Cloud and Devices split; pause on sleep, resume on wake                             | Copying its transport: it is closed source and undocumented                                                                                                                                                                                                                                                                                                                                                                                   |
 | [DuskBot](https://github.com/DuskBotAI/duskbot)      | Closest match: one local server, bots as contacts, optional container desktop                                                                                                                                          | Separate entry point for tunnel traffic, hashed and revocable sessions, resumable streams | Its code ([noncommercial licence](https://github.com/DuskBotAI/duskbot/blob/22d8c42936340d5cfbed8c0bb7cefa6f88be34fa/docs/LICENSING.md)); [trusting every local program](https://github.com/DuskBotAI/duskbot/blob/22d8c42936340d5cfbed8c0bb7cefa6f88be34fa/docs/self-hosting.md); [renewing Claude tokens itself](https://github.com/DuskBotAI/duskbot/blob/22d8c42936340d5cfbed8c0bb7cefa6f88be34fa/server/plan-usage-renewal.ts#L449-L453) |
 
 DuskBot also shows the cost of running a tunnel service: its hosted one is [currently switched off](https://github.com/DuskBotAI/duskbot/blob/22d8c42936340d5cfbed8c0bb7cefa6f88be34fa/server/tunnel.ts#L121-L128). None of these products was run for this report.
 
-## Three design choices
+## Four design choices
 
 ### Runtime: ship pinned `workerd`, not `alchemy dev`
 
@@ -124,20 +127,44 @@ For users, ship one exact `workerd` version with a generated `config.capnp`. A W
 - **Main risk:** D1, R2 and static assets are [marked experimental](https://workerd.dev/docs/cloudflare-compat/). Back up the data folder before every upgrade.
 - **Known blocker:** `Workspace` extends Cloudflare's `Container` class, whose constructor throws when no container is attached **[C]**. Local needs a different base for scheduling and idle stop.
 
-### Computer: build Docker first, make host Chrome the default later
+### Computer: a normal shell and a separate Chrome profile
 
-|               | Ditto's Docker image              | Host Chrome + sandboxed shell                |
-| ------------- | --------------------------------- | -------------------------------------------- |
-| Reuse         | Almost everything                 | New browser service, live view and shell     |
-| Isolation     | Verified network fence **[T]**    | Weaker: shares the user's kernel and account |
-| Install       | Docker and a 1.7 GB image **[T]** | Nothing, or a Chrome download                |
-| Apple silicon | Image is x86-64 only **[C]**      | Native                                       |
+- **Shell:** commands run as the user, in the bot's folder by default. `gh`, `git`, `vercel` and other CLIs keep their existing logins.
+- **Safety:** Ditto's command rules, reviewer and approval cards ([ADR-0015](../docs/adr/0015-review-bot-actions-before-they-run.md)) stay on by default. A clearly labelled "Full access" switch turns the questions off.
+- **Browser:** Chrome with its own Ditto profile. Launching it, clicking, reading pages and a live screencast all worked **[T]**. The bot never asks the user to sign in there, which keeps that part of [ADR-0016](../docs/adr/0016-keep-accounts-outside-the-shared-computer.md).
 
-1. **Docker first.** The CLI must start it with `NET_ADMIN`. With that, Ditto's fence came up; without it, the browser and shell had direct internet **[T]**. Alchemy's local runtime doesn't grant it, so [`#readyForWork`](../apps/app/src/workspace.ts#L4340) refuses computer work **[C]**.
-2. **Host Chrome second.** Chrome with a dedicated profile started in about half a second, and clicks, page reading and a live screencast all worked **[T]**. Attaching to the user's real profile would conflict with [ADR-0016](../docs/adr/0016-keep-accounts-outside-the-shared-computer.md).
-3. **Sandbox the shell with [sandbox-runtime](https://github.com/anthropics/sandbox-runtime).** It covers macOS and Linux, but allows file reads by default, so Ditto must deny the home folder. Windows support is alpha; keep the Windows shell in Docker or WSL2.
+**What v1 gives up:** there is no sandbox. A command that review lets through can read the user's files and logins, including Ditto's own data. Site approval ([ADR-0014](../docs/adr/0014-ask-the-owner-before-the-shared-computer-reaches-a-site.md)) can't be enforced on such a shell either. The setup screen must say both plainly.
 
-**End state:** host Chrome plus a sandboxed shell on macOS and Linux, with Docker as the "Isolated" option for unfamiliar code. If the macOS spike fails, Docker stays the default. If no sandbox can start, turn the shell off.
+**Later, if users ask for it:** an "Isolated" option using Ditto's Docker image. It runs locally in plain Docker, but needs `NET_ADMIN` for its network fence **[T]** and is x86-64 only **[C]**.
+
+### Connectors: CLIs first, MCP for the rest
+
+| Source                | Use it for                          | User setup                  |
+| --------------------- | ----------------------------------- | --------------------------- |
+| Signed-in CLIs        | GitHub through `gh`, Vercel, Stripe | None                        |
+| Remote MCP servers    | Linear, Notion, Gmail and others    | Add the address and sign in |
+| Ditto's Composio apps | Everything Ditto Cloud offers       | The user's own Composio key |
+
+**Your two examples**
+
+- **"How many open issues in repo X?"** The bot runs `gh`. The query must leave out pull requests.
+- **"Summarize the top 5 emails."** The bot calls a Gmail tool over MCP, then the model summarizes the result. "Top" means the newest five unless the user says otherwise.
+
+**Gmail has two routes [D], neither through Ditto's servers:**
+
+1. **[Composio Connect](https://docs.composio.dev/docs/composio-connect), the easy default.** One MCP address covers Gmail and many other apps. The user signs in to Composio and approves Gmail in their own browser, and the documented setup asks for no API key or Google project. Composio handles the data and can use the connected account.
+2. **[Google's own Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server), the private option.** Google has a one-page personal setup that needs no app verification. The user still creates a Google Cloud project and copies a client ID and secret.
+
+Composio's docs point people building an app to its SDK instead, so confirm that Ditto may connect as a client. Whether its sign-in accepts Ditto is untested.
+
+**How to build it**
+
+- **Ditto has no MCP client today [C].** The official MCP client package is already installed as a dependency of `agents`. Run it in the Worker, beside the Composio client in `Credentials`.
+- **Start with remote servers.** Servers started as a local command need the CLI to run them, because `workerd` can't start programs.
+- **Reuse the app rules.** Reads can run; changes ask first. An action the server doesn't mark read-only counts as a change. MCP reads must also count as reading an app, so later commands get the stricter review.
+- **Composio Connect needs special handling.** One tool, `COMPOSIO_MULTI_EXECUTE_TOOL`, can run up to 50 actions, so judge each action inside it. Hide its remote shell and Python tools.
+- **Sign-in happens in the user's normal browser** on the machine running Ditto, and tokens are stored encrypted in `Credentials`.
+- **The email text still goes to the model provider.** Say so when the user connects.
 
 ### Remote access: Tailscale first, Cloudflare Tunnel later
 
@@ -158,17 +185,18 @@ Two caveats before the named tunnel ships:
 | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
 | Separate `Workspace` from `Container`: scheduling, idle stop, stop notice | [`workspace.ts:1123`](../apps/app/src/workspace.ts#L1123), `:1214`, `:3787`, `:3795`                                                                                                                                          | Medium           |
 | Add a local `Instance` and select it by configuration                     | Interface [`:197`](../apps/app/src/workspace.ts#L197), selection `:1342`; `SyntheticInstance` at `:477` is a second example                                                                                                   | Small to medium  |
-| Accept a named local isolation level, not a false "fenced" report         | [`:4340`](../apps/app/src/workspace.ts#L4340) and `checkIsolation`                                                                                                                                                            | Medium           |
+| Allow an "unfenced, runs as you" level, not a false "fenced" report       | [`:4340`](../apps/app/src/workspace.ts#L4340) and `checkIsolation`                                                                                                                                                            | Medium           |
 | Pairing sign-in; make GitHub, Google and Resend optional                  | [`auth.ts:78`](../apps/app/src/lib/auth.ts#L78), [`alchemy.run.ts`](../alchemy.run.ts)                                                                                                                                        | Medium           |
 | Allow the machine's own addresses for cookies and WebSockets              | [`workspace-gateway.server.ts:81`](../apps/app/src/lib/workspace-gateway.server.ts#L81), `auth.ts:80`                                                                                                                         | Small            |
 | Start ChatGPT sign-in from the CLI                                        | [`scripts/chatgpt/`](../scripts/chatgpt/import.ts)                                                                                                                                                                            | Small            |
 | Add Anthropic API keys                                                    | `Transport` at [`conversation.ts:51`](../apps/app/src/conversation.ts#L51), [`credentials.ts`](../apps/app/src/credentials.ts), [`model-access-gateway.server.ts:12`](../apps/app/src/lib/model-access-gateway.server.ts#L12) | Small            |
-| Host Chrome service and new viewer                                        | Speak the protocols in `computer/image/`; replace noVNC in `live-screen.tsx`                                                                                                                                                  | Medium           |
+| Local shell and Chrome service, with a new viewer                         | Speak the protocols in `computer/image/`; replace noVNC in `live-screen.tsx`; reword tool text that names `/work` and Linux                                                                                                   | Medium           |
+| MCP client and its approvals                                              | [`credentials.ts`](../apps/app/src/credentials.ts), [`app-tools.ts`](../apps/app/src/app-tools.ts), [`app-actions.ts`](../apps/app/src/app-actions.ts), Apps page                                                             | Medium           |
 | Vendor-run loop (Claude, Copilot)                                         | Extract an interface from `Conversation`, [`conversation.ts:607`](../apps/app/src/conversation.ts#L607)                                                                                                                       | **Large; defer** |
 
 Defer the last row because Ditto's loop owns approvals, pausing, removal of untrusted content and compaction. A vendor loop would need each rebuilt **[C, I]**. If you do build it, start a fresh vendor session per turn, turn off the vendor's own shell, file and web tools, and serve Ditto's tools over MCP.
 
-Composio apps can work locally, but each user needs their own key. Never ship yours in the CLI.
+Never ship your own Composio key in the CLI.
 
 ## Security rules that must ship in v1
 
@@ -179,47 +207,49 @@ OpenCode shipped [an unauthenticated local server](https://github.com/advisories
 3. **A URL never grants access by itself.** Use a one-time pairing secret in the URL fragment, valid for five minutes, then approve the device in the terminal.
 4. **Give each device its own session.** Store only its hash, list devices, and close open sockets on revocation.
 5. **Limit pairing attempts globally**, not only per address.
-6. **No unsandboxed shell.** Give each bot write access to its own folder. Block the home folder, Ditto's data, vendor logins and Chrome's debugging port.
-7. **Lock down the computer service.** The image's ports have no authentication today, so add a token and bind to loopback.
+6. **Command review is on by default**, and only the owner can switch to Full access, on the machine itself.
+7. **Lock down the computer service.** Bind it to loopback and require a token on every request.
 8. **Keep plan tokens on the machine.** Hosted Ditto never receives or relays them.
-9. **Keep existing approvals.** [ADR-0009](../docs/adr/0009-bind-approval-to-the-reviewed-action.md), [ADR-0014](../docs/adr/0014-ask-the-owner-before-the-shared-computer-reaches-a-site.md) and [ADR-0015](../docs/adr/0015-review-bot-actions-before-they-run.md) apply in Local too.
-10. **Show the real protection level**, and include one command that closes the tunnel and signs out every device.
+9. **Keep existing approvals.** [ADR-0009](../docs/adr/0009-bind-approval-to-the-reviewed-action.md) and [ADR-0015](../docs/adr/0015-review-bot-actions-before-they-run.md) apply in Local too, including to MCP actions.
+10. **Say that bots run as the user**, and include one command that closes the tunnel and signs out every device.
 
 ## Build plan
 
-Run spikes 1 to 4 before committing to the product work. Spike 2 can start now under `alchemy dev`.
+Run all five spikes before committing to the product work. Spike 2 can start now under `alchemy dev`.
 
-| Spike                                                 | Pass                                                                                                   | If it fails                                                     |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| **1. Ditto on `workerd`** with `config.capnp`         | Migrations run, a bot answers, data survives a forced kill, an overdue alarm fires                     | Try Miniflare with the same bundle. Don't start a Node rewrite  |
-| **2. ChatGPT with someone else's account**            | Sign-in works with no approval; a turn with a tool call and screenshot completes; the token refreshes  | Technical failure: `codex app-server`. Policy refusal: API keys |
-| **3. Docker computer** through a local `Instance`     | Fence verified; shell, browser and live view work; restart leaves no stray containers                  | Fix the interface before starting host mode                     |
-| **4. Phone access** over Tailscale and a quick tunnel | Pair, chat and watch the screen; reconnect after sleep with no lost messages; bandwidth measured       | Chat-only remote access first                                   |
-| **5. macOS host mode**                                | Chrome works; the shell can't read a test secret or reach Chrome's port; an unapproved site is blocked | Docker stays the default                                        |
+| Spike                                                      | Pass                                                                                                                                         | If it fails                                                     |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| **1. Ditto on `workerd`** with `config.capnp`              | Migrations run, a bot answers, data survives a forced kill, an overdue alarm fires                                                           | Try Miniflare with the same bundle. Don't start a Node rewrite  |
+| **2. ChatGPT with someone else's account**                 | Sign-in works with no approval; a turn with a tool call and screenshot completes; the token refreshes                                        | Technical failure: `codex app-server`. Policy refusal: API keys |
+| **3. Local computer** through a local `Instance`, on macOS | `gh` works with its existing login; a risky command waits for approval; Chrome and the live view work                                        | Use the Docker image for the first release                      |
+| **4. Phone access** over Tailscale and a quick tunnel      | Pair, chat and watch the screen; reconnect after sleep with no lost messages; bandwidth measured                                             | Chat-only remote access first                                   |
+| **5. Gmail over MCP**                                      | Ditto signs in to Composio Connect from the user's browser; five emails are read; sending one asks first; the remote shell tools stay hidden | Google's own Gmail server                                       |
 
 Then build in this order:
 
-1. **Local alpha:** `ditto start`, ChatGPT plan and API keys, Docker computer, this machine only.
-2. **Remote beta:** `ditto pair`, device list, Tailscale, "computer offline" state, optional background service.
-3. **Easy install:** host Chrome and sandboxed shell by default; an arm64 Docker image.
+1. **Local alpha:** `ditto start`, ChatGPT plan and API keys, the user's shell, Chrome with a Ditto profile, this machine only.
+2. **Connectors:** remote MCP servers, with Composio Connect as the suggested one.
+3. **Remote beta:** `ditto pair`, device list, Tailscale, "computer offline" state, optional background service.
 4. **Ditto tunnel:** named tunnels from the hosted Worker, released when the CLI stops, on a separate domain from the hosted app.
-5. **Later, if wanted:** Claude plan after approval, Copilot, a cloud-to-local connector.
+5. **Later, if wanted:** the Isolated Docker option, MCP servers run as local commands, Claude plan after approval, Copilot, a cloud-to-local connector.
 
 ## Decisions to record
 
 **New ADRs**
 
 - **Local mode:** what runs where, the runtime, and who can see what.
-- **The local computer:** protection levels, sandbox rules, and no use of the real browser profile.
+- **The local computer:** bots run as the user, what review does and doesn't protect, and a browser that stays signed out.
+- **MCP connectors:** who holds the tokens, and how reads and changes are told apart.
 - **Remote access and pairing:** tunnel choice, sessions, and what Cloudflare can read.
 
 **ADRs to amend**
 
 - [ADR-0003](../docs/adr/0003-use-owner-supplied-model-access.md): ChatGPT plan for Local and self-deployed; Cloud needs OpenAI's approval.
 - [ADR-0011](../docs/adr/0011-let-the-operator-include-a-model.md): add Local as a third way to run Ditto. Your "Cloud" covers its existing self-deployed and hosted modes.
-- [ADR-0013](../docs/adr/0013-run-the-shared-computer-on-cloudflare-containers.md): the computer may be a local container or host Chrome.
-- [ADR-0014](../docs/adr/0014-ask-the-owner-before-the-shared-computer-reaches-a-site.md): define what counts as proof of site blocking in host mode.
-- [ADR-0016](../docs/adr/0016-keep-accounts-outside-the-shared-computer.md): the main conflict. In host mode, the user's real accounts sit on the same disk as the bot's shell.
+- [ADR-0013](../docs/adr/0013-run-the-shared-computer-on-cloudflare-containers.md): in Local, the computer is the user's shell and a separate Chrome profile.
+- [ADR-0014](../docs/adr/0014-ask-the-owner-before-the-shared-computer-reaches-a-site.md): site approval does not cover the Local shell.
+- [ADR-0019](../docs/adr/0019-let-composio-hold-app-access.md): Local can also use MCP servers, called by Ditto and not by Composio's API.
+- [ADR-0016](../docs/adr/0016-keep-accounts-outside-the-shared-computer.md): the main conflict. In Local, the bot's shell can use the user's signed-in CLIs. The browser rule stays.
 
 Also update "Shared computer" in [`GLOSSARY.md`](../GLOSSARY.md), and the licence note in the decision record, which predates the MIT licence.
 
@@ -228,5 +258,4 @@ Also update "Shared computer" in [`GLOSSARY.md`](../GLOSSARY.md), and the licenc
 1. **Will Ditto Cloud be paid?** If so, ask OpenAI whether free, open-source Local still qualifies.
 2. **Will you ask Anthropic for approval?** I would, but I would not hold the launch for it.
 3. **Is Tailscale acceptable for the first remote version?** I recommend yes; the alternative is running a tunnel service from day one.
-4. **Which platform comes first?** I suggest macOS and Linux, with Windows limited to Docker for the shell.
-5. **Is a weaker sandbox acceptable as the default?** If not, keep Docker as the default and accept the heavier install.
+4. **Which platform comes first?** I suggest macOS and Linux. Windows needs its own test.
