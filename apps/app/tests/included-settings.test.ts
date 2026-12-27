@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { includedSource } from "../src/lib/included-settings.ts";
+
+const ORIGIN = "https://ditto.example";
+const KEY = "sk-operator-SECRET";
+const LARGE = {
+	id: "vendor/large",
+	name: "Large",
+	contextWindow: 200_000,
+	maxTokens: 8_000,
+	prices: { input: 0.5, cachedInput: 0.05, output: 2 },
+};
+const SMALL = { ...LARGE, id: "vendor/small", name: "Small" };
+const settings = (models: unknown = [LARGE, SMALL]) => ({
+	INCLUDED_BASE_URL: "https://models.example.com/v1/",
+	INCLUDED_API_KEY: KEY,
+	INCLUDED_MODELS: typeof models === "string" ? models : JSON.stringify(models),
+});
+
+const refusalOf = (given: Parameters<typeof includedSource>[0]) => {
+	try {
+		includedSource(given, ORIGIN);
+	} catch (error) {
+		return String(error);
+	}
+	throw new Error("These settings were accepted");
+};
+
+describe("the operator's settings for included models", () => {
+	it("offer every listed model, in order, from the operator's address", () => {
+		expect(includedSource(settings(), ORIGIN)).toEqual({
+			through: "provider",
+			url: "https://models.example.com/v1",
+			key: KEY,
+			models: [LARGE, SMALL],
+		});
+	});
+
+	it("offer the Workers AI model alone, or nothing", () => {
+		expect(includedSource({ INCLUDED_MODEL: "on" }, ORIGIN)).toMatchObject({
+			through: "workers-ai",
+			models: [{ name: "DeepSeek V4.1 Flash" }],
+		});
+		const blank = { INCLUDED_BASE_URL: "", INCLUDED_API_KEY: "", INCLUDED_MODELS: "" };
+		expect(includedSource({ INCLUDED_MODEL: "off", ...blank }, ORIGIN)).toBeNull();
+		expect(includedSource({}, ORIGIN)).toBeNull();
+	});
+
+	it("name both settings when both kinds are set", () => {
+		const refusal = refusalOf({ ...settings(), INCLUDED_MODEL: "on" });
+		expect(refusal).toContain("INCLUDED_MODEL ");
+		expect(refusal).toContain("INCLUDED_BASE_URL");
+	});
+
+	it.each([
+		["INCLUDED_MODEL", { INCLUDED_MODEL: "yes" }],
+		["INCLUDED_BASE_URL", { ...settings(), INCLUDED_BASE_URL: "" }],
+		["INCLUDED_BASE_URL", { INCLUDED_API_KEY: KEY }],
+		["INCLUDED_BASE_URL", { ...settings(), INCLUDED_BASE_URL: "http://models.example.com/v1" }],
+		["INCLUDED_BASE_URL", { ...settings(), INCLUDED_BASE_URL: `${ORIGIN}/v1` }],
+		["INCLUDED_API_KEY", { ...settings(), INCLUDED_API_KEY: "" }],
+		["INCLUDED_API_KEY", { ...settings(), INCLUDED_API_KEY: `${KEY}\nmore` }],
+		["INCLUDED_MODELS", { ...settings(), INCLUDED_MODELS: "" }],
+		["INCLUDED_MODELS", settings("[{")],
+		["INCLUDED_MODELS", settings([])],
+		["INCLUDED_MODELS", settings(LARGE)],
+	])("name %s when it is missing or wrong, and never show the key", (setting, given) => {
+		const refusal = refusalOf(given);
+		expect(refusal).toMatch(new RegExp(`^Error: ${setting}\\b`));
+		expect(refusal).not.toContain(KEY);
+	});
+
+	it.each([
+		["model 2, id", { id: "" }],
+		["model 2, id", { id: LARGE.id }],
+		["model 2, name", { name: LARGE.name }],
+		["model 2, contextWindow", { contextWindow: "200k" }],
+		["model 2, contextWindow", { contextWindow: 4_000 }],
+		["model 2, maxTokens", { maxTokens: 200_000 }],
+		["model 2, prices", { prices: undefined }],
+		["model 2, prices.cachedInput", { prices: { input: 1, output: 1 } }],
+		["model 2, prices.output", { prices: { ...LARGE.prices, output: -1 } }],
+	])("say which part of the list is wrong: %s", (part, wrong) => {
+		expect(refusalOf(settings([LARGE, { ...SMALL, ...wrong }]))).toContain(
+			`INCLUDED_MODELS: ${part} `,
+		);
+	});
+});

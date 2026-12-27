@@ -1,18 +1,23 @@
 import type { BrowserContext } from "playwright";
 import { expect, inject } from "vite-plus/test";
 
+import type { OfferedForTest } from "../../src/lib/test-stage.ts";
 import type { Said } from "../auth/fake-model.ts";
 import type { WorkersAiFault, WorkersAiReply, WorkersAiRequest } from "../auth/fake-workers-ai.ts";
 
 const control = (path: string, init?: RequestInit) =>
 	fetch(`${inject("upstreamUrl")}/__workers-ai/${path}`, init);
 
-export async function offerIncluded(context: BrowserContext, offered: boolean) {
+export async function offerIncluded(context: BrowserContext, offered: OfferedForTest) {
 	const response = await context.request.put("/api/models/__test/included", { data: { offered } });
 	expect(response.status()).toBe(204);
 }
 
-export const INCLUDED_PAIR = { connectionId: "included", model: "DeepSeek V4.1 Flash" };
+export const INCLUDED_PAIR = {
+	connectionId: "included",
+	model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+	name: "DeepSeek V4.1 Flash",
+};
 
 export async function useIncluded(context: BrowserContext) {
 	await offerIncluded(context, true);

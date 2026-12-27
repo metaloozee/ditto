@@ -10,9 +10,11 @@ Every included request goes through the account's Credentials object. A Bot neve
 
 ## Any provider, with spending limits (2026-12-27)
 
-The first version offered one Workers AI model and set no spending limit "while Ditto is early". [Spec #199](https://github.com/metaloozee/ditto/issues/199) changes both. Until its tickets merge, the code still works the old way.
+The first version offered one Workers AI model and set no spending limit "while Ditto is early". [Spec #199](https://github.com/metaloozee/ditto/issues/199) changes both. Any provider works since #190. Until #191 and #207 merge, there is still no spending limit.
 
-- **Provider.** The operator can include a list of models from one provider that speaks OpenAI's chat completions API. Workers AI alone still works. A deployment uses one or the other.
+- **Provider.** The operator can include a list of models from one provider that speaks OpenAI's chat completions API. Workers AI alone still works. A deployment uses one or the other, and setting both stops the deploy.
+- **A refused operator key** is the operator's to fix, so owners read that the model isn't available, never that they should reconnect. Ditto asks the provider once more with a small request, because a provider can also refuse one message: if that one is answered, only the reply fails.
+- **A removed model** keeps its name with every pair that used it. A waiting reply stays, says so, and moves only when the owner picks another model. Only Workers AI retires a model by itself (HTTP 410): from another provider, that status more likely means a wrong address or model ID, so the reply fails and the log says why.
 - **Limits.** The operator can set a monthly limit in US dollars for each account and one for the deployment. One limit alone isn't enough: many accounts within theirs can still add up to a large bill, and one person can use up everyone's share.
 - **Reserve, then settle.** Before a request, Ditto reserves the most it could cost, and afterwards replaces that with the real usage. Counting only afterwards would let requests that run together pass the limit together.
 - **Where totals live.** The account's month is in its Credentials object. The deployment's month is in D1, changed by one conditional update, because no single object sees every account.

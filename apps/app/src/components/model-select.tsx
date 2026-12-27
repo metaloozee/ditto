@@ -106,7 +106,7 @@ export function ModelSelect({
 							{current && <ProviderMark source={current.source} className="text-ink/70" />}
 							<span className="min-w-0 truncate">{name}</span>
 							<span className="max-w-2/5 shrink-0 truncate text-caption text-ink/70">
-								{current?.name ?? "Disconnected"}
+								{current?.name ?? (value?.connectionId === INCLUDED ? "Included" : "Disconnected")}
 							</span>
 						</>
 					) : (

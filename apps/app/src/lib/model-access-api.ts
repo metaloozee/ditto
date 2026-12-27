@@ -11,6 +11,7 @@ import {
 	type NewConnection,
 	PROVIDER_KINDS,
 	type ProviderAccess,
+	withoutLimit,
 } from "#/lib/model-connections.ts";
 
 export const getModelAccess = createServerFn({ method: "GET" }).handler(
@@ -45,6 +46,7 @@ export const refusalSchema = z.object({ error: z.string() });
 export const pairSchema: z.ZodMiniType<Pair> = z.object({
 	connectionId: z.string(),
 	model: z.string(),
+	name: z.optional(z.string()),
 });
 
 const viewSchema: z.ZodMiniType<ModelAccessView> = z.object({
@@ -60,7 +62,13 @@ const viewSchema: z.ZodMiniType<ModelAccessView> = z.object({
 		}),
 	),
 	defaultPair: z.nullable(pairSchema),
-	included: z.optional(z.string()),
+	included: z.optional(
+		z.object({
+			models: z.array(
+				z.object({ id: z.string(), name: z.string(), unavailable: z.optional(z.boolean()) }),
+			),
+		}),
+	),
 });
 
 export async function refusal(response: Response | null): Promise<string | undefined> {
@@ -152,7 +160,7 @@ export function accessOf(view: ModelAccessView): ModelAccess {
 		connections: view.connections.map(({ resetsAt, ...connection }) =>
 			resetsAt ? { ...connection, resetsAt: new Date(resetsAt) } : connection,
 		),
-		included: view.included,
+		included: view.included && withoutLimit(view.included.models),
 	};
 }
 

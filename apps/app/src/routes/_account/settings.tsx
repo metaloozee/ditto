@@ -43,7 +43,7 @@ import {
 	saveConnection,
 } from "#/lib/model-access-api.ts";
 import type { Pair } from "#/lib/model-access.ts";
-import { providerName, unlimitedMonth } from "#/lib/model-connections.ts";
+import { providerName } from "#/lib/model-connections.ts";
 import { openWorkspace } from "#/lib/workspace.ts";
 import type { ActionRule, ApprovedSites } from "#/workspace-rpc.ts";
 
@@ -226,7 +226,6 @@ function Settings() {
 					<>
 						<ModelConnections
 							{...accessOf(modelAccess)}
-							included={modelAccess.included ? unlimitedMonth(modelAccess.included) : undefined}
 							defaultModel={modelAccess.defaultPair ?? undefined}
 							onDefaultModelChange={(pair) => void chooseDefault(pair)}
 							onCheckKey={async (access) => {

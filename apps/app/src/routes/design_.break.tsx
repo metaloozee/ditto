@@ -96,7 +96,12 @@ import {
 } from "#/components/workspace.tsx";
 import type { AppChange, AppConnection, BotApp, ShownApp } from "#/lib/apps.ts";
 import type { BotState } from "#/lib/bot-activity.ts";
-import type { ConnectionTrouble, IncludedMonth, ModelConnection } from "#/lib/model-connections.ts";
+import {
+	type ConnectionTrouble,
+	type IncludedMonth,
+	type ModelConnection,
+	withoutLimit,
+} from "#/lib/model-connections.ts";
 import type { Task } from "#/lib/tasks.ts";
 
 import { appNamed, APPS, GITHUB } from "./-apps-sample.ts";
@@ -255,7 +260,7 @@ const connected = (id: string, model: string, trouble?: ConnectionTrouble): Mode
 });
 const access = (text: string) => ({
 	connections: [connected("oc", text), connected("oc-2", "Model B", "ReconnectNeeded")],
-	included: text,
+	included: withoutLimit([{ id: text, name: text }]),
 });
 const connections = (text: string, count: number): ModelConnection[] =>
 	names(count).map((id, at) => ({

@@ -45,3 +45,6 @@ export function faultOf(
 	if (answer && answer.status >= 500) return { state: "Unavailable" };
 	return null;
 }
+
+export const onOperatorsAccount = (fault: Fault | null): Fault | null =>
+	fault?.state === "OutOfCredit" ? { ...fault, state: "Unavailable" } : fault;

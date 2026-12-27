@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
+import { OPERATOR_KEY } from "../auth/setup.ts";
 import { open } from "../auth/visitor.ts";
 import { addressAsked, at, computer, start, stop } from "./computer.ts";
 import {
@@ -17,6 +18,7 @@ import {
 	addSpecialist,
 	botPath,
 	botStored,
+	chooseDefault,
 	composer,
 	connectKey,
 	connections,
@@ -36,9 +38,12 @@ import {
 	stored as credentialsStored,
 	view,
 	windowed,
+	writeCredentialsStored,
 } from "./owner.ts";
+import { LARGE, SMALL } from "./provider.ts";
 import {
 	failNextWorkersAiRequest,
+	offerIncluded,
 	replyToNextTurnOf,
 	retireWorkersAiAccount,
 	scopeWorkersAiAccount,
@@ -475,4 +480,54 @@ describe("a paused turn whose answer comes while its model is limited", () => {
 		},
 		90_000,
 	);
+});
+
+describe("an included model that stops answering", () => {
+	it("leaves the operator's other models to the bots that use them", async () => {
+		const { context, workspaceId, botId } = await owner();
+		onTestFinished(() => clearOpenCodeFault(OPERATOR_KEY));
+		await offerIncluded(context, [LARGE, SMALL]);
+		await chooseDefault(context, { connectionId: "included", model: LARGE });
+		await failOpenCode(OPERATOR_KEY, { status: 503 });
+		const stopped = await post(context, workspaceId, botId, "Write the brief.");
+		expect(stopped.body).toContain('"status":"interrupted"');
+
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const chosen = await context.request.put(`${botPath(workspaceId, writer)}/model`, {
+			data: { override: { connectionId: "included", model: SMALL } },
+		});
+		expect(chosen.status()).toBe(204);
+		await clearOpenCodeFault(OPERATOR_KEY);
+		const answered = await post(context, workspaceId, writer, "Draft the summary.");
+		expect(answered.body).toContain('"status":"completed"');
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
+			.toMatchObject([{ status: "completed" }]);
+	}, 60_000);
+
+	it("still wakes the bots it had stopped before faults were kept for each model", async () => {
+		const { context, accountId, workspaceId, botId } = await owner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		await failNextWorkersAiRequest({ status: 429, account: accountId });
+		await replyToNextTurnOf("Ditto", { deltas: ["All done."] }, accountId);
+		await failNextOfCredentials(context, { records: 4 });
+		await post(context, workspaceId, botId, "Write the brief.");
+		await writeCredentialsStored(context, {
+			"fault:included": {
+				state: "Throttled",
+				accountId,
+				model: "DeepSeek V4.1 Flash",
+				attempt: 0,
+				probeAt: 0,
+				bots: [botId],
+			},
+		});
+		expect(await credentialsStored(context)).not.toContain('"fault:included"');
+		expect((await context.request.post("/api/models/included/check")).status()).toBe(200);
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
+			.toMatchObject([{ status: "completed", reply: "All done." }]);
+	}, 60_000);
 });

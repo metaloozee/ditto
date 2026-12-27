@@ -176,8 +176,8 @@ export interface IncludedMonth {
 
 const nextMonth = (now: Date) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1));
 
-export const unlimitedMonth = (model: string): IncludedMonth => ({
-	models: [{ id: model, name: model }],
+export const withoutLimit = (models: readonly IncludedModel[]): IncludedMonth => ({
+	models,
 	used: 0,
 	resetsAt: nextMonth(new Date()),
 });

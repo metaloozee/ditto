@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 
 import type { BotRpc } from "./apps/app/src/bot-rpc.ts";
 import type { CredentialsRpc } from "./apps/app/src/credentials-rpc.ts";
+import { includedSource } from "./apps/app/src/lib/included-settings.ts";
 import type { WorkspaceRpc } from "./apps/app/src/workspace-rpc.ts";
 
 const AuthDatabase = Cloudflare.D1.Database("auth-db", {
@@ -32,6 +33,27 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 		const includedModel = yield* Effect.orDie(
 			Config.String("INCLUDED_MODEL").pipe(Config.withDefault("off")),
 		);
+		const setting = (name: string) =>
+			Effect.orDie(Config.String(name).pipe(Config.withDefault("")));
+		const operatorsUrl = yield* setting("INCLUDED_BASE_URL");
+		const operatorsModels = yield* setting("INCLUDED_MODELS");
+		const included = includedSource(
+			{
+				INCLUDED_MODEL: includedModel,
+				INCLUDED_BASE_URL: operatorsUrl,
+				INCLUDED_API_KEY: yield* setting("INCLUDED_API_KEY"),
+				INCLUDED_MODELS: operatorsModels,
+			},
+			origin.origin,
+		);
+		const operatorsProvider: Cloudflare.WorkerBindingProps =
+			included?.through === "provider"
+				? {
+						INCLUDED_BASE_URL: operatorsUrl,
+						INCLUDED_API_KEY: Config.Redacted("INCLUDED_API_KEY"),
+						INCLUDED_MODELS: operatorsModels,
+					}
+				: {};
 		const composioKey = yield* Effect.orDie(
 			Config.String("COMPOSIO_API_KEY").pipe(Config.withDefault("")),
 		);
@@ -53,7 +75,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 						}),
 						AI_GATEWAY_ID: "test-gateway",
 					}
-				: includedModel === "on"
+				: included?.through === "workers-ai"
 					? {
 							AI: Cloudflare.Workers.AI(),
 							AI_GATEWAY_ID: (yield* Cloudflare.AI.Gateway("gateway", { collectLogs: false }))
@@ -87,6 +109,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				SCREEN_LIMIT: Config.String("SCREEN_LIMIT").pipe(Config.withDefault("2")),
 				CREDENTIALS_ENCRYPTION_KEY: Config.Redacted("CREDENTIALS_ENCRYPTION_KEY"),
 				...workersAi,
+				...operatorsProvider,
 				...composio,
 				INCLUDED_MODEL: includedModel,
 				BOT: Cloudflare.DurableObject<BotRpc>("bot", { className: "Bot" }),

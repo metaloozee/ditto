@@ -38,8 +38,9 @@ import {
 	offersPair,
 	type Pair,
 	pairLabel,
+	pairModel,
 } from "#/lib/model-access.ts";
-import { troubleView, unlimitedMonth } from "#/lib/model-connections.ts";
+import { troubleView } from "#/lib/model-connections.ts";
 
 export function TaskSheet({
 	open,
@@ -215,20 +216,20 @@ function ModelSetting({
 }) {
 	const id = useId();
 	const [choosing, setChoosing] = useState(override !== undefined);
-	const groups = modelGroups(
-		access.connections,
-		access.included ? unlimitedMonth(access.included) : undefined,
-	);
+	const groups = modelGroups(access.connections, access.included);
 	const [firstPickable] = groups
 		.filter((group) => !group.trouble)
 		.flatMap(({ connectionId, models }) =>
-			models.map((each) => ({ connectionId, model: each.id })),
+			models.filter((each) => !each.unavailable).map((each) => ({ connectionId, model: each.id })),
 		);
 	const lost = override && !offersPair(access, override) ? override : undefined;
+	const usableDefault = defaultPair && offersPair(access, defaultPair) ? defaultPair : undefined;
+	const removedDefault =
+		defaultPair?.connectionId === INCLUDED && !usableDefault ? defaultPair : undefined;
 	const choose = (next: boolean) => {
 		if (next === choosing) return;
 		setChoosing(next);
-		onOverrideChange(next ? (override ?? defaultPair ?? firstPickable) : undefined);
+		onOverrideChange(next ? (override ?? usableDefault ?? firstPickable) : undefined);
 	};
 	return (
 		<fieldset className="flex flex-col gap-3">
@@ -247,7 +248,13 @@ function ModelSetting({
 					id={`${id}-default`}
 					value="default"
 					label="Use the default"
-					detail={defaultPair ? pairLabel(access, defaultPair) : "No default yet"}
+					detail={
+						removedDefault
+							? removedModel(pairModel(access, removedDefault))
+							: defaultPair
+								? pairLabel(access, defaultPair)
+								: "No default yet"
+					}
 					onSelect={() => choose(false)}
 				/>
 				<Choice
@@ -272,7 +279,7 @@ function ModelSetting({
 										className="mt-2"
 										error={
 											lost.connectionId === INCLUDED
-												? removedModel(lost.model)
+												? removedModel(pairModel(access, lost))
 												: `${lost.model} is no longer offered. Choose another model.`
 										}
 									/>
