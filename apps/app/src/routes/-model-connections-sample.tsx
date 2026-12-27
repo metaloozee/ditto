@@ -27,6 +27,7 @@ import {
 	type ProviderKind,
 	providerName,
 } from "#/lib/model-connections.ts";
+import { FIXED_ADDRESSES } from "#/lib/provider-address.ts";
 
 import { sampleTabs } from "./-sample.tsx";
 
@@ -49,6 +50,7 @@ export const CONNECT_STATES = [
 	"provider-silent",
 	"address-silent",
 	"address-refused",
+	"no-credit",
 	"model-unknown",
 	"model-no-tools",
 ] as const;
@@ -80,24 +82,20 @@ type PanelState = (
 )[number];
 type ReplyState = (typeof REPLY_STATES)[number];
 
-const PRESETS: Record<Exclude<ProviderKind, "custom">, string> = {
-	openai: "https://api.openai.com/v1",
-	openrouter: "https://openrouter.ai/api/v1",
-	opencode: "https://opencode.ai/zen/go/v1",
-};
 const STUDIO = "https://models.lovelace.studio/v1";
 const NO_LIST = "https://no-list.example.com/v1";
 const SILENT = "https://silent.example.com/v1";
 const WRONG_KEY = "wrong-key";
 const SILENT_KEY = "silent-key";
 const UNKNOWN_MODEL = "gpt-7-unreleased";
+const NO_CREDIT = "openai/gpt-5.5";
 const NO_TOOLS = "text-embedding-4-large";
 const OPENROUTER_LISTED = [
 	"anthropic/claude-opus-5.6",
 	"anthropic/claude-sonnet-5.6",
 	"anthropic/claude-haiku-5.5",
 	"openai/gpt-6-luna",
-	"openai/gpt-5.5",
+	NO_CREDIT,
 	"openai/gpt-5.4-mini",
 	"google/gemini-3.5-pro",
 	"google/gemini-3.5-flash",
@@ -124,14 +122,14 @@ const SEVERAL: ModelConnection[] = [
 		id: "openai",
 		kind: "openai",
 		name: "OpenAI",
-		url: PRESETS.openai,
+		url: FIXED_ADDRESSES.openai,
 		models: [model("gpt-6-luna", 400_000), model("gpt-5.4-mini")],
 	},
 	{
 		id: "openrouter",
 		kind: "openrouter",
 		name: "OpenRouter",
-		url: PRESETS.openrouter,
+		url: FIXED_ADDRESSES.openrouter,
 		models: [
 			model("anthropic/claude-sonnet-5.6", 200_000),
 			model("google/gemini-3.5-flash", 1_000_000),
@@ -145,7 +143,7 @@ const SEVERAL: ModelConnection[] = [
 		id: "opencode",
 		kind: "opencode",
 		name: "OpenCode",
-		url: PRESETS.opencode,
+		url: FIXED_ADDRESSES.opencode,
 		models: [model("glm-5.3"), model("deepseek-v4.1-flash")],
 		trouble: "ReconnectNeeded",
 	},
@@ -212,6 +210,15 @@ const CONNECT_STARTS: Record<(typeof CONNECT_STATES)[number], ConnectStart> = {
 		url: "http://localhost:8080/v1",
 		key: "sample-key",
 		failure: "AddressRefused",
+	},
+	"no-credit": {
+		step: "model",
+		kind: "openrouter",
+		key: "sample-key",
+		listed: LISTED.openrouter,
+		accepted: true,
+		models: [model(NO_CREDIT)],
+		failure: "OutOfCredit",
 	},
 	"model-unknown": {
 		step: "model",
@@ -285,10 +292,11 @@ function addressFailure({ url, key }: Pick<ProviderAccess, "url" | "key">) {
 function modelFailure(models: readonly ConnectedModel[]): ConnectFailure | undefined {
 	const first = models[0]?.id;
 	if (first === UNKNOWN_MODEL) return "ModelUnknown";
+	if (first === NO_CREDIT) return "OutOfCredit";
 	return first === NO_TOOLS ? "ModelWithoutTools" : undefined;
 }
 
-const urlOf = ({ kind, url }: ProviderAccess) => (kind === "custom" ? url : PRESETS[kind]);
+const urlOf = ({ kind, url }: ProviderAccess) => (kind === "custom" ? url : FIXED_ADDRESSES[kind]);
 
 function useSampleConnections(state: PanelState, wait: Wait) {
 	const [connections, setConnections] = useState(

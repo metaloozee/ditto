@@ -1,10 +1,10 @@
 import * as z from "zod/mini";
 
 import {
-	CONNECTABLE_KINDS,
 	type ConnectionEdit,
 	LARGEST_CONTEXT_WINDOW,
 	type NewConnection,
+	PROVIDER_KINDS,
 	type ProviderAccess,
 	SMALLEST_CONTEXT_WINDOW,
 } from "./model-connections.ts";
@@ -25,7 +25,7 @@ const models = z
 		z.refine((each) => new Set(each.map(({ id }) => id)).size === each.length),
 	);
 
-const access = { kind: z.enum(CONNECTABLE_KINDS), url: address, key: text(4096) };
+const access = { kind: z.enum(PROVIDER_KINDS), url: address, key: text(4096) };
 
 export const accessSchema: z.ZodMiniType<ProviderAccess> = z.object(access);
 

@@ -102,7 +102,7 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	thread: z.optional(threadSchema),
 	reply: z.string(),
 	status: z.enum(["running", ...ENDED]),
-	interruption: z.optional(z.enum(["Throttled", "Unavailable", "ReconnectNeeded"])),
+	interruption: z.optional(z.enum(["OutOfCredit", "Throttled", "Unavailable", "ReconnectNeeded"])),
 	siteRequests: z.optional(
 		z.array(z.object({ host: z.string(), url: z.string(), at: z.number() })),
 	),

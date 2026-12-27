@@ -3,9 +3,9 @@ import * as z from "zod/mini";
 
 import type { AuthEnv } from "./lib/auth.ts";
 import { belongsTo } from "./lib/provider-address.ts";
-import { isLimitText } from "./lib/provider-fault.ts";
+import { knownReasonIn } from "./lib/provider-fault.ts";
 
-const ERROR_BODY_LIMIT = 16_384;
+export const ERROR_BODY_LIMIT = 16_384;
 const KEPT_HEADERS = ["retry-after", "retry-after-ms", "x-should-retry"];
 
 export type ProviderEnv = Pick<AuthEnv, "BETTER_AUTH_URL" | "OAUTH_UPSTREAM">;
@@ -28,7 +28,8 @@ export async function readUpTo(response: Response, limit: number): Promise<strin
 }
 
 function reasonIn(said: string): string {
-	if (isLimitText(said)) return "rate_limit_exceeded";
+	const known = knownReasonIn(said);
+	if (known) return known;
 	return getOverflowPatterns().some((pattern) => pattern.test(said))
 		? "context_length_exceeded"
 		: "The provider refused the request.";

@@ -68,7 +68,7 @@ import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { INCLUDED, offeredPair, offersPair, type Pair, withModelId } from "./lib/model-access.ts";
-import { faultOf } from "./lib/provider-fault.ts";
+import { faultOf, isWithoutToolsText, onOperatorsAccount } from "./lib/provider-fault.ts";
 import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
 import { SITE_SETS } from "./lib/site-sets.ts";
 import {
@@ -87,7 +87,7 @@ import {
 	writeFileTool,
 } from "./memory-files.ts";
 import { inOurWords, providerFetch } from "./provider-fetch.ts";
-import { providerModel } from "./provider-model.ts";
+import { completionsModel, providerModel } from "./provider-model.ts";
 import { repeatsWhatOnlyRecalled } from "./recalled-words.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
@@ -587,6 +587,8 @@ function wordsForThread(turn: Turn): string {
 
 const KEY_STAYS_WITH_CREDENTIALS = "the-operators-key-stays-with-credentials";
 const MODEL_STOPPED = "The model stopped answering.";
+const MODEL_WITHOUT_TOOLS =
+	"This reply stopped because its model can’t use tools. Choose another model and ask again.";
 const NO_MODEL = {
 	connection:
 		"This reply stopped because its model connection was removed. Choose a model and ask again.",
@@ -2420,7 +2422,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#broadcast({ type: "reconnect", request: reconnect });
 	}
 
-	#problemWith(turn: Turn, { ended }: Outcome): string | undefined {
+	#problemWith(turn: Turn, outcome: Outcome): string | undefined {
+		const { ended } = outcome;
+		if (ended === "failed" && isWithoutToolsText(outcome.error)) return MODEL_WITHOUT_TOOLS;
 		if (answersAwaited(turn).length > 0) return undefined;
 		const work = this.#appWork?.turnId === turn.id ? this.#appWork : null;
 		if (ended === "out-of-rounds") return RAN_OUT_OF_STEPS;
@@ -3605,7 +3609,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				credential: { type: "api_key", key: KEY_STAYS_WITH_CREDENTIALS },
 				fetch,
 				offered: {
-					...providerModel({ kind: "custom", url }, model),
+					...completionsModel({ kind: "custom", url }, model),
 					maxTokens: model.maxTokens,
 				},
 			};
@@ -3633,7 +3637,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		let status: Ended;
 		let fault: Fault | null = null;
 		const seen: { answer: Response | "unreachable" | null } = { answer: null };
-		const faultFrom = (error?: string) => faultOf(seen.answer, error);
+		const faultFrom = (error?: string) => {
+			const found = faultOf(seen.answer, error);
+			return "included" in grant ? onOperatorsAccount(found) : found;
+		};
 		const nudged = () => signal.reason === CUT_OFF || signal.reason === GIVEN_UP;
 		this.#turn = turn;
 		this.#recalled.clear();

@@ -67,7 +67,7 @@ What a bot receives from the account for one call on a pair: the credential that
 
 **Fault**
 
-Why a model connection or an included model can't answer for now: a limit, an outage, or a credential the provider no longer accepts. Ditto keeps checking until it answers, except for a refused credential, which waits for the account holder to reconnect, and a limit with a known end, such as the spending limit, which it doesn't check with the provider before then.
+Why a model connection or an included model can't answer for now: a limit, used-up credit, an outage, or a credential the provider no longer accepts. Ditto keeps checking until it answers, except for a refused credential, which waits for the account holder to reconnect, and a limit with a known end, such as the spending limit, which it doesn't check with the provider before then.
 _Avoid_: Trouble, error
 
 **Interruption**

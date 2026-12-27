@@ -42,10 +42,20 @@ export type GoogleAuthorization = GoogleIdentity | { cancel: true };
 export type OpenCodeApi = "responses" | "chat-completions";
 
 const OPENCODE = "/opencode.ai/inference/openai/v1";
+const OPENAI = "/api.openai.com/v1";
+const OPENROUTER = "/openrouter.ai/api/v1";
 const OPENCODE_APIS: Record<string, OpenCodeApi> = {
 	[`${OPENCODE}/responses`]: "responses",
 	[`${OPENCODE}/chat/completions`]: "chat-completions",
+	[`${OPENAI}/responses`]: "responses",
+	[`${OPENAI}/chat/completions`]: "chat-completions",
+	[`${OPENROUTER}/chat/completions`]: "chat-completions",
 };
+const OPENAI_LISTED = ["gpt-6.2-sol", "gpt-6-luna"];
+const OPENROUTER_LISTED = [
+	{ id: "z-ai/glm-5.3", supported_parameters: ["max_tokens", "tools"] },
+	{ id: "studio/no-tools", supported_parameters: ["max_tokens"] },
+];
 const OPENCODE_LISTED = [
 	"deepseek-v4.1-flash",
 	"glm-5.3",
@@ -253,6 +263,21 @@ export async function startFakeUpstream() {
 			const { key } = JSON.parse(await body(req)) as { key: string };
 			return json(openCodeHeld.release(key) ? 204 : 404, null);
 		}
+		if (req.method === "GET" && url.pathname === `${OPENROUTER}/models`) {
+			const needed = url.searchParams.get("supported_parameters") ?? "max_tokens";
+			return json(200, {
+				data: OPENROUTER_LISTED.filter((each) => each.supported_parameters.includes(needed)),
+			});
+		}
+		if (req.method === "GET" && [`${OPENROUTER}/key`, `${OPENAI}/models`].includes(url.pathname)) {
+			const key = req.headers.authorization?.replace(/^Bearer /i, "") ?? "";
+			if (!openCodeKeys.has(key)) return json(401, OPENCODE_ERRORS[401]);
+			if (url.pathname === `${OPENROUTER}/key`) return json(200, { data: { limit: null } });
+			return json(200, {
+				object: "list",
+				data: OPENAI_LISTED.map((id) => ({ id, object: "model" })),
+			});
+		}
 		const [, custom, asked] = CUSTOM_PATH.exec(url.pathname) ?? [];
 		if (custom === "silent") return req.destroy();
 		if (custom === "redirects") {
@@ -311,6 +336,17 @@ export async function startFakeUpstream() {
 						code: "model_not_found",
 						message: `The model ${String(model)} does not exist or ${key} has no access to it.`,
 					},
+				});
+			}
+			const hasTools = Array.isArray(tools) && tools.length > 0;
+			if (url.pathname === `${OPENAI}/chat/completions` && hasTools) {
+				return json(400, {
+					error: { message: "Function tools are not supported here. Use /v1/responses." },
+				});
+			}
+			if (model === "studio/no-tools" && hasTools) {
+				return json(404, {
+					error: { code: 404, message: `No endpoints found that support tool use. (${key})` },
 				});
 			}
 			if (stream === true) {

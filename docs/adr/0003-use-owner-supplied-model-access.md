@@ -16,6 +16,8 @@ The first two connections were the owner’s ChatGPT plan and an OpenCode API ke
 
 An owner can connect any provider that speaks OpenAI’s chat completions API, with a base URL and a key, and can have several connections at once. Most providers offer that API, so one kind of connection covers them without an adapter for each.
 
+OpenAI itself is the exception. Its chat completions refuse tools for its newer models, and a bot can’t work without tools, so requests to `api.openai.com` use its Responses API.
+
 The ChatGPT plan goes. Ditto isn’t approved to offer it to other people, and a sign-in that expires and rotates is a second kind of credential that every path has to handle. An owner who used it needs an API key instead. The account's Credentials object deletes a stored sign-in, its fault and a default pair on it when it is next used, and wakes the bots that waited on it so their replies end. A bot that had chosen it needs another model.
 
 ## Consequences

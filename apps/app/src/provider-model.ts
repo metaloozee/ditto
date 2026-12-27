@@ -2,17 +2,18 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { OPENCODE_MODELS } from "@earendil-works/pi-ai/providers/opencode.models";
 
 import type { ConnectedModel, ProviderKind } from "./lib/model-connections.ts";
+import { FIXED_ADDRESSES } from "./lib/provider-address.ts";
 
-export const OPENCODE_ADDRESS = "https://opencode.ai/inference/openai/v1";
 export const SUGGESTED_OUTPUT_LIMIT = 16_384;
 
 const OPENCODE_DEFAULTS = ["deepseek-v4.1-flash", "glm-5.3", "glm-5.3-flash", "gpt-6-luna"];
 
-const isOpenAiHost = (address: string) => new URL(address).hostname === "api.openai.com";
+const isOpenAiHost = (address: string) =>
+	new URL(address).hostname === new URL(FIXED_ADDRESSES.openai).hostname;
 
 const catalogued = (id: string): Model<Api> | undefined =>
 	Object.values<Model<Api>>(OPENCODE_MODELS).find(
-		(each) => each.id === id && each.baseUrl === OPENCODE_ADDRESS,
+		(each) => each.id === id && each.baseUrl === FIXED_ADDRESSES.opencode,
 	);
 
 export const servedByOpenCode = (id: string) => catalogued(id) !== undefined;
@@ -24,16 +25,11 @@ export const openCodeDefaults = (): ConnectedModel[] =>
 		return { id, contextWindow: model.contextWindow };
 	});
 
-export function providerModel(
+export function completionsModel(
 	{ kind, url }: { kind: ProviderKind; url: string },
 	{ id, contextWindow }: ConnectedModel,
-): Model<Api> {
-	const known = kind === "opencode" ? catalogued(id) : undefined;
-	if (known) {
-		const maxTokens = Math.min(known.maxTokens, contextWindow);
-		return { ...known, baseUrl: url, contextWindow, maxTokens };
-	}
-	const model: Model<"openai-completions"> = {
+): Model<"openai-completions"> {
+	return {
 		id,
 		name: id,
 		api: "openai-completions",
@@ -46,5 +42,20 @@ export function providerModel(
 		maxTokens: Math.min(SUGGESTED_OUTPUT_LIMIT, Math.floor(contextWindow / 4)),
 		compat: { supportsStore: isOpenAiHost(url) },
 	};
-	return model;
+}
+
+export function providerModel(
+	access: { kind: ProviderKind; url: string },
+	connected: ConnectedModel,
+): Model<Api> {
+	const { kind, url } = access;
+	const { id, contextWindow } = connected;
+	const known = kind === "opencode" ? catalogued(id) : undefined;
+	if (known) {
+		const maxTokens = Math.min(known.maxTokens, contextWindow);
+		return { ...known, baseUrl: url, contextWindow, maxTokens };
+	}
+	const { compat, ...model } = completionsModel(access, connected);
+	const takesToolsOnlyInResponses = isOpenAiHost(url);
+	return takesToolsOnlyInResponses ? { ...model, api: "openai-responses" } : { ...model, compat };
 }

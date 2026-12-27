@@ -859,6 +859,11 @@ describe("the model connections preview", () => {
 			"Use a public https address, without a username or an IP address.",
 			"Continue",
 		],
+		[
+			"no-credit",
+			"Your account is out of credit. Add some at OpenRouter, then try again.",
+			"Connect",
+		],
 		["model-unknown", "OpenAI doesn’t offer this model to your key.", "Connect"],
 		["model-no-tools", "This model can’t use tools, and bots need them. Pick another.", "Connect"],
 	])(
@@ -875,6 +880,13 @@ describe("the model connections preview", () => {
 			expect(await page.locator(`[id="${described}"]`).textContent()).toBe(reason);
 		},
 	);
+
+	it("shows no address to edit where the provider has only one", async () => {
+		const page = await preview("edit");
+		const sheet = page.getByRole("dialog", { name: "Edit OpenRouter" });
+		await sheet.getByLabel("Name").waitFor();
+		expect(await sheet.getByLabel("Address").count()).toBe(0);
+	});
 
 	it("asks for the key again when a connection’s address changes, and not before", async () => {
 		const page = await preview("connections");

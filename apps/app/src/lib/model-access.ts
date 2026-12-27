@@ -1,11 +1,12 @@
 import {
+	type ConnectionTrouble,
 	type IncludedModel,
 	type IncludedMonth,
 	type ModelConnection,
 	PROVIDERS,
 } from "./model-connections.ts";
 
-export type ConnectionState = "Connected" | "Throttled" | "Unavailable" | "ReconnectNeeded";
+export type ConnectionState = "Connected" | ConnectionTrouble;
 
 export interface Pair {
 	connectionId: string;
@@ -86,7 +87,7 @@ export function canMessage(access: ModelAccess): boolean {
 	return Boolean(access.included) || access.connections.some(({ trouble }) => !trouble);
 }
 
-export type Interruption = "Throttled" | "Unavailable" | "ReconnectNeeded" | "Settled";
+export type Interruption = ConnectionTrouble | "Settled";
 
 export type InterruptionAction =
 	| { kind: "resume"; pair: Pair; primary: true }
@@ -105,6 +106,7 @@ export function interruptionActions(
 						{ kind: "settings", primary: false },
 					]
 				: [{ kind: "settings", primary: false }];
+		case "OutOfCredit":
 		case "Unavailable":
 			return [{ kind: "check", primary: false }];
 		case "ReconnectNeeded":

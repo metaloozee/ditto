@@ -37,6 +37,7 @@ const CHAT = [
 	"running",
 	"limit",
 	"limit-same",
+	"no-credit-card",
 	"unavailable-card",
 	"reconnect-card",
 	"settled",
@@ -123,6 +124,7 @@ function ModelDesigns() {
 const INTERRUPTIONS: Partial<Record<State, Interruption>> = {
 	limit: "Throttled",
 	"limit-same": "Throttled",
+	"no-credit-card": "OutOfCredit",
 	"unavailable-card": "Unavailable",
 	"reconnect-card": "ReconnectNeeded",
 	settled: "Settled",

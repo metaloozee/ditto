@@ -87,6 +87,7 @@ const failureSchema: z.ZodMiniType<{ failure: ConnectFailure }> = z.object({
 		"AddressSilent",
 		"Unavailable",
 		"KeyRefused",
+		"OutOfCredit",
 		"ModelUnknown",
 		"ModelWithoutTools",
 	]),

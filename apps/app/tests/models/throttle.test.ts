@@ -10,6 +10,7 @@ import {
 	failNextOpenCodeRequest,
 	failOpenCode,
 	openCodeAsked,
+	openCodeKey,
 	releaseOpenCodeTurn,
 	replyToNextOpenCodeTurn,
 } from "./opencode.ts";
@@ -20,11 +21,13 @@ import {
 	chooseDefault,
 	composer,
 	connectKey,
+	connections,
 	disconnectOpenCode,
 	evictBot,
 	failNext,
 	failNextOfCredentials,
 	messages,
+	modelAccess,
 	openCodeId,
 	openCodePair,
 	owner,
@@ -34,6 +37,7 @@ import {
 	send,
 	stored as credentialsStored,
 	view,
+	windowed,
 	writeCredentialsStored,
 } from "./owner.ts";
 import { LARGE, SMALL } from "./provider.ts";
@@ -330,6 +334,53 @@ describe("a turn that meets a limit after its connection was removed", () => {
 			]);
 		expect(await credentialsStored(context)).not.toContain("fault:");
 	}, 60_000);
+});
+
+describe("a connection out of credit", () => {
+	it.each([
+		{ kind: "openrouter", name: "OpenRouter", model: "z-ai/glm-5.3", fault: { status: 402 } },
+		{
+			kind: "openai",
+			name: "OpenAI",
+			model: "gpt-6.2-sol",
+			fault: { status: 429, body: { error: { code: "credit_balance_exhausted" } } },
+		},
+	])(
+		"asks for credit at $name, never for another key, and its reply carries on after",
+		async ({ kind, name, model, fault }) => {
+			const { context } = await owner();
+			const key = await openCodeKey();
+			const connect = () =>
+				context.request.post("/api/models", {
+					data: { kind, url: "", key, models: windowed([model]) },
+				});
+			await failNextOpenCodeRequest(key, fault);
+			await expect((await connect()).json()).resolves.toEqual({ failure: "OutOfCredit" });
+			expect((await connect()).status()).toBe(201);
+			await failOpenCode(key, fault);
+
+			const page = await context.newPage();
+			await open(page, "/");
+			await send(page, "Write the brief.");
+			const advice = `Add credit at ${name}. Your key still works, and paused replies carry on.`;
+			await messages(page).getByText(advice).waitFor();
+			await messages(page).getByText("Out of credit", { exact: true }).waitFor();
+			const [connection] = await connections(context);
+			const checked = await context.request.post(`/api/models/${connection?.id}/check`);
+			await expect(checked.json()).resolves.toEqual({ state: "OutOfCredit" });
+			const settings = await context.newPage();
+			await open(settings, "/settings?section=models");
+			await modelAccess(settings).getByText(advice).waitFor();
+			expect(await modelAccess(settings).getByRole("button", { name: "Reconnect" }).count()).toBe(
+				0,
+			);
+
+			await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+			await clearOpenCodeFault(key);
+			await messages(page).getByText("All done.").waitFor({ timeout: 20_000 });
+		},
+		60_000,
+	);
 });
 
 describe("a recorded fault the bot reports again", () => {

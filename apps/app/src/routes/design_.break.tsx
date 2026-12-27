@@ -727,19 +727,21 @@ const PARTS: Record<string, Part> = {
 			/>
 		),
 		states: Object.fromEntries(
-			(["Throttled", "Unavailable", "ReconnectNeeded", "Settled"] as const).map((interruption) => [
-				interruption,
-				<InterruptionCard
-					key={interruption}
-					access={access("Model A")}
-					interruption={interruption}
-					turnPair={{ connectionId: "oc", model: "Model A" }}
-					defaultPair={{ connectionId: "oc-2", model: "Model A" }}
-					settledPair={{ connectionId: "oc-2", model: LONG_WORD }}
-					onResume={noop}
-					onCheck={noop}
-				/>,
-			]),
+			(["OutOfCredit", "Throttled", "Unavailable", "ReconnectNeeded", "Settled"] as const).map(
+				(interruption) => [
+					interruption,
+					<InterruptionCard
+						key={interruption}
+						access={access("Model A")}
+						interruption={interruption}
+						turnPair={{ connectionId: "oc", model: "Model A" }}
+						defaultPair={{ connectionId: "oc-2", model: "Model A" }}
+						settledPair={{ connectionId: "oc-2", model: LONG_WORD }}
+						onResume={noop}
+						onCheck={noop}
+					/>,
+				],
+			),
 		),
 	},
 	"model-connections": {

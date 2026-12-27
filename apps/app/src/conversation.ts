@@ -14,6 +14,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { cloudflareWorkersAIProvider } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai";
 import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
 import {
@@ -610,7 +611,10 @@ const connectionProvider = () =>
 			},
 		},
 		models: [],
-		api: { "openai-completions": openAICompletionsApi() },
+		api: {
+			"openai-completions": openAICompletionsApi(),
+			"openai-responses": openAIResponsesApi(),
+		},
 	});
 
 const PI_RESERVED_TOKENS = 16_384;

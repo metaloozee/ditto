@@ -29,20 +29,40 @@ export function resetsAt(headers: Headers, now = Date.now()): string | undefined
 export const isLimitText = (text: string) =>
 	/rate_limit_exceeded|usage_limit_reached|rate limit/i.test(text);
 
+const NO_CREDIT = "insufficient_quota";
+const CREDIT_IS_USED_UP =
+	/insufficient_quota|credit_balance_exhausted|(?:spend|usage)_limit_exceeded|payment_required|openrouter_(?:credits|key_limit|guardrail_budget|workspace_budget)|"code":\s*402\b/;
+
+const NO_TOOLS = "tools_not_supported";
+const CANNOT_USE_TOOLS =
+	/tools_not_supported|(?:not|n['’]t|that) support (?:tools?\b|tool use|tool call|function call)|\b(?:tools|tool use|tool calling|function tools|function calling)\b(?![[.])[^.[\]]{0,60}?(?:not|n['’]t) supported|tool choice requires --/i;
+
+export const isOutOfCreditText = (text: string) => CREDIT_IS_USED_UP.test(text);
+export const isWithoutToolsText = (text: string) => CANNOT_USE_TOOLS.test(text);
+
+export function knownReasonIn(said: string): string | undefined {
+	if (isOutOfCreditText(said)) return NO_CREDIT;
+	if (isLimitText(said)) return "rate_limit_exceeded";
+	return isWithoutToolsText(said) ? NO_TOOLS : undefined;
+}
+
 export function faultOf(
 	answer: { status: number; headers: Headers } | "unreachable" | null,
 	error = "",
 ): Fault | null {
 	if (answer === "unreachable") return { state: "Unavailable" };
-	if (answer?.status === 429) {
-		const resets = resetsAt(answer.headers);
-		if (answer.headers.get(SPENDING_LIMIT) === "account") {
-			return { state: "Throttled", resetsAt: resets, spendingLimit: "account" };
-		}
-		return resets ? { state: "Throttled", resetsAt: resets } : { state: "Throttled" };
+	const resets = answer ? resetsAt(answer.headers) : undefined;
+	const until = resets ? { resetsAt: resets } : {};
+	if (answer?.headers.get(SPENDING_LIMIT) === "account") {
+		return { state: "Throttled", ...until, spendingLimit: "account" };
 	}
+	if (answer?.status === 402 || isOutOfCreditText(error)) return { state: "OutOfCredit", ...until };
+	if (answer?.status === 429) return { state: "Throttled", ...until };
 	if (isLimitText(error)) return { state: "Throttled" };
 	if (answer?.status === 401 || answer?.status === 403) return { state: "ReconnectNeeded" };
 	if (answer && answer.status >= 500) return { state: "Unavailable" };
 	return null;
 }
+
+export const onOperatorsAccount = (fault: Fault | null): Fault | null =>
+	fault?.state === "OutOfCredit" ? { ...fault, state: "Unavailable" } : fault;

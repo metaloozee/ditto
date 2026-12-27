@@ -49,8 +49,8 @@ import {
 	providerName,
 	PROVIDERS,
 } from "./lib/model-connections.ts";
-import { baseAddress } from "./lib/provider-address.ts";
-import { faultOf, limitReached } from "./lib/provider-fault.ts";
+import { baseAddress, FIXED_ADDRESSES } from "./lib/provider-address.ts";
+import { faultOf, limitReached, onOperatorsAccount } from "./lib/provider-fault.ts";
 import {
 	costOf,
 	hasRoom,
@@ -66,9 +66,16 @@ import {
 	usageInAnswer,
 } from "./lib/spending.ts";
 import { type CredentialsFaults, type OfferedForTest, testStageOnly } from "./lib/test-stage.ts";
-import { askModel, checkKey, PROBE, type Provider, tryModel } from "./provider-check.ts";
-import { inOurWords, providerFetch } from "./provider-fetch.ts";
-import { OPENCODE_ADDRESS, openCodeDefaults } from "./provider-model.ts";
+import {
+	askModel,
+	checkKey,
+	listModels,
+	PROBE,
+	type Provider,
+	tryModel,
+} from "./provider-check.ts";
+import { ERROR_BODY_LIMIT, inOurWords, providerFetch, readUpTo } from "./provider-fetch.ts";
+import { openCodeDefaults } from "./provider-model.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
 
 const completionRequest = z.looseObject({
@@ -185,10 +192,19 @@ const bare = ({ state, resetsAt }: Fault): Fault => (resetsAt ? { state, resetsA
 
 const REFUSED_ONLY_THE_REQUEST = [400, 404, 405, 410, 413, 422];
 
-function answered(answer: Response | "unreachable" | null, own: boolean): "ok" | Fault | null {
+async function answered(
+	answer: Response | "unreachable" | null,
+	own: boolean,
+): Promise<"ok" | Fault | null> {
 	if (answer === "unreachable" || answer === null) return faultOf(answer);
-	if (answer.ok || (own && REFUSED_ONLY_THE_REQUEST.includes(answer.status))) return "ok";
-	return faultOf(answer);
+	if (answer.ok) {
+		await answer.body?.cancel();
+		return "ok";
+	}
+	const fault = faultOf(answer, await readUpTo(answer, ERROR_BODY_LIMIT).catch(() => ""));
+	if (!own) return onOperatorsAccount(fault);
+	const isRequestsFault = REFUSED_ONLY_THE_REQUEST.includes(answer.status);
+	return isRequestsFault && fault?.state !== "OutOfCredit" ? "ok" : fault;
 }
 
 const base64 = (bytes: ArrayBuffer | Uint8Array) =>
@@ -331,7 +347,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return {
 			kind: "opencode",
 			name: PROVIDERS.opencode.name,
-			url: OPENCODE_ADDRESS,
+			url: FIXED_ADDRESSES.opencode,
 			models: openCodeDefaults(),
 			key: stored.key,
 			connectedAt: stored.connectedAt,
@@ -718,7 +734,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	#provider({ kind, url, key }: ProviderAccess): Provider | null {
 		const address =
-			kind === "custom" ? baseAddress(url, this.env.BETTER_AUTH_URL) : OPENCODE_ADDRESS;
+			kind === "custom" ? baseAddress(url, this.env.BETTER_AUTH_URL) : FIXED_ADDRESSES[kind];
 		return address === null ? null : { kind, url: address, key };
 	}
 
@@ -734,8 +750,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (!connection) return null;
 		const { kind, url } = connection;
 		const key = await this.#openKey(connection);
-		const answer = await checkKey(this.env, { kind, url, key });
-		return typeof answer === "string" ? "none" : answer.listed;
+		const listed = await listModels(this.env, { kind, url, key });
+		return typeof listed === "string" ? "none" : listed;
 	}
 
 	async connectProvider({
@@ -772,8 +788,9 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const before = this.#connection(connectionId);
 		if (!before) return null;
 		const { kind } = before;
-		const url =
-			edit.url === before.url ? before.url : baseAddress(edit.url, this.env.BETTER_AUTH_URL);
+		const isMoved = edit.url !== before.url;
+		if (isMoved && kind !== "custom") return { failure: "AddressRefused" };
+		const url = isMoved ? baseAddress(edit.url, this.env.BETTER_AUTH_URL) : before.url;
 		if (!url) return { failure: "AddressRefused" };
 		if (url !== before.url && !edit.key) return { failure: "KeyRefused" };
 		const [first] = edit.models;
@@ -1021,7 +1038,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			return { state: "Unavailable", woken: this.#wake(stored) };
 		}
 		if (model !== undefined && this.#isAtLimit()) return this.#probeAfterTheLimit(source, stored);
-		const outcome = answered(
+		const outcome = await answered(
 			model === undefined
 				? await this.#probeOwn(source, stored)
 				: await this.#probeIncluded(model).catch(() => "unreachable" as const),
@@ -1103,9 +1120,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const { kind, url } = connection;
 		const key = await this.#openKey(connection);
 		const answer = await askModel(this.env, { kind, url, key }, model);
-		if (answer === "silent" || answer === "slow") return "unreachable";
-		await answer.body?.cancel();
-		return answer;
+		return answer === "silent" || answer === "slow" ? "unreachable" : answer;
 	}
 
 	async #probeIncluded(model: string): Promise<Response> {
@@ -1113,8 +1128,9 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			{ model, messages: [{ role: "user", content: PROBE }] },
 			{ signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS), isProbe: true },
 		);
-		if (answer.ok) await answer.text();
-		return answer;
+		if (!answer.ok) return answer;
+		await answer.text();
+		return new Response(null, { status: answer.status });
 	}
 
 	#bot(botId: string) {
