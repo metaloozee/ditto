@@ -60,7 +60,7 @@ import {
 	type Transport,
 } from "./conversation.ts";
 import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
-import type { Fault, Grant } from "./credentials-rpc.ts";
+import type { Fault, Grant, MetFault } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { readVerdict, reviewPrompt, REVIEWS, withSteers } from "./lib/action-review.ts";
 import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
@@ -283,11 +283,9 @@ interface Resumption {
 	ready: (paused: Turn) => Promise<Carry | { outcome: LifecycleJobOutcome }>;
 }
 
-interface MetFault {
+interface UnrecordedFault extends MetFault {
 	turnId: string;
 	pair: Pair;
-	fault: Fault;
-	at: string;
 }
 
 const NO_OWNER_WORDS = "(The owner hasn't written in this group thread yet.)";
@@ -3355,7 +3353,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #recordMet(accountId: string, turnId: string): Promise<Fault | null | undefined> {
-		const met = await this.ctx.storage.get<MetFault>("unrecorded");
+		const met = await this.ctx.storage.get<UnrecordedFault>("unrecorded");
 		if (met?.turnId !== turnId) return null;
 		const recorded = await this.#registerWait(accountId, met.pair, met);
 		if (recorded !== undefined) await this.ctx.storage.delete("unrecorded");
@@ -3368,7 +3366,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		met?: MetFault,
 	): Promise<Fault | null | undefined> {
 		try {
-			return await this.#credentials(accountId).recordFault(this.#botId, pair, met?.fault, met?.at);
+			return await this.#credentials(accountId).recordFault(this.#botId, pair, met);
 		} catch (error) {
 			console.error("Credentials may not wake this bot once its connection answers:", error);
 			return undefined;
@@ -3735,7 +3733,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if (status === "stopped" && signal.reason === CUT_OFF) status = "interrupted";
 		if (status === "stopped" && signal.reason === GIVEN_UP) status = "failed";
-		return this.#finish(accountId, turn, status, emit, from, fault);
+		const keyId = "keyId" in grant ? grant.keyId : undefined;
+		return this.#finish(accountId, turn, status, emit, from, fault, keyId);
 	}
 
 	async #finishAtLimit(
@@ -3758,6 +3757,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		emit: (event: TurnEvent) => void,
 		from: number,
 		fault: Fault | null,
+		keyId?: string,
 	): Promise<Ended> {
 		if (this.#running?.id === turn.id) this.#running.ending = true;
 		delete turn.work;
@@ -3791,7 +3791,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await (waits ? keep() : this.#ending(turn, keep));
 		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
 		if (fault) {
-			const met: MetFault = { turnId: turn.id, pair: turn.pair, fault, at: endedAt };
+			const met: UnrecordedFault = { turnId: turn.id, pair: turn.pair, fault, at: endedAt, keyId };
 			await this.ctx.storage.put({ unfinished: turn.id, unrecorded: met });
 			if (!(await this.#recordMet(accountId, turn.id))) await this.#inboxLater(accountId);
 		} else if (status === "interrupted") {

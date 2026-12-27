@@ -14,6 +14,7 @@ import type {
 	Fault,
 	Grant,
 	IdleBots,
+	MetFault,
 	ModelAccessView,
 	Tidy,
 } from "./credentials-rpc.ts";
@@ -131,6 +132,7 @@ interface StoredConnection {
 	url: string;
 	models: readonly ConnectedModel[];
 	key: Sealed;
+	keyId?: string;
 	connectedAt: string;
 }
 
@@ -139,6 +141,7 @@ type FirstOpenCodeConnection = Pick<StoredConnection, "key" | "connectedAt"> & {
 };
 
 interface OpenableConnection extends StoredConnection {
+	keyId: string;
 	sealedFor: string;
 }
 
@@ -417,7 +420,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		);
 		if (!stored) return undefined;
 		if (!isFirstOpenCode(stored)) {
-			return { ...stored, sealedFor: this.#sealedFor(connectionId, stored.url) };
+			const { url, keyId = stored.connectedAt } = stored;
+			return { ...stored, keyId, sealedFor: this.#sealedFor(connectionId, url) };
 		}
 		return {
 			kind: "opencode",
@@ -425,6 +429,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			url: FIXED_ADDRESSES.opencode,
 			models: openCodeDefaults(),
 			key: stored.key,
+			keyId: stored.connectedAt,
 			connectedAt: stored.connectedAt,
 			sealedFor: `${this.#accountId()}:opencode`,
 		};
@@ -868,6 +873,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 				url,
 				models,
 				key: sealed,
+				keyId: crypto.randomUUID(),
 				connectedAt: new Date().toISOString(),
 			});
 			if (!kv.get("defaultPair")) {
@@ -912,6 +918,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 				url,
 				models: edit.models,
 				key: sealed,
+				keyId: edit.key ? crypto.randomUUID() : now.keyId,
 				connectedAt: now.connectedAt,
 			});
 			this.#oweWakesToWaiting();
@@ -929,7 +936,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		kv.put(connectionKey(connectionId), connection);
 		const chosen = kv.get<Pair>("defaultPair");
 		if (chosen?.connectionId === connectionId && !isOffered(chosen.model)) kv.delete("defaultPair");
-		if (isNewKey) kv.put(heardKey(connectionId), new Date().toISOString());
 		const fault = kv.get<StoredFault>(faultKey(connectionId));
 		if (!fault) return;
 		const [first] = connection.models;
@@ -993,7 +999,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (stored) return { refused: "interrupted", pair: granted, fault: bare(stored) };
 		const { kind, url } = connection;
 		const key = await this.#openKey(connection);
-		return { pair: granted, key, kind, url, model };
+		return { pair: granted, key, keyId: connection.keyId, kind, url, model };
 	}
 
 	#grantIncluded(wanted: Pair): Grant {
@@ -1016,29 +1022,24 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return this.#connection(connectionId)?.models.some((each) => each.id === model) === true;
 	}
 
-	async recordFault(
-		botId: string | null,
-		met: Pair,
-		fault?: Fault,
-		metAt?: string,
-	): Promise<Fault | null> {
+	async recordFault(botId: string | null, asked: Pair, met?: MetFault): Promise<Fault | null> {
 		this.#failIfAsked("records");
-		const pair = withModelId(met);
+		const pair = withModelId(asked);
 		if (!this.#offered(pair)) return null;
 		const reached = pair.connectionId === INCLUDED && this.#limitReached();
 		if (reached) return this.#waitForTheMonth(reached, botId);
-		if (fault?.spendingLimit) return null;
+		if (met?.fault.spendingLimit) return null;
 		const { kv } = this.ctx.storage;
 		const source = sourceOf(pair);
 		const write = (keep: boolean): Fault | null => {
 			const known = kv.get<StoredFault>(faultKey(source));
-			const news = this.#isNews(source, metAt) ? fault : undefined;
+			const news = met && this.#isNews(source, met) ? met : undefined;
 			if (!this.#offered(pair) || (!known && !news)) return null;
-			const stored = withFault(known ?? noFault(pair.model), news);
+			const stored = withFault(known ?? noFault(pair.model), news?.fault);
 			if (botId && !stored.bots.includes(botId)) stored.bots.push(botId);
 			if (!known) stored.probeAt = nextProbe(stored.attempt, stored.resetsAt);
 			if (keep) kv.put<StoredFault>(faultKey(source), stored);
-			if (keep && news) kv.put(heardKey(source), metAt ?? new Date().toISOString());
+			if (keep && news) kv.put(heardKey(source), news.at);
 			return bare(stored);
 		};
 		if (!write(false)) return null;
@@ -1047,9 +1048,10 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return kept;
 	}
 
-	#isNews(source: string, metAt: string | undefined): boolean {
+	#isNews(source: string, { at, keyId }: MetFault): boolean {
+		if (keyId && keyId !== this.#connection(source)?.keyId) return false;
 		const heard = this.ctx.storage.kv.get<string>(heardKey(source));
-		return !metAt || !heard || metAt > heard;
+		return !heard || at > heard;
 	}
 
 	async #waitForTheMonth(reached: LimitScope, botId: string | null): Promise<Fault> {

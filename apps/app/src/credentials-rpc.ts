@@ -38,9 +38,16 @@ export interface Fault {
 	spendingLimit?: LimitScope;
 }
 
+export interface MetFault {
+	fault: Fault;
+	at: string;
+	keyId?: string;
+}
+
 export interface OwnGrant {
 	pair: Pair;
 	key: string;
+	keyId: string;
 	kind: ProviderKind;
 	url: string;
 	model: ConnectedModel;
@@ -119,12 +126,7 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	grant(pair: Pair | null, waitingBot?: string): Promise<Grant>;
 	included(body: string, askId: string, session?: string): Promise<Response>;
 	stopIncluded(askId: string): Promise<void>;
-	recordFault(
-		botId: string | null,
-		pair: Pair,
-		fault?: Fault,
-		metAt?: string,
-	): Promise<Fault | null>;
+	recordFault(botId: string | null, pair: Pair, met?: MetFault): Promise<Fault | null>;
 	check(connectionId: string): Promise<ConnectionState | null>;
 	connectedApps(): Promise<ConnectedApp[]>;
 	unrevokedApps(): Promise<UnrevokedApp[]>;
