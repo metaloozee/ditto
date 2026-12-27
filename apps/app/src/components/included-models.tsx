@@ -1,14 +1,9 @@
-import { Tick02Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
-import { Actions, Morph, Step } from "#/components/site-request.tsx";
+import { InterruptionShell } from "#/components/interruption-shell.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
-import { Card, CardPanel } from "#/components/ui/card.tsx";
-import { ConversationBubble } from "#/components/ui/conversation.tsx";
-import { useIsMobile } from "#/hooks/use-mobile.ts";
 import { cn } from "#/lib/cn.ts";
 import {
 	INCLUDED,
@@ -20,10 +15,12 @@ import {
 import {
 	dollars,
 	type IncludedMonth,
+	INCLUDED_DOWN,
 	isDown,
 	nameList,
 	resetDay,
 } from "#/lib/model-connections.ts";
+import type { LimitScope } from "#/lib/spending.ts";
 
 const deploymentReached = (resetsAt: Date) =>
 	`This deployment has used its included models for this month. They’re back on ${resetDay(resetsAt)}.`;
@@ -45,7 +42,7 @@ function monthView(month: IncludedMonth, ownModels: boolean): { badge?: string; 
 		return { note: deploymentReached(month.resetsAt) };
 	}
 	if (isDown(month)) {
-		return { note: "Not available right now. Ditto keeps checking." };
+		return { note: INCLUDED_DOWN };
 	}
 	const down = month.models.filter((each) => each.unavailable).map((each) => each.name);
 	return { note: down.length > 0 ? unavailable(down) : undefined };
@@ -104,7 +101,7 @@ function Meter({ used, limit }: { used: number; limit: number }) {
 }
 
 export type IncludedStop =
-	| { cause: "account" | "deployment"; resetsAt: Date }
+	| { cause: LimitScope; resetsAt: Date }
 	| { cause: "unavailable" | "removed" };
 
 export function includedStop(
@@ -154,7 +151,6 @@ export function IncludedInterruption({
 	onResume: () => Promise<void> | void;
 	onCheck: () => Promise<void> | void;
 }) {
-	const narrow = useIsMobile();
 	const [busy, setBusy] = useState(false);
 	const run = async (action: () => Promise<void> | void) => {
 		setBusy(true);
@@ -201,28 +197,14 @@ export function IncludedInterruption({
 		);
 	const pair = `${model} · Included`;
 	return (
-		<ConversationBubble className="w-full max-w-md">
-			<Card className="w-full" role="group" aria-label={pair}>
-				<CardPanel className="gap-0 py-0">
-					<Morph id={carriedOnWith ? "settled" : stop.cause}>
-						{carriedOnWith ? (
-							<div className="flex items-center gap-3 p-4" role="status">
-								<HugeiconsIcon icon={Tick02Icon} aria-hidden className="size-4 shrink-0" />
-								<p className="min-w-0 text-pretty">
-									Carried on with <span className="font-medium">{carriedOnWith}</span>
-								</p>
-							</div>
-						) : (
-							<Step
-								head={<span className="min-w-0 font-medium">{pair}</span>}
-								actions={<Actions narrow={narrow}>{actions}</Actions>}
-							>
-								<p className="text-pretty text-ink/70">{stopText(stop, model)}</p>
-							</Step>
-						)}
-					</Morph>
-				</CardPanel>
-			</Card>
-		</ConversationBubble>
+		<InterruptionShell
+			pair={pair}
+			cause={stop.cause}
+			carriedOnWith={carriedOnWith}
+			head={<span className="min-w-0 font-medium">{pair}</span>}
+			actions={actions}
+		>
+			<p className="text-pretty text-ink/70">{stopText(stop, model)}</p>
+		</InterruptionShell>
 	);
 }

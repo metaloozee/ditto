@@ -74,7 +74,6 @@ import {
 	checkKey,
 	listModels,
 	PROBE,
-	type Provider,
 	requestRefused,
 	tryModel,
 } from "./provider-check.ts";
@@ -838,7 +837,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		else await this.ctx.storage.put(`test:limit:${scope}`, microDollars);
 	}
 
-	#provider({ kind, url, key }: ProviderAccess): Provider | null {
+	#provider({ kind, url, key }: ProviderAccess): ProviderAccess | null {
 		const address =
 			kind === "custom" ? baseAddress(url, this.env.BETTER_AUTH_URL) : FIXED_ADDRESSES[kind];
 		return address === null ? null : { kind, url: address, key };

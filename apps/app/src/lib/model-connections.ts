@@ -1,3 +1,5 @@
+import type { LimitScope } from "./spending.ts";
+
 export type ProviderKind = "openai" | "openrouter" | "opencode" | "custom";
 
 export interface ConnectedModel {
@@ -172,7 +174,7 @@ export interface IncludedMonth {
 	models: readonly IncludedModel[];
 	used: number;
 	limit?: number;
-	reached?: "account" | "deployment";
+	reached?: LimitScope;
 	resetsAt: Date;
 }
 
@@ -186,6 +188,8 @@ export const dollars = (microDollars: number) =>
 
 export const resetDay = (resetsAt: Date) =>
 	resetsAt.toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
+
+export const INCLUDED_DOWN = "Not available right now. Ditto keeps checking.";
 
 export const isDown = ({ models }: IncludedMonth) => models.every((each) => each.unavailable);
 

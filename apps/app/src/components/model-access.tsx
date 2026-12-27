@@ -4,7 +4,6 @@ import {
 	Delete02Icon,
 	MoreHorizontalIcon,
 	StopIcon,
-	Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
@@ -13,11 +12,10 @@ import { useId, useState } from "react";
 import { FieldNote } from "#/components/field-note.tsx";
 import { HoodieSetting } from "#/components/hoodie.tsx";
 import { removedModel } from "#/components/included-models.tsx";
+import { InterruptionShell } from "#/components/interruption-shell.tsx";
 import { modelGroups, ModelSelect } from "#/components/model-select.tsx";
-import { Actions, Morph, Step } from "#/components/site-request.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
-import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "#/components/ui/dialog.tsx";
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
@@ -423,7 +421,6 @@ export function InterruptionCard({
 	onResume?: (pair: Pair) => void;
 	onCheck?: () => Promise<void> | void;
 }) {
-	const narrow = useIsMobile();
 	const settled = interruption === "Settled" ? (settledPair ?? turnPair) : undefined;
 	const [checking, setChecking] = useState(false);
 	const connection = access.connections.find((each) => each.id === turnPair.connectionId);
@@ -439,98 +436,78 @@ export function InterruptionCard({
 	const actions = interruptionActions(current, turnPair, defaultPair);
 
 	return (
-		<ConversationBubble className="w-full max-w-md">
-			<Card className="w-full" role="group" aria-label={pairLabel(access, turnPair)}>
-				<CardPanel className="gap-0 py-0">
-					<Morph id={current}>
-						{settled ? (
-							<div className="flex items-center gap-3 p-4" role="status">
-								<HugeiconsIcon icon={Tick02Icon} aria-hidden className="size-4 shrink-0" />
-								<p className="min-w-0 text-pretty">
-									Carried on with <span className="font-medium">{pairLabel(access, settled)}</span>
-								</p>
-							</div>
-						) : (
-							<Step
-								head={
-									<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-										<span className="min-w-0 font-medium">{pairLabel(access, turnPair)}</span>
-										{view?.label && <Badge variant="secondary">{view.label}</Badge>}
-									</div>
-								}
-								actions={
-									<Actions narrow={narrow}>
-										{actions.map((action) => {
-											switch (action.kind) {
-												case "resume":
-													return (
-														<Button
-															key="resume"
-															title={`Resume on ${pairLabel(access, action.pair)}`}
-															className="max-w-full shrink"
-															onClick={() => {
-																onResume?.(action.pair);
-															}}
-														>
-															<span className="truncate">
-																Resume on {pairLabel(access, action.pair)}
-															</span>
-														</Button>
-													);
-												case "settings":
-													return (
-														<Link
-															key="settings"
-															to="/settings"
-															search={{ section: "models" }}
-															className={buttonVariants({
-																variant: actions.length > 1 ? "ghost" : "outline",
-															})}
-														>
-															Model settings
-														</Link>
-													);
-												case "check":
-													return (
-														<Button
-															key="check"
-															variant="outline"
-															loading={checking}
-															onClick={async () => {
-																setChecking(true);
-																try {
-																	await onCheck?.();
-																} finally {
-																	setChecking(false);
-																}
-															}}
-														>
-															Check again
-														</Button>
-													);
-												case "reconnect":
-													return (
-														<Link
-															key="reconnect"
-															to="/settings"
-															search={{ section: "models" }}
-															className={buttonVariants()}
-														>
-															Reconnect
-														</Link>
-													);
-											}
-										})}
-									</Actions>
-								}
+		<InterruptionShell
+			pair={pairLabel(access, turnPair)}
+			cause={current}
+			carriedOnWith={settled && pairLabel(access, settled)}
+			head={
+				<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+					<span className="min-w-0 font-medium">{pairLabel(access, turnPair)}</span>
+					{view?.label && <Badge variant="secondary">{view.label}</Badge>}
+				</div>
+			}
+			actions={actions.map((action) => {
+				switch (action.kind) {
+					case "resume":
+						return (
+							<Button
+								key="resume"
+								title={`Resume on ${pairLabel(access, action.pair)}`}
+								className="max-w-full shrink"
+								onClick={() => {
+									onResume?.(action.pair);
+								}}
 							>
-								{view?.detail && <p className="text-pretty text-ink/70">{view.detail}</p>}
-							</Step>
-						)}
-					</Morph>
-				</CardPanel>
-			</Card>
-		</ConversationBubble>
+								<span className="truncate">Resume on {pairLabel(access, action.pair)}</span>
+							</Button>
+						);
+					case "settings":
+						return (
+							<Link
+								key="settings"
+								to="/settings"
+								search={{ section: "models" }}
+								className={buttonVariants({
+									variant: actions.length > 1 ? "ghost" : "outline",
+								})}
+							>
+								Model settings
+							</Link>
+						);
+					case "check":
+						return (
+							<Button
+								key="check"
+								variant="outline"
+								loading={checking}
+								onClick={async () => {
+									setChecking(true);
+									try {
+										await onCheck?.();
+									} finally {
+										setChecking(false);
+									}
+								}}
+							>
+								Check again
+							</Button>
+						);
+					case "reconnect":
+						return (
+							<Link
+								key="reconnect"
+								to="/settings"
+								search={{ section: "models" }}
+								className={buttonVariants()}
+							>
+								Reconnect
+							</Link>
+						);
+				}
+			})}
+		>
+			{view?.detail && <p className="text-pretty text-ink/70">{view.detail}</p>}
+		</InterruptionShell>
 	);
 }
 

@@ -10,6 +10,7 @@ import { cn } from "#/lib/cn.ts";
 import { INCLUDED, type Pair, samePair } from "#/lib/model-access.ts";
 import {
 	type IncludedMonth,
+	INCLUDED_DOWN,
 	isDown,
 	type ModelConnection,
 	resetDay,
@@ -50,7 +51,7 @@ export function modelGroups(
 					detail: `Back on ${resetDay(included.resetsAt)}.`,
 				}
 			: isDown(included)
-				? { detail: "Not available right now. Ditto keeps checking." }
+				? { detail: INCLUDED_DOWN }
 				: undefined,
 	};
 	return [group, ...own];

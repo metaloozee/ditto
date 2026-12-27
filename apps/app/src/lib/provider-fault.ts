@@ -1,5 +1,5 @@
 import type { Fault } from "../credentials-rpc.ts";
-import type { LimitScope } from "./spending.ts";
+import { isLimitScope, type LimitScope } from "./spending.ts";
 
 const SPENDING_LIMIT = "x-ditto-spending-limit";
 
@@ -55,7 +55,7 @@ export function faultOf(
 	const resets = answer ? resetsAt(answer.headers) : undefined;
 	const until = resets ? { resetsAt: resets } : {};
 	const spendingLimit = answer?.headers.get(SPENDING_LIMIT);
-	if (spendingLimit === "account" || spendingLimit === "deployment") {
+	if (isLimitScope(spendingLimit)) {
 		return { state: "Throttled", ...until, spendingLimit };
 	}
 	if (answer?.status === 402 || isOutOfCreditText(error)) return { state: "OutOfCredit", ...until };

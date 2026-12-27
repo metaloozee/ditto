@@ -9,6 +9,7 @@ import { includedSpending } from "../db/included-schema.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
 import { auth } from "./auth.server.ts";
 import { accessSchema, editSchema, newConnectionSchema } from "./model-connections-schema.ts";
+import { isLimitScope } from "./spending.ts";
 import { withCookies } from "./workspace-gateway.server.ts";
 
 const MODELS = /^\/api\/models(\/.*)?$/;
@@ -148,7 +149,7 @@ async function route(request: Request, accountId: string, rest: string): Promise
 	if (env.TEST_HOOKS === "on" && rest === "/__test/limit" && method === "PUT") {
 		const { limit = null, scope } = (await body(request)) ?? {};
 		if (typeof limit !== "number" && limit !== null) return badRequest();
-		if (scope !== "account" && scope !== "deployment") return badRequest();
+		if (!isLimitScope(scope)) return badRequest();
 		await credentials.limitIncluded(scope, limit);
 		return new Response(null, { status: 204 });
 	}

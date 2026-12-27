@@ -13,6 +13,7 @@ import {
 	PROVIDER_KINDS,
 	type ProviderAccess,
 } from "#/lib/model-connections.ts";
+import { LIMIT_SCOPES } from "#/lib/spending.ts";
 
 export const getModelAccess = createServerFn({ method: "GET" }).handler(
 	async (): Promise<ModelAccessView> => {
@@ -69,7 +70,7 @@ const viewSchema: z.ZodMiniType<ModelAccessView> = z.object({
 			),
 			used: z.number(),
 			limit: z.optional(z.number()),
-			reached: z.optional(z.enum(["account", "deployment"])),
+			reached: z.optional(z.enum(LIMIT_SCOPES)),
 			resetsAt: z.string(),
 		}),
 	),

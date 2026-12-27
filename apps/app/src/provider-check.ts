@@ -6,6 +6,7 @@ import type {
 	ConnectedModel,
 	ConnectFailure,
 	KeyAnswer,
+	ProviderAccess,
 	ProviderKind,
 } from "./lib/model-connections.ts";
 import {
@@ -46,23 +47,20 @@ const listedSchema = z.object({
 const completionSchema = z.object({ choices: z.array(z.unknown()).check(z.minLength(1)) });
 const responseSchema = z.object({ output: z.array(z.unknown()) });
 
-export interface Provider {
-	kind: ProviderKind;
-	url: string;
-	key: string;
-}
+const noAnswer = (error: unknown) =>
+	error instanceof Error && error.name === "TimeoutError" ? "slow" : "silent";
 
 const bearer = (key: string) => ({ authorization: `Bearer ${key}` });
 const isRefused = (status: number) => status === 401 || status === 403;
 
 const listTimeout = () => AbortSignal.timeout(LIST_TIMEOUT_MS);
-const askForList = (env: ProviderEnv, { kind, url, key }: Provider) =>
+const askForList = (env: ProviderEnv, { kind, url, key }: ProviderAccess) =>
 	providerFetch(env, url)(
 		kind === "openrouter" ? `${url}/models?supported_parameters=tools` : `${url}/models`,
 		{ headers: bearer(key), signal: listTimeout() },
 	);
 
-async function refusesAnyOtherKey(env: ProviderEnv, provider: Provider): Promise<boolean> {
+async function refusesAnyOtherKey(env: ProviderEnv, provider: ProviderAccess): Promise<boolean> {
 	const key = `made-up-${crypto.randomUUID()}`;
 	const answer = await askForList(env, { ...provider, key }).catch(() => null);
 	await answer?.body?.cancel();
@@ -71,7 +69,7 @@ async function refusesAnyOtherKey(env: ProviderEnv, provider: Provider): Promise
 
 async function askOpenRouterAboutKey(
 	env: ProviderEnv,
-	{ url, key }: Provider,
+	{ url, key }: ProviderAccess,
 ): Promise<"accepted" | "refused" | "unproven"> {
 	const answer = await providerFetch(env, url)(`${url}/key`, {
 		headers: bearer(key),
@@ -95,11 +93,9 @@ async function readList(answer: Response, kind: ProviderKind): Promise<string[] 
 
 export async function listModels(
 	env: ProviderEnv,
-	provider: Provider,
+	provider: ProviderAccess,
 ): Promise<ConnectFailure | KeyAnswer["listed"]> {
-	const answer = await askForList(env, provider).catch((error: unknown) =>
-		error instanceof Error && error.name === "TimeoutError" ? "slow" : "silent",
-	);
+	const answer = await askForList(env, provider).catch(noAnswer);
 	if (answer === "silent") return "AddressSilent";
 	if (answer === "slow") return "none";
 	if (answer.status === 401 || CLOUDFLARE_FOUND_NO_SERVER.includes(answer.status)) {
@@ -111,7 +107,7 @@ export async function listModels(
 
 export async function checkKey(
 	env: ProviderEnv,
-	provider: Provider,
+	provider: ProviderAccess,
 ): Promise<ConnectFailure | KeyAnswer> {
 	if (provider.kind === "openrouter") {
 		const [listed, proof] = await Promise.all([
@@ -138,7 +134,7 @@ const TRIED_TOOL = {
 
 export async function askModel(
 	env: ProviderEnv,
-	{ kind, url, key }: Provider,
+	{ kind, url, key }: ProviderAccess,
 	model: ConnectedModel,
 	{ withTool = false }: { withTool?: boolean } = {},
 ): Promise<Response | "slow" | "silent"> {
@@ -164,9 +160,7 @@ export async function askModel(
 						...(withTool && { tools: [{ type: "function", function: TRIED_TOOL }] }),
 					},
 		),
-	}).catch((error: unknown) =>
-		error instanceof Error && error.name === "TimeoutError" ? "slow" : "silent",
-	);
+	}).catch(noAnswer);
 }
 
 const REFUSED_ONLY_THE_REQUEST = [400, 404, 405, 410, 413, 422];
@@ -198,7 +192,7 @@ async function isKeysFault(answer: Response): Promise<boolean> {
 
 async function proveKey(
 	env: ProviderEnv,
-	provider: Provider,
+	provider: ProviderAccess,
 	model: ConnectedModel,
 ): Promise<Response> {
 	const proof = await askModel(env, provider, model);
@@ -213,7 +207,7 @@ async function proveKey(
 
 export function fetchForTurn(
 	env: ProviderEnv,
-	provider: Provider,
+	provider: ProviderAccess,
 	model: ConnectedModel,
 ): typeof fetch {
 	const send = modelFetch(env, provider.url);
@@ -226,7 +220,7 @@ export function fetchForTurn(
 
 export async function tryModel(
 	env: ProviderEnv,
-	provider: Provider,
+	provider: ProviderAccess,
 	model: ConnectedModel,
 ): Promise<ConnectFailure | null> {
 	const answer = await askModel(env, provider, model, { withTool: true });

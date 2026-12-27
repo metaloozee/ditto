@@ -8,7 +8,12 @@ export interface Spending {
 	held: Readonly<Record<string, number>>;
 }
 
-export type LimitScope = "account" | "deployment";
+export const LIMIT_SCOPES = ["account", "deployment"] as const;
+
+export type LimitScope = (typeof LIMIT_SCOPES)[number];
+
+export const isLimitScope = (scope: unknown): scope is LimitScope =>
+	LIMIT_SCOPES.some((each) => each === scope);
 
 export interface TokensUsed {
 	input: number;
