@@ -1141,7 +1141,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return { refused: "no-model" };
 		}
 		if (!running) return this.#enqueue(accountId, message, key, takes);
-		if ("refused" in grant && !running.controller.signal.aborted) {
+		const { signal } = running.controller;
+		const atLimit = "refused" in grant && grant.fault.spendingLimit ? grant.fault : null;
+		if ("refused" in grant && !atLimit && !signal.aborted) {
 			const queued = await this.#enqueue(accountId, message, key, takes, true);
 			await this.#unclaim(running);
 			this.#next();
@@ -1179,8 +1181,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		emit({ type: "start", turnId: turn.id, pair: turn.pair });
 		const done =
 			"refused" in grant
-				? this.#finish(accountId, turn, "stopped", emit, 0, null)
-				: this.#run(accountId, turn, grant, running.controller.signal, emit);
+				? signal.aborted
+					? this.#finish(accountId, turn, "stopped", emit, 0, null)
+					: this.#finish(accountId, turn, "interrupted", emit, 0, atLimit)
+				: this.#run(accountId, turn, grant, signal, emit);
 		void done.finally(async () => {
 			await this.#unclaim(running);
 			writer.close().catch(() => {});
@@ -3429,7 +3433,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const waitingBot = unfinished && !waitsForAnother ? undefined : this.#botId;
 			const grant = await this.#grantWaiting(accountId, pair, waitingBot);
 			if (!grant) return this.#inboxLater(accountId);
-			if ("refused" in grant) {
+			const showsTheLimit =
+				next && "refused" in grant && grant.refused === "interrupted" && grant.fault.spendingLimit;
+			if ("refused" in grant && !showsTheLimit) {
 				if (grant.refused === "interrupted") {
 					const recorded = await this.#registerWait(accountId, grant.pair);
 					if (recorded === null) continue;
@@ -3549,7 +3555,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			try {
 				await begin();
 				await this.#yieldTidy();
-				const status = await this.#run(accountId, turn, grant, running.controller.signal, () => {});
+				const { signal } = running.controller;
+				const status =
+					"refused" in grant
+						? await this.#finish(accountId, turn, "interrupted", () => {}, 0, grant.fault)
+						: await this.#run(accountId, turn, grant, signal, () => {});
 				if (status === "interrupted") return;
 			} finally {
 				await this.#unclaim(running);

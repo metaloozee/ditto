@@ -115,6 +115,8 @@ export function includedStop(
 	if (pair.connectionId !== INCLUDED) return undefined;
 	const offered = offeredPair(access, pair);
 	if (!offered) return { cause: "removed" };
+	const { reached, resetsAt } = access.included ?? {};
+	if (reached && resetsAt) return { cause: reached, resetsAt };
 	const model = access.included?.models.find(({ id }) => id === offered.model);
 	return model?.unavailable || interruption === "Unavailable"
 		? { cause: "unavailable" }

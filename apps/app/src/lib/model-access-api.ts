@@ -11,7 +11,6 @@ import {
 	type NewConnection,
 	PROVIDER_KINDS,
 	type ProviderAccess,
-	withoutLimit,
 } from "#/lib/model-connections.ts";
 
 export const getModelAccess = createServerFn({ method: "GET" }).handler(
@@ -67,6 +66,10 @@ const viewSchema: z.ZodMiniType<ModelAccessView> = z.object({
 			models: z.array(
 				z.object({ id: z.string(), name: z.string(), unavailable: z.optional(z.boolean()) }),
 			),
+			used: z.number(),
+			limit: z.optional(z.number()),
+			reached: z.optional(z.enum(["account", "deployment"])),
+			resetsAt: z.string(),
 		}),
 	),
 });
@@ -159,7 +162,7 @@ export function accessOf(view: ModelAccessView): ModelAccess {
 		connections: view.connections.map(({ resetsAt, ...connection }) =>
 			resetsAt ? { ...connection, resetsAt: new Date(resetsAt) } : connection,
 		),
-		included: view.included && withoutLimit(view.included.models),
+		included: view.included && { ...view.included, resetsAt: new Date(view.included.resetsAt) },
 	};
 }
 

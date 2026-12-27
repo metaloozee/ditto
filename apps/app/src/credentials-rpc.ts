@@ -15,7 +15,7 @@ import type {
 	ConnectedModel,
 	ConnectFailure,
 	ConnectionEdit,
-	IncludedModel,
+	IncludedMonth,
 	KeyAnswer,
 	ModelConnection,
 	NewConnection,
@@ -28,12 +28,13 @@ import type { AnsweredVia } from "./workspace-rpc.ts";
 export interface ModelAccessView {
 	connections: (Omit<ModelConnection, "resetsAt"> & { resetsAt?: string })[];
 	defaultPair: Pair | null;
-	included?: { models: readonly IncludedModel[] };
+	included?: Omit<IncludedMonth, "resetsAt"> & { resetsAt: string };
 }
 
 export interface Fault {
 	state: Exclude<Interruption, "Settled">;
 	resetsAt?: string;
+	spendingLimit?: "account";
 }
 
 export interface OwnGrant {

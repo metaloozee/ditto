@@ -136,6 +136,7 @@ import {
 	type Interruption,
 	type ModelAccess,
 	offersPair,
+	ownPair,
 	pairLabel,
 	pairModel,
 	type Pair,
@@ -1966,8 +1967,12 @@ function Interrupted({
 	}
 	const check = () => onCheck(turnPair.connectionId);
 	if (stopped && (stop || settled)) {
-		const other =
-			botPair && offersPair(access, botPair) && !samePair(botPair, turnPair) ? botPair : undefined;
+		const isAtLimit = stop?.cause === "account" || stop?.cause === "deployment";
+		const other = isAtLimit
+			? ownPair(access, botPair)
+			: botPair && offersPair(access, botPair) && !samePair(botPair, turnPair)
+				? botPair
+				: undefined;
 		return (
 			<IncludedInterruption
 				model={stopped.model}

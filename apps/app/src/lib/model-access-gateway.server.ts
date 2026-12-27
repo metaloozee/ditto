@@ -142,6 +142,12 @@ async function route(request: Request, accountId: string, rest: string): Promise
 		await credentials.offerIncluded(offered);
 		return new Response(null, { status: 204 });
 	}
+	if (env.TEST_HOOKS === "on" && rest === "/__test/limit" && method === "PUT") {
+		const { limit = null } = (await body(request)) ?? {};
+		if (typeof limit !== "number" && limit !== null) return badRequest();
+		await credentials.limitIncluded(limit);
+		return new Response(null, { status: 204 });
+	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/fail-next" && method === "PUT") {
 		const { alarms = 0, records = 0 } = (await body(request)) ?? {};
 		if (typeof alarms !== "number" || typeof records !== "number") return badRequest();

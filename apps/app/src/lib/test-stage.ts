@@ -77,6 +77,7 @@ export interface CredentialsTestRpc {
 	stored(): Promise<Record<string, unknown>>;
 	writeStored(records: Record<string, unknown>): Promise<void>;
 	offerIncluded(offered: OfferedForTest): Promise<void>;
+	limitIncluded(microDollars: number | null): Promise<void>;
 	loseComposioKey(): Promise<void>;
 	makeAppCleanUpDue(): Promise<void>;
 	evict(): void;
