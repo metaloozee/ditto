@@ -1,9 +1,11 @@
 import type { BrowserContext } from "playwright";
 import { expect, inject } from "vite-plus/test";
 
+import type { ModelAccessView } from "../../src/credentials-rpc.ts";
 import type { OfferedForTest } from "../../src/lib/test-stage.ts";
 import type { Said } from "../auth/fake-model.ts";
 import type { WorkersAiFault, WorkersAiReply, WorkersAiRequest } from "../auth/fake-workers-ai.ts";
+import { view } from "./owner.ts";
 
 const control = (path: string, init?: RequestInit) =>
 	fetch(`${inject("upstreamUrl")}/__workers-ai/${path}`, init);
@@ -11,6 +13,28 @@ const control = (path: string, init?: RequestInit) =>
 export async function offerIncluded(context: BrowserContext, offered: OfferedForTest) {
 	const response = await context.request.put("/api/models/__test/included", { data: { offered } });
 	expect(response.status()).toBe(204);
+}
+
+export async function limitIncluded(context: BrowserContext, microDollars: number | null) {
+	const response = await context.request.put("/api/models/__test/limit", {
+		data: { limit: microDollars },
+	});
+	expect(response.status()).toBe(204);
+}
+
+export async function includedMonth(context: BrowserContext) {
+	const { included } = (await view(context)) as ModelAccessView;
+	if (!included) throw new Error("This account has no included models");
+	return included;
+}
+
+export async function expectEveryRequestCounted(context: BrowserContext, accountId: string) {
+	const MICRO_DOLLARS_A_REQUEST = 20;
+	const requests = (await recorded(accountId)).length;
+	expect(requests).toBeGreaterThan(0);
+	await expect
+		.poll(async () => (await includedMonth(context)).used)
+		.toBe(requests * MICRO_DOLLARS_A_REQUEST);
 }
 
 export const INCLUDED_PAIR = {

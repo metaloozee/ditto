@@ -1,11 +1,19 @@
 import type { BrowserContext } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { History } from "../../src/bot-rpc.ts";
 import type { KeptConversation } from "../../src/lib/test-stage.ts";
 import type { ModelReply, Said } from "../auth/fake-model.ts";
 import { openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
 import { botPath, connectKey, owner, post, streamedReply } from "./owner.ts";
+import {
+	includedMonth,
+	replyToNextWorkersAiTurn,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
+	useIncluded,
+	workersAiConversations,
+} from "./workers-ai.ts";
 
 const longNotes = (part: number) =>
 	`Notes, part ${part}: ${"the invoices reconcile ".repeat(1_250).trim()}.`;
@@ -57,6 +65,25 @@ async function longConversation(signedIn: SignedIn, route: Route, reported?: num
 }
 
 describe("a turn near the model's context limit", () => {
+	it("counts the summary towards the account's month on an included model", async () => {
+		const signedIn = await owner();
+		const { context, accountId } = signedIn;
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		const route: Route = {
+			reply: (reply) => replyToNextWorkersAiTurn({ ...reply, account: accountId }),
+			sent: () => workersAiConversations(accountId),
+		};
+		await longConversation(signedIn, route, 1_040_000);
+		const { used } = await includedMonth(context);
+		await route.reply({ deltas: [SUMMARY] });
+		await route.reply({ deltas: ["Next: the April invoices."] });
+		await exchange(signedIn, "What's next?", "Next: the April invoices.");
+		expect(await route.sent()).toHaveLength(6);
+		await expect.poll(async () => (await includedMonth(context)).used).toBe(used + 2 * 20);
+	});
+
 	it("compacts the model's context within the turn, and keeps the original exchange", async () => {
 		const signedIn = await owner();
 		const { context, workspaceId, botId } = signedIn;

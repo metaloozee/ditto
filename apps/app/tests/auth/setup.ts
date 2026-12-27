@@ -94,6 +94,7 @@ async function startStage() {
 			INCLUDED_BASE_URL: "https://operator.provider.example/v1",
 			INCLUDED_API_KEY: OPERATOR_KEY,
 			INCLUDED_MODELS: JSON.stringify(OPERATOR_MODELS),
+			INCLUDED_ACCOUNT_LIMIT: "",
 			COMPOSIO_API_KEY,
 			COMPOSIO_BASE_URL: `${upstream.url}/composio`,
 		},

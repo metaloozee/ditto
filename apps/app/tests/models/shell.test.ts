@@ -6,7 +6,12 @@ import type { ActionApproval } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, start, stop } from "./computer.ts";
 import { botStored, evictBot, owner, post } from "./owner.ts";
-import { replyToNextWorkersAiTurn, useIncluded, workersAiConversations } from "./workers-ai.ts";
+import {
+	expectEveryRequestCounted,
+	replyToNextWorkersAiTurn,
+	useIncluded,
+	workersAiConversations,
+} from "./workers-ai.ts";
 
 type Owner = Awaited<ReturnType<typeof owner>>;
 
@@ -92,6 +97,7 @@ describe("a bot's shell command (ADR-0015)", () => {
 			expect(review).toContain("ls -la");
 			expect(after).toContain("ran: ls -la");
 			expect(after).toMatch(/exit(ed)? (with )?(code )?0/);
+			await expectEveryRequestCounted(context, accountId);
 		} finally {
 			await stop(context, workspaceId);
 		}

@@ -14,6 +14,7 @@ import {
 	streamedReply,
 } from "./owner.ts";
 import {
+	expectEveryRequestCounted,
 	replyToNextWorkersAiTurn,
 	retireWorkersAiAccount,
 	scopeWorkersAiAccount,
@@ -177,5 +178,18 @@ describe("idle memory consolidation", () => {
 		expect(remembered).toContain(MERGED);
 		expect(remembered).not.toContain(PLAIN);
 		expect(remembered).not.toContain(REPORT);
+	});
+
+	it("counts towards the account's month when it runs on an included model", async () => {
+		const remembering = await rememberingOwner();
+		const { context, accountId } = remembering;
+		await useOnBot(remembering, null);
+		await letIdleBotsTidy(context, true);
+		const before = await remembering.calls();
+		await replyToNextWorkersAiTurn({ account: accountId, deltas: ["Nothing to tidy."] });
+		await makeIdleRunDue(remembering);
+		await idleRunDone(remembering);
+		expect(await remembering.calls()).toEqual({ ...before, included: before.included + 1 });
+		await expectEveryRequestCounted(context, accountId);
 	});
 });

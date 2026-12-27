@@ -39,11 +39,14 @@ import {
 import { LARGE, SMALL } from "./provider.ts";
 import {
 	failNextWorkersAiRequest,
+	includedMonth,
+	limitIncluded,
 	offerIncluded,
 	replyToNextTurnOf,
 	retireWorkersAiAccount,
 	scopeWorkersAiAccount,
 	useIncluded,
+	workersAiRequests,
 } from "./workers-ai.ts";
 
 const turnsIn = (stored: Record<string, unknown>) =>
@@ -453,6 +456,39 @@ describe("an included model that stops answering", () => {
 			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
 			.toMatchObject([{ status: "completed" }]);
 	}, 60_000);
+
+	it("isn't checked while the account is at its spending limit, then carries on", async () => {
+		const { context, accountId, workspaceId, botId } = await owner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		for (let failed = 0; failed < 3; failed += 1) {
+			await failNextWorkersAiRequest({ status: 503, account: accountId });
+		}
+		const stopped = await post(context, workspaceId, botId, "Write the brief.");
+		expect(stopped.body).toContain('"status":"interrupted"');
+		await limitIncluded(context, 1);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await post(context, workspaceId, writer, "Draft the summary.");
+		await expect(includedMonth(context)).resolves.toMatchObject({ reached: "account" });
+		const before = (await workersAiRequests(accountId)).length;
+		expect((await context.request.post("/api/models/included/check")).status()).toBe(200);
+		await new Promise((passed) => setTimeout(passed, 9_000));
+		expect((await workersAiRequests(accountId)).length).toBe(before);
+
+		await limitIncluded(context, null);
+		await replyToNextTurnOf("Writer", { deltas: ["Drafted."] }, accountId);
+		await expect
+			.poll(
+				async () => {
+					await context.request.post("/api/models/included/check");
+					const bots = [botId, writer].map((bot) => botStored(context, workspaceId, bot));
+					return (await Promise.all(bots)).flatMap(turnsIn).map((turn) => (turn as Turn).status);
+				},
+				{ timeout: 30_000 },
+			)
+			.toEqual(["completed", "completed"]);
+	}, 90_000);
 
 	it("still wakes the bots it had stopped before faults were kept for each model", async () => {
 		const { context, accountId, workspaceId, botId } = await owner();
