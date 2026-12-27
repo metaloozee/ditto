@@ -1,9 +1,29 @@
 import type { BrowserContext, Page } from "playwright";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
+import type { Turn } from "../../src/bot-rpc.ts";
 import { newVisitor, open } from "../auth/visitor.ts";
-import { openCodeRequests } from "./opencode.ts";
-import { connectKey, modelAccess, owner, post, stored, view } from "./owner.ts";
+import { openCodeRequests, replyToNextOpenCodeTurn } from "./opencode.ts";
+import {
+	addSpecialist,
+	botPath,
+	botStored,
+	connectKey,
+	messages,
+	modelAccess,
+	owner,
+	post,
+	stored,
+	view,
+	writeBotStored,
+} from "./owner.ts";
+import {
+	failNextWorkersAiRequest,
+	replyToNextTurnOf,
+	retireWorkersAiAccount,
+	scopeWorkersAiAccount,
+	useIncluded,
+} from "./workers-ai.ts";
 
 async function disconnectInSettings(page: Page) {
 	await open(page, "/settings?section=models");
@@ -72,5 +92,126 @@ describe("another account", () => {
 		const { status } = await post(alice.context, alice.workspaceId, alice.botId, "Still here?");
 		expect(status).toBe(200);
 		await expect(openCodeRequests(key)).resolves.toHaveLength(2);
+	});
+});
+
+const CONNECTION_REMOVED =
+	"This reply stopped because its model connection was removed. Choose a model and ask again.";
+const ENDED_REPLY = {
+	reply: "Half done.",
+	status: "failed",
+	problem: CONNECTION_REMOVED,
+};
+
+async function turnsOf(context: BrowserContext, workspaceId: string, botId: string) {
+	const records = Object.entries(await botStored(context, workspaceId, botId));
+	return records
+		.flatMap(([name, value]) => (name.startsWith("turn:") ? [value as Turn] : []))
+		.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+}
+
+async function interrupt(context: BrowserContext, workspaceId: string, botId: string) {
+	await replyToNextOpenCodeTurn({ deltas: ["Half done."], limited: true });
+	const { body } = await post(context, workspaceId, botId, "Write the brief.");
+	expect(body).toContain('"status":"interrupted"');
+}
+
+describe("a reply interrupted on the connection that is removed", () => {
+	it("ends with its text and the reason on the open page, which stops asking for model access", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const page = await context.newPage();
+		await connectKey(context);
+		await interrupt(context, workspaceId, botId);
+		await open(page, "/");
+		await messages(page).getByText("Limit reached", { exact: true }).waitFor();
+
+		expect((await disconnect(context)).status()).toBe(204);
+		await messages(page).getByText(CONNECTION_REMOVED).waitFor();
+		await messages(page).getByText("Half done.").waitFor();
+		expect(await messages(page).getByText("Limit reached", { exact: true }).count()).toBe(0);
+		expect(await messages(page).getByText("Carried on with").count()).toBe(0);
+
+		await page.waitForTimeout(1000);
+		const asked: string[] = [];
+		page.on("request", (request) => {
+			if (request.url().endsWith("/api/models")) asked.push(request.url());
+		});
+		await page.waitForTimeout(6000);
+		expect(asked).toEqual([]);
+
+		await open(page, "/");
+		await messages(page).getByText(CONNECTION_REMOVED).waitFor();
+		await messages(page).getByText("Half done.").waitFor();
+	}, 60_000);
+
+	it("lets the messages behind it carry on, and leaves a reply waiting on another connection", async () => {
+		const { context, accountId, workspaceId, botId } = await owner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
+		await connectKey(context);
+		await interrupt(context, workspaceId, botId);
+		await useIncluded(context);
+		expect((await post(context, workspaceId, botId, "Then the summary.")).status).toBe(202);
+
+		await replyToNextTurnOf("Ditto", { deltas: ["Summary ready."] }, accountId);
+		expect((await disconnect(context)).status()).toBe(204);
+		await expect
+			.poll(async () => turnsOf(context, workspaceId, botId), { timeout: 20_000 })
+			.toMatchObject([ENDED_REPLY, { reply: "Summary ready.", status: "completed" }]);
+
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await connectKey(context);
+		for (let limited = 0; limited < 4; limited += 1) {
+			await failNextWorkersAiRequest({ status: 429, account: accountId });
+		}
+		await post(context, workspaceId, writer, "Draft the summary.");
+		expect((await disconnect(context)).status()).toBe(204);
+		await new Promise((resolve) => setTimeout(resolve, 2000));
+		await expect(turnsOf(context, workspaceId, writer)).resolves.toMatchObject([
+			{ status: "interrupted", interruption: "Throttled" },
+		]);
+	}, 60_000);
+});
+
+describe("a reply already stuck on a removed connection", () => {
+	const stuck = (): Turn => ({
+		id: crypto.randomUUID(),
+		pair: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
+		message: "Write the brief.",
+		reply: "Half done.",
+		status: "interrupted",
+		interruption: "Throttled",
+		startedAt: "2026-12-20T09:00:00.000Z",
+		endedAt: "2026-12-20T09:01:00.000Z",
+	});
+
+	it("ends when its bot's conversation is next opened", async () => {
+		const { context, workspaceId } = await owner();
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const turn = stuck();
+		await writeBotStored(context, workspaceId, writer, { [`turn:${turn.id}`]: turn });
+		const path = botPath(workspaceId, writer);
+		expect((await context.request.post(`${path}/__test/log-stored`)).status()).toBe(204);
+
+		const history = await context.request.get(`${path}/history`);
+		const { turns } = (await history.json()) as { turns: Turn[] };
+		expect(turns).toMatchObject([ENDED_REPLY]);
+		expect(turns[0]).not.toHaveProperty("interruption");
+	});
+
+	it("ends when its bot is next sent a message, if it still held up the queue", async () => {
+		const { context, workspaceId } = await owner();
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const turn = stuck();
+		await writeBotStored(context, workspaceId, writer, {
+			[`turn:${turn.id}`]: turn,
+			unfinished: turn.id,
+		});
+
+		expect((await post(context, workspaceId, writer, "Are you there?")).status).toBe(409);
+		await expect
+			.poll(async () => turnsOf(context, workspaceId, writer))
+			.toMatchObject([ENDED_REPLY]);
+		expect(await botStored(context, workspaceId, writer)).not.toHaveProperty("unfinished");
 	});
 });

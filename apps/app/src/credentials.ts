@@ -622,6 +622,12 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return { pair: granted, credential: { type: "api_key", key } };
 	}
 
+	async #exists(connectionId: string): Promise<boolean> {
+		return connectionId === INCLUDED
+			? (await this.#includedModel()) !== null
+			: (await this.ctx.storage.get(connectionKey(connectionId))) !== undefined;
+	}
+
 	async recordFault(
 		accountId: string,
 		botId: string | null,
@@ -630,6 +636,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		metAt?: string,
 	): Promise<Fault | null> {
 		this.#failIfAsked("records");
+		if (!(await this.#exists(pair.connectionId))) return null;
 		const heard = await this.ctx.storage.get<string>(heardKey(pair.connectionId));
 		if (metAt && heard && metAt <= heard) fault = undefined;
 		const known = await this.ctx.storage.get<StoredFault>(faultKey(pair.connectionId));
@@ -662,11 +669,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async check(accountId: string, connectionId: string): Promise<ConnectionState | null> {
-		const exists =
-			connectionId === INCLUDED
-				? await this.#includedModel()
-				: await this.ctx.storage.get(connectionKey(connectionId));
-		if (!exists) return null;
+		if (!(await this.#exists(connectionId))) return null;
 		const stored = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
 		if (!stored) return "Connected";
 		if (stored.state === "ReconnectNeeded") return stored.state;

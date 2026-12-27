@@ -9,6 +9,7 @@ import {
 	failNextOpenCodeRequest,
 	failOpenCode,
 	openCodeAsked,
+	releaseOpenCodeTurn,
 	replyToNextOpenCodeTurn,
 } from "./opencode.ts";
 import {
@@ -25,6 +26,7 @@ import {
 	post,
 	PROBE,
 	send,
+	stored as credentialsStored,
 	view,
 } from "./owner.ts";
 import {
@@ -290,6 +292,31 @@ describe("a turn whose connection fault isn't saved at all", () => {
 			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
 			.toMatchObject([{ status: "completed", reply: "All done." }]);
 		await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
+	}, 60_000);
+});
+
+describe("a turn that meets a limit after its connection was removed", () => {
+	it("ends, and leaves no fault behind to check", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const key = await connectKey(context);
+		await replyToNextOpenCodeTurn({ deltas: ["Half done."], limited: true, hold: true });
+		const answered = post(context, workspaceId, botId, "Write the brief.");
+		await expect.poll(async () => turnsAsked(key)).toEqual(["Write the brief."]);
+
+		expect((await context.request.delete("/api/models/opencode")).status()).toBe(204);
+		await releaseOpenCodeTurn(key);
+		await answered;
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
+			.toMatchObject([
+				{
+					reply: "Half done.",
+					status: "failed",
+					problem:
+						"This reply stopped because its model connection was removed. Choose a model and ask again.",
+				},
+			]);
+		expect(await credentialsStored(context)).not.toContain("fault:opencode");
 	}, 60_000);
 });
 

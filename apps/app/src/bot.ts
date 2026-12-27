@@ -585,6 +585,8 @@ function wordsForThread(turn: Turn): string {
 }
 
 const MODEL_STOPPED = "The model stopped answering.";
+const CONNECTION_REMOVED =
+	"This reply stopped because its model connection was removed. Choose a model and ask again.";
 
 const checksResult = ({ result }: Turn) => result !== undefined && !result.stalled;
 
@@ -719,6 +721,7 @@ const botReply = (turn: Turn, from = 0): LoggedMessage => ({
 
 const ERASED = "erased";
 const WORKSPACE_ID = "workspaceId";
+const ENDED_ALREADY_STUCK = "endedAlreadyStuck";
 
 function unerased(ctx: DurableObjectState): DurableObjectState {
 	if (ctx.storage.kv.get(ERASED)) throw new Error(BOT_ERASED);
@@ -1129,6 +1132,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const grant = await this.#grant(accountId, override);
 		if ("refused" in grant && grant.refused === "no-model") {
 			if (running) await this.#unclaim(running);
+			else void this.recover(accountId);
 			return { refused: "no-model" };
 		}
 		if (!running) return this.#enqueue(accountId, message, key, takes);
@@ -3156,10 +3160,46 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return ended;
 	}
 
+	async #endDisconnected(waiting: Turn, endedAt: string): Promise<void> {
+		const { interruption: _, ...turn } = waiting;
+		const ended: Turn = { ...turn, status: "failed", problem: CONNECTION_REMOVED, endedAt };
+		const { kv } = this.ctx.storage;
+		await this.#ending(ended, async () => {
+			if (this.#isWithdrawn(turn.id)) ended.status = "stopped";
+			const { logged = 0 } = turn;
+			ended.logged = ended.reply.length;
+			this.ctx.storage.transactionSync(() => {
+				if (ended.reply.length > logged) this.#log.append(botReply(ended, logged));
+				kv.put(`turn:${turn.id}`, ended);
+				if (kv.get("unfinished") === turn.id) kv.delete("unfinished");
+			});
+		});
+		this.#broadcast({ type: "turn", turn: ended });
+	}
+
+	async #endAlreadyStuck(): Promise<void> {
+		const { kv } = this.ctx.storage;
+		if (kv.get(ENDED_ALREADY_STUCK)) return;
+		try {
+			const unfinished = kv.get<string>("unfinished");
+			const stuck: Turn[] = [];
+			for (const [, turn] of kv.list<Turn>({ prefix: "turn:" })) {
+				if (turn.status === "interrupted" && turn.id !== unfinished) stuck.push(turn);
+			}
+			for (const turn of stuck) {
+				await this.#endDisconnected(turn, turn.endedAt ?? turn.startedAt);
+			}
+			kv.put(ENDED_ALREADY_STUCK, true);
+		} catch (error) {
+			console.error("Replies stuck on a removed connection weren't ended:", error);
+		}
+	}
+
 	#open(): Promise<void> {
 		this.#opened ??= this.#conversation
 			.open()
 			.then(() => this.#settle())
+			.then(() => this.#endAlreadyStuck())
 			.catch((error: unknown) => {
 				this.#opened = null;
 				throw error;
@@ -3367,10 +3407,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					return;
 				}
 				if (unfinished) {
-					await this.#ending(unfinished, () => this.ctx.storage.delete("unfinished"));
-					if (unfinished.reply.length > (unfinished.logged ?? 0)) {
-						this.#log.append(botReply(unfinished, unfinished.logged ?? 0));
-					}
+					if (this.#isWithdrawn(unfinished.id)) continue;
+					if (unfinished.status === "interrupted" || unfinished.status === "running") {
+						await this.#endDisconnected(unfinished, new Date().toISOString());
+					} else await this.ctx.storage.delete("unfinished");
 					continue;
 				}
 				return;
