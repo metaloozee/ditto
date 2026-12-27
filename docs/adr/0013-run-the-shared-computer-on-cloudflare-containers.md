@@ -11,11 +11,20 @@ Ditto needs a real display for some work. For example, a bot reproducing a bug c
 ## Consequences
 
 - Route the live view through the authenticated Workspace object. The view-only VNC server ignores keyboard, pointer and clipboard input. The relay opens its own upstream connection and watching never renews the idle timer.
-- A running instance has a five-minute idle timeout and a separate lifetime deadline of one hour by default. The Workspace schedules work through the container library, which owns the alarm. A stop discards the instance disk. Each bot’s folder under `/work` recovers from its own last successful private R2 backup. The browser profile and shell user’s home are disposable. At the hard deadline the instance stops without waiting for a final upload.
+- A running instance has a five-minute idle timeout and a separate lifetime deadline of one hour by default. The Workspace schedules work through the container library, which owns the alarm. A stop discards the instance disk. Each bot’s folder under `/work` recovers from its own last successful private R2 backup. The browser profile and shell user’s home are disposable. What happens at that deadline is in the section below.
 - Display 0 and its Chrome run as long as the computer does. They are agent-browser's, with a tab per bot. `use_screen` acts on screens of their own, each a separate display and Chrome that starts when bots first need it and runs until the computer stops.
 - One bot holds a screen at a time, until its turn ends or pauses, or until another bot asks once it went five minutes without an action. The same bot finds its page again if nobody else took the screen. Anyone else starts on a blank page. `SCREEN_LIMIT` sets how many there are: two, until the active-task benchmark on a deployment confirms or changes it in [#23](https://github.com/metaloozee/ditto/issues/23).
 - Holding a screen keeps bots from typing over each other. It is not a security boundary: bots share one Linux user and one computer, and cookies a page leaves on a screen are there for the next bot.
 - [ADR-0016](0016-keep-accounts-outside-the-shared-computer.md) supersedes the original requirement to share website logins across screens.
+
+## Let awaited work outlive the deadline (2026-12-27)
+
+At first the instance stopped at its lifetime deadline without waiting for a running command or a final upload, and a command could run for ten minutes ([ADR-0015](0015-review-bot-actions-before-they-run.md)). That cut off builds and lost the files changed since the last backup. [Ticket #192](https://github.com/metaloozee/ditto/issues/192) changes this. Until it merges, the code still works the old way.
+
+- A command may ask for longer than ten minutes, up to a fixed maximum.
+- If a turn waits on a running command at the deadline, the lifetime is extended in steps, up to a hard limit. A container bills while it runs, so the hard limit always wins.
+- Only an awaited command extends it. A development server never ends, so counting every running process would keep each computer up until the hard limit.
+- Before a deadline stop, the Workspace backs up the bots' folders within a time limit. If that runs out, the instance stops anyway and the owner is told.
 
 ## Alternatives considered
 
