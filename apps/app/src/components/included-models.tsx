@@ -74,7 +74,7 @@ export function IncludedModels({ month, ownModels }: { month: IncludedMonth; own
 			</div>
 			{limit !== undefined && <Meter used={used} limit={limit} />}
 			<p className="text-caption text-pretty wrap-anywhere text-ink/70">
-				{note && <span className="text-ink">{note} </span>}
+				{note && <span className="block text-ink">{note}</span>}
 				{nameList(models.map((each) => each.name))}
 			</p>
 		</section>

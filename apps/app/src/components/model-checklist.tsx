@@ -125,7 +125,7 @@ export function ModelChecklist({
 					/>
 				</label>
 				{(shown.length > 0 || isNew) && (
-					<div className="flex max-h-60 flex-col overflow-y-auto overscroll-contain px-1 pb-1">
+					<div className="flex max-h-[min(15rem,30dvh)] flex-col overflow-y-auto overscroll-contain px-1 pb-1">
 						{shown.length > 0 && (
 							<ul className="flex flex-col">
 								{shown.map((model) => {

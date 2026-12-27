@@ -209,7 +209,7 @@ function ModelDesigns() {
 		<>
 			<nav
 				aria-label="Model access states"
-				className="fixed end-3 bottom-3 z-40 max-w-[calc(100vw-1.5rem)] rounded-xl bg-surface p-1 ring-1 ring-ink/12 sm:max-w-xl"
+				className="fixed end-3 bottom-3 z-60 max-w-[calc(100vw-1.5rem)] rounded-xl bg-surface p-1 ring-1 ring-ink/12 max-sm:top-3 max-sm:bottom-auto sm:max-w-xl"
 			>
 				<details open className="group">
 					<summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-2 py-1 text-caption text-ink/70 select-none [&::-webkit-details-marker]:hidden">
