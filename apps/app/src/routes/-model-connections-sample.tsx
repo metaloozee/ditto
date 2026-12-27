@@ -88,13 +88,14 @@ const SILENT = "https://silent.example.com/v1";
 const WRONG_KEY = "wrong-key";
 const SILENT_KEY = "silent-key";
 const UNKNOWN_MODEL = "gpt-7-unreleased";
+const NO_CREDIT = "openai/gpt-5.5";
 const NO_TOOLS = "text-embedding-4-large";
 const OPENROUTER_LISTED = [
 	"anthropic/claude-opus-5.6",
 	"anthropic/claude-sonnet-5.6",
 	"anthropic/claude-haiku-5.5",
 	"openai/gpt-6-luna",
-	"openai/gpt-5.5",
+	NO_CREDIT,
 	"openai/gpt-5.4-mini",
 	"google/gemini-3.5-pro",
 	"google/gemini-3.5-flash",
@@ -216,7 +217,7 @@ const CONNECT_STARTS: Record<(typeof CONNECT_STATES)[number], ConnectStart> = {
 		key: "sample-key",
 		listed: LISTED.openrouter,
 		accepted: true,
-		models: [model("z-ai/glm-5.3")],
+		models: [model(NO_CREDIT)],
 		failure: "OutOfCredit",
 	},
 	"model-unknown": {
@@ -291,6 +292,7 @@ function addressFailure({ url, key }: Pick<ProviderAccess, "url" | "key">) {
 function modelFailure(models: readonly ConnectedModel[]): ConnectFailure | undefined {
 	const first = models[0]?.id;
 	if (first === UNKNOWN_MODEL) return "ModelUnknown";
+	if (first === NO_CREDIT) return "OutOfCredit";
 	return first === NO_TOOLS ? "ModelWithoutTools" : undefined;
 }
 
