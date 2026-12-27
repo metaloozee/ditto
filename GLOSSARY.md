@@ -35,7 +35,7 @@ _Avoid_: Free model, default key
 
 **Spending limit**
 
-The most one account may spend on included models in a calendar month, in UTC, set by the operator. Ditto counts what each request cost, and the most it could have cost when that isn't known. At the limit, turns on included models wait for the next month, for the operator to raise it, or for the owner to move them to a pair of their own. Model connections have none.
+The most that may be spent on included models in a calendar month, in UTC, set by the operator: one limit for each account, one for the whole deployment, or both. A request needs room in both. An owner sees what their account used, but of the deployment only that its limit was reached. Ditto counts what each request cost, and the most it could have cost when that isn't known. At the limit, turns on included models wait for the next month, for the operator to raise it, or for the owner to move them to a pair of their own. Model connections have none.
 _Avoid_: Quota, budget, credits
 
 **Pair**

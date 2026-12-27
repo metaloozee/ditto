@@ -17,4 +17,4 @@ A turn or an upload runs longer than an alarm should. Such work goes to `ctx.wai
 
 ## What checks this
 
-`apps/app/tests/tasks.test.ts` and `apps/app/tests/threads.test.ts` play random orders of events, with lost acknowledgements, late repeats and cancellations, against the real `Tasks` and `Threads`. The `workspace` and `models` projects evict the real objects.
+`apps/app/tests/tasks.test.ts` and `apps/app/tests/threads.test.ts` play random orders of events, with lost acknowledgements, late repeats and cancellations, against the real `Tasks` and `Threads`. `apps/app/tests/included-spending.test.ts` does the same for what several accounts spend under one deployment limit, with writes to D1 that fail, arrive late or lose their answer. The `workspace` and `models` projects evict the real objects.
