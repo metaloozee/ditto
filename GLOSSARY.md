@@ -21,7 +21,7 @@ The name Ditto shows for a user. An OAuth provider can supply a display name eve
 
 **Model connection**
 
-Permission a Ditto account holder gives their bots to use a model through the holder’s own API key.
+One provider’s address and the account holder’s own API key for it, with the models the holder lets their bots use there. An account can have several, and a key is only ever sent to the address it was saved for.
 
 **Operator**
 
@@ -67,7 +67,7 @@ _Avoid_: Trouble, error
 
 **Interruption**
 
-A turn stopped by a fault. It keeps its reply so far and its pair, and messages sent meanwhile wait behind it. It carries on on its own pair once the fault clears, or on another pair only when the owner resumes it there. It ends if its model connection is removed.
+A turn stopped by a fault. It keeps its reply so far and its pair, and messages sent meanwhile wait behind it. It carries on on its own pair once the fault clears, or on another pair only when the owner resumes it there. It ends if its model connection is removed, or if its model is no longer offered there.
 
 **Workspace**
 

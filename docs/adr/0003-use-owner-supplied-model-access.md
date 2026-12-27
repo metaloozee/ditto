@@ -12,7 +12,7 @@ A turn interrupted by a provider limit may resume when its original connection r
 
 ## Any compatible provider, and no ChatGPT plan (2026-12-27)
 
-The first two connections were the owner’s ChatGPT plan and an OpenCode API key. [Spec #199](https://github.com/metaloozee/ditto/issues/199) changes that. The plan is gone from the code. Until the rest of its tickets merge, an OpenCode key is the only connection.
+The first two connections were the owner’s ChatGPT plan and an OpenCode API key. [Spec #199](https://github.com/metaloozee/ditto/issues/199) changes that. The plan is gone from the code.
 
 An owner can connect any provider that speaks OpenAI’s chat completions API, with a base URL and a key, and can have several connections at once. Most providers offer that API, so one kind of connection covers them without an adapter for each.
 
