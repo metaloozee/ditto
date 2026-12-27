@@ -38,6 +38,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 		const operatorsUrl = yield* setting("INCLUDED_BASE_URL");
 		const operatorsModels = yield* setting("INCLUDED_MODELS");
 		const accountLimit = yield* setting("INCLUDED_ACCOUNT_LIMIT");
+		const deploymentLimit = yield* setting("INCLUDED_DEPLOYMENT_LIMIT");
 		const included = includedSource(
 			{
 				INCLUDED_MODEL: includedModel,
@@ -45,6 +46,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				INCLUDED_API_KEY: yield* setting("INCLUDED_API_KEY"),
 				INCLUDED_MODELS: operatorsModels,
 				INCLUDED_ACCOUNT_LIMIT: accountLimit,
+				INCLUDED_DEPLOYMENT_LIMIT: deploymentLimit,
 			},
 			origin.origin,
 		);
@@ -56,8 +58,10 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 						INCLUDED_MODELS: operatorsModels,
 					}
 				: {};
-		const spendingLimit: Cloudflare.WorkerBindingProps =
-			included && accountLimit ? { INCLUDED_ACCOUNT_LIMIT: accountLimit } : {};
+		const spendingLimits: Cloudflare.WorkerBindingProps = {
+			...(included && accountLimit && { INCLUDED_ACCOUNT_LIMIT: accountLimit }),
+			...(included && deploymentLimit && { INCLUDED_DEPLOYMENT_LIMIT: deploymentLimit }),
+		};
 		const composioKey = yield* Effect.orDie(
 			Config.String("COMPOSIO_API_KEY").pipe(Config.withDefault("")),
 		);
@@ -114,7 +118,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				CREDENTIALS_ENCRYPTION_KEY: Config.Redacted("CREDENTIALS_ENCRYPTION_KEY"),
 				...workersAi,
 				...operatorsProvider,
-				...spendingLimit,
+				...spendingLimits,
 				...composio,
 				INCLUDED_MODEL: includedModel,
 				BOT: Cloudflare.DurableObject<BotRpc>("bot", { className: "Bot" }),

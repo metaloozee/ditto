@@ -61,6 +61,18 @@ describe("the operator's settings for included models", () => {
 		).not.toHaveProperty("accountLimit");
 	});
 
+	it("limit what the whole deployment may spend, with or without a limit for each account", () => {
+		const deployment = { ...settings(), INCLUDED_DEPLOYMENT_LIMIT: "50" };
+		expect(includedSource(deployment, ORIGIN)).toMatchObject({ deploymentLimit: 50_000_000 });
+		expect(includedSource(deployment, ORIGIN)).not.toHaveProperty("accountLimit");
+		expect(includedSource({ ...deployment, INCLUDED_ACCOUNT_LIMIT: "2.50" }, ORIGIN)).toMatchObject(
+			{ accountLimit: 2_500_000, deploymentLimit: 50_000_000 },
+		);
+		expect(refusalOf({ ...deployment, INCLUDED_DEPLOYMENT_LIMIT: "0.05" })).toContain(
+			"INCLUDED_DEPLOYMENT_LIMIT must be at least 0.12, because one request to Large",
+		);
+	});
+
 	it.each(["0", "0.00", "-1", "$5", "5,00", "1e3", "2.505", "lots"])(
 		"refuse %s as a limit, by name",
 		(limit) => {

@@ -11,6 +11,7 @@ export interface IncludedSettings {
 	INCLUDED_API_KEY?: string;
 	INCLUDED_MODELS?: string;
 	INCLUDED_ACCOUNT_LIMIT?: string;
+	INCLUDED_DEPLOYMENT_LIMIT?: string;
 }
 
 export interface OperatorModel {
@@ -30,6 +31,7 @@ export interface DollarsPerMillionTokens {
 export type IncludedSource = {
 	models: readonly OperatorModel[];
 	accountLimit?: number;
+	deploymentLimit?: number;
 } & ({ through: "workers-ai" } | { through: "provider"; url: string; key: string });
 
 const price = z.number().check(z.gte(0));
@@ -113,10 +115,19 @@ export function includedSource(
 	ownOrigin: string,
 ): IncludedSource | null {
 	const source = offeredBy(settings, ownOrigin);
-	const { INCLUDED_ACCOUNT_LIMIT: limit = "" } = settings;
-	if (!limit) return source;
-	const accountLimit = readLimit("INCLUDED_ACCOUNT_LIMIT", limit, source?.models ?? []);
-	return source && { ...source, accountLimit };
+	const limitFrom = (setting: "INCLUDED_ACCOUNT_LIMIT" | "INCLUDED_DEPLOYMENT_LIMIT") => {
+		const { [setting]: limit } = settings;
+		return limit ? readLimit(setting, limit, source?.models ?? []) : undefined;
+	};
+	const accountLimit = limitFrom("INCLUDED_ACCOUNT_LIMIT");
+	const deploymentLimit = limitFrom("INCLUDED_DEPLOYMENT_LIMIT");
+	return (
+		source && {
+			...source,
+			...(accountLimit !== undefined && { accountLimit }),
+			...(deploymentLimit !== undefined && { deploymentLimit }),
+		}
+	);
 }
 
 function offeredBy(settings: IncludedSettings, ownOrigin: string): IncludedSource | null {

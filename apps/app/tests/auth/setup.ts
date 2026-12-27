@@ -95,6 +95,7 @@ async function startStage() {
 			INCLUDED_API_KEY: OPERATOR_KEY,
 			INCLUDED_MODELS: JSON.stringify(OPERATOR_MODELS),
 			INCLUDED_ACCOUNT_LIMIT: "",
+			INCLUDED_DEPLOYMENT_LIMIT: "",
 			COMPOSIO_API_KEY,
 			COMPOSIO_BASE_URL: `${upstream.url}/composio`,
 		},
