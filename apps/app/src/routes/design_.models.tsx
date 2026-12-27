@@ -29,6 +29,14 @@ import {
 } from "#/lib/model-access.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 
+import {
+	CONNECT_STATES,
+	CONNECTION_PREVIEW_STATES,
+	CONNECTION_STATES,
+	INCLUDED_STATES,
+	ModelConnectionPreview,
+	REPLY_STATES,
+} from "./-model-connections-sample.tsx";
 import { sampleTabs } from "./-sample.tsx";
 
 const SETTINGS = [
@@ -56,7 +64,7 @@ const CHAT = [
 	"reconnect-card",
 	"settled",
 ] as const;
-const STATES = [...SETTINGS, ...BOT, ...CHAT] as const;
+const STATES = [...SETTINGS, ...BOT, ...CHAT, ...CONNECTION_PREVIEW_STATES] as const;
 type State = (typeof STATES)[number];
 
 const OPENCODE_MODELS = ["Model A", "Model B"];
@@ -172,11 +180,12 @@ export const Route = createFileRoute("/design_/models")({
 
 function ModelDesigns() {
 	const { state } = Route.useSearch();
+	const connecting = CONNECTION_PREVIEW_STATES.find((each) => each === state);
 	return (
 		<>
 			<nav
 				aria-label="Model access states"
-				className="fixed end-3 bottom-3 z-40 max-w-[calc(100vw-1.5rem)] rounded-xl bg-surface p-1 ring-1 ring-ink/12 sm:max-w-xl"
+				className="fixed end-3 bottom-3 z-60 max-w-[calc(100vw-1.5rem)] rounded-xl bg-surface p-1 ring-1 ring-ink/12 max-sm:top-3 max-sm:bottom-auto sm:max-w-xl"
 			>
 				<details open className="group">
 					<summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-2 py-1 text-caption text-ink/70 select-none [&::-webkit-details-marker]:hidden">
@@ -187,13 +196,19 @@ function ModelDesigns() {
 						<span className="hidden group-open:inline">Hide</span>
 					</summary>
 					<div className="flex max-h-[40dvh] flex-col gap-1 overflow-y-auto pt-1">
+						<Switcher items={CONNECTION_STATES} current={state} label="Providers" />
+						<Switcher items={CONNECT_STATES} current={state} label="Connect" />
+						<Switcher items={INCLUDED_STATES} current={state} label="Included" />
+						<Switcher items={REPLY_STATES} current={state} label="Reply" />
 						<Switcher items={SETTINGS} current={state} label="Settings" />
 						<Switcher items={BOT} current={state} label="Bot" />
 						<Switcher items={CHAT} current={state} label="Chat" />
 					</div>
 				</details>
 			</nav>
-			{(SETTINGS as readonly string[]).includes(state) ? (
+			{connecting ? (
+				<ModelConnectionPreview key={state} state={connecting} wait={wait} />
+			) : (SETTINGS as readonly string[]).includes(state) ? (
 				<SettingsPrototype key={state} state={state as (typeof SETTINGS)[number]} />
 			) : (
 				<WorkspacePrototype key={state} state={state} />
@@ -373,7 +388,7 @@ function Switcher<T extends State>({
 }) {
 	return (
 		<div className="flex flex-wrap items-center gap-1">
-			<span className="w-14 ps-2 text-caption text-ink/70">{label}</span>
+			<span className="w-16 ps-2 text-caption text-ink/70">{label}</span>
 			{items.map((name) => (
 				<Link
 					key={name}
