@@ -33,6 +33,11 @@ _Avoid_: Host, admin
 A model the operator provides to every Ditto account on their deployment, paid for by the operator rather than through a model connection. There can be several, all from one provider. The operator can remove one, and Ditto then still names it to whoever used it.
 _Avoid_: Free model, default key
 
+**Spending limit**
+
+The most one account may spend on included models in a calendar month, in UTC, set by the operator. Ditto counts what each request cost, and the most it could have cost when that isn't known. At the limit, turns on included models wait for the next month, for the operator to raise it, or for the owner to move them to a pair of their own. Model connections have none.
+_Avoid_: Quota, budget, credits
+
 **Pair**
 
 A model connection together with one of its models, or an included model. Every turn runs on one pair.
@@ -62,7 +67,7 @@ What a bot receives from the account for one call on a pair: the credential that
 
 **Fault**
 
-Why a model connection or an included model can't answer for now: a limit, an outage, or a credential the provider no longer accepts. Ditto keeps checking until it answers, except for a refused credential, which waits for the account holder to reconnect.
+Why a model connection or an included model can't answer for now: a limit, an outage, or a credential the provider no longer accepts. Ditto keeps checking until it answers, except for a refused credential, which waits for the account holder to reconnect, and a limit with a known end, such as the spending limit, which it doesn't check with the provider before then.
 _Avoid_: Trouble, error
 
 **Interruption**

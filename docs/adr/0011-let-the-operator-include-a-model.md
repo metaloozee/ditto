@@ -10,7 +10,7 @@ Every included request goes through the account's Credentials object. A Bot neve
 
 ## Any provider, with spending limits (2026-12-27)
 
-The first version offered one Workers AI model and set no spending limit "while Ditto is early". [Spec #199](https://github.com/metaloozee/ditto/issues/199) changes both. Any provider works since #190. Until #191 and #207 merge, there is still no spending limit.
+The first version offered one Workers AI model and set no spending limit "while Ditto is early". [Spec #199](https://github.com/metaloozee/ditto/issues/199) changes both. Any provider works since #190, and the limit for each account since #191. Until #207 merges, there is no limit for the deployment.
 
 - **Provider.** The operator can include a list of models from one provider that speaks OpenAI's chat completions API. Workers AI alone still works. A deployment uses one or the other, and setting both stops the deploy.
 - **A refused operator key** is the operator's to fix, so owners read that the model isn't available, never that they should reconnect. Ditto asks the provider once more with a small request, because a provider can also refuse one message: if that one is answered, only the reply fails.

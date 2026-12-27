@@ -48,7 +48,14 @@ To let people start without a key of their own, include models at your cost ([AD
 ]
 ```
 
-A wrong value stops the deploy and names the setting. There is no spending limit on included models yet. The deploy can't tell whether the provider accepts the key or offers the models, so ask one bot something on each model afterwards. If the provider refuses a request, the Worker's log says so with its status, never the key. If you remove a model from the list, bots that used it stop, and their owners are asked to pick another. Keep a model's `id` when you change its `name`.
+A wrong value stops the deploy and names the setting. The deploy can't tell whether the provider accepts the key or offers the models, so ask one bot something on each model afterwards. If the provider refuses a request, the Worker's log says so with its status, never the key. If you remove a model from the list, bots that used it stop, and their owners are asked to pick another. Keep a model's `id` when you change its `name`.
+
+To limit what each account may spend on included models, set `INCLUDED_ACCOUNT_LIMIT` to US dollars per calendar month in UTC, such as `5` or `2.50`. **Without it there is no limit**, and your bill is bounded only by who can sign in. It covers both kinds of included model, never owners' own keys. There is no limit for the whole deployment yet, so many accounts within theirs can still add up.
+
+- Before a request, Ditto reserves the most it could cost, then replaces that with the usage the provider reports. An answer that was cut off, stopped or came without usage counts at the reserved amount, so an account can be stopped a little early.
+- The amounts come from the `prices` you set, or for Workers AI from Cloudflare's price list, copied beside the model in `apps/app/src/lib/model-access.ts`. A wrong price makes the limit wrong. Your provider's bill is the one that counts.
+- The limit must cover the dearest single request: a full `contextWindow` plus `maxTokens`. If it doesn't, the deploy stops and says how much is needed.
+- At the limit, replies wait and carry on when the month starts over. To let people carry on sooner, raise the limit and deploy. Waiting replies notice within 15 minutes, or as soon as their owner opens Ditto.
 
 `.env` is gitignored. Alchemy loads it from the repository root; pass `--env-file <path>` to use another file. The browser auth tests start their own `test` stage with fake providers and need none of these values.
 
