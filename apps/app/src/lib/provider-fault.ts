@@ -3,7 +3,7 @@ import type { LimitScope } from "./spending.ts";
 
 const SPENDING_LIMIT = "x-ditto-spending-limit";
 
-export const limitReached = (scope: LimitScope, resetsAt: Date) =>
+export const limitAnswer = (scope: LimitScope, resetsAt: Date) =>
 	Response.json(
 		{ error: { message: "This month's spending limit on included models is reached" } },
 		{

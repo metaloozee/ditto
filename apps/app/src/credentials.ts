@@ -55,7 +55,7 @@ import {
 	PROVIDERS,
 } from "./lib/model-connections.ts";
 import { baseAddress, FIXED_ADDRESSES } from "./lib/provider-address.ts";
-import { limitReached } from "./lib/provider-fault.ts";
+import { limitAnswer } from "./lib/provider-fault.ts";
 import {
 	costOf,
 	dearestRequest,
@@ -271,7 +271,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			return { account: accountLimit, deployment: deploymentLimit, dearestRequest: dearest };
 		},
 		scheduleReport: () => this.#schedule(),
-		changed: () => void this.#limitReached(),
+		changed: () => this.#carryOnIfRoom(),
 	});
 	readonly #open = new OpenRequests((id, cost) => this.#settle(id, cost));
 	readonly #apps = new AppConnections(
@@ -290,7 +290,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		this.#forgetChatGPTPlan();
 		this.#keepIncludedFaultByModel();
 		this.#spending.countWhatAResetCutOff();
-		this.#limitReached();
+		this.#carryOnIfRoom();
 	}
 
 	override fetch(): Response {
@@ -324,11 +324,10 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		kv.delete(heardKey(INCLUDED));
 	}
 
-	#limitReached(): LimitScope | undefined {
-		const reached = this.#spending.reached();
-		if (!reached) this.#wakeStoppedBots();
+	#carryOnIfRoom(): void {
+		this.#spending.forgetLiftedStops();
+		if (!this.#spending.reached()) this.#wakeStoppedBots();
 		this.#wakeBots();
-		return reached;
 	}
 
 	async #lookForRoom(): Promise<void> {
@@ -463,6 +462,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async view(): Promise<ModelAccessView> {
+		this.#carryOnIfRoom();
 		if (Date.now() - this.#lookedAt > VIEWS_LOOK_AGAIN_MS) await this.#lookForRoom();
 		const connections = this.#connections().map(([id, { kind, name, url, models }]) => {
 			const fault = this.ctx.storage.kv.get<StoredFault>(faultKey(id));
@@ -494,7 +494,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	#monthView(): Omit<NonNullable<ModelAccessView["included"]>, "models"> {
-		const reached = this.#limitReached();
+		const reached = this.#spending.reached();
 		const limit = this.#included()?.accountLimit;
 		return {
 			used: this.#spending.month().spent,
@@ -704,7 +704,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (reservation !== "reserved") {
 			this.#open.close(askId);
 			if (reservation === "uncounted") return includedUnavailable();
-			return limitReached(reservation, this.#nextMonth());
+			return limitAnswer(reservation, this.#nextMonth());
 		}
 		if (signal.aborted) {
 			this.#settle(askId, 0);
@@ -741,7 +741,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		this.#open.close(reservation);
 		this.#spending.settle(reservation, cost);
 		this.ctx.waitUntil(this.#spending.catchUp());
-		this.#limitReached();
+		this.#carryOnIfRoom();
 	}
 
 	async #counted(response: Response, reservation: string, model: OperatorModel): Promise<Response> {
@@ -996,7 +996,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	async #resolveGrant(pair: Pair | null): Promise<Grant> {
 		const wanted = pair ? withModelId(pair) : this.#defaultPair();
 		if (wanted?.connectionId === INCLUDED) {
-			if (this.#limitReached() === "deployment") await this.#lookForRoom();
+			if (this.#spending.reached() === "deployment") await this.#lookForRoom();
 			return this.#grantIncluded(wanted);
 		}
 		if (!wanted) return { refused: "no-model" };
@@ -1027,7 +1027,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const source = this.#included();
 		const pair = offeredPair({ connections: [], included: source ?? undefined }, wanted);
 		if (!source || !pair) return { refused: "no-model", gone: "model" };
-		const reached = this.#limitReached();
+		const reached = this.#spending.reached();
 		if (reached) return { refused: "interrupted", pair, fault: this.#limitFault(reached) };
 		const stored = this.ctx.storage.kv.get<StoredFault>(faultKey(sourceOf(pair)));
 		if (stored) return { refused: "interrupted", pair, fault: bare(stored) };
@@ -1048,7 +1048,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		this.#failIfAsked("records");
 		const pair = withModelId(asked);
 		if (!this.#offered(pair)) return null;
-		const reached = pair.connectionId === INCLUDED && this.#limitReached();
+		const reached = pair.connectionId === INCLUDED && this.#spending.reached();
 		if (reached) return this.#waitForTheMonth(reached, botId);
 		if (met?.fault.spendingLimit) return null;
 		const { kv } = this.ctx.storage;
@@ -1094,7 +1094,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 				const stopped = kv.get<string[]>(STOPPED_BOTS) ?? [];
 				kv.put(STOPPED_BOTS, [...new Set([...stopped, botId])]);
 			});
-			this.#limitReached();
+			this.#carryOnIfRoom();
 		}
 		return this.#limitFault(reached);
 	}
@@ -1131,14 +1131,14 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			[...faults].map(([name, stored]) => this.#probeOnce(name.slice(faultKey("").length), stored)),
 		);
 		await this.#scheduleFirst(() => this.#oweWakesToWaiting());
-		this.#wakeBots();
-		if (this.#limitReached()) return "Throttled";
+		this.#carryOnIfRoom();
+		if (this.#spending.reached()) return "Throttled";
 		return probes.find((state) => state !== "Connected") ?? "Connected";
 	}
 
 	override async alarm(): Promise<void> {
 		await this.#spending.catchUp();
-		this.#limitReached();
+		this.#carryOnIfRoom();
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey("") });
 		for (const [name, stored] of faults) {
 			if (!probed(stored) || stored.probeAt > Date.now()) continue;
@@ -1156,7 +1156,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			await this.#endFault(source);
 			return "Unavailable";
 		}
-		if (model !== undefined && this.#limitReached()) {
+		if (model !== undefined && this.#spending.reached()) {
 			return this.#probeAfterTheLimit(source, stored);
 		}
 		const outcome = await answered(

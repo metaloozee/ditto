@@ -10,7 +10,7 @@ import {
 	withModelId,
 } from "../src/lib/model-access.ts";
 import type { FaultState, IncludedModel, IncludedMonth } from "../src/lib/model-connections.ts";
-import { faultOf, limitReached, onOperatorsAccount } from "../src/lib/provider-fault.ts";
+import { faultOf, limitAnswer, onOperatorsAccount } from "../src/lib/provider-fault.ts";
 
 const monthOf = (models: readonly IncludedModel[]): IncludedMonth => ({
 	models,
@@ -99,7 +99,7 @@ it.each(["account", "deployment"] as const)(
 	"tells which spending limit stopped a reply: %s",
 	(scope) => {
 		const nextMonth = new Date("2027-01-01T00:00:00Z");
-		expect(faultOf(limitReached(scope, nextMonth))).toEqual({
+		expect(faultOf(limitAnswer(scope, nextMonth))).toEqual({
 			state: "Throttled",
 			resetsAt: nextMonth.toISOString(),
 			spendingLimit: scope,

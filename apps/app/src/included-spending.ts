@@ -63,23 +63,32 @@ export class IncludedSpending {
 	}
 
 	reached(): LimitScope | undefined {
-		const { kv, limits } = this.#host;
-		const { account, deployment } = limits();
-		const spending = this.month();
-		const stop = kv.get<LimitStop>(ACCOUNT_STOP);
-		const needed = stop?.month === spending.month ? stop.needed : 1;
-		if (!hasRoom(this.#withClaims(), needed, account)) return "account";
-		if (stop) kv.delete(ACCOUNT_STOP);
-		const stoppedIn = kv.get<string>(DEPLOYMENT_STOP);
-		if (stoppedIn === spending.month && deployment !== undefined) return "deployment";
-		if (stoppedIn) kv.delete(DEPLOYMENT_STOP);
-		return undefined;
+		if (this.#isAccountStopped()) return "account";
+		return this.#isDeploymentStopped() ? "deployment" : undefined;
+	}
+
+	forgetLiftedStops(): void {
+		const { kv } = this.#host;
+		if (!this.#isAccountStopped() && kv.get(ACCOUNT_STOP)) kv.delete(ACCOUNT_STOP);
+		if (!this.#isDeploymentStopped() && kv.get(DEPLOYMENT_STOP)) kv.delete(DEPLOYMENT_STOP);
+	}
+
+	#isAccountStopped(): boolean {
+		const stop = this.#host.kv.get<LimitStop>(ACCOUNT_STOP);
+		const needed = stop?.month === this.month().month ? stop.needed : 1;
+		return !hasRoom(this.#withClaims(), needed, this.#host.limits().account);
+	}
+
+	#isDeploymentStopped(): boolean {
+		const isLimited = this.#host.limits().deployment !== undefined;
+		return isLimited && this.#host.kv.get<string>(DEPLOYMENT_STOP) === this.month().month;
 	}
 
 	async reserve(id: string, cost: number): Promise<Reservation> {
 		const { kv, limits, changed } = this.#host;
 		const { account, deployment } = limits();
-		if (this.reached() === "account") return "account";
+		this.forgetLiftedStops();
+		if (this.#isAccountStopped()) return "account";
 		if (!reserve(this.#withClaims(), id, cost, account)) {
 			kv.put<LimitStop>(ACCOUNT_STOP, { month: this.month().month, needed: cost });
 			return "account";
