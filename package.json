@@ -4,7 +4,6 @@
   "type": "module",
   "scripts": {
     "dev": "alchemy dev --stage dev",
-    "chatgpt:import": "node scripts/chatgpt/import.ts",
     "build": "vp run @ditto/app#build && vp run @ditto/website#build",
     "preview": "vp run @ditto/app#preview",
     "typecheck": "node scripts/typecheck.ts && vp run @ditto/website#check",
@@ -27,7 +26,6 @@
     "effect": "4.1.4"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.6.0",
     "@types/node": "24.19.2",
     "react-doctor": "^0.9.23",
     "vite-plus": "catalog:"
