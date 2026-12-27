@@ -9,7 +9,7 @@ import { auth } from "./auth.server.ts";
 import { withCookies } from "./workspace-gateway.server.ts";
 
 const MODELS = /^\/api\/models(\/.*)?$/;
-const CONNECTION = /^\/(opencode|chatgpt)$/;
+const CONNECTION = /^\/(opencode)$/;
 
 const REFUSED: Record<ConnectRefusal, { status: number; error: string }> = {
 	rejected: { status: 422, error: "OpenCode didn’t accept this key. Check it and paste it again." },
@@ -78,26 +78,6 @@ async function route(request: Request, accountId: string, rest: string): Promise
 		}
 		return new Response(null, { status: 204 });
 	}
-	if (rest === "/chatgpt" && method === "POST") {
-		const sent = await body(request);
-		const imported: Awaited<ReturnType<CredentialsRpc["importChatGPT"]>> =
-			await credentials.importChatGPT(accountId, sent?.credential);
-		if (imported === "not-offered") {
-			return Response.json(
-				{ error: "This deployment doesn’t offer the ChatGPT plan" },
-				{ status: 403 },
-			);
-		}
-		return imported === "imported"
-			? new Response(null, { status: 204 })
-			: Response.json(
-					{
-						error:
-							"Expected a Sign in with ChatGPT credential with its client ID and plan-usage scope",
-					},
-					{ status: 400 },
-				);
-	}
 	if (rest === "/default" && method === "PUT") {
 		const sent = await body(request);
 		if (typeof sent?.connectionId !== "string" || typeof sent.model !== "string") {
@@ -131,6 +111,12 @@ async function route(request: Request, accountId: string, rest: string): Promise
 	if (env.TEST_HOOKS === "on" && rest === "/__test/stored" && method === "GET") {
 		return Response.json(await credentials.stored());
 	}
+	if (env.TEST_HOOKS === "on" && rest === "/__test/stored" && method === "PUT") {
+		const sent = await body(request);
+		if (!sent) return badRequest();
+		await credentials.writeStored(sent);
+		return new Response(null, { status: 204 });
+	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/included" && method === "PUT") {
 		const sent = await body(request);
 		if (typeof sent?.offered !== "boolean") return badRequest();
@@ -141,27 +127,6 @@ async function route(request: Request, accountId: string, rest: string): Promise
 		const { alarms = 0, records = 0 } = (await body(request)) ?? {};
 		if (typeof alarms !== "number" || typeof records !== "number") return badRequest();
 		await credentials.failNext({ alarms, records });
-		return new Response(null, { status: 204 });
-	}
-	if (env.TEST_HOOKS === "on" && rest === "/__test/evict-after-rotation" && method === "POST") {
-		await credentials.evictAfterRotation();
-		return new Response(null, { status: 204 });
-	}
-	if (env.TEST_HOOKS === "on" && rest === "/__test/deployment" && method === "PUT") {
-		const sent = await body(request);
-		const optional = (value: unknown) => value === undefined || typeof value === "string";
-		if (
-			(sent?.mode !== "self-deployed" && sent?.mode !== "hosted") ||
-			!optional(sent.license) ||
-			!optional(sent.approval)
-		) {
-			return badRequest();
-		}
-		await credentials.deployAs({
-			mode: sent.mode,
-			license: sent.license as string | undefined,
-			approval: sent.approval as string | undefined,
-		});
 		return new Response(null, { status: 204 });
 	}
 	return Response.json({ error: "No such route" }, { status: 404 });

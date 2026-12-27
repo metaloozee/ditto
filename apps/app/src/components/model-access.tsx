@@ -3,7 +3,6 @@ import {
 	Alert02Icon,
 	Cancel01Icon,
 	ArrowUp02Icon,
-	ChatGptIcon,
 	Delete02Icon,
 	MoreHorizontalIcon,
 	Search01Icon,
@@ -14,7 +13,6 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
-import { Ring } from "loading-dev";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { BrandIcon } from "#/components/brand-icons.tsx";
@@ -72,14 +70,7 @@ export function StateBadge({ connection }: { connection: Parameters<typeof state
 			</Badge>
 		);
 	}
-	return (
-		<Badge variant="secondary">
-			{view.tone === "busy" ? (
-				<Ring size={10} color="currentColor" className="-ms-1 text-ink/70" />
-			) : null}
-			{view.label}
-		</Badge>
-	);
+	return <Badge variant="secondary">{view.label}</Badge>;
 }
 
 const pairKey = (pair: Pair) => `${pair.connectionId}/${pair.model}`;
@@ -93,12 +84,7 @@ function ConnectionMark({
 }) {
 	if (provider === "opencode")
 		return <BrandIcon brand="opencode" className={cn("size-4", className)} />;
-	return (
-		<HugeiconsIcon
-			icon={provider === "chatgpt" ? ChatGptIcon : ServerStack01Icon}
-			className={cn("size-4", className)}
-		/>
-	);
+	return <HugeiconsIcon icon={ServerStack01Icon} className={cn("size-4", className)} />;
 }
 
 export function PairSelect({
@@ -464,19 +450,17 @@ function Row({
 	title,
 	detail,
 	trailing,
-	muted,
 }: {
 	provider: ConnectionProvider;
 	title: React.ReactNode;
 	detail?: React.ReactNode;
 	trailing?: React.ReactNode;
-	muted?: boolean;
 }) {
 	return (
 		<CardPanel className="flex-row flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
 			<ProviderTile provider={provider} />
 			<div className="flex min-w-0 flex-1 basis-40 flex-col">
-				<span className={cn("font-medium", muted && "text-ink/70")}>{title}</span>
+				<span className="font-medium">{title}</span>
 				{detail && <span className="text-caption text-pretty text-ink/70">{detail}</span>}
 			</div>
 			{trailing && (
@@ -502,12 +486,11 @@ function ConnectionRow({
 	const view = stateView(connection);
 	const [checking, setChecking] = useState(false);
 	const name = PROVIDER_NAMES[connection.provider];
-	const title = connection.provider === "opencode" ? "OpenCode API key" : name;
 	const action = view.action?.kind === "disconnect" && !onDisconnect ? undefined : view.action;
 	return (
 		<Row
 			provider={connection.provider}
-			title={title}
+			title={`${name} API key`}
 			detail={view.detail ?? modelSummary(connection.models)}
 			trailing={
 				<>
@@ -540,15 +523,12 @@ function ConnectionRow({
 
 export interface ModelAccessSectionProps {
 	access: ModelAccess;
-	chatgptOffered: boolean;
 	opencodeModels: readonly string[];
 	defaultPair: Pair | undefined;
 	onDefaultPairChange: (pair: Pair) => void;
 	onConnectKey: (key: string, model: string) => Promise<string | void> | void;
-	onConnectChatGPT: () => void;
 	onDisconnect?: (connectionId: string) => void;
 	onCheck: (connectionId: string) => Promise<void> | void;
-	onReconnect: (connectionId: string) => void;
 	initialConnecting?: boolean;
 	initialDisconnecting?: string;
 	pairSelectOpen?: boolean;
@@ -556,15 +536,12 @@ export interface ModelAccessSectionProps {
 
 export function ModelAccessSection({
 	access,
-	chatgptOffered,
 	opencodeModels,
 	defaultPair,
 	onDefaultPairChange,
 	onConnectKey,
-	onConnectChatGPT,
 	onDisconnect,
 	onCheck,
-	onReconnect,
 	initialConnecting = false,
 	initialDisconnecting,
 	pairSelectOpen,
@@ -572,18 +549,13 @@ export function ModelAccessSection({
 	const [connecting, setConnecting] = useState(initialConnecting);
 	const [disconnecting, setDisconnecting] = useState<string | undefined>(initialDisconnecting);
 	const labelId = useId();
-	const opencode = access.connections.find((each) => each.provider === "opencode");
-	const chatgpt = access.connections.find((each) => each.provider === "chatgpt");
 	const pickable = pairGroups(access).length > 0;
 	const leaving = access.connections.find((each) => each.id === disconnecting);
 	const rowProps = (connection: Connection) => ({
 		connection,
 		onDisconnect: onDisconnect && (() => setDisconnecting(connection.id)),
 		onCheck: () => onCheck(connection.id),
-		onReconnect:
-			connection.provider === "opencode"
-				? () => setConnecting(true)
-				: () => onReconnect(connection.id),
+		onReconnect: () => setConnecting(true),
 	});
 
 	return (
@@ -617,34 +589,11 @@ export function ModelAccessSection({
 				</Rows>
 			)}
 			<Rows>
-				{opencode && <ConnectionRow {...rowProps(opencode)} />}
-				{chatgpt ? (
-					<ConnectionRow {...rowProps(chatgpt)} />
-				) : chatgptOffered ? (
-					<Row
-						provider="chatgpt"
-						title="ChatGPT plan"
-						detail="Use your ChatGPT subscription’s allowance."
-						trailing={
-							<Button
-								size="sm"
-								variant="outline"
-								className="@max-lg:ms-auto"
-								onClick={onConnectChatGPT}
-							>
-								Connect<span className="sr-only"> ChatGPT plan</span>
-							</Button>
-						}
-					/>
-				) : (
-					<Row
-						provider="chatgpt"
-						title="ChatGPT plan"
-						muted
-						detail="Not offered on this deployment."
-					/>
-				)}
-				{(!opencode || (connecting && opencode.state === "ReconnectNeeded")) && (
+				{access.connections.map((connection) => (
+					<ConnectionRow key={connection.id} {...rowProps(connection)} />
+				))}
+				{(access.connections.length === 0 ||
+					(connecting && access.connections.some((each) => each.state === "ReconnectNeeded"))) && (
 					<ConnectKeyPanel
 						open={connecting}
 						onOpenChange={setConnecting}

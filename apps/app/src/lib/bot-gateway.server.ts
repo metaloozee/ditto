@@ -30,7 +30,7 @@ const faultsSchema = z.object({
 	turns: z.optional(z.number()),
 });
 const holdSchema = z.object({ hold: z.boolean() });
-const HOLD_POINT = /^\/__test\/(thread-start|carry-on)$/;
+const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant)$/;
 const KEY_LIMIT = 64;
 
 const QUERY_LIMIT = 500;

@@ -24,12 +24,6 @@ export interface Fault {
 	resetsAt?: string;
 }
 
-export interface Deployment {
-	mode: "self-deployed" | "hosted";
-	license?: string;
-	approval?: string;
-}
-
 export type ConnectRefusal = "rejected" | "unavailable" | "unknown-model";
 
 export type Grant =
@@ -91,18 +85,9 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 		key: string,
 		model: string,
 	): Promise<{ connected: true } | { refused: ConnectRefusal }>;
-	importChatGPT(
-		accountId: string,
-		credential: unknown,
-	): Promise<"imported" | "malformed" | "not-offered">;
-	offersChatGPT(): Promise<boolean>;
 	chooseDefault(pair: Pair): Promise<boolean>;
 	disconnect(connectionId: string): Promise<boolean>;
 	grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant>;
-	replaceAccess(
-		accountId: string,
-		refused: string,
-	): Promise<{ key: string } | { fault: Fault } | null>;
 	included(body: string, session?: string): Promise<Response>;
 	recordFault(
 		accountId: string,

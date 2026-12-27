@@ -9,6 +9,7 @@ import {
 	botPath,
 	botStored,
 	connectKey,
+	holdBot,
 	messages,
 	modelAccess,
 	owner,
@@ -73,6 +74,34 @@ describe("after a disconnect", () => {
 		expect(refused.status).toBe(409);
 		expect(JSON.parse(refused.body)).toEqual({ error: "Connect a model in Settings first" });
 		await expect(openCodeRequests(key)).resolves.toEqual(before);
+	});
+});
+
+describe("a connection changed while a turn waits for its model", () => {
+	it.each(["disconnect", "replace"] as const)("honors the owner's %s", async (action) => {
+		const { context, workspaceId, botId } = await owner();
+		const original = await connectKey(context);
+		const checked = await openCodeRequests(original);
+		const grant = await holdBot(context, workspaceId, botId, "grant");
+		const pending = post(context, workspaceId, botId, "Draft the update.");
+		await grant.reached();
+		let newer: string | undefined;
+		try {
+			if (action === "replace") newer = await connectKey(context);
+			else expect((await disconnect(context)).status()).toBe(204);
+		} finally {
+			await grant.release();
+		}
+
+		const turn = await pending;
+		await expect(openCodeRequests(original)).resolves.toEqual(checked);
+		if (newer) {
+			expect(turn.body).toContain('"status":"completed"');
+			await expect(openCodeRequests(newer)).resolves.toHaveLength(2);
+		} else {
+			expect(turn.status).toBe(409);
+			await expect(view(context)).resolves.toEqual(NOTHING);
+		}
 	});
 });
 

@@ -247,7 +247,12 @@ const MODELS = ["Model A", "Model B"];
 const access = (text: string) => ({
 	connections: [
 		{ id: "oc", provider: "opencode" as const, state: "Connected" as const, models: [text] },
-		{ id: "gpt", provider: "chatgpt" as const, state: "ReconnectNeeded" as const, models: MODELS },
+		{
+			id: "oc-2",
+			provider: "opencode" as const,
+			state: "ReconnectNeeded" as const,
+			models: MODELS,
+		},
 	],
 	included: text,
 });
@@ -679,7 +684,7 @@ const PARTS: Record<string, Part> = {
 				access={access(text)}
 				interruption="Throttled"
 				turnPair={{ connectionId: "oc", model: text }}
-				defaultPair={{ connectionId: "gpt", model: "Model A" }}
+				defaultPair={{ connectionId: "oc-2", model: "Model A" }}
 				onResume={noop}
 			/>
 		),
@@ -691,8 +696,8 @@ const PARTS: Record<string, Part> = {
 					access={access("Model A")}
 					interruption={interruption}
 					turnPair={{ connectionId: "oc", model: "Model A" }}
-					defaultPair={{ connectionId: "gpt", model: "Model A" }}
-					settledPair={{ connectionId: "gpt", model: LONG_WORD }}
+					defaultPair={{ connectionId: "oc-2", model: "Model A" }}
+					settledPair={{ connectionId: "oc-2", model: LONG_WORD }}
 					onResume={noop}
 					onCheck={noop}
 				/>,
@@ -703,19 +708,16 @@ const PARTS: Record<string, Part> = {
 		text: (text) => (
 			<ModelAccessSection
 				access={access(text)}
-				chatgptOffered
 				opencodeModels={[text]}
 				defaultPair={{ connectionId: "oc", model: text }}
 				onDefaultPairChange={noop}
 				onConnectKey={noop}
-				onConnectChatGPT={noop}
 				onDisconnect={noop}
 				onCheck={noop}
-				onReconnect={noop}
 			/>
 		),
 		states: Object.fromEntries(
-			(["Refreshing", "Throttled", "Unavailable", "ReconnectNeeded"] as const).map((state) => [
+			(["Throttled", "Unavailable", "ReconnectNeeded"] as const).map((state) => [
 				state,
 				<StateBadge key={state} connection={{ provider: "opencode", state }} />,
 			]),

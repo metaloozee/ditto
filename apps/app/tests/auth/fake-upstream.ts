@@ -85,41 +85,9 @@ function askedText(input: unknown): string | null {
 		.join("");
 }
 
-export type ChatGPTRequest = {
-	path: string;
-	token: string | null;
-	model: unknown;
-	fields: string[];
-	roles: string[];
-	said: Said[];
-	tools: string[];
-};
-
-const CHATGPT_USAGE = { input: 5, output: 1 };
-
-export type ChatGPTTokens = { access: string; refresh: string };
-
-export type ChatGPTRefreshPlan =
-	| { hold: true; fail?: boolean }
-	| { lose: true; oldStillAccepted?: boolean };
-
-export type ChatGPTRefreshFault = { status: number; retryAfter?: number };
-
-export type ChatGPTRefresh = {
-	presented: string | null;
-	clientId: string | null;
-	resource: string | null;
-	issued?: ChatGPTTokens;
-};
-
-const SIWC_UNSUPPORTED = ["temperature", "max_output_tokens", "previous_response_id", "prompt"];
-
 type SentItem = {
 	type?: unknown;
-	role?: unknown;
-	name?: unknown;
-	namespace?: unknown;
-	tools?: SentItem[];
+	tools?: unknown;
 };
 
 const addedTools = (input: unknown) =>
@@ -128,45 +96,6 @@ const addedTools = (input: unknown) =>
 				item.type === "additional_tools" ? toolNames(item.tools) : [],
 			)
 		: [];
-
-function siwcTools(sent: Record<string, unknown>, input: SentItem[]) {
-	const top = Array.isArray(sent.tools) ? (sent.tools as SentItem[]) : [];
-	const namespaces = new Map(
-		top.flatMap(({ type, name, tools = [] }) =>
-			type === "namespace" ? tools.map((tool) => [String(tool.name), String(name)] as const) : [],
-		),
-	);
-	return {
-		names: [...addedTools(input), ...namespaces.keys()],
-		namespaces,
-		bare: top.some(({ type }) => type === "function" || type === "custom"),
-	};
-}
-
-function siwcRefusal(
-	sent: Record<string, unknown>,
-	roles: string[],
-	input: SentItem[],
-	{ namespaces, bare }: ReturnType<typeof siwcTools>,
-) {
-	const field = SIWC_UNSUPPORTED.find((name) => name in sent) ?? (bare ? "tools" : undefined);
-	const misplaced = input.some(
-		({ type, name, namespace }) =>
-			type === "function_call" &&
-			namespaces.has(String(name)) &&
-			namespaces.get(String(name)) !== namespace,
-	);
-	const param = field ?? (misplaced || roles.includes("system") ? "input" : undefined);
-	const unsupported = param ?? (sent.store !== false || sent.stream !== true ? "store" : undefined);
-	if (!unsupported) return undefined;
-	return {
-		error: {
-			code: "subscription_sharing_unsupported_capability",
-			message: "Simulated unsupported capability",
-			param: unsupported,
-		},
-	};
-}
 
 const openCodeUsage = (reply: ModelReply) => ({
 	input: 5,
@@ -203,14 +132,6 @@ export async function startFakeUpstream() {
 	const openCodeHeld = new Held();
 	const workersAi = fakeWorkersAi();
 	const composio = fakeComposio();
-	const chatgptTokens: ChatGPTTokens[] = [];
-	const chatgptRequests: ChatGPTRequest[] = [];
-	const chatgptReplies: ModelReply[] = [];
-	const chatgptHeld = new Held();
-	const chatgptRefreshes: ChatGPTRefresh[] = [];
-	const chatgptRefreshPlans: ChatGPTRefreshPlan[] = [];
-	const chatgptHeldRefreshes: (() => void)[] = [];
-	let chatgptRefreshFault: ChatGPTRefreshFault | null = null;
 
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://fake");
@@ -393,131 +314,6 @@ export async function startFakeUpstream() {
 				],
 				usage: { input_tokens: 5, output_tokens: 1, total_tokens: 6 },
 			});
-		}
-
-		if (req.method === "POST" && url.pathname === "/__chatgpt/tokens") {
-			chatgptTokens.push(JSON.parse(await body(req)) as ChatGPTTokens);
-			return json(204, null);
-		}
-		if (url.pathname === "/__chatgpt/requests") return json(200, chatgptRequests);
-		if (req.method === "POST" && url.pathname === "/__chatgpt/reply-next") {
-			chatgptReplies.push(JSON.parse(await body(req)) as ModelReply);
-			return json(204, null);
-		}
-		if (req.method === "POST" && url.pathname === "/__chatgpt/release") {
-			const { token } = JSON.parse(await body(req)) as { token: string };
-			return json(chatgptHeld.release(token) ? 204 : 404, null);
-		}
-		if (url.pathname === "/__chatgpt/refreshes") return json(200, chatgptRefreshes);
-		if (req.method === "POST" && url.pathname === "/__chatgpt/refresh-next") {
-			chatgptRefreshPlans.push(JSON.parse(await body(req)) as ChatGPTRefreshPlan);
-			return json(204, null);
-		}
-		if (req.method === "POST" && url.pathname === "/__chatgpt/refresh-release") {
-			const held = chatgptHeldRefreshes.splice(0);
-			for (const answer of held) answer();
-			return json(held.length ? 204 : 404, null);
-		}
-		if (url.pathname === "/__chatgpt/refresh-fault") {
-			chatgptRefreshFault =
-				req.method === "POST" ? (JSON.parse(await body(req)) as ChatGPTRefreshFault) : null;
-			return json(204, null);
-		}
-		if (req.method === "POST" && url.pathname === "/__chatgpt/revoke") {
-			const { refresh } = JSON.parse(await body(req)) as { refresh: string };
-			const index = chatgptTokens.findIndex((issued) => issued.refresh === refresh);
-			if (index !== -1) chatgptTokens.splice(index, 1);
-			return json(204, null);
-		}
-		if (req.method === "POST" && url.pathname === "/__chatgpt/reject-access") {
-			const { access } = JSON.parse(await body(req)) as { access: string };
-			const issued = chatgptTokens.find((each) => each.access === access);
-			if (issued) issued.access = `rejected-${randomUUID()}`;
-			return json(204, null);
-		}
-		if (req.method === "POST" && url.pathname === "/auth.openai.com/api/accounts/oauth/token") {
-			const form = new URLSearchParams(await body(req));
-			const refresh: ChatGPTRefresh = {
-				presented: form.get("refresh_token"),
-				clientId: form.get("client_id"),
-				resource: form.get("resource"),
-			};
-			chatgptRefreshes.push(refresh);
-			if (chatgptRefreshFault) {
-				const { status, retryAfter } = chatgptRefreshFault;
-				res.writeHead(status, {
-					"content-type": "application/json",
-					...(retryAfter === undefined ? {} : { "retry-after": String(retryAfter) }),
-				});
-				return res.end(JSON.stringify({ error: { message: "Simulated" } }));
-			}
-			const index = chatgptTokens.findIndex((issued) => issued.refresh === refresh.presented);
-			if (
-				index === -1 ||
-				form.get("grant_type") !== "refresh_token" ||
-				!refresh.clientId ||
-				refresh.resource !== "https://api.openai.com/v1"
-			) {
-				return json(400, { error: "invalid_grant" });
-			}
-			const plan = chatgptRefreshPlans.shift();
-			if (plan && "hold" in plan && plan.fail) {
-				return void chatgptHeldRefreshes.push(() => json(400, { error: "invalid_grant" }));
-			}
-			const issued = { access: `at-MARKER-${randomUUID()}`, refresh: `rt-MARKER-${randomUUID()}` };
-			const keepOld = plan && "lose" in plan && plan.oldStillAccepted;
-			chatgptTokens.splice(index, keepOld ? 0 : 1, issued);
-			refresh.issued = issued;
-			if (plan && "lose" in plan) return void req.socket.destroy();
-			res.writeHead(200, { "content-type": "application/json" });
-			res.write(" ");
-			const answer = () =>
-				res.end(
-					JSON.stringify({
-						access_token: issued.access,
-						refresh_token: issued.refresh,
-						id_token: "simulated.id.token",
-						token_type: "Bearer",
-						expires_in: 3600,
-						scope: "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
-					}),
-				);
-			if (plan && "hold" in plan) return void chatgptHeldRefreshes.push(answer);
-			return answer();
-		}
-		if (url.pathname.startsWith("/api.openai.com/")) {
-			const token = req.headers.authorization?.replace(/^Bearer /i, "") ?? null;
-			const parsed: unknown = JSON.parse((await body(req)) || "{}");
-			const sent = (typeof parsed === "object" && parsed ? parsed : {}) as Record<string, unknown>;
-			const input = Array.isArray(sent.input) ? (sent.input as SentItem[]) : [];
-			const messages = input.filter(({ type }) => type !== "additional_tools");
-			const roles = messages.flatMap(({ role }) => (typeof role === "string" ? [role] : []));
-			const offered = siwcTools(sent, input);
-			chatgptRequests.push({
-				path: url.pathname,
-				token,
-				model: sent.model,
-				fields: Object.keys(sent),
-				roles,
-				said: saidIn(sent.input),
-				tools: offered.names,
-			});
-			if (req.method !== "POST" || url.pathname !== "/api.openai.com/v1/responses") {
-				return json(404, { error: { message: "Not the plan-usage endpoint" } });
-			}
-			if (!chatgptTokens.some((issued) => issued.access === token)) {
-				return json(401, { error: { code: "subscription_sharing_invalid_user" } });
-			}
-			const refused = siwcRefusal(sent, roles, input, offered);
-			if (refused) return json(400, refused);
-			const reply = chatgptReplies.shift() ?? { deltas: ["pong"] };
-			const finish = streamReply(
-				res,
-				responsesEvents(sent.model, reply, CHATGPT_USAGE, offered.namespaces),
-			);
-			if (reply.hold && token) chatgptHeld.add(token, finish);
-			else finish();
-			return;
 		}
 
 		if (url.pathname === "/github.com/login/oauth/authorize") {

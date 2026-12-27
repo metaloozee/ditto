@@ -151,12 +151,7 @@ export function chatEvents(model: unknown, reply: ModelReply, usage: Usage): Eve
 export const sseEvent = (event: { type: string } & Record<string, unknown>) =>
 	`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 
-export function responsesEvents(
-	model: unknown,
-	reply: ModelReply,
-	usage: Usage,
-	namespaces: ReadonlyMap<string, string> = new Map(),
-): Events {
+export function responsesEvents(model: unknown, reply: ModelReply, usage: Usage): Events {
 	const id = `resp_${randomUUID()}`;
 	const text = [...(reply.deltas ?? []), ...(reply.resume ?? [])].join("");
 	const message = { type: "message", id: `msg_${id}`, role: "assistant" };
@@ -171,7 +166,6 @@ export function responsesEvents(
 			id: `fc_${randomUUID().slice(0, 8)}`,
 			call_id: callId(call),
 			name: call.name,
-			...(namespaces.has(call.name) && { namespace: namespaces.get(call.name) }),
 		};
 		const args = JSON.stringify(call.arguments ?? {});
 		const output_index = first + index;

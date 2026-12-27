@@ -12,7 +12,6 @@ import type {
 	AppReturn,
 	ConnectRefusal,
 	CredentialsRpc,
-	Deployment,
 	Fault,
 	Grant,
 	IdleBots,
@@ -28,26 +27,14 @@ import type {
 	WhyUnrevoked,
 } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
-import {
-	CHATGPT_MODELS,
-	type ConnectionState,
-	INCLUDED,
-	OPENCODE_MODELS,
-	type Pair,
-} from "./lib/model-access.ts";
-import { openaiFetch } from "./lib/openai-upstream.ts";
+import { type ConnectionState, INCLUDED, OPENCODE_MODELS, type Pair } from "./lib/model-access.ts";
 import { faultOf } from "./lib/provider-fault.ts";
 import { type CredentialsFaults, testStageOnly } from "./lib/test-stage.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
 
 const OPENCODE = "https://opencode.ai/inference/openai/v1";
-const OPENAI_RESPONSES = "https://api.openai.com/v1/responses";
-const OPENAI_TOKEN = "https://auth.openai.com/api/accounts/oauth/token";
-const OPENAI_RESOURCE = "https://api.openai.com/v1";
 const completionRequest = z.record(z.string(), z.unknown());
-const PLAN_SCOPE = "chatgpt.tokens.use.direct";
 const PROBE = "Reply with exactly one word: pong";
-const EXPIRY_MARGIN_MS = 3 * 60_000;
 
 const INCLUDED_MODELS = [
 	{ id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", name: "DeepSeek V4.1 Flash" },
@@ -65,70 +52,6 @@ interface StoredConnection {
 	key: Sealed;
 	connectedAt: string;
 }
-
-interface SignIn {
-	type: "oauth";
-	access: string;
-	refresh: string;
-	expires: number;
-	clientId: string;
-	scopes: string[];
-}
-
-interface StoredChatGPT {
-	provider: "chatgpt";
-	signIn: Sealed;
-	expires: number;
-	connectedAt: string;
-}
-
-function asSignIn(value: unknown): SignIn | undefined {
-	if (typeof value !== "object" || value === null) return undefined;
-	const { type, access, refresh, expires, clientId, scopes } = value as Record<string, unknown>;
-	if (
-		type !== "oauth" ||
-		typeof access !== "string" ||
-		!access ||
-		typeof refresh !== "string" ||
-		!refresh ||
-		typeof expires !== "number" ||
-		typeof clientId !== "string" ||
-		!clientId ||
-		!Array.isArray(scopes) ||
-		!scopes.every((scope) => typeof scope === "string") ||
-		!scopes.includes(PLAN_SCOPE)
-	) {
-		return undefined;
-	}
-	return { type, access, refresh, expires, clientId, scopes };
-}
-
-function rotated(answer: unknown, previous: SignIn): SignIn | undefined {
-	if (typeof answer !== "object" || answer === null) return undefined;
-	const { access_token, refresh_token, expires_in, scope } = answer as Record<string, unknown>;
-	if (
-		typeof access_token !== "string" ||
-		!access_token ||
-		typeof refresh_token !== "string" ||
-		!refresh_token ||
-		typeof expires_in !== "number" ||
-		!(expires_in > 0)
-	) {
-		return undefined;
-	}
-	const scopes = typeof scope === "string" ? scope.split(/\s+/).filter(Boolean) : previous.scopes;
-	if (!scopes.includes(PLAN_SCOPE)) return undefined;
-	return {
-		type: "oauth",
-		access: access_token,
-		refresh: refresh_token,
-		expires: Date.now() + expires_in * 1000 - EXPIRY_MARGIN_MS,
-		clientId: previous.clientId,
-		scopes,
-	};
-}
-
-type Access = { access: string } | { fault: Fault };
 
 interface StoredFault extends Fault {
 	revision?: string;
@@ -215,8 +138,6 @@ async function askOpenCode(
 }
 
 export class Credentials extends DurableObject<AuthEnv> implements CredentialsRpc {
-	#chatgptAccess: Promise<Access | null> | null = null;
-	#rotating = false;
 	#faults: Required<CredentialsFaults> = { alarms: 0, records: 0 };
 	readonly #apps = new AppConnections(
 		this.ctx.storage,
@@ -228,13 +149,27 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	);
 	readonly #appSessions: AppSessions = new AppSessions(this.ctx.storage.kv, this.#apps);
 
+	constructor(ctx: DurableObjectState, env: AuthEnv) {
+		super(ctx, env);
+		this.#forgetChatGPTPlan();
+	}
+
 	override fetch(): Response {
 		return Response.json({ object: "Credentials" });
 	}
 
+	#forgetChatGPTPlan(): void {
+		const { kv } = this.ctx.storage;
+		const fault = kv.get<StoredFault>(faultKey("chatgpt"));
+		if (kv.get<Pair>("defaultPair")?.connectionId === "chatgpt") kv.delete("defaultPair");
+		kv.delete(connectionKey("chatgpt"));
+		kv.delete(faultKey("chatgpt"));
+		kv.delete(heardKey("chatgpt"));
+		if (fault) void this.#wake(fault);
+	}
+
 	async view(): Promise<ModelAccessView> {
 		const opencode = await this.ctx.storage.get<StoredConnection>(connectionKey("opencode"));
-		const chatgpt = await this.ctx.storage.get<StoredChatGPT>(connectionKey("chatgpt"));
 		const included = await this.#includedModel();
 		const health = async (connectionId: string) => {
 			const stored = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
@@ -250,15 +185,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 				provider: "opencode",
 				...(await health("opencode")),
 				models: OPENCODE_MODELS,
-			});
-		}
-		if (chatgpt && (await this.offersChatGPT())) {
-			const plan = await health("chatgpt");
-			connections.push({
-				id: "chatgpt",
-				provider: "chatgpt",
-				...(this.#rotating && plan.state === "Connected" ? { state: "Refreshing" } : plan),
-				models: CHATGPT_MODELS,
 			});
 		}
 		const defaultPair = await this.#defaultPair(included);
@@ -290,20 +216,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	async tidied(tidy: Tidy): Promise<void> {
 		await this.ctx.storage.put(IDLE_LAST, tidy);
-	}
-
-	async offersChatGPT(): Promise<boolean> {
-		const tested =
-			this.env.TEST_HOOKS === "on"
-				? await this.ctx.storage.get<Deployment>("test:deployment")
-				: undefined;
-		const { mode, license, approval } = tested ?? {
-			mode: this.env.DEPLOYMENT_MODE,
-			license: this.env.OPEN_SOURCE_LICENSE,
-			approval: this.env.OPENAI_HOSTED_APPROVAL,
-		};
-		const selfDeployed = mode === "self-deployed";
-		return Boolean(license) && (selfDeployed || Boolean(approval));
 	}
 
 	async connectedApps(): Promise<ConnectedApp[]> {
@@ -414,36 +326,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	async loseComposioKey(): Promise<void> {
 		testStageOnly(this.env);
 		await this.ctx.storage.put("test:noComposioKey", true);
-	}
-
-	async deployAs(deployment: Deployment): Promise<void> {
-		testStageOnly(this.env);
-		await this.ctx.storage.put("test:deployment", deployment);
-	}
-
-	async importChatGPT(
-		accountId: string,
-		credential: unknown,
-	): Promise<"imported" | "malformed" | "not-offered"> {
-		if (!(await this.offersChatGPT())) return "not-offered";
-		const imported = asSignIn(credential);
-		if (!imported) return "malformed";
-		const connection: StoredChatGPT = {
-			provider: "chatgpt",
-			signIn: await seal(
-				this.env.CREDENTIALS_ENCRYPTION_KEY,
-				JSON.stringify(imported),
-				`${accountId}:chatgpt`,
-			),
-			expires: imported.expires,
-			connectedAt: new Date().toISOString(),
-		};
-		await this.ctx.storage.put(connectionKey("chatgpt"), connection);
-		const [model] = CHATGPT_MODELS;
-		if (model) await this.#defaultIfNone({ connectionId: "chatgpt", model });
-		await this.#clearFault("chatgpt");
-		await this.#wakeQueues();
-		return "imported";
 	}
 
 	async #includedModel(): Promise<IncludedModel | null> {
@@ -602,7 +484,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			if (stored) return { refused: "interrupted", pair: granted, fault: bare(stored) };
 			return { pair: granted, included: included.id };
 		}
-		if (wanted?.connectionId === "chatgpt") return this.#grantChatGPT(accountId, wanted);
 		const opencode = await this.ctx.storage.get<StoredConnection>(connectionKey("opencode"));
 		if (
 			wanted?.connectionId !== "opencode" ||
@@ -696,14 +577,11 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		stored: StoredFault,
 	): Promise<{ state: ConnectionState; woken?: Promise<void> }> {
 		const asked = new Date().toISOString();
-		const outcome =
-			connectionId === "chatgpt"
-				? await this.#probeChatGPT(stored)
-				: answered(
-						connectionId === INCLUDED
-							? await this.#probeIncluded(stored)
-							: await this.#probeOpenCode(stored),
-					);
+		const outcome = answered(
+			connectionId === INCLUDED
+				? await this.#probeIncluded(stored)
+				: await this.#probeOpenCode(stored),
+		);
 		const latest = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
 		if (!latest) return { state: "Connected" };
 		if (latest.revision !== stored.revision || latest.attempt !== stored.attempt) {
@@ -778,126 +656,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return response;
 	}
 
-	async #probeChatGPT(stored: StoredFault): Promise<"ok" | Fault | null> {
-		if (!(await this.offersChatGPT())) return null;
-		let refused: string | undefined;
-		for (;;) {
-			const token = await this.#chatgptToken(stored.accountId, refused);
-			if (!token) return null;
-			if ("fault" in token) return token.fault;
-			const response = await openaiFetch(this.env.OAUTH_UPSTREAM)(OPENAI_RESPONSES, {
-				signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-				method: "POST",
-				headers: { authorization: `Bearer ${token.access}`, "content-type": "application/json" },
-				body: JSON.stringify({
-					model: stored.model,
-					input: [{ role: "user", content: PROBE }],
-					store: false,
-					stream: true,
-				}),
-			}).catch(() => "unreachable" as const);
-			if (response !== "unreachable") await response.body?.cancel();
-			if (response === "unreachable" || response.status !== 401 || refused) {
-				return answered(response);
-			}
-			refused = token.access;
-		}
-	}
-
-	async replaceAccess(
-		accountId: string,
-		refused: string,
-	): Promise<{ key: string } | { fault: Fault } | null> {
-		if (!(await this.offersChatGPT())) return null;
-		const token = await this.#chatgptToken(accountId, refused);
-		return token && ("fault" in token ? token : { key: token.access });
-	}
-
-	async #chatgptToken(accountId: string, refused?: string): Promise<Access | null> {
-		this.#chatgptAccess ??= this.#currentChatGPT(accountId, refused).finally(() => {
-			this.#chatgptAccess = null;
-		});
-		const token = await this.#chatgptAccess;
-		const answeredTheRefusedToken =
-			refused && token && "access" in token && token.access === refused;
-		return answeredTheRefusedToken ? this.#chatgptToken(accountId, refused) : token;
-	}
-
-	async #currentChatGPT(accountId: string, refused?: string): Promise<Access | null> {
-		const chatgpt = await this.ctx.storage.get<StoredChatGPT>(connectionKey("chatgpt"));
-		if (!chatgpt) return null;
-		const scope = `${accountId}:chatgpt`;
-		const opened = await open(this.env.CREDENTIALS_ENCRYPTION_KEY, chatgpt.signIn, scope);
-		const signIn = asSignIn(JSON.parse(opened));
-		if (!signIn) return { fault: { state: "ReconnectNeeded" } };
-		if (chatgpt.expires > Date.now() && signIn.access !== refused) {
-			return { access: signIn.access };
-		}
-
-		this.#rotating = true;
-		try {
-			const signal = AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
-			const answer = await openaiFetch(this.env.OAUTH_UPSTREAM)(OPENAI_TOKEN, {
-				signal,
-				method: "POST",
-				headers: {
-					accept: "application/json",
-					"content-type": "application/x-www-form-urlencoded",
-				},
-				body: new URLSearchParams({
-					grant_type: "refresh_token",
-					client_id: signIn.clientId,
-					refresh_token: signIn.refresh,
-					resource: OPENAI_RESOURCE,
-				}),
-			}).catch(() => "unreachable" as const);
-			const next =
-				answer !== "unreachable" && answer.ok
-					? rotated(await answer.json().catch(() => null), signIn)
-					: undefined;
-			const replacement = next && {
-				...chatgpt,
-				signIn: await seal(this.env.CREDENTIALS_ENCRYPTION_KEY, JSON.stringify(next), scope),
-				expires: next.expires,
-			};
-			const key = connectionKey("chatgpt");
-			const unchanged = await this.ctx.storage.transaction(async (txn) => {
-				const current = await txn.get<StoredChatGPT>(key);
-				if (current?.signIn.iv !== chatgpt.signIn.iv) return false;
-				if (replacement) await txn.put(key, replacement);
-				return true;
-			});
-			if (!unchanged || !next) {
-				if (answer !== "unreachable") await answer.body?.cancel().catch(() => {});
-				if (!unchanged) return this.#currentChatGPT(accountId, refused);
-				return {
-					fault: signal.aborted
-						? { state: "Unavailable" }
-						: (faultOf(answer) ?? { state: "ReconnectNeeded" }),
-				};
-			}
-			await this.#makeRotationSurviveReset();
-			if (
-				this.env.TEST_HOOKS === "on" &&
-				(await this.ctx.storage.delete("test:evictAfterRotation"))
-			) {
-				this.ctx.abort("evicted by the test stage between a rotation and its answer");
-			}
-			return { access: next.access };
-		} finally {
-			this.#rotating = false;
-		}
-	}
-
-	#makeRotationSurviveReset(): Promise<void> {
-		return this.ctx.storage.sync();
-	}
-
-	async evictAfterRotation(): Promise<void> {
-		testStageOnly(this.env);
-		await this.ctx.storage.put("test:evictAfterRotation", true);
-	}
-
 	#bot(botId: string) {
 		return this.env.BOT.getByName(botId);
 	}
@@ -907,20 +665,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return Object.fromEntries(await this.ctx.storage.list());
 	}
 
-	async #grantChatGPT(accountId: string, wanted: Pair): Promise<Grant> {
-		const chatgpt = await this.ctx.storage.get<StoredChatGPT>(connectionKey("chatgpt"));
-		if (!chatgpt || !CHATGPT_MODELS.includes(wanted.model) || !(await this.offersChatGPT())) {
-			return { refused: "no-model" };
-		}
-		const granted = { connectionId: wanted.connectionId, model: wanted.model };
-		const stored = await this.ctx.storage.get<StoredFault>(faultKey("chatgpt"));
-		if (stored) return { refused: "interrupted", pair: granted, fault: bare(stored) };
-		const token = await this.#chatgptToken(accountId);
-		if (!token) return { refused: "no-model" };
-		if ("fault" in token) {
-			const fault = (await this.recordFault(accountId, null, granted, token.fault)) ?? token.fault;
-			return { refused: "interrupted", pair: granted, fault };
-		}
-		return { pair: granted, credential: { type: "api_key", key: token.access } };
+	async writeStored(records: Record<string, unknown>): Promise<void> {
+		testStageOnly(this.env);
+		await this.ctx.storage.put(records);
 	}
 }

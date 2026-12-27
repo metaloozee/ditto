@@ -130,7 +130,13 @@ import {
 	getModelAccess,
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
-import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
+import {
+	canMessage,
+	type Interruption,
+	type ModelAccess,
+	offersPair,
+	type Pair,
+} from "#/lib/model-access.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
 import { type StreamedReplies, streamedReplies } from "#/lib/streamed-replies.ts";
@@ -734,11 +740,12 @@ function Home() {
 	const running = exchanges.some((exchange) => exchange.status === "running");
 	const queueing =
 		exchanges.some(waits) || access.connections.some((each) => each.state === "Throttled");
+	const pair = override ?? view.defaultPair;
 	const composer: ComposerMode = !session
 		? "opening"
 		: running
 			? "running"
-			: (canMessage(access) && Boolean(override ?? view.defaultPair)) || queueing
+			: (pair && canMessage(access) && offersPair(access, pair)) || queueing
 				? "ready"
 				: "no-model";
 

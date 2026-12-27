@@ -34,7 +34,6 @@ import {
 	chooseDefaultPair,
 	connectOpenCodeKey,
 	disconnectModel,
-	getChatGPTOffered,
 	getIdleBots,
 	getModelAccess,
 	letIdleBotsTidy,
@@ -55,25 +54,15 @@ export const Route = createFileRoute("/_account/settings")({
 		method: oneOf(METHOD_KEYS, search.method),
 	}),
 	loader: async () => {
-		const [access, chatgptOffered, idleBots, workspace] = await Promise.all([
+		const [access, idleBots, workspace] = await Promise.all([
 			getModelAccess(),
-			getChatGPTOffered(),
 			getIdleBots(),
 			openWorkspace(),
 		]);
-		return { access, chatgptOffered, idleBots, workspaceId: workspace.workspaceId };
+		return { access, idleBots, workspaceId: workspace.workspaceId };
 	},
 	component: Settings,
 });
-
-function showChatGPTImport() {
-	toast({
-		id: "chatgpt-import",
-		state: "info",
-		message: "Import your ChatGPT sign-in",
-		description: `On your computer, set DITTO_COOKIE to your signed-in session cookie and run pnpm chatgpt:import ${window.location.origin} from the Ditto repository.`,
-	});
-}
 
 function oauthLinkOutcome(error: unknown): LinkOutcome {
 	switch (error) {
@@ -93,7 +82,7 @@ function oauthLinkOutcome(error: unknown): LinkOutcome {
 function Settings() {
 	const { account } = Route.useRouteContext();
 	const { section, outcome, method } = Route.useSearch();
-	const { access: modelAccess, chatgptOffered, idleBots, workspaceId } = Route.useLoaderData();
+	const { access: modelAccess, idleBots, workspaceId } = Route.useLoaderData();
 	const navigate = useNavigate();
 	const router = useRouter();
 	const signOut = useSignOut();
@@ -194,7 +183,6 @@ function Settings() {
 					<>
 						<ModelAccessSection
 							access={accessOf(modelAccess)}
-							chatgptOffered={chatgptOffered}
 							opencodeModels={OPENCODE_MODELS}
 							defaultPair={modelAccess.defaultPair ?? undefined}
 							onDefaultPairChange={async (pair) => {
@@ -230,8 +218,6 @@ function Settings() {
 								await checkConnection(connectionId);
 								await router.invalidate();
 							}}
-							onConnectChatGPT={showChatGPTImport}
-							onReconnect={showChatGPTImport}
 						/>
 						<IdleBotsSection
 							on={idleOn}

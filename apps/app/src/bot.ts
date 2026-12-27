@@ -68,7 +68,6 @@ import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { offersPair, type Pair } from "./lib/model-access.ts";
-import { openaiFetch } from "./lib/openai-upstream.ts";
 import { faultOf } from "./lib/provider-fault.ts";
 import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
 import { SITE_SETS } from "./lib/site-sets.ts";
@@ -2100,7 +2099,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const override = (await this.ctx.storage.get<Pair>("override")) ?? null;
 			const grant = await this.#grant(accountId, override);
 			if ("refused" in grant) return { refused: "Ditto has no model to read the list with now." };
-			const transport = this.#transport(accountId, grant, { fault: null });
+			const transport = this.#transport(accountId, grant);
 			const prompt = { system: READ_SITE_LIST, prompt: text };
 			const answer = await this.#conversation.ask(transport, prompt, AbortSignal.timeout(60_000));
 			const read = readSiteList(answer);
@@ -3290,6 +3289,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async #grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant> {
 		this.#failIfAsked("grants");
+		await this.#passHold("grant");
 		try {
 			return await this.#credentials(accountId).grant(accountId, pair, waitingBot);
 		} catch {
@@ -3542,7 +3542,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#broadcast({ type: "turn", turn });
 	}
 
-	#transport(accountId: string, grant: Granted, seen: { fault: Fault | null }): Transport {
+	#transport(accountId: string, grant: Granted): Transport {
 		if ("included" in grant) {
 			const through = this.#credentials(accountId);
 			return {
@@ -3557,32 +3557,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 							),
 						init?.signal,
 					),
-			};
-		}
-		if (grant.pair.connectionId === "chatgpt") {
-			const upstream = openaiFetch(this.env.OAUTH_UPSTREAM);
-			let key = grant.credential.key;
-			const fetch: typeof globalThis.fetch = async (input, init) => {
-				const request = new Request(input, init);
-				const response = await upstream(request.clone());
-				if (response.status !== 401) return response;
-				const replaced = await this.#credentials(accountId).replaceAccess(accountId, key);
-				if (!replaced) return response;
-				if ("fault" in replaced) {
-					seen.fault = replaced.fault;
-					return response;
-				}
-				await response.body?.cancel();
-				key = replaced.key;
-				const headers = new Headers(request.headers);
-				headers.set("authorization", `Bearer ${key}`);
-				return upstream(new Request(request, { headers }));
-			};
-			return {
-				provider: "openai",
-				model: grant.pair.model,
-				credential: grant.credential,
-				fetch,
 			};
 		}
 		return {
@@ -3606,12 +3580,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const base = turn.reply.length;
 		let status: Ended;
 		let fault: Fault | null = null;
-		const seen: { answer: Response | "unreachable" | null; fault: Fault | null } = {
-			answer: null,
-			fault: null,
-		};
+		const seen: { answer: Response | "unreachable" | null } = { answer: null };
 		const faultFrom = (error?: string) => {
-			const found = seen.fault ?? faultOf(seen.answer, error);
+			const found = faultOf(seen.answer, error);
 			return "included" in grant && found?.state === "ReconnectNeeded" ? null : found;
 		};
 		const nudged = () => signal.reason === CUT_OFF || signal.reason === GIVEN_UP;
@@ -3622,7 +3593,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return this.#team;
 		});
 		try {
-			const transport = this.#transport(accountId, grant, seen);
+			const transport = this.#transport(accountId, grant);
 			await this.#readApps(turn);
 			const observed: typeof fetch = async (input, init) => {
 				this.#movedAt = Date.now();
@@ -3794,7 +3765,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				return grant.refused === "off" ? undefined : { rescheduleAt: Date.now() + IDLE_AFTER_MS };
 			}
 			const answer = await this.#conversation.ask(
-				this.#transport(accountId, grant, { fault: null }),
+				this.#transport(accountId, grant),
 				tidyRequest(facts, new Date().toISOString().slice(0, 10)),
 				AbortSignal.any([controller.signal, AbortSignal.timeout(TIDY_TIMEOUT_MS)]),
 			);

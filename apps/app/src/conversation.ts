@@ -11,7 +11,6 @@ import {
 } from "@earendil-works/pi-ai";
 import { CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
 import { cloudflareWorkersAIProvider } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
 import {
 	AssistantEntry,
@@ -42,11 +41,10 @@ import {
 	searched,
 	type TranscriptMessage,
 } from "./bot-rpc.ts";
-import { inTheNamespaceThePlanNeeds } from "./chatgpt-plan-tools.ts";
 import { plainText } from "./plain-text.ts";
 import { SCREEN_KEYS, SCREEN_LIMITS, SCREEN_SIZE } from "./workspace-rpc.ts";
 
-export type ProviderId = "openai" | "opencode" | "cloudflare-workers-ai";
+export type ProviderId = "opencode" | "cloudflare-workers-ai";
 
 export interface Transport {
 	provider: ProviderId;
@@ -701,10 +699,6 @@ export class Conversation {
 						const asked = await this.#withReferences(sent, pages);
 						return { messages: this.#mustAnswer ? [...asked, answerNow()] : asked };
 					},
-					beforeProviderRequest: async ({ model, payload }) =>
-						model.provider === "openai"
-							? { payload: inTheNamespaceThePlanNeeds(payload) }
-							: undefined,
 				}),
 				hook(CompactionTask, {
 					beforeCompact: async ({ entries, messages }, api, context) => {
@@ -756,7 +750,6 @@ export class Conversation {
 		});
 		const models = this.#models;
 		const transport = () => this.#transport;
-		models.setProvider(routed(openaiProvider(), transport));
 		models.setProvider(routed(opencodeProvider(), transport));
 		models.setProvider(routed(cloudflareWorkersAIProvider(), transport));
 		this.harness = new PiHarness({

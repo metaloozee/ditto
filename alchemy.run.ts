@@ -89,23 +89,6 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				...workersAi,
 				...composio,
 				INCLUDED_MODEL: includedModel,
-				...(stage === "test"
-					? {
-							DEPLOYMENT_MODE: "self-deployed",
-							OPEN_SOURCE_LICENSE: "test-license",
-							OPENAI_HOSTED_APPROVAL: "",
-						}
-					: {
-							DEPLOYMENT_MODE: Config.Literals(["self-deployed", "hosted"], "DEPLOYMENT_MODE").pipe(
-								Config.withDefault("self-deployed"),
-							),
-							OPEN_SOURCE_LICENSE: Config.String("OPEN_SOURCE_LICENSE").pipe(
-								Config.withDefault(""),
-							),
-							OPENAI_HOSTED_APPROVAL: Config.String("OPENAI_HOSTED_APPROVAL").pipe(
-								Config.withDefault(""),
-							),
-						}),
 				BOT: Cloudflare.DurableObject<BotRpc>("bot", { className: "Bot" }),
 				CREDENTIALS: Cloudflare.DurableObject<CredentialsRpc>("credentials", {
 					className: "Credentials",

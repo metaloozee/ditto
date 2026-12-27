@@ -30,15 +30,6 @@ export async function letIdleBotsTidy(on: boolean) {
 	return refusal(response);
 }
 
-export const getChatGPTOffered = createServerFn({ method: "GET" }).handler(
-	async (): Promise<boolean> => {
-		const { signedInCredentials } = await import("./model-access-gateway.server.ts");
-		const credentials = await signedInCredentials(getRequestHeaders());
-		const offered: boolean = await credentials.offersChatGPT();
-		return offered;
-	},
-);
-
 export const UNREACHABLE = "Ditto couldn’t be reached. Check your connection and try again.";
 
 export const refusalSchema = z.object({ error: z.string() });
@@ -52,8 +43,8 @@ const viewSchema: z.ZodMiniType<ModelAccessView> = z.object({
 	connections: z.array(
 		z.object({
 			id: z.string(),
-			provider: z.enum(["opencode", "chatgpt"]),
-			state: z.enum(["Connected", "Refreshing", "Throttled", "Unavailable", "ReconnectNeeded"]),
+			provider: z.literal("opencode"),
+			state: z.enum(["Connected", "Throttled", "Unavailable", "ReconnectNeeded"]),
 			resetsAt: z.optional(z.string()),
 			models: z.array(z.string()),
 		}),

@@ -1,19 +1,13 @@
-import type { Page } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { MESSAGE_LENGTH, type Queued, type Turn } from "../../src/bot-rpc.ts";
 import type { GroupThreadRecord, TimelineRecord } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
-import {
-	chatgptCredential,
-	chatgptRefreshes,
-	chatgptRequests,
-	planNextRefresh,
-	releaseRefresh,
-} from "./chatgpt.ts";
 import { at } from "./computer.ts";
 import {
 	clearOpenCodeFault,
+	failOpenCode,
 	openCodeAsked,
 	openCodeConversations,
 	openCodeRequests,
@@ -29,6 +23,7 @@ import {
 	cuttable,
 	evictBot,
 	failNext,
+	holdBot,
 	messages,
 	owner,
 	post,
@@ -114,6 +109,13 @@ async function found(page: Page, workspaceId: string, botId: string, query: stri
 async function keptUnsent(page: Page, workspaceId: string, botId: string) {
 	const stored = await botStored(page.context(), workspaceId, botId);
 	return ((stored.unsent as Queued[] | undefined) ?? []).map(({ message }) => message);
+}
+
+async function refuseKey(context: BrowserContext, workspaceId: string, key: string) {
+	await failOpenCode(key, { status: 401 });
+	const writer = await addSpecialist(context, workspaceId, "Writer");
+	const { body } = await post(context, workspaceId, writer, "Draft the summary.");
+	expect(body).toContain('"status":"interrupted"');
 }
 
 const saying = (said: { text: string }[], text: string) =>
@@ -883,14 +885,12 @@ describe("what Stop gave back, with a group thread open", () => {
 describe("a Stop asked again while its turn still ends", () => {
 	it("gives back only what waited before the first Stop, and keeps what came after", async () => {
 		const { context, workspaceId, botId } = await owner();
-		const credential = await chatgptCredential({ expired: true });
-		const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
-		expect(imported.status()).toBe(204);
-		await planNextRefresh({ hold: true });
+		await connectKey(context);
+		const grant = await holdBot(context, workspaceId, botId, "grant");
 		const path = botPath(workspaceId, botId);
 		const key = crypto.randomUUID();
 		const turn = context.request.post(`${path}/turns`, { data: { message: ASK, key } });
-		await poll(() => chatgptRefreshes(credential.refresh).then((all) => all.length)).toBe(1);
+		await grant.reached();
 		const queue = (message: string) => context.request.post(`${path}/turns`, { data: { message } });
 		const stop = () => context.request.post(`${path}/stop`, { data: { turn: key } });
 		const backFrom = async (answer: Awaited<ReturnType<typeof stop>>) =>
@@ -907,7 +907,7 @@ describe("a Stop asked again while its turn still ends", () => {
 			expect(((stored.unsent ?? []) as Queued[]).map(({ message }) => message)).toEqual([STEER]);
 			await writeBotStored(context, workspaceId, botId, { queue: [] });
 		} finally {
-			await releaseRefresh();
+			await grant.release();
 		}
 		await expect((await turn).text()).resolves.toContain('"status":"stopped"');
 	}, 60_000);
@@ -915,26 +915,25 @@ describe("a Stop asked again while its turn still ends", () => {
 
 describe("Stop sent while the turn waits for its model", () => {
 	it.each([false, true])(
-		"stops the turn known only by its key (refresh fails: %s)",
+		"stops the turn known only by its key (its key is refused: %s)",
 		async (fail) => {
 			const { context, workspaceId, botId } = await owner();
-			const credential = await chatgptCredential({ expired: true });
-			const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
-			expect(imported.status()).toBe(204);
-			await planNextRefresh({ hold: true, fail });
+			const openCode = await connectKey(context);
+			if (fail) await refuseKey(context, workspaceId, openCode);
+			const grant = await holdBot(context, workspaceId, botId, "grant");
 
 			const key = crypto.randomUUID();
 			const turn = context.request.post(`${botPath(workspaceId, botId)}/turns`, {
 				data: { message: ASK, key },
 			});
-			await poll(() => chatgptRefreshes(credential.refresh).then((all) => all.length)).toBe(1);
+			await grant.reached();
 			try {
 				const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
 					data: { turn: key },
 				});
 				expect(stopped.status()).toBe(200);
 			} finally {
-				await releaseRefresh();
+				await grant.release();
 			}
 
 			await expect((await turn).text()).resolves.toContain('"status":"stopped"');
@@ -988,21 +987,18 @@ describe("Stop sent before the included model starts to answer", () => {
 	}, 60_000);
 });
 
-async function startingTurn(ask: string, plan: { fail?: boolean } = {}) {
+async function startingTurn(ask: string, { refused = false } = {}) {
 	const signedIn = await owner();
-	const credential = await chatgptCredential({ expired: true });
-	const imported = await signedIn.context.request.post("/api/models/chatgpt", {
-		data: { credential },
-	});
-	expect(imported.status()).toBe(204);
-	await planNextRefresh({ hold: true, ...plan });
+	const openCode = await connectKey(signedIn.context);
+	if (refused) await refuseKey(signedIn.context, signedIn.workspaceId, openCode);
+	const grant = await holdBot(signedIn.context, signedIn.workspaceId, signedIn.botId, "grant");
 	const path = botPath(signedIn.workspaceId, signedIn.botId);
 	const key = crypto.randomUUID();
 	const turn = signedIn.context.request.post(`${path}/turns`, { data: { message: ask, key } });
-	await poll(() => chatgptRefreshes(credential.refresh).then((all) => all.length)).toBe(1);
+	await grant.reached();
 	const post = (message: string, steer = false) =>
 		signedIn.context.request.post(`${path}/turns`, { data: { message, steer } });
-	return { ...signedIn, path, key, turn, post };
+	return { ...signedIn, path, key, turn, post, openCode, grant };
 }
 
 async function keptBy({ context, workspaceId, botId }: Awaited<ReturnType<typeof owner>>) {
@@ -1032,7 +1028,7 @@ describe("a message steered while its turn starts", () => {
 				expect.objectContaining({ message: later, steering: queue[0]?.steering }),
 			]);
 		} finally {
-			await releaseRefresh();
+			await signedIn.grant.release();
 		}
 
 		await expect((await signedIn.turn).text()).resolves.toContain('"status":"completed"');
@@ -1042,36 +1038,31 @@ describe("a message steered while its turn starts", () => {
 		expect(turns[0]).toMatchObject({
 			message: ask,
 			status: "completed",
-			pair: { connectionId: "chatgpt" },
+			pair: { connectionId: "opencode" },
 			steered: [
 				expect.objectContaining({ message: steer }),
 				expect.objectContaining({ message: later }),
 			],
 		});
-		const asked = (await chatgptRequests()).filter(({ said }) =>
+		const asked = (await openCodeConversations(signedIn.openCode)).filter((said) =>
 			said.some(({ text }) => text.includes(ask)),
 		);
-		const last = asked.at(-1)?.said.map(({ text }) => text) ?? [];
-		expect([
-			saying(asked.at(-1)?.said ?? [], steer),
-			saying(asked.at(-1)?.said ?? [], later),
-		]).toEqual([1, 1]);
+		const last = asked.at(-1)?.map(({ text }) => text) ?? [];
+		expect([saying(asked.at(-1) ?? [], steer), saying(asked.at(-1) ?? [], later)]).toEqual([1, 1]);
 		expect(last.findIndex((text) => text.includes(steer))).toBeLessThan(
 			last.findIndex((text) => text.includes(later)),
 		);
-		expect(asked.every(({ said }) => saying(said, steer) <= 1 && saying(said, later) <= 1)).toBe(
-			true,
-		);
+		expect(asked.every((said) => saying(said, steer) <= 1 && saying(said, later) <= 1)).toBe(true);
 	}, 60_000);
 
 	it("waits in order behind it when its turn gets no model", async () => {
 		const ask = `${ASK} ${crypto.randomUUID()}`;
 		const steer = `${STEER} ${crypto.randomUUID()}`;
-		const signedIn = await startingTurn(ask, { fail: true });
+		const signedIn = await startingTurn(ask, { refused: true });
 		try {
 			expect((await signedIn.post(steer, true)).status()).toBe(202);
 		} finally {
-			await releaseRefresh();
+			await signedIn.grant.release();
 		}
 
 		expect((await signedIn.turn).status()).toBe(202);
@@ -1099,7 +1090,7 @@ describe("a message steered while its turn starts", () => {
 				{ message: steer, steering: undefined },
 			]);
 		} finally {
-			await releaseRefresh();
+			await signedIn.grant.release();
 		}
 
 		await expect((await signedIn.turn).text()).resolves.toContain('"status":"stopped"');
@@ -1109,7 +1100,7 @@ describe("a message steered while its turn starts", () => {
 		]);
 		expect(queue).toEqual([]);
 		expect(unsent.map(({ message }) => message)).toEqual([steer]);
-		const asked = (await chatgptRequests()).filter(({ said }) =>
+		const asked = (await openCodeConversations(signedIn.openCode)).filter((said) =>
 			said.some(({ text }) => text.includes(steer) || text.includes(ask)),
 		);
 		expect(asked).toEqual([]);

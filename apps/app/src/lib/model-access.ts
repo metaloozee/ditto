@@ -1,11 +1,6 @@
-export type ConnectionState =
-	| "Connected"
-	| "Refreshing"
-	| "Throttled"
-	| "Unavailable"
-	| "ReconnectNeeded";
+export type ConnectionState = "Connected" | "Throttled" | "Unavailable" | "ReconnectNeeded";
 
-export type ConnectionProvider = "opencode" | "chatgpt";
+export type ConnectionProvider = "opencode";
 
 export interface Connection {
 	id: string;
@@ -22,24 +17,15 @@ export const OPENCODE_MODELS: readonly string[] = [
 	"gpt-6-luna",
 ];
 
-export const CHATGPT_MODELS: readonly string[] = [
-	"gpt-5.6-luna",
-	"gpt-5.5",
-	"gpt-5.4",
-	"gpt-5.4-mini",
-];
-
 export const PROVIDER_NAMES: Record<ConnectionProvider, string> = {
 	opencode: "OpenCode",
-	chatgpt: "ChatGPT plan",
 };
 
 const CREDENTIAL: Record<ConnectionProvider, { issuer: string; noun: string }> = {
 	opencode: { issuer: "OpenCode", noun: "key" },
-	chatgpt: { issuer: "OpenAI", noun: "sign-in" },
 };
 
-export type StateTone = "success" | "busy" | "muted" | "destructive";
+export type StateTone = "success" | "muted" | "destructive";
 export type StateActionKind = "disconnect" | "check" | "reconnect";
 
 export interface StateView {
@@ -63,8 +49,6 @@ export function stateView(
 				tone: "success",
 				action: { kind: "disconnect", label: "Disconnect", primary: false },
 			};
-		case "Refreshing":
-			return { label: "Refreshing", tone: "busy" };
 		case "Throttled":
 			return {
 				label: "Limit reached",
@@ -118,7 +102,7 @@ export function offersPair({ connections, included }: Offered, pair: Pair): bool
 }
 
 export function isUsable(state: ConnectionState): boolean {
-	return state === "Connected" || state === "Refreshing";
+	return state === "Connected";
 }
 
 export interface PairGroup {
@@ -155,9 +139,7 @@ export function pairSource(access: ModelAccess, pair: Pair): string {
 	const connection = access.connections.find((each) => each.id === pair.connectionId);
 	if (connection) return PROVIDER_NAMES[connection.provider];
 	if (pair.connectionId === INCLUDED) return "Included";
-	if (pair.connectionId === "opencode" || pair.connectionId === "chatgpt") {
-		return PROVIDER_NAMES[pair.connectionId];
-	}
+	if (pair.connectionId === "opencode") return PROVIDER_NAMES.opencode;
 	return "Disconnected";
 }
 

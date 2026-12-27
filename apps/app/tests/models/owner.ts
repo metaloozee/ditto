@@ -3,7 +3,7 @@ import { expect } from "vite-plus/test";
 
 import type { LoggedMessage } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
-import type { BotFaults, CredentialsFaults } from "../../src/lib/test-stage.ts";
+import type { BotFaults, CredentialsFaults, HoldPoint } from "../../src/lib/test-stage.ts";
 import type { GitHubIdentity } from "../auth/fake-upstream.ts";
 import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitorContext } from "../auth/visitor.ts";
 import { openCodeKey } from "./opencode.ts";
@@ -127,6 +127,37 @@ export async function failNext(
 		data: faults,
 	});
 	expect(set.status()).toBe(204);
+}
+
+export async function holdBot(
+	context: BrowserContext,
+	workspaceId: string,
+	botId: string,
+	point: HoldPoint,
+) {
+	const gate = `${botPath(workspaceId, botId)}/__test/${point}`;
+	const hold = async (held: boolean) => {
+		const set = await context.request.put(gate, { data: { hold: held } });
+		expect(set.status()).toBe(204);
+	};
+	await hold(true);
+	return {
+		reached: () =>
+			expect
+				.poll(async () => (await context.request.get(gate)).json(), { timeout: 15_000 })
+				.toEqual({ waiting: true }),
+		release: () => hold(false),
+	};
+}
+
+export async function writeCredentialsStored(
+	context: BrowserContext,
+	records: Record<string, unknown>,
+) {
+	const written = await context.request.put("/api/models/__test/stored", { data: records });
+	expect(written.status()).toBe(204);
+	const evicted = await context.request.post("/api/apps/__test/evict");
+	expect(evicted.status()).toBe(204);
 }
 
 export async function failNextOfCredentials(context: BrowserContext, faults: CredentialsFaults) {

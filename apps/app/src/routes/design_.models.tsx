@@ -36,13 +36,11 @@ const SETTINGS = [
 	"included",
 	"connect",
 	"connected",
-	"refreshing",
 	"throttled",
 	"throttled-time",
 	"unavailable",
 	"reconnect",
 	"reconnect-key",
-	"not-offered",
 	"select",
 	"select-many",
 	"select-limited",
@@ -79,67 +77,59 @@ const opencode = (state: ConnectionState, resetsAt?: Date): Connection => ({
 	resetsAt,
 	models: OPENCODE_MODELS,
 });
-const chatgpt = (state: ConnectionState): Connection => ({
-	id: "gpt",
-	provider: "chatgpt",
+const another = (state: ConnectionState): Connection => ({
+	id: "oc-2",
+	provider: "opencode",
 	state,
 	models: ["Model D"],
 });
 
 function settingsStart(state: (typeof SETTINGS)[number]): {
 	access: ModelAccess;
-	chatgptOffered: boolean;
 	defaultPair?: Pair;
 } {
 	switch (state) {
 		case "none":
 		case "connect":
-			return { access: { connections: [] }, chatgptOffered: true };
+			return { access: { connections: [] } };
 		case "included":
 			return {
 				access: { connections: [], included: INCLUDED_MODEL },
-				chatgptOffered: true,
 				defaultPair: { connectionId: INCLUDED, model: INCLUDED_MODEL },
 			};
 		case "connected":
 		case "disconnect":
 			return {
 				access: { connections: [opencode("Connected")], included: INCLUDED_MODEL },
-				chatgptOffered: true,
-				defaultPair: PAIR_A,
-			};
-		case "refreshing":
-			return {
-				access: { connections: [opencode("Refreshing")] },
-				chatgptOffered: true,
 				defaultPair: PAIR_A,
 			};
 		case "throttled":
 			return {
 				access: { connections: [opencode("Throttled")] },
-				chatgptOffered: true,
 				defaultPair: PAIR_A,
 			};
 		case "throttled-time":
 			return {
 				access: { connections: [opencode("Throttled", RESETS_AT)] },
-				chatgptOffered: true,
 				defaultPair: PAIR_A,
 			};
 		case "unavailable":
 			return {
 				access: { connections: [opencode("Unavailable")] },
-				chatgptOffered: true,
+				defaultPair: PAIR_A,
+			};
+		case "reconnect-key":
+			return {
+				access: { connections: [opencode("ReconnectNeeded")], included: INCLUDED_MODEL },
 				defaultPair: PAIR_A,
 			};
 		case "reconnect":
 		case "select":
 			return {
 				access: {
-					connections: [opencode("Connected"), chatgpt("ReconnectNeeded")],
+					connections: [opencode("Connected"), another("ReconnectNeeded")],
 					included: INCLUDED_MODEL,
 				},
-				chatgptOffered: true,
 				defaultPair: PAIR_A,
 			};
 		case "select-many":
@@ -147,33 +137,19 @@ function settingsStart(state: (typeof SETTINGS)[number]): {
 				access: {
 					connections: [
 						{ ...opencode("Connected"), models: MANY_MODELS },
-						{ ...chatgpt("Connected"), models: ["Model D", "Model E", "Model F"] },
+						{ ...another("Connected"), models: ["Model D", "Model E", "Model F"] },
 					],
 					included: INCLUDED_MODEL,
 				},
-				chatgptOffered: true,
-				defaultPair: { connectionId: "gpt", model: "Model E" },
+				defaultPair: { connectionId: "oc-2", model: "Model E" },
 			};
 		case "select-limited":
 			return {
 				access: {
-					connections: [opencode("Throttled", RESETS_AT), chatgpt("Unavailable")],
+					connections: [opencode("Throttled", RESETS_AT), another("Unavailable")],
 					included: INCLUDED_MODEL,
 				},
-				chatgptOffered: true,
 				defaultPair: { connectionId: INCLUDED, model: INCLUDED_MODEL },
-			};
-		case "reconnect-key":
-			return {
-				access: { connections: [opencode("ReconnectNeeded")], included: INCLUDED_MODEL },
-				chatgptOffered: true,
-				defaultPair: PAIR_A,
-			};
-		case "not-offered":
-			return {
-				access: { connections: [opencode("Connected")] },
-				chatgptOffered: false,
-				defaultPair: PAIR_A,
 			};
 	}
 }
@@ -249,7 +225,6 @@ function SettingsPrototype({ state }: { state: (typeof SETTINGS)[number] }) {
 				models: (
 					<ModelAccessSection
 						access={access}
-						chatgptOffered={start.chatgptOffered}
 						opencodeModels={OPENCODE_MODELS}
 						defaultPair={defaultPair}
 						onDefaultPairChange={setDefaultPair}
@@ -259,17 +234,13 @@ function SettingsPrototype({ state }: { state: (typeof SETTINGS)[number] }) {
 								...current,
 								connections: [
 									opencode("Connected"),
-									...current.connections.filter((each) => each.provider !== "opencode"),
+									...current.connections.filter(
+										(each) => each.id !== "oc" && each.state !== "ReconnectNeeded",
+									),
 								],
 							}));
 							setDefaultPair((current) => current ?? { connectionId: "oc", model });
 						}}
-						onConnectChatGPT={() =>
-							setAccess((current) => ({
-								...current,
-								connections: [...current.connections, chatgpt("Connected")],
-							}))
-						}
 						onDisconnect={(id) => {
 							setConnection(id, null);
 							setDefaultPair((current) => (current?.connectionId === id ? undefined : current));
@@ -278,7 +249,6 @@ function SettingsPrototype({ state }: { state: (typeof SETTINGS)[number] }) {
 							await wait(1200);
 							setConnection(id, { state: "Connected" });
 						}}
-						onReconnect={(id) => setConnection(id, { state: "Connected" })}
 						initialConnecting={state === "connect"}
 						initialDisconnecting={state === "disconnect" ? "oc" : undefined}
 						pairSelectOpen={state.startsWith("select")}
@@ -309,11 +279,11 @@ function WorkspacePrototype({ state }: { state: State }) {
 		interruption && interruption !== "Settled" ? interruption : "Connected";
 	const access: ModelAccess =
 		state === "no-model"
-			? { connections: [chatgpt("ReconnectNeeded")] }
+			? { connections: [another("ReconnectNeeded")] }
 			: {
 					connections: [
 						opencode(turnState, state === "limit" ? RESETS_AT : undefined),
-						chatgpt("ReconnectNeeded"),
+						another("ReconnectNeeded"),
 					],
 					included: INCLUDED_MODEL,
 				};

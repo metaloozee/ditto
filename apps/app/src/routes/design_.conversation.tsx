@@ -968,14 +968,11 @@ function IdlePrototype({ state }: { state: State }) {
 					<>
 						<ModelAccessSection
 							access={connected}
-							chatgptOffered
 							opencodeModels={["Model A", "Model B"]}
 							defaultPair={PAIR}
 							onDefaultPairChange={noop}
 							onConnectKey={noop}
-							onConnectChatGPT={noop}
 							onCheck={noop}
-							onReconnect={noop}
 						/>
 						<IdleBotsSection
 							on={on}

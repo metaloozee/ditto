@@ -21,7 +21,7 @@ The name Ditto shows for a user. An OAuth provider can supply a display name eve
 
 **Model connection**
 
-Permission a Ditto account holder gives their bots to use a model through the holder’s own plan or API key.
+Permission a Ditto account holder gives their bots to use a model through the holder’s own API key.
 
 **Operator**
 

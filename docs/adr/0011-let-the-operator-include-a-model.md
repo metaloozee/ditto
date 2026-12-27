@@ -4,7 +4,7 @@ status: accepted
 
 # Let the operator include a model
 
-Ditto runs in two modes: self-deployed, where the owner runs Ditto on their own Cloudflare account, and hosted, where one operator runs Ditto for other people. In both modes the operator may offer included models at their own cost, beside the model connections owners supply ([ADR-0003](0003-use-owner-supplied-model-access.md)). Self-deployed, the operator is the owner, so an included model is still the owner's own access. Hosted, it lets people start without a key.
+Ditto runs in two modes: self-deployed, where the owner runs Ditto on their own Cloudflare account, and hosted, where one operator runs Ditto for other people. In both modes the operator may offer included models at their own cost, beside the model connections owners supply ([ADR-0003](0003-use-owner-supplied-model-access.md)). Self-deployed, the operator is the owner, so an included model is still the owner's own access. Hosted, it lets people start without a key. No setting records the mode: the one that did, and the license and OpenAI approval beside it, only gated the ChatGPT plan and went with it (#188).
 
 Every included request goes through the account's Credentials object. A Bot never holds an operator credential, and there is one place to attribute usage and check a limit, without changing bots or turns.
 

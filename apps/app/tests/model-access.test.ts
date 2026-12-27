@@ -19,7 +19,6 @@ it("offers to resume a limited turn on the default pair only when it differs", (
 
 it.each([
 	["Connected", true],
-	["Refreshing", true],
 	["Unavailable", false],
 	["Throttled", false],
 	["ReconnectNeeded", false],
