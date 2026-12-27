@@ -1,6 +1,4 @@
-import { createAiBindingFetch } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
 import { DurableObject } from "cloudflare:workers";
-import * as z from "zod/mini";
 
 import { AppConnections } from "./app-connections.ts";
 import type { AppFailure, CatalogueAction, ChangeAnswer } from "./app-rpc.ts";
@@ -20,8 +18,8 @@ import type {
 	Tidy,
 } from "./credentials-rpc.ts";
 import { DeploymentBooks } from "./deployment-books.ts";
+import { IncludedRequests } from "./included-requests.ts";
 import { IncludedSpending } from "./included-spending.ts";
-import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import type {
 	ConnectedApp,
 	ConnectReturn,
@@ -31,11 +29,7 @@ import type {
 	WhyUnrevoked,
 } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
-import {
-	type IncludedSource,
-	includedSource,
-	type OperatorModel,
-} from "./lib/included-settings.ts";
+import { type IncludedSource, includedSource } from "./lib/included-settings.ts";
 import {
 	type ConnectionState,
 	INCLUDED,
@@ -55,71 +49,11 @@ import {
 	PROVIDERS,
 } from "./lib/model-connections.ts";
 import { baseAddress, FIXED_ADDRESSES } from "./lib/provider-address.ts";
-import { limitAnswer } from "./lib/provider-fault.ts";
-import {
-	costOf,
-	dearestRequest,
-	type LimitScope,
-	monthAfter,
-	mostItCanCost,
-	StreamedUsage,
-	type TokensUsed,
-	usageInAnswer,
-} from "./lib/spending.ts";
+import { dearestRequest, type LimitScope, monthAfter } from "./lib/spending.ts";
 import { type CredentialsFaults, type OfferedForTest, testStageOnly } from "./lib/test-stage.ts";
-import { OpenRequests } from "./open-requests.ts";
-import {
-	answered,
-	askModel,
-	checkKey,
-	listModels,
-	PROBE,
-	requestRefused,
-	tryModel,
-} from "./provider-check.ts";
-import { inOurWords, providerFetch } from "./provider-fetch.ts";
+import { answered, askModel, checkKey, listModels, tryModel } from "./provider-check.ts";
 import { openCodeDefaults } from "./provider-model.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
-
-const completionRequest = z.looseObject({
-	model: z.string(),
-	max_tokens: z.optional(z.number()),
-	max_completion_tokens: z.optional(z.number()),
-});
-type CompletionRequest = z.infer<typeof completionRequest>;
-
-interface IncludedRequest {
-	model: string;
-	body: string;
-}
-
-const LONGEST_PROBE_ANSWER = 256;
-
-function capped(request: CompletionRequest, most: number): CompletionRequest {
-	const { max_tokens, max_completion_tokens } = request;
-	if (max_tokens === undefined) {
-		return { ...request, max_completion_tokens: Math.min(max_completion_tokens ?? most, most) };
-	}
-	return {
-		...request,
-		max_tokens: Math.min(max_tokens, most),
-		...(max_completion_tokens !== undefined && {
-			max_completion_tokens: Math.min(max_completion_tokens, most),
-		}),
-	};
-}
-
-interface IncludedAsk {
-	session?: string;
-	askId: string;
-	timeout?: AbortSignal;
-	isProbe?: boolean;
-}
-
-const MAY_REFUSE_THE_OPERATOR = [401, 402, 403];
-
-const includedUnavailable = () =>
-	Response.json({ error: { message: "The included model isn't available" } }, { status: 503 });
 
 interface Sealed {
 	iv: string;
@@ -192,7 +126,6 @@ const sourceOf = ({ connectionId, model }: Pair) =>
 const includedIn = (source: string) =>
 	source.startsWith(INCLUDED_SOURCE) ? source.slice(INCLUDED_SOURCE.length) : undefined;
 
-const PROVIDER_TIMEOUT_MS = 15_000;
 const PROBE_BASE_MS = 1000;
 const PROBE_MAX_MS = 5 * 60_000;
 
@@ -272,7 +205,18 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		scheduleReport: () => this.#schedule(),
 		changed: () => this.#carryOnIfRoom(),
 	});
-	readonly #open = new OpenRequests((id, cost) => this.#settle(id, cost));
+	readonly #requests = new IncludedRequests({
+		env: this.env,
+		spending: this.#spending,
+		accountId: () => this.#accountId(),
+		source: () => this.#included(),
+		settled: () => {
+			this.ctx.waitUntil(this.#spending.catchUp());
+			this.#carryOnIfRoom();
+		},
+		retired: (model) => this.#retire(model),
+		waitUntil: (work) => this.ctx.waitUntil(work),
+	});
 	readonly #apps = new AppConnections(
 		this.ctx.storage,
 		this.env,
@@ -664,6 +608,12 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return models.length > 0 ? { ...this.#configured, models } : null;
 	}
 
+	#retire(model: string): void {
+		const { kv } = this.ctx.storage;
+		const retired = kv.get<string[]>("included:retired") ?? [];
+		kv.put("included:retired", [...new Set([...retired, model])]);
+	}
+
 	#includes(model: string): boolean {
 		return this.#included()?.models.some(({ id }) => id === model) === true;
 	}
@@ -680,149 +630,11 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async included(body: string, askId: string, session?: string): Promise<Response> {
-		return this.#sendIncluded(completionRequest.parse(JSON.parse(body)), { askId, session });
+		return this.#requests.send(body, askId, session);
 	}
 
 	async stopIncluded(askId: string): Promise<void> {
-		this.#open.stop(askId, "The bot stopped this request");
-	}
-
-	async #sendIncluded(asked: CompletionRequest, ask: IncludedAsk): Promise<Response> {
-		const source = this.#included();
-		const model = source?.models.find(({ id }) => id === asked.model);
-		if (!source || !model) return includedUnavailable();
-		const longestAnswer = ask.isProbe
-			? Math.min(LONGEST_PROBE_ANSWER, model.maxTokens)
-			: model.maxTokens;
-		const request = { model: model.id, body: JSON.stringify(capped(asked, longestAnswer)) };
-		const { askId } = ask;
-		const stopped = this.#open.open(askId);
-		const signal = ask.timeout ? AbortSignal.any([stopped, ask.timeout]) : stopped;
-		const mostCost = mostItCanCost(request.body, model, longestAnswer);
-		const reservation = await this.#spending.reserve(askId, mostCost);
-		if (reservation !== "reserved") {
-			this.#open.close(askId);
-			if (reservation === "uncounted") return includedUnavailable();
-			return limitAnswer(reservation, this.#nextMonth());
-		}
-		if (signal.aborted) {
-			this.#settle(askId, 0);
-			throw signal.reason;
-		}
-		let response: Response;
-		try {
-			response = await answerOrAbort(
-				() =>
-					source.through === "workers-ai"
-						? this.#askWorkersAi(request, signal, ask.session)
-						: this.#askOperatorsProvider(source, request, signal),
-				signal,
-			);
-		} catch (error) {
-			this.#settle(askId);
-			if (source.through === "workers-ai") throw error;
-			console.error("The included models' provider didn't answer");
-			return includedUnavailable();
-		}
-		if (response.ok) return this.#counted(response, askId, model);
-		this.#settle(askId, 0);
-		const { status } = response;
-		if (!MAY_REFUSE_THE_OPERATOR.includes(status)) return response;
-		await response.body?.cancel();
-		if (!ask.isProbe && (await this.#probeIncluded(request.model)).ok) {
-			return requestRefused();
-		}
-		console.error(`The included models' provider refused the operator with status ${status}`);
-		return includedUnavailable();
-	}
-
-	#settle(reservation: string, cost?: number): void {
-		this.#open.close(reservation);
-		this.#spending.settle(reservation, cost);
-		this.ctx.waitUntil(this.#spending.catchUp());
-		this.#carryOnIfRoom();
-	}
-
-	async #counted(response: Response, reservation: string, model: OperatorModel): Promise<Response> {
-		const settleWith = (used: TokensUsed | undefined) =>
-			this.#settle(reservation, used && costOf(used, model.prices));
-		const settleWhole = (used: TokensUsed | undefined) => {
-			if (!used) console.error(`${model.id} reported no usage, so its answer counts in full`);
-			settleWith(used);
-		};
-		const { status, headers } = response;
-		if (!response.body || !headers.get("content-type")?.includes("event-stream")) {
-			try {
-				const body = await response.text();
-				settleWhole(usageInAnswer(body));
-				return new Response(body, { status, headers });
-			} catch (error) {
-				this.#settle(reservation);
-				throw error;
-			}
-		}
-		const usage = new StreamedUsage();
-		this.#open.costs(reservation, () => {
-			const used = usage.ofWholeAnswer();
-			return used && costOf(used, model.prices);
-		});
-		const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
-			transform: (chunk, controller) => {
-				this.#open.heard(reservation);
-				usage.read(chunk);
-				controller.enqueue(chunk);
-			},
-			flush: () => settleWhole(usage.ofWholeAnswer()),
-		});
-		const passed = response.body.pipeTo(writable);
-		this.ctx.waitUntil(passed.catch(() => settleWith(usage.ofWholeAnswer())));
-		return new Response(readable, { status, headers });
-	}
-
-	async #askWorkersAi(
-		{ model, body }: IncludedRequest,
-		signal: AbortSignal,
-		session?: string,
-	): Promise<Response> {
-		if (!this.env.AI) return includedUnavailable();
-		const response = await createAiBindingFetch(this.env.AI)(
-			`https://workers-binding.ai/ai-gateway/gateways/${this.env.AI_GATEWAY_ID}/workers-ai/v1/chat/completions`,
-			{
-				method: "POST",
-				signal,
-				headers: {
-					"content-type": "application/json",
-					"cf-aig-metadata": JSON.stringify({ dittoAccount: this.#accountId() }),
-					...(session ? { "x-session-affinity": session } : {}),
-				},
-				body,
-			},
-		);
-		if (response.status !== 410) return response;
-		await response.body?.cancel();
-		const { kv } = this.ctx.storage;
-		const retired = kv.get<string[]>("included:retired") ?? [];
-		kv.put("included:retired", [...new Set([...retired, model])]);
-		return includedUnavailable();
-	}
-
-	async #askOperatorsProvider(
-		{ url, key }: IncludedSource & { through: "provider" },
-		{ model, body }: IncludedRequest,
-		signal: AbortSignal,
-	): Promise<Response> {
-		const response = await providerFetch(this.env, url)(`${url}/chat/completions`, {
-			method: "POST",
-			signal,
-			headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-			body,
-		});
-		if (!response.ok) {
-			console.error(
-				`The included models' provider answered ${model} with status ${response.status}`,
-			);
-		}
-		return inOurWords(response);
+		this.#requests.stop(askId);
 	}
 
 	async offerIncluded(offered: OfferedForTest): Promise<void> {
@@ -1161,7 +973,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const outcome = await answered(
 			model === undefined
 				? await this.#probeOwn(source, stored)
-				: await this.#probeIncluded(model).catch(() => "unreachable" as const),
+				: await this.#requests.probe(model).catch(() => "unreachable" as const),
 			model === undefined,
 		);
 		if (outcome !== "ok" && outcome?.spendingLimit) {
@@ -1250,20 +1062,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const key = await this.#openKey(connection);
 		const answer = await askModel(this.env, { kind, url, key }, model);
 		return answer === "silent" || answer === "slow" ? "unreachable" : answer;
-	}
-
-	async #probeIncluded(model: string): Promise<Response> {
-		const answer = await this.#sendIncluded(
-			{ model, messages: [{ role: "user", content: PROBE }] },
-			{
-				askId: crypto.randomUUID(),
-				timeout: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-				isProbe: true,
-			},
-		);
-		if (!answer.ok) return answer;
-		await answer.text();
-		return new Response(null, { status: answer.status });
 	}
 
 	#bot(botId: string) {
