@@ -11,6 +11,9 @@ export function resetsAt(headers: Headers, now = Date.now()): string | undefined
 	return Number.isNaN(date) ? undefined : new Date(date).toISOString();
 }
 
+export const isLimitText = (text: string) =>
+	/rate_limit_exceeded|usage_limit_reached|rate limit/i.test(text);
+
 export function faultOf(
 	answer: { status: number; headers: Headers } | "unreachable" | null,
 	error = "",
@@ -20,9 +23,7 @@ export function faultOf(
 		const resets = resetsAt(answer.headers);
 		return resets ? { state: "Throttled", resetsAt: resets } : { state: "Throttled" };
 	}
-	if (/rate_limit_exceeded|usage_limit_reached|rate limit/i.test(error)) {
-		return { state: "Throttled" };
-	}
+	if (isLimitText(error)) return { state: "Throttled" };
 	if (answer?.status === 401 || answer?.status === 403) return { state: "ReconnectNeeded" };
 	if (answer && answer.status >= 500) return { state: "Unavailable" };
 	return null;
