@@ -31,6 +31,25 @@ Fill in `.env` before running `dev`. The Worker reads these settings at startup 
 
 To let owners connect apps, also set `COMPOSIO_API_KEY` to the key of a [Composio](https://composio.dev) project. It’s optional: without it, the Apps page says apps aren’t set up here. Composio stores the access to each connected app and may keep copies of what bots read ([ADR-0019](docs/adr/0019-let-composio-hold-app-access.md)). Gmail also needs a Google OAuth app of your own, added to that Composio project as a Gmail sign-in setup that asks only for `gmail.readonly`, `gmail.send` and `userinfo.email`. Remove the wider scopes Composio preselects. Keep it separate from the Google client Ditto uses for sign-in.
 
+To let people start without a key of their own, include models at your cost ([ADR-0011](docs/adr/0011-let-the-operator-include-a-model.md)). Use one of these, not both:
+
+- `INCLUDED_MODEL=on` offers one Workers AI model, billed to your Cloudflare account.
+- `INCLUDED_BASE_URL`, `INCLUDED_API_KEY` and `INCLUDED_MODELS` offer models from any provider that speaks OpenAI's chat completions API. `INCLUDED_MODELS` is a JSON list, the model to suggest first. Each needs an `id` (the provider's model ID), a `name` people see, `contextWindow` and `maxTokens` in tokens, and `prices` with `input`, `cachedInput` and `output` in US dollars per million tokens. `.env.example` has an example.
+
+```json
+[
+  {
+    "id": "vendor/model",
+    "name": "Model name",
+    "contextWindow": 128000,
+    "maxTokens": 8000,
+    "prices": { "input": 0.5, "cachedInput": 0.05, "output": 2 }
+  }
+]
+```
+
+A wrong value stops the deploy and names the setting. There is no spending limit on included models yet. The deploy can't tell whether the provider accepts the key or offers the models, so ask one bot something on each model afterwards. If the provider refuses a request, the Worker's log says so with its status, never the key. If you remove a model from the list, bots that used it stop, and their owners are asked to pick another. Keep a model's `id` when you change its `name`.
+
 `.env` is gitignored. Alchemy loads it from the repository root; pass `--env-file <path>` to use another file. The browser auth tests start their own `test` stage with fake providers and need none of these values.
 
 Every local stage, `dev` and the tests' `test` stage included, needs Docker running: Alchemy pulls the Workspace object's container image when the stage starts.

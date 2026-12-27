@@ -30,17 +30,17 @@ _Avoid_: Host, admin
 
 **Included model**
 
-A model the operator provides to every Ditto account on their deployment, paid for by the operator rather than through a model connection.
+A model the operator provides to every Ditto account on their deployment, paid for by the operator rather than through a model connection. There can be several, all from one provider. The operator can remove one, and Ditto then still names it to whoever used it.
 _Avoid_: Free model, default key
 
 **Pair**
 
-A model connection, or the included model, together with one of its models. Every turn runs on one pair.
+A model connection together with one of its models, or an included model. Every turn runs on one pair.
 _Avoid_: Model choice, route
 
 **Default pair**
 
-The pair the account holder chose for every bot without an override. The first model connection the holder connects becomes it; the included model is the default only once chosen.
+The pair the account holder chose for every bot without an override. The first model connection the holder connects becomes it; an included model is the default only once chosen.
 
 **Override**
 
@@ -62,7 +62,7 @@ What a bot receives from the account for one call on a pair: the credential that
 
 **Fault**
 
-Why a model connection or the included model can't answer for now: a limit, an outage, or a credential the provider no longer accepts. Ditto keeps checking until it answers, except for a refused credential, which waits for the account holder to reconnect.
+Why a model connection or an included model can't answer for now: a limit, an outage, or a credential the provider no longer accepts. Ditto keeps checking until it answers, except for a refused credential, which waits for the account holder to reconnect.
 _Avoid_: Trouble, error
 
 **Interruption**
