@@ -44,8 +44,12 @@ export interface MetFault {
 	keyId?: string;
 }
 
-export interface OwnGrant {
+export interface GrantedPair {
 	pair: Pair;
+	isRecovering?: true;
+}
+
+export interface OwnGrant extends GrantedPair {
 	key: string;
 	keyId: string;
 	kind: ProviderKind;
@@ -53,8 +57,7 @@ export interface OwnGrant {
 	model: ConnectedModel;
 }
 
-export interface IncludedGrant {
-	pair: Pair;
+export interface IncludedGrant extends GrantedPair {
 	included:
 		| "workers-ai"
 		| { url: string; model: Pick<OperatorModel, "id" | "contextWindow" | "maxTokens"> };
@@ -127,6 +130,7 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	included(body: string, askId: string, session?: string): Promise<Response>;
 	stopIncluded(askId: string): Promise<void>;
 	recordFault(botId: string | null, pair: Pair, met?: MetFault): Promise<Fault | null>;
+	turnAnswered(pair: Pair): Promise<void>;
 	check(connectionId: string): Promise<ConnectionState | null>;
 	connectedApps(): Promise<ConnectedApp[]>;
 	unrevokedApps(): Promise<UnrevokedApp[]>;

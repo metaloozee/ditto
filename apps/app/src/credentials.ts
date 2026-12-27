@@ -13,6 +13,7 @@ import type {
 	CredentialsRpc,
 	Fault,
 	Grant,
+	GrantedPair,
 	IdleBots,
 	MetFault,
 	ModelAccessView,
@@ -175,9 +176,16 @@ const ACCOUNTS_RETURN_WITHIN_MS = 60_000;
 const IDLE_ON = "idle:on";
 const IDLE_LAST = "idle:last";
 
+interface Recovery {
+	attempt: number;
+	at: number;
+}
+const RELAPSES_WITHIN_MS = 60 * 60_000;
+
 const connectionKey = (connectionId: string) => `connection:${connectionId}`;
 const faultKey = (source: string) => `fault:${source}`;
 const heardKey = (source: string) => `heard:${source}`;
+const recoveryKey = (source: string) => `recovery:${source}`;
 
 const INCLUDED_SOURCE = `${INCLUDED}:`;
 const sourceOf = ({ connectionId, model }: Pair) =>
@@ -194,10 +202,10 @@ function nextProbe(attempt: number, resetsAt?: string, now = Date.now()): number
 	return Math.max(now + backoff, resetsAt ? Date.parse(resetsAt) : 0);
 }
 
-const noFault = (model: string): StoredFault => ({
+const noFault = (model: string, attempt: number): StoredFault => ({
 	state: "Throttled",
 	model,
-	attempt: 0,
+	attempt,
 	probeAt: 0,
 	bots: [],
 });
@@ -936,6 +944,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		kv.put(connectionKey(connectionId), connection);
 		const chosen = kv.get<Pair>("defaultPair");
 		if (chosen?.connectionId === connectionId && !isOffered(chosen.model)) kv.delete("defaultPair");
+		if (isNewKey) kv.delete(recoveryKey(connectionId));
 		const fault = kv.get<StoredFault>(faultKey(connectionId));
 		if (!fault) return;
 		const [first] = connection.models;
@@ -967,6 +976,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			kv.delete(connectionKey(connectionId));
 			kv.delete(faultKey(connectionId));
 			kv.delete(heardKey(connectionId));
+			kv.delete(recoveryKey(connectionId));
 			this.#oweWakes(bots);
 		});
 		this.#wakeBots();
@@ -999,7 +1009,18 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (stored) return { refused: "interrupted", pair: granted, fault: bare(stored) };
 		const { kind, url } = connection;
 		const key = await this.#openKey(connection);
-		return { pair: granted, key, keyId: connection.keyId, kind, url, model };
+		return {
+			...this.#granted(granted),
+			key,
+			keyId: connection.keyId,
+			kind,
+			url,
+			model,
+		};
+	}
+
+	#granted(pair: Pair): GrantedPair {
+		return { pair, ...(this.#recovery(sourceOf(pair)) && { isRecovering: true }) };
 	}
 
 	#grantIncluded(wanted: Pair): Grant {
@@ -1010,11 +1031,12 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (reached) return { refused: "interrupted", pair, fault: this.#limitFault(reached) };
 		const stored = this.ctx.storage.kv.get<StoredFault>(faultKey(sourceOf(pair)));
 		if (stored) return { refused: "interrupted", pair, fault: bare(stored) };
-		if (source.through === "workers-ai") return { pair, included: "workers-ai" };
+		if (source.through === "workers-ai") return { ...this.#granted(pair), included: "workers-ai" };
 		const model = source.models.find(({ id }) => id === pair.model);
 		if (!model) return { refused: "no-model", gone: "model" };
 		const { id, contextWindow, maxTokens } = model;
-		return { pair, included: { url: source.url, model: { id, contextWindow, maxTokens } } };
+		const included = { url: source.url, model: { id, contextWindow, maxTokens } };
+		return { ...this.#granted(pair), included };
 	}
 
 	#offered({ connectionId, model }: Pair): boolean {
@@ -1035,7 +1057,9 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			const known = kv.get<StoredFault>(faultKey(source));
 			const news = met && this.#isNews(source, met) ? met : undefined;
 			if (!this.#offered(pair) || (!known && !news)) return null;
-			const stored = withFault(known ?? noFault(pair.model), news?.fault);
+			const recovery = this.#recovery(source);
+			const attempt = recovery ? recovery.attempt + 1 : 0;
+			const stored = withFault(known ?? noFault(pair.model, attempt), news?.fault);
 			if (botId && !stored.bots.includes(botId)) stored.bots.push(botId);
 			if (!known) stored.probeAt = nextProbe(stored.attempt, stored.resetsAt);
 			if (keep) kv.put<StoredFault>(faultKey(source), stored);
@@ -1046,6 +1070,15 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const kept = await this.#scheduleFirst(() => write(true));
 		this.#failIfAsked("answers");
 		return kept;
+	}
+
+	#recovery(source: string): Recovery | undefined {
+		const recovery = this.ctx.storage.kv.get<Recovery>(recoveryKey(source));
+		return recovery && Date.now() - recovery.at < RELAPSES_WITHIN_MS ? recovery : undefined;
+	}
+
+	async turnAnswered(pair: Pair): Promise<void> {
+		this.ctx.storage.kv.delete(recoveryKey(sourceOf(withModelId(pair))));
 	}
 
 	#isNews(source: string, { at, keyId }: MetFault): boolean {
@@ -1159,7 +1192,10 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			const now = kv.get<StoredFault>(faultKey(source));
 			if (!now) return "Connected";
 			if (answered?.isOutdated(now)) return now.state;
-			if (answered) kv.put(heardKey(source), answered.asked);
+			if (answered) {
+				kv.put(heardKey(source), answered.asked);
+				kv.put<Recovery>(recoveryKey(source), { attempt: now.attempt, at: Date.now() });
+			}
 			kv.delete(faultKey(source));
 			this.#oweWakes(now.bots);
 			return "Connected";
@@ -1200,7 +1236,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			this.#apps.nextDue(),
 			...faults.filter(probed).map((stored) => stored.probeAt),
 		);
-		if (Number.isFinite(due)) await this.ctx.storage.setAlarm(due);
+		if (Number.isFinite(due)) await this.ctx.storage.setAlarm(Math.max(due, Date.now()));
 		else await this.ctx.storage.deleteAlarm();
 	}
 

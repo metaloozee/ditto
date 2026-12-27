@@ -3712,6 +3712,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 								this.#shows(turn, workOf(step), aside === undefined ? undefined : base + aside),
 						);
 			if (outcome.ended === "failed" && !signal.aborted) fault = faultFrom(outcome.error);
+			if (grant.isRecovering && !["failed", "stopped"].includes(outcome.ended)) {
+				this.#tellAnswered(accountId, grant.pair);
+			}
 			const problem =
 				this.#problemWith(turn, outcome) ??
 				(!fault && isRefusal(outcome, seen.answer) ? TURN_REFUSED : undefined);
@@ -3735,6 +3738,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (status === "stopped" && signal.reason === GIVEN_UP) status = "failed";
 		const keyId = "keyId" in grant ? grant.keyId : undefined;
 		return this.#finish(accountId, turn, status, emit, from, fault, keyId);
+	}
+
+	#tellAnswered(accountId: string, pair: Pair): void {
+		this.ctx.waitUntil(
+			this.#credentials(accountId)
+				.turnAnswered(pair)
+				.catch((error: unknown) =>
+					console.error("A connection's next fault may be checked less often at first:", error),
+				),
+		);
 	}
 
 	async #finishAtLimit(
