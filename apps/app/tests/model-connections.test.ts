@@ -1,34 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-	connectFailure,
-	dollars,
-	monthState,
-	providerName,
-	readTokens,
-} from "../src/lib/model-connections.ts";
-
-const month = {
-	models: [{ id: "c", name: "Model C" }],
-	resetsAt: new Date("2027-01-01T00:00:00Z"),
-};
+import { connectFailure, dollars, providerName, readTokens } from "../src/lib/model-connections.ts";
 
 describe("this month’s included use", () => {
 	it("shows whole cents and never rounds up to a limit that isn’t reached", () => {
 		expect(dollars(1_840_000)).toBe("$1.84");
 		expect(dollars(4_999_900)).toBe("$4.99");
-	});
-
-	it("follows what the limit decided, since a held reservation can reach it below the amount", () => {
-		expect(monthState({ ...month, used: 4_700_000, limit: 5_000_000 })).toBe("near");
-		expect(monthState({ ...month, used: 4_700_000, limit: 5_000_000, reached: "account" })).toBe(
-			"account",
-		);
-	});
-
-	it("is only near a limit that is set", () => {
-		expect(monthState({ ...month, used: 900_000_000 })).toBe("open");
-		expect(monthState({ ...month, used: 1_840_000, limit: 5_000_000 })).toBe("open");
 	});
 });
 

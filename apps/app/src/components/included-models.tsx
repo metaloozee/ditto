@@ -14,7 +14,6 @@ import {
 	dollars,
 	type IncludedMonth,
 	isDown,
-	monthState,
 	nameList,
 	resetDay,
 } from "#/lib/model-connections.ts";
@@ -27,8 +26,7 @@ const unavailable = (names: readonly string[]) =>
 
 function monthView(month: IncludedMonth, ownModels: boolean): { badge?: string; note?: string } {
 	const day = resetDay(month.resetsAt);
-	const state = monthState(month);
-	if (state === "account") {
+	if (month.reached === "account") {
 		return {
 			badge: "Limit reached",
 			note: ownModels
@@ -36,17 +34,14 @@ function monthView(month: IncludedMonth, ownModels: boolean): { badge?: string; 
 				: `Back on ${day}. Until then, connect a provider to use your own models.`,
 		};
 	}
-	if (state === "deployment") {
-		return { badge: "Limit reached", note: deploymentReached(month.resetsAt) };
+	if (month.reached === "deployment") {
+		return { note: deploymentReached(month.resetsAt) };
 	}
 	if (isDown(month)) {
-		return { badge: "Unavailable", note: "Not available right now. Ditto keeps checking." };
+		return { note: "Not available right now. Ditto keeps checking." };
 	}
 	const down = month.models.filter((each) => each.unavailable).map((each) => each.name);
-	return {
-		badge: state === "near" ? "Almost used up" : undefined,
-		note: down.length > 0 ? unavailable(down) : undefined,
-	};
+	return { note: down.length > 0 ? unavailable(down) : undefined };
 }
 
 export function IncludedModels({ month, ownModels }: { month: IncludedMonth; ownModels: boolean }) {
@@ -104,13 +99,6 @@ function Meter({ used, limit }: { used: number; limit: number }) {
 export type IncludedStop =
 	| { cause: "account" | "deployment"; resetsAt: Date }
 	| { cause: "unavailable" | "removed" };
-
-const STOP_LABELS: Record<IncludedStop["cause"], string> = {
-	account: "Limit reached",
-	deployment: "Limit reached",
-	unavailable: "Unavailable",
-	removed: "No longer included",
-};
 
 export const removedModel = (name: string) =>
 	`${name} is no longer included here. Choose another model.`;
@@ -203,12 +191,7 @@ export function IncludedInterruption({
 							</div>
 						) : (
 							<Step
-								head={
-									<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-										<span className="min-w-0 font-medium">{pair}</span>
-										<Badge variant="secondary">{STOP_LABELS[stop.cause]}</Badge>
-									</div>
-								}
+								head={<span className="min-w-0 font-medium">{pair}</span>}
 								actions={<Actions narrow={narrow}>{actions}</Actions>}
 							>
 								<p className="text-pretty text-ink/70">{stopText(stop, model)}</p>

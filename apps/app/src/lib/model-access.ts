@@ -25,12 +25,10 @@ const CREDENTIAL: Record<ConnectionProvider, { issuer: string; noun: string }> =
 	opencode: { issuer: "OpenCode", noun: "key" },
 };
 
-export type StateTone = "success" | "muted" | "destructive";
 export type StateActionKind = "disconnect" | "check" | "reconnect";
 
 export interface StateView {
-	label: string;
-	tone: StateTone;
+	label?: string;
 	detail?: string;
 	action?: { kind: StateActionKind; label: string; primary: boolean };
 }
@@ -45,14 +43,11 @@ export function stateView(
 	switch (connection.state) {
 		case "Connected":
 			return {
-				label: "Connected",
-				tone: "success",
 				action: { kind: "disconnect", label: "Disconnect", primary: false },
 			};
 		case "Throttled":
 			return {
 				label: "Limit reached",
-				tone: "muted",
 				detail: connection.resetsAt
 					? `Resets at ${connection.resetsAt.toLocaleTimeString(format.locale ?? "en-US", {
 							hour: "numeric",
@@ -63,15 +58,11 @@ export function stateView(
 			};
 		case "Unavailable":
 			return {
-				label: "Unavailable",
-				tone: "muted",
 				detail: `${issuer} isn’t responding. Ditto keeps checking.`,
 				action: { kind: "check", label: "Check again", primary: false },
 			};
 		case "ReconnectNeeded":
 			return {
-				label: "Reconnect needed",
-				tone: "destructive",
 				detail: `${issuer} no longer accepts this ${noun}.`,
 				action: { kind: "reconnect", label: "Reconnect", primary: true },
 			};

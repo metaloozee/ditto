@@ -78,9 +78,8 @@ export function connectFailure(
 }
 
 export interface TroubleView {
-	label: string;
+	label?: string;
 	detail: string;
-	urgent: boolean;
 	fix?: { kind: "check" | "reconnect"; label: string };
 }
 
@@ -94,7 +93,6 @@ export function troubleView({
 			return {
 				label: "Out of credit",
 				detail: `Add credit at ${name}. Your key still works, and paused replies carry on.`,
-				urgent: true,
 				fix: { kind: "check", label: "Check again" },
 			};
 		case "Throttled":
@@ -103,20 +101,15 @@ export function troubleView({
 				detail: resetsAt
 					? `Resets at ${resetsAt.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`
 					: "Your bots carry on when it lifts.",
-				urgent: false,
 			};
 		case "Unavailable":
 			return {
-				label: "Unavailable",
 				detail: `${name} isn’t responding. Ditto keeps checking.`,
-				urgent: false,
 				fix: { kind: "check", label: "Check again" },
 			};
 		case "ReconnectNeeded":
 			return {
-				label: "Reconnect needed",
 				detail: `${name} no longer accepts this key.`,
-				urgent: true,
 				fix: { kind: "reconnect", label: "Reconnect" },
 			};
 	}
@@ -145,7 +138,6 @@ export interface IncludedMonth {
 }
 
 const MICRO_DOLLARS_PER_CENT = 10_000;
-const NEAR_THE_LIMIT = 0.8;
 
 export const dollars = (microDollars: number) =>
 	(Math.floor(microDollars / MICRO_DOLLARS_PER_CENT) / 100).toLocaleString("en-US", {
@@ -155,15 +147,6 @@ export const dollars = (microDollars: number) =>
 
 export const resetDay = (resetsAt: Date) =>
 	resetsAt.toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
-
-export function monthState({
-	used,
-	limit,
-	reached,
-}: IncludedMonth): "open" | "near" | "account" | "deployment" {
-	if (reached) return reached;
-	return limit !== undefined && used >= limit * NEAR_THE_LIMIT ? "near" : "open";
-}
 
 export const isDown = ({ models }: IncludedMonth) => models.every((each) => each.unavailable);
 

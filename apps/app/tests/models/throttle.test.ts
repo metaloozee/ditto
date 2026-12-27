@@ -142,7 +142,7 @@ describe("an owner whose only model stops answering", () => {
 			response.url().endsWith("/api/models") && (await response.text()).includes("Unavailable");
 		const shownUnavailable = page.waitForResponse(saysUnavailable);
 		await send(page, "Write the brief.");
-		await messages(page).getByText("Unavailable", { exact: true }).waitFor();
+		await messages(page).getByText("OpenCode isn’t responding. Ditto keeps checking.").waitFor();
 		await shownUnavailable;
 
 		let answerOlderRead = () => {};

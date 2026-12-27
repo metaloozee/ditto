@@ -1,9 +1,4 @@
-import {
-	Alert02Icon,
-	Delete02Icon,
-	MoreHorizontalIcon,
-	PencilEdit02Icon,
-} from "@hugeicons/core-free-icons";
+import { Delete02Icon, MoreHorizontalIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -106,10 +101,9 @@ export function modelGroups(
 			? {
 					label: "Limit reached",
 					detail: `Back on ${resetDay(included.resetsAt)}.`,
-					urgent: false,
 				}
 			: isDown(included)
-				? { label: "Unavailable", detail: "Ditto keeps checking.", urgent: false }
+				? { detail: "Not available right now. Ditto keeps checking." }
 				: undefined,
 	};
 	return [group, ...own];
@@ -295,12 +289,7 @@ function ConnectionRow({
 			<div className="flex min-w-0 flex-col">
 				<span className="flex flex-wrap items-center gap-x-2">
 					<span className="min-w-0 font-medium">{name}</span>
-					{view && (
-						<Badge variant={view.urgent ? "destructive" : "secondary"}>
-							{view.urgent && <HugeiconsIcon icon={Alert02Icon} data-icon="inline-start" />}
-							{view.label}
-						</Badge>
-					)}
+					{view?.label && <Badge variant="secondary">{view.label}</Badge>}
 				</span>
 				<span className="text-caption text-pretty text-ink/70">
 					{view?.detail ?? nameList(models.map((each) => each.id))}

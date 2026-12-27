@@ -1,6 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
 import {
-	Alert02Icon,
 	Cancel01Icon,
 	ArrowUp02Icon,
 	Delete02Icon,
@@ -60,17 +59,8 @@ import {
 } from "#/lib/model-access.ts";
 
 export function StateBadge({ connection }: { connection: Parameters<typeof stateView>[0] }) {
-	const view = stateView(connection);
-	if (view.tone === "success") return null;
-	if (view.tone === "destructive") {
-		return (
-			<Badge variant="destructive">
-				<HugeiconsIcon icon={Alert02Icon} data-icon="inline-start" />
-				{view.label}
-			</Badge>
-		);
-	}
-	return <Badge variant="secondary">{view.label}</Badge>;
+	const { label } = stateView(connection);
+	return label ? <Badge variant="secondary">{label}</Badge> : null;
 }
 
 const pairKey = (pair: Pair) => `${pair.connectionId}/${pair.model}`;
@@ -343,9 +333,7 @@ function PairPicker({
 								provider={connection?.provider}
 								label={group.label}
 							>
-								<span className={cn("shrink-0", view?.tone === "destructive" && "text-danger")}>
-									{view?.label}
-								</span>
+								<span className="shrink-0">{view?.label}</span>
 							</ProviderHeading>
 							<div className="flex items-center gap-3 ps-8 pe-2 pb-1 text-caption text-ink/70">
 								<p className="flex-1 text-pretty">{view?.detail}</p>

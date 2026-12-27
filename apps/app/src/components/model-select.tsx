@@ -15,7 +15,7 @@ export interface ModelGroup {
 	name: string;
 	source: ModelSource;
 	models: readonly { id: string; name: string; unavailable?: boolean }[];
-	trouble?: Pick<TroubleView, "label" | "detail" | "urgent" | "fix">;
+	trouble?: Pick<TroubleView, "label" | "detail" | "fix">;
 }
 
 export type ChosenModel = Pair & { name?: string };
@@ -289,9 +289,7 @@ function ModelPicker({
 				{troubled.map((group) => (
 					<section key={group.connectionId} aria-labelledby={`${id}-${group.connectionId}`}>
 						<GroupHeading id={`${id}-${group.connectionId}`} group={group}>
-							<span className={cn("shrink-0", group.trouble?.urgent && "text-danger")}>
-								{group.trouble?.label}
-							</span>
+							<span className="shrink-0">{group.trouble?.label}</span>
 						</GroupHeading>
 						<div className="flex items-center gap-3 ps-8 pe-2 pb-1 text-caption text-ink/70">
 							<p className="flex-1 text-pretty">{group.trouble?.detail}</p>
