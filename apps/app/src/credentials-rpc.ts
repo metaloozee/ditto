@@ -116,17 +116,16 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	): Promise<{ saved: true } | { failure: ConnectFailure } | null>;
 	chooseDefault(pair: Pair): Promise<boolean>;
 	disconnect(connectionId: string): Promise<boolean>;
-	grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant>;
+	grant(pair: Pair | null, waitingBot?: string): Promise<Grant>;
 	included(body: string, askId: string, session?: string): Promise<Response>;
 	stopIncluded(askId: string): Promise<void>;
 	recordFault(
-		accountId: string,
 		botId: string | null,
 		pair: Pair,
 		fault?: Fault,
 		metAt?: string,
 	): Promise<Fault | null>;
-	check(accountId: string, connectionId: string): Promise<ConnectionState | null>;
+	check(connectionId: string): Promise<ConnectionState | null>;
 	connectedApps(): Promise<ConnectedApp[]>;
 	unrevokedApps(): Promise<UnrevokedApp[]>;
 	sawUnrevokedApp(connection: string, why: WhyUnrevoked): Promise<void>;

@@ -391,7 +391,7 @@ describe("a recorded fault the bot reports again", () => {
 		const { context, workspaceId, botId } = signedIn;
 		const key = await connectKey(context);
 		await failNextOpenCodeRequest(key, fault);
-		await failNextOfCredentials(context, { alarms: 2 });
+		await failNextOfCredentials(context, { answers: 1 });
 		await post(context, workspaceId, botId, "Write the brief.");
 		expect(await botStored(context, workspaceId, botId)).toHaveProperty("unrecorded");
 		const connectionId = await openCodeId(context);

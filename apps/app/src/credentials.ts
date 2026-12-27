@@ -148,16 +148,23 @@ const isFirstOpenCode = (
 
 interface StoredFault extends Fault {
 	revision?: string;
-	accountId: string;
 	model: string;
 	attempt: number;
 	probeAt: number;
 	bots: string[];
 }
 
-type StoppedBots = Record<string, { wait: string; accountId: string }>;
+interface OwedWake {
+	id: string;
+	attempt: number;
+	at: number;
+}
+type OwedWakes = Record<string, OwedWake>;
 
+const OWED_WAKES = "owed-wakes";
+const WAITING = "waiting:";
 const STOPPED_BOTS = "included:stopped-bots";
+const WAKE_CHECK_MS = 60_000;
 const LIMIT_CHECK_MS = 15 * 60_000;
 const VIEWS_LOOK_AGAIN_MS = 15_000;
 const ACCOUNTS_RETURN_WITHIN_MS = 60_000;
@@ -179,9 +186,29 @@ const PROVIDER_TIMEOUT_MS = 15_000;
 const PROBE_BASE_MS = 1000;
 const PROBE_MAX_MS = 5 * 60_000;
 
-function nextProbe(attempt: number, resetsAt: string | undefined, now = Date.now()): number {
+function nextProbe(attempt: number, resetsAt?: string, now = Date.now()): number {
 	const backoff = Math.min(PROBE_BASE_MS * 2 ** attempt, PROBE_MAX_MS);
 	return Math.max(now + backoff, resetsAt ? Date.parse(resetsAt) : 0);
+}
+
+const noFault = (model: string): StoredFault => ({
+	state: "Throttled",
+	model,
+	attempt: 0,
+	probeAt: 0,
+	bots: [],
+});
+
+function withFault(stored: StoredFault, met: Fault | undefined): StoredFault {
+	if (!met) return stored;
+	const { resetsAt, ...known } = stored;
+	const until = met.resetsAt ?? (met.state === stored.state ? resetsAt : undefined);
+	return {
+		...known,
+		state: met.state,
+		revision: crypto.randomUUID(),
+		...(until && { resetsAt: until }),
+	};
 }
 
 const probed = (stored: StoredFault) => stored.state !== "ReconnectNeeded";
@@ -219,8 +246,9 @@ async function seal(secret: string, plain: string, scope: string): Promise<Seale
 }
 
 export class Credentials extends DurableObject<AuthEnv> implements CredentialsRpc {
-	#faults: Required<CredentialsFaults> = { alarms: 0, records: 0 };
+	#faults: Required<CredentialsFaults> = { alarms: 0, answers: 0, records: 0 };
 	readonly #waking = new Set<string>();
+	#writesToCome = 0;
 	#lookedAt = 0;
 	readonly #spending = new IncludedSpending({
 		kv: this.ctx.storage.kv,
@@ -260,12 +288,19 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	#forgetChatGPTPlan(): void {
 		const { kv } = this.ctx.storage;
-		const fault = kv.get<StoredFault>(faultKey("chatgpt"));
-		if (kv.get<Pair>("defaultPair")?.connectionId === "chatgpt") kv.delete("defaultPair");
-		kv.delete(connectionKey("chatgpt"));
-		kv.delete(faultKey("chatgpt"));
-		kv.delete(heardKey("chatgpt"));
-		if (fault) void this.#wake(fault);
+		const { bots = [] } = kv.get<StoredFault>(faultKey("chatgpt")) ?? {};
+		const forget = () => {
+			if (kv.get<Pair>("defaultPair")?.connectionId === "chatgpt") kv.delete("defaultPair");
+			kv.delete(connectionKey("chatgpt"));
+			kv.delete(faultKey("chatgpt"));
+			kv.delete(heardKey("chatgpt"));
+			this.#oweWakes(bots);
+		};
+		if (bots.length === 0) return forget();
+		void this.ctx.blockConcurrencyWhile(async () => {
+			await this.#scheduleFirst(forget);
+			this.#wakeBots();
+		});
 	}
 
 	#keepIncludedFaultByModel(): void {
@@ -281,6 +316,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	#limitReached(): LimitScope | undefined {
 		const reached = this.#spending.reached();
 		if (!reached) this.#wakeStoppedBots();
+		this.#wakeBots();
 		return reached;
 	}
 
@@ -305,23 +341,74 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	#wakeStoppedBots(): void {
 		const { kv } = this.ctx.storage;
-		const stopped = kv.get<StoppedBots>(STOPPED_BOTS) ?? {};
-		for (const [botId, { wait, accountId }] of Object.entries(stopped)) {
-			if (this.#waking.has(wait)) continue;
-			this.#waking.add(wait);
-			const woken = this.#bot(botId)
-				.recover(accountId)
-				.catch((error: unknown) => {
-					if (!(error instanceof Error && error.message.includes(BOT_ERASED))) throw error;
-				})
-				.then(() => {
-					const { [botId]: still, ...others } = kv.get<StoppedBots>(STOPPED_BOTS) ?? {};
-					if (still?.wait === wait) kv.put(STOPPED_BOTS, others);
-				})
-				.catch((error: unknown) => console.error("A stopped bot is woken again later:", error))
-				.finally(() => this.#waking.delete(wait));
-			this.ctx.waitUntil(woken);
+		const stopped = kv.get<string[]>(STOPPED_BOTS);
+		if (!stopped) return;
+		this.ctx.storage.transactionSync(() => {
+			kv.delete(STOPPED_BOTS);
+			this.#oweWakes(stopped);
+		});
+	}
+
+	#oweWakes(botIds: readonly string[]): void {
+		if (botIds.length === 0) return;
+		const { kv } = this.ctx.storage;
+		const added = botIds.map((botId): [string, OwedWake] => [
+			botId,
+			{ id: crypto.randomUUID(), attempt: 0, at: Date.now() },
+		]);
+		const owed = kv.get<OwedWakes>(OWED_WAKES);
+		kv.put<OwedWakes>(OWED_WAKES, { ...owed, ...Object.fromEntries(added) });
+	}
+
+	#oweWakesToWaiting(): void {
+		const { kv } = this.ctx.storage;
+		const waiting = [...kv.list({ prefix: WAITING })].map(([key]) => key);
+		this.#oweWakes(waiting.map((key) => key.slice(WAITING.length)));
+		for (const key of waiting) kv.delete(key);
+		this.#wakeStoppedBots();
+	}
+
+	#wakeBots(): void {
+		const owed = this.ctx.storage.kv.get<OwedWakes>(OWED_WAKES) ?? {};
+		for (const [botId, wake] of Object.entries(owed)) {
+			if (this.#waking.has(wake.id) || wake.at > Date.now()) continue;
+			this.#waking.add(wake.id);
+			this.ctx.waitUntil(this.#wake(botId, wake));
 		}
+	}
+
+	async #wake(botId: string, { id, attempt }: OwedWake): Promise<void> {
+		const isWoken = await this.#bot(botId)
+			.recover(this.#accountId())
+			.then(
+				() => true,
+				(error: unknown) => {
+					if (error instanceof Error && error.message.includes(BOT_ERASED)) return true;
+					console.error("A bot is woken again later:", error);
+					return false;
+				},
+			);
+		this.#waking.delete(id);
+		const { kv } = this.ctx.storage;
+		const { [botId]: owed, ...others } = kv.get<OwedWakes>(OWED_WAKES) ?? {};
+		if (owed?.id !== id) return;
+		if (isWoken) {
+			kv.put<OwedWakes>(OWED_WAKES, others);
+			return;
+		}
+		const again = { id, attempt: attempt + 1, at: nextProbe(attempt) };
+		kv.put<OwedWakes>(OWED_WAKES, { ...others, [botId]: again });
+		await this.#schedule().catch((error: unknown) =>
+			console.error("A bot is woken again at the alarm set before:", error),
+		);
+	}
+
+	#nextWake(): number {
+		const owed = this.ctx.storage.kv.get<OwedWakes>(OWED_WAKES) ?? {};
+		const due = Object.values(owed).map(({ id, at }) =>
+			this.#waking.has(id) ? Date.now() + WAKE_CHECK_MS : at,
+		);
+		return Math.min(...due);
 	}
 
 	#connection(connectionId: string): OpenableConnection | undefined {
@@ -774,16 +861,21 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const id = crypto.randomUUID();
 		const sealed = await seal(this.env.CREDENTIALS_ENCRYPTION_KEY, key, this.#sealedFor(id, url));
 		const { kv } = this.ctx.storage;
-		kv.put<StoredConnection>(connectionKey(id), {
-			kind,
-			name: providerName(kind, url),
-			url,
-			models,
-			key: sealed,
-			connectedAt: new Date().toISOString(),
+		await this.#scheduleFirst(() => {
+			kv.put<StoredConnection>(connectionKey(id), {
+				kind,
+				name: providerName(kind, url),
+				url,
+				models,
+				key: sealed,
+				connectedAt: new Date().toISOString(),
+			});
+			if (!kv.get("defaultPair")) {
+				kv.put<Pair>("defaultPair", { connectionId: id, model: first.id });
+			}
+			this.#oweWakesToWaiting();
 		});
-		if (!kv.get("defaultPair")) kv.put<Pair>("defaultPair", { connectionId: id, model: first.id });
-		await this.#wakeQueues();
+		this.#wakeBots();
 		return { id };
 	}
 
@@ -810,18 +902,24 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			key,
 			this.#sealedFor(connectionId, url),
 		);
-		const now = this.#connection(connectionId);
-		if (!now) return null;
-		if (now.key.data !== before.key.data) return this.edit(connectionId, edit);
-		this.#keepEdit(connectionId, Boolean(edit.key), {
-			kind,
-			name: edit.name || providerName(kind, url),
-			url,
-			models: edit.models,
-			key: sealed,
-			connectedAt: now.connectedAt,
+		const kept = await this.#scheduleFirst(() => {
+			const now = this.#connection(connectionId);
+			if (!now) return "disconnected";
+			if (now.key.data !== before.key.data) return "outdated";
+			this.#keepEdit(connectionId, Boolean(edit.key), {
+				kind,
+				name: edit.name || providerName(kind, url),
+				url,
+				models: edit.models,
+				key: sealed,
+				connectedAt: now.connectedAt,
+			});
+			this.#oweWakesToWaiting();
+			return "saved";
 		});
-		await this.#wakeQueues();
+		if (kept === "outdated") return this.edit(connectionId, edit);
+		if (kept === "disconnected") return null;
+		this.#wakeBots();
 		return { saved: true };
 	}
 
@@ -839,63 +937,44 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		else if (first && !isOffered(fault.model)) {
 			kv.put<StoredFault>(faultKey(connectionId), { ...fault, model: first.id });
 		}
-		void this.#wake(fault);
+		this.#oweWakes(fault.bots);
 	}
 
 	async chooseDefault(pair: Pair): Promise<boolean> {
-		if (pair.connectionId === INCLUDED) {
-			const offered = offeredPair(
-				{ connections: [], included: this.#included() ?? undefined },
-				pair,
-			);
-			if (!offered) return false;
-			await this.ctx.storage.put("defaultPair", offered);
-			await this.#wakeQueues();
-			return true;
-		}
-		if (!this.#offered(pair)) return false;
-		await this.ctx.storage.put("defaultPair", {
-			connectionId: pair.connectionId,
-			model: pair.model,
+		const connections = this.#connections().map(([id, { models }]) => ({ id, models }));
+		const offered = offeredPair({ connections, included: this.#included() ?? undefined }, pair);
+		if (!offered) return false;
+		await this.#scheduleFirst(() => {
+			this.ctx.storage.kv.put<Pair>("defaultPair", offered);
+			this.#oweWakesToWaiting();
 		});
-		await this.#wakeQueues();
+		this.#wakeBots();
 		return true;
 	}
 
 	async disconnect(connectionId: string): Promise<boolean> {
-		if (!(await this.ctx.storage.delete(connectionKey(connectionId)))) return false;
-		const defaultPair = await this.ctx.storage.get<Pair>("defaultPair");
-		if (defaultPair?.connectionId === connectionId) await this.ctx.storage.delete("defaultPair");
-		await this.#clearFault(connectionId);
-		await this.ctx.storage.delete(heardKey(connectionId));
+		const { kv } = this.ctx.storage;
+		if (!kv.get(connectionKey(connectionId))) return false;
+		await this.#scheduleFirst(() => {
+			const { bots = [] } = kv.get<StoredFault>(faultKey(connectionId)) ?? {};
+			if (kv.get<Pair>("defaultPair")?.connectionId === connectionId) kv.delete("defaultPair");
+			kv.delete(connectionKey(connectionId));
+			kv.delete(faultKey(connectionId));
+			kv.delete(heardKey(connectionId));
+			this.#oweWakes(bots);
+		});
+		this.#wakeBots();
 		return true;
 	}
 
-	async #clearFault(connectionId: string): Promise<void> {
-		await this.ctx.storage.put(heardKey(connectionId), new Date().toISOString());
-		const stored = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
-		if (!stored) return;
-		await this.ctx.storage.delete(faultKey(connectionId));
-		void this.#wake(stored);
-	}
-
-	async grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant> {
-		const waiter = waitingBot && `waiting:${waitingBot}`;
-		if (waiter) await this.ctx.storage.put(waiter, accountId);
+	async grant(pair: Pair | null, waitingBot?: string): Promise<Grant> {
+		const waiter = waitingBot && `${WAITING}${waitingBot}`;
+		if (waiter) await this.ctx.storage.put(waiter, true);
 		const grant = await this.#resolveGrant(pair);
 		if (waiter && !("refused" in grant && grant.refused === "no-model")) {
 			await this.ctx.storage.delete(waiter);
 		}
 		return grant;
-	}
-
-	async #wakeQueues(): Promise<void> {
-		this.#wakeStoppedBots();
-		const waiting = await this.ctx.storage.list<string>({ prefix: "waiting:" });
-		for (const [key, accountId] of waiting) {
-			await this.ctx.storage.delete(key);
-			this.ctx.waitUntil(this.#bot(key.slice("waiting:".length)).recover(accountId));
-		}
 	}
 
 	async #resolveGrant(pair: Pair | null): Promise<Grant> {
@@ -938,7 +1017,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async recordFault(
-		accountId: string,
 		botId: string | null,
 		met: Pair,
 		fault?: Fault,
@@ -948,109 +1026,100 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const pair = withModelId(met);
 		if (!this.#offered(pair)) return null;
 		const reached = pair.connectionId === INCLUDED && this.#limitReached();
-		if (reached) return this.#waitForTheMonth(reached, botId, accountId);
+		if (reached) return this.#waitForTheMonth(reached, botId);
 		if (fault?.spendingLimit) return null;
+		const { kv } = this.ctx.storage;
 		const source = sourceOf(pair);
-		const heard = await this.ctx.storage.get<string>(heardKey(source));
-		if (metAt && heard && metAt <= heard) fault = undefined;
-		const known = await this.ctx.storage.get<StoredFault>(faultKey(source));
-		if (!known && !fault) return null;
-		const stored: StoredFault = known ?? {
-			state: "Throttled",
-			accountId,
-			model: pair.model,
-			attempt: 0,
-			probeAt: 0,
-			bots: [],
+		const write = (keep: boolean): Fault | null => {
+			const known = kv.get<StoredFault>(faultKey(source));
+			const news = this.#isNews(source, metAt) ? fault : undefined;
+			if (!this.#offered(pair) || (!known && !news)) return null;
+			const stored = withFault(known ?? noFault(pair.model), news);
+			if (botId && !stored.bots.includes(botId)) stored.bots.push(botId);
+			if (!known) stored.probeAt = nextProbe(stored.attempt, stored.resetsAt);
+			if (keep) kv.put<StoredFault>(faultKey(source), stored);
+			if (keep && news) kv.put(heardKey(source), metAt ?? new Date().toISOString());
+			return bare(stored);
 		};
-		if (fault) {
-			stored.revision = crypto.randomUUID();
-			if (fault.state !== stored.state) delete stored.resetsAt;
-			stored.state = fault.state;
-			if (fault.resetsAt) stored.resetsAt = fault.resetsAt;
-		}
-		if (botId && !stored.bots.includes(botId)) stored.bots.push(botId);
-		if (!known) stored.probeAt = nextProbe(0, stored.resetsAt);
-		await this.ctx.storage.put({
-			[faultKey(source)]: stored,
-			...(fault ? { [heardKey(source)]: metAt ?? new Date().toISOString() } : {}),
-		});
-		await this.#scheduleAgainIfLost();
-		return bare(stored);
+		if (!write(false)) return null;
+		const kept = await this.#scheduleFirst(() => write(true));
+		this.#failIfAsked("answers");
+		return kept;
 	}
 
-	async #waitForTheMonth(
-		reached: LimitScope,
-		botId: string | null,
-		accountId: string,
-	): Promise<Fault> {
+	#isNews(source: string, metAt: string | undefined): boolean {
+		const heard = this.ctx.storage.kv.get<string>(heardKey(source));
+		return !metAt || !heard || metAt > heard;
+	}
+
+	async #waitForTheMonth(reached: LimitScope, botId: string | null): Promise<Fault> {
 		const { kv } = this.ctx.storage;
 		if (botId) {
-			const stopped = kv.get<StoppedBots>(STOPPED_BOTS) ?? {};
-			const wait = crypto.randomUUID();
-			kv.put<StoppedBots>(STOPPED_BOTS, { ...stopped, [botId]: { wait, accountId } });
-			await this.#scheduleAgainIfLost();
+			await this.#scheduleFirst(() => {
+				const stopped = kv.get<string[]>(STOPPED_BOTS) ?? [];
+				kv.put(STOPPED_BOTS, [...new Set([...stopped, botId])]);
+			});
+			this.#limitReached();
 		}
 		return this.#limitFault(reached);
 	}
 
-	#scheduleAgainIfLost(): Promise<void> {
-		return this.#schedule().catch((error: unknown) => {
-			console.error("A fault's probe wasn't scheduled, so its alarm is set again:", error);
-			return this.#schedule();
-		});
+	async #scheduleFirst<T>(write: () => T): Promise<T> {
+		this.#writesToCome += 1;
+		try {
+			await this.#schedule().catch((error: unknown) => {
+				console.error("An alarm wasn't set, so it is set again:", error);
+				return this.#schedule();
+			});
+			return this.ctx.storage.transactionSync(write);
+		} finally {
+			this.#writesToCome -= 1;
+		}
 	}
 
-	async check(accountId: string, connectionId: string): Promise<ConnectionState | null> {
-		if (connectionId === INCLUDED) return this.#checkIncluded(accountId);
+	async check(connectionId: string): Promise<ConnectionState | null> {
+		if (connectionId === INCLUDED) return this.#checkIncluded();
 		if (!this.#connection(connectionId)) return null;
 		const stored = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
 		if (!stored) return "Connected";
 		if (stored.state === "ReconnectNeeded") return stored.state;
-		const { state } = await this.#probeOnce(connectionId, { ...stored, accountId });
+		const state = await this.#probeOnce(connectionId, stored);
 		await this.#schedule();
 		return state;
 	}
 
-	async #checkIncluded(accountId: string): Promise<ConnectionState | null> {
+	async #checkIncluded(): Promise<ConnectionState | null> {
 		if (!this.#included()) return null;
 		await this.#lookForRoom();
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey(INCLUDED_SOURCE) });
 		const probes = await Promise.all(
-			[...faults].map(([name, stored]) =>
-				this.#probeOnce(name.slice(faultKey("").length), { ...stored, accountId }),
-			),
+			[...faults].map(([name, stored]) => this.#probeOnce(name.slice(faultKey("").length), stored)),
 		);
-		await this.#schedule();
-		await this.#wakeQueues();
+		await this.#scheduleFirst(() => this.#oweWakesToWaiting());
+		this.#wakeBots();
 		if (this.#limitReached()) return "Throttled";
-		return probes.find(({ state }) => state !== "Connected")?.state ?? "Connected";
+		return probes.find((state) => state !== "Connected") ?? "Connected";
 	}
 
 	override async alarm(): Promise<void> {
 		await this.#spending.catchUp();
 		this.#limitReached();
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey("") });
-		const wakes: Promise<void>[] = [];
 		for (const [name, stored] of faults) {
 			if (!probed(stored) || stored.probeAt > Date.now()) continue;
-			const { woken } = await this.#probeOnce(name.slice(faultKey("").length), stored);
-			if (woken) wakes.push(woken);
+			await this.#probeOnce(name.slice(faultKey("").length), stored);
 		}
 		await this.#apps.cleanUp();
 		await this.#schedule();
-		await Promise.all(wakes);
 	}
 
-	async #probeOnce(
-		source: string,
-		stored: StoredFault,
-	): Promise<{ state: ConnectionState; woken?: Promise<void> }> {
+	async #probeOnce(source: string, stored: StoredFault): Promise<ConnectionState> {
+		const { kv } = this.ctx.storage;
 		const asked = new Date().toISOString();
 		const model = includedIn(source);
 		if (model !== undefined && !this.#includes(model)) {
-			await this.ctx.storage.delete(faultKey(source));
-			return { state: "Unavailable", woken: this.#wake(stored) };
+			await this.#endFault(source);
+			return "Unavailable";
 		}
 		if (model !== undefined && this.#limitReached()) {
 			return this.#probeAfterTheLimit(source, stored);
@@ -1064,47 +1133,50 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (outcome !== "ok" && outcome?.spendingLimit) {
 			return this.#probeAfterTheLimit(source, stored);
 		}
-		const latest = await this.ctx.storage.get<StoredFault>(faultKey(source));
-		if (!latest) return { state: "Connected" };
-		if (latest.revision !== stored.revision || latest.attempt !== stored.attempt) {
-			return { state: latest.state };
-		}
-		if (outcome) await this.ctx.storage.put(heardKey(source), asked);
-		if (outcome === "ok") {
-			await this.ctx.storage.delete(faultKey(source));
-			return { state: "Connected", woken: this.#wake(latest) };
-		}
+		const latest = kv.get<StoredFault>(faultKey(source));
+		if (!latest) return "Connected";
+		const isOutdated = (now: StoredFault) =>
+			now.revision !== stored.revision || now.attempt !== stored.attempt;
+		if (isOutdated(latest)) return latest.state;
+		if (outcome === "ok") return this.#endFault(source, { isOutdated, asked });
+		if (outcome) kv.put(heardKey(source), asked);
 		if (outcome && outcome.state !== latest.state) delete latest.resetsAt;
 		if (outcome) Object.assign(latest, outcome);
 		latest.attempt += 1;
 		latest.probeAt = nextProbe(latest.attempt, latest.resetsAt);
-		await this.ctx.storage.put(faultKey(source), latest);
-		return { state: latest.state };
+		kv.put(faultKey(source), latest);
+		return latest.state;
 	}
 
-	#probeAfterTheLimit(source: string, { state }: StoredFault): { state: ConnectionState } {
+	async #endFault(
+		source: string,
+		answered?: { isOutdated: (now: StoredFault) => boolean; asked: string },
+	): Promise<ConnectionState> {
+		const { kv } = this.ctx.storage;
+		const state = await this.#scheduleFirst(() => {
+			const now = kv.get<StoredFault>(faultKey(source));
+			if (!now) return "Connected";
+			if (answered?.isOutdated(now)) return now.state;
+			if (answered) kv.put(heardKey(source), answered.asked);
+			kv.delete(faultKey(source));
+			this.#oweWakes(now.bots);
+			return "Connected";
+		});
+		this.#wakeBots();
+		return state;
+	}
+
+	#probeAfterTheLimit(source: string, { state }: StoredFault): ConnectionState {
 		const { kv } = this.ctx.storage;
 		const latest = kv.get<StoredFault>(faultKey(source));
-		if (!latest) return { state: "Connected" };
+		if (!latest) return "Connected";
 		kv.put<StoredFault>(faultKey(source), { ...latest, probeAt: this.#nextLimitCheck() });
-		return { state };
-	}
-
-	#wake(stored: StoredFault): Promise<void> {
-		const woken = Promise.all(
-			stored.bots.map((botId) =>
-				this.#bot(botId)
-					.recover(stored.accountId)
-					.catch((error: unknown) => console.error("A bot didn’t recover:", error)),
-			),
-		).then(() => {});
-		this.ctx.waitUntil(woken);
-		return woken;
+		return state;
 	}
 
 	failNext(faults: CredentialsFaults): void {
 		testStageOnly(this.env);
-		this.#faults = { alarms: 0, records: 0, ...faults };
+		this.#faults = { alarms: 0, answers: 0, records: 0, ...faults };
 	}
 
 	#failIfAsked(of: keyof CredentialsFaults): void {
@@ -1115,14 +1187,16 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	async #schedule(planned = Infinity): Promise<void> {
 		this.#failIfAsked("alarms");
-		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey("") });
-		const stopped = this.ctx.storage.kv.get<StoppedBots>(STOPPED_BOTS) ?? {};
+		const { kv } = this.ctx.storage;
+		const faults = [...kv.list<StoredFault>({ prefix: faultKey("") })].map(([, fault]) => fault);
 		const due = Math.min(
 			planned,
-			Object.keys(stopped).length > 0 ? this.#nextLimitCheck() : Infinity,
+			this.#writesToCome > 0 ? Date.now() + PROBE_BASE_MS : Infinity,
+			this.#nextWake(),
+			kv.get(STOPPED_BOTS) ? this.#nextLimitCheck() : Infinity,
 			this.#spending.nextReport(),
 			this.#apps.nextDue(),
-			...[...faults.values()].filter(probed).map((stored) => stored.probeAt),
+			...faults.filter(probed).map((stored) => stored.probeAt),
 		);
 		if (Number.isFinite(due)) await this.ctx.storage.setAlarm(due);
 		else await this.ctx.storage.deleteAlarm();

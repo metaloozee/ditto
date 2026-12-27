@@ -41,9 +41,10 @@ export interface BotFaults {
 	grants?: number;
 	logs?: number;
 	turns?: number;
+	wakes?: number;
 }
 
-export type HoldPoint = "thread-start" | "carry-on" | "grant";
+export type HoldPoint = "thread-start" | "carry-on" | "grant" | "at-limit";
 
 export interface BotTestRpc {
 	stored(): Promise<Record<string, unknown>>;
@@ -69,6 +70,7 @@ export interface KeptConversation {
 
 export interface CredentialsFaults {
 	alarms?: number;
+	answers?: number;
 	records?: number;
 }
 

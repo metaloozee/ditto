@@ -17,6 +17,11 @@ const CONNECTION_MODELS = /^\/([a-z0-9-]+)\/listing$/;
 const CONNECTION_CHECK = /^\/([a-z0-9-]+)\/check$/;
 
 const offeredForTest = z.union([z.boolean(), z.array(z.string())]);
+const credentialsFaults = z.object({
+	alarms: z.optional(z.number()),
+	answers: z.optional(z.number()),
+	records: z.optional(z.number()),
+});
 
 const noConnection = () => Response.json({ error: "No such connection" }, { status: 404 });
 const badRequest = () => Response.json({ error: "Malformed request" }, { status: 400 });
@@ -121,10 +126,7 @@ async function route(request: Request, accountId: string, rest: string): Promise
 	}
 	const checked = CONNECTION_CHECK.exec(rest)?.[1];
 	if (checked && method === "POST") {
-		const state: Awaited<ReturnType<CredentialsRpc["check"]>> = await credentials.check(
-			accountId,
-			checked,
-		);
+		const state: Awaited<ReturnType<CredentialsRpc["check"]>> = await credentials.check(checked);
 		return state ? Response.json({ state }) : noConnection();
 	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/stored" && method === "GET") {
@@ -159,9 +161,9 @@ async function route(request: Request, accountId: string, rest: string): Promise
 		return Response.json({ owed: Number(spending?.owed ?? 0) });
 	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/fail-next" && method === "PUT") {
-		const { alarms = 0, records = 0 } = (await body(request)) ?? {};
-		if (typeof alarms !== "number" || typeof records !== "number") return badRequest();
-		await credentials.failNext({ alarms, records });
+		const { data: faults } = credentialsFaults.safeParse(await body(request));
+		if (!faults) return badRequest();
+		await credentials.failNext(faults);
 		return new Response(null, { status: 204 });
 	}
 	return Response.json({ error: "No such route" }, { status: 404 });

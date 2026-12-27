@@ -1191,9 +1191,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		emit({ type: "start", turnId: turn.id, pair: turn.pair });
 		const done =
 			"refused" in grant
-				? signal.aborted
-					? this.#finish(accountId, turn, "stopped", emit, 0, null)
-					: this.#finish(accountId, turn, "interrupted", emit, 0, atLimit)
+				? this.#finishAtLimit(accountId, turn, signal, emit, atLimit)
 				: this.#run(accountId, turn, grant, signal, emit);
 		void done.finally(async () => {
 			await this.#unclaim(running);
@@ -1211,6 +1209,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async recover(accountId: string): Promise<void> {
+		this.#failIfAsked("wakes");
 		if (this.#draining || this.#running || this.#reading) {
 			this.#recoverAfter = accountId;
 			return;
@@ -2247,7 +2246,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	failNext(faults: BotFaults): void {
 		testStageOnly(this.env);
 		const wrapped = this.#faults !== null;
-		this.#faults = { alarms: 0, grants: 0, logs: 0, turns: 0, ...faults };
+		this.#faults = { alarms: 0, grants: 0, logs: 0, turns: 0, wakes: 0, ...faults };
 		if (wrapped) return;
 		const { storage } = this.ctx;
 		const failing =
@@ -3336,9 +3335,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#failIfAsked("grants");
 		await this.#passHold("grant");
 		try {
-			return await this.#credentials(accountId).grant(accountId, pair, waitingBot);
+			return await this.#credentials(accountId).grant(pair, waitingBot);
 		} catch {
-			return this.#credentials(accountId).grant(accountId, pair, waitingBot);
+			return this.#credentials(accountId).grant(pair, waitingBot);
 		}
 	}
 
@@ -3369,13 +3368,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		met?: MetFault,
 	): Promise<Fault | null | undefined> {
 		try {
-			return await this.#credentials(accountId).recordFault(
-				accountId,
-				this.#botId,
-				pair,
-				met?.fault,
-				met?.at,
-			);
+			return await this.#credentials(accountId).recordFault(this.#botId, pair, met?.fault, met?.at);
 		} catch (error) {
 			console.error("Credentials may not wake this bot once its connection answers:", error);
 			return undefined;
@@ -3570,7 +3563,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				const { signal } = running.controller;
 				const status =
 					"refused" in grant
-						? await this.#finish(accountId, turn, "interrupted", () => {}, 0, grant.fault)
+						? await this.#finishAtLimit(accountId, turn, signal, () => {}, grant.fault)
 						: await this.#run(accountId, turn, grant, signal, () => {});
 				if (status === "interrupted") return;
 			} finally {
@@ -3743,6 +3736,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (status === "stopped" && signal.reason === CUT_OFF) status = "interrupted";
 		if (status === "stopped" && signal.reason === GIVEN_UP) status = "failed";
 		return this.#finish(accountId, turn, status, emit, from, fault);
+	}
+
+	async #finishAtLimit(
+		accountId: string,
+		turn: Turn,
+		signal: AbortSignal,
+		emit: (event: TurnEvent) => void,
+		limit: Fault | null,
+	): Promise<Ended> {
+		await this.#passHold("at-limit");
+		return signal.aborted
+			? this.#finish(accountId, turn, "stopped", emit, 0, null)
+			: this.#finish(accountId, turn, "interrupted", emit, 0, limit);
 	}
 
 	async #finish(
