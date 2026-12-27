@@ -15,11 +15,26 @@ export async function offerIncluded(context: BrowserContext, offered: OfferedFor
 	expect(response.status()).toBe(204);
 }
 
-export async function limitIncluded(context: BrowserContext, microDollars: number | null) {
+async function limit(
+	context: BrowserContext,
+	scope: "account" | "deployment",
+	microDollars: number | null,
+) {
 	const response = await context.request.put("/api/models/__test/limit", {
-		data: { limit: microDollars },
+		data: { scope, limit: microDollars },
 	});
 	expect(response.status()).toBe(204);
+}
+
+export const limitIncluded = (context: BrowserContext, microDollars: number | null) =>
+	limit(context, "account", microDollars);
+
+export const limitDeployment = (context: BrowserContext, microDollars: number | null) =>
+	limit(context, "deployment", microDollars);
+
+export async function deploymentSpending(context: BrowserContext) {
+	const response = await context.request.get("/api/models/__test/deployment-spending");
+	return ((await response.json()) as { owed: number }).owed;
 }
 
 export async function includedMonth(context: BrowserContext) {

@@ -17,6 +17,8 @@ import type {
 	ModelAccessView,
 	Tidy,
 } from "./credentials-rpc.ts";
+import { DeploymentBooks } from "./deployment-books.ts";
+import { IncludedSpending } from "./included-spending.ts";
 import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import type {
 	ConnectedApp,
@@ -54,15 +56,11 @@ import { baseAddress, FIXED_ADDRESSES } from "./lib/provider-address.ts";
 import { faultOf, limitReached, onOperatorsAccount } from "./lib/provider-fault.ts";
 import {
 	costOf,
-	hasRoom,
+	dearestRequest,
+	type LimitScope,
 	monthAfter,
 	mostItCanCost,
-	reserve,
-	settle,
-	settleAllInFull,
-	type Spending,
 	StreamedUsage,
-	thisMonth,
 	type TokensUsed,
 	usageInAnswer,
 } from "./lib/spending.ts";
@@ -155,17 +153,12 @@ interface StoredFault extends Fault {
 	bots: string[];
 }
 
-interface LimitStop {
-	month: string;
-	needed: number;
-}
-
 type StoppedBots = Record<string, { wait: string; accountId: string }>;
 
-const SPENDING = "included:spending";
-const LIMIT_STOP = "included:limit-stop";
 const STOPPED_BOTS = "included:stopped-bots";
 const LIMIT_CHECK_MS = 15 * 60_000;
+const VIEWS_LOOK_AGAIN_MS = 15_000;
+const ACCOUNTS_RETURN_WITHIN_MS = 60_000;
 
 const IDLE_ON = "idle:on";
 const IDLE_LAST = "idle:last";
@@ -243,6 +236,19 @@ async function seal(secret: string, plain: string, scope: string): Promise<Seale
 export class Credentials extends DurableObject<AuthEnv> implements CredentialsRpc {
 	#faults: Required<CredentialsFaults> = { alarms: 0, records: 0 };
 	readonly #waking = new Set<string>();
+	#lookedAt = 0;
+	readonly #spending = new IncludedSpending({
+		kv: this.ctx.storage.kv,
+		books: new DeploymentBooks(this.env.DB),
+		accountId: () => this.#accountId(),
+		limits: () => {
+			const { accountLimit, deploymentLimit, models = [] } = this.#included() ?? {};
+			const dearest = Math.max(0, ...models.map(dearestRequest));
+			return { account: accountLimit, deployment: deploymentLimit, dearestRequest: dearest };
+		},
+		scheduleReport: () => this.#schedule(),
+		changed: () => void this.#limitReached(),
+	});
 	readonly #open = new OpenRequests((id, cost) => this.#settle(id, cost));
 	readonly #apps = new AppConnections(
 		this.ctx.storage,
@@ -259,7 +265,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		super(ctx, env);
 		this.#forgetChatGPTPlan();
 		this.#keepIncludedFaultByModel();
-		this.#countWhatAResetCutOff();
+		this.#spending.countWhatAResetCutOff();
+		this.#limitReached();
 	}
 
 	override fetch(): Response {
@@ -286,37 +293,29 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		kv.delete(heardKey(INCLUDED));
 	}
 
-	#countWhatAResetCutOff(): void {
-		const { kv } = this.ctx.storage;
-		const spending = kv.get<Spending>(SPENDING);
-		if (spending && Object.keys(spending.held).length > 0) {
-			kv.put(SPENDING, settleAllInFull(spending));
-		}
-		this.#isAtLimit();
+	#limitReached(): LimitScope | undefined {
+		const reached = this.#spending.reached();
+		if (!reached) this.#wakeStoppedBots();
+		return reached;
 	}
 
-	#spending(): Spending {
-		return thisMonth(this.ctx.storage.kv.get<Spending>(SPENDING), new Date());
+	async #lookForRoom(): Promise<void> {
+		this.#lookedAt = Date.now();
+		await this.#spending.look();
 	}
 
-	#isAtLimit(): boolean {
-		const { kv } = this.ctx.storage;
-		const spending = this.#spending();
-		const stop = kv.get<LimitStop>(LIMIT_STOP);
-		const needed = stop?.month === spending.month ? stop.needed : 1;
-		if (!hasRoom(spending, needed, this.#included()?.accountLimit)) return true;
-		if (stop) kv.delete(LIMIT_STOP);
-		this.#wakeStoppedBots();
-		return false;
+	#nextMonth(): Date {
+		return monthAfter(this.#spending.month().month);
 	}
 
-	#limitFault(): Fault {
-		const resetsAt = monthAfter(this.#spending().month).toISOString();
-		return { state: "Throttled", resetsAt, spendingLimit: "account" };
+	#limitFault(spendingLimit: LimitScope): Fault {
+		return { state: "Throttled", resetsAt: this.#nextMonth().toISOString(), spendingLimit };
 	}
 
 	#nextLimitCheck(): number {
-		return Math.min(Date.now() + LIMIT_CHECK_MS, monthAfter(this.#spending().month).getTime());
+		const spread =
+			this.#spending.reached() === "deployment" ? Math.random() * ACCOUNTS_RETURN_WITHIN_MS : 0;
+		return Math.min(Date.now() + LIMIT_CHECK_MS, this.#nextMonth().getTime() + spread);
 	}
 
 	#wakeStoppedBots(): void {
@@ -379,6 +378,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async view(): Promise<ModelAccessView> {
+		if (Date.now() - this.#lookedAt > VIEWS_LOOK_AGAIN_MS) await this.#lookForRoom();
 		const connections = this.#connections().map(([id, { kind, name, url, models }]) => {
 			const fault = this.ctx.storage.kv.get<StoredFault>(faultKey(id));
 			return {
@@ -409,14 +409,13 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	#monthView(): Omit<NonNullable<ModelAccessView["included"]>, "models"> {
-		const isAtLimit = this.#isAtLimit();
-		const { month, spent } = this.#spending();
+		const reached = this.#limitReached();
 		const limit = this.#included()?.accountLimit;
 		return {
-			used: spent,
+			used: this.#spending.month().spent,
 			...(limit !== undefined && { limit }),
-			...(isAtLimit && { reached: "account" }),
-			resetsAt: monthAfter(month).toISOString(),
+			...(reached && { reached }),
+			resetsAt: this.#nextMonth().toISOString(),
 		};
 	}
 
@@ -560,8 +559,15 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	#limitedForTest(): IncludedSource | null {
 		const source = this.#offeredForTest();
-		const accountLimit = this.ctx.storage.kv.get<number>("test:includedLimit");
-		return source && { ...source, ...(accountLimit !== undefined && { accountLimit }) };
+		const accountLimit = this.ctx.storage.kv.get<number>("test:limit:account");
+		const deploymentLimit = this.ctx.storage.kv.get<number>("test:limit:deployment");
+		return (
+			source && {
+				...source,
+				...(accountLimit !== undefined && { accountLimit }),
+				...(deploymentLimit !== undefined && { deploymentLimit }),
+			}
+		);
 	}
 
 	#offeredForTest(): IncludedSource | null {
@@ -606,11 +612,19 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			: model.maxTokens;
 		const request = { model: model.id, body: JSON.stringify(capped(asked, longestAnswer)) };
 		const { askId } = ask;
-		if (!this.#reserve(askId, mostItCanCost(request.body, model, longestAnswer), source)) {
-			return limitReached(monthAfter(this.#spending().month));
-		}
 		const stopped = this.#open.open(askId);
 		const signal = ask.timeout ? AbortSignal.any([stopped, ask.timeout]) : stopped;
+		const mostCost = mostItCanCost(request.body, model, longestAnswer);
+		const reservation = await this.#spending.reserve(askId, mostCost);
+		if (reservation !== "reserved") {
+			this.#open.close(askId);
+			if (reservation === "uncounted") return includedUnavailable();
+			return limitReached(reservation, this.#nextMonth());
+		}
+		if (signal.aborted) {
+			this.#settle(askId, 0);
+			throw signal.reason;
+		}
 		let response: Response;
 		try {
 			response = await answerOrAbort(
@@ -641,23 +655,11 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return includedUnavailable();
 	}
 
-	#reserve(id: string, cost: number, { accountLimit }: IncludedSource): boolean {
-		if (this.#isAtLimit()) return false;
-		const { kv } = this.ctx.storage;
-		const spending = this.#spending();
-		const reserved = reserve(spending, id, cost, accountLimit);
-		if (!reserved) {
-			kv.put<LimitStop>(LIMIT_STOP, { month: spending.month, needed: cost });
-			return false;
-		}
-		kv.put(SPENDING, reserved);
-		return true;
-	}
-
 	#settle(reservation: string, cost?: number): void {
 		this.#open.close(reservation);
-		this.ctx.storage.kv.put(SPENDING, settle(this.#spending(), reservation, cost));
-		this.#isAtLimit();
+		this.#spending.settle(reservation, cost);
+		this.ctx.waitUntil(this.#spending.catchUp());
+		this.#limitReached();
 	}
 
 	async #counted(response: Response, reservation: string, model: OperatorModel): Promise<Response> {
@@ -747,10 +749,11 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		await this.ctx.storage.put("test:includedOffered", offered);
 	}
 
-	async limitIncluded(microDollars: number | null): Promise<void> {
+	async limitIncluded(scope: LimitScope, microDollars: number | null): Promise<void> {
 		testStageOnly(this.env);
-		if (microDollars === null) await this.ctx.storage.delete("test:includedLimit");
-		else await this.ctx.storage.put("test:includedLimit", microDollars);
+		this.#lookedAt = 0;
+		if (microDollars === null) await this.ctx.storage.delete(`test:limit:${scope}`);
+		else await this.ctx.storage.put(`test:limit:${scope}`, microDollars);
 	}
 
 	#provider({ kind, url, key }: ProviderAccess): Provider | null {
@@ -915,7 +918,10 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	async #resolveGrant(pair: Pair | null): Promise<Grant> {
 		const wanted = pair ? withModelId(pair) : this.#defaultPair();
-		if (wanted?.connectionId === INCLUDED) return this.#grantIncluded(wanted);
+		if (wanted?.connectionId === INCLUDED) {
+			if (this.#limitReached() === "deployment") await this.#lookForRoom();
+			return this.#grantIncluded(wanted);
+		}
 		if (!wanted) return { refused: "no-model" };
 		const connection = this.#connection(wanted.connectionId);
 		if (!connection) return { refused: "no-model", gone: "connection" };
@@ -933,7 +939,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const source = this.#included();
 		const pair = offeredPair({ connections: [], included: source ?? undefined }, wanted);
 		if (!source || !pair) return { refused: "no-model", gone: "model" };
-		if (this.#isAtLimit()) return { refused: "interrupted", pair, fault: this.#limitFault() };
+		const reached = this.#limitReached();
+		if (reached) return { refused: "interrupted", pair, fault: this.#limitFault(reached) };
 		const stored = this.ctx.storage.kv.get<StoredFault>(faultKey(sourceOf(pair)));
 		if (stored) return { refused: "interrupted", pair, fault: bare(stored) };
 		if (source.through === "workers-ai") return { pair, included: "workers-ai" };
@@ -958,9 +965,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		this.#failIfAsked("records");
 		const pair = withModelId(met);
 		if (!this.#offered(pair)) return null;
-		if (pair.connectionId === INCLUDED && this.#isAtLimit()) {
-			return this.#waitForTheMonth(botId, accountId);
-		}
+		const reached = pair.connectionId === INCLUDED && this.#limitReached();
+		if (reached) return this.#waitForTheMonth(reached, botId, accountId);
 		if (fault?.spendingLimit) return null;
 		const source = sourceOf(pair);
 		const heard = await this.ctx.storage.get<string>(heardKey(source));
@@ -991,7 +997,11 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return bare(stored);
 	}
 
-	async #waitForTheMonth(botId: string | null, accountId: string): Promise<Fault> {
+	async #waitForTheMonth(
+		reached: LimitScope,
+		botId: string | null,
+		accountId: string,
+	): Promise<Fault> {
 		const { kv } = this.ctx.storage;
 		if (botId) {
 			const stopped = kv.get<StoppedBots>(STOPPED_BOTS) ?? {};
@@ -999,7 +1009,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			kv.put<StoppedBots>(STOPPED_BOTS, { ...stopped, [botId]: { wait, accountId } });
 			await this.#scheduleAgainIfLost();
 		}
-		return this.#limitFault();
+		return this.#limitFault(reached);
 	}
 
 	#scheduleAgainIfLost(): Promise<void> {
@@ -1022,6 +1032,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	async #checkIncluded(accountId: string): Promise<ConnectionState | null> {
 		if (!this.#included()) return null;
+		await this.#lookForRoom();
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey(INCLUDED_SOURCE) });
 		const probes = await Promise.all(
 			[...faults].map(([name, stored]) =>
@@ -1030,12 +1041,13 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		);
 		await this.#schedule();
 		await this.#wakeQueues();
-		if (this.#isAtLimit()) return "Throttled";
+		if (this.#limitReached()) return "Throttled";
 		return probes.find(({ state }) => state !== "Connected")?.state ?? "Connected";
 	}
 
 	override async alarm(): Promise<void> {
-		this.#isAtLimit();
+		await this.#spending.catchUp();
+		this.#limitReached();
 		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey("") });
 		const wakes: Promise<void>[] = [];
 		for (const [name, stored] of faults) {
@@ -1058,7 +1070,9 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			await this.ctx.storage.delete(faultKey(source));
 			return { state: "Unavailable", woken: this.#wake(stored) };
 		}
-		if (model !== undefined && this.#isAtLimit()) return this.#probeAfterTheLimit(source, stored);
+		if (model !== undefined && this.#limitReached()) {
+			return this.#probeAfterTheLimit(source, stored);
+		}
 		const outcome = await answered(
 			model === undefined
 				? await this.#probeOwn(source, stored)
@@ -1124,6 +1138,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const due = Math.min(
 			planned,
 			Object.keys(stopped).length > 0 ? this.#nextLimitCheck() : Infinity,
+			this.#spending.nextReport(),
 			this.#apps.nextDue(),
 			...[...faults.values()].filter(probed).map((stored) => stored.probeAt),
 		);

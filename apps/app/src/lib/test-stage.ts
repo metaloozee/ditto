@@ -3,6 +3,7 @@ import { obj } from "@earendil-works/pi-schema";
 
 import type { LoggedMessage, TranscriptMessage, Untrusted } from "../bot-rpc.ts";
 import type { Member } from "../workspace-rpc.ts";
+import type { LimitScope } from "./spending.ts";
 
 export function testStageOnly(env: { TEST_HOOKS?: string }, message = "Test stage only"): void {
 	if (env.TEST_HOOKS !== "on") throw new Error(message);
@@ -77,7 +78,7 @@ export interface CredentialsTestRpc {
 	stored(): Promise<Record<string, unknown>>;
 	writeStored(records: Record<string, unknown>): Promise<void>;
 	offerIncluded(offered: OfferedForTest): Promise<void>;
-	limitIncluded(microDollars: number | null): Promise<void>;
+	limitIncluded(scope: LimitScope, microDollars: number | null): Promise<void>;
 	loseComposioKey(): Promise<void>;
 	makeAppCleanUpDue(): Promise<void>;
 	evict(): void;

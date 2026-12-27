@@ -42,8 +42,10 @@ import {
 } from "./owner.ts";
 import { LARGE, SMALL } from "./provider.ts";
 import {
+	deploymentSpending,
 	failNextWorkersAiRequest,
 	includedMonth,
+	limitDeployment,
 	limitIncluded,
 	offerIncluded,
 	replyToNextTurnOf,
@@ -540,6 +542,29 @@ describe("an included model that stops answering", () => {
 			)
 			.toEqual(["completed", "completed"]);
 	}, 90_000);
+
+	it("waits when the deployment's spending can't be counted, sends nothing meanwhile, then carries on", async () => {
+		const { context, accountId, workspaceId, botId } = await owner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		onTestFinished(() => limitDeployment(context, null));
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		const before = await deploymentSpending(context);
+		await limitDeployment(context, before + 10_000_000);
+		await replyToNextTurnOf("Ditto", { deltas: ["All done."] }, accountId);
+		await failNextOfCredentials(context, { alarms: 1 });
+		const stopped = await post(context, workspaceId, botId, "Write the brief.");
+		expect(stopped.body).toContain('"status":"interrupted"');
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
+			.toMatchObject([{ status: "completed", reply: "All done." }]);
+		await expect
+			.poll(async () => {
+				const { used } = await includedMonth(context);
+				return (await deploymentSpending(context)) - before - used;
+			})
+			.toBe(0);
+	}, 60_000);
 
 	it("still wakes the bots it had stopped before faults were kept for each model", async () => {
 		const { context, accountId, workspaceId, botId } = await owner();

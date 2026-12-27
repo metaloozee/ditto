@@ -22,6 +22,7 @@ import type {
 	ProviderAccess,
 	ProviderKind,
 } from "./lib/model-connections.ts";
+import type { LimitScope } from "./lib/spending.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
 
@@ -34,7 +35,7 @@ export interface ModelAccessView {
 export interface Fault {
 	state: Exclude<Interruption, "Settled">;
 	resetsAt?: string;
-	spendingLimit?: "account";
+	spendingLimit?: LimitScope;
 }
 
 export interface OwnGrant {

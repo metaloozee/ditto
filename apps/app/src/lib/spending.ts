@@ -8,6 +8,8 @@ export interface Spending {
 	held: Readonly<Record<string, number>>;
 }
 
+export type LimitScope = "account" | "deployment";
+
 export interface TokensUsed {
 	input: number;
 	cachedInput: number;
@@ -28,7 +30,7 @@ export function thisMonth(stored: Spending | undefined, now: Date): Spending {
 	return stored && stored.month >= month ? stored : { month, spent: 0, held: {} };
 }
 
-const total = ({ spent, held }: Spending) =>
+export const total = ({ spent, held }: Spending) =>
 	Object.values(held).reduce((sum, cost) => sum + cost, spent);
 
 export const hasRoom = (spending: Spending, cost: number, limit = Infinity) =>

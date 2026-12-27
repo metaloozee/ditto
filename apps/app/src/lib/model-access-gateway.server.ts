@@ -1,10 +1,11 @@
 import { redirect } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
-import { eq } from "drizzle-orm";
+import { eq, sum } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
 import type { CredentialsRpc, IdleBots, IdleBotsView } from "../credentials-rpc.ts";
+import { includedSpending } from "../db/included-schema.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
 import { auth } from "./auth.server.ts";
 import { accessSchema, editSchema, newConnectionSchema } from "./model-connections-schema.ts";
@@ -143,10 +144,19 @@ async function route(request: Request, accountId: string, rest: string): Promise
 		return new Response(null, { status: 204 });
 	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/limit" && method === "PUT") {
-		const { limit = null } = (await body(request)) ?? {};
+		const { limit = null, scope } = (await body(request)) ?? {};
 		if (typeof limit !== "number" && limit !== null) return badRequest();
-		await credentials.limitIncluded(limit);
+		if (scope !== "account" && scope !== "deployment") return badRequest();
+		await credentials.limitIncluded(scope, limit);
 		return new Response(null, { status: 204 });
+	}
+	if (env.TEST_HOOKS === "on" && rest === "/__test/deployment-spending" && method === "GET") {
+		const month = new Date().toISOString().slice(0, 7);
+		const [spending] = await drizzle(env.DB)
+			.select({ owed: sum(includedSpending.owed) })
+			.from(includedSpending)
+			.where(eq(includedSpending.month, month));
+		return Response.json({ owed: Number(spending?.owed ?? 0) });
 	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/fail-next" && method === "PUT") {
 		const { alarms = 0, records = 0 } = (await body(request)) ?? {};

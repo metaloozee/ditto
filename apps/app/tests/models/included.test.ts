@@ -36,10 +36,12 @@ import {
 } from "./owner.ts";
 import { LARGE, requestsWith, SMALL } from "./provider.ts";
 import {
+	deploymentSpending,
 	expectEveryRequestCounted,
 	failNextWorkersAiRequest,
 	INCLUDED_PAIR,
 	includedMonth,
+	limitDeployment,
 	limitIncluded,
 	offerIncluded,
 	releaseWorkersAiTurn,
@@ -483,6 +485,124 @@ describe("an account at its spending limit", () => {
 		await expect
 			.poll(() => turnsOf(context, workspaceId, botId), { timeout: 15_000 })
 			.toMatchObject([{ status: "completed", reply: "All done." }]);
+	}, 60_000);
+});
+
+const DEAREST_REQUEST = 80_000;
+
+async function ownerWithin(deploymentLimit: number) {
+	const signedIn = await ownerOnLarge();
+	onTestFinished(() => limitDeployment(signedIn.context, null));
+	await limitDeployment(signedIn.context, deploymentLimit);
+	return signedIn;
+}
+
+describe("a deployment at its spending limit", () => {
+	it("stops an account with room left, shows it no amount, and carries on once the limit is raised", async () => {
+		const before = await deploymentSpending((await owner()).context);
+		const limit = before + DEAREST_REQUEST + 10_000;
+		const busy = await ownerWithin(limit);
+		const quiet = await ownerWithin(limit);
+		await limitIncluded(quiet.context, 1_000_000);
+		await replyToNextOpenCodeTurn({ deltas: ["Hello."], usage: { input: 20_000, output: 1_000 } });
+		await post(busy.context, busy.workspaceId, busy.botId, "Say hello.");
+		await expect.poll(() => deploymentSpending(busy.context)).toBe(before + 12_000);
+
+		const page = await quiet.context.newPage();
+		await open(page, "/");
+		const sent = (await requestsWith(OPERATOR_KEY)).length;
+		await send(page, "Write the brief.");
+		const month = await includedMonth(quiet.context);
+		const says = `This deployment has used its included models for this month. They’re back on ${resetDay(month.resetsAt)}.`;
+		await messages(page).getByText(says).waitFor();
+		expect((await requestsWith(OPERATOR_KEY)).length).toBe(sent);
+		expect(month).toEqual({
+			models: [
+				{ id: LARGE, name: "Studio Large" },
+				{ id: SMALL, name: "Studio Small" },
+			],
+			used: 0,
+			limit: 1_000_000,
+			reached: "deployment",
+			resetsAt: expect.stringMatching(ISO_TIME),
+		});
+		const settings = await quiet.context.newPage();
+		await open(settings, "/settings?section=models");
+		await modelAccess(settings).getByText(says).waitFor();
+		await modelAccess(settings).getByText("$0.00 of $1.00").waitFor();
+		await settings.close();
+
+		await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+		await limitDeployment(quiet.context, limit + 1_000_000);
+		await messages(page).getByText("All done.").waitFor({ timeout: 30_000 });
+	}, 90_000);
+
+	it("never reserves past the limit for many accounts at once, and lets each carry on in turn", async () => {
+		const before = await deploymentSpending((await owner()).context);
+		const limit = before + DEAREST_REQUEST + 10_000;
+		const owners: Awaited<ReturnType<typeof ownerWithin>>[] = [];
+		for (let at = 0; at < 4; at += 1) owners.push(await ownerWithin(limit));
+		const [first] = owners;
+		if (!first) throw new Error("Nobody signed in");
+		const sent = (await requestsWith(OPERATOR_KEY)).length;
+		await replyToNextOpenCodeTurn({ deltas: ["Done."], hold: true });
+		const answers = owners.map(({ context, workspaceId, botId }) =>
+			post(context, workspaceId, botId, "Write the brief."),
+		);
+		const statuses = async () => {
+			const turns = owners.map(({ context, workspaceId, botId }) =>
+				turnsOf(context, workspaceId, botId),
+			);
+			return (await Promise.all(turns)).flat().map(({ status }) => status);
+		};
+		await expect
+			.poll(async () => (await statuses()).sort(), { timeout: 20_000 })
+			.toEqual(["interrupted", "interrupted", "interrupted", "running"]);
+		expect((await requestsWith(OPERATOR_KEY)).length).toBe(sent + 1);
+		const reserved = await deploymentSpending(first.context);
+		expect(reserved).toBeGreaterThan(before + LONGEST_LARGE_ANSWER);
+		expect(reserved).toBeLessThanOrEqual(limit);
+
+		await releaseOpenCodeTurn(OPERATOR_KEY);
+		await Promise.all(answers);
+		await expect
+			.poll(
+				async () => {
+					for (const { context } of owners) {
+						await context.request.post("/api/models/included/check");
+					}
+					return statuses();
+				},
+				{ timeout: 40_000 },
+			)
+			.toEqual(owners.map(() => "completed"));
+		const used = await Promise.all(owners.map(({ context }) => includedMonth(context)));
+		const total = used.reduce((sum, month) => sum + month.used, before);
+		await expect.poll(() => deploymentSpending(first.context)).toBe(total);
+	}, 90_000);
+
+	it("counts an answer in full, once, when the account's object was reset meanwhile", async () => {
+		const before = await deploymentSpending((await owner()).context);
+		const { context, workspaceId, botId } = await ownerWithin(before + 1_000_000);
+		await replyToNextOpenCodeTurn({ deltas: ["Half done."], hold: true });
+		const answered = post(context, workspaceId, botId, "Write the brief.");
+		await expect
+			.poll(() => turnsOf(context, workspaceId, botId))
+			.toMatchObject([{ reply: "Half done." }]);
+		const reserved = (await deploymentSpending(context)) - before;
+		expect(reserved).toBeGreaterThan(LONGEST_LARGE_ANSWER);
+		expect((await context.request.post("/api/apps/__test/evict")).status()).toBe(204);
+		await expect
+			.poll(async () => (await includedMonth(context)).used, { timeout: 15_000 })
+			.toBeGreaterThanOrEqual(reserved);
+		await releaseOpenCodeTurn(OPERATOR_KEY).catch(() => {});
+		await answered;
+		await expect
+			.poll(async () => {
+				const { used } = await includedMonth(context);
+				return (await deploymentSpending(context)) - before - used;
+			})
+			.toBe(0);
 	}, 60_000);
 });
 

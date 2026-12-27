@@ -1,14 +1,15 @@
 import type { Fault } from "../credentials-rpc.ts";
+import type { LimitScope } from "./spending.ts";
 
 const SPENDING_LIMIT = "x-ditto-spending-limit";
 
-export const limitReached = (resetsAt: Date) =>
+export const limitReached = (scope: LimitScope, resetsAt: Date) =>
 	Response.json(
 		{ error: { message: "This month's spending limit on included models is reached" } },
 		{
 			status: 429,
 			headers: {
-				[SPENDING_LIMIT]: "account",
+				[SPENDING_LIMIT]: scope,
 				"retry-after": resetsAt.toUTCString(),
 				"x-should-retry": "false",
 			},
@@ -53,8 +54,9 @@ export function faultOf(
 	if (answer === "unreachable") return { state: "Unavailable" };
 	const resets = answer ? resetsAt(answer.headers) : undefined;
 	const until = resets ? { resetsAt: resets } : {};
-	if (answer?.headers.get(SPENDING_LIMIT) === "account") {
-		return { state: "Throttled", ...until, spendingLimit: "account" };
+	const spendingLimit = answer?.headers.get(SPENDING_LIMIT);
+	if (spendingLimit === "account" || spendingLimit === "deployment") {
+		return { state: "Throttled", ...until, spendingLimit };
 	}
 	if (answer?.status === 402 || isOutOfCreditText(error)) return { state: "OutOfCredit", ...until };
 	if (answer?.status === 429) return { state: "Throttled", ...until };

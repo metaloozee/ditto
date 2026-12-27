@@ -14,7 +14,7 @@ import type {
 	IncludedModel,
 	IncludedMonth,
 } from "../src/lib/model-connections.ts";
-import { faultOf, onOperatorsAccount } from "../src/lib/provider-fault.ts";
+import { faultOf, limitReached, onOperatorsAccount } from "../src/lib/provider-fault.ts";
 
 const monthOf = (models: readonly IncludedModel[]): IncludedMonth => ({
 	models,
@@ -98,6 +98,18 @@ it.each([
 ])("reads %s as its own fault", (_, status, said, state) => {
 	expect(faultOf({ status, headers: new Headers() }, said)).toEqual({ state });
 });
+
+it.each(["account", "deployment"] as const)(
+	"tells which spending limit stopped a reply: %s",
+	(scope) => {
+		const nextMonth = new Date("2027-01-01T00:00:00Z");
+		expect(faultOf(limitReached(scope, nextMonth))).toEqual({
+			state: "Throttled",
+			resetsAt: nextMonth.toISOString(),
+			spendingLimit: scope,
+		});
+	},
+);
 
 it("keeps when a spent balance may be asked about again", () => {
 	const answer = { status: 402, headers: new Headers({ "retry-after": "60" }) };
