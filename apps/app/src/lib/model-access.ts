@@ -1,29 +1,56 @@
-import { type ModelConnection, PROVIDERS } from "./model-connections.ts";
+import {
+	type IncludedModel,
+	type IncludedMonth,
+	type ModelConnection,
+	PROVIDERS,
+} from "./model-connections.ts";
 
 export type ConnectionState = "Connected" | "Throttled" | "Unavailable" | "ReconnectNeeded";
 
 export interface Pair {
 	connectionId: string;
 	model: string;
+	name?: string;
 }
 
 export const INCLUDED = "included";
 
-export interface ModelAccess {
-	connections: readonly ModelConnection[];
-	included?: string;
-}
-
-type Offered = Pick<ModelAccess, "included"> & {
-	connections: readonly Pick<ModelConnection, "id" | "models">[];
+export const WORKERS_AI_MODEL = {
+	id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+	name: "DeepSeek V4.1 Flash",
 };
 
-export function offersPair({ connections, included }: Offered, pair: Pair): boolean {
-	if (pair.connectionId === INCLUDED) return pair.model === included;
-	return connections.some(
-		({ id, models }) => id === pair.connectionId && models.some((each) => each.id === pair.model),
-	);
+export interface ModelAccess {
+	connections: readonly ModelConnection[];
+	included?: IncludedMonth;
 }
+
+interface Offered {
+	connections: readonly Pick<ModelConnection, "id" | "models">[];
+	included?: { models: readonly IncludedModel[] };
+}
+
+const wasStoredByName = ({ connectionId, model }: Pair) =>
+	connectionId === INCLUDED && model === WORKERS_AI_MODEL.name;
+
+export function withModelId(pair: Pair): Pair {
+	if (!wasStoredByName(pair)) return pair;
+	const { id, name } = WORKERS_AI_MODEL;
+	return { connectionId: INCLUDED, model: id, name };
+}
+
+export function offeredPair({ connections, included }: Offered, asked: Pair): Pair | undefined {
+	const { connectionId, model } = withModelId(asked);
+	if (connectionId === INCLUDED) {
+		const name = included?.models.find((each) => each.id === model)?.name;
+		return name === undefined ? undefined : { connectionId, model, name };
+	}
+	const connection = connections.find((each) => each.id === connectionId);
+	return connection?.models.some((each) => each.id === model) ? { connectionId, model } : undefined;
+}
+
+export const offersPair = (offered: Offered, pair: Pair) =>
+	offeredPair(offered, pair) !== undefined;
 
 export function pairSource(access: ModelAccess, pair: Pair): string {
 	const connection = access.connections.find((each) => each.id === pair.connectionId);
@@ -34,11 +61,15 @@ export function pairSource(access: ModelAccess, pair: Pair): string {
 }
 
 export function pairLabel(access: ModelAccess, pair: Pair): string {
-	return `${pair.model} · ${pairSource(access, pair)}`;
+	return `${pairModel(access, pair)} · ${pairSource(access, pair)}`;
 }
 
+export const pairModel = (access: Offered, pair: Pair): string =>
+	offeredPair(access, pair)?.name ?? pair.name ?? pair.model;
+
 export function samePair(a: Pair | undefined, b: Pair | undefined): boolean {
-	return a?.connectionId === b?.connectionId && a?.model === b?.model;
+	if (!a || !b) return a === b;
+	return a.connectionId === b.connectionId && withModelId(a).model === withModelId(b).model;
 }
 
 export function canMessage(access: ModelAccess): boolean {

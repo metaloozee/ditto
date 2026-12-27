@@ -71,10 +71,12 @@ export interface CredentialsFaults {
 	records?: number;
 }
 
+export type OfferedForTest = boolean | string[];
+
 export interface CredentialsTestRpc {
 	stored(): Promise<Record<string, unknown>>;
 	writeStored(records: Record<string, unknown>): Promise<void>;
-	offerIncluded(offered: boolean): Promise<void>;
+	offerIncluded(offered: OfferedForTest): Promise<void>;
 	loseComposioKey(): Promise<void>;
 	makeAppCleanUpDue(): Promise<void>;
 	evict(): void;

@@ -2,6 +2,7 @@ import { redirect } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import * as z from "zod/mini";
 
 import type { CredentialsRpc, IdleBots, IdleBotsView } from "../credentials-rpc.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
@@ -13,6 +14,8 @@ const MODELS = /^\/api\/models(\/.*)?$/;
 const CONNECTION = /^\/([a-z0-9-]+)$/;
 const CONNECTION_MODELS = /^\/([a-z0-9-]+)\/listing$/;
 const CONNECTION_CHECK = /^\/([a-z0-9-]+)\/check$/;
+
+const offeredForTest = z.union([z.boolean(), z.array(z.string())]);
 
 const noConnection = () => Response.json({ error: "No such connection" }, { status: 404 });
 const badRequest = () => Response.json({ error: "Malformed request" }, { status: 400 });
@@ -134,8 +137,9 @@ async function route(request: Request, accountId: string, rest: string): Promise
 	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/included" && method === "PUT") {
 		const sent = await body(request);
-		if (typeof sent?.offered !== "boolean") return badRequest();
-		await credentials.offerIncluded(sent.offered);
+		const { data: offered } = offeredForTest.safeParse(sent?.offered);
+		if (offered === undefined) return badRequest();
+		await credentials.offerIncluded(offered);
 		return new Response(null, { status: 204 });
 	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/fail-next" && method === "PUT") {

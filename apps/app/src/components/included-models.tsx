@@ -11,6 +11,13 @@ import { ConversationBubble } from "#/components/ui/conversation.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import { cn } from "#/lib/cn.ts";
 import {
+	INCLUDED,
+	type Interruption,
+	type ModelAccess,
+	offeredPair,
+	type Pair,
+} from "#/lib/model-access.ts";
+import {
 	dollars,
 	type IncludedMonth,
 	isDown,
@@ -99,6 +106,20 @@ function Meter({ used, limit }: { used: number; limit: number }) {
 export type IncludedStop =
 	| { cause: "account" | "deployment"; resetsAt: Date }
 	| { cause: "unavailable" | "removed" };
+
+export function includedStop(
+	access: ModelAccess,
+	pair: Pair,
+	interruption: Interruption,
+): IncludedStop | undefined {
+	if (pair.connectionId !== INCLUDED) return undefined;
+	const offered = offeredPair(access, pair);
+	if (!offered) return { cause: "removed" };
+	const model = access.included?.models.find(({ id }) => id === offered.model);
+	return model?.unavailable || interruption === "Unavailable"
+		? { cause: "unavailable" }
+		: undefined;
+}
 
 export const removedModel = (name: string) =>
 	`${name} is no longer included here. Choose another model.`;

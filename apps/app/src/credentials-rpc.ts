@@ -9,11 +9,13 @@ import type {
 	UnrevokedApp,
 	WhyUnrevoked,
 } from "./lib/apps.ts";
+import type { OperatorModel } from "./lib/included-settings.ts";
 import type { ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
 import type {
 	ConnectedModel,
 	ConnectFailure,
 	ConnectionEdit,
+	IncludedModel,
 	KeyAnswer,
 	ModelConnection,
 	NewConnection,
@@ -26,7 +28,7 @@ import type { AnsweredVia } from "./workspace-rpc.ts";
 export interface ModelAccessView {
 	connections: (Omit<ModelConnection, "resetsAt"> & { resetsAt?: string })[];
 	defaultPair: Pair | null;
-	included?: string;
+	included?: { models: readonly IncludedModel[] };
 }
 
 export interface Fault {
@@ -42,9 +44,16 @@ export interface OwnGrant {
 	model: ConnectedModel;
 }
 
+export interface IncludedGrant {
+	pair: Pair;
+	included:
+		| "workers-ai"
+		| { url: string; model: Pick<OperatorModel, "id" | "contextWindow" | "maxTokens"> };
+}
+
 export type Grant =
 	| OwnGrant
-	| { pair: Pair; included: string }
+	| IncludedGrant
 	| { refused: "no-model"; gone?: "connection" | "model" }
 	| { refused: "interrupted"; pair: Pair; fault: Fault };
 

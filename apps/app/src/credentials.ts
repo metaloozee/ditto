@@ -25,7 +25,14 @@ import type {
 	WhyUnrevoked,
 } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
-import { type ConnectionState, INCLUDED, type Pair } from "./lib/model-access.ts";
+import { type IncludedSource, includedSource } from "./lib/included-settings.ts";
+import {
+	type ConnectionState,
+	INCLUDED,
+	offeredPair,
+	type Pair,
+	withModelId,
+} from "./lib/model-access.ts";
 import {
 	type ConnectedModel,
 	type ConnectFailure,
@@ -39,18 +46,25 @@ import {
 } from "./lib/model-connections.ts";
 import { baseAddress } from "./lib/provider-address.ts";
 import { faultOf } from "./lib/provider-fault.ts";
-import { type CredentialsFaults, testStageOnly } from "./lib/test-stage.ts";
+import { type CredentialsFaults, type OfferedForTest, testStageOnly } from "./lib/test-stage.ts";
 import { askModel, checkKey, PROBE, type Provider, tryModel } from "./provider-check.ts";
+import { inOurWords, providerFetch } from "./provider-fetch.ts";
 import { OPENCODE_ADDRESS, openCodeDefaults } from "./provider-model.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
 
-const completionRequest = z.record(z.string(), z.unknown());
+const completionRequest = z.looseObject({ model: z.string() });
+type CompletionRequest = z.infer<typeof completionRequest>;
 
-const INCLUDED_MODELS = [
-	{ id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", name: "DeepSeek V4.1 Flash" },
-] as const;
+interface IncludedAsk {
+	session?: string;
+	signal?: AbortSignal;
+	isProbe?: boolean;
+}
 
-type IncludedModel = (typeof INCLUDED_MODELS)[number];
+const MAY_REFUSE_THE_OPERATOR = [401, 402, 403];
+
+const includedUnavailable = () =>
+	Response.json({ error: { message: "The included model isn't available" } }, { status: 503 });
 
 interface Sealed {
 	iv: string;
@@ -91,8 +105,14 @@ const IDLE_ON = "idle:on";
 const IDLE_LAST = "idle:last";
 
 const connectionKey = (connectionId: string) => `connection:${connectionId}`;
-const faultKey = (connectionId: string) => `fault:${connectionId}`;
-const heardKey = (connectionId: string) => `heard:${connectionId}`;
+const faultKey = (source: string) => `fault:${source}`;
+const heardKey = (source: string) => `heard:${source}`;
+
+const INCLUDED_SOURCE = `${INCLUDED}:`;
+const sourceOf = ({ connectionId, model }: Pair) =>
+	connectionId === INCLUDED ? `${INCLUDED_SOURCE}${model}` : connectionId;
+const includedIn = (source: string) =>
+	source.startsWith(INCLUDED_SOURCE) ? source.slice(INCLUDED_SOURCE.length) : undefined;
 
 const PROVIDER_TIMEOUT_MS = 15_000;
 const PROBE_BASE_MS = 1000;
@@ -156,11 +176,13 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		(workspaceId) => this.env.WORKSPACE.getByName(workspaceId),
 		(connection) => this.#appSessions.forget(connection),
 	);
+	readonly #configured = includedSource(this.env, this.env.BETTER_AUTH_URL);
 	readonly #appSessions: AppSessions = new AppSessions(this.ctx.storage.kv, this.#apps);
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
 		super(ctx, env);
 		this.#forgetChatGPTPlan();
+		this.#keepIncludedFaultByModel();
 	}
 
 	override fetch(): Response {
@@ -175,6 +197,16 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		kv.delete(faultKey("chatgpt"));
 		kv.delete(heardKey("chatgpt"));
 		if (fault) void this.#wake(fault);
+	}
+
+	#keepIncludedFaultByModel(): void {
+		const { kv } = this.ctx.storage;
+		const fault = kv.get<StoredFault>(faultKey(INCLUDED));
+		if (!fault) return;
+		const pair = withModelId({ connectionId: INCLUDED, model: fault.model });
+		kv.put<StoredFault>(faultKey(sourceOf(pair)), { ...fault, model: pair.model });
+		kv.delete(faultKey(INCLUDED));
+		kv.delete(heardKey(INCLUDED));
 	}
 
 	#connection(connectionId: string): OpenableConnection | undefined {
@@ -216,7 +248,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async view(): Promise<ModelAccessView> {
-		const included = await this.#includedModel();
 		const connections = this.#connections().map(([id, { kind, name, url, models }]) => {
 			const fault = this.ctx.storage.kv.get<StoredFault>(faultKey(id));
 			return {
@@ -229,14 +260,20 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 				...(fault?.resetsAt && { resetsAt: fault.resetsAt }),
 			};
 		});
-		const defaultPair = await this.#defaultPair(included);
+		const included = this.#included()?.models.map(({ id, name }) => {
+			const source = sourceOf({ connectionId: INCLUDED, model: id });
+			const isDown =
+				this.ctx.storage.kv.get<StoredFault>(faultKey(source))?.state === "Unavailable";
+			return { id, name, ...(isDown && { unavailable: true }) };
+		});
+		const defaultPair = this.#defaultPair();
 		const shown =
 			defaultPair?.connectionId === INCLUDED ||
 			connections.some((each) => each.id === defaultPair?.connectionId);
 		return {
 			connections,
 			defaultPair: shown ? defaultPair : null,
-			...(included ? { included: included.name } : {}),
+			...(included && { included: { models: included } }),
 		};
 	}
 
@@ -370,20 +407,31 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		await this.ctx.storage.put("test:noComposioKey", true);
 	}
 
-	async #includedModel(): Promise<IncludedModel | null> {
-		const override =
-			this.env.TEST_HOOKS === "on"
-				? await this.ctx.storage.get<boolean>("test:includedOffered")
-				: undefined;
-		if (!(override ?? this.env.INCLUDED_MODEL === "on") || !this.env.AI) return null;
-		const retired = (await this.ctx.storage.get<string[]>("included:retired")) ?? [];
-		return INCLUDED_MODELS.find((model) => !retired.includes(model.id)) ?? null;
+	#included(): IncludedSource | null {
+		const source = this.env.TEST_HOOKS === "on" ? this.#offeredForTest() : this.#configured;
+		if (source?.through !== "workers-ai") return source;
+		const retired = this.ctx.storage.kv.get<string[]>("included:retired") ?? [];
+		const models = source.models.filter(({ id }) => !retired.includes(id));
+		return this.env.AI && models.length > 0 ? { ...source, models } : null;
 	}
 
-	async #defaultPair(included: IncludedModel | null): Promise<Pair | null> {
-		const chosen = await this.ctx.storage.get<Pair>("defaultPair");
-		if (chosen?.connectionId !== INCLUDED) return chosen ?? null;
-		return included ? { connectionId: INCLUDED, model: included.name } : null;
+	#offeredForTest(): IncludedSource | null {
+		const offered = this.ctx.storage.kv.get<OfferedForTest>("test:includedOffered") ?? false;
+		if (typeof offered === "boolean") {
+			return offered ? includedSource({ INCLUDED_MODEL: "on" }, this.env.BETTER_AUTH_URL) : null;
+		}
+		if (this.#configured?.through !== "provider") return null;
+		const models = this.#configured.models.filter(({ id }) => offered.includes(id));
+		return models.length > 0 ? { ...this.#configured, models } : null;
+	}
+
+	#includes(model: string): boolean {
+		return this.#included()?.models.some(({ id }) => id === model) === true;
+	}
+
+	#defaultPair(): Pair | null {
+		const chosen = this.ctx.storage.kv.get<Pair>("defaultPair");
+		return chosen ? withModelId(chosen) : null;
 	}
 
 	#accountId(): string {
@@ -393,43 +441,79 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async included(body: string, session?: string): Promise<Response> {
-		return this.#sendIncluded(this.#accountId(), body, { session });
+		return this.#sendIncluded(completionRequest.parse(JSON.parse(body)), { session });
 	}
 
-	async #sendIncluded(
-		accountId: string,
-		body: string,
-		{ session, signal }: { session?: string; signal?: AbortSignal },
-	): Promise<Response> {
-		const request = completionRequest.parse(JSON.parse(body));
-		const send = this.env.AI && createAiBindingFetch(this.env.AI);
-		for (
-			let model = await this.#includedModel();
-			send && model;
-			model = await this.#includedModel()
-		) {
-			const response = await send(
-				`https://workers-binding.ai/ai-gateway/gateways/${this.env.AI_GATEWAY_ID}/workers-ai/v1/chat/completions`,
-				{
-					method: "POST",
-					signal,
-					headers: {
-						"content-type": "application/json",
-						"cf-aig-metadata": JSON.stringify({ dittoAccount: accountId }),
-						...(session ? { "x-session-affinity": session } : {}),
-					},
-					body: JSON.stringify({ ...request, model: model.id }),
-				},
+	async #sendIncluded(request: CompletionRequest, ask: IncludedAsk): Promise<Response> {
+		const source = this.#included();
+		if (!source || !this.#includes(request.model)) return includedUnavailable();
+		const response =
+			source.through === "workers-ai"
+				? await this.#askWorkersAi(request, ask)
+				: await this.#askOperatorsProvider(source, request, ask);
+		const { status } = response;
+		if (!MAY_REFUSE_THE_OPERATOR.includes(status)) return response;
+		await response.body?.cancel();
+		if (!ask.isProbe && (await this.#probeIncluded(request.model)).ok) {
+			return Response.json(
+				{ error: { message: "The provider refused the request." } },
+				{ status: 400 },
 			);
-			if (response.status !== 410) return response;
-			await response.body?.cancel();
-			const retired = (await this.ctx.storage.get<string[]>("included:retired")) ?? [];
-			await this.ctx.storage.put("included:retired", [...retired, model.id]);
 		}
-		return Response.json({ error: "No included model is offered" }, { status: 403 });
+		console.error(`The included models' provider refused the operator with status ${status}`);
+		return includedUnavailable();
 	}
 
-	async offerIncluded(offered: boolean): Promise<void> {
+	async #askWorkersAi(
+		request: CompletionRequest,
+		{ session, signal }: IncludedAsk,
+	): Promise<Response> {
+		if (!this.env.AI) return includedUnavailable();
+		const response = await createAiBindingFetch(this.env.AI)(
+			`https://workers-binding.ai/ai-gateway/gateways/${this.env.AI_GATEWAY_ID}/workers-ai/v1/chat/completions`,
+			{
+				method: "POST",
+				signal,
+				headers: {
+					"content-type": "application/json",
+					"cf-aig-metadata": JSON.stringify({ dittoAccount: this.#accountId() }),
+					...(session ? { "x-session-affinity": session } : {}),
+				},
+				body: JSON.stringify(request),
+			},
+		);
+		if (response.status !== 410) return response;
+		await response.body?.cancel();
+		const { kv } = this.ctx.storage;
+		const retired = kv.get<string[]>("included:retired") ?? [];
+		kv.put("included:retired", [...new Set([...retired, request.model])]);
+		return includedUnavailable();
+	}
+
+	async #askOperatorsProvider(
+		{ url, key }: IncludedSource & { through: "provider" },
+		request: CompletionRequest,
+		{ signal }: IncludedAsk,
+	): Promise<Response> {
+		const response = await providerFetch(this.env, url)(`${url}/chat/completions`, {
+			method: "POST",
+			signal,
+			headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+			body: JSON.stringify(request),
+		}).catch(() => null);
+		if (!response) {
+			console.error("The included models' provider didn't answer");
+			return includedUnavailable();
+		}
+		if (!response.ok) {
+			console.error(
+				`The included models' provider answered ${request.model} with status ${response.status}`,
+			);
+		}
+		return inOurWords(response);
+	}
+
+	async offerIncluded(offered: OfferedForTest): Promise<void> {
 		testStageOnly(this.env);
 		await this.ctx.storage.put("test:includedOffered", offered);
 	}
@@ -539,9 +623,12 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	async chooseDefault(pair: Pair): Promise<boolean> {
 		if (pair.connectionId === INCLUDED) {
-			const included = await this.#includedModel();
-			if (pair.model !== included?.name) return false;
-			await this.ctx.storage.put("defaultPair", { connectionId: INCLUDED, model: included.name });
+			const offered = offeredPair(
+				{ connections: [], included: this.#included() ?? undefined },
+				pair,
+			);
+			if (!offered) return false;
+			await this.ctx.storage.put("defaultPair", offered);
 			await this.#wakeQueues();
 			return true;
 		}
@@ -590,15 +677,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async #resolveGrant(pair: Pair | null): Promise<Grant> {
-		const included = await this.#includedModel();
-		const wanted = pair ?? (await this.#defaultPair(included));
-		if (wanted?.connectionId === INCLUDED) {
-			if (!included) return { refused: "no-model", gone: "model" };
-			const granted = { connectionId: INCLUDED, model: included.name };
-			const stored = await this.ctx.storage.get<StoredFault>(faultKey(INCLUDED));
-			if (stored) return { refused: "interrupted", pair: granted, fault: bare(stored) };
-			return { pair: granted, included: included.id };
-		}
+		const wanted = pair ? withModelId(pair) : this.#defaultPair();
+		if (wanted?.connectionId === INCLUDED) return this.#grantIncluded(wanted);
 		if (!wanted) return { refused: "no-model" };
 		const connection = this.#connection(wanted.connectionId);
 		if (!connection) return { refused: "no-model", gone: "connection" };
@@ -612,29 +692,38 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return { pair: granted, key, kind, url, model };
 	}
 
-	#offered({ connectionId, model }: Pair): boolean {
-		return this.#connection(connectionId)?.models.some((each) => each.id === model) === true;
+	#grantIncluded(wanted: Pair): Grant {
+		const source = this.#included();
+		const pair = offeredPair({ connections: [], included: source ?? undefined }, wanted);
+		if (!source || !pair) return { refused: "no-model", gone: "model" };
+		const stored = this.ctx.storage.kv.get<StoredFault>(faultKey(sourceOf(pair)));
+		if (stored) return { refused: "interrupted", pair, fault: bare(stored) };
+		if (source.through === "workers-ai") return { pair, included: "workers-ai" };
+		const model = source.models.find(({ id }) => id === pair.model);
+		if (!model) return { refused: "no-model", gone: "model" };
+		const { id, contextWindow, maxTokens } = model;
+		return { pair, included: { url: source.url, model: { id, contextWindow, maxTokens } } };
 	}
 
-	async #exists(connectionId: string): Promise<boolean> {
-		return connectionId === INCLUDED
-			? (await this.#includedModel()) !== null
-			: this.#connection(connectionId) !== undefined;
+	#offered({ connectionId, model }: Pair): boolean {
+		if (connectionId === INCLUDED) return this.#includes(model);
+		return this.#connection(connectionId)?.models.some((each) => each.id === model) === true;
 	}
 
 	async recordFault(
 		accountId: string,
 		botId: string | null,
-		pair: Pair,
+		met: Pair,
 		fault?: Fault,
 		metAt?: string,
 	): Promise<Fault | null> {
 		this.#failIfAsked("records");
-		if (!(await this.#exists(pair.connectionId))) return null;
-		if (pair.connectionId !== INCLUDED && !this.#offered(pair)) return null;
-		const heard = await this.ctx.storage.get<string>(heardKey(pair.connectionId));
+		const pair = withModelId(met);
+		if (!this.#offered(pair)) return null;
+		const source = sourceOf(pair);
+		const heard = await this.ctx.storage.get<string>(heardKey(source));
 		if (metAt && heard && metAt <= heard) fault = undefined;
-		const known = await this.ctx.storage.get<StoredFault>(faultKey(pair.connectionId));
+		const known = await this.ctx.storage.get<StoredFault>(faultKey(source));
 		if (!known && !fault) return null;
 		const stored: StoredFault = known ?? {
 			state: "Throttled",
@@ -653,8 +742,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (botId && !stored.bots.includes(botId)) stored.bots.push(botId);
 		if (!known) stored.probeAt = nextProbe(0, stored.resetsAt);
 		await this.ctx.storage.put({
-			[faultKey(pair.connectionId)]: stored,
-			...(fault ? { [heardKey(pair.connectionId)]: metAt ?? new Date().toISOString() } : {}),
+			[faultKey(source)]: stored,
+			...(fault ? { [heardKey(source)]: metAt ?? new Date().toISOString() } : {}),
 		});
 		await this.#schedule().catch((error: unknown) => {
 			console.error("A fault's probe wasn't scheduled, so its alarm is set again:", error);
@@ -664,13 +753,27 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async check(accountId: string, connectionId: string): Promise<ConnectionState | null> {
-		if (!(await this.#exists(connectionId))) return null;
+		if (connectionId === INCLUDED) return this.#checkIncluded(accountId);
+		if (!this.#connection(connectionId)) return null;
 		const stored = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
 		if (!stored) return "Connected";
 		if (stored.state === "ReconnectNeeded") return stored.state;
 		const { state } = await this.#probeOnce(connectionId, { ...stored, accountId });
 		await this.#schedule();
 		return state;
+	}
+
+	async #checkIncluded(accountId: string): Promise<ConnectionState | null> {
+		if (!this.#included()) return null;
+		const faults = await this.ctx.storage.list<StoredFault>({ prefix: faultKey(INCLUDED_SOURCE) });
+		const probes = await Promise.all(
+			[...faults].map(([name, stored]) =>
+				this.#probeOnce(name.slice(faultKey("").length), { ...stored, accountId }),
+			),
+		);
+		await this.#schedule();
+		await this.#wakeQueues();
+		return probes.find(({ state }) => state !== "Connected")?.state ?? "Connected";
 	}
 
 	override async alarm(): Promise<void> {
@@ -687,31 +790,36 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async #probeOnce(
-		connectionId: string,
+		source: string,
 		stored: StoredFault,
 	): Promise<{ state: ConnectionState; woken?: Promise<void> }> {
 		const asked = new Date().toISOString();
+		const model = includedIn(source);
+		if (model !== undefined && !this.#includes(model)) {
+			await this.ctx.storage.delete(faultKey(source));
+			return { state: "Unavailable", woken: this.#wake(stored) };
+		}
 		const outcome = answered(
-			connectionId === INCLUDED
-				? await this.#probeIncluded(stored)
-				: await this.#probeOwn(connectionId, stored),
-			connectionId !== INCLUDED,
+			model === undefined
+				? await this.#probeOwn(source, stored)
+				: await this.#probeIncluded(model).catch(() => "unreachable" as const),
+			model === undefined,
 		);
-		const latest = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
+		const latest = await this.ctx.storage.get<StoredFault>(faultKey(source));
 		if (!latest) return { state: "Connected" };
 		if (latest.revision !== stored.revision || latest.attempt !== stored.attempt) {
 			return { state: latest.state };
 		}
-		if (outcome) await this.ctx.storage.put(heardKey(connectionId), asked);
+		if (outcome) await this.ctx.storage.put(heardKey(source), asked);
 		if (outcome === "ok") {
-			await this.ctx.storage.delete(faultKey(connectionId));
+			await this.ctx.storage.delete(faultKey(source));
 			return { state: "Connected", woken: this.#wake(latest) };
 		}
 		if (outcome && outcome.state !== latest.state) delete latest.resetsAt;
 		if (outcome) Object.assign(latest, outcome);
 		latest.attempt += 1;
 		latest.probeAt = nextProbe(latest.attempt, latest.resetsAt);
-		await this.ctx.storage.put(faultKey(connectionId), latest);
+		await this.ctx.storage.put(faultKey(source), latest);
 		return { state: latest.state };
 	}
 
@@ -765,14 +873,11 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return answer;
 	}
 
-	async #probeIncluded(stored: StoredFault): Promise<Response | "unreachable" | null> {
-		if (!(await this.#includedModel())) return null;
-		const body = JSON.stringify({ messages: [{ role: "user", content: PROBE }] });
-		const response = await this.#sendIncluded(stored.accountId, body, {
-			signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-		}).catch(() => "unreachable" as const);
-		if (response !== "unreachable") await response.body?.cancel();
-		return response;
+	#probeIncluded(model: string): Promise<Response> {
+		return this.#sendIncluded(
+			{ model, messages: [{ role: "user", content: PROBE }] },
+			{ signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS), isProbe: true },
+		);
 	}
 
 	#bot(botId: string) {

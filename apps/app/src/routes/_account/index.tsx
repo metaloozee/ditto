@@ -55,6 +55,7 @@ import {
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { FilesPanel } from "#/components/files-panel.tsx";
+import { IncludedInterruption, includedStop } from "#/components/included-models.tsx";
 import { LiveApps } from "#/components/live-apps.tsx";
 import { LiveBotApps } from "#/components/live-bot-apps.tsx";
 import { LiveDeleteBot } from "#/components/live-delete-bot.tsx";
@@ -135,7 +136,10 @@ import {
 	type Interruption,
 	type ModelAccess,
 	offersPair,
+	pairLabel,
+	pairModel,
 	type Pair,
+	samePair,
 } from "#/lib/model-access.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
@@ -1922,7 +1926,7 @@ function ExchangeAfter({
 				))}
 			{share}
 			{exchange.interruption && exchange.pair && (
-				<InterruptionCard
+				<Interrupted
 					access={access}
 					interruption={
 						exchange.status === "interrupted"
@@ -1930,12 +1934,60 @@ function ExchangeAfter({
 							: "Settled"
 					}
 					turnPair={exchange.pair}
-					defaultPair={botPair}
+					botPair={botPair}
 					onResume={onResume}
-					onCheck={() => onCheck(exchange.pair?.connectionId ?? "")}
+					onCheck={onCheck}
 				/>
 			)}
 		</>
+	);
+}
+
+function Interrupted({
+	access,
+	interruption,
+	turnPair,
+	botPair,
+	onResume,
+	onCheck,
+}: {
+	access: ModelAccess;
+	interruption: Interruption;
+	turnPair: Pair;
+	botPair: Pair | undefined;
+	onResume: (pair: Pair) => void;
+	onCheck: (connectionId: string) => Promise<void>;
+}) {
+	const settled = interruption === "Settled";
+	const stop = settled ? undefined : includedStop(access, turnPair, interruption);
+	const [stopped, setStopped] = useState(stop && { stop, model: pairModel(access, turnPair) });
+	if (stop && stop.cause !== stopped?.stop.cause) {
+		setStopped({ stop, model: pairModel(access, turnPair) });
+	}
+	const check = () => onCheck(turnPair.connectionId);
+	if (stopped && (stop || settled)) {
+		const other =
+			botPair && offersPair(access, botPair) && !samePair(botPair, turnPair) ? botPair : undefined;
+		return (
+			<IncludedInterruption
+				model={stopped.model}
+				stop={stopped.stop}
+				resumePair={other && pairLabel(access, other)}
+				carriedOnWith={settled ? pairLabel(access, turnPair) : undefined}
+				onResume={() => other && onResume(other)}
+				onCheck={check}
+			/>
+		);
+	}
+	return (
+		<InterruptionCard
+			access={access}
+			interruption={interruption}
+			turnPair={turnPair}
+			defaultPair={botPair}
+			onResume={onResume}
+			onCheck={check}
+		/>
 	);
 }
 

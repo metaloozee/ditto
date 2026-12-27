@@ -67,7 +67,7 @@ import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
 import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
-import { offersPair, type Pair } from "./lib/model-access.ts";
+import { INCLUDED, offeredPair, offersPair, type Pair, withModelId } from "./lib/model-access.ts";
 import { faultOf } from "./lib/provider-fault.ts";
 import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
 import { SITE_SETS } from "./lib/site-sets.ts";
@@ -585,6 +585,7 @@ function wordsForThread(turn: Turn): string {
 		.join("\n\n");
 }
 
+const KEY_STAYS_WITH_CREDENTIALS = "the-operators-key-stays-with-credentials";
 const MODEL_STOPPED = "The model stopped answering.";
 const NO_MODEL = {
 	connection:
@@ -1579,7 +1580,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async override(): Promise<Pair | null> {
-		return (await this.ctx.storage.get<Pair>("override")) ?? null;
+		const pair = await this.ctx.storage.get<Pair>("override");
+		return pair ? withModelId(pair) : null;
 	}
 
 	async chooseOverride(accountId: string, pair: Pair | null): Promise<boolean> {
@@ -1588,8 +1590,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			this.ctx.waitUntil(this.recover(accountId));
 			return true;
 		}
-		if (!offersPair(await this.#credentials(accountId).view(), pair)) return false;
-		await this.ctx.storage.put("override", { connectionId: pair.connectionId, model: pair.model });
+		const offered = offeredPair(await this.#credentials(accountId).view(), pair);
+		if (!offered) return false;
+		await this.ctx.storage.put("override", offered);
 		this.ctx.waitUntil(this.recover(accountId));
 		return true;
 	}
@@ -1800,8 +1803,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const now = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
 			const still = (await this.ctx.storage.get<string>("unfinished")) === turnId;
 			if (now?.status === "interrupted" && still && this.#running?.id !== turnId) {
-				await this.ctx.storage.delete("unfinished");
-				await this.#fail(now);
+				if ("refused" in grant && grant.refused === "no-model") {
+					await this.#endWithoutModel(now, new Date().toISOString(), grant.gone);
+				} else {
+					await this.ctx.storage.delete("unfinished");
+					await this.#fail(now);
+				}
 			}
 		} else this.ctx.waitUntil(this.recover(accountId));
 		if (!connects) return { movedAt: Date.now() };
@@ -3185,6 +3192,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#broadcast({ type: "turn", turn: ended });
 	}
 
+	#waitForAnotherModel(unfinished: Turn): void {
+		if (unfinished.status === "interrupted" && unfinished.interruption) return;
+		const turn: Turn = {
+			...unfinished,
+			status: "interrupted",
+			interruption: "Unavailable",
+			endedAt: new Date().toISOString(),
+		};
+		this.ctx.storage.kv.put(`turn:${turn.id}`, turn);
+		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
+		this.#broadcast({ type: "turn", turn });
+	}
+
 	async #endAlreadyStuck(): Promise<void> {
 		const { kv } = this.ctx.storage;
 		if (kv.get(ENDED_ALREADY_STUCK)) return;
@@ -3405,7 +3425,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 
 			const pair = unfinished?.pair ?? (await this.ctx.storage.get<Pair>("override")) ?? null;
-			const waitingBot = unfinished ? undefined : this.#botId;
+			const waitsForAnother = unfinished?.pair.connectionId === INCLUDED;
+			const waitingBot = unfinished && !waitsForAnother ? undefined : this.#botId;
 			const grant = await this.#grantWaiting(accountId, pair, waitingBot);
 			if (!grant) return this.#inboxLater(accountId);
 			if ("refused" in grant) {
@@ -3418,6 +3439,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (unfinished) {
 					if (this.#isWithdrawn(unfinished.id)) continue;
 					if (unfinished.status === "interrupted" || unfinished.status === "running") {
+						if (waitsForAnother) return this.#waitForAnotherModel(unfinished);
 						await this.#endWithoutModel(unfinished, new Date().toISOString(), grant.gone);
 					} else await this.ctx.storage.delete("unfinished");
 					continue;
@@ -3554,18 +3576,28 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#transport(accountId: string, grant: Granted): Transport {
 		if ("included" in grant) {
 			const through = this.#credentials(accountId);
+			const fetch: Transport["fetch"] = (_url, init) =>
+				answerOrAbort(
+					() =>
+						through.included(
+							typeof init?.body === "string" ? init.body : "",
+							new Headers(init?.headers).get("x-session-affinity") ?? undefined,
+						),
+					init?.signal,
+				);
+			if (grant.included === "workers-ai") {
+				return { provider: "cloudflare-workers-ai", model: grant.pair.model, fetch };
+			}
+			const { url, model } = grant.included;
 			return {
-				provider: "cloudflare-workers-ai",
-				model: grant.included,
-				fetch: (_url, init) =>
-					answerOrAbort(
-						() =>
-							through.included(
-								typeof init?.body === "string" ? init.body : "",
-								new Headers(init?.headers).get("x-session-affinity") ?? undefined,
-							),
-						init?.signal,
-					),
+				provider: "connection",
+				model: model.id,
+				credential: { type: "api_key", key: KEY_STAYS_WITH_CREDENTIALS },
+				fetch,
+				offered: {
+					...providerModel({ kind: "custom", url }, model),
+					maxTokens: model.maxTokens,
+				},
 			};
 		}
 		const send = providerFetch(this.env, grant.url);
@@ -3591,10 +3623,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		let status: Ended;
 		let fault: Fault | null = null;
 		const seen: { answer: Response | "unreachable" | null } = { answer: null };
-		const faultFrom = (error?: string) => {
-			const found = faultOf(seen.answer, error);
-			return "included" in grant && found?.state === "ReconnectNeeded" ? null : found;
-		};
+		const faultFrom = (error?: string) => faultOf(seen.answer, error);
 		const nudged = () => signal.reason === CUT_OFF || signal.reason === GIVEN_UP;
 		this.#turn = turn;
 		this.#recalled.clear();
