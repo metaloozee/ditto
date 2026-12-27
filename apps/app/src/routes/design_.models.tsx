@@ -18,11 +18,7 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { WorkspaceView } from "#/components/workspace.tsx";
 import { cn } from "#/lib/cn.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
-import {
-	type ConnectionTrouble,
-	type ModelConnection,
-	withoutLimit,
-} from "#/lib/model-connections.ts";
+import { type ConnectionTrouble, type ModelConnection } from "#/lib/model-connections.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 
 import {
@@ -146,7 +142,11 @@ function WorkspacePrototype({ state }: { state: State }) {
 			? { connections: [REFUSED] }
 			: {
 					connections: [opencode(trouble, state === "limit" ? RESETS_AT : undefined), REFUSED],
-					included: withoutLimit([{ id: "model-c", name: "Model C" }]),
+					included: {
+						models: [{ id: "model-c", name: "Model C" }],
+						used: 0,
+						resetsAt: new Date("2027-01-01T00:00:00Z"),
+					},
 				};
 	const defaultPair = state === "limit-same" ? PAIR_A : PAIR_B;
 	const composer: ComposerMode = !canMessage(access)

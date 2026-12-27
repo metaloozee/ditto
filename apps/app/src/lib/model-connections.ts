@@ -167,14 +167,6 @@ export interface IncludedMonth {
 	resetsAt: Date;
 }
 
-const nextMonth = (now: Date) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1));
-
-export const withoutLimit = (models: readonly IncludedModel[]): IncludedMonth => ({
-	models,
-	used: 0,
-	resetsAt: nextMonth(new Date()),
-});
-
 const MICRO_DOLLARS_PER_CENT = 10_000;
 
 export const dollars = (microDollars: number) =>

@@ -47,6 +47,36 @@ describe("the operator's settings for included models", () => {
 		expect(includedSource({}, ORIGIN)).toBeNull();
 	});
 
+	it("limit what each account may spend in a month, on either source", () => {
+		expect(includedSource({ ...settings(), INCLUDED_ACCOUNT_LIMIT: "2.50" }, ORIGIN)).toMatchObject(
+			{
+				accountLimit: 2_500_000,
+			},
+		);
+		expect(
+			includedSource({ INCLUDED_MODEL: "on", INCLUDED_ACCOUNT_LIMIT: "5" }, ORIGIN),
+		).toMatchObject({ through: "workers-ai", accountLimit: 5_000_000 });
+		expect(
+			includedSource({ ...settings(), INCLUDED_ACCOUNT_LIMIT: "" }, ORIGIN),
+		).not.toHaveProperty("accountLimit");
+	});
+
+	it.each(["0", "0.00", "-1", "$5", "5,00", "1e3", "2.505", "lots"])(
+		"refuse %s as a limit, by name",
+		(limit) => {
+			expect(refusalOf({ ...settings(), INCLUDED_ACCOUNT_LIMIT: limit })).toContain(
+				"INCLUDED_ACCOUNT_LIMIT must be US dollars a month",
+			);
+		},
+	);
+
+	it("refuse a limit that one request could pass, since that request could never be sent", () => {
+		const dear = { ...SMALL, prices: { ...SMALL.prices, output: 100 } };
+		expect(refusalOf({ ...settings([LARGE, dear]), INCLUDED_ACCOUNT_LIMIT: "0.89" })).toContain(
+			"INCLUDED_ACCOUNT_LIMIT must be at least 0.90, because one request to Small",
+		);
+	});
+
 	it("name both settings when both kinds are set", () => {
 		const refusal = refusalOf({ ...settings(), INCLUDED_MODEL: "on" });
 		expect(refusal).toContain("INCLUDED_MODEL ");

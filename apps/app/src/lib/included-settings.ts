@@ -3,12 +3,14 @@ import * as z from "zod/mini";
 import { WORKERS_AI_MODEL } from "./model-access.ts";
 import { LARGEST_CONTEXT_WINDOW, SMALLEST_CONTEXT_WINDOW } from "./model-connections.ts";
 import { baseAddress } from "./provider-address.ts";
+import { dearestRequest } from "./spending.ts";
 
 export interface IncludedSettings {
 	INCLUDED_MODEL?: string;
 	INCLUDED_BASE_URL?: string;
 	INCLUDED_API_KEY?: string;
 	INCLUDED_MODELS?: string;
+	INCLUDED_ACCOUNT_LIMIT?: string;
 }
 
 export interface OperatorModel {
@@ -25,9 +27,10 @@ export interface DollarsPerMillionTokens {
 	output: number;
 }
 
-export type IncludedSource =
-	| { through: "workers-ai"; models: readonly { id: string; name: string }[] }
-	| { through: "provider"; url: string; key: string; models: readonly OperatorModel[] };
+export type IncludedSource = {
+	models: readonly OperatorModel[];
+	accountLimit?: number;
+} & ({ through: "workers-ai" } | { through: "provider"; url: string; key: string });
 
 const price = z.number().check(z.gte(0));
 const modelsSchema: z.ZodMiniType<OperatorModel[]> = z
@@ -85,10 +88,38 @@ function readModels(text: string): OperatorModel[] {
 	return models;
 }
 
+const MICRO_DOLLARS = 1_000_000;
+
+function readLimit(setting: string, text: string, models: readonly OperatorModel[]): number {
+	const limit = Math.round(Number(text) * MICRO_DOLLARS);
+	if (!/^\d+(\.\d{1,2})?$/.test(text) || limit === 0) {
+		throw new Error(
+			`${setting} must be US dollars a month, such as 5 or 2.50. Leave it out for no limit`,
+		);
+	}
+	for (const model of models) {
+		const dearest = dearestRequest(model);
+		if (limit >= dearest) continue;
+		const least = (Math.ceil(dearest / 10_000) / 100).toFixed(2);
+		throw new Error(
+			`${setting} must be at least ${least}, because one request to ${model.name} can cost that much. A smaller contextWindow or maxTokens costs less`,
+		);
+	}
+	return limit;
+}
+
 export function includedSource(
 	settings: IncludedSettings,
 	ownOrigin: string,
 ): IncludedSource | null {
+	const source = offeredBy(settings, ownOrigin);
+	const { INCLUDED_ACCOUNT_LIMIT: limit = "" } = settings;
+	if (!limit) return source;
+	const accountLimit = readLimit("INCLUDED_ACCOUNT_LIMIT", limit, source?.models ?? []);
+	return source && { ...source, accountLimit };
+}
+
+function offeredBy(settings: IncludedSettings, ownOrigin: string): IncludedSource | null {
 	const {
 		INCLUDED_MODEL: workersAi = "",
 		INCLUDED_BASE_URL: typedUrl = "",

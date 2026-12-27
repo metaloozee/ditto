@@ -100,7 +100,6 @@ import {
 	type ConnectionTrouble,
 	type IncludedMonth,
 	type ModelConnection,
-	withoutLimit,
 } from "#/lib/model-connections.ts";
 import type { Task } from "#/lib/tasks.ts";
 
@@ -260,7 +259,11 @@ const connected = (id: string, model: string, trouble?: ConnectionTrouble): Mode
 });
 const access = (text: string) => ({
 	connections: [connected("oc", text), connected("oc-2", "Model B", "ReconnectNeeded")],
-	included: withoutLimit([{ id: text, name: text }]),
+	included: {
+		models: [{ id: text, name: text }],
+		used: 0,
+		resetsAt: new Date("2027-01-01T00:00:00Z"),
+	},
 });
 const connections = (text: string, count: number): ModelConnection[] =>
 	names(count).map((id, at) => ({

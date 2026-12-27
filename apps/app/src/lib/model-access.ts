@@ -18,6 +18,9 @@ export const INCLUDED = "included";
 export const WORKERS_AI_MODEL = {
 	id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
 	name: "DeepSeek V4.1 Flash",
+	contextWindow: 1_048_576,
+	maxTokens: 32_768,
+	prices: { input: 0.3, cachedInput: 0.006, output: 1.2 },
 };
 
 export interface ModelAccess {
@@ -51,6 +54,13 @@ export function offeredPair({ connections, included }: Offered, asked: Pair): Pa
 
 export const offersPair = (offered: Offered, pair: Pair) =>
 	offeredPair(offered, pair) !== undefined;
+
+export function ownPair(access: ModelAccess, chosen: Pair | undefined): Pair | undefined {
+	if (chosen && chosen.connectionId !== INCLUDED && offersPair(access, chosen)) return chosen;
+	const usable = access.connections.find(({ trouble, models }) => !trouble && models.length > 0);
+	const [first] = usable?.models ?? [];
+	return usable && first && { connectionId: usable.id, model: first.id };
+}
 
 export function pairSource(access: ModelAccess, pair: Pair): string {
 	const connection = access.connections.find((each) => each.id === pair.connectionId);
