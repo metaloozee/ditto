@@ -17,6 +17,7 @@ import type {
 	ModelAccessView,
 	Tidy,
 } from "./credentials-rpc.ts";
+import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import type {
 	ConnectedApp,
 	ConnectReturn,
@@ -91,6 +92,7 @@ interface IncludedRequest {
 }
 
 const LONGEST_PROBE_ANSWER = 256;
+const LONGEST_SILENCE_MS = 10 * 60_000;
 
 function capped(request: CompletionRequest, most: number): CompletionRequest {
 	const { max_tokens, max_completion_tokens } = request;
@@ -106,9 +108,15 @@ function capped(request: CompletionRequest, most: number): CompletionRequest {
 	};
 }
 
+interface Asked {
+	stop: AbortController;
+	silence?: ReturnType<typeof setTimeout>;
+}
+
 interface IncludedAsk {
 	session?: string;
-	signal?: AbortSignal;
+	askId: string;
+	timeout?: AbortSignal;
 	isProbe?: boolean;
 }
 
@@ -240,6 +248,7 @@ async function seal(secret: string, plain: string, scope: string): Promise<Seale
 export class Credentials extends DurableObject<AuthEnv> implements CredentialsRpc {
 	#faults: Required<CredentialsFaults> = { alarms: 0, records: 0 };
 	readonly #waking = new Set<string>();
+	readonly #asked = new Map<string, Asked>();
 	readonly #apps = new AppConnections(
 		this.ctx.storage,
 		this.env,
@@ -585,8 +594,12 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return accountId;
 	}
 
-	async included(body: string, session?: string): Promise<Response> {
-		return this.#sendIncluded(completionRequest.parse(JSON.parse(body)), { session });
+	async included(body: string, askId: string, session?: string): Promise<Response> {
+		return this.#sendIncluded(completionRequest.parse(JSON.parse(body)), { askId, session });
+	}
+
+	async stopIncluded(askId: string): Promise<void> {
+		this.#asked.get(askId)?.stop.abort(new Error("The bot stopped this request"));
 	}
 
 	async #sendIncluded(asked: CompletionRequest, ask: IncludedAsk): Promise<Response> {
@@ -597,22 +610,31 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			? Math.min(LONGEST_PROBE_ANSWER, model.maxTokens)
 			: model.maxTokens;
 		const request = { model: model.id, body: JSON.stringify(capped(asked, longestAnswer)) };
-		const reservation = this.#reserve(mostItCanCost(request.body, model, longestAnswer), source);
-		if (!reservation) return limitReached(monthAfter(this.#spending().month));
+		const { askId } = ask;
+		if (!this.#reserve(askId, mostItCanCost(request.body, model, longestAnswer), source)) {
+			return limitReached(monthAfter(this.#spending().month));
+		}
+		const stop = new AbortController();
+		this.#asked.set(askId, { stop });
+		this.#hearFrom(askId);
+		const signal = ask.timeout ? AbortSignal.any([stop.signal, ask.timeout]) : stop.signal;
 		let response: Response;
 		try {
-			response =
-				source.through === "workers-ai"
-					? await this.#askWorkersAi(request, ask)
-					: await this.#askOperatorsProvider(source, request, ask);
+			response = await answerOrAbort(
+				() =>
+					source.through === "workers-ai"
+						? this.#askWorkersAi(request, signal, ask.session)
+						: this.#askOperatorsProvider(source, request, signal),
+				signal,
+			);
 		} catch (error) {
-			this.#settle(reservation);
+			this.#settle(askId);
 			if (source.through === "workers-ai") throw error;
 			console.error("The included models' provider didn't answer");
 			return includedUnavailable();
 		}
-		if (response.ok) return this.#counted(response, reservation, model);
-		this.#settle(reservation, 0);
+		if (response.ok) return this.#counted(response, askId, model);
+		this.#settle(askId, 0);
 		const { status } = response;
 		if (!MAY_REFUSE_THE_OPERATOR.includes(status)) return response;
 		await response.body?.cancel();
@@ -626,21 +648,32 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return includedUnavailable();
 	}
 
-	#reserve(cost: number, { accountLimit }: IncludedSource): string | null {
-		if (this.#isAtLimit()) return null;
+	#hearFrom(askId: string): void {
+		const asked = this.#asked.get(askId);
+		if (!asked) return;
+		clearTimeout(asked.silence);
+		asked.silence = setTimeout(
+			() => asked.stop.abort(new Error("The provider fell silent")),
+			LONGEST_SILENCE_MS,
+		);
+	}
+
+	#reserve(id: string, cost: number, { accountLimit }: IncludedSource): boolean {
+		if (this.#isAtLimit()) return false;
 		const { kv } = this.ctx.storage;
-		const id = crypto.randomUUID();
 		const spending = this.#spending();
 		const reserved = reserve(spending, id, cost, accountLimit);
 		if (!reserved) {
 			kv.put<LimitStop>(LIMIT_STOP, { month: spending.month, needed: cost });
-			return null;
+			return false;
 		}
 		kv.put(SPENDING, reserved);
-		return id;
+		return true;
 	}
 
 	#settle(reservation: string, cost?: number): void {
+		clearTimeout(this.#asked.get(reservation)?.silence);
+		this.#asked.delete(reservation);
 		this.ctx.storage.kv.put(SPENDING, settle(this.#spending(), reservation, cost));
 		this.#isAtLimit();
 	}
@@ -665,7 +698,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		}
 		const usage = new StreamedUsage();
 		const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
-			transform(chunk, controller) {
+			transform: (chunk, controller) => {
+				this.#hearFrom(reservation);
 				usage.read(chunk);
 				controller.enqueue(chunk);
 			},
@@ -678,7 +712,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 
 	async #askWorkersAi(
 		{ model, body }: IncludedRequest,
-		{ session, signal }: IncludedAsk,
+		signal: AbortSignal,
+		session?: string,
 	): Promise<Response> {
 		if (!this.env.AI) return includedUnavailable();
 		const response = await createAiBindingFetch(this.env.AI)(
@@ -705,7 +740,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	async #askOperatorsProvider(
 		{ url, key }: IncludedSource & { through: "provider" },
 		{ model, body }: IncludedRequest,
-		{ signal }: IncludedAsk,
+		signal: AbortSignal,
 	): Promise<Response> {
 		const response = await providerFetch(this.env, url)(`${url}/chat/completions`, {
 			method: "POST",
@@ -1126,7 +1161,11 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	async #probeIncluded(model: string): Promise<Response> {
 		const answer = await this.#sendIncluded(
 			{ model, messages: [{ role: "user", content: PROBE }] },
-			{ signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS), isProbe: true },
+			{
+				askId: crypto.randomUUID(),
+				timeout: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+				isProbe: true,
+			},
 		);
 		if (!answer.ok) return answer;
 		await answer.text();

@@ -116,7 +116,8 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	chooseDefault(pair: Pair): Promise<boolean>;
 	disconnect(connectionId: string): Promise<boolean>;
 	grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant>;
-	included(body: string, session?: string): Promise<Response>;
+	included(body: string, askId: string, session?: string): Promise<Response>;
+	stopIncluded(askId: string): Promise<void>;
 	recordFault(
 		accountId: string,
 		botId: string | null,

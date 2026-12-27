@@ -19,11 +19,16 @@ it("asks nothing once the signal is aborted", async () => {
 	expect(ask).not.toHaveBeenCalled();
 });
 
-it("passes on an answer that came in time", async () => {
-	const { signal } = abortable();
-	const answer = await answerOrAbort(async () => new Response("pong", { status: 201 }), signal);
+it("passes on an answer that came in time, and stops nothing once it is whole", async () => {
+	const { signal, abort } = abortable();
+	const stop = vi.fn();
+	const ask = async () => new Response("pong", { status: 201 });
+	const answer = await answerOrAbort(ask, signal, stop);
 	expect(answer.status).toBe(201);
 	await expect(answer.text()).resolves.toBe("pong");
+	abort();
+	await afterRejectionsAreReported();
+	expect(stop).not.toHaveBeenCalled();
 });
 
 it("cancels an answer whose signal aborts while it is still coming", async () => {
@@ -31,13 +36,15 @@ it("cancels an answer whose signal aborts while it is still coming", async () =>
 	const { signal, abort } = abortable();
 	const cancel = vi.fn();
 	const coming = new Response(new ReadableStream({ cancel }));
-	const answer = await answerOrAbort(async () => coming, signal);
+	const stop = vi.fn();
+	const answer = await answerOrAbort(async () => coming, signal, stop);
 
 	const read = answer.text();
 	abort();
 	await expect(read).rejects.toBe(signal.reason);
 	await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
 	await afterRejectionsAreReported();
+	expect(stop).toHaveBeenCalledOnce();
 	expect(unhandled).not.toHaveBeenCalled();
 });
 
@@ -54,10 +61,12 @@ it.each([
 	const { signal, abort } = abortable();
 	const cancel = vi.fn(whenCancelled);
 	let answer = (_: Response) => {};
-	const asked = answerOrAbort(() => new Promise((resolve) => (answer = resolve)), signal);
+	const stop = vi.fn();
+	const asked = answerOrAbort(() => new Promise((resolve) => (answer = resolve)), signal, stop);
 
 	abort();
 	await expect(asked).rejects.toBe(signal.reason);
+	expect(stop).toHaveBeenCalledOnce();
 	answer(new Response(new ReadableStream({ cancel })));
 	await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
 	await afterRejectionsAreReported();

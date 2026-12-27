@@ -3590,15 +3590,26 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#transport(accountId: string, grant: Granted): Transport {
 		if ("included" in grant) {
 			const through = this.#credentials(accountId);
-			const fetch: Transport["fetch"] = (_url, init) =>
-				answerOrAbort(
+			const fetch: Transport["fetch"] = (_url, init) => {
+				const askId = crypto.randomUUID();
+				return answerOrAbort(
 					() =>
 						through.included(
 							typeof init?.body === "string" ? init.body : "",
+							askId,
 							new Headers(init?.headers).get("x-session-affinity") ?? undefined,
 						),
 					init?.signal,
+					() =>
+						this.ctx.waitUntil(
+							through
+								.stopIncluded(askId)
+								.catch((error: unknown) =>
+									console.error("An included request ends once it falls silent:", error),
+								),
+						),
 				);
+			};
 			if (grant.included === "workers-ai") {
 				return { provider: "cloudflare-workers-ai", model: grant.pair.model, fetch };
 			}
