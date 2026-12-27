@@ -1,6 +1,7 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import { OPERATOR_KEY } from "../auth/setup.ts";
 import { openCodeRequests } from "./opencode.ts";
 import {
 	addSpecialist,
@@ -11,6 +12,8 @@ import {
 	owner,
 	post,
 } from "./owner.ts";
+import { LARGE, requestsWith, SMALL } from "./provider.ts";
+import { offerIncluded } from "./workers-ai.ts";
 
 async function setOverride(
 	context: BrowserContext,
@@ -81,5 +84,22 @@ describe("a bot's pair", () => {
 			status: 200,
 			body: { override: pinned },
 		});
+	});
+
+	it("can be one included model while another bot's is a different one", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await offerIncluded(context, [LARGE, SMALL]);
+		await chooseDefault(context, { connectionId: "included", model: LARGE });
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const small = { connectionId: "included", model: SMALL };
+		expect(await setOverride(context, workspaceId, writer, small)).toBe(204);
+		const unlisted = { connectionId: "included", model: "studio-unheard-of" };
+		expect(await setOverride(context, workspaceId, writer, unlisted)).not.toBe(204);
+
+		const before = (await requestsWith(OPERATOR_KEY)).length;
+		await post(context, workspaceId, botId, "Plan my day");
+		await post(context, workspaceId, writer, "Draft it");
+		const sent = (await requestsWith(OPERATOR_KEY)).slice(before);
+		expect(sent.map(({ model }) => model)).toEqual([LARGE, SMALL]);
 	});
 });
