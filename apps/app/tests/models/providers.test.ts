@@ -283,7 +283,7 @@ describe("a turn on another provider", () => {
 		const { id, key } = await connectProvider(context);
 		await failOpenCode(key, { status: 401 });
 		await post(context, workspaceId, botId, "Write the brief.");
-		await expect(connections(context)).resolves.toMatchObject([{ trouble: "ReconnectNeeded" }]);
+		await expect(connections(context)).resolves.toMatchObject([{ fault: "ReconnectNeeded" }]);
 
 		const wrong = await edit(context, id, { key: "sk-nobody" });
 		await expect(wrong.json()).resolves.toEqual({ failure: "KeyRefused" });
@@ -293,7 +293,7 @@ describe("a turn on another provider", () => {
 		await expect
 			.poll(() => turnsOf(context, workspaceId, botId), { timeout: 20_000 })
 			.toMatchObject([{ status: "completed", reply: "All done." }]);
-		expect((await connections(context))[0]).not.toHaveProperty("trouble");
+		expect((await connections(context))[0]).not.toHaveProperty("fault");
 	}, 60_000);
 
 	it("answers when the provider leaves out its usage", async () => {

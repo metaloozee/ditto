@@ -274,14 +274,14 @@ describe("a turn whose connection fault can't be recorded in full", () => {
 
 describe("a turn whose connection fault isn't saved at all", () => {
 	it.each([
-		{ fault: { status: 401 }, trouble: { trouble: "ReconnectNeeded" } },
+		{ fault: { status: 401 }, shown: { fault: "ReconnectNeeded" } },
 		{
 			fault: { status: 429, retryAfter: 600 },
-			trouble: { trouble: "Throttled", resetsAt: expect.any(String) },
+			shown: { fault: "Throttled", resetsAt: expect.any(String) },
 		},
 	])(
 		"isn't sent again before the fault of its $fault.status is",
-		async ({ fault, trouble }) => {
+		async ({ fault, shown }) => {
 			const { context, workspaceId, botId } = await owner();
 			const key = await connectKey(context);
 			await failNextOpenCodeRequest(key, fault);
@@ -292,7 +292,7 @@ describe("a turn whose connection fault isn't saved at all", () => {
 
 			await expect
 				.poll(async () => view(context), { timeout: 20_000 })
-				.toMatchObject({ connections: [trouble] });
+				.toMatchObject({ connections: [shown] });
 			await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
 		},
 		60_000,
@@ -411,7 +411,7 @@ describe("a recorded fault the bot reports again", () => {
 			.poll(async () => botStored(context, workspaceId, botId), { timeout: 15_000 })
 			.not.toHaveProperty("unrecorded");
 		await expect(view(context)).resolves.toMatchObject({
-			connections: [{ trouble: "ReconnectNeeded" }],
+			connections: [{ fault: "ReconnectNeeded" }],
 		});
 		await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
 	}, 60_000);

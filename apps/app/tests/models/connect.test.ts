@@ -207,7 +207,7 @@ describe("a model that can't use tools", () => {
 				"This reply stopped because its model can’t use tools. Choose another model and ask again.",
 			)
 			.waitFor();
-		expect((await connections(context))[0]).not.toHaveProperty("trouble");
+		expect((await connections(context))[0]).not.toHaveProperty("fault");
 		expect(JSON.stringify(await botStored(context, workspaceId, botId))).not.toContain(key);
 	});
 });

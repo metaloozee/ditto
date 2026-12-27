@@ -40,7 +40,7 @@ import {
 	pairLabel,
 	pairModel,
 } from "#/lib/model-access.ts";
-import { troubleView } from "#/lib/model-connections.ts";
+import { faultView } from "#/lib/model-connections.ts";
 
 export function TaskSheet({
 	open,
@@ -218,7 +218,7 @@ function ModelSetting({
 	const [choosing, setChoosing] = useState(override !== undefined);
 	const groups = modelGroups(access.connections, access.included);
 	const [firstPickable] = groups
-		.filter((group) => !group.trouble)
+		.filter((group) => !group.fault)
 		.flatMap(({ connectionId, models }) =>
 			models.filter((each) => !each.unavailable).map((each) => ({ connectionId, model: each.id })),
 		);
@@ -431,9 +431,9 @@ export function InterruptionCard({
 	const stopped = current === "Settled" ? undefined : current;
 	const view =
 		stopped &&
-		troubleView({
+		faultView({
 			name: connection?.name ?? "The model provider",
-			trouble: stopped,
+			fault: stopped,
 			resetsAt: connection?.resetsAt,
 		});
 	const actions = interruptionActions(current, turnPair, defaultPair);

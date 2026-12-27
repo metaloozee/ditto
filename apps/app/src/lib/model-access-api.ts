@@ -7,6 +7,7 @@ import type { ModelAccess, Pair } from "#/lib/model-access.ts";
 import {
 	type ConnectFailure,
 	type ConnectionEdit,
+	FAULT_STATES,
 	type KeyAnswer,
 	type NewConnection,
 	PROVIDER_KINDS,
@@ -55,7 +56,7 @@ const viewSchema: z.ZodMiniType<ModelAccessView> = z.object({
 			kind: z.enum(PROVIDER_KINDS),
 			name: z.string(),
 			url: z.string(),
-			trouble: z.optional(z.enum(["OutOfCredit", "Throttled", "Unavailable", "ReconnectNeeded"])),
+			fault: z.optional(z.enum(FAULT_STATES)),
 			resetsAt: z.optional(z.string()),
 			models: z.array(z.object({ id: z.string(), contextWindow: z.number() })),
 		}),

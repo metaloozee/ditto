@@ -174,7 +174,7 @@ const access: ModelAccess = {
 				{ id: "Model A", contextWindow: 128_000 },
 				{ id: "Model B", contextWindow: 128_000 },
 			],
-			trouble: "Throttled",
+			fault: "Throttled",
 		},
 	],
 };

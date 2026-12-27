@@ -5,7 +5,9 @@ export interface ConnectedModel {
 	contextWindow: number;
 }
 
-export type ConnectionTrouble = "OutOfCredit" | "Throttled" | "Unavailable" | "ReconnectNeeded";
+export const FAULT_STATES = ["OutOfCredit", "Throttled", "Unavailable", "ReconnectNeeded"] as const;
+
+export type FaultState = (typeof FAULT_STATES)[number];
 
 export interface ModelConnection {
 	id: string;
@@ -13,7 +15,7 @@ export interface ModelConnection {
 	name: string;
 	url: string;
 	models: readonly ConnectedModel[];
-	trouble?: ConnectionTrouble;
+	fault?: FaultState;
 	resetsAt?: Date;
 }
 
@@ -114,18 +116,18 @@ export function connectFailure(
 	}
 }
 
-export interface TroubleView {
+export interface FaultView {
 	label?: string;
 	detail: string;
 	fix?: { kind: "check" | "reconnect"; label: string };
 }
 
-export function troubleView({
+export function faultView({
 	name,
-	trouble,
+	fault,
 	resetsAt,
-}: Pick<ModelConnection, "name" | "resetsAt"> & { trouble: ConnectionTrouble }): TroubleView {
-	switch (trouble) {
+}: Pick<ModelConnection, "name" | "resetsAt"> & { fault: FaultState }): FaultView {
+	switch (fault) {
 		case "OutOfCredit":
 			return {
 				label: "Out of credit",

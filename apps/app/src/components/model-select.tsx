@@ -13,8 +13,8 @@ import {
 	isDown,
 	type ModelConnection,
 	resetDay,
-	troubleView,
-	type TroubleView,
+	faultView,
+	type FaultView,
 } from "#/lib/model-connections.ts";
 
 export interface ModelGroup {
@@ -22,7 +22,7 @@ export interface ModelGroup {
 	name: string;
 	source: ModelSource;
 	models: readonly { id: string; name: string; unavailable?: boolean }[];
-	trouble?: Pick<TroubleView, "label" | "detail" | "fix">;
+	fault?: Pick<FaultView, "label" | "detail" | "fix">;
 }
 
 export type ChosenModel = Pair & { name?: string };
@@ -31,12 +31,12 @@ export function modelGroups(
 	connections: readonly ModelConnection[],
 	included?: IncludedMonth,
 ): ModelGroup[] {
-	const own = connections.map(({ id, name, kind, models, trouble, resetsAt }): ModelGroup => ({
+	const own = connections.map(({ id, name, kind, models, fault, resetsAt }): ModelGroup => ({
 		connectionId: id,
 		name,
 		source: kind,
 		models: models.map((each) => ({ id: each.id, name: each.id })),
-		trouble: trouble && troubleView({ name, trouble, resetsAt }),
+		fault: fault && faultView({ name, fault, resetsAt }),
 	}));
 	if (!included) return own;
 	const group: ModelGroup = {
@@ -44,7 +44,7 @@ export function modelGroups(
 		name: "Included",
 		source: "included",
 		models: included.models,
-		trouble: included.reached
+		fault: included.reached
 			? {
 					label: "Limit reached",
 					detail: `Back on ${resetDay(included.resetsAt)}.`,
@@ -177,7 +177,7 @@ function ModelPicker({
 	const id = useId();
 	const [query, setQuery] = useState("");
 	const sought = query.trim().toLowerCase();
-	const usable = groups.filter((group) => !group.trouble);
+	const usable = groups.filter((group) => !group.fault);
 	const hasSearch = usable.reduce((sum, { models }) => sum + models.length, 0) >= SEARCH_FROM;
 	const found = usable.flatMap((group) => {
 		const models = group.name.toLowerCase().includes(sought)
@@ -185,7 +185,7 @@ function ModelPicker({
 			: group.models.filter(({ name }) => name.toLowerCase().includes(sought));
 		return models.length > 0 ? [{ ...group, models }] : [];
 	});
-	const troubled = sought ? [] : groups.filter((group) => group.trouble);
+	const faulty = sought ? [] : groups.filter((group) => group.fault);
 	const options = found.flatMap(({ connectionId, models }) =>
 		models.filter((each) => !each.unavailable).map(({ id: model }) => ({ connectionId, model })),
 	);
@@ -322,21 +322,21 @@ function ModelPicker({
 						))}
 					</div>
 				)}
-				{troubled.map((group) => (
+				{faulty.map((group) => (
 					<section key={group.connectionId} aria-labelledby={`${id}-${group.connectionId}`}>
 						<GroupHeading id={`${id}-${group.connectionId}`} group={group}>
-							<span className="shrink-0">{group.trouble?.label}</span>
+							<span className="shrink-0">{group.fault?.label}</span>
 						</GroupHeading>
 						<div className="flex items-center gap-3 ps-8 pe-2 pb-1 text-caption text-ink/70">
-							<p className="flex-1 text-pretty">{group.trouble?.detail}</p>
-							{group.trouble?.fix?.kind === "reconnect" && (
+							<p className="flex-1 text-pretty">{group.fault?.detail}</p>
+							{group.fault?.fix?.kind === "reconnect" && (
 								<Link
 									to="/settings"
 									search={{ section: "models" }}
 									onClick={onClose}
 									className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-md:h-10")}
 								>
-									{group.trouble.fix.label}
+									{group.fault.fix.label}
 								</Link>
 							)}
 						</div>

@@ -1,12 +1,12 @@
 import {
-	type ConnectionTrouble,
+	type FaultState,
 	type IncludedModel,
 	type IncludedMonth,
 	type ModelConnection,
 	PROVIDERS,
 } from "./model-connections.ts";
 
-export type ConnectionState = "Connected" | ConnectionTrouble;
+export type ConnectionState = "Connected" | FaultState;
 
 export interface Pair {
 	connectionId: string;
@@ -58,7 +58,7 @@ export const offersPair = (offered: Offered, pair: Pair) =>
 
 export function ownPair(access: ModelAccess, chosen: Pair | undefined): Pair | undefined {
 	if (chosen && chosen.connectionId !== INCLUDED && offersPair(access, chosen)) return chosen;
-	const usable = access.connections.find(({ trouble, models }) => !trouble && models.length > 0);
+	const usable = access.connections.find(({ fault, models }) => !fault && models.length > 0);
 	const [first] = usable?.models ?? [];
 	return usable && first && { connectionId: usable.id, model: first.id };
 }
@@ -84,10 +84,10 @@ export function samePair(a: Pair | undefined, b: Pair | undefined): boolean {
 }
 
 export function canMessage(access: ModelAccess): boolean {
-	return Boolean(access.included) || access.connections.some(({ trouble }) => !trouble);
+	return Boolean(access.included) || access.connections.some(({ fault }) => !fault);
 }
 
-export type Interruption = ConnectionTrouble | "Settled";
+export type Interruption = FaultState | "Settled";
 
 export type InterruptionAction =
 	| { kind: "resume"; pair: Pair; primary: true }

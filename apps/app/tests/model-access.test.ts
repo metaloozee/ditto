@@ -9,11 +9,7 @@ import {
 	samePair,
 	withModelId,
 } from "../src/lib/model-access.ts";
-import type {
-	ConnectionTrouble,
-	IncludedModel,
-	IncludedMonth,
-} from "../src/lib/model-connections.ts";
+import type { FaultState, IncludedModel, IncludedMonth } from "../src/lib/model-connections.ts";
 import { faultOf, limitReached, onOperatorsAccount } from "../src/lib/provider-fault.ts";
 
 const monthOf = (models: readonly IncludedModel[]): IncludedMonth => ({
@@ -43,9 +39,9 @@ it.each([
 	["Throttled", false],
 	["ReconnectNeeded", false],
 	["OutOfCredit", false],
-] satisfies [ConnectionTrouble | undefined, boolean][])(
-	"gates messages when a connection’s trouble is %s",
-	(trouble, allowed) => {
+] satisfies [FaultState | undefined, boolean][])(
+	"gates messages when a connection’s fault is %s",
+	(fault, allowed) => {
 		expect(
 			canMessage({
 				connections: [
@@ -55,7 +51,7 @@ it.each([
 						name: "Studio",
 						url: "https://models.example.com/v1",
 						models: [{ id: "Model A", contextWindow: 128_000 }],
-						trouble,
+						fault,
 					},
 				],
 			}),
@@ -156,13 +152,13 @@ describe("a pair on an included model", () => {
 });
 
 describe("a reply stopped by the spending limit", () => {
-	const connection = (id: string, trouble?: ConnectionTrouble) => ({
+	const connection = (id: string, fault?: FaultState) => ({
 		id,
 		kind: "custom" as const,
 		name: id,
 		url: "https://models.example.com/v1",
 		models: [{ id: "first", contextWindow: 128_000 }],
-		trouble,
+		fault,
 	});
 	const included = monthOf([{ id: "vendor/large", name: "Large" }]);
 	const large = { connectionId: "included", model: "vendor/large" };

@@ -137,7 +137,7 @@ const SEVERAL: ModelConnection[] = [
 			model("moonshotai/kimi-k3"),
 			model("deepseek/deepseek-v4.1"),
 		],
-		trouble: "OutOfCredit",
+		fault: "OutOfCredit",
 	},
 	{
 		id: "opencode",
@@ -145,7 +145,7 @@ const SEVERAL: ModelConnection[] = [
 		name: "OpenCode",
 		url: FIXED_ADDRESSES.opencode,
 		models: [model("glm-5.3"), model("deepseek-v4.1-flash")],
-		trouble: "ReconnectNeeded",
+		fault: "ReconnectNeeded",
 	},
 	{
 		id: "studio",
@@ -341,7 +341,7 @@ function useSampleConnections(state: PanelState, wait: Wait) {
 			setConnections((now) =>
 				now.map((each) =>
 					each.id === id
-						? { ...each, name, url, models, trouble: key ? undefined : each.trouble }
+						? { ...each, name, url, models, fault: key ? undefined : each.fault }
 						: each,
 				),
 			);
@@ -349,7 +349,7 @@ function useSampleConnections(state: PanelState, wait: Wait) {
 		onCheck: async (id) => {
 			await wait(900);
 			setConnections((now) =>
-				now.map((each) => (each.id === id ? { ...each, trouble: undefined } : each)),
+				now.map((each) => (each.id === id ? { ...each, fault: undefined } : each)),
 			);
 		},
 		onDisconnect: async (id) => {

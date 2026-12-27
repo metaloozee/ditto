@@ -97,7 +97,7 @@ import {
 import type { AppChange, AppConnection, BotApp, ShownApp } from "#/lib/apps.ts";
 import type { BotState } from "#/lib/bot-activity.ts";
 import {
-	type ConnectionTrouble,
+	type FaultState,
 	type IncludedMonth,
 	type ModelConnection,
 } from "#/lib/model-connections.ts";
@@ -249,13 +249,13 @@ const sites = (text: string, count = 3) => ({
 	everySite: false,
 	computer: "confirmed" as const,
 });
-const connected = (id: string, model: string, trouble?: ConnectionTrouble): ModelConnection => ({
+const connected = (id: string, model: string, fault?: FaultState): ModelConnection => ({
 	id,
 	kind: "opencode",
 	name: "OpenCode",
 	url: "https://opencode.ai/inference/openai/v1",
 	models: [{ id: model, contextWindow: 128_000 }],
-	trouble,
+	fault,
 });
 const access = (text: string) => ({
 	connections: [connected("oc", text), connected("oc-2", "Model B", "ReconnectNeeded")],
@@ -272,7 +272,7 @@ const connections = (text: string, count: number): ModelConnection[] =>
 		name: text,
 		url: "https://api.example.com/v1",
 		models: names(count, text).map((model) => ({ id: model, contextWindow: 128_000 })),
-		trouble: (["OutOfCredit", undefined, "ReconnectNeeded", "Unavailable"] as const)[at % 4],
+		fault: (["OutOfCredit", undefined, "ReconnectNeeded", "Unavailable"] as const)[at % 4],
 	}));
 const month = (text: string, count: number): IncludedMonth => ({
 	models: names(count, text).map((name) => ({ id: name, name, unavailable: name.endsWith("2") })),

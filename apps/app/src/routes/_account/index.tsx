@@ -142,6 +142,7 @@ import {
 	type Pair,
 	samePair,
 } from "#/lib/model-access.ts";
+import type { FaultState } from "#/lib/model-connections.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
 import { type StreamedReplies, streamedReplies } from "#/lib/streamed-replies.ts";
@@ -744,7 +745,7 @@ function Home() {
 
 	const running = exchanges.some((exchange) => exchange.status === "running");
 	const queueing =
-		exchanges.some(waits) || access.connections.some((each) => each.trouble === "Throttled");
+		exchanges.some(waits) || access.connections.some((each) => each.fault === "Throttled");
 	const pair = override ?? view.defaultPair;
 	const composer: ComposerMode = !session
 		? "opening"
@@ -2026,12 +2027,8 @@ function Opening({
 	);
 }
 
-function waitingOn(
-	access: ModelAccess,
-	pair: Pair,
-	stoppedBy: Exclude<Interruption, "Settled">,
-): Exclude<Interruption, "Settled"> {
-	return access.connections.find((each) => each.id === pair.connectionId)?.trouble ?? stoppedBy;
+function waitingOn(access: ModelAccess, pair: Pair, stoppedBy: FaultState): FaultState {
+	return access.connections.find((each) => each.id === pair.connectionId)?.fault ?? stoppedBy;
 }
 
 function Jumper({ to }: { to?: string }) {

@@ -46,7 +46,7 @@ import {
 	type IncludedMonth,
 	type ModelConnection,
 	nameList,
-	troubleView,
+	faultView,
 } from "#/lib/model-connections.ts";
 
 export interface EditStart {
@@ -235,8 +235,8 @@ function ConnectionRow({
 	onLeave: () => void;
 }) {
 	const [checking, setChecking] = useState(false);
-	const { kind, name, models, trouble, resetsAt } = connection;
-	const view = trouble && troubleView({ name, trouble, resetsAt });
+	const { kind, name, models, fault, resetsAt } = connection;
+	const view = fault && faultView({ name, fault, resetsAt });
 	const check = async (button: HTMLButtonElement) => {
 		setChecking(true);
 		try {
@@ -331,7 +331,7 @@ function EditConnectionSheet({
 	const [pending, setPending] = useState(false);
 	const moved = url.trim() !== connection.url;
 	const [keyRefused, setKeyRefused] = useState(
-		connection.trouble === "ReconnectNeeded" || start?.failure === "KeyRefused",
+		connection.fault === "ReconnectNeeded" || start?.failure === "KeyRefused",
 	);
 	const needsKey = moved || keyRefused;
 

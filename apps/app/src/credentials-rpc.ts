@@ -10,11 +10,12 @@ import type {
 	WhyUnrevoked,
 } from "./lib/apps.ts";
 import type { OperatorModel } from "./lib/included-settings.ts";
-import type { ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
+import type { ConnectionState, Pair } from "./lib/model-access.ts";
 import type {
 	ConnectedModel,
 	ConnectFailure,
 	ConnectionEdit,
+	FaultState,
 	IncludedMonth,
 	KeyAnswer,
 	ModelConnection,
@@ -33,7 +34,7 @@ export interface ModelAccessView {
 }
 
 export interface Fault {
-	state: Exclude<Interruption, "Settled">;
+	state: FaultState;
 	resetsAt?: string;
 	spendingLimit?: LimitScope;
 }

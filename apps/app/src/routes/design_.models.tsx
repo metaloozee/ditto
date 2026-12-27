@@ -18,7 +18,7 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { WorkspaceView } from "#/components/workspace.tsx";
 import { cn } from "#/lib/cn.ts";
 import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
-import { type ConnectionTrouble, type ModelConnection } from "#/lib/model-connections.ts";
+import { type FaultState, type ModelConnection } from "#/lib/model-connections.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 
 import {
@@ -54,7 +54,7 @@ const connection = (
 	id: string,
 	name: string,
 	models: readonly string[],
-	trouble?: ConnectionTrouble,
+	fault?: FaultState,
 	resetsAt?: Date,
 ): ModelConnection => ({
 	id,
@@ -62,11 +62,11 @@ const connection = (
 	name,
 	url: "https://opencode.ai/inference/openai/v1",
 	models: models.map((model) => ({ id: model, contextWindow: 128_000 })),
-	trouble,
+	fault,
 	resetsAt,
 });
-const opencode = (trouble?: ConnectionTrouble, resetsAt?: Date) =>
-	connection("oc", "OpenCode", ["Model A", "Model B"], trouble, resetsAt);
+const opencode = (fault?: FaultState, resetsAt?: Date) =>
+	connection("oc", "OpenCode", ["Model A", "Model B"], fault, resetsAt);
 const REFUSED = connection("oc-2", "Work OpenCode", ["Model D"], "ReconnectNeeded");
 
 const workspace: Workspace = {
@@ -138,12 +138,12 @@ function WorkspacePrototype({ state }: { state: State }) {
 	);
 	const [resumed, setResumed] = useState<Pair>();
 	const interruption = resumed ? "Settled" : INTERRUPTIONS[state];
-	const trouble = interruption === "Settled" ? undefined : interruption;
+	const fault = interruption === "Settled" ? undefined : interruption;
 	const access: ModelAccess =
 		state === "no-model"
 			? { connections: [REFUSED] }
 			: {
-					connections: [opencode(trouble, state === "limit" ? RESETS_AT : undefined), REFUSED],
+					connections: [opencode(fault, state === "limit" ? RESETS_AT : undefined), REFUSED],
 					included: {
 						models: [{ id: "model-c", name: "Model C" }],
 						used: 0,

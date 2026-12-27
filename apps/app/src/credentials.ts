@@ -472,7 +472,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 				name,
 				url,
 				models,
-				...(fault && { trouble: fault.state }),
+				...(fault && { fault: fault.state }),
 				...(fault?.resetsAt && { resetsAt: fault.resetsAt }),
 			};
 		});
