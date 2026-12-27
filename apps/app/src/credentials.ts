@@ -67,6 +67,7 @@ import {
 	usageInAnswer,
 } from "./lib/spending.ts";
 import { type CredentialsFaults, type OfferedForTest, testStageOnly } from "./lib/test-stage.ts";
+import { OpenRequests } from "./open-requests.ts";
 import {
 	askModel,
 	checkKey,
@@ -92,7 +93,6 @@ interface IncludedRequest {
 }
 
 const LONGEST_PROBE_ANSWER = 256;
-const LONGEST_SILENCE_MS = 10 * 60_000;
 
 function capped(request: CompletionRequest, most: number): CompletionRequest {
 	const { max_tokens, max_completion_tokens } = request;
@@ -106,11 +106,6 @@ function capped(request: CompletionRequest, most: number): CompletionRequest {
 			max_completion_tokens: Math.min(max_completion_tokens, most),
 		}),
 	};
-}
-
-interface Asked {
-	stop: AbortController;
-	silence?: ReturnType<typeof setTimeout>;
 }
 
 interface IncludedAsk {
@@ -248,7 +243,7 @@ async function seal(secret: string, plain: string, scope: string): Promise<Seale
 export class Credentials extends DurableObject<AuthEnv> implements CredentialsRpc {
 	#faults: Required<CredentialsFaults> = { alarms: 0, records: 0 };
 	readonly #waking = new Set<string>();
-	readonly #asked = new Map<string, Asked>();
+	readonly #open = new OpenRequests((id, cost) => this.#settle(id, cost));
 	readonly #apps = new AppConnections(
 		this.ctx.storage,
 		this.env,
@@ -599,7 +594,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	async stopIncluded(askId: string): Promise<void> {
-		this.#asked.get(askId)?.stop.abort(new Error("The bot stopped this request"));
+		this.#open.stop(askId, "The bot stopped this request");
 	}
 
 	async #sendIncluded(asked: CompletionRequest, ask: IncludedAsk): Promise<Response> {
@@ -614,10 +609,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (!this.#reserve(askId, mostItCanCost(request.body, model, longestAnswer), source)) {
 			return limitReached(monthAfter(this.#spending().month));
 		}
-		const stop = new AbortController();
-		this.#asked.set(askId, { stop });
-		this.#hearFrom(askId);
-		const signal = ask.timeout ? AbortSignal.any([stop.signal, ask.timeout]) : stop.signal;
+		const stopped = this.#open.open(askId);
+		const signal = ask.timeout ? AbortSignal.any([stopped, ask.timeout]) : stopped;
 		let response: Response;
 		try {
 			response = await answerOrAbort(
@@ -648,16 +641,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return includedUnavailable();
 	}
 
-	#hearFrom(askId: string): void {
-		const asked = this.#asked.get(askId);
-		if (!asked) return;
-		clearTimeout(asked.silence);
-		asked.silence = setTimeout(
-			() => asked.stop.abort(new Error("The provider fell silent")),
-			LONGEST_SILENCE_MS,
-		);
-	}
-
 	#reserve(id: string, cost: number, { accountLimit }: IncludedSource): boolean {
 		if (this.#isAtLimit()) return false;
 		const { kv } = this.ctx.storage;
@@ -672,8 +655,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	}
 
 	#settle(reservation: string, cost?: number): void {
-		clearTimeout(this.#asked.get(reservation)?.silence);
-		this.#asked.delete(reservation);
+		this.#open.close(reservation);
 		this.ctx.storage.kv.put(SPENDING, settle(this.#spending(), reservation, cost));
 		this.#isAtLimit();
 	}
@@ -697,9 +679,13 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			}
 		}
 		const usage = new StreamedUsage();
+		this.#open.costs(reservation, () => {
+			const used = usage.ofWholeAnswer();
+			return used && costOf(used, model.prices);
+		});
 		const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
 			transform: (chunk, controller) => {
-				this.#hearFrom(reservation);
+				this.#open.heard(reservation);
 				usage.read(chunk);
 				controller.enqueue(chunk);
 			},

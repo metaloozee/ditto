@@ -1,9 +1,21 @@
 function untilAborted(answer: Response, signal: AbortSignal, stop: () => void): Response {
 	if (!answer.body) return answer;
-	const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-	void answer.body.pipeTo(writable, { signal }).catch(() => {
-		if (signal.aborted) stop();
+	let abort = () => {};
+	const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+		start: (controller) => {
+			abort = () => {
+				controller.error(signal.reason);
+				stop();
+			};
+		},
 	});
+	signal.addEventListener("abort", abort, { once: true });
+	void answer.body
+		.pipeTo(writable)
+		.catch(() => {
+			if (!signal.aborted) stop();
+		})
+		.finally(() => signal.removeEventListener("abort", abort));
 	return new Response(readable, answer);
 }
 
@@ -23,7 +35,9 @@ export async function answerOrAbort(
 		};
 		signal.addEventListener("abort", abort, { once: true });
 		void answer
-			.then((response) => resolve(untilAborted(response, signal, stop)), reject)
+			.then((response) => {
+				if (!signal.aborted) resolve(untilAborted(response, signal, stop));
+			}, reject)
 			.finally(() => signal.removeEventListener("abort", abort));
 	});
 }
