@@ -1,0 +1,23 @@
+---
+status: accepted
+---
+
+# Let only the owner schedule work
+
+A schedule starts a turn when the owner isn't there, possibly for months. Bots read pages, emails and files that others wrote, and any of those could ask for a schedule. One planted that way would keep running long after the text that caused it is forgotten. Decided in [spec #201](https://github.com/metaloozee/ditto/issues/201), which isn't built yet.
+
+- **Only a turn that the owner's own message started can make or cancel a schedule.** Other turns don't have those tools: not a scheduled one, and not one that a task or another bot started. This is enforced in code, not by the reviewer.
+- **A scheduled turn acts on the owner's original message**, which is stored with the schedule. Reviewers judge commands and app changes against it. When the owner edits the schedule, the edit becomes those words.
+- **It gets no extra permission.** Approvals wait for the owner, and **Allow once** never covers the next run. The owner's saved **Always allow** rules apply as in any turn, with the same limits ([ADR-0015](0015-review-bot-actions-before-they-run.md)).
+- **One run for each due time, and never a pile.** A repeated alarm runs once ([ADR-0018](0018-write-down-what-is-owed-before-acting.md)). After downtime there is one late run. While the last run is still going or waits for the owner, the next is skipped.
+
+## Alternatives considered
+
+- **Let any turn propose a schedule for the owner to approve.** Useful when a bot notices something worth repeating, but it gives outside text a way to put requests on the Desk. The bot can suggest it in words, and the owner can answer.
+- **Refuse changes in scheduled turns.** Safer, but then a schedule could only report. Approvals already stop what the owner hasn't allowed.
+
+## Consequences
+
+- A page read in the owner's own turn could still try to talk the bot into a schedule. The bot therefore repeats the rule, the next run and the time zone in its reply, each result says that it came from a schedule and how to stop it, and Settings lists them all.
+- Work that needs an approval at night waits until the owner is back, and later runs are skipped until then.
+- Results show in Ditto only, with an unread mark. A reminder is missed if the owner doesn't open Ditto.
