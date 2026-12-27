@@ -18,6 +18,8 @@ describe("a provider's own error text", () => {
 	it.each([
 		["context_length_exceeded", `${SECRET}: maximum context length is 32000 tokens`],
 		["rate_limit_exceeded", `${SECRET}: Rate limit reached`],
+		["insufficient_quota", `${SECRET}: credit_balance_exhausted, see the rate limit guide`],
+		["tools_not_supported", `${SECRET}: No endpoints found that support tool use.`],
 		["The provider refused the request.", `${SECRET} is not allowed here`],
 	])("becomes %j, and keeps when to try again", async (message, said) => {
 		const told = await inOurWords(
@@ -50,6 +52,14 @@ describe("a provider's own error text", () => {
 			expect(text).toContain("rate_limit_exceeded");
 			expect(text).not.toContain(SECRET);
 		}
+	});
+
+	it("still says that credit ran out in the middle of a stream", async () => {
+		const metadata = { error_type: "payment_required" };
+		const sent = event({ error: { code: 402, message: `${SECRET} owes`, metadata } });
+		const text = await (await inOurWords(streamed(sent))).text();
+		expect(text).toContain("insufficient_quota");
+		expect(text).not.toContain(SECRET);
 	});
 });
 

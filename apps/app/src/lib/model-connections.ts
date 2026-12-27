@@ -38,8 +38,6 @@ export const PROVIDER_KINDS: readonly ProviderKind[] = [
 	"custom",
 ];
 
-export const CONNECTABLE_KINDS: readonly ProviderKind[] = ["opencode", "custom"];
-
 export interface ProviderAccess {
 	kind: ProviderKind;
 	url: string;
@@ -74,15 +72,19 @@ export type ConnectFailure =
 	| "AddressSilent"
 	| "Unavailable"
 	| "KeyRefused"
+	| "OutOfCredit"
 	| "ModelUnknown"
 	| "ModelWithoutTools";
 
 export function connectFailure(
 	failure: ConnectFailure,
 	name: string,
-	{ addressShown }: { addressShown: boolean },
+	{ addressShown, keyShown = true }: { addressShown: boolean; keyShown?: boolean },
 ): { field: ConnectField; text: string } {
-	const notResponding = `${name} isn’t responding. Try again in a moment.`;
+	const notResponding = {
+		field: addressShown ? "url" : keyShown ? "key" : "model",
+		text: `${name} isn’t responding. Try again in a moment.`,
+	} as const;
 	switch (failure) {
 		case "AddressRefused":
 			return {
@@ -92,11 +94,16 @@ export function connectFailure(
 		case "AddressSilent":
 			return addressShown
 				? { field: "url", text: "Nothing answered at this address." }
-				: { field: "key", text: notResponding };
+				: notResponding;
 		case "Unavailable":
-			return { field: addressShown ? "url" : "key", text: notResponding };
+			return notResponding;
 		case "KeyRefused":
 			return { field: "key", text: `${name} didn’t accept this key.` };
+		case "OutOfCredit":
+			return {
+				field: "model",
+				text: `Your account is out of credit. Add some at ${name}, then try again.`,
+			};
 		case "ModelUnknown":
 			return { field: "model", text: `${name} doesn’t offer this model to your key.` };
 		case "ModelWithoutTools":

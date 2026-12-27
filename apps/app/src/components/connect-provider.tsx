@@ -40,8 +40,9 @@ export const failedAs = (
 	failure: ConnectFailure,
 	name: string,
 	addressShown: boolean,
+	keyShown = true,
 ): FieldErrors => {
-	const { field, text } = connectFailure(failure, name, { addressShown });
+	const { field, text } = connectFailure(failure, name, { addressShown, keyShown });
 	return { [field]: text };
 };
 
@@ -145,7 +146,6 @@ export interface ConnectStart extends Partial<Draft> {
 }
 
 export interface ConnectProviderProps {
-	kinds?: readonly ProviderKind[];
 	onCheckKey: (access: ProviderAccess) => Promise<ConnectFailure | Unsent | KeyAnswer>;
 	onConnect: (asked: NewConnection) => Promise<ConnectFailure | Unsent | void>;
 }
@@ -155,7 +155,6 @@ export function ConnectProviderSheet({
 	onOpenChange,
 	finalFocus,
 	start = { step: "provider" },
-	kinds = PROVIDER_KINDS,
 	onCheckKey,
 	onConnect,
 }: ConnectProviderProps & {
@@ -274,7 +273,7 @@ export function ConnectProviderSheet({
 					<div className="px-2 py-1">
 						{step === "provider" && (
 							<ul className="-mx-2 flex flex-col">
-								{kinds.map((each) => (
+								{PROVIDER_KINDS.map((each) => (
 									<li key={each}>
 										<button
 											type="button"

@@ -6,6 +6,7 @@ import type {
 	KeyAnswer,
 	ProviderKind,
 } from "./lib/model-connections.ts";
+import { isOutOfCreditText, isWithoutToolsText } from "./lib/provider-fault.ts";
 import { parsed, type ProviderEnv, providerFetch, readUpTo } from "./provider-fetch.ts";
 import { providerModel, servedByOpenCode } from "./provider-model.ts";
 
@@ -37,17 +38,32 @@ export interface Provider {
 
 const bearer = (key: string) => ({ authorization: `Bearer ${key}` });
 const isRefused = (status: number) => status === 401 || status === 403;
-const askForList = (env: ProviderEnv, url: string, key: string) =>
-	providerFetch(env, url)(`${url}/models`, {
-		headers: bearer(key),
-		signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
-	});
 
-async function refusesAnyOtherKey(env: ProviderEnv, url: string): Promise<boolean> {
-	const madeUp = `made-up-${crypto.randomUUID()}`;
-	const answer = await askForList(env, url, madeUp).catch(() => null);
+const listTimeout = () => AbortSignal.timeout(LIST_TIMEOUT_MS);
+const askForList = (env: ProviderEnv, { kind, url, key }: Provider) =>
+	providerFetch(env, url)(
+		kind === "openrouter" ? `${url}/models?supported_parameters=tools` : `${url}/models`,
+		{ headers: bearer(key), signal: listTimeout() },
+	);
+
+async function refusesAnyOtherKey(env: ProviderEnv, provider: Provider): Promise<boolean> {
+	const key = `made-up-${crypto.randomUUID()}`;
+	const answer = await askForList(env, { ...provider, key }).catch(() => null);
 	await answer?.body?.cancel();
 	return answer !== null && isRefused(answer.status);
+}
+
+async function askOpenRouterAboutKey(
+	env: ProviderEnv,
+	{ url, key }: Provider,
+): Promise<"accepted" | "refused" | "unproven"> {
+	const answer = await providerFetch(env, url)(`${url}/key`, {
+		headers: bearer(key),
+		signal: listTimeout(),
+	}).catch(() => null);
+	await answer?.body?.cancel();
+	if (answer?.status === 401) return "refused";
+	return answer?.ok ? "accepted" : "unproven";
 }
 
 async function readList(answer: Response, kind: ProviderKind): Promise<string[] | "none"> {
@@ -61,30 +77,54 @@ async function readList(answer: Response, kind: ProviderKind): Promise<string[] 
 	return usable.length > 0 ? [...new Set(usable)].slice(0, MODELS_LISTED) : "none";
 }
 
-export async function checkKey(
+export async function listModels(
 	env: ProviderEnv,
-	{ kind, url, key }: Provider,
-): Promise<ConnectFailure | KeyAnswer> {
-	const [answer, checksKeys] = await Promise.all([
-		askForList(env, url, key).catch((error: unknown) =>
-			error instanceof Error && error.name === "TimeoutError" ? "slow" : "silent",
-		),
-		refusesAnyOtherKey(env, url),
-	]);
+	provider: Provider,
+): Promise<ConnectFailure | KeyAnswer["listed"]> {
+	const answer = await askForList(env, provider).catch((error: unknown) =>
+		error instanceof Error && error.name === "TimeoutError" ? "slow" : "silent",
+	);
 	if (answer === "silent") return "AddressSilent";
-	if (answer === "slow") return { listed: "none", accepted: false };
+	if (answer === "slow") return "none";
 	if (answer.status === 401 || CLOUDFLARE_FOUND_NO_SERVER.includes(answer.status)) {
 		await answer.body?.cancel();
 		return answer.status === 401 ? "KeyRefused" : "AddressSilent";
 	}
-	const listed = await readList(answer, kind).catch(() => "none" as const);
+	return readList(answer, provider.kind).catch(() => "none" as const);
+}
+
+export async function checkKey(
+	env: ProviderEnv,
+	provider: Provider,
+): Promise<ConnectFailure | KeyAnswer> {
+	if (provider.kind === "openrouter") {
+		const [listed, proof] = await Promise.all([
+			listModels(env, provider),
+			askOpenRouterAboutKey(env, provider),
+		]);
+		if (proof === "refused") return "KeyRefused";
+		if (typeof listed === "string" && listed !== "none") return listed;
+		return { listed, accepted: proof === "accepted" };
+	}
+	const [listed, checksKeys] = await Promise.all([
+		listModels(env, provider),
+		refusesAnyOtherKey(env, provider),
+	]);
+	if (typeof listed === "string" && listed !== "none") return listed;
 	return { listed, accepted: listed !== "none" && checksKeys };
 }
+
+const TRIED_TOOL = {
+	name: "current_time",
+	description: "Tells the current time.",
+	parameters: { type: "object", properties: {} },
+};
 
 export async function askModel(
 	env: ProviderEnv,
 	{ kind, url, key }: Provider,
 	model: ConnectedModel,
+	{ withTool = false }: { withTool?: boolean } = {},
 ): Promise<Response | "slow" | "silent"> {
 	const speaksResponses = providerModel({ kind, url }, model).api === "openai-responses";
 	return providerFetch(env, url)(`${url}/${speaksResponses ? "responses" : "chat/completions"}`, {
@@ -93,8 +133,17 @@ export async function askModel(
 		headers: { ...bearer(key), "content-type": "application/json" },
 		body: JSON.stringify(
 			speaksResponses
-				? { model: model.id, input: PROBE, store: false }
-				: { model: model.id, messages: [{ role: "user", content: PROBE }] },
+				? {
+						model: model.id,
+						input: PROBE,
+						store: false,
+						...(withTool && { tools: [{ type: "function", ...TRIED_TOOL }] }),
+					}
+				: {
+						model: model.id,
+						messages: [{ role: "user", content: PROBE }],
+						...(withTool && { tools: [{ type: "function", function: TRIED_TOOL }] }),
+					},
 		),
 	}).catch((error: unknown) =>
 		error instanceof Error && error.name === "TimeoutError" ? "slow" : "silent",
@@ -106,7 +155,7 @@ export async function tryModel(
 	provider: Provider,
 	model: ConnectedModel,
 ): Promise<ConnectFailure | null> {
-	const answer = await askModel(env, provider, model);
+	const answer = await askModel(env, provider, model, { withTool: true });
 	if (answer === "silent") return "AddressSilent";
 	if (answer === "slow") return "Unavailable";
 	const { status } = answer;
@@ -118,6 +167,8 @@ export async function tryModel(
 		return isAnswer ? null : "AddressSilent";
 	}
 	if (CLOUDFLARE_FOUND_NO_SERVER.includes(status)) return "AddressSilent";
+	if (status === 402 || isOutOfCreditText(said)) return "OutOfCredit";
+	if ([400, 404, 422].includes(status) && isWithoutToolsText(said)) return "ModelWithoutTools";
 	if ([400, 403, 404, 422].includes(status) && NAMES_THE_MODEL.test(said)) return "ModelUnknown";
 	if (isRefused(status)) return "KeyRefused";
 	if (status === 400 || status === 422) return "ModelUnknown";

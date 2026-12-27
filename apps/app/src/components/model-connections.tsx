@@ -77,7 +77,6 @@ export function ModelConnections({
 	included,
 	defaultModel,
 	onDefaultModelChange,
-	kinds,
 	onCheckKey,
 	onConnect,
 	onListModels,
@@ -194,7 +193,6 @@ export function ModelConnections({
 				onOpenChange={(open) => setConnecting((now) => ({ ...now, open }))}
 				finalFocus={() => connectButton.current ?? true}
 				start={connecting.start}
-				kinds={kinds}
 				onCheckKey={onCheckKey}
 				onConnect={onConnect}
 			/>
@@ -322,12 +320,13 @@ function EditConnectionSheet({
 }) {
 	const id = useId();
 	const body = useRef<HTMLFormElement>(null);
+	const addressShown = connection.kind === "custom";
 	const [name, setName] = useState(connection.name);
 	const [url, setUrl] = useState(start?.url ?? connection.url);
 	const [key, setKey] = useState("");
 	const [models, setModels] = useState(start?.models ?? connection.models);
 	const [errors, setErrors] = useState<FieldErrors>(() =>
-		start?.failure ? failedAs(start.failure, connection.name, true) : {},
+		start?.failure ? failedAs(start.failure, connection.name, addressShown) : {},
 	);
 	const [pending, setPending] = useState(false);
 	const moved = url.trim() !== connection.url;
@@ -360,7 +359,7 @@ function EditConnectionSheet({
 			if (failure === "unsent") return;
 			if (failure) {
 				if (failure === "KeyRefused") setKeyRefused(true);
-				return refuse(failedAs(failure, connection.name, true));
+				return refuse(failedAs(failure, connection.name, addressShown, needsKey));
 			}
 			onOpenChange(false);
 		} finally {
@@ -407,14 +406,16 @@ function EditConnectionSheet({
 						className="max-md:h-10"
 					/>
 				</div>
-				<AddressField
-					value={url}
-					onChange={(next) => {
-						setUrl(next);
-						clear("url");
-					}}
-					error={errors.url}
-				/>
+				{addressShown && (
+					<AddressField
+						value={url}
+						onChange={(next) => {
+							setUrl(next);
+							clear("url");
+						}}
+						error={errors.url}
+					/>
+				)}
 				<div
 					inert={!needsKey}
 					className={cn(

@@ -36,6 +36,18 @@ describe("a connection that fails", () => {
 		});
 	});
 
+	it("never points at a key that Edit doesn’t show", () => {
+		const shown = { addressShown: false, keyShown: false };
+		expect(connectFailure("Unavailable", "OpenAI", shown).field).toBe("model");
+	});
+
+	it("asks for credit, not for another key", () => {
+		expect(connectFailure("OutOfCredit", "OpenRouter", { addressShown: false })).toEqual({
+			field: "model",
+			text: "Your account is out of credit. Add some at OpenRouter, then try again.",
+		});
+	});
+
 	it("never points a preset’s owner at an address they can’t see", () => {
 		expect(connectFailure("AddressSilent", "OpenAI", { addressShown: false })).toEqual({
 			field: "key",

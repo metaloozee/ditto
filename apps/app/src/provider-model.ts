@@ -2,17 +2,18 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { OPENCODE_MODELS } from "@earendil-works/pi-ai/providers/opencode.models";
 
 import type { ConnectedModel, ProviderKind } from "./lib/model-connections.ts";
+import { FIXED_ADDRESSES } from "./lib/provider-address.ts";
 
-export const OPENCODE_ADDRESS = "https://opencode.ai/inference/openai/v1";
 export const SUGGESTED_OUTPUT_LIMIT = 16_384;
 
 const OPENCODE_DEFAULTS = ["deepseek-v4.1-flash", "glm-5.3", "glm-5.3-flash", "gpt-6-luna"];
 
-const isOpenAiHost = (address: string) => new URL(address).hostname === "api.openai.com";
+const takesToolsOnlyInResponses = (address: string) =>
+	new URL(address).hostname === new URL(FIXED_ADDRESSES.openai).hostname;
 
 const catalogued = (id: string): Model<Api> | undefined =>
 	Object.values<Model<Api>>(OPENCODE_MODELS).find(
-		(each) => each.id === id && each.baseUrl === OPENCODE_ADDRESS,
+		(each) => each.id === id && each.baseUrl === FIXED_ADDRESSES.opencode,
 	);
 
 export const servedByOpenCode = (id: string) => catalogued(id) !== undefined;
@@ -33,18 +34,18 @@ export function providerModel(
 		const maxTokens = Math.min(known.maxTokens, contextWindow);
 		return { ...known, baseUrl: url, contextWindow, maxTokens };
 	}
-	const model: Model<"openai-completions"> = {
+	const model = {
 		id,
 		name: id,
-		api: "openai-completions",
 		provider: kind === "opencode" ? "opencode" : "connection",
 		baseUrl: url,
 		reasoning: false,
-		input: ["text"],
+		input: ["text" as const],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow,
 		maxTokens: Math.min(SUGGESTED_OUTPUT_LIMIT, Math.floor(contextWindow / 4)),
-		compat: { supportsStore: isOpenAiHost(url) },
 	};
-	return model;
+	return takesToolsOnlyInResponses(url)
+		? { ...model, api: "openai-responses" }
+		: { ...model, api: "openai-completions", compat: { supportsStore: false } };
 }

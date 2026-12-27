@@ -1,3 +1,11 @@
+import type { ProviderKind } from "./model-connections.ts";
+
+export const FIXED_ADDRESSES: Record<Exclude<ProviderKind, "custom">, string> = {
+	openai: "https://api.openai.com/v1",
+	openrouter: "https://openrouter.ai/api/v1",
+	opencode: "https://opencode.ai/inference/openai/v1",
+};
+
 const PRIVATE_NAME = /(?:^|\.)(?:localhost|localdomain|local|internal|home\.arpa)$/;
 const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
 

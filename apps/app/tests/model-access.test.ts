@@ -2,6 +2,7 @@ import { expect, it } from "vite-plus/test";
 
 import { canMessage, interruptionActions } from "../src/lib/model-access.ts";
 import type { ConnectionTrouble } from "../src/lib/model-connections.ts";
+import { faultOf } from "../src/lib/provider-fault.ts";
 
 it("offers to resume a limited turn on the default pair only when it differs", () => {
 	const turn = { connectionId: "oc-1", model: "Model A" };
@@ -23,6 +24,7 @@ it.each([
 	["Unavailable", false],
 	["Throttled", false],
 	["ReconnectNeeded", false],
+	["OutOfCredit", false],
 ] satisfies [ConnectionTrouble | undefined, boolean][])(
 	"gates messages when a connection’s trouble is %s",
 	(trouble, allowed) => {
@@ -54,8 +56,30 @@ it("offers the recovery action for an interrupted turn and clears actions when i
 	expect(interruptionActions("Unavailable", turn, fallback)).toEqual([
 		{ kind: "check", primary: false },
 	]);
+	expect(interruptionActions("OutOfCredit", turn, fallback)).toEqual([
+		{ kind: "check", primary: false },
+	]);
 	expect(interruptionActions("ReconnectNeeded", turn, fallback)).toEqual([
 		{ kind: "reconnect", primary: true },
 	]);
 	expect(interruptionActions("Settled", turn, fallback)).toEqual([]);
+});
+
+it.each([
+	["a 402", 402, "", "OutOfCredit"],
+	["OpenAI’s empty balance", 429, "credit_balance_exhausted", "OutOfCredit"],
+	["OpenAI’s older quota error", 429, "insufficient_quota", "OutOfCredit"],
+	["a spent OpenAI project limit", 429, "project_spend_limit_exceeded", "OutOfCredit"],
+	["a spent OpenRouter key limit", 403, "openrouter_key_limit", "OutOfCredit"],
+	["a rate limit", 429, "Rate limit reached for requests", "Throttled"],
+	["a refused key", 401, "Incorrect API key provided", "ReconnectNeeded"],
+	["a forbidden request", 403, "Forbidden", "ReconnectNeeded"],
+	["an outage", 503, "server_is_overloaded", "Unavailable"],
+])("reads %s as its own fault", (_, status, said, state) => {
+	expect(faultOf({ status, headers: new Headers() }, said)).toEqual({ state });
+});
+
+it("keeps when a spent balance may be asked about again", () => {
+	const answer = { status: 402, headers: new Headers({ "retry-after": "60" }) };
+	expect(faultOf(answer)).toEqual({ state: "OutOfCredit", resetsAt: expect.any(String) });
 });

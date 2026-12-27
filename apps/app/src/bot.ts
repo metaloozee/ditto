@@ -68,7 +68,7 @@ import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { offersPair, type Pair } from "./lib/model-access.ts";
-import { faultOf } from "./lib/provider-fault.ts";
+import { faultOf, isWithoutToolsText } from "./lib/provider-fault.ts";
 import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
 import { SITE_SETS } from "./lib/site-sets.ts";
 import {
@@ -586,6 +586,9 @@ function wordsForThread(turn: Turn): string {
 }
 
 const MODEL_STOPPED = "The model stopped answering.";
+const MODEL_WITHOUT_TOOLS =
+	"This reply stopped because its model can’t use tools. Choose another model and ask again.";
+const OWNER_FIXES: readonly Fault["state"][] = ["OutOfCredit", "ReconnectNeeded"];
 const NO_MODEL = {
 	connection:
 		"This reply stopped because its model connection was removed. Choose a model and ask again.",
@@ -2409,7 +2412,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#broadcast({ type: "reconnect", request: reconnect });
 	}
 
-	#problemWith(turn: Turn, { ended }: Outcome): string | undefined {
+	#problemWith(turn: Turn, outcome: Outcome): string | undefined {
+		const { ended } = outcome;
+		if (ended === "failed" && isWithoutToolsText(outcome.error)) return MODEL_WITHOUT_TOOLS;
 		if (answersAwaited(turn).length > 0) return undefined;
 		const work = this.#appWork?.turnId === turn.id ? this.#appWork : null;
 		if (ended === "out-of-rounds") return RAN_OUT_OF_STEPS;
@@ -3593,7 +3598,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const seen: { answer: Response | "unreachable" | null } = { answer: null };
 		const faultFrom = (error?: string) => {
 			const found = faultOf(seen.answer, error);
-			return "included" in grant && found?.state === "ReconnectNeeded" ? null : found;
+			const isOperators = "included" in grant;
+			return isOperators && found && OWNER_FIXES.includes(found.state) ? null : found;
 		};
 		const nudged = () => signal.reason === CUT_OFF || signal.reason === GIVEN_UP;
 		this.#turn = turn;

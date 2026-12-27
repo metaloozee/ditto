@@ -95,7 +95,7 @@ describe("connecting another provider in Settings", () => {
 		await modelAccess(page).getByRole("button", { name: "Connect a provider" }).click();
 		const sheet = page.getByRole("dialog");
 		await sheet.getByRole("button", { name: /^Another provider/ }).waitFor();
-		expect(await sheet.getByRole("listitem").count()).toBe(2);
+		expect(await sheet.getByRole("listitem").count()).toBe(4);
 		await sheet.getByRole("button", { name: /^Another provider/ }).click();
 		await sheet.getByLabel("Address").fill(addressOf("no-list"));
 		await sheet.getByLabel("API key").fill(key);

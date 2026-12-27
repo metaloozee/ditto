@@ -1974,10 +1974,7 @@ function waitingOn(
 	pair: Pair,
 	stoppedBy: Exclude<Interruption, "Settled">,
 ): Exclude<Interruption, "Settled"> {
-	const state = access.connections.find((each) => each.id === pair.connectionId)?.trouble;
-	return state === "Throttled" || state === "Unavailable" || state === "ReconnectNeeded"
-		? state
-		: stoppedBy;
+	return access.connections.find((each) => each.id === pair.connectionId)?.trouble ?? stoppedBy;
 }
 
 function Jumper({ to }: { to?: string }) {
