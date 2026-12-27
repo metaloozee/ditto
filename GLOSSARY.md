@@ -67,7 +67,7 @@ _Avoid_: Trouble, error
 
 **Interruption**
 
-A turn stopped by a fault. It keeps its reply so far and its pair, and messages sent meanwhile wait behind it. It carries on on its own pair once the fault clears, or on another pair only when the owner resumes it there.
+A turn stopped by a fault. It keeps its reply so far and its pair, and messages sent meanwhile wait behind it. It carries on on its own pair once the fault clears, or on another pair only when the owner resumes it there. It ends if its model connection is removed.
 
 **Workspace**
 
