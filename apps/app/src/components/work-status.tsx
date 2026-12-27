@@ -1,12 +1,15 @@
 import { StopCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Beacon, Cipher, Knot, Pinwheel, Tide } from "loading-dev";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { TextMorph } from "torph/react";
 
 import type { TurnWork } from "#/bot-rpc.ts";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
+import { useFollowEnd } from "#/hooks/use-follow-end.ts";
+import { useSteadyText } from "#/hooks/use-steady-text.ts";
 import type { AppUse } from "#/lib/apps.ts";
+import { cn } from "#/lib/cn.ts";
 
 const WORK = {
 	thinking: { Loader: Tide, says: "Thinking" },
@@ -32,7 +35,7 @@ export function WorkStatus({ work = "thinking", use }: { work?: TurnWork; use?: 
 			<span aria-hidden className="grid size-5 shrink-0 place-items-center text-accent">
 				<span
 					key={work}
-					className="transition-[opacity,filter,scale] duration-300 ease-out-strong starting:scale-[0.25] starting:opacity-0 starting:blur-[4px] motion-reduce:scale-100 motion-reduce:blur-none"
+					className="grid transition-[opacity,filter,scale] duration-300 ease-out-strong starting:scale-[0.25] starting:opacity-0 starting:blur-[4px] motion-reduce:scale-100 motion-reduce:blur-none"
 				>
 					<Loader size={20} color="currentColor" />
 				</span>
@@ -70,14 +73,19 @@ export function ReplyBubble({
 	children?: React.ReactNode;
 }) {
 	const [isWatched] = useState(running);
+	const bubble = useRef<HTMLDivElement>(null);
+	const shown = useSteadyText(text, running);
+	const hasWords = shown.trim() !== "";
+	const status = running && work !== false && (work ?? (hasWords ? undefined : "thinking"));
+	useFollowEnd(bubble, shown);
 	return (
-		<ConversationBubble aria-busy={running}>
-			{text && (
-				<ConversationContent className="whitespace-pre-line">
-					<span className={isWatched ? "answer-in" : undefined}>{text}</span>
+		<ConversationBubble ref={bubble} aria-busy={running}>
+			{hasWords && (
+				<ConversationContent className={cn("whitespace-pre-line", isWatched && "message-in")}>
+					{shown}
 				</ConversationContent>
 			)}
-			{work && <WorkStatus work={work} use={use} />}
+			{status && <WorkStatus work={status} use={use} />}
 			{children}
 		</ConversationBubble>
 	);

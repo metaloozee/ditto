@@ -76,6 +76,7 @@ export interface Turn {
 	apps?: TurnAppUse[];
 	missingApp?: { app: ShownApp; accounts: number };
 	work?: TurnWork;
+	aside?: number;
 	problem?: string;
 	logged?: number;
 	startedAt: string;
