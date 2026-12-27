@@ -518,7 +518,7 @@ describe("an included model that stops answering", () => {
 		}
 		const stopped = await post(context, workspaceId, botId, "Write the brief.");
 		expect(stopped.body).toContain('"status":"interrupted"');
-		await limitIncluded(context, 1);
+		await limitIncluded(context, 0);
 		const writer = await addSpecialist(context, workspaceId, "Writer");
 		await post(context, workspaceId, writer, "Draft the summary.");
 		await expect(includedMonth(context)).resolves.toMatchObject({ reached: "account" });
