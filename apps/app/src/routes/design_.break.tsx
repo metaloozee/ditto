@@ -34,6 +34,7 @@ import { FilesPanel, type WorkspaceFile } from "#/components/files-panel.tsx";
 import { Field } from "#/components/form.tsx";
 import { HoodieSetting } from "#/components/hoodie.tsx";
 import { IdleBotsSection } from "#/components/idle-bots.tsx";
+import { IncludedInterruption, IncludedModels } from "#/components/included-models.tsx";
 import { MemoryReceipt, ProfileCaption, ShareCard } from "#/components/memory-share.tsx";
 import {
 	InterruptionCard,
@@ -43,6 +44,8 @@ import {
 	SteeredBubble,
 	UnsentNotice,
 } from "#/components/model-access.tsx";
+import { ModelChecklist } from "#/components/model-checklist.tsx";
+import { ModelConnections } from "#/components/model-connections.tsx";
 import { NotFound } from "#/components/not-found.tsx";
 import { PageHeader } from "#/components/page-header.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
@@ -95,6 +98,7 @@ import {
 } from "#/components/workspace.tsx";
 import type { AppChange, AppConnection, BotApp, ShownApp } from "#/lib/apps.ts";
 import type { BotState } from "#/lib/bot-activity.ts";
+import type { IncludedMonth, ModelConnection } from "#/lib/model-connections.ts";
 import type { Task } from "#/lib/tasks.ts";
 
 import { appNamed, APPS, GITHUB } from "./-apps-sample.ts";
@@ -251,6 +255,35 @@ const access = (text: string) => ({
 	],
 	included: text,
 });
+const connections = (text: string, count: number): ModelConnection[] =>
+	names(count).map((id, at) => ({
+		id,
+		kind: (["openai", "openrouter", "custom"] as const)[at % 3] ?? "custom",
+		name: text,
+		url: "https://api.example.com/v1",
+		models: names(count, text).map((model) => ({ id: model, contextWindow: 128_000 })),
+		trouble: (["OutOfCredit", undefined, "ReconnectNeeded", "Unavailable"] as const)[at % 4],
+	}));
+const month = (text: string, count: number): IncludedMonth => ({
+	models: names(count, text).map((name) => ({ id: name, name, unavailable: name.endsWith("2") })),
+	used: 4_370_000,
+	limit: 5_000_000,
+	resetsAt: new Date("2027-01-01T00:00:00Z"),
+});
+const modelConnections = (text: string, count: number) => (
+	<ModelConnections
+		connections={connections(text, count)}
+		included={month(text, 3)}
+		defaultModel={{ connectionId: "included", model: text }}
+		onDefaultModelChange={noop}
+		onCheckKey={async () => ({ listed: names(count, text) })}
+		onConnect={never}
+		onListModels={async () => names(count, text)}
+		onSave={never}
+		onCheck={async () => {}}
+		onDisconnect={async () => {}}
+	/>
+);
 const account = (text: string) => ({
 	displayName: text,
 	email: text.includes("@") ? text : `${text}@example.com`,
@@ -719,6 +752,67 @@ const PARTS: Record<string, Part> = {
 				state,
 				<StateBadge key={state} connection={{ provider: "opencode", state }} />,
 			]),
+		),
+	},
+	"model-connections": {
+		text: (text) => modelConnections(text, 4),
+		count: { show: (count) => modelConnections("Studio server", count), typical: 4 },
+	},
+	"model-checklist": {
+		text: (text) => (
+			<ModelChecklist
+				value={[{ id: text, contextWindow: 1_000_000 }]}
+				onChange={noop}
+				listed={names(3, text)}
+			/>
+		),
+		count: {
+			show: (count) => (
+				<ModelChecklist value={[]} onChange={noop} listed={names(count, "openai/gpt")} />
+			),
+			typical: 20,
+		},
+	},
+	"included-models": {
+		text: (text) => <IncludedModels month={month(text, 3)} ownModels />,
+		count: {
+			show: (count) => <IncludedModels month={month("Model", count)} ownModels={false} />,
+			typical: 3,
+		},
+		states: {
+			"Deployment limit and no account limit": (
+				<IncludedModels
+					month={{ ...month("Model", 3), limit: undefined, reached: "deployment" }}
+					ownModels
+				/>
+			),
+			"No limit and everything down": (
+				<IncludedModels
+					month={{
+						...month("Model", 0),
+						limit: undefined,
+						models: [{ id: "c", name: "Model C", unavailable: true }],
+					}}
+					ownModels
+				/>
+			),
+			"Very large amounts": (
+				<IncludedModels
+					month={{ ...month("Model", 1), used: 1_234_567_890_000, limit: 9_999_999_990_000 }}
+					ownModels
+				/>
+			),
+		},
+	},
+	"included-interruption": {
+		text: (text) => (
+			<IncludedInterruption
+				model={text}
+				stop={{ cause: "account", resetsAt: new Date("2027-01-01T00:00:00Z") }}
+				resumePair={text}
+				onResume={noop}
+				onCheck={noop}
+			/>
 		),
 	},
 	"idle-bots": {

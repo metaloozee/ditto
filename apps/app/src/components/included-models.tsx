@@ -22,7 +22,8 @@ import {
 const deploymentReached = (resetsAt: Date) =>
 	`This deployment has used its included models for this month. They’re back on ${resetDay(resetsAt)}.`;
 
-const unavailable = (names: string) => `${names} isn’t available right now. Ditto keeps checking.`;
+const unavailable = (names: readonly string[]) =>
+	`${nameList(names)} ${names.length === 1 ? "isn’t" : "aren’t"} available right now. Ditto keeps checking.`;
 
 function monthView(month: IncludedMonth, ownModels: boolean): { badge?: string; note?: string } {
 	const day = resetDay(month.resetsAt);
@@ -44,7 +45,7 @@ function monthView(month: IncludedMonth, ownModels: boolean): { badge?: string; 
 	const down = month.models.filter((each) => each.unavailable).map((each) => each.name);
 	return {
 		badge: state === "near" ? "Almost used up" : undefined,
-		note: down.length > 0 ? down.map(unavailable).join(" ") : undefined,
+		note: down.length > 0 ? unavailable(down) : undefined,
 	};
 }
 
@@ -121,7 +122,7 @@ function stopText(stop: IncludedStop, model: string): string {
 		case "deployment":
 			return deploymentReached(stop.resetsAt);
 		case "unavailable":
-			return unavailable(model);
+			return unavailable([model]);
 		case "removed":
 			return removedModel(model);
 	}

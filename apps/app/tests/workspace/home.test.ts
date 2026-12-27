@@ -885,6 +885,7 @@ describe("the model connections preview", () => {
 		await page.getByRole("button", { name: "More for OpenRouter" }).press("Enter");
 		await page.getByRole("menuitem", { name: "Disconnect…" }).press("Enter");
 		const sheet = page.getByRole("dialog", { name: "Disconnect OpenRouter?" });
+		await expect.poll(() => focused(sheet.getByRole("button", { name: "Cancel" }))).toBe(true);
 		await sheet.getByRole("button", { name: "Disconnect" }).press("Enter");
 		await sheet.waitFor({ state: "detached" });
 		await page.getByText("OpenRouter is disconnected").waitFor();

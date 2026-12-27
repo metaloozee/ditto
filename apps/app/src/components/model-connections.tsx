@@ -418,6 +418,9 @@ function EditConnectionSheet({
 			open={open}
 			onOpenChange={(next) => (next || !pending) && onOpenChange(next)}
 			finalFocus={finalFocus}
+			initialFocus={() =>
+				(needsKey && body.current?.querySelector<HTMLElement>('[type="password"]')) || true
+			}
 			title={`Edit ${connection.name}`}
 			actions={
 				<>
@@ -513,6 +516,7 @@ function DisconnectSheet({
 	finalFocus: () => HTMLElement | true;
 	onDisconnect: () => Promise<void>;
 }) {
+	const cancel = useRef<HTMLButtonElement>(null);
 	const [pending, setPending] = useState(false);
 	const disconnect = async () => {
 		setPending(true);
@@ -528,6 +532,7 @@ function DisconnectSheet({
 			open={open}
 			onOpenChange={(next) => (next || !pending) && onOpenChange(next)}
 			finalFocus={finalFocus}
+			initialFocus={() => cancel.current ?? true}
 			title={`Disconnect ${name}?`}
 			description="Ditto forgets this key. Bots that use it stop until you choose another model. Your other connections keep working."
 			actions={
@@ -535,7 +540,12 @@ function DisconnectSheet({
 					<Button variant="destructive" loading={pending} onClick={() => void disconnect()}>
 						Disconnect
 					</Button>
-					<Button variant="ghost" disabled={pending} onClick={() => onOpenChange(false)}>
+					<Button
+						ref={cancel}
+						variant="ghost"
+						disabled={pending}
+						onClick={() => onOpenChange(false)}
+					>
 						Cancel
 					</Button>
 				</>
