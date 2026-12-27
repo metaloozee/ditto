@@ -19,15 +19,26 @@ it("asks nothing once the signal is aborted", async () => {
 	expect(ask).not.toHaveBeenCalled();
 });
 
-it("leaves an answer that came in time alone when the signal aborts later", async () => {
+it("passes on an answer that came in time", async () => {
+	const { signal } = abortable();
+	const answer = await answerOrAbort(async () => new Response("pong", { status: 201 }), signal);
+	expect(answer.status).toBe(201);
+	await expect(answer.text()).resolves.toBe("pong");
+});
+
+it("cancels an answer whose signal aborts while it is still coming", async () => {
+	const unhandled = unhandledRejections();
 	const { signal, abort } = abortable();
 	const cancel = vi.fn();
-	const answer = new Response(new ReadableStream({ cancel }));
+	const coming = new Response(new ReadableStream({ cancel }));
+	const answer = await answerOrAbort(async () => coming, signal);
 
-	await expect(answerOrAbort(async () => answer, signal)).resolves.toBe(answer);
+	const read = answer.text();
 	abort();
+	await expect(read).rejects.toBe(signal.reason);
+	await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
 	await afterRejectionsAreReported();
-	expect(cancel).not.toHaveBeenCalled();
+	expect(unhandled).not.toHaveBeenCalled();
 });
 
 it.each([
