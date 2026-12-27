@@ -89,7 +89,15 @@ export type OpenCodeFault = {
 	body?: unknown;
 	retryAfter?: number;
 	location?: string;
+	only?: "large" | "limited";
 };
+
+const LARGE_REQUEST = 2_000;
+const OUTPUT_LIMIT = /"max_(?:completion_|output_)?tokens":/;
+
+const concerns = (fault: OpenCodeFault | undefined, sent: string) =>
+	fault?.only === undefined ||
+	(fault.only === "large" ? sent.length > LARGE_REQUEST : OUTPUT_LIMIT.test(sent));
 
 const OPENCODE_ERRORS: Record<number, unknown> = {
 	401: { error: { type: "AuthError", message: "Invalid API key." } },
@@ -298,7 +306,8 @@ export async function startFakeUpstream() {
 		const api = asked === "chat/completions" ? "chat-completions" : OPENCODE_APIS[url.pathname];
 		if (req.method === "POST" && api) {
 			const key = req.headers.authorization?.replace(/^Bearer /i, "") ?? null;
-			const { model, stream, input, messages, tools } = JSON.parse(await body(req)) as {
+			const text = await body(req);
+			const { model, stream, input, messages, tools } = JSON.parse(text) as {
 				model?: unknown;
 				stream?: unknown;
 				input?: unknown;
@@ -317,9 +326,14 @@ export async function startFakeUpstream() {
 				tools: [...toolNames(tools), ...addedTools(sent)],
 			});
 			const queued = openCodeFaults.findIndex((each) => each.key === key);
+			const keysFault = key ? openCodeKeyFaults.get(key) : undefined;
 			const fault =
 				(queued === -1 ? undefined : openCodeFaults.splice(queued, 1)[0]) ??
-				(key && openCodeKeys.has(key) ? openCodeKeyFaults.get(key) : { status: 401 });
+				(key && openCodeKeys.has(key)
+					? concerns(keysFault, text)
+						? keysFault
+						: undefined
+					: { status: 401 });
 			if (fault || !key) {
 				const { status, body: answer, retryAfter, location } = fault ?? { status: 401 };
 				res.writeHead(status, {

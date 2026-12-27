@@ -1,13 +1,29 @@
 import * as z from "zod/mini";
 
+import type { Fault } from "./credentials-rpc.ts";
+import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import type {
 	ConnectedModel,
 	ConnectFailure,
 	KeyAnswer,
 	ProviderKind,
 } from "./lib/model-connections.ts";
-import { isOutOfCreditText, isWithoutToolsText } from "./lib/provider-fault.ts";
-import { parsed, type ProviderEnv, providerFetch, readUpTo } from "./provider-fetch.ts";
+import {
+	faultOf,
+	isOutOfCreditText,
+	isWithoutToolsText,
+	onOperatorsAccount,
+} from "./lib/provider-fault.ts";
+import {
+	ERROR_BODY_LIMIT,
+	inOurWords,
+	modelFetch,
+	parsed,
+	type ProviderEnv,
+	providerFetch,
+	readUpTo,
+	REQUEST_REFUSED,
+} from "./provider-fetch.ts";
 import { providerModel, servedByOpenCode } from "./provider-model.ts";
 
 export const PROBE = "Reply with exactly one word: pong";
@@ -126,8 +142,9 @@ export async function askModel(
 	model: ConnectedModel,
 	{ withTool = false }: { withTool?: boolean } = {},
 ): Promise<Response | "slow" | "silent"> {
-	const speaksResponses = providerModel({ kind, url }, model).api === "openai-responses";
-	return providerFetch(env, url)(`${url}/${speaksResponses ? "responses" : "chat/completions"}`, {
+	const { api, maxTokens } = providerModel({ kind, url }, model);
+	const speaksResponses = api === "openai-responses";
+	return modelFetch(env, url)(`${url}/${speaksResponses ? "responses" : "chat/completions"}`, {
 		method: "POST",
 		signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
 		headers: { ...bearer(key), "content-type": "application/json" },
@@ -137,17 +154,74 @@ export async function askModel(
 						model: model.id,
 						input: PROBE,
 						store: false,
+						max_output_tokens: maxTokens,
 						...(withTool && { tools: [{ type: "function", ...TRIED_TOOL }] }),
 					}
 				: {
 						model: model.id,
 						messages: [{ role: "user", content: PROBE }],
+						max_completion_tokens: maxTokens,
 						...(withTool && { tools: [{ type: "function", function: TRIED_TOOL }] }),
 					},
 		),
 	}).catch((error: unknown) =>
 		error instanceof Error && error.name === "TimeoutError" ? "slow" : "silent",
 	);
+}
+
+const REFUSED_ONLY_THE_REQUEST = [400, 404, 405, 410, 413, 422];
+
+export async function answered(
+	answer: Response | "unreachable" | null,
+	own: boolean,
+): Promise<"ok" | Fault | null> {
+	if (answer === "unreachable" || answer === null) return faultOf(answer);
+	if (answer.ok) {
+		await answer.body?.cancel();
+		return "ok";
+	}
+	const fault = faultOf(answer, await readUpTo(answer, ERROR_BODY_LIMIT).catch(() => ""));
+	if (!own) return onOperatorsAccount(fault);
+	const isRequestsFault = REFUSED_ONLY_THE_REQUEST.includes(answer.status);
+	return isRequestsFault && fault?.state !== "OutOfCredit" ? "ok" : fault;
+}
+
+export const requestRefused = (status = 400) =>
+	Response.json({ error: { message: REQUEST_REFUSED } }, { status });
+
+async function isKeysFault(answer: Response): Promise<boolean> {
+	return (
+		answer.status === 403 &&
+		faultOf(answer, await answer.clone().text())?.state === "ReconnectNeeded"
+	);
+}
+
+async function proveKey(
+	env: ProviderEnv,
+	provider: Provider,
+	model: ConnectedModel,
+): Promise<Response> {
+	const proof = await askModel(env, provider, model);
+	if (typeof proof === "string") return requestRefused(503);
+	if (proof.ok) {
+		await proof.body?.cancel();
+		return requestRefused();
+	}
+	const told = await inOurWords(proof);
+	return (await answered(told.clone(), true)) === "ok" ? requestRefused() : told;
+}
+
+export function fetchForTurn(
+	env: ProviderEnv,
+	provider: Provider,
+	model: ConnectedModel,
+): typeof fetch {
+	const send = modelFetch(env, provider.url);
+	return async (input, init) => {
+		const answer = await inOurWords(await send(input, init));
+		if (!(await isKeysFault(answer))) return answer;
+		return answerOrAbort(() => proveKey(env, provider, model), init?.signal);
+	};
 }
 
 export async function tryModel(

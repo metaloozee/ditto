@@ -86,7 +86,8 @@ import {
 	searchMemory,
 	writeFileTool,
 } from "./memory-files.ts";
-import { inOurWords, providerFetch } from "./provider-fetch.ts";
+import { fetchForTurn } from "./provider-check.ts";
+import { REQUEST_REFUSED } from "./provider-fetch.ts";
 import { completionsModel, providerModel } from "./provider-model.ts";
 import { repeatsWhatOnlyRecalled } from "./recalled-words.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
@@ -589,11 +590,18 @@ const KEY_STAYS_WITH_CREDENTIALS = "the-operators-key-stays-with-credentials";
 const MODEL_STOPPED = "The model stopped answering.";
 const MODEL_WITHOUT_TOOLS =
 	"This reply stopped because its model can’t use tools. Choose another model and ask again.";
+const TURN_REFUSED = "This reply stopped because the provider refused the request.";
 const NO_MODEL = {
 	connection:
 		"This reply stopped because its model connection was removed. Choose a model and ask again.",
 	model: "This reply stopped because its model is no longer offered. Choose a model and ask again.",
 };
+
+const isRefusal = (outcome: Outcome, answer: Response | "unreachable" | null) =>
+	outcome.ended === "failed" &&
+	outcome.error.includes(REQUEST_REFUSED) &&
+	answer instanceof Response &&
+	!answer.ok;
 
 const checksResult = ({ result }: Turn) => result !== undefined && !result.stalled;
 
@@ -3625,12 +3633,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				},
 			};
 		}
-		const send = providerFetch(this.env, grant.url);
 		return {
 			provider: grant.kind === "opencode" ? "opencode" : "connection",
 			model: grant.model.id,
 			credential: { type: "api_key", key: grant.key },
-			fetch: async (input, init) => inOurWords(await send(input, init)),
+			fetch: fetchForTurn(this.env, grant, grant.model),
 			offered: providerModel(grant, grant.model),
 		};
 	}
@@ -3713,10 +3720,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 							(step, aside) =>
 								this.#shows(turn, workOf(step), aside === undefined ? undefined : base + aside),
 						);
-			const problem = this.#problemWith(turn, outcome);
+			if (outcome.ended === "failed" && !signal.aborted) fault = faultFrom(outcome.error);
+			const problem =
+				this.#problemWith(turn, outcome) ??
+				(!fault && isRefusal(outcome, seen.answer) ? TURN_REFUSED : undefined);
 			if (problem && !signal.aborted) turn.problem = problem;
 			const failed = outcome.ended === "failed" ? outcome.error : (turn.problem ?? null);
-			if (outcome.ended === "failed" && !signal.aborted) fault = faultFrom(outcome.error);
 			status =
 				outcome.ended === "stopped" || (signal.aborted && !(nudged() && outcome.ended !== "failed"))
 					? "stopped"

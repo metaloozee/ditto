@@ -53,7 +53,7 @@ import {
 	PROVIDERS,
 } from "./lib/model-connections.ts";
 import { baseAddress, FIXED_ADDRESSES } from "./lib/provider-address.ts";
-import { faultOf, limitReached, onOperatorsAccount } from "./lib/provider-fault.ts";
+import { limitReached } from "./lib/provider-fault.ts";
 import {
 	costOf,
 	dearestRequest,
@@ -67,14 +67,16 @@ import {
 import { type CredentialsFaults, type OfferedForTest, testStageOnly } from "./lib/test-stage.ts";
 import { OpenRequests } from "./open-requests.ts";
 import {
+	answered,
 	askModel,
 	checkKey,
 	listModels,
 	PROBE,
 	type Provider,
+	requestRefused,
 	tryModel,
 } from "./provider-check.ts";
-import { ERROR_BODY_LIMIT, inOurWords, providerFetch, readUpTo } from "./provider-fetch.ts";
+import { inOurWords, providerFetch } from "./provider-fetch.ts";
 import { openCodeDefaults } from "./provider-model.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
 
@@ -185,23 +187,6 @@ function nextProbe(attempt: number, resetsAt: string | undefined, now = Date.now
 const probed = (stored: StoredFault) => stored.state !== "ReconnectNeeded";
 
 const bare = ({ state, resetsAt }: Fault): Fault => (resetsAt ? { state, resetsAt } : { state });
-
-const REFUSED_ONLY_THE_REQUEST = [400, 404, 405, 410, 413, 422];
-
-async function answered(
-	answer: Response | "unreachable" | null,
-	own: boolean,
-): Promise<"ok" | Fault | null> {
-	if (answer === "unreachable" || answer === null) return faultOf(answer);
-	if (answer.ok) {
-		await answer.body?.cancel();
-		return "ok";
-	}
-	const fault = faultOf(answer, await readUpTo(answer, ERROR_BODY_LIMIT).catch(() => ""));
-	if (!own) return onOperatorsAccount(fault);
-	const isRequestsFault = REFUSED_ONLY_THE_REQUEST.includes(answer.status);
-	return isRequestsFault && fault?.state !== "OutOfCredit" ? "ok" : fault;
-}
 
 const base64 = (bytes: ArrayBuffer | Uint8Array) =>
 	btoa(String.fromCharCode(...new Uint8Array(bytes)));
@@ -646,10 +631,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (!MAY_REFUSE_THE_OPERATOR.includes(status)) return response;
 		await response.body?.cancel();
 		if (!ask.isProbe && (await this.#probeIncluded(request.model)).ok) {
-			return Response.json(
-				{ error: { message: "The provider refused the request." } },
-				{ status: 400 },
-			);
+			return requestRefused();
 		}
 		console.error(`The included models' provider refused the operator with status ${status}`);
 		return includedUnavailable();

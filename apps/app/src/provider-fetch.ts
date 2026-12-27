@@ -6,6 +6,7 @@ import { belongsTo } from "./lib/provider-address.ts";
 import { knownReasonIn } from "./lib/provider-fault.ts";
 
 export const ERROR_BODY_LIMIT = 16_384;
+export const REQUEST_REFUSED = "The provider refused the request.";
 const KEPT_HEADERS = ["retry-after", "retry-after-ms", "x-should-retry"];
 
 export type ProviderEnv = Pick<AuthEnv, "BETTER_AUTH_URL" | "OAUTH_UPSTREAM">;
@@ -32,7 +33,7 @@ function reasonIn(said: string): string {
 	if (known) return known;
 	return getOverflowPatterns().some((pattern) => pattern.test(said))
 		? "context_length_exceeded"
-		: "The provider refused the request.";
+		: REQUEST_REFUSED;
 }
 
 export function parsed(text: string): unknown {
@@ -42,6 +43,25 @@ export function parsed(text: string): unknown {
 	} catch {
 		return undefined;
 	}
+}
+
+const REFUSES_BY_ITS_CONTENT = [400, 422];
+const NAMES_THE_OUTPUT_LIMIT =
+	/max_(?:completion_|output_|new_)?tokens|maxOutputTokens|(?:output|completion) tokens|in the completion/i;
+
+const limitedRequest = z.looseObject({
+	max_tokens: z.optional(z.unknown()),
+	max_completion_tokens: z.optional(z.unknown()),
+	max_output_tokens: z.optional(z.unknown()),
+});
+
+function withoutOutputLimit(body: unknown): string | undefined {
+	if (typeof body !== "string") return undefined;
+	const sent = limitedRequest.safeParse(parsed(body)).data;
+	if (!sent) return undefined;
+	const { max_tokens, max_completion_tokens, max_output_tokens, ...rest } = sent;
+	const limits = [max_tokens, max_completion_tokens, max_output_tokens];
+	return limits.some((limit) => limit !== undefined) ? JSON.stringify(rest) : undefined;
 }
 
 const told = z.unknown().check(z.refine((error) => Boolean(error)));
@@ -115,5 +135,17 @@ export function providerFetch(env: ProviderEnv, address: string): typeof fetch {
 			throw new Error("A model request left its connection's address, so it wasn't sent");
 		}
 		return fetch(env.OAUTH_UPSTREAM ? throughTestUpstream(request, env.OAUTH_UPSTREAM) : request);
+	};
+}
+
+export function modelFetch(env: ProviderEnv, address: string): typeof fetch {
+	const send = providerFetch(env, address);
+	return async (input, init) => {
+		const answer = await send(input, init);
+		if (!REFUSES_BY_ITS_CONTENT.includes(answer.status)) return answer;
+		const { status, headers } = answer;
+		const said = await readUpTo(answer, ERROR_BODY_LIMIT).catch(() => "");
+		const body = NAMES_THE_OUTPUT_LIMIT.test(said) ? withoutOutputLimit(init?.body) : undefined;
+		return body ? send(input, { ...init, body }) : new Response(said, { status, headers });
 	};
 }
