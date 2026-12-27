@@ -1,73 +1,6 @@
+import { type ModelConnection, PROVIDERS } from "./model-connections.ts";
+
 export type ConnectionState = "Connected" | "Throttled" | "Unavailable" | "ReconnectNeeded";
-
-export type ConnectionProvider = "opencode";
-
-export interface Connection {
-	id: string;
-	provider: ConnectionProvider;
-	state: ConnectionState;
-	resetsAt?: Date;
-	models: readonly string[];
-}
-
-export const OPENCODE_MODELS: readonly string[] = [
-	"deepseek-v4.1-flash",
-	"glm-5.3",
-	"glm-5.3-flash",
-	"gpt-6-luna",
-];
-
-export const PROVIDER_NAMES: Record<ConnectionProvider, string> = {
-	opencode: "OpenCode",
-};
-
-const CREDENTIAL: Record<ConnectionProvider, { issuer: string; noun: string }> = {
-	opencode: { issuer: "OpenCode", noun: "key" },
-};
-
-export type StateActionKind = "disconnect" | "check" | "reconnect";
-
-export interface StateView {
-	label?: string;
-	detail?: string;
-	action?: { kind: StateActionKind; label: string; primary: boolean };
-}
-
-export function stateView(
-	connection: Pick<Connection, "state" | "resetsAt"> & { provider?: ConnectionProvider },
-	format: { locale?: string; timeZone?: string } = {},
-): StateView {
-	const { issuer, noun } = connection.provider
-		? CREDENTIAL[connection.provider]
-		: { issuer: "The model provider", noun: "credential" };
-	switch (connection.state) {
-		case "Connected":
-			return {
-				action: { kind: "disconnect", label: "Disconnect", primary: false },
-			};
-		case "Throttled":
-			return {
-				label: "Limit reached",
-				detail: connection.resetsAt
-					? `Resets at ${connection.resetsAt.toLocaleTimeString(format.locale ?? "en-US", {
-							hour: "numeric",
-							minute: "2-digit",
-							timeZone: format.timeZone,
-						})}`
-					: "Your bots carry on when it lifts.",
-			};
-		case "Unavailable":
-			return {
-				detail: `${issuer} isn’t responding. Ditto keeps checking.`,
-				action: { kind: "check", label: "Check again", primary: false },
-			};
-		case "ReconnectNeeded":
-			return {
-				detail: `${issuer} no longer accepts this ${noun}.`,
-				action: { kind: "reconnect", label: "Reconnect", primary: true },
-			};
-	}
-}
 
 export interface Pair {
 	connectionId: string;
@@ -77,60 +10,26 @@ export interface Pair {
 export const INCLUDED = "included";
 
 export interface ModelAccess {
-	connections: readonly Connection[];
+	connections: readonly ModelConnection[];
 	included?: string;
 }
 
 type Offered = Pick<ModelAccess, "included"> & {
-	connections: readonly Pick<Connection, "id" | "models">[];
+	connections: readonly Pick<ModelConnection, "id" | "models">[];
 };
 
 export function offersPair({ connections, included }: Offered, pair: Pair): boolean {
 	if (pair.connectionId === INCLUDED) return pair.model === included;
 	return connections.some(
-		({ id, models }) => id === pair.connectionId && models.includes(pair.model),
+		({ id, models }) => id === pair.connectionId && models.some((each) => each.id === pair.model),
 	);
-}
-
-export function isUsable(state: ConnectionState): boolean {
-	return state === "Connected";
-}
-
-export interface PairGroup {
-	key: string;
-	label: string;
-	status?: string;
-	disabled: boolean;
-	pairs: Pair[];
-}
-
-export function pairGroups(access: ModelAccess): PairGroup[] {
-	const groups: PairGroup[] = access.connections.map((connection) => {
-		const usable = isUsable(connection.state);
-		return {
-			key: connection.id,
-			label: PROVIDER_NAMES[connection.provider],
-			...(usable ? {} : { status: stateView(connection).label }),
-			disabled: !usable,
-			pairs: connection.models.map((model) => ({ connectionId: connection.id, model })),
-		};
-	});
-	if (access.included) {
-		groups.push({
-			key: INCLUDED,
-			label: "Included",
-			disabled: false,
-			pairs: [{ connectionId: INCLUDED, model: access.included }],
-		});
-	}
-	return groups;
 }
 
 export function pairSource(access: ModelAccess, pair: Pair): string {
 	const connection = access.connections.find((each) => each.id === pair.connectionId);
-	if (connection) return PROVIDER_NAMES[connection.provider];
+	if (connection) return connection.name;
 	if (pair.connectionId === INCLUDED) return "Included";
-	if (pair.connectionId === "opencode") return PROVIDER_NAMES.opencode;
+	if (pair.connectionId === "opencode") return PROVIDERS.opencode.name;
 	return "Disconnected";
 }
 
@@ -143,9 +42,7 @@ export function samePair(a: Pair | undefined, b: Pair | undefined): boolean {
 }
 
 export function canMessage(access: ModelAccess): boolean {
-	return (
-		Boolean(access.included) || access.connections.some((connection) => isUsable(connection.state))
-	);
+	return Boolean(access.included) || access.connections.some(({ trouble }) => !trouble);
 }
 
 export type Interruption = "Throttled" | "Unavailable" | "ReconnectNeeded" | "Settled";

@@ -41,7 +41,16 @@ function DeletionDesigns() {
 
 const ACCESS: ModelAccess = {
 	connections: [
-		{ id: "oc", provider: "opencode", state: "Connected", models: ["GLM-5.2", "Kimi K3"] },
+		{
+			id: "oc",
+			kind: "opencode",
+			name: "OpenCode",
+			url: "https://opencode.ai/inference/openai/v1",
+			models: [
+				{ id: "GLM-5.2", contextWindow: 128_000 },
+				{ id: "Kimi K3", contextWindow: 128_000 },
+			],
+		},
 	],
 };
 const PAIR: Pair = { connectionId: "oc", model: "GLM-5.2" };

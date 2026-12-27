@@ -2,7 +2,15 @@ import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import { openCodeRequests } from "./opencode.ts";
-import { addSpecialist, botPath, chooseDefault, connectKey, owner, post } from "./owner.ts";
+import {
+	addSpecialist,
+	botPath,
+	chooseDefault,
+	connectKey,
+	openCodePair,
+	owner,
+	post,
+} from "./owner.ts";
 
 async function setOverride(
 	context: BrowserContext,
@@ -30,14 +38,14 @@ describe("a bot's pair", () => {
 		const { context, workspaceId, botId } = await owner();
 		const key = await connectKey(context, "deepseek-v4.1-flash");
 		const specialist = await addSpecialist(context, workspaceId);
-		const pinned = { connectionId: "opencode", model: "glm-5.3-flash" };
+		const pinned = await openCodePair(context, "glm-5.3-flash");
 		expect(await setOverride(context, workspaceId, specialist, pinned)).toBe(204);
 
 		expect((await post(context, workspaceId, botId, "Plan my day")).status).toBe(200);
 		expect((await post(context, workspaceId, specialist, "Find sources")).status).toBe(200);
 		await expect(turnModels(key)).resolves.toEqual(["deepseek-v4.1-flash", "glm-5.3-flash"]);
 
-		await chooseDefault(context, { connectionId: "opencode", model: "glm-5.3" });
+		await chooseDefault(context, await openCodePair(context, "glm-5.3"));
 		expect((await post(context, workspaceId, botId, "And tomorrow?")).status).toBe(200);
 		expect((await post(context, workspaceId, specialist, "More sources")).status).toBe(200);
 		await expect(turnModels(key)).resolves.toEqual([
@@ -60,7 +68,7 @@ describe("a bot's pair", () => {
 		const alice = await owner();
 		const bob = await owner();
 		await Promise.all([connectKey(alice.context), connectKey(bob.context)]);
-		const pinned = { connectionId: "opencode", model: "glm-5.3-flash" };
+		const pinned = await openCodePair(alice.context, "glm-5.3-flash");
 		expect(await setOverride(alice.context, alice.workspaceId, alice.botId, pinned)).toBe(204);
 
 		for (const workspaceId of [alice.workspaceId, bob.workspaceId]) {

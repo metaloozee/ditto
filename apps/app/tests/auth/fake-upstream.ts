@@ -41,12 +41,24 @@ export type GoogleAuthorization = GoogleIdentity | { cancel: true };
 
 export type OpenCodeApi = "responses" | "chat-completions";
 
+const OPENCODE = "/opencode.ai/inference/openai/v1";
 const OPENCODE_APIS: Record<string, OpenCodeApi> = {
-	"/opencode.ai/inference/openai/v1/responses": "responses",
-	"/opencode.ai/inference/openai/v1/chat/completions": "chat-completions",
+	[`${OPENCODE}/responses`]: "responses",
+	[`${OPENCODE}/chat/completions`]: "chat-completions",
 };
+const OPENCODE_LISTED = [
+	"deepseek-v4.1-flash",
+	"glm-5.3",
+	"glm-5.3-flash",
+	"gpt-6-luna",
+	"claude-opus-5.6",
+];
+
+export const CUSTOM_LISTED = ["studio-large", "studio-small"];
+const CUSTOM_PATH = /^\/([a-z-]+)[a-z0-9-]*\.provider\.example\/v1\/(models|chat\/completions)$/;
 
 export type OpenCodeRequest = {
+	host: string;
 	api: OpenCodeApi;
 	key: string | null;
 	model: unknown;
@@ -62,7 +74,12 @@ const toolNames = (tools: unknown) =>
 			)
 		: [];
 
-export type OpenCodeFault = { status: number; body?: unknown; retryAfter?: number };
+export type OpenCodeFault = {
+	status: number;
+	body?: unknown;
+	retryAfter?: number;
+	location?: string;
+};
 
 const OPENCODE_ERRORS: Record<number, unknown> = {
 	401: { error: { type: "AuthError", message: "Invalid API key." } },
@@ -70,7 +87,11 @@ const OPENCODE_ERRORS: Record<number, unknown> = {
 	503: { error: { type: "server_error", message: "Service unavailable." } },
 };
 
-export type OpenCodeReply = ModelReply & { limited?: boolean };
+export type OpenCodeReply = ModelReply & {
+	limited?: boolean;
+	cut?: boolean;
+	withoutUsage?: boolean;
+};
 
 function askedText(input: unknown): string | null {
 	if (typeof input === "string") return input;
@@ -232,7 +253,24 @@ export async function startFakeUpstream() {
 			const { key } = JSON.parse(await body(req)) as { key: string };
 			return json(openCodeHeld.release(key) ? 204 : 404, null);
 		}
-		const api = OPENCODE_APIS[url.pathname];
+		const [, custom, asked] = CUSTOM_PATH.exec(url.pathname) ?? [];
+		if (custom === "silent") return req.destroy();
+		if (custom === "redirects") {
+			res.writeHead(307, {
+				location: `http://${req.headers.host}/catcher.provider.example/v1/${asked}`,
+			});
+			return res.end();
+		}
+		const listed = url.pathname === `${OPENCODE}/models` ? OPENCODE_LISTED : CUSTOM_LISTED;
+		if (req.method === "GET" && (asked === "models" || listed === OPENCODE_LISTED)) {
+			if (custom === "slow-list") return;
+			if (custom === "no-list") return json(404, { message: "Not Found" });
+			if (custom === "broken-list") return res.end("<!doctype html><title>Hello</title>");
+			const key = req.headers.authorization?.replace(/^Bearer /i, "") ?? "";
+			if (custom !== "open-list" && !openCodeKeys.has(key)) return json(401, OPENCODE_ERRORS[401]);
+			return json(200, { object: "list", data: listed.map((id) => ({ id, object: "model" })) });
+		}
+		const api = asked === "chat/completions" ? "chat-completions" : OPENCODE_APIS[url.pathname];
 		if (req.method === "POST" && api) {
 			const key = req.headers.authorization?.replace(/^Bearer /i, "") ?? null;
 			const { model, stream, input, messages, tools } = JSON.parse(await body(req)) as {
@@ -245,6 +283,7 @@ export async function startFakeUpstream() {
 			const chat = api === "chat-completions";
 			const sent = chat ? messages : input;
 			openCodeRequests.push({
+				host: url.pathname.split("/")[1] ?? "",
 				api,
 				key,
 				model,
@@ -257,17 +296,29 @@ export async function startFakeUpstream() {
 				(queued === -1 ? undefined : openCodeFaults.splice(queued, 1)[0]) ??
 				(key && openCodeKeys.has(key) ? openCodeKeyFaults.get(key) : { status: 401 });
 			if (fault || !key) {
-				const { status, body: answer, retryAfter } = fault ?? { status: 401 };
+				const { status, body: answer, retryAfter, location } = fault ?? { status: 401 };
 				res.writeHead(status, {
 					"content-type": "application/json",
 					...(retryAfter === undefined ? {} : { "retry-after": String(retryAfter) }),
+					...(location === undefined ? {} : { location }),
 				});
 				const error = answer ?? OPENCODE_ERRORS[status] ?? { error: { message: "Simulated" } };
 				return res.end(JSON.stringify(error));
 			}
+			if (custom && !CUSTOM_LISTED.includes(String(model))) {
+				return json(404, {
+					error: {
+						code: "model_not_found",
+						message: `The model ${String(model)} does not exist or ${key} has no access to it.`,
+					},
+				});
+			}
 			if (stream === true) {
 				const reply = openCodeReplies.shift() ?? { deltas: ["pong"] };
 				const events = (chat ? chatEvents : responsesEvents)(model, reply, openCodeUsage(reply));
+				if (reply.withoutUsage) {
+					events.tail = events.tail.filter((event) => !event.includes('"usage"'));
+				}
 				res.on("close", () => {
 					if (!res.writableEnded) openCodeHungUp.push(key);
 				});
@@ -285,6 +336,7 @@ export async function startFakeUpstream() {
 							);
 						}
 					: send;
+				if (reply.cut) return setTimeout(() => res.destroy(), 100);
 				if (reply.hold) openCodeHeld.add(key, finish);
 				else finish();
 				return;

@@ -18,6 +18,8 @@ export interface ModelConnection {
 }
 
 export const SUGGESTED_CONTEXT_WINDOW = 128_000;
+export const SMALLEST_CONTEXT_WINDOW = 16_000;
+export const LARGEST_CONTEXT_WINDOW = 100_000_000;
 
 export const PROVIDERS: Record<ProviderKind, { name: string; line: string }> = {
 	openai: { name: "OpenAI", line: "Your own key, billed by OpenAI." },
@@ -36,6 +38,30 @@ export const PROVIDER_KINDS: readonly ProviderKind[] = [
 	"custom",
 ];
 
+export const CONNECTABLE_KINDS: readonly ProviderKind[] = ["opencode", "custom"];
+
+export interface ProviderAccess {
+	kind: ProviderKind;
+	url: string;
+	key: string;
+}
+
+export interface KeyAnswer {
+	listed: readonly string[] | "none";
+	accepted: boolean;
+}
+
+export interface NewConnection extends ProviderAccess {
+	models: readonly ConnectedModel[];
+}
+
+export interface ConnectionEdit {
+	name: string;
+	url: string;
+	key?: string;
+	models: readonly ConnectedModel[];
+}
+
 export function providerName(kind: ProviderKind, url: string): string {
 	if (kind !== "custom") return PROVIDERS[kind].name;
 	return (URL.canParse(url) && new URL(url).host) || "This provider";
@@ -46,6 +72,7 @@ export type ConnectField = "url" | "key" | "model";
 export type ConnectFailure =
 	| "AddressRefused"
 	| "AddressSilent"
+	| "Unavailable"
 	| "KeyRefused"
 	| "ModelUnknown"
 	| "ModelWithoutTools";
@@ -55,6 +82,7 @@ export function connectFailure(
 	name: string,
 	{ addressShown }: { addressShown: boolean },
 ): { field: ConnectField; text: string } {
+	const notResponding = `${name} isn’t responding. Try again in a moment.`;
 	switch (failure) {
 		case "AddressRefused":
 			return {
@@ -64,7 +92,9 @@ export function connectFailure(
 		case "AddressSilent":
 			return addressShown
 				? { field: "url", text: "Nothing answered at this address." }
-				: { field: "key", text: `${name} isn’t responding. Try again in a moment.` };
+				: { field: "key", text: notResponding };
+		case "Unavailable":
+			return { field: addressShown ? "url" : "key", text: notResponding };
 		case "KeyRefused":
 			return { field: "key", text: `${name} didn’t accept this key.` };
 		case "ModelUnknown":
@@ -136,6 +166,14 @@ export interface IncludedMonth {
 	reached?: "account" | "deployment";
 	resetsAt: Date;
 }
+
+const nextMonth = (now: Date) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1));
+
+export const unlimitedMonth = (model: string): IncludedMonth => ({
+	models: [{ id: model, name: model }],
+	used: 0,
+	resetsAt: nextMonth(new Date()),
+});
 
 const MICRO_DOLLARS_PER_CENT = 10_000;
 

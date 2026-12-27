@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { open } from "../auth/visitor.ts";
-import { failNextOpenCodeRequest, openCodeKey, openCodeRequests } from "./opencode.ts";
-import { addSpecialist, composer, messages, owner, post, send } from "./owner.ts";
+import { failNextOpenCodeRequest, openCodeRequests } from "./opencode.ts";
+import {
+	addSpecialist,
+	composer,
+	connectKey,
+	disconnectOpenCode,
+	messages,
+	owner,
+	post,
+	send,
+} from "./owner.ts";
 import {
 	failNextWorkersAiRequest,
 	offerIncluded,
@@ -96,12 +105,8 @@ describe("an included model the owner hasn't chosen", () => {
 		await expect(composer(page).isDisabled()).resolves.toBe(true);
 		expect((await post(context, workspaceId, botId, "Anyone there?")).status).toBe(409);
 
-		const key = await openCodeKey();
-		const connected = await context.request.post("/api/models/opencode", {
-			data: { key, model: "deepseek-v4.1-flash" },
-		});
-		expect(connected.status()).toBe(204);
-		expect((await context.request.delete("/api/models/opencode")).status()).toBe(204);
+		await connectKey(context);
+		await disconnectOpenCode(context);
 		await expect(view()).resolves.toMatchObject({ defaultPair: null });
 		expect((await post(context, workspaceId, botId, "Still there?")).status).toBe(409);
 		await expect(workersAiRequests(accountId)).resolves.toEqual([]);
@@ -112,10 +117,7 @@ describe("a failure on one source", () => {
 	it("never moves a turn to the other", async () => {
 		const { context, accountId, workspaceId, botId } = await owner();
 		await offerIncluded(context, true);
-		const key = await openCodeKey();
-		await context.request.post("/api/models/opencode", {
-			data: { key, model: "deepseek-v4.1-flash" },
-		});
+		const key = await connectKey(context);
 
 		await failNextOpenCodeRequest(key, { status: 400 });
 		const onKey = await post(context, workspaceId, botId, "Draft the weekly update.");

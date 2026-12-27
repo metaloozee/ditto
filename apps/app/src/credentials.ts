@@ -1,5 +1,4 @@
 import { createAiBindingFetch } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
-import { OPENCODE_MODELS as PI_OPENCODE_MODELS } from "@earendil-works/pi-ai/providers/opencode.models";
 import { DurableObject } from "cloudflare:workers";
 import * as z from "zod/mini";
 
@@ -10,7 +9,6 @@ import type {
 	AppConnectRefusal,
 	AppRepositories,
 	AppReturn,
-	ConnectRefusal,
 	CredentialsRpc,
 	Fault,
 	Grant,
@@ -27,14 +25,26 @@ import type {
 	WhyUnrevoked,
 } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
-import { type ConnectionState, INCLUDED, OPENCODE_MODELS, type Pair } from "./lib/model-access.ts";
+import { type ConnectionState, INCLUDED, type Pair } from "./lib/model-access.ts";
+import {
+	type ConnectedModel,
+	type ConnectFailure,
+	type ConnectionEdit,
+	type KeyAnswer,
+	type NewConnection,
+	type ProviderAccess,
+	type ProviderKind,
+	providerName,
+	PROVIDERS,
+} from "./lib/model-connections.ts";
+import { baseAddress } from "./lib/provider-address.ts";
 import { faultOf } from "./lib/provider-fault.ts";
 import { type CredentialsFaults, testStageOnly } from "./lib/test-stage.ts";
+import { askModel, checkKey, PROBE, type Provider, tryModel } from "./provider-check.ts";
+import { OPENCODE_ADDRESS, openCodeDefaults } from "./provider-model.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
 
-const OPENCODE = "https://opencode.ai/inference/openai/v1";
 const completionRequest = z.record(z.string(), z.unknown());
-const PROBE = "Reply with exactly one word: pong";
 
 const INCLUDED_MODELS = [
 	{ id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", name: "DeepSeek V4.1 Flash" },
@@ -48,10 +58,25 @@ interface Sealed {
 }
 
 interface StoredConnection {
-	provider: "opencode";
+	kind: ProviderKind;
+	name: string;
+	url: string;
+	models: readonly ConnectedModel[];
 	key: Sealed;
 	connectedAt: string;
 }
+
+type FirstOpenCodeConnection = Pick<StoredConnection, "key" | "connectedAt"> & {
+	provider: "opencode";
+};
+
+interface OpenableConnection extends StoredConnection {
+	sealedFor: string;
+}
+
+const isFirstOpenCode = (
+	stored: StoredConnection | FirstOpenCodeConnection,
+): stored is FirstOpenCodeConnection => "provider" in stored;
 
 interface StoredFault extends Fault {
 	revision?: string;
@@ -83,8 +108,13 @@ const probed = (stored: StoredFault) => stored.state !== "ReconnectNeeded";
 const bare = ({ state, resetsAt }: StoredFault): Fault =>
 	resetsAt ? { state, resetsAt } : { state };
 
-const answered = (answer: Response | "unreachable" | null): "ok" | Fault | null =>
-	answer !== "unreachable" && answer?.ok ? "ok" : faultOf(answer);
+const REFUSED_ONLY_THE_REQUEST = [400, 404, 405, 410, 413, 422];
+
+function answered(answer: Response | "unreachable" | null, own: boolean): "ok" | Fault | null {
+	if (answer === "unreachable" || answer === null) return faultOf(answer);
+	if (answer.ok || (own && REFUSED_ONLY_THE_REQUEST.includes(answer.status))) return "ok";
+	return faultOf(answer);
+}
 
 const base64 = (bytes: ArrayBuffer | Uint8Array) =>
 	btoa(String.fromCharCode(...new Uint8Array(bytes)));
@@ -114,27 +144,6 @@ async function seal(secret: string, plain: string, scope: string): Promise<Seale
 		new TextEncoder().encode(plain),
 	);
 	return { iv: base64(iv), data: base64(data) };
-}
-
-async function askOpenCode(
-	base: string,
-	key: string,
-	model: string,
-): Promise<Response | "unreachable"> {
-	const responses =
-		Object.values(PI_OPENCODE_MODELS).find((each) => each.id === model)?.api === "openai-responses";
-	const response = await fetch(`${base}/${responses ? "responses" : "chat/completions"}`, {
-		method: "POST",
-		signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-		headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-		body: JSON.stringify(
-			responses
-				? { model, input: PROBE, store: false }
-				: { model, messages: [{ role: "user", content: PROBE }] },
-		),
-	}).catch(() => "unreachable" as const);
-	if (response !== "unreachable") await response.body?.cancel();
-	return response;
 }
 
 export class Credentials extends DurableObject<AuthEnv> implements CredentialsRpc {
@@ -168,25 +177,58 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		if (fault) void this.#wake(fault);
 	}
 
-	async view(): Promise<ModelAccessView> {
-		const opencode = await this.ctx.storage.get<StoredConnection>(connectionKey("opencode"));
-		const included = await this.#includedModel();
-		const health = async (connectionId: string) => {
-			const stored = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
-			return {
-				state: stored?.state ?? ("Connected" as const),
-				...(stored?.resetsAt ? { resetsAt: stored.resetsAt } : {}),
-			};
-		};
-		const connections: ModelAccessView["connections"] = [];
-		if (opencode) {
-			connections.push({
-				id: "opencode",
-				provider: "opencode",
-				...(await health("opencode")),
-				models: OPENCODE_MODELS,
-			});
+	#connection(connectionId: string): OpenableConnection | undefined {
+		const stored = this.ctx.storage.kv.get<StoredConnection | FirstOpenCodeConnection>(
+			connectionKey(connectionId),
+		);
+		if (!stored) return undefined;
+		if (!isFirstOpenCode(stored)) {
+			return { ...stored, sealedFor: this.#sealedFor(connectionId, stored.url) };
 		}
+		return {
+			kind: "opencode",
+			name: PROVIDERS.opencode.name,
+			url: OPENCODE_ADDRESS,
+			models: openCodeDefaults(),
+			key: stored.key,
+			connectedAt: stored.connectedAt,
+			sealedFor: `${this.#accountId()}:opencode`,
+		};
+	}
+
+	#connections(): [string, OpenableConnection][] {
+		const prefix = connectionKey("");
+		return [...this.ctx.storage.kv.list({ prefix })]
+			.flatMap(([name]): [string, OpenableConnection][] => {
+				const id = name.slice(prefix.length);
+				const connection = this.#connection(id);
+				return connection ? [[id, connection]] : [];
+			})
+			.sort(([, a], [, b]) => a.connectedAt.localeCompare(b.connectedAt));
+	}
+
+	#sealedFor(connectionId: string, url: string): string {
+		return `${this.#accountId()}:${connectionId}:${url}`;
+	}
+
+	#openKey({ key, sealedFor }: OpenableConnection): Promise<string> {
+		return open(this.env.CREDENTIALS_ENCRYPTION_KEY, key, sealedFor);
+	}
+
+	async view(): Promise<ModelAccessView> {
+		const included = await this.#includedModel();
+		const connections = this.#connections().map(([id, { kind, name, url, models }]) => {
+			const fault = this.ctx.storage.kv.get<StoredFault>(faultKey(id));
+			return {
+				id,
+				kind,
+				name,
+				url,
+				models,
+				...(fault && { trouble: fault.state }),
+				...(fault?.resetsAt && { resetsAt: fault.resetsAt }),
+			};
+		});
 		const defaultPair = await this.#defaultPair(included);
 		const shown =
 			defaultPair?.connectionId === INCLUDED ||
@@ -209,9 +251,9 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		else await this.ctx.storage.delete(IDLE_ON);
 	}
 
-	async idleGrant(accountId: string, pair: Pair | null): Promise<Grant | { refused: "off" }> {
+	async idleGrant(pair: Pair | null): Promise<Grant | { refused: "off" }> {
 		if ((await this.ctx.storage.get(IDLE_ON)) !== true) return { refused: "off" };
-		return this.#resolveGrant(accountId, pair);
+		return this.#resolveGrant(pair);
 	}
 
 	async tidied(tidy: Tidy): Promise<void> {
@@ -344,12 +386,6 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		return included ? { connectionId: INCLUDED, model: included.name } : null;
 	}
 
-	async #defaultIfNone(pair: Pair): Promise<void> {
-		if (!(await this.ctx.storage.get("defaultPair"))) {
-			await this.ctx.storage.put("defaultPair", pair);
-		}
-	}
-
 	#accountId(): string {
 		const accountId = this.ctx.id.name;
 		if (!accountId) throw new Error("Credentials is reached by its account ID");
@@ -398,27 +434,107 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		await this.ctx.storage.put("test:includedOffered", offered);
 	}
 
-	async connectOpenCode(
-		accountId: string,
-		key: string,
-		model: string,
-	): Promise<{ connected: true } | { refused: ConnectRefusal }> {
-		if (!OPENCODE_MODELS.includes(model)) return { refused: "unknown-model" };
-		const answer = await askOpenCode(this.env.OPENCODE_BASE_URL ?? OPENCODE, key, model);
-		if (answer !== "unreachable" && (answer.status === 401 || answer.status === 403)) {
-			return { refused: "rejected" };
-		}
-		if (answer === "unreachable" || !answer.ok) return { refused: "unavailable" };
-		const connection: StoredConnection = {
-			provider: "opencode",
-			key: await seal(this.env.CREDENTIALS_ENCRYPTION_KEY, key, `${accountId}:opencode`),
+	#provider({ kind, url, key }: ProviderAccess): Provider | null {
+		const address =
+			kind === "custom" ? baseAddress(url, this.env.BETTER_AUTH_URL) : OPENCODE_ADDRESS;
+		return address === null ? null : { kind, url: address, key };
+	}
+
+	async checkKey(access: ProviderAccess): Promise<KeyAnswer | { failure: ConnectFailure }> {
+		const provider = this.#provider(access);
+		if (!provider) return { failure: "AddressRefused" };
+		const answer = await checkKey(this.env, provider);
+		return typeof answer === "string" ? { failure: answer } : answer;
+	}
+
+	async listModels(connectionId: string): Promise<KeyAnswer["listed"] | null> {
+		const connection = this.#connection(connectionId);
+		if (!connection) return null;
+		const { kind, url } = connection;
+		const key = await this.#openKey(connection);
+		const answer = await checkKey(this.env, { kind, url, key });
+		return typeof answer === "string" ? "none" : answer.listed;
+	}
+
+	async connectProvider({
+		models,
+		...access
+	}: NewConnection): Promise<{ id: string } | { failure: ConnectFailure }> {
+		const provider = this.#provider(access);
+		if (!provider) return { failure: "AddressRefused" };
+		const [first] = models;
+		if (!first) return { failure: "ModelUnknown" };
+		const failure = await tryModel(this.env, provider, first);
+		if (failure) return { failure };
+		const { kind, url, key } = provider;
+		const id = crypto.randomUUID();
+		const sealed = await seal(this.env.CREDENTIALS_ENCRYPTION_KEY, key, this.#sealedFor(id, url));
+		const { kv } = this.ctx.storage;
+		kv.put<StoredConnection>(connectionKey(id), {
+			kind,
+			name: providerName(kind, url),
+			url,
+			models,
+			key: sealed,
 			connectedAt: new Date().toISOString(),
-		};
-		await this.ctx.storage.put(connectionKey("opencode"), connection);
-		await this.#defaultIfNone({ connectionId: "opencode", model });
-		await this.#clearFault("opencode");
+		});
+		if (!kv.get("defaultPair")) kv.put<Pair>("defaultPair", { connectionId: id, model: first.id });
 		await this.#wakeQueues();
-		return { connected: true };
+		return { id };
+	}
+
+	async edit(
+		connectionId: string,
+		edit: ConnectionEdit,
+	): Promise<{ saved: true } | { failure: ConnectFailure } | null> {
+		const before = this.#connection(connectionId);
+		if (!before) return null;
+		const { kind } = before;
+		const url =
+			edit.url === before.url ? before.url : baseAddress(edit.url, this.env.BETTER_AUTH_URL);
+		if (!url) return { failure: "AddressRefused" };
+		if (url !== before.url && !edit.key) return { failure: "KeyRefused" };
+		const [first] = edit.models;
+		if (!first) return { failure: "ModelUnknown" };
+		const key = edit.key ?? (await this.#openKey(before));
+		const isTried = !edit.key && before.models.some((each) => each.id === first.id);
+		const failure = isTried ? null : await tryModel(this.env, { kind, url, key }, first);
+		if (failure) return { failure };
+		const sealed = await seal(
+			this.env.CREDENTIALS_ENCRYPTION_KEY,
+			key,
+			this.#sealedFor(connectionId, url),
+		);
+		const now = this.#connection(connectionId);
+		if (!now) return null;
+		if (now.key.data !== before.key.data) return this.edit(connectionId, edit);
+		this.#keepEdit(connectionId, Boolean(edit.key), {
+			kind,
+			name: edit.name || providerName(kind, url),
+			url,
+			models: edit.models,
+			key: sealed,
+			connectedAt: now.connectedAt,
+		});
+		await this.#wakeQueues();
+		return { saved: true };
+	}
+
+	#keepEdit(connectionId: string, isNewKey: boolean, connection: StoredConnection): void {
+		const { kv } = this.ctx.storage;
+		const isOffered = (model: string) => connection.models.some((each) => each.id === model);
+		kv.put(connectionKey(connectionId), connection);
+		const chosen = kv.get<Pair>("defaultPair");
+		if (chosen?.connectionId === connectionId && !isOffered(chosen.model)) kv.delete("defaultPair");
+		if (isNewKey) kv.put(heardKey(connectionId), new Date().toISOString());
+		const fault = kv.get<StoredFault>(faultKey(connectionId));
+		if (!fault) return;
+		const [first] = connection.models;
+		if (isNewKey) kv.delete(faultKey(connectionId));
+		else if (first && !isOffered(fault.model)) {
+			kv.put<StoredFault>(faultKey(connectionId), { ...fault, model: first.id });
+		}
+		void this.#wake(fault);
 	}
 
 	async chooseDefault(pair: Pair): Promise<boolean> {
@@ -429,9 +545,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 			await this.#wakeQueues();
 			return true;
 		}
-		const { connections } = await this.view();
-		const connection = connections.find((each) => each.id === pair.connectionId);
-		if (!connection?.models.includes(pair.model)) return false;
+		if (!this.#offered(pair)) return false;
 		await this.ctx.storage.put("defaultPair", {
 			connectionId: pair.connectionId,
 			model: pair.model,
@@ -445,6 +559,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const defaultPair = await this.ctx.storage.get<Pair>("defaultPair");
 		if (defaultPair?.connectionId === connectionId) await this.ctx.storage.delete("defaultPair");
 		await this.#clearFault(connectionId);
+		await this.ctx.storage.delete(heardKey(connectionId));
 		return true;
 	}
 
@@ -459,7 +574,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	async grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant> {
 		const waiter = waitingBot && `waiting:${waitingBot}`;
 		if (waiter) await this.ctx.storage.put(waiter, accountId);
-		const grant = await this.#resolveGrant(accountId, pair);
+		const grant = await this.#resolveGrant(pair);
 		if (waiter && !("refused" in grant && grant.refused === "no-model")) {
 			await this.ctx.storage.delete(waiter);
 		}
@@ -474,39 +589,37 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		}
 	}
 
-	async #resolveGrant(accountId: string, pair: Pair | null): Promise<Grant> {
+	async #resolveGrant(pair: Pair | null): Promise<Grant> {
 		const included = await this.#includedModel();
 		const wanted = pair ?? (await this.#defaultPair(included));
 		if (wanted?.connectionId === INCLUDED) {
-			if (!included) return { refused: "no-model" };
+			if (!included) return { refused: "no-model", gone: "model" };
 			const granted = { connectionId: INCLUDED, model: included.name };
 			const stored = await this.ctx.storage.get<StoredFault>(faultKey(INCLUDED));
 			if (stored) return { refused: "interrupted", pair: granted, fault: bare(stored) };
 			return { pair: granted, included: included.id };
 		}
-		const opencode = await this.ctx.storage.get<StoredConnection>(connectionKey("opencode"));
-		if (
-			wanted?.connectionId !== "opencode" ||
-			!opencode ||
-			!OPENCODE_MODELS.includes(wanted.model)
-		) {
-			return { refused: "no-model" };
-		}
-		const granted = { connectionId: wanted.connectionId, model: wanted.model };
+		if (!wanted) return { refused: "no-model" };
+		const connection = this.#connection(wanted.connectionId);
+		if (!connection) return { refused: "no-model", gone: "connection" };
+		const model = connection.models.find((each) => each.id === wanted.model);
+		if (!model) return { refused: "no-model", gone: "model" };
+		const granted = { connectionId: wanted.connectionId, model: model.id };
 		const stored = await this.ctx.storage.get<StoredFault>(faultKey(granted.connectionId));
 		if (stored) return { refused: "interrupted", pair: granted, fault: bare(stored) };
-		const key = await open(
-			this.env.CREDENTIALS_ENCRYPTION_KEY,
-			opencode.key,
-			`${accountId}:opencode`,
-		);
-		return { pair: granted, credential: { type: "api_key", key } };
+		const { kind, url } = connection;
+		const key = await this.#openKey(connection);
+		return { pair: granted, key, kind, url, model };
+	}
+
+	#offered({ connectionId, model }: Pair): boolean {
+		return this.#connection(connectionId)?.models.some((each) => each.id === model) === true;
 	}
 
 	async #exists(connectionId: string): Promise<boolean> {
 		return connectionId === INCLUDED
 			? (await this.#includedModel()) !== null
-			: (await this.ctx.storage.get(connectionKey(connectionId))) !== undefined;
+			: this.#connection(connectionId) !== undefined;
 	}
 
 	async recordFault(
@@ -518,6 +631,7 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	): Promise<Fault | null> {
 		this.#failIfAsked("records");
 		if (!(await this.#exists(pair.connectionId))) return null;
+		if (pair.connectionId !== INCLUDED && !this.#offered(pair)) return null;
 		const heard = await this.ctx.storage.get<string>(heardKey(pair.connectionId));
 		if (metAt && heard && metAt <= heard) fault = undefined;
 		const known = await this.ctx.storage.get<StoredFault>(faultKey(pair.connectionId));
@@ -580,7 +694,8 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		const outcome = answered(
 			connectionId === INCLUDED
 				? await this.#probeIncluded(stored)
-				: await this.#probeOpenCode(stored),
+				: await this.#probeOwn(connectionId, stored),
+			connectionId !== INCLUDED,
 		);
 		const latest = await this.ctx.storage.get<StoredFault>(faultKey(connectionId));
 		if (!latest) return { state: "Connected" };
@@ -635,15 +750,19 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 		else await this.ctx.storage.deleteAlarm();
 	}
 
-	async #probeOpenCode(stored: StoredFault): Promise<Response | "unreachable" | null> {
-		const opencode = await this.ctx.storage.get<StoredConnection>(connectionKey("opencode"));
-		if (!opencode) return null;
-		const key = await open(
-			this.env.CREDENTIALS_ENCRYPTION_KEY,
-			opencode.key,
-			`${stored.accountId}:opencode`,
-		);
-		return askOpenCode(this.env.OPENCODE_BASE_URL ?? OPENCODE, key, stored.model);
+	async #probeOwn(
+		connectionId: string,
+		{ model: id }: StoredFault,
+	): Promise<Response | "unreachable" | null> {
+		const connection = this.#connection(connectionId);
+		const model = connection?.models.find((each) => each.id === id);
+		if (!connection || !model) return null;
+		const { kind, url } = connection;
+		const key = await this.#openKey(connection);
+		const answer = await askModel(this.env, { kind, url, key }, model);
+		if (answer === "silent" || answer === "slow") return "unreachable";
+		await answer.body?.cancel();
+		return answer;
 	}
 
 	async #probeIncluded(stored: StoredFault): Promise<Response | "unreachable" | null> {

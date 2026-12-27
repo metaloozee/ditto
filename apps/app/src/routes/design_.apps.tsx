@@ -117,7 +117,16 @@ function AppDesigns() {
 
 const access: ModelAccess = {
 	connections: [
-		{ id: "oc", provider: "opencode", state: "Connected", models: ["Model A", "Model B"] },
+		{
+			id: "oc",
+			kind: "opencode",
+			name: "OpenCode",
+			url: "https://opencode.ai/inference/openai/v1",
+			models: [
+				{ id: "Model A", contextWindow: 128_000 },
+				{ id: "Model B", contextWindow: 128_000 },
+			],
+		},
 	],
 };
 const noop = () => {};

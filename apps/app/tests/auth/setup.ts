@@ -77,7 +77,6 @@ async function startStage() {
 			CREDENTIALS_ENCRYPTION_KEY,
 			COMPOSIO_API_KEY,
 			COMPOSIO_BASE_URL: `${upstream.url}/composio`,
-			OPENCODE_BASE_URL: `${upstream.url}/opencode.ai/inference/openai/v1`,
 		},
 	});
 	child.stdout.on("data", (chunk: Buffer) => {

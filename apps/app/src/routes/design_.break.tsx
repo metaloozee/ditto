@@ -38,9 +38,7 @@ import { IncludedInterruption, IncludedModels } from "#/components/included-mode
 import { MemoryReceipt, ProfileCaption, ShareCard } from "#/components/memory-share.tsx";
 import {
 	InterruptionCard,
-	ModelAccessSection,
 	QueuedBubble,
-	StateBadge,
 	SteeredBubble,
 	UnsentNotice,
 } from "#/components/model-access.tsx";
@@ -98,7 +96,7 @@ import {
 } from "#/components/workspace.tsx";
 import type { AppChange, AppConnection, BotApp, ShownApp } from "#/lib/apps.ts";
 import type { BotState } from "#/lib/bot-activity.ts";
-import type { IncludedMonth, ModelConnection } from "#/lib/model-connections.ts";
+import type { ConnectionTrouble, IncludedMonth, ModelConnection } from "#/lib/model-connections.ts";
 import type { Task } from "#/lib/tasks.ts";
 
 import { appNamed, APPS, GITHUB } from "./-apps-sample.ts";
@@ -247,17 +245,16 @@ const sites = (text: string, count = 3) => ({
 	everySite: false,
 	computer: "confirmed" as const,
 });
-const MODELS = ["Model A", "Model B"];
+const connected = (id: string, model: string, trouble?: ConnectionTrouble): ModelConnection => ({
+	id,
+	kind: "opencode",
+	name: "OpenCode",
+	url: "https://opencode.ai/inference/openai/v1",
+	models: [{ id: model, contextWindow: 128_000 }],
+	trouble,
+});
 const access = (text: string) => ({
-	connections: [
-		{ id: "oc", provider: "opencode" as const, state: "Connected" as const, models: [text] },
-		{
-			id: "oc-2",
-			provider: "opencode" as const,
-			state: "ReconnectNeeded" as const,
-			models: MODELS,
-		},
-	],
+	connections: [connected("oc", text), connected("oc-2", "Model B", "ReconnectNeeded")],
 	included: text,
 });
 const connections = (text: string, count: number): ModelConnection[] =>
@@ -281,7 +278,7 @@ const modelConnections = (text: string, count: number) => (
 		included={month(text, 3)}
 		defaultModel={{ connectionId: "included", model: text }}
 		onDefaultModelChange={noop}
-		onCheckKey={async () => ({ listed: names(count, text) })}
+		onCheckKey={async () => ({ listed: names(count, text), accepted: true })}
 		onConnect={never}
 		onListModels={async () => names(count, text)}
 		onSave={never}
@@ -734,25 +731,6 @@ const PARTS: Record<string, Part> = {
 					onResume={noop}
 					onCheck={noop}
 				/>,
-			]),
-		),
-	},
-	"model-access": {
-		text: (text) => (
-			<ModelAccessSection
-				access={access(text)}
-				opencodeModels={[text]}
-				defaultPair={{ connectionId: "oc", model: text }}
-				onDefaultPairChange={noop}
-				onConnectKey={noop}
-				onDisconnect={noop}
-				onCheck={noop}
-			/>
-		),
-		states: Object.fromEntries(
-			(["Throttled", "Unavailable", "ReconnectNeeded"] as const).map((state) => [
-				state,
-				<StateBadge key={state} connection={{ provider: "opencode", state }} />,
 			]),
 		),
 	},

@@ -1,6 +1,7 @@
 import { expect, it } from "vite-plus/test";
 
-import { canMessage, interruptionActions, type ConnectionState } from "../src/lib/model-access.ts";
+import { canMessage, interruptionActions } from "../src/lib/model-access.ts";
+import type { ConnectionTrouble } from "../src/lib/model-connections.ts";
 
 it("offers to resume a limited turn on the default pair only when it differs", () => {
 	const turn = { connectionId: "oc-1", model: "Model A" };
@@ -18,16 +19,25 @@ it("offers to resume a limited turn on the default pair only when it differs", (
 });
 
 it.each([
-	["Connected", true],
+	[undefined, true],
 	["Unavailable", false],
 	["Throttled", false],
 	["ReconnectNeeded", false],
-] satisfies [ConnectionState, boolean][])(
-	"gates messages when a connection is %s",
-	(state, allowed) => {
+] satisfies [ConnectionTrouble | undefined, boolean][])(
+	"gates messages when a connection’s trouble is %s",
+	(trouble, allowed) => {
 		expect(
 			canMessage({
-				connections: [{ id: "oc-1", provider: "opencode", state, models: ["Model A"] }],
+				connections: [
+					{
+						id: "one",
+						kind: "custom",
+						name: "Studio",
+						url: "https://models.example.com/v1",
+						models: [{ id: "Model A", contextWindow: 128_000 }],
+						trouble,
+					},
+				],
 			}),
 		).toBe(allowed);
 	},

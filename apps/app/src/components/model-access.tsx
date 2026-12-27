@@ -1,26 +1,23 @@
-import { Popover } from "@base-ui/react/popover";
 import {
 	Cancel01Icon,
 	ArrowUp02Icon,
 	Delete02Icon,
 	MoreHorizontalIcon,
-	Search01Icon,
-	ServerStack01Icon,
 	StopIcon,
 	Tick02Icon,
-	UnfoldMoreIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 
-import { BrandIcon } from "#/components/brand-icons.tsx";
-import { shake } from "#/components/form.tsx";
+import { FieldNote } from "#/components/field-note.tsx";
 import { HoodieSetting } from "#/components/hoodie.tsx";
+import { removedModel } from "#/components/included-models.tsx";
+import { modelGroups, ModelSelect } from "#/components/model-select.tsx";
 import { Actions, Morph, Step } from "#/components/site-request.tsx";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
-import { Card, CardPanel, Rows } from "#/components/ui/card.tsx";
+import { Card, CardPanel } from "#/components/ui/card.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "#/components/ui/dialog.tsx";
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "#/components/ui/drawer.tsx";
@@ -30,334 +27,19 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
-import { Input } from "#/components/ui/input.tsx";
-import { Label } from "#/components/ui/label.tsx";
 import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group.tsx";
-import {
-	Select,
-	SelectContent,
-	SelectGroup,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "#/components/ui/select.tsx";
 import { useIsMobile } from "#/hooks/use-mobile.ts";
 import { cn } from "#/lib/cn.ts";
 import {
-	type Connection,
-	type ConnectionProvider,
+	INCLUDED,
 	type Interruption,
 	interruptionActions,
 	type ModelAccess,
+	offersPair,
 	type Pair,
-	pairGroups,
 	pairLabel,
-	pairSource,
-	samePair,
-	PROVIDER_NAMES,
-	stateView,
 } from "#/lib/model-access.ts";
-
-export function StateBadge({ connection }: { connection: Parameters<typeof stateView>[0] }) {
-	const { label } = stateView(connection);
-	return label ? <Badge variant="secondary">{label}</Badge> : null;
-}
-
-const pairKey = (pair: Pair) => `${pair.connectionId}/${pair.model}`;
-
-function ConnectionMark({
-	provider,
-	className,
-}: {
-	provider?: ConnectionProvider;
-	className?: string;
-}) {
-	if (provider === "opencode")
-		return <BrandIcon brand="opencode" className={cn("size-4", className)} />;
-	return <HugeiconsIcon icon={ServerStack01Icon} className={cn("size-4", className)} />;
-}
-
-export function PairSelect({
-	access,
-	value,
-	onValueChange,
-	defaultOpen,
-	className,
-	...labelling
-}: {
-	access: ModelAccess;
-	value: Pair | undefined;
-	onValueChange: (pair: Pair) => void;
-	defaultOpen?: boolean;
-	className?: string;
-	id?: string;
-	"aria-label"?: string;
-	"aria-labelledby"?: string;
-}) {
-	const [open, setOpen] = useState(defaultOpen ?? false);
-	const connectionOf = (key: string) => access.connections.find((each) => each.id === key);
-	const current = value ? connectionOf(value.connectionId) : undefined;
-	return (
-		<Popover.Root open={open} onOpenChange={setOpen}>
-			<Popover.Trigger
-				{...labelling}
-				title={value ? pairLabel(access, value) : undefined}
-				className={cn(
-					"flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg field ps-2 pe-2 max-md:h-10 text-start text-body transition-colors outline-none select-none focus-visible:border-accent focus-visible:ring-3 focus-visible:ring-accent/50 data-popup-open:border-accent/50",
-					className,
-				)}
-			>
-				{value ? (
-					<>
-						<ConnectionMark provider={current?.provider} className="text-ink/70" />
-						<span className="min-w-0 truncate">{value.model}</span>
-						<span className="min-w-0 flex-1 shrink-0 truncate text-caption text-ink/70">
-							{pairSource(access, value)}
-						</span>
-					</>
-				) : (
-					<span className="min-w-0 flex-1 truncate text-ink/70">Choose a model</span>
-				)}
-				<HugeiconsIcon icon={UnfoldMoreIcon} className="size-4 shrink-0 text-ink/70" />
-			</Popover.Trigger>
-			<Popover.Portal>
-				<Popover.Positioner
-					side="bottom"
-					align="start"
-					sideOffset={6}
-					collisionPadding={16}
-					className="z-50"
-				>
-					<Popover.Popup
-						aria-label="Models"
-						className="pop-motion flex w-(--anchor-width) min-w-72 flex-col overflow-hidden rounded-xl bg-surface text-ink ring-1 ring-ink/12 outline-none"
-					>
-						<PairPicker
-							access={access}
-							value={value}
-							connectionOf={connectionOf}
-							onClose={() => setOpen(false)}
-							onPick={(pair) => {
-								onValueChange(pair);
-								setOpen(false);
-							}}
-						/>
-					</Popover.Popup>
-				</Popover.Positioner>
-			</Popover.Portal>
-		</Popover.Root>
-	);
-}
-
-const SEARCH_FROM = 8;
-
-function ProviderHeading({
-	id,
-	provider,
-	label,
-	children,
-}: {
-	id: string;
-	provider?: ConnectionProvider;
-	label: string;
-	children?: React.ReactNode;
-}) {
-	return (
-		<div className="sticky top-0 flex h-9 items-center gap-2 bg-surface px-2 text-caption text-ink/70">
-			<ConnectionMark provider={provider} />
-			<span id={id} className="flex-1 truncate font-medium">
-				{label}
-			</span>
-			{children}
-		</div>
-	);
-}
-
-function PairPicker({
-	access,
-	value,
-	connectionOf,
-	onPick,
-	onClose,
-}: {
-	access: ModelAccess;
-	value: Pair | undefined;
-	connectionOf: (key: string) => Connection | undefined;
-	onPick: (pair: Pair) => void;
-	onClose: () => void;
-}) {
-	const id = useId();
-	const [query, setQuery] = useState("");
-	const sought = query.trim().toLowerCase();
-	const all = pairGroups(access);
-	const hasSearch = all.reduce((sum, { pairs }) => sum + pairs.length, 0) >= SEARCH_FROM;
-	const groups = all.flatMap((group) => {
-		if (group.disabled) return [];
-		const pairs = group.label.toLowerCase().includes(sought)
-			? group.pairs
-			: group.pairs.filter(({ model }) => model.toLowerCase().includes(sought));
-		return pairs.length > 0 ? [{ ...group, pairs }] : [];
-	});
-	const unusable = sought ? [] : all.filter((group) => group.disabled);
-	const options = groups.flatMap(({ pairs }) => pairs);
-	const [active, setActive] = useState(() =>
-		Math.max(
-			0,
-			options.findIndex((pair) => samePair(pair, value)),
-		),
-	);
-	const at = Math.min(active, options.length - 1);
-	const optionId = (index: number) => `${id}-option-${index}`;
-	useEffect(() => {
-		document.getElementById(optionId(at))?.scrollIntoView({ block: "nearest" });
-	}, [at]);
-
-	if (all.length === 0) {
-		return (
-			<div className="flex flex-col items-start gap-1 p-4">
-				<p className="font-medium">No models yet</p>
-				<p className="text-caption text-pretty text-ink/70">
-					Connect one in Model access, and its models appear here.
-				</p>
-				<Link
-					to="/settings"
-					search={{ section: "models" }}
-					onClick={onClose}
-					className={cn(buttonVariants({ variant: "link", size: "xs" }), "h-auto px-0")}
-				>
-					Open Model access
-				</Link>
-			</div>
-		);
-	}
-
-	const onKeyDown = (event: React.KeyboardEvent) => {
-		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-			event.preventDefault();
-			if (options.length === 0) return;
-			const step = event.key === "ArrowDown" ? 1 : -1;
-			setActive((at + step + options.length) % options.length);
-		} else if (event.key === "Enter" && event.target === event.currentTarget) {
-			event.preventDefault();
-			const pair = options[at];
-			if (pair) onPick(pair);
-		}
-	};
-	const activeOption = options.length > 0 ? optionId(at) : undefined;
-	return (
-		<>
-			{hasSearch && (
-				<label className="flex h-11 shrink-0 items-center gap-2 px-3 text-ink/70 focus-within:text-ink">
-					<HugeiconsIcon icon={Search01Icon} className="size-4 shrink-0" />
-					<input
-						autoFocus
-						type="search"
-						role="combobox"
-						aria-expanded
-						aria-controls={`${id}-list`}
-						aria-activedescendant={activeOption}
-						aria-label="Search models"
-						placeholder="Search models"
-						autoComplete="off"
-						autoCorrect="off"
-						spellCheck={false}
-						enterKeyHint="go"
-						value={query}
-						onChange={(event) => {
-							setQuery(event.target.value);
-							setActive(0);
-						}}
-						onKeyDown={onKeyDown}
-						className="min-w-0 flex-1 bg-transparent text-heading font-normal text-ink outline-none placeholder:text-ink/70 md:text-body [&::-webkit-search-cancel-button]:hidden"
-					/>
-				</label>
-			)}
-			<div className="flex max-h-80 flex-col gap-2 overflow-y-auto overscroll-contain px-1 pb-1">
-				{options.length > 0 && (
-					<div
-						id={`${id}-list`}
-						role="listbox"
-						aria-label="Models"
-						{...(hasSearch
-							? {}
-							: { tabIndex: 0, "aria-activedescendant": activeOption, onKeyDown })}
-						className="flex flex-col gap-2 outline-none"
-					>
-						{groups.map((group) => {
-							const first = options.findIndex((pair) => pair.connectionId === group.key);
-							return (
-								<div key={group.key} role="group" aria-labelledby={`${id}-${group.key}`}>
-									<ProviderHeading
-										id={`${id}-${group.key}`}
-										provider={connectionOf(group.key)?.provider}
-										label={group.label}
-									/>
-									{group.pairs.map((pair, offset) => {
-										const index = first + offset;
-										const chosen = samePair(pair, value);
-										return (
-											<div
-												key={pairKey(pair)}
-												id={optionId(index)}
-												role="option"
-												aria-selected={chosen}
-												data-active={index === at || undefined}
-												title={pair.model}
-												onPointerMove={() => setActive(index)}
-												onClick={() => onPick(pair)}
-												className="flex h-9 shrink-0 cursor-pointer scroll-mt-12 touch-manipulation items-center gap-2 rounded-lg ps-8 pe-2 select-none data-active:bg-ink/6 max-md:h-11"
-											>
-												<span className="min-w-0 flex-1 truncate">{pair.model}</span>
-												{chosen && (
-													<HugeiconsIcon
-														icon={Tick02Icon}
-														aria-hidden
-														className="size-4 shrink-0"
-													/>
-												)}
-											</div>
-										);
-									})}
-								</div>
-							);
-						})}
-					</div>
-				)}
-				{unusable.map((group) => {
-					const connection = connectionOf(group.key);
-					const view = connection && stateView(connection);
-					return (
-						<section key={group.key} aria-labelledby={`${id}-${group.key}`}>
-							<ProviderHeading
-								id={`${id}-${group.key}`}
-								provider={connection?.provider}
-								label={group.label}
-							>
-								<span className="shrink-0">{view?.label}</span>
-							</ProviderHeading>
-							<div className="flex items-center gap-3 ps-8 pe-2 pb-1 text-caption text-ink/70">
-								<p className="flex-1 text-pretty">{view?.detail}</p>
-								{view?.action?.kind === "reconnect" && (
-									<Link
-										to="/settings"
-										search={{ section: "models" }}
-										onClick={onClose}
-										className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
-									>
-										{view.action.label}
-									</Link>
-								)}
-							</div>
-						</section>
-					);
-				})}
-				{sought && options.length === 0 && (
-					<p className="px-2 py-3 text-ink/70">No models match “{query.trim()}”.</p>
-				)}
-			</div>
-		</>
-	);
-}
+import { troubleView, unlimitedMonth } from "#/lib/model-connections.ts";
 
 export function TaskSheet({
 	open,
@@ -415,359 +97,6 @@ export function TaskSheet({
 			</DialogContent>
 		</Dialog>
 	);
-}
-
-function ProviderTile({ provider }: { provider: ConnectionProvider }) {
-	return (
-		<span
-			aria-hidden
-			className="grid size-8 shrink-0 place-items-center rounded-lg bg-ink/6 text-ink/70"
-		>
-			<ConnectionMark provider={provider} />
-		</span>
-	);
-}
-
-function modelSummary(models: readonly string[]): string {
-	if (models.length <= 3) return models.join(", ");
-	return `${models.slice(0, 3).join(", ")} and ${models.length - 3} more`;
-}
-
-function Row({
-	provider,
-	title,
-	detail,
-	trailing,
-}: {
-	provider: ConnectionProvider;
-	title: React.ReactNode;
-	detail?: React.ReactNode;
-	trailing?: React.ReactNode;
-}) {
-	return (
-		<CardPanel className="flex-row flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-			<ProviderTile provider={provider} />
-			<div className="flex min-w-0 flex-1 basis-40 flex-col">
-				<span className="font-medium">{title}</span>
-				{detail && <span className="text-caption text-pretty text-ink/70">{detail}</span>}
-			</div>
-			{trailing && (
-				<div className="ms-auto flex flex-wrap items-center gap-2 @max-lg:has-data-[slot=badge]:w-full @max-lg:has-data-[slot=badge]:justify-between @max-lg:has-data-[slot=badge]:ps-12">
-					{trailing}
-				</div>
-			)}
-		</CardPanel>
-	);
-}
-
-function ConnectionRow({
-	connection,
-	onDisconnect,
-	onCheck,
-	onReconnect,
-}: {
-	connection: Connection;
-	onDisconnect?: () => void;
-	onCheck: () => Promise<void> | void;
-	onReconnect: () => void;
-}) {
-	const view = stateView(connection);
-	const [checking, setChecking] = useState(false);
-	const name = PROVIDER_NAMES[connection.provider];
-	const action = view.action?.kind === "disconnect" && !onDisconnect ? undefined : view.action;
-	return (
-		<Row
-			provider={connection.provider}
-			title={`${name} API key`}
-			detail={view.detail ?? modelSummary(connection.models)}
-			trailing={
-				<>
-					<StateBadge connection={connection} />
-					{action && (
-						<Button
-							size="sm"
-							variant={action.primary ? "default" : "outline"}
-							loading={checking}
-							onClick={async () => {
-								if (action.kind === "disconnect") return onDisconnect?.();
-								if (action.kind === "reconnect") return onReconnect();
-								setChecking(true);
-								try {
-									await onCheck();
-								} finally {
-									setChecking(false);
-								}
-							}}
-						>
-							{action.label}
-							<span className="sr-only"> {name}</span>
-						</Button>
-					)}
-				</>
-			}
-		/>
-	);
-}
-
-export interface ModelAccessSectionProps {
-	access: ModelAccess;
-	opencodeModels: readonly string[];
-	defaultPair: Pair | undefined;
-	onDefaultPairChange: (pair: Pair) => void;
-	onConnectKey: (key: string, model: string) => Promise<string | void> | void;
-	onDisconnect?: (connectionId: string) => void;
-	onCheck: (connectionId: string) => Promise<void> | void;
-	initialConnecting?: boolean;
-	initialDisconnecting?: string;
-	pairSelectOpen?: boolean;
-}
-
-export function ModelAccessSection({
-	access,
-	opencodeModels,
-	defaultPair,
-	onDefaultPairChange,
-	onConnectKey,
-	onDisconnect,
-	onCheck,
-	initialConnecting = false,
-	initialDisconnecting,
-	pairSelectOpen,
-}: ModelAccessSectionProps) {
-	const [connecting, setConnecting] = useState(initialConnecting);
-	const [disconnecting, setDisconnecting] = useState<string | undefined>(initialDisconnecting);
-	const labelId = useId();
-	const pickable = pairGroups(access).length > 0;
-	const leaving = access.connections.find((each) => each.id === disconnecting);
-	const rowProps = (connection: Connection) => ({
-		connection,
-		onDisconnect: onDisconnect && (() => setDisconnecting(connection.id)),
-		onCheck: () => onCheck(connection.id),
-		onReconnect: () => setConnecting(true),
-	});
-
-	return (
-		<section className="@container flex flex-col gap-4" aria-labelledby={`${labelId}-heading`}>
-			<div className="flex flex-col gap-1">
-				<h2 id={`${labelId}-heading`}>Model access</h2>
-				<p className="text-pretty text-ink/70">
-					Your bots think with these. Connecting one never changes how you sign in.
-				</p>
-			</div>
-			{access.included && (
-				<p className="text-caption wrap-anywhere text-ink/70">
-					Included model: <span className="text-ink">{access.included}</span>, provided by this
-					deployment
-				</p>
-			)}
-			{pickable && (
-				<Rows>
-					<CardPanel className="grid gap-x-6 gap-y-2 px-4 @md:grid-cols-[8rem_minmax(0,1fr)] @md:items-center">
-						<Label id={labelId} className="text-ink/70">
-							Default model
-						</Label>
-						<PairSelect
-							access={access}
-							value={defaultPair}
-							onValueChange={onDefaultPairChange}
-							aria-labelledby={labelId}
-							defaultOpen={pairSelectOpen}
-						/>
-					</CardPanel>
-				</Rows>
-			)}
-			<Rows>
-				{access.connections.map((connection) => (
-					<ConnectionRow key={connection.id} {...rowProps(connection)} />
-				))}
-				{(access.connections.length === 0 ||
-					(connecting && access.connections.some((each) => each.state === "ReconnectNeeded"))) && (
-					<ConnectKeyPanel
-						open={connecting}
-						onOpenChange={setConnecting}
-						models={opencodeModels}
-						onConnect={async (key, model) => {
-							const refused = await onConnectKey(key, model);
-							if (!refused) setConnecting(false);
-							return refused;
-						}}
-					/>
-				)}
-			</Rows>
-			<TaskSheet
-				open={leaving !== undefined}
-				onOpenChange={(open) => !open && setDisconnecting(undefined)}
-				title={leaving ? `Disconnect ${PROVIDER_NAMES[leaving.provider]}?` : ""}
-				description="Ditto forgets this connection. Bots that use it stop at their next turn until you choose another model. You still sign in to Ditto the same way."
-				actions={
-					<>
-						<Button
-							variant="destructive"
-							onClick={() => {
-								if (leaving) onDisconnect?.(leaving.id);
-								setDisconnecting(undefined);
-							}}
-						>
-							Disconnect
-						</Button>
-						<Button variant="ghost" onClick={() => setDisconnecting(undefined)}>
-							Cancel
-						</Button>
-					</>
-				}
-			/>
-		</section>
-	);
-}
-
-function ConnectKeyPanel({
-	open,
-	onOpenChange,
-	models,
-	onConnect,
-}: {
-	open: boolean;
-	onOpenChange: (open: boolean) => void;
-	models: readonly string[];
-	onConnect: (key: string, model: string) => Promise<string | void>;
-}) {
-	return (
-		<CardPanel className="gap-0 py-0">
-			<Morph id={open ? "form" : "row"}>
-				{open ? (
-					<ConnectKeyForm
-						models={models}
-						onCancel={() => onOpenChange(false)}
-						onConnect={onConnect}
-					/>
-				) : (
-					<Row
-						provider="opencode"
-						title="OpenCode API key"
-						detail="Use the models on your own OpenCode account."
-						trailing={
-							<Button
-								size="sm"
-								variant="outline"
-								className="@max-lg:ms-auto"
-								onClick={() => onOpenChange(true)}
-							>
-								Connect<span className="sr-only"> an OpenCode API key</span>
-							</Button>
-						}
-					/>
-				)}
-			</Morph>
-		</CardPanel>
-	);
-}
-
-function ConnectKeyForm({
-	models,
-	onCancel,
-	onConnect,
-}: {
-	models: readonly string[];
-	onCancel: () => void;
-	onConnect: (key: string, model: string) => Promise<string | void>;
-}) {
-	const id = useId();
-	const field = useRef<HTMLInputElement>(null);
-	const [key, setKey] = useState("");
-	const [model, setModel] = useState(models[0] ?? "");
-	const [attempted, setAttempted] = useState(false);
-	const [pending, setPending] = useState(false);
-	const [refused, setRefused] = useState<string>();
-	const error = attempted && !key.trim() ? "Paste your OpenCode API key." : refused;
-	const refocus = () => {
-		if (!field.current) return;
-		shake(field.current);
-		field.current.focus();
-	};
-	return (
-		<form
-			noValidate
-			className="flex flex-col gap-4 p-4"
-			onSubmit={async (event) => {
-				event.preventDefault();
-				setAttempted(true);
-				if (!key.trim()) return refocus();
-				setPending(true);
-				try {
-					const reason = await onConnect(key.trim(), model);
-					if (reason) {
-						setRefused(reason);
-						refocus();
-					}
-				} finally {
-					setPending(false);
-				}
-			}}
-		>
-			<h3 className="font-semibold">Connect an OpenCode API key</h3>
-			<div className="flex flex-col gap-2">
-				<Label htmlFor={`${id}-key`}>API key</Label>
-				<Input
-					ref={field}
-					id={`${id}-key`}
-					name="key"
-					type="password"
-					autoComplete="off"
-					autoCapitalize="none"
-					autoCorrect="off"
-					spellCheck={false}
-					enterKeyHint="done"
-					className="font-mono"
-					value={key}
-					onChange={(event) => {
-						setKey(event.target.value);
-						setRefused(undefined);
-					}}
-					aria-invalid={error ? true : undefined}
-					aria-describedby={`${id}-key-note`}
-				/>
-				<p
-					id={`${id}-key-note`}
-					className={cn("text-caption text-pretty", error ? "text-danger" : "text-ink/70")}
-				>
-					{error ?? "Ditto keeps it encrypted. It never appears in a conversation."}
-				</p>
-			</div>
-			<div className="flex flex-col gap-2">
-				<Label id={`${id}-model`}>Model</Label>
-				<Select value={model} onValueChange={(next) => typeof next === "string" && setModel(next)}>
-					<SelectTrigger className="w-full" aria-labelledby={`${id}-model`}>
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent
-						alignItemWithTrigger={false}
-						align="start"
-						className="duration-200 ease-out-strong data-closed:duration-150"
-					>
-						<SelectGroup>
-							{models.map((each) => (
-								<SelectItem key={each} value={each} className="h-8">
-									{each}
-								</SelectItem>
-							))}
-						</SelectGroup>
-					</SelectContent>
-				</Select>
-			</div>
-			<FormActions>
-				<Button type="submit" loading={pending}>
-					Connect
-				</Button>
-				<Button type="button" variant="ghost" onClick={onCancel}>
-					Cancel
-				</Button>
-			</FormActions>
-		</form>
-	);
-}
-
-function FormActions({ children }: { children: React.ReactNode }) {
-	return <Actions narrow={useIsMobile()}>{children}</Actions>;
 }
 
 export function BotSettings({
@@ -886,7 +215,16 @@ function ModelSetting({
 }) {
 	const id = useId();
 	const [choosing, setChoosing] = useState(override !== undefined);
-	const firstPickable = pairGroups(access).find((group) => !group.disabled)?.pairs[0];
+	const groups = modelGroups(
+		access.connections,
+		access.included ? unlimitedMonth(access.included) : undefined,
+	);
+	const [firstPickable] = groups
+		.filter((group) => !group.trouble)
+		.flatMap(({ connectionId, models }) =>
+			models.map((each) => ({ connectionId, model: each.id })),
+		);
+	const lost = override && !offersPair(access, override) ? override : undefined;
 	const choose = (next: boolean) => {
 		if (next === choosing) return;
 		setChoosing(next);
@@ -919,12 +257,27 @@ function ModelSetting({
 					detail={choosing ? undefined : "Pick a model only this bot uses."}
 					control={
 						choosing && (
-							<PairSelect
-								access={access}
-								value={override}
-								onValueChange={onOverrideChange}
-								aria-label={`${name}’s model`}
-							/>
+							<>
+								<ModelSelect
+									groups={groups}
+									value={override}
+									onValueChange={onOverrideChange}
+									invalid={lost !== undefined}
+									aria-label={`${name}’s model`}
+									aria-describedby={lost && `${id}-lost`}
+								/>
+								{lost && (
+									<FieldNote
+										id={`${id}-lost`}
+										className="mt-2"
+										error={
+											lost.connectionId === INCLUDED
+												? removedModel(lost.model)
+												: `${lost.model} is no longer offered. Choose another model.`
+										}
+									/>
+								)}
+							</>
 						)
 					}
 					onSelect={() => choose(true)}
@@ -1065,12 +418,13 @@ export function InterruptionCard({
 	const connection = access.connections.find((each) => each.id === turnPair.connectionId);
 	const current: Interruption = settled ? "Settled" : interruption;
 	const stopped = current === "Settled" ? undefined : current;
-	const health = stopped && {
-		provider: connection?.provider,
-		resetsAt: connection?.resetsAt,
-		state: stopped,
-	};
-	const view = health && stateView(health);
+	const view =
+		stopped &&
+		troubleView({
+			name: connection?.name ?? "The model provider",
+			trouble: stopped,
+			resetsAt: connection?.resetsAt,
+		});
 	const actions = interruptionActions(current, turnPair, defaultPair);
 
 	return (
@@ -1090,7 +444,7 @@ export function InterruptionCard({
 								head={
 									<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
 										<span className="min-w-0 font-medium">{pairLabel(access, turnPair)}</span>
-										{health && <StateBadge connection={health} />}
+										{view?.label && <Badge variant="secondary">{view.label}</Badge>}
 									</div>
 								}
 								actions={

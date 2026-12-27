@@ -112,7 +112,6 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 							COMPUTER_CHECKPOINT_SECONDS: Config.String("COMPUTER_CHECKPOINT_SECONDS"),
 							SCREEN_WAIT_SECONDS: Config.String("SCREEN_WAIT_SECONDS"),
 							COMPOSIO_BASE_URL: Config.String("COMPOSIO_BASE_URL"),
-							OPENCODE_BASE_URL: Config.String("OPENCODE_BASE_URL"),
 							TEST_HOOKS: "on",
 						}
 					: {}),

@@ -11,7 +11,15 @@ import {
 	releaseOpenCodeTurn,
 	replyToNextOpenCodeTurn,
 } from "./opencode.ts";
-import { addSpecialist, botPath, botStored, connectKey, owner, PROBE } from "./owner.ts";
+import {
+	addSpecialist,
+	botPath,
+	botStored,
+	connectKey,
+	openCodePair,
+	owner,
+	PROBE,
+} from "./owner.ts";
 import {
 	INCLUDED_PAIR,
 	failNextWorkersAiRequest,
@@ -22,8 +30,6 @@ import {
 	useIncluded,
 	workersAiConversations,
 } from "./workers-ai.ts";
-
-const OPENCODE: Pair = { connectionId: "opencode", model: "deepseek-v4.1-flash" };
 
 async function resume(
 	context: BrowserContext,
@@ -98,7 +104,7 @@ describe("three bots interrupted at a limit", () => {
 		await expect(workersAiConversations(accountId)).resolves.toEqual([]);
 		for (const each of bots) {
 			await expect(onlyTurn(context, workspaceId, each)).resolves.toMatchObject({
-				pair: OPENCODE,
+				pair: await openCodePair(context),
 				status: "interrupted",
 			});
 		}
@@ -126,7 +132,7 @@ describe("three bots interrupted at a limit", () => {
 
 		for (const each of waiting) {
 			await expect(onlyTurn(context, workspaceId, each)).resolves.toMatchObject({
-				pair: OPENCODE,
+				pair: await openCodePair(context),
 				status: "interrupted",
 			});
 		}
@@ -138,7 +144,7 @@ describe("three bots interrupted at a limit", () => {
 				.poll(async () => (await onlyTurn(context, workspaceId, each)).status, { timeout: 20_000 })
 				.toBe("completed");
 			await expect(onlyTurn(context, workspaceId, each)).resolves.toMatchObject({
-				pair: OPENCODE,
+				pair: await openCodePair(context),
 				reply: `Part ${index + 2} so far. Done.`,
 			});
 		}
@@ -146,7 +152,8 @@ describe("three bots interrupted at a limit", () => {
 		expect(asked.slice(0, 3)).toEqual(["Task 1", "Task 2", "Task 3"]);
 		expect(asked).toHaveLength(5);
 		expect(asked.slice(3)).toEqual(expect.arrayContaining(["Task 2", "Task 3"]));
-		for (const request of await openCodeRequests(key)) expect(request.model).toBe(OPENCODE.model);
+		for (const request of await openCodeRequests(key))
+			expect(request.model).toBe("deepseek-v4.1-flash");
 		await expect(workersAiConversations(accountId)).resolves.toHaveLength(1);
 	}, 90_000);
 });

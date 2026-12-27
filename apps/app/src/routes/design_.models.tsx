@@ -1,13 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 
-import { previewAccount, type SettingsSection, SettingsView } from "#/components/account.tsx";
+import { previewAccount } from "#/components/account.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import {
 	BotSettings,
 	type ComposerMode,
 	InterruptionCard,
-	ModelAccessSection,
 	QueuedBubble,
 } from "#/components/model-access.tsx";
 import {
@@ -18,15 +17,8 @@ import {
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { WorkspaceView } from "#/components/workspace.tsx";
 import { cn } from "#/lib/cn.ts";
-import {
-	canMessage,
-	type Connection,
-	type ConnectionState,
-	INCLUDED,
-	type Interruption,
-	type ModelAccess,
-	type Pair,
-} from "#/lib/model-access.ts";
+import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
+import type { ConnectionTrouble, ModelConnection } from "#/lib/model-connections.ts";
 import type { Workspace } from "#/lib/workspace.ts";
 
 import {
@@ -39,22 +31,7 @@ import {
 } from "./-model-connections-sample.tsx";
 import { sampleTabs } from "./-sample.tsx";
 
-const SETTINGS = [
-	"none",
-	"included",
-	"connect",
-	"connected",
-	"throttled",
-	"throttled-time",
-	"unavailable",
-	"reconnect",
-	"reconnect-key",
-	"select",
-	"select-many",
-	"select-limited",
-	"disconnect",
-] as const;
-const BOT = ["bot-default", "bot-override"] as const;
+const BOT = ["bot-default", "bot-override", "bot-lost-model"] as const;
 const CHAT = [
 	"no-model",
 	"running",
@@ -64,103 +41,33 @@ const CHAT = [
 	"reconnect-card",
 	"settled",
 ] as const;
-const STATES = [...SETTINGS, ...BOT, ...CHAT, ...CONNECTION_PREVIEW_STATES] as const;
+const STATES = [...BOT, ...CHAT, ...CONNECTION_PREVIEW_STATES] as const;
 type State = (typeof STATES)[number];
 
-const OPENCODE_MODELS = ["Model A", "Model B"];
-const MANY_MODELS = Array.from(
-	{ length: 24 },
-	(_, index) =>
-		`Model ${index + 1}${index % 5 === 3 ? " with a much longer name that has to be cut" : ""}`,
-);
 const INCLUDED_MODEL = "Model C";
 const PAIR_A: Pair = { connectionId: "oc", model: "Model A" };
 const PAIR_B: Pair = { connectionId: "oc", model: "Model B" };
+const LOST_PAIR: Pair = { connectionId: "oc", model: "Model E" };
 const RESETS_AT = new Date(new Date().setHours(15, 40, 0, 0));
 
-const opencode = (state: ConnectionState, resetsAt?: Date): Connection => ({
-	id: "oc",
-	provider: "opencode",
-	state,
+const connection = (
+	id: string,
+	name: string,
+	models: readonly string[],
+	trouble?: ConnectionTrouble,
+	resetsAt?: Date,
+): ModelConnection => ({
+	id,
+	kind: "opencode",
+	name,
+	url: "https://opencode.ai/inference/openai/v1",
+	models: models.map((model) => ({ id: model, contextWindow: 128_000 })),
+	trouble,
 	resetsAt,
-	models: OPENCODE_MODELS,
 });
-const another = (state: ConnectionState): Connection => ({
-	id: "oc-2",
-	provider: "opencode",
-	state,
-	models: ["Model D"],
-});
-
-function settingsStart(state: (typeof SETTINGS)[number]): {
-	access: ModelAccess;
-	defaultPair?: Pair;
-} {
-	switch (state) {
-		case "none":
-		case "connect":
-			return { access: { connections: [] } };
-		case "included":
-			return {
-				access: { connections: [], included: INCLUDED_MODEL },
-				defaultPair: { connectionId: INCLUDED, model: INCLUDED_MODEL },
-			};
-		case "connected":
-		case "disconnect":
-			return {
-				access: { connections: [opencode("Connected")], included: INCLUDED_MODEL },
-				defaultPair: PAIR_A,
-			};
-		case "throttled":
-			return {
-				access: { connections: [opencode("Throttled")] },
-				defaultPair: PAIR_A,
-			};
-		case "throttled-time":
-			return {
-				access: { connections: [opencode("Throttled", RESETS_AT)] },
-				defaultPair: PAIR_A,
-			};
-		case "unavailable":
-			return {
-				access: { connections: [opencode("Unavailable")] },
-				defaultPair: PAIR_A,
-			};
-		case "reconnect-key":
-			return {
-				access: { connections: [opencode("ReconnectNeeded")], included: INCLUDED_MODEL },
-				defaultPair: PAIR_A,
-			};
-		case "reconnect":
-		case "select":
-			return {
-				access: {
-					connections: [opencode("Connected"), another("ReconnectNeeded")],
-					included: INCLUDED_MODEL,
-				},
-				defaultPair: PAIR_A,
-			};
-		case "select-many":
-			return {
-				access: {
-					connections: [
-						{ ...opencode("Connected"), models: MANY_MODELS },
-						{ ...another("Connected"), models: ["Model D", "Model E", "Model F"] },
-					],
-					included: INCLUDED_MODEL,
-				},
-				defaultPair: { connectionId: "oc-2", model: "Model E" },
-			};
-		case "select-limited":
-			return {
-				access: {
-					connections: [opencode("Throttled", RESETS_AT), another("Unavailable")],
-					included: INCLUDED_MODEL,
-				},
-				defaultPair: { connectionId: INCLUDED, model: INCLUDED_MODEL },
-			};
-	}
-}
+const opencode = (trouble?: ConnectionTrouble, resetsAt?: Date) =>
+	connection("oc", "OpenCode", ["Model A", "Model B"], trouble, resetsAt);
+const REFUSED = connection("oc-2", "Work OpenCode", ["Model D"], "ReconnectNeeded");
 
 const workspace: Workspace = {
 	workspaceId: "ws-preview",
@@ -173,7 +80,7 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 export const Route = createFileRoute("/design_/models")({
 	head: () => ({ meta: [{ title: "Model access prototype · Ditto" }] }),
 	validateSearch: (search): { state: State } => ({
-		state: STATES.find((state) => state === search.state) ?? "connected",
+		state: STATES.find((state) => state === search.state) ?? "connections",
 	}),
 	component: ModelDesigns,
 });
@@ -200,7 +107,6 @@ function ModelDesigns() {
 						<Switcher items={CONNECT_STATES} current={state} label="Connect" />
 						<Switcher items={INCLUDED_STATES} current={state} label="Included" />
 						<Switcher items={REPLY_STATES} current={state} label="Reply" />
-						<Switcher items={SETTINGS} current={state} label="Settings" />
 						<Switcher items={BOT} current={state} label="Bot" />
 						<Switcher items={CHAT} current={state} label="Chat" />
 					</div>
@@ -208,69 +114,10 @@ function ModelDesigns() {
 			</nav>
 			{connecting ? (
 				<ModelConnectionPreview key={state} state={connecting} wait={wait} />
-			) : (SETTINGS as readonly string[]).includes(state) ? (
-				<SettingsPrototype key={state} state={state as (typeof SETTINGS)[number]} />
 			) : (
 				<WorkspacePrototype key={state} state={state} />
 			)}
 		</>
-	);
-}
-
-function SettingsPrototype({ state }: { state: (typeof SETTINGS)[number] }) {
-	const start = settingsStart(state);
-	const [section, setSection] = useState<SettingsSection | undefined>("models");
-	const [access, setAccess] = useState(start.access);
-	const [defaultPair, setDefaultPair] = useState(start.defaultPair);
-	const setConnection = (id: string, next: Partial<Connection> | null) =>
-		setAccess((current) => ({
-			...current,
-			connections: next
-				? current.connections.map((each) => (each.id === id ? { ...each, ...next } : each))
-				: current.connections.filter((each) => each.id !== id),
-		}));
-	return (
-		<SettingsView
-			account={previewAccount}
-			section={section}
-			onOpen={setSection}
-			onLink={noop}
-			onSignOut={noop}
-			panels={{
-				models: (
-					<ModelAccessSection
-						access={access}
-						opencodeModels={OPENCODE_MODELS}
-						defaultPair={defaultPair}
-						onDefaultPairChange={setDefaultPair}
-						onConnectKey={async (_key, model) => {
-							await wait(900);
-							setAccess((current) => ({
-								...current,
-								connections: [
-									opencode("Connected"),
-									...current.connections.filter(
-										(each) => each.id !== "oc" && each.state !== "ReconnectNeeded",
-									),
-								],
-							}));
-							setDefaultPair((current) => current ?? { connectionId: "oc", model });
-						}}
-						onDisconnect={(id) => {
-							setConnection(id, null);
-							setDefaultPair((current) => (current?.connectionId === id ? undefined : current));
-						}}
-						onCheck={async (id) => {
-							await wait(1200);
-							setConnection(id, { state: "Connected" });
-						}}
-						initialConnecting={state === "connect"}
-						initialDisconnecting={state === "disconnect" ? "oc" : undefined}
-						pairSelectOpen={state.startsWith("select")}
-					/>
-				),
-			}}
-		/>
 	);
 }
 
@@ -286,20 +133,16 @@ function WorkspacePrototype({ state }: { state: State }) {
 	const [panelOpen, setPanelOpen] = useState(false);
 	const [settingsOpen, setSettingsOpen] = useState(state.startsWith("bot"));
 	const [override, setOverride] = useState<Pair | undefined>(
-		state === "bot-override" ? PAIR_B : undefined,
+		state === "bot-override" ? PAIR_B : state === "bot-lost-model" ? LOST_PAIR : undefined,
 	);
 	const [resumed, setResumed] = useState<Pair>();
 	const interruption = resumed ? "Settled" : INTERRUPTIONS[state];
-	const turnState: ConnectionState =
-		interruption && interruption !== "Settled" ? interruption : "Connected";
+	const trouble = interruption === "Settled" ? undefined : interruption;
 	const access: ModelAccess =
 		state === "no-model"
-			? { connections: [another("ReconnectNeeded")] }
+			? { connections: [REFUSED] }
 			: {
-					connections: [
-						opencode(turnState, state === "limit" ? RESETS_AT : undefined),
-						another("ReconnectNeeded"),
-					],
+					connections: [opencode(trouble, state === "limit" ? RESETS_AT : undefined), REFUSED],
 					included: INCLUDED_MODEL,
 				};
 	const defaultPair = state === "limit-same" ? PAIR_A : PAIR_B;

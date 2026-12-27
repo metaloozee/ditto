@@ -25,6 +25,7 @@ import {
 	failNext,
 	holdBot,
 	messages,
+	openCodePair,
 	owner,
 	post,
 	PROBE,
@@ -1038,7 +1039,7 @@ describe("a message steered while its turn starts", () => {
 		expect(turns[0]).toMatchObject({
 			message: ask,
 			status: "completed",
-			pair: { connectionId: "opencode" },
+			pair: await openCodePair(signedIn.context),
 			steered: [
 				expect.objectContaining({ message: steer }),
 				expect.objectContaining({ message: later }),
@@ -1326,7 +1327,7 @@ describe("a steered turn whose bot moves to another pair meanwhile", () => {
 
 		await send(page, ASK);
 		await messages(page).getByText("Starting.").waitFor();
-		const pinned = { connectionId: "opencode", model: "glm-5.3-flash" };
+		const pinned = await openCodePair(context, "glm-5.3-flash");
 		const changed = await context.request.put(`${botPath(workspaceId, botId)}/model`, {
 			data: { override: pinned },
 		});
@@ -1341,7 +1342,7 @@ describe("a steered turn whose bot moves to another pair meanwhile", () => {
 		const { turns } = await storedOf(page, workspaceId, botId);
 		expect(turns).toHaveLength(1);
 		expect(turns[0]).toMatchObject({
-			pair: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
+			pair: await openCodePair(context),
 			steered: [expect.objectContaining({ message: STEER })],
 		});
 		const models = (await openCodeRequests(key)).slice(1).map(({ model }) => model);

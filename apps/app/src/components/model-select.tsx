@@ -7,8 +7,15 @@ import { useId, useState } from "react";
 import { type ModelSource, ProviderMark } from "#/components/provider-mark.tsx";
 import { buttonVariants } from "#/components/ui/button.tsx";
 import { cn } from "#/lib/cn.ts";
-import { type Pair, samePair } from "#/lib/model-access.ts";
-import type { TroubleView } from "#/lib/model-connections.ts";
+import { INCLUDED, type Pair, samePair } from "#/lib/model-access.ts";
+import {
+	type IncludedMonth,
+	isDown,
+	type ModelConnection,
+	resetDay,
+	troubleView,
+	type TroubleView,
+} from "#/lib/model-connections.ts";
 
 export interface ModelGroup {
 	connectionId: string;
@@ -19,6 +26,35 @@ export interface ModelGroup {
 }
 
 export type ChosenModel = Pair & { name?: string };
+
+export function modelGroups(
+	connections: readonly ModelConnection[],
+	included?: IncludedMonth,
+): ModelGroup[] {
+	const own = connections.map(({ id, name, kind, models, trouble, resetsAt }): ModelGroup => ({
+		connectionId: id,
+		name,
+		source: kind,
+		models: models.map((each) => ({ id: each.id, name: each.id })),
+		trouble: trouble && troubleView({ name, trouble, resetsAt }),
+	}));
+	if (!included) return own;
+	const group: ModelGroup = {
+		connectionId: INCLUDED,
+		name: "Included",
+		source: "included",
+		models: included.models,
+		trouble: included.reached
+			? {
+					label: "Limit reached",
+					detail: `Back on ${resetDay(included.resetsAt)}.`,
+				}
+			: isDown(included)
+				? { detail: "Not available right now. Ditto keeps checking." }
+				: undefined,
+	};
+	return [group, ...own];
+}
 
 const SEARCH_FROM = 8;
 

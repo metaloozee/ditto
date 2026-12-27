@@ -9,12 +9,22 @@ import type {
 	UnrevokedApp,
 	WhyUnrevoked,
 } from "./lib/apps.ts";
-import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
+import type { ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
+import type {
+	ConnectedModel,
+	ConnectFailure,
+	ConnectionEdit,
+	KeyAnswer,
+	ModelConnection,
+	NewConnection,
+	ProviderAccess,
+	ProviderKind,
+} from "./lib/model-connections.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
 
 export interface ModelAccessView {
-	connections: (Omit<Connection, "resetsAt"> & { resetsAt?: string })[];
+	connections: (Omit<ModelConnection, "resetsAt"> & { resetsAt?: string })[];
 	defaultPair: Pair | null;
 	included?: string;
 }
@@ -24,12 +34,18 @@ export interface Fault {
 	resetsAt?: string;
 }
 
-export type ConnectRefusal = "rejected" | "unavailable" | "unknown-model";
+export interface OwnGrant {
+	pair: Pair;
+	key: string;
+	kind: ProviderKind;
+	url: string;
+	model: ConnectedModel;
+}
 
 export type Grant =
-	| { pair: Pair; credential: { type: "api_key"; key: string } }
+	| OwnGrant
 	| { pair: Pair; included: string }
-	| { refused: "no-model" }
+	| { refused: "no-model"; gone?: "connection" | "model" }
 	| { refused: "interrupted"; pair: Pair; fault: Fault };
 
 export interface Tidy {
@@ -78,13 +94,15 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	view(): Promise<ModelAccessView>;
 	idleBots(): Promise<IdleBots>;
 	letIdleBotsTidy(on: boolean): Promise<void>;
-	idleGrant(accountId: string, pair: Pair | null): Promise<Grant | { refused: "off" }>;
+	idleGrant(pair: Pair | null): Promise<Grant | { refused: "off" }>;
 	tidied(tidy: Tidy): Promise<void>;
-	connectOpenCode(
-		accountId: string,
-		key: string,
-		model: string,
-	): Promise<{ connected: true } | { refused: ConnectRefusal }>;
+	checkKey(access: ProviderAccess): Promise<KeyAnswer | { failure: ConnectFailure }>;
+	listModels(connectionId: string): Promise<KeyAnswer["listed"] | null>;
+	connectProvider(asked: NewConnection): Promise<{ id: string } | { failure: ConnectFailure }>;
+	edit(
+		connectionId: string,
+		edit: ConnectionEdit,
+	): Promise<{ saved: true } | { failure: ConnectFailure } | null>;
 	chooseDefault(pair: Pair): Promise<boolean>;
 	disconnect(connectionId: string): Promise<boolean>;
 	grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant>;

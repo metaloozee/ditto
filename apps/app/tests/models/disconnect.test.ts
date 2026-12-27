@@ -12,8 +12,10 @@ import {
 	holdBot,
 	messages,
 	modelAccess,
+	openCodeId,
 	owner,
 	post,
+	replaceKey,
 	stored,
 	view,
 	writeBotStored,
@@ -28,13 +30,15 @@ import {
 
 async function disconnectInSettings(page: Page) {
 	await open(page, "/settings?section=models");
-	await modelAccess(page).getByRole("button", { name: "Disconnect OpenCode" }).click();
+	await modelAccess(page).getByRole("button", { name: "More for OpenCode" }).click();
+	await page.getByRole("menuitem", { name: "Disconnect…" }).click();
 	const confirm = page.getByRole("dialog", { name: "Disconnect OpenCode?" });
 	await confirm.getByRole("button", { name: "Disconnect", exact: true }).click();
 	await confirm.waitFor({ state: "hidden" });
 }
 
-const disconnect = (context: BrowserContext) => context.request.delete("/api/models/opencode");
+const disconnect = async (context: BrowserContext, id?: string) =>
+	context.request.delete(`/api/models/${id ?? (await openCodeId(context))}`);
 
 const markerOf = (key: string) => key.slice("sk-oc-MARKER-".length);
 const NOTHING = { connections: [], defaultPair: null };
@@ -46,18 +50,18 @@ describe("disconnecting OpenCode in Settings", () => {
 		const key = await connectKey(context);
 
 		await disconnectInSettings(page);
-		await modelAccess(page).getByRole("button", { name: "Connect an OpenCode API key" }).waitFor();
+		await modelAccess(page).getByRole("button", { name: "Connect a provider" }).waitFor();
 		await expect(
-			modelAccess(page).getByRole("button", { name: "Disconnect OpenCode" }).count(),
+			modelAccess(page).getByRole("button", { name: "More for OpenCode" }).count(),
 		).resolves.toBe(0);
 
 		await expect(view(context)).resolves.toEqual(NOTHING);
 		const atRest = await stored(context);
-		expect(atRest).not.toContain("connection:opencode");
+		expect(atRest).not.toContain("connection:");
 		expect(atRest).not.toContain(markerOf(key));
 
 		await open(page, "/settings?section=models");
-		await modelAccess(page).getByRole("button", { name: "Connect an OpenCode API key" }).waitFor();
+		await modelAccess(page).getByRole("button", { name: "Connect a provider" }).waitFor();
 	});
 });
 
@@ -87,7 +91,7 @@ describe("a connection changed while a turn waits for its model", () => {
 		await grant.reached();
 		let newer: string | undefined;
 		try {
-			if (action === "replace") newer = await connectKey(context);
+			if (action === "replace") newer = await replaceKey(context);
 			else expect((await disconnect(context)).status()).toBe(204);
 		} finally {
 			await grant.release();
@@ -112,11 +116,12 @@ describe("another account", () => {
 		const key = await connectKey(alice.context);
 		const anonymous = await newVisitor();
 
-		expect((await disconnect(bob.context)).status()).toBe(404);
-		expect((await disconnect(anonymous.context)).status()).toBe(401);
+		const id = await openCodeId(alice.context);
+		expect((await disconnect(bob.context, id)).status()).toBe(404);
+		expect((await disconnect(anonymous.context, id)).status()).toBe(401);
 
 		await expect(view(alice.context)).resolves.toMatchObject({
-			connections: [{ id: "opencode", state: "Connected" }],
+			connections: [{ id }],
 		});
 		const { status } = await post(alice.context, alice.workspaceId, alice.botId, "Still here?");
 		expect(status).toBe(200);

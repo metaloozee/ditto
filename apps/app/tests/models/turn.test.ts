@@ -23,6 +23,7 @@ import {
 	chooseDefault,
 	connectKey,
 	messages,
+	openCodePair,
 	owner,
 	post,
 	send,
@@ -95,7 +96,7 @@ describe("a turn on the default pair", () => {
 		expect(turns).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({
-					pair: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
+					pair: await openCodePair(context),
 					message: "Summarize my week.",
 					reply: "pong",
 					status: "completed",
@@ -160,7 +161,7 @@ describe("a tool on each connection", () => {
 		await replyToNextOpenCodeTurn(callsTheClock);
 		await replyToNextOpenCodeTurn({ deltas: ["It is noon."] });
 		await post(context, workspaceId, botId, "What time is it?");
-		await chooseDefault(context, { connectionId: "opencode", model: "gpt-6-luna" });
+		await chooseDefault(context, await openCodePair(context, "gpt-6-luna"));
 
 		await replyToNextOpenCodeTurn(callsTheClock);
 		await replyToNextOpenCodeTurn({ deltas: ["Still noon."] });
@@ -179,10 +180,12 @@ describe("overlapping turns with distinct grants", () => {
 		const carol = await owner();
 		const aliceKey = await connectKey(alice.context, "glm-5.3");
 		const researcher = await addSpecialist(alice.context, alice.workspaceId);
-		await switchPair(alice.context, alice.workspaceId, researcher, {
-			connectionId: "opencode",
-			model: "gpt-6-luna",
-		});
+		await switchPair(
+			alice.context,
+			alice.workspaceId,
+			researcher,
+			await openCodePair(alice.context, "gpt-6-luna"),
+		);
 		await useIncluded(bob.context);
 		const carolKey = await connectKey(carol.context, "glm-5.3-flash");
 		const carolChecked = (await openCodeRequests(carolKey)).length;

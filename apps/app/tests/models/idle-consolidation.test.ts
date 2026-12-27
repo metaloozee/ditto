@@ -4,7 +4,15 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import type { Fact } from "../../src/bot-rpc.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
-import { botPath, connectKey, evictBot, owner, post, streamedReply } from "./owner.ts";
+import {
+	botPath,
+	connectKey,
+	evictBot,
+	openCodePair,
+	owner,
+	post,
+	streamedReply,
+} from "./owner.ts";
 import {
 	replyToNextWorkersAiTurn,
 	retireWorkersAiAccount,
@@ -89,7 +97,7 @@ async function rememberingOwner() {
 	await useIncluded(signedIn.context);
 	for (const text of [UNDER_150, PLAIN, REPORT]) await tellToRemember(signedIn, text);
 	const key = await connectKey(signedIn.context);
-	await useOnBot(signedIn, { connectionId: "opencode", model: "deepseek-v4.1-flash" });
+	await useOnBot(signedIn, await openCodePair(signedIn.context));
 	await replyToNextOpenCodeTurn({ deltas: ["You're welcome."] });
 	const sent = Date.now();
 	await exchange(signedIn, "Thanks.", "You're welcome.");

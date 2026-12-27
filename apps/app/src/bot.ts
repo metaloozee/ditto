@@ -86,6 +86,8 @@ import {
 	searchMemory,
 	writeFileTool,
 } from "./memory-files.ts";
+import { inOurWords, providerFetch } from "./provider-fetch.ts";
+import { providerModel } from "./provider-model.ts";
 import { repeatsWhatOnlyRecalled } from "./recalled-words.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
@@ -584,8 +586,11 @@ function wordsForThread(turn: Turn): string {
 }
 
 const MODEL_STOPPED = "The model stopped answering.";
-const CONNECTION_REMOVED =
-	"This reply stopped because its model connection was removed. Choose a model and ask again.";
+const NO_MODEL = {
+	connection:
+		"This reply stopped because its model connection was removed. Choose a model and ask again.",
+	model: "This reply stopped because its model is no longer offered. Choose a model and ask again.",
+};
 
 const checksResult = ({ result }: Turn) => result !== undefined && !result.stalled;
 
@@ -3047,7 +3052,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const turn = this.#pausedNow(task, waits);
 		if (!turn) return undefined;
 		if ("refused" in grant && grant.refused === "no-model") {
-			await this.#fail(turn);
+			await this.#fail({ ...turn, problem: NO_MODEL[grant.gone ?? "connection"] });
 			return undefined;
 		}
 		if ("refused" in grant) {
@@ -3159,9 +3164,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return ended;
 	}
 
-	async #endDisconnected(waiting: Turn, endedAt: string): Promise<void> {
+	async #endWithoutModel(
+		waiting: Turn,
+		endedAt: string,
+		gone: keyof typeof NO_MODEL = "connection",
+	): Promise<void> {
 		const { interruption: _, ...turn } = waiting;
-		const ended: Turn = { ...turn, status: "failed", problem: CONNECTION_REMOVED, endedAt };
+		const ended: Turn = { ...turn, status: "failed", problem: NO_MODEL[gone], endedAt };
 		const { kv } = this.ctx.storage;
 		await this.#ending(ended, async () => {
 			if (this.#isWithdrawn(turn.id)) ended.status = "stopped";
@@ -3186,7 +3195,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (turn.status === "interrupted" && turn.id !== unfinished) stuck.push(turn);
 			}
 			for (const turn of stuck) {
-				await this.#endDisconnected(turn, turn.endedAt ?? turn.startedAt);
+				await this.#endWithoutModel(turn, turn.endedAt ?? turn.startedAt);
 			}
 			kv.put(ENDED_ALREADY_STUCK, true);
 		} catch (error) {
@@ -3409,7 +3418,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (unfinished) {
 					if (this.#isWithdrawn(unfinished.id)) continue;
 					if (unfinished.status === "interrupted" || unfinished.status === "running") {
-						await this.#endDisconnected(unfinished, new Date().toISOString());
+						await this.#endWithoutModel(unfinished, new Date().toISOString(), grant.gone);
 					} else await this.ctx.storage.delete("unfinished");
 					continue;
 				}
@@ -3559,12 +3568,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					),
 			};
 		}
+		const send = providerFetch(this.env, grant.url);
 		return {
-			provider: "opencode",
-			model: grant.pair.model,
-			credential: grant.credential,
-			fetch: (input, init) => fetch(input, init),
-			baseUrl: this.env.OPENCODE_BASE_URL,
+			provider: grant.kind === "opencode" ? "opencode" : "connection",
+			model: grant.model.id,
+			credential: { type: "api_key", key: grant.key },
+			fetch: async (input, init) => inOurWords(await send(input, init)),
+			offered: providerModel(grant, grant.model),
 		};
 	}
 
@@ -3759,7 +3769,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#tidying = { controller, done };
 		try {
 			const override = (await this.ctx.storage.get<Pair>("override")) ?? null;
-			const grant = await this.#credentials(accountId).idleGrant(accountId, override);
+			const grant = await this.#credentials(accountId).idleGrant(override);
 			if (controller.signal.aborted) return undefined;
 			if ("refused" in grant) {
 				return grant.refused === "off" ? undefined : { rescheduleAt: Date.now() + IDLE_AFTER_MS };

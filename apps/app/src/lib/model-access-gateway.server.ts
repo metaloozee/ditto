@@ -3,20 +3,18 @@ import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
-import type { ConnectRefusal, CredentialsRpc, IdleBots, IdleBotsView } from "../credentials-rpc.ts";
+import type { CredentialsRpc, IdleBots, IdleBotsView } from "../credentials-rpc.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
 import { auth } from "./auth.server.ts";
+import { accessSchema, editSchema, newConnectionSchema } from "./model-connections-schema.ts";
 import { withCookies } from "./workspace-gateway.server.ts";
 
 const MODELS = /^\/api\/models(\/.*)?$/;
-const CONNECTION = /^\/(opencode)$/;
+const CONNECTION = /^\/([a-z0-9-]+)$/;
+const CONNECTION_MODELS = /^\/([a-z0-9-]+)\/listing$/;
+const CONNECTION_CHECK = /^\/([a-z0-9-]+)\/check$/;
 
-const REFUSED: Record<ConnectRefusal, { status: number; error: string }> = {
-	rejected: { status: 422, error: "OpenCode didn’t accept this key. Check it and paste it again." },
-	unavailable: { status: 502, error: "OpenCode isn’t responding. Try again in a moment." },
-	"unknown-model": { status: 400, error: "Choose one of the offered models." },
-};
-
+const noConnection = () => Response.json({ error: "No such connection" }, { status: 404 });
 const badRequest = () => Response.json({ error: "Malformed request" }, { status: 400 });
 
 async function body(request: Request): Promise<Record<string, unknown> | null> {
@@ -66,17 +64,19 @@ async function route(request: Request, accountId: string, rest: string): Promise
 		if (sent.on) await idleSoon(accountId);
 		return new Response(null, { status: 204 });
 	}
-	if (rest === "/opencode" && method === "POST") {
-		const sent = await body(request);
-		const key = typeof sent?.key === "string" ? sent.key.trim() : "";
-		if (!key || typeof sent?.model !== "string") return badRequest();
-		const result: Awaited<ReturnType<CredentialsRpc["connectOpenCode"]>> =
-			await credentials.connectOpenCode(accountId, key, sent.model);
-		if ("refused" in result) {
-			const { status, error } = REFUSED[result.refused];
-			return Response.json({ error }, { status });
-		}
-		return new Response(null, { status: 204 });
+	if (rest === "/" && method === "POST") {
+		const { data: asked } = newConnectionSchema.safeParse(await body(request));
+		if (!asked) return badRequest();
+		const result: Awaited<ReturnType<CredentialsRpc["connectProvider"]>> =
+			await credentials.connectProvider(asked);
+		return Response.json(result, { status: "failure" in result ? 422 : 201 });
+	}
+	if (rest === "/listing" && method === "POST") {
+		const { data: access } = accessSchema.safeParse(await body(request));
+		if (!access) return badRequest();
+		const answer: Awaited<ReturnType<CredentialsRpc["checkKey"]>> =
+			await credentials.checkKey(access);
+		return Response.json(answer, { status: "failure" in answer ? 422 : 200 });
 	}
 	if (rest === "/default" && method === "PUT") {
 		const sent = await body(request);
@@ -91,22 +91,37 @@ async function route(request: Request, accountId: string, rest: string): Promise
 			? new Response(null, { status: 204 })
 			: Response.json({ error: "No such connection or model" }, { status: 404 });
 	}
-	const disconnecting = CONNECTION.exec(rest);
-	if (disconnecting && method === "DELETE") {
-		const disconnected = await credentials.disconnect(disconnecting[1] ?? "");
-		return disconnected
-			? new Response(null, { status: 204 })
-			: Response.json({ error: "No such connection" }, { status: 404 });
+	const listing = CONNECTION_MODELS.exec(rest)?.[1];
+	if (listing && method === "GET") {
+		const listed: Awaited<ReturnType<CredentialsRpc["listModels"]>> =
+			await credentials.listModels(listing);
+		return listed ? Response.json({ listed }) : noConnection();
 	}
-	const checked = /^\/([a-z]+)\/check$/.exec(rest)?.[1];
+	const connectionId = CONNECTION.exec(rest)?.[1];
+	if (connectionId && method === "PUT") {
+		const { data: edit } = editSchema.safeParse(await body(request));
+		if (!edit) return badRequest();
+		const result: Awaited<ReturnType<CredentialsRpc["edit"]>> = await credentials.edit(
+			connectionId,
+			edit,
+		);
+		if (!result) return noConnection();
+		return "failure" in result
+			? Response.json(result, { status: 422 })
+			: new Response(null, { status: 204 });
+	}
+	if (connectionId && method === "DELETE") {
+		return (await credentials.disconnect(connectionId))
+			? new Response(null, { status: 204 })
+			: noConnection();
+	}
+	const checked = CONNECTION_CHECK.exec(rest)?.[1];
 	if (checked && method === "POST") {
 		const state: Awaited<ReturnType<CredentialsRpc["check"]>> = await credentials.check(
 			accountId,
 			checked,
 		);
-		return state
-			? Response.json({ state })
-			: Response.json({ error: "No such connection" }, { status: 404 });
+		return state ? Response.json({ state }) : noConnection();
 	}
 	if (env.TEST_HOOKS === "on" && rest === "/__test/stored" && method === "GET") {
 		return Response.json(await credentials.stored());

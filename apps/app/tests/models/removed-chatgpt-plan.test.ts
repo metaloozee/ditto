@@ -11,6 +11,7 @@ import {
 	composer,
 	connectKey,
 	messages,
+	openCodePair,
 	owner,
 	post,
 	send,
@@ -109,7 +110,7 @@ describe("an account that still holds a ChatGPT plan", () => {
 		expect((await post(context, workspaceId, other, "Hello?")).status).toBe(200);
 
 		const chosen = await context.request.put(`${botPath(workspaceId, botId)}/model`, {
-			data: { override: { connectionId: "opencode", model: "glm-5.3" } },
+			data: { override: await openCodePair(context, "glm-5.3") },
 		});
 		expect(chosen.status()).toBe(204);
 		await open(page, "/");
@@ -120,11 +121,11 @@ describe("an account that still holds a ChatGPT plan", () => {
 	it("keeps a default pair on another connection", async () => {
 		const { context } = await owner();
 		await connectKey(context);
-		const pair = { connectionId: "opencode", model: "glm-5.3" };
+		const pair = await openCodePair(context, "glm-5.3");
 		await chooseDefault(context, pair);
 		await writeCredentialsStored(context, { "connection:chatgpt": plan["connection:chatgpt"] });
 		await expect(view(context)).resolves.toMatchObject({
-			connections: [{ id: "opencode", state: "Connected" }],
+			connections: [{ id: pair.connectionId, kind: "opencode" }],
 			defaultPair: pair,
 		});
 	});

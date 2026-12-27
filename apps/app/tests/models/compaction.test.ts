@@ -21,8 +21,8 @@ type Route = { reply(reply: ModelReply): Promise<void>; sent(): Promise<Said[][]
 
 type SignedIn = Awaited<ReturnType<typeof owner>>;
 
-async function openCode(signedIn: SignedIn, model: string): Promise<Route> {
-	const key = await connectKey(signedIn.context, model);
+async function openCode(signedIn: SignedIn, model: string, contextWindow: number): Promise<Route> {
+	const key = await connectKey(signedIn.context, model, contextWindow);
 	const before = (await openCodeConversations(key)).length;
 	return {
 		reply: replyToNextOpenCodeTurn,
@@ -60,7 +60,7 @@ describe("a turn near the model's context limit", () => {
 	it("compacts the model's context within the turn, and keeps the original exchange", async () => {
 		const signedIn = await owner();
 		const { context, workspaceId, botId } = signedIn;
-		const route = await openCode(signedIn, "deepseek-v4.1-flash");
+		const route = await openCode(signedIn, "deepseek-v4.1-flash", 1_000_000);
 		await longConversation(signedIn, route, 990_000);
 		expect(await route.sent()).toHaveLength(4);
 

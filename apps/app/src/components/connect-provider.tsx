@@ -18,17 +18,16 @@ import {
 	type ConnectFailure,
 	connectFailure,
 	type ConnectField,
+	type KeyAnswer,
+	type NewConnection,
 	PROVIDER_KINDS,
+	type ProviderAccess,
 	type ProviderKind,
 	providerName,
 	PROVIDERS,
 } from "#/lib/model-connections.ts";
 
-export interface ProviderAccess {
-	kind: ProviderKind;
-	url: string;
-	key: string;
-}
+export type Unsent = "unsent";
 
 export type FieldErrors = Partial<Record<ConnectField, string>>;
 
@@ -134,9 +133,10 @@ interface Draft {
 	key: string;
 	models: readonly ConnectedModel[];
 	listed: ModelListing;
+	accepted: boolean;
 }
 
-const EMPTY: Draft = { url: "", key: "", models: [], listed: "none" };
+const EMPTY: Draft = { url: "", key: "", models: [], listed: "none", accepted: false };
 
 export interface ConnectStart extends Partial<Draft> {
 	step: "provider" | "key" | "model";
@@ -145,10 +145,9 @@ export interface ConnectStart extends Partial<Draft> {
 }
 
 export interface ConnectProviderProps {
-	onCheckKey: (access: ProviderAccess) => Promise<ConnectFailure | { listed: ModelListing }>;
-	onConnect: (
-		access: ProviderAccess & { models: readonly ConnectedModel[] },
-	) => Promise<ConnectFailure | void>;
+	kinds?: readonly ProviderKind[];
+	onCheckKey: (access: ProviderAccess) => Promise<ConnectFailure | Unsent | KeyAnswer>;
+	onConnect: (asked: NewConnection) => Promise<ConnectFailure | Unsent | void>;
 }
 
 export function ConnectProviderSheet({
@@ -156,6 +155,7 @@ export function ConnectProviderSheet({
 	onOpenChange,
 	finalFocus,
 	start = { step: "provider" },
+	kinds = PROVIDER_KINDS,
 	onCheckKey,
 	onConnect,
 }: ConnectProviderProps & {
@@ -217,12 +217,14 @@ export function ConnectProviderSheet({
 			};
 			if (Object.keys(missing).length > 0) return refuse(missing);
 			const answer = await attempt(() => onCheckKey(access));
+			if (answer === "unsent") return;
 			if (typeof answer === "string") return refuse(failedAs(answer, name, kind === "custom"));
-			edit({ listed: answer.listed }, "key");
+			edit(answer, "key");
 			return go("model");
 		}
 		if (draft.models.length === 0) return refuse({ model: MISSING.model });
 		const refused = await attempt(() => onConnect({ ...access, models: draft.models }));
+		if (refused === "unsent") return;
 		if (refused) return refuse(failedAs(refused, name, kind === "custom"));
 		onOpenChange(false);
 	};
@@ -235,7 +237,7 @@ export function ConnectProviderSheet({
 	const descriptions = {
 		provider: "You use your own key, and the provider bills you.",
 		key: undefined,
-		model: typeof draft.listed === "string" ? undefined : `${name} accepted your key.`,
+		model: draft.accepted ? `${name} accepted your key.` : undefined,
 	};
 	return (
 		<TaskSheet
@@ -272,7 +274,7 @@ export function ConnectProviderSheet({
 					<div className="px-2 py-1">
 						{step === "provider" && (
 							<ul className="-mx-2 flex flex-col">
-								{PROVIDER_KINDS.map((each) => (
+								{kinds.map((each) => (
 									<li key={each}>
 										<button
 											type="button"

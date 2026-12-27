@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { previewAccount, type SettingsSection, SettingsView } from "#/components/account.tsx";
-import type { ConnectStart, ProviderAccess } from "#/components/connect-provider.tsx";
+import type { ConnectStart } from "#/components/connect-provider.tsx";
 import { IncludedInterruption, type IncludedStop } from "#/components/included-models.tsx";
 import {
 	type EditStart,
@@ -23,6 +23,7 @@ import {
 	type ConnectFailure,
 	type IncludedMonth,
 	type ModelConnection,
+	type ProviderAccess,
 	type ProviderKind,
 	providerName,
 } from "#/lib/model-connections.ts";
@@ -185,12 +186,14 @@ const CONNECT_STARTS: Record<(typeof CONNECT_STATES)[number], ConnectStart> = {
 		kind: "openrouter",
 		key: "sample-key",
 		listed: LISTED.openrouter,
+		accepted: true,
 		models: [model("anthropic/claude-sonnet-5.6", 200_000), model("z-ai/glm-5.3")],
 	},
 	"connect-typed": {
 		step: "model",
 		key: "sample-key",
 		listed: LISTED.openai,
+		accepted: true,
 		models: [model("gpt-6-luna-2026-12-20", 400_000)],
 	},
 	"connect-no-list": { step: "model", kind: "custom", url: NO_LIST, key: "sample-key" },
@@ -214,6 +217,7 @@ const CONNECT_STARTS: Record<(typeof CONNECT_STATES)[number], ConnectStart> = {
 		step: "model",
 		key: "sample-key",
 		listed: LISTED.openai,
+		accepted: true,
 		models: [model(UNKNOWN_MODEL)],
 		failure: "ModelUnknown",
 	},
@@ -221,6 +225,7 @@ const CONNECT_STARTS: Record<(typeof CONNECT_STATES)[number], ConnectStart> = {
 		step: "model",
 		key: "sample-key",
 		listed: LISTED.openai,
+		accepted: true,
 		models: [model(NO_TOOLS)],
 		failure: "ModelWithoutTools",
 	},
@@ -302,6 +307,7 @@ function useSampleConnections(state: PanelState, wait: Wait) {
 			return (
 				addressFailure({ url, key: access.key }) ?? {
 					listed: url === NO_LIST ? "none" : LISTED[access.kind],
+					accepted: url !== NO_LIST,
 				}
 			);
 		},
@@ -320,7 +326,7 @@ function useSampleConnections(state: PanelState, wait: Wait) {
 			const connection = connections.find((each) => each.id === id);
 			return connection ? LISTED[connection.kind] : "none";
 		},
-		onSave: async ({ id, name, url, key, models }) => {
+		onSave: async (id, { name, url, key, models }) => {
 			await wait(900);
 			const failure = addressFailure({ url, key: key ?? "" }) ?? modelFailure(models);
 			if (failure) return failure;

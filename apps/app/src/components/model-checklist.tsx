@@ -9,7 +9,9 @@ import { Label } from "#/components/ui/label.tsx";
 import { cn } from "#/lib/cn.ts";
 import {
 	type ConnectedModel,
+	LARGEST_CONTEXT_WINDOW,
 	readTokens,
+	SMALLEST_CONTEXT_WINDOW,
 	SUGGESTED_CONTEXT_WINDOW,
 } from "#/lib/model-connections.ts";
 
@@ -33,13 +35,16 @@ function ContextWindow({
 			onChange={(event) => {
 				setText(event.target.value);
 				const tokens = readTokens(event.target.value);
-				if (tokens) onChange(tokens);
+				if (tokens && isUsableWindow(tokens)) onChange(tokens);
 			}}
 			onBlur={() => setText(grouped(model.contextWindow))}
 			className="h-8 w-24 shrink-0 rounded-sm bg-ink/6 px-2 text-end text-heading font-normal tabular-nums outline-none hover:bg-ink/12 focus-visible:ring-3 focus-visible:ring-accent/50 max-md:h-10 md:text-body"
 		/>
 	);
 }
+
+const isUsableWindow = (tokens: number | undefined) =>
+	tokens !== undefined && tokens >= SMALLEST_CONTEXT_WINDOW && tokens <= LARGEST_CONTEXT_WINDOW;
 
 export type ModelListing = readonly string[] | "loading" | "none";
 

@@ -18,13 +18,17 @@ import {
 	botStored,
 	composer,
 	connectKey,
-	failNext,
+	disconnectOpenCode,
 	evictBot,
+	failNext,
 	failNextOfCredentials,
 	messages,
+	openCodeId,
+	openCodePair,
 	owner,
 	post,
 	PROBE,
+	replaceKey,
 	send,
 	stored as credentialsStored,
 	view,
@@ -61,7 +65,7 @@ describe("an interrupted turn and its queue", () => {
 		const stored = await botStored(context, workspaceId, botId);
 		const [turn] = turnsIn(stored) as { id: string }[];
 		expect(turn).toMatchObject({
-			pair: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
+			pair: await openCodePair(context),
 			message: "Write the brief.",
 			reply: "Half done.",
 			status: "interrupted",
@@ -256,14 +260,14 @@ describe("a turn whose connection fault can't be recorded in full", () => {
 
 describe("a turn whose connection fault isn't saved at all", () => {
 	it.each([
-		{ fault: { status: 401 }, state: { state: "ReconnectNeeded" } },
+		{ fault: { status: 401 }, trouble: { trouble: "ReconnectNeeded" } },
 		{
 			fault: { status: 429, retryAfter: 600 },
-			state: { state: "Throttled", resetsAt: expect.any(String) },
+			trouble: { trouble: "Throttled", resetsAt: expect.any(String) },
 		},
 	])(
 		"isn't sent again before the fault of its $fault.status is",
-		async ({ fault, state }) => {
+		async ({ fault, trouble }) => {
 			const { context, workspaceId, botId } = await owner();
 			const key = await connectKey(context);
 			await failNextOpenCodeRequest(key, fault);
@@ -274,7 +278,7 @@ describe("a turn whose connection fault isn't saved at all", () => {
 
 			await expect
 				.poll(async () => view(context), { timeout: 20_000 })
-				.toMatchObject({ connections: [state] });
+				.toMatchObject({ connections: [trouble] });
 			await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
 		},
 		60_000,
@@ -286,7 +290,7 @@ describe("a turn whose connection fault isn't saved at all", () => {
 		await failNextOfCredentials(context, { records: 1 });
 		await post(context, workspaceId, botId, "Write the brief.");
 
-		const key = await connectKey(context);
+		const key = await replaceKey(context);
 		await replyToNextOpenCodeTurn({ deltas: ["All done."] });
 		await expect
 			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
@@ -303,7 +307,7 @@ describe("a turn that meets a limit after its connection was removed", () => {
 		const answered = post(context, workspaceId, botId, "Write the brief.");
 		await expect.poll(async () => turnsAsked(key)).toEqual(["Write the brief."]);
 
-		expect((await context.request.delete("/api/models/opencode")).status()).toBe(204);
+		await disconnectOpenCode(context);
 		await releaseOpenCodeTurn(key);
 		await answered;
 		await expect
@@ -316,7 +320,7 @@ describe("a turn that meets a limit after its connection was removed", () => {
 						"This reply stopped because its model connection was removed. Choose a model and ask again.",
 				},
 			]);
-		expect(await credentialsStored(context)).not.toContain("fault:opencode");
+		expect(await credentialsStored(context)).not.toContain("fault:");
 	}, 60_000);
 });
 
@@ -329,8 +333,9 @@ describe("a recorded fault the bot reports again", () => {
 		await failNextOfCredentials(context, { alarms: 2 });
 		await post(context, workspaceId, botId, "Write the brief.");
 		expect(await botStored(context, workspaceId, botId)).toHaveProperty("unrecorded");
+		const connectionId = await openCodeId(context);
 		const check = async () => {
-			const checked = await context.request.post("/api/models/opencode/check");
+			const checked = await context.request.post(`/api/models/${connectionId}/check`);
 			return ((await checked.json()) as { state: string }).state;
 		};
 		return { ...signedIn, key, check };
@@ -345,7 +350,7 @@ describe("a recorded fault the bot reports again", () => {
 			.poll(async () => botStored(context, workspaceId, botId), { timeout: 15_000 })
 			.not.toHaveProperty("unrecorded");
 		await expect(view(context)).resolves.toMatchObject({
-			connections: [{ state: "ReconnectNeeded" }],
+			connections: [{ trouble: "ReconnectNeeded" }],
 		});
 		await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
 	}, 60_000);

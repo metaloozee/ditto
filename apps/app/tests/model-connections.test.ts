@@ -30,6 +30,10 @@ describe("a connection that fails", () => {
 			text: "OpenAI didn’t accept this key.",
 		});
 		expect(connectFailure("AddressSilent", "Studio", { addressShown: true }).field).toBe("url");
+		expect(connectFailure("Unavailable", "Studio", { addressShown: true })).toEqual({
+			field: "url",
+			text: "Studio isn’t responding. Try again in a moment.",
+		});
 	});
 
 	it("never points a preset’s owner at an address they can’t see", () => {

@@ -1,24 +1,34 @@
 import { readFile } from "node:fs/promises";
 
-import type { BrowserContext, Page } from "playwright";
+import type { Page } from "playwright";
 import { describe, expect, inject, it } from "vite-plus/test";
 
 import { newVisitor, open } from "../auth/visitor.ts";
 import { openCodeKey, openCodeRequests } from "./opencode.ts";
-import { modelAccess, owner, stored, view } from "./owner.ts";
+import {
+	connectOpenCode,
+	modelAccess,
+	openCodeId,
+	openCodePair,
+	owner,
+	stored,
+	view,
+} from "./owner.ts";
 
 async function connectInSettings(page: Page, key: string, model: string) {
 	await open(page, "/settings?section=models");
+	page.setDefaultTimeout(8000);
 	const section = modelAccess(page);
-	await section.getByRole("button", { name: "Connect an OpenCode API key" }).click();
-	await section.getByLabel("API key").fill(key);
-	await section.getByRole("combobox", { name: "Model" }).click();
-	await page.getByRole("option", { name: model, exact: true }).click();
-	await section.getByRole("button", { name: "Connect", exact: true }).click();
+	await section.getByRole("button", { name: "Connect a provider" }).click();
+	const sheet = page.getByRole("dialog");
+	await sheet.getByRole("button", { name: /^OpenCode/ }).click();
+	await sheet.getByLabel("API key").fill(key);
+	await sheet.getByRole("button", { name: "Continue" }).click();
+	await sheet.getByText("OpenCode accepted your key.").waitFor();
+	await sheet.getByRole("checkbox", { name: model, exact: true }).click();
+	await sheet.getByRole("button", { name: "Connect", exact: true }).click();
+	await page.getByText("OpenCode is connected").waitFor();
 }
-
-const connect = (context: BrowserContext, key: string, model: string) =>
-	context.request.post("/api/models/opencode", { data: { key, model } });
 
 const NOTHING = { connections: [], defaultPair: null };
 
@@ -31,7 +41,7 @@ describe("the stored key", () => {
 		page.on("response", (response) => answers.push(response.text().catch(() => "")));
 
 		await connectInSettings(page, key, "deepseek-v4.1-flash");
-		await modelAccess(page).getByRole("button", { name: "Disconnect OpenCode" }).waitFor();
+		await modelAccess(page).getByRole("button", { name: "More for OpenCode" }).waitFor();
 		await open(page, "/settings?section=models");
 		answers.push((await context.request.get("/api/models")).text());
 
@@ -42,7 +52,10 @@ describe("the stored key", () => {
 
 		const atRest = await stored(context);
 		expect(JSON.parse(atRest)).toMatchObject({
-			"connection:opencode": { provider: "opencode", key: { iv: expect.any(String) } },
+			[`connection:${await openCodeId(context)}`]: {
+				kind: "opencode",
+				key: { iv: expect.any(String) },
+			},
 		});
 		expect(atRest).not.toContain(marker);
 
@@ -53,21 +66,21 @@ describe("the stored key", () => {
 		const alice = await owner();
 		const bob = await owner();
 		const key = await openCodeKey();
-		expect((await connect(alice.context, key, "deepseek-v4.1-flash")).status()).toBe(204);
+		expect((await connectOpenCode(alice.context, key)).status()).toBe(201);
 
 		await expect(view(bob.context)).resolves.toEqual(NOTHING);
 		await expect(stored(bob.context)).resolves.toBe("{}");
 		const borrowed = await bob.context.request.put("/api/models/default", {
-			data: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
+			data: await openCodePair(alice.context),
 		});
 		expect(borrowed.status()).toBe(404);
 		const page = await bob.context.newPage();
 		await open(page, "/settings?section=models");
-		await modelAccess(page).getByRole("button", { name: "Connect an OpenCode API key" }).waitFor();
+		await modelAccess(page).getByRole("button", { name: "Connect a provider" }).waitFor();
 
 		await expect(openCodeRequests(key)).resolves.toHaveLength(1);
 		await expect(view(alice.context)).resolves.toMatchObject({
-			connections: [{ id: "opencode", state: "Connected" }],
+			connections: [{ kind: "opencode" }],
 		});
 	});
 });
@@ -78,7 +91,7 @@ describe("model access without a session", () => {
 		const key = await openCodeKey();
 		const requests = [
 			context.request.get("/api/models"),
-			connect(context, key, "deepseek-v4.1-flash"),
+			connectOpenCode(context, key),
 			context.request.put("/api/models/default", {
 				data: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
 			}),

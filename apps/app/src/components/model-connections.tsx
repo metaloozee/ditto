@@ -13,6 +13,7 @@ import {
 	focusInvalid,
 	KeyField,
 	MISSING,
+	type Unsent,
 } from "#/components/connect-provider.tsx";
 import { FieldNote } from "#/components/field-note.tsx";
 import { IncludedModels, removedModel } from "#/components/included-models.tsx";
@@ -21,7 +22,7 @@ import { ModelChecklist, type ModelListing } from "#/components/model-checklist.
 import {
 	type ChosenModel,
 	chosenName,
-	type ModelGroup,
+	modelGroups,
 	ModelSelect,
 } from "#/components/model-select.tsx";
 import { ProviderTile } from "#/components/provider-mark.tsx";
@@ -41,21 +42,12 @@ import { INCLUDED, type Pair } from "#/lib/model-access.ts";
 import {
 	type ConnectedModel,
 	type ConnectFailure,
+	type ConnectionEdit,
 	type IncludedMonth,
-	isDown,
 	type ModelConnection,
 	nameList,
-	resetDay,
 	troubleView,
 } from "#/lib/model-connections.ts";
-
-export interface ConnectionEdit {
-	id: string;
-	name: string;
-	url: string;
-	key?: string;
-	models: readonly ConnectedModel[];
-}
 
 export interface EditStart {
 	id: string;
@@ -71,7 +63,7 @@ export interface ModelConnectionsProps extends ConnectProviderProps {
 	defaultModel: ChosenModel | undefined;
 	onDefaultModelChange: (pair: Pair) => void;
 	onListModels: (id: string) => Promise<ModelListing>;
-	onSave: (edit: ConnectionEdit) => Promise<ConnectFailure | void>;
+	onSave: (id: string, edit: ConnectionEdit) => Promise<ConnectFailure | Unsent | void>;
 	onCheck: (id: string) => Promise<void>;
 	onDisconnect: (id: string) => Promise<void>;
 	initialConnect?: ConnectStart;
@@ -80,40 +72,12 @@ export interface ModelConnectionsProps extends ConnectProviderProps {
 	initialSelectOpen?: boolean;
 }
 
-export function modelGroups(
-	connections: readonly ModelConnection[],
-	included?: IncludedMonth,
-): ModelGroup[] {
-	const own = connections.map(({ id, name, kind, models, trouble, resetsAt }): ModelGroup => ({
-		connectionId: id,
-		name,
-		source: kind,
-		models: models.map((each) => ({ id: each.id, name: each.id })),
-		trouble: trouble && troubleView({ name, trouble, resetsAt }),
-	}));
-	if (!included) return own;
-	const group: ModelGroup = {
-		connectionId: INCLUDED,
-		name: "Included",
-		source: "included",
-		models: included.models,
-		trouble: included.reached
-			? {
-					label: "Limit reached",
-					detail: `Back on ${resetDay(included.resetsAt)}.`,
-				}
-			: isDown(included)
-				? { detail: "Not available right now. Ditto keeps checking." }
-				: undefined,
-	};
-	return [group, ...own];
-}
-
 export function ModelConnections({
 	connections,
 	included,
 	defaultModel,
 	onDefaultModelChange,
+	kinds,
 	onCheckKey,
 	onConnect,
 	onListModels,
@@ -230,6 +194,7 @@ export function ModelConnections({
 				onOpenChange={(open) => setConnecting((now) => ({ ...now, open }))}
 				finalFocus={() => connectButton.current ?? true}
 				start={connecting.start}
+				kinds={kinds}
 				onCheckKey={onCheckKey}
 				onConnect={onConnect}
 			/>
@@ -386,13 +351,13 @@ function EditConnectionSheet({
 		if (Object.keys(missing).length > 0) return refuse(missing);
 		setPending(true);
 		try {
-			const failure = await onSave({
-				id: connection.id,
+			const failure = await onSave(connection.id, {
 				name: name.trim() || connection.name,
 				url: url.trim(),
 				...(needsKey && { key: key.trim() }),
 				models,
 			});
+			if (failure === "unsent") return;
 			if (failure) {
 				if (failure === "KeyRefused") setKeyRefused(true);
 				return refuse(failedAs(failure, connection.name, true));

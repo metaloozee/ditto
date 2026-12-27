@@ -669,8 +669,8 @@ describe("the screens, deletion and files previews", () => {
 		await last.click();
 		await expect.poll(() => last.getAttribute("data-active")).not.toBeNull();
 
-		await open(page, "/design/models?state=reconnect");
-		const field = page.getByRole("button", { name: "Default model" });
+		await open(page, "/design/models?state=bot-override");
+		const field = page.getByRole("button", { name: "Ditto’s model" });
 		await field.press("Enter");
 		const models = page.getByRole("listbox", { name: "Models" });
 		await expect.poll(() => focused(models)).toBe(true);
@@ -678,10 +678,19 @@ describe("the screens, deletion and files previews", () => {
 			.getByRole("dialog", { name: "Models" })
 			.getByRole("link", { name: "Reconnect" })
 			.waitFor();
-		await page.keyboard.press("ArrowDown");
+		await page.keyboard.press("ArrowUp");
 		await page.keyboard.press("Enter");
 		await models.waitFor({ state: "detached" });
-		await field.getByText("Model B").waitFor();
+		await field.getByText("Model A").waitFor();
+	});
+
+	it("says a bot’s own model is no longer offered, until another is picked", async () => {
+		const page = await preview("models?state=bot-lost-model");
+		const lost = page.getByText("Model E is no longer offered. Choose another model.");
+		await lost.waitFor();
+		await page.getByRole("button", { name: "Ditto’s model" }).click();
+		await page.getByRole("option", { name: "Model B" }).click();
+		await lost.waitFor({ state: "detached" });
 	});
 
 	it("takes messages in a thread left without bots once one is added", async () => {
