@@ -124,14 +124,12 @@ function Talk({
 	request,
 	queued,
 	steered,
-	onSteer,
 	onAnswer,
 }: {
 	thread: SampleThread;
 	request?: DeskRequest;
 	queued: readonly string[];
 	steered: readonly string[];
-	onSteer: (message: string) => void;
 	onAnswer: (request: DeskRequest, decision: DeskDecision) => Promise<undefined>;
 }) {
 	const phase = workThreadPhase(thread);
@@ -162,11 +160,7 @@ function Talk({
 			{phase === "stopped" && <ReplyEnded>Stopped</ReplyEnded>}
 			{thread.result && <WorkThreadReply result={thread.result} />}
 			{isOpenThread(thread) &&
-				queued.map((message) => (
-					<QueuedBubble key={message} onSteer={() => onSteer(message)}>
-						{message}
-					</QueuedBubble>
-				))}
+				queued.map((message) => <QueuedBubble key={message}>{message}</QueuedBubble>)}
 		</Conversation>
 	);
 }
@@ -314,7 +308,6 @@ function Preview({ state, startsOpened }: { state: ScenarioName; startsOpened: b
 						request={requests.find((each) => each.workThread === thread.id)}
 						queued={queued[thread.id] ?? []}
 						steered={steered[thread.id] ?? []}
-						onSteer={(message) => steer(thread.id, message)}
 						onAnswer={(request, decision) => answer("conversation")(request.id, decision)}
 					/>
 				</MessageScrollerItem>
