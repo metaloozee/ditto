@@ -1,3 +1,4 @@
+import type { Locator, Page } from "playwright";
 import { afterEach, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
@@ -15,7 +16,7 @@ import type {
 import { WORK_THREAD_NAME } from "../../src/workspace-rpc.ts";
 import type { ComposioPlan, ComposioRequest } from "../auth/fake-composio.ts";
 import type { ModelReply } from "../auth/fake-model.ts";
-import { open } from "../auth/visitor.ts";
+import { newVisitorContext, open } from "../auth/visitor.ts";
 import {
 	appAccess,
 	composio,
@@ -1118,4 +1119,296 @@ describe("a work thread on the shared computer (#209)", () => {
 		await comesTo(signedIn, thread, "completed");
 		expect(await stored(signedIn, "tell:")).toEqual({});
 	}, 60_000);
+});
+
+describe("work threads on the owner's page (#194)", () => {
+	const TITLE = "Compare vendors";
+	const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+
+	const card = (page: Page, title = TITLE) =>
+		page.getByRole("group", { name: `Thread: ${title}`, exact: true });
+	const opened = (page: Page, title = TITLE) =>
+		page.getByRole("region", { name: `Thread: ${title}`, exact: true });
+	const door = (page: Page, title = TITLE) =>
+		card(page, title).getByRole("button", { name: title }).first();
+	const isFocused = (target: Locator) =>
+		target.evaluate((element) => element === document.activeElement);
+	const threadPath = ({ workspaceId }: Owner, id: string, path: string) =>
+		at(workspaceId, `/work-threads/${id}/${path}`);
+
+	async function visits(signedIn: Owner, path = "/") {
+		const page = await signedIn.context.newPage();
+		await open(page, path);
+		return page;
+	}
+
+	async function handedOn(signedIn: Owner, title = TITLE) {
+		const { context, workspaceId, botId } = signedIn;
+		await calls(signedIn, "Ditto", "start_work_thread", { title, brief: "Compare Acme and Bolt." });
+		await says(signedIn, "Ditto", "It's under way.");
+		await works(signedIn, "Acme is the cheapest.", true);
+		expect((await post(context, workspaceId, botId, "Compare them")).status).toBe(200);
+		await poll(() => standing(signedIn)).toEqual(["running"]);
+		const [thread] = await threads(signedIn);
+		if (!thread) throw new Error("No thread was started");
+		await running(signedIn, thread);
+		return thread;
+	}
+
+	it("keeps each card's state live, says what a thread waits for, and is right after a reload", async () => {
+		const signedIn = await setUp();
+		const page = await visits(signedIn);
+		const first = await held(signedIn, "One");
+		await card(page, "One").getByText("Working · under 1 min").waitFor();
+		await held(signedIn, "Two");
+		await held(signedIn, "Three");
+		await works(signedIn, "Four.", true);
+		await started(signedIn, signedIn.botId, "Four");
+		await started(signedIn, signedIn.botId, "Five");
+		await card(page, "Four").getByText("Next to start").waitFor();
+		await card(page, "Five").getByText("2 in line to start").waitFor();
+
+		await stops(signedIn, first.thread);
+		await card(page, "One").getByText("Stopped").waitFor();
+		await card(page, "Four").getByText("Working").waitFor();
+		await card(page, "Five").getByText("Next to start").waitFor();
+
+		await open(page, "/");
+		await card(page, "One").getByText("Stopped").waitFor();
+		await card(page, "Four").getByText("Working").waitFor();
+		await card(page, "Five").getByText("Next to start").waitFor();
+	}, 90_000);
+
+	it("opens at its own address, stays open after a reload, and goes back to its bot", async () => {
+		const signedIn = await setUp();
+		const thread = await handedOn(signedIn);
+		const page = await visits(signedIn);
+		await door(page).focus();
+		await page.keyboard.press("Enter");
+		await opened(page).getByText("Compare Acme and Bolt.").waitFor();
+		await opened(page).getByText("Acme is the cheapest.").waitFor();
+		expect(new URL(page.url()).searchParams.get("workThread")).toBe(thread.id);
+		expect(await opened(page).getByRole("textbox").count()).toBe(0);
+
+		await open(page, `/${new URL(page.url()).search}`);
+		await opened(page).getByText("Compare Acme and Bolt.").waitFor();
+		await page.getByRole("button", { name: "Close this thread, back to Ditto" }).click();
+		await opened(page).waitFor({ state: "detached" });
+		await expect.poll(() => isFocused(door(page))).toBe(true);
+		expect(new URL(page.url()).searchParams.has("workThread")).toBe(false);
+		await page.goBack();
+		await opened(page).waitFor();
+	}, 90_000);
+
+	it("isn't there for another account, neither its page nor its API", async () => {
+		const signedIn = await setUp();
+		const { thread } = await held(signedIn, TITLE);
+		const other = await owner();
+		const pageOf = async ({ context }: Owner, id: string) =>
+			(await context.request.get(`/?workThread=${id}`)).status();
+		expect(await pageOf(signedIn, thread.id)).toBe(200);
+		expect(await pageOf(other, thread.id)).toBe(404);
+		expect(await pageOf(signedIn, `task-${crypto.randomUUID()}`)).toBe(404);
+
+		for (const workspaceId of [other.workspaceId, signedIn.workspaceId]) {
+			const through = { ...other, workspaceId };
+			const read = await other.context.request.get(threadPath(through, thread.id, "history"));
+			expect(read.status()).toBe(404);
+			const socket = await other.context.request.get(threadPath(through, thread.id, "socket"));
+			expect(socket.status()).toBe(404);
+			const stop = await other.context.request.post(threadPath(through, thread.id, "stop"));
+			expect(stop.status()).toBe(404);
+		}
+		expect(await standing(signedIn)).toEqual(["running"]);
+		const its = await signedIn.context.request.get(threadPath(signedIn, thread.id, "history"));
+		expect(its.status()).toBe(200);
+	}, 60_000);
+
+	it("is stopped by the owner, who reads so in the thread and on its card", async () => {
+		const signedIn = await setUp();
+		const thread = await handedOn(signedIn);
+		const page = await visits(signedIn);
+		await door(page).click();
+		await opened(page).getByRole("button", { name: "Stop thread" }).click();
+		await page.getByRole("dialog").getByRole("button", { name: "Stop thread" }).click();
+		await opened(page).getByText("Stopped · under 1 min").waitFor();
+		await card(page).getByText("Stopped · under 1 min").waitFor();
+		expect(await card(page).getByRole("button", { name: /^Stop/ }).count()).toBe(0);
+		expect(await standing(signedIn)).toEqual(["cancelled"]);
+		await poll(async () => (await threadTurns(signedIn, thread.bot.id)).at(-1)?.status).toBe(
+			"stopped",
+		);
+
+		await open(page, "/");
+		await card(page).getByText("Stopped · under 1 min").waitFor();
+	}, 90_000);
+
+	it("shows its result and files under its bot's report once it is finished", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		await computer(context, workspaceId, [], { "prices.csv": "acme,40" });
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		await calls(signedIn, "Ditto", "start_work_thread", {
+			title: TITLE,
+			brief: "Compare Acme and Bolt.",
+			files: [{ name: "prices.csv" }],
+		});
+		await says(signedIn, "Ditto", "It's under way.");
+		await calls(signedIn, WORK_THREAD_NAME, "publish_file", { path: "prices.csv" });
+		await works(signedIn, "Acme asks 40 USD.", true);
+		await calls(signedIn, "Ditto", "check_result", { accept: true, ...finding("asks 40 USD") });
+		await says(signedIn, "Ditto", "Go with Acme.");
+		const page = await visits(signedIn);
+		await post(context, workspaceId, signedIn.botId, "Compare them");
+		await card(page).getByText("Working").waitFor();
+		await poll(async () => {
+			const [its] = await threads(signedIn);
+			return its && (await threadTurns(signedIn, its.bot.id)).at(-1)?.reply;
+		}).toBe("Acme asks 40 USD.");
+		await releaseWorkersAiTurn(accountId);
+
+		const isRight = async () => {
+			await card(page).getByText("Done").waitFor();
+			await card(page).getByText("Acme asks 40 USD.").waitFor();
+			await card(page).getByRole("link", { name: "Download prices.csv" }).waitFor();
+			const report = await page.getByText("Go with Acme.").boundingBox();
+			const under = await card(page).boundingBox();
+			expect(under?.y).toBeGreaterThan(report?.y ?? Infinity);
+		};
+		await isRight();
+		await open(page, "/");
+		await isRight();
+		await door(page).click();
+		await opened(page).getByRole("link", { name: "Download prices.csv" }).waitFor();
+		expect(await opened(page).getByText("Acme asks 40 USD.").count()).toBe(1);
+		const id = new URL(page.url()).searchParams.get("workThread") ?? "";
+		const late = await context.request.post(threadPath(signedIn, id, "stop"));
+		expect(late.status()).toBe(409);
+		await opened(page).getByRole("button", { name: "Ask Ditto for more" }).click();
+		await expect
+			.poll(() => isFocused(page.getByRole("textbox", { name: "Message Ditto" })))
+			.toBe(true);
+	}, 90_000);
+
+	it("keeps older finished threads behind one control", async () => {
+		const signedIn = await setUp();
+		for (const title of ["One", "Two", "Three", "Four", "Five", "Six"]) {
+			await works(signedIn, `${title}.`, true);
+			const turn = { id: `turn-${title}`, message: `Do ${title}` };
+			const thread = await started(signedIn, signedIn.botId, title, turn);
+			await running(signedIn, thread);
+			await stops(signedIn, thread);
+		}
+		const page = await visits(signedIn);
+		await card(page, "Six").waitFor();
+		expect(await card(page, "One").count()).toBe(0);
+		await page.getByRole("button", { name: "1 earlier thread" }).click();
+		await card(page, "One").getByText("Stopped").waitFor();
+	}, 90_000);
+
+	it("is one step from its request on the Desk, and leads back there to answer", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		await calls(signedIn, WORK_THREAD_NAME, "shell", { command: "rm -rf dist" });
+		await replyToNextWorkersAiTurn({
+			deltas: ["I'm not sure."],
+			match: "You review one action",
+			account: signedIn.accountId,
+		});
+		const thread = await started(signedIn, signedIn.botId, TITLE);
+		await comesTo(signedIn, thread, "paused");
+		const page = await visits(signedIn);
+		await card(page).getByText("Needs your OK").waitFor();
+		await card(page)
+			.getByRole("button", { name: /^Answer/ })
+			.click();
+		const entry = page.getByRole("listitem", { name: `Ditto, for “${TITLE}”` });
+		await entry.getByRole("button", { name: `Open thread “${TITLE}”` }).click();
+		await opened(page).getByRole("button", { name: "Answer on the Desk" }).click();
+		await works(signedIn, "Cleared.", true);
+		await entry.getByRole("button", { name: "Allow once" }).click();
+		await entry.getByRole("button", { name: `Open thread “${TITLE}”` }).click();
+		await opened(page).getByText("Allowed once").waitFor();
+		await opened(page).getByText("Cleared.").waitFor();
+	}, 90_000);
+
+	it("waits for the computer in words, and says when its files weren't saved", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		await computer(context, workspaceId, []);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		const first = await held(signedIn, "One");
+		const gated = await call<GatedOutcome>(signedIn, "gated", [
+			first.thread.bot.id,
+			first.turn,
+			{ kind: "shell", command: "ls" },
+			"allow",
+			crypto.randomUUID(),
+		]);
+		expect(gated).toHaveProperty("ran");
+		await calls(signedIn, WORK_THREAD_NAME, "shell", { command: "pwd" });
+		const second = await started(signedIn, botId, "Two");
+		const page = await visits(signedIn);
+		await card(page, "Two").getByText("Waiting for the computer").waitFor();
+		await stops(signedIn, second);
+
+		const kept = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+			data: {
+				isolation: fenced(workspaceId),
+				workingFiles: { [first.thread.bot.id]: "fix" },
+				failsBackups: [first.thread.bot.id],
+			},
+		});
+		expect(kept.status()).toBe(204);
+		await reachDeadline(context, workspaceId);
+		await card(page, "One").getByText("some files not saved").waitFor();
+		await card(page, "One").getByText("Some changes may be lost.", { exact: false }).waitFor();
+		await door(page, "One").click();
+		await opened(page, "One").getByText("Some changes may be lost.", { exact: false }).waitFor();
+	}, 90_000);
+
+	it.each([390, 320])(
+		"fits a phone %i px wide, where it takes its bot's place",
+		async (width) => {
+			const signedIn = await setUp();
+			await handedOn(signedIn, "Compare every vendor that sells widgets in the northern region");
+			const context = await newVisitorContext({ ...PHONE, viewport: { width, height: 700 } });
+			await context.addCookies(await signedIn.context.cookies());
+			const page = await context.newPage();
+			await open(page, "/");
+			const title = "Compare every vendor that sells widgets in the northern region";
+			const fits = async () => {
+				expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+					true,
+				);
+				const tooSmall = () =>
+					card(page, title)
+						.or(opened(page, title))
+						.getByRole("button")
+						.evaluateAll((all) =>
+							all
+								.filter(
+									(each) => each.checkVisibility() && each.getBoundingClientRect().height < 44,
+								)
+								.map((each) => each.outerHTML),
+						);
+				await expect.poll(tooSmall).toEqual([]);
+			};
+			await card(page, title).waitFor();
+			await fits();
+			await door(page, title).click();
+			await opened(page, title).getByText("Acme is the cheapest.").waitFor();
+			expect(await page.getByRole("region", { name: "Conversation with Ditto" }).count()).toBe(0);
+			await fits();
+			await page.getByRole("button", { name: "Back to Ditto" }).click();
+			await page.getByRole("region", { name: "Conversation with Ditto" }).waitFor();
+			await expect.poll(() => isFocused(door(page, title))).toBe(true);
+		},
+		90_000,
+	);
 });

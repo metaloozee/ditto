@@ -1,7 +1,51 @@
-import type { TurnPublication } from "#/bot-rpc.ts";
-import type { DelegatedTask, TaskWait } from "#/workspace-rpc.ts";
+import * as z from "zod/mini";
 
-import type { ShownApp } from "./apps.ts";
+import type { TurnPublication } from "#/bot-rpc.ts";
+import { type DelegatedTask, RECENT_WORK_THREADS, type WorkThreadView } from "#/workspace-rpc.ts";
+
+import { type ShownApp, shownAppSchema } from "./apps.ts";
+import type { Exchange } from "./exchanges.ts";
+import { refusalSchema, UNREACHABLE } from "./model-access-api.ts";
+import { stateSchema, waitSchema } from "./tasks.ts";
+import { publicationSchema } from "./turn.ts";
+
+export const workThreadViewSchema: z.ZodMiniType<WorkThreadView> = z.object({
+	id: z.string(),
+	bot: z.string(),
+	title: z.string(),
+	state: stateSchema,
+	waitsFor: z.optional(waitSchema),
+	startedIn: z.string(),
+	reportedIn: z.optional(z.string()),
+	createdAt: z.string(),
+	endedAt: z.optional(z.string()),
+	placeInLine: z.optional(z.number()),
+	startingAgain: z.optional(z.literal(true)),
+	brief: z.optional(z.string()),
+	missing: z.optional(z.array(z.string())),
+	latest: z.optional(z.string()),
+	filesUnsaved: z.optional(z.object({ savedAt: z.optional(z.string()) })),
+	result: z.optional(
+		z.object({
+			text: z.string(),
+			files: z.array(publicationSchema),
+			appsRead: z.array(shownAppSchema),
+		}),
+	),
+});
+
+export async function stopWorkThread(
+	workspaceId: string,
+	id: string,
+): Promise<{ stopped: WorkThreadView } | { refused: string }> {
+	const response = await fetch(`/api/workspaces/${workspaceId}/work-threads/${id}/stop`, {
+		method: "POST",
+	}).catch(() => null);
+	const answer: unknown = await response?.json().catch(() => null);
+	const stopped = response?.ok && workThreadViewSchema.safeParse(answer).data;
+	if (stopped) return { stopped };
+	return { refused: refusalSchema.safeParse(answer).data?.error ?? UNREACHABLE };
+}
 
 export interface WorkThreadResult {
 	text: string;
@@ -9,8 +53,7 @@ export interface WorkThreadResult {
 	appsRead: readonly ShownApp[];
 }
 
-export interface WorkThread extends Pick<DelegatedTask, "id" | "title" | "state"> {
-	waitsFor?: TaskWait | { kind: "computer" };
+export interface WorkThread extends Pick<DelegatedTask, "id" | "title" | "state" | "waitsFor"> {
 	placeInLine?: number;
 	startingAgain?: true;
 	filesUnsaved?: { savedAt?: string };
@@ -126,5 +169,38 @@ export const isTrouble = ({ state, filesUnsaved }: WorkThread) =>
 
 export const minutesInWords = (minutes: number) =>
 	minutes < 60
-		? `${minutes} min`
+		? `${minutes || "under 1"} min`
 		: `${Math.floor(minutes / 60)} hr${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+
+export function placed(
+	threads: readonly WorkThreadView[],
+	exchanges: readonly Pick<Exchange, "key" | "id" | "joined" | "at">[],
+) {
+	const recent = threads
+		.filter(({ endedAt }) => endedAt)
+		.sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? ""))
+		.slice(0, RECENT_WORK_THREADS);
+	const earlier: WorkThreadView[] = [];
+	const above: WorkThreadView[] = [];
+	const after = new Map<string, WorkThreadView[]>();
+	for (const thread of threads) {
+		if (thread.endedAt && !recent.includes(thread)) {
+			earlier.push(thread);
+			continue;
+		}
+		const isReported = thread.reportedIn !== undefined && thread.state !== "cancelled";
+		const turn = isReported ? thread.reportedIn : thread.startedIn;
+		const at = Date.parse((isReported && thread.endedAt) || thread.createdAt);
+		const under =
+			exchanges.find(({ id, joined }) => id === turn || (turn && joined?.includes(turn))) ??
+			exchanges.filter((exchange) => Date.parse(exchange.at) <= at).at(-1);
+		if (under) after.set(under.key, [...(after.get(under.key) ?? []), thread]);
+		else above.push(thread);
+	}
+	return { earlier, above, after };
+}
+
+export const withViews = (all: readonly WorkThreadView[], kept: readonly WorkThreadView[]) => [
+	...all.map((view) => kept.find(({ id }) => id === view.id) ?? view),
+	...kept.filter(({ id }) => !all.some((view) => view.id === id)),
+];

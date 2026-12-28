@@ -79,6 +79,25 @@ const StateLine = ({ thread }: { thread: WorkThread }) => (
 const cardOf = (id: string) =>
 	document.querySelector<HTMLElement>(`[data-work-thread="${CSS.escape(id)}"]`);
 
+export type LeftFor = "card" | "message box";
+
+function focusOnceShown(place: HTMLElement) {
+	const scrollsIntoPlace = place.closest("[data-pending-scroll]");
+	if (!scrollsIntoPlace) return place.focus();
+	new MutationObserver((_, observer) => {
+		observer.disconnect();
+		place.focus();
+	}).observe(scrollsIntoPlace, { attributeFilter: ["data-pending-scroll"] });
+}
+
+export function focusAfterThread(id: string, to: LeftFor) {
+	const place =
+		to === "card"
+			? (cardOf(id) ?? document.querySelector<HTMLElement>("[data-earlier-threads]"))
+			: document.querySelector<HTMLElement>('textarea[aria-label^="Message "]');
+	if (place) focusOnceShown(place);
+}
+
 export function useOpenedWorkThread(initial?: string) {
 	const [opened, setOpened] = useState<{ id: string; byOwner: boolean } | undefined>(
 		initial ? { id: initial, byOwner: false } : undefined,
@@ -88,10 +107,10 @@ export function useOpenedWorkThread(initial?: string) {
 		takesFocus: opened?.byOwner ?? false,
 		open: (id: string) => setOpened({ id, byOwner: true }),
 		close: () => setOpened(undefined),
-		leave: () => {
+		leave: (to: LeftFor = "card") => {
 			if (!opened) return;
 			flushSync(() => setOpened(undefined));
-			(cardOf(opened.id) ?? document.querySelector<HTMLElement>("[data-earlier-threads]"))?.focus();
+			focusAfterThread(opened.id, to);
 		},
 	};
 }
@@ -141,12 +160,14 @@ export function useStopWorkThread(onStop: (id: string) => void) {
 
 export interface WorkThreadDoors {
 	onOpen: (id: string) => void;
+	onAnswer?: () => void;
 	onStop?: (thread: WorkThread) => void;
 }
 
 export function WorkThreadCard({
 	thread,
 	onOpen,
+	onAnswer,
 	onStop,
 }: { thread: WorkThread } & WorkThreadDoors) {
 	const { id, title, result, latest } = thread;
@@ -193,7 +214,7 @@ export function WorkThreadCard({
 			{isOpenThread(thread) && (phase === "needs-you" || onStop) && (
 				<div className={cn("flex gap-2", inset)}>
 					{phase === "needs-you" && (
-						<Button className="max-md:h-11" onClick={() => onOpen(id)}>
+						<Button className="max-md:h-11" onClick={() => (onAnswer ? onAnswer() : onOpen(id))}>
 							Answer<span className="sr-only"> “{title}”</span>
 						</Button>
 					)}
@@ -387,6 +408,7 @@ export function WorkThreadPane({
 	onAskBot,
 	onSend,
 	onSteer,
+	onAnswer,
 	onStop,
 	onLeave,
 	maxLength,
@@ -395,30 +417,25 @@ export function WorkThreadPane({
 	bot: string;
 	takesFocus: boolean;
 	unsent?: readonly string[];
-	onAskBot: (message: string) => void;
+	onAskBot?: (message: string) => void;
+	onAnswer?: () => void;
 	onStop: (thread: WorkThread) => void;
-	onLeave: () => void;
+	onLeave: (to?: LeftFor) => void;
 	messages: ReactNode;
-	onSend: (message: string) => void;
-	onSteer: (message: string) => void;
+	onSend?: (message: string) => void;
+	onSteer?: (message: string) => void;
 	maxLength?: number;
 }) {
 	const isOpen = isOpenThread(thread);
 	const hasUnsent = unsent.length > 0;
 	const [dismissed, setDismissed] = useState<string>();
-	const askForMore = () => {
-		onLeave();
-		document
-			.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${CSS.escape(`Message ${bot}`)}"]`)
-			?.focus();
-	};
 	return (
 		<ConversationPane
 			key={thread.id}
 			name={isOpen ? "this thread" : bot}
 			label={`Thread: ${thread.title}`}
 			header={<WorkThreadHead thread={thread} bot={bot} />}
-			leave={<LeaveThread bot={bot} takesFocus={takesFocus} onLeave={onLeave} />}
+			leave={<LeaveThread bot={bot} takesFocus={takesFocus} onLeave={() => onLeave()} />}
 			messages={messages}
 			composer={isOpen ? "running" : "ready"}
 			draft={hasUnsent ? unsent.join("\n") : undefined}
@@ -433,11 +450,23 @@ export function WorkThreadPane({
 				)
 			}
 			foot={
-				isOpen || hasUnsent ? undefined : (
-					<div className="flex shrink-0 justify-center px-4 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
-						<Button variant="link" className="max-md:h-11" onClick={askForMore}>
-							Ask {bot} for more
-						</Button>
+				(isOpen ? onSend : hasUnsent) ? undefined : (
+					<div className="flex shrink-0 flex-wrap justify-center gap-2 px-4 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+						{!isOpen && (
+							<Button variant="link" className="max-md:h-11" onClick={() => onLeave("message box")}>
+								Ask {bot} for more
+							</Button>
+						)}
+						{isOpen && onAnswer && workThreadPhase(thread) === "needs-you" && (
+							<Button className="max-md:h-11" onClick={onAnswer}>
+								Answer on the Desk
+							</Button>
+						)}
+						{isOpen && (
+							<Button variant="outline" className="max-md:h-11" onClick={() => onStop(thread)}>
+								Stop thread
+							</Button>
+						)}
 					</div>
 				)
 			}

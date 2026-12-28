@@ -8,7 +8,8 @@ import { memberSchema } from "./bots.ts";
 import { reconnectSchema } from "./reconnects.ts";
 import { siteRequestSchema } from "./site-requests.ts";
 import { taskViewSchema } from "./tasks.ts";
-import { queuedSchema, turnSchema } from "./turn.ts";
+import { queuedSchema, type Talk, talkPath, turnSchema } from "./turn.ts";
+import { workThreadViewSchema } from "./work-threads.ts";
 
 const eventSchema: z.ZodMiniType<ConversationEvent> = z.discriminatedUnion("type", [
 	z.object({
@@ -22,6 +23,7 @@ const eventSchema: z.ZodMiniType<ConversationEvent> = z.discriminatedUnion("type
 		approvals: z.optional(z.array(approvalSchema)),
 		reconnects: z.optional(z.array(reconnectSchema)),
 		tasks: z.optional(z.array(taskViewSchema)),
+		workThreads: z.optional(z.array(workThreadViewSchema)),
 		unsent: z.optional(z.array(queuedSchema)),
 	}),
 	z.object({ type: z.literal("turn"), turn: turnSchema, key: z.optional(z.string()) }),
@@ -33,6 +35,7 @@ const eventSchema: z.ZodMiniType<ConversationEvent> = z.discriminatedUnion("type
 	z.object({ type: z.literal("approval"), approval: approvalSchema }),
 	z.object({ type: z.literal("reconnect"), request: reconnectSchema }),
 	z.object({ type: z.literal("task"), task: taskViewSchema }),
+	z.object({ type: z.literal("workThreads"), workThreads: z.array(workThreadViewSchema) }),
 	z.object({ type: z.literal("member"), bot: memberSchema }),
 ]);
 
@@ -53,7 +56,7 @@ const JOIN_TIMEOUT_MS = 10_000;
 
 export function followConversation(
 	workspaceId: string,
-	botId: string,
+	talk: Talk,
 	{
 		following,
 		after,
@@ -95,7 +98,7 @@ export function followConversation(
 
 	const join = () => {
 		clearTimeout(timer);
-		const url = new URL(`/api/workspaces/${workspaceId}/bots/${botId}/socket`, location.href);
+		const url = new URL(`${talkPath(workspaceId, talk)}/socket`, location.href);
 		url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 		const ids = following();
 		if (ids.length) url.searchParams.set("ids", ids.join(","));

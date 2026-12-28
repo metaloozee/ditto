@@ -1,8 +1,6 @@
 import { useMessageScroller, useMessageScrollerVisibility } from "@shadcn/react/message-scroller";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
 import {
-	type ComponentProps,
-	Fragment,
 	type ReactNode,
 	type RefObject,
 	useCallback,
@@ -10,7 +8,6 @@ import {
 	useLayoutEffect,
 	useRef,
 	useState,
-	useSyncExternalStore,
 } from "react";
 
 import type {
@@ -18,25 +15,16 @@ import type {
 	Fact,
 	Followed,
 	FoundMessage,
-	History,
 	MemoryMatch,
-	Pending,
 	Queued,
-	Turn,
-	TurnAppUse,
-	TurnApproval,
 	TurnShare,
 	TurnSiteRequest,
-	TurnStatus,
-	TurnSteer,
 } from "#/bot-rpc.ts";
-import { awaitsCommand, MESSAGE_LENGTH, searched, sharesOf, staysInItsThread } from "#/bot-rpc.ts";
+import { MESSAGE_LENGTH, searched, sharesOf, staysInItsThread } from "#/bot-rpc.ts";
 import {
 	AppApprovalRequest,
-	MissingApp,
 	ReconnectRequest as ReconnectCard,
 } from "#/components/app-requests.tsx";
-import { AppUseChip } from "#/components/app-use.tsx";
 import { ApprovalRequest } from "#/components/approval-request.tsx";
 import { BotMemorySheet, memoryCount, MemoryPanel } from "#/components/bot-memory.tsx";
 import type { PanelTab } from "#/components/computer-panel.tsx";
@@ -49,45 +37,32 @@ import {
 import {
 	ConversationHistory,
 	type HistoryExchange,
-	ReplyConnection,
 	sentAt,
 	type ReplyLink,
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
+import { ExchangeAfter } from "#/components/exchange.tsx";
 import { FilesPanel } from "#/components/files-panel.tsx";
-import { IncludedInterruption, includedStop } from "#/components/included-models.tsx";
 import { LiveApps } from "#/components/live-apps.tsx";
 import { LiveBotApps } from "#/components/live-bot-apps.tsx";
 import { LiveDeleteBot } from "#/components/live-delete-bot.tsx";
 import { LiveScreen, useLiveScreen } from "#/components/live-screen.tsx";
 import { useGroupThreads } from "#/components/live-threads.tsx";
 import { LiveTimeline } from "#/components/live-timeline.tsx";
-import {
-	MemoryReceipt,
-	ProfileCaption,
-	ShareCard,
-	type ShareState,
-} from "#/components/memory-share.tsx";
+import { LiveWorkThread } from "#/components/live-work-thread.tsx";
+import { ShareCard, type ShareState } from "#/components/memory-share.tsx";
 import {
 	BotSettings,
-	InterruptionCard,
 	QueuedBubble,
-	SteeredBubble,
 	UnsentNotice,
 	type ComposerMode,
 } from "#/components/model-access.tsx";
-import { PublishedFiles } from "#/components/published-files.tsx";
 import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
 import { TaskNotice, TaskPill } from "#/components/tasks.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import {
-	Conversation,
-	ConversationBubble,
-	ConversationContent,
-} from "#/components/ui/conversation.tsx";
+import { Conversation } from "#/components/ui/conversation.tsx";
 import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { toast } from "#/components/ui/toast.tsx";
-import { ReplyBubble, ReplyEnded } from "#/components/work-status.tsx";
 import { MessagesSkeleton, WorkspacePending } from "#/components/workspace-pending.tsx";
 import {
 	DOCKED,
@@ -109,14 +84,26 @@ import { usePolling } from "#/hooks/use-polling.ts";
 import { usePublishedFiles } from "#/hooks/use-published-files.ts";
 import { useReconnectReturn } from "#/hooks/use-reconnect-return.ts";
 import { useVisible } from "#/hooks/use-visible.ts";
+import { useWorkThreads } from "#/hooks/use-work-threads.tsx";
 import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
-import { type AppUse, CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
+import { CONNECT_OUTCOMES, type ConnectReturn } from "#/lib/apps.ts";
 import { useSignOut } from "#/lib/auth-client.ts";
 import { isUnseen, markSeen, shownActivity } from "#/lib/bot-activity.ts";
 import { chooseBotOverride, getBot, type OpenedBot } from "#/lib/bot-model.ts";
 import { createBot, readDeletedBots } from "#/lib/bots.ts";
 import { followConversation } from "#/lib/conversation-socket.ts";
+import {
+	apply,
+	arrived,
+	type Exchange,
+	fromTurn,
+	isWorking,
+	prepend,
+	subjectOf,
+	unsettled,
+	waits,
+} from "#/lib/exchanges.ts";
 import {
 	botMemoryPath,
 	readMemory,
@@ -131,21 +118,10 @@ import {
 	getModelAccess,
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
-import {
-	canMessage,
-	type Interruption,
-	type ModelAccess,
-	offersPair,
-	ownPair,
-	pairLabel,
-	pairModel,
-	type Pair,
-	samePair,
-} from "#/lib/model-access.ts";
-import type { FaultState } from "#/lib/model-connections.ts";
+import { canMessage, offersPair, type Pair } from "#/lib/model-access.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
-import { type StreamedReplies, streamedReplies } from "#/lib/streamed-replies.ts";
+import { streamedReplies } from "#/lib/streamed-replies.ts";
 import {
 	answerUncertain,
 	isOver,
@@ -164,8 +140,10 @@ import {
 	startTurn,
 	steerQueued,
 	stopTurn,
+	type Talk,
 } from "#/lib/turn.ts";
-import { getSidebarPinned, openHome } from "#/lib/workspace.ts";
+import { withViews } from "#/lib/work-threads.ts";
+import { getSidebarPinned, openHome, workThreadId } from "#/lib/workspace.ts";
 import {
 	type ActionApproval,
 	type AnsweredVia,
@@ -176,11 +154,13 @@ import {
 	type SiteAnswer,
 	type TaskView,
 	THREAD_MESSAGE_LENGTH,
+	type WorkThreadView,
 } from "#/workspace-rpc.ts";
 
 type HomeSearch = {
 	panel?: "computer";
 	view?: "timeline" | "apps";
+	workThread?: string;
 	askedBy?: string;
 	via?: AnsweredVia;
 } & Partial<Pick<ConnectReturn, "app" | "outcome">>;
@@ -196,6 +176,11 @@ function askedReturn({ askedBy, ...search }: Record<string, unknown>): Partial<H
 	return outcome && via && typeof askedBy === "string" ? { outcome, askedBy, via } : {};
 }
 
+function threadIn({ view, workThread }: Record<string, unknown>): Partial<HomeSearch> {
+	const id = view ? undefined : workThreadId.safeParse(workThread).data;
+	return id ? { workThread: id } : {};
+}
+
 function connectReturn({ app, outcome }: Record<string, unknown>): Partial<ConnectReturn> {
 	const ended = CONNECT_OUTCOMES.find((each) => each === outcome);
 	return ended ? { outcome: ended, ...(typeof app === "string" && { app }) } : {};
@@ -207,11 +192,15 @@ export const Route = createFileRoute("/_account/")({
 		...(search.view === "timeline" && { view: "timeline" }),
 		...(search.view === "apps" && { view: "apps", ...appReturn(search) }),
 		...(!search.view && askedReturn(search)),
+		...threadIn(search),
 	}),
 	shouldReload: false,
-	loader: async () => {
-		const [{ workspace, bot }, access] = await Promise.all([openHome(), getModelAccess()]);
-		return { workspace, access, bot, sidebarPinned: getSidebarPinned() };
+	loader: async ({ location }) => {
+		const [{ workspace, bot, workThread }, access] = await Promise.all([
+			openHome({ data: threadIn({ ...location.search }) }),
+			getModelAccess(),
+		]);
+		return { workspace, access, bot, workThread, sidebarPinned: getSidebarPinned() };
 	},
 	pendingComponent: WorkspacePending,
 	errorComponent: Failed,
@@ -225,36 +214,6 @@ const FIND_DELAY_MS = 250;
 
 const RING_MS = 1800;
 
-interface Exchange {
-	key: string;
-	id?: string;
-	sent?: string;
-	message: string;
-	assignment?: Turn["assignment"];
-	result?: Turn["result"];
-	thread?: Turn["thread"];
-	reply: string;
-	status: TurnStatus | "refused" | "queued";
-	isAwaitingCommand?: boolean;
-	at: string;
-	pair?: Turn["pair"];
-	interruption?: Turn["interruption"];
-	shares: TurnShare[];
-	followed?: Followed[];
-	siteRequests?: Turn["siteRequests"];
-	approvals?: Turn["approvals"];
-	uncertain?: Turn["uncertain"];
-	reconnects?: Turn["reconnects"];
-	steered?: Turn["steered"];
-	steering?: boolean;
-	publications?: Turn["publications"];
-	apps?: Turn["apps"];
-	missingApp?: Turn["missingApp"];
-	work?: Turn["work"];
-	aside?: Turn["aside"];
-	problem?: string;
-}
-
 interface Session {
 	exchanges: Exchange[];
 	earlier: number | null;
@@ -262,110 +221,14 @@ interface Session {
 	memory: Fact[];
 }
 
-const ENDED: Partial<Record<Exchange["status"], string>> = {
-	stopped: "Stopped",
-	failed: "The model stopped answering",
-	refused: "Not sent",
-};
-
-const waits = (exchange: Exchange) =>
-	exchange.status === "interrupted" || exchange.status === "queued";
-
-const isWorking = (exchange: Exchange) =>
-	exchange.status === "running" || exchange.isAwaitingCommand === true;
-
-const unsettled = (exchange: Exchange) =>
-	exchange.status === "running" || exchange.status === "paused" || waits(exchange);
-
-const fromTurn = (turn: Turn): Exchange => ({
-	key: turn.id,
-	id: turn.id,
-	sent: turn.key,
-	message: turn.message,
-	assignment: turn.assignment,
-	result: turn.result,
-	thread: turn.thread,
-	reply: turn.reply,
-	status: turn.status,
-	isAwaitingCommand: turn.status === "paused" && awaitsCommand(turn),
-	at: turn.startedAt,
-	pair: turn.pair,
-	interruption: turn.interruption,
-	shares: sharesOf(turn),
-	followed: turn.followed,
-	siteRequests: turn.siteRequests,
-	approvals: turn.approvals,
-	uncertain: turn.uncertain,
-	reconnects: turn.reconnects,
-	steered: turn.steered,
-	publications: turn.publications,
-	apps: turn.apps,
-	missingApp: turn.missingApp,
-	work: turn.work,
-	aside: turn.aside,
-	problem: turn.problem,
-});
-
-function usedAt({ phase, at }: TurnAppUse): string {
-	const { day, time } = sentAt(at);
-	if (phase !== "earlier" || day === "Today") return time;
-	return `${day === "Yesterday" ? "yesterday" : day}, ${time}`;
-}
-
-const appUseOf = (use: TurnAppUse, isRunning: boolean): AppUse => ({
-	...use,
-	kind: use.kind ?? "read",
-	at: usedAt(use),
-	...(use.phase === "working" &&
-		!isRunning && {
-			phase: "failed",
-			problem:
-				use.kind === "change"
-					? `${use.app.name} never said whether this went through`
-					: `${use.app.name} wasn’t read to the end`,
-		}),
-});
-
-const subjectOf = ({ result, assignment, message }: Exchange) =>
-	(result ?? assignment)?.title ?? message;
-
 function captionOf({ result, assignment, thread }: Exchange): string | undefined {
+	if (result?.workThread) return undefined;
 	if (result) return `${result.stalled ? "Update" : "Result"} from ${result.from.name}`;
 	if (assignment) return `Task from ${assignment.from.name}`;
 	if (!thread) return undefined;
 	const where = thread.name ?? listNames(thread.members.map(({ name }) => name));
 	if (thread.catchUpFor) return `Earlier in ${where}`;
 	return `${thread.from === "owner" ? "You" : thread.from.name} in ${where}`;
-}
-
-const fromQueued = (queued: Queued): Exchange => ({
-	key: queued.id,
-	id: queued.id,
-	sent: queued.key,
-	message: queued.message,
-	reply: "",
-	status: "queued",
-	at: queued.queuedAt,
-	shares: [],
-	steering: Boolean(queued.steering),
-});
-
-const isShown = (shown: Exchange, stored: Exchange) =>
-	(stored.id !== undefined && shown.id === stored.id) ||
-	(stored.sent !== undefined && shown.key === stored.sent);
-
-const prepend = (loaded: Exchange[], shown: Exchange[]) => [
-	...loaded.filter((each) => !shown.some((other) => other.id === each.id)),
-	...shown,
-];
-
-function arrived(history: History, pending: Pending): Exchange[] {
-	const unfinished = pending.turns.find((turn) => turn.id === pending.unfinished);
-	const turns =
-		unfinished && !history.turns.some((turn) => turn.id === unfinished.id)
-			? [...history.turns, unfinished]
-			: history.turns;
-	return [...turns.map(fromTurn), ...pending.queue.map(fromQueued)];
 }
 
 const opened = (bot: OpenedBot): Session => ({
@@ -375,56 +238,10 @@ const opened = (bot: OpenedBot): Session => ({
 	memory: bot.memory,
 });
 
-function place(exchanges: Exchange[], exchange: Exchange, key?: string): Exchange[] {
-	const index = exchanges.findIndex(
-		(each) => isShown(each, exchange) || (key !== undefined && each.key === key),
-	);
-	if (index === -1) return [...exchanges, exchange];
-	return exchanges.map((each, at) => (at === index ? { ...exchange, key: each.key } : each));
-}
-
 function tookIn(event: ConversationEvent): string[] {
 	if (event.type === "turn" || event.type === "queued") return event.key ? [event.key] : [];
 	if (event.type !== "sync") return [];
 	return [...event.turns, ...event.queue].flatMap(({ key }) => key ?? []);
-}
-
-function apply(exchanges: Exchange[], event: ConversationEvent): Exchange[] {
-	switch (event.type) {
-		case "turn": {
-			const read = new Set(event.turn.steered?.map(({ id }) => id));
-			const queued = exchanges.filter(
-				(exchange) => !(exchange.status === "queued" && exchange.id && read.has(exchange.id)),
-			);
-			return place(queued, fromTurn(event.turn), event.key);
-		}
-		case "queued":
-			return place(exchanges, fromQueued(event.queued), event.key);
-		case "unsent":
-			return exchanges.filter(
-				(exchange) => !event.unsent.some((queued) => queued.id === exchange.id),
-			);
-		case "sync": {
-			const stored = [...event.turns.map(fromTurn), ...event.queue.map(fromQueued)];
-			const shown = exchanges.flatMap((exchange) => {
-				const found = stored.find((each) => isShown(exchange, each));
-				if (!found && exchange.status === "queued" && exchange.id) return [];
-				return [found ? { ...found, key: exchange.key } : exchange];
-			});
-			const added = stored
-				.filter((each) => !exchanges.some((exchange) => isShown(exchange, each)))
-				.sort((a, b) => a.at.localeCompare(b.at));
-			return [...shown, ...added];
-		}
-		case "delta":
-		case "site":
-		case "approval":
-		case "reconnect":
-		case "task":
-		case "member":
-		case "unsentTaken":
-			return exchanges;
-	}
 }
 
 const wording = (fact: Fact) => fact.versions.at(-1)?.text ?? "";
@@ -501,8 +318,15 @@ type Refused = Draft & { takes: string[] };
 
 function Home() {
 	const { account } = Route.useRouteContext();
-	const { workspace, access: loaded, bot: first, sidebarPinned } = Route.useLoaderData();
-	const { panel, view: page, app: returnedApp, outcome, askedBy, via } = Route.useSearch();
+	const {
+		workspace,
+		access: loaded,
+		bot: first,
+		workThread,
+		sidebarPinned,
+	} = Route.useLoaderData();
+	const search = Route.useSearch();
+	const { panel, view: page, app: returnedApp, outcome, askedBy, via } = search;
 	const [cameBackTo] = useState(via);
 	const navigate = useNavigate();
 	const signOut = useSignOut();
@@ -548,8 +372,16 @@ function Home() {
 		[...team, ...deleted].find((member) => member.id === id)?.name ?? ditto.name;
 	const faceOf = (id: string) =>
 		bots.find((bot) => bot.id === id)?.face ?? <DittoMark bot={nameOf(id)} still />;
-	const [activeBot, setActiveBot] = useState(askedBy);
-	const specialist = bots.find((bot) => bot.id === activeBot);
+	const [activeBot, setActiveBot] = useState(askedBy ?? workThread?.bot);
+	const [threadViews, setThreadViews] = useState<readonly WorkThreadView[]>(
+		workThread ? [workThread] : [],
+	);
+	const keepWorkThreads = useCallback((...kept: WorkThreadView[]) => {
+		if (kept.length) setThreadViews((all) => withViews(all, kept));
+	}, []);
+	const ofOpenThread = threadViews.find(({ id }) => id === search.workThread)?.bot;
+	const talksWith = ofOpenThread && !isDeleted(ofOpenThread) ? ofOpenThread : activeBot;
+	const specialist = bots.find((bot) => bot.id === talksWith);
 	const botId = specialist?.id ?? ditto.id;
 	const name = specialist?.name ?? ditto.name;
 
@@ -941,6 +773,7 @@ function Home() {
 		},
 		[keepApprovals, joinTeam],
 	);
+	const threadFiles = threadViews.flatMap(({ result }) => result?.files ?? []);
 	const published = usePublishedFiles(
 		workspaceId,
 		[
@@ -951,11 +784,23 @@ function Home() {
 						...view.files,
 						...view.notices.flatMap((notice) => notice.files ?? []),
 					]),
+					...threadFiles,
 				].map(({ link }) => link),
 			),
 		],
 		panel === "computer",
 	);
+	const workThreads = useWorkThreads({
+		workspaceId,
+		views: threadViews,
+		keep: keepWorkThreads,
+		openedId: search.workThread,
+		isDeleted,
+		marked: published.marked,
+		onOpen: (id, bot) => openWorkThread(id, bot),
+		onClose: () => void navigate({ to: "/", search: panel ? { panel } : {} }),
+		onAnswer: () => show("desk"),
+	});
 	const withDeleted = (task: Task): Task =>
 		task.files ? { ...task, files: published.marked(task.files) } : task;
 	const desk = useDesk({
@@ -972,6 +817,7 @@ function Home() {
 		keepTasks,
 		opened: cameBackTo === "desk",
 		onOpenApps: setSettingsOpen,
+		onOpenWorkThread: (id, bot) => openWorkThread(id, bot),
 		bot: (id) => ({ name: nameOf(id), face: faceOf(id) }),
 		onOpenConversation: select,
 	});
@@ -990,9 +836,17 @@ function Home() {
 		if (view !== "desk") desk.close();
 		if (view !== "thread") threads.close();
 		if (view === "timeline" || view === "apps") void navigate({ to: "/", search: { view } });
-		else if (page) void navigate({ to: "/", search: {} });
+		else if (page || search.workThread) {
+			void navigate({ to: "/", search: panel ? { panel } : {} });
+		}
 		if (view === "desk") desk.link.onOpen();
 		else if (typeof view === "object") select(view.bot);
+	};
+	const openWorkThread = (id: string, bot: string) => {
+		desk.close();
+		threads.close();
+		select(bot);
+		void navigate({ to: "/", search: { ...(panel && { panel }), workThread: id } });
 	};
 	const [noticed, setNoticed] = useState<ReadonlySet<string>>(() => new Set());
 	const notice = useCallback(
@@ -1134,6 +988,8 @@ function Home() {
 				if (event.type === "sync" && event.reconnects) keepReconnects(...event.reconnects);
 				if (event.type === "task") keepTasks([event.task]);
 				if (event.type === "sync" && event.tasks) keepTasks(event.tasks);
+				if (event.type === "workThreads") keepWorkThreads(...event.workThreads);
+				if (event.type === "sync" && event.workThreads) keepWorkThreads(...event.workThreads);
 				if (event.type === "member") joinTeam(event.bot);
 				if (event.type === "sync") takeStock(id, event.unsent ?? [], event.queue);
 				if (event.type === "unsent") takeBack(id, event.unsent);
@@ -1182,6 +1038,7 @@ function Home() {
 		keepApprovals,
 		keepReconnects,
 		keepTasks,
+		keepWorkThreads,
 		takeStock,
 		takeBack,
 		letGo,
@@ -1202,11 +1059,13 @@ function Home() {
 	const siteRequestCard = (exchange: Exchange, asked: TurnSiteRequest) => {
 		const request =
 			exchange.id && siteRequests[requestKey({ bot: botId, task: exchange.id, host: asked.host })];
-		if (!request) return null;
+		return request ? siteCard(request, subjectOf(exchange)) : null;
+	};
+	const siteCard = (request: BlockedSite, task: string) => {
 		return (
 			<SiteRequest
 				request={request}
-				task={subjectOf(exchange)}
+				task={task}
 				sets={SITE_SET_CHOICES}
 				onAnswer={(answer) => changeRequest(request, answer)}
 				onUndo={() => changeRequest(request, "undo")}
@@ -1342,9 +1201,9 @@ function Home() {
 		if (back.length) notice(id, true);
 	};
 
-	const resume = async (exchange: Exchange, pair: Pair) => {
-		if (!exchange.id) return;
-		const refused = await resumeTurn(workspaceId, botId, exchange.id, pair);
+	const resume = async (talk: Talk, turn: string | undefined, pair: Pair) => {
+		if (!turn) return;
+		const refused = await resumeTurn(workspaceId, talk, turn, pair);
 		if (!refused) return;
 		toast({
 			id: "notice-resume",
@@ -1459,6 +1318,9 @@ function Home() {
 			: [];
 
 	const showsRequests = botId !== ditto.id;
+	const hidesMessage = ({ result }: Exchange) =>
+		result !== undefined && (result.workThread || !showsRequests);
+	const threadCards = workThreads.cardsIn(botId, started);
 	const followingOf = (key: string) =>
 		updates
 			.filter(({ after }) => after === key)
@@ -1483,11 +1345,11 @@ function Home() {
 		});
 		return {
 			id: exchange.key,
-			message: exchange.result && !showsRequests ? undefined : exchange.message,
+			message: hidesMessage(exchange) ? undefined : exchange.message,
 			caption: captionOf(exchange),
 			replies: [],
 			...sentAt(exchange.at),
-			following: followingOf(exchange.key),
+			following: [threadCards.after(exchange.key), ...followingOf(exchange.key)],
 			after: (
 				<ExchangeAfter
 					exchange={exchange}
@@ -1516,7 +1378,7 @@ function Home() {
 					botPair={override ?? view.defaultPair ?? undefined}
 					link={link}
 					onRetry={() => socket.current?.retry()}
-					onResume={(pair) => void resume(exchange, pair)}
+					onResume={(pair) => void resume(botId, exchange.id, pair)}
 					onCheck={async (connectionId) => {
 						await checkConnection(connectionId);
 						await refreshAccess();
@@ -1525,48 +1387,93 @@ function Home() {
 			),
 		};
 	};
+	const { opened: atThread } = workThreads;
+	const threadPane = atThread && (
+		<LiveWorkThread
+			key={atThread.thread.id}
+			workspaceId={workspaceId}
+			thread={atThread.thread}
+			brief={atThread.brief}
+			bot={nameOf(atThread.bot)}
+			takesFocus={atThread.takesFocus}
+			onEvent={(event) => {
+				if (event.type === "site") keepSiteRequests(event.request);
+				if (event.type === "approval") keepApprovals(event.approval);
+				if (event.type === "reconnect") keepReconnects(event.request);
+				if (event.type !== "sync") return;
+				keepSiteRequests(...(event.siteRequests ?? []));
+				keepApprovals(...(event.approvals ?? []));
+				keepReconnects(...(event.reconnects ?? []));
+			}}
+			marked={published.marked}
+			siteRequest={(exchange, host) => {
+				const asked = Object.values(siteRequests).find(
+					(each) => each.task === exchange.id && each.host === host,
+				);
+				return asked && asked.status !== "pending" && siteCard(asked, atThread.thread.title);
+			}}
+			approval={(id) =>
+				approvals[id]?.status !== "pending" && approvalCard(id, atThread.thread.title)
+			}
+			reconnect={(id) => reconnectCard(id, false)}
+			access={access}
+			botPair={override ?? view.defaultPair ?? undefined}
+			onResume={(turn, pair) => void resume({ workThread: atThread.thread.id }, turn, pair)}
+			onCheck={async (connectionId) => {
+				await checkConnection(connectionId);
+				await refreshAccess();
+			}}
+			onGetApp={(accounts) => (accounts === 0 ? show("apps") : setSettingsOpen(atThread.bot))}
+			onAnswer={() => show("desk")}
+			onStop={atThread.onStop}
+			onLeave={atThread.onLeave}
+		/>
+	);
 	let messages: ReactNode;
 	if (session) {
 		messages = (
-			<ConversationHistory
-				greeting={botId === ditto.id}
-				ids={started.map(({ key }) => key)}
-				rowOf={(_, index) => rowOf(started[index])}
-				opensAt={jump ? undefined : () => places.current.get(botId)?.near}
-				finding={findIsOpen}
-				hasEarlier={earlier !== null}
-				loadingEarlier={loadingEarlier === botId}
-				onLoadEarlier={onLoadEarlier}
-				earlierFailed={earlierFailed === botId}
-				onRetryEarlier={retryEarlier}
-				highlight={jumped ?? rung}
-			>
-				<Jumper to={jumped} />
-				<ReadingPlace
-					bot={botId}
-					oldest={started[0]?.key}
-					newest={exchanges.at(-1)?.key}
-					places={places}
-					restore={!jump}
-				/>
-				{exchanges
-					.filter((exchange) => exchange.status === "queued")
-					.map((exchange) => (
-						<MessageScrollerItem key={exchange.key} messageId={exchange.key}>
-							<Conversation>
-								<QueuedBubble
-									onSteer={
-										running && exchange.id && !exchange.steering
-											? () => void steerQueued(workspaceId, botId, exchange.id ?? "")
-											: undefined
-									}
-								>
-									{exchange.message}
-								</QueuedBubble>
-							</Conversation>
-						</MessageScrollerItem>
-					))}
-			</ConversationHistory>
+			<>
+				{threadCards.above}
+				<ConversationHistory
+					greeting={botId === ditto.id}
+					ids={started.map(({ key }) => key)}
+					rowOf={(_, index) => rowOf(started[index])}
+					opensAt={jump ? undefined : () => places.current.get(botId)?.near}
+					finding={findIsOpen}
+					hasEarlier={earlier !== null}
+					loadingEarlier={loadingEarlier === botId}
+					onLoadEarlier={onLoadEarlier}
+					earlierFailed={earlierFailed === botId}
+					onRetryEarlier={retryEarlier}
+					highlight={jumped ?? rung}
+				>
+					<Jumper to={jumped} />
+					<ReadingPlace
+						bot={botId}
+						oldest={started[0]?.key}
+						newest={exchanges.at(-1)?.key}
+						places={places}
+						restore={!jump}
+					/>
+					{exchanges
+						.filter((exchange) => exchange.status === "queued")
+						.map((exchange) => (
+							<MessageScrollerItem key={exchange.key} messageId={exchange.key}>
+								<Conversation>
+									<QueuedBubble
+										onSteer={
+											running && exchange.id && !exchange.steering
+												? () => void steerQueued(workspaceId, botId, exchange.id ?? "")
+												: undefined
+										}
+									>
+										{exchange.message}
+									</QueuedBubble>
+								</Conversation>
+							</MessageScrollerItem>
+						))}
+				</ConversationHistory>
+			</>
 		);
 	} else {
 		messages = (
@@ -1745,6 +1652,7 @@ function Home() {
 						onOpenChange={(open) => setSheet((was) => ({ ...was, open }))}
 					/>
 					{threads.sheets}
+					{workThreads.sheet}
 				</>
 			}
 			panelActions={threads.panelActions}
@@ -1795,210 +1703,9 @@ function Home() {
 				) : undefined
 			}
 			messages={threads.messages ?? messages}
-		/>
-	);
-}
-
-const noStream = () => undefined;
-
-function ExchangeAfter({
-	exchange,
-	replies,
-	publications,
-	siteRequest,
-	approval,
-	uncertain,
-	reconnect,
-	onGetApp,
-	name,
-	onViewMemory,
-	share,
-	onViewProfile,
-	access,
-	botPair,
-	link,
-	onRetry,
-	onResume,
-	onCheck,
-}: {
-	exchange: Exchange;
-	replies: StreamedReplies;
-	publications: ComponentProps<typeof PublishedFiles>["files"];
-	siteRequest: (asked: TurnSiteRequest) => ReactNode;
-	approval: (asked: TurnApproval) => ReactNode;
-	uncertain: (id: string) => ReactNode;
-	reconnect: (id: string) => ReactNode;
-	onGetApp: (accounts: number) => void;
-	name: string;
-	onViewMemory?: () => void;
-	share?: ReactNode;
-	onViewProfile: (followed: Followed) => void;
-	access: ModelAccess;
-	botPair: Pair | undefined;
-	link: ReplyLink;
-	onRetry: () => void;
-	onResume: (pair: Pair) => void;
-	onCheck: (connectionId: string) => Promise<void>;
-}) {
-	const { id } = exchange;
-	const listen = useCallback((tell: () => void) => replies.listen(id, tell), [replies, id]);
-	const reply = useSyncExternalStore(listen, () => replies.read(id), noStream) ?? exchange.reply;
-	const ended = (exchange.status === "failed" && exchange.problem) || ENDED[exchange.status];
-	const cut = isWorking(exchange) && link !== "live";
-	const done = exchange.status !== "running";
-	const asked = [
-		...(exchange.siteRequests ?? []).map((each) => ({
-			at: each.at,
-			key: `site:${each.host}`,
-			card: () => siteRequest(each),
-		})),
-		...(exchange.approvals ?? []).map((each) => ({
-			at: each.at,
-			key: `approval:${each.id}`,
-			card: () => approval(each),
-		})),
-		...(exchange.uncertain ?? []).map((each) => ({
-			at: each.at,
-			key: `uncertain:${each.id}`,
-			card: () => uncertain(each.id),
-		})),
-		...(exchange.reconnects ?? []).map((each) => ({
-			at: each.at,
-			key: `reconnect:${each.id}`,
-			card: () => reconnect(each.id),
-		})),
-		...(exchange.steered ?? []).map((each: TurnSteer) => ({
-			at: each.at,
-			key: `steer:${each.id}`,
-			card: () => <SteeredBubble name={name}>{each.message}</SteeredBubble>,
-			isFromOwner: true,
-		})),
-	].sort((a, b) => a.at - b.at);
-	const running = exchange.status === "running";
-	const said = running ? reply.slice(0, exchange.aside) : reply;
-	const pieces = asked.map((each, index) => ({
-		asked: each,
-		text: ("isFromOwner" in each ? said : reply).slice(asked[index - 1]?.at ?? 0, each.at),
-	}));
-	const rest = said.slice(asked.at(-1)?.at ?? 0);
-	const inUse = running && exchange.apps?.filter(({ phase }) => phase === "working").at(-1);
-	const used = exchange.apps?.filter(({ phase }) => !running || phase !== "working");
-	return (
-		<>
-			{used?.map((use) => (
-				<AppUseChip
-					key={use.phase === "earlier" ? `${use.connection} ${use.at}` : use.connection}
-					use={appUseOf(use, running)}
-				/>
-			))}
-			{pieces.map((piece) => (
-				<Fragment key={piece.asked.key}>
-					{piece.text && (
-						<ConversationBubble>
-							<ConversationContent className="whitespace-pre-line">
-								{piece.text}
-							</ConversationContent>
-						</ConversationBubble>
-					)}
-					{piece.asked.card()}
-				</Fragment>
-			))}
-			{(rest || ended || isWorking(exchange)) && (
-				<ReplyBubble
-					text={rest}
-					running={isWorking(exchange)}
-					work={cut ? false : exchange.isAwaitingCommand ? "computer" : exchange.work}
-					use={inUse ? appUseOf(inUse, running) : undefined}
-				>
-					{ended && <ReplyEnded>{ended}</ReplyEnded>}
-					{cut && <ReplyConnection link={link} name={name} onRetry={onRetry} />}
-				</ReplyBubble>
-			)}
-			{exchange.missingApp && done && (
-				<MissingApp
-					app={exchange.missingApp.app}
-					bot={name}
-					accounts={exchange.missingApp.accounts}
-					onOpen={() => onGetApp(exchange.missingApp?.accounts ?? 0)}
-				/>
-			)}
-			<PublishedFiles files={publications} />
-			{onViewMemory && done && <MemoryReceipt name={name} onView={onViewMemory} />}
-			{done &&
-				exchange.followed?.map((followed) => (
-					<ProfileCaption
-						key={followed.text}
-						how={followed.how}
-						onView={() => onViewProfile(followed)}
-					/>
-				))}
-			{share}
-			{exchange.interruption && exchange.pair && (
-				<Interrupted
-					access={access}
-					interruption={
-						exchange.status === "interrupted"
-							? waitingOn(access, exchange.pair, exchange.interruption)
-							: "Settled"
-					}
-					turnPair={exchange.pair}
-					botPair={botPair}
-					onResume={onResume}
-					onCheck={onCheck}
-				/>
-			)}
-		</>
-	);
-}
-
-function Interrupted({
-	access,
-	interruption,
-	turnPair,
-	botPair,
-	onResume,
-	onCheck,
-}: {
-	access: ModelAccess;
-	interruption: Interruption;
-	turnPair: Pair;
-	botPair: Pair | undefined;
-	onResume: (pair: Pair) => void;
-	onCheck: (connectionId: string) => Promise<void>;
-}) {
-	const settled = interruption === "Settled";
-	const stop = settled ? undefined : includedStop(access, turnPair, interruption);
-	const [stopped, setStopped] = useState(stop && { stop, model: pairModel(access, turnPair) });
-	if (stop && stop.cause !== stopped?.stop.cause) {
-		setStopped({ stop, model: pairModel(access, turnPair) });
-	}
-	const check = () => onCheck(turnPair.connectionId);
-	if (stopped && (stop || settled)) {
-		const isAtLimit = stop?.cause === "account" || stop?.cause === "deployment";
-		const other = isAtLimit
-			? ownPair(access, botPair)
-			: botPair && offersPair(access, botPair) && !samePair(botPair, turnPair)
-				? botPair
-				: undefined;
-		return (
-			<IncludedInterruption
-				model={stopped.model}
-				stop={stopped.stop}
-				resumePair={other && pairLabel(access, other)}
-				carriedOnWith={settled ? pairLabel(access, turnPair) : undefined}
-				onResume={() => other && onResume(other)}
-				onCheck={check}
-			/>
-		);
-	}
-	return (
-		<InterruptionCard
-			access={access}
-			interruption={interruption}
-			turnPair={turnPair}
-			defaultPair={botPair}
-			onResume={onResume}
-			onCheck={check}
+			openedThread={
+				threadPane && !inThread ? { pane: threadPane, onLeave: atThread.onLeave } : undefined
+			}
 		/>
 	);
 }
@@ -2031,10 +1738,6 @@ function Opening({
 			)}
 		</MessageScrollerItem>
 	);
-}
-
-function waitingOn(access: ModelAccess, pair: Pair, stoppedBy: FaultState): FaultState {
-	return access.connections.find((each) => each.id === pair.connectionId)?.fault ?? stoppedBy;
 }
 
 function Jumper({ to }: { to?: string }) {

@@ -126,7 +126,7 @@ export const ANSWERED = {
 		"You allowed one more try, but access ended first, so it wasn’t tried again. The first request may still have gone through.",
 } as const;
 
-const stateSchema: z.ZodMiniType<TaskState> = z.enum([
+export const stateSchema: z.ZodMiniType<TaskState> = z.enum([
 	"pending",
 	"assigned",
 	"running",
@@ -137,7 +137,7 @@ const stateSchema: z.ZodMiniType<TaskState> = z.enum([
 	"cancelled",
 ]);
 
-const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
+export const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("approval"), id: z.string() }),
 	z.object({ kind: z.literal("uncertain"), id: z.string() }),
 	z.object({ kind: z.literal("site"), host: z.string() }),
