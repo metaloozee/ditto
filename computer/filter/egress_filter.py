@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from mitmproxy import connection, ctx, http, tls
+from mitmproxy.proxy import server_hooks
 from mitmproxy.certs import CertStore
 
 STARTED = uuid.uuid4().hex
@@ -31,8 +32,8 @@ SCREEN_PORTS = 8100
 JOB = re.compile(r"^[0-9a-f]{32}\Z")
 
 
-def source_of(flow: http.HTTPFlow) -> int | str:
-    port = (flow.client_conn.sockname or (None, None))[1]
+def source_of(client: connection.Client) -> int | str:
+    port = (client.sockname or (None, None))[1]
     if port == LOAD_PORT:
         return "load"
     if port == SHELL_PORT:
@@ -154,7 +155,7 @@ class EgressFilter:
             await asyncio.start_server(self.serve_policy, "0.0.0.0", int(POLICY_PORT))
 
     def allowed(self, flow: http.HTTPFlow, host: str, kind: str | None = None, **fields) -> bool:
-        screen = source_of(flow)
+        screen = source_of(flow.client_conn)
         job = self.jobs.get(flow.client_conn.id) if screen == "shell" else None
         if not decide(host, kind, screen=screen, **fields):
             if kind:
@@ -187,7 +188,7 @@ class EgressFilter:
         self.jobs.pop(client.id, None)
 
     def name_job(self, flow: http.HTTPFlow) -> None:
-        if source_of(flow) == "shell" and (job := named_job(flow)):
+        if source_of(flow.client_conn) == "shell" and (job := named_job(flow)):
             self.jobs[flow.client_conn.id] = job
         flow.request.headers.pop("proxy-authorization", None)
 
@@ -212,6 +213,15 @@ class EgressFilter:
             upstream_alpn=(flow.server_conn.alpn or b"").decode() or None,
         ):
             refuse(flow)
+
+    def server_connect(self, data: server_hooks.ServerConnectionHookData) -> None:
+        host, port = data.server.address[:2]
+        if is_allowed(host, approved_hosts()):
+            return
+        source = source_of(data.client)
+        decide(host, "subresource", screen=source, method="CONNECT", port=port)
+        self.block(host.lower(), "subresource", source, self.jobs.get(data.client.id))
+        data.server.error = f"{host} is not an approved site"
 
     def websocket_start(self, flow: http.HTTPFlow) -> None:
         if not self.allowed(
