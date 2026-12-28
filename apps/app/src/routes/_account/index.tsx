@@ -57,6 +57,7 @@ import {
 	UnsentNotice,
 	type ComposerMode,
 } from "#/components/model-access.tsx";
+import { PushApprovalRequest } from "#/components/push-requests.tsx";
 import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
 import { TaskNotice, TaskPill } from "#/components/tasks.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -119,6 +120,7 @@ import {
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
 import { canMessage, offersPair, type Pair } from "#/lib/model-access.ts";
+import { pushApprovalOf } from "#/lib/pushes.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import {
 	changeSiteRequest,
@@ -1090,6 +1092,16 @@ function Home() {
 			if (answered.approval) keepApprovals(answered.approval);
 			return "refused" in answered ? answered.refused : undefined;
 		};
+		if (action.kind === "push") {
+			return (
+				<PushApprovalRequest
+					approval={pushApprovalOf(approval, action)}
+					app={action.app}
+					bot={nameOf(approval.bot)}
+					onAnswer={onAnswer}
+				/>
+			);
+		}
 		return action.kind === "app" ? (
 			<AppApprovalRequest
 				approval={approvalOf(approval, action)}

@@ -299,6 +299,9 @@ const standingOf = (state: TaskState, waitsFor?: TaskWait) => {
 		return "waiting for the computer, which another work thread uses";
 	}
 	if (waitsFor?.kind === "return") return "got its result back to complete";
+	if (waitsFor?.kind === "uncertain" && waitsFor.checking) {
+		return "waiting for GitHub to say whether a push arrived";
+	}
 	if (waitsOnOwner(waitsFor)) return "waiting for the owner's answer";
 	return state === "stalled" ? "stopped without a result, and can be tried again" : state;
 };

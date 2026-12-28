@@ -4,6 +4,7 @@ import type { AppSource } from "./app-rpc.ts";
 import type { Fault } from "./credentials-rpc.ts";
 import type { AppUse, ShownApp } from "./lib/apps.ts";
 import type { Pair } from "./lib/model-access.ts";
+import type { OpenedPullRequest, WorkflowPush } from "./lib/pushes.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
 import type {
 	ActionApproval,
@@ -78,6 +79,8 @@ export interface Turn {
 	reconnects?: TurnApproval[];
 	steered?: TurnSteer[];
 	publications?: TurnPublication[];
+	refusedPushes?: (WorkflowPush & { at: number })[];
+	pullRequests?: OpenedPullRequest[];
 	read?: Untrusted;
 	appsRead?: string[];
 	appSources?: AppSource[];

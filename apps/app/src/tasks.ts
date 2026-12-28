@@ -1,6 +1,7 @@
 import type { TurnPublication } from "./bot-rpc.ts";
 import { jointAuthority, withSteers } from "./lib/action-review.ts";
 import type { ShownApp } from "./lib/apps.ts";
+import type { OpenedPullRequest } from "./lib/pushes.ts";
 import { whyNotRequired } from "./task-check.ts";
 import type { Timeline, TransactionalKv } from "./timeline.ts";
 import {
@@ -135,6 +136,7 @@ interface Kept extends DelegatedTask {
 	stoppedIn?: string;
 	startedIn?: string;
 	appsOpened?: ShownApp[];
+	pullRequests?: OpenedPullRequest[];
 	staleAlerts?: string[];
 }
 
@@ -729,6 +731,13 @@ export class Tasks {
 		this.#storage.transactionSync(() => this.#keep({ ...task, files }));
 	}
 
+	pullRequestOpened(id: string, pull: OpenedPullRequest): void {
+		const task = this.#kept(id);
+		if (!task) return;
+		const others = (task.pullRequests ?? []).filter(({ url }) => url !== pull.url);
+		this.#storage.transactionSync(() => this.#keep({ ...task, pullRequests: [...others, pull] }));
+	}
+
 	started(bot: string, turn: string): void {
 		if (this.#hasEnded(turn)) return;
 		const checked = this.readIn(bot, turn);
@@ -1098,6 +1107,7 @@ export class Tasks {
 								text: result.text,
 								files: result.files.map(fileShown),
 								appsRead: thread.appsOpened ?? [],
+								...(thread.pullRequests && { pullRequests: thread.pullRequests }),
 							},
 						}
 					: {}),

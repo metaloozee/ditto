@@ -141,7 +141,7 @@ const Contents = ({ push }: { push: ProposedPush }) => (
 		</div>
 		<div className="flex flex-col gap-1">
 			<p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-				<span className="sr-only">From the new branch</span>
+				<span className="sr-only">From the branch</span>
 				<Mono>{visible(push.branch)}</Mono>
 				<HugeiconsIcon
 					icon={ArrowRight02Icon}
@@ -185,6 +185,14 @@ const SETTLED: Record<
 	withdrawn: {
 		title: "Withdrawn",
 		detail: () => "You stopped the thread, so nothing was pushed",
+	},
+	"turn-over": {
+		title: "Not pushed",
+		detail: () => "The thread had already ended. The work stays in the thread.",
+	},
+	"access-ended": {
+		title: "Not pushed",
+		detail: () => "Access to the repository ended first. The work stays in the thread.",
 	},
 	replaced: {
 		title: "Replaced by a newer commit",
@@ -388,3 +396,6 @@ export const PullRequestLink = ({
 		</span>
 	</a>
 );
+
+export const PullRequestLinks = ({ pulls }: { pulls: readonly OpenedPullRequest[] | undefined }) =>
+	pulls?.map((pull) => <PullRequestLink key={pull.url} pull={pull} />);

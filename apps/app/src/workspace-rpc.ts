@@ -19,6 +19,7 @@ import type {
 	TurnStatus,
 } from "./bot-rpc.ts";
 import type { App, ShownApp } from "./lib/apps.ts";
+import type { OpenedPullRequest, ProposedPush } from "./lib/pushes.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
 import type { GitAnswer, GitAsk } from "./private-git.ts";
 
@@ -248,7 +249,16 @@ export interface AppChangeAction {
 	mayAddMore?: true;
 }
 
-export type GatedAction = ShellAction | AppChangeAction;
+export interface PushAction extends ProposedPush {
+	kind: "push";
+	connection: string;
+	app: ShownApp;
+	who?: string;
+}
+
+export type AccountAction = AppChangeAction | PushAction;
+
+export type GatedAction = ShellAction | AccountAction;
 export type ActionKind = GatedAction["kind"];
 export type ActionOf<K extends ActionKind> = Extract<GatedAction, { kind: K }>;
 
@@ -272,6 +282,7 @@ export interface ActionApproval {
 	answeredVia?: AnsweredVia;
 	tooLate?: TooLate;
 	heldUp?: true;
+	replaced?: true;
 }
 
 export const answeredViaSchema = z.enum(["desk", "conversation"]);
@@ -410,6 +421,12 @@ export type ChangeOutcome =
 	| { refused: "app-refused"; why: AppRefusal }
 	| NotRun;
 
+export type PushOutcome =
+	| { opened: OpenedPullRequest; found?: true }
+	| { workflowFiles: string[]; patch: TurnPublication }
+	| { problem: string; said?: string }
+	| NotRun;
+
 export interface ChangeStanding {
 	hasReadApp: boolean;
 	review?: { digest: string; verdict: Verdict };
@@ -469,7 +486,7 @@ export type TaskState =
 
 export type TaskWait =
 	| { kind: "approval"; id: string }
-	| { kind: "uncertain"; id: string }
+	| { kind: "uncertain"; id: string; checking?: true }
 	| { kind: "site"; host: string }
 	| { kind: "reconnect"; id: string; app: string }
 	| { kind: "subtasks" }
@@ -534,6 +551,7 @@ export type TaskAction = GatedAction & {
 	answeredAt?: string;
 	answeredVia?: AnsweredVia;
 	tooLate?: TooLate;
+	missing?: true;
 };
 
 export type SentAction = GatedAction & { id: string; task: string };
@@ -542,7 +560,7 @@ export type AnsweredAction = GatedAction & {
 	id: string;
 	bot: string;
 	turn: string;
-	answer: UncertainAnswer;
+	answer: UncertainAnswer | "found";
 };
 
 export interface TaskAuthority {
@@ -766,7 +784,12 @@ export interface WorkThreadView
 	startingAgain?: true;
 	brief?: string;
 	missing?: string[];
-	result?: { text: string; files: TurnPublication[]; appsRead: ShownApp[] };
+	result?: {
+		text: string;
+		files: TurnPublication[];
+		appsRead: ShownApp[];
+		pullRequests?: OpenedPullRequest[];
+	};
 }
 
 export const RECENT_WORK_THREADS = 5;
@@ -1053,6 +1076,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		call: string,
 		standing?: ChangeStanding,
 	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome } | ReviewNeeded>;
+	openPullRequest(bot: string, turn: string, asked: unknown, call: string): Promise<PushOutcome>;
 	whyNotReopen(
 		bot: string,
 		turn: string,

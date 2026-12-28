@@ -15,6 +15,7 @@ import { memberSchema } from "./bots.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
 import type { Pair } from "./model-access.ts";
+import { pullRequestSchema } from "./pushes.ts";
 
 const botPath = (workspaceId: string, botId: string) =>
 	`/api/workspaces/${workspaceId}/bots/${botId}`;
@@ -128,6 +129,16 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	reconnects: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
 	steered: z.optional(steersSchema),
 	publications: z.optional(z.array(publicationSchema)),
+	refusedPushes: z.optional(
+		z.array(
+			z.object({
+				workflowFiles: z.array(z.string()),
+				patch: publicationSchema,
+				at: z.number(),
+			}),
+		),
+	),
+	pullRequests: z.optional(z.array(pullRequestSchema)),
 	startedAt: z.string(),
 	endedAt: z.optional(z.string()),
 	key: z.optional(z.string()),

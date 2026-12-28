@@ -35,6 +35,8 @@ export interface Exchange {
 	steered?: Turn["steered"];
 	steering?: boolean;
 	publications?: Turn["publications"];
+	refusedPushes?: Turn["refusedPushes"];
+	pullRequests?: Turn["pullRequests"];
 	apps?: Turn["apps"];
 	missingApp?: Turn["missingApp"];
 	work?: Turn["work"];
@@ -75,6 +77,8 @@ export const fromTurn = (turn: Turn): Exchange => ({
 	reconnects: turn.reconnects,
 	steered: turn.steered,
 	publications: turn.publications,
+	refusedPushes: turn.refusedPushes,
+	pullRequests: turn.pullRequests,
 	apps: turn.apps,
 	missingApp: turn.missingApp,
 	work: turn.work,

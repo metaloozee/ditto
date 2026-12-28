@@ -18,6 +18,7 @@ import { AppTile } from "#/components/app-tile.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { TaskSheet, UnsentNotice } from "#/components/model-access.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
+import { PullRequestLinks } from "#/components/push-requests.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Card } from "#/components/ui/card.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
@@ -287,8 +288,13 @@ export function EarlierWorkThreads({
 	);
 }
 
-const ResultExtras = ({ result: { files, appsRead } }: { result: WorkThreadResult }) => (
+const ResultExtras = ({
+	result: { files, appsRead, pullRequests },
+}: {
+	result: WorkThreadResult;
+}) => (
 	<>
+		<PullRequestLinks pulls={pullRequests} />
 		<PublishedFiles files={files} />
 		{appsRead.length > 0 && (
 			<p className="flex items-center gap-2 text-caption text-ink/70">

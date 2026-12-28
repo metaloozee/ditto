@@ -37,7 +37,9 @@ import {
 	Dispatches,
 	effectOf,
 	isAppDispatch,
+	isPushDispatch,
 	isShellDispatch,
+	type PushDispatch,
 	type ShellDispatch,
 } from "./dispatches.ts";
 import { gitHubWeb, hasGitHubApp } from "./github-app.ts";
@@ -45,6 +47,8 @@ import {
 	alwaysAsksAfterReading,
 	identityOf,
 	isActionKind,
+	isInAccount,
+	isRuledKind,
 	mayBeAlwaysAllowed,
 	readAnswer,
 	sameArguments,
@@ -61,12 +65,26 @@ import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { publishedObjects } from "./lib/workspace-files.server.ts";
 import { fileKey, publishedLink, requestedFileKey } from "./lib/workspace-files.ts";
 import {
+	type ApprovedPush,
 	type GitAnswer,
 	type GitAsk,
+	type GitRefusal,
 	INTERCEPTED_ADDRESS,
+	isWhatWasApproved,
 	passGitRequest,
 	PRIVATE_GIT_HOST,
+	whyGitRefused,
 } from "./private-git.ts";
+import {
+	inspectionCommand,
+	patchCommand,
+	patchName,
+	type PullRequestAsked,
+	pushCommand,
+	readInspection,
+	readPullRequestAsked,
+	refusalIn,
+} from "./pull-requests.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
@@ -150,6 +168,8 @@ import type {
 	IsolationFailure,
 	NetworkStatus,
 	PublishOutcome,
+	PushAction,
+	PushOutcome,
 	ReadPart,
 	ReviewNeeded,
 	ReconnectRequest,
@@ -157,6 +177,8 @@ import type {
 	ReadSiteList,
 	RuledKind,
 	TooLate,
+	AccountAction,
+	ActionOf,
 	RuleTarget,
 	Deletion,
 	SentAction,
@@ -967,6 +989,14 @@ const WATCH_COMMANDS_TEST_MS = 1_000;
 
 const COMMAND_LOOKUP_MS = 30_000;
 
+const LOOK_AT_PUSHES_MS = 10_000;
+
+const LOOK_AT_PUSHES_TEST_MS = 1_000;
+
+const DITTOS_COMMAND_SECONDS = 600;
+
+const READ_WAIT_SECONDS = 50;
+
 const LIFETIME_STEP_MS = 15 * 60_000;
 
 const SAVING_BEFORE_STOP_MS = 5 * 60_000;
@@ -977,14 +1007,15 @@ const STOP_AGAIN_MS = 10_000;
 
 const APPROVAL_MS = 15 * 60_000;
 
-function repositoryOf({ args }: AppChangeAction): string {
-	const { owner, repo } = argumentsOf(args);
+function repositoryOf(action: AccountAction): string {
+	if (action.kind === "push") return action.repository;
+	const { owner, repo } = argumentsOf(action.args);
 	return `${String(owner)}/${String(repo)}`;
 }
 
 const retryAllowed = (sent: Dispatch) =>
 	sent.answer === "once" &&
-	!(isAppDispatch(sent) && sent.tooLate) &&
+	!("tooLate" in sent && sent.tooLate) &&
 	Date.parse(sent.answeredAt ?? "") + APPROVAL_MS > Date.now();
 const MAX_COMMAND = 2_000;
 const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
@@ -1048,7 +1079,7 @@ function decidedBy(rule: RuleTarget, action: GatedAction): boolean {
 	}
 }
 
-function targetOf(action: GatedAction): RuleTarget {
+function targetOf(action: ActionOf<RuledKind>): RuleTarget {
 	switch (action.kind) {
 		case "shell":
 			return { kind: action.kind, pattern: action.command.replaceAll("*", "\\*") };
@@ -1122,7 +1153,7 @@ function parseRule(sent: unknown): NewRule | string {
 	if (effect !== "ask" && effect !== "allow" && effect !== "deny") {
 		return "effect takes ask, allow or deny";
 	}
-	if (!isActionKind(kind)) return "Only rules for shell commands and app actions are supported";
+	if (!isRuledKind(kind)) return "Only rules for shell commands and app actions are supported";
 	if (kind === "app" && effect === "allow") {
 		return "Always allow an app's action by answering its approval request";
 	}
@@ -1150,6 +1181,28 @@ interface Permit {
 }
 
 const named = ({ id, task, action }: Dispatch): SentAction => ({ ...action, id, task });
+
+interface DittosCommand {
+	bot: string;
+	turn: string;
+	push?: ApprovedPush & { repository: string; isSpent: boolean };
+}
+
+interface PlannedPush extends Proposed<PushAction> {
+	folder: string;
+	branchCommit: string | null;
+}
+
+type PushStanding = "arrived" | "absent" | "no-access" | "unavailable";
+
+const isLookedFor = (sent: PushDispatch) =>
+	sent.status === "unknown" && !sent.missing && !sent.answer;
+
+const uncertainWait = (sent: Dispatch): OwnerWait => ({
+	kind: "uncertain",
+	id: sent.id,
+	...(isPushDispatch(sent) && isLookedFor(sent) && { checking: true }),
+});
 
 interface KeptJob {
 	bot: string;
@@ -1192,6 +1245,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#requests = 0;
 	#sending: Promise<void> = Promise.resolve();
 	readonly #commandsBeingSent = new Set<Promise<unknown>>();
+	readonly #dittosCommands = new Map<string, DittosCommand>();
 	readonly #codeOnComputer = new CodeOnComputer(this.ctx.storage.kv);
 	#ended = 0;
 	#inFlight = 0;
@@ -1728,19 +1782,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async openGit(ask: GitAsk): Promise<GitAnswer> {
-		const kept = await this.#commandBehind(ask.job);
-		const { bot: worker, dispatch } = kept ?? {};
-		const sent = dispatch && this.#dispatches.get(dispatch.task, dispatch.id);
-		if (!worker || !sent || !isShellDispatch(sent)) return { refused: "no-command" };
-		const command = await this.#jobOf(sent).catch(() => null);
-		if (command?.state !== "running") return { refused: "no-command" };
-		const { turn } = sent;
+		const command = await this.#runningCommand(ask.job);
+		if (!command) return { refused: "no-command" };
+		const { bot: worker, turn, push } = command;
+		const isWriting = ask.direction === "write";
 		await this.#sending;
-		const allowed = () => this.#mayUseGit(worker, turn, ask);
+		const allowed = () => this.#mayUseGit(command, ask);
 		const before = allowed();
 		if ("refused" in before) return before;
 		const { connection, repository } = before;
-		const opened = await this.#credentials().openPrivateRepository(connection, repository);
+		const opened = await this.#credentials().openPrivateRepository(
+			connection,
+			repository,
+			isWriting ? "push" : "read",
+		);
 		if ("refused" in opened) return opened;
 		const app = (await this.#appCalls.usable(worker)).find(
 			(each) => each.connection === connection,
@@ -1752,20 +1807,36 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#codeOnComputer.add(worker, labelOf(app), repository.name);
 			this.#tasks.readApp(worker, turn, app.app);
 		}
+		if (push && isWriting && ask.step === "exchange") push.isSpent = true;
 		return { token: opened.token };
 	}
 
+	async #runningCommand(job: string): Promise<DittosCommand | undefined> {
+		const dittos = () => this.#dittosCommands.get(job);
+		const kept = dittos() ? undefined : await this.#commandBehind(job);
+		if (!kept?.dispatch) return dittos();
+		const sent = this.#dispatches.get(kept.dispatch.task, kept.dispatch.id);
+		if (!sent || !isShellDispatch(sent)) return undefined;
+		const live = await this.#jobOf(sent).catch(() => null);
+		return live?.state === "running" ? { bot: kept.bot, turn: sent.turn } : undefined;
+	}
+
 	#mayUseGit(
-		worker: string,
-		turn: string,
-		{ repository: name, direction }: GitAsk,
+		{ bot: worker, turn, push: approved }: DittosCommand,
+		{ repository: name, direction, step, push }: GitAsk,
 	): ChosenRepository | Extract<GitAnswer, { refused: unknown }> {
 		if (this.#barred(worker, turn)) return { refused: "no-command" };
 		if (!this.#isFenced(this.#network())) return { refused: "network" };
 		if (!this.#isWorkThread(worker)) return { refused: "not-a-thread" };
 		const chosen = this.#appAccess.repositoryNamed(worker, name);
 		if (!chosen) return { refused: "not-switched-on" };
-		return direction === "write" ? { refused: "push" } : chosen;
+		if (direction === "read") return chosen;
+		const mayPush =
+			approved &&
+			!approved.isSpent &&
+			isSameRepository(approved.repository, name) &&
+			(step === "list" || (push !== undefined && isWhatWasApproved(push, approved)));
+		return mayPush ? chosen : { refused: "push" };
 	}
 
 	async #commandBehind(job: string): Promise<KeptJob | undefined> {
@@ -1841,18 +1912,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#endAllowedChanges(
 		workers: readonly string[],
 		tooLate: TooLate,
-		isEnded: (allowed: { action: AppChangeAction; turn?: string }) => boolean,
+		isEnded: (allowed: { action: AccountAction; turn?: string }) => boolean,
 	): ActionApproval[] {
 		const late = this.#approvals()
 			.filter(({ status, tooLate: was, ...each }) => {
 				if (!workers.includes(each.bot) || status !== "approved" || was) return false;
 				const { action, turn } = each;
-				return action.kind === "app" && isEnded({ action, turn });
+				return isInAccount(action) && isEnded({ action, turn });
 			})
 			.map((approval): ActionApproval => ({ ...approval, tooLate }));
 		const unretried = workers
 			.flatMap((worker) => this.#dispatches.by(worker))
-			.filter(isAppDispatch)
+			.filter((sent) => isAppDispatch(sent) || isPushDispatch(sent))
 			.filter(
 				(sent) =>
 					sent.status === "unknown" &&
@@ -1892,7 +1963,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	#hasAccessFor(bot: string, action: GatedAction): boolean {
 		return (
-			action.kind !== "app" || this.#appAccess.reaches(bot, action.connection, repositoryOf(action))
+			!isInAccount(action) || this.#appAccess.reaches(bot, action.connection, repositoryOf(action))
 		);
 	}
 
@@ -2804,7 +2875,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			.filter((each) => each.bot === bot && each.turn === turn && each.status === "unknown");
 		const uncertain = lost.find(({ answer }) => !answer);
 		let waitsFor: OwnerWait | undefined;
-		if (uncertain) waitsFor = { kind: "uncertain", id: uncertain.id };
+		if (uncertain) waitsFor = uncertainWait(uncertain);
 		else if (approval) waitsFor = { kind: "approval", id: approval.id };
 		else if (site) waitsFor = { kind: "site", host: site.host };
 		else if (reconnect) {
@@ -3014,7 +3085,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (sent.exit === undefined) await this.#stopJob(sent);
 			return;
 		}
-		if (isAppDispatch(sent)) return;
+		if (isAppDispatch(sent) || isPushDispatch(sent)) return;
 		return unhandledKind(sent);
 	}
 
@@ -3628,6 +3699,377 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { changed: action, ...(kept && { answer: kept }) };
 	}
 
+	openPullRequest(bot: string, turn: string, sent: unknown, call: string): Promise<PushOutcome> {
+		const asked = readPullRequestAsked(sent);
+		if (typeof asked === "string") return Promise.resolve({ problem: asked });
+		return this.#inChangeLine(bot, () => this.#proposePush(bot, turn, asked, call));
+	}
+
+	async #proposePush(
+		bot: string,
+		turn: string,
+		asked: PullRequestAsked,
+		call: string,
+	): Promise<PushOutcome> {
+		const refused = (why: GitRefusal) => ({ problem: whyGitRefused(why, asked.repository) });
+		if (!this.#isWorkThread(bot)) return refused("not-a-thread");
+		await this.#tellLaterFor(bot);
+		const barred = this.#barred(bot, turn);
+		if (barred) return barred;
+		const task = this.#tasks.ofTurn(bot, turn)?.id ?? turn;
+		for (const open of this.#dispatches.open(task).filter(({ status }) => status === "unknown")) {
+			const unheard = await this.#unheard(open, turn);
+			if (unheard && "refused" in unheard) return unheard;
+		}
+		const chosen = this.#appAccess.repositoryNamed(bot, asked.repository);
+		const app = (await this.#appCalls.usable(bot)).find(
+			(each) => each.connection === chosen?.connection,
+		);
+		if (!chosen || !app) return refused("not-switched-on");
+		const { connection, repository } = chosen;
+		const { branch, folder, title, body } = asked;
+		const standing = await this.#credentials().branchStanding(connection, repository, branch);
+		if ("refused" in standing) return refused(standing.refused);
+		const { into, intoCommit, commit: branchCommit } = standing;
+		if (branch.toLowerCase() === into.toLowerCase()) {
+			return {
+				problem: `Ditto never pushes to ${into}, the default branch. Give a new branch name.`,
+			};
+		}
+		const isOwnPush = ({ action, status }: PushDispatch) =>
+			status !== "refused" &&
+			isSameRepository(action.repository, repository.name) &&
+			action.branch === branch &&
+			action.commit === branchCommit;
+		if (branchCommit !== null && !this.#dispatches.by(bot).filter(isPushDispatch).some(isOwnPush)) {
+			return {
+				problem: `${branch} is already on GitHub with work this thread didn't push. Give a new branch name.`,
+			};
+		}
+		const waiting =
+			this.#tasks.get(task)?.waitsFor?.kind === "approval"
+				? this.#pushesAsked(bot, turn, asked, ["pending"]).find(
+						({ action }) =>
+							action.kind === "push" && action.title === title && action.body === body,
+					)
+				: undefined;
+		if (waiting) return { refused: "awaiting-approval", approval: waiting };
+		const busy = this.#barredFromComputer(bot, turn);
+		if (busy) {
+			if (busy.refused === "computer-busy") {
+				for (const each of this.#pushesAsked(bot, turn, asked, ["approved"])) {
+					this.#holdUp(each.id);
+				}
+			}
+			return busy;
+		}
+		if (!(await this.#readyForWork())) return { refused: "stopped" };
+		await this.#keepFolderFor({ bot, task });
+		const inspected = { repository: repository.name, folder, intoCommit, branchCommit };
+		const read = await this.#runForDitto({ bot, turn }, inspectionCommand(inspected));
+		if (!read) return { problem: "The computer didn't answer, so nothing was pushed. Try again." };
+		const found = readInspection(read.output, read.truncated);
+		if ("problem" in found) return { problem: found.problem };
+		if ("workflowFiles" in found) {
+			const { workflowFiles, commit } = found;
+			await this.#runForDitto({ bot, turn }, patchCommand(inspected, commit, branch));
+			const patch = await this.publish(bot, turn, patchName(branch));
+			return "published" in patch
+				? { workflowFiles, patch: patch.published }
+				: {
+						problem: `Ditto can't push changes to workflow files, and no patch was published: ${patch.detail ?? patch.refused}. The commits are still in the folder. The files: ${workflowFiles.join(", ")}`,
+					};
+		}
+		const action: PushAction = {
+			kind: "push",
+			connection,
+			app: app.app,
+			...(app.who && { who: app.who }),
+			repository: repository.name,
+			branch,
+			into,
+			commit: found.commit,
+			files: found.files,
+			title,
+			body,
+		};
+		const digest = await digestOf(bot, task, action);
+		const planned = { bot, task, turn, call, digest, action, folder, branchCommit };
+		const before = this.#dispatches.latest(task, digest);
+		if (before && isPushDispatch(before)) {
+			if (before.opened) return { opened: before.opened, found: true };
+			if (before.status === "pushed") return this.#openApproved(before, turn);
+			if (before.status === "unknown") {
+				return (await this.#unanswered(before, turn)) ?? this.#push(planned, { retry: before });
+			}
+		}
+		const barredSince = this.#barred(bot, turn);
+		if (barredSince) return barredSince;
+		const latest = this.#approvalOf(task, planned);
+		if (latest?.status === "declined" || latest?.status === "expired") {
+			return { refused: latest.status, approval: latest };
+		}
+		if (latest?.status === "pending") {
+			const approval = { ...latest, turn };
+			this.ctx.storage.kv.put(`approval:${latest.id}`, approval);
+			return { refused: "awaiting-approval", approval };
+		}
+		if (latest?.status === "approved" && !latest.tooLate) {
+			return this.#push(planned, { approval: latest });
+		}
+		for (const each of this.#pushesAsked(bot, turn, asked, ["pending", "approved"])) {
+			const replaced: ActionApproval = { ...each, status: "withdrawn", replaced: true };
+			this.ctx.storage.kv.put(`approval:${each.id}`, replaced);
+		}
+		return this.#askOwner({ bot, task, turn, action, digest });
+	}
+
+	#pushesAsked(
+		bot: string,
+		turn: string,
+		{ repository, branch }: Pick<PushAction, "repository" | "branch">,
+		statuses: ActionApproval["status"][],
+	): ActionApproval[] {
+		return this.#approvals().filter(
+			({ action, status, ...each }) =>
+				each.bot === bot &&
+				each.turn === turn &&
+				statuses.includes(status) &&
+				action.kind === "push" &&
+				isSameRepository(action.repository, repository) &&
+				action.branch === branch,
+		);
+	}
+
+	async #push(
+		{ folder, branchCommit, ...sent }: PlannedPush,
+		{ approval, retry }: Pick<Permit, "approval" | "retry">,
+	): Promise<PushOutcome> {
+		const { bot, turn, action } = sent;
+		const whyNot = (): PushOutcome | undefined => {
+			const barred = this.#barredFromComputer(bot, turn);
+			if (approval && barred?.refused === "computer-busy") this.#holdUp(approval.id);
+			if (barred || this.#hasAccessFor(bot, action)) return barred;
+			return { problem: whyGitRefused("not-switched-on", action.repository) };
+		};
+		await this.#lookAtPushesLater();
+		const early = whyNot();
+		if (early) return early;
+		let used: ActionApproval | undefined;
+		if (approval) {
+			const now = this.#approvals().find(({ id }) => id === approval.id);
+			if (now?.status === "expired") return { refused: "expired", approval: now };
+			if (now?.status !== "approved" || now.tooLate) return { refused: "cancelled" };
+			used = { ...now, status: "used", usedAt: new Date().toISOString() };
+		}
+		if (retry) {
+			const now = this.#dispatches.get(retry.task, retry.id);
+			if (!now || !retryAllowed(now)) return this.#lost(now ?? retry, turn);
+		}
+		const by = used ? "approval" : "retry";
+		const dispatch = await this.#dispatches.begin({ ...sent, by } as const, used);
+		await this.#lookAtPushesLater();
+		if (used) this.#desk.changed();
+		const late = whyNot();
+		if (late) {
+			this.#dispatches.update<PushDispatch>(dispatch, { status: "refused" });
+			return late;
+		}
+		if (branchCommit === action.commit) return this.#openApproved(this.#arrived(dispatch), turn);
+		const { repository, branch, commit } = action;
+		const push = { repository, branch, from: branchCommit, commit, isSpent: false };
+		const job = await this.#runForDitto({ bot, turn, push }, pushCommand(folder, action));
+		const said = job?.output.trim().slice(-1_000);
+		const wasSent = push.isSpent;
+		push.isSpent = true;
+		if (!wasSent) {
+			this.#dispatches.update<PushDispatch>(dispatch, { status: "refused" });
+			return this.#barred(bot, turn) ?? { problem: "Nothing was pushed.", said };
+		}
+		const standing = await this.#standingOf(dispatch);
+		if (standing === "arrived") return this.#openApproved(this.#arrived(dispatch), turn);
+		if (standing === "absent") {
+			const refusal = job && refusalIn(job.output);
+			if (refusal) {
+				this.#dispatches.update<PushDispatch>(dispatch, { status: "refused" });
+				return { problem: "GitHub refused the push, so nothing changed there.", said: refusal };
+			}
+			return this.#lost(this.#dispatches.update<PushDispatch>(dispatch, { missing: true }), turn);
+		}
+		return this.#lost(dispatch, turn);
+	}
+
+	async #openApproved(sent: PushDispatch, turn: string): Promise<PushOutcome> {
+		const { bot, task, action } = sent;
+		await this.#lookAtPushesLater();
+		const barred = this.#barred(bot, turn);
+		if (barred) return barred;
+		const { connection, branch, into, commit, title, body } = action;
+		const chosen = this.#appAccess.repositoryNamed(bot, action.repository);
+		const unopened = (why: string) => ({
+			problem: `${branch} was pushed, but no pull request was opened: ${why}`,
+		});
+		if (chosen?.connection !== connection) {
+			return unopened(whyGitRefused("not-switched-on", action.repository));
+		}
+		const answer = await this.#credentials()
+			.openPullRequest(connection, chosen.repository, { branch, into, commit, title, body })
+			.catch((error: unknown) => {
+				console.error("A pull request's answer was lost:", error);
+				return { lost: true } as const;
+			});
+		if ("lost" in answer) return this.#lost(sent, turn);
+		if ("refused" in answer) {
+			return unopened(
+				answer.refused === "refused-by-github"
+					? "GitHub refused it. The owner can open it on GitHub."
+					: whyGitRefused(answer.refused, action.repository),
+			);
+		}
+		const { opened } = answer;
+		this.ctx.storage.transactionSync(() => {
+			this.#dispatches.update<PushDispatch>(sent, { status: "done", opened });
+			this.#tasks.pullRequestOpened(task, opened);
+			this.#tasks.changed(task);
+		});
+		this.#spread();
+		return { opened };
+	}
+
+	#arrived(sent: PushDispatch): PushDispatch {
+		const { lostAt: _, ...found } = sent;
+		return this.#dispatches.update<PushDispatch>(found, { status: "pushed" });
+	}
+
+	async #standingOf({ bot, action }: PushDispatch): Promise<PushStanding> {
+		const chosen = this.#appAccess.repositoryNamed(bot, action.repository);
+		if (chosen?.connection !== action.connection) return "no-access";
+		const found = await this.#credentials()
+			.branchStanding(action.connection, chosen.repository, action.branch)
+			.catch((error: unknown) => {
+				console.error("A push wasn't looked up:", error);
+				return { refused: "unavailable" } as const;
+			});
+		if (!("refused" in found)) return found.commit === action.commit ? "arrived" : "absent";
+		return found.refused === "unavailable" ? "unavailable" : "no-access";
+	}
+
+	async #unheardPush(sent: PushDispatch, turn: string): Promise<NotRun | undefined> {
+		if (sent.status !== "unknown") return undefined;
+		if (!isLookedFor(sent)) return this.#unanswered(sent, turn);
+		const standing = await this.#standingOf(sent);
+		if (standing === "arrived") {
+			this.ctx.storage.transactionSync(() => {
+				this.#arrived(sent);
+				this.#goesOnAfter(sent);
+			});
+			this.#spread();
+			await this.#waitOnNext(sent.bot, turn);
+			return undefined;
+		}
+		if (standing !== "absent") return this.#lost(sent, turn);
+		return this.#lost(this.#dispatches.update<PushDispatch>(sent, { missing: true }), turn);
+	}
+
+	async #lookAtPushesLater(): Promise<void> {
+		if ((await this.listSchedules("lookAtPushes")).length === 0) await this.#lookAtPushesAgain();
+	}
+
+	#lookAtPushesAgain(): Promise<unknown> {
+		const wait = this.env.TEST_HOOKS === "on" ? LOOK_AT_PUSHES_TEST_MS : LOOK_AT_PUSHES_MS;
+		return this.schedule(new Date(Date.now() + wait), "lookAtPushes");
+	}
+
+	async lookAtPushes(): Promise<void> {
+		const open = () =>
+			this.#dispatches
+				.pushes()
+				.filter((sent) => this.#worker(sent.bot) && (sent.status === "sent" || isLookedFor(sent)));
+		for (const { bot, task, id } of open().filter(isLookedFor)) {
+			await this.#inChangeLine(bot, () => this.#lookForPush(task, id)).catch((error: unknown) => {
+				console.error("A push wasn't settled:", error);
+			});
+		}
+		this.deleteSchedules("lookAtPushes");
+		if (open().length > 0) await this.#lookAtPushesAgain();
+	}
+
+	async #lookForPush(task: string, id: string): Promise<void> {
+		const lost = () => {
+			const sent = this.#dispatches.get(task, id);
+			return sent && isPushDispatch(sent) && isLookedFor(sent) ? sent : undefined;
+		};
+		const before = lost();
+		const standing = before && (await this.#standingOf(before));
+		await this.#tellLater();
+		const sent = lost();
+		if (!sent || standing === "unavailable") return;
+		if (standing === "arrived") {
+			const { lostAt: _, ...found } = sent;
+			await this.#settleUncertain(found, "found", { status: "pushed" });
+			return;
+		}
+		if (standing === "no-access") {
+			await this.#settleUncertain(sent, "declined", {
+				answer: "declined",
+				answeredAt: new Date().toISOString(),
+				tooLate: "access-ended",
+			});
+			return;
+		}
+		this.ctx.storage.transactionSync(() => {
+			const missing = this.#dispatches.update<PushDispatch>(sent, { missing: true });
+			const { waitsFor } = this.#tasks.get(task) ?? {};
+			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) {
+				this.#tasks.waitOnOwner(task, sent.turn, uncertainWait(missing));
+			}
+		});
+		this.#spread();
+	}
+
+	async #runForDitto(work: DittosCommand, command: string): Promise<ShellJob | null> {
+		const starting = this.#startForDitto(work, command);
+		this.#commandsBeingSent.add(starting);
+		let read = await starting.finally(() => this.#commandsBeingSent.delete(starting));
+		if (!read) return null;
+		const { job } = read;
+		const until = Date.now() + DITTOS_COMMAND_SECONDS * 1000 + COMMAND_LOOKUP_MS;
+		try {
+			while (read.state === "running") {
+				if (Date.now() > until) return null;
+				const signal = AbortSignal.timeout(READ_WAIT_SECONDS * 1000 + COMMAND_LOOKUP_MS);
+				const path = `/jobs/${job}?wait=${READ_WAIT_SECONDS}`;
+				const response = await this.#instance.shell(path, { signal });
+				const next = response.ok ? readJob(await response.json()) : null;
+				if (next?.job !== job) return null;
+				read = next;
+			}
+			return read;
+		} catch (error) {
+			console.error("Ditto's own command wasn't read:", error);
+			return null;
+		} finally {
+			this.#dittosCommands.delete(job);
+		}
+	}
+
+	async #startForDitto(work: DittosCommand, command: string): Promise<ShellJob | null> {
+		const response = await this.#instance
+			.shell("/jobs", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ command, bot: work.bot, timeout: DITTOS_COMMAND_SECONDS }),
+			})
+			.catch((error: unknown) => {
+				console.error("Ditto's own command wasn't started:", error);
+				return null;
+			});
+		const started = readJob(await response?.json().catch(() => null));
+		if (response?.status !== 201 || !started) return null;
+		this.#dittosCommands.set(started.job, work);
+		return started;
+	}
+
 	#holdUp(id: string): void {
 		const key = `approval:${id}`;
 		const approval = this.ctx.storage.kv.get<ActionApproval>(key);
@@ -3652,7 +4094,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				.find((each) => each.bot === bot && each.call === call);
 			if (!dispatch || dispatch.status === "refused") return null;
 			if (isShellDispatch(dispatch)) return this.#sentCommand(dispatch, turn);
-			if (isAppDispatch(dispatch)) return null;
+			if (isAppDispatch(dispatch) || isPushDispatch(dispatch)) return null;
 			return unhandledKind(dispatch);
 		});
 	}
@@ -3695,6 +4137,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (sent.status === "refused") return undefined;
 		if (isShellDispatch(sent)) return this.#unheardCommand(sent, turn);
 		if (isAppDispatch(sent)) return this.#unheardChange(sent, turn);
+		if (isPushDispatch(sent)) return this.#unheardPush(sent, turn);
 		return unhandledKind(sent);
 	}
 
@@ -3757,15 +4200,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { answer: _, answeredAt: __, answeredVia: ___, ...asked } = sent;
 		const lostAt = sent.lostAt ?? new Date().toISOString();
 		this.ctx.storage.transactionSync(() => {
-			this.#dispatches.update(
+			const lost = this.#dispatches.update<Dispatch>(
 				{ ...asked, tooLate: undefined },
 				{ turn, status: "unknown", lostAt },
 			);
 			if (this.#tasks.get(sent.task)) {
-				this.#tasks.waitOnOwner(sent.task, turn, { kind: "uncertain", id: sent.id });
+				this.#tasks.waitOnOwner(sent.task, turn, uncertainWait(lost));
 			}
 		});
 		this.#spread();
+		if (isPushDispatch(sent)) await this.#lookAtPushesLater();
 		return { refused: "uncertain", action: named(sent) };
 	}
 
@@ -4141,7 +4585,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	#rules(): ActionRule[] {
 		return [...this.ctx.storage.kv.list<ActionRule>({ prefix: "rule:" })]
-			.filter(([, rule]) => isActionKind(rule.kind))
+			.filter(([, rule]) => isRuledKind(rule.kind))
 			.map(([, rule]) => rule)
 			.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 	}
@@ -4221,9 +4665,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				{ status: 409 },
 			);
 		}
-		const isAlways = decision === "always" && hasAccess;
-		if (isAlways) {
-			if (!this.#addRule({ ...targetOf(request.action), effect: "allow" })) {
+		const always =
+			decision === "always" && hasAccess && mayBeAlwaysAllowed(request.action)
+				? targetOf(request.action)
+				: undefined;
+		if (always) {
+			if (!this.#addRule({ ...always, effect: "allow" })) {
 				return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
 			}
 		}
@@ -4234,7 +4681,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			status: approved ? "approved" : "declined",
 			answeredAt: new Date(now).toISOString(),
 			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
-			...(isAlways ? { always: true } : {}),
+			...(always ? { always: true } : {}),
 			answeredVia: via,
 			...(approved && !hasAccess ? { tooLate: "access-ended" } : {}),
 		};
@@ -4278,27 +4725,44 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		};
 		if (sent.status !== "unknown" || sent.answer) return settled("This was already settled");
 		if (delegated && isFinal(delegated)) return settled("This task is over");
-		const { bot, turn, action } = sent;
+		if (isPushDispatch(sent) && isLookedFor(sent)) {
+			return settled("Ditto is still looking for the branch on GitHub");
+		}
+		const told = await this.#settleUncertain(sent, answer, {
+			answer,
+			answeredAt: new Date().toISOString(),
+			answeredVia: via,
+			...(answer === "once" && !this.#hasAccessFor(sent.bot, sent.action)
+				? { tooLate: "access-ended" }
+				: {}),
+		});
+		const answered = this.#dispatches.effects(task).find((each) => each.id === id);
+		return Response.json({ ...told, ...(answered ? { action: answered } : {}) });
+	}
+
+	#goesOnAfter({ id, task }: Dispatch): void {
+		const delegated = this.#tasks.get(task);
+		const waitsFor = delegated?.waitsFor;
+		if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
+		else if (delegated) this.#tasks.changed(task);
+	}
+
+	async #settleUncertain(
+		sent: Dispatch,
+		answer: AnsweredAction["answer"],
+		change: Partial<Dispatch>,
+	): Promise<AnsweredAction> {
+		const { id, bot, turn, action } = sent;
 		const told: AnsweredAction = { ...action, id, bot, turn, answer };
 		this.ctx.storage.transactionSync(() => {
-			this.#dispatches.update(sent, {
-				answer,
-				answeredAt: new Date().toISOString(),
-				answeredVia: via,
-				...(answer === "once" && !this.#hasAccessFor(bot, action)
-					? { tooLate: "access-ended" }
-					: {}),
-			});
+			this.#dispatches.update<Dispatch>(sent, change);
 			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
-			const waitsFor = delegated?.waitsFor;
-			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
-			else if (delegated) this.#tasks.changed(task);
+			this.#goesOnAfter(sent);
 		});
 		this.#spread();
 		await this.#waitOnNext(bot, turn);
 		await this.#toldUncertain(told);
-		const answered = this.#dispatches.effects(task).find((each) => each.id === id);
-		return Response.json({ ...told, ...(answered ? { action: answered } : {}) });
+		return told;
 	}
 
 	async #toldUncertain(answered: AnsweredAction): Promise<boolean> {

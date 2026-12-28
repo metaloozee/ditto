@@ -2,6 +2,7 @@ import * as z from "zod/mini";
 
 import type {
 	ActionKind,
+	AccountAction,
 	ActionOf,
 	AnsweredAction,
 	GatedAction,
@@ -12,6 +13,7 @@ import type {
 
 import { argumentsOf, shownAppSchema, stepOf } from "./apps.ts";
 import { SEND_EMAIL } from "./outgoing-mail.ts";
+import { proposedPushShape } from "./pushes.ts";
 
 const ACTIONS: { [K in ActionKind]: z.ZodMiniType<ActionOf<K>> } = {
 	shell: z.object({ kind: z.literal("shell"), command: z.string() }),
@@ -26,6 +28,13 @@ const ACTIONS: { [K in ActionKind]: z.ZodMiniType<ActionOf<K>> } = {
 		defaults: z.optional(z.string()),
 		mayAddMore: z.optional(z.literal(true)),
 	}),
+	push: z.object({
+		kind: z.literal("push"),
+		connection: z.string(),
+		app: shownAppSchema,
+		who: z.optional(z.string()),
+		...proposedPushShape,
+	}),
 };
 
 const RULE_TARGETS: { [K in RuledKind]: z.ZodMiniType<RuleTarget<K>> } = {
@@ -39,11 +48,17 @@ export const ruleTargetSchema: z.ZodMiniType<RuleTarget> = z.union(Object.values
 export const isActionKind = (kind: unknown): kind is ActionKind =>
 	typeof kind === "string" && Object.hasOwn(ACTIONS, kind);
 
+export const isRuledKind = (kind: unknown): kind is RuledKind =>
+	typeof kind === "string" && Object.hasOwn(RULE_TARGETS, kind);
+
 export const alwaysAsksAfterReading = (action: GatedAction): boolean =>
 	action.kind === "app" && action.action === SEND_EMAIL;
 
-export const mayBeAlwaysAllowed = (action: GatedAction): boolean =>
-	action.kind !== "app" || action.effect === "change";
+export const mayBeAlwaysAllowed = (action: GatedAction): action is ActionOf<RuledKind> =>
+	action.kind === "shell" || (action.kind === "app" && action.effect === "change");
+
+export const isInAccount = (action: GatedAction): action is AccountAction =>
+	action.kind === "app" || action.kind === "push";
 
 export function unhandledKind(action: never): never {
 	throw new Error(`Nothing handles this kind of action: ${JSON.stringify(action)}`);
@@ -55,6 +70,8 @@ export function actionText(action: GatedAction): string {
 			return action.command;
 		case "app":
 			return `${action.app.name}: ${stepOf({ action: action.action, args: argumentsOf(action.args) })}`;
+		case "push":
+			return `Push ${action.branch} to ${action.repository} and open “${action.title}”`;
 	}
 }
 
@@ -68,6 +85,10 @@ export const sameArguments = (a: Record<string, unknown>, b: Record<string, unkn
 
 export function identityOf(action: GatedAction): string {
 	if (action.kind === "shell") return JSON.stringify(action);
+	if (action.kind === "push") {
+		const { app: _, who: __, ...push } = action;
+		return JSON.stringify(push, sortedKeys);
+	}
 	const { kind, connection, action: slug, effect, mayAddMore } = action;
 	const args = argumentsOf(action.args);
 	const defaults = action.defaults && argumentsOf(action.defaults);
@@ -79,6 +100,7 @@ export function sameAction(a: GatedAction, b: GatedAction): boolean {
 		case "shell":
 			return b.kind === a.kind && b.command === a.command;
 		case "app":
+		case "push":
 			return b.kind === a.kind && identityOf(a) === identityOf(b);
 	}
 }

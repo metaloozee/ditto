@@ -12,6 +12,7 @@ import { ApprovalRequest, type ApprovalState } from "#/components/approval-reque
 import { EmptyPane, GhostLines } from "#/components/empty-pane.tsx";
 import { Hoodie, useFace } from "#/components/hoodie.tsx";
 import { PageHeader } from "#/components/page-header.tsx";
+import { PushApprovalRequest, UncertainPushRequest } from "#/components/push-requests.tsx";
 import {
 	type PrivateCodeAtRisk,
 	type SiteRequestState,
@@ -22,8 +23,14 @@ import { UncertainCard } from "#/components/tasks.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import type { Decision } from "#/lib/approvals.ts";
-import type { AppApproval, ReconnectRequestState, UncertainAppChange } from "#/lib/apps.ts";
+import type {
+	AppApproval,
+	ReconnectRequestState,
+	ShownApp,
+	UncertainAppChange,
+} from "#/lib/apps.ts";
 import { cn } from "#/lib/cn.ts";
+import type { PushApproval, UncertainPush } from "#/lib/pushes.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
 import { minutesInWords } from "#/lib/work-threads.ts";
 import type { ReadSiteList, SiteAnswer, SiteAnsweredVia } from "#/workspace-rpc.ts";
@@ -58,6 +65,8 @@ export type DeskRequest = Base &
 		| { kind: "uncertain"; uncertain: UncertainAction }
 		| { kind: "app-change"; approval: AppApproval }
 		| { kind: "app-uncertain"; uncertain: UncertainAppChange }
+		| { kind: "push"; approval: PushApproval; app: ShownApp }
+		| { kind: "push-uncertain"; uncertain: UncertainPush; app: ShownApp }
 		| { kind: "reconnect"; reconnect: ReconnectRequestState }
 	);
 
@@ -97,12 +106,15 @@ function allowed(request: DeskRequest) {
 			return request.approval.status === "used" || request.approval.status === "approved";
 		case "app-change":
 			return ["used", "approved"].includes(request.approval.status) && !request.approval.tooLate;
+		case "push":
+			return request.approval.status === "used" || request.approval.status === "approved";
 		case "site":
 			return request.site.status === "allowed";
 		case "reconnect":
 			return request.reconnect.status === "reconnected";
 		case "uncertain":
 		case "app-uncertain":
+		case "push-uncertain":
 			return request.uncertain.status === "once";
 	}
 }
@@ -181,6 +193,27 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 			<UncertainAppRequest
 				bare
 				uncertain={request.uncertain}
+				onAnswer={(decision) => answer({ kind: "uncertain", decision })}
+			/>
+		);
+	}
+	if (request.kind === "push") {
+		return (
+			<PushApprovalRequest
+				bare
+				approval={request.approval}
+				app={request.app}
+				bot={request.bot.name}
+				onAnswer={(decision) => answer({ kind: "approval", decision })}
+			/>
+		);
+	}
+	if (request.kind === "push-uncertain") {
+		return (
+			<UncertainPushRequest
+				bare
+				uncertain={request.uncertain}
+				app={request.app}
 				onAnswer={(decision) => answer({ kind: "uncertain", decision })}
 			/>
 		);

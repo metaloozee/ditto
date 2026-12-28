@@ -1,10 +1,12 @@
 import type { AppFailure } from "./app-rpc.ts";
 import { unhandledKind } from "./lib/actions.ts";
+import type { OpenedPullRequest } from "./lib/pushes.ts";
 import type {
 	ActionApproval,
 	AnsweredVia,
 	AppChangeAction,
 	GatedAction,
+	PushAction,
 	ReadPart,
 	ShellAction,
 	TaskAction,
@@ -47,7 +49,14 @@ export interface AppDispatch extends DispatchOf<AppChangeAction> {
 	tooLate?: TooLate;
 }
 
-export type Dispatch = ShellDispatch | AppDispatch;
+export interface PushDispatch extends DispatchOf<PushAction> {
+	status: "sent" | "pushed" | "done" | "refused" | "unknown";
+	missing?: true;
+	opened?: OpenedPullRequest;
+	tooLate?: TooLate;
+}
+
+export type Dispatch = ShellDispatch | AppDispatch | PushDispatch;
 
 type Unsent<D> = D extends Dispatch ? Omit<D, "id" | "seq" | "status" | "sentAt"> : never;
 
@@ -55,6 +64,10 @@ export const isShellDispatch = (sent: Dispatch): sent is ShellDispatch =>
 	sent.action.kind === "shell";
 
 export const isAppDispatch = (sent: Dispatch): sent is AppDispatch => sent.action.kind === "app";
+
+export const isPushDispatch = (sent: Dispatch): sent is PushDispatch => sent.action.kind === "push";
+
+const hasArrived = ({ status }: PushDispatch) => status === "pushed" || status === "done";
 
 function whatCameOf(sent: Dispatch): Pick<TaskAction, "outcome" | "started" | "exit"> {
 	if (isShellDispatch(sent)) {
@@ -70,6 +83,12 @@ function whatCameOf(sent: Dispatch): Pick<TaskAction, "outcome" | "started" | "e
 			started: sent.status === "done",
 		};
 	}
+	if (isPushDispatch(sent)) {
+		return {
+			outcome: sent.status === "unknown" ? "unknown" : "confirmed",
+			started: hasArrived(sent),
+		};
+	}
 	return unhandledKind(sent);
 }
 
@@ -81,6 +100,7 @@ function tookEffect(sent: Dispatch): boolean {
 		);
 	}
 	if (isAppDispatch(sent)) return sent.status === "done";
+	if (isPushDispatch(sent)) return hasArrived(sent);
 	return unhandledKind(sent);
 }
 
@@ -93,7 +113,8 @@ export const effectOf = (sent: Dispatch): TaskAction => ({
 	...(sent.lostAt ? { lostAt: sent.lostAt } : {}),
 	...(sent.answer ? { answer: sent.answer, answeredAt: sent.answeredAt } : {}),
 	...(sent.answeredVia ? { answeredVia: sent.answeredVia } : {}),
-	...(isAppDispatch(sent) && sent.tooLate ? { tooLate: sent.tooLate } : {}),
+	...("tooLate" in sent && sent.tooLate ? { tooLate: sent.tooLate } : {}),
+	...("missing" in sent && sent.missing ? { missing: sent.missing } : {}),
 });
 
 const SENDING = "sending:";
@@ -128,6 +149,10 @@ export class Dispatches {
 
 	by(bot: string): Dispatch[] {
 		return this.#all().filter((dispatch) => dispatch.bot === bot);
+	}
+
+	pushes(): PushDispatch[] {
+		return this.#all().filter(isPushDispatch);
 	}
 
 	uncertain(): Dispatch[] {

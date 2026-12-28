@@ -3,12 +3,14 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { UncertainAppRequest } from "#/components/app-requests.tsx";
 import { sentAt } from "#/components/conversation-history.tsx";
 import { type DeskDecision, type DeskRequest, Desk } from "#/components/desk.tsx";
+import { UncertainPushRequest } from "#/components/push-requests.tsx";
 import { UncertainCard } from "#/components/tasks.tsx";
 import type { DeskLink } from "#/components/workspace.tsx";
 import { useNow } from "#/hooks/use-now.ts";
 import { approvalOf } from "#/lib/app-changes.ts";
 import { answerApproval, type Decision } from "#/lib/approvals.ts";
 import { followDesk } from "#/lib/desk.ts";
+import { pushApprovalOf } from "#/lib/pushes.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import {
 	changeSiteRequest,
@@ -20,6 +22,7 @@ import {
 	answerUncertain,
 	type UncertainAction,
 	uncertainChangeOf,
+	uncertainPushOf,
 	uncertainOf,
 	uncertainActionOf,
 } from "#/lib/tasks.ts";
@@ -57,11 +60,11 @@ const TRIED: Record<UncertainAnswer, string> = {
 	declined: "Not tried again",
 };
 
-function labelOf({ status, always, tooLate }: ActionApproval) {
+function labelOf({ status, always, tooLate, replaced }: ActionApproval) {
 	if (tooLate) return "Not sent";
 	if (status === "declined") return "Denied";
 	if (status === "expired") return "Expired";
-	if (status === "withdrawn") return "Withdrawn";
+	if (status === "withdrawn") return replaced ? "Replaced" : "Withdrawn";
 	return always ? "Always allowed" : "Allowed once";
 }
 
@@ -90,6 +93,9 @@ const withAction = (view: TaskView, action: TaskAction): TaskView => ({
 	...view,
 	actions: view.actions.map((each) => (each.id === action.id ? action : each)),
 });
+
+const needsAnAnswer = (request: DeskRequest) =>
+	!(request.kind === "push-uncertain" && request.uncertain.status === "checking");
 
 const uncertainIn = (tasks: readonly TaskView[]) =>
 	tasks.flatMap((view) =>
@@ -208,7 +214,13 @@ export function useDesk({
 				waited: minutes(approval.askedAt, pending ? now : Date.parse(at)),
 				...(action.kind === "app"
 					? { kind: "app-change" as const, approval: approvalOf(approval, action) }
-					: { kind: "approval" as const, approval: { ...asked, action } }),
+					: action.kind === "push"
+						? {
+								kind: "push" as const,
+								approval: pushApprovalOf(approval, action),
+								app: action.app,
+							}
+						: { kind: "approval" as const, approval: { ...asked, action } }),
 				...(pending ? {} : answeredOf(id, labelOf(approval), at, approval.answeredVia)),
 			},
 		];
@@ -266,6 +278,7 @@ export function useDesk({
 		const asked = action.lostAt ?? action.sentAt;
 		const at = action.answeredAt ?? asked;
 		const change = uncertainChangeOf(uncertain, action);
+		const push = uncertainPushOf(uncertain, action);
 		return {
 			id: action.id,
 			bot: { id: by, ...bot(by) },
@@ -274,7 +287,9 @@ export function useDesk({
 			waited: minutes(asked, waiting ? now : Date.parse(at)),
 			...(change
 				? { kind: "app-uncertain" as const, uncertain: change }
-				: { kind: "uncertain" as const, uncertain }),
+				: push && action.kind === "push"
+					? { kind: "push-uncertain" as const, uncertain: push, app: action.app }
+					: { kind: "uncertain" as const, uncertain }),
 			...(waiting ? {} : answeredOf(action.id, uncertainLabel(uncertain), at, action.answeredVia)),
 		};
 	};
@@ -289,7 +304,9 @@ export function useDesk({
 		...siteEntries,
 		...reconnectEntries,
 		...taskEntries,
-		...outsideTasks.map((each) => uncertainEntry(each, uncertainActionOf(each.action))),
+		...outsideTasks
+			.map((each) => uncertainEntry(each, uncertainActionOf(each.action)))
+			.filter(needsAnAnswer),
 	];
 
 	const settleOutsideTask = async (
@@ -412,6 +429,12 @@ export function useDesk({
 				const settled = await settleOutsideTask(outside, given, "conversation");
 				return settled.ok ? undefined : settled.refused;
 			};
+			const push = uncertainPushOf(uncertain, outside.action);
+			if (push && outside.action.kind === "push") {
+				return (
+					<UncertainPushRequest uncertain={push} app={outside.action.app} onAnswer={onAnswer} />
+				);
+			}
 			return change ? (
 				<UncertainAppRequest uncertain={change} onAnswer={onAnswer} />
 			) : (

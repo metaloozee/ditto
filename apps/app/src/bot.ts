@@ -76,7 +76,7 @@ import {
 	REVIEWS,
 	withSteers,
 } from "./lib/action-review.ts";
-import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
+import { isInAccount, readAnswer, type StoredAnswer } from "./lib/actions.ts";
 import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
@@ -102,6 +102,7 @@ import {
 import { fetchForTurn } from "./provider-check.ts";
 import { REQUEST_REFUSED } from "./provider-fetch.ts";
 import { completionsModel, providerModel } from "./provider-model.ts";
+import { OPEN_PULL_REQUEST, pullRequestTool } from "./pull-request-tool.ts";
 import { repeatsWhatOnlyRecalled } from "./recalled-words.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
@@ -130,7 +131,9 @@ import type {
 	ComputerBusy,
 	ChangeStanding,
 	EndedCommand,
+	ActionOf,
 	GatedAction,
+	RuledKind,
 	GatedOutcome,
 	InstructionDelivery,
 	Member,
@@ -590,6 +593,15 @@ const NOT_RUN: Record<ActionKind, Partial<Record<Refused, string>>> = {
 		expired:
 			"The approval for this change ran out before it was used, so it wasn't made. Don't ask for it again in this task; tell the owner.",
 	},
+	push: {
+		stopped: "The shared computer is stopped, so nothing was pushed.",
+		cancelled: "The owner stopped this work, so nothing more was sent to GitHub. Stop here.",
+		"not-a-member": "This bot is not a member of the workspace, so it can't push.",
+		declined:
+			"The owner declined this push, so nothing was pushed. Don't ask for it again; say in your result which folder and commit hold the work.",
+		expired:
+			"The approval for this push ran out before it was used, so nothing was pushed. Don't ask for it again; say in your result which folder and commit hold the work.",
+	},
 };
 
 function describeEnd({ job, state, exit }: Pick<ShellJob, "job" | "state" | "exit">): string {
@@ -633,6 +645,7 @@ const placedIn = (turn: Turn): { at: number }[] => [
 	...(turn.approvals ?? []),
 	...(turn.uncertain ?? []),
 	...(turn.reconnects ?? []),
+	...(turn.refusedPushes ?? []),
 	...(turn.steered ?? []),
 	...(turn.instructed ?? []),
 ];
@@ -645,6 +658,7 @@ const WORK_OF_TOOL: Partial<Record<string, TurnWork>> = {
 	use_screen: "web",
 	shell: "computer",
 	publish_file: "computer",
+	[OPEN_PULL_REQUEST]: "computer",
 	remember: "memory",
 	write_memory_file: "memory",
 };
@@ -711,6 +725,8 @@ function lostAction(action: GatedAction): string {
 			return `The computer stopped answering after this command was sent, so nobody can tell whether it ran:\n"""\n${action.command}\n"""`;
 		case "app":
 			return `${action.app.name} never answered after ${quoted(action)}\nNobody can tell whether it was made.`;
+		case "push":
+			return `GitHub never answered after ${quoted(action)}`;
 	}
 }
 
@@ -720,6 +736,8 @@ function quoted(action: GatedAction): string {
 			return `the command:\n"""\n${action.command}\n"""`;
 		case "app":
 			return `this change with ${RUN_APP_ACTION}, in ${labelOf(action)}:\n"""\n{"action": "${action.action}", "arguments": ${action.args}}\n"""`;
+		case "push":
+			return `the push of ${action.commit} to the branch ${action.branch} of ${action.repository} with ${OPEN_PULL_REQUEST}, titled "${action.title}"`;
 	}
 }
 
@@ -755,12 +773,20 @@ function waitingOnUncertain(
 	};
 }
 
+function afterUncertain({ answer, kind }: AnsweredAction): string {
+	if (answer === "found") {
+		return "Ditto then found that branch and commit on GitHub, so the push arrived. Call it again now, exactly as it was, to get the pull request: nothing is pushed twice.";
+	}
+	if (answer === "declined") {
+		return "The owner doesn't want it tried again, in any form. It may still have gone through: say so, and carry on without it.";
+	}
+	return kind === "push"
+		? "The branch isn't on GitHub, and the owner allows one more try. Call it again now, exactly as it was, then carry on."
+		: "The owner allows one more try. Run it again now, exactly as it was, then carry on. Say that the first try may have gone through too.";
+}
+
 function uncertainAnswer(turn: Turn, answered: AnsweredAction): string {
-	const next =
-		answered.answer === "once"
-			? "The owner allows one more try. Run it again now, exactly as it was, then carry on. Say that the first try may have gone through too."
-			: "The owner doesn't want it tried again, in any form. It may still have gone through: say so, and carry on without it.";
-	return `${lostAction(answered)}\nThis was in ${taskOf(turn)}\n${next}`;
+	return `${lostAction(answered)}\nThis was in ${taskOf(turn)}\n${afterUncertain(answered)}`;
 }
 
 function approvalAnswer(turn: Turn, approval: ActionApproval): string {
@@ -895,7 +921,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					: instructions(this.#team),
 			turnTools: () =>
 				this.#workThread()
-					? [...workerTools(this.#orders), ...appTools(this.#apps, this.#appOrders)]
+					? [
+							...workerTools(this.#orders),
+							...appTools(this.#apps, this.#appOrders),
+							...(hasGitHubApp(this.env)
+								? [
+										pullRequestTool((asked, call) =>
+											this.#openPullRequest(this.#turn?.id, asked, call),
+										),
+									]
+								: []),
+						]
 					: [
 							...teamTools(this.#team, this.#turn, this.#orders),
 							...appTools(this.#apps, this.#appOrders),
@@ -911,9 +947,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				quotesUntrustedTurn(message) ||
 				bringsBotWords(message) ||
 				(message.role === "toolResult" &&
-					["shell", "use_screen", READ_RESULT_FILE, RUN_APP_ACTION, REOPEN_APP_RESULT].includes(
-						message.toolName,
-					)),
+					[
+						"shell",
+						"use_screen",
+						READ_RESULT_FILE,
+						RUN_APP_ACTION,
+						REOPEN_APP_RESULT,
+						OPEN_PULL_REQUEST,
+					].includes(message.toolName)),
 			recall: (turnId) => this.#recall(turnId),
 			repeatedRecalled: async (turnId) =>
 				(await this.ctx.storage.get<Turn>(`turn:${turnId}`))?.repeatsRecalled === true,
@@ -1908,7 +1949,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async approvalAnswered(accountId: string, approval: ActionApproval): Promise<boolean> {
 		const turnId = approval.turn ?? approval.task;
 		const isOver = await this.#isOver(turnId);
-		const isLate = isOver && approval.action.kind === "app" && approval.status === "approved";
+		const isLate = isOver && isInAccount(approval.action) && approval.status === "approved";
 		this.#broadcast({
 			type: "approval",
 			approval: isLate ? { ...approval, tooLate: approval.tooLate ?? "turn-over" } : approval,
@@ -3010,6 +3051,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			| "shares"
 			| "followed"
 			| "publications"
+			| "refusedPushes"
+			| "pullRequests"
 			| "approvals"
 			| "uncertain"
 			| "reconnects"
@@ -3250,6 +3293,63 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	async #openPullRequest(
+		turnId: string | undefined,
+		asked: Record<string, string>,
+		call: string,
+	): Promise<{ text: string; pause: boolean }> {
+		const told = (text: string) => ({ text, pause: false });
+		const ask = async () => {
+			const workspace = await this.#workspace();
+			return workspace && turnId
+				? workspace.openPullRequest(this.#botId, turnId, asked, call)
+				: ({ refused: "not-a-member" } as const);
+		};
+		try {
+			const outcome = await ask().catch((error: unknown) => {
+				console.error("A push's outcome was lost, so it is looked up:", error);
+				return ask();
+			});
+			if (!turnId) return told(NOT_RUN.push["not-a-member"] ?? "");
+			if ("refused" in outcome) return await this.#notRun(turnId, "push", outcome);
+			if ("problem" in outcome) {
+				const { problem, said } = outcome;
+				return told(said ? `${problem} Git said:\n"""\n${said}\n"""` : problem);
+			}
+			if ("workflowFiles" in outcome) {
+				const { workflowFiles, patch } = outcome;
+				await this.#annotate(turnId, (turn) => ({
+					refusedPushes: [
+						...(turn.refusedPushes ?? []),
+						{
+							workflowFiles,
+							patch: { name: patch.name, bytes: patch.bytes, link: patch.link },
+							at: turn.reply.length,
+						},
+					],
+				}));
+				return told(
+					`Nothing was pushed: Ditto can't push changes to workflow files, and these commits change ${workflowFiles.join(", ")}. The owner sees that and can open the whole work as a patch at ${patch.link}. If the work is useful without those files, take them out of every commit and call this again; otherwise say so in your result.`,
+				);
+			}
+			const { opened, found } = outcome;
+			await this.#annotate(turnId, (turn) => ({
+				pullRequests: [
+					...(turn.pullRequests ?? []).filter(({ url }) => url !== opened.url),
+					opened,
+				],
+			}));
+			return told(
+				`${found ? "It was open already" : "The pull request is open"}: #${opened.number} in ${opened.repository}, at ${opened.url}`,
+			);
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return told(
+				`Ditto couldn't say what happened: ${why}\nCall this again exactly as it was. Ditto looks on GitHub first, so nothing is pushed twice.`,
+			);
+		}
+	}
+
 	#hasReadApp(turnId: string): boolean {
 		const recalled = [...this.#recalled.values()];
 		return (
@@ -3344,11 +3444,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	): Promise<{ text: string; pause: boolean }> {
 		if (outcome.refused === "uncertain") {
 			const lost = outcome.action;
+			const waits = lost.task === turnId ? "This waits" : "Your task waits";
+			const until =
+				lost.kind === "push"
+					? "until Ditto finds it on GitHub, or the owner says whether to try again"
+					: "for the owner to say whether to try again";
 			await this.#annotate(turnId, (turn) =>
 				waitingOnUncertain(turn, lost, Boolean(this.#workThread())),
 			);
 			return {
-				text: `${lostAction(lost)}\n${lost.task === turnId ? "This waits" : "Your task waits"} for the owner to say whether to try again; you'll be told.`,
+				text: `${lostAction(lost)}\n${waits} ${until}; you'll be told.`,
 				pause: true,
 			};
 		}
@@ -3396,7 +3501,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			.flatMap(({ steered = [] }) => steered);
 	}
 
-	async #review(turnId: string, action: GatedAction): Promise<Verdict> {
+	async #review(turnId: string, action: ActionOf<RuledKind>): Promise<Verdict> {
 		const turn =
 			this.#turn?.id === turnId ? this.#turn : await this.ctx.storage.get<Turn>(`turn:${turnId}`);
 		if (!turn) return "ask";

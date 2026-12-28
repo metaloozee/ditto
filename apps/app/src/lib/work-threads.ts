@@ -6,6 +6,7 @@ import { type DelegatedTask, RECENT_WORK_THREADS, type WorkThreadView } from "#/
 import { type ShownApp, shownAppSchema } from "./apps.ts";
 import type { Exchange } from "./exchanges.ts";
 import { refusalSchema, UNREACHABLE } from "./model-access-api.ts";
+import { type OpenedPullRequest, pullRequestSchema } from "./pushes.ts";
 import { stateSchema, waitSchema } from "./tasks.ts";
 import { publicationSchema } from "./turn.ts";
 
@@ -30,6 +31,7 @@ export const workThreadViewSchema: z.ZodMiniType<WorkThreadView> = z.object({
 			text: z.string(),
 			files: z.array(publicationSchema),
 			appsRead: z.array(shownAppSchema),
+			pullRequests: z.optional(z.array(pullRequestSchema)),
 		}),
 	),
 });
@@ -51,6 +53,7 @@ export interface WorkThreadResult {
 	text: string;
 	files: readonly (TurnPublication & { deleted?: boolean })[];
 	appsRead: readonly ShownApp[];
+	pullRequests?: readonly OpenedPullRequest[];
 }
 
 export interface WorkThread extends Pick<DelegatedTask, "id" | "title" | "state" | "waitsFor"> {
@@ -79,9 +82,10 @@ function waitingPhase(waitsFor: WorkThread["waitsFor"]): WorkThreadPhase {
 	switch (waitsFor?.kind) {
 		case "approval":
 		case "site":
-		case "uncertain":
 		case "reconnect":
 			return "needs-you";
+		case "uncertain":
+			return waitsFor.checking ? "working" : "needs-you";
 		case "place":
 		case "computer":
 			return waitsFor.kind;

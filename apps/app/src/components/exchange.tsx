@@ -15,6 +15,7 @@ import { IncludedInterruption, includedStop } from "#/components/included-models
 import { MemoryReceipt, ProfileCaption } from "#/components/memory-share.tsx";
 import { InterruptionCard, SteeredBubble } from "#/components/model-access.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
+import { PullRequestLinks, WorkflowPushRefused } from "#/components/push-requests.tsx";
 import { ConversationBubble, ConversationContent } from "#/components/ui/conversation.tsx";
 import { ReplyBubble, ReplyEnded } from "#/components/work-status.tsx";
 import type { AppUse } from "#/lib/apps.ts";
@@ -120,6 +121,11 @@ export function ExchangeAfter({
 			key: `site:${each.host}`,
 			card: () => siteRequest(each),
 		})),
+		...(exchange.refusedPushes ?? []).map((each) => ({
+			at: each.at,
+			key: `refused:${each.patch.link}`,
+			card: () => <WorkflowPushRefused refused={each} bot={name} />,
+		})),
 		...(exchange.approvals ?? []).map((each) => ({
 			at: each.at,
 			key: `approval:${each.id}`,
@@ -196,6 +202,7 @@ export function ExchangeAfter({
 					onOpen={() => onGetApp(exchange.missingApp?.accounts ?? 0)}
 				/>
 			)}
+			<PullRequestLinks pulls={exchange.pullRequests} />
 			<PublishedFiles files={publications} />
 			{onViewMemory && done && <MemoryReceipt name={name} onView={onViewMemory} />}
 			{done &&
