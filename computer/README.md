@@ -67,7 +67,7 @@ An action that lands on anything but a web page is undone and nothing there is r
 
 ## The command runner
 
-`shell.py` runs as root so it can start each command as the `shell` user and stop everything it started. Each bot works in its own folder under `/work`.
+`shell.py` runs as root so it can start each command as the `shell` user and stop everything it started. Each bot and each work thread works in its own folder under `/work`, named by its ID, so `<bot>` below also stands for a work thread. The container doesn't know that only one work thread uses the computer at a time: the Workspace sees to that ([ADR-0020](../docs/adr/0020-run-longer-work-in-work-threads.md)).
 
 | Request              | Answer                                                                                                                              |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -78,14 +78,14 @@ An action that lands on anything but a web page is undone and nothing there is r
 | `GET /probe`         | `probe.py` run now as both users. Null for one that couldn't run                                                                    |
 | `GET /home/<bot>`    | The bot's folder as a gzipped tar, with its fingerprint in `x-fingerprint`. `?since=` answers 304 when unchanged. 204 for no folder |
 | `PUT /home/<bot>`    | Unpacks such a tar over the folder, and nothing else the tar may hold                                                               |
-| `DELETE /home/<bot>` | Removes the folder of a deleted bot. A link in its place goes, not what it names                                                    |
+| `DELETE /home/<bot>` | Removes the folder of a deleted bot, or of a work thread that finished seven days ago. A link in its place goes, not what it names                                                    |
 | `GET /files/<bot>`   | The file at `?path=`, as the shell user reads it. 404 for one outside the folder, 413 past 100 MiB                                  |
 
 - A process a command detaches on purpose can outlive its group. It can't hold the computer open, and it ends with the instance.
 - The fingerprint is taken before packing, so a change made meanwhile makes the next one differ. `tar` exits 1 when a file changed as it was read, which still leaves a whole archive.
 - Modification times and modes survive the round trip. A restored folder would otherwise look changed.
 - The Workspace asks for every folder once more before it stops the instance, at its deadline too, and gives up after five minutes ([ADR-0013](../docs/adr/0013-run-the-shared-computer-on-cloudflare-containers.md)).
-- Only the bots' folders cross restarts. A shell profile could carry startup code or credentials.
+- Only the folders of bots and of unfinished work threads cross restarts. A shell profile could carry startup code or credentials.
 
 ## Things that look removable
 

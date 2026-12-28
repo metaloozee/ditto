@@ -15,7 +15,9 @@ Any bot can instead start a **work thread**: a separate session of its own that 
 
 ## One shared computer for now
 
-Up to three threads run at once in a workspace, and only one of them at a time uses the shared computer. The computer has 4 GiB for Chrome and a build together, and two builds would compete for memory and ports. Threads that need no computer go on beside a build.
+Up to three threads run at once in a workspace, and only one of them at a time uses the shared computer. The computer has 4 GiB for Chrome and a build together, and two builds would compete for memory and ports. Threads that need no computer go on beside a build. Opening a page, publishing a file and reading a command's output need no turn on it, and a bot's own conversation never waits for one.
+
+A thread takes its turn with its first command or screen action and keeps it until it finishes, stops, stalls or waits for the owner. While it waits for the computer it keeps its place among the three, because it goes on by itself. A thread that waits for the owner with a command still running keeps the computer until that command ends, which its time limit bounds. When a thread finishes, whatever it left running is stopped before the next one gets the computer, a development server included.
 
 No folder path passes between a bot and its thread: a brief, a repository and a commit go in, and a summary and published files come out. A thread could therefore move to a container of its own without changing the tools. Reasons to do that would be threads often waiting for the computer, builds running out of memory, or a need to keep one thread's files from another.
 
@@ -29,4 +31,5 @@ No folder path passes between a bot and its thread: a brief, a repository and a 
 
 - All bots' and threads' commands run as one Linux user. Folders organise the work and don't isolate it.
 - Three threads on one connection reach its limit sooner. They wait as any interrupted turn does.
-- Deleting a bot erases its threads' objects, folders and backups too ([ADR-0010](0010-preserve-deletion-across-computer-restores.md)).
+- Deleting a bot erases its threads' objects, folders and backups too, and stops their commands ([ADR-0010](0010-preserve-deletion-across-computer-restores.md)).
+- A finished thread's folder and backup go after seven days. Its conversation stays. A stalled thread hasn't finished, since its bot can start it again, so it keeps both.

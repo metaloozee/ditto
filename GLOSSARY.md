@@ -89,7 +89,7 @@ _Avoid_: Subagent, worker
 
 **Work thread**
 
-A separate session of one bot, which does one piece of work while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, uses its bot's apps, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so nobody talks in it. Three run at once in a workspace, and the rest wait for a place in order.
+A separate session of one bot, which does one piece of work while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, uses its bot's apps and approved sites, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so nobody talks in it. Three run at once in a workspace, and the rest wait for a place in order. One at a time uses the shared computer, in a folder of its own, and those that need it wait their turn while the others go on.
 _Avoid_: Subagent, background job, thread alone
 
 **Task**
@@ -109,7 +109,7 @@ _Avoid_: Completion, answer
 
 **Stalled task**
 
-A task whose specialist or work thread stopped, or went silent and couldn’t be brought back, without a proposed result. Nobody works on it until Ditto gives it back to the same specialist. Only Ditto does: a specialist whose subtask stalled does that part itself or goes on without it. A work thread is given its task again by the bot that started it. A task that waits for the owner, a command, a subtask, a place among the running work threads or a model connection isn't stalled.
+A task whose specialist or work thread stopped, or went silent and couldn’t be brought back, without a proposed result. Nobody works on it until Ditto gives it back to the same specialist. Only Ditto does: a specialist whose subtask stalled does that part itself or goes on without it. A work thread is given its task again by the bot that started it. A task that waits for the owner, a command, a subtask, a place among the running work threads, its turn on the shared computer or a model connection isn't stalled.
 _Avoid_: Stuck, timed out
 
 **Requirement**
@@ -144,7 +144,7 @@ _Avoid_: Sandbox, desktop, VM
 
 **Screen**
 
-The desktop, with its own browser, that one bot holds on the shared computer while it works there. The bot gives it back when its turn ends or pauses. A workspace has a limited number, and a bot that needs one when all are held waits up to five minutes for one. The shared browser isn't a screen.
+The desktop, with its own browser, that one bot or work thread holds on the shared computer while it works there. It gives the screen back when its turn ends or pauses. The owner sees a work thread's screen under its bot's name. A workspace has a limited number, and a bot that needs one when all are held waits up to five minutes for one. The shared browser isn't a screen.
 _Avoid_: Desktop, session, display
 
 **Shared browser**
@@ -241,5 +241,5 @@ _Avoid_: Classifier, auto mode
 
 **Files backup**
 
-A private R2 archive of one bot’s folder under `/work`. Each bot on the team has its own, deleted with the bot. Other files under `/work`, the shell user’s home and the browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop and, within a time limit, before the computer stops at its deadline. Recovery after a crash uses each bot’s last successful backup.
+A private R2 archive of one bot’s or work thread’s folder under `/work`. Each bot on the team has its own, deleted with the bot, and so has each work thread that ran a command. A work thread’s folder and backup go with its bot, or seven days after the thread finished; its conversation stays. Other files under `/work`, the shell user’s home and the browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop and, within a time limit, before the computer stops at its deadline. Recovery after a crash uses the last successful backup of each bot and of each unfinished work thread.
 _Avoid_: Snapshot, checkpoint (for the archive itself)
