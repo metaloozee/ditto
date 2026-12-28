@@ -379,7 +379,7 @@ describe("the private repositories preview", () => {
 	it("offers the one site first when every site would expose private code", async () => {
 		const page = await preview("sites");
 		const card = page.getByRole("region", { name: "Site request for docs.stripe.com" });
-		await card.getByText("has private code from acme/web", { exact: false }).waitFor();
+		await card.getByText("can read private code from acme/web", { exact: false }).waitFor();
 		const all = card.getByRole("button", { name: "Allow all sites" });
 		await card.getByRole("button", { name: "Allow only docs.stripe.com" }).focus();
 		await page.keyboard.press("Tab");

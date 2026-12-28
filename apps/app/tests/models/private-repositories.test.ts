@@ -297,7 +297,7 @@ describe("private code in a work thread (#196)", () => {
 				?.id;
 		};
 		await expect.poll(running, { timeout: 20_000 }).toBeTruthy();
-		return { thread, turn: (await running()) ?? "" };
+		return { thread, task: assigned?.id ?? "", turn: (await running()) ?? "" };
 	}
 
 	type Held = Awaited<ReturnType<typeof held>>;
@@ -379,7 +379,7 @@ describe("private code in a work thread (#196)", () => {
 		const running = await sends(
 			signedIn,
 			worker,
-			`cd web && until ! git fetch -q origin 2>../said; do sleep 1; done; cat ../said`,
+			"cd web && until git fetch -q origin 2>../said; grep Ditto: ../said; do sleep 1; done",
 		);
 		await switches(web, false);
 		if (!("ran" in running)) throw new Error(JSON.stringify(running));
@@ -453,6 +453,35 @@ describe("private code in a work thread (#196)", () => {
 		expect(await call(signedIn, "openGit", [ask])).toEqual({ refused: "not-switched-on" });
 		expect(await risks(signedIn)).toEqual([web]);
 
+		await call(signedIn, "stopWorkThread", [signedIn.botId, worker.task, "a-turn"]);
+		const removed = await context.request.post(
+			at(workspaceId, "/__test/computer/remove-old-folders"),
+			{ data: { afterMs: 8 * 86_400_000 } },
+		);
+		expect(removed.status()).toBe(204);
+		expect(await risks(signedIn)).toEqual([]);
+	}, 90_000);
+
+	it("opens nothing for another owner's bot, even with the same name switched on", async () => {
+		const theirs = await withCode("web");
+		const [web = ""] = theirs.installation.full;
+		await theirs.switches(web);
+		const signedIn = await withCode("own");
+		const { context, workspaceId, installation, switches } = signedIn;
+		await plan({ repositories: { [web]: theirs.installation.repositories[0]?.id ?? 0 } });
+		await switches(web);
+		await computer(context, workspaceId, [], undefined, undefined, true);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		const sent = await sends(signedIn, await held(signedIn, "Look"), "git clone");
+		if (!("ran" in sent)) throw new Error(JSON.stringify(sent));
+		const ask = { job: sent.ran.answer.job, repository: web, direction: "read", step: "list" };
+		expect(await call(signedIn, "openGit", [ask])).toEqual({ refused: "not-chosen" });
+		expect(await call(theirs, "openGit", [ask])).toEqual({ refused: "no-command" });
+		const [own = ""] = installation.full;
+		expect(await call(signedIn, "openGit", [{ ...ask, repository: own }])).toEqual({
+			refused: "not-switched-on",
+		});
 		await releaseWorkersAiTurn(signedIn.accountId);
 	}, 90_000);
 
