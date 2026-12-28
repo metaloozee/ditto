@@ -210,7 +210,7 @@ describe("a bot that couldn't be woken when its fault ended", () => {
 			await failOpenCode(key, { status: fault, retryAfter: 600 });
 			await post(context, workspaceId, botId, BRIEF);
 			await failNext(context, workspaceId, botId, { wakes: 2 });
-			await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+			if (ends.reply) await replyToNextOpenCodeTurn({ deltas: [ends.reply] });
 			await end(context, key);
 			await expect
 				.poll(() => turnsOf(context, workspaceId, botId), { timeout: 20_000 })
