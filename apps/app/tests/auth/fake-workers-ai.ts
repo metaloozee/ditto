@@ -150,7 +150,8 @@ export function fakeWorkersAi() {
 				held.add(account, () => stream(res, events)());
 				return true;
 			}
-			const finish = stream(res, events);
+			const end = stream(res, events);
+			const finish = reply.breaks ? () => res.destroy() : end;
 			if (reply.hold && typeof account === "string") held.add(account, finish);
 			else finish();
 			return true;

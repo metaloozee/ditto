@@ -736,9 +736,18 @@ const ERASED = "erased";
 const WORKSPACE_ID = "workspaceId";
 const ENDED_ALREADY_STUCK = "endedAlreadyStuck";
 
-function unerased(ctx: DurableObjectState): DurableObjectState {
-	if (ctx.storage.kv.get(ERASED)) throw new Error(BOT_ERASED);
-	return ctx;
+function unerased(ctx: DurableObjectState, env: AuthEnv): DurableObjectState {
+	const { kv, sql } = ctx.storage;
+	if (!kv.get(ERASED)) return ctx;
+	if (env.TEST_HOOKS !== "on") throw new Error(BOT_ERASED);
+	const keys = Array.from(kv.list(), ([key]) => key);
+	const tables = sql
+		.exec<{ name: string }>(
+			"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*'",
+		)
+		.toArray()
+		.map(({ name }) => name);
+	throw new Error(`${BOT_ERASED} Its storage holds: ${[...keys, ...tables].join(", ")}`);
 }
 
 export class Bot extends DurableObject<AuthEnv> implements BotRpc {
@@ -998,7 +1007,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #files: MemoryFiles;
 	readonly #appResults: AppReferences;
 	#workspaceId: Promise<string | undefined> | null = null;
-	#isErasing = false;
 	#opened: Promise<void> | null = null;
 	#running: Running | null = null;
 	#movedAt = 0;
@@ -1016,6 +1024,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
 	#inboxTried: string | null = null;
 	#faults: Required<BotFaults> | null = null;
+	#erasePauseMs = 0;
 	readonly #held = new Map<
 		HoldPoint,
 		{ waiting: boolean; promise: Promise<void>; resolve: () => void }
@@ -1023,7 +1032,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #lifecycle: Lifecycle<AuthEnv>;
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
-		super(unerased(ctx), env);
+		super(unerased(ctx, env), env);
 		this.#log = new MessageLog(ctx.storage.sql);
 		this.#memory = new CoreMemory(ctx.storage.sql);
 		this.#files = new MemoryFiles(ctx.storage.sql);
@@ -1838,13 +1847,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async erase(): Promise<void> {
-		this.#isErasing = true;
 		for (const socket of this.ctx.getWebSockets()) socket.close(1000, BOT_ERASED);
-		await this.ctx.storage.deleteAlarm();
-		await this.ctx.storage.deleteAll();
-		this.ctx.storage.kv.put(ERASED, true);
-		await this.ctx.storage.sync();
-		this.ctx.abort(BOT_ERASED);
+		const emptyWhileAllElseWaits = async () => {
+			await this.ctx.storage.deleteAlarm();
+			await this.ctx.storage.deleteAll();
+			if (this.#erasePauseMs) await scheduler.wait(this.#erasePauseMs);
+			this.#failIfAsked("erases");
+			this.ctx.storage.kv.put(ERASED, true);
+			await this.ctx.storage.sync();
+			this.ctx.abort(BOT_ERASED);
+		};
+		await this.ctx.blockConcurrencyWhile(emptyWhileAllElseWaits);
 	}
 
 	taskChanged(task: TaskView): void {
@@ -2244,7 +2257,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	failNext(faults: BotFaults): void {
 		testStageOnly(this.env);
 		const wrapped = this.#faults !== null;
-		this.#faults = { alarms: 0, grants: 0, logs: 0, turns: 0, wakes: 0, ...faults };
+		this.#faults = { alarms: 0, erases: 0, grants: 0, logs: 0, turns: 0, wakes: 0, ...faults };
 		if (wrapped) return;
 		const { storage } = this.ctx;
 		const failing =
@@ -2261,6 +2274,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!this.#faults?.[of]) return;
 		this.#faults[of] -= 1;
 		throw new Error(`The test stage failed one of the bot's ${of}`);
+	}
+
+	pauseErase(ms: number): void {
+		testStageOnly(this.env);
+		this.#erasePauseMs = ms;
 	}
 
 	holdAt(point: HoldPoint, hold?: boolean): boolean {
@@ -2548,7 +2566,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			.select({ workspaceId: workspaceBot.workspaceId })
 			.from(workspaceBot)
 			.where(eq(workspaceBot.botId, this.#botId));
-		if (membership && !this.#isErasing) kv.put(WORKSPACE_ID, membership.workspaceId);
+		if (membership) kv.put(WORKSPACE_ID, membership.workspaceId);
 		return membership?.workspaceId;
 	}
 

@@ -38,6 +38,7 @@ export interface WorkspaceTestRpc {
 
 export interface BotFaults {
 	alarms?: number;
+	erases?: number;
 	grants?: number;
 	logs?: number;
 	turns?: number;
@@ -58,6 +59,7 @@ export interface BotTestRpc {
 	makeIdleDue(): Promise<boolean>;
 	carryOnsWaiting(): number;
 	failNext(faults: BotFaults): void;
+	pauseErase(ms: number): void;
 	holdAt(point: HoldPoint, hold?: boolean): boolean;
 }
 

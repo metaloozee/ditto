@@ -8,6 +8,7 @@ export type ModelReply = {
 	calls?: ScriptedCall[];
 	usage?: { input?: number; output?: number };
 	hold?: boolean;
+	breaks?: boolean;
 	resume?: string[];
 	match?: string;
 	bot?: string;

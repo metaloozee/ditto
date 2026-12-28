@@ -1,3 +1,5 @@
+import { setTimeout } from "node:timers/promises";
+
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Fact } from "../../src/bot-rpc.ts";
@@ -10,7 +12,9 @@ import {
 	botPath,
 	botStored,
 	deleteBot,
+	failNext,
 	owner,
+	pauseErase,
 	post,
 	streamedReply,
 } from "../models/owner.ts";
@@ -26,6 +30,7 @@ import { appAccess, connected, plan } from "./connect-app.ts";
 import { fenced } from "./fence.ts";
 
 const ERASED = { error: expect.stringContaining("This bot was deleted.") };
+const EMPTIED = { error: "This bot was deleted. Its storage holds: erased" };
 
 const poll = <T>(read: () => Promise<T>) => expect.poll(read, { timeout: 20_000 });
 
@@ -89,6 +94,22 @@ async function assign({ context, workspaceId, botId }: Setup, title: string) {
 	return assigned.id;
 }
 
+async function joinBot({ context, workspaceId, writer }: Setup) {
+	const page = await context.newPage();
+	await page.goto("/");
+	const closed = page.evaluate(
+		(path) =>
+			new Promise((resolve) => {
+				const socket = new WebSocket(new URL(path, location.href.replace(/^http/, "ws")));
+				socket.addEventListener("message", () => console.log("joined"), { once: true });
+				socket.addEventListener("close", () => resolve("closed"));
+			}),
+		`${botPath(workspaceId, writer)}/socket`,
+	);
+	await page.waitForEvent("console", (message) => message.text() === "joined");
+	return { closed };
+}
+
 async function deskFrame({ context, workspaceId }: Setup) {
 	const page = await context.newPage();
 	try {
@@ -129,18 +150,7 @@ describe("deleting a specialist", () => {
 		expect(JSON.stringify(before)).toContain("I like short drafts.");
 		expect(await get(`/bots/${writer}/deletion`)).toEqual({ files: 0, work: [] });
 
-		const page = await context.newPage();
-		await page.goto("/");
-		const closed = page.evaluate(
-			(path) =>
-				new Promise((resolve) => {
-					const socket = new WebSocket(new URL(path, location.href.replace(/^http/, "ws")));
-					socket.addEventListener("message", () => console.log("joined"), { once: true });
-					socket.addEventListener("close", () => resolve("closed"));
-				}),
-			`${botPath(workspaceId, writer)}/socket`,
-		);
-		await page.waitForEvent("console", (message) => message.text() === "joined");
+		const { closed } = await joinBot(setup);
 
 		const deleted = { status: 200, body: { deleted: { id: writer, name: "Writer" } } };
 		expect(await remove(writer)).toEqual(deleted);
@@ -474,6 +484,68 @@ describe("deleting a specialist", () => {
 		expect(entries.filter(({ kind }) => kind === "message").map(({ text }) => text)).toEqual([
 			"Writer, draft it in here",
 		]);
+	}, 60_000);
+
+	it.each([
+		{
+			ending: "finishes",
+			reply: { resume: ["Done."] },
+			end: ({ accountId }: Setup) => releaseWorkersAiTurn(accountId),
+		},
+		{
+			ending: "fails",
+			reply: { breaks: true },
+			end: ({ accountId }: Setup) => releaseWorkersAiTurn(accountId),
+		},
+		{
+			ending: "is stopped",
+			reply: {},
+			end: async ({ context, workspaceId, writer }: Setup, turn: string) => {
+				const stopped = await context.request.post(at(workspaceId, `/__test/late/${writer}`), {
+					data: { stop: turn },
+				});
+				expect(stopped.status()).toBe(204);
+			},
+		},
+	])(
+		"keeps nothing of a reply that $ending while its storage is emptied",
+		async ({ reply, end }) => {
+			const setup = await setUp();
+			const { context, workspaceId, accountId, writer, says, tell } = setup;
+			await says("Writer", { ...reply, hold: true });
+			const replying = tell(writer, "Draft it").catch(() => null);
+			await poll(() => workersAiConversations(accountId)).toHaveLength(1);
+			const stored = Object.keys(await botStored(context, workspaceId, writer));
+			const turn = stored.find((key) => key.startsWith("turn:"))?.slice("turn:".length) ?? "";
+			const { closed } = await joinBot(setup);
+			await pauseErase(context, workspaceId, writer, 3_000);
+
+			const removing = setup.remove(writer);
+			await closed;
+			await setTimeout(500);
+			await end(setup, turn);
+			expect((await removing).status).toBe(200);
+			await replying;
+			expect(await setup.late(writer)).toEqual(EMPTIED);
+		},
+		60_000,
+	);
+
+	it("empties its storage again after an erase is interrupted during a reply", async () => {
+		const setup = await setUp();
+		const { context, workspaceId, accountId, writer, says, tell } = setup;
+		await says("Writer", { deltas: ["Drafting."], hold: true });
+		const replying = tell(writer, "Draft it").catch(() => null);
+		await poll(() => workersAiConversations(accountId)).toHaveLength(1);
+		await failNext(context, workspaceId, writer, { erases: 1 });
+
+		expect((await setup.remove(writer)).status).toBe(200);
+		expect(await setup.kept("deletedBot:")).toMatchObject({
+			[`deletedBot:${writer}`]: { left: expect.arrayContaining(["object"]) },
+		});
+		await releaseWorkersAiTurn(accountId);
+		await replying;
+		await poll(() => setup.late(writer)).toEqual(EMPTIED);
 	}, 60_000);
 
 	it("stops its commands, and one still being sent once the computer answers", async () => {
