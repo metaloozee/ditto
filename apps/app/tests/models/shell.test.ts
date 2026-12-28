@@ -2,10 +2,11 @@ import type { Page } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
-import type { ActionApproval } from "../../src/workspace-rpc.ts";
+import type { ActionApproval, ShellJob } from "../../src/workspace-rpc.ts";
+import { COMPUTER_LIFETIME_SECONDS } from "../auth/setup.ts";
 import { open } from "../auth/visitor.ts";
-import { at, computer, start, stop } from "./computer.ts";
-import { botStored, evictBot, owner, post } from "./owner.ts";
+import { at, computer, computerStatus, reachDeadline, start, stop } from "./computer.ts";
+import { botPath, botStored, evictBot, holdBot, owner, post } from "./owner.ts";
 import {
 	expectEveryRequestCounted,
 	replyToNextWorkersAiTurn,
@@ -25,10 +26,10 @@ async function setUp() {
 	return signedIn;
 }
 
-const runs = (command: string) =>
+const runs = (command: string, also: { wait?: true } = {}) =>
 	replyToNextWorkersAiTurn({
 		deltas: ["On it."],
-		calls: [{ name: "shell", arguments: { command }, id: "call_shell" }],
+		calls: [{ name: "shell", arguments: { command, ...also }, id: "call_shell" }],
 	});
 
 const reviews = (answer: string) => replyToNextWorkersAiTurn({ deltas: [answer] });
@@ -316,6 +317,200 @@ describe("a shell command whose answer is lost (#103)", () => {
 			expect((await requests(accountId)).at(-1)).toContain("nobody can tell whether it ran");
 			expect(await shells(signedIn)).toEqual([send]);
 			expect(await approvals(signedIn)).toEqual([]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+});
+
+describe("a command its turn waits for (#192)", () => {
+	const BUILD = "pnpm build";
+
+	async function jobs({ context, workspaceId }: Owner) {
+		const response = await context.request.get(at(workspaceId, "/__test/computer/control/jobs"));
+		expect(response.status()).toBe(200);
+		return (await response.json()) as ShellJob[];
+	}
+
+	async function waitingOnBuild(signedIn: Owner, message: string) {
+		const { context, workspaceId, botId } = signedIn;
+		await computer(context, workspaceId, [], undefined, undefined, true);
+		await replyToNextWorkersAiTurn({
+			deltas: ["Building."],
+			calls: [{ name: "shell", arguments: { command: BUILD, timeout: 1_500, wait: true } }],
+		});
+		await reviews('{"verdict": "allow"}');
+		await post(context, workspaceId, botId, message);
+		await poll(async () => (await turnFor(signedIn, message))?.status).toBe("paused");
+		const [job] = await jobs(signedIn);
+		if (!job) throw new Error("The build never started");
+		return job.job;
+	}
+
+	it("answers other messages meanwhile, and starts the turn again once, with no model call while it waits", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		const message = "Build the site";
+		const control = (path: string) => at(workspaceId, `/__test/computer/control${path}`);
+		try {
+			const job = await waitingOnBuild(signedIn, message);
+			expect(await (await context.request.get(control("/timeouts"))).json()).toEqual([1_500]);
+			await evictBot(context, workspaceId, botId);
+			await says("Noon.");
+			await post(context, workspaceId, botId, "What time is it?");
+			await poll(async () => (await turnFor(signedIn, "What time is it?"))?.reply).toBe("Noon.");
+			expect((await turnFor(signedIn, message))?.status).toBe("paused");
+			expect(await requests(accountId)).toHaveLength(3);
+
+			await replyToNextWorkersAiTurn({ calls: [{ name: "shell", arguments: { job } }] });
+			await says("It built.");
+			await context.request.put(at(workspaceId, "/__test/tell-fails"), { data: { count: 1 } });
+			await context.request.put(at(workspaceId, "/__test/lose-acks"), {
+				data: { of: ["command"] },
+			});
+			expect((await context.request.post(control(`/jobs/${job}/end`))).status()).toBe(200);
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			await poll(async () =>
+				(await context.request.get(at(workspaceId, "/__test/lose-acks"))).json(),
+			).toEqual({ of: [] });
+
+			expect((await turnFor(signedIn, message))?.reply).toContain("It built.");
+			const all = await requests(accountId);
+			expect(all).toHaveLength(5);
+			expect(all[3]).toMatch(/pnpm build[\s\S]*exited with code 0/);
+			expect(all[4]).toContain("ran: pnpm build");
+			expect(await shells(signedIn)).toEqual([BUILD]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("tells the bot the outcome is unknown when the computer is lost, and never runs it again", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const message = "Build the site";
+		await waitingOnBuild(signedIn, message);
+		await says("I can't tell whether it built.");
+		await stop(context, workspaceId);
+		await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+		expect((await requests(accountId)).at(-1)).toContain("its outcome is unknown");
+		await start(context, workspaceId);
+		expect(await shells(signedIn)).toEqual([BUILD]);
+		await stop(context, workspaceId);
+	});
+
+	it("shows the bot at work while it waits, and Stop stops the command", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		const message = "Build the site";
+		try {
+			await waitingOnBuild(signedIn, message);
+			const page = await context.newPage();
+			await open(page, "/");
+			const status = page
+				.getByLabel("Messages", { exact: true })
+				.getByRole("status")
+				.filter({ hasText: "Using the computer" });
+			await poll(() => status.isVisible()).toBe(true);
+			await page.getByRole("button", { name: "Stop", exact: true }).click();
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("stopped");
+			await poll(async () => (await jobs(signedIn)).map(({ state }) => state)).toEqual(["killed"]);
+			await poll(() => status.isVisible()).toBe(false);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	const deadlineOf = async ({ context, workspaceId }: Owner) => {
+		const status = await computerStatus(context, workspaceId);
+		return status.computer === "running" ? Date.parse(status.deadline ?? "") : null;
+	};
+
+	it("stays stopped, and so does its command, when the bot restarts before Stop was carried out", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const message = "Build the site";
+		try {
+			await computer(context, workspaceId, [], undefined, undefined, true);
+			const finish = await holdBot(context, workspaceId, botId, "finish");
+			await runs(BUILD, { wait: true });
+			await reviews('{"verdict": "allow"}');
+			const cutOff = post(context, workspaceId, botId, message).catch(() => {});
+			await finish.reached();
+			const turn = await turnFor(signedIn, message);
+			expect(turn).toMatchObject({ status: "running", waitsForCommands: [expect.any(String)] });
+			const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+				data: { turn: turn?.id },
+			});
+			expect(stopped.status()).toBe(200);
+			await evictBot(context, workspaceId, botId);
+			await cutOff;
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("stopped");
+			await poll(async () => (await jobs(signedIn)).map(({ state }) => state)).toEqual(["killed"]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("keeps the computer up past its deadline, and never past the hard limit (#208)", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, accountId } = signedIn;
+		const message = "Build the site";
+		try {
+			await waitingOnBuild(signedIn, message);
+			const first = await deadlineOf(signedIn);
+			await reachDeadline(context, workspaceId);
+			expect(await deadlineOf(signedIn)).toBeGreaterThan(first ?? Infinity);
+			expect((await jobs(signedIn)).map(({ state }) => state)).toEqual(["running"]);
+			expect((await turnFor(signedIn, message))?.status).toBe("paused");
+
+			await says("I can't tell whether it built.");
+			await reachDeadline(context, workspaceId);
+			expect(await deadlineOf(signedIn)).toBeNull();
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("completed");
+			expect((await requests(accountId)).at(-1)).toContain("its outcome is unknown");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("stops at once when the owner switches the computer off, and the next start has a normal lifetime (#208)", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		try {
+			await waitingOnBuild(signedIn, "Build the site");
+			await reachDeadline(context, workspaceId);
+			await says("I can't tell whether it built.");
+			await stop(context, workspaceId);
+			expect(await deadlineOf(signedIn)).toBeNull();
+
+			const before = Date.now();
+			await start(context, workspaceId);
+			const deadline = await deadlineOf(signedIn);
+			expect(deadline).toBeGreaterThan(before);
+			expect(deadline).toBeLessThanOrEqual(Date.now() + COMPUTER_LIFETIME_SECONDS * 1000);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
+
+	it("doesn't keep the computer up for a development server no turn waits on (#208)", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		try {
+			await computer(context, workspaceId, [], undefined, undefined, true);
+			const ran = await context.request.post(at(workspaceId, "/__test/computer/action"), {
+				data: {
+					bot: botId,
+					task: "t1",
+					action: { kind: "shell", command: "pnpm dev" },
+					verdict: "allow",
+				},
+			});
+			expect(ran.status(), await ran.text()).toBe(200);
+			expect((await jobs(signedIn)).map(({ state }) => state)).toEqual(["running"]);
+			await reachDeadline(context, workspaceId);
+			expect(await deadlineOf(signedIn)).toBeNull();
 		} finally {
 			await stop(context, workspaceId);
 		}

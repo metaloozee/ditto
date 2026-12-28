@@ -19,12 +19,13 @@ Ditto needs a real display for some work. For example, a bot reproducing a bug c
 
 ## Let awaited work outlive the deadline (2026-12-27)
 
-At first the instance stopped at its lifetime deadline without waiting for a running command or a final upload, and a command could run for ten minutes ([ADR-0015](0015-review-bot-actions-before-they-run.md)). That cut off builds and lost the files changed since the last backup. [Ticket #192](https://github.com/metaloozee/ditto/issues/192) changes this. Until it merges, the code still works the old way.
+At first the instance stopped at its lifetime deadline without waiting for a running command or a final upload, and a command could run for ten minutes ([ADR-0015](0015-review-bot-actions-before-they-run.md)). That cut off builds and lost the files changed since the last backup. Since [#192](https://github.com/metaloozee/ditto/issues/192) a command may run for an hour and a turn can wait for it, and since [#208](https://github.com/metaloozee/ditto/issues/208) the instance stays up for it and saves files before a deadline stop.
 
-- A command may ask for longer than ten minutes, up to a fixed maximum.
-- If a turn waits on a running command at the deadline, the lifetime is extended in steps, up to a hard limit. A container bills while it runs, so the hard limit always wins.
+- A command may ask for longer than ten minutes, up to an hour.
+- If a turn waits on a running command at the deadline, the lifetime is extended in steps of 15 minutes, up to a hard limit of four hours by default. A container bills while it runs, so the hard limit always wins, over a longer configured lifetime too. The time granted is counted as well as the clock, so a clock that steps back between two extensions can't add one.
 - Only an awaited command extends it. A development server never ends, so counting every running process would keep each computer up until the hard limit.
-- Before a deadline stop, the Workspace backs up the bots' folders within a time limit. If that runs out, the instance stops anyway and the owner is told.
+- Before a deadline stop, the Workspace backs up the bots' folders for up to five minutes, which the hard limit includes. If that runs out, the instance stops anyway and the owner is told. An eviction doesn't restart those five minutes.
+- An owner who switches the computer off waits for no command, and at most as long for the backup. Once the deadline has passed, their stop doesn't wait for the backup either.
 
 ## Alternatives considered
 

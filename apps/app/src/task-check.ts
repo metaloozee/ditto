@@ -1,4 +1,5 @@
 import {
+	type ChangedFile,
 	type FileRequirement,
 	type Finding,
 	MAX_COLUMNS,
@@ -91,6 +92,42 @@ export async function unmet(
 }
 
 const QUOTE_LENGTH = 8;
+
+function isQuoteFrom(sources: readonly string[], quote: string): boolean {
+	const quoted = plain(quote);
+	return sources
+		.map(plain)
+		.some((text) =>
+			quoted.length < QUOTE_LENGTH ? quoted !== "" && text === quoted : text.includes(quoted),
+		);
+}
+
+export function stillRequired(
+	{ files = [], criteria }: Requirements,
+	changed: readonly ChangedFile[],
+	ownersLaterWords: readonly string[],
+): { requires: Requirements } | { refused: string } {
+	for (const { name, quote } of changed) {
+		if (!files.some((file) => sameText(file.name, name))) {
+			return { refused: `No file named ${name} was required, so nothing about it changed.` };
+		}
+		if (!isQuoteFrom(ownersLaterWords, quote)) {
+			return {
+				refused: `The change to ${name} rests on a quote that isn't in what the owner wrote to the thread.`,
+			};
+		}
+	}
+	const isChanged = (name: string, part: ChangedFile["part"]) =>
+		changed.some((each) => sameText(each.name, name) && each.part === part);
+	const left = files
+		.filter(({ name }) => !isChanged(name, "file"))
+		.map(({ name, columns, rows }): FileRequirement => ({
+			name,
+			...(columns && !isChanged(name, "columns") ? { columns } : {}),
+			...(rows !== undefined && !isChanged(name, "rows") ? { rows } : {}),
+		}));
+	return { requires: { files: left, ...(criteria ? { criteria } : {}) } };
+}
 
 export function unproven(
 	{ files = [], criteria = [] }: Requirements,

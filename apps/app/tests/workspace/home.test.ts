@@ -311,6 +311,165 @@ describe("the app connections preview", () => {
 	});
 });
 
+describe("the private repositories preview", () => {
+	const SMALL_PHONE = { ...PHONE, viewport: { width: 320, height: 640 } };
+	const preview = async (state: string, device?: BrowserContextOptions) => {
+		const { page } = await newVisitor(device);
+		await open(page, `/design/private-repositories?state=${state}`);
+		return page;
+	};
+	const focused = (target: Locator) =>
+		target.evaluate((element) => element === document.activeElement);
+	const sheetKeepsFocus = async (page: Page, sheet: Locator) => {
+		await expect.poll(() => focused(sheet)).toBe(true);
+		await page.evaluate(
+			() =>
+				new Promise<void>((settled) => {
+					requestAnimationFrame(() => requestAnimationFrame(() => settled()));
+				}),
+		);
+	};
+
+	it("connects GitHub, adds private code and disconnects both at once, from the keyboard", async () => {
+		const page = await preview("new");
+		const sheet = page.getByRole("dialog", { name: "GitHub", exact: true });
+		await sheet.getByRole("button", { name: "Connect GitHub" }).press("Enter");
+		await sheet.getByText("ada-lovelace").waitFor();
+		await sheet.getByRole("button", { name: "Add private code" }).press("Enter");
+		await sheet.getByText("20 private repositories").waitFor();
+		await sheet.getByRole("button", { name: "Change repositories" }).waitFor();
+
+		await sheet.getByRole("button", { name: "Disconnect" }).press("Enter");
+		const ask = page.getByRole("dialog", { name: "Disconnect GitHub?" });
+		await ask.getByText("Code already on the computer stays there.", { exact: false }).waitFor();
+		await expect.poll(() => focused(ask.getByRole("button", { name: "Keep it" }))).toBe(true);
+		await page.keyboard.press("Enter");
+		await sheet.getByText("20 private repositories").waitFor();
+		await sheetKeepsFocus(page, sheet);
+		await sheet.getByRole("button", { name: "Disconnect" }).press("Enter");
+		await ask.getByRole("button", { name: "Disconnect", exact: true }).press("Enter");
+		await ask.waitFor({ state: "hidden" });
+		await page.getByRole("button", { name: "GitHub Issues, pull requests and files" }).waitFor();
+	});
+
+	it.each([
+		["cancelled", "status", "You cancelled on GitHub."],
+		["failed", "alert", "GitHub didn’t confirm your access."],
+		["removed", "alert", "Private code was turned off on GitHub."],
+	] as const)("says private code was %s, and adds it again", async (state, role, reason) => {
+		const page = await preview(state);
+		const sheet = page.getByRole("dialog", { name: "GitHub", exact: true });
+		await sheet.getByRole(role).filter({ hasText: reason }).waitFor();
+		await sheet.getByRole("button", { name: "Add private code" }).press("Enter");
+		await sheet.getByText("20 private repositories").waitFor();
+		expect(await sheet.getByText(reason).count()).toBe(0);
+	});
+
+	it("doesn’t offer private code where it isn’t set up", async () => {
+		const page = await preview("not-set-up");
+		const sheet = page.getByRole("dialog", { name: "GitHub", exact: true });
+		await sheet.getByText("Private code isn’t set up on this Ditto.", { exact: false }).waitFor();
+		expect(await sheet.getByRole("button", { name: "Add private code" }).count()).toBe(0);
+	});
+
+	it("says every bot can read a bot’s private code, only once private code is added", async () => {
+		for (const [state, warnings] of [
+			["bot", 1],
+			["bot-without-code", 0],
+		] as const) {
+			const page = await preview(state);
+			await page.getByRole("button", { name: "2 repositories, 1 no longer available" }).click();
+			const list = page.getByRole("dialog", { name: "Researcher’s repositories" });
+			await list.getByRole("button", { name: "Remove acme/old-billing" }).waitFor();
+			await list.getByRole("checkbox", { name: "acme/web" }).waitFor();
+			expect(await list.getByText("Every bot can read the private code").count()).toBe(warnings);
+		}
+	});
+
+	it("offers the one site first when every site would expose private code", async () => {
+		const page = await preview("sites");
+		const card = page.getByRole("region", { name: "Site request for docs.stripe.com" });
+		await card.getByText("can read private code from acme/web", { exact: false }).waitFor();
+		const all = card.getByRole("button", { name: "Allow all sites" });
+		await card.getByRole("button", { name: "Allow only docs.stripe.com" }).focus();
+		await page.keyboard.press("Tab");
+		expect(await focused(all)).toBe(true);
+		await card.getByRole("button", { name: "Allow only docs.stripe.com" }).press("Enter");
+		await card.getByText("docs.stripe.com allowed").waitFor();
+
+		const plain = await preview("sites-without-code");
+		await plain.getByRole("button", { name: "Allow all sites" }).waitFor();
+		expect(await plain.getByRole("button", { name: /^Allow only/ }).count()).toBe(0);
+		expect(await plain.getByText("private code").count()).toBe(0);
+	});
+
+	it("shows every changed file before a push is allowed once, then links the pull request", async () => {
+		const page = await preview("push-many-files");
+		const card = page.getByRole("region", {
+			name: "Approval request: Rename PaymentSession to CheckoutSession",
+		});
+		for (const fact of ["acme/web", "ditto/rename-session", "main", "c07ab52"]) {
+			await card.getByText(fact, { exact: true }).waitFor();
+		}
+		await card.getByRole("button", { name: /^36 changed files/ }).press("Enter");
+		const files = card.getByRole("list", { name: "Changed files" });
+		expect(await files.getByText("README.md").count()).toBe(1);
+		await card.getByRole("button", { name: "Show all 36 files" }).press("Enter");
+		expect(await files.getByText("README.md").count()).toBe(6);
+		expect(await card.getByRole("button", { name: "Always allow" }).count()).toBe(0);
+		await card.getByRole("button", { name: "Allow once" }).press("Enter");
+		await card.getByText("Allowed once").waitFor();
+		await page.getByRole("link", { name: /acme\/web #214/ }).waitFor();
+	});
+
+	it("never offers a commit that a newer one replaced", async () => {
+		const page = await preview("push-changed");
+		await page.getByText("so 4f2c91e can’t be pushed", { exact: false }).waitFor();
+		expect(await page.getByRole("button", { name: "Allow once" }).count()).toBe(1);
+		await page.getByText("9be07d3", { exact: true }).waitFor();
+	});
+
+	it("offers another try only once the branch is known to be missing", async () => {
+		const checking = await preview("push-checking");
+		await checking.getByText("won’t push again until it knows", { exact: false }).waitFor();
+		expect(await checking.getByRole("button", { name: "Try once more" }).count()).toBe(0);
+		const missing = await preview("push-missing");
+		await missing.getByRole("button", { name: "Try once more" }).press("Enter");
+		await missing.getByText("You allowed one more try").waitFor();
+	});
+
+	it("keeps the work of a push that changes workflow files, without asking to allow it", async () => {
+		const page = await preview("push-workflow");
+		const card = page.getByRole("region", { name: "Not pushed" });
+		await card.getByText(".github/workflows/check.yml").waitFor();
+		await card.getByRole("link", { name: "Download checkout-timer.patch" }).waitFor();
+		expect(await page.getByRole("button", { name: "Allow once" }).count()).toBe(0);
+	});
+
+	it.each([PHONE, SMALL_PHONE])(
+		"fits a $viewport.width px screen with controls a thumb can hit",
+		async (device) => {
+			for (const [state, control] of [
+				["connected", { role: "button", name: "Disconnect" }],
+				["sites", { role: "button", name: "Allow only docs.stripe.com" }],
+				["push-many-files", { role: "button", name: "Allow once" }],
+				["push-workflow", { role: "link", name: /^checkout-timer\.patch/ }],
+				["pull-long", { role: "link", name: /acme\/web #214/ }],
+			] as const) {
+				const page = await preview(state, device);
+				const target = page.getByRole(control.role, { name: control.name });
+				await target.waitFor();
+				await expect
+					.poll(async () => (await target.boundingBox())?.height ?? 0)
+					.toBeGreaterThanOrEqual(43.5);
+				expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+					true,
+				);
+			}
+		},
+	);
+});
+
 describe("the bot panel beside a long conversation", () => {
 	it("resizes from either side of its edge without scrolling the messages", async () => {
 		const { page } = await newVisitor({ viewport: { width: 1600, height: 600 } });
@@ -976,4 +1135,209 @@ describe("the model connections preview", () => {
 			);
 		},
 	);
+});
+
+describe("the work threads preview", () => {
+	const CHECKOUT = "Fix the flaky checkout test";
+	const PRICING = "Compare vendor pricing";
+	const OWNER_MESSAGE = "Leave the payment provider alone. Only change the test.";
+	const preview = async (state: string, device?: BrowserContextOptions) => {
+		const { page } = await newVisitor({ reducedMotion: "reduce", ...device });
+		await open(page, `/design/work-threads?state=${state}`);
+		if (device) await phoneSidebar(page);
+		return page;
+	};
+	const card = (page: Page, title: string) =>
+		page.getByRole("group", { name: `Thread: ${title}`, exact: true });
+	const opened = (page: Page, title: string) =>
+		page.getByRole("region", { name: `Thread: ${title}`, exact: true });
+	const door = (page: Page, title: string) =>
+		card(page, title).getByRole("button", { name: title }).first();
+	const isFocused = (target: Locator) =>
+		target.evaluate((element) => element === document.activeElement);
+	const conversation = (page: Page) =>
+		page.getByRole("region", { name: "Conversation with Ditto" });
+
+	it("opens a thread beside its bot from the keyboard, and gives the focus back to its card", async () => {
+		const page = await preview("working");
+		await door(page, CHECKOUT).focus();
+		await page.keyboard.press("Enter");
+		await opened(page, CHECKOUT).waitFor();
+		expect(await conversation(page).isVisible()).toBe(true);
+		const close = page.getByRole("button", { name: "Close this thread, back to Ditto" });
+		await expect.poll(() => isFocused(close)).toBe(true);
+
+		await page.keyboard.press("Enter");
+		await opened(page, CHECKOUT).waitFor({ state: "detached" });
+		await expect.poll(() => isFocused(door(page, CHECKOUT))).toBe(true);
+	});
+
+	it("shows a thread instead of its bot on a phone, and goes back to its card", async () => {
+		const page = await preview("working", PHONE);
+		await door(page, CHECKOUT).click();
+		await opened(page, CHECKOUT).waitFor();
+		expect(await conversation(page).count()).toBe(0);
+
+		await page.getByRole("button", { name: "Back to Ditto" }).click();
+		await conversation(page).waitFor();
+		await expect.poll(() => isFocused(door(page, CHECKOUT))).toBe(true);
+	});
+
+	it("asks before it stops a thread, starting on Keep going, and says it in both places", async () => {
+		const page = await preview("working");
+		const stop = card(page, CHECKOUT).getByRole("button", { name: /^Stop/ });
+		await stop.focus();
+		await page.keyboard.press("Enter");
+		await expect.poll(() => isFocused(page.getByRole("button", { name: "Keep going" }))).toBe(true);
+		await page.keyboard.press("Enter");
+		await expect.poll(() => isFocused(stop)).toBe(true);
+		await card(page, CHECKOUT).getByText("Working · 12 min").waitFor();
+
+		await door(page, CHECKOUT).click();
+		await opened(page, CHECKOUT).getByRole("button", { name: "Stop" }).click();
+		await page.getByRole("button", { name: "Stop thread" }).click();
+		await opened(page, CHECKOUT).getByText("Stopped · 12 min").waitFor();
+		await card(page, CHECKOUT).getByText("Stopped · 12 min").waitFor();
+		expect(await stop.count()).toBe(0);
+		await expect
+			.poll(() => isFocused(page.getByRole("button", { name: /^Close this thread/ })))
+			.toBe(true);
+	});
+
+	it("says when the thread read the owner's message, and gives back what Stop left unread", async () => {
+		const page = await preview("working");
+		await door(page, CHECKOUT).click();
+		const thread = opened(page, CHECKOUT);
+		const field = thread.getByRole("textbox", { name: "Message this thread" });
+		await field.fill(OWNER_MESSAGE);
+		await field.press("Control+Enter");
+		await thread.getByText("Steered · the thread read it mid-reply").waitFor();
+
+		await field.fill(LATER);
+		await field.press("Enter");
+		await thread.getByText("Queued").waitFor();
+		expect(await thread.getByRole("button", { name: "Steer now" }).count()).toBe(0);
+		await thread.getByRole("button", { name: "Stop" }).click();
+		await page.getByRole("button", { name: "Stop thread" }).click();
+		await expect
+			.poll(() => thread.getByRole("textbox", { name: "Message Ditto" }).inputValue())
+			.toBe(LATER);
+		await thread
+			.getByText("The thread stopped before reading this, so it’s back in your message.")
+			.waitFor();
+	});
+
+	it("says each state in words, with the reason only where the owner can use it", async () => {
+		const states: Record<string, string> = {
+			place: "Next to start · 2 min",
+			computer: "Waiting for the computer · 6 min",
+			approval: "Needs your OK · 12 min",
+			site: "Needs a site · 6 min",
+			checking: "Checking the result · 12 min",
+			done: "Done · 24 min",
+			failed: "Couldn’t finish · 31 min",
+			stopped: "Stopped · 8 min",
+			stalled: "Gone quiet · 22 min",
+			restarting: "Starting again · 24 min",
+			unsaved: "Working, some files not saved · 3 hr 58 min",
+		};
+		const page = await preview("working");
+		for (const [state, words] of Object.entries(states)) {
+			await page
+				.getByRole("navigation", { name: "Work thread states" })
+				.getByRole("link", { name: state, exact: true })
+				.click();
+			await page
+				.getByRole("group", { name: /^Thread: / })
+				.getByText(words)
+				.waitFor();
+		}
+		await card(page, CHECKOUT)
+			.getByText("Changes made after 1:42 PM may be lost.", { exact: false })
+			.waitFor();
+	});
+
+	it("keeps earlier threads behind one control", async () => {
+		const page = await preview("several");
+		const earlier = page.getByRole("button", { name: "5 earlier threads" });
+		expect(await card(page, "Move the build to Node 26").count()).toBe(0);
+		await earlier.focus();
+		await page.keyboard.press("Enter");
+		await card(page, "Move the build to Node 26").waitFor();
+		await page.getByRole("button", { name: "Hide earlier threads" }).click();
+		await expect.poll(() => card(page, "Move the build to Node 26").count()).toBe(0);
+	});
+
+	it("reports a finished thread with its files and the apps it read, and hands more work to its bot", async () => {
+		const page = await preview("done");
+		const report = card(page, CHECKOUT);
+		await report.getByRole("link", { name: "Download checkout-timer.patch" }).waitFor();
+		await report.getByText("Read GitHub").waitFor();
+		await door(page, CHECKOUT).click();
+		await opened(page, CHECKOUT).getByRole("button", { name: "Ask Ditto for more" }).click();
+		const field = conversation(page).getByRole("textbox", { name: "Message Ditto" });
+		await expect.poll(() => isFocused(field)).toBe(true);
+	});
+
+	it("answers a thread's request on the Desk or in the thread, and shows it in both", async () => {
+		const page = await preview("desk");
+		const command = entry(page, "Ditto", CHECKOUT);
+		await command.getByRole("button", { name: "Allow once" }).click();
+		await command.getByText("Answered on the Desk · 2:31 PM").waitFor();
+		await command.getByRole("button", { name: `Open thread “${CHECKOUT}”` }).click();
+		await opened(page, CHECKOUT).getByText("Allowed once").waitFor();
+		await opened(page, CHECKOUT).getByText("Working · 12 min").waitFor();
+
+		await card(page, PRICING)
+			.getByRole("button", { name: /^Answer/ })
+			.click();
+		await opened(page, PRICING).getByRole("button", { name: "Allow northwind.example" }).click();
+		await card(page, PRICING).getByText("Working · 6 min").waitFor();
+		await openDesk(page);
+		await page
+			.getByRole("listitem")
+			.filter({ hasText: PRICING })
+			.getByText("Answered in the thread · 2:31 PM")
+			.waitFor();
+	});
+
+	it("keeps every page of it inside a narrow screen, with controls a finger can hit", async () => {
+		const page = await preview("working", { ...PHONE, viewport: { width: 320, height: 640 } });
+		const states = await page
+			.getByRole("navigation", { name: "Work thread states" })
+			.getByRole("link")
+			.evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+		expect(states.length).toBeGreaterThan(15);
+		for (const href of states.filter((each) => each !== null)) {
+			for (const url of [href, `${href}&opened=true`]) {
+				await open(page, url);
+				await page
+					.getByRole("textbox")
+					.or(page.getByRole("heading", { name: "Desk" }))
+					.or(page.getByRole("button", { name: "Ask Ditto for more" }))
+					.first()
+					.waitFor();
+				expect(
+					await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+					url,
+				).toBe(true);
+				const controls = page.locator(
+					'[data-slot="card"] button, [data-leave-thread], [data-earlier-threads]',
+				);
+				await expect
+					.poll(
+						() =>
+							controls.evaluateAll((all) =>
+								all
+									.filter(
+										(each) => each.checkVisibility() && each.getBoundingClientRect().height < 44,
+									)
+									.map((each) => each.outerHTML),
+							),
+						{ message: url },
+					)
+					.toEqual([]);
+			}
+		}
+	}, 120_000);
 });

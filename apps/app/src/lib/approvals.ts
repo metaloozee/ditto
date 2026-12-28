@@ -14,6 +14,7 @@ export type Decision = "approve" | "always" | "decline";
 export const approvalSchema: z.ZodMiniType<ActionApproval> = z.object({
 	id: z.string(),
 	bot: z.string(),
+	folder: z.optional(z.string()),
 	task: z.string(),
 	turn: z.optional(z.string()),
 	action: gatedActionSchema,
@@ -26,6 +27,7 @@ export const approvalSchema: z.ZodMiniType<ActionApproval> = z.object({
 	usedAt: z.optional(z.string()),
 	answeredVia: z.optional(answeredViaSchema),
 	tooLate: z.optional(tooLateSchema),
+	replaced: z.optional(z.literal(true)),
 });
 
 const refusedSchema = z.object({ error: z.string(), approval: z.optional(approvalSchema) });

@@ -110,7 +110,7 @@ export const GREETINGS = [
 ];
 const GREETING_DELAYS_MS = [0, 70, 130];
 
-function useDocked() {
+export function useDocked() {
 	return React.useSyncExternalStore(
 		(onChange) => {
 			const query = matchMedia(DOCKED);
@@ -190,6 +190,11 @@ export interface ThreadLinks {
 	onNew?: () => void;
 }
 
+export interface OpenedThread {
+	pane: React.ReactNode;
+	onLeave: () => void;
+}
+
 export interface AppsLink {
 	open: boolean;
 	onOpen: () => void;
@@ -263,6 +268,7 @@ export function WorkspaceView({
 	threads,
 	timeline,
 	apps,
+	openedThread,
 }: {
 	account: Account;
 	workspace: Workspace;
@@ -300,10 +306,19 @@ export function WorkspaceView({
 	threads?: ThreadLinks;
 	timeline?: TimelineLink;
 	apps?: AppsLink;
+	openedThread?: OpenedThread;
 }) {
 	const faces = React.useMemo(() => workspaceFaces(workspace.workspaceId), [workspace.workspaceId]);
 	const docked = useDocked();
-	const beside = docked && panelOpen;
+	const panelShown = panelOpen && !openedThread;
+	const panel = {
+		open: panelShown,
+		onOpenChange: (open: boolean) => {
+			if (open) openedThread?.onLeave();
+			if (open !== panelOpen) onPanelOpenChange(open);
+		},
+	};
+	const beside = docked && panelShown;
 	const thread = threads?.list.find((one) => one.id === threads.active);
 	const specialist = thread ? undefined : bots?.find((bot) => bot.id === activeBot);
 	const name = thread ? groupThreadName(thread) : (specialist?.name ?? workspace.chiefOfStaff.name);
@@ -315,13 +330,12 @@ export function WorkspaceView({
 				thread && (
 					<ThreadStage
 						thread={thread}
-						panelOpen={panelOpen}
-						onPanelOpenChange={onPanelOpenChange}
+						panelOpen={panel.open}
+						onPanelOpenChange={panel.onOpenChange}
 					/>
 				)
 			}
-			panelOpen={panelOpen}
-			onPanelOpenChange={onPanelOpenChange}
+			panel={panel}
 			messages={messages}
 			composer={composer}
 			onSend={onSend}
@@ -335,7 +349,7 @@ export function WorkspaceView({
 			maxLength={maxLength}
 		/>
 	);
-	const panel = (
+	const computer = (
 		<ComputerPanel
 			name={name}
 			running={workspace.computer === "running"}
@@ -380,15 +394,23 @@ export function WorkspaceView({
 							</div>
 							<div className="min-h-0 flex-1">{main}</div>
 						</div>
+					) : openedThread && !docked ? (
+						openedThread.pane
 					) : (
 						<ResizablePanelGroup orientation="horizontal">
 							<ResizablePanel
 								id="conversation"
-								minSize={beside ? 360 : 0}
+								minSize={openedThread ? 320 : beside ? 360 : 0}
 								className="[--scrollbar-inset:0.75rem]"
 							>
 								{conversation}
 							</ResizablePanel>
+							{openedThread && <ResizableHandle withHandle />}
+							{openedThread && (
+								<ResizablePanel id="thread" defaultSize="50%" minSize={360} className="panel-in">
+									{openedThread.pane}
+								</ResizablePanel>
+							)}
 							{beside && <ResizableHandle withHandle />}
 							{beside && (
 								<ResizablePanel id="computer" defaultSize={384} minSize={300} maxSize="55%">
@@ -397,7 +419,7 @@ export function WorkspaceView({
 										aria-label="Computer"
 										className="panel-in h-full overflow-y-auto overscroll-contain p-4"
 									>
-										{panel}
+										{computer}
 									</aside>
 								</ResizablePanel>
 							)}
@@ -405,10 +427,10 @@ export function WorkspaceView({
 					)}
 				</SidebarInset>
 				{docked ? null : (
-					<Drawer open={panelOpen} onOpenChange={onPanelOpenChange}>
+					<Drawer {...panel}>
 						<DrawerContent id={PANEL_ID}>
 							<DrawerTitle className="sr-only">Computer</DrawerTitle>
-							{panel}
+							{computer}
 						</DrawerContent>
 					</Drawer>
 				)}
@@ -673,10 +695,10 @@ function AccountMenu({ account, onSignOut }: { account: Account; onSignOut: () =
 	);
 }
 
-function ConversationPane({
+export function ConversationPane({
 	name,
-	panelOpen,
-	onPanelOpenChange,
+	label = `Conversation with ${name}`,
+	panel,
 	messages,
 	composer,
 	onSend,
@@ -687,13 +709,18 @@ function ConversationPane({
 	onSteer,
 	draft,
 	onDiscard,
+	onInput,
 	maxLength,
 	header,
+	leave,
+	foot,
 }: {
 	name: string;
+	label?: string;
 	header?: React.ReactNode;
-	panelOpen: boolean;
-	onPanelOpenChange: (open: boolean) => void;
+	leave?: React.ReactNode;
+	foot?: React.ReactNode;
+	panel?: { open: boolean; onOpenChange: (open: boolean) => void };
 	messages?: React.ReactNode;
 	composer: ComposerMode;
 	onSend?: (message: string) => void;
@@ -704,12 +731,13 @@ function ConversationPane({
 	onSteer?: (message: string) => void;
 	draft?: string | readonly Draft[];
 	onDiscard?: (ids: string[]) => void;
+	onInput?: (text: string) => void;
 	maxLength?: number;
 }) {
 	return (
 		<MessageScrollerProvider autoScroll defaultScrollPosition="end">
 			<section
-				aria-label={`Conversation with ${name}`}
+				aria-label={label}
 				className="group/pane relative flex h-full min-w-0 flex-1 flex-col overflow-clip [--header:9rem]"
 			>
 				<MessageScroller>
@@ -741,31 +769,32 @@ function ConversationPane({
 					<MessagesSkeleton className="w-full max-w-2xl justify-end pb-6" />
 				</div>
 				<ProgressiveFade from="top" layers={HEADER_FADE} />
-				<PhoneTrigger desk={desk} />
+				{leave ?? <PhoneTrigger desk={desk} />}
 				<header className="pointer-events-none absolute inset-x-0 top-0 flex h-(--header) flex-col items-center px-12 pt-4 *:pointer-events-auto">
 					{header ?? (
 						<>
 							<DittoMark bot={name} className="bot-in size-24 shrink-0" />
-							<PanelName open={panelOpen} onOpenChange={onPanelOpenChange}>
-								{name}
-							</PanelName>
+							{panel && <PanelName {...panel}>{name}</PanelName>}
 						</>
 					)}
 				</header>
 				{overlay}
-				<PanelTrigger open={panelOpen} onOpenChange={onPanelOpenChange} />
-				<Composer
-					name={name}
-					mode={composer}
-					onSend={onSend}
-					onStop={onStop}
-					dock={dock}
-					onSteer={onSteer}
-					draft={draft}
-					onDiscard={onDiscard}
-					maxLength={maxLength}
-					jump={<MessageScrollerButton className="pointer-events-auto" />}
-				/>
+				{panel && <PanelTrigger {...panel} />}
+				{foot ?? (
+					<Composer
+						name={name}
+						mode={composer}
+						onSend={onSend}
+						onStop={onStop}
+						dock={dock}
+						onSteer={onSteer}
+						draft={draft}
+						onDiscard={onDiscard}
+						onInput={onInput}
+						maxLength={maxLength}
+						jump={<MessageScrollerButton className="pointer-events-auto" />}
+					/>
+				)}
 			</section>
 		</MessageScrollerProvider>
 	);
@@ -1255,6 +1284,7 @@ function Composer({
 	onSteer,
 	draft,
 	onDiscard,
+	onInput,
 	maxLength,
 }: {
 	name: string;
@@ -1266,6 +1296,7 @@ function Composer({
 	onSteer?: (message: string) => void;
 	draft?: string | readonly Draft[];
 	onDiscard?: (ids: string[]) => void;
+	onInput?: (text: string) => void;
 	maxLength?: number;
 }) {
 	const off = mode === "soon" || mode === "opening" || mode === "no-model" || mode === "no-bots";
@@ -1329,6 +1360,7 @@ function Composer({
 		}
 		input.value = "";
 		setTyped(false);
+		onInput?.("");
 		to(message);
 		scrollToEnd({ behavior: "smooth" });
 	};
@@ -1370,7 +1402,7 @@ function Composer({
 					type="button"
 					variant="ghost"
 					size="icon-lg"
-					className="rounded-full max-md:size-10"
+					className="relative rounded-full max-md:size-10 max-md:after:absolute max-md:after:-inset-0.5"
 					aria-label="Attach"
 					disabled={off}
 				>
@@ -1388,7 +1420,9 @@ function Composer({
 					aria-describedby={tooLong ? errorId : undefined}
 					onInput={(event) => {
 						setTooLong(undefined);
-						const empty = event.currentTarget.value.trim() === "";
+						const text = event.currentTarget.value.trim();
+						const empty = text === "";
+						onInput?.(text);
 						setTyped(!empty);
 						if (!empty || typeof draft === "string" || !draft) return;
 						const held = draft.filter(({ id }) => applied.current.has(id));

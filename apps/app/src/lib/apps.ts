@@ -111,7 +111,7 @@ export const CONNECT_OUTCOMES = ["connected", ...CONNECT_PROBLEMS] as const;
 export interface ConnectReturn {
 	app?: string;
 	outcome: (typeof CONNECT_OUTCOMES)[number];
-	askedBy?: { bot: string; via: AnsweredVia };
+	askedBy?: { bot: string; via: AnsweredVia; workThread?: string };
 }
 
 export const whyUnrevokedSchema = z.enum(["trying-again", "not-possible", "shared"]);
@@ -124,10 +124,24 @@ export type UnrevokedApp = Pick<AppConnection, "id" | "app" | "who"> & {
 	why: WhyUnrevoked;
 };
 
+export const CODE_PROBLEMS = ["cancelled", "failed", "requested", "other-account"] as const;
+
+export type CodeProblem = (typeof CODE_PROBLEMS)[number];
+
+export const CODE_RETURNS = ["added", ...CODE_PROBLEMS] as const;
+
+export type CodeReturn = (typeof CODE_RETURNS)[number];
+
+export type PrivateCode =
+	| { state: "absent"; problem?: CodeProblem | "removed" }
+	| { state: "added"; repositories: number; problem?: CodeProblem }
+	| { state: "not-set-up" };
+
 export interface RepositoryChoice {
 	chosen: readonly string[];
 	available: readonly string[] | "loading" | "unavailable";
 	isCut?: boolean;
+	hasPrivateCode?: boolean;
 }
 
 export interface BotApp {
@@ -227,6 +241,7 @@ export const withAccess = (
 	connected: readonly ConnectedApp[],
 	access: readonly BotAppAccess[],
 	bot: string,
+	hasPrivateCode = false,
 ): BotApp[] =>
 	withBots(connected, access, []).map((connection) => {
 		const own = access.find((each) => each.bot === bot && each.connection === connection.id);
@@ -234,7 +249,11 @@ export const withAccess = (
 			connection,
 			on: own?.on ?? false,
 			...(connection.app.hasRepositories && {
-				repositories: { chosen: own?.repositories ?? [], available: "loading" },
+				repositories: {
+					chosen: own?.repositories ?? [],
+					available: "loading",
+					...(hasPrivateCode && connection.app.id === "github" && { hasPrivateCode }),
+				},
 			}),
 		};
 	});

@@ -1,8 +1,9 @@
 import { createIsomorphicFn, createServerFn } from "@tanstack/react-start";
 import { getCookie } from "@tanstack/react-start/server";
+import * as z from "zod/mini";
 
 import type { OpenedBot } from "#/lib/bot-model.ts";
-import type { OpenedWorkspace } from "#/workspace-rpc.ts";
+import type { OpenedWorkspace, WorkThreadView } from "#/workspace-rpc.ts";
 
 export type Workspace = Exclude<OpenedWorkspace, { refused: string }>;
 
@@ -13,13 +14,25 @@ export const openWorkspace = createServerFn({ method: "POST" }).handler(
 	},
 );
 
-export const openHome = createServerFn({ method: "POST" }).handler(
-	async (): Promise<{ workspace: Workspace; bot: OpenedBot }> => {
-		const { openPersonalWorkspace, readBot } = await import("./workspace.server.ts");
-		const { admitted, opened } = await openPersonalWorkspace();
-		return { workspace: opened, bot: await readBot(admitted, opened.chiefOfStaff.id) };
-	},
-);
+export const workThreadId = z.string().check(z.regex(/^task-[a-f0-9-]{1,40}$/));
+
+export const openHome = createServerFn({ method: "POST" })
+	.validator(z.object({ workThread: z.optional(workThreadId) }))
+	.handler(
+		async ({
+			data,
+		}): Promise<{ workspace: Workspace; bot: OpenedBot; workThread?: WorkThreadView }> => {
+			const server = await import("./workspace.server.ts");
+			const { admitted, opened } = await server.openPersonalWorkspace();
+			const [workThread, bot] = await Promise.all([
+				data.workThread === undefined
+					? undefined
+					: server.readWorkThread(admitted, data.workThread),
+				server.readBot(admitted, opened.chiefOfStaff.id),
+			]);
+			return { workspace: opened, bot, workThread };
+		},
+	);
 
 export const getSidebarPinned = createIsomorphicFn()
 	.server(() => getCookie("sidebar_state") !== "false")

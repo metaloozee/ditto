@@ -4,9 +4,11 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import type { Turn } from "../../src/bot-rpc.ts";
 import { actionText } from "../../src/lib/actions.ts";
 import type { ActionApproval, BlockedSite, TaskAction, TaskView } from "../../src/workspace-rpc.ts";
+import { WORK_THREAD_NAME } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { at, blockedSites, computer, start, stop } from "../models/computer.ts";
 import { addSpecialist, botStored, owner, post, watchEvery } from "../models/owner.ts";
+import { address, call, gitHubApp, withCode } from "../models/private-code.ts";
 import {
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
@@ -786,7 +788,10 @@ describe("site requests and uncertain actions on the Desk (#114)", () => {
 			await poll(() => deskRow(page).getAttribute("aria-label")).toBe("Desk, 1 request waiting");
 			const lost = entry(page, "Writer", message);
 			expect(await lost.getByText(QUOTE).isVisible()).toBe(true);
-			expect(await lost.getByRole("button", { name: /^Open .* conversation$/ }).count()).toBe(0);
+			expect(
+				await lost.getByRole("button", { name: "Open Writer’s conversation" }).isVisible(),
+			).toBe(true);
+			expect(await lost.getByRole("button", { name: /^Open / }).count()).toBe(1);
 
 			await runs(signedIn, "Writer", QUOTE);
 			await says(signedIn, "Writer", "Requested, perhaps twice.");
@@ -950,4 +955,172 @@ describe("a request to reconnect an app (#153)", () => {
 		expect(await declineReconnecting(context, workspaceId, asked?.id ?? "", "desk")).toBe(200);
 		await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).not.toBe("reconnect");
 	});
+});
+
+describe("a work thread's site request (#212)", () => {
+	const TITLE = "Read the front page";
+
+	const asksInThread = async (signedIn: Staged) => {
+		const { context, workspaceId, accountId, writer } = signedIn;
+		await computer(context, workspaceId, [{ host: HOST, kind: "navigation" }]);
+		const url = `https://${HOST}/`;
+		const calls = [{ name: "open_page", arguments: { url }, id: "call_open" }];
+		await replyToNextTurnOf(WORK_THREAD_NAME, { calls }, accountId);
+		const started = await context.request.post(at(workspaceId, "/__test/call"), {
+			data: {
+				call: "startWorkThread",
+				args: [
+					writer,
+					{ operation: TITLE, title: TITLE, brief: "Read it." },
+					{ id: "turn-of-the-owner", message: "Read it in a thread" },
+				],
+			},
+		});
+		expect(started.status()).toBe(200);
+	};
+
+	it.each(["the thread", "the Desk"])(
+		"is answered in %s, and shows as answered in both",
+		{ timeout: 90_000 },
+		async (place) => {
+			const signedIn = await setUp();
+			const page = await home(signedIn);
+			await openDesk(page);
+			await asksInThread(signedIn);
+			const onDesk = entry(page, "Writer", TITLE);
+			const inThread = page.getByRole("region", { name: `Thread: ${TITLE}` });
+			const allow = { name: `Allow ${HOST}` };
+			await onDesk.getByRole("button", allow).waitFor();
+			await says(signedIn, WORK_THREAD_NAME, "Here are today’s stories.");
+			await says(signedIn, "Writer", "They’re in.");
+			if (place === "the Desk") await onDesk.getByRole("button", allow).click();
+			await page.getByRole("button", { name: `Open thread “${TITLE}”` }).click();
+			if (place === "the thread") await inThread.getByRole("button", allow).click();
+			await inThread.getByRole("button", { name: "Undo" }).waitFor();
+			expect(await inThread.getByRole("button", allow).count()).toBe(0);
+
+			await openDesk(page);
+			await page
+				.getByRole("main")
+				.getByText(place === "the Desk" ? /^Answered on the Desk · / : /^Answered in the thread · /)
+				.waitFor();
+		},
+	);
+});
+
+describe("a work thread's pull request (#213)", () => {
+	const TITLE = "Fix the date";
+	const COMMIT = `git add -A && git -c user.name=A -c user.email=a@example.com commit -q -m fix`;
+
+	async function fixes() {
+		const signedIn = await withCode("web");
+		const { context, workspaceId, accountId, installation, switches } = signedIn;
+		const [web = ""] = installation.full;
+		await switches(web);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		await context.request.post(at(workspaceId, "/rules"), {
+			data: { effect: "allow", kind: "shell", pattern: "*" },
+		});
+		const calls = (name: string, args: Record<string, string>) =>
+			replyToNextTurnOf(WORK_THREAD_NAME, { calls: [{ name, arguments: args }] }, accountId);
+		const shell = (command: string) => calls("shell", { command });
+		const opens = () =>
+			calls("open_pull_request", {
+				repository: web,
+				folder: "web",
+				branch: "fix/date",
+				title: TITLE,
+				body: "It was a day off.",
+			});
+		const begins = () =>
+			call(signedIn, "startWorkThread", [
+				signedIn.botId,
+				{ operation: "fix", title: TITLE, brief: "Fix the date and open a pull request." },
+				{ id: "turn-of-the-owner", message: "Fix it in a thread" },
+			]);
+		const ends = async () => {
+			await says(signedIn, WORK_THREAD_NAME, "The date is right now.");
+			await says(signedIn, "Ditto", "It’s ready for you.");
+		};
+		const page = await home(signedIn);
+		const inThread = page.getByRole("region", { name: `Thread: ${TITLE}` });
+		const opensThread = () =>
+			page
+				.getByRole("button", { name: `Open thread “${TITLE}”` })
+				.first()
+				.click({ timeout: 60_000 });
+		const pull = { name: `${TITLE} · ${web} #1` };
+		return { ...signedIn, web, shell, opens, begins, ends, page, inThread, opensThread, pull };
+	}
+
+	it(
+		"says that workflow files can't be pushed, then opens it once approved in the thread",
+		{ timeout: 120_000 },
+		async () => {
+			const code = await fixes();
+			const { web, shell, opens, page, inThread, pull } = code;
+			await shell(
+				`git clone -q ${address(web)} web && cd web && mkdir -p .github/workflows && echo x > .github/workflows/ci.yml && echo y > date.ts && ${COMMIT}`,
+			);
+			await opens();
+			await shell(`cd web && git rm -q --cached -r .github && rm -r .github && ${COMMIT} --amend`);
+			await replyToNextWorkersAiTurn({
+				deltas: ['{"verdict": "allow"}'],
+				match: "You review one action",
+				account: code.accountId,
+			});
+			await opens();
+			await opens();
+			await code.ends();
+			await openDesk(page);
+			await code.begins();
+			await code.opensThread();
+			const refused = inThread.getByRole("region", { name: "Not pushed" });
+			await refused.getByText(".github/workflows/ci.yml").waitFor({ timeout: 40_000 });
+			await refused.getByRole("link", { name: "Download fix-date.patch" }).waitFor();
+			const asked = inThread.getByRole("region", { name: `Approval request: ${TITLE}` });
+			await asked.getByRole("button", { name: "Allow once" }).waitFor({ timeout: 40_000 });
+			await asked.getByRole("button", { name: /^1 changed file/ }).click();
+			await asked.getByText("date.ts", { exact: true }).waitFor();
+			expect(await asked.getByRole("button", { name: /always/i }).count()).toBe(0);
+			await asked.getByRole("button", { name: "Allow once" }).click();
+			await inThread.getByRole("link", pull).first().waitFor({ timeout: 40_000 });
+			await openDesk(page);
+			await page
+				.getByRole("main")
+				.getByText(/^Answered in the thread · /)
+				.waitFor();
+		},
+	);
+
+	it(
+		"is approved on the Desk, and asks there before a push that didn't arrive is tried again",
+		{ timeout: 120_000 },
+		async () => {
+			const code = await fixes();
+			const { web, shell, opens, page, inThread, pull } = code;
+			await openDesk(page);
+			await shell(`git clone -q ${address(web)} web && cd web && echo y > date.ts && ${COMMIT}`);
+			await opens();
+			await opens();
+			await opens();
+			await code.ends();
+			await gitHubApp("lose", "PUT", "push-before-it-lands");
+			onTestFinished(async () => void (await gitHubApp("lose", "PUT", null)));
+			await code.begins();
+			const onDesk = entry(page, "Ditto", TITLE);
+			await onDesk.getByText(web).waitFor({ timeout: 40_000 });
+			await onDesk.getByRole("button", { name: "Allow once" }).click();
+			await onDesk.getByText("The push didn’t arrive").waitFor({ timeout: 40_000 });
+			await onDesk.getByRole("button", { name: "Try once more" }).click();
+			await code.opensThread();
+			await inThread.getByRole("link", pull).first().waitFor({ timeout: 40_000 });
+			expect(
+				((await gitHubApp("pulls")) as { repository: string }[]).filter(
+					({ repository }) => repository === web,
+				),
+			).toHaveLength(1);
+		},
+	);
 });

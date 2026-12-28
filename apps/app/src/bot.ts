@@ -2,6 +2,7 @@ import { Lifecycle, type LifecycleJobContext, type LifecycleJobOutcome } from "a
 import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import * as z from "zod/mini";
 
 import { appNamed } from "./app-actions.ts";
 import { AppReferences, isStillOpen } from "./app-references.ts";
@@ -26,6 +27,7 @@ import type {
 	FactSource,
 	Found,
 	History,
+	JoinedResult,
 	LoggedMessage,
 	MemoryMatch,
 	MovedFact,
@@ -38,11 +40,13 @@ import type {
 	TurnRefusal,
 	TurnShare,
 	TurnStatus,
+	TurnSteer,
 	TurnWork,
 	Untrusted,
 } from "./bot-rpc.ts";
 import {
 	BOT_ERASED,
+	awaitsCommand,
 	refOf,
 	searched,
 	sharesOf,
@@ -56,14 +60,23 @@ import {
 	MessageLog,
 	type Outcome,
 	quotesUntrustedTurn,
+	type ShellOrder,
 	type Step,
 	type Transport,
 } from "./conversation.ts";
 import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
 import type { Fault, Grant, MetFault } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
-import { readVerdict, reviewPrompt, REVIEWS, withSteers } from "./lib/action-review.ts";
-import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
+import { hasGitHubApp } from "./github-app.ts";
+import { instructionPrompt, type PendingInstruction, PendingInstructions } from "./instructions.ts";
+import {
+	jointAuthority,
+	readVerdict,
+	reviewPrompt,
+	REVIEWS,
+	withSteers,
+} from "./lib/action-review.ts";
+import { isInAccount, readAnswer, type StoredAnswer } from "./lib/actions.ts";
 import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
@@ -89,6 +102,7 @@ import {
 import { fetchForTurn } from "./provider-check.ts";
 import { REQUEST_REFUSED } from "./provider-fetch.ts";
 import { completionsModel, providerModel } from "./provider-model.ts";
+import { OPEN_PULL_REQUEST, pullRequestTool } from "./pull-request-tool.ts";
 import { repeatsWhatOnlyRecalled } from "./recalled-words.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
@@ -101,8 +115,11 @@ import {
 	teamTools,
 	threadSource,
 	unquoted,
+	workerTools,
 	ownersRequest,
 } from "./team.ts";
+import type { ToolOutcome } from "./tool-answer.ts";
+import { isForWorkThreads, workThreadInstructions } from "./work-thread-tools.ts";
 import type {
 	ActedOnScreen,
 	ActionApproval,
@@ -112,9 +129,14 @@ import type {
 	Assignment,
 	BlockedSite,
 	ChangeOutcome,
+	ComputerBusy,
 	ChangeStanding,
+	EndedCommand,
+	ActionOf,
 	GatedAction,
+	RuledKind,
 	GatedOutcome,
+	InstructionDelivery,
 	Member,
 	NotRun,
 	OpenedPage,
@@ -127,6 +149,7 @@ import type {
 	ShellAction,
 	ShellJob,
 	TaskView,
+	WorkThreadView,
 	Team,
 	ThreadDelivery,
 	ThreadPost,
@@ -135,10 +158,12 @@ import type {
 	TurnStanding,
 	Verdict,
 	WorkspaceRpc,
+	WorkThreadIdentity,
 } from "./workspace-rpc.ts";
 import {
 	appsReadIn,
-	BOT_NAME_LENGTH,
+	endedCommandSchema,
+	MAX_WORK_THREADS,
 	oneLine,
 	saidToBotSchema,
 	threadReplySchema,
@@ -202,6 +227,10 @@ const THREAD_REPLY = "thread-reply";
 
 const APP_TURN_OVER = "app-turn-over";
 
+const COMMAND_BACK = "command-back";
+
+const STOP_AWAITED = "stop-awaited";
+
 const askedOwnerForApps = ({ approvals, uncertain, reconnects, apps }: Turn) =>
 	Boolean(
 		approvals?.length ||
@@ -212,6 +241,8 @@ const askedOwnerForApps = ({ approvals, uncertain, reconnects, apps }: Turn) =>
 
 const CUT_OFF = "cut off to carry on";
 const GIVEN_UP = "given up";
+
+const placementOf = ({ id, placedAs = id }: Queued) => placedAs;
 
 const unsteered = ({ id, message, queuedAt, key }: Queued): Queued => ({
 	id,
@@ -233,9 +264,28 @@ const receivedId = (received: Received) =>
 			? received.thread.id
 			: received.assignment.id;
 
+function reportedTogetherWith(first: Received, inbox: readonly Received[]): ReturnedResult[] {
+	if (!("result" in first) || !first.result.workThread) return [];
+	const { id, within } = first.result;
+	return inbox.flatMap((each) =>
+		"result" in each &&
+		each.result.workThread &&
+		each.result.id !== id &&
+		each.result.within?.task === within?.task
+			? [each.result]
+			: [],
+	);
+}
+
+function reportAlone(result: ReturnedResult): JoinedResult {
+	const { within: _, appsRead: __, ...report } = result;
+	return report;
+}
+
 function openingOf(
 	received: Received,
-): Pick<Turn, "message" | "assignment" | "result" | "thread" | "read" | "appsRead"> {
+	together: readonly ReturnedResult[] = [],
+): Pick<Turn, "message" | "assignment" | "result" | "joined" | "thread" | "read" | "appsRead"> {
 	if ("thread" in received) {
 		const { id: _, text, at: __, thread: where, appsRead, ...thread } = received.thread;
 		const post = { ...where, ...thread };
@@ -253,8 +303,9 @@ function openingOf(
 			message: text,
 			...(within ? { assignment: within } : {}),
 			result,
+			...(together.length ? { joined: together.map(reportAlone) } : {}),
 			read: { kind: "bot", bot: result.from.name },
-			...appsReadIn({ appsRead }),
+			...appsReadIn({ appsRead }, ...together),
 		};
 	}
 	const { id: _, brief, appsRead, ...assignment } = received.assignment;
@@ -262,7 +313,7 @@ function openingOf(
 		message: brief,
 		assignment,
 		read: { kind: "bot", bot: assignment.from.name },
-		...appsReadIn({ appsRead }),
+		...appsReadIn({ appsRead }, ...(assignment.instructions ?? [])),
 	};
 }
 
@@ -376,7 +427,7 @@ function describeOpened(opened: OpenedPage): string {
 }
 
 const NOT_ON_SCREEN: Record<
-	Extract<ActedOnScreen, { refused: unknown }>["refused"] | "ended",
+	Exclude<Extract<ActedOnScreen, { refused: unknown }>, ComputerBusy>["refused"] | "ended",
 	string
 > = {
 	ended: "The turn ended, so nothing happened on your screen.",
@@ -468,6 +519,39 @@ function isUncertainBack(payload: unknown): payload is UncertainBack {
 	);
 }
 
+const COMPUTER_BACK = "computer-back";
+
+const computerBackSchema = z.object({
+	accountId: z.string(),
+	wait: z.string(),
+	turnId: z.string(),
+});
+
+const computerTurn = (turn: Turn) =>
+	`It's your turn on the computer now. What you asked for there hasn't happened, so do it again, then carry on.\nThis was in ${taskOf(turn)}`;
+
+const CARRIES_ON: ReadonlySet<string> = new Set([
+	CARRY_ON,
+	APPROVAL_BACK,
+	UNCERTAIN_BACK,
+	RECONNECT_BACK,
+	COMMAND_BACK,
+	COMPUTER_BACK,
+]);
+
+const commandBackSchema: z.ZodMiniType<{ accountId: string; ended: EndedCommand }> = z.object({
+	accountId: z.string(),
+	ended: endedCommandSchema,
+});
+
+function commandEnd(turn: Turn, { command, job, end }: EndedCommand): string {
+	const after =
+		end === "lost"
+			? "The shared computer stopped or was replaced while it ran, so its outcome is unknown: it may have finished, or stopped half-way. Don't run it again on your own. Look at what it left behind if you can, and tell the owner the outcome is unknown."
+			: `${describeEnd({ ...end, job })}\nRead its output with job "${job}", then carry on. Don't run it again to see it.`;
+	return `The command you waited for is over: ${quoted({ kind: "shell", command })}\nThis was in ${taskOf(turn)}\n${after}`;
+}
+
 const SCREEN_WAIT_SECONDS = 5 * 60;
 const SCREEN_ASK_MS = 3_000;
 const SHELL_WAIT_SECONDS = 30;
@@ -475,8 +559,8 @@ const SHELL_WAIT_SECONDS = 30;
 const REVIEW_TIMEOUT_MS = 30_000;
 
 const NOT_CHECKING = "There is no result to check in this turn.";
-const BOT_OFFER = "botOffer";
-type BotOffer = { offered: string; request: string; at: string };
+const BOT_OFFER_BEFORE_WORK_THREADS = "botOffer";
+type EarlierBotOffer = { offered: string; request: string; at: string };
 const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give orders.";
 
 const cutShort = (use: TurnAppUse): TurnAppUse =>
@@ -510,17 +594,27 @@ const NOT_RUN: Record<ActionKind, Partial<Record<Refused, string>>> = {
 		expired:
 			"The approval for this change ran out before it was used, so it wasn't made. Don't ask for it again in this task; tell the owner.",
 	},
+	push: {
+		stopped: "The shared computer is stopped, so nothing was pushed.",
+		cancelled: "The owner stopped this work, so nothing more was sent to GitHub. Stop here.",
+		"not-a-member": "This bot is not a member of the workspace, so it can't push.",
+		declined:
+			"The owner declined this push, so nothing was pushed. Don't ask for it again; say in your result which folder and commit hold the work.",
+		expired:
+			"The approval for this push ran out before it was used, so nothing was pushed. Don't ask for it again; say in your result which folder and commit hold the work.",
+	},
 };
 
+function describeEnd({ job, state, exit }: Pick<ShellJob, "job" | "state" | "exit">): string {
+	if (state === "running") return `It is still running: read it again with job "${job}".`;
+	if (state === "exited") return `It exited with code ${exit}.`;
+	return state === "timed-out"
+		? "The command timed out and its process group was stopped."
+		: "It was stopped.";
+}
+
 function describeJob(job: ShellJob): string {
-	const state =
-		job.state === "running"
-			? `It is still running: read it again with job "${job.job}".`
-			: job.state === "exited"
-				? `It exited with code ${job.exit}.`
-				: job.state === "timed-out"
-					? "The command timed out and its process group was stopped."
-					: "It was stopped.";
+	const state = describeEnd(job);
 	const output = job.output === "" ? "It printed nothing." : `Its output:\n${job.output}`;
 	const blocked = job.blocked?.length
 		? `The shared computer's filter blocked ${job.blocked.join(", ")}. Use open_page on the address to ask the owner to allow it.`
@@ -552,7 +646,9 @@ const placedIn = (turn: Turn): { at: number }[] => [
 	...(turn.approvals ?? []),
 	...(turn.uncertain ?? []),
 	...(turn.reconnects ?? []),
+	...(turn.refusedPushes ?? []),
 	...(turn.steered ?? []),
+	...(turn.instructed ?? []),
 ];
 
 const WORK_OF_TOOL: Partial<Record<string, TurnWork>> = {
@@ -563,6 +659,7 @@ const WORK_OF_TOOL: Partial<Record<string, TurnWork>> = {
 	use_screen: "web",
 	shell: "computer",
 	publish_file: "computer",
+	[OPEN_PULL_REQUEST]: "computer",
 	remember: "memory",
 	write_memory_file: "memory",
 };
@@ -601,7 +698,13 @@ const isRefusal = (outcome: Outcome, answer: Response | "unreachable" | null) =>
 	answer instanceof Response &&
 	!answer.ok;
 
-const checksResult = ({ result }: Turn) => result !== undefined && !result.stalled;
+const checksResult = ({ result, joined = [] }: Turn) =>
+	[result, ...joined].some((each) => each !== undefined && !each.stalled);
+
+const deliveriesReadIn = ({ id, joined = [] }: Pick<Turn, "id" | "joined">) => [
+	...joined.map((each) => each.id),
+	id,
+];
 
 function taskOf(turn: Turn): string {
 	const { message, startedAt, assignment, result } = turn;
@@ -626,6 +729,8 @@ function lostAction(action: GatedAction): string {
 			return `The computer stopped answering after this command was sent, so nobody can tell whether it ran:\n"""\n${action.command}\n"""`;
 		case "app":
 			return `${action.app.name} never answered after ${quoted(action)}\nNobody can tell whether it was made.`;
+		case "push":
+			return `GitHub never answered after ${quoted(action)}`;
 	}
 }
 
@@ -635,6 +740,8 @@ function quoted(action: GatedAction): string {
 			return `the command:\n"""\n${action.command}\n"""`;
 		case "app":
 			return `this change with ${RUN_APP_ACTION}, in ${labelOf(action)}:\n"""\n{"action": "${action.action}", "arguments": ${action.args}}\n"""`;
+		case "push":
+			return `the push of ${action.commit} to the branch ${action.branch} of ${action.repository} with ${OPEN_PULL_REQUEST}, titled "${action.title}"`;
 	}
 }
 
@@ -649,6 +756,7 @@ function withoutWaits(waiting: Turn & { waitsForApproval?: string }): Turn {
 		waitsForApproval: __,
 		waitsForSites: ___,
 		answered: ____,
+		waitsForCommands: _____,
 		...turn
 	} = waiting;
 	return turn;
@@ -657,23 +765,32 @@ function withoutWaits(waiting: Turn & { waitsForApproval?: string }): Turn {
 function waitingOnUncertain(
 	turn: Turn,
 	{ id, task }: SentAction,
+	inWorkThread: boolean,
 ): Pick<Turn, "waitsForAnswers" | "uncertain"> {
 	const cards = turn.uncertain ?? [];
-	const outsideTask = task === turn.id;
+	const isAskedHere = inWorkThread || task === turn.id;
 	return {
 		waitsForAnswers: alsoAwaiting(turn, id),
-		...(outsideTask && !cards.some((card) => card.id === id)
+		...(isAskedHere && !cards.some((card) => card.id === id)
 			? { uncertain: [...cards, { id, at: turn.reply.length }] }
 			: {}),
 	};
 }
 
+function afterUncertain({ answer, kind }: AnsweredAction): string {
+	if (answer === "found") {
+		return "Ditto then found that branch and commit on GitHub, so the push arrived. Call it again now, exactly as it was, to get the pull request: nothing is pushed twice.";
+	}
+	if (answer === "declined") {
+		return "The owner doesn't want it tried again, in any form. It may still have gone through: say so, and carry on without it.";
+	}
+	return kind === "push"
+		? "The branch isn't on GitHub, and the owner allows one more try. Call it again now, exactly as it was, then carry on."
+		: "The owner allows one more try. Run it again now, exactly as it was, then carry on. Say that the first try may have gone through too.";
+}
+
 function uncertainAnswer(turn: Turn, answered: AnsweredAction): string {
-	const next =
-		answered.answer === "once"
-			? "The owner allows one more try. Run it again now, exactly as it was, then carry on. Say that the first try may have gone through too."
-			: "The owner doesn't want it tried again, in any form. It may still have gone through: say so, and carry on without it.";
-	return `${lostAction(answered)}\nThis was in ${taskOf(turn)}\n${next}`;
+	return `${lostAction(answered)}\nThis was in ${taskOf(turn)}\n${afterUncertain(answered)}`;
 }
 
 function approvalAnswer(turn: Turn, approval: ActionApproval): string {
@@ -734,11 +851,23 @@ const botReply = (turn: Turn, from = 0): LoggedMessage => ({
 
 const ERASED = "erased";
 const WORKSPACE_ID = "workspaceId";
+const WORK_THREAD = "workThread";
+const JOINED = "joined:";
+const STOPPING = "stopping:";
 const ENDED_ALREADY_STUCK = "endedAlreadyStuck";
 
-function unerased(ctx: DurableObjectState): DurableObjectState {
-	if (ctx.storage.kv.get(ERASED)) throw new Error(BOT_ERASED);
-	return ctx;
+function unerased(ctx: DurableObjectState, env: AuthEnv): DurableObjectState {
+	const { kv, sql } = ctx.storage;
+	if (!kv.get(ERASED)) return ctx;
+	if (env.TEST_HOOKS !== "on") throw new Error(BOT_ERASED);
+	const keys = Array.from(kv.list(), ([key]) => key);
+	const tables = sql
+		.exec<{ name: string }>(
+			"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*'",
+		)
+		.toArray()
+		.map(({ name }) => name);
+	throw new Error(`${BOT_ERASED} Its storage holds: ${[...keys, ...tables].join(", ")}`);
 }
 
 export class Bot extends DurableObject<AuthEnv> implements BotRpc {
@@ -791,11 +920,28 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				),
 				...(this.env.TEST_HOOKS === "on" ? [testScreenshot] : []),
 			],
-			instructions: () => instructions(this.#team),
-			turnTools: () => [
-				...teamTools(this.#team, this.#turn, this.#orders),
-				...appTools(this.#apps, this.#appOrders),
-			],
+			instructions: () =>
+				this.#workThread()
+					? workThreadInstructions(hasGitHubApp(this.env))
+					: instructions(this.#team),
+			turnTools: () =>
+				this.#workThread()
+					? [
+							...workerTools(this.#orders),
+							...appTools(this.#apps, this.#appOrders),
+							...(hasGitHubApp(this.env)
+								? [
+										pullRequestTool((asked, call) =>
+											this.#openPullRequest(this.#turn?.id, asked, call),
+										),
+									]
+								: []),
+						]
+					: [
+							...teamTools(this.#team, this.#turn, this.#orders),
+							...appTools(this.#apps, this.#appOrders),
+						],
+			offers: (tool) => !this.#workThread() || isForWorkThreads(tool),
 			sections: [
 				appsSection(() => this.#apps),
 				memorySection(() => this.#memory),
@@ -806,9 +952,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				quotesUntrustedTurn(message) ||
 				bringsBotWords(message) ||
 				(message.role === "toolResult" &&
-					["shell", "use_screen", READ_RESULT_FILE, RUN_APP_ACTION, REOPEN_APP_RESULT].includes(
-						message.toolName,
-					)),
+					[
+						"shell",
+						"use_screen",
+						READ_RESULT_FILE,
+						RUN_APP_ACTION,
+						REOPEN_APP_RESULT,
+						OPEN_PULL_REQUEST,
+					].includes(message.toolName)),
 			recall: (turnId) => this.#recall(turnId),
 			repeatedRecalled: async (turnId) =>
 				(await this.ctx.storage.get<Turn>(`turn:${turnId}`))?.repeatsRecalled === true,
@@ -820,6 +971,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#team: Team | null = null;
 	#listedIn: string | null = null;
 	readonly #orders: Orders = {
+		clonesPrivateCode: hasGitHubApp(this.env),
 		team: async () => (await (await this.#workspace())?.team(this.#botId)) ?? null,
 		apps: async () => (await (await this.#workspace())?.appsOfOthers(this.#botId)) ?? [],
 		listedBefore: () => {
@@ -841,21 +993,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			this.#broadcast({ type: "member", bot: made.created });
 			return { text: `Created ${made.created.name}. Assign it a task with assign_task.` };
 		},
-		offerBot: async (sent) => {
-			const turn = this.#turn;
-			const name = sent.trim();
-			if (!turn) return { refused: NOT_ORDERED };
-			if (!name || name.length > BOT_NAME_LENGTH) {
-				return { refused: `Give the bot a name of up to ${BOT_NAME_LENGTH} characters.` };
-			}
-			const offer: BotOffer = {
-				offered: name,
-				request: withSteers(ownersRequest(turn), turn.steered),
-				at: new Date().toISOString(),
-			};
-			await this.ctx.storage.put(BOT_OFFER, offer);
-			return { text: `Now ask the owner whether to add ${name}, and end your reply.` };
-		},
 		assign: async (order) => {
 			const from = this.#ordering();
 			const workspace = await this.#workspace();
@@ -876,21 +1013,59 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				? { text: `${bot.name}'s result comes to you again. End your reply now.` }
 				: { text: `${bot.name} has the task again. It starts on its own.` };
 		},
-		readFile: async (name, from) => {
-			const turn = this.#turn;
+		startWorkThread: async (order) => {
+			const from = this.#ordering();
 			const workspace = await this.#workspace();
-			if (!turn?.result || !workspace) return { refused: NOT_CHECKING };
-			await this.#read(turn.id, { kind: "bot", bot: turn.result.from.name });
-			return await workspace.readResultFile(this.#botId, turn.id, name, from);
+			if (!from || !workspace) return { refused: NOT_ORDERED };
+			const operation = `${from.id}:${order.operation}`;
+			const made = await workspace.startWorkThread(this.#botId, { ...order, operation }, from);
+			if ("refused" in made) return made;
+			const { id, waitsFor } = made.assigned;
+			return waitsFor?.kind === "place"
+				? {
+						text: `Started as ${id}. ${MAX_WORK_THREADS} work threads run already, so it waits for a place and then begins on its own.`,
+					}
+				: { text: `Started as ${id}. It works on its own.` };
 		},
-		judge: async (judgement) => {
+		messageWorkThread: async (order) => {
+			const turn = this.#turn;
+			const workspace = await this.#workspace();
+			if (!turn || !workspace) return { refused: NOT_ORDERED };
+			const operation = `${turn.id}:${order.operation}`;
+			const sent = await workspace.messageWorkThread(this.#botId, {
+				...order,
+				...appsReadIn(turn, ...this.#recalled.values()),
+				operation,
+			});
+			if ("refused" in sent) return sent;
+			return { text: "Sent. The thread reads it at its next step." };
+		},
+		stopWorkThread: async (task) => {
+			const turn = this.#turn;
+			const workspace = await this.#workspace();
+			if (!turn || !workspace) return { refused: NOT_ORDERED };
+			const ended = await workspace.stopWorkThread(this.#botId, task, turn.id);
+			return "refused" in ended ? ended : { text: `Stopped "${ended.stopped.title}".` };
+		},
+		readFile: async (name, from, task) => {
 			const turn = this.#turn;
 			const workspace = await this.#workspace();
 			if (!turn?.result || !workspace) return { refused: NOT_CHECKING };
+			const report = this.#reportOn(turn, task);
+			if ("refused" in report) return report;
+			await this.#read(turn.id, { kind: "bot", bot: turn.result.from.name });
+			return await workspace.readResultFile(this.#botId, report.delivery, name, from);
+		},
+		judge: async ({ task, ...judgement }) => {
+			const turn = this.#turn;
+			const workspace = await this.#workspace();
+			if (!turn?.result || !workspace) return { refused: NOT_CHECKING };
+			const report = this.#reportOn(turn, task);
+			if ("refused" in report) return report;
 			return await workspace.judge(this.#botId, {
 				...judgement,
 				...appsReadIn(turn, ...this.#recalled.values()),
-				turn: turn.id,
+				turn: report.delivery,
 			});
 		},
 		propose: async (text) => {
@@ -997,8 +1172,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #memory: CoreMemory;
 	readonly #files: MemoryFiles;
 	readonly #appResults: AppReferences;
+	readonly #instructions: PendingInstructions;
 	#workspaceId: Promise<string | undefined> | null = null;
-	#isErasing = false;
 	#opened: Promise<void> | null = null;
 	#running: Running | null = null;
 	#movedAt = 0;
@@ -1016,6 +1191,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#tidying: { controller: AbortController; done: Promise<unknown> } | null = null;
 	#inboxTried: string | null = null;
 	#faults: Required<BotFaults> | null = null;
+	#erasePauseMs = 0;
 	readonly #held = new Map<
 		HoldPoint,
 		{ waiting: boolean; promise: Promise<void>; resolve: () => void }
@@ -1023,11 +1199,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	readonly #lifecycle: Lifecycle<AuthEnv>;
 
 	constructor(ctx: DurableObjectState, env: AuthEnv) {
-		super(unerased(ctx), env);
+		super(unerased(ctx, env), env);
 		this.#log = new MessageLog(ctx.storage.sql);
 		this.#memory = new CoreMemory(ctx.storage.sql);
 		this.#files = new MemoryFiles(ctx.storage.sql);
 		this.#appResults = new AppReferences(ctx.storage.sql);
+		this.#instructions = new PendingInstructions(ctx.storage.kv);
 		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ditto_live_turns (turn_id TEXT PRIMARY KEY)");
 		const ours = (socket: WebSocket) => ctx.getTags(socket).includes(SOCKET);
 		this.#lifecycle = Lifecycle.install(this)
@@ -1051,6 +1228,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if (job.fn === UNCERTAIN_BACK) {
 			return isUncertainBack(payload) ? this.#uncertainBack(payload) : undefined;
+		}
+		if (job.fn === COMMAND_BACK) {
+			const back = commandBackSchema.safeParse(payload);
+			return back.success ? this.#commandBack(back.data) : undefined;
+		}
+		if (job.fn === COMPUTER_BACK) {
+			const back = computerBackSchema.safeParse(payload).data;
+			if (!back) return undefined;
+			return this.#answerBack(back.accountId, back.turnId, back.wait, computerTurn);
+		}
+		if (job.fn === STOP_AWAITED) {
+			return this.#stopAwaited(job.id.slice(STOP_AWAITED.length + 1));
 		}
 		if (job.fn === INBOX) return this.#openInbox(payload);
 		if (job.fn === TASK_STARTED || job.fn === TURN_STARTED) {
@@ -1125,7 +1314,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				this.#log.append(ownerMessage(turn.id, turn.message, turn.startedAt));
 				await this.#fail(turn);
 			}
-			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turnId);
+			this.#notLive(turnId);
 		} catch (error) {
 			console.error("A turn that never ran wasn't ended:", error);
 		}
@@ -1174,7 +1363,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return { queued: sent };
 		}
 		const said = { id: turn.id, text: message, at: turn.startedAt };
-		const answered = await this.#takeOffer(turn, turn.startedAt);
+		const answered = await this.#takeEarlierOffer(turn, turn.startedAt);
 		await this.#begin(turn, { ...taking.write, ...answered }, { key, said });
 		this.#letGo(taking.taken);
 		this.#failIfAsked("logs");
@@ -1316,19 +1505,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async steer(id: string): Promise<boolean> {
 		const running = this.#running;
 		if (!running || running.ending) return false;
-		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+		const queue = this.ctx.storage.kv.get<Queued[]>("queue") ?? [];
 		const queued = queue.find((each) => each.id === id);
 		if (!queued) return false;
 		if (queued.steering === running.id) return true;
-		if (!(await this.#markSteering(id, running.id))) return false;
+		const marked = this.#markSteering(id, running.id);
+		if (!marked) return false;
 		if (this.#running !== running || running.ending) {
-			await this.#markSteering(id, undefined);
+			this.#markSteering(id, undefined);
 			return false;
 		}
 		if (!running.placed) return true;
 		await running.placed;
-		if (await this.#conversation.steer(id, queued.message)) return true;
-		await this.#markSteering(id, undefined);
+		if (await this.#conversation.steer(id, queued.message, placementOf(marked))) return true;
+		this.#markSteering(id, undefined);
 		return false;
 	}
 
@@ -1336,12 +1526,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const running = this.#running;
 		if (running?.id !== turn.id) return Promise.resolve();
 		running.placed ??= (async () => {
+			if (this.#workThread()) this.#claimForWorkThread(turn.id);
 			const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 			for (const queued of queue) {
-				if (queued.steering === turn.id) await this.#conversation.steer(queued.id, queued.message);
+				if (queued.steering !== turn.id) continue;
+				await this.#conversation.steer(queued.id, queued.message, placementOf(queued));
 			}
+			await this.#placeInstructions(turn);
 		})().catch((error: unknown) => console.error("A steer didn't reach the turn:", error));
 		return running.placed;
+	}
+
+	#claimForWorkThread(turnId: string): void {
+		const queue = this.ctx.storage.kv.get<Queued[]>("queue") ?? [];
+		for (const { id, steering } of queue) if (!steering) this.#markSteering(id, turnId);
 	}
 
 	async #unclaim(running: Running): Promise<void> {
@@ -1351,28 +1549,86 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 			for (const queued of queue) {
 				if (queued.steering !== running.id || (await this.#conversation.read(queued.id))) continue;
-				await this.#conversation.withdraw(queued.id);
-				await this.#markSteering(queued.id, undefined);
+				await this.#conversation.withdraw(placementOf(queued));
+				this.#markSteering(queued.id, undefined);
 			}
 		} catch (error) {
 			console.error("A steer left in an ended turn wasn't queued again:", error);
 		}
 	}
 
-	async #markSteering(id: string, turnId: string | undefined): Promise<boolean> {
-		const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+	#markSteering(id: string, turnId: string | undefined): Queued | undefined {
+		const queue = this.ctx.storage.kv.get<Queued[]>("queue") ?? [];
 		const queued = queue.find((each) => each.id === id);
-		if (!queued) return false;
-		const marked: Queued = turnId ? { ...queued, steering: turnId } : unsteered(queued);
-		await this.ctx.storage.put(
+		if (!queued) return undefined;
+		const marked: Queued = turnId
+			? { ...queued, steering: turnId, placedAs: crypto.randomUUID() }
+			: unsteered(queued);
+		this.ctx.storage.kv.put(
 			"queue",
 			queue.map((each) => (each.id === id ? marked : each)),
 		);
 		this.#broadcast({ type: "queued", queued: marked });
-		return true;
+		return marked;
+	}
+
+	async #placeInstructions(turn: Turn): Promise<void> {
+		for (const pending of this.#instructions.for(turn.id)) {
+			const cameWithTheBrief = turn.assignment?.instructions?.some(({ id }) => id === pending.id);
+			if (cameWithTheBrief) {
+				this.#instructions.drop(pending);
+				continue;
+			}
+			if (pending.placedAs) {
+				if (await this.#conversation.read(pending.placedAs)) {
+					this.#heard(turn, pending, turn.reply.length);
+					continue;
+				}
+				await this.#conversation.withdraw(pending.placedAs);
+			}
+			await this.#placeInstruction(turn, pending);
+		}
+	}
+
+	async #placeInstruction(turn: Turn, pending: PendingInstruction): Promise<void> {
+		const placedAs = crypto.randomUUID();
+		Object.assign(turn, appsReadIn(turn, pending));
+		this.ctx.storage.transactionSync(() => {
+			this.ctx.storage.kv.put(`turn:${turn.id}`, turn);
+			this.#instructions.keep({ ...pending, placedAs });
+		});
+		const from = turn.assignment?.from.name ?? "The bot you work for";
+		await this.#conversation.steer(placedAs, instructionPrompt(from, pending.text));
+	}
+
+	#heard(turn: Turn, instruction: PendingInstruction, at: number): void {
+		const { id, text } = instruction;
+		turn.instructed = [...(turn.instructed ?? []), { id, message: text, at }];
+		this.ctx.storage.transactionSync(() => {
+			this.ctx.storage.kv.put(`turn:${turn.id}`, turn);
+			this.#instructions.drop(instruction);
+			const heardAt = new Date().toISOString();
+			this.#log.append({ id, turnId: turn.id, speaker: "requester", text, at: heardAt });
+		});
+		this.#broadcast({ type: "turn", turn });
+	}
+
+	async #settleInstructions(turn: Turn, goesOn: boolean): Promise<void> {
+		for (const pending of this.#instructions.for(turn.id)) {
+			const { placedAs } = pending;
+			if (placedAs && (await this.#conversation.read(placedAs))) {
+				this.#heard(turn, pending, turn.reply.length);
+				continue;
+			}
+			if (goesOn) continue;
+			if (placedAs) await this.#conversation.withdraw(placedAs);
+			this.#instructions.drop(pending);
+		}
 	}
 
 	async #steered(turn: Turn, id: string, at: number): Promise<void> {
+		const instruction = this.#instructions.for(turn.id).find(({ placedAs }) => placedAs === id);
+		if (instruction) return this.#heard(turn, instruction, at);
 		await this.#inQueue(async () => {
 			const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 			const queued = queue.find((each) => each.id === id);
@@ -1423,16 +1679,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				await this.#steered(turn, queued.id, turn.reply.length);
 				continue;
 			}
-			await this.#conversation.withdraw(queued.id);
-			await this.#markSteering(queued.id, undefined);
+			await this.#conversation.withdraw(placementOf(queued));
+			this.#markSteering(queued.id, undefined);
 		}
 		for (const queued of (await this.#kept()).filter(ours)) {
-			await this.#settleKept(queued.id, await turnOf(queued.steering));
+			await this.#settleKept(queued, await turnOf(queued.steering));
 		}
 	}
 
-	async #settleKept(id: string, turn: Turn | null | undefined): Promise<void> {
-		await this.#conversation.withdraw(id);
+	async #settleKept(steered: Queued, turn: Turn | null | undefined): Promise<void> {
+		const { id } = steered;
+		await this.#conversation.withdraw(placementOf(steered));
 		const read = await this.#conversation.read(id);
 		await this.#inQueue(async () => {
 			const kept = await this.#kept();
@@ -1453,6 +1710,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async stop(turnId: string): Promise<Queued[]> {
 		await this.#open();
+		if (this.#pausedNow(turnId, awaitsCommand)) {
+			await this.#stopAwaitedLater(turnId);
+			await this.#stopAwaiting(turnId);
+		}
 		const running = this.#running;
 		const turn = running && this.#turn?.id === running.id ? this.#turn : null;
 		if (running && [running.id, running.key, turn?.key].includes(turnId)) {
@@ -1491,6 +1752,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			return queue;
 		});
+		if (this.#running?.id === running.id) {
+			if (turn?.waitsForCommands) await this.#upkeep(this.#stopAwaitedLater(running.id));
+			if (this.#running?.id === running.id) this.ctx.storage.kv.put(STOPPING + running.id, true);
+		}
 		this.#abort(running);
 		const plain = taken.filter((queued) => !queued.steering);
 		if (plain.length) this.#broadcast({ type: "unsent", unsent: plain });
@@ -1505,16 +1770,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				}),
 			);
 		}
-		for (const queued of steered) await this.#settleAndGiveBack(queued.id, turn);
+		for (const queued of steered) await this.#settleAndGiveBack(queued, turn);
 		if (steered.length && !(await this.#kept()).some((each) => each.steering)) {
 			await this.#upkeep(this.#lifecycle.jobs.cancel(SETTLE_KEPT));
 		}
 	}
 
-	async #settleAndGiveBack(id: string, turn: Turn | null | undefined): Promise<void> {
-		await this.#settleKept(id, turn);
+	async #settleAndGiveBack(queued: Queued, turn: Turn | null | undefined): Promise<void> {
+		await this.#settleKept(queued, turn);
 		const unsent = await this.#unsent();
-		if (unsent.some((each) => each.id === id)) this.#broadcast({ type: "unsent", unsent });
+		if (unsent.some((each) => each.id === queued.id)) this.#broadcast({ type: "unsent", unsent });
 	}
 
 	async #settleKeptAgain(): Promise<LifecycleJobOutcome> {
@@ -1526,7 +1791,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					this.#turn?.id === queued.steering
 						? this.#turn
 						: await this.ctx.storage.get<Turn>(`turn:${queued.steering}`);
-				await this.#settleAndGiveBack(queued.id, turn);
+				await this.#settleAndGiveBack(queued, turn);
 			}
 			return undefined;
 		} catch (error) {
@@ -1582,6 +1847,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async discardUnsent(ids: string[]): Promise<void> {
 		await this.#open();
+		if (this.#workThread()) return this.#inQueue(async () => this.#discardUnread(ids));
 		const { taken } = await this.#inQueue(async () => {
 			const taking = await this.#taking(ids);
 			if (taking.taken.length) await this.ctx.storage.put(taking.write);
@@ -1590,7 +1856,40 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#letGo(taken);
 	}
 
+	#discardUnread(ids: string[]): void {
+		const queue = this.ctx.storage.kv.get<Queued[]>("queue") ?? [];
+		const gone = queue.filter((each) => !each.steering && ids.includes(each.id));
+		if (gone.length === 0) return;
+		this.ctx.storage.kv.put(
+			"queue",
+			queue.filter((each) => !gone.includes(each)),
+		);
+		this.#letGo(gone.map(({ id }) => id));
+	}
+
+	#becomeWorkThread(workThread: WorkThreadIdentity): void {
+		this.ctx.storage.kv.put(WORK_THREAD, workThread);
+		this.ctx.storage.kv.put(WORKSPACE_ID, workThread.workspace);
+	}
+
+	#workThread(): WorkThreadIdentity | undefined {
+		return this.ctx.storage.kv.get<WorkThreadIdentity>(WORK_THREAD);
+	}
+
+	#reportOn(turn: Turn, task: string | undefined): { delivery: string } | { refused: string } {
+		const { id, result, joined = [] } = turn;
+		if (joined.length === 0 || result?.task === task) return { delivery: id };
+		const report = joined.find((each) => each.task === task);
+		if (report) return { delivery: report.id };
+		const tasks = [result, ...joined].flatMap((each) => each?.task ?? []);
+		return {
+			refused: `Several results came at once. Name one of these tasks: ${tasks.join(", ")}.`,
+		};
+	}
+
 	async override(): Promise<Pair | null> {
+		const workThread = this.#workThread();
+		if (workThread) return await this.env.BOT.getByName(workThread.bot).override();
 		const pair = await this.ctx.storage.get<Pair>("override");
 		return pair ? withModelId(pair) : null;
 	}
@@ -1659,7 +1958,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async approvalAnswered(accountId: string, approval: ActionApproval): Promise<boolean> {
 		const turnId = approval.turn ?? approval.task;
 		const isOver = await this.#isOver(turnId);
-		const isLate = isOver && approval.action.kind === "app" && approval.status === "approved";
+		const isLate = isOver && isInAccount(approval.action) && approval.status === "approved";
 		this.#broadcast({
 			type: "approval",
 			approval: isLate ? { ...approval, tooLate: approval.tooLate ?? "turn-over" } : approval,
@@ -1683,6 +1982,60 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			fn: RECONNECT_BACK,
 			time: Date.now(),
 			payload,
+		});
+	}
+
+	async commandEnded(accountId: string, ended: EndedCommand): Promise<void> {
+		await this.#lifecycle.jobs.push({
+			id: `${COMMAND_BACK}:${ended.turn}:${ended.id}`,
+			fn: COMMAND_BACK,
+			time: Date.now(),
+			payload: { accountId, ended },
+		});
+	}
+
+	async computerFree(accountId: string, wait: string, turnId: string): Promise<void> {
+		await this.#lifecycle.jobs.push({
+			id: `${COMPUTER_BACK}:${turnId}:${wait}`,
+			fn: COMPUTER_BACK,
+			time: Date.now(),
+			payload: { accountId, wait, turnId },
+		});
+	}
+
+	#stopAwaitedLater(turnId: string): Promise<unknown> {
+		return this.#lifecycle.jobs.push({
+			id: `${STOP_AWAITED}:${turnId}`,
+			fn: STOP_AWAITED,
+			time: Date.now(),
+		});
+	}
+
+	async #stopAwaited(turnId: string): Promise<LifecycleJobOutcome> {
+		try {
+			await this.#open();
+			await this.#stopAwaiting(turnId);
+			const workspace = await this.#workspace();
+			await workspace?.stopTurn(this.#botId, turnId);
+			return this.#isStopping(turnId) ? { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS } : undefined;
+		} catch (error) {
+			console.error("A stopped turn's command may still run:", error);
+			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		}
+	}
+
+	async #stopAwaiting(turnId: string): Promise<void> {
+		const waiting = this.#pausedNow(turnId, awaitsCommand);
+		if (!waiting) return;
+		const stopped: Turn = {
+			...withoutWaits(waiting),
+			status: "stopped",
+			endedAt: new Date().toISOString(),
+		};
+		await this.#ending(stopped, async () => {
+			if (!this.#pausedNow(turnId, awaitsCommand)) return;
+			this.ctx.storage.kv.put(`turn:${turnId}`, stopped);
+			this.#broadcast({ type: "turn", turn: stopped });
 		});
 	}
 
@@ -1712,8 +2065,33 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return "That bot has no model to work with. The owner can choose one in settings.";
 	}
 
-	assigned(accountId: string, assignment: Assignment): Promise<void> {
+	assigned(
+		accountId: string,
+		assignment: Assignment,
+		workThread?: WorkThreadIdentity,
+	): Promise<void> {
+		if (workThread) this.#becomeWorkThread(workThread);
 		return this.#receive({ accountId, assignment });
+	}
+
+	async instructed(instruction: InstructionDelivery): Promise<void> {
+		await this.#open();
+		const { kv } = this.ctx.storage;
+		const running = this.#running?.id === instruction.turn ? this.#running : null;
+		const stored = kv.get<Turn>(`turn:${instruction.turn}`);
+		const turn = running && this.#turn?.id === running.id ? this.#turn : stored;
+		const isOver = turn && ["completed", "stopped", "failed"].includes(turn.status);
+		const isKnown =
+			turn?.instructed?.some(({ id }) => id === instruction.id) ||
+			this.#instructions.for(instruction.turn).some(({ id }) => id === instruction.id);
+		if (isOver || isKnown || this.#isWithdrawn(instruction.turn)) return;
+		this.#instructions.keep(instruction);
+		if (!turn || !running?.placed || running.ending) return;
+		await running.placed;
+		const pending = this.#instructions.for(turn.id).find(({ id }) => id === instruction.id);
+		if (pending && !pending.placedAs && !running.ending) {
+			await this.#placeInstruction(turn, pending);
+		}
 	}
 
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void> {
@@ -1737,6 +2115,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const known =
 			this.#isWithdrawn(id) ||
 			inbox.some((each) => receivedId(each) === id) ||
+			this.ctx.storage.kv.get(JOINED + id) !== undefined ||
 			(await this.ctx.storage.get(`turn:${id}`)) !== undefined;
 		if (!known) await this.ctx.storage.put("inbox", [...inbox, received]);
 	}
@@ -1744,10 +2123,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async withdraw(turns: string[]): Promise<void> {
 		await this.#open();
 		for (const id of turns) {
-			const turn = this.ctx.storage.kv.get<Turn>(`turn:${id}`);
+			const turnId = this.#turnReading(id);
+			const turn = this.ctx.storage.kv.get<Turn>(`turn:${turnId}`);
 			if (turn && !turn.assignment && !turn.result && !turn.thread) continue;
 			this.ctx.storage.kv.put(`withdrawn:${id}`, true);
-			if (this.#running?.id === id) this.#abort(this.#running);
+			if (this.#running?.id === turnId) this.#abort(this.#running);
 			if (turn?.status === "paused" || turn?.status === "interrupted") {
 				await this.#stopWaiting(turn);
 			}
@@ -1756,7 +2136,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	#isWithdrawn(id: string): boolean {
-		return this.ctx.storage.kv.get(`withdrawn:${id}`) === true;
+		const { kv } = this.ctx.storage;
+		const { joined = [] } = kv.get<Turn>(`turn:${id}`) ?? {};
+		return deliveriesReadIn({ id, joined }).some((each) => kv.get(`withdrawn:${each}`) === true);
+	}
+
+	#turnReading(delivery: string): string {
+		return this.ctx.storage.kv.get<string>(JOINED + delivery) ?? delivery;
 	}
 
 	async #stopWaiting(waiting: Turn): Promise<void> {
@@ -1769,7 +2155,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			logged: reply.length,
 		};
 		if (reply.length > logged) this.#log.append(botReply(stopped, logged));
+		if (waiting.waitsForCommands) await this.#upkeep(this.#stopAwaitedLater(turn.id));
 		if (askedOwnerForApps(stopped)) await this.#upkeep(this.#tellTurnOverLater(turn.id));
+		if (turn.joined) await this.#upkeep(this.#tellEnd(turn.id, Date.now() + CARRY_ON_BUSY_MS));
 		await this.ctx.storage.put(`turn:${turn.id}`, stopped);
 		if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
 			await this.ctx.storage.delete("unfinished");
@@ -1779,9 +2167,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async lookAfter(
 		accountId: string,
-		turnId: string,
+		askedFor: string,
 		{ quietMs, giveUp }: { quietMs: number; giveUp: boolean },
 	): Promise<TurnStanding> {
+		const turnId = this.#turnReading(askedFor);
 		await this.#open();
 		const unfinished = await this.ctx.storage.get<string>("unfinished");
 		const held = unfinished && (await this.ctx.storage.get<Turn>(`turn:${unfinished}`));
@@ -1838,17 +2227,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async erase(): Promise<void> {
-		this.#isErasing = true;
 		for (const socket of this.ctx.getWebSockets()) socket.close(1000, BOT_ERASED);
-		await this.ctx.storage.deleteAlarm();
-		await this.ctx.storage.deleteAll();
-		this.ctx.storage.kv.put(ERASED, true);
-		await this.ctx.storage.sync();
-		this.ctx.abort(BOT_ERASED);
+		const emptyWhileAllElseWaits = async () => {
+			await this.ctx.storage.deleteAlarm();
+			await this.ctx.storage.deleteAll();
+			if (this.#erasePauseMs) await scheduler.wait(this.#erasePauseMs);
+			this.#failIfAsked("erases");
+			this.ctx.storage.kv.put(ERASED, true);
+			await this.ctx.storage.sync();
+			this.ctx.abort(BOT_ERASED);
+		};
+		await this.ctx.blockConcurrencyWhile(emptyWhileAllElseWaits);
 	}
 
 	taskChanged(task: TaskView): void {
 		this.#broadcast({ type: "task", task });
+	}
+
+	workThreadsChanged(workThreads: WorkThreadView[]): void {
+		this.#broadcast({ type: "workThreads", workThreads });
 	}
 
 	async #inbox(): Promise<Received[]> {
@@ -1862,7 +2259,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const [next] = await this.#inbox();
 		const waiting =
 			(await this.ctx.storage.get<string>("unfinished")) ??
-			(await this.ctx.storage.get<Queued[]>("queue"))?.[0]?.id ??
+			(await this.#nextTurns())[0]?.id ??
 			(next && receivedId(next));
 		const { accountId = next?.accountId } = (payload ?? {}) as { accountId?: unknown };
 		if (!waiting || typeof accountId !== "string") return undefined;
@@ -1887,6 +2284,18 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				error,
 			);
 			return undefined;
+		}
+	}
+
+	async #tellReadsTogether(turn: string, joined: string[]): Promise<boolean> {
+		try {
+			const workspace = await this.#workspace();
+			if (!workspace) return false;
+			await workspace.readsTogether(this.#botId, turn, joined);
+			return true;
+		} catch (error) {
+			console.error("The Workspace wasn't told which results one turn reads:", error);
+			return false;
 		}
 	}
 
@@ -1922,7 +2331,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (turn.thread) {
 				if (!workspace) return again;
 				await workspace.threadPostStarted(this.#botId, turnId);
-			} else await workspace?.taskStarted(this.#botId, turnId);
+			} else {
+				for (const delivery of deliveriesReadIn(turn)) {
+					await workspace?.taskStarted(this.#botId, delivery);
+				}
+			}
 			return undefined;
 		} catch (error) {
 			console.error("The Workspace wasn't told a turn began:", error);
@@ -1964,14 +2377,25 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const text = turn.proposed ?? (turn.status === "completed" ? turn.reply : undefined);
 		try {
 			const workspace = await this.#workspace();
-			if (text === undefined || !turn.assignment)
-				await workspace?.endedWithoutResult(this.#botId, turnId, appsReadIn(turn));
+			const had = {
+				...appsReadIn(turn),
+				...(this.#workThread() ? { steered: this.#steeredSoFar() } : {}),
+			};
+			const wasRead = turn.status === "completed" || !this.#isWithdrawn(turnId);
+			for (const { id: delivery } of turn.joined ?? []) {
+				if (!wasRead) await workspace?.endedUnread(this.#botId, delivery);
+				else await workspace?.endedWithoutResult(this.#botId, delivery, appsReadIn(turn));
+			}
+			if (turn.joined && !turn.assignment && !wasRead)
+				await workspace?.endedUnread(this.#botId, turnId);
+			else if (text === undefined || !turn.assignment)
+				await workspace?.endedWithoutResult(this.#botId, turnId, had);
 			else {
 				await workspace?.proposeResult(this.#botId, {
 					operation: turnId,
 					turn: turnId,
 					text,
-					...appsReadIn(turn),
+					...had,
 				});
 			}
 			return undefined;
@@ -2105,12 +2529,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#ordering(): OrderingTurn | null {
 		const turn = this.#turn;
 		if (!turn) return null;
-		const { id, assignment, result, thread, steered } = turn;
+		const { id, assignment, result, joined, thread, steered } = turn;
 		const drawnOn = appsReadIn(turn, ...this.#recalled.values());
 		const origin = { id, ...(steered ? { steered } : {}), ...drawnOn };
 		if (assignment) return { ...origin, task: assignment.task };
 		if (thread && thread.from !== "owner") return null;
-		return result ? { ...origin, result: true } : { ...origin, message: ownersRequest(turn) };
+		if (result) {
+			const together = joined && { joined: joined.map((each) => each.id) };
+			return { ...origin, result: true, ...together };
+		}
+		return { ...origin, message: ownersRequest(turn) };
 	}
 
 	async readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }> {
@@ -2244,7 +2672,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	failNext(faults: BotFaults): void {
 		testStageOnly(this.env);
 		const wrapped = this.#faults !== null;
-		this.#faults = { alarms: 0, grants: 0, logs: 0, turns: 0, wakes: 0, ...faults };
+		this.#faults = { alarms: 0, erases: 0, grants: 0, logs: 0, turns: 0, wakes: 0, ...faults };
 		if (wrapped) return;
 		const { storage } = this.ctx;
 		const failing =
@@ -2261,6 +2689,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (!this.#faults?.[of]) return;
 		this.#faults[of] -= 1;
 		throw new Error(`The test stage failed one of the bot's ${of}`);
+	}
+
+	pauseErase(ms: number): void {
+		testStageOnly(this.env);
+		this.#erasePauseMs = ms;
 	}
 
 	holdAt(point: HoldPoint, hold?: boolean): boolean {
@@ -2409,6 +2842,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const isSetUp = usable !== undefined && Boolean(this.env.COMPOSIO_API_KEY);
 		const earlier = this.#appResults.before(turn.id, usable ?? []);
 		this.#apps = { usable: usable ?? [], isSetUp, earlier };
+		if (this.#workThread()) {
+			const privateCode = await (await this.#workspace())?.privateCodeReadBy(this.#botId);
+			if (privateCode) await this.#read(turn.id, { kind: "app", app: privateCode });
+		}
 		this.#appWork = null;
 		delete turn.problem;
 	}
@@ -2455,7 +2892,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests, approvals, reconnects, tasks, roster, unsent] =
+			const [page, pending, siteRequests, approvals, reconnects, handedOn, roster, unsent] =
 				await Promise.all([
 					this.history(null, reach),
 					this.pending(ids),
@@ -2476,7 +2913,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				siteRequests,
 				approvals,
 				reconnects,
-				tasks,
+				...handedOn,
 				...(unsent.length ? { unsent } : {}),
 			};
 		} while (seen !== this.#changes && ++tries < SYNC_TRIES);
@@ -2487,14 +2924,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	#tellActivity(turn: Turn): void {
-		const moved = `${turn.id}:${turn.status}`;
+		const status = turn.status === "paused" && awaitsCommand(turn) ? "running" : turn.status;
+		const moved = `${turn.id}:${status}`;
 		if (this.#toldActivity === moved || turn.thread?.catchUpFor) return;
 		this.#toldActivity = moved;
 		const isReadElsewhere = turn.status === "stopped" || Boolean(turn.thread);
 		const activity: BotActivity = {
 			turn: turn.id,
-			status: turn.status,
-			at: (turn.status !== "running" && turn.endedAt) || new Date().toISOString(),
+			status,
+			at: (status !== "running" && turn.endedAt) || new Date().toISOString(),
 			subject: oneLine(subjectOf(turn)).slice(0, SUBJECT_LENGTH),
 			...(isReadElsewhere ? { seen: true } : {}),
 		};
@@ -2515,7 +2953,21 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		else delete turn.work;
 		if (aside === undefined) delete turn.aside;
 		else turn.aside = aside;
+		if (aside !== undefined) this.#tellLatest(turn.id, turn.reply.slice(aside));
 		this.#broadcast({ type: "turn", turn });
+	}
+
+	#tellLatest(turnId: string, said: string): void {
+		const text = oneLine(said).slice(0, SUBJECT_LENGTH);
+		if (!text || !this.#workThread()) return;
+		this.#tellingActivity = this.#tellingActivity.then(async () => {
+			try {
+				await (await this.#workspace())?.workThreadSaid(this.#botId, turnId, text);
+			} catch (error) {
+				console.error("The Workspace wasn't told what a work thread said:", error);
+			}
+		});
+		this.ctx.waitUntil(this.#tellingActivity);
 	}
 
 	#broadcast(event: ConversationEvent): void {
@@ -2548,7 +3000,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			.select({ workspaceId: workspaceBot.workspaceId })
 			.from(workspaceBot)
 			.where(eq(workspaceBot.botId, this.#botId));
-		if (membership && !this.#isErasing) kv.put(WORKSPACE_ID, membership.workspaceId);
+		if (membership) kv.put(WORKSPACE_ID, membership.workspaceId);
 		return membership?.workspaceId;
 	}
 
@@ -2558,9 +3010,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return { members: [team.chiefOfStaff, ...team.specialists], deleted: team.deleted };
 	}
 
-	async #handedOn(): Promise<TaskView[]> {
+	async #handedOn(): Promise<{ tasks: TaskView[]; workThreads: WorkThreadView[] }> {
 		const workspace = await this.#workspace();
-		return workspace ? await workspace.tasksOf(this.#botId) : [];
+		if (!workspace) return { tasks: [], workThreads: [] };
+		const [tasks, workThreads] = await Promise.all([
+			workspace.tasksOf(this.#botId),
+			workspace.workThreadsOf(this.#botId),
+		]);
+		return { tasks, workThreads };
 	}
 
 	async #approvals(): Promise<ActionApproval[]> {
@@ -2631,10 +3088,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			| "shares"
 			| "followed"
 			| "publications"
+			| "refusedPushes"
+			| "pullRequests"
 			| "approvals"
 			| "uncertain"
 			| "reconnects"
 			| "waitsForAnswers"
+			| "waitsForCommands"
 			| "proposed"
 			| "apps"
 			| "missingApp"
@@ -2669,7 +3129,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#shared.preferences;
 	}
 
-	async #openPage(turnId: string, url: string): Promise<{ text: string; pause: boolean }> {
+	async #openPage(turnId: string, url: string): Promise<ToolOutcome> {
 		try {
 			const workspace = await this.#workspace();
 			if (!workspace) return { text: NOT_OPENED["not-a-member"], pause: false };
@@ -2689,16 +3149,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
-	async #useScreen(turnId: string, action: Record<string, unknown>): Promise<string> {
+	async #useScreen(turnId: string, action: Record<string, unknown>): Promise<ToolOutcome> {
+		const said = (text: string) => ({ text, pause: false });
 		try {
 			const workspace = await this.#workspace();
-			if (!workspace) return NOT_ON_SCREEN["not-a-member"];
+			if (!workspace) return said(NOT_ON_SCREEN["not-a-member"]);
 			const running = this.#running?.id === turnId ? this.#running : null;
 			const seconds = Number(this.env.SCREEN_WAIT_SECONDS ?? SCREEN_WAIT_SECONDS);
 			const until = Date.now() + seconds * 1000;
 			let acted: ActedOnScreen;
 			while (true) {
-				if (!running || running.controller.signal.aborted) return NOT_ON_SCREEN.ended;
+				if (!running || running.controller.signal.aborted) return said(NOT_ON_SCREEN.ended);
 				const lastAsk = Date.now() >= until;
 				acted = await workspace.act(this.#botId, turnId, action, lastAsk);
 				if (!("refused" in acted) || acted.refused !== "busy" || lastAsk) break;
@@ -2707,18 +3168,31 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					.wait(SCREEN_ASK_MS, { signal: running.controller.signal })
 					.catch(() => undefined);
 			}
-			if ("refused" in acted) return refusal(NOT_ON_SCREEN[acted.refused], acted.detail);
+			if ("refused" in acted) {
+				if (acted.refused === "computer-busy") return await this.#waitForComputer(turnId, acted);
+				return said(refusal(NOT_ON_SCREEN[acted.refused], acted.detail));
+			}
 			if (URL.canParse(acted.url) && /^https?:$/.test(new URL(acted.url).protocol)) {
 				await this.#read(turnId, { kind: "site", host: pageOf(acted.url) });
 			} else await this.#read(turnId, { kind: "computer" });
-			return describeActed(acted);
+			return said(describeActed(acted));
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			if (["click", "type", "key"].includes(String(action.kind))) {
-				return `The screen didn't answer, so this may have happened: ${why}\nRead the screen before anything else, and don't repeat it unless the page shows it didn't happen.`;
+				return said(
+					`The screen didn't answer, so this may have happened: ${why}\nRead the screen before anything else, and don't repeat it unless the page shows it didn't happen.`,
+				);
 			}
-			return `The action failed: ${why}`;
+			return said(`The action failed: ${why}`);
 		}
+	}
+
+	async #waitForComputer(turnId: string, { wait }: ComputerBusy): Promise<ToolOutcome> {
+		await this.#annotate(turnId, (turn) => ({ waitsForAnswers: alsoAwaiting(turn, wait) }));
+		return {
+			text: "Another work thread is using the computer, so this hasn't happened. You'll be told when it's your turn.",
+			pause: true,
+		};
 	}
 
 	#giveBackScreen(turnId: string): void {
@@ -2730,27 +3204,68 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async #shell(
 		turnId: string,
-		sent: { command?: string; job?: string },
-	): Promise<{ text: string; pause: boolean }> {
+		{ command, job: known, timeout, wait }: ShellOrder,
+	): Promise<ToolOutcome> {
 		try {
 			const workspace = await this.#workspace();
 			if (!workspace) return { text: NOT_RUN.shell["not-a-member"] ?? "", pause: false };
-			if (sent.job !== undefined) {
-				const job = await workspace.job(this.#botId, sent.job, SHELL_WAIT_SECONDS);
-				if (job) await this.#readPages(turnId, job);
-				return { text: job ? describeJob(job) : "There is no such job of yours.", pause: false };
+			if (known !== undefined) {
+				const job = await workspace.job(this.#botId, known, SHELL_WAIT_SECONDS);
+				if (!job) return { text: "There is no such job of yours.", pause: false };
+				await this.#readPages(turnId, job);
+				return await this.#toldJob(workspace, turnId, job, wait);
 			}
-			return await this.#command(turnId, { kind: "shell", command: sent.command ?? "" });
+			return await this.#command(
+				turnId,
+				{ kind: "shell", command: command ?? "" },
+				{ timeout, wait },
+			);
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			return { text: `The command failed: ${why}`, pause: false };
 		}
 	}
 
-	async #command(turnId: string, action: ShellAction): Promise<{ text: string; pause: boolean }> {
+	async #toldJob(
+		workspace: Pick<WorkspaceRpc, "awaitCommand">,
+		turnId: string,
+		job: ShellJob,
+		wait: boolean | undefined,
+	): Promise<ToolOutcome> {
+		const text = describeJob(job);
+		if (!wait || job.state !== "running") return { text, pause: false };
+		const id = crypto.randomUUID();
+		const isAwaited = await workspace
+			.awaitCommand({ id, bot: this.#botId, turn: turnId, job: job.job })
+			.catch((error: unknown) => {
+				console.error("A wait for a command wasn't recorded:", error);
+				return false;
+			});
+		if (!isAwaited) {
+			return {
+				text: `${text}\nWaiting for it didn't work, so nobody will tell you.`,
+				pause: false,
+			};
+		}
+		if (this.#running?.id !== turnId || this.#running.controller.signal.aborted) {
+			await this.#stopAwaitedLater(turnId);
+			return { text: "The turn ended, so the command is stopped.", pause: true };
+		}
+		await this.#annotate(turnId, (turn) => ({
+			waitsForAnswers: alsoAwaiting(turn, id),
+			waitsForCommands: [...(turn.waitsForCommands ?? []), id],
+		}));
+		return { text: `${text}\nYou'll be told when it ends, so don't check it.`, pause: true };
+	}
+
+	async #command(
+		turnId: string,
+		action: ShellAction,
+		{ timeout, wait }: Pick<ShellOrder, "timeout" | "wait">,
+	): Promise<ToolOutcome> {
 		const call = crypto.randomUUID();
 		const read = async (
-			workspace: Pick<WorkspaceRpc, "job">,
+			workspace: Pick<WorkspaceRpc, "job" | "awaitCommand">,
 			{ ran, found, ended }: Extract<GatedOutcome, { ran: unknown }>,
 		) => {
 			if (ended) {
@@ -2761,13 +3276,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!job) return null;
 			await this.#readPages(turnId, job);
 			const before = found ? "It had already started, so it wasn't sent again.\n" : "";
-			return { text: before + describeJob(job), pause: false };
+			const { text, pause } = await this.#toldJob(workspace, turnId, job, wait);
+			return { text: before + text, pause };
 		};
 		let why = "The computer lost track of it.";
 		try {
 			const workspace = await this.#workspace();
 			if (!workspace) return { text: NOT_RUN.shell["not-a-member"] ?? "", pause: false };
-			const outcome = await this.#gated(workspace, turnId, action, call);
+			const outcome = await this.#gated(workspace, turnId, action, call, timeout);
 			const answer = "text" in outcome ? outcome : await read(workspace, outcome);
 			if (answer) return answer;
 		} catch (error) {
@@ -2808,6 +3324,63 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	async #openPullRequest(
+		turnId: string | undefined,
+		asked: Record<string, string>,
+		call: string,
+	): Promise<ToolOutcome> {
+		const told = (text: string) => ({ text, pause: false });
+		const ask = async () => {
+			const workspace = await this.#workspace();
+			return workspace && turnId
+				? workspace.openPullRequest(this.#botId, turnId, asked, call)
+				: ({ refused: "not-a-member" } as const);
+		};
+		try {
+			const outcome = await ask().catch((error: unknown) => {
+				console.error("A push's outcome was lost, so it is looked up:", error);
+				return ask();
+			});
+			if (!turnId) return told(NOT_RUN.push["not-a-member"] ?? "");
+			if ("refused" in outcome) return await this.#notRun(turnId, "push", outcome);
+			if ("problem" in outcome) {
+				const { problem, said } = outcome;
+				return told(said ? `${problem} Git said:\n"""\n${said}\n"""` : problem);
+			}
+			if ("workflowFiles" in outcome) {
+				const { workflowFiles, patch } = outcome;
+				await this.#annotate(turnId, (turn) => ({
+					refusedPushes: [
+						...(turn.refusedPushes ?? []),
+						{
+							workflowFiles,
+							patch: { name: patch.name, bytes: patch.bytes, link: patch.link },
+							at: turn.reply.length,
+						},
+					],
+				}));
+				return told(
+					`Nothing was pushed: Ditto can't push changes to workflow files, and these commits change ${workflowFiles.join(", ")}. The owner sees that and can open the whole work as a patch at ${patch.link}. If the work is useful without those files, take them out of every commit and call this again; otherwise say so in your result.`,
+				);
+			}
+			const { opened, found } = outcome;
+			await this.#annotate(turnId, (turn) => ({
+				pullRequests: [
+					...(turn.pullRequests ?? []).filter(({ url }) => url !== opened.url),
+					opened,
+				],
+			}));
+			return told(
+				`${found ? "It was open already" : "The pull request is open"}: #${opened.number} in ${opened.repository}, at ${opened.url}`,
+			);
+		} catch (error) {
+			const why = error instanceof Error ? error.message : String(error);
+			return told(
+				`Ditto couldn't say what happened: ${why}\nCall this again exactly as it was. Ditto looks on GitHub first, so nothing is pushed twice.`,
+			);
+		}
+	}
+
 	#hasReadApp(turnId: string): boolean {
 		const recalled = [...this.#recalled.values()];
 		return (
@@ -2821,7 +3394,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		turnId: string,
 		action: ShellAction,
 		call: string,
-	): Promise<Extract<GatedOutcome, { ran: unknown }> | { text: string; pause: boolean }> {
+		timeout: number | undefined,
+	): Promise<Extract<GatedOutcome, { ran: unknown }> | ToolOutcome> {
 		const hasReadApp = this.#hasReadApp(turnId);
 		let outcome: GatedOutcome = await workspace.gated(
 			this.#botId,
@@ -2830,10 +3404,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			"unreviewed",
 			call,
 			hasReadApp,
+			timeout,
 		);
 		if ("refused" in outcome && outcome.refused === "needs-review") {
 			const verdict = await this.#review(turnId, action);
-			outcome = await workspace.gated(this.#botId, turnId, action, verdict, call, hasReadApp);
+			outcome = await workspace.gated(
+				this.#botId,
+				turnId,
+				action,
+				verdict,
+				call,
+				hasReadApp,
+				timeout,
+			);
 		}
 		return "refused" in outcome ? this.#notRun(turnId, action.kind, outcome) : outcome;
 	}
@@ -2885,19 +3468,23 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#notRun(turnId, "app", outcome);
 	}
 
-	async #notRun(
-		turnId: string,
-		kind: ActionKind,
-		outcome: NotRun,
-	): Promise<{ text: string; pause: boolean }> {
+	async #notRun(turnId: string, kind: ActionKind, outcome: NotRun): Promise<ToolOutcome> {
 		if (outcome.refused === "uncertain") {
 			const lost = outcome.action;
-			await this.#annotate(turnId, (turn) => waitingOnUncertain(turn, lost));
+			const waits = lost.task === turnId ? "This waits" : "Your task waits";
+			const until =
+				lost.kind === "push"
+					? "until Ditto finds it on GitHub, or the owner says whether to try again"
+					: "for the owner to say whether to try again";
+			await this.#annotate(turnId, (turn) =>
+				waitingOnUncertain(turn, lost, Boolean(this.#workThread())),
+			);
 			return {
-				text: `${lostAction(lost)}\n${lost.task === turnId ? "This waits" : "Your task waits"} for the owner to say whether to try again; you'll be told.`,
+				text: `${lostAction(lost)}\n${waits} ${until}; you'll be told.`,
 				pause: true,
 			};
 		}
+		if (outcome.refused === "computer-busy") return this.#waitForComputer(turnId, outcome);
 		if (outcome.refused === "not-again") {
 			return {
 				text: `${lostAction(outcome.action)}\nThe owner doesn't want it tried again, so it wasn't. Carry on without it.`,
@@ -2931,9 +3518,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.reached === null) await this.#read(turnId, { kind: "site", host: "the web" });
 		const [host] = job.reached ?? [];
 		await this.#read(turnId, host ? { kind: "site", host } : { kind: "computer" });
+		if (job.privateCode) await this.#read(turnId, { kind: "app", app: job.privateCode });
 	}
 
-	async #review(turnId: string, action: GatedAction): Promise<Verdict> {
+	#steeredSoFar(): TurnSteer[] {
+		return [...this.ctx.storage.kv.list<Turn>({ prefix: "turn:" })]
+			.map(([id, stored]) => (this.#turn && id === `turn:${this.#turn.id}` ? this.#turn : stored))
+			.sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+			.flatMap(({ steered = [] }) => steered);
+	}
+
+	async #review(turnId: string, action: ActionOf<RuledKind>): Promise<Verdict> {
 		const turn =
 			this.#turn?.id === turnId ? this.#turn : await this.ctx.storage.get<Turn>(`turn:${turnId}`);
 		if (!turn) return "ask";
@@ -2943,9 +3538,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const owner = thread ? (thread.owner ?? NO_OWNER_WORDS) : ownersRequest(turn);
 		try {
 			const prompt = reviewPrompt({
-				message: withSteers(opened?.authority.message ?? owner, turn.steered),
+				message: withSteers(
+					opened ? jointAuthority(opened, turn.joined).message : owner,
+					this.#workThread() ? this.#steeredSoFar() : turn.steered,
+				),
 				...(opened
-					? { brief: { from: opened.from.name, text: turn.message } }
+					? {
+							brief: {
+								from: opened.from.name,
+								text: [turn.message, ...(turn.joined ?? []).map(({ text }) => text)].join("\n\n"),
+							},
+						}
 					: bot
 						? { brief: { from: bot.name, text: turn.message } }
 						: {}),
@@ -2984,6 +3587,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		);
 	}
 
+	#commandBack({
+		accountId,
+		ended,
+	}: {
+		accountId: string;
+		ended: EndedCommand;
+	}): Promise<LifecycleJobOutcome> {
+		return this.#answerBack(accountId, ended.turn, ended.id, (turn) => commandEnd(turn, ended));
+	}
+
 	#answerBack(
 		accountId: string,
 		turnId: string,
@@ -2999,11 +3612,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (!paused) return { outcome: undefined };
 				const others = answersAwaited(paused).filter((each) => each !== id);
 				if (others.length > 0 || (paused.waitsForSites && !site)) {
-					this.ctx.storage.kv.put<Turn>(`turn:${turnId}`, {
+					const turn: Turn = {
 						...paused,
 						waitsForAnswers: others,
 						answered: [...(paused.answered ?? []), noteFor(paused)],
-					});
+					};
+					this.ctx.storage.kv.put(`turn:${turnId}`, turn);
+					this.#broadcast({ type: "turn", turn });
 					return { outcome: undefined };
 				}
 				return (resumed, grant, signal, answered) => {
@@ -3124,7 +3739,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const jobs = this.#lifecycle.jobs;
 		const now = Date.now();
 		for (const job of jobs.list()) {
-			const carries = [CARRY_ON, APPROVAL_BACK, UNCERTAIN_BACK, RECONNECT_BACK].includes(job.fn);
+			const carries = CARRIES_ON.has(job.fn);
 			if (!carries || job.time <= now) continue;
 			this.ctx.waitUntil(
 				jobs.reschedule(job.id, now).catch((error: unknown) => {
@@ -3157,7 +3772,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					...(answered.length > 0 && { answered }),
 				});
 				await this.ctx.storage.put(`turn:${resumed.id}`, resumed);
-				this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", resumed.id);
+				this.#notLive(resumed.id);
 				this.#broadcast({ type: "turn", turn: resumed });
 				this.#turn = null;
 				return;
@@ -3175,7 +3790,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #fail(turn: Turn): Promise<Turn> {
-		const ended: Turn = { ...turn, status: "failed", endedAt: new Date().toISOString() };
+		const endedAt = new Date().toISOString();
+		const ended: Turn = this.#isStopping(turn.id)
+			? { ...withoutWaits(turn), status: "stopped", endedAt }
+			: { ...turn, status: "failed", endedAt };
 		await this.#ending(ended, () => {
 			if (this.#isWithdrawn(turn.id)) ended.status = "stopped";
 			return this.ctx.storage.put(`turn:${ended.id}`, ended);
@@ -3214,7 +3832,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			endedAt: new Date().toISOString(),
 		};
 		this.ctx.storage.kv.put(`turn:${turn.id}`, turn);
-		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
+		this.#notLive(turn.id);
 		this.#broadcast({ type: "turn", turn });
 	}
 
@@ -3248,11 +3866,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#opened;
 	}
 
-	async #takeOffer(turn: Turn, writtenAt: string): Promise<{ [BOT_OFFER]?: null }> {
-		const offer = await this.ctx.storage.get<BotOffer | null>(BOT_OFFER);
+	async #takeEarlierOffer(
+		turn: Turn,
+		writtenAt: string,
+	): Promise<{ [BOT_OFFER_BEFORE_WORK_THREADS]?: null }> {
+		const offer = await this.ctx.storage.get<EarlierBotOffer | null>(BOT_OFFER_BEFORE_WORK_THREADS);
 		if (!offer || writtenAt <= offer.at) return {};
 		turn.answers = { request: offer.request, offered: offer.offered };
-		return { [BOT_OFFER]: null };
+		return { [BOT_OFFER_BEFORE_WORK_THREADS]: null };
 	}
 
 	async #begin(
@@ -3272,6 +3893,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#broadcast({ type: "turn", turn, key });
 	}
 
+	#notLive(id: string): void {
+		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", id);
+		this.ctx.storage.kv.delete(STOPPING + id);
+	}
+
+	#isStopping(id: string): boolean {
+		return this.ctx.storage.kv.get(STOPPING + id) === true;
+	}
+
 	async #settle(): Promise<void> {
 		await this.#unsteer();
 		const live = this.ctx.storage.sql
@@ -3281,9 +3911,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const unfinished = await this.ctx.storage.get<string>("unfinished");
 		for (const { turn_id: id } of live) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
-			if (turn?.status === "running" && answersAwaited(turn).length > 0) {
+			const isStopping = this.#isStopping(id);
+			if (isStopping && id === unfinished) await this.ctx.storage.delete("unfinished");
+			if (turn?.status === "running" && !isStopping && answersAwaited(turn).length > 0) {
 				await this.#pauseCutOff(turn, unfinished);
-			} else if (turn?.status === "running" && id === unfinished) {
+			} else if (turn?.status === "running" && !isStopping && id === unfinished) {
 				const waiting: Turn = { ...turn, status: "interrupted" };
 				await this.ctx.storage.put(`turn:${id}`, waiting);
 				this.#broadcast({ type: "turn", turn: waiting });
@@ -3296,7 +3928,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					console.error("A cut-off reply wasn't kept for the model:", error);
 				});
 			}
-			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", id);
+			this.#notLive(id);
 			this.#giveBackScreen(id);
 		}
 	}
@@ -3325,7 +3957,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await this.#conversation.keepCutOff(turn.id, turn.reply).catch((error: unknown) => {
 			console.error("A cut-off reply wasn't kept for the model:", error);
 		});
-		await this.#pauseCutOff({ ...turn, ...waitingOnUncertain(turn, lost) }, turn.id);
+		await this.#pauseCutOff(
+			{ ...turn, ...waitingOnUncertain(turn, lost, Boolean(this.#workThread())) },
+			turn.id,
+		);
 		return true;
 	}
 
@@ -3352,6 +3987,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
+	async #pairToBeginOn(): Promise<Pair | null | undefined> {
+		if (!this.#workThread()) return (await this.ctx.storage.get<Pair>("override")) ?? null;
+		try {
+			return await this.override();
+		} catch (error) {
+			console.error("A work thread's bot didn't say which model to use:", error);
+			return undefined;
+		}
+	}
+
 	async #recordMet(accountId: string, turnId: string): Promise<Fault | null | undefined> {
 		const met = await this.ctx.storage.get<UnrecordedFault>("unrecorded");
 		if (met?.turnId !== turnId) return null;
@@ -3374,9 +4019,35 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #waiting(): Promise<boolean> {
-		const stored = await this.ctx.storage.get<unknown>(["unfinished", "queue"]);
-		const queue = stored.get("queue") as Queued[] | undefined;
-		return stored.has("unfinished") || Boolean(queue?.length);
+		const unfinished = await this.ctx.storage.get<string>("unfinished");
+		return unfinished !== undefined || (await this.#nextTurns()).length > 0;
+	}
+
+	async #nextTurns(): Promise<Queued[]> {
+		if (this.#workThread()) return [];
+		return (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
+	}
+
+	async tellWorkThread(
+		workThread: WorkThreadIdentity,
+		message: string,
+		key?: string,
+	): Promise<string> {
+		await this.#open();
+		this.#becomeWorkThread(workThread);
+		const queued: Queued = {
+			id: crypto.randomUUID(),
+			message,
+			queuedAt: new Date().toISOString(),
+			...(key ? { key } : {}),
+		};
+		await this.#inQueue(async () => {
+			const queue = this.ctx.storage.kv.get<Queued[]>("queue") ?? [];
+			this.ctx.storage.kv.put("queue", [...queue, queued]);
+		});
+		this.#broadcast({ type: "queued", queued, key });
+		await this.steer(queued.id);
+		return queued.id;
 	}
 
 	async #enqueue(
@@ -3419,7 +4090,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const unfinished = unfinishedId
 				? await this.ctx.storage.get<Turn>(`turn:${unfinishedId}`)
 				: undefined;
-			const next = unfinished ? undefined : (await this.ctx.storage.get<Queued[]>("queue"))?.[0];
+			const next = unfinished ? undefined : (await this.#nextTurns())[0];
 			const received = unfinished || next ? undefined : (await this.#inbox())[0];
 			if (!unfinished && !next && !received) return;
 			if (unfinished && this.#isWithdrawn(unfinished.id)) {
@@ -3431,7 +4102,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				return this.#inboxLater(accountId);
 			}
 
-			const pair = unfinished?.pair ?? (await this.ctx.storage.get<Pair>("override")) ?? null;
+			const pair = unfinished?.pair ?? (await this.#pairToBeginOn());
+			if (pair === undefined) return this.#inboxLater(accountId);
 			const waitsForAnother = unfinished?.pair.connectionId === INCLUDED;
 			const waitingBot = unfinished && !waitsForAnother ? undefined : this.#botId;
 			const grant = await this.#grantWaiting(accountId, pair, waitingBot);
@@ -3473,7 +4145,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					...(next.key ? { key: next.key } : {}),
 				};
 				begin = async () => {
-					const answered = await this.#takeOffer(turn, saidOf(next).at);
+					const answered = await this.#takeEarlierOffer(turn, saidOf(next).at);
 					const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 					await this.#begin(
 						turn,
@@ -3487,7 +4159,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					await this.#reached(next);
 				};
 			} else if (received) {
-				if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
+				if ((await this.#nextTurns()).length) continue;
 				const id = receivedId(received);
 				if ("thread" in received) {
 					const live = await this.#askThread("threadPostLive", id);
@@ -3496,7 +4168,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 						await this.#dropReceived(id);
 						continue;
 					}
-					if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
+					if ((await this.#nextTurns()).length) continue;
 				}
 				if ("thread" in received) await this.#passHold("thread-start");
 				if (!(await this.#inbox()).some((each) => receivedId(each) === id)) {
@@ -3510,7 +4182,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 						await this.#dropReceived(id);
 						continue;
 					}
-					if ((await this.ctx.storage.get<Queued[]>("queue"))?.length) continue;
+					if ((await this.#nextTurns()).length) continue;
 				}
 				const inbox = await this.#inbox();
 				if (!inbox.some((each) => receivedId(each) === id)) continue;
@@ -3522,10 +4194,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					);
 					continue;
 				}
+				const together = reportedTogetherWith(received, inbox);
+				const joined = together.map((each) => each.id);
+				if ("result" in received && received.result.workThread) {
+					if (!(await this.#tellReadsTogether(id, joined))) return this.#inboxLater(accountId);
+					if ((await this.#nextTurns()).length) continue;
+				}
+				const taken = [id, ...joined];
+				const left = await this.#inbox();
+				if (!taken.every((each) => left.some((one) => receivedId(one) === each))) continue;
 				turn = {
 					id,
 					pair: grant.pair,
-					...openingOf(received),
+					...openingOf(received, together),
 					reply: "",
 					status: "running",
 					startedAt: new Date().toISOString(),
@@ -3543,7 +4224,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					}
 					await this.#begin(turn, {
 						unfinished: id,
-						inbox: inbox.filter((each) => receivedId(each) !== id),
+						inbox: left.filter((each) => !taken.includes(receivedId(each))),
+						...Object.fromEntries(together.map((each) => [JOINED + each.id, id])),
 					});
 					this.#log.append(openingMessage(turn));
 				};
@@ -3653,10 +4335,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const nudged = () => signal.reason === CUT_OFF || signal.reason === GIVEN_UP;
 		this.#turn = turn;
 		this.#recalled.clear();
-		this.#team = await this.#orders.team().catch((error: unknown) => {
-			console.error("The team wasn't read:", error);
-			return this.#team;
-		});
+		if (!this.#workThread()) {
+			this.#team = await this.#orders.team().catch((error: unknown) => {
+				console.error("The team wasn't read:", error);
+				return this.#team;
+			});
+		}
 		try {
 			const transport = this.#transport(accountId, grant);
 			await this.#readApps(turn);
@@ -3772,6 +4456,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		fault: Fault | null,
 		keyId?: string,
 	): Promise<Ended> {
+		await this.#passHold("finish");
 		if (this.#running?.id === turn.id) this.#running.ending = true;
 		delete turn.work;
 		delete turn.aside;
@@ -3784,7 +4469,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
 		if (answersAwaited(turn).length > 0) {
 			if (status === "completed") status = "paused";
-			if (status !== "paused") delete turn.waitsForAnswers;
+			if (status !== "paused") {
+				if (status === "stopped" && turn.waitsForCommands) {
+					await this.#upkeep(this.#stopAwaitedLater(turn.id));
+				}
+				if (status === "interrupted" && turn.waitsForCommands) {
+					turn.waitsForAnswers = turn.waitsForCommands;
+				} else {
+					delete turn.waitsForAnswers;
+					delete turn.waitsForCommands;
+				}
+			}
 		}
 		if (["stopped", "failed"].includes(status) && turn.apps) turn.apps = turn.apps.map(cutShort);
 		const endedAt = new Date().toISOString();
@@ -3801,8 +4496,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		const keep = () => this.ctx.storage.put(`turn:${turn.id}`, turn);
 		const waits = status === "interrupted" || status === "paused";
+		await this.#settleInstructions(turn, waits);
 		await (waits ? keep() : this.#ending(turn, keep));
-		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
+		this.#notLive(turn.id);
 		if (fault) {
 			const met: UnrecordedFault = { turnId: turn.id, pair: turn.pair, fault, at: endedAt, keyId };
 			await this.ctx.storage.put({ unfinished: turn.id, unrecorded: met });

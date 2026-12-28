@@ -19,7 +19,9 @@ import type {
 	TurnStatus,
 } from "./bot-rpc.ts";
 import type { App, ShownApp } from "./lib/apps.ts";
+import type { OpenedPullRequest, ProposedPush } from "./lib/pushes.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
+import type { GitAnswer, GitAsk } from "./private-git.ts";
 
 export interface ChiefOfStaff {
 	id: string;
@@ -69,6 +71,7 @@ export type ComputerStatus =
 			computer: "stopped";
 			starting?: true;
 			files: FilesBackup[];
+			filesUnsaved?: FilesUnsaved;
 	  }
 	| {
 			computer: "running";
@@ -79,6 +82,7 @@ export type ComputerStatus =
 			network: NetworkStatus;
 			files: FilesBackup[];
 			filesRestore: FilesRestore | null;
+			filesUnsaved?: FilesUnsaved;
 			screens: HeldScreen[];
 			waiting: ScreenWait[];
 	  };
@@ -102,6 +106,11 @@ export interface FilesBackup {
 	bot: string;
 	savedAt: string;
 	bytes: number;
+}
+
+export interface FilesUnsaved {
+	stoppedAt: string;
+	bots: string[];
 }
 
 export type FilesRestore = "restored" | "failed";
@@ -200,7 +209,13 @@ export const SCREEN_SIZE = { width: 1280, height: 800 };
 
 export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
 
+export interface ComputerBusy {
+	refused: "computer-busy";
+	wait: string;
+}
+
 export type ActedOnScreen =
+	| ComputerBusy
 	| {
 			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first" | "cancelled" | "busy";
 			detail?: string;
@@ -234,7 +249,16 @@ export interface AppChangeAction {
 	mayAddMore?: true;
 }
 
-export type GatedAction = ShellAction | AppChangeAction;
+export interface PushAction extends ProposedPush {
+	kind: "push";
+	connection: string;
+	app: ShownApp;
+	who?: string;
+}
+
+export type AccountAction = AppChangeAction | PushAction;
+
+export type GatedAction = ShellAction | AccountAction;
 export type ActionKind = GatedAction["kind"];
 export type ActionOf<K extends ActionKind> = Extract<GatedAction, { kind: K }>;
 
@@ -244,6 +268,7 @@ export type TooLate = z.infer<typeof tooLateSchema>;
 export interface ActionApproval {
 	id: string;
 	bot: string;
+	folder?: string;
 	task: string;
 	turn?: string;
 	action: GatedAction;
@@ -257,6 +282,7 @@ export interface ActionApproval {
 	answeredVia?: AnsweredVia;
 	tooLate?: TooLate;
 	heldUp?: true;
+	replaced?: true;
 }
 
 export const answeredViaSchema = z.enum(["desk", "conversation"]);
@@ -265,14 +291,17 @@ export type AnsweredVia = z.infer<typeof answeredViaSchema>;
 export const siteAnsweredViaSchema = z.enum([...answeredViaSchema.options, "settings"]);
 export type SiteAnsweredVia = z.infer<typeof siteAnsweredViaSchema>;
 
-export interface DeskApproval {
-	approval: ActionApproval;
+interface DeskSubject {
 	title: string;
+	workThread?: string;
 }
 
-export interface DeskSite {
+export interface DeskApproval extends DeskSubject {
+	approval: ActionApproval;
+}
+
+export interface DeskSite extends DeskSubject {
 	site: BlockedSite;
-	title: string;
 }
 
 export interface ReconnectAnswered {
@@ -280,6 +309,10 @@ export interface ReconnectAnswered {
 	answeredVia: SiteAnsweredVia;
 	answeredFrom?: string;
 	signedInAs?: string;
+}
+
+export interface AskedToReconnect extends Pick<ReconnectRequest, "bot" | "connection"> {
+	workThread?: string;
 }
 
 export interface ReconnectRequest extends Partial<Omit<ReconnectAnswered, "status">> {
@@ -302,15 +335,14 @@ export interface Reconnected {
 	signedInAs?: string;
 }
 
-export interface DeskReconnect {
+export interface DeskReconnect extends DeskSubject {
 	request: ReconnectRequest;
-	title: string;
 }
 
-export interface DeskAction {
+export interface DeskAction extends DeskSubject {
 	action: TaskAction;
 	bot: string;
-	title: string;
+	isOver?: boolean;
 }
 
 interface RuleTargets {
@@ -343,7 +375,36 @@ export interface ShellJob {
 	truncated: boolean;
 	reached?: string[] | null;
 	blocked?: string[];
+	privateCode?: string;
 }
+
+export const COMMAND_SECONDS = { usual: 600, most: 3_600 } as const;
+
+export type CommandEnd =
+	| "lost"
+	| (Pick<ShellJob, "exit"> & { state: Exclude<ShellJob["state"], "running"> });
+
+export interface EndedCommand {
+	id: string;
+	turn: string;
+	job: string;
+	command: string;
+	end: CommandEnd;
+}
+
+export const endedCommandSchema: z.ZodMiniType<EndedCommand> = z.object({
+	id: z.string(),
+	turn: z.string(),
+	job: z.string(),
+	command: z.string(),
+	end: z.union([
+		z.literal("lost"),
+		z.object({
+			state: z.enum(["exited", "killed", "timed-out"]),
+			exit: z.nullable(z.number()),
+		}),
+	]),
+});
 
 export type GatedOutcome =
 	| {
@@ -361,6 +422,12 @@ export type ChangeOutcome =
 	| { refused: "app-refused"; why: AppRefusal }
 	| NotRun;
 
+export type PushOutcome =
+	| { opened: OpenedPullRequest; found?: true }
+	| { workflowFiles: string[]; patch: TurnPublication }
+	| { problem: string; said?: string }
+	| NotRun;
+
 export interface ChangeStanding {
 	hasReadApp: boolean;
 	review?: { digest: string; verdict: Verdict };
@@ -372,6 +439,7 @@ export interface ReviewNeeded {
 }
 
 export type NotRun =
+	| ComputerBusy
 	| { refused: "denied"; rule: ActionRule }
 	| { refused: "needs-review" }
 	| {
@@ -419,10 +487,12 @@ export type TaskState =
 
 export type TaskWait =
 	| { kind: "approval"; id: string }
-	| { kind: "uncertain"; id: string }
+	| { kind: "uncertain"; id: string; checking?: true }
 	| { kind: "site"; host: string }
 	| { kind: "reconnect"; id: string; app: string }
 	| { kind: "subtasks" }
+	| { kind: "place" }
+	| { kind: "computer" }
 	| { kind: "check"; checking?: true; overdue?: true }
 	| { kind: "return" };
 
@@ -451,11 +521,18 @@ export interface Finding {
 	file?: string;
 }
 
+export interface ChangedFile {
+	name: string;
+	part: "file" | "columns" | "rows";
+	quote: string;
+}
+
 export interface Judgement extends AppsRead {
 	turn: string;
 	accept: boolean;
 	missing?: string;
 	findings?: Finding[];
+	changed?: ChangedFile[];
 }
 
 export type CheckOutcome = "accepted" | "returned" | "failed";
@@ -482,6 +559,7 @@ export type TaskAction = GatedAction & {
 	answeredAt?: string;
 	answeredVia?: AnsweredVia;
 	tooLate?: TooLate;
+	missing?: true;
 };
 
 export type SentAction = GatedAction & { id: string; task: string };
@@ -490,7 +568,7 @@ export type AnsweredAction = GatedAction & {
 	id: string;
 	bot: string;
 	turn: string;
-	answer: UncertainAnswer;
+	answer: UncertainAnswer | "found";
 };
 
 export interface TaskAuthority {
@@ -513,7 +591,11 @@ export function appsReadIn(...parts: (AppsRead | undefined)[]): AppsRead {
 	return read.size > 0 ? { appsRead: [...read] } : {};
 }
 
-export interface ProposedResult extends AppsRead {
+export interface EndedTurn extends AppsRead {
+	steered?: TurnSteer[];
+}
+
+export interface ProposedResult extends EndedTurn {
 	operation: string;
 	turn: string;
 	text: string;
@@ -649,10 +731,12 @@ export interface DelegatedTask extends AppsRead {
 	id: string;
 	title: string;
 	brief: string;
+	instructions?: Instruction[];
 	state: TaskState;
 	waitsFor?: TaskWait;
 	requester: Member;
 	bot: Member;
+	workThread?: true;
 	parent?: string;
 	depth: number;
 	authority: TaskAuthority;
@@ -663,6 +747,16 @@ export interface DelegatedTask extends AppsRead {
 	returns: number;
 	createdAt: string;
 	updatedAt: string;
+}
+
+export interface Instruction extends AppsRead {
+	id: string;
+	text: string;
+	at: string;
+}
+
+export interface InstructionDelivery extends Instruction {
+	turn: string;
 }
 
 export interface TaskUpdate {
@@ -686,6 +780,32 @@ export interface TaskView extends Pick<
 	actions: TaskAction[];
 }
 
+export interface WorkThreadStanding {
+	latest?: string;
+	filesUnsaved?: { savedAt?: string };
+}
+
+export interface WorkThreadView
+	extends Pick<DelegatedTask, "id" | "title" | "state" | "waitsFor">, WorkThreadStanding {
+	bot: string;
+	startedIn: string;
+	reportedIn?: string;
+	createdAt: string;
+	endedAt?: string;
+	placeInLine?: number;
+	startingAgain?: true;
+	brief?: string;
+	missing?: string[];
+	result?: {
+		text: string;
+		files: TurnPublication[];
+		appsRead: ShownApp[];
+		pullRequests?: OpenedPullRequest[];
+	};
+}
+
+export const RECENT_WORK_THREADS = 5;
+
 export interface Assignment extends AppsRead {
 	id: string;
 	task: string;
@@ -698,6 +818,12 @@ export interface Assignment extends AppsRead {
 	requires?: Requirements;
 	returned?: true;
 	fromThread?: true;
+	instructions?: Instruction[];
+}
+
+export interface WorkThreadIdentity {
+	workspace: string;
+	bot: string;
 }
 
 export interface ReturnedResult extends AppsRead {
@@ -708,15 +834,18 @@ export interface ReturnedResult extends AppsRead {
 	text: string;
 	files: TurnPublication[];
 	authority: TaskAuthority;
-	stalled?: "open" | "over";
+	stalled?: "open" | "over" | "stopped";
+	workThread?: true;
 	brief?: string;
+	instructions?: Instruction[];
+	steered?: TurnSteer[];
 	requires?: Requirements;
 	failed?: string[];
 	within?: Omit<Assignment, "id" | "brief">;
 }
 
 export type OrderingTurn = { id: string; steered?: TurnSteer[] } & AppsRead &
-	({ message: string } | { task: string } | { result: true });
+	({ message: string } | { task: string } | { result: true; joined?: string[] });
 
 export interface BotOrder {
 	operation: string;
@@ -730,6 +859,14 @@ export interface AssignOrder {
 	title: string;
 	brief: string;
 	requires?: Requirements;
+}
+
+export type WorkThreadOrder = Omit<AssignOrder, "bot">;
+
+export interface InstructionOrder extends AppsRead {
+	operation: string;
+	task: string;
+	text: string;
 }
 
 export const TASK_QUIET_MS = 10 * 60_000;
@@ -749,6 +886,10 @@ export type TurnStanding = { movedAt: number } | "paused" | "over" | "quiet";
 export const MAX_TASK_DEPTH = 2;
 export const MAX_TASKS_PER_MESSAGE = 5;
 export const MAX_SPECIALISTS = 10;
+export const MAX_WORK_THREADS = 3;
+export const MAX_WORK_THREADS_ON_COMPUTER = 1;
+export const MAX_INSTRUCTIONS = 20;
+export const WORK_THREAD_NAME = "a work thread";
 export const BOT_NAME_LENGTH = 40;
 export const BOT_ROLE_LENGTH = 80;
 export const THREAD_NAME_LENGTH = 80;
@@ -850,7 +991,25 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		requester: string,
 		task: string,
 	): Promise<{ retried: DelegatedTask } | { refused: string }>;
+	startWorkThread(
+		bot: string,
+		order: WorkThreadOrder,
+		turn: OrderingTurn,
+	): Promise<{ assigned: DelegatedTask } | { refused: string }>;
+	messageWorkThread(
+		bot: string,
+		order: InstructionOrder,
+	): Promise<{ instructed: DelegatedTask } | { refused: string }>;
+	stopWorkThread(
+		bot: string,
+		task: string,
+		turn: string,
+	): Promise<{ stopped: DelegatedTask } | { refused: string }>;
+	workThreadsOf(bot: string): WorkThreadView[];
+	workThread(id: string): { worker: string; view: WorkThreadView } | null;
+	workThreadSaid(thread: string, turn: string, text: string): Promise<void>;
 	taskStarted(bot: string, turn: string): Promise<void>;
+	readsTogether(bot: string, turn: string, joined: string[]): Promise<void>;
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
 	turnMoved(bot: string, activity: BotActivity): void;
@@ -875,7 +1034,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	threadPostLive(bot: string, post: string): Promise<boolean>;
 	threadPostStarted(bot: string, post: string): Promise<boolean>;
 	threadPostReleased(bot: string, post: string): Promise<void>;
-	endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void>;
+	endedWithoutResult(bot: string, turn: string, had?: EndedTurn): Promise<void>;
+	endedUnread(bot: string, turn: string): Promise<void>;
 	readResultFile(
 		bot: string,
 		turn: string,
@@ -897,7 +1057,12 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		verdict?: Verdict | "unreviewed",
 		call?: string,
 		hasReadApp?: boolean,
+		timeout?: number,
 	): Promise<GatedOutcome>;
+	openGit(ask: GitAsk): Promise<GitAnswer>;
+	privateCodeReadBy(worker: string): Promise<string | null>;
+	awaitCommand(wait: { id: string; bot: string; turn: string; job: string }): Promise<boolean>;
+	stopTurn(bot: string, turn: string): Promise<void>;
 	sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null>;
 	uncertainIn(bot: string, turn: string): Promise<SentAction | null>;
 	job(bot: string, job: string, wait?: number): Promise<ShellJob | null>;
@@ -926,6 +1091,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		call: string,
 		standing?: ChangeStanding,
 	): Promise<AppRead | AppRefusal | { gated: ChangeOutcome } | ReviewNeeded>;
+	openPullRequest(bot: string, turn: string, asked: unknown, call: string): Promise<PushOutcome>;
 	whyNotReopen(
 		bot: string,
 		turn: string,
@@ -936,7 +1102,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	stopAppWork(turn: string): void;
 	endAppAccess(connection: string): Promise<void>;
 	reconnectsOf(bot: string): ReconnectRequest[];
-	askedToReconnect(request: string): Pick<ReconnectRequest, "bot" | "connection"> | null;
+	askedToReconnect(request: string): AskedToReconnect | null;
 	appReconnected(done: Reconnected): Promise<void>;
 	sharedProfile(): Fact[];
 	sharedPreferences(bot: string): string[];

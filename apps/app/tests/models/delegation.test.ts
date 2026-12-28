@@ -8,6 +8,7 @@ import type {
 	AssignOrder,
 	DelegatedTask,
 	OrderingTurn,
+	ShellJob,
 	TaskAction,
 	TaskView,
 } from "../../src/workspace-rpc.ts";
@@ -87,6 +88,8 @@ const assigns = (
 
 const says = (signedIn: Owner, bot: string, text: string, hold = false) =>
 	replyToNextTurnOf(signedIn, bot, { deltas: [text], hold });
+
+const OFFERED_AT = "2026-12-27T09:00:00.000Z";
 
 const OWNER_TURN: OrderingTurn = { id: "turn-of-the-owner", message: "Compare vendors" };
 
@@ -456,24 +459,37 @@ describe("follow-up tasks", () => {
 	});
 });
 
-describe("work that no bot on the team fits", () => {
-	const offers = (signedIn: Owner, name: string, hold = false) =>
+describe("a new bot", () => {
+	const creates = (signedIn: Owner, name: string) =>
 		replyToNextTurnOf(signedIn, "Ditto", {
-			calls: [{ name: "offer_bot", arguments: { name } }],
-			hold,
+			calls: [{ name: "create_bot", arguments: { name } }],
 		});
 
-	it("goes to the bot Ditto offered once the owner agrees, on what they first asked", async () => {
+	it("is created when the owner asks for one, and never offered", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId, accountId } = signedIn;
+		await creates(signedIn, "Researcher");
+		await assigns(signedIn, "Ditto", "Researcher", "Compare vendors");
+		await says(signedIn, "Ditto", "Researcher is on it.");
+		await says(signedIn, "Researcher", "Comparing.", true);
+		await post(context, workspaceId, botId, "Add a Researcher and have it compare vendors");
+
+		expect((await tasks(signedIn)).map(({ title, bot }) => [title, bot.name])).toEqual([
+			["Compare vendors", "Researcher"],
+		]);
+		const [asked] = await workersAiRequests(accountId);
+		expect(asked?.tools).toContain("create_bot");
+		expect(asked?.tools).toContain("start_work_thread");
+		expect(asked?.tools).not.toContain("offer_bot");
+	});
+
+	it("offered before Ditto stopped offering is still created on the owner's yes", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId } = signedIn;
-		await offers(signedIn, "Researcher");
-		await says(signedIn, "Ditto", "This will take a while. Shall I add a Researcher for it?");
-		await post(context, workspaceId, botId, "Compare ten vendors");
-		expect(await tasks(signedIn)).toEqual([]);
-
-		await replyToNextTurnOf(signedIn, "Ditto", {
-			calls: [{ name: "create_bot", arguments: { name: "Researcher" } }],
+		await writeBotStored(context, workspaceId, botId, {
+			botOffer: { offered: "Researcher", request: "Compare ten vendors", at: OFFERED_AT },
 		});
+		await creates(signedIn, "Researcher");
 		await assigns(signedIn, "Ditto", "Researcher", "Compare vendors");
 		await says(signedIn, "Ditto", "Researcher is on it.");
 		await says(signedIn, "Researcher", "Comparing.", true);
@@ -481,11 +497,6 @@ describe("work that no bot on the team fits", () => {
 
 		const [given] = await tasks(signedIn);
 		expect(given?.bot.name).toBe("Researcher");
-		const answered = (await turns(signedIn, botId)).at(-1);
-		expect(answered).toMatchObject({
-			message: "Yes please",
-			answers: { request: "Compare ten vendors", offered: "Researcher" },
-		});
 		await poll(async () => (await turns(signedIn, given?.bot.id ?? "")).length).toBe(1);
 		const [working] = await turns(signedIn, given?.bot.id ?? "");
 		expect(working?.assignment?.authority.message).toMatch(
@@ -494,37 +505,9 @@ describe("work that no bot on the team fits", () => {
 
 		await says(signedIn, "Ditto", "Sunny.");
 		await post(context, workspaceId, botId, "How is the weather?");
-		expect((await turns(signedIn, botId)).at(-1)?.answers).toBeUndefined();
-	});
-
-	it("doesn't take a message queued before the offer as the answer to it", async () => {
-		const signedIn = await setUp();
-		const { context, workspaceId, botId, accountId } = signedIn;
-		await offers(signedIn, "Researcher", true);
-		await says(signedIn, "Ditto", "Shall I add a Researcher?");
-		await says(signedIn, "Ditto", "Noted.");
-		const first = post(context, workspaceId, botId, "Compare ten vendors");
-		await poll(async () => (await turns(signedIn, botId)).map(({ status }) => status)).toEqual([
-			"running",
-		]);
-		expect((await post(context, workspaceId, botId, "Keep it short")).status).toBe(202);
-		await poll(() =>
-			releaseWorkersAiTurn(accountId).then(
-				() => "released",
-				() => "not held yet",
-			),
-		).toBe("released");
-		await first;
-
-		await poll(async () =>
-			(await turns(signedIn, botId)).map(({ message, status, answers }) => [
-				message,
-				status,
-				answers,
-			]),
-		).toEqual([
-			["Compare ten vendors", "completed", undefined],
-			["Keep it short", "completed", undefined],
+		expect((await turns(signedIn, botId)).map(({ answers }) => answers)).toEqual([
+			{ request: "Compare ten vendors", offered: "Researcher" },
+			undefined,
 		]);
 	});
 });
@@ -998,6 +981,62 @@ describe("cancelling a task tree (#104)", () => {
 		expect((await cancel(signedIn, id)).status()).toBe(200);
 		expect((await decide(signedIn, asked)).status()).toBe(409);
 		await poll(() => statuses(signedIn, signedIn.botId)).toEqual(["stopped"]);
+	});
+});
+
+describe("a task whose turn waits for a command (#192)", () => {
+	async function jobStates({ context, workspaceId }: Owner) {
+		const response = await context.request.get(at(workspaceId, "/__test/computer/control/jobs"));
+		expect(response.status()).toBe(200);
+		return ((await response.json()) as ShellJob[]).map(({ state }) => state);
+	}
+
+	async function building() {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], undefined, undefined, true);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		await replyToNextTurnOf(signedIn, "Writer", {
+			calls: [{ name: "shell", arguments: { command: "pnpm build", wait: true } }],
+		});
+		await reviewed(signedIn, '{"verdict": "allow"}');
+		const { assigned } = await order(signedIn, botId, "Writer");
+		await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+			"paused",
+		]);
+		return { signedIn, writer, id: assigned?.id ?? "" };
+	}
+
+	it("isn't stalled or nudged however long the command takes", async () => {
+		const { signedIn, writer } = await building();
+		const { context, workspaceId, accountId } = signedIn;
+		const asked = (await workersAiConversations(accountId)).length;
+		await watchEvery(context, workspaceId, 500);
+		await new Promise((resolve) => setTimeout(resolve, 6_000));
+		expect(await tasks(signedIn)).toMatchObject([{ state: "running" }]);
+		expect(await workersAiConversations(accountId)).toHaveLength(asked);
+		expect((await turns(signedIn, writer)).map(({ status }) => status)).toEqual(["paused"]);
+		await watchEvery(context, workspaceId, 60 * 60_000);
+	}, 60_000);
+
+	it("stops the command when the owner cancels the task", async () => {
+		const { signedIn, writer, id } = await building();
+		const { context, workspaceId } = signedIn;
+		const cancelled = await context.request.post(at(workspaceId, `/tasks/${id}/cancel`));
+		expect(cancelled.status()).toBe(200);
+		await poll(() => jobStates(signedIn)).toEqual(["killed"]);
+		await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+			"stopped",
+		]);
+	});
+
+	it("stops the command when the owner deletes the bot", async () => {
+		const { signedIn, writer, id } = await building();
+		const { context, workspaceId } = signedIn;
+		expect((await deleteBot(context, workspaceId, writer, [id])).status).toBe(200);
+		await poll(() => jobStates(signedIn)).toEqual(["killed"]);
 	});
 });
 

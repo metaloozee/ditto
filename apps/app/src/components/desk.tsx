@@ -12,7 +12,9 @@ import { ApprovalRequest, type ApprovalState } from "#/components/approval-reque
 import { EmptyPane, GhostLines } from "#/components/empty-pane.tsx";
 import { Hoodie, useFace } from "#/components/hoodie.tsx";
 import { PageHeader } from "#/components/page-header.tsx";
+import { PushApprovalRequest, UncertainPushRequest } from "#/components/push-requests.tsx";
 import {
+	type PrivateCodeAtRisk,
 	type SiteRequestState,
 	SITE_SET_CHOICES,
 	SiteRequest,
@@ -21,9 +23,16 @@ import { UncertainCard } from "#/components/tasks.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import type { Decision } from "#/lib/approvals.ts";
-import type { AppApproval, ReconnectRequestState, UncertainAppChange } from "#/lib/apps.ts";
+import type {
+	AppApproval,
+	ReconnectRequestState,
+	ShownApp,
+	UncertainAppChange,
+} from "#/lib/apps.ts";
 import { cn } from "#/lib/cn.ts";
+import type { PushApproval, UncertainPush } from "#/lib/pushes.ts";
 import type { UncertainAction, UncertainAnswer } from "#/lib/tasks.ts";
+import { minutesInWords } from "#/lib/work-threads.ts";
 import type { ReadSiteList, SiteAnswer, SiteAnsweredVia } from "#/workspace-rpc.ts";
 
 export interface DeskAnswer {
@@ -43,6 +52,7 @@ interface Base {
 	id: string;
 	bot: { id: string; name: string; face: React.ReactNode };
 	conversation?: Conversation;
+	workThread?: string;
 	task: string;
 	waited: number;
 	answered?: DeskAnswer;
@@ -55,6 +65,8 @@ export type DeskRequest = Base &
 		| { kind: "uncertain"; uncertain: UncertainAction }
 		| { kind: "app-change"; approval: AppApproval }
 		| { kind: "app-uncertain"; uncertain: UncertainAppChange }
+		| { kind: "push"; approval: PushApproval; app: ShownApp }
+		| { kind: "push-uncertain"; uncertain: UncertainPush; app: ShownApp }
 		| { kind: "reconnect"; reconnect: ReconnectRequestState }
 	);
 
@@ -68,14 +80,11 @@ export type DeskDecision =
 export interface DeskHandlers {
 	onAnswer: (id: string, decision: DeskDecision) => Promise<string | undefined>;
 	onReadList: (text: string, id: string) => Promise<ReadSiteList | string>;
+	onReadPrivateCode?: (askedBy: string) => Promise<PrivateCodeAtRisk | null>;
 	onOpenConversation: (bot: string) => void;
+	onOpenWorkThread?: (id: string) => void;
 	onOpenApps?: (bot: string) => void;
 }
-
-const waitedFor = (minutes: number) =>
-	minutes < 60
-		? `${minutes} min`
-		: `${Math.floor(minutes / 60)} hr${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
@@ -87,6 +96,7 @@ function whereOf(request: DeskRequest) {
 	const { where, bot } = request.answered ?? {};
 	if (where === "settings") return "in Settings";
 	if (where === "desk") return "on the Desk";
+	if (request.workThread && !bot) return "in the thread";
 	return `in ${conversationOf(bot ?? cardIn(request).name)}`;
 }
 
@@ -96,31 +106,53 @@ function allowed(request: DeskRequest) {
 			return request.approval.status === "used" || request.approval.status === "approved";
 		case "app-change":
 			return ["used", "approved"].includes(request.approval.status) && !request.approval.tooLate;
+		case "push":
+			return request.approval.status === "used" || request.approval.status === "approved";
 		case "site":
 			return request.site.status === "allowed";
 		case "reconnect":
 			return request.reconnect.status === "reconnected";
 		case "uncertain":
 		case "app-uncertain":
+		case "push-uncertain":
 			return request.uncertain.status === "once";
 	}
 }
 
-function OpenConversation({ bot, onOpen }: { bot: Conversation; onOpen: (bot: string) => void }) {
+function OpenWhereAsked({ request, handlers }: { request: DeskRequest; handlers: DeskHandlers }) {
+	const { workThread, conversation, bot } = request;
+	const { onOpenWorkThread, onOpenConversation } = handlers;
+	const opensThread = workThread !== undefined && onOpenWorkThread !== undefined;
 	return (
 		<Button
 			variant="link"
 			size="xs"
-			onClick={() => onOpen(bot.id)}
-			className="h-auto w-fit max-w-full shrink-0 touch-manipulation px-0 has-data-[icon=inline-end]:pr-0"
+			onClick={() =>
+				opensThread ? onOpenWorkThread(workThread) : onOpenConversation(cardIn(request).id)
+			}
+			className="h-auto min-h-6 w-fit max-w-full touch-manipulation px-0 has-data-[icon=inline-end]:pr-0 max-md:min-h-11"
 		>
-			<span className="truncate">Open {conversationOf(bot.name)}</span>
+			<span className="truncate">
+				Open{" "}
+				{opensThread ? (
+					<>
+						thread<span className="sr-only"> “{request.task}”</span>
+					</>
+				) : conversation && conversation.id !== bot.id ? (
+					conversationOf(conversation.name)
+				) : (
+					<>
+						<span className="sr-only">{bot.name}’s </span>conversation
+					</>
+				)}
+			</span>
 			<HugeiconsIcon icon={ArrowRight01Icon} aria-hidden data-icon="inline-end" />
 		</Button>
 	);
 }
 
 function RequestCard({ request, handlers }: { request: DeskRequest; handlers: DeskHandlers }) {
+	const { onReadPrivateCode } = handlers;
 	const answer = (decision: DeskDecision) => handlers.onAnswer(request.id, decision);
 	if (request.kind === "approval") {
 		return (
@@ -142,6 +174,7 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 				onAnswer={(given) => answer({ kind: "site", answer: given })}
 				onUndo={() => answer({ kind: "undo-site" })}
 				onReadList={(text) => handlers.onReadList(text, request.id)}
+				onReadPrivateCode={onReadPrivateCode && (() => onReadPrivateCode(request.bot.name))}
 			/>
 		);
 	}
@@ -160,6 +193,27 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 			<UncertainAppRequest
 				bare
 				uncertain={request.uncertain}
+				onAnswer={(decision) => answer({ kind: "uncertain", decision })}
+			/>
+		);
+	}
+	if (request.kind === "push") {
+		return (
+			<PushApprovalRequest
+				bare
+				approval={request.approval}
+				app={request.app}
+				bot={request.bot.name}
+				onAnswer={(decision) => answer({ kind: "approval", decision })}
+			/>
+		);
+	}
+	if (request.kind === "push-uncertain") {
+		return (
+			<UncertainPushRequest
+				bare
+				uncertain={request.uncertain}
+				app={request.app}
 				onAnswer={(decision) => answer({ kind: "uncertain", decision })}
 			/>
 		);
@@ -184,32 +238,34 @@ function RequestCard({ request, handlers }: { request: DeskRequest; handlers: De
 }
 
 function Entry({ request, handlers }: { request: DeskRequest; handlers: DeskHandlers }) {
-	const { answered } = request;
+	const { answered, bot, task } = request;
 	return (
-		<li className="flex flex-col gap-2" aria-label={`${request.bot.name}, for “${request.task}”`}>
-			<p className="flex flex-wrap items-baseline justify-between gap-x-3 text-caption text-ink/70">
-				<span className="min-w-0 text-pretty wrap-anywhere">For “{request.task}”</span>
-				<span className="tabular-nums">
-					{answered
-						? `Answered ${whereOf(request)} · ${answered.at}`
-						: `Waiting ${waitedFor(request.waited)}`}
+		<li className="flex flex-col gap-3" aria-label={`${bot.name}, for “${task}”`}>
+			<div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 sm:grid-cols-[auto_minmax(0,1fr)_auto]">
+				<span className="size-10 *:size-full!">{bot.face}</span>
+				<div className="flex flex-col">
+					<h3 dir="auto" className="text-heading text-pretty wrap-anywhere">
+						{task}
+					</h3>
+					<p className="flex flex-wrap gap-x-3 text-caption text-ink/70">
+						<span className="min-w-0 wrap-anywhere">{bot.name}</span>
+						<span className="tabular-nums">
+							{answered
+								? `Answered ${whereOf(request)} · ${answered.at}`
+								: `Waiting ${minutesInWords(request.waited)}`}
+						</span>
+					</p>
+				</div>
+				<span className="min-w-0 max-sm:col-start-2">
+					<OpenWhereAsked request={request} handlers={handlers} />
 				</span>
-			</p>
+			</div>
 			<RequestCard request={request} handlers={handlers} />
-			{request.conversation && (
-				<OpenConversation bot={request.conversation} onOpen={handlers.onOpenConversation} />
-			)}
 		</li>
 	);
 }
 
-function AnsweredLine({
-	request,
-	onOpen,
-}: {
-	request: DeskRequest;
-	onOpen: (bot: string) => void;
-}) {
+function AnsweredLine({ request, handlers }: { request: DeskRequest; handlers: DeskHandlers }) {
 	const { answered } = request;
 	if (!answered) return null;
 	const good = allowed(request);
@@ -234,27 +290,10 @@ function AnsweredLine({
 					Answered {whereOf(request)} · {answered.at}
 				</p>
 				<span className="pt-1">
-					<OpenConversation bot={cardIn(request)} onOpen={onOpen} />
+					<OpenWhereAsked request={request} handlers={handlers} />
 				</span>
 			</div>
 		</li>
-	);
-}
-
-function Heading({
-	id,
-	count,
-	children,
-}: {
-	id: string;
-	count: number;
-	children: React.ReactNode;
-}) {
-	return (
-		<h3 id={id} className="flex items-baseline gap-2 text-heading">
-			<span className="min-w-0 wrap-anywhere">{children}</span>
-			<span className="text-caption font-normal text-ink/70 tabular-nums">{count}</span>
-		</h3>
 	);
 }
 
@@ -311,7 +350,6 @@ export function Desk({
 	const answered = requests.filter((request) => !seen.has(request.id) && request.answered);
 	const waiting = shown.filter((request) => !request.answered).length;
 	const oldest = [...shown].sort((a, b) => b.waited - a.waited);
-	const bots = [...new Set(oldest.map((request) => request.bot.id))];
 	return (
 		<div className="h-full overflow-y-auto overscroll-contain">
 			<div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-8 px-4 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-8 md:pt-8">
@@ -326,43 +364,24 @@ export function Desk({
 						it asks here and waits.
 					</EmptyPane>
 				)}
-				{bots.map((botId) => {
-					const own = oldest.filter((request) => request.bot.id === botId);
-					const bot = own[0]?.bot;
-					if (!bot) return null;
-					const { name, face } = bot;
-					const id = `desk-${botId}`;
-					return (
-						<section key={botId} aria-labelledby={id} className="flex flex-col gap-4">
-							<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-								<span className="size-8 shrink-0 *:size-full!">{face}</span>
-								<span className="min-w-0 flex-1">
-									<Heading id={id} count={own.filter((request) => !request.answered).length}>
-										{name}
-									</Heading>
-								</span>
-								<OpenConversation bot={bot} onOpen={handlers.onOpenConversation} />
-							</div>
-							<ul className="flex flex-col gap-6">
-								{own.map((request) => (
-									<Entry key={request.id} request={request} handlers={handlers} />
-								))}
-							</ul>
-						</section>
-					);
-				})}
+				{oldest.length > 0 && (
+					<ul aria-label="Requests" className="flex flex-col gap-8">
+						{oldest.map((request) => (
+							<Entry key={request.id} request={request} handlers={handlers} />
+						))}
+					</ul>
+				)}
 				{answered.length > 0 && (
 					<section aria-labelledby="desk-answered" className="flex flex-col gap-2">
-						<Heading id="desk-answered" count={answered.length}>
+						<h3 id="desk-answered" className="flex items-baseline gap-2 text-heading">
 							Answered
-						</Heading>
+							<span className="text-caption font-normal text-ink/70 tabular-nums">
+								{answered.length}
+							</span>
+						</h3>
 						<ul className="flex flex-col">
 							{answered.map((request) => (
-								<AnsweredLine
-									key={request.id}
-									request={request}
-									onOpen={handlers.onOpenConversation}
-								/>
+								<AnsweredLine key={request.id} request={request} handlers={handlers} />
 							))}
 						</ul>
 					</section>

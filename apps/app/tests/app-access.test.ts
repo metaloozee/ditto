@@ -33,6 +33,7 @@ async function withGitHub(...names: string[]) {
 	const ended: EndedAccess[] = [];
 	const access = new AppAccess(memoryStorage().storage.kv, {
 		isMember: () => true,
+		botWhoseAccessIsUsedBy: (worker) => worker,
 		connectedApps: async () => [
 			{
 				id: GITHUB,

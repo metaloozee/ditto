@@ -1,5 +1,5 @@
 import type { TurnSteer } from "../bot-rpc.ts";
-import type { ActionKind, GatedAction, Verdict } from "../workspace-rpc.ts";
+import type { ActionOf, RuledKind, TaskAuthority, Verdict } from "../workspace-rpc.ts";
 import { nameOfAction, labelOf } from "./apps.ts";
 
 const HOW_TO_ANSWER = `When unsure, answer "ask". Reply with JSON only: {"verdict": "allow" | "ask", "reason": "one short sentence"}.`;
@@ -35,9 +35,9 @@ Otherwise answer "allow".
 
 ${HOW_TO_ANSWER}`;
 
-export const REVIEWS: Record<ActionKind, string> = { shell: REVIEW_COMMAND, app: REVIEW_CHANGE };
+export const REVIEWS: Record<RuledKind, string> = { shell: REVIEW_COMMAND, app: REVIEW_CHANGE };
 
-const LEAKS: Record<ActionKind, string> = {
+const LEAKS: Record<RuledKind, string> = {
 	shell:
 		"could send any of that off the computer: in a request, an address, a message, an upload or a push, even to a site the owner approved.",
 	app: "would pass any of that on to a person or place the owner's message didn't name.",
@@ -47,7 +47,28 @@ export function withSteers(message: string, steered: readonly TurnSteer[] = []):
 	return [message, ...steered.map((each) => `The owner then said:\n${each.message}`)].join("\n\n");
 }
 
-function proposed(action: GatedAction, folder: string): string {
+export interface SteeredWork {
+	authority: TaskAuthority;
+	steered?: readonly TurnSteer[];
+}
+
+export function jointAuthority(
+	first: SteeredWork,
+	others: readonly SteeredWork[] = [],
+): TaskAuthority {
+	const steersOf = new Map<string, Map<string, TurnSteer>>();
+	for (const { authority, steered = [] } of [first, ...others]) {
+		const steers = steersOf.get(authority.message) ?? new Map<string, TurnSteer>();
+		for (const steer of steered) steers.set(steer.id, steer);
+		steersOf.set(authority.message, steers);
+	}
+	const message = [...steersOf]
+		.map(([asked, steers]) => withSteers(asked, [...steers.values()]))
+		.join("\n\nIn another message, the owner wrote:\n");
+	return { ...first.authority, message };
+}
+
+function proposed(action: ActionOf<RuledKind>, folder: string): string {
 	switch (action.kind) {
 		case "shell":
 			return `Run this shell command, in ${folder}:\n"""\n${action.command}\n"""`;
@@ -75,7 +96,7 @@ export function reviewPrompt({
 }: {
 	message: string;
 	brief?: { from: string; text: string };
-	action: GatedAction;
+	action: ActionOf<RuledKind>;
 	folder: string;
 	readFrom: string | null;
 	appsRead: readonly string[];

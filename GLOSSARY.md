@@ -58,7 +58,7 @@ One message from the owner to a bot and the bot's reply. A turn keeps the pair i
 
 **Steer**
 
-To send a bot a message that its running turn reads at its next step, instead of after the turn ends. The turn keeps its pair. A message the bot hasn't read when the owner stops the turn goes back to the owner unsent.
+To send a bot a message that its running turn reads at its next step, instead of after the turn ends. The turn keeps its pair. A message the bot hasn't read when the owner stops the turn goes back to the owner unsent. In a **Work thread** every message of the owner steers, and what the thread never read before it ended goes back to the owner unsent.
 _Avoid_: Interrupt, inject
 
 **Grant**
@@ -84,27 +84,32 @@ Ditto, the permanent bot in a workspace. The owner can ask it to assign work to 
 
 **Specialist**
 
-A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. When longer work fits none of them, Ditto offers to add one and waits for the owner's answer. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder and files backup go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
+A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. It does the work the owner gives it by name, and work that needs an app only it can use. Ditto creates one only when the owner asks. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder, files backup and work threads go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
 _Avoid_: Subagent, worker
+
+**Work thread**
+
+A separate session of one bot, which does one piece of longer work the owner asked that bot for while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, uses its bot's apps and approved sites, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so no other bot talks in it. The owner can write to it while it works. Three run at once in a workspace, and the rest wait for a place in order. One at a time uses the shared computer, in a folder of its own, and those that need it wait their turn while the others go on.
+_Avoid_: Subagent, background job. “Thread” alone in documents, though the interface says it where only a work thread can be meant
 
 **Task**
 
-A piece of work one bot assigned another, with one responsible bot. It acts on the owner's original message, and a specialist can hand part of it on as a subtask.
+A piece of work one bot assigned another, or gave a work thread of its own, with one responsible bot or work thread. It acts on the owner's original message, and a specialist can hand part of it on as a subtask.
 _Avoid_: Job, ticket
 
 **Brief**
 
-What the assigning bot wrote to explain a task. It is that bot's word, so it authorises nothing the owner didn't ask for.
+What the assigning bot wrote to explain a task to a specialist or a work thread, with whatever it adds while a work thread works. It is that bot's word, so it authorises nothing the owner didn't ask for.
 _Avoid_: Prompt, instructions
 
 **Proposed result**
 
-What a specialist says it found or made for a task, with the files it published. It doesn't finish the task: the bot that assigned the task checks it against the task's requirements first. Ditto checks the tasks it assigned, and a specialist checks the subtasks it handed on.
+What a specialist or a work thread says it found or made for a task, with the files it published. It doesn't finish the task: the bot that assigned the task checks it against the task's requirements first. Ditto checks the tasks it assigned, a specialist checks the subtasks it handed on, and any bot checks its own work threads.
 _Avoid_: Completion, answer
 
 **Stalled task**
 
-A task whose specialist stopped, or went silent and couldn’t be brought back, without a proposed result. Nobody works on it until Ditto gives it back to the same specialist. Only Ditto does: a specialist whose subtask stalled does that part itself or goes on without it. A task that waits for the owner, a subtask or a model connection isn't stalled.
+A task whose specialist or work thread stopped, or went silent and couldn’t be brought back, without a proposed result. Nobody works on it until Ditto gives it back to the same specialist. Only Ditto does: a specialist whose subtask stalled does that part itself or goes on without it. A work thread is given its task again by the bot that started it. A task that waits for the owner, a command, a subtask, a place among the running work threads, its turn on the shared computer or a model connection isn't stalled.
 _Avoid_: Stuck, timed out
 
 **Requirement**
@@ -134,12 +139,12 @@ _Avoid_: Right panel, right sidebar
 
 **Shared computer**
 
-A workspace’s on-demand Linux computer for running programs, using a public browser, and working with files. Its disk and running processes are untrusted. Bots share the files and the computer has no authority to use the owner’s accounts.
+A workspace’s on-demand Linux computer for running programs, using a public browser, and working with files. Its disk and running processes are untrusted. Bots share the files, private code among them, and the computer has no authority to use the owner’s accounts. Git on it can reach a repository under **Private repository access**, but the token is added outside it.
 _Avoid_: Sandbox, desktop, VM
 
 **Screen**
 
-The desktop, with its own browser, that one bot holds on the shared computer while it works there. The bot gives it back when its turn ends or pauses. A workspace has a limited number, and a bot that needs one when all are held waits up to five minutes for one. The shared browser isn't a screen.
+The desktop, with its own browser, that one bot or work thread holds on the shared computer while it works there. It gives the screen back when its turn ends or pauses. The owner sees a work thread's screen under its bot's name. A workspace has a limited number, and a bot that needs one when all are held waits up to five minutes for one. The shared browser isn't a screen.
 _Avoid_: Desktop, session, display
 
 **Shared browser**
@@ -180,6 +185,11 @@ The preferences and facts the owner explicitly shares for use by the whole team.
 
 Permission the owner gives Ditto to use one account at an external service on their behalf. Composio holds the access. Two accounts of one app are two app connections. Access is per bot: the owner switches an app connection on for each bot, and for GitHub chooses which repositories that bot can use. A new app connection is off for every bot. An app connection is separate from a Ditto sign-in method and from a model connection.
 
+**Private repository access**
+
+Permission for Ditto to download code from the private repositories the owner picked on GitHub. It comes from the deployment's GitHub App, not from Composio, so it is apart from the GitHub **App connection**, though the owner sees one GitHub with one Disconnect. A repository opens only when the owner chose it on GitHub and also switched it on for the bot. Only that bot's work threads use it.
+_Avoid_: Installation, GitHub App access
+
 **Deliverable**
 
 A file a bot publishes as the output of a task. The owner can open it after the shared computer stops.
@@ -216,12 +226,12 @@ _Avoid_: Permission prompt, popup
 
 **Approval request**
 
-A bot asking the owner to approve one exact action, such as running a shell command or making a change in an app. For a change in an app it shows the account, the action and the complete arguments. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
+A bot asking the owner to approve one exact action, such as running a shell command or making a change in an app. For a change in an app it shows the account, the action and the complete arguments. For a push to GitHub it shows the repository, the branch, the commit with its changed files, and the title and text of the pull request that opens with it. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
 _Avoid_: Permission, consent
 
 **Uncertain action**
 
-A command sent to the shared computer, or a change sent to an app, whose answer was lost, so nobody can tell whether it happened. A change in an app can’t be looked up. The owner allows one more try or none, wherever it was sent: in a task, in the bot's own conversation or in a group thread. The bot waits for that answer. It is not an approval request: the action was already allowed once.
+A command sent to the shared computer, a change sent to an app or a push to GitHub whose answer was lost, so nobody can tell whether it happened. A change in an app can’t be looked up. A push can: Ditto looks for the branch and commit on GitHub first, and asks the owner only if they aren’t there. The owner allows one more try or none, wherever it was sent: in a task, in the bot's own conversation or in a group thread. The bot waits for that answer. It is not an approval request: the action was already allowed once.
 _Avoid_: Failed action, timeout
 
 **Action rule**
@@ -236,5 +246,5 @@ _Avoid_: Classifier, auto mode
 
 **Files backup**
 
-A private R2 archive of one bot’s folder under `/work`. Each bot on the team has its own, deleted with the bot. Other files under `/work`, the shell user’s home and the browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop. Recovery after a crash uses each bot’s last successful backup.
+A private R2 archive of one bot’s or work thread’s folder under `/work`. Each bot on the team has its own, deleted with the bot, and so has each work thread that ran a command. A work thread’s folder and backup go with its bot, or seven days after the thread finished; its conversation stays. Other files under `/work`, the shell user’s home and the browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop and, within a time limit, before the computer stops at its deadline. Recovery after a crash uses the last successful backup of each bot and of each unfinished work thread.
 _Avoid_: Snapshot, checkpoint (for the archive itself)

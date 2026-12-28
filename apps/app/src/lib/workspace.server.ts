@@ -3,7 +3,7 @@ import { getCookie, getRequestHeaders } from "@tanstack/react-start/server";
 import { env } from "cloudflare:workers";
 
 import type { Fact, History, Pending } from "../bot-rpc.ts";
-import type { Member } from "../workspace-rpc.ts";
+import type { Member, WorkspaceRpc, WorkThreadView } from "../workspace-rpc.ts";
 import type { OpenedBot } from "./bot-model.ts";
 import type { Pair } from "./model-access.ts";
 import { type Admitted, admit } from "./workspace-gateway.server.ts";
@@ -19,6 +19,12 @@ export async function openPersonalWorkspace(): Promise<{ admitted: Admitted; ope
 	const opened = await admitted.workspace.open(admitted.workspaceId, admitted.accountId);
 	if ("refused" in opened) throw new Error("This workspace belongs to another account");
 	return { admitted, opened };
+}
+
+export async function readWorkThread({ workspace }: Admitted, id: string): Promise<WorkThreadView> {
+	const found: Awaited<ReturnType<WorkspaceRpc["workThread"]>> = await workspace.workThread(id);
+	if (!found) throw notFound();
+	return found.view;
 }
 
 export async function readBot({ workspace }: Admitted, botId: string): Promise<OpenedBot> {

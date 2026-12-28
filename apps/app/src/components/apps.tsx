@@ -3,14 +3,23 @@ import {
 	ArrowDown01Icon,
 	Cancel01Icon,
 	Key01Icon,
+	LinkSquare02Icon,
 	Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { memo, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import {
+	type ComponentProps,
+	memo,
+	type ReactNode,
+	useCallback,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 
 import { AppTile, SearchField } from "#/components/app-tile.tsx";
-import { AccountLine, refused } from "#/components/bot-apps.tsx";
+import { AccountLine, refused, repositories } from "#/components/bot-apps.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { TaskSheet } from "#/components/model-access.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
@@ -25,6 +34,8 @@ import {
 	type AppRule,
 	type Disconnected,
 	matchingApps,
+	type CodeProblem,
+	type PrivateCode,
 	type UnrevokedApp,
 	type WhyUnrevoked,
 } from "#/lib/apps.ts";
@@ -45,9 +56,15 @@ export interface AppsHandlers {
 	onReload: () => void;
 }
 
+export interface PrivateCodeChoice {
+	access: PrivateCode;
+	onChoose: () => Promise<string | undefined>;
+}
+
 export function AppsPage({
 	catalogue,
 	connections,
+	privateCode,
 	unrevoked = [],
 	opened,
 	problem,
@@ -55,6 +72,7 @@ export function AppsPage({
 }: {
 	catalogue: Catalogue;
 	connections: readonly AppConnection[];
+	privateCode?: PrivateCodeChoice;
 	unrevoked?: readonly UnrevokedApp[];
 	opened?: App;
 	problem?: ConnectProblem;
@@ -77,6 +95,7 @@ export function AppsPage({
 		setManaging(accountsOf(app).length > 0);
 	};
 	const close = () => setOpen(undefined);
+	const codeOfShown = shown?.id === "github" ? privateCode : undefined;
 	const apps = catalogue.state === "ready" ? catalogue.apps : [];
 	const connected = [...new Map(connections.map(({ app }) => [app.id, app])).values()];
 	const browsing = !query.trim() && !kind;
@@ -185,6 +204,7 @@ export function AppsPage({
 						app={shown}
 						open={open !== undefined && !managing}
 						problem={failed}
+						privateCode={codeOfShown?.access}
 						onClose={close}
 						onConnect={handlers.onConnect}
 					/>
@@ -192,9 +212,12 @@ export function AppsPage({
 						key={`manage-${shown.id}`}
 						app={shown}
 						accounts={accountsOf(shown)}
+						privateCode={codeOfShown}
 						open={open !== undefined && managing}
 						onClose={close}
-						onAnother={catalogue.state === "off" ? undefined : () => setManaging(false)}
+						onAnother={
+							catalogue.state === "off" || codeOfShown ? undefined : () => setManaging(false)
+						}
 						{...handlers}
 					/>
 				</>
@@ -572,16 +595,34 @@ export const PROBLEMS: Record<ConnectProblem, (app: string) => string> = {
 		`The ${app} account you signed in with is already connected, so nothing was added. To add another, sign in to that one at ${app} first.`,
 };
 
+const Reason = ({ bad, children }: { bad: boolean; children: string }) => (
+	<p
+		role={bad ? "alert" : "status"}
+		className={cn("flex items-start gap-2 text-pretty", bad ? "text-danger" : "text-ink/70")}
+	>
+		<HugeiconsIcon
+			icon={bad ? Alert02Icon : Cancel01Icon}
+			aria-hidden
+			className="relative top-0.5 size-4 shrink-0"
+		/>
+		{children}
+	</p>
+);
+
+const Leaves = () => <HugeiconsIcon icon={LinkSquare02Icon} aria-hidden data-icon="inline-end" />;
+
 function ConnectSheet({
 	app,
 	open,
 	problem,
+	privateCode,
 	onClose,
 	onConnect,
 }: {
 	app: App;
 	open: boolean;
 	problem?: ConnectProblem;
+	privateCode?: PrivateCode;
 	onClose: () => void;
 	onConnect: AppsHandlers["onConnect"];
 }) {
@@ -589,6 +630,13 @@ function ConnectSheet({
 	const [error, setError] = useState(problem && PROBLEMS[problem](app.name));
 	const cancelled = problem === "cancelled" && error === PROBLEMS.cancelled(app.name);
 	const everyRepository = app.hasRepositories;
+	const connect = async () => {
+		setLeaving(true);
+		setError(undefined);
+		setError(await onConnect(app.id));
+		setLeaving(false);
+	};
+	const why = error && <Reason bad={!cancelled}>{error}</Reason>;
 	if (app.missingSetup) {
 		return (
 			<TaskSheet
@@ -600,6 +648,33 @@ function ConnectSheet({
 			/>
 		);
 	}
+	if (privateCode) {
+		return (
+			<TaskSheet
+				open={open}
+				onOpenChange={(next) => !next && !leaving && onClose()}
+				title={app.name}
+				actions={
+					<Button loading={leaving} onClick={() => void connect()}>
+						Connect {app.name}
+						<Leaves />
+					</Button>
+				}
+			>
+				<div className="flex flex-col gap-4">
+					{why}
+					<p className="text-pretty">
+						{privateCode.state === "not-set-up"
+							? "Let your bots work on your issues and pull requests."
+							: "Let your bots work on your issues, pull requests and code."}
+					</p>
+					<p className="text-pretty text-ink/70">
+						Composio stores this access, and may keep copies of what your bots read with it.
+					</p>
+				</div>
+			</TaskSheet>
+		);
+	}
 	return (
 		<TaskSheet
 			open={open}
@@ -608,15 +683,7 @@ function ConnectSheet({
 			description={app.what}
 			actions={
 				<>
-					<Button
-						loading={leaving}
-						onClick={async () => {
-							setLeaving(true);
-							setError(undefined);
-							setError(await onConnect(app.id));
-							setLeaving(false);
-						}}
-					>
+					<Button loading={leaving} onClick={() => void connect()}>
 						Continue to {app.name}
 					</Button>
 					<Button variant="ghost" disabled={leaving} onClick={onClose}>
@@ -626,22 +693,7 @@ function ConnectSheet({
 			}
 		>
 			<div className="flex flex-col gap-4">
-				{error && (
-					<p
-						role={cancelled ? "status" : "alert"}
-						className={cn(
-							"flex items-start gap-2 text-pretty",
-							cancelled ? "text-ink/70" : "text-danger",
-						)}
-					>
-						<HugeiconsIcon
-							icon={cancelled ? Cancel01Icon : Alert02Icon}
-							aria-hidden
-							className="relative top-0.5 size-4 shrink-0"
-						/>
-						{error}
-					</p>
-				)}
+				{why}
 				<ol className="flex flex-col">
 					<Stop mark={<AppTile app={app} />} title={app.name}>
 						{everyRepository
@@ -715,7 +767,7 @@ function AccessPage({ app, variant }: { app: App; variant?: "outline" }) {
 				href={app.accessPage}
 				target="_blank"
 				rel="noreferrer"
-				className={buttonVariants({ variant })}
+				className={cn(buttonVariants({ variant }), "max-md:h-11")}
 			>
 				Open {app.name}’s access page
 			</a>
@@ -766,6 +818,7 @@ function Unrevoked({
 function AppSheet({
 	app,
 	accounts,
+	privateCode,
 	open,
 	onClose,
 	onAnother,
@@ -776,6 +829,7 @@ function AppSheet({
 }: {
 	app: App;
 	accounts: readonly AppConnection[];
+	privateCode?: PrivateCodeChoice;
 	open: boolean;
 	onClose: () => void;
 	onAnother?: () => void;
@@ -783,6 +837,8 @@ function AppSheet({
 	const [view, setView] = useState<View>({ at: "accounts" });
 	const [ending, setEnding] = useState(false);
 	const done = useRef<HTMLButtonElement>(null);
+	const accountName = useRef<HTMLDivElement>(null);
+	const only = privateCode && accounts.length === 1 ? accounts[0] : undefined;
 	const close = () => {
 		if (ending) return;
 		if (view.at === "left") void onSeenUnrevoked(view.connection.id, view.why);
@@ -790,6 +846,53 @@ function AppSheet({
 		setView({ at: "accounts" });
 	};
 	const sheet = { open, onOpenChange: (next: boolean) => !next && close() };
+
+	if (view.at === "accounts" && privateCode && only) {
+		return (
+			<TaskSheet
+				{...sheet}
+				title={app.name}
+				initialFocus={() => accountName.current ?? true}
+				actions={
+					<>
+						{only.expired && (
+							<ReconnectButton key="reconnect" connection={only} onReconnect={onReconnect} />
+						)}
+						{privateCode.access.state !== "not-set-up" && (
+							<ChooseCode key="code" {...privateCode} isPrimary={!only.expired} />
+						)}
+						<Button
+							key="disconnect"
+							variant={privateCode.access.state === "added" ? "outline" : "ghost"}
+							onClick={() => setView({ at: "ask", connection: only })}
+						>
+							Disconnect
+						</Button>
+					</>
+				}
+			>
+				<div className="flex flex-col gap-4">
+					<div
+						ref={accountName}
+						tabIndex={-1}
+						className="flex min-w-0 items-center gap-3 outline-none"
+					>
+						<AppTile app={app} />
+						<div className="flex min-w-0 flex-1 flex-col">
+							<WhoseAccount connection={only} />
+							{privateCode.access.state === "added" && (
+								<span className="text-caption text-ink/70 tabular-nums">
+									{repositories(privateCode.access.repositories, "private")}
+								</span>
+							)}
+						</div>
+					</div>
+					<CodeProblem access={privateCode.access} />
+					<SavedRules connection={only} onRemoveRule={onRemoveRule} />
+				</div>
+			</TaskSheet>
+		);
+	}
 
 	if (view.at === "accounts") {
 		return (
@@ -846,14 +949,17 @@ function AppSheet({
 		);
 	}
 
+	const losesCode = only && privateCode?.access.state === "added";
 	return (
 		<TaskSheet
 			{...sheet}
-			title={`Disconnect ${account}?`}
+			title={`Disconnect ${only ? app.name : account}?`}
 			description={
-				connection.bots.length > 0
-					? `${listed(connection.bots)} ${connection.bots.length === 1 ? "loses" : "lose"} it at once, and work that needs it stops.`
-					: "No bot is using it."
+				losesCode
+					? "Your bots can’t fetch or push private code any more. Code already on the computer stays there."
+					: connection.bots.length > 0
+						? `${listed(connection.bots)} ${connection.bots.length === 1 ? "loses" : "lose"} it at once, and work that needs it stops.`
+						: "No bot is using it."
 			}
 			actions={
 				<>
@@ -890,9 +996,11 @@ function AppSheet({
 				</>
 			}
 		>
-			<p className="text-pretty text-ink/70">
-				Past answers, files, your models and how you sign in to Ditto stay as they are.
-			</p>
+			{!only && (
+				<p className="text-pretty text-ink/70">
+					Past answers, files, your models and how you sign in to Ditto stay as they are.
+				</p>
+			)}
 		</TaskSheet>
 	);
 }
@@ -914,18 +1022,12 @@ function Account({
 	onDisconnect: () => void;
 	onRemoveRule: AppsHandlers["onRemoveRule"];
 }) {
-	const { app, who, expired, bots, rules } = connection;
-	const [open, setOpen] = useState(false);
-	const [leaving, setLeaving] = useState(false);
+	const { app, who, expired, bots } = connection;
 	return (
 		<li className="flex flex-col gap-1 rounded-lg bg-ink/6 p-3">
 			<div className="flex flex-wrap items-start gap-x-3 gap-y-2">
 				<div className="flex min-w-0 flex-1 basis-40 flex-col">
-					{who && !expired ? (
-						<span className="font-medium wrap-anywhere">{who}</span>
-					) : (
-						<AccountLine connection={connection} />
-					)}
+					<WhoseAccount connection={connection} />
 					<span className="text-caption text-pretty text-ink/70">
 						{bots.length === 0
 							? "Off for every bot"
@@ -934,77 +1036,160 @@ function Account({
 				</div>
 				<div className="flex gap-2">
 					{expired && (
-						<Button
+						<ReconnectButton
 							size="sm"
 							variant="secondary"
-							loading={leaving}
-							onClick={async () => {
-								setLeaving(true);
-								const reason = await onReconnect(connection.id);
-								setLeaving(false);
-								if (reason) refused(reason);
-							}}
-						>
-							Reconnect<span className="sr-only"> {who ?? app.name}</span>
-						</Button>
+							className="max-md:h-11"
+							connection={connection}
+							onReconnect={onReconnect}
+						/>
 					)}
-					<Button size="sm" variant="outline" onClick={onDisconnect}>
+					<Button size="sm" variant="outline" className="max-md:h-11" onClick={onDisconnect}>
 						Disconnect<span className="sr-only"> {who ?? app.name}</span>
 					</Button>
 				</div>
 			</div>
-			{rules.length > 0 && (
-				<>
-					<button
-						type="button"
-						aria-expanded={open}
-						onClick={() => setOpen(!open)}
-						className={cn(
-							PRESS,
-							"flex min-h-9 w-fit items-center gap-2 rounded-lg text-caption font-medium text-ink/70 max-md:min-h-11",
-						)}
-					>
-						{countOf(rules)}
-						<HugeiconsIcon
-							icon={ArrowDown01Icon}
-							aria-hidden
-							className={cn(
-								"size-3.5 transition-[rotate] duration-200 ease-out-strong motion-reduce:transition-none",
-								open && "rotate-180",
-							)}
-						/>
-					</button>
-					{open && (
-						<ul>
-							{rules.map((rule) => (
-								<li key={rule.id} className="flex min-h-10 items-center gap-2">
-									<span className="flex min-w-0 flex-1 flex-col text-pretty">
-										{rule.action}
-										{rule.effect !== "allow" && (
-											<span className="text-caption text-ink/70">
-												{rule.effect === "deny" ? "Never allowed" : "Always asks"}
-											</span>
-										)}
-									</span>
-									<Button
-										size="sm"
-										variant="outline"
-										onClick={async () => {
-											const reason = await onRemoveRule(connection.id, rule.id);
-											if (reason) refused(reason);
-										}}
-									>
-										{rule.effect === "allow" ? "Ask again" : "Remove"}
-										<span className="sr-only">
-											{rule.effect === "allow" ? " for" : " the rule for"} {rule.action}
-										</span>
-									</Button>
-								</li>
-							))}
-						</ul>
-					)}
-				</>
-			)}
+			<SavedRules connection={connection} onRemoveRule={onRemoveRule} />
 		</li>
+	);
+}
+
+const WhoseAccount = ({ connection }: { connection: AppConnection }) =>
+	connection.who && !connection.expired ? (
+		<span className="font-medium wrap-anywhere">{connection.who}</span>
+	) : (
+		<AccountLine connection={connection} />
+	);
+
+function ReconnectButton({
+	connection: { id, app, who },
+	onReconnect,
+	...look
+}: {
+	connection: AppConnection;
+	onReconnect: AppsHandlers["onReconnect"];
+} & Pick<ComponentProps<typeof Button>, "size" | "variant" | "className">) {
+	const [leaving, setLeaving] = useState(false);
+	return (
+		<Button
+			{...look}
+			loading={leaving}
+			onClick={async () => {
+				setLeaving(true);
+				const reason = await onReconnect(id);
+				setLeaving(false);
+				if (reason) refused(reason);
+			}}
+		>
+			Reconnect<span className="sr-only"> {who ?? app.name}</span>
+		</Button>
+	);
+}
+
+function ChooseCode({ access, onChoose, isPrimary }: PrivateCodeChoice & { isPrimary: boolean }) {
+	const [leaving, setLeaving] = useState(false);
+	const isAdded = access.state === "added";
+	return (
+		<Button
+			variant={isPrimary && !isAdded ? "default" : "outline"}
+			loading={leaving}
+			onClick={async () => {
+				setLeaving(true);
+				const reason = await onChoose();
+				setLeaving(false);
+				if (reason) refused(reason);
+			}}
+		>
+			{isAdded ? "Change repositories" : "Add private code"}
+			<span className="sr-only"> on GitHub</span>
+			<Leaves />
+		</Button>
+	);
+}
+
+const CODE_PROBLEM_TEXTS: Record<CodeProblem | "removed", string> = {
+	cancelled: "You cancelled on GitHub. Nothing changed.",
+	failed: "GitHub didn’t confirm your access. Try again.",
+	requested: "An owner of the organization has to approve this on GitHub first.",
+	"other-account":
+		"You’re signed in to GitHub with a different account. Switch to this one there, then try again.",
+	removed: "Private code was turned off on GitHub. Add it again to carry on.",
+};
+
+function CodeProblem({ access }: { access: PrivateCode }) {
+	if (access.state === "not-set-up") {
+		return (
+			<p className="text-pretty text-ink/70">
+				Private code isn’t set up on this Ditto. Ask whoever runs it.
+			</p>
+		);
+	}
+	const { problem } = access;
+	const isProblem = problem !== "cancelled" && problem !== "requested";
+	return problem && <Reason bad={isProblem}>{CODE_PROBLEM_TEXTS[problem]}</Reason>;
+}
+
+function SavedRules({
+	connection,
+	onRemoveRule,
+}: {
+	connection: AppConnection;
+	onRemoveRule: AppsHandlers["onRemoveRule"];
+}) {
+	const { rules } = connection;
+	const [open, setOpen] = useState(false);
+	if (rules.length === 0) return null;
+	return (
+		<div className="flex flex-col">
+			<button
+				type="button"
+				aria-expanded={open}
+				onClick={() => setOpen(!open)}
+				className={cn(
+					PRESS,
+					"flex min-h-9 w-fit items-center gap-2 rounded-lg text-caption font-medium text-ink/70 max-md:min-h-11",
+				)}
+			>
+				{countOf(rules)}
+				<HugeiconsIcon
+					icon={ArrowDown01Icon}
+					aria-hidden
+					className={cn(
+						"size-3.5 transition-[rotate] duration-200 ease-out-strong motion-reduce:transition-none",
+						open && "rotate-180",
+					)}
+				/>
+			</button>
+			{open && (
+				<ul>
+					{rules.map((rule) => (
+						<li key={rule.id} className="flex min-h-10 items-center gap-2">
+							<span className="flex min-w-0 flex-1 flex-col text-pretty">
+								{rule.action}
+								{rule.effect !== "allow" && (
+									<span className="text-caption text-ink/70">
+										{rule.effect === "deny" ? "Never allowed" : "Always asks"}
+									</span>
+								)}
+							</span>
+							<Button
+								size="sm"
+								variant="outline"
+								className="max-md:h-11"
+								onClick={async () => {
+									const reason = await onRemoveRule(connection.id, rule.id);
+									if (reason) refused(reason);
+								}}
+							>
+								{rule.effect === "allow" ? "Ask again" : "Remove"}
+								<span className="sr-only">
+									{rule.effect === "allow" ? " for" : " the rule for"} {rule.action}
+								</span>
+							</Button>
+						</li>
+					))}
+				</ul>
+			)}
+		</div>
 	);
 }

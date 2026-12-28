@@ -5,6 +5,7 @@ import {
 	type ActionApproval,
 	type AnsweredVia,
 	answeredViaSchema,
+	type DeskAction,
 	type TaskAction,
 	type TaskState,
 	type TaskView,
@@ -20,6 +21,7 @@ import { changeOf } from "./app-changes.ts";
 import { approvalSchema } from "./approvals.ts";
 import type { AppChange, UncertainAppChange } from "./apps.ts";
 import { refusalSchema } from "./model-access-api.ts";
+import type { UncertainPush } from "./pushes.ts";
 import { publicationSchema } from "./turn.ts";
 
 export type Phase =
@@ -126,7 +128,7 @@ export const ANSWERED = {
 		"You allowed one more try, but access ended first, so it wasn’t tried again. The first request may still have gone through.",
 } as const;
 
-const stateSchema: z.ZodMiniType<TaskState> = z.enum([
+export const stateSchema: z.ZodMiniType<TaskState> = z.enum([
 	"pending",
 	"assigned",
 	"running",
@@ -137,12 +139,18 @@ const stateSchema: z.ZodMiniType<TaskState> = z.enum([
 	"cancelled",
 ]);
 
-const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
+export const waitSchema: z.ZodMiniType<TaskWait> = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("approval"), id: z.string() }),
-	z.object({ kind: z.literal("uncertain"), id: z.string() }),
+	z.object({
+		kind: z.literal("uncertain"),
+		id: z.string(),
+		checking: z.optional(z.literal(true)),
+	}),
 	z.object({ kind: z.literal("site"), host: z.string() }),
 	z.object({ kind: z.literal("reconnect"), id: z.string(), app: z.string() }),
 	z.object({ kind: z.literal("subtasks") }),
+	z.object({ kind: z.literal("place") }),
+	z.object({ kind: z.literal("computer") }),
 	z.object({
 		kind: z.literal("check"),
 		checking: z.optional(z.literal(true)),
@@ -173,6 +181,7 @@ export const actionSchema: z.ZodMiniType<TaskAction> = z.intersection(
 		answeredAt: z.optional(z.string()),
 		answeredVia: z.optional(answeredViaSchema),
 		tooLate: z.optional(tooLateSchema),
+		missing: z.optional(z.literal(true)),
 	}),
 );
 
@@ -205,7 +214,8 @@ function phaseOf({ state, waitsFor }: Pick<Standing, "state" | "waitsFor">): Pha
 	if (waitsFor?.kind === "check") return waitsFor.checking ? "verifying" : "proposed";
 	if (waitsFor?.kind === "return") return "returned";
 	if (!waitsOnOwner(waitsFor)) return "waiting";
-	return waitsFor.kind === "uncertain" ? "uncertain" : "approval";
+	if (waitsFor.kind !== "uncertain") return "approval";
+	return waitsFor.checking ? "waiting" : "uncertain";
 }
 
 function noteOf({ bot, state, waitsFor, missing }: Standing): string | undefined {
@@ -242,7 +252,7 @@ const shown = (task: Standing | TaskView["subtasks"][number]) => ({
 const timeOf = (at: string) =>
 	new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
-export function uncertainActionOf(action: TaskAction): UncertainAction {
+function uncertainActionOf(action: TaskAction): UncertainAction {
 	const time = timeOf(action.sentAt);
 	switch (action.kind) {
 		case "shell":
@@ -262,8 +272,29 @@ export function uncertainActionOf(action: TaskAction): UncertainAction {
 				risk: `Check in ${action.app.name} first. Ditto can’t look it up, and trying again could do it twice.`,
 				status: action.tooLate ?? action.answer ?? "waiting",
 			};
+		case "push":
+			return {
+				what: actionText(action),
+				happened: `Ditto pushed at ${time} and ${action.app.name} never answered.`,
+				risk: action.missing
+					? "Ditto then looked, and the branch isn’t there."
+					: "Ditto is looking for the branch, and won’t push again until it knows.",
+				status: action.tooLate ?? action.answer ?? "waiting",
+			};
 	}
 }
+
+export const uncertainPushOf = (
+	{ status }: UncertainAction,
+	action: TaskAction,
+): UncertainPush | undefined =>
+	action.kind === "push"
+		? {
+				push: action,
+				sentAt: timeOf(action.sentAt),
+				status: status === "waiting" ? (action.missing ? "missing" : "checking") : status,
+			}
+		: undefined;
 
 export const uncertainChangeOf = (
 	{ change, status }: UncertainAction,
@@ -276,13 +307,16 @@ export const uncertainChangeOf = (
 		status,
 	};
 
+const asLeft = (uncertain: UncertainAction, isOver: boolean): UncertainAction =>
+	isOver && uncertain.status === "waiting" ? { ...uncertain, status: "expired" } : uncertain;
+
+export const uncertainOutsideTask = ({ action, isOver = false }: DeskAction): UncertainAction =>
+	asLeft(uncertainActionOf(action), isOver);
+
 export function uncertainOf(view: TaskView, action: TaskAction): UncertainAction {
 	const task = [view, ...view.subtasks].find(({ id }) => id === action.task);
-	const uncertain = uncertainActionOf(action);
-	const expired = uncertain.status === "waiting" && task && isOver(shown(task));
 	return {
-		...uncertain,
-		...(expired ? { status: "expired" as const } : {}),
+		...asLeft(uncertainActionOf(action), task !== undefined && isOver(shown(task))),
 		...(unsettledIn(view)?.id === action.id ? { awaited: true as const } : {}),
 	};
 }
@@ -316,7 +350,7 @@ function effectsOf(view: TaskView): Pick<Task, "confirmed" | "unknown"> {
 	const unknown = view.actions.filter(({ outcome }) => outcome !== "confirmed");
 	return {
 		...(confirmed.length
-			? { confirmed: confirmed.map((each) => said(each, each.kind === "app" ? "made" : "run")) }
+			? { confirmed: confirmed.map((each) => said(each, each.kind === "shell" ? "run" : "made")) }
 			: {}),
 		...(unknown.length
 			? {

@@ -7,6 +7,7 @@ import {
 	type ConnectedApp,
 	type Disconnected,
 	type OfferedApps,
+	type PrivateCode,
 	type UnrevokedApp,
 	type WhyUnrevoked,
 	whyUnrevokedSchema,
@@ -140,6 +141,17 @@ export async function disconnectApp(
 
 export const leaveToConnect = (app: string) =>
 	leaveThrough(`/api/apps/${encodeURIComponent(app)}/connect`);
+
+const privateCodeSchema: z.ZodMiniType<PrivateCode> = z.discriminatedUnion("state", [
+	z.object({ state: z.literal("absent"), problem: z.optional(z.literal("removed")) }),
+	z.object({ state: z.literal("added"), repositories: z.number() }),
+	z.object({ state: z.literal("not-set-up") }),
+]);
+
+export const readPrivateCode = () =>
+	fetchParsed("/api/apps/github/private-code", { cache: "no-store" }, privateCodeSchema);
+
+export const leaveToChooseCode = () => leaveThrough("/api/apps/github/private-code");
 
 export const leaveToReconnect = (connection: string) =>
 	leaveThrough(`/api/apps/connections/${connection}/reconnect`);

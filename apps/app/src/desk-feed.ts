@@ -16,6 +16,18 @@ import type {
 
 const TAG = "desk";
 
+export const approvalAsShown = (approval: ActionApproval, bot: string): ActionApproval =>
+	bot === approval.bot ? approval : { ...approval, bot, folder: approval.bot };
+
+export function siteAsShown(site: BlockedSite, botBehind: (worker: string) => string): BlockedSite {
+	const { settledBy } = site;
+	return {
+		...site,
+		bot: botBehind(site.bot),
+		...(settledBy && { settledBy: { ...settledBy, bot: botBehind(settledBy.bot) } }),
+	};
+}
+
 export interface DeskSources {
 	deletedBots: () => Promise<Member[]>;
 	approvals: () => ActionApproval[];
@@ -25,6 +37,8 @@ export interface DeskSources {
 	actionsOutsideTasks: () => Omit<DeskAction, "title">[];
 	taskTitle: (task: string) => string | undefined;
 	turnTitle: (bot: string, turn: string) => string | undefined;
+	botBehind: (worker: string) => string;
+	workThread: (worker: string) => string | undefined;
 	activity: () => Record<string, BotActivity>;
 	recheckActivity: () => Promise<boolean>;
 }
@@ -76,8 +90,21 @@ export class DeskFeed {
 	}
 
 	async #frame(deleted?: Member[]): Promise<string> {
-		const { approvals, sites, reconnects, tasks, actionsOutsideTasks, taskTitle, turnTitle } =
-			this.#sources;
+		const {
+			approvals,
+			sites,
+			reconnects,
+			tasks,
+			actionsOutsideTasks,
+			taskTitle,
+			turnTitle,
+			botBehind,
+			workThread,
+		} = this.#sources;
+		const threadOf = (worker: string) => {
+			const id = workThread(worker);
+			return id === undefined ? {} : { workThread: id };
+		};
 		const asked = approvals();
 		const blocked = sites();
 		const lost = actionsOutsideTasks();
@@ -89,27 +116,34 @@ export class DeskFeed {
 			...blocked.flatMap(({ bot, task: turn }) =>
 				turnTitle(bot, turn) === undefined ? [{ bot, turn }] : [],
 			),
-			...lost.map(({ bot, action }) => ({ bot, turn: action.task })),
+			...lost.flatMap(({ bot, action }) =>
+				taskTitle(action.task) === undefined ? [{ bot, turn: action.task }] : [],
+			),
 			...toReconnect.filter(({ bot, turn }) => turnTitle(bot, turn) === undefined),
 		]);
 		const requests = asked.map((approval): DeskApproval => ({
-			approval,
+			approval: approvalAsShown(approval, botBehind(approval.bot)),
+			...threadOf(approval.bot),
 			title:
 				taskTitle(approval.task) ??
 				this.#subjects.get(`${approval.bot}:${approval.turn ?? approval.task}`) ??
 				actionText(approval.action),
 		}));
 		const siteRequests = blocked.map((site): DeskSite => ({
-			site,
+			site: siteAsShown(site, botBehind),
+			...threadOf(site.bot),
 			title:
 				turnTitle(site.bot, site.task) ??
 				this.#subjects.get(`${site.bot}:${site.task}`) ??
 				site.host,
 		}));
-		const actions = lost.map(({ bot, action }): DeskAction => ({
-			bot,
+		const actions = lost.map(({ bot, action, isOver }): DeskAction => ({
+			bot: botBehind(bot),
+			...threadOf(bot),
 			action,
-			title: this.#subjects.get(`${bot}:${action.task}`) ?? actionText(action),
+			isOver,
+			title:
+				taskTitle(action.task) ?? this.#subjects.get(`${bot}:${action.task}`) ?? actionText(action),
 		}));
 		return JSON.stringify({
 			type: "desk",
@@ -118,7 +152,8 @@ export class DeskFeed {
 			tasks: tasks(),
 			actions,
 			reconnects: toReconnect.map((request): DeskReconnect => ({
-				request,
+				request: { ...request, bot: botBehind(request.bot) },
+				...threadOf(request.bot),
 				title:
 					turnTitle(request.bot, request.turn) ??
 					this.#subjects.get(`${request.bot}:${request.turn}`) ??

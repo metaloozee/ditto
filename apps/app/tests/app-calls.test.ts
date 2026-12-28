@@ -31,9 +31,12 @@ function withAccounts(
 	const sentTo: string[] = [];
 	const ended: EndedAccess[] = [];
 	const lookedUpIn: string[] = [];
+	const asked: string[] = [];
+	const whileOwing = { run: async (): Promise<unknown> => undefined };
 	const whileOpening = { run: async (): Promise<unknown> => undefined };
 	const access = new AppAccess(kv, {
 		isMember: () => true,
+		botWhoseAccessIsUsedBy: (worker) => worker,
 		connectedApps: async () => connected,
 		repositories: async () => ({ repositories: listed }),
 		written: (change) => change(),
@@ -51,7 +54,14 @@ function withAccounts(
 	const calls = new AppCalls(kv, {
 		access,
 		barred: () => undefined,
-		askToReconnect: () => "declined",
+		beforeAsking: async () => {
+			await whileOwing.run();
+			asked.push("schedule");
+		},
+		askToReconnect: () => {
+			asked.push("ask");
+			return "declined";
+		},
 		credentials: () => ({
 			connectedApps: async () => connected,
 			offeredApps: async () => ({ state: "ready", apps: [] }),
@@ -85,6 +95,8 @@ function withAccounts(
 		ended,
 		lookedUpIn,
 		whileOpening,
+		whileOwing,
+		asked,
 		turn: (connection: string, on: boolean) => put(`${connection}/${BOT}`, { on }),
 		choose: (connection: string, repository: string, on = true) =>
 			put(`${connection}/${BOT}/repositories`, { repository, on }),
@@ -110,6 +122,25 @@ describe("the name a bot calls an account by", () => {
 		expect(sentTo).toEqual(["home"]);
 		await turn("work", true);
 		expect(await handles()).toEqual(["gmail", home]);
+	});
+});
+
+describe("asking the owner to sign in to an app again", () => {
+	const lost: AppFailure = { failed: "access-lost" };
+
+	it("schedules who is told next before it writes the request that frees a place", async () => {
+		const { calls, turn, asked } = withAccounts([mailbox("work")]);
+		await turn("work", true);
+		await calls.orAskToReconnect(BOT, "turn", "work", lost);
+		expect(asked).toEqual(["schedule", "ask"]);
+	});
+
+	it("asks nothing for an app switched off meanwhile", async () => {
+		const { calls, turn, asked, whileOwing } = withAccounts([mailbox("work")]);
+		await turn("work", true);
+		whileOwing.run = () => turn("work", false);
+		expect(await calls.orAskToReconnect(BOT, "turn", "work", lost)).toEqual({ refused: "off" });
+		expect(asked).toEqual(["schedule"]);
 	});
 });
 

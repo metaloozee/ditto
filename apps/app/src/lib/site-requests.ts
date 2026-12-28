@@ -8,6 +8,7 @@ import {
 	siteAnsweredViaSchema,
 } from "#/workspace-rpc.ts";
 
+import { fetchParsed } from "./fetch-parsed.ts";
 import { refusalSchema } from "./model-access-api.ts";
 
 const answerSchema: z.ZodMiniType<SiteAnswer> = z.discriminatedUnion("kind", [
@@ -51,6 +52,15 @@ export const requestKey = ({ task, host, bot }: RequestId) => `${bot}:${task}:${
 
 const requestPath = (workspaceId: string, { task, host, bot }: RequestId, action = "") =>
 	`/api/workspaces/${workspaceId}/site-requests/${task}/${host}${action}?${new URLSearchParams({ bot })}`;
+
+export async function readPrivateCodeAtRisk(workspaceId: string, askedBy: string) {
+	const read = await fetchParsed(
+		`/api/workspaces/${workspaceId}/private-code`,
+		{ cache: "no-store" },
+		z.object({ repositories: z.array(z.string()) }),
+	);
+	return read && { ...read, askedBy };
+}
 
 async function refused(response: Response | null) {
 	const answer = refusalSchema.safeParse(await response?.json().catch(() => null));

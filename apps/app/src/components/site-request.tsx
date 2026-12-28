@@ -37,6 +37,11 @@ export type SiteRequestState = Pick<BlockedSite, "host" | "url" | "status" | "an
 
 type Choice = "set" | "list" | "all";
 
+export interface PrivateCodeAtRisk {
+	repositories: readonly string[];
+	askedBy: string;
+}
+
 type Change<T> = (change: T) => Promise<string | undefined>;
 
 const countSites = (count: number) => (count === 1 ? "1 site" : `${count} sites`);
@@ -45,6 +50,8 @@ export function SiteRequest({
 	request,
 	task,
 	sets,
+	privateCode,
+	onReadPrivateCode,
 	initialChoice,
 	onAnswer,
 	onUndo,
@@ -54,6 +61,8 @@ export function SiteRequest({
 	request: SiteRequestState;
 	task: string;
 	sets: SiteSet[];
+	privateCode?: PrivateCodeAtRisk;
+	onReadPrivateCode?: () => Promise<PrivateCodeAtRisk | null>;
 	initialChoice?: Choice;
 	onAnswer: Change<SiteAnswer>;
 	onUndo: () => Promise<string | undefined>;
@@ -62,6 +71,7 @@ export function SiteRequest({
 }) {
 	const { host, url } = request;
 	const [choice, setChoice] = useState<Choice | null>(initialChoice ?? null);
+	const [atRisk, setAtRisk] = useState(privateCode);
 	const [busy, setBusy] = useState<SiteAnswer["kind"] | "undo" | null>(null);
 	const narrow = useIsMobile();
 	const answered = request.status !== "pending";
@@ -86,6 +96,24 @@ export function SiteRequest({
 	};
 	const decide = (answer: SiteAnswer) => void change(answer.kind, () => onAnswer(answer));
 	const back = () => setChoice(null);
+	const choose = async (next: Choice) => {
+		if (next === "all" && onReadPrivateCode) {
+			setBusy("all");
+			const found = await onReadPrivateCode();
+			setBusy(null);
+			if (!found) {
+				toast({
+					id: "notice-site-request",
+					state: "error",
+					message: "Nothing changed",
+					description: "Ditto couldn’t check which private code is at risk. Try again.",
+				});
+				return;
+			}
+			setAtRisk(found);
+		}
+		setChoice(next);
+	};
 	const choiceStep = (inDrawer: boolean) =>
 		choice && (
 			<ChoiceStep
@@ -93,6 +121,7 @@ export function SiteRequest({
 				host={host}
 				url={url}
 				sets={sets}
+				privateCode={atRisk}
 				narrow={narrow}
 				inDrawer={inDrawer}
 				busy={busy}
@@ -122,7 +151,7 @@ export function SiteRequest({
 							busy={busy}
 							onAllowSite={() => decide({ kind: "site" })}
 							onNotNow={() => decide({ kind: "not-now" })}
-							onChoose={setChoice}
+							onChoose={(next) => void choose(next)}
 						/>
 					) : (
 						choiceStep(false)
@@ -248,7 +277,7 @@ export function Actions({ narrow, children }: { narrow: boolean; children: React
 		<div
 			className={cn(
 				"flex gap-2",
-				narrow ? "flex-col *:data-[slot=button]:h-9" : "flex-wrap items-center",
+				narrow ? "flex-col *:data-[slot=button]:h-11" : "flex-wrap items-center",
 			)}
 		>
 			{children}
@@ -300,7 +329,13 @@ function WaitingStep({
 					<DropdownMenu>
 						{narrow ? (
 							<DropdownMenuTrigger
-								render={<Button variant="ghost" loading={busy === "not-now"} />}
+								render={
+									<Button
+										variant="ghost"
+										className="h-11"
+										loading={busy === "not-now" || busy === "all"}
+									/>
+								}
 								disabled={busy !== null}
 							>
 								More options
@@ -312,7 +347,7 @@ function WaitingStep({
 										variant="ghost"
 										size="icon"
 										className="ms-auto"
-										loading={busy === "not-now"}
+										loading={busy === "not-now" || busy === "all"}
 									/>
 								}
 								disabled={busy !== null}
@@ -332,7 +367,7 @@ function WaitingStep({
 const CHOICE_TITLES: Record<Choice, string> = {
 	set: "Choose a set",
 	list: "Paste a list",
-	all: "Allow all sites",
+	all: "Allow all sites?",
 };
 
 interface ChoiceProps {
@@ -349,11 +384,13 @@ interface ChoiceProps {
 function ChoiceStep({
 	choice,
 	sets,
+	privateCode,
 	onReadList,
 	...props
 }: Omit<ChoiceProps, "title"> & {
 	choice: Choice;
 	sets: SiteSet[];
+	privateCode?: PrivateCodeAtRisk;
 	onReadList: (text: string) => Promise<ReadSiteList | string>;
 }) {
 	const title = props.inDrawer ? (
@@ -363,7 +400,7 @@ function ChoiceStep({
 	);
 	if (choice === "set") return <SetChoice {...props} title={title} sets={sets} />;
 	if (choice === "list") return <ListChoice {...props} title={title} onReadList={onReadList} />;
-	return <AllChoice {...props} title={title} />;
+	return <AllChoice {...props} title={title} privateCode={privateCode} />;
 }
 
 function ChoiceStepFrame({
@@ -561,25 +598,61 @@ function ListChoice({
 	);
 }
 
-function AllChoice({ onDecide, ...frame }: ChoiceProps) {
+const conjunction = new Intl.ListFormat("en", { type: "conjunction" });
+
+const nameOrCount = (repositories: readonly string[]) =>
+	repositories.length > 2
+		? `${repositories.length} repositories`
+		: conjunction.format(repositories);
+
+function AllChoice({
+	onDecide,
+	privateCode,
+	...frame
+}: ChoiceProps & { privateCode?: PrivateCodeAtRisk }) {
+	const { host, busy } = frame;
+	const atRisk = privateCode && privateCode.repositories.length > 0 ? privateCode : undefined;
+	const allowAll = (
+		<Button
+			variant="destructive"
+			disabled={busy !== null}
+			loading={busy === "all"}
+			onClick={() => onDecide({ kind: "all" })}
+		>
+			Allow all sites
+		</Button>
+	);
 	return (
 		<ChoiceStepFrame
 			{...frame}
 			primary={
-				<Button
-					variant="destructive"
-					disabled={frame.busy !== null}
-					loading={frame.busy === "all"}
-					onClick={() => onDecide({ kind: "all" })}
-				>
-					Allow all sites
-				</Button>
+				atRisk ? (
+					<>
+						<Button
+							disabled={busy !== null}
+							loading={busy === "site"}
+							onClick={() => onDecide({ kind: "site" })}
+						>
+							Allow only {host}
+						</Button>
+						{allowAll}
+					</>
+				) : (
+					allowAll
+				)
 			}
 		>
-			<p className="text-pretty text-ink/70">
-				All bots could reach any site and send files from the shared computer there. This doesn’t
-				connect any of your accounts.
-			</p>
+			{atRisk ? (
+				<p className="text-pretty wrap-anywhere">
+					Your bots can read private code from {nameOrCount(atRisk.repositories)}. With every site
+					open, any bot could send it anywhere. {atRisk.askedBy} only asked for{" "}
+					<span className="font-mono text-caption font-medium">{host}</span>.
+				</p>
+			) : (
+				<p className="text-pretty">
+					Any bot could open any site, and send files from the shared computer there.
+				</p>
+			)}
 		</ChoiceStepFrame>
 	);
 }
@@ -619,11 +692,13 @@ function SettledStep({
 			: answer?.kind === "list"
 				? "Your list"
 				: all
-					? "Every site"
+					? "All sites"
 					: host;
 	const detail = declined
 		? "Not now · the site stays blocked"
-		: `${all ? "All sites allowed" : countSites(hosts.length)} · Ditto is carrying on`;
+		: all
+			? "Ditto is carrying on"
+			: `${countSites(hosts.length)} · Ditto is carrying on`;
 	return (
 		<Step
 			head={
@@ -645,7 +720,13 @@ function SettledStep({
 						</p>
 						<p className="text-caption text-pretty text-ink/70">{detail}</p>
 					</div>
-					<Button variant="outline" size="sm" loading={undoing} onClick={onUndo}>
+					<Button
+						variant="outline"
+						size="sm"
+						className="max-md:h-11"
+						loading={undoing}
+						onClick={onUndo}
+					>
 						Undo
 					</Button>
 				</div>

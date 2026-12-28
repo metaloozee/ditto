@@ -27,9 +27,9 @@ import { cn } from "#/lib/cn.ts";
 import type { UncertainAnswer } from "#/lib/tasks.ts";
 import type { TooLate } from "#/workspace-rpc.ts";
 
-type Answer<T> = (answer: T) => Promise<string | undefined>;
+export type Answer<T> = (answer: T) => Promise<string | undefined>;
 
-function useAnswer<T>(onAnswer: Answer<T>) {
+export function useAnswer<T>(onAnswer: Answer<T>) {
 	const [busy, setBusy] = useState<T>();
 	const answer = async (given: T) => {
 		setBusy(given);
@@ -52,7 +52,7 @@ function useAnswer<T>(onAnswer: Answer<T>) {
 	return button;
 }
 
-function RequestCard({
+export function RequestCard({
 	label,
 	step,
 	bare = false,
@@ -74,7 +74,15 @@ function RequestCard({
 	return <ConversationBubble className="w-full max-w-md">{card}</ConversationBubble>;
 }
 
-function Head({ mark, title, detail }: { mark: ReactNode; title: string; detail: ReactNode }) {
+export function Head({
+	mark,
+	title,
+	detail,
+}: {
+	mark: ReactNode;
+	title: string;
+	detail: ReactNode;
+}) {
 	return (
 		<div className="flex items-start gap-3">
 			{mark}
@@ -86,7 +94,7 @@ function Head({ mark, title, detail }: { mark: ReactNode; title: string; detail:
 	);
 }
 
-function Outcome({ good, title, detail }: { good: boolean; title: string; detail: string }) {
+export function Outcome({ good, title, detail }: { good: boolean; title: string; detail: string }) {
 	return (
 		<div className="flex items-start gap-3">
 			<HugeiconsIcon
@@ -328,7 +336,7 @@ export function AppApprovalRequest({
 	);
 }
 
-const TRIED = {
+export const TRIED = {
 	once: "You allowed one more try",
 	declined: "You chose not to try again",
 	expired: "Nobody answered in time, so it wasn’t tried again",
@@ -450,7 +458,7 @@ function Email({
 
 const FOLDED_FROM = 90;
 
-function LongText({ children }: { children: string }) {
+export function LongText({ children }: { children: string }) {
 	const [open, setOpen] = useState(false);
 	const words = children.trim().split(/\s+/).length;
 	const text = <p className="text-pretty whitespace-pre-wrap wrap-anywhere">{children}</p>;

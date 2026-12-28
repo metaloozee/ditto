@@ -24,10 +24,12 @@ import { Route as DesignDeletionRouteImport } from './routes/design_.deletion'
 import { Route as DesignDeskRouteImport } from './routes/design_.desk'
 import { Route as DesignFilesRouteImport } from './routes/design_.files'
 import { Route as DesignModelsRouteImport } from './routes/design_.models'
+import { Route as DesignPrivateRepositoriesRouteImport } from './routes/design_.private-repositories'
 import { Route as DesignScreensRouteImport } from './routes/design_.screens'
 import { Route as DesignSiteRequestRouteImport } from './routes/design_.site-request'
 import { Route as DesignTasksRouteImport } from './routes/design_.tasks'
 import { Route as DesignTeamRouteImport } from './routes/design_.team'
+import { Route as DesignWorkThreadsRouteImport } from './routes/design_.work-threads'
 import { Route as DesignWorkspaceRouteImport } from './routes/design_.workspace'
 import { Route as AccountSettingsVerifyEmailRouteImport } from './routes/_account/settings_.verify-email'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -106,6 +108,12 @@ const DesignModelsRoute = DesignModelsRouteImport.update({
   path: '/design/models',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DesignPrivateRepositoriesRoute =
+  DesignPrivateRepositoriesRouteImport.update({
+    id: '/design_/private-repositories',
+    path: '/design/private-repositories',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const DesignScreensRoute = DesignScreensRouteImport.update({
   id: '/design_/screens',
   path: '/design/screens',
@@ -124,6 +132,11 @@ const DesignTasksRoute = DesignTasksRouteImport.update({
 const DesignTeamRoute = DesignTeamRouteImport.update({
   id: '/design_/team',
   path: '/design/team',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DesignWorkThreadsRoute = DesignWorkThreadsRouteImport.update({
+  id: '/design_/work-threads',
+  path: '/design/work-threads',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DesignWorkspaceRoute = DesignWorkspaceRouteImport.update({
@@ -158,10 +171,12 @@ export interface FileRoutesByFullPath {
   '/design/desk': typeof DesignDeskRoute
   '/design/files': typeof DesignFilesRoute
   '/design/models': typeof DesignModelsRoute
+  '/design/private-repositories': typeof DesignPrivateRepositoriesRoute
   '/design/screens': typeof DesignScreensRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/tasks': typeof DesignTasksRoute
   '/design/team': typeof DesignTeamRoute
+  '/design/work-threads': typeof DesignWorkThreadsRoute
   '/design/workspace': typeof DesignWorkspaceRoute
   '/settings/verify-email': typeof AccountSettingsVerifyEmailRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -180,10 +195,12 @@ export interface FileRoutesByTo {
   '/design/desk': typeof DesignDeskRoute
   '/design/files': typeof DesignFilesRoute
   '/design/models': typeof DesignModelsRoute
+  '/design/private-repositories': typeof DesignPrivateRepositoriesRoute
   '/design/screens': typeof DesignScreensRoute
   '/design/site-request': typeof DesignSiteRequestRoute
   '/design/tasks': typeof DesignTasksRoute
   '/design/team': typeof DesignTeamRoute
+  '/design/work-threads': typeof DesignWorkThreadsRoute
   '/design/workspace': typeof DesignWorkspaceRoute
   '/': typeof AccountIndexRoute
   '/settings/verify-email': typeof AccountSettingsVerifyEmailRoute
@@ -205,10 +222,12 @@ export interface FileRoutesById {
   '/design_/desk': typeof DesignDeskRoute
   '/design_/files': typeof DesignFilesRoute
   '/design_/models': typeof DesignModelsRoute
+  '/design_/private-repositories': typeof DesignPrivateRepositoriesRoute
   '/design_/screens': typeof DesignScreensRoute
   '/design_/site-request': typeof DesignSiteRequestRoute
   '/design_/tasks': typeof DesignTasksRoute
   '/design_/team': typeof DesignTeamRoute
+  '/design_/work-threads': typeof DesignWorkThreadsRoute
   '/design_/workspace': typeof DesignWorkspaceRoute
   '/_account/': typeof AccountIndexRoute
   '/_account/settings_/verify-email': typeof AccountSettingsVerifyEmailRoute
@@ -231,10 +250,12 @@ export interface FileRouteTypes {
     | '/design/desk'
     | '/design/files'
     | '/design/models'
+    | '/design/private-repositories'
     | '/design/screens'
     | '/design/site-request'
     | '/design/tasks'
     | '/design/team'
+    | '/design/work-threads'
     | '/design/workspace'
     | '/settings/verify-email'
     | '/api/auth/$'
@@ -253,10 +274,12 @@ export interface FileRouteTypes {
     | '/design/desk'
     | '/design/files'
     | '/design/models'
+    | '/design/private-repositories'
     | '/design/screens'
     | '/design/site-request'
     | '/design/tasks'
     | '/design/team'
+    | '/design/work-threads'
     | '/design/workspace'
     | '/'
     | '/settings/verify-email'
@@ -277,10 +300,12 @@ export interface FileRouteTypes {
     | '/design_/desk'
     | '/design_/files'
     | '/design_/models'
+    | '/design_/private-repositories'
     | '/design_/screens'
     | '/design_/site-request'
     | '/design_/tasks'
     | '/design_/team'
+    | '/design_/work-threads'
     | '/design_/workspace'
     | '/_account/'
     | '/_account/settings_/verify-email'
@@ -301,10 +326,12 @@ export interface RootRouteChildren {
   DesignDeskRoute: typeof DesignDeskRoute
   DesignFilesRoute: typeof DesignFilesRoute
   DesignModelsRoute: typeof DesignModelsRoute
+  DesignPrivateRepositoriesRoute: typeof DesignPrivateRepositoriesRoute
   DesignScreensRoute: typeof DesignScreensRoute
   DesignSiteRequestRoute: typeof DesignSiteRequestRoute
   DesignTasksRoute: typeof DesignTasksRoute
   DesignTeamRoute: typeof DesignTeamRoute
+  DesignWorkThreadsRoute: typeof DesignWorkThreadsRoute
   DesignWorkspaceRoute: typeof DesignWorkspaceRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
@@ -416,6 +443,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DesignModelsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/design_/private-repositories': {
+      id: '/design_/private-repositories'
+      path: '/design/private-repositories'
+      fullPath: '/design/private-repositories'
+      preLoaderRoute: typeof DesignPrivateRepositoriesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/design_/screens': {
       id: '/design_/screens'
       path: '/design/screens'
@@ -442,6 +476,13 @@ declare module '@tanstack/react-router' {
       path: '/design/team'
       fullPath: '/design/team'
       preLoaderRoute: typeof DesignTeamRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/design_/work-threads': {
+      id: '/design_/work-threads'
+      path: '/design/work-threads'
+      fullPath: '/design/work-threads'
+      preLoaderRoute: typeof DesignWorkThreadsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/design_/workspace': {
@@ -497,10 +538,12 @@ const rootRouteChildren: RootRouteChildren = {
   DesignDeskRoute: DesignDeskRoute,
   DesignFilesRoute: DesignFilesRoute,
   DesignModelsRoute: DesignModelsRoute,
+  DesignPrivateRepositoriesRoute: DesignPrivateRepositoriesRoute,
   DesignScreensRoute: DesignScreensRoute,
   DesignSiteRequestRoute: DesignSiteRequestRoute,
   DesignTasksRoute: DesignTasksRoute,
   DesignTeamRoute: DesignTeamRoute,
+  DesignWorkThreadsRoute: DesignWorkThreadsRoute,
   DesignWorkspaceRoute: DesignWorkspaceRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }

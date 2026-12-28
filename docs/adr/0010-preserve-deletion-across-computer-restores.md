@@ -6,7 +6,7 @@ Membership ends first. In one write, the Workspace takes the specialist off the 
 
 Its work stops before its data goes:
 
-- Emptying its Bot object ends its running, queued and paused turns, in its conversation, tasks and group threads. The object’s instance is reset, so nothing that ran in it writes again, and the object keeps one marker and refuses every later call. A message that reaches the object first is deleted with the rest.
+- Emptying its Bot object ends its running, queued and paused turns, in its conversation, tasks and group threads. Nothing else in the object runs from before its storage is emptied until its instance is reset ([#184](https://github.com/metaloozee/ditto/issues/184)), so a reply that ends meanwhile writes nothing back. The object keeps one marker and refuses every later call. An erase cut short is repeated from the start. A message that reaches the object first is deleted with the rest.
 - Its commands on the computer are stopped. One still being sent is stopped once the computer answers, behind it in the line of actions.
 - Its working folder and backup go only after that, so no command of its writes the folder again.
 

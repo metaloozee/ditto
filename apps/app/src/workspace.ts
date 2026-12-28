@@ -1,10 +1,16 @@
 import { Container } from "@cloudflare/containers";
+import { env as deployment } from "cloudflare:workers";
 import { and, eq, ne, notInArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
-import { AppAccess, type EndedAccess, sameName as isSameRepository } from "./app-access.ts";
-import { isActionName } from "./app-actions.ts";
+import {
+	AppAccess,
+	type ChosenRepository,
+	type EndedAccess,
+	sameName as isSameRepository,
+} from "./app-access.ts";
+import { appNamed, isActionName } from "./app-actions.ts";
 import { AppCalls, type ProposedChange } from "./app-calls.ts";
 import { AppReconnects } from "./app-reconnects.ts";
 import { partOf } from "./app-results.ts";
@@ -19,8 +25,11 @@ import type {
 } from "./app-rpc.ts";
 import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact, Turn } from "./bot-rpc.ts";
+import { CodeOnComputer } from "./code-on-computer.ts";
+import { type CommandWait, CommandWaits, type OwedCommandEnd } from "./command-waits.ts";
+import { ComputerLifetime } from "./computer-lifetime.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
-import { DeskFeed } from "./desk-feed.ts";
+import { approvalAsShown, DeskFeed, siteAsShown } from "./desk-feed.ts";
 import { sha256Hex } from "./digest.ts";
 import {
 	type AppDispatch,
@@ -28,20 +37,25 @@ import {
 	Dispatches,
 	effectOf,
 	isAppDispatch,
+	isPushDispatch,
 	isShellDispatch,
+	type PushDispatch,
 	type ShellDispatch,
 } from "./dispatches.ts";
+import { gitHubWeb, hasGitHubApp } from "./github-app.ts";
 import {
 	alwaysAsksAfterReading,
 	identityOf,
 	isActionKind,
+	isInAccount,
+	isRuledKind,
 	mayBeAlwaysAllowed,
 	readAnswer,
 	sameArguments,
 	type StoredAnswer,
 	unhandledKind,
 } from "./lib/actions.ts";
-import { argumentsOf } from "./lib/apps.ts";
+import { argumentsOf, labelOf } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { isNewsAfter } from "./lib/bot-activity.ts";
 import { exactHost } from "./lib/hosts.ts";
@@ -50,11 +64,33 @@ import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { publishedObjects } from "./lib/workspace-files.server.ts";
 import { fileKey, publishedLink, requestedFileKey } from "./lib/workspace-files.ts";
+import {
+	type ApprovedPush,
+	type GitAnswer,
+	type GitAsk,
+	type GitRefusal,
+	INTERCEPTED_ADDRESS,
+	isWhatWasApproved,
+	passGitRequest,
+	PRIVATE_GIT_HOST,
+	whyGitRefused,
+} from "./private-git.ts";
+import {
+	inspectionCommand,
+	patchCommand,
+	patchName,
+	type PullRequestAsked,
+	pushCommand,
+	readInspection,
+	readPullRequestAsked,
+	refusalIn,
+} from "./pull-requests.ts";
 import { SharedProfile } from "./shared-profile.ts";
-import { type FileText, unmet, unproven } from "./task-check.ts";
+import { type FileText, stillRequired, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
 import { Threads } from "./threads.ts";
 import { Timeline } from "./timeline.ts";
+import { type WorkThreadFolder, WorkThreads } from "./work-threads.ts";
 import {
 	type ActedOnScreen,
 	answeredViaSchema,
@@ -62,6 +98,7 @@ import {
 	THREAD_NAME_LENGTH,
 	BOT_ROLE_LENGTH,
 	type BotOrder,
+	COMMAND_SECONDS,
 	MAX_REVIVALS,
 	MAX_TASK_DEPTH,
 	MAX_SPECIALISTS,
@@ -73,6 +110,7 @@ import {
 	SCREEN_SIZE,
 	TASK_QUIET_MS,
 	type ScreenAction,
+	WORK_THREAD_NAME,
 } from "./workspace-rpc.ts";
 import type {
 	ActionApproval,
@@ -83,6 +121,7 @@ import type {
 	AppChangeAction,
 	ApprovedSites,
 	SiteChoice,
+	AskedToReconnect,
 	AssignOrder,
 	BlockedKind,
 	BlockedSite,
@@ -91,19 +130,23 @@ import type {
 	ChangeOutcome,
 	ChangeStanding,
 	ChiefOfStaff,
+	CommandEnd,
+	ComputerBusy,
 	ComputerPolicy,
 	ComputerStatus,
 	DelegatedTask,
+	EndedTurn,
 	FilesBackup,
 	FilesRestore,
+	FilesUnsaved,
 	Finding,
 	GatedAction,
 	GatedOutcome,
 	HeldScreen,
+	InstructionOrder,
 	ScreenWait,
 	IsolationCheck,
 	IsolationReport,
-	AppsRead,
 	Judgement,
 	Member,
 	NewRule,
@@ -125,6 +168,8 @@ import type {
 	IsolationFailure,
 	NetworkStatus,
 	PublishOutcome,
+	PushAction,
+	PushOutcome,
 	ReadPart,
 	ReviewNeeded,
 	ReconnectRequest,
@@ -132,6 +177,8 @@ import type {
 	ReadSiteList,
 	RuledKind,
 	TooLate,
+	AccountAction,
+	ActionOf,
 	RuleTarget,
 	Deletion,
 	SentAction,
@@ -142,11 +189,13 @@ import type {
 	TaskAction,
 	TaskFile,
 	TaskView,
+	WorkThreadView,
 	Team,
 	StopLoss,
 	BotActivity,
 	UnfinishedTask,
 	Verdict,
+	WorkThreadOrder,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
 
@@ -161,6 +210,7 @@ const READY_TIMEOUT_MS = 180_000;
 const IDLE_SECONDS = 5 * 60;
 const CHECKPOINT_SECONDS = 60;
 const FILES_KEPT = "filesBackup:";
+const FILES_UNSAVED = "filesUnsaved";
 const DELETED = "deletedBot:";
 const ACTIVITY = "activity:";
 const hasEnded = ({ status }: BotActivity) =>
@@ -191,6 +241,8 @@ const PUBLISHED_TYPES: Record<string, string> = {
 const contentTypeOf = (name: string) =>
 	PUBLISHED_TYPES[name.split(".").at(-1)?.toLowerCase() ?? ""] ?? "application/octet-stream";
 const MAX_HOSTS = 200;
+const FINISHED_FOLDER_MS = 7 * 24 * 60 * 60_000;
+const REMOVE_AGAIN_MS = 60 * 60_000;
 const ISOLATION_ATTEMPTS = 3;
 const ISOLATION_RETRY_MS = 1_000;
 
@@ -210,11 +262,14 @@ export interface Instance {
 	removeFiles(bot: string): Promise<void>;
 }
 
-type Cleanup = "commands" | "list" | "object" | "files";
+type BarredFromComputer = { refused: "not-a-member" | "cancelled" } | ComputerBusy;
+
+type Cleanup = "commands" | "list" | "object" | "threads" | "files";
 
 interface DeletedBot extends Member {
 	deletedAt: string;
 	left: Cleanup[];
+	workThreads?: string[];
 }
 
 interface WorkingFiles {
@@ -497,6 +552,7 @@ class SyntheticInstance implements Instance {
 	probes: unknown = undefined;
 	#jobs = new Map<string, ShellJob>();
 	#operations = new Map<string, string>();
+	#timeouts: unknown[] = [];
 	#releasePolicyAck: (() => void) | undefined;
 	constructor(
 		public report: IsolationReport,
@@ -528,6 +584,13 @@ class SyntheticInstance implements Instance {
 		if (path === "/loads") return Response.json(this.#loads);
 		if (path === "/shells") return Response.json(this.#shells);
 		if (path === "/jobs") return Response.json([...this.#jobs.values()]);
+		if (path === "/timeouts") return Response.json(this.#timeouts);
+		const ending = /^\/jobs\/([0-9a-f]{32})\/end$/.exec(path)?.[1];
+		const ended = ending && this.#jobs.get(ending);
+		if (ended && init?.method === "POST") {
+			Object.assign(ended, { state: "exited", exit: 0 });
+			return Response.json(ended);
+		}
 		if (path === "/working-files") return Response.json(this.workingFiles);
 		if (path === "/policy-ack") {
 			if (init?.method === "DELETE") this.holdsPolicy = false;
@@ -590,6 +653,7 @@ class SyntheticInstance implements Instance {
 			const sent: unknown = JSON.parse(init.body);
 			const command = String((sent as { command?: unknown } | null)?.command);
 			this.#shells.push(command);
+			this.#timeouts.push((sent as { timeout?: unknown }).timeout ?? null);
 			const at = new Date().toISOString();
 			const id = crypto.randomUUID().replaceAll("-", "");
 			for (const [, host = ""] of command.matchAll(/https:\/\/([a-z0-9.-]+)/g)) {
@@ -919,22 +983,47 @@ const TELL_AGAIN_MS = 30_000;
 
 const TELL_AGAIN_TEST_MS = 2_000;
 
+const WATCH_COMMANDS_MS = 10_000;
+
+const WATCH_COMMANDS_TEST_MS = 1_000;
+
+const COMMAND_LOOKUP_MS = 30_000;
+
+const LOOK_AT_PUSHES_MS = 10_000;
+
+const LOOK_AT_PUSHES_TEST_MS = 1_000;
+
+const DITTOS_COMMAND_SECONDS = 600;
+
+const READ_WAIT_SECONDS = 50;
+
+const LIFETIME_STEP_MS = 15 * 60_000;
+
+const SAVING_BEFORE_STOP_MS = 5 * 60_000;
+
+const SAVING_BEFORE_STOP_TEST_MS = 10_000;
+
+const STOP_AGAIN_MS = 10_000;
+
 const APPROVAL_MS = 15 * 60_000;
 
-function repositoryOf({ args }: AppChangeAction): string {
-	const { owner, repo } = argumentsOf(args);
+function repositoryOf(action: AccountAction): string {
+	if (action.kind === "push") return action.repository;
+	const { owner, repo } = argumentsOf(action.args);
 	return `${String(owner)}/${String(repo)}`;
 }
 
 const retryAllowed = (sent: Dispatch) =>
 	sent.answer === "once" &&
-	!(isAppDispatch(sent) && sent.tooLate) &&
+	!("tooLate" in sent && sent.tooLate) &&
 	Date.parse(sent.answeredAt ?? "") + APPROVAL_MS > Date.now();
 const MAX_COMMAND = 2_000;
 const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
 const RECONNECT = /^\/reconnects\/(reconnect-[a-f0-9-]+)$/;
 const declineSchema = z.object({ answer: z.literal("not-now"), via: answeredViaSchema });
 const TASK_CANCEL = /^\/tasks\/(task-[a-f0-9-]+)\/cancel$/;
+const WORK_THREAD_STOP = /^\/work-threads\/(task-[a-f0-9-]+)\/stop$/;
+const STOPPED_BY_OWNER = "owner";
 const TASK_ACTION = /^\/tasks\/([^/]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
 
 type Parsers<Read extends Record<RuledKind, unknown>> = {
@@ -990,7 +1079,7 @@ function decidedBy(rule: RuleTarget, action: GatedAction): boolean {
 	}
 }
 
-function targetOf(action: GatedAction): RuleTarget {
+function targetOf(action: ActionOf<RuledKind>): RuleTarget {
 	switch (action.kind) {
 		case "shell":
 			return { kind: action.kind, pattern: action.command.replaceAll("*", "\\*") };
@@ -1064,13 +1153,16 @@ function parseRule(sent: unknown): NewRule | string {
 	if (effect !== "ask" && effect !== "allow" && effect !== "deny") {
 		return "effect takes ask, allow or deny";
 	}
-	if (!isActionKind(kind)) return "Only rules for shell commands and app actions are supported";
+	if (!isRuledKind(kind)) return "Only rules for shell commands and app actions are supported";
 	if (kind === "app" && effect === "allow") {
 		return "Always allow an app's action by answering its approval request";
 	}
 	const target = PARSE_TARGET[kind](rule);
 	return typeof target === "string" ? target : { ...target, effect };
 }
+
+const isCommandLimit = (seconds: number) =>
+	Number.isInteger(seconds) && seconds > 0 && seconds <= COMMAND_SECONDS.most;
 
 const endOf = ({ exit, state }: ShellJob): Partial<ShellDispatch> => ({
 	exit,
@@ -1080,7 +1172,7 @@ const endOf = ({ exit, state }: ShellJob): Partial<ShellDispatch> => ({
 type Proposed<A extends GatedAction> = Pick<
 	Dispatch,
 	"bot" | "task" | "turn" | "call" | "digest"
-> & { action: A };
+> & { action: A; timeout?: number };
 
 interface Permit {
 	approval?: ActionApproval;
@@ -1090,12 +1182,36 @@ interface Permit {
 
 const named = ({ id, task, action }: Dispatch): SentAction => ({ ...action, id, task });
 
+interface DittosCommand {
+	job?: string;
+	bot: string;
+	turn: string;
+	push?: ApprovedPush & { repository: string; isSpent: boolean };
+}
+
+interface PlannedPush extends Proposed<PushAction> {
+	folder: string;
+	branchCommit: string | null;
+}
+
+type PushStanding = "arrived" | "absent" | "no-access" | "unavailable";
+
+const isLookedFor = (sent: PushDispatch) =>
+	sent.status === "unknown" && !sent.missing && !sent.answer;
+
+const uncertainWait = (sent: Dispatch): OwnerWait => ({
+	kind: "uncertain",
+	id: sent.id,
+	...(isPushDispatch(sent) && isLookedFor(sent) && { checking: true }),
+});
+
 interface KeptJob {
 	bot: string;
 	dispatch?: { task: string; id: string };
 	cursor: { started: string; after: number } | null;
 	reached?: string[] | null;
 	blocked?: string[];
+	awaited?: ShellJob;
 }
 
 function readJob(answer: unknown): ShellJob | null {
@@ -1129,6 +1245,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#starting: Promise<void> | undefined;
 	#requests = 0;
 	#sending: Promise<void> = Promise.resolve();
+	readonly #commandsBeingSent = new Set<Promise<unknown>>();
+	readonly #dittosCommands = new Set<DittosCommand>();
+	readonly #codeOnComputer = new CodeOnComputer(this.ctx.storage.kv);
 	#ended = 0;
 	#inFlight = 0;
 	#browsing: Promise<unknown> = Promise.resolve();
@@ -1141,8 +1260,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #tasks: Tasks;
 	readonly #timeline: Timeline;
 	readonly #threads: Threads;
+	readonly #workThreads: WorkThreads;
 	#posting: Promise<unknown> = Promise.resolve();
 	readonly #dispatches: Dispatches;
+	readonly #commandWaits: CommandWaits;
+	readonly #savingBeforeStopMs: number;
+	readonly #lifetime: ComputerLifetime;
 	readonly #desk: DeskFeed;
 	readonly #appAccess: AppAccess;
 	readonly #appCalls: AppCalls;
@@ -1164,7 +1287,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#timeline,
 			(bot) => ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff")?.id === bot,
 		);
+		this.#workThreads = new WorkThreads(ctx.storage);
 		this.#dispatches = new Dispatches(ctx.storage);
+		this.#commandWaits = new CommandWaits(ctx.storage, this.#tasks);
+		this.#savingBeforeStopMs =
+			env.TEST_HOOKS === "on" ? SAVING_BEFORE_STOP_TEST_MS : SAVING_BEFORE_STOP_MS;
+		this.#lifetime = new ComputerLifetime(ctx.storage.kv, {
+			normalMs: Number(env.COMPUTER_LIFETIME_SECONDS) * 1000,
+			hardLimitMs: Number(env.COMPUTER_MAX_LIFETIME_SECONDS) * 1000,
+			stepMs: LIFETIME_STEP_MS,
+			savingMs: this.#savingBeforeStopMs,
+		});
 		this.#reconnects = new AppReconnects(ctx.storage, this.#tasks);
 		this.#desk = new DeskFeed(ctx, env.BOT, {
 			reconnects: () => this.#reconnects.all(),
@@ -1172,7 +1305,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			approvals: () => this.#approvals(),
 			sites: () =>
 				[...ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })].flatMap(([, site]) =>
-					site.kind === "navigation" && this.#member(site.bot) ? [site] : [],
+					site.kind === "navigation" && this.#worker(site.bot) ? [site] : [],
 				),
 			tasks: () => {
 				const chiefOfStaff = ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff");
@@ -1184,18 +1317,24 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					.filter(({ actions }) => actions.some(({ outcome }) => outcome === "unknown"));
 			},
 			actionsOutsideTasks: () =>
-				this.#dispatches
-					.uncertain()
-					.filter(({ bot, task }) => this.#member(bot) && !this.#tasks.get(task))
-					.map((sent) => ({ bot: sent.bot, action: effectOf(sent) })),
+				this.#dispatches.uncertain().flatMap((sent) => {
+					const task = this.#tasks.get(sent.task);
+					if (!this.#worker(sent.bot) || (task && !task.workThread)) return [];
+					const isOver = task !== undefined && isFinal(task);
+					return [{ bot: sent.bot, action: effectOf(sent), ...(isOver && { isOver }) }];
+				}),
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
+			botBehind: (worker) => this.#botBehind(worker),
+			workThread: (worker) =>
+				this.#workThreads.botOf(worker) && this.#tasks.workThreadOf(worker)?.id,
 			activity: () => this.#activity(),
 			recheckActivity: () => this.#recheckActivity(),
 		});
 		const credentials = () => this.#credentials();
 		this.#appAccess = new AppAccess(ctx.storage.kv, {
 			isMember: (bot) => this.#member(bot) !== undefined,
+			botWhoseAccessIsUsedBy: (worker) => this.#member(this.#botBehind(worker))?.id,
 			connectedApps: () => credentials().connectedApps(),
 			repositories: (connection) => credentials().appRepositories(connection),
 			written: (change) => ctx.storage.transactionSync(change),
@@ -1203,7 +1342,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#appCalls = new AppCalls(ctx.storage.kv, {
 			access: this.#appAccess,
-			barred: (bot, turn) => this.#barred(bot, turn),
+			barred: (worker, turn) => this.#barred(worker, turn),
+			beforeAsking: (bot) => this.#tellLaterFor(bot),
 			askToReconnect: (bot, turn, connected) => {
 				const asked = this.#reconnects.ask(bot, turn, connected);
 				this.#spread();
@@ -1238,6 +1378,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 							WORKSPACE_ID: workspaceId,
 							APPROVED_HOSTS: hosts.join(","),
 							...(everySite ? { EVERY_SITE: "on" } : {}),
+							...(hasGitHubApp(env) ? { PRIVATE_GIT_HOST } : {}),
 						},
 						enableInternet: true,
 					},
@@ -1373,6 +1514,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		if (this.#toCleanUp().length > 0) await this.cleanUpDeleted();
 		await this.#watch();
+		await this.#watchCommands();
 
 		return {
 			workspaceId,
@@ -1396,10 +1538,42 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#members().find((member) => member.id === id);
 	}
 
+	#worker(id: string): Member | undefined {
+		const bot = this.#workThreads.botOf(id);
+		if (bot === undefined) return this.#member(id);
+		return this.#member(bot) && { id, name: WORK_THREAD_NAME };
+	}
+
+	#botBehind(worker: string): string {
+		return this.#workThreads.botOf(worker) ?? worker;
+	}
+
 	readonly #stoppedTurns = new Set<string>();
 
-	#barred(bot: string, turn: string): { refused: "not-a-member" | "cancelled" } | undefined {
-		if (!this.#member(bot)) return { refused: "not-a-member" };
+	#barred(worker: string, turn: string): { refused: "not-a-member" | "cancelled" } | undefined {
+		return this.#worker(worker) ? this.#cancelled(worker, turn) : { refused: "not-a-member" };
+	}
+
+	async #barredFromComputer(worker: string, turn: string): Promise<BarredFromComputer | undefined> {
+		await this.#tellLaterFor(worker);
+		const barred = this.#barred(worker, turn);
+		if (barred || !this.#isWorkThread(worker)) return barred;
+		const answer = this.#tasks.takeComputer(worker, turn);
+		if (answer === "taken") return undefined;
+		if (answer === "over") return { refused: "cancelled" };
+		this.#spread();
+		return { refused: "computer-busy", wait: answer.wait };
+	}
+
+	#isWorkThread(worker: string): boolean {
+		return this.#workThreads.botOf(worker) !== undefined;
+	}
+
+	async #tellLaterFor(worker: string): Promise<void> {
+		if (this.#isWorkThread(worker)) await this.#tellLater();
+	}
+
+	#cancelled(bot: string, turn: string): { refused: "cancelled" } | undefined {
 		return this.#stoppedTurns.has(turn) || this.#tasks.isCancelled(bot, turn)
 			? { refused: "cancelled" }
 			: undefined;
@@ -1450,13 +1624,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				"specialists",
 				specialists.filter((each) => each.id !== id),
 			);
+			const workThreads = this.#workThreads.forgetAllOf(id);
 			kv.put<DeletedBot>(DELETED + id, {
 				...member,
 				deletedAt: new Date().toISOString(),
-				left: ["commands", "list", "object", "files"],
+				left: [
+					"commands",
+					"list",
+					"object",
+					...(workThreads.length ? ["threads" as const] : []),
+					"files",
+				],
+				...(workThreads.length ? { workThreads } : {}),
 			});
 			const cancelled = work.flatMap((each) => this.#cancelTree(each.id));
+			this.#tasks.forgetWorkThreadsOf(id);
 			this.#forget(id);
+			for (const workThread of workThreads) this.#forgetRequestsOf(workThread);
 			return cancelled.filter(({ bot }) => bot !== id);
 		});
 		this.#spread(member);
@@ -1472,8 +1656,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			title,
 			others: this.#tasks
 				.openIn(id)
-				.filter((task) => task.bot.id !== bot)
-				.map((task) => ({ bot: task.bot.name, title: task.title })),
+				.map(({ workThread, requester, bot: worker, title }) => ({
+					by: workThread ? requester : worker,
+					title,
+				}))
+				.filter(({ by }) => by.id !== bot)
+				.map(({ by, title }) => ({ bot: by.name, title })),
 		}));
 	}
 
@@ -1493,6 +1681,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		for (const thread of this.#threads.list()) this.#threads.remove(thread.id, id, true);
 		this.#timeline.forget(id);
 		kv.delete(ACTIVITY + id);
+		this.#forgetRequestsOf(id);
+		this.#appAccess.forgetBot(id);
+		this.#appCalls.forgetBot(id);
+	}
+
+	#forgetRequestsOf(id: string): void {
+		const { kv } = this.ctx.storage;
 		for (const [key, approval] of allUnder<ActionApproval>(kv, "approval:")) {
 			if (approval.bot !== id) continue;
 			if (!this.#tasks.get(approval.task)) kv.delete(key);
@@ -1508,15 +1703,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (bot === id) kv.delete(key);
 			}
 		}
+		this.#reconnects.drop(({ bot }) => bot === id);
+		this.#commandWaits.drop(({ bot }) => bot === id);
 		if (kv.get<Loading>(LOADING)?.bot === id) kv.delete(LOADING);
+		this.#releaseScreensOf(id);
+	}
+
+	#releaseScreensOf(id: string): void {
 		for (const screen of this.#screens()) {
 			const use = this.#screenUse(screen);
 			if (use?.held && use.bot === id) this.#useScreen(screen, { ...use, held: false });
 		}
 		this.#screenWaits.delete(id);
-		this.#appAccess.forgetBot(id);
-		this.#appCalls.forgetBot(id);
-		this.#reconnects.drop(({ bot }) => bot === id);
 	}
 
 	checkAppCall(
@@ -1536,7 +1734,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#member(bot) ? this.#appCalls.heldBy(this.#specialistsBeside(bot)) : [];
 	}
 
-	async missingApp(bot: string, asked: string): Promise<MissingApp> {
+	async missingApp(worker: string, asked: string): Promise<MissingApp> {
+		const bot = this.#botBehind(worker);
 		if (!this.#member(bot)) return { unknown: "unavailable" };
 		return this.#appCalls.missing(bot, this.#specialistsBeside(bot), asked);
 	}
@@ -1570,10 +1769,97 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (outcome) return this.#changeOrReconnect(bot, turn, sent.action.connection, outcome);
 		}
 		const answered = await this.#appCalls.run(bot, turn, order);
+		if ("part" in answered || "nothing" in answered) await this.#noteAppRead(bot, turn, order.app);
 		if (!("proposes" in answered)) return answered;
 		const outcome = await this.#gatedChange(bot, turn, answered, order, call, standing);
 		if ("needsReview" in outcome) return outcome;
 		return this.#changeOrReconnect(bot, turn, answered.proposes.connection, outcome);
+	}
+
+	async #noteAppRead(bot: string, turn: string, asked: string): Promise<void> {
+		if (this.#workThreads.botOf(bot) === undefined) return;
+		const read = appNamed(await this.#appCalls.usable(bot), asked);
+		if (read) this.#tasks.readApp(bot, turn, read.app);
+	}
+
+	async openGit(ask: GitAsk): Promise<GitAnswer> {
+		const command = await this.#runningCommand(ask.job);
+		if (!command) return { refused: "no-command" };
+		const { bot: worker, turn, push } = command;
+		const isWriting = ask.direction === "write";
+		await this.#sending;
+		const allowed = () => this.#mayUseGit(command, ask);
+		const before = allowed();
+		if ("refused" in before) return before;
+		const { connection, repository } = before;
+		const opened = await this.#credentials().openPrivateRepository(
+			connection,
+			repository,
+			isWriting ? "push" : "read",
+		);
+		if ("refused" in opened) return opened;
+		const app = (await this.#appCalls.usable(worker)).find(
+			(each) => each.connection === connection,
+		);
+		const after = allowed();
+		if ("refused" in after) return after;
+		if (after.repository.id !== repository.id || !app) return { refused: "not-switched-on" };
+		if (opened.isPrivate) {
+			this.#codeOnComputer.add(worker, labelOf(app), repository.name);
+			this.#tasks.readApp(worker, turn, app.app);
+		}
+		if (push && isWriting && ask.step === "exchange") push.isSpent = true;
+		return { token: opened.token };
+	}
+
+	async #runningCommand(job: string): Promise<DittosCommand | undefined> {
+		const dittos = () => [...this.#dittosCommands].find((each) => each.job === job);
+		const kept = dittos() ? undefined : await this.#commandBehind(job);
+		if (!kept?.dispatch) return dittos();
+		const sent = this.#dispatches.get(kept.dispatch.task, kept.dispatch.id);
+		if (!sent || !isShellDispatch(sent)) return undefined;
+		const live = await this.#jobOf(sent).catch(() => null);
+		return live?.state === "running" ? { bot: kept.bot, turn: sent.turn } : undefined;
+	}
+
+	#mayUseGit(
+		{ bot: worker, turn, push: approved }: DittosCommand,
+		{ repository: name, direction, step, push }: GitAsk,
+	): ChosenRepository | Extract<GitAnswer, { refused: unknown }> {
+		if (this.#barred(worker, turn)) return { refused: "no-command" };
+		if (!this.#isFenced(this.#network())) return { refused: "network" };
+		if (!this.#isWorkThread(worker)) return { refused: "not-a-thread" };
+		const chosen = this.#appAccess.repositoryNamed(worker, name);
+		if (!chosen) return { refused: "not-switched-on" };
+		if (direction === "read") return chosen;
+		const mayPush =
+			approved &&
+			!approved.isSpent &&
+			isSameRepository(approved.repository, name) &&
+			(step === "list" || (push !== undefined && isWhatWasApproved(push, approved)));
+		return mayPush ? chosen : { refused: "push" };
+	}
+
+	async #commandBehind(job: string): Promise<KeptJob | undefined> {
+		const read = () => this.ctx.storage.kv.get<KeptJob>(`job:${job}`);
+		if (!read() && this.#commandsBeingSent.size > 0) {
+			await Promise.race([
+				Promise.allSettled(this.#commandsBeingSent),
+				scheduler.wait(COMMAND_LOOKUP_MS),
+			]);
+		}
+		return read();
+	}
+
+	async privateCodeReadBy(worker: string): Promise<string | null> {
+		return this.#codeOnComputer.of(worker) ?? null;
+	}
+
+	async #privateCodeAtRisk(): Promise<string[]> {
+		const inUse = this.#appAccess.repositoriesInUse();
+		const added = inUse.length > 0 ? await this.#credentials().privateRepositories() : [];
+		const reachable = added.filter((name) => inUse.some((each) => isSameRepository(each, name)));
+		return [...new Set([...this.#codeOnComputer.repositories(), ...reachable])].sort();
 	}
 
 	whyNotReopen(
@@ -1600,6 +1886,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#stoppedTurns.add(turn);
 	}
 
+	async stopTurn(bot: string, turn: string): Promise<void> {
+		this.#stoppedTurns.add(turn);
+		await this.#inLine(async () => {
+			const isOfTurn = (each: { bot: string; turn: string }) =>
+				each.bot === bot && each.turn === turn;
+			for (const { job } of this.#commandWaits.running().filter(isOfTurn)) {
+				const sent = this.#commandOf(job);
+				if (sent) await this.#stopSent(sent);
+			}
+			this.#commandWaits.drop(isOfTurn);
+		});
+	}
+
 	appTurnOver(bot: string, turn: string): ActionApproval[] {
 		const isLeftWaiting = this.#reconnects.waiting().some((each) => each.turn === turn);
 		if (isLeftWaiting) {
@@ -1607,25 +1906,25 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#spread();
 		}
 		return this.ctx.storage.transactionSync(() =>
-			this.#endAllowedChanges(bot, "turn-over", (each) => each.turn === turn),
+			this.#endAllowedChanges([bot], "turn-over", (each) => each.turn === turn),
 		);
 	}
 
 	#endAllowedChanges(
-		bot: string,
+		workers: readonly string[],
 		tooLate: TooLate,
-		isEnded: (allowed: { action: AppChangeAction; turn?: string }) => boolean,
+		isEnded: (allowed: { action: AccountAction; turn?: string }) => boolean,
 	): ActionApproval[] {
 		const late = this.#approvals()
 			.filter(({ status, tooLate: was, ...each }) => {
-				if (each.bot !== bot || status !== "approved" || was) return false;
+				if (!workers.includes(each.bot) || status !== "approved" || was) return false;
 				const { action, turn } = each;
-				return action.kind === "app" && isEnded({ action, turn });
+				return isInAccount(action) && isEnded({ action, turn });
 			})
 			.map((approval): ActionApproval => ({ ...approval, tooLate }));
-		const unretried = this.#dispatches
-			.by(bot)
-			.filter(isAppDispatch)
+		const unretried = workers
+			.flatMap((worker) => this.#dispatches.by(worker))
+			.filter((sent) => isAppDispatch(sent) || isPushDispatch(sent))
 			.filter(
 				(sent) =>
 					sent.status === "unknown" &&
@@ -1648,7 +1947,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#endPermits({ bot, connection, repositories }: EndedAccess): void {
 		if (!repositories) this.#settleWithoutAccess();
 		const ended = this.#endAllowedChanges(
-			bot,
+			[bot, ...this.#workThreads.of(bot)],
 			"access-ended",
 			({ action }) =>
 				action.connection === connection &&
@@ -1665,7 +1964,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	#hasAccessFor(bot: string, action: GatedAction): boolean {
 		return (
-			action.kind !== "app" || this.#appAccess.reaches(bot, action.connection, repositoryOf(action))
+			!isInAccount(action) || this.#appAccess.reaches(bot, action.connection, repositoryOf(action))
 		);
 	}
 
@@ -1685,20 +1984,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	reconnectsOf(bot: string): ReconnectRequest[] {
-		return this.#member(bot) ? this.#reconnects.all().filter((each) => each.bot === bot) : [];
+		return this.#worker(bot) ? this.#reconnects.all().filter((each) => each.bot === bot) : [];
 	}
 
-	askedToReconnect(id: string): Pick<ReconnectRequest, "bot" | "connection"> | null {
+	askedToReconnect(id: string): AskedToReconnect | null {
 		const request = this.#reconnects.get(id);
 		if (request?.status !== "waiting" || !this.#hasAppFor(request)) return null;
-		return { bot: request.bot, connection: request.connection };
+		const workThread = this.#tasks.workThreadOf(request.bot)?.id;
+		return {
+			bot: this.#botBehind(request.bot),
+			connection: request.connection,
+			...(workThread && { workThread }),
+		};
 	}
 
 	async appReconnected(done: Reconnected): Promise<void> {
 		const { connection, request, via, isSameAccount, signedInAs } = done;
 		await this.#tellLater();
 		this.ctx.storage.transactionSync(() => {
-			const answeredFrom = request && this.#reconnects.get(request)?.bot;
+			const answered = request ? this.#reconnects.get(request) : undefined;
+			const answeredFrom = answered && this.#botBehind(answered.bot);
 			this.#reconnects.settle(
 				this.#reconnects.waiting().filter((each) => each.connection === connection),
 				{
@@ -1739,8 +2044,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #toldReconnect(request: ReconnectRequest): Promise<boolean> {
 		await this.#waitOnNext(request.bot, request.turn);
+		if (this.#tasks.waitsToGoOn(request.bot, request.turn)) return true;
 		const owner = this.ctx.storage.kv.get<string>("owner");
-		if (owner && this.#member(request.bot)) {
+		if (owner && this.#worker(request.bot)) {
 			try {
 				if (this.#tellFails > 0) {
 					this.#tellFails--;
@@ -1767,12 +2073,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#tellLater();
 		const request = this.#reconnects.get(id);
 		if (!request) return Response.json({ error: "No such request" }, { status: 404 });
+		const shown = { bot: this.#botBehind(request.bot) };
 		if (request.status !== "waiting") {
-			return Response.json({ error: "This was already answered", request }, { status: 409 });
+			const error = "This was already answered";
+			return Response.json({ error, request: { ...request, ...shown } }, { status: 409 });
 		}
 		this.#reconnects.settle([request], { status: "declined", answeredVia: sent.via });
 		this.#spreadReconnects();
-		return Response.json(this.#reconnects.get(id));
+		return Response.json({ ...this.#reconnects.get(id), ...shown });
 	}
 
 	#toCleanUp(): DeletedBot[] {
@@ -1814,6 +2122,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			commands: () => this.#stopCommands(id),
 			list: () => this.reconcileBotList(),
 			object: () => this.#eraseBot(id),
+			threads: () => this.#eraseWorkThreadsOf(id),
 			files: () => this.#deleteFiles(id),
 		};
 		const cleaned = work[part]()
@@ -1865,11 +2174,37 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 	}
 
+	async #eraseWorkThreadsOf(id: string): Promise<void> {
+		const { kv } = this.ctx.storage;
+		const failures: unknown[] = [];
+		for (const thread of kv.get<DeletedBot>(DELETED + id)?.workThreads ?? []) {
+			try {
+				await this.#eraseBot(thread);
+				await this.#stopCommands(thread);
+				await this.#deleteFiles(thread);
+			} catch (error) {
+				failures.push(error);
+				continue;
+			}
+			await this.#tellLater();
+			this.#tasks.giveBackComputer(thread);
+			this.#spread();
+			const record = kv.get<DeletedBot>(DELETED + id);
+			if (!record) return;
+			const workThreads = record.workThreads?.filter((each) => each !== thread) ?? [];
+			kv.put<DeletedBot>(DELETED + id, { ...record, workThreads });
+		}
+		if (failures.length) {
+			throw new AggregateError(failures, `${failures.length} work threads weren't erased`);
+		}
+	}
+
 	async #deleteFiles(id: string): Promise<void> {
 		const deleted = this.#files.then(async () => {
 			await this.env.FILES.delete(await this.#filesKey(id));
 			this.ctx.storage.kv.delete(FILES_KEPT + id);
 			if (this.#instance.running) await this.#instance.removeFiles(id);
+			this.#codeOnComputer.forget(id);
 		});
 		this.#files = deleted.catch(() => {});
 		await deleted;
@@ -1977,6 +2312,106 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		);
 	}
 
+	async startWorkThread(
+		bot: string,
+		order: WorkThreadOrder,
+		turn: OrderingTurn,
+	): Promise<{ assigned: DelegatedTask } | { refused: string }> {
+		const chiefOfStaff = this.ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff");
+		return this.#deliverAfter(() => {
+			const requester = this.#member(bot);
+			if (!requester || !chiefOfStaff) return { refused: NOT_A_MEMBER };
+			return this.ctx.storage.transactionSync(() => {
+				const started = this.#tasks.assign({
+					order: { ...order, bot: WORK_THREAD_NAME },
+					requester,
+					bot: { id: `work-${crypto.randomUUID()}`, name: WORK_THREAD_NAME },
+					workThread: true,
+					chiefOfStaff: chiefOfStaff.id,
+					turn,
+				});
+				if ("assigned" in started) this.#workThreads.add(started.assigned.bot.id, bot);
+				return started;
+			});
+		});
+	}
+
+	async messageWorkThread(
+		bot: string,
+		order: InstructionOrder,
+	): Promise<{ instructed: DelegatedTask } | { refused: string }> {
+		return this.#deliverAfter(() =>
+			this.#member(bot) ? this.#tasks.instruct(bot, order) : { refused: NOT_A_MEMBER },
+		);
+	}
+
+	async stopWorkThread(
+		bot: string,
+		task: string,
+		turn: string,
+	): Promise<{ stopped: DelegatedTask } | { refused: string }> {
+		return this.#deliverAfter(() => {
+			if (!this.#member(bot)) return { refused: NOT_A_MEMBER };
+			const answer = this.ctx.storage.transactionSync(() => {
+				const ended = this.#tasks.stopWorkThread(bot, task, turn);
+				return "refused" in ended ? ended : { withdrawn: this.#withdrawApprovalsOf(ended) };
+			});
+			if ("refused" in answer) return answer;
+			this.ctx.waitUntil(Promise.all(answer.withdrawn.map((each) => this.#toldApproval(each))));
+			const stopped = this.#tasks.get(task);
+			return stopped ? { stopped } : { refused: "That work thread is gone." };
+		});
+	}
+
+	workThreadsOf(bot: string): WorkThreadView[] {
+		if (!this.#member(bot)) return [];
+		const { kv } = this.ctx.storage;
+		const unsaved = kv.get<FilesUnsaved>(FILES_UNSAVED);
+		return this.#tasks.workThreadViews(bot, (thread) => {
+			const worker = thread.bot.id;
+			const latest = this.#workThreads.latestOf(worker);
+			const savedAt = kv.get<KeptFiles>(FILES_KEPT + worker)?.savedAt;
+			const lostFiles = !isFinal(thread) && unsaved?.bots.includes(worker);
+			const isSavedSince = unsaved && savedAt !== undefined && savedAt > unsaved.stoppedAt;
+			return {
+				...(latest ? { latest } : {}),
+				...(lostFiles && !isSavedSince ? { filesUnsaved: savedAt ? { savedAt } : {} } : {}),
+			};
+		});
+	}
+
+	workThread(id: string): { worker: string; view: WorkThreadView } | null {
+		const task = this.#tasks.get(id);
+		if (!task?.workThread) return null;
+		const view = this.workThreadsOf(task.requester.id).find((each) => each.id === id);
+		return view ? { worker: task.bot.id, view } : null;
+	}
+
+	async workThreadSaid(thread: string, turn: string, text: string): Promise<void> {
+		await this.#tellLater();
+		const task = this.#tasks.ofTurn(thread, turn);
+		if (!task || isFinal(task) || !this.#workThreads.said(thread, text)) return;
+		this.#tasks.changed(task.id);
+		this.#spread();
+	}
+
+	async #stopForOwner(id: string): Promise<Response> {
+		const missing = () => Response.json({ error: "No such work thread" }, { status: 404 });
+		const thread = this.workThread(id);
+		if (!thread) return missing();
+		const answer = await this.stopWorkThread(thread.view.bot, id, STOPPED_BY_OWNER);
+		if ("refused" in answer) return Response.json({ error: answer.refused }, { status: 409 });
+		const stopped = this.workThread(id);
+		return stopped ? Response.json(stopped.view) : missing();
+	}
+
+	#tellOfFilesIn(workers: string[]): void {
+		for (const worker of new Set(workers)) {
+			const thread = this.#tasks.workThreadOf(worker);
+			if (thread) this.#tasks.changed(thread.id);
+		}
+	}
+
 	#stopTooDeep(requester: Member, order: AssignOrder, turn: OrderingTurn): void {
 		if (!("task" in turn)) return;
 		const parent = this.#tasks.ofTurn(requester.id, turn.id);
@@ -2003,7 +2438,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!team) return { refused: NOT_A_MEMBER };
 		const kept = this.#tasks.get(task);
 		const restarts = kept?.state === "stalled";
-		const why = owner && restarts && (await this.#whyNoTasks(kept.bot.id, owner));
+		const answers = kept?.workThread ? requester : kept?.bot.id;
+		const why = owner && restarts && answers && (await this.#whyNoTasks(answers, owner));
 		if (why) return { refused: why };
 		return this.#deliverAfter(() =>
 			this.#member(requester)
@@ -2023,14 +2459,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return changed;
 	}
 
+	async readsTogether(bot: string, turn: string, joined: string[]): Promise<void> {
+		if (this.#worker(bot)) this.#tasks.readsTogether(turn, joined);
+	}
+
 	async taskStarted(bot: string, turn: string): Promise<void> {
-		if (!this.#member(bot)) return;
+		if (!this.#worker(bot)) return;
 		this.#tasks.started(bot, turn);
 		this.#spread();
 	}
 
 	async proposeResult(bot: string, result: ProposedResult): Promise<void> {
-		if (!this.#member(bot)) return;
+		if (!this.#worker(bot)) return;
 		await this.#deliverAfter(() => this.#tasks.proposeResult(bot, result));
 		this.#acknowledge("proposal");
 	}
@@ -2229,10 +2669,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return sent;
 	}
 
-	async endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void> {
-		if (!this.#member(bot)) return;
-		this.#tasks.endedWithoutResult(bot, turn, read);
-		this.#spread();
+	async endedWithoutResult(bot: string, turn: string, had?: EndedTurn): Promise<void> {
+		if (!this.#worker(bot)) return;
+		await this.#deliverAfter(() => this.#tasks.endedWithoutResult(bot, turn, had));
+	}
+
+	async endedUnread(bot: string, turn: string): Promise<void> {
+		if (!this.#worker(bot)) return;
+		await this.#deliverAfter(() => this.#tasks.endedUnread(bot, turn));
 	}
 
 	async readResultFile(
@@ -2255,7 +2699,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async judge(
 		bot: string,
-		{ turn, accept, missing = "", findings = [], appsRead }: Judgement,
+		{ turn, accept, missing = "", findings = [], changed = [], appsRead }: Judgement,
 	): Promise<{ outcome: CheckOutcome } | { refused: string }> {
 		if (!this.#member(bot)) return { refused: NOT_A_MEMBER };
 		const task = this.#tasks.readIn(bot, turn);
@@ -2275,18 +2719,25 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			);
 			return outcome ? { outcome } : over;
 		}
-		const lacking = await this.#unmet(task);
+		const steers = (task.result.steered ?? []).map(({ message }) => message);
+		const standing = stillRequired(task.requires, changed, steers);
+		if ("refused" in standing) return standing;
+		const { requires } = standing;
+		const lacking = await this.#unmet({ ...task, requires });
 		if (lacking.length) {
+			const unlessChanged = steers.length
+				? ", unless the owner's later words to the thread changed exactly that: then name the file and that part in changed, with those words as the quote"
+				: "";
 			return {
-				refused: `The result can't be accepted: ${lacking.join(" ")} Return it for that.`,
+				refused: `The result can't be accepted: ${lacking.join(" ")} Return it for that${unlessChanged}.`,
 			};
 		}
 		const evidence = await this.#evidenceIn(task.result.files, findings);
 		if ("refused" in evidence) return evidence;
 		const why = unproven(
-			task.requires,
+			requires,
 			findings,
-			[task.result.text, ...evidence.texts],
+			[task.result.text, ...steers, ...evidence.texts],
 			evidence.cited,
 		);
 		if (why) return { refused: `The result can't be accepted: ${why}` };
@@ -2394,10 +2845,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const quiet = this.#quietMs();
 		for (const watched of this.#tasks.watched()) {
 			if (Date.now() - watched.since < quiet) continue;
+			if (this.#commandWaits.keepsMoving(watched)) {
+				this.#tasks.looked(watched, Date.now(), false);
+				continue;
+			}
 			try {
 				await this.#lookAfter(watched, quiet);
 			} catch (error) {
 				console.error("A quiet task wasn't looked after:", error);
+				await this.#tellLaterFor(watched.bot);
 				if (watched.nudges < MAX_REVIVALS) this.#tasks.looked(watched, Date.now(), true);
 				else this.#tasks.giveUp(watched);
 			}
@@ -2415,6 +2871,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const standing = turn
 			? await this.env.BOT.getByName(bot).lookAfter(owner, turn, { quietMs, giveUp })
 			: "quiet";
+		await this.#tellLaterFor(bot);
 		const now = this.#tasks.watched().find(({ task }) => task === watched.task);
 		if (now?.turn !== turn || now?.since !== watched.since) return;
 		if (typeof standing === "object") return this.#tasks.looked(watched, standing.movedAt, false);
@@ -2436,7 +2893,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			.filter((each) => each.bot === bot && each.turn === turn && each.status === "unknown");
 		const uncertain = lost.find(({ answer }) => !answer);
 		let waitsFor: OwnerWait | undefined;
-		if (uncertain) waitsFor = { kind: "uncertain", id: uncertain.id };
+		if (uncertain) waitsFor = uncertainWait(uncertain);
 		else if (approval) waitsFor = { kind: "approval", id: approval.id };
 		else if (site) waitsFor = { kind: "site", host: site.host };
 		else if (reconnect) {
@@ -2447,9 +2904,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #waitOnNext(bot: string, turn: string): Promise<void> {
 		const delegated = this.#tasks.ofTurn(bot, turn);
-		if (delegated?.state !== "running") return;
+		const goesOn = () =>
+			this.#tasks.ofTurn(bot, turn)?.state === "running" || this.#tasks.waitsToGoOn(bot, turn);
+		if (!delegated || !goesOn()) return;
+		await this.#tellLaterFor(bot);
 		const { waitsFor } = await this.#askedOfOwner(delegated.id, bot, turn);
-		if (!waitsFor || this.#tasks.get(delegated.id)?.state !== "running") return;
+		if (!waitsFor || !goesOn()) return;
 		this.#tasks.waitOnOwner(delegated.id, turn, waitsFor);
 		this.#spread();
 	}
@@ -2457,6 +2917,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #waitsForOwner(watched: Watched): Promise<boolean> {
 		const { task, bot, turn } = watched;
 		if (!turn) return false;
+		await this.#tellLaterFor(bot);
 		const asked = await this.#askedOfOwner(task, bot, turn);
 		const { approvals, sites, reconnects, lost, waitsFor } = asked;
 		if (waitsFor) {
@@ -2492,11 +2953,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return sent;
 	}
 
-	async #sendTask({ id, task: taskId, kind }: Delivery): Promise<void> {
+	async #sendTask({ id, task: taskId, kind, turn: waiting }: Delivery): Promise<void> {
+		if (kind === "give-back") return this.#takeComputerBack(taskId);
 		const task = this.#tasks.get(taskId);
 		const owner = await this.ctx.storage.get<string>("owner");
 		if (!task || !owner) return;
-		if (kind !== "stop" && !this.#member(kind === "assignment" ? task.bot.id : task.requester.id)) {
+		const isForItsWorker = ["assignment", "instruction", "place", "computer"].includes(kind);
+		const isHeard = isForItsWorker ? this.#worker(task.bot.id) : this.#member(task.requester.id);
+		if (kind !== "stop" && !isHeard) return;
+		if (kind === "news" && task.workThread) {
+			const { requester } = task;
+			const views = this.workThreadsOf(requester.id).filter((each) => each.id === task.id);
+			await this.env.BOT.getByName(requester.id).workThreadsChanged(views);
 			return;
 		}
 		if (kind === "news") {
@@ -2511,9 +2979,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			throw new Error("The test stage made the bot unreachable");
 		}
 		if (kind === "stop") return this.#stopWork(task.id);
+		if (kind === "place") {
+			await this.#tellHeldAnswers(task.bot.id);
+			this.#acknowledge("place");
+			return;
+		}
+		if (kind === "computer") {
+			if (waiting) await this.env.BOT.getByName(task.bot.id).computerFree(owner, id, waiting);
+			this.#acknowledge("computer");
+			return;
+		}
+		if (kind === "instruction") {
+			const instruction = this.#tasks.instruction(id, taskId);
+			if (instruction) await this.env.BOT.getByName(task.bot.id).instructed(instruction);
+			return;
+		}
 		await this.#repairBotList();
 		if (returned && !returned.failed && !returned.stalled) {
-			const missing = await this.#unmet(task);
+			const isRedirected = returned.steered !== undefined;
+			const missing = isRedirected ? [] : await this.#unmet(task);
+			await this.#tellLaterFor(task.bot.id);
 			if (missing.length && this.#tasks.giveBack(taskId, id, missing) === "returned") return;
 			returned = this.#tasks.returned(id, taskId);
 			if (!returned) return;
@@ -2527,17 +3012,86 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!assignment) return;
 		const { bot, turn } = assignment.authority;
 		const fromThread = this.#threads.threadOf(bot, turn) !== undefined;
-		await this.env.BOT.getByName(task.bot.id).assigned(owner, {
-			...assignment,
-			...(fromThread ? { fromThread: true } : {}),
-		});
+		await this.env.BOT.getByName(task.bot.id).assigned(
+			owner,
+			{ ...assignment, ...(fromThread ? { fromThread: true } : {}) },
+			task.workThread && { workspace: await this.#workspaceId(), bot: task.requester.id },
+		);
 		this.#acknowledge("assignment");
 		this.#tasks.move(task.id, "assigned");
 	}
 
+	async #tellHeldAnswers(bot: string): Promise<void> {
+		const { kv } = this.ctx.storage;
+		const isItsOwn = (answered: { bot: string }) => answered.bot === bot;
+		const approvals = [...allUnder<ActionApproval>(kv, "tellApproval:")].map(([, each]) => each);
+		const uncertain = [...allUnder<StoredAnswer>(kv, "tellUncertain:")].map(([, each]) =>
+			readAnswer(each),
+		);
+		const sites = [...allUnder<BlockedSite>(kv, "tell:")].map(([, each]) => each);
+		const told = await Promise.all([
+			...approvals.filter(isItsOwn).map((each) => this.#toldApproval(each)),
+			...uncertain.filter(isItsOwn).map((each) => this.#toldUncertain(each)),
+			...sites.filter(isItsOwn).map((each) => this.#told(each)),
+			...this.#reconnects
+				.untold()
+				.filter(isItsOwn)
+				.map((each) => this.#toldReconnect(each)),
+		]);
+		if (!told.every(Boolean)) throw new Error("A thread with its place back wasn't told to go on");
+	}
+
+	async #takeComputerBack(task: string): Promise<void> {
+		const idle = () => this.#tasks.idleOnComputer().find((each) => each.task === task);
+		const before = idle();
+		if (!before) return;
+		const { bot, isOver } = before;
+		if (isOver) {
+			for (const sent of this.#dispatches.by(bot).filter(isShellDispatch)) {
+				if (sent.status === "sent")
+					throw new Error("A finished thread's command is still being sent");
+				await this.#stopSent(sent);
+			}
+			await this.#stopDittosCommandsFor(bot);
+		}
+		const ended = new Set<string>();
+		for (const sent of this.#mayStillRun(bot)) {
+			const mayRun = sent.status === "sent" || (await this.#isRunning(sent));
+			if (!mayRun) ended.add(sent.id);
+		}
+		await this.#tellLater();
+		if (!idle()) return;
+		const isActing = [...this.#screenActions].some((each) => each.bot === bot);
+		const isReadByDitto = [...this.#dittosCommands].some((each) => each.bot === bot);
+		if (isActing || isReadByDitto || this.#mayStillRun(bot).some(({ id }) => !ended.has(id))) {
+			await this.#watchCommandsLater();
+			return;
+		}
+		this.#releaseScreensOf(bot);
+		this.#tasks.giveBackComputer(bot);
+		this.#desk.changed();
+	}
+
+	#mayStillRun(bot: string): ShellDispatch[] {
+		return this.#dispatches
+			.by(bot)
+			.filter(isShellDispatch)
+			.filter(({ status, exit }) => status !== "refused" && exit === undefined);
+	}
+
+	#isRunning(sent: ShellDispatch): Promise<boolean> {
+		return this.#jobOf(sent).then(
+			(job) => job?.state === "running",
+			() => true,
+		);
+	}
+
 	async #stopWork(id: string): Promise<void> {
+		const withdrawn = this.#withdrawApprovalsOf([id]);
+		if (withdrawn.length > 0) this.#desk.changed();
+		await Promise.all(withdrawn.map((each) => this.#toldApproval(each)));
 		for (const [bot, turns] of this.#tasks.turnsOf(id)) {
-			if (turns.length && this.#member(bot)) await this.env.BOT.getByName(bot).withdraw(turns);
+			if (turns.length && this.#worker(bot)) await this.env.BOT.getByName(bot).withdraw(turns);
 		}
 		const commands = this.#tasks.actionKeys(id).flatMap((key) => this.#dispatches.of(key));
 		for (const sent of commands) {
@@ -2552,7 +3106,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (sent.exit === undefined) await this.#stopJob(sent);
 			return;
 		}
-		if (isAppDispatch(sent)) return;
+		if (isAppDispatch(sent) || isPushDispatch(sent)) return;
 		return unhandledKind(sent);
 	}
 
@@ -2689,14 +3243,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async openPage(bot: string, task: string, url: string): Promise<OpenedPage> {
 		const page = pageToLoad(url);
 		if (page === null) return { refused: "not-a-page" };
-		if (!this.#member(bot)) return { refused: "not-a-member" };
+		if (!this.#worker(bot)) return { refused: "not-a-member" };
 		const opened = this.#browsing.then(async (): Promise<OpenedPage> => {
 			const barred = this.#barred(bot, task);
 			if (barred) return barred;
 			const loaded = await this.#openPage(bot, task, page);
 			const waiting = "blocked" in loaded && loaded.blocked.find((s) => s.status === "pending");
 			const delegated = this.#tasks.ofTurn(bot, task);
-			if (waiting && delegated) {
+			if (waiting && delegated) await this.#tellLaterFor(bot);
+			const isStillAsked =
+				waiting && this.ctx.storage.kv.get<BlockedSite>(blockedKey(waiting))?.status === "pending";
+			if (isStillAsked && delegated) {
 				this.#tasks.waitOnOwner(delegated.id, task, { kind: "site", host: waiting.host });
 				this.#spread();
 			}
@@ -2706,26 +3263,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return opened;
 	}
 
-	async act(bot: string, turn: string, sent: unknown, lastAsk = false): Promise<ActedOnScreen> {
+	async act(worker: string, turn: string, sent: unknown, lastAsk = false): Promise<ActedOnScreen> {
 		const action = parseScreenAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
-		const barred = this.#barred(bot, turn);
+		const barred = await this.#barredFromComputer(worker, turn);
 		if (barred) return barred;
-		const found = this.#screenFor(bot);
-		if ("holders" in found) return this.#waitForScreen(bot, turn, found.holders, lastAsk);
-		this.#screenWaits.delete(bot);
+		const found = this.#screenFor(worker);
+		if ("holders" in found) return this.#waitForScreen(worker, turn, found.holders, lastAsk);
+		this.#screenWaits.delete(worker);
 		const { screen } = found;
-		const acting = { screen, bot };
+		const acting = { screen, bot: worker };
 		this.#screenActions.add(acting);
 		try {
-			return await this.#inScreenLine(screen, () => this.#actOn(screen, bot, turn, action));
+			return await this.#inScreenLine(screen, () => this.#actOn(screen, worker, turn, action));
 		} finally {
 			this.#screenActions.delete(acting);
 		}
 	}
 
 	async giveBackScreen(bot: string, turn: string): Promise<void> {
-		if (!this.#member(bot)) return;
+		if (!this.#worker(bot)) return;
 		const wait = this.#screenWaits.get(bot);
 		if (wait?.turn === turn && !wait.gaveUp) this.#screenWaits.delete(bot);
 		await Promise.all(
@@ -2793,7 +3350,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return barred;
 		}
 		const names = holders.map(
-			(id) => members.find((each) => each.id === id)?.name ?? "Another bot",
+			(id) => members.find((each) => each.id === this.#botBehind(id))?.name ?? "Another bot",
 		);
 		return {
 			refused: "busy",
@@ -2834,7 +3391,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		turn: string,
 		action: ScreenAction,
 	): Promise<ActedOnScreen> {
-		const barred = this.#barred(bot, turn);
+		const barred = await this.#barredFromComputer(bot, turn);
 		if (barred) return barred;
 		const looks = action.kind === "read" || action.kind === "navigate";
 		const takesInput = (use: ScreenUse | undefined) =>
@@ -2844,7 +3401,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { refused: "read-first" };
 		}
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
-		const barredSince = this.#barred(bot, turn);
+		const barredSince = await this.#barredFromComputer(bot, turn);
 		if (barredSince) return barredSince;
 
 		const last = this.#screenUse(screen);
@@ -2871,7 +3428,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!opened.ok) throw screenError(answer, opened.status);
 			unread = last?.unread || blank || (answer as { started?: unknown } | null)?.started === true;
 		}
-		const barredNow = this.#barred(bot, turn);
+		const barredNow = await this.#barredFromComputer(bot, turn);
 		if (barredNow) return barredNow;
 		const ended = this.#ended;
 		const use: ScreenUse = { bot, turn, held: true, superseded, usedAt: Date.now(), unread, after };
@@ -2885,7 +3442,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const answer: unknown = await response.json().catch(() => null);
 		if (response.status === 409) return { refused: "stopped" };
 		const reported = readActed(answer);
-		if (ended === this.#ended && this.#member(bot)) {
+		if (ended === this.#ended && this.#worker(bot)) {
 			this.#useScreen(screen, { ...use, usedAt: Date.now(), unread: unread && !reported });
 		}
 		if (reported) return reported;
@@ -2899,10 +3456,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		verdict?: Verdict | "unreviewed",
 		call?: string,
 		hasReadApp = false,
+		timeout?: number,
 	): Promise<GatedOutcome> {
 		const action = parseShellAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
-		if (!this.#member(bot)) return { refused: "not-a-member" };
+		if (timeout !== undefined && !isCommandLimit(timeout)) {
+			const detail = `timeout takes 1 to ${COMMAND_SECONDS.most} whole seconds`;
+			return { refused: "not-an-action", detail };
+		}
+		if (!this.#worker(bot)) return { refused: "not-a-member" };
 		const delegated = this.#tasks.ofTurn(bot, turn);
 		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
 		const sentIn = delegated?.id ?? turn;
@@ -2921,9 +3483,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					const earlier = await this.#unheard(open, turn);
 					if (delegated && earlier && "refused" in earlier) return earlier;
 				}
+				await this.#tellLaterFor(bot);
 				const barredSince = this.#barred(bot, turn);
 				if (barredSince) return barredSince;
-				const send = { bot, task: sentIn, turn, call, digest, action };
+				const send = { bot, task: sentIn, turn, call, digest, action, timeout };
 				if (sentBefore?.status === "unknown") {
 					return await this.#runCommand(send, { retry: sentBefore });
 				}
@@ -2936,10 +3499,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					return await this.#runCommand(send, { approval: latest });
 				}
 				if (!this.#onlyOwnerDecides(bot, turn) && rule?.effect !== "ask") {
-					if ((rule && !hasReadApp) || verdict === "allow") {
+					const hasReadPrivateData = hasReadApp || this.#codeOnComputer.of(bot) !== undefined;
+					if ((rule && !hasReadPrivateData) || verdict === "allow") {
 						return await this.#runCommand(send, rule ? { rule } : {});
 					}
-					if (verdict === "unreviewed") return { refused: "needs-review" };
+					if (verdict === "unreviewed") {
+						return (await this.#barredFromComputer(bot, turn)) ?? { refused: "needs-review" };
+					}
 				}
 				return this.#askOwner({ bot, task: scope, turn, action, digest });
 			},
@@ -2992,6 +3558,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const digest = await digestOf(bot, scope, action);
 		const send = { bot, task, turn, call, digest, action };
 		return this.#inChangeLine(bot, async (): Promise<ChangeOutcome | ReviewNeeded> => {
+			await this.#tellLaterFor(bot);
 			const settled = this.#settledChange(this.#sentBy(bot, turn, call, order));
 			if (settled) return settled;
 			const refused = why();
@@ -2999,7 +3566,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const rule = ruleFor(this.#rules(), action);
 			if (rule?.effect === "deny") return { refused: "denied", rule };
 			const before = this.#dispatches.latest(task, digest);
-			const unanswered = before && this.#unheardChange(before, turn);
+			const unanswered = before && (await this.#unheardChange(before, turn));
 			if (unanswered) return unanswered;
 			const lost =
 				delegated && this.#dispatches.open(task).find(({ status }) => status === "unknown");
@@ -3076,7 +3643,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			: undefined;
 	}
 
-	#unheardChange(sent: Dispatch, turn: string): NotRun | undefined {
+	async #unheardChange(sent: Dispatch, turn: string): Promise<NotRun | undefined> {
 		return sent.status === "unknown" ? this.#unanswered(sent, turn) : undefined;
 	}
 
@@ -3092,6 +3659,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (approval && isSignedOut) this.#holdUp(approval.id);
 			return { refused: "app-refused", why: unopened };
 		}
+		await this.#tellLaterFor(bot);
 		let used: ActionApproval | undefined;
 		if (approval) {
 			const now = this.#approvals().find(({ id }) => id === approval.id);
@@ -3152,6 +3720,400 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { changed: action, ...(kept && { answer: kept }) };
 	}
 
+	openPullRequest(bot: string, turn: string, sent: unknown, call: string): Promise<PushOutcome> {
+		const asked = readPullRequestAsked(sent);
+		if (typeof asked === "string") return Promise.resolve({ problem: asked });
+		return this.#inChangeLine(bot, () => this.#proposePush(bot, turn, asked, call));
+	}
+
+	async #proposePush(
+		worker: string,
+		turn: string,
+		asked: PullRequestAsked,
+		call: string,
+	): Promise<PushOutcome> {
+		const refused = (why: GitRefusal) => ({ problem: whyGitRefused(why, asked.repository) });
+		if (!this.#isWorkThread(worker)) return refused("not-a-thread");
+		await this.#tellLaterFor(worker);
+		const barred = this.#barred(worker, turn);
+		if (barred) return barred;
+		const task = this.#tasks.ofTurn(worker, turn)?.id ?? turn;
+		for (const open of this.#dispatches.open(task).filter(({ status }) => status === "unknown")) {
+			const unheard = await this.#unheard(open, turn);
+			if (unheard && "refused" in unheard) return unheard;
+		}
+		const chosen = this.#appAccess.repositoryNamed(worker, asked.repository);
+		const app = (await this.#appCalls.usable(worker)).find(
+			(each) => each.connection === chosen?.connection,
+		);
+		if (!chosen || !app) return refused("not-switched-on");
+		const { connection, repository } = chosen;
+		const { branch, folder, title, body } = asked;
+		const standing = await this.#credentials().branchStanding(connection, repository, branch);
+		if ("refused" in standing) return refused(standing.refused);
+		const { into, intoCommit, commit: branchCommit } = standing;
+		if (branch.toLowerCase() === into.toLowerCase()) {
+			return {
+				problem: `Ditto never pushes to ${into}, the default branch. Give a new branch name.`,
+			};
+		}
+		const isOwnPush = ({ action, status }: PushDispatch) =>
+			status !== "refused" &&
+			isSameRepository(action.repository, repository.name) &&
+			action.branch === branch &&
+			action.commit === branchCommit;
+		if (
+			branchCommit !== null &&
+			!this.#dispatches.by(worker).filter(isPushDispatch).some(isOwnPush)
+		) {
+			return {
+				problem: `${branch} is already on GitHub with work this thread didn't push. Give a new branch name.`,
+			};
+		}
+		const waiting =
+			this.#tasks.get(task)?.waitsFor?.kind === "approval"
+				? this.#pushesAsked(worker, turn, asked, ["pending"]).find(
+						({ action }) =>
+							action.kind === "push" && action.title === title && action.body === body,
+					)
+				: undefined;
+		if (waiting) return { refused: "awaiting-approval", approval: waiting };
+		const busy = await this.#barredFromComputer(worker, turn);
+		if (busy) {
+			if (busy.refused === "computer-busy") {
+				for (const each of this.#pushesAsked(worker, turn, asked, ["approved"])) {
+					this.#holdUp(each.id);
+				}
+			}
+			return busy;
+		}
+		if (!(await this.#readyForWork())) return { refused: "stopped" };
+		await this.#keepFolderFor({ bot: worker, task });
+		const inspected = { repository: repository.name, folder, intoCommit, branchCommit };
+		const read = await this.#runForDitto({ bot: worker, turn }, inspectionCommand(inspected));
+		const stoppedSince = this.#barred(worker, turn);
+		if (stoppedSince) return stoppedSince;
+		if (!read) return { problem: "The computer didn't answer, so nothing was pushed. Try again." };
+		const found = readInspection(read.output, read.truncated);
+		if ("problem" in found) return { problem: found.problem };
+		if ("workflowFiles" in found) {
+			const { workflowFiles, commit } = found;
+			await this.#runForDitto({ bot: worker, turn }, patchCommand(inspected, commit, branch));
+			const patch = await this.publish(worker, turn, patchName(branch));
+			return "published" in patch
+				? { workflowFiles, patch: patch.published }
+				: {
+						problem: `Ditto can't push changes to workflow files, and no patch was published: ${patch.detail ?? patch.refused}. The commits are still in the folder. The files: ${workflowFiles.join(", ")}`,
+					};
+		}
+		const action: PushAction = {
+			kind: "push",
+			connection,
+			app: app.app,
+			...(app.who && { who: app.who }),
+			repository: repository.name,
+			branch,
+			into,
+			commit: found.commit,
+			files: found.files,
+			title,
+			body,
+		};
+		const digest = await digestOf(worker, task, action);
+		const planned = { bot: worker, task, turn, call, digest, action, folder, branchCommit };
+		const before = this.#dispatches.latest(task, digest);
+		if (before && isPushDispatch(before)) {
+			if (before.opened) return { opened: before.opened, found: true };
+			if (before.status === "pushed") return this.#openApproved(before, turn);
+			if (before.status === "unknown") {
+				return (await this.#unanswered(before, turn)) ?? this.#push(planned, { retry: before });
+			}
+		}
+		await this.#tellLaterFor(worker);
+		const barredSince = this.#barred(worker, turn);
+		if (barredSince) return barredSince;
+		const latest = this.#approvalOf(task, planned);
+		if (latest?.status === "declined" || latest?.status === "expired") {
+			return { refused: latest.status, approval: latest };
+		}
+		if (latest?.status === "pending") {
+			const approval = { ...latest, turn };
+			this.ctx.storage.kv.put(`approval:${latest.id}`, approval);
+			return { refused: "awaiting-approval", approval };
+		}
+		if (latest?.status === "approved" && !latest.tooLate) {
+			return this.#push(planned, { approval: latest });
+		}
+		for (const each of this.#pushesAsked(worker, turn, asked, ["pending", "approved"])) {
+			const replaced: ActionApproval = { ...each, status: "withdrawn", replaced: true };
+			this.ctx.storage.kv.put(`approval:${each.id}`, replaced);
+		}
+		return this.#askOwner({ bot: worker, task, turn, action, digest });
+	}
+
+	#pushesAsked(
+		bot: string,
+		turn: string,
+		{ repository, branch }: Pick<PushAction, "repository" | "branch">,
+		statuses: ActionApproval["status"][],
+	): ActionApproval[] {
+		return this.#approvals().filter(
+			({ action, status, ...each }) =>
+				each.bot === bot &&
+				each.turn === turn &&
+				statuses.includes(status) &&
+				action.kind === "push" &&
+				isSameRepository(action.repository, repository) &&
+				action.branch === branch,
+		);
+	}
+
+	async #push(
+		{ folder, branchCommit, ...sent }: PlannedPush,
+		{ approval, retry }: Pick<Permit, "approval" | "retry">,
+	): Promise<PushOutcome> {
+		const { bot, turn, action } = sent;
+		const whyNot = async (): Promise<PushOutcome | undefined> => {
+			const barred = await this.#barredFromComputer(bot, turn);
+			if (approval && barred?.refused === "computer-busy") this.#holdUp(approval.id);
+			if (barred || this.#hasAccessFor(bot, action)) return barred;
+			return { problem: whyGitRefused("not-switched-on", action.repository) };
+		};
+		await this.#lookAtPushesLater();
+		const early = await whyNot();
+		if (early) return early;
+		let used: ActionApproval | undefined;
+		if (approval) {
+			const now = this.#approvals().find(({ id }) => id === approval.id);
+			if (now?.status === "expired") return { refused: "expired", approval: now };
+			if (now?.status !== "approved" || now.tooLate) return { refused: "cancelled" };
+			used = { ...now, status: "used", usedAt: new Date().toISOString() };
+		}
+		if (retry) {
+			const now = this.#dispatches.get(retry.task, retry.id);
+			if (!now || !retryAllowed(now)) return this.#lost(now ?? retry, turn);
+		}
+		const by = used ? "approval" : "retry";
+		const dispatch = await this.#dispatches.begin({ ...sent, by } as const, used);
+		await this.#lookAtPushesLater();
+		if (used) this.#desk.changed();
+		const late = await whyNot();
+		if (late) {
+			this.#dispatches.update<PushDispatch>(dispatch, { status: "refused" });
+			return late;
+		}
+		if (branchCommit === action.commit) return this.#openApproved(this.#arrived(dispatch), turn);
+		const { repository, branch, commit } = action;
+		const push = { repository, branch, from: branchCommit, commit, isSpent: false };
+		const job = await this.#runForDitto({ bot, turn, push }, pushCommand(folder, action));
+		const said = job?.output.trim().slice(-1_000);
+		const wasSent = push.isSpent;
+		push.isSpent = true;
+		if (!wasSent) {
+			this.#dispatches.update<PushDispatch>(dispatch, { status: "refused" });
+			return this.#barred(bot, turn) ?? { problem: "Nothing was pushed.", said };
+		}
+		const standing = await this.#standingOf(dispatch);
+		if (standing === "arrived") return this.#openApproved(this.#arrived(dispatch), turn);
+		if (standing === "absent") {
+			const refusal = job && refusalIn(job.output);
+			if (refusal) {
+				this.#dispatches.update<PushDispatch>(dispatch, { status: "refused" });
+				return { problem: "GitHub refused the push, so nothing changed there.", said: refusal };
+			}
+			return this.#lost(dispatch, turn, { missing: true });
+		}
+		return this.#lost(dispatch, turn);
+	}
+
+	async #openApproved(sent: PushDispatch, turn: string): Promise<PushOutcome> {
+		const { bot, task, action } = sent;
+		await this.#lookAtPushesLater();
+		const barred = this.#barred(bot, turn);
+		if (barred) return barred;
+		const { connection, branch, into, commit, title, body } = action;
+		const chosen = this.#appAccess.repositoryNamed(bot, action.repository);
+		const unopened = (why: string) => ({
+			problem: `${branch} was pushed, but no pull request was opened: ${why}`,
+		});
+		if (chosen?.connection !== connection) {
+			return unopened(whyGitRefused("not-switched-on", action.repository));
+		}
+		const answer = await this.#credentials()
+			.openPullRequest(connection, chosen.repository, { branch, into, commit, title, body })
+			.catch((error: unknown) => {
+				console.error("A pull request's answer was lost:", error);
+				return { lost: true } as const;
+			});
+		if ("lost" in answer) return this.#lost(sent, turn);
+		if ("refused" in answer) {
+			return unopened(
+				answer.refused === "refused-by-github"
+					? "GitHub refused it. The owner can open it on GitHub."
+					: whyGitRefused(answer.refused, action.repository),
+			);
+		}
+		const { opened } = answer;
+		await this.#tellLaterFor(bot);
+		this.ctx.storage.transactionSync(() => {
+			this.#dispatches.update<PushDispatch>(sent, { status: "done", opened });
+			this.#tasks.pullRequestOpened(task, opened);
+			this.#tasks.changed(task);
+		});
+		this.#spread();
+		return { opened };
+	}
+
+	#arrived(sent: PushDispatch): PushDispatch {
+		const { lostAt: _, ...found } = sent;
+		return this.#dispatches.update<PushDispatch>(found, { status: "pushed" });
+	}
+
+	async #standingOf({ bot, action }: PushDispatch): Promise<PushStanding> {
+		const chosen = this.#appAccess.repositoryNamed(bot, action.repository);
+		if (chosen?.connection !== action.connection) return "no-access";
+		const found = await this.#credentials()
+			.branchStanding(action.connection, chosen.repository, action.branch)
+			.catch((error: unknown) => {
+				console.error("A push wasn't looked up:", error);
+				return { refused: "unavailable" } as const;
+			});
+		if (!("refused" in found)) return found.commit === action.commit ? "arrived" : "absent";
+		return found.refused === "unavailable" ? "unavailable" : "no-access";
+	}
+
+	async #unheardPush(before: PushDispatch, turn: string): Promise<NotRun | undefined> {
+		if (before.status !== "unknown") return undefined;
+		if (!isLookedFor(before)) return this.#unanswered(before, turn);
+		const standing = await this.#standingOf(before);
+		await this.#tellLaterFor(before.bot);
+		const sent = this.#dispatches.get(before.task, before.id);
+		if (!sent || !isPushDispatch(sent)) return undefined;
+		if (!isLookedFor(sent)) return this.#unheardPush(sent, turn);
+		if (standing === "arrived") {
+			this.ctx.storage.transactionSync(() => {
+				this.#arrived(sent);
+				this.#goesOnAfter(sent);
+			});
+			this.#spread();
+			await this.#waitOnNext(sent.bot, turn);
+			return undefined;
+		}
+		if (standing !== "absent") return this.#lost(sent, turn);
+		return this.#lost(sent, turn, { missing: true });
+	}
+
+	async #lookAtPushesLater(): Promise<void> {
+		if ((await this.listSchedules("lookAtPushes")).length === 0) await this.#lookAtPushesAgain();
+	}
+
+	#lookAtPushesAgain(): Promise<unknown> {
+		const wait = this.env.TEST_HOOKS === "on" ? LOOK_AT_PUSHES_TEST_MS : LOOK_AT_PUSHES_MS;
+		return this.schedule(new Date(Date.now() + wait), "lookAtPushes");
+	}
+
+	async lookAtPushes(): Promise<void> {
+		const open = () =>
+			this.#dispatches
+				.pushes()
+				.filter((sent) => this.#worker(sent.bot) && (sent.status === "sent" || isLookedFor(sent)));
+		for (const { bot, task, id } of open().filter(isLookedFor)) {
+			await this.#inChangeLine(bot, () => this.#lookForPush(task, id)).catch((error: unknown) => {
+				console.error("A push wasn't settled:", error);
+			});
+		}
+		this.deleteSchedules("lookAtPushes");
+		if (open().length > 0) await this.#lookAtPushesAgain();
+	}
+
+	async #lookForPush(task: string, id: string): Promise<void> {
+		const lost = () => {
+			const sent = this.#dispatches.get(task, id);
+			return sent && isPushDispatch(sent) && isLookedFor(sent) ? sent : undefined;
+		};
+		const before = lost();
+		const standing = before && (await this.#standingOf(before));
+		await this.#tellLater();
+		const sent = lost();
+		if (!sent || standing === "unavailable") return;
+		if (standing === "arrived") {
+			const { lostAt: _, ...found } = sent;
+			await this.#settleUncertain(found, "found", { status: "pushed" });
+			return;
+		}
+		if (standing === "no-access") {
+			await this.#settleUncertain(sent, "declined", {
+				answer: "declined",
+				answeredAt: new Date().toISOString(),
+				tooLate: "access-ended",
+			});
+			return;
+		}
+		this.ctx.storage.transactionSync(() => {
+			const missing = this.#dispatches.update<PushDispatch>(sent, { missing: true });
+			const { waitsFor } = this.#tasks.get(task) ?? {};
+			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) {
+				this.#tasks.waitOnOwner(task, sent.turn, uncertainWait(missing));
+			}
+		});
+		this.#spread();
+	}
+
+	async #runForDitto(work: DittosCommand, command: string): Promise<ShellJob | null> {
+		if (this.#barred(work.bot, work.turn)) return null;
+		this.#dittosCommands.add(work);
+		return this.#readForDitto(work, command).finally(() => this.#dittosCommands.delete(work));
+	}
+
+	async #stopDittosCommandsFor(bot: string): Promise<void> {
+		for (const { bot: worker, job } of this.#dittosCommands) {
+			if (worker !== bot || !job || !this.#instance.running) continue;
+			const signal = AbortSignal.timeout(COMMAND_LOOKUP_MS);
+			await this.#instance.shell(`/jobs/${job}`, { method: "DELETE", signal });
+		}
+	}
+
+	async #readForDitto(work: DittosCommand, command: string): Promise<ShellJob | null> {
+		const starting = this.#startForDitto(work, command);
+		this.#commandsBeingSent.add(starting);
+		let read = await starting.finally(() => this.#commandsBeingSent.delete(starting));
+		if (!read) return null;
+		const { job } = read;
+		const until = Date.now() + DITTOS_COMMAND_SECONDS * 1000 + COMMAND_LOOKUP_MS;
+		try {
+			while (read.state === "running") {
+				if (Date.now() > until) return null;
+				const signal = AbortSignal.timeout(READ_WAIT_SECONDS * 1000 + COMMAND_LOOKUP_MS);
+				const path = `/jobs/${job}?wait=${READ_WAIT_SECONDS}`;
+				const response = await this.#instance.shell(path, { signal });
+				const next = response.ok ? readJob(await response.json()) : null;
+				if (next?.job !== job) return null;
+				read = next;
+			}
+			return read;
+		} catch (error) {
+			console.error("Ditto's own command wasn't read:", error);
+			return null;
+		}
+	}
+
+	async #startForDitto(work: DittosCommand, command: string): Promise<ShellJob | null> {
+		const response = await this.#instance
+			.shell("/jobs", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ command, bot: work.bot, timeout: DITTOS_COMMAND_SECONDS }),
+			})
+			.catch((error: unknown) => {
+				console.error("Ditto's own command wasn't started:", error);
+				return null;
+			});
+		const started = readJob(await response?.json().catch(() => null));
+		if (response?.status !== 201 || !started) return null;
+		work.job = started.job;
+		return started;
+	}
+
 	#holdUp(id: string): void {
 		const key = `approval:${id}`;
 		const approval = this.ctx.storage.kv.get<ActionApproval>(key);
@@ -3167,16 +4129,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null> {
-		if (!this.#member(bot)) return null;
+		if (!this.#worker(bot)) return null;
 		const task = this.#tasks.ofTurn(bot, turn)?.id ?? turn;
 		return this.#inLine(async () => {
-			if (!this.#member(bot)) return null;
+			if (!this.#worker(bot)) return null;
 			const dispatch = this.#dispatches
 				.of(task)
 				.find((each) => each.bot === bot && each.call === call);
 			if (!dispatch || dispatch.status === "refused") return null;
 			if (isShellDispatch(dispatch)) return this.#sentCommand(dispatch, turn);
-			if (isAppDispatch(dispatch)) return null;
+			if (isAppDispatch(dispatch) || isPushDispatch(dispatch)) return null;
 			return unhandledKind(dispatch);
 		});
 	}
@@ -3201,7 +4163,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async uncertainIn(bot: string, turn: string): Promise<SentAction | null> {
-		if (!this.#member(bot)) return null;
+		if (!this.#worker(bot)) return null;
 		const task = this.#tasks.ofTurn(bot, turn)?.id;
 		await this.#inChangeLine(bot, async () => {});
 		return this.#inLine(async () => {
@@ -3219,6 +4181,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (sent.status === "refused") return undefined;
 		if (isShellDispatch(sent)) return this.#unheardCommand(sent, turn);
 		if (isAppDispatch(sent)) return this.#unheardChange(sent, turn);
+		if (isPushDispatch(sent)) return this.#unheardPush(sent, turn);
 		return unhandledKind(sent);
 	}
 
@@ -3232,7 +4195,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#unanswered(sent, turn);
 	}
 
-	#unanswered(sent: Dispatch, turn: string): NotRun | undefined {
+	async #unanswered(sent: Dispatch, turn: string): Promise<NotRun | undefined> {
 		if (sent.status !== "unknown") return this.#lost(sent, turn);
 		if (sent.answer === "declined") return { refused: "not-again", action: named(sent) };
 		return retryAllowed(sent) ? undefined : this.#lost(sent, turn);
@@ -3241,7 +4204,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #jobOf(sent: ShellDispatch, method: "GET" | "DELETE" = "GET"): Promise<ShellJob | null> {
 		if (!this.#instance.running) return null;
 		const path = sent.job ? `/jobs/${sent.job}` : `/jobs?operation=${sent.id}`;
-		const response = await this.#instance.shell(path, { method });
+		const signal = AbortSignal.timeout(COMMAND_LOOKUP_MS);
+		const response = await this.#instance.shell(path, { method, signal });
 		if (response.status === 404) return null;
 		const job = response.ok ? readJob(await response.json()) : null;
 		if (!job || (sent.job && job.job !== sent.job)) throw new Error("Unconfirmed job state");
@@ -3272,30 +4236,52 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (sent.status === "unknown") this.#desk.changed();
 	}
 
-	#lost(sent: Dispatch, turn: string): NotRun {
+	async #lost(
+		before: Dispatch,
+		turn: string,
+		found: Pick<PushDispatch, "missing"> = {},
+	): Promise<NotRun> {
+		await this.#tellLaterFor(before.bot);
+		const sent = this.#dispatches.get(before.task, before.id) ?? before;
+		const isAnsweredMeanwhile = sent.answer !== undefined && before.answer === undefined;
+		if (isAnsweredMeanwhile) return { refused: "uncertain", action: named(sent) };
 		const { answer: _, answeredAt: __, answeredVia: ___, ...asked } = sent;
 		const lostAt = sent.lostAt ?? new Date().toISOString();
 		this.ctx.storage.transactionSync(() => {
-			this.#dispatches.update(
+			const lost = this.#dispatches.update<Dispatch>(
 				{ ...asked, tooLate: undefined },
-				{ turn, status: "unknown", lostAt },
+				{ turn, status: "unknown", lostAt, ...found },
 			);
 			if (this.#tasks.get(sent.task)) {
-				this.#tasks.waitOnOwner(sent.task, turn, { kind: "uncertain", id: sent.id });
+				this.#tasks.waitOnOwner(sent.task, turn, uncertainWait(lost));
 			}
 		});
 		this.#spread();
+		if (isPushDispatch(sent)) await this.#lookAtPushesLater();
 		return { refused: "uncertain", action: named(sent) };
 	}
 
-	async #runCommand(
+	#runCommand(sent: Proposed<ShellAction>, permit: Permit): Promise<GatedOutcome> {
+		const running = this.#sendCommand(sent, permit);
+		this.#commandsBeingSent.add(running);
+		return running.finally(() => this.#commandsBeingSent.delete(running));
+	}
+
+	async #sendCommand(
 		sent: Proposed<ShellAction>,
 		{ approval, rule, retry }: Permit,
 	): Promise<GatedOutcome> {
+		const barred = async () => {
+			const why = await this.#barredFromComputer(sent.bot, sent.turn);
+			if (approval && why?.refused === "computer-busy") this.#holdUp(approval.id);
+			return why;
+		};
+		const mustWait = await barred();
+		if (mustWait) return mustWait;
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		const cursor = await this.#shellCursor();
-		const barred = () => this.#barred(sent.bot, sent.turn);
-		const barredBefore = barred();
+		if (this.#isWorkThread(sent.bot)) await this.#keepFolderFor(sent);
+		const barredBefore = await barred();
 		if (barredBefore) return barredBefore;
 		let used: ActionApproval | undefined;
 		if (approval) {
@@ -3307,7 +4293,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const by = used ? "approval" : retry ? "retry" : rule ? "rule" : "review";
 		const dispatch = await this.#dispatches.begin({ ...sent, by, cursor }, used);
 		if (used) this.#desk.changed();
-		const barredSince = barred();
+		const barredSince = this.#barred(sent.bot, sent.turn);
 		if (barredSince) {
 			this.#dispatches.update<ShellDispatch>(dispatch, { status: "refused" });
 			return barredSince;
@@ -3320,6 +4306,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					command: sent.action.command,
 					bot: sent.bot,
 					operation: dispatch.id,
+					timeout: sent.timeout ?? COMMAND_SECONDS.usual,
 				}),
 			})
 			.catch((error: unknown) => {
@@ -3339,6 +4326,37 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const found = await this.#findJob(dispatch);
 		if (found) return { ran: { status: 201, answer: found }, by, ...permit, found: true };
 		return this.#lost(dispatch, sent.turn);
+	}
+
+	async #keepFolderFor({ bot, task }: Pick<Dispatch, "bot" | "task">): Promise<void> {
+		if ((await this.listSchedules("removeOldFolders")).length === 0) {
+			await this.schedule(new Date(Date.now() + FINISHED_FOLDER_MS), "removeOldFolders");
+		}
+		this.#workThreads.keepFolder(bot, task);
+	}
+
+	async removeOldFolders(): Promise<void> {
+		await this.#removeFoldersAsOf(Date.now());
+	}
+
+	async #removeFoldersAsOf(now: number): Promise<void> {
+		const goesAt = ({ task }: WorkThreadFolder) => {
+			const kept = this.#tasks.get(task);
+			return kept && isFinal(kept) ? Date.parse(kept.updatedAt) + FINISHED_FOLDER_MS : Infinity;
+		};
+		for (const folder of this.#workThreads.folders().filter((each) => goesAt(each) <= now)) {
+			try {
+				await this.#deleteFiles(folder.thread);
+				this.#workThreads.folderRemoved(folder.thread);
+			} catch (error) {
+				console.error(`The folder of finished ${folder.thread} wasn't removed:`, error);
+			}
+		}
+		this.deleteSchedules("removeOldFolders");
+		const left = this.#workThreads.folders();
+		if (left.length === 0) return;
+		const next = Math.min(...left.map(goesAt), now + FINISHED_FOLDER_MS);
+		await this.schedule(new Date(Math.max(next, now + REMOVE_AGAIN_MS)), "removeOldFolders");
 	}
 
 	async #shellCursor(): Promise<KeptJob["cursor"]> {
@@ -3380,20 +4398,34 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async job(bot: string, job: string, wait = 0): Promise<ShellJob | null> {
+		const read = await this.#readJob(bot, job, wait);
+		const privateCode = this.#codeOnComputer.of(bot);
+		return read && privateCode ? { ...read, privateCode } : read;
+	}
+
+	async #readJob(bot: string, job: string, wait: number): Promise<ShellJob | null> {
 		if (!/^[0-9a-f]{32}$/.test(job)) return null;
 		const kept = this.ctx.storage.kv.get<KeptJob>(`job:${job}`);
-		if (kept?.bot !== bot || !this.#member(bot)) return null;
+		if (kept?.bot !== bot || !this.#worker(bot)) return null;
+		if (kept.awaited) return kept.awaited;
 		const seconds = Math.min(Math.max(wait, 0), 60);
-		const response = await this.#instance.shell(`/jobs/${job}?wait=${seconds}`);
+		const signal = AbortSignal.timeout(seconds * 1000 + COMMAND_LOOKUP_MS);
+		const response = await this.#instance.shell(`/jobs/${job}?wait=${seconds}`, { signal });
 		if (!response.ok) return null;
 		const read = readJob(await response.json().catch(() => null));
 		if (!read || read.job !== job) return null;
 		const reached =
 			kept.reached !== undefined ? kept.reached : await this.#reachedSince(kept.cursor);
 		const blocked = kept.blocked ?? (await this.#blockedSince(kept.cursor, job));
-		if (!this.#member(bot)) return null;
-		if (read.state !== "running" && kept.reached === undefined) {
-			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, { ...kept, reached, blocked });
+		if (!this.#worker(bot)) return null;
+		if (read.state !== "running") {
+			const isAwaited = this.#commandWaits.running().some((wait) => wait.job === job);
+			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, {
+				...kept,
+				reached,
+				blocked,
+				...(isAwaited && { awaited: { ...read, reached, blocked } }),
+			});
 		}
 		const sent = kept.dispatch && this.#dispatches.get(kept.dispatch.task, kept.dispatch.id);
 		if (sent && isShellDispatch(sent) && sent.exit === undefined) {
@@ -3409,11 +4441,102 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { ...read, reached, blocked };
 	}
 
+	async awaitCommand(wait: CommandWait): Promise<boolean> {
+		const { bot, turn, job } = wait;
+		const mayWait = () => this.#commandOf(job)?.bot === bot && !this.#barred(bot, turn);
+		if (!mayWait()) return false;
+		await this.#watchCommandsLater();
+		if (!mayWait() || !this.#commandWaits.begin(wait)) return false;
+		await this.#watchCommands();
+		this.#spread();
+		return true;
+	}
+
+	#commandOf(job: string): ShellDispatch | undefined {
+		const { dispatch } = this.ctx.storage.kv.get<KeptJob>(`job:${job}`) ?? {};
+		const sent = dispatch && this.#dispatches.get(dispatch.task, dispatch.id);
+		return sent && isShellDispatch(sent) ? sent : undefined;
+	}
+
+	#watchesCommands(): boolean {
+		return (
+			this.#commandWaits.running().length > 0 ||
+			this.#commandWaits.owed().length > 0 ||
+			this.#tasks.idleOnComputer().length > 0
+		);
+	}
+
+	async #watchCommands(): Promise<void> {
+		if (this.#watchesCommands()) await this.#watchCommandsLater();
+	}
+
+	async #watchCommandsLater(): Promise<void> {
+		if ((await this.listSchedules("lookAtCommands")).length === 0) await this.#watchCommandsAgain();
+	}
+
+	#watchCommandsAgain(): Promise<unknown> {
+		const wait = this.env.TEST_HOOKS === "on" ? WATCH_COMMANDS_TEST_MS : WATCH_COMMANDS_MS;
+		return this.schedule(new Date(Date.now() + wait), "lookAtCommands");
+	}
+
+	async lookAtCommands(): Promise<void> {
+		const jobs = new Set(this.#commandWaits.running().map(({ job }) => job));
+		for (const job of jobs) {
+			try {
+				const end = await this.#endOfCommand(job);
+				if (end) this.#commandWaits.settle(job, end);
+			} catch (error) {
+				console.error("A command a turn waits for wasn't looked up:", error);
+			}
+		}
+		for (const owed of this.#commandWaits.owed()) await this.#toldCommandEnded(owed);
+		const idle = this.#tasks.idleOnComputer();
+		for (const { task } of idle) {
+			await this.#takeComputerBack(task).catch((error: unknown) => {
+				console.error("The computer wasn't taken back from a work thread:", error);
+			});
+		}
+		if (idle.length > 0) this.#spread();
+		this.deleteSchedules("lookAtCommands");
+		if (this.#watchesCommands()) await this.#watchCommandsAgain();
+	}
+
+	async #endOfCommand(job: string): Promise<CommandEnd | undefined> {
+		const sent = this.#commandOf(job);
+		if (!sent) return "lost";
+		const live = await this.#jobOf(sent);
+		if (live?.state === "running") return undefined;
+		const read = live && (await this.job(sent.bot, job));
+		if (read) return read.state === "running" ? undefined : { state: read.state, exit: read.exit };
+		if (live) throw new Error("Its output wasn't read");
+		const { exit, stopped } = this.#commandOf(job) ?? sent;
+		return exit === undefined ? "lost" : { state: stopped ? "killed" : "exited", exit };
+	}
+
+	async #toldCommandEnded({ id, bot, turn, job, end }: OwedCommandEnd): Promise<void> {
+		const owner = await this.ctx.storage.get<string>("owner");
+		if (owner && !this.#barred(bot, turn)) {
+			const command = this.#commandOf(job)?.action.command ?? "";
+			try {
+				if (this.#tellFails > 0) {
+					this.#tellFails--;
+					throw new Error("The test stage made the bot unreachable");
+				}
+				await this.env.BOT.getByName(bot).commandEnded(owner, { id, turn, job, command, end });
+				this.#acknowledge("command");
+			} catch (error) {
+				console.error("The bot wasn't told that its command ended:", error);
+				return;
+			}
+		}
+		this.#commandWaits.told(id);
+	}
+
 	async publish(bot: string, turn: string, path: unknown): Promise<PublishOutcome> {
 		if (typeof path !== "string" || path.length === 0 || path.length > MAX_PUBLISHED_PATH) {
 			return { refused: "not-a-file", detail: "Send the file's path on the computer." };
 		}
-		const publisher = this.#member(bot);
+		const publisher = this.#member(this.#botBehind(bot));
 		if (!publisher) return { refused: "not-a-member" };
 		if (path.startsWith("/") || path.includes("\0") || path.split("/").includes("..")) {
 			return { refused: "not-a-file", detail: `There is no file you can read at ${path}.` };
@@ -3465,7 +4588,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			await this.env.FILES.put(key, sized(read.body, bytes), {
 				httpMetadata: { contentType: contentTypeOf(name) },
 				customMetadata: {
-					bot,
+					bot: publisher.id,
 					botName: publisher.name,
 					task: delegated?.id ?? turn,
 					turn,
@@ -3510,7 +4633,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	#rules(): ActionRule[] {
 		return [...this.ctx.storage.kv.list<ActionRule>({ prefix: "rule:" })]
-			.filter(([, rule]) => isActionKind(rule.kind))
+			.filter(([, rule]) => isRuledKind(rule.kind))
 			.map(([, rule]) => rule)
 			.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 	}
@@ -3564,13 +4687,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				{ status: 400 },
 			);
 		}
+		await this.#tellLater();
 		const kept = this.ctx.storage.kv.get<ActionApproval>(`approval:${id}`);
 		if (!kept || !isActionKind(kept.action.kind))
 			return Response.json({ error: "No such request" }, { status: 404 });
 		const request = asOfNow(kept);
+		const shown = (approval: ActionApproval) =>
+			approvalAsShown(approval, this.#botBehind(approval.bot));
 		if (request.status !== "pending") {
 			return Response.json(
-				{ error: `This request is ${request.status}`, approval: request },
+				{ error: `This request is ${request.status}`, approval: shown(request) },
 				{ status: 409 },
 			);
 		}
@@ -3587,9 +4713,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				{ status: 409 },
 			);
 		}
-		const isAlways = decision === "always" && hasAccess;
-		if (isAlways) {
-			if (!this.#addRule({ ...targetOf(request.action), effect: "allow" })) {
+		const always =
+			decision === "always" && hasAccess && mayBeAlwaysAllowed(request.action)
+				? targetOf(request.action)
+				: undefined;
+		if (always) {
+			if (!this.#addRule({ ...always, effect: "allow" })) {
 				return Response.json({ error: `You keep ${MAX_RULES} rules already` }, { status: 409 });
 			}
 		}
@@ -3600,7 +4729,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			status: approved ? "approved" : "declined",
 			answeredAt: new Date(now).toISOString(),
 			...(approved ? { expiresAt: new Date(now + APPROVAL_MS).toISOString() } : {}),
-			...(isAlways ? { always: true } : {}),
+			...(always ? { always: true } : {}),
 			answeredVia: via,
 			...(approved && !hasAccess ? { tooLate: "access-ended" } : {}),
 		};
@@ -3615,13 +4744,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			} else this.#tasks.changed(delegated.id);
 			this.#spread();
 		}
-		await this.#tellLater();
 		const { bot, task, turn = task } = answered;
 		await this.#waitOnNext(bot, turn);
 		const { waitsFor: next } = await this.#askedOfOwner(delegated?.id ?? turn, bot, turn);
-		if (approved && next) this.#holdUp(id);
+		if (approved && (next || this.#tasks.waitsToGoOn(bot, turn))) this.#holdUp(id);
 		await this.#toldApproval(answered);
-		return Response.json(this.#approvals().find((each) => each.id === id) ?? answered);
+		return Response.json(shown(this.#approvals().find((each) => each.id === id) ?? answered));
 	}
 
 	async #answerUncertain(task: string, id: string, body: unknown): Promise<Response> {
@@ -3645,32 +4773,50 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		};
 		if (sent.status !== "unknown" || sent.answer) return settled("This was already settled");
 		if (delegated && isFinal(delegated)) return settled("This task is over");
-		const { bot, turn, action } = sent;
-		const told: AnsweredAction = { ...action, id, bot, turn, answer };
-		this.ctx.storage.transactionSync(() => {
-			this.#dispatches.update(sent, {
-				answer,
-				answeredAt: new Date().toISOString(),
-				answeredVia: via,
-				...(answer === "once" && !this.#hasAccessFor(bot, action)
-					? { tooLate: "access-ended" }
-					: {}),
-			});
-			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
-			const waitsFor = delegated?.waitsFor;
-			if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
-			else if (delegated) this.#tasks.changed(task);
+		if (isPushDispatch(sent) && isLookedFor(sent)) {
+			return settled("Ditto is still looking for the branch on GitHub");
+		}
+		const told = await this.#settleUncertain(sent, answer, {
+			answer,
+			answeredAt: new Date().toISOString(),
+			answeredVia: via,
+			...(answer === "once" && !this.#hasAccessFor(sent.bot, sent.action)
+				? { tooLate: "access-ended" }
+				: {}),
 		});
-		this.#spread();
-		await this.#waitOnNext(bot, turn);
-		await this.#toldUncertain(told);
 		const answered = this.#dispatches.effects(task).find((each) => each.id === id);
 		return Response.json({ ...told, ...(answered ? { action: answered } : {}) });
 	}
 
+	#goesOnAfter({ id, task }: Dispatch): void {
+		const delegated = this.#tasks.get(task);
+		const waitsFor = delegated?.waitsFor;
+		if (waitsFor?.kind === "uncertain" && waitsFor.id === id) this.#tasks.move(task, "running");
+		else if (delegated) this.#tasks.changed(task);
+	}
+
+	async #settleUncertain(
+		sent: Dispatch,
+		answer: AnsweredAction["answer"],
+		change: Partial<Dispatch>,
+	): Promise<AnsweredAction> {
+		const { id, bot, turn, action } = sent;
+		const told: AnsweredAction = { ...action, id, bot, turn, answer };
+		this.ctx.storage.transactionSync(() => {
+			this.#dispatches.update<Dispatch>(sent, change);
+			this.ctx.storage.kv.put(`tellUncertain:${id}`, told);
+			this.#goesOnAfter(sent);
+		});
+		this.#spread();
+		await this.#waitOnNext(bot, turn);
+		await this.#toldUncertain(told);
+		return told;
+	}
+
 	async #toldUncertain(answered: AnsweredAction): Promise<boolean> {
 		const owner = await this.ctx.storage.get<string>("owner");
-		if (owner && this.#member(answered.bot)) {
+		if (this.#tasks.waitsToGoOn(answered.bot, answered.turn)) return true;
+		if (owner && this.#worker(answered.bot)) {
 			try {
 				if (this.#tellFails > 0) {
 					this.#tellFails--;
@@ -3690,7 +4836,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #toldApproval(approval: ActionApproval): Promise<boolean> {
 		const owner = await this.ctx.storage.get<string>("owner");
-		if (owner && this.#member(approval.bot)) {
+		if (this.#tasks.waitsToGoOn(approval.bot, approval.turn ?? approval.task)) return true;
+		if (owner && this.#worker(approval.bot)) {
 			try {
 				const { bot, task, turn = task } = approval;
 				const isOver = await this.env.BOT.getByName(bot).approvalAnswered(owner, approval);
@@ -3725,12 +4872,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	#cancelTree(id: string): ActionApproval[] {
+		return this.ctx.storage.transactionSync(() =>
+			this.#withdrawApprovalsOf(this.#tasks.cancel(id)),
+		);
+	}
+
+	#withdrawApprovalsOf(tasks: string[]): ActionApproval[] {
 		const { kv } = this.ctx.storage;
 		return this.ctx.storage.transactionSync(() => {
-			const cancelled = this.#tasks.cancel(id).flatMap((task) => this.#tasks.actionKeys(task));
+			const cancelled = tasks.flatMap((task) => this.#tasks.actionKeys(task));
 			this.#reconnects.drop(
 				({ bot, turn, status }) => status === "waiting" && this.#tasks.isCancelled(bot, turn),
 			);
+			this.#commandWaits.drop(({ bot, turn }) => this.#tasks.isCancelled(bot, turn));
 			return this.#approvals()
 				.filter(
 					(each) => cancelled.includes(each.task) && ["pending", "approved"].includes(each.status),
@@ -3781,7 +4935,27 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async lifetimeEnded(): Promise<void> {
-		await this.#stop("deadline");
+		if (await this.#extendLifetime()) return;
+		const ended = this.#ended;
+		try {
+			await this.#stop("deadline");
+		} catch (error) {
+			if (ended === this.#ended) await this.#setDeadline(Date.now() + STOP_AGAIN_MS);
+			throw error;
+		}
+	}
+
+	async #extendLifetime(): Promise<boolean> {
+		if (!this.#instance.running || this.#commandWaits.running().length === 0) return false;
+		const deadline = this.#lifetime.extend(Date.now());
+		if (deadline === null) return false;
+		await this.#setDeadline(deadline);
+		return true;
+	}
+
+	#setDeadline(at: number): Promise<unknown> {
+		this.deleteSchedules("lifetimeEnded");
+		return this.schedule(new Date(at), "lifetimeEnded");
 	}
 
 	override async onActivityExpired(): Promise<void> {
@@ -3841,6 +5015,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					return Response.json({ error: "Send { host } as an exact host name" }, { status: 400 });
 				}
 				return await this.#instance.control(`/reach?host=${name}`, { method: "POST" });
+			}
+			if (route === "GET /private-code") {
+				return Response.json(
+					{ repositories: await this.#privateCodeAtRisk() },
+					{ headers: { "cache-control": "no-store" } },
+				);
 			}
 			if (route === "GET /hosts") return Response.json(this.#sites());
 			if (route === "GET /sites") {
@@ -3925,6 +5105,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (approval && request.method === "POST") {
 				return await this.#decide(approval, await request.json().catch(() => null));
 			}
+			const stopping = WORK_THREAD_STOP.exec(url.pathname)?.[1];
+			if (stopping && request.method === "POST") return await this.#stopForOwner(stopping);
 			const cancelling = TASK_CANCEL.exec(url.pathname)?.[1];
 			if (cancelling && request.method === "POST") return await this.#cancel(cancelling);
 			const [, actionTask, actionId] = TASK_ACTION.exec(url.pathname) ?? [];
@@ -3995,8 +5177,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/expire-lifetime") {
 				const left = Number(url.searchParams.get("in") ?? 0);
 				if (left > 0) {
-					this.deleteSchedules("lifetimeEnded");
-					await this.schedule(new Date(Date.now() + left * 1000), "lifetimeEnded");
+					await this.#setDeadline(Date.now() + left * 1000);
 				} else await this.lifetimeEnded();
 				return new Response(null, { status: 204 });
 			}
@@ -4094,6 +5275,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					kv.put<BlockedSite>(key, rest);
 				}
 				this.#desk.changed();
+				return new Response(null, { status: 204 });
+			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/remove-old-folders") {
+				const sent: unknown = await request.json().catch(() => null);
+				const { afterMs } = (sent ?? {}) as Record<string, unknown>;
+				if (typeof afterMs !== "number") {
+					return Response.json({ error: "Send { afterMs }" }, { status: 400 });
+				}
+				await this.#removeFoldersAsOf(Date.now() + afterMs);
 				return new Response(null, { status: 204 });
 			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/pass-time") {
@@ -4266,6 +5456,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return {
 				computer: "stopped",
 				files: this.#filesBackups(),
+				...this.#whetherFilesUnsaved(),
 				...this.#whetherStarting(),
 			};
 		const policy = this.ctx.storage.kv.get<ComputerPolicy>("instancePolicy") ?? null;
@@ -4280,8 +5471,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			network: this.#network(),
 			files: this.#filesBackups(),
 			filesRestore: this.ctx.storage.kv.get<FilesRestore>("filesRestore") ?? null,
+			...this.#whetherFilesUnsaved(),
 			...(await this.#whoseScreens()),
 		};
+	}
+
+	#whetherFilesUnsaved(): { filesUnsaved?: FilesUnsaved } {
+		const unsaved = this.ctx.storage.kv.get<FilesUnsaved>(FILES_UNSAVED);
+		const bots = [...new Set(unsaved?.bots.map((worker) => this.#botBehind(worker)))].filter(
+			(bot) => this.#member(bot),
+		);
+		return unsaved && bots.length > 0 ? { filesUnsaved: { ...unsaved, bots } } : {};
 	}
 
 	#whetherStarting(): { starting?: true } {
@@ -4290,15 +5490,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #whoseScreens(): Promise<{ screens: HeldScreen[]; waiting: ScreenWait[] }> {
 		const members = await this.members();
-		const named = (...ids: string[]) =>
-			ids.flatMap((id) => {
+		const named = (...workers: string[]) =>
+			[...new Set(workers.map((worker) => this.#botBehind(worker)))].flatMap((id) => {
 				const bot = members.find((member) => member.id === id);
 				return bot ? [{ id, name: bot.name }] : [];
 			});
 		const screens = this.#screens().flatMap((screen): HeldScreen[] => {
 			const use = this.#screenUse(screen);
 			const [bot] = use?.held ? named(use.bot) : [];
-			return bot ? [{ screen, bot, after: use?.after }] : [];
+			const after = use?.after && { ...use.after, bot: this.#botBehind(use.after.bot) };
+			return bot ? [{ screen, bot, after }] : [];
 		});
 		const now = Date.now();
 		const waiting = [...this.#screenWaits]
@@ -4346,11 +5547,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			await this.#sendSites();
 			network = this.#network();
 		}
+		if (!network.verified && !this.#isFenced(network)) throw new Error(network.detail);
+		return true;
+	}
+
+	#isFenced(network: NetworkStatus): boolean {
 		if (network.verified) return true;
 		const localDockerCannotFence =
 			this.env.TEST_HOOKS === "on" && !this.#synthetic && network.reason === "fence-absent";
-		if (!localDockerCannotFence) throw new Error(network.detail);
-		return true;
+		return localDockerCannotFence;
 	}
 
 	async #start(workspaceId: string): Promise<ComputerStatus & { reused: boolean }> {
@@ -4360,18 +5565,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		if (this.#instance.running) return { ...(await this.#status()), reused: true };
 
-		const lifetime = Number(this.env.COMPUTER_LIFETIME_SECONDS);
-		if (!Number.isFinite(lifetime) || lifetime <= 0) {
-			throw new Error("COMPUTER_LIFETIME_SECONDS must be a positive number");
-		}
+		const deadline = this.#lifetime.begin(Date.now());
 		const revision = this.#siteRevision();
 		const policy: ComputerPolicy = { workspaceId, ...this.#enforced() };
 		this.#starting = (async () => {
 			await this.ctx.storage.delete(["isolation", "checkedSiteChoiceRevision", "filesRestore"]);
 			this.#forgetScreens();
 			await this.ctx.storage.put("instancePolicy", policy);
-			this.deleteSchedules("lifetimeEnded");
-			await this.schedule(new Date(Date.now() + lifetime * 1000), "lifetimeEnded");
+			await this.#setDeadline(deadline);
 			try {
 				const before = this.#ended;
 				try {
@@ -4401,23 +5602,54 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #stop(reason: "orderly" | "saved" | "deadline" = "orderly"): Promise<ComputerStatus> {
 		if (this.#instance.running) {
-			if (reason === "orderly") await this.#backUpFiles();
+			const ended = this.#ended;
+			if (reason === "orderly") await this.#backUpFiles(await this.#savingTimeBeforeStop());
+			if (reason === "deadline") await this.#saveAtDeadline();
+			const stoppedMeanwhile = ended !== this.#ended;
+			if (stoppedMeanwhile) return this.#status();
 			await this.#instance.destroy();
 		}
 		await this.#forgetInstance();
 		return {
 			computer: "stopped",
 			files: this.#filesBackups(),
+			...this.#whetherFilesUnsaved(),
 		};
+	}
+
+	async #saveAtDeadline(): Promise<void> {
+		const ended = this.#ended;
+		const bots = await this.#backUpFiles(this.#lifetime.savingTimeLeft(Date.now()));
+		const { kv } = this.ctx.storage;
+		const hadFiles = kv.get<FilesRestore>("filesRestore") !== undefined;
+		await this.#tellLater();
+		if (ended !== this.#ended || !hadFiles) return;
+		const before = kv.get<FilesUnsaved>(FILES_UNSAVED)?.bots ?? [];
+		this.ctx.storage.transactionSync(() => {
+			if (bots.length === 0) kv.delete(FILES_UNSAVED);
+			else kv.put<FilesUnsaved>(FILES_UNSAVED, { stoppedAt: new Date().toISOString(), bots });
+			this.#tellOfFilesIn([...before, ...bots]);
+		});
+		this.#spread();
+	}
+
+	async #timeToDeadline(): Promise<number> {
+		const [deadline] = await this.listSchedules("lifetimeEnded");
+		return deadline ? deadline.time * 1000 - Date.now() : 0;
+	}
+
+	async #savingTimeBeforeStop(): Promise<number> {
+		return Math.min(this.#savingBeforeStopMs, await this.#timeToDeadline());
 	}
 
 	async #stopUnlessLosing(): Promise<ComputerStatus | { losing: StopLoss[] }> {
 		const before = await this.#losingToStop();
 		if (before.length) return { losing: before };
 		for (let pass = 1; pass <= BACKUPS_BEFORE_STOP; pass++) {
-			const saved = await this.#backUpFiles();
+			const unsaved = await this.#backUpFiles(await this.#savingTimeBeforeStop());
 			const losing = await this.#losingToStop();
-			if (!saved && this.#instance.running && !losing.includes("files")) losing.push("files");
+			if (unsaved.length > 0 && this.#instance.running && !losing.includes("files"))
+				losing.push("files");
 			if (losing.length) return { losing };
 		}
 		return this.#stop("saved");
@@ -4447,11 +5679,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return key;
 	}
 
+	#unfinishedThreadsWithFolders(): string[] {
+		return this.#workThreads.folders().flatMap(({ thread, task }) => {
+			const kept = this.#tasks.get(task);
+			return kept && !isFinal(kept) ? [thread] : [];
+		});
+	}
+
 	async #restoreFiles(): Promise<void> {
 		const restored = this.#files.then(async () => {
 			const ended = this.#ended;
 			let outcome: FilesRestore = "restored";
-			for (const { id } of await this.members()) {
+			const members = this.#members().map(({ id }) => id);
+			for (const id of [...members, ...this.#unfinishedThreadsWithFolders()]) {
 				if (!(await this.#restoreFolder(id))) outcome = "failed";
 				if (ended !== this.#ended) return;
 			}
@@ -4474,31 +5714,35 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return false;
 	}
 
-	async #backUpFiles(): Promise<boolean> {
+	async #backUpFiles(withinMs: number): Promise<string[]> {
 		const ended = this.#ended;
-		let everyFolderSaved = false;
-		const [deadline] = await this.listSchedules("lifetimeEnded");
-		if (!deadline) return false;
-		const remaining = deadline.time * 1000 - Date.now();
-		if (remaining <= 0) return false;
+		const inUse = () => [
+			...this.#members().map(({ id }) => id),
+			...this.#unfinishedThreadsWithFolders(),
+		];
+		const unsaved = new Set(inUse());
+		const stillUnsaved = () => inUse().filter((id) => unsaved.has(id));
+		if (withinMs <= 0) return stillUnsaved();
 		const controller = new AbortController();
 		const { signal } = controller;
 		const saved = this.#files.then(async () => {
-			let failed = false;
-			for (const { id } of await this.members()) {
+			const finished = this.#workThreads.folders().map(({ thread }) => thread);
+			for (const id of new Set([...inUse(), ...finished])) {
 				if (signal.aborted || ended !== this.#ended || !this.#instance.running) return;
 				if (this.ctx.storage.kv.get<FilesRestore>("filesRestore") !== "restored") return;
-				await this.#backUpFolder(id, signal).catch((error: unknown) => {
-					failed = true;
+				try {
+					await this.#backUpFolder(id, signal);
+					unsaved.delete(id);
+				} catch (error) {
+					unsaved.add(id);
 					console.error(`The folder of ${id} wasn't backed up:`, error);
-				});
+				}
 			}
-			everyFolderSaved = !failed && !signal.aborted;
 		});
 		this.#files = saved.catch((error: unknown) => {
 			console.error("The working files weren't backed up:", error);
 		});
-		const timer = setTimeout(() => controller.abort(), remaining);
+		const timer = setTimeout(() => controller.abort(), withinMs);
 		try {
 			await Promise.race([
 				this.#files,
@@ -4509,7 +5753,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} finally {
 			clearTimeout(timer);
 		}
-		return everyFolderSaved;
+		return stillUnsaved();
 	}
 
 	async #backUpFolder(bot: string, signal: AbortSignal): Promise<void> {
@@ -4523,7 +5767,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			httpMetadata: { contentType: "application/gzip" },
 			customMetadata: { savedAt, fingerprint: now.fingerprint },
 		});
-		kv.put<KeptFiles>(FILES_KEPT + bot, { savedAt, bytes, fingerprint: now.fingerprint });
+		const keep = () =>
+			kv.put<KeptFiles>(FILES_KEPT + bot, { savedAt, bytes, fingerprint: now.fingerprint });
+		if (!kv.get<FilesUnsaved>(FILES_UNSAVED)?.bots.includes(bot)) return keep();
+		await this.#deliverAfter(() =>
+			this.ctx.storage.transactionSync(() => {
+				keep();
+				this.#tellOfFilesIn([bot]);
+			}),
+		);
 	}
 
 	async #scheduleCheckpoint(): Promise<void> {
@@ -4537,7 +5789,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async checkpointFiles(): Promise<void> {
 		if (!this.#instance.running) return;
-		await this.#backUpFiles();
+		await this.#backUpFiles(await this.#timeToDeadline());
 		if (this.#instance.running) await this.#scheduleCheckpoint();
 	}
 
@@ -4644,7 +5896,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { kv } = this.ctx.storage;
 		const loading = kv.get<Loading>(LOADING);
 		const touched: Map<string, BlockedSite> =
-			loading && this.#member(loading.bot)
+			loading && this.#worker(loading.bot)
 				? this.#blockedRecords(loading, read.refusals)
 				: new Map();
 		this.ctx.storage.transactionSync(() => {
@@ -4707,24 +5959,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async siteRequests(bot: string): Promise<BlockedSite[]> {
-		if (!this.#member(bot)) return [];
+		if (!this.#worker(bot)) return [];
 		const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
 		return [...sites.values()].filter((site) => site.kind === "navigation" && site.bot === bot);
 	}
 
 	async #siteRequest(task: string, host: string, bot?: string) {
-		if (bot !== undefined) {
-			const key = blockedKey({ task, host, bot });
-			const request = await this.ctx.storage.get<BlockedSite>(key);
-			return request?.kind === "navigation" && this.#member(bot) ? { key, request } : null;
-		}
 		const found = [
 			...this.ctx.storage.kv.list<BlockedSite>({ prefix: `blocked:${task}:${host}:` }),
 		].flatMap(([key, request]) =>
 			request.kind === "navigation" &&
 			request.task === task &&
 			request.host === host &&
-			this.#member(request.bot)
+			this.#worker(request.bot) &&
+			(bot === undefined || [request.bot, this.#botBehind(request.bot)].includes(bot))
 				? [{ key, request }]
 				: [],
 		);
@@ -4737,11 +5985,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		bot: string | undefined,
 		body: unknown,
 	): Promise<Response> {
+		await this.#tellLater();
 		const found = await this.#siteRequest(task, host, bot);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
 		if (found.request.status !== "pending") {
 			return Response.json(
-				{ error: "This request is answered already", request: found.request },
+				{ error: "This request is answered already", request: this.#shown(found.request) },
 				{ status: 409 },
 			);
 		}
@@ -4756,7 +6005,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return Response.json(
 				{
 					error: "The bot wants to open another address by now. Look at it again",
-					request: found.request,
+					request: this.#shown(found.request),
 				},
 				{ status: 409 },
 			);
@@ -4804,7 +6053,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		);
 		this.#desk.changed();
 		await this.#tellBots(settled);
-		return Response.json(answered);
+		return Response.json(this.#shown(answered));
 	}
 
 	#settledWith(answered: BlockedSite, allowed: SiteChoice): BlockedSite[] {
@@ -4850,6 +6099,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		bot: string | undefined,
 		body: unknown,
 	): Promise<Response> {
+		await this.#tellLater();
 		const found = await this.#siteRequest(task, host, bot);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
 		const { request } = found;
@@ -4859,7 +6109,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { answeredAt } = (body ?? {}) as Record<string, unknown>;
 		if (answeredAt !== undefined && answeredAt !== request.answeredAt) {
 			return Response.json(
-				{ error: "A newer answer replaced the one you saw", request },
+				{ error: "A newer answer replaced the one you saw", request: this.#shown(request) },
 				{ status: 409 },
 			);
 		}
@@ -4927,8 +6177,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				added: { ...next.request.added, restricted },
 			};
 		}
-		const waiting = undone.filter(({ bot }) => this.#member(bot)).map(waitingAgain);
-		for (const each of undone) if (!this.#member(each.bot)) changed[blockedKey(each)] = undefined;
+		const waiting = undone.filter(({ bot }) => this.#worker(bot)).map(waitingAgain);
+		for (const each of undone) if (!this.#worker(each.bot)) changed[blockedKey(each)] = undefined;
 		await this.#saveSites({
 			...changed,
 			hosts: hosts.filter((each) => !removedHosts.includes(each)),
@@ -4938,7 +6188,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#desk.changed();
 		await this.#tellBots(waiting);
-		return Response.json(waitingAgain(request));
+		return Response.json(this.#shown(waitingAgain(request)));
+	}
+
+	#shown(request: BlockedSite): BlockedSite {
+		return siteAsShown(request, (worker) => this.#botBehind(worker));
 	}
 
 	async #readList(
@@ -4956,7 +6210,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const owner = await this.ctx.storage.get<string>("owner");
 		if (!owner) return Response.json({ error: "No owner" }, { status: 409 });
 		const read: ReadSiteList | { refused: string } = await this.env.BOT.getByName(
-			found.request.bot,
+			this.#botBehind(found.request.bot),
 		).readSiteList(owner, text.trim());
 		if ("refused" in read) return Response.json({ error: read.refused }, { status: 409 });
 		return Response.json(read);
@@ -4999,13 +6253,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #told(changed: BlockedSite): Promise<boolean> {
 		const { kv } = this.ctx.storage;
-		if (!this.#member(changed.bot)) {
+		if (!this.#worker(changed.bot)) {
 			kv.delete(tellKey(changed));
 			return true;
 		}
 		const owner = await this.ctx.storage.get<string>("owner");
 		const standing = () => kv.get<BlockedSite>(blockedKey(changed)) ?? changed;
-		if (standing().status !== "pending") await this.#moveTaskOn(changed);
+		if (standing().status !== "pending") {
+			await this.#moveTaskOn(changed);
+			const isHeld =
+				this.#tasks.waitsToGoOn(changed.bot, changed.task) && standing().status !== "pending";
+			if (isHeld) return true;
+		}
 		const key = tellKey(changed);
 		const queued = kv.get<BlockedSite>(key);
 		const request = standing();
@@ -5028,15 +6287,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #waitsAgain(request: BlockedSite, waits: boolean): Promise<void> {
 		const { task, host, bot } = request;
-		const delegated = this.#tasks.stillIn(bot, task);
-		if (!waits || request.status !== "pending" || delegated?.state !== "running") return;
+		if (!waits || request.status !== "pending") return;
+		await this.#tellLaterFor(bot);
 		if ((await this.#siteRequest(task, host, bot))?.request.status !== "pending") return;
+		const delegated = this.#tasks.stillIn(bot, task);
+		if (!delegated) return;
+		if (delegated.state !== "running" && !this.#tasks.waitsToGoOn(bot, task)) return;
 		this.#tasks.waitOnOwner(delegated.id, task, { kind: "site", host });
 		this.#spread();
 	}
 
 	async #forgetInstance(): Promise<void> {
 		this.#ended++;
+		this.#lifetime.forget();
 		this.deleteSchedules("lifetimeEnded");
 		this.deleteSchedules("checkpointFiles");
 		await this.ctx.storage.delete([
@@ -5047,4 +6310,24 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		]);
 		this.#forgetScreens();
 	}
+}
+
+const passGitToGitHub = (
+	request: Request,
+	_env: unknown,
+	{ containerId }: { containerId: string },
+) => {
+	const { WORKSPACE } = deployment;
+	const workspace = WORKSPACE.get(WORKSPACE.idFromString(containerId));
+	return passGitRequest(request, {
+		open: (ask) => workspace.openGit(ask),
+		github: gitHubWeb(deployment),
+	});
+};
+
+if (hasGitHubApp(deployment)) {
+	Workspace.outboundByHost = {
+		[PRIVATE_GIT_HOST]: passGitToGitHub,
+		[INTERCEPTED_ADDRESS]: passGitToGitHub,
+	};
 }

@@ -6,6 +6,7 @@ import {
 	readAppAccess,
 	readConnectedApps,
 	readOfferedApps,
+	readPrivateCode,
 	readUnrevokedApps,
 	sawUnrevoked,
 } from "#/lib/apps-api.ts";
@@ -14,6 +15,7 @@ import {
 	type App,
 	type Catalogue,
 	type ConnectedApp,
+	type PrivateCode,
 	type UnrevokedApp,
 	type WhyUnrevoked,
 } from "#/lib/apps.ts";
@@ -36,6 +38,7 @@ export function useApps(
 		rules: [],
 	});
 	const [unrevoked, setUnrevoked] = useState<readonly UnrevokedApp[]>([]);
+	const [privateCode, setPrivateCode] = useState<PrivateCode>();
 	const [catalogue, setCatalogue] = useState<Catalogue>({ state: "loading" });
 	const read = useRef(onRead);
 	useEffect(() => {
@@ -45,13 +48,15 @@ export function useApps(
 	const load = useCallback(async () => {
 		setCatalogue({ state: "loading" });
 		const offering = readOfferedApps();
-		const [apps, access, rules, left] = await Promise.all([
+		const [apps, access, rules, left, code] = await Promise.all([
 			readConnectedApps(),
 			readAppAccess(workspaceId),
 			actionRules(workspaceId),
 			readUnrevokedApps(),
+			readPrivateCode(),
 		]);
 		if (left) setUnrevoked(left);
+		if (code) setPrivateCode(code);
 		const known = apps && access && rules;
 		if (known) setConnected({ apps, access, rules });
 		const offered = await offering;
@@ -71,6 +76,8 @@ export function useApps(
 			void load();
 		} else {
 			setConnected((was) => ({ ...was, apps: was.apps.filter(({ id }) => id !== connection) }));
+			const code = await readPrivateCode();
+			if (code) setPrivateCode(code);
 		}
 		return ended;
 	};
@@ -92,6 +99,7 @@ export function useApps(
 	return {
 		connections: withBots(connected.apps, connected.access, bots, connected.rules),
 		catalogue,
+		privateCode,
 		unrevoked,
 		reload: load,
 		disconnect,

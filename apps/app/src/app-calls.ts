@@ -31,6 +31,7 @@ type Refused = Extract<AppRefusal, { refused: unknown }>;
 interface Surroundings {
 	access: AppAccess;
 	barred: (bot: string, turn: string) => { refused: "not-a-member" | "cancelled" } | undefined;
+	beforeAsking: (bot: string) => Promise<void>;
 	askToReconnect: (
 		bot: string,
 		turn: string,
@@ -86,9 +87,11 @@ export class AppCalls {
 		this.#around = around;
 	}
 
-	async usable(bot: string): Promise<UsableApp[]> {
-		if (this.#around.access.switchedOn(bot).length === 0) return [];
+	async usable(worker: string): Promise<UsableApp[]> {
+		if (this.#around.access.switchedOn(worker).length === 0) return [];
 		const connected = await this.#around.credentials().connectedApps();
+		const bot = this.#around.access.holder(worker);
+		if (bot === undefined) return [];
 		const on = this.#around.access.switchedOn(bot);
 		return connected
 			.filter(({ id }) => on.includes(id))
@@ -241,14 +244,15 @@ export class AppCalls {
 		this.#long.delete(bot);
 
 		const answer = await this.#persisting(why, async () => {
-			const unopened = await credentials().openAppSession(connection, bot);
+			const holder = access.holder(bot) ?? bot;
+			const unopened = await credentials().openAppSession(connection, holder);
 			if (unopened) return unopened;
 			const unconfirmed = await this.#confirmRepository(bot, connection, args, why);
 			if (unconfirmed) return unconfirmed;
 			const refused = why();
 			if (refused) return refused;
 			const ended = this.record({ bot, app: action.app, connection, action: slug });
-			const sent = await credentials().sendAppCall(connection, bot, slug, args);
+			const sent = await credentials().sendAppCall(connection, holder, slug, args);
 			ended(why() ? "discarded" : "failed" in sent ? sent.failed : "answered");
 			return sent;
 		});
@@ -284,13 +288,14 @@ export class AppCalls {
 		refusal: AppRefusal,
 	): Promise<AppRefusal> {
 		if (!("failed" in refusal) || refusal.failed !== "access-lost") return refusal;
-		const { access, askToReconnect, barred, credentials } = this.#around;
+		const { access, askToReconnect, barred, beforeAsking, credentials } = this.#around;
 		const connected = await credentials()
 			.connectedApps()
 			.catch((error: unknown) => {
 				console.error("An app to reconnect wasn't read:", error);
 				return null;
 			});
+		await beforeAsking(bot);
 		const refused = barred(bot, turn);
 		if (refused) return refused;
 		if (!connected) return { failed: "unavailable" };
@@ -389,7 +394,8 @@ export class AppCalls {
 	record(sent: Pick<AppCallRecord, "bot" | "app" | "connection" | "action">) {
 		const at = new Date().toISOString();
 		const key = `${CALLED}${at}:${crypto.randomUUID()}`;
-		const record: AppCallRecord = { ...sent, at, outcome: "sent" };
+		const bot = this.#around.access.holder(sent.bot) ?? sent.bot;
+		const record: AppCallRecord = { ...sent, bot, at, outcome: "sent" };
 		this.#kv.put(key, record);
 		return (outcome: AppCallRecord["outcome"]) => {
 			const wasForgotten = this.#kv.get(key) === undefined;

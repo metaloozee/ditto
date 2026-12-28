@@ -1,7 +1,11 @@
 import { env } from "cloudflare:workers";
 import * as z from "zod/mini";
 
-import type { AppConnectRefusal, CredentialsRpc } from "../credentials-rpc.ts";
+import type {
+	AppConnectRefusal,
+	CredentialsRpc,
+	PrivateCodeStartRefusal,
+} from "../credentials-rpc.ts";
 import { answeredViaSchema } from "../workspace-rpc.ts";
 import { type ConnectReturn, whyUnrevokedSchema } from "./apps.ts";
 import { auth } from "./auth.server.ts";
@@ -28,6 +32,15 @@ const REFUSED: Record<AppConnectRefusal, { status: number; error: string }> = {
 	"not-offered": { status: 404, error: "This app can’t be connected here." },
 };
 
+const PRIVATE_CODE_REFUSED: Record<PrivateCodeStartRefusal, { status: number; error: string }> = {
+	off: { status: 403, error: "Private code isn’t set up on this Ditto." },
+	"not-one-account": {
+		status: 409,
+		error: "Keep one GitHub account connected, then add private code.",
+	},
+	unavailable: { status: 502, error: "GitHub isn’t responding. Try again in a moment." },
+};
+
 const fresh = (data: unknown) => Response.json(data, { headers: { "cache-control": "no-store" } });
 
 const goTo = (path: string) =>
@@ -35,8 +48,15 @@ const goTo = (path: string) =>
 
 function backToWhereItBegan({ app, outcome, askedBy }: ConnectReturn): Response {
 	if (askedBy) {
-		const { bot, via } = askedBy;
-		return goTo(`/?${new URLSearchParams({ askedBy: bot, via, outcome })}`);
+		const { bot, via, workThread } = askedBy;
+		const isAskedInThread = workThread !== undefined && via === "conversation";
+		const search = new URLSearchParams({
+			askedBy: bot,
+			via,
+			outcome,
+			...(isAskedInThread && { workThread }),
+		});
+		return goTo(`/?${search}`);
 	}
 	const search = new URLSearchParams({ view: "apps", ...(app && { app }), outcome });
 	return goTo(`/?${search}`);
@@ -63,6 +83,21 @@ async function finish(url: URL, signedIn: SignedIn | null): Promise<Response> {
 			failed: url.searchParams.get("status") === "failed",
 		});
 	return backToWhereItBegan(finished);
+}
+
+async function finishPrivateCode(url: URL, signedIn: SignedIn | null): Promise<Response> {
+	if (!signedIn) return goTo("/sign-in");
+	const { searchParams } = url;
+	const finished: Awaited<ReturnType<CredentialsRpc["finishPrivateCode"]>> =
+		await env.CREDENTIALS.getByName(signedIn.accountId).finishPrivateCode(signedIn.sessionId, {
+			state: searchParams.get("state") ?? undefined,
+			code: searchParams.get("code") ?? undefined,
+			isDenied: searchParams.has("error"),
+			awaitsOrganization: searchParams.get("setup_action") === "request",
+		});
+	if ("goTo" in finished) return goTo(finished.goTo);
+	const privateCode = "problem" in finished ? finished.problem : "added";
+	return goTo(`/?${new URLSearchParams({ view: "apps", app: "github", privateCode })}`);
 }
 
 async function disconnect(accountId: string, connection: string): Promise<Response> {
@@ -101,6 +136,16 @@ async function route(
 		if (!seen) return Response.json({ error: "Send { why }" }, { status: 400 });
 		await credentials.sawUnrevokedApp(unrevoked, seen.why);
 		return new Response(null, { status: 204 });
+	}
+	if (rest === "/github/private-code" && method === "GET") {
+		return fresh(await credentials.privateCode());
+	}
+	if (rest === "/github/private-code" && method === "POST") {
+		const started: Awaited<ReturnType<CredentialsRpc["startPrivateCode"]>> =
+			await credentials.startPrivateCode(sessionId);
+		if (!("refused" in started)) return fresh(started);
+		const { status, error } = PRIVATE_CODE_REFUSED[started.refused];
+		return Response.json({ error }, { status });
 	}
 	const app = CONNECT.exec(rest)?.[1];
 	if (app && method === "POST") {
@@ -142,6 +187,10 @@ async function route(
 		await credentials.loseComposioKey();
 		return new Response(null, { status: 204 });
 	}
+	if (env.TEST_HOOKS === "on" && rest === "/__test/github-app" && method === "DELETE") {
+		await credentials.loseGitHubApp();
+		return new Response(null, { status: 204 });
+	}
 	return Response.json({ error: "No such route" }, { status: 404 });
 }
 
@@ -157,6 +206,9 @@ export async function appsGateway(request: Request): Promise<Response | undefine
 	const rest = matched[1] ?? "/";
 	if (rest === "/return" && request.method === "GET") {
 		return withCookies(await finish(url, signedIn), refreshed);
+	}
+	if (rest === "/github/return" && request.method === "GET") {
+		return withCookies(await finishPrivateCode(url, signedIn), refreshed);
 	}
 	if (!signedIn) return Response.json({ error: "Sign in first" }, { status: 401 });
 	return withCookies(await route(request, signedIn, rest), refreshed);

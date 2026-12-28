@@ -44,6 +44,8 @@ const outcome = (landed: URL) => landed.searchParams.get("outcome");
 const appRow = (page: Page, name: string) =>
 	page.getByRole("main").getByRole("button", { name: new RegExp(`^${name}`) });
 
+const disconnectSheet = (page: Page) => page.getByRole("dialog", { name: "Disconnect GitHub?" });
+
 describe("connecting an app", () => {
 	it("goes from search, through the notice and the app's own page, to the account it connected", async () => {
 		const { context, accountId, user } = await owner();
@@ -56,15 +58,15 @@ describe("connecting an app", () => {
 		await expect.poll(() => appRow(page, "Stripe").count()).toBe(0);
 		await appRow(page, "GitHub").click();
 
-		const notice = page.getByRole("dialog", { name: "Connect GitHub" });
-		await notice.getByText("Gives access to every repository you can access").waitFor();
-		await notice.getByText(/Stores that access.*may keep copies of what your bots read/).waitFor();
+		const notice = page.getByRole("dialog", { name: "GitHub", exact: true });
+		await notice.getByText("work on your issues, pull requests and code").waitFor();
+		await notice.getByText(/Composio stores this access, and may keep copies/).waitFor();
 		await expect(composioRequests(accountId)).resolves.toEqual([]);
-		await notice.getByRole("button", { name: "Continue to GitHub" }).click();
+		await notice.getByRole("button", { name: "Connect GitHub" }).click();
 
 		const account = page.getByRole("dialog", { name: "GitHub", exact: true });
 		await account.getByText("octo-connected").first().waitFor();
-		await account.getByText("Off for every bot").waitFor();
+		await account.getByRole("button", { name: "Add private code" }).waitFor();
 		await expect.poll(() => new URL(page.url()).search).toBe("?view=apps");
 
 		const [link] = (await composioRequests(accountId)).filter(({ path }) => path.endsWith("/link"));
@@ -99,6 +101,7 @@ describe("connecting an app", () => {
 		const accounts = page.getByRole("dialog", { name: "GitHub", exact: true });
 		await accounts.getByText("octo-work").first().waitFor();
 		await accounts.getByText("octo-home").first().waitFor();
+		expect(await accounts.getByText("Off for every bot").count()).toBe(2);
 	});
 
 	it("says when the app didn't tell whose account it is", async () => {
@@ -163,9 +166,9 @@ describe("a return that doesn't connect", () => {
 		const page = await context.newPage();
 		await open(page, "/?view=apps");
 		await appRow(page, "GitHub").click();
-		await page.getByRole("button", { name: "Continue to GitHub" }).click();
+		await page.getByRole("button", { name: "Connect GitHub" }).click();
 
-		const sheet = page.getByRole("dialog", { name: "Connect GitHub" });
+		const sheet = page.getByRole("dialog", { name: "GitHub", exact: true });
 		await sheet.getByText(said).waitFor();
 		await nothingLeft(context, accountId);
 	});
@@ -315,8 +318,8 @@ describe("what can be connected", () => {
 		await open(page, "/?view=apps");
 		await page.getByText(/Bots can’t use the accounts you connected/).waitFor();
 		await appRow(page, "GitHub").click();
-		await page.getByRole("button", { name: "Disconnect octo-stranded" }).click();
-		await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+		await page.getByRole("button", { name: "Disconnect" }).click();
+		await disconnectSheet(page).getByRole("button", { name: "Disconnect" }).click();
 		await expect.poll(() => connections(context)).toEqual([]);
 	});
 
@@ -343,7 +346,7 @@ describe("choosing which bots use an app", () => {
 		return page.getByRole("dialog", { name: `${bot}’s settings` });
 	};
 
-	it("starts off for every bot, and shows the same in the bot's settings and the app's sheet", async () => {
+	it("starts off for every bot, and keeps what the owner chose in the bot's settings", async () => {
 		const { context, workspaceId, botId } = await owner();
 		const writer = await addSpecialist(context, workspaceId, "Writer");
 		const github = await connected(context, "octo-work");
@@ -373,21 +376,11 @@ describe("choosing which bots use an app", () => {
 		});
 		expect(await access.check(botId, github)).toEqual({ refused: "off" });
 
-		await open(page, "/?view=apps");
-		await appRow(page, "GitHub").click();
-		await page
-			.getByRole("dialog", { name: "GitHub", exact: true })
-			.getByText("On for Writer")
-			.waitFor();
-
 		await open(page, "/?panel=computer");
 		const again = await openSettings(page, "Writer");
 		await again.getByRole("button", { name: /^Apps.*GitHub, 1 repository/ }).click();
 		await again.getByRole("switch", { name: /octo-work/ }).click();
 		await expect.poll(() => access.check(writer, github)).toEqual({ refused: "off" });
-		await open(page, "/?view=apps");
-		await appRow(page, "GitHub").click();
-		await page.getByText("Off for every bot").waitFor();
 	});
 
 	it("switches two accounts of one app separately", async () => {
@@ -521,8 +514,8 @@ describe("disconnecting an app", () => {
 		page.setDefaultTimeout(8_000);
 		await open(page, "/?view=apps");
 		await appRow(page, "GitHub").click();
-		await page.getByRole("button", { name: "Disconnect octo-leaving" }).click();
-		const sheet = page.getByRole("dialog", { name: "Disconnect octo-leaving?" });
+		await page.getByRole("button", { name: "Disconnect" }).click();
+		const sheet = disconnectSheet(page);
 		await sheet.getByText("Ditto and Writer lose it at once").waitFor();
 		await sheet.getByRole("button", { name: "Disconnect" }).click();
 		await page.getByText("octo-leaving is disconnected").waitFor();
@@ -575,8 +568,8 @@ describe("disconnecting an app", () => {
 		page.setDefaultTimeout(8_000);
 		await open(page, "/?view=apps");
 		await appRow(page, "GitHub").click();
-		await page.getByRole("button", { name: "Disconnect octo-unasked" }).click();
-		await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+		await page.getByRole("button", { name: "Disconnect" }).click();
+		await disconnectSheet(page).getByRole("button", { name: "Disconnect" }).click();
 		const told = page.getByRole("dialog", { name: "GitHub may still list Composio" });
 		await told.getByText("Ditto keeps trying.").waitFor();
 		const link = told.getByRole("link", { name: "Open GitHub’s access page" });

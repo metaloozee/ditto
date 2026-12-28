@@ -31,6 +31,21 @@ Fill in `.env` before running `dev`. The Worker reads these settings at startup 
 
 To let owners connect apps, also set `COMPOSIO_API_KEY` to the key of a [Composio](https://composio.dev) project. It’s optional: without it, the Apps page says apps aren’t set up here. Composio stores the access to each connected app and may keep copies of what bots read ([ADR-0019](docs/adr/0019-let-composio-hold-app-access.md)). Gmail also needs a Google OAuth app of your own, added to that Composio project as a Gmail sign-in setup that asks only for `gmail.readonly`, `gmail.send` and `userinfo.email`. Remove the wider scopes Composio preselects. Keep it separate from the Google client Ditto uses for sign-in.
 
+To let bots clone private repositories, and push a branch and open a pull request once the owner approves, register a GitHub App for this deployment ([ADR-0022](docs/adr/0022-add-the-github-token-outside-the-computer.md)). It’s optional too, and it works only beside `COMPOSIO_API_KEY`: without it, public repositories work as before and the Apps page says private code isn’t set up. Under GitHub’s **Settings → Developer settings → GitHub Apps → New GitHub App**:
+
+- Set both the callback URL and the setup URL to `<BETTER_AUTH_URL>/api/apps/github/return`, and turn on **Redirect on update**.
+- Leave **Request user authorization (OAuth) during installation** and the webhook off.
+- Give it read and write on the repository permissions **Contents** and **Pull requests**, and nothing on Workflows.
+- Let any account install it if owners other than you use this Ditto.
+
+Then set all three of these, or none:
+
+| Setting                    | What it is                                                                                                                                                                  |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GITHUB_APP_ID`            | The App ID on the app’s settings page.                                                                                                                                      |
+| `GITHUB_APP_CLIENT_SECRET` | A client secret you generate there.                                                                                                                                         |
+| `GITHUB_APP_KEY_PKCS8`     | A private key you generate there, on one line. GitHub gives a `.pem` file: `openssl pkcs8 -topk8 -nocrypt -outform DER -in <file>.pem \| base64 -w0` prints what goes here. |
+
 To let people start without a key of their own, include models at your cost ([ADR-0011](docs/adr/0011-let-the-operator-include-a-model.md)). Use one of these, not both:
 
 - `INCLUDED_MODEL=on` offers one Workers AI model, billed to your Cloudflare account.

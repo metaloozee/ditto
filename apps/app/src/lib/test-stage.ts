@@ -25,7 +25,15 @@ export const testScreenshot: ToolRegistration = {
 	}),
 };
 
-export type LostAck = "assignment" | "proposal" | "result" | "thread" | "reconnect";
+export type LostAck =
+	| "assignment"
+	| "proposal"
+	| "result"
+	| "thread"
+	| "reconnect"
+	| "command"
+	| "place"
+	| "computer";
 
 export interface WorkspaceTestRpc {
 	addSpecialist(member: Member): Promise<boolean>;
@@ -38,13 +46,14 @@ export interface WorkspaceTestRpc {
 
 export interface BotFaults {
 	alarms?: number;
+	erases?: number;
 	grants?: number;
 	logs?: number;
 	turns?: number;
 	wakes?: number;
 }
 
-export type HoldPoint = "thread-start" | "carry-on" | "grant" | "at-limit";
+export type HoldPoint = "thread-start" | "carry-on" | "grant" | "at-limit" | "finish";
 
 export interface BotTestRpc {
 	stored(): Promise<Record<string, unknown>>;
@@ -58,6 +67,7 @@ export interface BotTestRpc {
 	makeIdleDue(): Promise<boolean>;
 	carryOnsWaiting(): number;
 	failNext(faults: BotFaults): void;
+	pauseErase(ms: number): void;
 	holdAt(point: HoldPoint, hold?: boolean): boolean;
 }
 
@@ -82,6 +92,7 @@ export interface CredentialsTestRpc {
 	offerIncluded(offered: OfferedForTest): Promise<void>;
 	limitIncluded(scope: LimitScope, microDollars: number | null): Promise<void>;
 	loseComposioKey(): Promise<void>;
+	loseGitHubApp(): Promise<void>;
 	makeAppCleanUpDue(): Promise<void>;
 	evict(): void;
 	failNext(faults: CredentialsFaults): void;

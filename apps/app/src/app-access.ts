@@ -13,10 +13,16 @@ interface StoredAccess {
 
 interface Surroundings {
 	isMember: (bot: string) => boolean;
+	botWhoseAccessIsUsedBy: (worker: string) => string | undefined;
 	connectedApps: () => Promise<ConnectedApp[]>;
 	repositories: (connection: string) => Promise<AppRepositories>;
 	written: (change: () => void) => void;
 	accessEnded: (ended: EndedAccess) => void;
+}
+
+export interface ChosenRepository {
+	connection: string;
+	repository: AppRepository;
 }
 
 export interface EndedAccess {
@@ -109,13 +115,18 @@ export class AppAccess {
 		this.#around = around;
 	}
 
+	holder(worker: string): string | undefined {
+		return this.#around.botWhoseAccessIsUsedBy(worker);
+	}
+
 	check(
-		bot: string,
+		worker: string,
 		connection: string,
 		action: AppAction,
 		args: Record<string, unknown>,
 	): AppCallCheck {
-		if (!this.#around.isMember(bot)) return { refused: "not-a-member" };
+		const bot = this.holder(worker);
+		if (bot === undefined) return { refused: "not-a-member" };
 		const access = this.#of(bot, connection);
 		if (!access?.on) return { refused: "off" };
 		const checked: AppCallCheck = access.repositories
@@ -128,27 +139,46 @@ export class AppAccess {
 			: checked;
 	}
 
-	switchedOn(bot: string): string[] {
-		if (!this.#around.isMember(bot)) return [];
+	switchedOn(worker: string): string[] {
+		const bot = this.holder(worker);
+		if (bot === undefined) return [];
 		return this.#all().flatMap((each) => (each.bot === bot && each.on ? [each.connection] : []));
 	}
 
-	reaches(bot: string, connection: string, repository: string): boolean {
-		const access = this.#of(bot, connection);
-		if (!this.#around.isMember(bot) || !access?.on) return false;
+	reaches(worker: string, connection: string, repository: string): boolean {
+		const access = this.#usedBy(worker, connection);
+		if (!access?.on) return false;
 		return access.repositories?.some(({ name }) => sameName(name, repository)) ?? true;
 	}
 
-	chosen(bot: string, connection: string): string[] | undefined {
-		return this.#of(bot, connection)?.repositories?.map(({ name }) => name);
+	repositoryNamed(worker: string, name: string): ChosenRepository | undefined {
+		const bot = this.holder(worker);
+		if (bot === undefined) return undefined;
+		for (const { connection, on } of this.#all().filter((each) => each.bot === bot)) {
+			const chosen = on ? this.#of(bot, connection)?.repositories : undefined;
+			const repository = chosen?.find((each) => sameName(each.name, name));
+			if (repository) return { connection, repository };
+		}
+		return undefined;
 	}
 
-	offers(bot: string, connection: string, action: AppAction): boolean {
-		if (!this.#of(bot, connection)?.repositories || action.slug === LIST_REPOSITORIES) return true;
+	repositoriesInUse(): string[] {
+		return this.#all().flatMap(({ on, repositories = [] }) => (on ? repositories : []));
+	}
+
+	chosen(worker: string, connection: string): string[] | undefined {
+		return this.#usedBy(worker, connection)?.repositories?.map(({ name }) => name);
+	}
+
+	offers(worker: string, connection: string, action: AppAction): boolean {
+		if (!this.#usedBy(worker, connection)?.repositories || action.slug === LIST_REPOSITORIES)
+			return true;
 		return requiresARepository(action) && !LEAVES_THE_REPOSITORY.test(action.slug);
 	}
 
-	confirm(bot: string, connection: string, current: AppRepository): void {
+	confirm(worker: string, connection: string, current: AppRepository): void {
+		const bot = this.holder(worker);
+		if (bot === undefined) return;
 		const wasReplaced = this.#endReplaced(bot, connection, [current]).length > 0;
 		if (wasReplaced) this.#listed.delete(connection);
 	}
@@ -190,6 +220,11 @@ export class AppAccess {
 		const switched = switchSchema.safeParse(sent).data;
 		if (!switched) return refuse(400, "Send { on }");
 		return switched.on ? this.#switchOn(bot, connection) : this.#switchOff(bot, connection);
+	}
+
+	#usedBy(worker: string, connection: string): StoredAccess | undefined {
+		const bot = this.holder(worker);
+		return bot === undefined ? undefined : this.#of(bot, connection);
 	}
 
 	#of(bot: string, connection: string): StoredAccess | undefined {

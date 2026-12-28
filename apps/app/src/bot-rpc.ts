@@ -4,20 +4,25 @@ import type { AppSource } from "./app-rpc.ts";
 import type { Fault } from "./credentials-rpc.ts";
 import type { AppUse, ShownApp } from "./lib/apps.ts";
 import type { Pair } from "./lib/model-access.ts";
+import type { OpenedPullRequest, WorkflowPush } from "./lib/pushes.ts";
 import type { BotTestRpc } from "./lib/test-stage.ts";
 import type {
 	ActionApproval,
 	AnsweredAction,
+	EndedCommand,
 	Assignment,
 	BlockedSite,
+	InstructionDelivery,
 	Member,
 	ReadSiteList,
 	ReconnectRequest,
 	ReturnedResult,
 	TaskView,
+	WorkThreadView,
 	ThreadDelivery,
 	ThreadRef,
 	TurnStanding,
+	WorkThreadIdentity,
 } from "./workspace-rpc.ts";
 
 export type TurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted" | "paused";
@@ -47,6 +52,8 @@ export interface TurnSiteRequest {
 	at: number;
 }
 
+export type JoinedResult = Omit<ReturnedResult, "within" | "appsRead">;
+
 export interface Turn {
 	id: string;
 	pair: Pair;
@@ -54,6 +61,8 @@ export interface Turn {
 	answers?: { request: string; offered: string };
 	assignment?: Omit<Assignment, "id" | "brief" | "appsRead">;
 	result?: Omit<ReturnedResult, "id" | "text" | "within" | "appsRead">;
+	joined?: JoinedResult[];
+	instructed?: TurnSteer[];
 	thread?: ThreadRef &
 		Pick<ThreadDelivery, "from" | "earlier" | "owner" | "catchUpFor" | "caughtUp">;
 	proposed?: string;
@@ -63,12 +72,15 @@ export interface Turn {
 	siteRequests?: TurnSiteRequest[];
 	waitsForSites?: string[];
 	waitsForAnswers?: string[];
+	waitsForCommands?: string[];
 	answered?: string[];
 	approvals?: TurnApproval[];
 	uncertain?: TurnApproval[];
 	reconnects?: TurnApproval[];
 	steered?: TurnSteer[];
 	publications?: TurnPublication[];
+	refusedPushes?: (WorkflowPush & { at: number })[];
+	pullRequests?: OpenedPullRequest[];
 	read?: Untrusted;
 	appsRead?: string[];
 	appSources?: AppSource[];
@@ -86,6 +98,12 @@ export interface Turn {
 	shared?: TurnShare;
 	followed?: Followed[];
 }
+
+export const awaitsCommand = ({
+	waitsForAnswers = [],
+	waitsForCommands = [],
+}: Pick<Turn, "waitsForAnswers" | "waitsForCommands">): boolean =>
+	waitsForCommands.some((id) => waitsForAnswers.includes(id));
 
 export const staysInItsThread = (
 	turn: Pick<
@@ -141,6 +159,7 @@ export interface Queued {
 	queuedAt: string;
 	key?: string;
 	steering?: string;
+	placedAs?: string;
 }
 
 export interface Pending {
@@ -269,6 +288,7 @@ export type ConversationEvent =
 			approvals?: ActionApproval[];
 			reconnects?: ReconnectRequest[];
 			tasks?: TaskView[];
+			workThreads?: WorkThreadView[];
 			unsent?: Queued[];
 	  } & Pending)
 	| { type: "turn"; turn: Turn; key?: string }
@@ -280,6 +300,7 @@ export type ConversationEvent =
 	| { type: "approval"; approval: ActionApproval }
 	| { type: "reconnect"; request: ReconnectRequest }
 	| { type: "task"; task: TaskView }
+	| { type: "workThreads"; workThreads: WorkThreadView[] }
 	| { type: "member"; bot: Member };
 
 export type TurnRefusal = "no-model" | "busy";
@@ -304,6 +325,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	history(before: number | null, reach?: number): Promise<History>;
 	search(query: string): Promise<Found>;
 	steer(id: string): Promise<boolean>;
+	tellWorkThread(workThread: WorkThreadIdentity, message: string, key?: string): Promise<string>;
 	stop(turnId: string): Promise<Queued[]>;
 	discardUnsent(ids: string[]): Promise<void>;
 	override(): Promise<Pair | null>;
@@ -314,12 +336,19 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	searchMemory(query: string): MemoryMatch[];
 	siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean>;
 	approvalAnswered(accountId: string, approval: ActionApproval): Promise<boolean>;
+	commandEnded(accountId: string, ended: EndedCommand): Promise<void>;
 	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<boolean>;
 	reconnectAnswered(accountId: string, request: ReconnectRequest): Promise<void>;
 	whyNoTasks(accountId: string): Promise<string | null>;
-	assigned(accountId: string, assignment: Assignment): Promise<void>;
+	assigned(
+		accountId: string,
+		assignment: Assignment,
+		workThread?: WorkThreadIdentity,
+	): Promise<void>;
+	instructed(instruction: InstructionDelivery): Promise<void>;
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;
 	threadMessage(accountId: string, delivery: ThreadDelivery): Promise<void>;
+	computerFree(accountId: string, wait: string, turnId: string): Promise<void>;
 	withdraw(turns: string[]): Promise<void>;
 	erase(): Promise<void>;
 	lookAfter(
@@ -328,6 +357,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 		look: { quietMs: number; giveUp: boolean },
 	): Promise<TurnStanding>;
 	taskChanged(task: TaskView): void;
+	workThreadsChanged(workThreads: WorkThreadView[]): void;
 	readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }>;
 	shareFact(id: string, turnId: string): Promise<{ shared: string } | { refused: string } | null>;
 	takeBack(

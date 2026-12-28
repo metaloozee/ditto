@@ -47,6 +47,12 @@ import { ModelConnections } from "#/components/model-connections.tsx";
 import { NotFound } from "#/components/not-found.tsx";
 import { PageHeader } from "#/components/page-header.tsx";
 import { PublishedFiles } from "#/components/published-files.tsx";
+import {
+	PullRequestLink,
+	PushApprovalRequest,
+	UncertainPushRequest,
+	WorkflowPushRefused,
+} from "#/components/push-requests.tsx";
 import { SITE_SET_CHOICES, SiteRequest } from "#/components/site-request.tsx";
 import { TaskNotice, TaskPill, UncertainCard } from "#/components/tasks.tsx";
 import {
@@ -86,6 +92,7 @@ import { Switch } from "#/components/ui/switch.tsx";
 import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs.tsx";
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { WorkThreadCards } from "#/components/work-threads.tsx";
 import { WorkspacePending } from "#/components/workspace-pending.tsx";
 import {
 	type GroupThread,
@@ -101,6 +108,7 @@ import {
 	type IncludedMonth,
 	type ModelConnection,
 } from "#/lib/model-connections.ts";
+import type { ProposedPush } from "#/lib/pushes.ts";
 import type { Task } from "#/lib/tasks.ts";
 
 import { appNamed, APPS, GITHUB } from "./-apps-sample.ts";
@@ -130,6 +138,19 @@ const teamBot = (name: string, role = name, id = name): TeamBot => ({
 	name,
 	role,
 	face: <DittoMark bot={name || "Bot"} still />,
+});
+const push = (text: string, files = 1): ProposedPush => ({
+	repository: text,
+	branch: text,
+	into: text,
+	commit: "4f2c91e07ab35d28c6f19e40b7d5832ac1e6f094",
+	files: Array.from({ length: files }, (_, at) => ({
+		path: `src/${text}/${at}.ts`,
+		added: 12,
+		removed: 3,
+	})),
+	title: text,
+	body: text,
 });
 const shown = (name: string): ShownApp => ({ id: "break", name, logo: GITHUB.logo });
 const change = (text: string, count = 2): AppChange => ({
@@ -661,6 +682,39 @@ const PARTS: Record<string, Part> = {
 			),
 		},
 	},
+	"push-request": {
+		text: (text) => (
+			<div className="flex flex-col gap-4">
+				<PushApprovalRequest
+					approval={{ push: push(text), status: "pending" }}
+					app={GITHUB}
+					bot={text}
+					onAnswer={never}
+				/>
+				<UncertainPushRequest
+					uncertain={{ push: push(text), sentAt: "2:34 PM", status: "missing" }}
+					app={GITHUB}
+					onAnswer={never}
+				/>
+				<WorkflowPushRefused
+					refused={{ workflowFiles: [text], patch: { name: text, bytes: 3_481, link: "#" } }}
+					bot={text}
+				/>
+				<PullRequestLink pull={{ repository: text, number: 214, title: text, url: "#" }} />
+			</div>
+		),
+		count: {
+			typical: 3,
+			show: (count) => (
+				<PushApprovalRequest
+					approval={{ push: push("Fix it", count), status: "pending" }}
+					app={GITHUB}
+					bot="Ditto"
+					onAnswer={never}
+				/>
+			),
+		},
+	},
 	"app-use": {
 		text: (text) => (
 			<div className="flex flex-col items-start gap-2">
@@ -712,6 +766,44 @@ const PARTS: Record<string, Part> = {
 					tasks={names(count, "Task").map((name, at) => task(name, "running", at))}
 					open={false}
 					onOpenChange={noop}
+				/>
+			),
+		},
+	},
+	"work-threads": {
+		text: (text) => (
+			<WorkThreadCards
+				threads={[
+					{ id: "one", title: text, state: "running", minutes: 6, latest: text },
+					{ id: "two", title: text, state: "failed", minutes: 6, failure: text },
+					{
+						id: "three",
+						title: text,
+						state: "completed",
+						minutes: 6,
+						result: {
+							text,
+							files: [{ name: text, bytes: 3_481, link: "#" }],
+							appsRead: [{ ...appNamed("github"), name: text }],
+						},
+					},
+				]}
+				onOpen={noop}
+				onStop={noop}
+			/>
+		),
+		count: {
+			typical: 3,
+			show: (count) => (
+				<WorkThreadCards
+					threads={names(count, "Thread").map((title) => ({
+						id: title,
+						title,
+						state: "running",
+						minutes: 6,
+					}))}
+					onOpen={noop}
+					onStop={noop}
 				/>
 			),
 		},

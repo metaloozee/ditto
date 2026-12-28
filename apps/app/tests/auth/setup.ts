@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { TestProject } from "vite-plus/test/node";
 
 import { COMPOSIO_API_KEY } from "./fake-composio.ts";
+import { GITHUB_APP } from "./fake-github-app.ts";
 import { startFakeUpstream } from "./fake-upstream.ts";
 
 declare module "vite-plus/test" {
@@ -26,6 +27,7 @@ export const CODE_RESEND_IN = 3;
 export const COMPUTER_IDLE_SECONDS = 30;
 export const COMPUTER_CHECKPOINT_SECONDS = 10;
 export const COMPUTER_LIFETIME_SECONDS = 75;
+export const COMPUTER_MAX_LIFETIME_SECONDS = 180;
 export const SCREEN_WAIT_SECONDS = 10;
 export const CREDENTIALS_ENCRYPTION_KEY = "test-only-credentials-key-not-for-any-real-stage";
 
@@ -87,6 +89,7 @@ async function startStage() {
 			CODE_RESEND_IN: String(CODE_RESEND_IN),
 			COMPUTER_IDLE_SECONDS: String(COMPUTER_IDLE_SECONDS),
 			COMPUTER_LIFETIME_SECONDS: String(COMPUTER_LIFETIME_SECONDS),
+			COMPUTER_MAX_LIFETIME_SECONDS: String(COMPUTER_MAX_LIFETIME_SECONDS),
 			COMPUTER_CHECKPOINT_SECONDS: String(COMPUTER_CHECKPOINT_SECONDS),
 			SCREEN_WAIT_SECONDS: String(SCREEN_WAIT_SECONDS),
 			CREDENTIALS_ENCRYPTION_KEY,
@@ -96,6 +99,9 @@ async function startStage() {
 			INCLUDED_MODELS: JSON.stringify(OPERATOR_MODELS),
 			INCLUDED_ACCOUNT_LIMIT: "",
 			INCLUDED_DEPLOYMENT_LIMIT: "",
+			GITHUB_APP_ID: GITHUB_APP.id,
+			GITHUB_APP_KEY_PKCS8: GITHUB_APP.key,
+			GITHUB_APP_CLIENT_SECRET: GITHUB_APP.clientSecret,
 			COMPOSIO_API_KEY,
 			COMPOSIO_BASE_URL: `${upstream.url}/composio`,
 		},

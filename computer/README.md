@@ -35,10 +35,13 @@ Containers share one network namespace, so Docker's internal network has no equi
 
 - An unapproved host is never contacted. Its tunnel is held, not refused, because only a request inside it can say whether it is a page load (`navigation`) or anything else (`subresource`). Each request then gets a 403.
 - Each request is checked by its own host and by where it would go. In a held tunnel the Host header may name an approved site while the connection goes elsewhere.
+- Every connection out is checked again as it opens, whatever protocol the tunnel carries. mitmproxy forwards bytes that don't look like HTTP, and DNS on port 53, without calling the request check.
 - Removing a host closes the tunnels and WebSockets that are already open to it. This uses mitmproxy 12.3.1's connection handlers, so the image pins that version.
 - Refusals are numbered from one at each start. A reader's cursor names the start, and one from another start reads from the beginning.
 - A shell command names its job as the user of its proxy address. The filter files refusals under it and never sends the name on.
 - Logs keep no query and no fragment, which can carry sign-in codes. Only the CA certificate leaves the filter's private volume.
+
+With `PRIVATE_GIT_HOST` set, which the Workspace does when the deployment has a GitHub App ([ADR-0022](../docs/adr/0022-add-the-github-token-outside-the-computer.md)), a shell command's plain HTTP request to that host goes to 192.0.2.1, where the Worker's outbound handler picks it up. The filter adds the job's ID in `x-ditto-job`, removes any a command sent, and streams both bodies. No site approval opens this host, and every other route to it is refused.
 
 `PUT /policy` takes `{workspace, hosts, everySite}` and answers with what the filter enforces now. `GET /policy` answers the same. `GET /blocked` lists the refusals after a cursor, and `GET /reached` the hosts shell commands reached.
 
@@ -67,28 +70,30 @@ An action that lands on anything but a web page is undone and nothing there is r
 
 ## The command runner
 
-`shell.py` runs as root so it can start each command as the `shell` user and stop everything it started. Each bot works in its own folder under `/work`.
+`shell.py` runs as root so it can start each command as the `shell` user and stop everything it started. Each bot and each work thread works in its own folder under `/work`, named by its ID, so `<bot>` below also stands for a work thread. The container doesn't know that only one work thread uses the computer at a time: the Workspace sees to that ([ADR-0020](../docs/adr/0020-run-longer-work-in-work-threads.md)).
 
 | Request              | Answer                                                                                                                              |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /jobs`         | Starts `{command, bot, timeout?, operation?}`                                                                                       |
+| `POST /jobs`         | Starts `{command, bot, timeout?, operation?}`, and stops it after `timeout` seconds: 600 if not given, 3600 at most                 |
 | `GET /jobs`          | Whether a command still runs. `?operation=` finds the job of an order whose answer was lost                                         |
 | `GET /jobs/<id>`     | The job. `?wait=` waits up to that many seconds for it to end                                                                       |
 | `DELETE /jobs/<id>`  | Stops the command and its process group                                                                                             |
 | `GET /probe`         | `probe.py` run now as both users. Null for one that couldn't run                                                                    |
 | `GET /home/<bot>`    | The bot's folder as a gzipped tar, with its fingerprint in `x-fingerprint`. `?since=` answers 304 when unchanged. 204 for no folder |
 | `PUT /home/<bot>`    | Unpacks such a tar over the folder, and nothing else the tar may hold                                                               |
-| `DELETE /home/<bot>` | Removes the folder of a deleted bot. A link in its place goes, not what it names                                                    |
+| `DELETE /home/<bot>` | Removes the folder of a deleted bot, or of a work thread that finished seven days ago. A link in its place goes, not what it names  |
 | `GET /files/<bot>`   | The file at `?path=`, as the shell user reads it. 404 for one outside the folder, 413 past 100 MiB                                  |
 
 - A process a command detaches on purpose can outlive its group. It can't hold the computer open, and it ends with the instance.
 - The fingerprint is taken before packing, so a change made meanwhile makes the next one differ. `tar` exits 1 when a file changed as it was read, which still leaves a whole archive.
 - Modification times and modes survive the round trip. A restored folder would otherwise look changed.
-- Only the bots' folders cross restarts. A shell profile could carry startup code or credentials.
+- The Workspace asks for every folder once more before it stops the instance, at its deadline too, and gives up after five minutes ([ADR-0013](../docs/adr/0013-run-the-shared-computer-on-cloudflare-containers.md)).
+- Only the folders of bots and of unfinished work threads cross restarts. A shell profile could carry startup code or credentials.
 
 ## Things that look removable
 
 - Both HTTP servers close after every answer and say so. The Worker may otherwise send the next request down a connection this side has closed, and that request is lost.
 - The DevTools gate refuses compression, because it must read every message, and serves one plain request per connection, so a later upgrade can't skip that reading.
 - `chrome.sh` falls back to `--no-sandbox` only when Chrome can't start sandboxed, and records why.
+- `GIT_HTTP_PROXY_AUTHMETHOD` makes Git name its job in the first request. By default it waits for a 407, which the filter never sends, so its requests would carry no job.
 - The filter writes its list to a new file and renames it, so a report never reads half a list.

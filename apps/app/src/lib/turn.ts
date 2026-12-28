@@ -15,9 +15,17 @@ import { memberSchema } from "./bots.ts";
 import { fetchParsed } from "./fetch-parsed.ts";
 import { pairSchema, refusalSchema } from "./model-access-api.ts";
 import type { Pair } from "./model-access.ts";
+import { pullRequestSchema } from "./pushes.ts";
 
 const botPath = (workspaceId: string, botId: string) =>
 	`/api/workspaces/${workspaceId}/bots/${botId}`;
+
+export type Talk = string | { workThread: string };
+
+export const talkPath = (workspaceId: string, talk: Talk) =>
+	typeof talk === "string"
+		? botPath(workspaceId, talk)
+		: `/api/workspaces/${workspaceId}/work-threads/${talk.workThread}`;
 
 const ENDED = ["completed", "stopped", "failed", "interrupted", "paused"] as const;
 
@@ -58,6 +66,7 @@ const assignmentSchema = z.object({
 	from: z.object({ id: z.string(), name: z.string() }),
 	depth: z.number(),
 	authority: z.object({ bot: z.string(), turn: z.string(), message: z.string() }),
+	instructions: z.optional(z.array(z.object({ id: z.string(), text: z.string(), at: z.string() }))),
 });
 
 const resultSchema = z.object({
@@ -66,8 +75,13 @@ const resultSchema = z.object({
 	from: z.object({ id: z.string(), name: z.string() }),
 	files: z.array(publicationSchema),
 	authority: z.object({ bot: z.string(), turn: z.string(), message: z.string() }),
-	stalled: z.optional(z.enum(["open", "over"])),
+	stalled: z.optional(z.enum(["open", "over", "stopped"])),
+	workThread: z.optional(z.literal(true)),
 });
+
+const joinedSchema = z.extend(resultSchema, { id: z.string(), text: z.string() });
+
+const steersSchema = z.array(z.object({ id: z.string(), message: z.string(), at: z.number() }));
 
 const senderSchema = z.union([z.literal("owner"), memberSchema]);
 
@@ -99,6 +113,8 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	message: z.string(),
 	assignment: z.optional(assignmentSchema),
 	result: z.optional(resultSchema),
+	joined: z.optional(z.array(joinedSchema)),
+	instructed: z.optional(steersSchema),
 	thread: z.optional(threadSchema),
 	reply: z.string(),
 	status: z.enum(["running", ...ENDED]),
@@ -106,11 +122,23 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	siteRequests: z.optional(
 		z.array(z.object({ host: z.string(), url: z.string(), at: z.number() })),
 	),
+	waitsForAnswers: z.optional(z.array(z.string())),
+	waitsForCommands: z.optional(z.array(z.string())),
 	approvals: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
 	uncertain: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
 	reconnects: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
-	steered: z.optional(z.array(z.object({ id: z.string(), message: z.string(), at: z.number() }))),
+	steered: z.optional(steersSchema),
 	publications: z.optional(z.array(publicationSchema)),
+	refusedPushes: z.optional(
+		z.array(
+			z.object({
+				workflowFiles: z.array(z.string()),
+				patch: publicationSchema,
+				at: z.number(),
+			}),
+		),
+	),
+	pullRequests: z.optional(z.array(pullRequestSchema)),
 	startedAt: z.string(),
 	endedAt: z.optional(z.string()),
 	key: z.optional(z.string()),
@@ -144,13 +172,13 @@ const foundSchema: z.ZodMiniType<Found> = z.object({
 
 export async function startTurn(
 	workspaceId: string,
-	botId: string,
+	talk: Talk,
 	message: string,
 	key: string,
 	steer = false,
 	takes: string[] = [],
 ): Promise<{ id?: string; queued: boolean } | null> {
-	const response = await fetch(`${botPath(workspaceId, botId)}/turns`, {
+	const response = await fetch(`${talkPath(workspaceId, talk)}/turns`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({
@@ -209,10 +237,10 @@ export async function stopTurn(
 
 export async function discardUnsent(
 	workspaceId: string,
-	botId: string,
+	talk: Talk,
 	ids: string[],
 ): Promise<boolean> {
-	const response = await fetch(`${botPath(workspaceId, botId)}/unsent/discard`, {
+	const response = await fetch(`${talkPath(workspaceId, talk)}/unsent/discard`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ ids }),
@@ -233,11 +261,11 @@ export async function steerQueued(
 
 export async function resumeTurn(
 	workspaceId: string,
-	botId: string,
+	talk: Talk,
 	turnId: string,
 	pair: Pair,
 ): Promise<string | undefined> {
-	const response = await fetch(`${botPath(workspaceId, botId)}/turns/${turnId}/resume`, {
+	const response = await fetch(`${talkPath(workspaceId, talk)}/turns/${turnId}/resume`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ pair }),
@@ -249,7 +277,7 @@ export async function resumeTurn(
 
 export async function historyTurns(
 	workspaceId: string,
-	botId: string,
+	talk: Talk,
 	before?: number,
 	reach?: number,
 ): Promise<History | null> {
@@ -258,7 +286,7 @@ export async function historyTurns(
 	if (reach !== undefined) params.set("reach", String(reach));
 	const query = params.size ? `?${params}` : "";
 	return fetchParsed(
-		`${botPath(workspaceId, botId)}/history${query}`,
+		`${talkPath(workspaceId, talk)}/history${query}`,
 		{ cache: "no-store" },
 		historySchema,
 	);

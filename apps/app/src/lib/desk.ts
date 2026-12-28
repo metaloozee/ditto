@@ -17,13 +17,22 @@ import { reconnectSchema } from "./reconnects.ts";
 import { siteRequestSchema } from "./site-requests.ts";
 import { actionSchema, taskViewSchema } from "./tasks.ts";
 
+const subject = { title: z.string(), workThread: z.optional(z.string()) };
+
 const frameSchema = z.object({
 	type: z.literal("desk"),
-	requests: z.array(z.object({ approval: approvalSchema, title: z.string() })),
-	sites: z.array(z.object({ site: siteRequestSchema, title: z.string() })),
+	requests: z.array(z.object({ approval: approvalSchema, ...subject })),
+	sites: z.array(z.object({ site: siteRequestSchema, ...subject })),
 	tasks: z.array(taskViewSchema),
-	actions: z.array(z.object({ action: actionSchema, bot: z.string(), title: z.string() })),
-	reconnects: z.array(z.object({ request: reconnectSchema, title: z.string() })),
+	actions: z.array(
+		z.object({
+			action: actionSchema,
+			bot: z.string(),
+			isOver: z.optional(z.boolean()),
+			...subject,
+		}),
+	),
+	reconnects: z.array(z.object({ request: reconnectSchema, ...subject })),
 	activity: z.optional(z.record(z.string(), activitySchema)),
 	deleted: z.optional(z.array(memberSchema)),
 });

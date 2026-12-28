@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
-import type { Fact, FactChange } from "../bot-rpc.ts";
+import { BOT_ERASED, type Fact, type FactChange } from "../bot-rpc.ts";
 import { personalWorkspace, workspaceBot } from "../db/workspace-schema.ts";
 import type { AssignOrder, OrderingTurn } from "../workspace-rpc.ts";
 import { auth } from "./auth.server.ts";
@@ -11,6 +11,7 @@ import { botRoute, factEdit, malformed, noSuchBot } from "./bot-gateway.server.t
 import { memberSchema } from "./bots.ts";
 import type { LostAck } from "./test-stage.ts";
 import { threadRoute } from "./thread-gateway.server.ts";
+import { workThreadRoute } from "./work-thread-gateway.server.ts";
 import {
 	deletePublishedFile,
 	noSuchFile,
@@ -100,6 +101,11 @@ async function admitRefreshing(
 
 const countSchema = z.object({ count: z.number() });
 
+const lateOrderSchema = z.union([
+	z.object({ stop: z.string() }),
+	z.object({ evict: z.literal(true) }),
+]);
+
 const callSchema = z.object({ call: z.string(), args: z.array(z.unknown()) });
 
 const testMetadata = z.record(z.string(), z.string());
@@ -165,6 +171,13 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		} catch (error) {
 			return Response.json({ error: error instanceof Error ? error.message : "" });
 		}
+	}
+	if (late && method === "POST") {
+		const sent = lateOrderSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		const bot = env.BOT.getByName(late);
+		await ("stop" in sent.data ? bot.stop(sent.data.stop) : bot.evict()).catch(() => undefined);
+		return new Response(null, { status: 204 });
 	}
 	if (hook === "call" && method === "POST") {
 		const sent = callSchema.safeParse(await request.json().catch(() => null));
@@ -397,9 +410,14 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 	}
 	const toThread = await threadRoute(request, admitted, rest);
 	if (toThread) return toThread;
+	const toWorkThread = await workThreadRoute(request, admitted, rest);
+	if (toWorkThread) return toWorkThread;
 	const toProfile = await profileRoute(request, admitted, rest);
 	if (toProfile) return toProfile;
-	const toBot = await botRoute(request, admitted, rest);
+	const toBot = await botRoute(request, admitted, rest).catch((error: unknown) => {
+		if (error instanceof Error && error.message.includes(BOT_ERASED)) return noSuchBot();
+		throw error;
+	});
 	if (toBot) return toBot;
 	const url = new URL(request.url);
 	const forwarded = new Request(new URL(rest + url.search, url.origin), request);

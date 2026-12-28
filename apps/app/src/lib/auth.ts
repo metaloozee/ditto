@@ -17,6 +17,7 @@ import type { WebsiteEnv } from "../../../../alchemy.run.ts";
 import * as schema from "../db/auth-schema.ts";
 import { EMAIL_METHOD, emailCode, emailSignIn, type EmailCodeOptions } from "./email-code.ts";
 import { sendCodeEmail } from "./email.ts";
+import type { GitHubAppSettings } from "./github-app-settings.ts";
 import type { IncludedSettings } from "./included-settings.ts";
 import { redirectOAuthUpstream } from "./oauth-upstream.ts";
 
@@ -42,7 +43,8 @@ type AppConnectionBindings = { COMPOSIO_API_KEY?: string };
 export type AuthEnv = Omit<WebsiteEnv, TestOnly> &
 	Partial<Record<TestOnly, string>> &
 	IncludedModelBindings &
-	AppConnectionBindings;
+	AppConnectionBindings &
+	GitHubAppSettings;
 
 const WEEK = 60 * 60 * 24 * 7;
 

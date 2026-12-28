@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from mitmproxy import connection, ctx, http, tls
+from mitmproxy.proxy import server_hooks
 from mitmproxy.certs import CertStore
 
 STARTED = uuid.uuid4().hex
@@ -29,10 +30,13 @@ LOAD_PORT = 8090
 SHELL_PORT = 8092
 SCREEN_PORTS = 8100
 JOB = re.compile(r"^[0-9a-f]{32}\Z")
+PRIVATE_GIT_HOST = os.environ.get("PRIVATE_GIT_HOST", "").lower()
+INTERCEPTED_ADDRESS = "192.0.2.1"
+JOB_HEADER = "x-ditto-job"
 
 
-def source_of(flow: http.HTTPFlow) -> int | str:
-    port = (flow.client_conn.sockname or (None, None))[1]
+def source_of(client: connection.Client) -> int | str:
+    port = (client.sockname or (None, None))[1]
     if port == LOAD_PORT:
         return "load"
     if port == SHELL_PORT:
@@ -61,7 +65,13 @@ def approved_hosts() -> set[str]:
     return {line.split("#")[0].strip().lower() for line in lines} - {""}
 
 
+def is_private_git(host: str) -> bool:
+    return PRIVATE_GIT_HOST != "" and host.lower() == PRIVATE_GIT_HOST
+
+
 def is_allowed(host: str, approved: set[str]) -> bool:
+    if is_private_git(host):
+        return False
     return EVERY_SITE in approved or host.lower() in approved
 
 
@@ -154,7 +164,7 @@ class EgressFilter:
             await asyncio.start_server(self.serve_policy, "0.0.0.0", int(POLICY_PORT))
 
     def allowed(self, flow: http.HTTPFlow, host: str, kind: str | None = None, **fields) -> bool:
-        screen = source_of(flow)
+        screen = source_of(flow.client_conn)
         job = self.jobs.get(flow.client_conn.id) if screen == "shell" else None
         if not decide(host, kind, screen=screen, **fields):
             if kind:
@@ -187,17 +197,51 @@ class EgressFilter:
         self.jobs.pop(client.id, None)
 
     def name_job(self, flow: http.HTTPFlow) -> None:
-        if source_of(flow) == "shell" and (job := named_job(flow)):
+        if source_of(flow.client_conn) == "shell" and (job := named_job(flow)):
             self.jobs[flow.client_conn.id] = job
         flow.request.headers.pop("proxy-authorization", None)
 
+    def carries_private_git(self, flow: http.HTTPFlow) -> bool:
+        request = flow.request
+        return (
+            is_private_git(request.host)
+            and is_private_git(request.pretty_host)
+            and request.scheme == "http"
+            and request.port == 80
+            and flow.client_conn.id in self.jobs
+        )
+
+    def requestheaders(self, flow: http.HTTPFlow) -> None:
+        flow.request.headers.pop(JOB_HEADER, None)
+        self.name_job(flow)
+        if not self.carries_private_git(flow):
+            return
+        flow.request.headers[JOB_HEADER] = self.jobs[flow.client_conn.id]
+        flow.request.stream = True
+        entry = {"workspace": WORKSPACE, "host": PRIVATE_GIT_HOST, "decision": "hand-over"}
+        print(
+            json.dumps(entry | {"method": flow.request.method, "path": path_only(flow)}), flush=True
+        )
+
+    def responseheaders(self, flow: http.HTTPFlow) -> None:
+        if self.carries_private_git(flow):
+            flow.response.stream = True
+
     def http_connect(self, flow: http.HTTPFlow) -> None:
         self.name_job(flow)
+        if is_private_git(flow.request.host):
+            refuse(flow)
+            return
         if not self.allowed(flow, flow.request.host, method="CONNECT", port=flow.request.port):
             flow.response = held(flow)
 
     def request(self, flow: http.HTTPFlow) -> None:
+        if self.carries_private_git(flow):
+            return
         self.name_job(flow)
+        if is_private_git(flow.request.host):
+            refuse(flow)
+            return
         host = flow.request.pretty_host
         if not is_allowed(flow.request.host, approved_hosts()):
             host = flow.request.host
@@ -212,6 +256,21 @@ class EgressFilter:
             upstream_alpn=(flow.server_conn.alpn or b"").decode() or None,
         ):
             refuse(flow)
+
+    def server_connect(self, data: server_hooks.ServerConnectionHookData) -> None:
+        host, port = data.server.address[:2]
+        if is_private_git(host):
+            if port != 80 or data.client.id not in self.jobs:
+                data.server.error = "private Git takes only a shell command's plain HTTP request"
+                return
+            data.server.address = (INTERCEPTED_ADDRESS, port)
+            return
+        if is_allowed(host, approved_hosts()):
+            return
+        source = source_of(data.client)
+        decide(host, "subresource", screen=source, method="CONNECT", port=port)
+        self.block(host.lower(), "subresource", source, self.jobs.get(data.client.id))
+        data.server.error = f"{host} is not an approved site"
 
     def websocket_start(self, flow: http.HTTPFlow) -> None:
         if not self.allowed(
