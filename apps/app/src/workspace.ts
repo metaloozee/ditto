@@ -55,6 +55,7 @@ import { type FileText, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
 import { Threads } from "./threads.ts";
 import { Timeline } from "./timeline.ts";
+import { WorkThreads } from "./work-threads.ts";
 import {
 	type ActedOnScreen,
 	answeredViaSchema,
@@ -73,6 +74,7 @@ import {
 	SCREEN_SIZE,
 	TASK_QUIET_MS,
 	type ScreenAction,
+	WORK_THREAD_NAME,
 } from "./workspace-rpc.ts";
 import type {
 	ActionApproval,
@@ -100,6 +102,7 @@ import type {
 	GatedAction,
 	GatedOutcome,
 	HeldScreen,
+	InstructionOrder,
 	ScreenWait,
 	IsolationCheck,
 	IsolationReport,
@@ -147,6 +150,7 @@ import type {
 	BotActivity,
 	UnfinishedTask,
 	Verdict,
+	WorkThreadOrder,
 	WorkspaceRpc,
 } from "./workspace-rpc.ts";
 
@@ -210,11 +214,12 @@ export interface Instance {
 	removeFiles(bot: string): Promise<void>;
 }
 
-type Cleanup = "commands" | "list" | "object" | "files";
+type Cleanup = "commands" | "list" | "object" | "threads" | "files";
 
 interface DeletedBot extends Member {
 	deletedAt: string;
 	left: Cleanup[];
+	workThreads?: string[];
 }
 
 interface WorkingFiles {
@@ -1141,6 +1146,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	readonly #tasks: Tasks;
 	readonly #timeline: Timeline;
 	readonly #threads: Threads;
+	readonly #workThreads: WorkThreads;
 	#posting: Promise<unknown> = Promise.resolve();
 	readonly #dispatches: Dispatches;
 	readonly #desk: DeskFeed;
@@ -1164,6 +1170,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#timeline,
 			(bot) => ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff")?.id === bot,
 		);
+		this.#workThreads = new WorkThreads(ctx.storage);
 		this.#dispatches = new Dispatches(ctx.storage);
 		this.#reconnects = new AppReconnects(ctx.storage, this.#tasks);
 		this.#desk = new DeskFeed(ctx, env.BOT, {
@@ -1396,6 +1403,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#members().find((member) => member.id === id);
 	}
 
+	#worker(id: string): Member | undefined {
+		const bot = this.#workThreads.botOf(id);
+		if (bot === undefined) return this.#member(id);
+		return this.#member(bot) && { id, name: WORK_THREAD_NAME };
+	}
+
 	readonly #stoppedTurns = new Set<string>();
 
 	#barred(bot: string, turn: string): { refused: "not-a-member" | "cancelled" } | undefined {
@@ -1450,12 +1463,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				"specialists",
 				specialists.filter((each) => each.id !== id),
 			);
+			const workThreads = this.#workThreads.forgetAllOf(id);
 			kv.put<DeletedBot>(DELETED + id, {
 				...member,
 				deletedAt: new Date().toISOString(),
-				left: ["commands", "list", "object", "files"],
+				left: [
+					"commands",
+					"list",
+					"object",
+					...(workThreads.length ? ["threads" as const] : []),
+					"files",
+				],
+				...(workThreads.length ? { workThreads } : {}),
 			});
 			const cancelled = work.flatMap((each) => this.#cancelTree(each.id));
+			this.#tasks.forgetWorkThreadsOf(id);
 			this.#forget(id);
 			return cancelled.filter(({ bot }) => bot !== id);
 		});
@@ -1472,8 +1494,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			title,
 			others: this.#tasks
 				.openIn(id)
-				.filter((task) => task.bot.id !== bot)
-				.map((task) => ({ bot: task.bot.name, title: task.title })),
+				.map(({ workThread, requester, bot: worker, title }) => ({
+					by: workThread ? requester : worker,
+					title,
+				}))
+				.filter(({ by }) => by.id !== bot)
+				.map(({ by, title }) => ({ bot: by.name, title })),
 		}));
 	}
 
@@ -1814,6 +1840,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			commands: () => this.#stopCommands(id),
 			list: () => this.reconcileBotList(),
 			object: () => this.#eraseBot(id),
+			threads: () => this.#eraseWorkThreadsOf(id),
 			files: () => this.#deleteFiles(id),
 		};
 		const cleaned = work[part]()
@@ -1862,6 +1889,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			await this.env.BOT.getByName(id).erase();
 		} catch (error) {
 			if (!(error instanceof Error && error.message.includes(BOT_ERASED))) throw error;
+		}
+	}
+
+	async #eraseWorkThreadsOf(id: string): Promise<void> {
+		const { kv } = this.ctx.storage;
+		const failures: unknown[] = [];
+		for (const thread of kv.get<DeletedBot>(DELETED + id)?.workThreads ?? []) {
+			try {
+				await this.#eraseBot(thread);
+			} catch (error) {
+				failures.push(error);
+				continue;
+			}
+			const record = kv.get<DeletedBot>(DELETED + id);
+			if (!record) return;
+			const workThreads = record.workThreads?.filter((each) => each !== thread) ?? [];
+			kv.put<DeletedBot>(DELETED + id, { ...record, workThreads });
+		}
+		if (failures.length) {
+			throw new AggregateError(failures, `${failures.length} work threads weren't erased`);
 		}
 	}
 
@@ -1977,6 +2024,57 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		);
 	}
 
+	async startWorkThread(
+		bot: string,
+		order: WorkThreadOrder,
+		turn: OrderingTurn,
+	): Promise<{ assigned: DelegatedTask } | { refused: string }> {
+		const chiefOfStaff = this.ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff");
+		return this.#deliverAfter(() => {
+			const requester = this.#member(bot);
+			if (!requester || !chiefOfStaff) return { refused: NOT_A_MEMBER };
+			return this.ctx.storage.transactionSync(() => {
+				const started = this.#tasks.assign({
+					order: { ...order, bot: WORK_THREAD_NAME },
+					requester,
+					bot: { id: `work-${crypto.randomUUID()}`, name: WORK_THREAD_NAME },
+					workThread: true,
+					chiefOfStaff: chiefOfStaff.id,
+					turn,
+				});
+				if ("assigned" in started) this.#workThreads.add(started.assigned.bot.id, bot);
+				return started;
+			});
+		});
+	}
+
+	async messageWorkThread(
+		bot: string,
+		order: InstructionOrder,
+	): Promise<{ instructed: DelegatedTask } | { refused: string }> {
+		return this.#deliverAfter(() =>
+			this.#member(bot) ? this.#tasks.instruct(bot, order) : { refused: NOT_A_MEMBER },
+		);
+	}
+
+	async stopWorkThread(
+		bot: string,
+		task: string,
+		turn: string,
+	): Promise<{ stopped: DelegatedTask } | { refused: string }> {
+		return this.#deliverAfter(() => {
+			if (!this.#member(bot)) return { refused: NOT_A_MEMBER };
+			const answer = this.ctx.storage.transactionSync(() => {
+				const ended = this.#tasks.stopWorkThread(bot, task, turn);
+				return "refused" in ended ? ended : { withdrawn: this.#withdrawApprovalsOf(ended) };
+			});
+			if ("refused" in answer) return answer;
+			this.ctx.waitUntil(Promise.all(answer.withdrawn.map((each) => this.#toldApproval(each))));
+			const stopped = this.#tasks.get(task);
+			return stopped ? { stopped } : { refused: "That work thread is gone." };
+		});
+	}
+
 	#stopTooDeep(requester: Member, order: AssignOrder, turn: OrderingTurn): void {
 		if (!("task" in turn)) return;
 		const parent = this.#tasks.ofTurn(requester.id, turn.id);
@@ -2003,7 +2101,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!team) return { refused: NOT_A_MEMBER };
 		const kept = this.#tasks.get(task);
 		const restarts = kept?.state === "stalled";
-		const why = owner && restarts && (await this.#whyNoTasks(kept.bot.id, owner));
+		const answers = kept?.workThread ? requester : kept?.bot.id;
+		const why = owner && restarts && answers && (await this.#whyNoTasks(answers, owner));
 		if (why) return { refused: why };
 		return this.#deliverAfter(() =>
 			this.#member(requester)
@@ -2024,13 +2123,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async taskStarted(bot: string, turn: string): Promise<void> {
-		if (!this.#member(bot)) return;
+		if (!this.#worker(bot)) return;
 		this.#tasks.started(bot, turn);
 		this.#spread();
 	}
 
 	async proposeResult(bot: string, result: ProposedResult): Promise<void> {
-		if (!this.#member(bot)) return;
+		if (!this.#worker(bot)) return;
 		await this.#deliverAfter(() => this.#tasks.proposeResult(bot, result));
 		this.#acknowledge("proposal");
 	}
@@ -2230,9 +2329,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void> {
-		if (!this.#member(bot)) return;
-		this.#tasks.endedWithoutResult(bot, turn, read);
-		this.#spread();
+		if (!this.#worker(bot)) return;
+		await this.#deliverAfter(() => this.#tasks.endedWithoutResult(bot, turn, read));
 	}
 
 	async readResultFile(
@@ -2496,9 +2594,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const task = this.#tasks.get(taskId);
 		const owner = await this.ctx.storage.get<string>("owner");
 		if (!task || !owner) return;
-		if (kind !== "stop" && !this.#member(kind === "assignment" ? task.bot.id : task.requester.id)) {
-			return;
-		}
+		const isForItsWorker = kind === "assignment" || kind === "instruction";
+		const isHeard = isForItsWorker ? this.#worker(task.bot.id) : this.#member(task.requester.id);
+		if (kind !== "stop" && !isHeard) return;
 		if (kind === "news") {
 			const view = this.tasksOf(task.requester.id).find((each) => each.id === task.id);
 			if (view) await this.env.BOT.getByName(task.requester.id).taskChanged(view);
@@ -2511,6 +2609,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			throw new Error("The test stage made the bot unreachable");
 		}
 		if (kind === "stop") return this.#stopWork(task.id);
+		if (kind === "instruction") {
+			const instruction = this.#tasks.instruction(id, taskId);
+			if (instruction) await this.env.BOT.getByName(task.bot.id).instructed(instruction);
+			return;
+		}
 		await this.#repairBotList();
 		if (returned && !returned.failed && !returned.stalled) {
 			const missing = await this.#unmet(task);
@@ -2527,17 +2630,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!assignment) return;
 		const { bot, turn } = assignment.authority;
 		const fromThread = this.#threads.threadOf(bot, turn) !== undefined;
-		await this.env.BOT.getByName(task.bot.id).assigned(owner, {
-			...assignment,
-			...(fromThread ? { fromThread: true } : {}),
-		});
+		await this.env.BOT.getByName(task.bot.id).assigned(
+			owner,
+			{ ...assignment, ...(fromThread ? { fromThread: true } : {}) },
+			task.workThread && { workspace: await this.#workspaceId(), bot: task.requester.id },
+		);
 		this.#acknowledge("assignment");
 		this.#tasks.move(task.id, "assigned");
 	}
 
 	async #stopWork(id: string): Promise<void> {
 		for (const [bot, turns] of this.#tasks.turnsOf(id)) {
-			if (turns.length && this.#member(bot)) await this.env.BOT.getByName(bot).withdraw(turns);
+			if (turns.length && this.#worker(bot)) await this.env.BOT.getByName(bot).withdraw(turns);
 		}
 		const commands = this.#tasks.actionKeys(id).flatMap((key) => this.#dispatches.of(key));
 		for (const sent of commands) {
@@ -3725,9 +3829,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	#cancelTree(id: string): ActionApproval[] {
+		return this.ctx.storage.transactionSync(() =>
+			this.#withdrawApprovalsOf(this.#tasks.cancel(id)),
+		);
+	}
+
+	#withdrawApprovalsOf(tasks: string[]): ActionApproval[] {
 		const { kv } = this.ctx.storage;
 		return this.ctx.storage.transactionSync(() => {
-			const cancelled = this.#tasks.cancel(id).flatMap((task) => this.#tasks.actionKeys(task));
+			const cancelled = tasks.flatMap((task) => this.#tasks.actionKeys(task));
 			this.#reconnects.drop(
 				({ bot, turn, status }) => status === "waiting" && this.#tasks.isCancelled(bot, turn),
 			);
