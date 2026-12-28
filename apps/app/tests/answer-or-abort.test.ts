@@ -19,15 +19,33 @@ it("asks nothing once the signal is aborted", async () => {
 	expect(ask).not.toHaveBeenCalled();
 });
 
-it("leaves an answer that came in time alone when the signal aborts later", async () => {
+it("passes on an answer that came in time, and stops nothing once it is whole", async () => {
 	const { signal, abort } = abortable();
-	const cancel = vi.fn();
-	const answer = new Response(new ReadableStream({ cancel }));
-
-	await expect(answerOrAbort(async () => answer, signal)).resolves.toBe(answer);
+	const stop = vi.fn();
+	const ask = async () => new Response("pong", { status: 201 });
+	const answer = await answerOrAbort(ask, signal, stop);
+	expect(answer.status).toBe(201);
+	await expect(answer.text()).resolves.toBe("pong");
 	abort();
 	await afterRejectionsAreReported();
-	expect(cancel).not.toHaveBeenCalled();
+	expect(stop).not.toHaveBeenCalled();
+});
+
+it("cancels an answer whose signal aborts while it is still coming", async () => {
+	const unhandled = unhandledRejections();
+	const { signal, abort } = abortable();
+	const cancel = vi.fn();
+	const coming = new Response(new ReadableStream({ cancel }));
+	const stop = vi.fn();
+	const answer = await answerOrAbort(async () => coming, signal, stop);
+
+	const read = answer.text();
+	abort();
+	await expect(read).rejects.toBe(signal.reason);
+	await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+	await afterRejectionsAreReported();
+	expect(stop).toHaveBeenCalledOnce();
+	expect(unhandled).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -43,14 +61,41 @@ it.each([
 	const { signal, abort } = abortable();
 	const cancel = vi.fn(whenCancelled);
 	let answer = (_: Response) => {};
-	const asked = answerOrAbort(() => new Promise((resolve) => (answer = resolve)), signal);
+	const stop = vi.fn();
+	const asked = answerOrAbort(() => new Promise((resolve) => (answer = resolve)), signal, stop);
 
 	abort();
 	await expect(asked).rejects.toBe(signal.reason);
+	expect(stop).toHaveBeenCalledOnce();
 	answer(new Response(new ReadableStream({ cancel })));
 	await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
 	await afterRejectionsAreReported();
 	expect(unhandled).not.toHaveBeenCalled();
+});
+
+it("stops a silent answer at once, even while its pipe doesn't notice the abort", async () => {
+	const { signal, abort } = abortable();
+	const silent = new Response(new ReadableStream());
+	const pipe = vi.fn(() => new Promise<void>(() => {}));
+	Object.defineProperty(silent.body, "pipeTo", { value: pipe });
+	const stop = vi.fn();
+	const answer = await answerOrAbort(async () => silent, signal, stop);
+	const read = answer.text();
+
+	abort();
+	expect(stop).toHaveBeenCalledOnce();
+	await expect(read).rejects.toBe(signal.reason);
+	expect(pipe).toHaveBeenCalledOnce();
+});
+
+it("stops an answer its reader gave up on", async () => {
+	const { signal } = abortable();
+	const stop = vi.fn();
+	const silent = new Response(new ReadableStream());
+	const answer = await answerOrAbort(async () => silent, signal, stop);
+
+	await answer.body?.cancel();
+	await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
 });
 
 it("swallows a failure that comes after the abort", async () => {

@@ -9,33 +9,65 @@ import type {
 	UnrevokedApp,
 	WhyUnrevoked,
 } from "./lib/apps.ts";
-import type { Connection, ConnectionState, Interruption, Pair } from "./lib/model-access.ts";
+import type { OperatorModel } from "./lib/included-settings.ts";
+import type { ConnectionState, Pair } from "./lib/model-access.ts";
+import type {
+	ConnectedModel,
+	ConnectFailure,
+	ConnectionEdit,
+	FaultState,
+	IncludedMonth,
+	KeyAnswer,
+	ModelConnection,
+	NewConnection,
+	ProviderAccess,
+	ProviderKind,
+} from "./lib/model-connections.ts";
+import type { LimitScope } from "./lib/spending.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
 
 export interface ModelAccessView {
-	connections: (Omit<Connection, "resetsAt"> & { resetsAt?: string })[];
+	connections: (Omit<ModelConnection, "resetsAt"> & { resetsAt?: string })[];
 	defaultPair: Pair | null;
-	included?: string;
+	included?: Omit<IncludedMonth, "resetsAt"> & { resetsAt: string };
 }
 
 export interface Fault {
-	state: Exclude<Interruption, "Settled">;
+	state: FaultState;
 	resetsAt?: string;
+	spendingLimit?: LimitScope;
 }
 
-export interface Deployment {
-	mode: "self-deployed" | "hosted";
-	license?: string;
-	approval?: string;
+export interface MetFault {
+	fault: Fault;
+	at: string;
+	keyId?: string;
 }
 
-export type ConnectRefusal = "rejected" | "unavailable" | "unknown-model";
+export interface GrantedPair {
+	pair: Pair;
+	isRecovering?: true;
+}
+
+export interface OwnGrant extends GrantedPair {
+	key: string;
+	keyId: string;
+	kind: ProviderKind;
+	url: string;
+	model: ConnectedModel;
+}
+
+export interface IncludedGrant extends GrantedPair {
+	included:
+		| "workers-ai"
+		| { url: string; model: Pick<OperatorModel, "id" | "contextWindow" | "maxTokens"> };
+}
 
 export type Grant =
-	| { pair: Pair; credential: { type: "api_key"; key: string } }
-	| { pair: Pair; included: string }
-	| { refused: "no-model" }
+	| OwnGrant
+	| IncludedGrant
+	| { refused: "no-model"; gone?: "connection" | "model" }
 	| { refused: "interrupted"; pair: Pair; fault: Fault };
 
 export interface Tidy {
@@ -84,34 +116,23 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	view(): Promise<ModelAccessView>;
 	idleBots(): Promise<IdleBots>;
 	letIdleBotsTidy(on: boolean): Promise<void>;
-	idleGrant(accountId: string, pair: Pair | null): Promise<Grant | { refused: "off" }>;
+	idleGrant(pair: Pair | null): Promise<Grant | { refused: "off" }>;
 	tidied(tidy: Tidy): Promise<void>;
-	connectOpenCode(
-		accountId: string,
-		key: string,
-		model: string,
-	): Promise<{ connected: true } | { refused: ConnectRefusal }>;
-	importChatGPT(
-		accountId: string,
-		credential: unknown,
-	): Promise<"imported" | "malformed" | "not-offered">;
-	offersChatGPT(): Promise<boolean>;
+	checkKey(access: ProviderAccess): Promise<KeyAnswer | { failure: ConnectFailure }>;
+	listModels(connectionId: string): Promise<KeyAnswer["listed"] | null>;
+	connectProvider(asked: NewConnection): Promise<{ id: string } | { failure: ConnectFailure }>;
+	edit(
+		connectionId: string,
+		edit: ConnectionEdit,
+	): Promise<{ saved: true } | { failure: ConnectFailure } | null>;
 	chooseDefault(pair: Pair): Promise<boolean>;
 	disconnect(connectionId: string): Promise<boolean>;
-	grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant>;
-	replaceAccess(
-		accountId: string,
-		refused: string,
-	): Promise<{ key: string } | { fault: Fault } | null>;
-	included(body: string, session?: string): Promise<Response>;
-	recordFault(
-		accountId: string,
-		botId: string | null,
-		pair: Pair,
-		fault?: Fault,
-		metAt?: string,
-	): Promise<Fault | null>;
-	check(accountId: string, connectionId: string): Promise<ConnectionState | null>;
+	grant(pair: Pair | null, waitingBot?: string): Promise<Grant>;
+	included(body: string, askId: string, session?: string): Promise<Response>;
+	stopIncluded(askId: string): Promise<void>;
+	recordFault(botId: string | null, pair: Pair, met?: MetFault): Promise<Fault | null>;
+	turnAnswered(pair: Pair): Promise<void>;
+	check(connectionId: string): Promise<ConnectionState | null>;
 	connectedApps(): Promise<ConnectedApp[]>;
 	unrevokedApps(): Promise<UnrevokedApp[]>;
 	sawUnrevokedApp(connection: string, why: WhyUnrevoked): Promise<void>;

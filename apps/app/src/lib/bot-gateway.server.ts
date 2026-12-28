@@ -28,9 +28,10 @@ const faultsSchema = z.object({
 	grants: z.optional(z.number()),
 	logs: z.optional(z.number()),
 	turns: z.optional(z.number()),
+	wakes: z.optional(z.number()),
 });
 const holdSchema = z.object({ hold: z.boolean() });
-const HOLD_POINT = /^\/__test\/(thread-start|carry-on)$/;
+const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit)$/;
 const KEY_LIMIT = 64;
 
 const QUERY_LIMIT = 500;

@@ -31,6 +31,40 @@ Fill in `.env` before running `dev`. The Worker reads these settings at startup 
 
 To let owners connect apps, also set `COMPOSIO_API_KEY` to the key of a [Composio](https://composio.dev) project. It’s optional: without it, the Apps page says apps aren’t set up here. Composio stores the access to each connected app and may keep copies of what bots read ([ADR-0019](docs/adr/0019-let-composio-hold-app-access.md)). Gmail also needs a Google OAuth app of your own, added to that Composio project as a Gmail sign-in setup that asks only for `gmail.readonly`, `gmail.send` and `userinfo.email`. Remove the wider scopes Composio preselects. Keep it separate from the Google client Ditto uses for sign-in.
 
+To let people start without a key of their own, include models at your cost ([ADR-0011](docs/adr/0011-let-the-operator-include-a-model.md)). Use one of these, not both:
+
+- `INCLUDED_MODEL=on` offers one Workers AI model, billed to your Cloudflare account.
+- `INCLUDED_BASE_URL`, `INCLUDED_API_KEY` and `INCLUDED_MODELS` offer models from any provider that speaks OpenAI's chat completions API. `INCLUDED_MODELS` is a JSON list, the model to suggest first. Each needs an `id` (the provider's model ID), a `name` people see, `contextWindow` and `maxTokens` in tokens, and `prices` with `input`, `cachedInput` and `output` in US dollars per million tokens. `.env.example` has an example.
+
+```json
+[
+  {
+    "id": "vendor/model",
+    "name": "Model name",
+    "contextWindow": 128000,
+    "maxTokens": 8000,
+    "prices": { "input": 0.5, "cachedInput": 0.05, "output": 2 }
+  }
+]
+```
+
+A wrong value stops the deploy and names the setting. The deploy can't tell whether the provider accepts the key or offers the models, so ask one bot something on each model afterwards. If the provider refuses a request, the Worker's log says so with its status, never the key. If you remove a model from the list, bots that used it stop, and their owners are asked to pick another. Keep a model's `id` when you change its `name`.
+
+Two settings limit what is spent on included models, in US dollars per calendar month in UTC, such as `5` or `2.50`:
+
+- `INCLUDED_ACCOUNT_LIMIT` is the most each account may spend.
+- `INCLUDED_DEPLOYMENT_LIMIT` is the most all accounts together may spend. When it is reached, included models stop for everyone until the next month or until you raise it. Owners read that it was reached, never an amount.
+
+Set either one, both or neither. **Without `INCLUDED_DEPLOYMENT_LIMIT` there is no limit on your bill** beyond who can sign in, because many accounts within theirs can still add up. Both limits cover both kinds of included model, never owners' own keys.
+
+- Before a request, Ditto reserves the most it could cost, then replaces that with the usage the provider reports. An answer that was cut off, stopped or came without usage counts at the reserved amount, so an account can be stopped a little early.
+- The deployment stops while there is still room for the most one request to any of your models could cost, so set its limit well above that. Requests that run at the same time each hold their reservation, so a small limit can also stop bots for a while in the middle of a month. They carry on within 15 minutes of there being room, or when their owner opens Ditto.
+- If you set the deployment's limit in the middle of a month, what an account spent before counts from the next time it uses Ditto.
+- While Ditto can't reach its database, it can't count for the deployment, so included models wait. Without a deployment limit they don't depend on it.
+- The amounts come from the `prices` you set, or for Workers AI from Cloudflare's price list, copied beside the model in `apps/app/src/lib/model-access.ts`. A wrong price makes the limit wrong. Your provider's bill is the one that counts.
+- The limit must cover the dearest single request: a full `contextWindow` plus `maxTokens`. If it doesn't, the deploy stops and says how much is needed.
+- At the limit, replies wait and carry on when the month starts over. To let people carry on sooner, raise the limit and deploy. Waiting replies notice within 15 minutes, or as soon as their owner opens Ditto.
+
 `.env` is gitignored. Alchemy loads it from the repository root; pass `--env-file <path>` to use another file. The browser auth tests start their own `test` stage with fake providers and need none of these values.
 
 Every local stage, `dev` and the tests' `test` stage included, needs Docker running: Alchemy pulls the Workspace object's container image when the stage starts.

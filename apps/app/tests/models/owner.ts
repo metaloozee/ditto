@@ -3,7 +3,8 @@ import { expect } from "vite-plus/test";
 
 import type { LoggedMessage } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
-import type { BotFaults, CredentialsFaults } from "../../src/lib/test-stage.ts";
+import type { ModelConnection } from "../../src/lib/model-connections.ts";
+import type { BotFaults, CredentialsFaults, HoldPoint } from "../../src/lib/test-stage.ts";
 import type { GitHubIdentity } from "../auth/fake-upstream.ts";
 import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitorContext } from "../auth/visitor.ts";
 import { openCodeKey } from "./opencode.ts";
@@ -31,10 +32,68 @@ export const PROBE = "Reply with exactly one word: pong";
 export const botPath = (workspaceId: string, botId: string) =>
 	`/api/workspaces/${workspaceId}/bots/${botId}`;
 
-export async function connectKey(context: BrowserContext, model = "deepseek-v4.1-flash") {
+const OPENCODE_MODELS = ["deepseek-v4.1-flash", "glm-5.3", "glm-5.3-flash", "gpt-6-luna"];
+
+export const windowed = (ids: readonly string[], contextWindow = 128_000) =>
+	ids.map((id) => ({ id, contextWindow }));
+
+export const connectOpenCode = (
+	context: BrowserContext,
+	key: string,
+	model = "deepseek-v4.1-flash",
+	contextWindow?: number,
+) =>
+	context.request.post("/api/models", {
+		data: {
+			kind: "opencode",
+			url: "",
+			key,
+			models: windowed([...new Set([model, ...OPENCODE_MODELS])], contextWindow),
+		},
+	});
+
+export async function connectKey(
+	context: BrowserContext,
+	model?: string,
+	contextWindow?: number,
+): Promise<string> {
 	const key = await openCodeKey();
-	const connected = await context.request.post("/api/models/opencode", { data: { key, model } });
-	expect(connected.status()).toBe(204);
+	const connected = await connectOpenCode(context, key, model, contextWindow);
+	expect(connected.status()).toBe(201);
+	return key;
+}
+
+export async function connections(context: BrowserContext): Promise<ModelConnection[]> {
+	const response = await context.request.get("/api/models");
+	expect(response.status()).toBe(200);
+	return ((await response.json()) as { connections: ModelConnection[] }).connections;
+}
+
+export async function openCodeId(context: BrowserContext): Promise<string> {
+	const connection = (await connections(context)).find((each) => each.kind === "opencode");
+	if (!connection) throw new Error("This owner has no OpenCode connection");
+	return connection.id;
+}
+
+export const openCodePair = async (
+	context: BrowserContext,
+	model = "deepseek-v4.1-flash",
+): Promise<Pair> => ({ connectionId: await openCodeId(context), model });
+
+export async function disconnectOpenCode(context: BrowserContext) {
+	const gone = await context.request.delete(`/api/models/${await openCodeId(context)}`);
+	expect(gone.status()).toBe(204);
+}
+
+export async function replaceKey(context: BrowserContext): Promise<string> {
+	const [connection] = await connections(context);
+	if (!connection) throw new Error("This owner has no connection");
+	const { id, name, url, models } = connection;
+	const key = await openCodeKey();
+	const saved = await context.request.put(`/api/models/${id}`, {
+		data: { name, url, models, key },
+	});
+	expect(saved.status()).toBe(204);
 	return key;
 }
 
@@ -127,6 +186,37 @@ export async function failNext(
 		data: faults,
 	});
 	expect(set.status()).toBe(204);
+}
+
+export async function holdBot(
+	context: BrowserContext,
+	workspaceId: string,
+	botId: string,
+	point: HoldPoint,
+) {
+	const gate = `${botPath(workspaceId, botId)}/__test/${point}`;
+	const hold = async (held: boolean) => {
+		const set = await context.request.put(gate, { data: { hold: held } });
+		expect(set.status()).toBe(204);
+	};
+	await hold(true);
+	return {
+		reached: () =>
+			expect
+				.poll(async () => (await context.request.get(gate)).json(), { timeout: 15_000 })
+				.toEqual({ waiting: true }),
+		release: () => hold(false),
+	};
+}
+
+export async function writeCredentialsStored(
+	context: BrowserContext,
+	records: Record<string, unknown>,
+) {
+	const written = await context.request.put("/api/models/__test/stored", { data: records });
+	expect(written.status()).toBe(204);
+	const evicted = await context.request.post("/api/apps/__test/evict");
+	expect(evicted.status()).toBe(204);
 }
 
 export async function failNextOfCredentials(context: BrowserContext, faults: CredentialsFaults) {

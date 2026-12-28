@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
+import { OPERATOR_KEY } from "../auth/setup.ts";
 import { open } from "../auth/visitor.ts";
 import { addressAsked, at, computer, start, stop } from "./computer.ts";
 import {
@@ -9,30 +10,49 @@ import {
 	failNextOpenCodeRequest,
 	failOpenCode,
 	openCodeAsked,
+	openCodeKey,
+	releaseOpenCodeTurn,
 	replyToNextOpenCodeTurn,
 } from "./opencode.ts";
 import {
 	addSpecialist,
 	botPath,
 	botStored,
+	chooseDefault,
 	composer,
 	connectKey,
-	failNext,
+	connections,
+	disconnectOpenCode,
 	evictBot,
+	failNext,
 	failNextOfCredentials,
 	messages,
+	modelAccess,
+	openCodeId,
+	openCodePair,
 	owner,
 	post,
 	PROBE,
+	replaceKey,
 	send,
+	stored as credentialsStored,
 	view,
+	windowed,
+	writeCredentialsStored,
 } from "./owner.ts";
+import { LARGE, SMALL } from "./provider.ts";
 import {
+	deploymentSpending,
 	failNextWorkersAiRequest,
+	includedMonth,
+	limitDeployment,
+	limitIncluded,
+	offerIncluded,
 	replyToNextTurnOf,
 	retireWorkersAiAccount,
 	scopeWorkersAiAccount,
 	useIncluded,
+	workersAiRequests,
 } from "./workers-ai.ts";
 
 const turnsIn = (stored: Record<string, unknown>) =>
@@ -59,7 +79,7 @@ describe("an interrupted turn and its queue", () => {
 		const stored = await botStored(context, workspaceId, botId);
 		const [turn] = turnsIn(stored) as { id: string }[];
 		expect(turn).toMatchObject({
-			pair: { connectionId: "opencode", model: "deepseek-v4.1-flash" },
+			pair: await openCodePair(context),
 			message: "Write the brief.",
 			reply: "Half done.",
 			status: "interrupted",
@@ -140,7 +160,7 @@ describe("an owner whose only model stops answering", () => {
 			response.url().endsWith("/api/models") && (await response.text()).includes("Unavailable");
 		const shownUnavailable = page.waitForResponse(saysUnavailable);
 		await send(page, "Write the brief.");
-		await messages(page).getByText("Unavailable", { exact: true }).waitFor();
+		await messages(page).getByText("OpenCode isn’t responding. Ditto keeps checking.").waitFor();
 		await shownUnavailable;
 
 		let answerOlderRead = () => {};
@@ -254,14 +274,14 @@ describe("a turn whose connection fault can't be recorded in full", () => {
 
 describe("a turn whose connection fault isn't saved at all", () => {
 	it.each([
-		{ fault: { status: 401 }, state: { state: "ReconnectNeeded" } },
+		{ fault: { status: 401 }, shown: { fault: "ReconnectNeeded" } },
 		{
 			fault: { status: 429, retryAfter: 600 },
-			state: { state: "Throttled", resetsAt: expect.any(String) },
+			shown: { fault: "Throttled", resetsAt: expect.any(String) },
 		},
 	])(
 		"isn't sent again before the fault of its $fault.status is",
-		async ({ fault, state }) => {
+		async ({ fault, shown }) => {
 			const { context, workspaceId, botId } = await owner();
 			const key = await connectKey(context);
 			await failNextOpenCodeRequest(key, fault);
@@ -272,7 +292,7 @@ describe("a turn whose connection fault isn't saved at all", () => {
 
 			await expect
 				.poll(async () => view(context), { timeout: 20_000 })
-				.toMatchObject({ connections: [state] });
+				.toMatchObject({ connections: [shown] });
 			await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
 		},
 		60_000,
@@ -284,7 +304,7 @@ describe("a turn whose connection fault isn't saved at all", () => {
 		await failNextOfCredentials(context, { records: 1 });
 		await post(context, workspaceId, botId, "Write the brief.");
 
-		const key = await connectKey(context);
+		const key = await replaceKey(context);
 		await replyToNextOpenCodeTurn({ deltas: ["All done."] });
 		await expect
 			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
@@ -293,17 +313,90 @@ describe("a turn whose connection fault isn't saved at all", () => {
 	}, 60_000);
 });
 
+describe("a turn that meets a limit after its connection was removed", () => {
+	it("ends, and leaves no fault behind to check", async () => {
+		const { context, workspaceId, botId } = await owner();
+		const key = await connectKey(context);
+		await replyToNextOpenCodeTurn({ deltas: ["Half done."], limited: true, hold: true });
+		const answered = post(context, workspaceId, botId, "Write the brief.");
+		await expect.poll(async () => turnsAsked(key)).toEqual(["Write the brief."]);
+
+		await disconnectOpenCode(context);
+		await releaseOpenCodeTurn(key);
+		await answered;
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
+			.toMatchObject([
+				{
+					reply: "Half done.",
+					status: "failed",
+					problem:
+						"This reply stopped because its model connection was removed. Choose a model and ask again.",
+				},
+			]);
+		expect(await credentialsStored(context)).not.toContain("fault:");
+	}, 60_000);
+});
+
+describe("a connection out of credit", () => {
+	it.each([
+		{ kind: "openrouter", name: "OpenRouter", model: "z-ai/glm-5.3", fault: { status: 402 } },
+		{
+			kind: "openai",
+			name: "OpenAI",
+			model: "gpt-6.2-sol",
+			fault: { status: 429, body: { error: { code: "credit_balance_exhausted" } } },
+		},
+	])(
+		"asks for credit at $name, never for another key, and its reply carries on after",
+		async ({ kind, name, model, fault }) => {
+			const { context } = await owner();
+			const key = await openCodeKey();
+			const connect = () =>
+				context.request.post("/api/models", {
+					data: { kind, url: "", key, models: windowed([model]) },
+				});
+			await failNextOpenCodeRequest(key, fault);
+			await expect((await connect()).json()).resolves.toEqual({ failure: "OutOfCredit" });
+			expect((await connect()).status()).toBe(201);
+			await failOpenCode(key, fault);
+
+			const page = await context.newPage();
+			await open(page, "/");
+			await send(page, "Write the brief.");
+			const advice = `Add credit at ${name}. Your key still works, and paused replies carry on.`;
+			await messages(page).getByText(advice).waitFor();
+			await messages(page).getByText("Out of credit", { exact: true }).waitFor();
+			const [connection] = await connections(context);
+			const checked = await context.request.post(`/api/models/${connection?.id}/check`);
+			await expect(checked.json()).resolves.toEqual({ state: "OutOfCredit" });
+			const settings = await context.newPage();
+			await open(settings, "/settings?section=models");
+			await modelAccess(settings).getByText(advice).waitFor();
+			expect(await modelAccess(settings).getByRole("button", { name: "Reconnect" }).count()).toBe(
+				0,
+			);
+
+			await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+			await clearOpenCodeFault(key);
+			await messages(page).getByText("All done.").waitFor({ timeout: 20_000 });
+		},
+		60_000,
+	);
+});
+
 describe("a recorded fault the bot reports again", () => {
 	async function reportedTwice(fault: { status: number; retryAfter?: number }) {
 		const signedIn = await owner();
 		const { context, workspaceId, botId } = signedIn;
 		const key = await connectKey(context);
 		await failNextOpenCodeRequest(key, fault);
-		await failNextOfCredentials(context, { alarms: 2 });
+		await failNextOfCredentials(context, { answers: 1 });
 		await post(context, workspaceId, botId, "Write the brief.");
 		expect(await botStored(context, workspaceId, botId)).toHaveProperty("unrecorded");
+		const connectionId = await openCodeId(context);
 		const check = async () => {
-			const checked = await context.request.post("/api/models/opencode/check");
+			const checked = await context.request.post(`/api/models/${connectionId}/check`);
 			return ((await checked.json()) as { state: string }).state;
 		};
 		return { ...signedIn, key, check };
@@ -318,7 +411,7 @@ describe("a recorded fault the bot reports again", () => {
 			.poll(async () => botStored(context, workspaceId, botId), { timeout: 15_000 })
 			.not.toHaveProperty("unrecorded");
 		await expect(view(context)).resolves.toMatchObject({
-			connections: [{ state: "ReconnectNeeded" }],
+			connections: [{ fault: "ReconnectNeeded" }],
 		});
 		await expect(turnsAsked(key)).resolves.toEqual(["Write the brief."]);
 	}, 60_000);
@@ -392,4 +485,110 @@ describe("a paused turn whose answer comes while its model is limited", () => {
 		},
 		90_000,
 	);
+});
+
+describe("an included model that stops answering", () => {
+	it("leaves the operator's other models to the bots that use them", async () => {
+		const { context, workspaceId, botId } = await owner();
+		onTestFinished(() => clearOpenCodeFault(OPERATOR_KEY));
+		await offerIncluded(context, [LARGE, SMALL]);
+		await chooseDefault(context, { connectionId: "included", model: LARGE });
+		await failOpenCode(OPERATOR_KEY, { status: 503 });
+		const stopped = await post(context, workspaceId, botId, "Write the brief.");
+		expect(stopped.body).toContain('"status":"interrupted"');
+
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const chosen = await context.request.put(`${botPath(workspaceId, writer)}/model`, {
+			data: { override: { connectionId: "included", model: SMALL } },
+		});
+		expect(chosen.status()).toBe(204);
+		await clearOpenCodeFault(OPERATOR_KEY);
+		const answered = await post(context, workspaceId, writer, "Draft the summary.");
+		expect(answered.body).toContain('"status":"completed"');
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
+			.toMatchObject([{ status: "completed" }]);
+	}, 60_000);
+
+	it("isn't checked while the account is at its spending limit, then carries on", async () => {
+		const { context, accountId, workspaceId, botId } = await owner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		for (let failed = 0; failed < 3; failed += 1) {
+			await failNextWorkersAiRequest({ status: 503, account: accountId });
+		}
+		const stopped = await post(context, workspaceId, botId, "Write the brief.");
+		expect(stopped.body).toContain('"status":"interrupted"');
+		await limitIncluded(context, 0);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await post(context, workspaceId, writer, "Draft the summary.");
+		await expect(includedMonth(context)).resolves.toMatchObject({ reached: "account" });
+		const before = (await workersAiRequests(accountId)).length;
+		expect((await context.request.post("/api/models/included/check")).status()).toBe(200);
+		await new Promise((passed) => setTimeout(passed, 9_000));
+		expect((await workersAiRequests(accountId)).length).toBe(before);
+
+		await limitIncluded(context, null);
+		await replyToNextTurnOf("Writer", { deltas: ["Drafted."] }, accountId);
+		await expect
+			.poll(
+				async () => {
+					await context.request.post("/api/models/included/check");
+					const bots = [botId, writer].map((bot) => botStored(context, workspaceId, bot));
+					return (await Promise.all(bots)).flatMap(turnsIn).map((turn) => (turn as Turn).status);
+				},
+				{ timeout: 30_000 },
+			)
+			.toEqual(["completed", "completed"]);
+	}, 90_000);
+
+	it("waits when the deployment's spending can't be counted, sends nothing meanwhile, then carries on", async () => {
+		const { context, accountId, workspaceId, botId } = await owner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		onTestFinished(() => limitDeployment(context, null));
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		const before = await deploymentSpending(context);
+		await limitDeployment(context, before + 10_000_000);
+		await replyToNextTurnOf("Ditto", { deltas: ["All done."] }, accountId);
+		await failNextOfCredentials(context, { alarms: 1 });
+		const stopped = await post(context, workspaceId, botId, "Write the brief.");
+		expect(stopped.body).toContain('"status":"interrupted"');
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
+			.toMatchObject([{ status: "completed", reply: "All done." }]);
+		await expect
+			.poll(async () => {
+				const { used } = await includedMonth(context);
+				return (await deploymentSpending(context)) - before - used;
+			})
+			.toBe(0);
+	}, 60_000);
+
+	it("still wakes the bots it had stopped before faults were kept for each model", async () => {
+		const { context, accountId, workspaceId, botId } = await owner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
+		await useIncluded(context);
+		await failNextWorkersAiRequest({ status: 429, account: accountId });
+		await replyToNextTurnOf("Ditto", { deltas: ["All done."] }, accountId);
+		await failNextOfCredentials(context, { records: 4 });
+		await post(context, workspaceId, botId, "Write the brief.");
+		await writeCredentialsStored(context, {
+			"fault:included": {
+				state: "Throttled",
+				accountId,
+				model: "DeepSeek V4.1 Flash",
+				attempt: 0,
+				probeAt: 0,
+				bots: [botId],
+			},
+		});
+		expect(await credentialsStored(context)).not.toContain('"fault:included"');
+		expect((await context.request.post("/api/models/included/check")).status()).toBe(200);
+		await expect
+			.poll(async () => turnsIn(await botStored(context, workspaceId, botId)), { timeout: 20_000 })
+			.toMatchObject([{ status: "completed", reply: "All done." }]);
+	}, 60_000);
 });

@@ -17,6 +17,7 @@ import type { WebsiteEnv } from "../../../../alchemy.run.ts";
 import * as schema from "../db/auth-schema.ts";
 import { EMAIL_METHOD, emailCode, emailSignIn, type EmailCodeOptions } from "./email-code.ts";
 import { sendCodeEmail } from "./email.ts";
+import type { IncludedSettings } from "./included-settings.ts";
 import { redirectOAuthUpstream } from "./oauth-upstream.ts";
 
 type TestOnly =
@@ -28,11 +29,13 @@ type TestOnly =
 	| "COMPUTER_IDLE_SECONDS"
 	| "COMPUTER_CHECKPOINT_SECONDS"
 	| "SCREEN_WAIT_SECONDS"
-	| "OPENCODE_BASE_URL"
 	| "COMPOSIO_BASE_URL"
 	| "TEST_HOOKS";
 
-type IncludedModelBindings = { AI?: AiBinding; AI_GATEWAY_ID?: string };
+type IncludedModelBindings = Omit<IncludedSettings, "INCLUDED_MODEL"> & {
+	AI?: AiBinding;
+	AI_GATEWAY_ID?: string;
+};
 
 type AppConnectionBindings = { COMPOSIO_API_KEY?: string };
 

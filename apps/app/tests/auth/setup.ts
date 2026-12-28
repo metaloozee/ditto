@@ -29,6 +29,17 @@ export const COMPUTER_LIFETIME_SECONDS = 75;
 export const SCREEN_WAIT_SECONDS = 10;
 export const CREDENTIALS_ENCRYPTION_KEY = "test-only-credentials-key-not-for-any-real-stage";
 
+export const OPERATOR_KEY = "sk-oc-MARKER-operators-own-key";
+const OPERATOR_MODELS = [
+	{ id: "studio-large", name: "Studio Large" },
+	{ id: "studio-small", name: "Studio Small" },
+].map((model) => ({
+	...model,
+	contextWindow: 128_000,
+	maxTokens: 8_000,
+	prices: { input: 0.5, cachedInput: 0.05, output: 2 },
+}));
+
 async function waitForApp(exited: Promise<number | null>) {
 	const deadline = Date.now() + 180_000;
 	while (Date.now() < deadline) {
@@ -45,6 +56,10 @@ async function waitForApp(exited: Promise<number | null>) {
 
 async function startStage() {
 	const upstream = await startFakeUpstream();
+	await fetch(`${upstream.url}/__opencode/keys`, {
+		method: "POST",
+		body: JSON.stringify({ key: OPERATOR_KEY }),
+	});
 	await rm(`${repoRoot}.alchemy/state/ditto/test`, { recursive: true, force: true });
 	const stageLog = path.join(await mkdtemp(path.join(tmpdir(), "ditto-stage-")), "stage.log");
 	const log = createWriteStream(stageLog);
@@ -75,9 +90,14 @@ async function startStage() {
 			COMPUTER_CHECKPOINT_SECONDS: String(COMPUTER_CHECKPOINT_SECONDS),
 			SCREEN_WAIT_SECONDS: String(SCREEN_WAIT_SECONDS),
 			CREDENTIALS_ENCRYPTION_KEY,
+			INCLUDED_MODEL: "off",
+			INCLUDED_BASE_URL: "https://operator.provider.example/v1",
+			INCLUDED_API_KEY: OPERATOR_KEY,
+			INCLUDED_MODELS: JSON.stringify(OPERATOR_MODELS),
+			INCLUDED_ACCOUNT_LIMIT: "",
+			INCLUDED_DEPLOYMENT_LIMIT: "",
 			COMPOSIO_API_KEY,
 			COMPOSIO_BASE_URL: `${upstream.url}/composio`,
-			OPENCODE_BASE_URL: `${upstream.url}/opencode.ai/inference/openai/v1`,
 		},
 	});
 	child.stdout.on("data", (chunk: Buffer) => {

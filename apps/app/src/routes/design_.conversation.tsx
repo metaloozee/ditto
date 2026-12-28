@@ -31,12 +31,8 @@ import {
 	ShareCard,
 	type ShareState,
 } from "#/components/memory-share.tsx";
-import {
-	BotSettings,
-	InterruptionCard,
-	ModelAccessSection,
-	QueuedBubble,
-} from "#/components/model-access.tsx";
+import { BotSettings, InterruptionCard, QueuedBubble } from "#/components/model-access.tsx";
+import { ModelConnections } from "#/components/model-connections.tsx";
 import { ConversationBubble } from "#/components/ui/conversation.tsx";
 import { ReplyBubble, ReplyEnded } from "#/components/work-status.tsx";
 import { type TeamBot, WorkspaceView } from "#/components/workspace.tsx";
@@ -169,10 +165,21 @@ const workspace: Workspace = {
 const PAIR: Pair = { connectionId: "oc", model: "Model A" };
 const access: ModelAccess = {
 	connections: [
-		{ id: "oc", provider: "opencode", state: "Throttled", models: ["Model A", "Model B"] },
+		{
+			id: "oc",
+			kind: "opencode",
+			name: "OpenCode",
+			url: "https://opencode.ai/inference/openai/v1",
+			models: [
+				{ id: "Model A", contextWindow: 128_000 },
+				{ id: "Model B", contextWindow: 128_000 },
+			],
+			fault: "Throttled",
+		},
 	],
 };
 const noop = () => {};
+const never = async () => {};
 
 export const Route = createFileRoute("/design_/conversation")({
 	head: () => ({ meta: [{ title: "Conversation history prototype · Ditto" }] }),
@@ -448,7 +455,16 @@ const EDITED: readonly RememberedFact[] = FACTS.map((fact) =>
 );
 const connected: ModelAccess = {
 	connections: [
-		{ id: "oc", provider: "opencode", state: "Connected", models: ["Model A", "Model B"] },
+		{
+			id: "oc",
+			kind: "opencode",
+			name: "OpenCode",
+			url: "https://opencode.ai/inference/openai/v1",
+			models: [
+				{ id: "Model A", contextWindow: 128_000 },
+				{ id: "Model B", contextWindow: 128_000 },
+			],
+		},
 	],
 };
 
@@ -966,16 +982,16 @@ function IdlePrototype({ state }: { state: State }) {
 			panels={{
 				models: (
 					<>
-						<ModelAccessSection
-							access={connected}
-							chatgptOffered
-							opencodeModels={["Model A", "Model B"]}
-							defaultPair={PAIR}
-							onDefaultPairChange={noop}
-							onConnectKey={noop}
-							onConnectChatGPT={noop}
-							onCheck={noop}
-							onReconnect={noop}
+						<ModelConnections
+							connections={connected.connections}
+							defaultModel={PAIR}
+							onDefaultModelChange={noop}
+							onCheckKey={async () => ({ listed: "none", accepted: false })}
+							onConnect={never}
+							onListModels={async () => "none"}
+							onSave={never}
+							onCheck={never}
+							onDisconnect={never}
 						/>
 						<IdleBotsSection
 							on={on}

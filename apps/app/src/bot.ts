@@ -60,16 +60,15 @@ import {
 	type Transport,
 } from "./conversation.ts";
 import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
-import type { Fault, Grant } from "./credentials-rpc.ts";
+import type { Fault, Grant, MetFault } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
 import { readVerdict, reviewPrompt, REVIEWS, withSteers } from "./lib/action-review.ts";
 import { readAnswer, type StoredAnswer } from "./lib/actions.ts";
 import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import { labelOf, repositoryIn, stepOf, whatWasDone } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
-import { offersPair, type Pair } from "./lib/model-access.ts";
-import { openaiFetch } from "./lib/openai-upstream.ts";
-import { faultOf } from "./lib/provider-fault.ts";
+import { INCLUDED, offeredPair, offersPair, type Pair, withModelId } from "./lib/model-access.ts";
+import { faultOf, isWithoutToolsText, onOperatorsAccount } from "./lib/provider-fault.ts";
 import { READ_SITE_LIST, readSiteList } from "./lib/site-list.ts";
 import { SITE_SETS } from "./lib/site-sets.ts";
 import {
@@ -87,6 +86,9 @@ import {
 	searchMemory,
 	writeFileTool,
 } from "./memory-files.ts";
+import { fetchForTurn } from "./provider-check.ts";
+import { REQUEST_REFUSED } from "./provider-fetch.ts";
+import { completionsModel, providerModel } from "./provider-model.ts";
 import { repeatsWhatOnlyRecalled } from "./recalled-words.ts";
 import { followedTool, sharedProfileSection, shareTool } from "./shared-profile.ts";
 import {
@@ -281,11 +283,9 @@ interface Resumption {
 	ready: (paused: Turn) => Promise<Carry | { outcome: LifecycleJobOutcome }>;
 }
 
-interface MetFault {
+interface UnrecordedFault extends MetFault {
 	turnId: string;
 	pair: Pair;
-	fault: Fault;
-	at: string;
 }
 
 const NO_OWNER_WORDS = "(The owner hasn't written in this group thread yet.)";
@@ -584,7 +584,22 @@ function wordsForThread(turn: Turn): string {
 		.join("\n\n");
 }
 
+const KEY_STAYS_WITH_CREDENTIALS = "the-operators-key-stays-with-credentials";
 const MODEL_STOPPED = "The model stopped answering.";
+const MODEL_WITHOUT_TOOLS =
+	"This reply stopped because its model can’t use tools. Choose another model and ask again.";
+const TURN_REFUSED = "This reply stopped because the provider refused the request.";
+const NO_MODEL = {
+	connection:
+		"This reply stopped because its model connection was removed. Choose a model and ask again.",
+	model: "This reply stopped because its model is no longer offered. Choose a model and ask again.",
+};
+
+const isRefusal = (outcome: Outcome, answer: Response | "unreachable" | null) =>
+	outcome.ended === "failed" &&
+	outcome.error.includes(REQUEST_REFUSED) &&
+	answer instanceof Response &&
+	!answer.ok;
 
 const checksResult = ({ result }: Turn) => result !== undefined && !result.stalled;
 
@@ -719,6 +734,7 @@ const botReply = (turn: Turn, from = 0): LoggedMessage => ({
 
 const ERASED = "erased";
 const WORKSPACE_ID = "workspaceId";
+const ENDED_ALREADY_STUCK = "endedAlreadyStuck";
 
 function unerased(ctx: DurableObjectState): DurableObjectState {
 	if (ctx.storage.kv.get(ERASED)) throw new Error(BOT_ERASED);
@@ -1129,10 +1145,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const grant = await this.#grant(accountId, override);
 		if ("refused" in grant && grant.refused === "no-model") {
 			if (running) await this.#unclaim(running);
+			else void this.recover(accountId);
 			return { refused: "no-model" };
 		}
 		if (!running) return this.#enqueue(accountId, message, key, takes);
-		if ("refused" in grant && !running.controller.signal.aborted) {
+		const { signal } = running.controller;
+		const atLimit = "refused" in grant && grant.fault.spendingLimit ? grant.fault : null;
+		if ("refused" in grant && !atLimit && !signal.aborted) {
 			const queued = await this.#enqueue(accountId, message, key, takes, true);
 			await this.#unclaim(running);
 			this.#next();
@@ -1170,8 +1189,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		emit({ type: "start", turnId: turn.id, pair: turn.pair });
 		const done =
 			"refused" in grant
-				? this.#finish(accountId, turn, "stopped", emit, 0, null)
-				: this.#run(accountId, turn, grant, running.controller.signal, emit);
+				? this.#finishAtLimit(accountId, turn, signal, emit, atLimit)
+				: this.#run(accountId, turn, grant, signal, emit);
 		void done.finally(async () => {
 			await this.#unclaim(running);
 			writer.close().catch(() => {});
@@ -1188,6 +1207,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async recover(accountId: string): Promise<void> {
+		this.#failIfAsked("wakes");
 		if (this.#draining || this.#running || this.#reading) {
 			this.#recoverAfter = accountId;
 			return;
@@ -1571,7 +1591,8 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async override(): Promise<Pair | null> {
-		return (await this.ctx.storage.get<Pair>("override")) ?? null;
+		const pair = await this.ctx.storage.get<Pair>("override");
+		return pair ? withModelId(pair) : null;
 	}
 
 	async chooseOverride(accountId: string, pair: Pair | null): Promise<boolean> {
@@ -1580,8 +1601,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			this.ctx.waitUntil(this.recover(accountId));
 			return true;
 		}
-		if (!offersPair(await this.#credentials(accountId).view(), pair)) return false;
-		await this.ctx.storage.put("override", { connectionId: pair.connectionId, model: pair.model });
+		const offered = offeredPair(await this.#credentials(accountId).view(), pair);
+		if (!offered) return false;
+		await this.ctx.storage.put("override", offered);
 		this.ctx.waitUntil(this.recover(accountId));
 		return true;
 	}
@@ -1792,8 +1814,12 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const now = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
 			const still = (await this.ctx.storage.get<string>("unfinished")) === turnId;
 			if (now?.status === "interrupted" && still && this.#running?.id !== turnId) {
-				await this.ctx.storage.delete("unfinished");
-				await this.#fail(now);
+				if ("refused" in grant && grant.refused === "no-model") {
+					await this.#endWithoutModel(now, new Date().toISOString(), grant.gone);
+				} else {
+					await this.ctx.storage.delete("unfinished");
+					await this.#fail(now);
+				}
 			}
 		} else this.ctx.waitUntil(this.recover(accountId));
 		if (!connects) return { movedAt: Date.now() };
@@ -2096,7 +2122,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const override = (await this.ctx.storage.get<Pair>("override")) ?? null;
 			const grant = await this.#grant(accountId, override);
 			if ("refused" in grant) return { refused: "Ditto has no model to read the list with now." };
-			const transport = this.#transport(accountId, grant, { fault: null });
+			const transport = this.#transport(accountId, grant);
 			const prompt = { system: READ_SITE_LIST, prompt: text };
 			const answer = await this.#conversation.ask(transport, prompt, AbortSignal.timeout(60_000));
 			const read = readSiteList(answer);
@@ -2218,7 +2244,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	failNext(faults: BotFaults): void {
 		testStageOnly(this.env);
 		const wrapped = this.#faults !== null;
-		this.#faults = { alarms: 0, grants: 0, logs: 0, turns: 0, ...faults };
+		this.#faults = { alarms: 0, grants: 0, logs: 0, turns: 0, wakes: 0, ...faults };
 		if (wrapped) return;
 		const { storage } = this.ctx;
 		const failing =
@@ -2401,7 +2427,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#broadcast({ type: "reconnect", request: reconnect });
 	}
 
-	#problemWith(turn: Turn, { ended }: Outcome): string | undefined {
+	#problemWith(turn: Turn, outcome: Outcome): string | undefined {
+		const { ended } = outcome;
+		if (ended === "failed" && isWithoutToolsText(outcome.error)) return MODEL_WITHOUT_TOOLS;
 		if (answersAwaited(turn).length > 0) return undefined;
 		const work = this.#appWork?.turnId === turn.id ? this.#appWork : null;
 		if (ended === "out-of-rounds") return RAN_OUT_OF_STEPS;
@@ -3044,7 +3072,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const turn = this.#pausedNow(task, waits);
 		if (!turn) return undefined;
 		if ("refused" in grant && grant.refused === "no-model") {
-			await this.#fail(turn);
+			await this.#fail({ ...turn, problem: NO_MODEL[grant.gone ?? "connection"] });
 			return undefined;
 		}
 		if ("refused" in grant) {
@@ -3156,10 +3184,63 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return ended;
 	}
 
+	async #endWithoutModel(
+		waiting: Turn,
+		endedAt: string,
+		gone: keyof typeof NO_MODEL = "connection",
+	): Promise<void> {
+		const { interruption: _, ...turn } = waiting;
+		const ended: Turn = { ...turn, status: "failed", problem: NO_MODEL[gone], endedAt };
+		const { kv } = this.ctx.storage;
+		await this.#ending(ended, async () => {
+			if (this.#isWithdrawn(turn.id)) ended.status = "stopped";
+			const { logged = 0 } = turn;
+			ended.logged = ended.reply.length;
+			this.ctx.storage.transactionSync(() => {
+				if (ended.reply.length > logged) this.#log.append(botReply(ended, logged));
+				kv.put(`turn:${turn.id}`, ended);
+				if (kv.get("unfinished") === turn.id) kv.delete("unfinished");
+			});
+		});
+		this.#broadcast({ type: "turn", turn: ended });
+	}
+
+	#waitForAnotherModel(unfinished: Turn): void {
+		if (unfinished.status === "interrupted" && unfinished.interruption) return;
+		const turn: Turn = {
+			...unfinished,
+			status: "interrupted",
+			interruption: "Unavailable",
+			endedAt: new Date().toISOString(),
+		};
+		this.ctx.storage.kv.put(`turn:${turn.id}`, turn);
+		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
+		this.#broadcast({ type: "turn", turn });
+	}
+
+	async #endAlreadyStuck(): Promise<void> {
+		const { kv } = this.ctx.storage;
+		if (kv.get(ENDED_ALREADY_STUCK)) return;
+		try {
+			const unfinished = kv.get<string>("unfinished");
+			const stuck: Turn[] = [];
+			for (const [, turn] of kv.list<Turn>({ prefix: "turn:" })) {
+				if (turn.status === "interrupted" && turn.id !== unfinished) stuck.push(turn);
+			}
+			for (const turn of stuck) {
+				await this.#endWithoutModel(turn, turn.endedAt ?? turn.startedAt);
+			}
+			kv.put(ENDED_ALREADY_STUCK, true);
+		} catch (error) {
+			console.error("Replies stuck on a removed connection weren't ended:", error);
+		}
+	}
+
 	#open(): Promise<void> {
 		this.#opened ??= this.#conversation
 			.open()
 			.then(() => this.#settle())
+			.then(() => this.#endAlreadyStuck())
 			.catch((error: unknown) => {
 				this.#opened = null;
 				throw error;
@@ -3250,10 +3331,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async #grant(accountId: string, pair: Pair | null, waitingBot?: string): Promise<Grant> {
 		this.#failIfAsked("grants");
+		await this.#passHold("grant");
 		try {
-			return await this.#credentials(accountId).grant(accountId, pair, waitingBot);
+			return await this.#credentials(accountId).grant(pair, waitingBot);
 		} catch {
-			return this.#credentials(accountId).grant(accountId, pair, waitingBot);
+			return this.#credentials(accountId).grant(pair, waitingBot);
 		}
 	}
 
@@ -3271,7 +3353,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #recordMet(accountId: string, turnId: string): Promise<Fault | null | undefined> {
-		const met = await this.ctx.storage.get<MetFault>("unrecorded");
+		const met = await this.ctx.storage.get<UnrecordedFault>("unrecorded");
 		if (met?.turnId !== turnId) return null;
 		const recorded = await this.#registerWait(accountId, met.pair, met);
 		if (recorded !== undefined) await this.ctx.storage.delete("unrecorded");
@@ -3284,13 +3366,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		met?: MetFault,
 	): Promise<Fault | null | undefined> {
 		try {
-			return await this.#credentials(accountId).recordFault(
-				accountId,
-				this.#botId,
-				pair,
-				met?.fault,
-				met?.at,
-			);
+			return await this.#credentials(accountId).recordFault(this.#botId, pair, met);
 		} catch (error) {
 			console.error("Credentials may not wake this bot once its connection answers:", error);
 			return undefined;
@@ -3356,10 +3432,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 
 			const pair = unfinished?.pair ?? (await this.ctx.storage.get<Pair>("override")) ?? null;
-			const waitingBot = unfinished ? undefined : this.#botId;
+			const waitsForAnother = unfinished?.pair.connectionId === INCLUDED;
+			const waitingBot = unfinished && !waitsForAnother ? undefined : this.#botId;
 			const grant = await this.#grantWaiting(accountId, pair, waitingBot);
 			if (!grant) return this.#inboxLater(accountId);
-			if ("refused" in grant) {
+			const showsTheLimit =
+				next && "refused" in grant && grant.refused === "interrupted" && grant.fault.spendingLimit;
+			if ("refused" in grant && !showsTheLimit) {
 				if (grant.refused === "interrupted") {
 					const recorded = await this.#registerWait(accountId, grant.pair);
 					if (recorded === null) continue;
@@ -3367,10 +3446,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					return;
 				}
 				if (unfinished) {
-					await this.#ending(unfinished, () => this.ctx.storage.delete("unfinished"));
-					if (unfinished.reply.length > (unfinished.logged ?? 0)) {
-						this.#log.append(botReply(unfinished, unfinished.logged ?? 0));
-					}
+					if (this.#isWithdrawn(unfinished.id)) continue;
+					if (unfinished.status === "interrupted" || unfinished.status === "running") {
+						if (waitsForAnother) return this.#waitForAnotherModel(unfinished);
+						await this.#endWithoutModel(unfinished, new Date().toISOString(), grant.gone);
+					} else await this.ctx.storage.delete("unfinished");
 					continue;
 				}
 				return;
@@ -3478,7 +3558,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			try {
 				await begin();
 				await this.#yieldTidy();
-				const status = await this.#run(accountId, turn, grant, running.controller.signal, () => {});
+				const { signal } = running.controller;
+				const status =
+					"refused" in grant
+						? await this.#finishAtLimit(accountId, turn, signal, () => {}, grant.fault)
+						: await this.#run(accountId, turn, grant, signal, () => {});
 				if (status === "interrupted") return;
 			} finally {
 				await this.#unclaim(running);
@@ -3502,55 +3586,50 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#broadcast({ type: "turn", turn });
 	}
 
-	#transport(accountId: string, grant: Granted, seen: { fault: Fault | null }): Transport {
+	#transport(accountId: string, grant: Granted): Transport {
 		if ("included" in grant) {
 			const through = this.#credentials(accountId);
-			return {
-				provider: "cloudflare-workers-ai",
-				model: grant.included,
-				fetch: (_url, init) =>
-					answerOrAbort(
-						() =>
-							through.included(
-								typeof init?.body === "string" ? init.body : "",
-								new Headers(init?.headers).get("x-session-affinity") ?? undefined,
-							),
-						init?.signal,
-					),
+			const fetch: Transport["fetch"] = (_url, init) => {
+				const askId = crypto.randomUUID();
+				return answerOrAbort(
+					() =>
+						through.included(
+							typeof init?.body === "string" ? init.body : "",
+							askId,
+							new Headers(init?.headers).get("x-session-affinity") ?? undefined,
+						),
+					init?.signal,
+					() =>
+						this.ctx.waitUntil(
+							through
+								.stopIncluded(askId)
+								.catch((error: unknown) =>
+									console.error("An included request ends once it falls silent:", error),
+								),
+						),
+				);
 			};
-		}
-		if (grant.pair.connectionId === "chatgpt") {
-			const upstream = openaiFetch(this.env.OAUTH_UPSTREAM);
-			let key = grant.credential.key;
-			const fetch: typeof globalThis.fetch = async (input, init) => {
-				const request = new Request(input, init);
-				const response = await upstream(request.clone());
-				if (response.status !== 401) return response;
-				const replaced = await this.#credentials(accountId).replaceAccess(accountId, key);
-				if (!replaced) return response;
-				if ("fault" in replaced) {
-					seen.fault = replaced.fault;
-					return response;
-				}
-				await response.body?.cancel();
-				key = replaced.key;
-				const headers = new Headers(request.headers);
-				headers.set("authorization", `Bearer ${key}`);
-				return upstream(new Request(request, { headers }));
-			};
+			if (grant.included === "workers-ai") {
+				return { provider: "cloudflare-workers-ai", model: grant.pair.model, fetch };
+			}
+			const { url, model } = grant.included;
 			return {
-				provider: "openai",
-				model: grant.pair.model,
-				credential: grant.credential,
+				provider: "connection",
+				model: model.id,
+				credential: { type: "api_key", key: KEY_STAYS_WITH_CREDENTIALS },
 				fetch,
+				offered: {
+					...completionsModel({ kind: "custom", url }, model),
+					maxTokens: model.maxTokens,
+				},
 			};
 		}
 		return {
-			provider: "opencode",
-			model: grant.pair.model,
-			credential: grant.credential,
-			fetch: (input, init) => fetch(input, init),
-			baseUrl: this.env.OPENCODE_BASE_URL,
+			provider: grant.kind === "opencode" ? "opencode" : "connection",
+			model: grant.model.id,
+			credential: { type: "api_key", key: grant.key },
+			fetch: fetchForTurn(this.env, grant, grant.model),
+			offered: providerModel(grant, grant.model),
 		};
 	}
 
@@ -3566,13 +3645,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const base = turn.reply.length;
 		let status: Ended;
 		let fault: Fault | null = null;
-		const seen: { answer: Response | "unreachable" | null; fault: Fault | null } = {
-			answer: null,
-			fault: null,
-		};
+		const seen: { answer: Response | "unreachable" | null } = { answer: null };
 		const faultFrom = (error?: string) => {
-			const found = seen.fault ?? faultOf(seen.answer, error);
-			return "included" in grant && found?.state === "ReconnectNeeded" ? null : found;
+			const found = faultOf(seen.answer, error);
+			return "included" in grant ? onOperatorsAccount(found) : found;
 		};
 		const nudged = () => signal.reason === CUT_OFF || signal.reason === GIVEN_UP;
 		this.#turn = turn;
@@ -3582,7 +3658,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return this.#team;
 		});
 		try {
-			const transport = this.#transport(accountId, grant, seen);
+			const transport = this.#transport(accountId, grant);
 			await this.#readApps(turn);
 			const observed: typeof fetch = async (input, init) => {
 				this.#movedAt = Date.now();
@@ -3635,10 +3711,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 							(step, aside) =>
 								this.#shows(turn, workOf(step), aside === undefined ? undefined : base + aside),
 						);
-			const problem = this.#problemWith(turn, outcome);
+			if (outcome.ended === "failed" && !signal.aborted) fault = faultFrom(outcome.error);
+			if (grant.isRecovering && !["failed", "stopped"].includes(outcome.ended)) {
+				this.#tellAnswered(accountId, grant.pair);
+			}
+			const problem =
+				this.#problemWith(turn, outcome) ??
+				(!fault && isRefusal(outcome, seen.answer) ? TURN_REFUSED : undefined);
 			if (problem && !signal.aborted) turn.problem = problem;
 			const failed = outcome.ended === "failed" ? outcome.error : (turn.problem ?? null);
-			if (outcome.ended === "failed" && !signal.aborted) fault = faultFrom(outcome.error);
 			status =
 				outcome.ended === "stopped" || (signal.aborted && !(nudged() && outcome.ended !== "failed"))
 					? "stopped"
@@ -3655,7 +3736,31 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		if (status === "stopped" && signal.reason === CUT_OFF) status = "interrupted";
 		if (status === "stopped" && signal.reason === GIVEN_UP) status = "failed";
-		return this.#finish(accountId, turn, status, emit, from, fault);
+		const keyId = "keyId" in grant ? grant.keyId : undefined;
+		return this.#finish(accountId, turn, status, emit, from, fault, keyId);
+	}
+
+	#tellAnswered(accountId: string, pair: Pair): void {
+		this.ctx.waitUntil(
+			this.#credentials(accountId)
+				.turnAnswered(pair)
+				.catch((error: unknown) =>
+					console.error("A connection's next fault may be checked less often at first:", error),
+				),
+		);
+	}
+
+	async #finishAtLimit(
+		accountId: string,
+		turn: Turn,
+		signal: AbortSignal,
+		emit: (event: TurnEvent) => void,
+		limit: Fault | null,
+	): Promise<Ended> {
+		await this.#passHold("at-limit");
+		return signal.aborted
+			? this.#finish(accountId, turn, "stopped", emit, 0, null)
+			: this.#finish(accountId, turn, "interrupted", emit, 0, limit);
 	}
 
 	async #finish(
@@ -3665,6 +3770,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		emit: (event: TurnEvent) => void,
 		from: number,
 		fault: Fault | null,
+		keyId?: string,
 	): Promise<Ended> {
 		if (this.#running?.id === turn.id) this.#running.ending = true;
 		delete turn.work;
@@ -3698,7 +3804,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		await (waits ? keep() : this.#ending(turn, keep));
 		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
 		if (fault) {
-			const met: MetFault = { turnId: turn.id, pair: turn.pair, fault, at: endedAt };
+			const met: UnrecordedFault = { turnId: turn.id, pair: turn.pair, fault, at: endedAt, keyId };
 			await this.ctx.storage.put({ unfinished: turn.id, unrecorded: met });
 			if (!(await this.#recordMet(accountId, turn.id))) await this.#inboxLater(accountId);
 		} else if (status === "interrupted") {
@@ -3748,13 +3854,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#tidying = { controller, done };
 		try {
 			const override = (await this.ctx.storage.get<Pair>("override")) ?? null;
-			const grant = await this.#credentials(accountId).idleGrant(accountId, override);
+			const grant = await this.#credentials(accountId).idleGrant(override);
 			if (controller.signal.aborted) return undefined;
 			if ("refused" in grant) {
 				return grant.refused === "off" ? undefined : { rescheduleAt: Date.now() + IDLE_AFTER_MS };
 			}
 			const answer = await this.#conversation.ask(
-				this.#transport(accountId, grant, { fault: null }),
+				this.#transport(accountId, grant),
 				tidyRequest(facts, new Date().toISOString().slice(0, 10)),
 				AbortSignal.any([controller.signal, AbortSignal.timeout(TIDY_TIMEOUT_MS)]),
 			);

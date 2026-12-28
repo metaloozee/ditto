@@ -1,17 +1,21 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
+	type Api,
 	type AssistantMessage,
 	type Credential,
 	createModels,
+	createProvider,
 	type ImageContent,
 	InMemoryCredentialStore,
 	type Message,
+	type Model,
 	type Provider,
 	type TextContent,
 } from "@earendil-works/pi-ai";
 import { CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { cloudflareWorkersAIProvider } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
 import {
 	AssistantEntry,
@@ -42,18 +46,17 @@ import {
 	searched,
 	type TranscriptMessage,
 } from "./bot-rpc.ts";
-import { inTheNamespaceThePlanNeeds } from "./chatgpt-plan-tools.ts";
 import { plainText } from "./plain-text.ts";
 import { SCREEN_KEYS, SCREEN_LIMITS, SCREEN_SIZE } from "./workspace-rpc.ts";
 
-export type ProviderId = "openai" | "opencode" | "cloudflare-workers-ai";
+export type ProviderId = "connection" | "opencode" | "cloudflare-workers-ai";
 
 export interface Transport {
 	provider: ProviderId;
 	model: string;
 	credential?: Credential;
 	fetch: typeof globalThis.fetch;
-	baseUrl?: string;
+	offered?: Model<Api>;
 }
 
 export type Outcome =
@@ -594,24 +597,59 @@ const refused: typeof globalThis.fetch = async () => {
 	throw new Error("No turn is running");
 };
 
+const connectionProvider = () =>
+	createProvider({
+		id: "connection",
+		name: "Model connection",
+		auth: {
+			apiKey: {
+				name: "Model connection key",
+				resolve: async ({ credential }) =>
+					credential?.key
+						? { auth: { apiKey: credential.key }, source: "model connection" }
+						: undefined,
+			},
+		},
+		models: [],
+		api: {
+			"openai-completions": openAICompletionsApi(),
+			"openai-responses": openAIResponsesApi(),
+		},
+	});
+
+const PI_RESERVED_TOKENS = 16_384;
+const PI_KEPT_TOKENS = 20_000;
+
+function compactionWithin(contextWindow: number) {
+	const quarter = Math.floor(contextWindow / 4);
+	return {
+		reserveTokens: Math.min(PI_RESERVED_TOKENS, quarter),
+		keepRecentTokens: Math.min(PI_KEPT_TOKENS, quarter),
+	};
+}
+
 function routed(base: Provider, transport: () => Transport | null): Provider {
 	const through = <O extends { fetch?: typeof globalThis.fetch }>(options: O | undefined) => ({
 		...options,
 		fetch: transport()?.fetch ?? refused,
 	});
-	const moved = <M extends { baseUrl: string }>(model: M): M => {
-		const baseUrl = transport()?.baseUrl;
-		return baseUrl ? { ...model, baseUrl } : model;
+	const offered = () => {
+		const current = transport();
+		return current?.provider === base.id ? current.offered : undefined;
 	};
 	return new Proxy(base, {
 		get(target, property) {
 			if (property === "stream") {
 				return (...[model, context, options]: Parameters<Provider["stream"]>) =>
-					target.stream(moved(model), context, through(options));
+					target.stream(model, context, through(options));
 			}
 			if (property === "streamSimple") {
 				return (...[model, context, options]: Parameters<Provider["streamSimple"]>) =>
-					target.streamSimple(moved(model), context, through(options));
+					target.streamSimple(model, context, through(options));
+			}
+			if (property === "getModels" || property === "getAllModels") {
+				const model = offered();
+				if (model) return () => [model];
 			}
 			const value: unknown = Reflect.get(target, property, target);
 			return typeof value === "function" ? value.bind(target) : value;
@@ -701,10 +739,6 @@ export class Conversation {
 						const asked = await this.#withReferences(sent, pages);
 						return { messages: this.#mustAnswer ? [...asked, answerNow()] : asked };
 					},
-					beforeProviderRequest: async ({ model, payload }) =>
-						model.provider === "openai"
-							? { payload: inTheNamespaceThePlanNeeds(payload) }
-							: undefined,
 				}),
 				hook(CompactionTask, {
 					beforeCompact: async ({ entries, messages }, api, context) => {
@@ -756,7 +790,7 @@ export class Conversation {
 		});
 		const models = this.#models;
 		const transport = () => this.#transport;
-		models.setProvider(routed(openaiProvider(), transport));
+		models.setProvider(routed(connectionProvider(), transport));
 		models.setProvider(routed(opencodeProvider(), transport));
 		models.setProvider(routed(cloudflareWorkersAIProvider(), transport));
 		this.harness = new PiHarness({
@@ -791,6 +825,19 @@ export class Conversation {
 		if (maxTurns !== TOOL_ROUNDS) {
 			await root.configure({ maxTurns: TOOL_ROUNDS }, BACKGROUND_CONTEXT);
 		}
+	}
+
+	async #compactWithin(contextWindow: number): Promise<void> {
+		const root = await (await this.harness.pi()).root(BACKGROUND_CONTEXT);
+		const { compaction: now } = await root.agent(BACKGROUND_CONTEXT);
+		const compaction = compactionWithin(contextWindow);
+		if (
+			(now?.reserveTokens ?? PI_RESERVED_TOKENS) === compaction.reserveTokens &&
+			(now?.keepRecentTokens ?? PI_KEPT_TOKENS) === compaction.keepRecentTokens
+		) {
+			return;
+		}
+		await root.configure({ compaction }, BACKGROUND_CONTEXT);
 	}
 
 	async run(
@@ -857,6 +904,7 @@ export class Conversation {
 			signal.addEventListener("abort", stop, { once: true });
 			await session.setModel({ provider: transport.provider, id: transport.model });
 			const model = this.#models.getModel(transport.provider, transport.model);
+			if (model) await this.#compactWithin(model.contextWindow);
 			const carryOn = turn.reply && model ? { reply: turn.reply, api: model.api } : null;
 			this.#carryOn = carryOn;
 			const submitted = await session.submit(turn.message, {

@@ -2,8 +2,8 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 
 import type { LoggedMessage, TranscriptMessage, Untrusted } from "../bot-rpc.ts";
-import type { Deployment } from "../credentials-rpc.ts";
 import type { Member } from "../workspace-rpc.ts";
+import type { LimitScope } from "./spending.ts";
 
 export function testStageOnly(env: { TEST_HOOKS?: string }, message = "Test stage only"): void {
 	if (env.TEST_HOOKS !== "on") throw new Error(message);
@@ -41,9 +41,10 @@ export interface BotFaults {
 	grants?: number;
 	logs?: number;
 	turns?: number;
+	wakes?: number;
 }
 
-export type HoldPoint = "thread-start" | "carry-on";
+export type HoldPoint = "thread-start" | "carry-on" | "grant" | "at-limit";
 
 export interface BotTestRpc {
 	stored(): Promise<Record<string, unknown>>;
@@ -69,14 +70,17 @@ export interface KeptConversation {
 
 export interface CredentialsFaults {
 	alarms?: number;
+	answers?: number;
 	records?: number;
 }
 
+export type OfferedForTest = boolean | string[];
+
 export interface CredentialsTestRpc {
-	deployAs(deployment: Deployment): Promise<void>;
-	evictAfterRotation(): Promise<void>;
 	stored(): Promise<Record<string, unknown>>;
-	offerIncluded(offered: boolean): Promise<void>;
+	writeStored(records: Record<string, unknown>): Promise<void>;
+	offerIncluded(offered: OfferedForTest): Promise<void>;
+	limitIncluded(scope: LimitScope, microDollars: number | null): Promise<void>;
 	loseComposioKey(): Promise<void>;
 	makeAppCleanUpDue(): Promise<void>;
 	evict(): void;

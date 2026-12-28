@@ -624,7 +624,7 @@ function DesignSystem() {
 					</Link>
 					<Link
 						to="/design/models"
-						search={{ state: "connected" }}
+						search={{ state: "connections" }}
 						className={buttonVariants({ variant: "outline", className: "self-start" })}
 					>
 						Model access prototype

@@ -1,8 +1,19 @@
 import type { BrowserContext } from "playwright";
 import { describe, expect, it } from "vite-plus/test";
 
+import { OPERATOR_KEY } from "../auth/setup.ts";
 import { openCodeRequests } from "./opencode.ts";
-import { addSpecialist, botPath, chooseDefault, connectKey, owner, post } from "./owner.ts";
+import {
+	addSpecialist,
+	botPath,
+	chooseDefault,
+	connectKey,
+	openCodePair,
+	owner,
+	post,
+} from "./owner.ts";
+import { LARGE, requestsWith, SMALL } from "./provider.ts";
+import { offerIncluded } from "./workers-ai.ts";
 
 async function setOverride(
 	context: BrowserContext,
@@ -30,14 +41,14 @@ describe("a bot's pair", () => {
 		const { context, workspaceId, botId } = await owner();
 		const key = await connectKey(context, "deepseek-v4.1-flash");
 		const specialist = await addSpecialist(context, workspaceId);
-		const pinned = { connectionId: "opencode", model: "glm-5.3-flash" };
+		const pinned = await openCodePair(context, "glm-5.3-flash");
 		expect(await setOverride(context, workspaceId, specialist, pinned)).toBe(204);
 
 		expect((await post(context, workspaceId, botId, "Plan my day")).status).toBe(200);
 		expect((await post(context, workspaceId, specialist, "Find sources")).status).toBe(200);
 		await expect(turnModels(key)).resolves.toEqual(["deepseek-v4.1-flash", "glm-5.3-flash"]);
 
-		await chooseDefault(context, { connectionId: "opencode", model: "glm-5.3" });
+		await chooseDefault(context, await openCodePair(context, "glm-5.3"));
 		expect((await post(context, workspaceId, botId, "And tomorrow?")).status).toBe(200);
 		expect((await post(context, workspaceId, specialist, "More sources")).status).toBe(200);
 		await expect(turnModels(key)).resolves.toEqual([
@@ -60,7 +71,7 @@ describe("a bot's pair", () => {
 		const alice = await owner();
 		const bob = await owner();
 		await Promise.all([connectKey(alice.context), connectKey(bob.context)]);
-		const pinned = { connectionId: "opencode", model: "glm-5.3-flash" };
+		const pinned = await openCodePair(alice.context, "glm-5.3-flash");
 		expect(await setOverride(alice.context, alice.workspaceId, alice.botId, pinned)).toBe(204);
 
 		for (const workspaceId of [alice.workspaceId, bob.workspaceId]) {
@@ -73,5 +84,22 @@ describe("a bot's pair", () => {
 			status: 200,
 			body: { override: pinned },
 		});
+	});
+
+	it("can be one included model while another bot's is a different one", async () => {
+		const { context, workspaceId, botId } = await owner();
+		await offerIncluded(context, [LARGE, SMALL]);
+		await chooseDefault(context, { connectionId: "included", model: LARGE });
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const small = { connectionId: "included", model: SMALL };
+		expect(await setOverride(context, workspaceId, writer, small)).toBe(204);
+		const unlisted = { connectionId: "included", model: "studio-unheard-of" };
+		expect(await setOverride(context, workspaceId, writer, unlisted)).not.toBe(204);
+
+		const before = (await requestsWith(OPERATOR_KEY)).length;
+		await post(context, workspaceId, botId, "Plan my day");
+		await post(context, workspaceId, writer, "Draft it");
+		const sent = (await requestsWith(OPERATOR_KEY)).slice(before);
+		expect(sent.map(({ model }) => model)).toEqual([LARGE, SMALL]);
 	});
 });

@@ -3,7 +3,7 @@
 - `apps/app`: the product. TanStack Start routes and UI, plus the Worker and its Durable Objects (`src/worker.ts`).
 - `apps/website`: the marketing site, static Astro. It shares only the Hoodie sprites with the app.
 - `computer/`: the shared computer's container image and egress filter, with their Docker tests.
-- `scripts/`: repo tooling, the custom lint rules, and the ChatGPT sign-in that owners run on their own machine (`scripts/chatgpt/`).
+- `scripts/`: repo tooling and the custom lint rules.
 - `alchemy.run.ts`: every Cloudflare resource. Alchemy owns the infrastructure, so add bindings here, not through `cf` or a Wrangler config, whatever a Cloudflare skill suggests.
 
 In `alchemy.run.ts`, the resource ID `website` is the **app's** Worker and `marketing-site` is the website. Keep both IDs: renaming one replaces the live resource.

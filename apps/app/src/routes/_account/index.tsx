@@ -55,6 +55,7 @@ import {
 } from "#/components/conversation-history.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
 import { FilesPanel } from "#/components/files-panel.tsx";
+import { IncludedInterruption, includedStop } from "#/components/included-models.tsx";
 import { LiveApps } from "#/components/live-apps.tsx";
 import { LiveBotApps } from "#/components/live-bot-apps.tsx";
 import { LiveDeleteBot } from "#/components/live-delete-bot.tsx";
@@ -130,7 +131,18 @@ import {
 	getModelAccess,
 	readModelAccess,
 } from "#/lib/model-access-api.ts";
-import { canMessage, type Interruption, type ModelAccess, type Pair } from "#/lib/model-access.ts";
+import {
+	canMessage,
+	type Interruption,
+	type ModelAccess,
+	offersPair,
+	ownPair,
+	pairLabel,
+	pairModel,
+	type Pair,
+	samePair,
+} from "#/lib/model-access.ts";
+import type { FaultState } from "#/lib/model-connections.ts";
 import { declineReconnect, leaveToReconnect } from "#/lib/reconnects.ts";
 import { changeSiteRequest, readPastedList, requestKey } from "#/lib/site-requests.ts";
 import { type StreamedReplies, streamedReplies } from "#/lib/streamed-replies.ts";
@@ -733,12 +745,13 @@ function Home() {
 
 	const running = exchanges.some((exchange) => exchange.status === "running");
 	const queueing =
-		exchanges.some(waits) || access.connections.some((each) => each.state === "Throttled");
+		exchanges.some(waits) || access.connections.some((each) => each.fault === "Throttled");
+	const pair = override ?? view.defaultPair;
 	const composer: ComposerMode = !session
 		? "opening"
 		: running
 			? "running"
-			: (canMessage(access) && Boolean(override ?? view.defaultPair)) || queueing
+			: (pair && canMessage(access) && offersPair(access, pair)) || queueing
 				? "ready"
 				: "no-model";
 
@@ -1915,7 +1928,7 @@ function ExchangeAfter({
 				))}
 			{share}
 			{exchange.interruption && exchange.pair && (
-				<InterruptionCard
+				<Interrupted
 					access={access}
 					interruption={
 						exchange.status === "interrupted"
@@ -1923,12 +1936,64 @@ function ExchangeAfter({
 							: "Settled"
 					}
 					turnPair={exchange.pair}
-					defaultPair={botPair}
+					botPair={botPair}
 					onResume={onResume}
-					onCheck={() => onCheck(exchange.pair?.connectionId ?? "")}
+					onCheck={onCheck}
 				/>
 			)}
 		</>
+	);
+}
+
+function Interrupted({
+	access,
+	interruption,
+	turnPair,
+	botPair,
+	onResume,
+	onCheck,
+}: {
+	access: ModelAccess;
+	interruption: Interruption;
+	turnPair: Pair;
+	botPair: Pair | undefined;
+	onResume: (pair: Pair) => void;
+	onCheck: (connectionId: string) => Promise<void>;
+}) {
+	const settled = interruption === "Settled";
+	const stop = settled ? undefined : includedStop(access, turnPair, interruption);
+	const [stopped, setStopped] = useState(stop && { stop, model: pairModel(access, turnPair) });
+	if (stop && stop.cause !== stopped?.stop.cause) {
+		setStopped({ stop, model: pairModel(access, turnPair) });
+	}
+	const check = () => onCheck(turnPair.connectionId);
+	if (stopped && (stop || settled)) {
+		const isAtLimit = stop?.cause === "account" || stop?.cause === "deployment";
+		const other = isAtLimit
+			? ownPair(access, botPair)
+			: botPair && offersPair(access, botPair) && !samePair(botPair, turnPair)
+				? botPair
+				: undefined;
+		return (
+			<IncludedInterruption
+				model={stopped.model}
+				stop={stopped.stop}
+				resumePair={other && pairLabel(access, other)}
+				carriedOnWith={settled ? pairLabel(access, turnPair) : undefined}
+				onResume={() => other && onResume(other)}
+				onCheck={check}
+			/>
+		);
+	}
+	return (
+		<InterruptionCard
+			access={access}
+			interruption={interruption}
+			turnPair={turnPair}
+			defaultPair={botPair}
+			onResume={onResume}
+			onCheck={check}
+		/>
 	);
 }
 
@@ -1962,15 +2027,8 @@ function Opening({
 	);
 }
 
-function waitingOn(
-	access: ModelAccess,
-	pair: Pair,
-	stoppedBy: Exclude<Interruption, "Settled">,
-): Exclude<Interruption, "Settled"> {
-	const state = access.connections.find((each) => each.id === pair.connectionId)?.state;
-	return state === "Throttled" || state === "Unavailable" || state === "ReconnectNeeded"
-		? state
-		: stoppedBy;
+function waitingOn(access: ModelAccess, pair: Pair, stoppedBy: FaultState): FaultState {
+	return access.connections.find((each) => each.id === pair.connectionId)?.fault ?? stoppedBy;
 }
 
 function Jumper({ to }: { to?: string }) {

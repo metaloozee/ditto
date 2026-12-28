@@ -1,7 +1,5 @@
-import { randomUUID } from "node:crypto";
-
 import type { BrowserContext } from "playwright";
-import { describe, expect, inject, it, onTestFinished } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
 import type { Pair } from "../../src/lib/model-access.ts";
@@ -17,52 +15,21 @@ import {
 	addSpecialist,
 	botPath,
 	botStored,
-	chooseDefault,
 	connectKey,
+	openCodePair,
 	owner,
 	PROBE,
 } from "./owner.ts";
 import {
+	INCLUDED_PAIR,
 	failNextWorkersAiRequest,
 	retireWorkersAiAccount,
 	replyToNextTurnOf,
+	replyToNextWorkersAiTurn,
 	scopeWorkersAiAccount,
 	useIncluded,
+	workersAiConversations,
 } from "./workers-ai.ts";
-
-const OPENCODE: Pair = { connectionId: "opencode", model: "deepseek-v4.1-flash" };
-const CHATGPT: Pair = { connectionId: "chatgpt", model: "gpt-5.5" };
-
-async function connectChatGPT(context: BrowserContext) {
-	const access = `at-MARKER-${randomUUID()}`;
-	const refresh = `rt-MARKER-${randomUUID()}`;
-	const issued = await fetch(`${inject("upstreamUrl")}/__chatgpt/tokens`, {
-		method: "POST",
-		body: JSON.stringify({ access, refresh }),
-	});
-	expect(issued.ok).toBe(true);
-	const credential = {
-		type: "oauth",
-		access,
-		refresh,
-		expires: Date.now() + 3_600_000,
-		clientId: "oaiapp_TEST_client",
-		scopes: ["openid", "offline_access", "chatgpt.tokens.use.direct"],
-	};
-	const imported = await context.request.post("/api/models/chatgpt", { data: { credential } });
-	expect(imported.status()).toBe(204);
-	return access;
-}
-
-async function chatgptRequests(token: string) {
-	const response = await fetch(`${inject("upstreamUrl")}/__chatgpt/requests`);
-	const all = (await response.json()) as {
-		token: string | null;
-		model: unknown;
-		roles: string[];
-	}[];
-	return all.filter((request) => request.token === token);
-}
 
 async function resume(
 	context: BrowserContext,
@@ -120,9 +87,10 @@ async function interruptAll(
 
 describe("three bots interrupted at a limit", () => {
 	it("moves only the resumed turn to the new pair, with its progress, and the rest recover on theirs", async () => {
-		const { context, workspaceId, botId } = await owner();
+		const { context, workspaceId, botId, accountId } = await owner();
+		onTestFinished(() => retireWorkersAiAccount(accountId));
+		await scopeWorkersAiAccount(accountId);
 		const key = await connectKey(context);
-		const token = await connectChatGPT(context);
 		const bots = [
 			botId,
 			await addSpecialist(context, workspaceId),
@@ -131,20 +99,21 @@ describe("three bots interrupted at a limit", () => {
 		await interruptAll(context, workspaceId, key, bots);
 		const [moved, ...waiting] = bots as [string, string, string];
 
-		await chooseDefault(context, CHATGPT);
+		await useIncluded(context);
 		await new Promise((resolve) => setTimeout(resolve, 2000));
-		await expect(chatgptRequests(token)).resolves.toEqual([]);
+		await expect(workersAiConversations(accountId)).resolves.toEqual([]);
 		for (const each of bots) {
 			await expect(onlyTurn(context, workspaceId, each)).resolves.toMatchObject({
-				pair: OPENCODE,
+				pair: await openCodePair(context),
 				status: "interrupted",
 			});
 		}
 
 		const { id: turnId } = await onlyTurn(context, workspaceId, moved);
+		await replyToNextWorkersAiTurn({ deltas: ["pong"], account: accountId });
 		const answers = await Promise.all([
-			resume(context, workspaceId, moved, turnId, CHATGPT),
-			resume(context, workspaceId, moved, turnId, CHATGPT),
+			resume(context, workspaceId, moved, turnId, INCLUDED_PAIR),
+			resume(context, workspaceId, moved, turnId, INCLUDED_PAIR),
 		]);
 		expect(answers).toEqual([204, 204]);
 		await expect
@@ -152,19 +121,18 @@ describe("three bots interrupted at a limit", () => {
 			.toBe("completed");
 		await expect(onlyTurn(context, workspaceId, moved)).resolves.toMatchObject({
 			id: turnId,
-			pair: CHATGPT,
+			pair: INCLUDED_PAIR,
 			message: "Task 1",
 			reply: "Part 1 so far.pong",
 		});
-		expect(await resume(context, workspaceId, moved, turnId, CHATGPT)).toBe(204);
-		const sent = await chatgptRequests(token);
+		expect(await resume(context, workspaceId, moved, turnId, INCLUDED_PAIR)).toBe(204);
+		const sent = await workersAiConversations(accountId);
 		expect(sent).toHaveLength(1);
-		expect(sent[0]).toMatchObject({ model: CHATGPT.model });
-		expect(sent[0]?.roles).toContain("assistant");
+		expect(sent[0]).toContainEqual({ role: "assistant", text: "Part 1 so far." });
 
 		for (const each of waiting) {
 			await expect(onlyTurn(context, workspaceId, each)).resolves.toMatchObject({
-				pair: OPENCODE,
+				pair: await openCodePair(context),
 				status: "interrupted",
 			});
 		}
@@ -176,7 +144,7 @@ describe("three bots interrupted at a limit", () => {
 				.poll(async () => (await onlyTurn(context, workspaceId, each)).status, { timeout: 20_000 })
 				.toBe("completed");
 			await expect(onlyTurn(context, workspaceId, each)).resolves.toMatchObject({
-				pair: OPENCODE,
+				pair: await openCodePair(context),
 				reply: `Part ${index + 2} so far. Done.`,
 			});
 		}
@@ -184,8 +152,9 @@ describe("three bots interrupted at a limit", () => {
 		expect(asked.slice(0, 3)).toEqual(["Task 1", "Task 2", "Task 3"]);
 		expect(asked).toHaveLength(5);
 		expect(asked.slice(3)).toEqual(expect.arrayContaining(["Task 2", "Task 3"]));
-		for (const request of await openCodeRequests(key)) expect(request.model).toBe(OPENCODE.model);
-		await expect(chatgptRequests(token)).resolves.toHaveLength(1);
+		for (const request of await openCodeRequests(key))
+			expect(request.model).toBe("deepseek-v4.1-flash");
+		await expect(workersAiConversations(accountId)).resolves.toHaveLength(1);
 	}, 90_000);
 });
 

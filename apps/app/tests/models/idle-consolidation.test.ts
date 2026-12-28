@@ -4,8 +4,17 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import type { Fact } from "../../src/bot-rpc.ts";
 import type { Said } from "../auth/fake-model.ts";
 import { openCodeConversations, replyToNextOpenCodeTurn } from "./opencode.ts";
-import { botPath, connectKey, evictBot, owner, post, streamedReply } from "./owner.ts";
 import {
+	botPath,
+	connectKey,
+	evictBot,
+	openCodePair,
+	owner,
+	post,
+	streamedReply,
+} from "./owner.ts";
+import {
+	expectEveryRequestCounted,
 	replyToNextWorkersAiTurn,
 	retireWorkersAiAccount,
 	scopeWorkersAiAccount,
@@ -89,7 +98,7 @@ async function rememberingOwner() {
 	await useIncluded(signedIn.context);
 	for (const text of [UNDER_150, PLAIN, REPORT]) await tellToRemember(signedIn, text);
 	const key = await connectKey(signedIn.context);
-	await useOnBot(signedIn, { connectionId: "opencode", model: "deepseek-v4.1-flash" });
+	await useOnBot(signedIn, await openCodePair(signedIn.context));
 	await replyToNextOpenCodeTurn({ deltas: ["You're welcome."] });
 	const sent = Date.now();
 	await exchange(signedIn, "Thanks.", "You're welcome.");
@@ -169,5 +178,18 @@ describe("idle memory consolidation", () => {
 		expect(remembered).toContain(MERGED);
 		expect(remembered).not.toContain(PLAIN);
 		expect(remembered).not.toContain(REPORT);
+	});
+
+	it("counts towards the account's month when it runs on an included model", async () => {
+		const remembering = await rememberingOwner();
+		const { context, accountId } = remembering;
+		await useOnBot(remembering, null);
+		await letIdleBotsTidy(context, true);
+		const before = await remembering.calls();
+		await replyToNextWorkersAiTurn({ account: accountId, deltas: ["Nothing to tidy."] });
+		await makeIdleRunDue(remembering);
+		await idleRunDone(remembering);
+		expect(await remembering.calls()).toEqual({ ...before, included: before.included + 1 });
+		await expectEveryRequestCounted(context, accountId);
 	});
 });

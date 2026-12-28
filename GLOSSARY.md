@@ -21,7 +21,7 @@ The name Ditto shows for a user. An OAuth provider can supply a display name eve
 
 **Model connection**
 
-Permission a Ditto account holder gives their bots to use a model through the holder’s own plan or API key.
+One provider’s address and the account holder’s own API key for it, with the models the holder lets their bots use there. An account can have several, and a key is only ever sent to the address it was saved for.
 
 **Operator**
 
@@ -30,17 +30,22 @@ _Avoid_: Host, admin
 
 **Included model**
 
-A model the operator provides to every Ditto account on their deployment, paid for by the operator rather than through a model connection.
+A model the operator provides to every Ditto account on their deployment, paid for by the operator rather than through a model connection. There can be several, all from one provider. The operator can remove one, and Ditto then still names it to whoever used it.
 _Avoid_: Free model, default key
+
+**Spending limit**
+
+The most that may be spent on included models in a calendar month, in UTC, set by the operator: one limit for each account, one for the whole deployment, or both. A request needs room in both. An owner sees what their account used, but of the deployment only that its limit was reached. Ditto counts what each request cost, and the most it could have cost when that isn't known. At the limit, turns on included models wait for the next month, for the operator to raise it, or for the owner to move them to a pair of their own. Model connections have none.
+_Avoid_: Quota, budget, credits
 
 **Pair**
 
-A model connection, or the included model, together with one of its models. Every turn runs on one pair.
+A model connection together with one of its models, or an included model. Every turn runs on one pair.
 _Avoid_: Model choice, route
 
 **Default pair**
 
-The pair the account holder chose for every bot without an override. The first model connection the holder connects becomes it; the included model is the default only once chosen.
+The pair the account holder chose for every bot without an override. The first model connection the holder connects becomes it; an included model is the default only once chosen.
 
 **Override**
 
@@ -62,12 +67,12 @@ What a bot receives from the account for one call on a pair: the credential that
 
 **Fault**
 
-Why a model connection or the included model can't answer for now: a limit, an outage, or a credential the provider no longer accepts. Ditto keeps checking until it answers, except for a refused credential, which waits for the account holder to reconnect.
+Why a model connection or an included model can't answer for now: a limit, used-up credit, an outage, or a credential the provider no longer accepts. Ditto keeps checking until it answers, except for a refused credential, which waits for the account holder to reconnect, and a limit with a known end, such as the spending limit, which it doesn't check with the provider before then.
 _Avoid_: Trouble, error
 
 **Interruption**
 
-A turn stopped by a fault. It keeps its reply so far and its pair, and messages sent meanwhile wait behind it. It carries on on its own pair once the fault clears, or on another pair only when the owner resumes it there.
+A turn stopped by a fault. It keeps its reply so far and its pair, and messages sent meanwhile wait behind it. It carries on on its own pair once the fault clears, or on another pair only when the owner resumes it there. It ends if its model connection is removed, or if its model is no longer offered there.
 
 **Workspace**
 

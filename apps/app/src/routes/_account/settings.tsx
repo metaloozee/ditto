@@ -15,7 +15,7 @@ import { ActionRulesSection } from "#/components/action-rules.tsx";
 import { ApprovedSitesSection } from "#/components/approved-sites.tsx";
 import { oneOf, PROVIDERS, type Provider } from "#/components/auth.tsx";
 import { IdleBotsSection, lastTidiedOf } from "#/components/idle-bots.tsx";
-import { ModelAccessSection } from "#/components/model-access.tsx";
+import { ModelConnections } from "#/components/model-connections.tsx";
 import { toast } from "#/components/ui/toast.tsx";
 import { usePolling } from "#/hooks/use-polling.ts";
 import { actionRules, addActionRule, removeActionRule } from "#/lib/action-rules-api.ts";
@@ -31,15 +31,19 @@ import { resendAtFrom, sendLinkEmailCode } from "#/lib/email-code-client.ts";
 import {
 	accessOf,
 	checkConnection,
+	checkKey,
 	chooseDefaultPair,
-	connectOpenCodeKey,
+	connectProvider,
 	disconnectModel,
-	getChatGPTOffered,
 	getIdleBots,
 	getModelAccess,
 	letIdleBotsTidy,
+	listModels,
+	type Refused,
+	saveConnection,
 } from "#/lib/model-access-api.ts";
-import { OPENCODE_MODELS } from "#/lib/model-access.ts";
+import type { Pair } from "#/lib/model-access.ts";
+import { providerName } from "#/lib/model-connections.ts";
 import { openWorkspace } from "#/lib/workspace.ts";
 import type { ActionRule, ApprovedSites } from "#/workspace-rpc.ts";
 
@@ -55,25 +59,15 @@ export const Route = createFileRoute("/_account/settings")({
 		method: oneOf(METHOD_KEYS, search.method),
 	}),
 	loader: async () => {
-		const [access, chatgptOffered, idleBots, workspace] = await Promise.all([
+		const [access, idleBots, workspace] = await Promise.all([
 			getModelAccess(),
-			getChatGPTOffered(),
 			getIdleBots(),
 			openWorkspace(),
 		]);
-		return { access, chatgptOffered, idleBots, workspaceId: workspace.workspaceId };
+		return { access, idleBots, workspaceId: workspace.workspaceId };
 	},
 	component: Settings,
 });
-
-function showChatGPTImport() {
-	toast({
-		id: "chatgpt-import",
-		state: "info",
-		message: "Import your ChatGPT sign-in",
-		description: `On your computer, set DITTO_COOKIE to your signed-in session cookie and run pnpm chatgpt:import ${window.location.origin} from the Ditto repository.`,
-	});
-}
 
 function oauthLinkOutcome(error: unknown): LinkOutcome {
 	switch (error) {
@@ -90,10 +84,21 @@ function oauthLinkOutcome(error: unknown): LinkOutcome {
 	}
 }
 
+function failureOf(refused: Refused) {
+	if ("failure" in refused) return refused.failure;
+	toast({
+		id: "notice-model-connection",
+		state: "error",
+		message: "Nothing was saved",
+		description: refused.unsent,
+	});
+	return "unsent" as const;
+}
+
 function Settings() {
 	const { account } = Route.useRouteContext();
 	const { section, outcome, method } = Route.useSearch();
-	const { access: modelAccess, chatgptOffered, idleBots, workspaceId } = Route.useLoaderData();
+	const { access: modelAccess, idleBots, workspaceId } = Route.useLoaderData();
 	const navigate = useNavigate();
 	const router = useRouter();
 	const signOut = useSignOut();
@@ -134,6 +139,33 @@ function Settings() {
 				description: refused,
 			});
 		}
+		await router.invalidate();
+	}
+
+	async function chooseDefault(pair: Pair) {
+		const refused = await chooseDefaultPair(pair);
+		if (refused) {
+			toast({
+				id: "notice-default-model",
+				state: "error",
+				message: "The default model didn’t change",
+				description: refused,
+			});
+		}
+		await router.invalidate();
+	}
+
+	async function disconnect(connectionId: string) {
+		const name = modelAccess.connections.find((each) => each.id === connectionId)?.name;
+		const refused = await disconnectModel(connectionId);
+		if (refused) {
+			toast({
+				id: "notice-disconnect",
+				state: "error",
+				message: "The connection is still there",
+				description: refused,
+			});
+		} else toast(`${name} is disconnected`);
 		await router.invalidate();
 	}
 
@@ -192,46 +224,32 @@ function Settings() {
 			panels={{
 				models: (
 					<>
-						<ModelAccessSection
-							access={accessOf(modelAccess)}
-							chatgptOffered={chatgptOffered}
-							opencodeModels={OPENCODE_MODELS}
-							defaultPair={modelAccess.defaultPair ?? undefined}
-							onDefaultPairChange={async (pair) => {
-								const refused = await chooseDefaultPair(pair);
-								if (refused) {
-									toast({
-										id: "notice-default-model",
-										state: "error",
-										message: "The default model didn’t change",
-										description: refused,
-									});
-								}
+						<ModelConnections
+							{...accessOf(modelAccess)}
+							defaultModel={modelAccess.defaultPair ?? undefined}
+							onDefaultModelChange={(pair) => void chooseDefault(pair)}
+							onCheckKey={async (access) => {
+								const answer = await checkKey(access);
+								return "accepted" in answer ? answer : failureOf(answer);
+							}}
+							onConnect={async (asked) => {
+								const refused = await connectProvider(asked);
+								if (refused) return failureOf(refused);
+								await router.invalidate();
+								const name = providerName(asked.kind, asked.url);
+								toast({ message: `${name} is connected`, state: "success" });
+							}}
+							onListModels={listModels}
+							onSave={async (id, edit) => {
+								const refused = await saveConnection(id, edit);
+								if (refused) return failureOf(refused);
 								await router.invalidate();
 							}}
-							onConnectKey={async (key, model) => {
-								const refused = await connectOpenCodeKey(key, model);
-								if (!refused) await router.invalidate();
-								return refused;
-							}}
-							onDisconnect={async (connectionId) => {
-								const refused = await disconnectModel(connectionId);
-								if (refused) {
-									toast({
-										id: "notice-disconnect",
-										state: "error",
-										message: "The connection is still there",
-										description: refused,
-									});
-								}
+							onCheck={async (id) => {
+								await checkConnection(id);
 								await router.invalidate();
 							}}
-							onCheck={async (connectionId) => {
-								await checkConnection(connectionId);
-								await router.invalidate();
-							}}
-							onConnectChatGPT={showChatGPTImport}
-							onReconnect={showChatGPTImport}
+							onDisconnect={disconnect}
 						/>
 						<IdleBotsSection
 							on={idleOn}

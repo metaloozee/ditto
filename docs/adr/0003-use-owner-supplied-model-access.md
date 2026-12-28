@@ -12,11 +12,13 @@ A turn interrupted by a provider limit may resume when its original connection r
 
 ## Any compatible provider, and no ChatGPT plan (2026-12-27)
 
-The first two connections were the owner’s ChatGPT plan and an OpenCode API key. [Spec #199](https://github.com/metaloozee/ditto/issues/199) changes that. Until its tickets merge, the code still has both.
+The first two connections were the owner’s ChatGPT plan and an OpenCode API key. [Spec #199](https://github.com/metaloozee/ditto/issues/199) changes that. The plan is gone from the code.
 
 An owner can connect any provider that speaks OpenAI’s chat completions API, with a base URL and a key, and can have several connections at once. Most providers offer that API, so one kind of connection covers them without an adapter for each.
 
-The ChatGPT plan goes. Ditto isn’t approved to offer it to other people, and a sign-in that expires and rotates is a second kind of credential that every path has to handle. An owner who used it needs an API key instead.
+OpenAI itself is the exception. Its chat completions refuse tools for its newer models, and a bot can’t work without tools, so requests to `api.openai.com` use its Responses API.
+
+The ChatGPT plan goes. Ditto isn’t approved to offer it to other people, and a sign-in that expires and rotates is a second kind of credential that every path has to handle. An owner who used it needs an API key instead. The account's Credentials object deletes a stored sign-in, its fault and a default pair on it when it is next used, and wakes the bots that waited on it so their replies end. A bot that had chosen it needs another model.
 
 ## Consequences
 

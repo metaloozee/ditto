@@ -669,8 +669,10 @@ describe("the screens, deletion and files previews", () => {
 		await last.click();
 		await expect.poll(() => last.getAttribute("data-active")).not.toBeNull();
 
-		await open(page, "/design/models?state=reconnect");
-		const field = page.getByRole("button", { name: "Default model" });
+		page.setDefaultTimeout(5000);
+		await page.mouse.move(0, 0);
+		await open(page, "/design/models?state=bot-override");
+		const field = page.getByRole("button", { name: "Ditto’s model" });
 		await field.press("Enter");
 		const models = page.getByRole("listbox", { name: "Models" });
 		await expect.poll(() => focused(models)).toBe(true);
@@ -678,10 +680,24 @@ describe("the screens, deletion and files previews", () => {
 			.getByRole("dialog", { name: "Models" })
 			.getByRole("link", { name: "Reconnect" })
 			.waitFor();
-		await page.keyboard.press("ArrowDown");
+		await page.keyboard.press("ArrowUp");
 		await page.keyboard.press("Enter");
 		await models.waitFor({ state: "detached" });
-		await field.getByText("Model B").waitFor();
+		await expect.poll(() => field.textContent()).toContain("Model A");
+	});
+
+	it("says a bot’s own model is no longer offered, until another is picked", async () => {
+		const page = await preview("models?state=bot-lost-model");
+		page.setDefaultTimeout(5000);
+		const lost = page.getByText("Model E is no longer offered. Choose another model.");
+		await lost.waitFor();
+		await page.getByRole("button", { name: "Ditto’s model" }).press("Enter");
+		const models = page.getByRole("listbox", { name: "Models" });
+		await expect.poll(() => focused(models)).toBe(true);
+		await page.keyboard.press("ArrowDown");
+		await page.keyboard.press("Enter");
+		await lost.waitFor({ state: "detached" });
+		await page.getByRole("button", { name: "Ditto’s model" }).getByText("Model A").waitFor();
 	});
 
 	it("takes messages in a thread left without bots once one is added", async () => {
@@ -776,4 +792,188 @@ describe("the screens, deletion and files previews", () => {
 		await page.getByRole("button", { name: "Launch week members" }).waitFor();
 		expect(await page.getByRole("tab").count()).toBe(0);
 	});
+});
+
+describe("the model connections preview", () => {
+	const preview = async (state: string, device?: BrowserContextOptions) => {
+		const { page } = await newVisitor(device);
+		await open(page, `/design/models?state=${state}`);
+		return page;
+	};
+	const focused = (target: Locator) =>
+		target.evaluate((element) => element === document.activeElement);
+
+	it("connects another provider from the keyboard, with a listed and a typed model", async () => {
+		const page = await preview("no-connections");
+		const start = page.getByRole("button", { name: "Connect a provider" });
+		await start.press("Enter");
+		const sheet = page.getByRole("dialog");
+		await tabTo(page, sheet.getByRole("button", { name: /^Another provider/ }));
+		await page.keyboard.press("Enter");
+
+		const address = sheet.getByRole("textbox", { name: "Address" });
+		await expect.poll(() => focused(address)).toBe(true);
+		await page.keyboard.type("https://models.example.com/v1");
+		await tabTo(page, sheet.getByLabel("API key"));
+		await page.keyboard.type("sample-key");
+		await page.keyboard.press("Enter");
+
+		const search = sheet.getByRole("searchbox", { name: "Models" });
+		await expect.poll(() => search.isVisible()).toBe(true);
+		await expect.poll(() => focused(search)).toBe(true);
+		await page.keyboard.type("studio-tuned-1");
+		await page.keyboard.press("Enter");
+		const context = sheet.getByRole("textbox", { name: "Context window of studio-tuned-1" });
+		expect(await context.inputValue()).toBe("128,000");
+		await context.fill("64k");
+		await tabTo(page, sheet.getByRole("checkbox", { name: "qwen4-coder" }));
+		await page.keyboard.press("Space");
+		await sheet.getByText("Ditto tries studio-tuned-1 before saving.", { exact: false }).waitFor();
+		expect(await context.inputValue()).toBe("64,000");
+		await sheet.getByRole("button", { name: "Connect", exact: true }).press("Enter");
+
+		await sheet.waitFor({ state: "detached" });
+		await page.getByText("models.example.com is connected").waitFor();
+		await page.getByText("studio-tuned-1, qwen4-coder").waitFor();
+		await expect.poll(() => focused(start)).toBe(true);
+	});
+
+	it("keeps each provider’s own typing on the way back, and never carries a key to another", async () => {
+		const page = await preview("connect-key");
+		const sheet = page.getByRole("dialog");
+		await sheet.getByLabel("API key").fill("openai-key");
+		await sheet.getByRole("button", { name: "Back" }).click();
+		await sheet.getByRole("button", { name: /^OpenRouter/ }).click();
+		expect(await sheet.getByLabel("API key").inputValue()).toBe("");
+		await sheet.getByRole("button", { name: "Back" }).click();
+		await sheet.getByRole("button", { name: /^OpenAI/ }).click();
+		expect(await sheet.getByLabel("API key").inputValue()).toBe("openai-key");
+	});
+
+	it.each([
+		["wrong-key", "OpenAI didn’t accept this key.", "Continue"],
+		["provider-silent", "OpenAI isn’t responding. Try again in a moment.", "Continue"],
+		["address-silent", "Nothing answered at this address.", "Continue"],
+		[
+			"address-refused",
+			"Use a public https address, without a username or an IP address.",
+			"Continue",
+		],
+		[
+			"no-credit",
+			"Your account is out of credit. Add some at OpenRouter, then try again.",
+			"Connect",
+		],
+		["model-unknown", "OpenAI doesn’t offer this model to your key.", "Connect"],
+		["model-no-tools", "This model can’t use tools, and bots need them. Pick another.", "Connect"],
+	])(
+		"says why connecting failed on the field that fixes it (%s)",
+		async (state, reason, submit) => {
+			const page = await preview(state);
+			const sheet = page.getByRole("dialog");
+			await sheet.getByRole("alert").getByText(reason).waitFor();
+			await sheet.getByRole("button", { name: submit, exact: true }).click();
+			const field = sheet.locator('[aria-invalid="true"]');
+			await expect.poll(() => field.count()).toBe(1);
+			await expect.poll(() => focused(field)).toBe(true);
+			const described = await field.getAttribute("aria-describedby");
+			expect(await page.locator(`[id="${described}"]`).textContent()).toBe(reason);
+		},
+	);
+
+	it("shows no address to edit where the provider has only one", async () => {
+		const page = await preview("edit");
+		const sheet = page.getByRole("dialog", { name: "Edit OpenRouter" });
+		await sheet.getByLabel("Name").waitFor();
+		expect(await sheet.getByLabel("Address").count()).toBe(0);
+	});
+
+	it("asks for the key again when a connection’s address changes, and not before", async () => {
+		const page = await preview("connections");
+		const more = page.getByRole("button", { name: "More for Studio server" });
+		await more.press("Enter");
+		await page.getByRole("menuitem", { name: "Edit…" }).press("Enter");
+		const sheet = page.getByRole("dialog", { name: "Edit Studio server" });
+		const key = sheet.getByRole("textbox", { name: "Enter the key again" });
+		const address = sheet.getByRole("textbox", { name: "Address" });
+		await address.waitFor();
+		expect(await key.count()).toBe(0);
+		await address.fill("https://models-eu.lovelace.studio/v1");
+		await sheet.getByRole("button", { name: "Save" }).press("Enter");
+		await sheet.getByText("Enter the key for this address.").waitFor();
+		await expect.poll(() => focused(key)).toBe(true);
+		await page.keyboard.type("sample-key");
+		await page.keyboard.press("Enter");
+		await sheet.waitFor({ state: "detached" });
+		await expect.poll(() => focused(more)).toBe(true);
+	});
+
+	it("disconnects one provider and leaves the others", async () => {
+		const page = await preview("connections");
+		await page.getByRole("button", { name: "More for OpenRouter" }).press("Enter");
+		await page.getByRole("menuitem", { name: "Disconnect…" }).press("Enter");
+		const sheet = page.getByRole("dialog", { name: "Disconnect OpenRouter?" });
+		await expect.poll(() => focused(sheet.getByRole("button", { name: "Cancel" }))).toBe(true);
+		await sheet.getByRole("button", { name: "Disconnect" }).press("Enter");
+		await sheet.waitFor({ state: "detached" });
+		await page.getByText("OpenRouter is disconnected").waitFor();
+		expect(await page.getByRole("button", { name: /^More for / }).count()).toBe(3);
+		await expect
+			.poll(() => focused(page.getByRole("button", { name: "Connect a provider" })))
+			.toBe(true);
+	});
+
+	it("chooses between included models and the owner’s own, and skips one that is down", async () => {
+		const page = await preview("included-one-down");
+		await page.getByText("Model C isn’t available right now. Ditto keeps checking.").waitFor();
+		const field = page.getByRole("button", { name: /^Default model/ });
+		await field.press("Enter");
+		const models = page.getByRole("listbox", { name: "Models" });
+		await models.getByRole("option", { name: "Model C Unavailable" }).waitFor();
+		await expect.poll(() => focused(models)).toBe(true);
+		await page.keyboard.press("Enter");
+		await field.getByText("Model F").waitFor();
+		await field.press("Enter");
+		await models.getByRole("option", { name: "gpt-6-luna" }).click();
+		await field.getByText("OpenAI").waitFor();
+	});
+
+	it("says when this month’s included models are back, and never what the deployment used", async () => {
+		const page = await preview("month-reached");
+		await page.getByText("$5.00 of $5.00").waitFor();
+		await page.getByText("Back on January 1. Until then, choose one of your own models.").waitFor();
+		await open(page, "/design/models?state=reply-deployment");
+		const card = page.getByRole("group", { name: "Model C · Included" });
+		await card
+			.getByText(
+				"This deployment has used its included models for this month. They’re back on January 1.",
+			)
+			.waitFor();
+		expect(await card.textContent()).not.toContain("$");
+	});
+
+	it("moves a reply that waits for next month to the owner’s own model", async () => {
+		const page = await preview("reply-limit");
+		await page.getByRole("button", { name: "Resume on gpt-6-luna · OpenAI" }).press("Enter");
+		await page.getByRole("status").getByText("Carried on with gpt-6-luna · OpenAI").waitFor();
+	});
+
+	it.each([PHONE, { ...PHONE, viewport: { width: 320, height: 640 } }])(
+		"keeps a long model list and its actions inside a phone",
+		async (device) => {
+			const page = await preview("connect-models", device);
+			const sheet = page.getByRole("dialog");
+			const connect = sheet.getByRole("button", { name: "Connect", exact: true });
+			await connect.waitFor();
+			await expect
+				.poll(async () => {
+					const box = await connect.boundingBox();
+					return box !== null && box.y + box.height <= (device.viewport?.height ?? 0);
+				})
+				.toBe(true);
+			expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+				true,
+			);
+		},
+	);
 });
