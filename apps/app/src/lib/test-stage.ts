@@ -53,7 +53,7 @@ export interface BotFaults {
 	wakes?: number;
 }
 
-export type HoldPoint = "thread-start" | "carry-on" | "grant" | "at-limit";
+export type HoldPoint = "thread-start" | "carry-on" | "grant" | "at-limit" | "finish";
 
 export interface BotTestRpc {
 	stored(): Promise<Record<string, unknown>>;

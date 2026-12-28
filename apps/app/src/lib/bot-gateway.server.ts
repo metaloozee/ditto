@@ -34,7 +34,7 @@ const faultsSchema = z.object({
 });
 const pauseSchema = z.object({ ms: z.number() });
 const holdSchema = z.object({ hold: z.boolean() });
-const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit)$/;
+const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit|finish)$/;
 const KEY_LIMIT = 64;
 
 const QUERY_LIMIT = 500;

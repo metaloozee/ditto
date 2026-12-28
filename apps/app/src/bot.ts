@@ -849,6 +849,7 @@ const ERASED = "erased";
 const WORKSPACE_ID = "workspaceId";
 const WORK_THREAD = "workThread";
 const JOINED = "joined:";
+const STOPPING = "stopping:";
 const ENDED_ALREADY_STUCK = "endedAlreadyStuck";
 
 function unerased(ctx: DurableObjectState, env: AuthEnv): DurableObjectState {
@@ -1309,7 +1310,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				this.#log.append(ownerMessage(turn.id, turn.message, turn.startedAt));
 				await this.#fail(turn);
 			}
-			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turnId);
+			this.#notLive(turnId);
 		} catch (error) {
 			console.error("A turn that never ran wasn't ended:", error);
 		}
@@ -1747,6 +1748,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			}
 			return queue;
 		});
+		if (this.#running?.id === running.id) {
+			if (turn?.waitsForCommands) await this.#upkeep(this.#stopAwaitedLater(running.id));
+			if (this.#running?.id === running.id) this.ctx.storage.kv.put(STOPPING + running.id, true);
+		}
 		this.#abort(running);
 		const plain = taken.filter((queued) => !queued.steering);
 		if (plain.length) this.#broadcast({ type: "unsent", unsent: plain });
@@ -2008,7 +2013,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			await this.#stopAwaiting(turnId);
 			const workspace = await this.#workspace();
 			await workspace?.stopTurn(this.#botId, turnId);
-			return undefined;
+			return this.#isStopping(turnId) ? { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS } : undefined;
 		} catch (error) {
 			console.error("A stopped turn's command may still run:", error);
 			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
@@ -3748,7 +3753,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					...(answered.length > 0 && { answered }),
 				});
 				await this.ctx.storage.put(`turn:${resumed.id}`, resumed);
-				this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", resumed.id);
+				this.#notLive(resumed.id);
 				this.#broadcast({ type: "turn", turn: resumed });
 				this.#turn = null;
 				return;
@@ -3766,7 +3771,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	async #fail(turn: Turn): Promise<Turn> {
-		const ended: Turn = { ...turn, status: "failed", endedAt: new Date().toISOString() };
+		const endedAt = new Date().toISOString();
+		const ended: Turn = this.#isStopping(turn.id)
+			? { ...withoutWaits(turn), status: "stopped", endedAt }
+			: { ...turn, status: "failed", endedAt };
 		await this.#ending(ended, () => {
 			if (this.#isWithdrawn(turn.id)) ended.status = "stopped";
 			return this.ctx.storage.put(`turn:${ended.id}`, ended);
@@ -3805,7 +3813,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			endedAt: new Date().toISOString(),
 		};
 		this.ctx.storage.kv.put(`turn:${turn.id}`, turn);
-		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
+		this.#notLive(turn.id);
 		this.#broadcast({ type: "turn", turn });
 	}
 
@@ -3866,6 +3874,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#broadcast({ type: "turn", turn, key });
 	}
 
+	#notLive(id: string): void {
+		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", id);
+		this.ctx.storage.kv.delete(STOPPING + id);
+	}
+
+	#isStopping(id: string): boolean {
+		return this.ctx.storage.kv.get(STOPPING + id) === true;
+	}
+
 	async #settle(): Promise<void> {
 		await this.#unsteer();
 		const live = this.ctx.storage.sql
@@ -3875,9 +3892,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const unfinished = await this.ctx.storage.get<string>("unfinished");
 		for (const { turn_id: id } of live) {
 			const turn = await this.ctx.storage.get<Turn>(`turn:${id}`);
-			if (turn?.status === "running" && answersAwaited(turn).length > 0) {
+			const isStopping = this.#isStopping(id);
+			if (isStopping && id === unfinished) await this.ctx.storage.delete("unfinished");
+			if (turn?.status === "running" && !isStopping && answersAwaited(turn).length > 0) {
 				await this.#pauseCutOff(turn, unfinished);
-			} else if (turn?.status === "running" && id === unfinished) {
+			} else if (turn?.status === "running" && !isStopping && id === unfinished) {
 				const waiting: Turn = { ...turn, status: "interrupted" };
 				await this.ctx.storage.put(`turn:${id}`, waiting);
 				this.#broadcast({ type: "turn", turn: waiting });
@@ -3890,7 +3909,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					console.error("A cut-off reply wasn't kept for the model:", error);
 				});
 			}
-			this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", id);
+			this.#notLive(id);
 			this.#giveBackScreen(id);
 		}
 	}
@@ -4411,6 +4430,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		fault: Fault | null,
 		keyId?: string,
 	): Promise<Ended> {
+		await this.#passHold("finish");
 		if (this.#running?.id === turn.id) this.#running.ending = true;
 		delete turn.work;
 		delete turn.aside;
@@ -4452,7 +4472,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const waits = status === "interrupted" || status === "paused";
 		await this.#settleInstructions(turn, waits);
 		await (waits ? keep() : this.#ending(turn, keep));
-		this.ctx.storage.sql.exec("DELETE FROM ditto_live_turns WHERE turn_id = ?", turn.id);
+		this.#notLive(turn.id);
 		if (fault) {
 			const met: UnrecordedFault = { turnId: turn.id, pair: turn.pair, fault, at: endedAt, keyId };
 			await this.ctx.storage.put({ unfinished: turn.id, unrecorded: met });

@@ -6,7 +6,7 @@ import type { ActionApproval, ShellJob } from "../../src/workspace-rpc.ts";
 import { COMPUTER_LIFETIME_SECONDS } from "../auth/setup.ts";
 import { open } from "../auth/visitor.ts";
 import { at, computer, computerStatus, reachDeadline, start, stop } from "./computer.ts";
-import { botStored, evictBot, owner, post } from "./owner.ts";
+import { botPath, botStored, evictBot, holdBot, owner, post } from "./owner.ts";
 import {
 	expectEveryRequestCounted,
 	replyToNextWorkersAiTurn,
@@ -26,10 +26,10 @@ async function setUp() {
 	return signedIn;
 }
 
-const runs = (command: string) =>
+const runs = (command: string, also: { wait?: true } = {}) =>
 	replyToNextWorkersAiTurn({
 		deltas: ["On it."],
-		calls: [{ name: "shell", arguments: { command }, id: "call_shell" }],
+		calls: [{ name: "shell", arguments: { command, ...also }, id: "call_shell" }],
 	});
 
 const reviews = (answer: string) => replyToNextWorkersAiTurn({ deltas: [answer] });
@@ -425,6 +425,32 @@ describe("a command its turn waits for (#192)", () => {
 		const status = await computerStatus(context, workspaceId);
 		return status.computer === "running" ? Date.parse(status.deadline ?? "") : null;
 	};
+
+	it("stays stopped, and so does its command, when the bot restarts before Stop was carried out", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const message = "Build the site";
+		try {
+			await computer(context, workspaceId, [], undefined, undefined, true);
+			const finish = await holdBot(context, workspaceId, botId, "finish");
+			await runs(BUILD, { wait: true });
+			await reviews('{"verdict": "allow"}');
+			const cutOff = post(context, workspaceId, botId, message).catch(() => {});
+			await finish.reached();
+			const turn = await turnFor(signedIn, message);
+			expect(turn).toMatchObject({ status: "running", waitsForCommands: [expect.any(String)] });
+			const stopped = await context.request.post(`${botPath(workspaceId, botId)}/stop`, {
+				data: { turn: turn?.id },
+			});
+			expect(stopped.status()).toBe(200);
+			await evictBot(context, workspaceId, botId);
+			await cutOff;
+			await poll(async () => (await turnFor(signedIn, message))?.status).toBe("stopped");
+			await poll(async () => (await jobs(signedIn)).map(({ state }) => state)).toEqual(["killed"]);
+		} finally {
+			await stop(context, workspaceId);
+		}
+	});
 
 	it("keeps the computer up past its deadline, and never past the hard limit (#208)", async () => {
 		const signedIn = await setUp();
