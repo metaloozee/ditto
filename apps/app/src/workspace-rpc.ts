@@ -257,6 +257,7 @@ export type TooLate = z.infer<typeof tooLateSchema>;
 export interface ActionApproval {
 	id: string;
 	bot: string;
+	folder?: string;
 	task: string;
 	turn?: string;
 	action: GatedAction;

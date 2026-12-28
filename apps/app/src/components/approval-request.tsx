@@ -12,7 +12,7 @@ import type { Decision } from "#/lib/approvals.ts";
 import { cn } from "#/lib/cn.ts";
 import type { ActionApproval, ShellAction } from "#/workspace-rpc.ts";
 
-export type ApprovalState = Pick<ActionApproval, "bot" | "status" | "always"> & {
+export type ApprovalState = Pick<ActionApproval, "bot" | "folder" | "status" | "always"> & {
 	action: ShellAction;
 };
 
@@ -160,7 +160,7 @@ function SettledHead({ approval }: { approval: ApprovalState }) {
 	);
 }
 
-function ActionShown({ approval: { action, bot } }: { approval: ApprovalState }) {
+function ActionShown({ approval: { action, bot, folder = bot } }: { approval: ApprovalState }) {
 	switch (action.kind) {
 		case "shell":
 			return (
@@ -169,7 +169,7 @@ function ActionShown({ approval: { action, bot } }: { approval: ApprovalState })
 						{action.command}
 					</code>
 					<span className="text-caption text-ink/70">
-						in <span className="font-mono text-caption">/work/{bot}</span>
+						in <span className="font-mono text-caption">/work/{folder}</span>
 					</span>
 				</div>
 			);

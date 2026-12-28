@@ -1319,15 +1319,19 @@ describe("work threads on the owner's page (#194)", () => {
 			match: "You review one action",
 			account: signedIn.accountId,
 		});
-		const thread = await started(signedIn, signedIn.botId, TITLE);
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const thread = await started(signedIn, writer, TITLE);
 		await comesTo(signedIn, thread, "paused");
 		const page = await visits(signedIn);
+		await page.getByRole("button", { name: "Writer", exact: false }).first().click();
 		await card(page).getByText("Needs your OK").waitFor();
 		await card(page)
 			.getByRole("button", { name: /^Answer/ })
 			.click();
-		const entry = page.getByRole("listitem", { name: `Ditto, for “${TITLE}”` });
+		const entry = page.getByRole("listitem", { name: `Writer, for “${TITLE}”` });
+		await entry.getByText(`/work/${thread.bot.id}`).waitFor();
 		await entry.getByRole("button", { name: `Open thread “${TITLE}”` }).click();
+		await opened(page).getByText("Compare vendors").first().waitFor();
 		await opened(page).getByRole("button", { name: "Answer on the Desk" }).click();
 		await works(signedIn, "Cleared.", true);
 		await entry.getByRole("button", { name: "Allow once" }).click();

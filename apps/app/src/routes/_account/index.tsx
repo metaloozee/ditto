@@ -1388,6 +1388,24 @@ function Home() {
 		};
 	};
 	const { opened: atThread } = workThreads;
+	const keepAsItsBots = (bot: string) => (event: ConversationEvent) => {
+		const keep = ({
+			siteRequests = [],
+			approvals = [],
+			reconnects = [],
+		}: Pick<
+			Extract<ConversationEvent, { type: "sync" }>,
+			"siteRequests" | "approvals" | "reconnects"
+		>) => {
+			keepSiteRequests(...siteRequests.map((each) => ({ ...each, bot })));
+			keepApprovals(...approvals.map((each) => ({ ...each, bot, folder: each.bot })));
+			keepReconnects(...reconnects.map((each) => ({ ...each, bot })));
+		};
+		if (event.type === "sync") keep(event);
+		if (event.type === "site") keep({ siteRequests: [event.request] });
+		if (event.type === "approval") keep({ approvals: [event.approval] });
+		if (event.type === "reconnect") keep({ reconnects: [event.request] });
+	};
 	const threadPane = atThread && (
 		<LiveWorkThread
 			key={atThread.thread.id}
@@ -1396,15 +1414,7 @@ function Home() {
 			brief={atThread.brief}
 			bot={nameOf(atThread.bot)}
 			takesFocus={atThread.takesFocus}
-			onEvent={(event) => {
-				if (event.type === "site") keepSiteRequests(event.request);
-				if (event.type === "approval") keepApprovals(event.approval);
-				if (event.type === "reconnect") keepReconnects(event.request);
-				if (event.type !== "sync") return;
-				keepSiteRequests(...(event.siteRequests ?? []));
-				keepApprovals(...(event.approvals ?? []));
-				keepReconnects(...(event.reconnects ?? []));
-			}}
+			onEvent={keepAsItsBots(atThread.bot)}
 			marked={published.marked}
 			siteRequest={(exchange, host) => {
 				const asked = Object.values(siteRequests).find(

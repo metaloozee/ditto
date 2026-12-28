@@ -16,6 +16,9 @@ import type {
 
 const TAG = "desk";
 
+export const approvalAsShown = (approval: ActionApproval, bot: string): ActionApproval =>
+	bot === approval.bot ? approval : { ...approval, bot, folder: approval.bot };
+
 export function siteAsShown(site: BlockedSite, botBehind: (worker: string) => string): BlockedSite {
 	const { settledBy } = site;
 	return {
@@ -119,7 +122,7 @@ export class DeskFeed {
 			...toReconnect.filter(({ bot, turn }) => turnTitle(bot, turn) === undefined),
 		]);
 		const requests = asked.map((approval): DeskApproval => ({
-			approval: { ...approval, bot: botBehind(approval.bot) },
+			approval: approvalAsShown(approval, botBehind(approval.bot)),
 			...threadOf(approval.bot),
 			title:
 				taskTitle(approval.task) ??

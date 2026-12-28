@@ -22,7 +22,7 @@ import type { Fact, FactChange, FactEdit, MovedFact, Turn } from "./bot-rpc.ts";
 import { type CommandWait, CommandWaits, type OwedCommandEnd } from "./command-waits.ts";
 import { ComputerLifetime } from "./computer-lifetime.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
-import { DeskFeed, siteAsShown } from "./desk-feed.ts";
+import { approvalAsShown, DeskFeed, siteAsShown } from "./desk-feed.ts";
 import { sha256Hex } from "./digest.ts";
 import {
 	type AppDispatch,
@@ -1914,12 +1914,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#tellLater();
 		const request = this.#reconnects.get(id);
 		if (!request) return Response.json({ error: "No such request" }, { status: 404 });
+		const shown = { bot: this.#botBehind(request.bot) };
 		if (request.status !== "waiting") {
-			return Response.json({ error: "This was already answered", request }, { status: 409 });
+			const error = "This was already answered";
+			return Response.json({ error, request: { ...request, ...shown } }, { status: 409 });
 		}
 		this.#reconnects.settle([request], { status: "declined", answeredVia: sent.via });
 		this.#spreadReconnects();
-		return Response.json(this.#reconnects.get(id));
+		return Response.json({ ...this.#reconnects.get(id), ...shown });
 	}
 
 	#toCleanUp(): DeletedBot[] {
@@ -4097,9 +4099,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (!kept || !isActionKind(kept.action.kind))
 			return Response.json({ error: "No such request" }, { status: 404 });
 		const request = asOfNow(kept);
+		const shown = (approval: ActionApproval) =>
+			approvalAsShown(approval, this.#botBehind(approval.bot));
 		if (request.status !== "pending") {
 			return Response.json(
-				{ error: `This request is ${request.status}`, approval: request },
+				{ error: `This request is ${request.status}`, approval: shown(request) },
 				{ status: 409 },
 			);
 		}
@@ -4149,7 +4153,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { waitsFor: next } = await this.#askedOfOwner(delegated?.id ?? turn, bot, turn);
 		if (approved && (next || this.#tasks.waitsToGoOn(bot, turn))) this.#holdUp(id);
 		await this.#toldApproval(answered);
-		return Response.json(this.#approvals().find((each) => each.id === id) ?? answered);
+		return Response.json(shown(this.#approvals().find((each) => each.id === id) ?? answered));
 	}
 
 	async #answerUncertain(task: string, id: string, body: unknown): Promise<Response> {
