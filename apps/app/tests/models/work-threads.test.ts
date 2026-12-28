@@ -5,7 +5,9 @@ import type {
 	ActionApproval,
 	DelegatedTask,
 	InstructionOrder,
+	GatedOutcome,
 	OrderingTurn,
+	ShellJob,
 	TaskAction,
 	TaskView,
 	WorkThreadOrder,
@@ -23,7 +25,8 @@ import {
 	reconnect,
 	reconnectRequests,
 } from "../workspace/connect-app.ts";
-import { at } from "./computer.ts";
+import { fenced } from "../workspace/fence.ts";
+import { at, computer, computerStatus, reachDeadline, start, stop } from "./computer.ts";
 import {
 	addSpecialist,
 	botPath,
@@ -155,6 +158,38 @@ async function team({ context, workspaceId }: Owner) {
 	return ((await response.json()) as { bots: { name: string }[] }).bots.map(({ name }) => name);
 }
 
+async function approvals({ context, workspaceId }: Owner) {
+	const read = await context.request.get(at(workspaceId, "/approvals"));
+	return ((await read.json()) as { approvals: ActionApproval[] }).approvals;
+}
+
+async function decide(
+	{ context, workspaceId }: Owner,
+	asked: ActionApproval,
+	decision = "approve",
+) {
+	const answer = await context.request.post(at(workspaceId, `/approvals/${asked.id}`), {
+		data: { decision, digest: asked.digest },
+	});
+	expect(answer.status()).toBe(200);
+}
+
+const comesTo = (signedIn: Owner, { bot }: DelegatedTask, status: Turn["status"]) =>
+	poll(async () => (await threadTurns(signedIn, bot.id)).map((turn) => turn.status)).toEqual([
+		status,
+	]);
+
+async function held(signedIn: Owner, title: string, bot = signedIn.botId) {
+	await works(signedIn, `${title}.`, true);
+	const thread = await started(signedIn, bot, title);
+	await running(signedIn, thread);
+	const [turn] = await threadTurns(signedIn, thread.bot.id);
+	return { thread, turn: turn?.id ?? "" };
+}
+
+const stops = ({ botId, ...signedIn }: Owner, { id }: DelegatedTask) =>
+	call(signedIn as Owner, "stopWorkThread", [botId, id, "turn-that-stops"]);
+
 describe("a work thread (#193)", () => {
 	it("works while its bot goes on answering, which then checks and reports the result", async () => {
 		const signedIn = await setUp();
@@ -186,7 +221,11 @@ describe("a work thread (#193)", () => {
 			"current_time",
 			"history_search",
 			"missing_app",
+			"open_page",
 			"propose_result",
+			"publish_file",
+			"shell",
+			"use_screen",
 		]);
 		const read = asked?.said.map(({ text }) => text).join("\n");
 		expect(read).toContain("Compare Acme and Bolt.");
@@ -507,29 +546,8 @@ describe("a work thread that uses its bot's apps (#210)", () => {
 			{ hasReadApp: false },
 		]);
 
-	async function approvals({ context, workspaceId }: Owner) {
-		const read = await context.request.get(at(workspaceId, "/approvals"));
-		return ((await read.json()) as { approvals: ActionApproval[] }).approvals;
-	}
-
 	const statuses = async (signedIn: Owner) =>
 		(await approvals(signedIn)).map(({ status }) => status);
-
-	async function decide(
-		{ context, workspaceId }: Owner,
-		asked: ActionApproval,
-		decision = "approve",
-	) {
-		const answer = await context.request.post(at(workspaceId, `/approvals/${asked.id}`), {
-			data: { decision, digest: asked.digest },
-		});
-		expect(answer.status()).toBe(200);
-	}
-
-	const comesTo = (signedIn: Owner, { bot }: DelegatedTask, status: Turn["status"]) =>
-		poll(async () => (await threadTurns(signedIn, bot.id)).map((turn) => turn.status)).toEqual([
-			status,
-		]);
 
 	async function asks(signedIn: Owner, bot = signedIn.botId) {
 		await changes(signedIn);
@@ -539,17 +557,6 @@ describe("a work thread that uses its bot's apps (#210)", () => {
 		if (asked?.status !== "pending") throw new Error("The thread asked for nothing");
 		return { thread, asked };
 	}
-
-	async function held(signedIn: Owner, title: string) {
-		await works(signedIn, `${title}.`, true);
-		const thread = await started(signedIn, signedIn.botId, title);
-		await running(signedIn, thread);
-		const [turn] = await threadTurns(signedIn, thread.bot.id);
-		return { thread, turn: turn?.id ?? "" };
-	}
-
-	const stops = ({ botId, ...signedIn }: Owner, { id }: DelegatedTask) =>
-		call(signedIn as Owner, "stopWorkThread", [botId, id, "turn-that-stops"]);
 
 	async function allowedInLine() {
 		const signedIn = await withGitHub();
@@ -780,5 +787,335 @@ describe("a work thread that uses its bot's apps (#210)", () => {
 		const { thread } = await asks(signedIn, writer);
 		expect((await deleteBot(context, workspaceId, writer, [thread.id])).status).toBe(200);
 		expect((await approvals(signedIn)).map(({ bot }) => bot)).toEqual([stopped.bot.id]);
+	}, 60_000);
+});
+
+describe("a work thread on the shared computer (#209)", () => {
+	const BUILD = "pnpm build";
+	const TITLE = "Fix the date";
+	const REPOSITORY = "https://github.com/acme/web";
+	const COMMIT = "4f2a9c1";
+
+	async function onComputer(also: { onDisk?: Record<string, string>; runsOn?: boolean } = {}) {
+		const signedIn = await setUp();
+		const { context, workspaceId } = signedIn;
+		await computer(context, workspaceId, [], also.onDisk, undefined, also.runsOn);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		return signedIn;
+	}
+
+	async function mayRunAnything({ context, workspaceId }: Owner) {
+		const kept = await context.request.post(at(workspaceId, "/rules"), {
+			data: { effect: "allow", kind: "shell", pattern: "*" },
+		});
+		expect(kept.status(), await kept.text()).toBe(201);
+	}
+
+	const runs = (signedIn: Owner, command: string, also = {}) =>
+		calls(signedIn, WORK_THREAD_NAME, "shell", { command, ...also });
+
+	const tries = (signedIn: Owner, { thread, turn }: Held, command: string, verdict = "allow") =>
+		call<GatedOutcome>(signedIn, "gated", [
+			thread.bot.id,
+			turn,
+			{ kind: "shell", command },
+			verdict,
+			crypto.randomUUID(),
+		]);
+
+	type Held = Awaited<ReturnType<typeof held>>;
+
+	async function control<T>({ context, workspaceId }: Owner, path: string) {
+		const read = await context.request.get(at(workspaceId, `/__test/computer/control${path}`));
+		return (await read.json()) as T;
+	}
+
+	const shells = (signedIn: Owner) => control<string[]>(signedIn, "/shells");
+	const jobs = async (signedIn: Owner) =>
+		(await control<ShellJob[]>(signedIn, "/jobs")).map(({ state }) => state);
+
+	async function endJob({ context, workspaceId }: Owner, index = 0) {
+		const all = await control<ShellJob[]>({ context, workspaceId } as Owner, "/jobs");
+		const path = `/__test/computer/control/jobs/${all[index]?.job}/end`;
+		expect((await context.request.post(at(workspaceId, path))).status()).toBe(200);
+	}
+
+	async function stored({ context, workspaceId }: Owner, prefix: string) {
+		const path = `/__test/computer/stored?prefix=${prefix}`;
+		return (await (await context.request.get(at(workspaceId, path))).json()) as Record<
+			string,
+			unknown
+		>;
+	}
+
+	const removesFoldersAfter = async ({ context, workspaceId }: Owner, days: number) => {
+		const path = at(workspaceId, "/__test/computer/remove-old-folders");
+		const removed = await context.request.post(path, { data: { afterMs: days * 86_400_000 } });
+		expect(removed.status()).toBe(204);
+	};
+
+	it("fixes a public repository and hands back the patch file", async () => {
+		const signedIn = await onComputer({ onDisk: { "fix.patch": "diff --git a/date.ts" } });
+		const { context, workspaceId, botId } = signedIn;
+		await mayRunAnything(signedIn);
+		await calls(signedIn, "Ditto", "start_work_thread", {
+			title: TITLE,
+			brief: "Fix the wrong date.",
+			repository: REPOSITORY,
+			commit: COMMIT,
+			files: [{ name: "fix.patch" }],
+		});
+		await says(signedIn, "Ditto", "It's under way.");
+		await runs(signedIn, `git clone ${REPOSITORY} web`);
+		await runs(signedIn, "cd web && pnpm test && git format-patch -1 --stdout > ../fix.patch");
+		await calls(signedIn, WORK_THREAD_NAME, "publish_file", { path: "fix.patch" });
+		await works(signedIn, "Fixed the date; its tests pass.");
+		await calls(signedIn, "Ditto", "check_result", { accept: true, ...finding("tests pass") });
+		await says(signedIn, "Ditto", "It's fixed.");
+		await post(context, workspaceId, botId, "Fix the date in a thread");
+		await poll(() => standing(signedIn)).toEqual(["completed"]);
+		await poll(async () => (await replied(signedIn, botId)).at(-1)?.[1]).toBe("It's fixed.");
+		expect(await shells(signedIn)).toHaveLength(2);
+		const [thread] = await threads(signedIn);
+		expect(thread?.result?.files).toMatchObject([{ name: "fix.patch" }]);
+		const asked = await askedOf(signedIn, WORK_THREAD_NAME);
+		expect(JSON.stringify(asked[0]?.said)).toContain(
+			`Repository: ${REPOSITORY}\\nCommit: ${COMMIT}`,
+		);
+	}, 60_000);
+
+	it("names no repository that needs a sign-in, and no made-up commit", async () => {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		for (const wrong of [
+			{ repository: "git@github.com:acme/web.git" },
+			{ repository: "https://ada:token@github.com/acme/web" },
+			{ repository: REPOSITORY, commit: "main; rm -rf /" },
+			{ commit: COMMIT },
+		]) {
+			await calls(signedIn, "Ditto", "start_work_thread", {
+				title: TITLE,
+				brief: "Fix.",
+				...wrong,
+			});
+		}
+		await says(signedIn, "Ditto", "I can't.");
+		await post(context, workspaceId, botId, "Fix it in a thread");
+		expect((await replied(signedIn, botId)).at(-1)?.[1]).toBe("I can't.");
+		expect(await threads(signedIn)).toEqual([]);
+	}, 60_000);
+
+	it("waits for another's turn on the computer while a third goes on, and then runs", async () => {
+		const signedIn = await onComputer();
+		await mayRunAnything(signedIn);
+		const first = await held(signedIn, "One");
+		expect(await tries(signedIn, first, "ls")).toHaveProperty("ran");
+		await runs(signedIn, "pwd");
+		const second = await started(signedIn, signedIn.botId, "Two");
+		await comesTo(signedIn, second, "paused");
+		await works(signedIn, "Read it.", true);
+		const third = await started(signedIn, signedIn.botId, "Three");
+		await running(signedIn, third);
+		expect(await standing(signedIn)).toEqual(["running", "computer", "running"]);
+		expect(await shells(signedIn)).toEqual(["ls"]);
+
+		await runs(signedIn, "pwd");
+		await works(signedIn, "I ran it.");
+		await says(signedIn, "Ditto", "Two is done.");
+		const { context, workspaceId } = signedIn;
+		await context.request.put(at(workspaceId, "/__test/lose-acks"), { data: { of: ["computer"] } });
+		await call(signedIn, "stopWorkThread", [signedIn.botId, first.thread.id, "a-turn"]);
+		await comesTo(signedIn, second, "completed");
+		await poll(() => stored(signedIn, "taskDelivery:")).toEqual({});
+		expect(await shells(signedIn)).toEqual(["ls", "pwd"]);
+		const said = (await askedOf(signedIn, WORK_THREAD_NAME)).map((each) =>
+			JSON.stringify(each.said),
+		);
+		expect(said.filter((each) => each.includes("your turn on the computer now"))).not.toEqual([]);
+	}, 60_000);
+
+	it("waits for a long command, and goes on once when it ends", async () => {
+		const signedIn = await onComputer({ runsOn: true });
+		await mayRunAnything(signedIn);
+		await runs(signedIn, BUILD, { wait: true });
+		const thread = await started(signedIn, signedIn.botId, TITLE);
+		await comesTo(signedIn, thread, "paused");
+		expect(await standing(signedIn)).toEqual(["running"]);
+		await works(signedIn, "It built.");
+		await says(signedIn, "Ditto", "Built.");
+		await endJob(signedIn);
+		await comesTo(signedIn, thread, "completed");
+		expect(await shells(signedIn)).toEqual([BUILD]);
+	}, 60_000);
+
+	it("asks for a command on the Desk under its bot's name, and gives the computer on meanwhile", async () => {
+		const signedIn = await onComputer();
+		await runs(signedIn, "rm -rf dist");
+		await replyToNextWorkersAiTurn({
+			deltas: ["I'm not sure."],
+			match: "You review one action",
+			account: signedIn.accountId,
+		});
+		const thread = await started(signedIn, signedIn.botId, TITLE);
+		await comesTo(signedIn, thread, "paused");
+		const other = await held(signedIn, "Another");
+		await poll(async () => "ran" in (await tries(signedIn, other, "ls"))).toBe(true);
+		await call(signedIn, "stopWorkThread", [signedIn.botId, other.thread.id, "a-turn"]);
+
+		await runs(signedIn, "rm -rf dist");
+		await works(signedIn, "Cleared.");
+		await says(signedIn, "Ditto", "Cleared it.");
+		const page = await signedIn.context.newPage();
+		await open(page, "/");
+		await page.getByRole("button", { name: "Desk, 1 request waiting" }).click();
+		const entry = page.getByRole("listitem", { name: `Ditto, for “${TITLE}”` });
+		await entry.getByText("rm -rf dist").waitFor();
+		await entry.getByRole("button", { name: "Allow once" }).click();
+		await comesTo(signedIn, thread, "completed");
+		expect(await shells(signedIn)).toEqual(["ls", "rm -rf dist"]);
+	}, 60_000);
+
+	it("keeps the computer while it waits for the owner with a command running", async () => {
+		const signedIn = await onComputer({ runsOn: true });
+		const first = await held(signedIn, "One");
+		const second = await held(signedIn, "Two");
+		expect(await tries(signedIn, first, BUILD)).toHaveProperty("ran");
+		expect(await tries(signedIn, second, "ls")).toMatchObject({ refused: "computer-busy" });
+		expect(await tries(signedIn, first, "rm -rf dist", "ask")).toMatchObject({
+			refused: "needs-approval",
+		});
+		const looksTwice = 2_500;
+		await new Promise((resolve) => setTimeout(resolve, looksTwice));
+		expect(await standing(signedIn)).toEqual(["approval", "computer"]);
+		await endJob(signedIn);
+		await poll(() => standing(signedIn)).toEqual(["approval", "running"]);
+		expect(await jobs(signedIn)).toEqual(["exited"]);
+	}, 60_000);
+
+	it.each(["stopped", "cancelled", "deleted with its bot"])(
+		"when %s, ends its command and gives the computer to the next",
+		async (how) => {
+			const signedIn = await onComputer({ runsOn: true });
+			const { context, workspaceId } = signedIn;
+			const writer = await addSpecialist(context, workspaceId, "Writer");
+			const first = await held(signedIn, "One", writer);
+			const second = await held(signedIn, "Two");
+			expect(await tries(signedIn, first, BUILD)).toHaveProperty("ran");
+			expect(await tries(signedIn, second, "ls")).toMatchObject({ refused: "computer-busy" });
+			const { id } = first.thread;
+			if (how === "stopped") await call(signedIn, "stopWorkThread", [writer, id, "a-turn"]);
+			if (how === "cancelled") {
+				await context.request.post(at(workspaceId, `/tasks/${id}/cancel`));
+			}
+			if (how === "deleted with its bot") {
+				expect((await deleteBot(context, workspaceId, writer, [id])).status).toBe(200);
+			}
+			await poll(async () => (await standing(signedIn)).at(-1)).toBe("running");
+			expect(await jobs(signedIn)).toEqual(["killed"]);
+			expect(await tries(signedIn, second, "ls")).toHaveProperty("ran");
+		},
+		60_000,
+	);
+
+	it("goes on from its backup once the computer is lost, and says the command's end is unknown", async () => {
+		const signedIn = await onComputer({ runsOn: true });
+		const { context, workspaceId } = signedIn;
+		await mayRunAnything(signedIn);
+		await runs(signedIn, BUILD, { wait: true });
+		const thread = await started(signedIn, signedIn.botId, TITLE);
+		await comesTo(signedIn, thread, "paused");
+		await keepsFiles(signedIn, { [thread.bot.id]: "half a fix" });
+		await runs(signedIn, "ls");
+		await works(signedIn, "I went on.");
+		await says(signedIn, "Ditto", "Done.");
+		await stop(context, workspaceId);
+		await comesTo(signedIn, thread, "completed");
+		expect(await shells(signedIn)).toEqual([BUILD, "ls"]);
+		expect(await control(signedIn, "/working-files")).toEqual({ [thread.bot.id]: "half a fix" });
+		const said = JSON.stringify((await askedOf(signedIn, WORK_THREAD_NAME)).at(1)?.said);
+		expect(said).toContain("its outcome is unknown");
+	}, 60_000);
+
+	async function keepsFiles(signedIn: Owner, workingFiles: Record<string, string>, also = {}) {
+		const { context, workspaceId } = signedIn;
+		const kept = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+			data: { isolation: fenced(workspaceId), workingFiles, ...also },
+		});
+		expect(kept.status()).toBe(204);
+	}
+
+	it("tells the owner under its bot's name that its files weren't saved", async () => {
+		const signedIn = await onComputer();
+		const { context, workspaceId, botId } = signedIn;
+		const { thread, turn } = await held(signedIn, "One");
+		expect(await tries(signedIn, { thread, turn }, "ls")).toHaveProperty("ran");
+		await keepsFiles(signedIn, { [thread.bot.id]: "fix" }, { failsBackups: [thread.bot.id] });
+		await reachDeadline(context, workspaceId);
+		expect((await computerStatus(context, workspaceId)).filesUnsaved?.bots).toEqual([botId]);
+	}, 60_000);
+
+	it("loses its folder and backup seven days after it finished, and not before", async () => {
+		const signedIn = await onComputer();
+		const { botId, context, workspaceId } = signedIn;
+		const finished = await held(signedIn, "One");
+		expect(await tries(signedIn, finished, "ls")).toHaveProperty("ran");
+		await call(signedIn, "stopWorkThread", [botId, finished.thread.id, "a-turn"]);
+		const going = await held(signedIn, "Two");
+		await poll(async () => "ran" in (await tries(signedIn, going, "ls"))).toBe(true);
+		const [old, open] = [finished.thread.bot.id, going.thread.bot.id];
+		await keepsFiles(signedIn, { [old]: "old", [open]: "open" });
+		await stop(context, workspaceId);
+		await start(context, workspaceId);
+		expect(await control(signedIn, "/working-files")).toEqual({ [open]: "open" });
+		const backups = async () => Object.keys(await stored(signedIn, "filesBackup:")).sort();
+		const both = [`filesBackup:${old}`, `filesBackup:${open}`].sort();
+		await removesFoldersAfter(signedIn, 6.9);
+		expect(await backups()).toEqual(both);
+		await removesFoldersAfter(signedIn, 7.1);
+		expect(await backups()).toEqual([`filesBackup:${open}`]);
+		expect(await threadTurns(signedIn, old)).toHaveLength(1);
+	}, 60_000);
+
+	it("leaves no folder or backup when its bot is deleted", async () => {
+		const signedIn = await onComputer();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const { thread, turn } = await held(signedIn, "One", writer);
+		expect(await tries(signedIn, { thread, turn }, "ls")).toHaveProperty("ran");
+		await keepsFiles(signedIn, { [thread.bot.id]: "fix" });
+		await stop(context, workspaceId);
+		await start(context, workspaceId);
+		expect(await control(signedIn, "/working-files")).toEqual({ [thread.bot.id]: "fix" });
+		expect((await deleteBot(context, workspaceId, writer, [thread.id])).status).toBe(200);
+		await poll(() => control(signedIn, "/working-files")).toEqual({});
+		await poll(() => stored(signedIn, "filesBackup:")).toEqual({});
+	}, 60_000);
+
+	it("hears about a site it asked for only once it has a place again", async () => {
+		const signedIn = await onComputer();
+		const { context, workspaceId, botId } = signedIn;
+		await computer(context, workspaceId, [{ host: "github.com", kind: "navigation" }]);
+		await calls(signedIn, WORK_THREAD_NAME, "open_page", { url: REPOSITORY });
+		const thread = await started(signedIn, botId, TITLE);
+		await poll(() => standing(signedIn)).toEqual(["site"]);
+		await comesTo(signedIn, thread, "paused");
+		const other = await held(signedIn, "One");
+		for (const title of ["Two", "Three"]) await held(signedIn, title);
+		const page = await context.newPage();
+		await open(page, "/");
+		await page.getByRole("button", { name: "Desk, 1 request waiting" }).click();
+		const entry = page.getByRole("listitem", { name: `Ditto, for “${TITLE}”` });
+		await entry.getByRole("button", { name: "Allow", exact: false }).first().click();
+		await poll(async () => (await standing(signedIn))[0]).toBe("place");
+		const tellsAgain = 3_000;
+		await new Promise((resolve) => setTimeout(resolve, tellsAgain));
+		await comesTo(signedIn, thread, "paused");
+
+		await works(signedIn, "I read it.");
+		await says(signedIn, "Ditto", "Read.");
+		await call(signedIn, "stopWorkThread", [botId, other.thread.id, "a-turn"]);
+		await comesTo(signedIn, thread, "completed");
+		expect(await stored(signedIn, "tell:")).toEqual({});
 	}, 60_000);
 });
