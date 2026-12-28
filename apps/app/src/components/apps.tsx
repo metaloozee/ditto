@@ -767,7 +767,7 @@ function AccessPage({ app, variant }: { app: App; variant?: "outline" }) {
 				href={app.accessPage}
 				target="_blank"
 				rel="noreferrer"
-				className={buttonVariants({ variant })}
+				className={cn(buttonVariants({ variant }), "max-md:h-11")}
 			>
 				Open {app.name}’s access page
 			</a>
@@ -1039,11 +1039,12 @@ function Account({
 						<ReconnectButton
 							size="sm"
 							variant="secondary"
+							className="max-md:h-11"
 							connection={connection}
 							onReconnect={onReconnect}
 						/>
 					)}
-					<Button size="sm" variant="outline" onClick={onDisconnect}>
+					<Button size="sm" variant="outline" className="max-md:h-11" onClick={onDisconnect}>
 						Disconnect<span className="sr-only"> {who ?? app.name}</span>
 					</Button>
 				</div>
@@ -1067,7 +1068,7 @@ function ReconnectButton({
 }: {
 	connection: AppConnection;
 	onReconnect: AppsHandlers["onReconnect"];
-} & Pick<ComponentProps<typeof Button>, "size" | "variant">) {
+} & Pick<ComponentProps<typeof Button>, "size" | "variant" | "className">) {
 	const [leaving, setLeaving] = useState(false);
 	return (
 		<Button
@@ -1174,6 +1175,7 @@ function SavedRules({
 							<Button
 								size="sm"
 								variant="outline"
+								className="max-md:h-11"
 								onClick={async () => {
 									const reason = await onRemoveRule(connection.id, rule.id);
 									if (reason) refused(reason);
