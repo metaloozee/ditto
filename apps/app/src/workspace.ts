@@ -86,7 +86,7 @@ import {
 	refusalIn,
 } from "./pull-requests.ts";
 import { SharedProfile } from "./shared-profile.ts";
-import { type FileText, unmet, unproven } from "./task-check.ts";
+import { type FileText, quotesOneOf, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
 import { Threads } from "./threads.ts";
 import { Timeline } from "./timeline.ts";
@@ -135,6 +135,7 @@ import type {
 	ComputerPolicy,
 	ComputerStatus,
 	DelegatedTask,
+	EndedTurn,
 	FilesBackup,
 	FilesRestore,
 	FilesUnsaved,
@@ -146,7 +147,6 @@ import type {
 	ScreenWait,
 	IsolationCheck,
 	IsolationReport,
-	AppsRead,
 	Judgement,
 	Member,
 	NewRule,
@@ -2666,9 +2666,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return sent;
 	}
 
-	async endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void> {
+	async endedWithoutResult(bot: string, turn: string, had?: EndedTurn): Promise<void> {
 		if (!this.#worker(bot)) return;
-		await this.#deliverAfter(() => this.#tasks.endedWithoutResult(bot, turn, read));
+		await this.#deliverAfter(() => this.#tasks.endedWithoutResult(bot, turn, had));
 	}
 
 	async endedUnread(bot: string, turn: string): Promise<void> {
@@ -2716,10 +2716,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			);
 			return outcome ? { outcome } : over;
 		}
-		const lacking = await this.#unmet(task);
+		const steers = (task.result.steered ?? []).map(({ message }) => message);
+		const lacking = quotesOneOf(steers, findings) ? [] : await this.#unmet(task);
 		if (lacking.length) {
+			const unlessChanged = steers.length
+				? ", unless the owner's later words to the thread changed that: then quote those words in a finding"
+				: "";
 			return {
-				refused: `The result can't be accepted: ${lacking.join(" ")} Return it for that.`,
+				refused: `The result can't be accepted: ${lacking.join(" ")} Return it for that${unlessChanged}.`,
 			};
 		}
 		const evidence = await this.#evidenceIn(task.result.files, findings);
@@ -2727,7 +2731,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const why = unproven(
 			task.requires,
 			findings,
-			[task.result.text, ...evidence.texts],
+			[task.result.text, ...steers, ...evidence.texts],
 			evidence.cited,
 		);
 		if (why) return { refused: `The result can't be accepted: ${why}` };
@@ -2986,7 +2990,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		await this.#repairBotList();
 		if (returned && !returned.failed && !returned.stalled) {
-			const missing = await this.#unmet(task);
+			const isRedirected = returned.steered !== undefined;
+			const missing = isRedirected ? [] : await this.#unmet(task);
 			await this.#tellLaterFor(task.bot.id);
 			if (missing.length && this.#tasks.giveBack(taskId, id, missing) === "returned") return;
 			returned = this.#tasks.returned(id, taskId);

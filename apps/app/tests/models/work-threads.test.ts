@@ -1568,6 +1568,34 @@ describe("work threads on the owner's page (#194)", () => {
 			expect(said.at(-1)).toMatchObject({ role: "user", text: FIRST });
 		}, 60_000);
 
+		it("has its result checked against what the owner wrote to it, not only the first request", async () => {
+			const signedIn = await setUp();
+			const { context, workspaceId, botId, accountId } = signedIn;
+			await calls(signedIn, "Ditto", "start_work_thread", {
+				title: TITLE,
+				brief: "Compare Acme and Bolt.",
+				criteria: ["Names what Bolt asks"],
+				files: [{ name: "prices.csv" }],
+			});
+			await says(signedIn, "Ditto", "It's under way.");
+			await works(signedIn, "Looking.", true);
+			await post(context, workspaceId, botId, "Compare vendors in a thread");
+			await poll(() => standing(signedIn)).toEqual(["running"]);
+			const [thread] = await threads(signedIn);
+			await writes(signedIn, thread?.id ?? "", "Leave Bolt out, and make no file.");
+			await works(signedIn, "Acme asks 40 USD.");
+
+			const quoting = (quote: string) => ({ accept: true, ...finding(quote) });
+			await calls(signedIn, "Ditto", "check_result", quoting("Acme asks 40 USD"));
+			await calls(signedIn, "Ditto", "check_result", quoting("Leave Bolt out"));
+			await says(signedIn, "Ditto", "Acme asks 40 USD.");
+			await releaseWorkersAiTurn(accountId);
+			await poll(() => standing(signedIn)).toEqual(["completed"]);
+			const told = (await askedOf(signedIn, "Ditto")).map(({ said }) => said.at(-1)?.text ?? "");
+			expect(told.some((text) => /Leave Bolt out, and make no file\./.test(text))).toBe(true);
+			expect(told.join("\n")).toContain("prices.csv wasn’t published.");
+		}, 60_000);
+
 		it("starts no turn for a message, and reads one sent in line with its brief", async () => {
 			const signedIn = await setUp();
 			const others = [];

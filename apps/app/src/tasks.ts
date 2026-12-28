@@ -12,6 +12,7 @@ import {
 	type AssignOrder,
 	type CheckOutcome,
 	type DelegatedTask,
+	type EndedTurn,
 	type Finding,
 	type InstructionDelivery,
 	type InstructionOrder,
@@ -824,7 +825,7 @@ export class Tasks {
 		this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, appsOpened });
 	}
 
-	proposeResult(bot: string, { operation, turn, text, appsRead }: ProposedResult): void {
+	proposeResult(bot: string, { operation, turn, text, appsRead, steered }: ProposedResult): void {
 		const seen = `taskResult:${operation}`;
 		if (this.#storage.kv.get(seen)) return;
 		this.#noteAppsRead(bot, turn, { appsRead });
@@ -852,7 +853,8 @@ export class Tasks {
 			}
 			const at = new Date().toISOString();
 			const delivery = this.#toRequester(task);
-			const result = { operation, turn, text: said, files, at, delivery };
+			const heard = steered?.length ? { steered } : {};
+			const result = { operation, turn, text: said, files, at, delivery, ...heard };
 			this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, result });
 			if (!task.workThread) this.#timeline.proposed(task, result);
 			this.move(task.id, "waiting", { waitsFor: { kind: "check" } });
@@ -874,12 +876,12 @@ export class Tasks {
 		this.#storage.kv.put<Kept>(`task:${id}`, { ...task, result });
 	}
 
-	endedWithoutResult(bot: string, turn: string, read: AppsRead = {}): void {
+	endedWithoutResult(bot: string, turn: string, { steered, ...read }: EndedTurn = {}): void {
 		if (this.#hasEnded(turn)) return;
 		this.#noteAppsRead(bot, turn, read);
 		const task = this.#ofTurn(bot, turn);
 		if (task?.files.some((file) => file.turn === turn)) {
-			return this.proposeResult(bot, { operation: turn, turn, text: "" });
+			return this.proposeResult(bot, { operation: turn, turn, text: "", steered });
 		}
 		this.#storage.transactionSync(() => {
 			this.#checkEnded(bot, turn);
@@ -1022,6 +1024,7 @@ export class Tasks {
 			...(kept.workThread ? { workThread: true } : {}),
 			brief: briefOf(kept),
 			...(kept.instructions ? { instructions: kept.instructions } : {}),
+			...(result?.steered ? { steered: result.steered } : {}),
 			requires,
 			...appsReadIn(kept, parent),
 			...(failed ? { failed: missingFrom(kept) ?? [] } : {}),

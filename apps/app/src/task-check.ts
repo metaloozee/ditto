@@ -92,6 +92,12 @@ export async function unmet(
 
 const QUOTE_LENGTH = 8;
 
+export const quotesOneOf = (sources: readonly string[], findings: readonly Finding[]): boolean =>
+	findings.some(({ quote }) => {
+		const quoted = plain(quote);
+		return quoted.length >= QUOTE_LENGTH && sources.some((text) => plain(text).includes(quoted));
+	});
+
 export function unproven(
 	{ files = [], criteria = [] }: Requirements,
 	findings: readonly Finding[],

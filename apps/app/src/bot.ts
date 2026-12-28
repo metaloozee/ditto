@@ -2354,19 +2354,23 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const text = turn.proposed ?? (turn.status === "completed" ? turn.reply : undefined);
 		try {
 			const workspace = await this.#workspace();
+			const had = {
+				...appsReadIn(turn),
+				...(this.#workThread() ? { steered: this.#steeredSoFar() } : {}),
+			};
 			const wasRead = turn.status === "completed" || !this.#isWithdrawn(turnId);
 			for (const { id: delivery } of turn.joined ?? []) {
 				if (!wasRead) await workspace?.endedUnread(this.#botId, delivery);
 				else await workspace?.endedWithoutResult(this.#botId, delivery, appsReadIn(turn));
 			}
 			if (text === undefined || !turn.assignment)
-				await workspace?.endedWithoutResult(this.#botId, turnId, appsReadIn(turn));
+				await workspace?.endedWithoutResult(this.#botId, turnId, had);
 			else {
 				await workspace?.proposeResult(this.#botId, {
 					operation: turnId,
 					turn: turnId,
 					text,
-					...appsReadIn(turn),
+					...had,
 				});
 			}
 			return undefined;

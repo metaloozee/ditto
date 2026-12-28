@@ -583,7 +583,11 @@ export function appsReadIn(...parts: (AppsRead | undefined)[]): AppsRead {
 	return read.size > 0 ? { appsRead: [...read] } : {};
 }
 
-export interface ProposedResult extends AppsRead {
+export interface EndedTurn extends AppsRead {
+	steered?: TurnSteer[];
+}
+
+export interface ProposedResult extends EndedTurn {
 	operation: string;
 	turn: string;
 	text: string;
@@ -826,6 +830,7 @@ export interface ReturnedResult extends AppsRead {
 	workThread?: true;
 	brief?: string;
 	instructions?: Instruction[];
+	steered?: TurnSteer[];
 	requires?: Requirements;
 	failed?: string[];
 	within?: Omit<Assignment, "id" | "brief">;
@@ -1020,7 +1025,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	threadPostLive(bot: string, post: string): Promise<boolean>;
 	threadPostStarted(bot: string, post: string): Promise<boolean>;
 	threadPostReleased(bot: string, post: string): Promise<void>;
-	endedWithoutResult(bot: string, turn: string, read?: AppsRead): Promise<void>;
+	endedWithoutResult(bot: string, turn: string, had?: EndedTurn): Promise<void>;
 	endedUnread(bot: string, turn: string): Promise<void>;
 	readResultFile(
 		bot: string,
