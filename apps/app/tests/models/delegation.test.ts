@@ -8,6 +8,7 @@ import type {
 	AssignOrder,
 	DelegatedTask,
 	OrderingTurn,
+	ShellJob,
 	TaskAction,
 	TaskView,
 } from "../../src/workspace-rpc.ts";
@@ -998,6 +999,62 @@ describe("cancelling a task tree (#104)", () => {
 		expect((await cancel(signedIn, id)).status()).toBe(200);
 		expect((await decide(signedIn, asked)).status()).toBe(409);
 		await poll(() => statuses(signedIn, signedIn.botId)).toEqual(["stopped"]);
+	});
+});
+
+describe("a task whose turn waits for a command (#192)", () => {
+	async function jobStates({ context, workspaceId }: Owner) {
+		const response = await context.request.get(at(workspaceId, "/__test/computer/control/jobs"));
+		expect(response.status()).toBe(200);
+		return ((await response.json()) as ShellJob[]).map(({ state }) => state);
+	}
+
+	async function building() {
+		const signedIn = await setUp();
+		const { context, workspaceId, botId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		await computer(context, workspaceId, [], undefined, undefined, true);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		await replyToNextTurnOf(signedIn, "Writer", {
+			calls: [{ name: "shell", arguments: { command: "pnpm build", wait: true } }],
+		});
+		await reviewed(signedIn, '{"verdict": "allow"}');
+		const { assigned } = await order(signedIn, botId, "Writer");
+		await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+			"paused",
+		]);
+		return { signedIn, writer, id: assigned?.id ?? "" };
+	}
+
+	it("isn't stalled or nudged however long the command takes", async () => {
+		const { signedIn, writer } = await building();
+		const { context, workspaceId, accountId } = signedIn;
+		const asked = (await workersAiConversations(accountId)).length;
+		await watchEvery(context, workspaceId, 500);
+		await new Promise((resolve) => setTimeout(resolve, 6_000));
+		expect(await tasks(signedIn)).toMatchObject([{ state: "running" }]);
+		expect(await workersAiConversations(accountId)).toHaveLength(asked);
+		expect((await turns(signedIn, writer)).map(({ status }) => status)).toEqual(["paused"]);
+		await watchEvery(context, workspaceId, 60 * 60_000);
+	}, 60_000);
+
+	it("stops the command when the owner cancels the task", async () => {
+		const { signedIn, writer, id } = await building();
+		const { context, workspaceId } = signedIn;
+		const cancelled = await context.request.post(at(workspaceId, `/tasks/${id}/cancel`));
+		expect(cancelled.status()).toBe(200);
+		await poll(() => jobStates(signedIn)).toEqual(["killed"]);
+		await poll(async () => (await turns(signedIn, writer)).map(({ status }) => status)).toEqual([
+			"stopped",
+		]);
+	});
+
+	it("stops the command when the owner deletes the bot", async () => {
+		const { signedIn, writer, id } = await building();
+		const { context, workspaceId } = signedIn;
+		expect((await deleteBot(context, workspaceId, writer, [id])).status).toBe(200);
+		await poll(() => jobStates(signedIn)).toEqual(["killed"]);
 	});
 });
 

@@ -8,6 +8,7 @@ import type { BotTestRpc } from "./lib/test-stage.ts";
 import type {
 	ActionApproval,
 	AnsweredAction,
+	EndedCommand,
 	Assignment,
 	BlockedSite,
 	InstructionDelivery,
@@ -69,6 +70,7 @@ export interface Turn {
 	siteRequests?: TurnSiteRequest[];
 	waitsForSites?: string[];
 	waitsForAnswers?: string[];
+	waitsForCommands?: string[];
 	answered?: string[];
 	approvals?: TurnApproval[];
 	uncertain?: TurnApproval[];
@@ -92,6 +94,12 @@ export interface Turn {
 	shared?: TurnShare;
 	followed?: Followed[];
 }
+
+export const awaitsCommand = ({
+	waitsForAnswers = [],
+	waitsForCommands = [],
+}: Pick<Turn, "waitsForAnswers" | "waitsForCommands">): boolean =>
+	waitsForCommands.some((id) => waitsForAnswers.includes(id));
 
 export const staysInItsThread = (
 	turn: Pick<
@@ -320,6 +328,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	searchMemory(query: string): MemoryMatch[];
 	siteRequestChanged(accountId: string, request: BlockedSite): Promise<boolean>;
 	approvalAnswered(accountId: string, approval: ActionApproval): Promise<boolean>;
+	commandEnded(accountId: string, ended: EndedCommand): Promise<void>;
 	uncertainAnswered(accountId: string, answered: AnsweredAction): Promise<boolean>;
 	reconnectAnswered(accountId: string, request: ReconnectRequest): Promise<void>;
 	whyNoTasks(accountId: string): Promise<string | null>;

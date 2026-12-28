@@ -16,6 +16,7 @@
     "src/app-connections.ts",
     "src/composio.ts",
     "src/bot.ts",
+    "src/command-waits.ts",
     "src/conversation.ts",
     "src/core-memory.ts",
     "src/memory-files.ts",

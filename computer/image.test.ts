@@ -393,6 +393,15 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 			});
 		}, 60_000);
 
+		it("runs a command for up to an hour when asked, and stops it at its limit", async () => {
+			const start = (timeout?: number) => runCommand(shell, "true", { timeout });
+			await expect(start(3_600)).resolves.toMatchObject({ job: { state: "exited", exit: 0 } });
+			await expect(start(3_601)).resolves.toMatchObject({ status: 400 });
+			await expect(
+				runCommand(shell, "echo begun; sleep 20; echo ended", { timeout: 2 }),
+			).resolves.toMatchObject({ job: { state: "timed-out", exit: null, output: "begun\n" } });
+		}, 60_000);
+
 		it("refuses a bot name that would leave the bots' folder", async () => {
 			const refused = await fetch(`${shell}/jobs`, {
 				method: "POST",

@@ -30,7 +30,7 @@ import type {
 	TurnStatus,
 	TurnSteer,
 } from "#/bot-rpc.ts";
-import { MESSAGE_LENGTH, searched, sharesOf, staysInItsThread } from "#/bot-rpc.ts";
+import { awaitsCommand, MESSAGE_LENGTH, searched, sharesOf, staysInItsThread } from "#/bot-rpc.ts";
 import {
 	AppApprovalRequest,
 	MissingApp,
@@ -235,6 +235,7 @@ interface Exchange {
 	thread?: Turn["thread"];
 	reply: string;
 	status: TurnStatus | "refused" | "queued";
+	isAwaitingCommand?: boolean;
 	at: string;
 	pair?: Turn["pair"];
 	interruption?: Turn["interruption"];
@@ -270,6 +271,9 @@ const ENDED: Partial<Record<Exchange["status"], string>> = {
 const waits = (exchange: Exchange) =>
 	exchange.status === "interrupted" || exchange.status === "queued";
 
+const isWorking = (exchange: Exchange) =>
+	exchange.status === "running" || exchange.isAwaitingCommand === true;
+
 const unsettled = (exchange: Exchange) =>
 	exchange.status === "running" || exchange.status === "paused" || waits(exchange);
 
@@ -283,6 +287,7 @@ const fromTurn = (turn: Turn): Exchange => ({
 	thread: turn.thread,
 	reply: turn.reply,
 	status: turn.status,
+	isAwaitingCommand: turn.status === "paused" && awaitsCommand(turn),
 	at: turn.startedAt,
 	pair: turn.pair,
 	interruption: turn.interruption,
@@ -743,7 +748,7 @@ function Home() {
 		});
 	};
 
-	const running = exchanges.some((exchange) => exchange.status === "running");
+	const running = exchanges.some(isWorking);
 	const queueing =
 		exchanges.some(waits) || access.connections.some((each) => each.fault === "Throttled");
 	const pair = override ?? view.defaultPair;
@@ -1281,7 +1286,8 @@ function Home() {
 
 	const stopAndTakeBack = async () => {
 		const id = botId;
-		const shown = exchanges.filter((exchange) => exchange.status === "running");
+		const running = exchanges.filter((exchange) => exchange.status === "running");
+		const shown = running.length ? running : exchanges.filter(isWorking);
 		const turn = shown.filter((exchange) => exchange.id).at(-1) ?? shown.at(-1);
 		const named = turn?.id ?? turn?.key;
 		if (!named) return;
@@ -1838,7 +1844,7 @@ function ExchangeAfter({
 	const listen = useCallback((tell: () => void) => replies.listen(id, tell), [replies, id]);
 	const reply = useSyncExternalStore(listen, () => replies.read(id), noStream) ?? exchange.reply;
 	const ended = (exchange.status === "failed" && exchange.problem) || ENDED[exchange.status];
-	const cut = exchange.status === "running" && link !== "live";
+	const cut = isWorking(exchange) && link !== "live";
 	const done = exchange.status !== "running";
 	const asked = [
 		...(exchange.siteRequests ?? []).map((each) => ({
@@ -1897,11 +1903,11 @@ function ExchangeAfter({
 					{piece.asked.card()}
 				</Fragment>
 			))}
-			{(rest || ended || running) && (
+			{(rest || ended || isWorking(exchange)) && (
 				<ReplyBubble
 					text={rest}
-					running={running}
-					work={cut ? false : exchange.work}
+					running={isWorking(exchange)}
+					work={cut ? false : exchange.isAwaitingCommand ? "computer" : exchange.work}
 					use={inUse ? appUseOf(inUse, running) : undefined}
 				>
 					{ended && <ReplyEnded>{ended}</ReplyEnded>}

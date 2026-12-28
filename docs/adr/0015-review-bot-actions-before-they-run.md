@@ -40,6 +40,6 @@ A change has its own dispatch path beside the one for commands. It never starts 
 
 An unanswered approval does not start the computer. A granted approval expires after 15 minutes if unused. The Workspace keeps the decision and retries delivery to the Bot. The Bot resumes the same turn on its original pair only if that request caused its current pause. Undo on an older card cannot answer a newer request.
 
-Run a development server in the foreground. The runner tracks the job for up to ten minutes within the computer’s lifetime. Ending the job stops its process group. A detached process may remain until the computer stops and does not count as active work.
+Run a development server in the foreground. The runner stops a job after ten minutes, or after the limit the bot asked for, at most an hour, and never lets one outlive the computer. The limit isn’t part of the approved action, so the approval card doesn’t show it. Ending the job stops its process group. A detached process may remain until the computer stops and does not count as active work.
 
 Review costs a model call and can be wrong. The Workspace enforces membership, approved sites and exact approvals in code. Shell review grants no access to an app connection, and nothing an app returned can authorise a command: the reviewer sees the owner's words, not the app's. Screen actions have their own bounded inputs. Treat command output, even from local files, as unverified.

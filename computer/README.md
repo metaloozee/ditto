@@ -71,7 +71,7 @@ An action that lands on anything but a web page is undone and nothing there is r
 
 | Request              | Answer                                                                                                                              |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /jobs`         | Starts `{command, bot, timeout?, operation?}`                                                                                       |
+| `POST /jobs`         | Starts `{command, bot, timeout?, operation?}`, and stops it after `timeout` seconds: 600 if not given, 3600 at most                 |
 | `GET /jobs`          | Whether a command still runs. `?operation=` finds the job of an order whose answer was lost                                         |
 | `GET /jobs/<id>`     | The job. `?wait=` waits up to that many seconds for it to end                                                                       |
 | `DELETE /jobs/<id>`  | Stops the command and its process group                                                                                             |

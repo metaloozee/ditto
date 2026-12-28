@@ -21,7 +21,8 @@ SHELL = pwd.getpwnam("shell")
 BOT = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\Z")
 OPERATION = BOT
 MAX_COMMAND = 2_000
-MAX_TIMEOUT = 600
+DEFAULT_TIMEOUT = 600
+MAX_TIMEOUT = 3_600
 MAX_WAIT = 60
 HEAD = TAIL = 15_000
 KEEP = 50
@@ -271,7 +272,7 @@ def keep(job: Job) -> None:
 def start(sent) -> tuple[int, dict]:
     if not isinstance(sent, dict):
         return 400, {"error": "send {command, bot}"}
-    command, bot, timeout = sent.get("command"), sent.get("bot"), sent.get("timeout", MAX_TIMEOUT)
+    command, bot, timeout = sent.get("command"), sent.get("bot"), sent.get("timeout", DEFAULT_TIMEOUT)
     if not isinstance(command, str) or not 0 < len(command) <= MAX_COMMAND or "\0" in command:
         return 400, {"error": f"command takes up to {MAX_COMMAND} characters"}
     if not isinstance(bot, str) or not BOT.match(bot):
