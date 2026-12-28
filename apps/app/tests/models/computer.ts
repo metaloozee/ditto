@@ -1,7 +1,7 @@
 import type { BrowserContext } from "playwright";
 import { expect } from "vite-plus/test";
 
-import type { BlockedSite } from "../../src/workspace-rpc.ts";
+import type { BlockedSite, ComputerStatus } from "../../src/workspace-rpc.ts";
 import { fenced } from "../workspace/fence.ts";
 
 export type Block = {
@@ -35,6 +35,17 @@ export async function start(context: BrowserContext, workspaceId: string) {
 
 export async function stop(context: BrowserContext, workspaceId: string) {
 	expect((await context.request.post(at(workspaceId, "/computer/stop"))).status()).toBe(200);
+}
+
+export async function reachDeadline(context: BrowserContext, workspaceId: string) {
+	const reached = await context.request.post(at(workspaceId, "/__test/computer/expire-lifetime"));
+	expect(reached.status(), await reached.text()).toBe(204);
+}
+
+export async function computerStatus(context: BrowserContext, workspaceId: string) {
+	const response = await context.request.get(at(workspaceId, "/computer"));
+	expect(response.status()).toBe(200);
+	return (await response.json()) as ComputerStatus;
 }
 
 export async function blockedSites(context: BrowserContext, workspaceId: string) {

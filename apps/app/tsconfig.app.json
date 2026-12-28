@@ -17,6 +17,7 @@
     "src/composio.ts",
     "src/bot.ts",
     "src/command-waits.ts",
+    "src/computer-lifetime.ts",
     "src/conversation.ts",
     "src/core-memory.ts",
     "src/memory-files.ts",
@@ -31,6 +32,7 @@
     "tests/app-access.test.ts",
     "tests/app-connections.test.ts",
     "tests/app-calls.test.ts",
+    "tests/computer-lifetime.test.ts",
     "tests/tasks.test.ts",
     "tests/threads.test.ts",
     "tests/timeline.test.ts"

@@ -114,6 +114,9 @@ export class Website extends Cloudflare.Website.Vite<Website>()(
 				COMPUTER_LIFETIME_SECONDS: Config.String("COMPUTER_LIFETIME_SECONDS").pipe(
 					Config.withDefault("3600"),
 				),
+				COMPUTER_MAX_LIFETIME_SECONDS: Config.String("COMPUTER_MAX_LIFETIME_SECONDS").pipe(
+					Config.withDefault("14400"),
+				),
 				SCREEN_LIMIT: Config.String("SCREEN_LIMIT").pipe(Config.withDefault("2")),
 				CREDENTIALS_ENCRYPTION_KEY: Config.Redacted("CREDENTIALS_ENCRYPTION_KEY"),
 				...workersAi,

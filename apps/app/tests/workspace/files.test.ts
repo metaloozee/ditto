@@ -1,8 +1,10 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import type { BrowserContext } from "playwright";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { signInWithGitHub, gitHubUser, keepSignedIn, newVisitor, open } from "../auth/visitor.ts";
-import { computer as standInComputer } from "../models/computer.ts";
+import { computer as standInComputer, computerStatus, reachDeadline } from "../models/computer.ts";
 import { addSpecialist, botConversation, owner as botOwner, post } from "../models/owner.ts";
 import {
 	replyToNextTurnOf,
@@ -12,6 +14,7 @@ import {
 	useIncluded,
 	workersAiConversations,
 } from "../models/workers-ai.ts";
+import { fenced } from "./fence.ts";
 
 async function owner() {
 	const visitor = await newVisitor();
@@ -411,5 +414,95 @@ describe("a workspace's private files", () => {
 		expect((await context.request.delete(prices!.link)).status()).toBe(204);
 		await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 		await named.getByText("prices.md · Deleted").first().waitFor();
+	}, 60_000);
+});
+
+describe("the bots' folders when the computer reaches its deadline (#208)", () => {
+	async function team() {
+		const signedIn = await botOwner();
+		const { context, workspaceId } = signedIn;
+		const writer = await addSpecialist(context, workspaceId, "Writer");
+		const instance = async (answers: Record<string, unknown> = {}) => {
+			const scripted = await context.request.put(at(workspaceId, "/__test/computer/synthetic"), {
+				data: { isolation: fenced(workspaceId), ...answers },
+			});
+			expect(scripted.status(), await scripted.text()).toBe(204);
+		};
+		const saved = async (bot: string) =>
+			(await read(context, workspaceId, `home/${bot}.tar.gz`)).body;
+		await instance();
+		await start(context, workspaceId);
+		return { ...signedIn, writer, instance, saved };
+	}
+
+	it("are saved first, and nothing is said about them", async () => {
+		const { context, workspaceId, botId, writer, instance, saved } = await team();
+		await instance({ workingFiles: { [botId]: "plan", [writer]: "draft" } });
+		await reachDeadline(context, workspaceId);
+		const status = await computerStatus(context, workspaceId);
+		expect(status).toMatchObject({ computer: "stopped" });
+		expect(status).not.toHaveProperty("filesUnsaved");
+		expect([await saved(botId), await saved(writer)]).toEqual(["plan", "draft"]);
+	});
+
+	it("don't hold up the stop when saving runs out of time, and the status names whose weren't saved until a deadline stop saves them", async () => {
+		const { context, workspaceId, botId, writer, instance, saved } = await team();
+		try {
+			await instance({ workingFiles: { [botId]: "plan 1", [writer]: "draft 1" } });
+			await stop(context, workspaceId);
+			await start(context, workspaceId);
+			await instance({
+				workingFiles: { [botId]: "plan 2", [writer]: "draft 2" },
+				holdsBackups: true,
+			});
+			const began = Date.now();
+			await reachDeadline(context, workspaceId);
+			expect(Date.now() - began).toBeLessThan(20_000);
+			const lost = await computerStatus(context, workspaceId);
+			expect(lost).toMatchObject({
+				computer: "stopped",
+				filesUnsaved: { stoppedAt: expect.any(String), bots: [botId, writer] },
+			});
+			expect([await saved(botId), await saved(writer)]).toEqual(["plan 1", "draft 1"]);
+
+			expect((await context.request.post(at(workspaceId, "/__test/evict"))).status()).toBe(204);
+			await instance();
+			await start(context, workspaceId);
+			expect(await computerStatus(context, workspaceId)).toMatchObject({
+				computer: "running",
+				filesUnsaved: lost.filesUnsaved,
+			});
+
+			await instance({ workingFiles: { [writer]: "draft 3" }, failsBackups: [botId] });
+			await reachDeadline(context, workspaceId);
+			expect((await computerStatus(context, workspaceId)).filesUnsaved?.bots).toEqual([botId]);
+			expect(await saved(writer)).toBe("draft 3");
+
+			await instance();
+			await start(context, workspaceId);
+			await reachDeadline(context, workspaceId);
+			expect(await computerStatus(context, workspaceId)).not.toHaveProperty("filesUnsaved");
+		} finally {
+			await stop(context, workspaceId);
+		}
+	}, 90_000);
+
+	it("don't hold up an owner who switches the computer off while they are being saved", async () => {
+		const { context, workspaceId, botId, instance } = await team();
+		await instance({ workingFiles: { [botId]: "plan" }, holdsBackups: true });
+		const due = await context.request.post(
+			at(workspaceId, "/__test/computer/expire-lifetime?in=1"),
+		);
+		expect(due.status()).toBe(204);
+		await sleep(3_000);
+		const began = Date.now();
+		await expect(stop(context, workspaceId)).resolves.toMatchObject({ computer: "stopped" });
+		expect(Date.now() - began).toBeLessThan(4_000);
+
+		await instance();
+		await start(context, workspaceId);
+		await sleep(9_000);
+		expect(await computerStatus(context, workspaceId)).toMatchObject({ computer: "running" });
+		await stop(context, workspaceId);
 	}, 60_000);
 });
