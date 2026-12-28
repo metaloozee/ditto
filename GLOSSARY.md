@@ -139,7 +139,7 @@ _Avoid_: Right panel, right sidebar
 
 **Shared computer**
 
-A workspace’s on-demand Linux computer for running programs, using a public browser, and working with files. Its disk and running processes are untrusted. Bots share the files and the computer has no authority to use the owner’s accounts.
+A workspace’s on-demand Linux computer for running programs, using a public browser, and working with files. Its disk and running processes are untrusted. Bots share the files, private code among them, and the computer has no authority to use the owner’s accounts. Git on it can reach a repository under **Private repository access**, but the token is added outside it.
 _Avoid_: Sandbox, desktop, VM
 
 **Screen**
@@ -184,6 +184,11 @@ The preferences and facts the owner explicitly shares for use by the whole team.
 **App connection**
 
 Permission the owner gives Ditto to use one account at an external service on their behalf. Composio holds the access. Two accounts of one app are two app connections. Access is per bot: the owner switches an app connection on for each bot, and for GitHub chooses which repositories that bot can use. A new app connection is off for every bot. An app connection is separate from a Ditto sign-in method and from a model connection.
+
+**Private repository access**
+
+Permission for Ditto to download code from the private repositories the owner picked on GitHub. It comes from the deployment's GitHub App, not from Composio, so it is apart from the GitHub **App connection**, though the owner sees one GitHub with one Disconnect. A repository opens only when the owner chose it on GitHub and also switched it on for the bot. Only that bot's work threads use it.
+_Avoid_: Installation, GitHub App access
 
 **Deliverable**
 
