@@ -229,6 +229,7 @@ describe("a work thread (#193)", () => {
 			"history_search",
 			"missing_app",
 			"open_page",
+			"open_pull_request",
 			"propose_result",
 			"publish_file",
 			"shell",
