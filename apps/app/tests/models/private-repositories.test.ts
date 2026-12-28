@@ -670,6 +670,29 @@ describe("pushing a branch and opening a pull request (#213)", () => {
 		expect(await code.pushes()).toBe(0);
 	}, 170_000);
 
+	it("has Ditto's own Git stopped before the computer goes to another thread", async () => {
+		const code = await cloned("Read it");
+		const { run, commits, opens, worker } = code;
+		await commits("a.txt");
+		const other = await held(code, "Another");
+		await run("cd web && rm .git/config && mkfifo .git/config");
+		const reading = opens();
+		const gitRuns = "ps -eo comm= | grep -qx git";
+		const isReading = async () => (await runs(code, worker, gitRuns)).exit === 0;
+		await expect.poll(isReading, { timeout: 20_000 }).toBe(true);
+		expect(await sends(code, other, gitRuns)).toMatchObject({ refused: "computer-busy" });
+
+		await call(code, "stopWorkThread", [code.botId, worker.task, "a-turn"]);
+		const next = async () => {
+			const sent = await sends(code, other, gitRuns);
+			if (!("ran" in sent)) return undefined;
+			return (await call<ShellJob>(code, "job", [other.thread, sent.ran.answer.job, 50])).exit;
+		};
+		await expect.poll(next, { timeout: 30_000 }).toBe(1);
+		expect(await reading).toEqual({ refused: "cancelled" });
+		await releaseWorkersAiTurn(code.accountId);
+	}, 170_000);
+
 	it("looks on GitHub after a lost answer, and never pushes or opens twice", async () => {
 		const code = await cloned("Lose it");
 		const { commits, opens, waits, answers, settles, branch, pulls, pushes } = code;

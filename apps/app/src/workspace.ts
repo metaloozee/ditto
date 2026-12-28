@@ -1554,7 +1554,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#worker(worker) ? this.#cancelled(worker, turn) : { refused: "not-a-member" };
 	}
 
-	#barredFromComputer(worker: string, turn: string): BarredFromComputer | undefined {
+	async #barredFromComputer(worker: string, turn: string): Promise<BarredFromComputer | undefined> {
+		await this.#tellLaterFor(worker);
 		const barred = this.#barred(worker, turn);
 		if (barred || !this.#isWorkThread(worker)) return barred;
 		const answer = this.#tasks.takeComputer(worker, turn);
@@ -2386,7 +2387,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return view ? { worker: task.bot.id, view } : null;
 	}
 
-	workThreadSaid(thread: string, turn: string, text: string): void {
+	async workThreadSaid(thread: string, turn: string, text: string): Promise<void> {
+		await this.#tellLater();
 		const task = this.#tasks.ofTurn(thread, turn);
 		if (!task || isFinal(task) || !this.#workThreads.said(thread, text)) return;
 		this.#tasks.changed(task.id);
@@ -3250,7 +3252,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async act(bot: string, turn: string, sent: unknown, lastAsk = false): Promise<ActedOnScreen> {
 		const action = parseScreenAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
-		const barred = this.#barredFromComputer(bot, turn);
+		const barred = await this.#barredFromComputer(bot, turn);
 		if (barred) return barred;
 		const found = this.#screenFor(bot);
 		if ("holders" in found) return this.#waitForScreen(bot, turn, found.holders, lastAsk);
@@ -3375,7 +3377,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		turn: string,
 		action: ScreenAction,
 	): Promise<ActedOnScreen> {
-		const barred = this.#barredFromComputer(bot, turn);
+		const barred = await this.#barredFromComputer(bot, turn);
 		if (barred) return barred;
 		const looks = action.kind === "read" || action.kind === "navigate";
 		const takesInput = (use: ScreenUse | undefined) =>
@@ -3385,7 +3387,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { refused: "read-first" };
 		}
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
-		const barredSince = this.#barredFromComputer(bot, turn);
+		const barredSince = await this.#barredFromComputer(bot, turn);
 		if (barredSince) return barredSince;
 
 		const last = this.#screenUse(screen);
@@ -3412,7 +3414,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!opened.ok) throw screenError(answer, opened.status);
 			unread = last?.unread || blank || (answer as { started?: unknown } | null)?.started === true;
 		}
-		const barredNow = this.#barredFromComputer(bot, turn);
+		const barredNow = await this.#barredFromComputer(bot, turn);
 		if (barredNow) return barredNow;
 		const ended = this.#ended;
 		const use: ScreenUse = { bot, turn, held: true, superseded, usedAt: Date.now(), unread, after };
@@ -3488,7 +3490,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 						return await this.#runCommand(send, rule ? { rule } : {});
 					}
 					if (verdict === "unreviewed") {
-						return this.#barredFromComputer(bot, turn) ?? { refused: "needs-review" };
+						return (await this.#barredFromComputer(bot, turn)) ?? { refused: "needs-review" };
 					}
 				}
 				return this.#askOwner({ bot, task: scope, turn, action, digest });
@@ -3759,7 +3761,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					)
 				: undefined;
 		if (waiting) return { refused: "awaiting-approval", approval: waiting };
-		const busy = this.#barredFromComputer(bot, turn);
+		const busy = await this.#barredFromComputer(bot, turn);
 		if (busy) {
 			if (busy.refused === "computer-busy") {
 				for (const each of this.#pushesAsked(bot, turn, asked, ["approved"])) {
@@ -3808,6 +3810,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				return (await this.#unanswered(before, turn)) ?? this.#push(planned, { retry: before });
 			}
 		}
+		await this.#tellLaterFor(bot);
 		const barredSince = this.#barred(bot, turn);
 		if (barredSince) return barredSince;
 		const latest = this.#approvalOf(task, planned);
@@ -3851,14 +3854,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		{ approval, retry }: Pick<Permit, "approval" | "retry">,
 	): Promise<PushOutcome> {
 		const { bot, turn, action } = sent;
-		const whyNot = (): PushOutcome | undefined => {
-			const barred = this.#barredFromComputer(bot, turn);
+		const whyNot = async (): Promise<PushOutcome | undefined> => {
+			const barred = await this.#barredFromComputer(bot, turn);
 			if (approval && barred?.refused === "computer-busy") this.#holdUp(approval.id);
 			if (barred || this.#hasAccessFor(bot, action)) return barred;
 			return { problem: whyGitRefused("not-switched-on", action.repository) };
 		};
 		await this.#lookAtPushesLater();
-		const early = whyNot();
+		const early = await whyNot();
 		if (early) return early;
 		let used: ActionApproval | undefined;
 		if (approval) {
@@ -3875,7 +3878,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const dispatch = await this.#dispatches.begin({ ...sent, by } as const, used);
 		await this.#lookAtPushesLater();
 		if (used) this.#desk.changed();
-		const late = whyNot();
+		const late = await whyNot();
 		if (late) {
 			this.#dispatches.update<PushDispatch>(dispatch, { status: "refused" });
 			return late;
@@ -3899,7 +3902,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				this.#dispatches.update<PushDispatch>(dispatch, { status: "refused" });
 				return { problem: "GitHub refused the push, so nothing changed there.", said: refusal };
 			}
-			return this.#lost(this.#dispatches.update<PushDispatch>(dispatch, { missing: true }), turn);
+			return this.#lost(dispatch, turn, { missing: true });
 		}
 		return this.#lost(dispatch, turn);
 	}
@@ -3932,6 +3935,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			);
 		}
 		const { opened } = answer;
+		await this.#tellLaterFor(bot);
 		this.ctx.storage.transactionSync(() => {
 			this.#dispatches.update<PushDispatch>(sent, { status: "done", opened });
 			this.#tasks.pullRequestOpened(task, opened);
@@ -3959,10 +3963,14 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return found.refused === "unavailable" ? "unavailable" : "no-access";
 	}
 
-	async #unheardPush(sent: PushDispatch, turn: string): Promise<NotRun | undefined> {
-		if (sent.status !== "unknown") return undefined;
-		if (!isLookedFor(sent)) return this.#unanswered(sent, turn);
-		const standing = await this.#standingOf(sent);
+	async #unheardPush(before: PushDispatch, turn: string): Promise<NotRun | undefined> {
+		if (before.status !== "unknown") return undefined;
+		if (!isLookedFor(before)) return this.#unanswered(before, turn);
+		const standing = await this.#standingOf(before);
+		await this.#tellLaterFor(before.bot);
+		const sent = this.#dispatches.get(before.task, before.id);
+		if (!sent || !isPushDispatch(sent)) return undefined;
+		if (!isLookedFor(sent)) return this.#unheardPush(sent, turn);
 		if (standing === "arrived") {
 			this.ctx.storage.transactionSync(() => {
 				this.#arrived(sent);
@@ -3973,7 +3981,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return undefined;
 		}
 		if (standing !== "absent") return this.#lost(sent, turn);
-		return this.#lost(this.#dispatches.update<PushDispatch>(sent, { missing: true }), turn);
+		return this.#lost(sent, turn, { missing: true });
 	}
 
 	async #lookAtPushesLater(): Promise<void> {
@@ -4197,7 +4205,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (sent.status === "unknown") this.#desk.changed();
 	}
 
-	async #lost(before: Dispatch, turn: string): Promise<NotRun> {
+	async #lost(
+		before: Dispatch,
+		turn: string,
+		found: Pick<PushDispatch, "missing"> = {},
+	): Promise<NotRun> {
 		await this.#tellLaterFor(before.bot);
 		const sent = this.#dispatches.get(before.task, before.id) ?? before;
 		const isAnsweredMeanwhile = sent.answer !== undefined && before.answer === undefined;
@@ -4207,7 +4219,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.ctx.storage.transactionSync(() => {
 			const lost = this.#dispatches.update<Dispatch>(
 				{ ...asked, tooLate: undefined },
-				{ turn, status: "unknown", lostAt },
+				{ turn, status: "unknown", lostAt, ...found },
 			);
 			if (this.#tasks.get(sent.task)) {
 				this.#tasks.waitOnOwner(sent.task, turn, uncertainWait(lost));
@@ -4228,17 +4240,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		sent: Proposed<ShellAction>,
 		{ approval, rule, retry }: Permit,
 	): Promise<GatedOutcome> {
-		const barred = () => {
-			const why = this.#barredFromComputer(sent.bot, sent.turn);
+		const barred = async () => {
+			const why = await this.#barredFromComputer(sent.bot, sent.turn);
 			if (approval && why?.refused === "computer-busy") this.#holdUp(approval.id);
 			return why;
 		};
-		const mustWait = barred();
+		const mustWait = await barred();
 		if (mustWait) return mustWait;
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		const cursor = await this.#shellCursor();
 		if (this.#isWorkThread(sent.bot)) await this.#keepFolderFor(sent);
-		const barredBefore = barred();
+		const barredBefore = await barred();
 		if (barredBefore) return barredBefore;
 		let used: ActionApproval | undefined;
 		if (approval) {

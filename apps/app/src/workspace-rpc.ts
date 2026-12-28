@@ -994,7 +994,7 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 	): Promise<{ stopped: DelegatedTask } | { refused: string }>;
 	workThreadsOf(bot: string): WorkThreadView[];
 	workThread(id: string): { worker: string; view: WorkThreadView } | null;
-	workThreadSaid(thread: string, turn: string, text: string): void;
+	workThreadSaid(thread: string, turn: string, text: string): Promise<void>;
 	taskStarted(bot: string, turn: string): Promise<void>;
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;
