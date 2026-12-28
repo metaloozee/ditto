@@ -124,10 +124,16 @@ export type UnrevokedApp = Pick<AppConnection, "id" | "app" | "who"> & {
 	why: WhyUnrevoked;
 };
 
+export type PrivateCode =
+	| { state: "absent"; problem?: "cancelled" | "failed" | "removed" }
+	| { state: "added"; repositories: number; problem?: "cancelled" | "failed" }
+	| { state: "not-set-up" };
+
 export interface RepositoryChoice {
 	chosen: readonly string[];
 	available: readonly string[] | "loading" | "unavailable";
 	isCut?: boolean;
+	hasPrivateCode?: boolean;
 }
 
 export interface BotApp {

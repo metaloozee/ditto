@@ -651,6 +651,13 @@ function DesignSystem() {
 						App connections prototype
 					</Link>
 					<Link
+						to="/design/private-repositories"
+						search={{ state: "new" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						Private repositories prototype
+					</Link>
+					<Link
 						to="/design/team"
 						search={{ state: "thread" }}
 						className={buttonVariants({ variant: "outline", className: "self-start" })}
