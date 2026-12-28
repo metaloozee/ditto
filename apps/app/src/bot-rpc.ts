@@ -340,6 +340,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 	instructed(instruction: InstructionDelivery): Promise<void>;
 	resultReturned(accountId: string, result: ReturnedResult): Promise<void>;
 	threadMessage(accountId: string, delivery: ThreadDelivery): Promise<void>;
+	computerFree(accountId: string, wait: string, turnId: string): Promise<void>;
 	withdraw(turns: string[]): Promise<void>;
 	erase(): Promise<void>;
 	lookAfter(

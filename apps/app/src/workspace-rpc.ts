@@ -207,7 +207,13 @@ export const SCREEN_SIZE = { width: 1280, height: 800 };
 
 export const SCREEN_LIMITS = { typed: 500, scroll: 10 };
 
+export interface ComputerBusy {
+	refused: "computer-busy";
+	wait: string;
+}
+
 export type ActedOnScreen =
+	| ComputerBusy
 	| {
 			refused: "stopped" | "not-a-member" | "not-an-action" | "read-first" | "cancelled" | "busy";
 			detail?: string;
@@ -407,6 +413,7 @@ export interface ReviewNeeded {
 }
 
 export type NotRun =
+	| ComputerBusy
 	| { refused: "denied"; rule: ActionRule }
 	| { refused: "needs-review" }
 	| {

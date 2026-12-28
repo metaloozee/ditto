@@ -93,7 +93,10 @@ export interface ShellOrder {
 
 export interface Computer {
 	openPage(turnId: string, url: string): Promise<{ text: string; pause: boolean }>;
-	useScreen(turnId: string, action: Record<string, unknown>): Promise<string>;
+	useScreen(
+		turnId: string,
+		action: Record<string, unknown>,
+	): Promise<{ text: string; pause: boolean }>;
 	shell(turnId: string, order: ShellOrder): Promise<{ text: string; pause: boolean }>;
 	publish(turnId: string, path: string): Promise<string>;
 }
@@ -160,8 +163,8 @@ function screenTool(computer: Computer, turnId: () => string | null) {
 		execute: async ({ action, ...rest }) => {
 			const id = turnId();
 			if (!id) return { output: [{ type: "text", text: "No turn is running." }] };
-			const text = await computer.useScreen(id, { kind: action, ...rest });
-			return { output: [{ type: "text", text }] };
+			const { text, pause } = await computer.useScreen(id, { kind: action, ...rest });
+			return { output: [{ type: "text", text }], control: { terminate: pause } };
 		},
 	};
 	return tool;

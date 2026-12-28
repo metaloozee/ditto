@@ -125,6 +125,7 @@ import type {
 	Assignment,
 	BlockedSite,
 	ChangeOutcome,
+	ComputerBusy,
 	ChangeStanding,
 	EndedCommand,
 	GatedAction,
@@ -418,7 +419,7 @@ function describeOpened(opened: OpenedPage): string {
 }
 
 const NOT_ON_SCREEN: Record<
-	Extract<ActedOnScreen, { refused: unknown }>["refused"] | "ended",
+	Exclude<Extract<ActedOnScreen, { refused: unknown }>, ComputerBusy>["refused"] | "ended",
 	string
 > = {
 	ended: "The turn ended, so nothing happened on your screen.",
@@ -510,12 +511,24 @@ function isUncertainBack(payload: unknown): payload is UncertainBack {
 	);
 }
 
+const COMPUTER_BACK = "computer-back";
+
+const computerBackSchema = z.object({
+	accountId: z.string(),
+	wait: z.string(),
+	turnId: z.string(),
+});
+
+const computerTurn = (turn: Turn) =>
+	`It's your turn on the computer now. What you asked for there hasn't happened, so do it again, then carry on.\nThis was in ${taskOf(turn)}`;
+
 const CARRIES_ON: ReadonlySet<string> = new Set([
 	CARRY_ON,
 	APPROVAL_BACK,
 	UNCERTAIN_BACK,
 	RECONNECT_BACK,
 	COMMAND_BACK,
+	COMPUTER_BACK,
 ]);
 
 const commandBackSchema: z.ZodMiniType<{ accountId: string; ended: EndedCommand }> = z.object({
@@ -1180,6 +1193,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === COMMAND_BACK) {
 			const back = commandBackSchema.safeParse(payload);
 			return back.success ? this.#commandBack(back.data) : undefined;
+		}
+		if (job.fn === COMPUTER_BACK) {
+			const back = computerBackSchema.safeParse(payload).data;
+			if (!back) return undefined;
+			return this.#answerBack(back.accountId, back.turnId, back.wait, computerTurn);
 		}
 		if (job.fn === STOP_AWAITED) {
 			return this.#stopAwaited(job.id.slice(STOP_AWAITED.length + 1));
@@ -1902,6 +1920,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			fn: COMMAND_BACK,
 			time: Date.now(),
 			payload: { accountId, ended },
+		});
+	}
+
+	async computerFree(accountId: string, wait: string, turnId: string): Promise<void> {
+		await this.#lifecycle.jobs.push({
+			id: `${COMPUTER_BACK}:${turnId}:${wait}`,
+			fn: COMPUTER_BACK,
+			time: Date.now(),
+			payload: { accountId, wait, turnId },
 		});
 	}
 
@@ -2997,16 +3024,20 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
-	async #useScreen(turnId: string, action: Record<string, unknown>): Promise<string> {
+	async #useScreen(
+		turnId: string,
+		action: Record<string, unknown>,
+	): Promise<{ text: string; pause: boolean }> {
+		const said = (text: string) => ({ text, pause: false });
 		try {
 			const workspace = await this.#workspace();
-			if (!workspace) return NOT_ON_SCREEN["not-a-member"];
+			if (!workspace) return said(NOT_ON_SCREEN["not-a-member"]);
 			const running = this.#running?.id === turnId ? this.#running : null;
 			const seconds = Number(this.env.SCREEN_WAIT_SECONDS ?? SCREEN_WAIT_SECONDS);
 			const until = Date.now() + seconds * 1000;
 			let acted: ActedOnScreen;
 			while (true) {
-				if (!running || running.controller.signal.aborted) return NOT_ON_SCREEN.ended;
+				if (!running || running.controller.signal.aborted) return said(NOT_ON_SCREEN.ended);
 				const lastAsk = Date.now() >= until;
 				acted = await workspace.act(this.#botId, turnId, action, lastAsk);
 				if (!("refused" in acted) || acted.refused !== "busy" || lastAsk) break;
@@ -3015,18 +3046,34 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					.wait(SCREEN_ASK_MS, { signal: running.controller.signal })
 					.catch(() => undefined);
 			}
-			if ("refused" in acted) return refusal(NOT_ON_SCREEN[acted.refused], acted.detail);
+			if ("refused" in acted) {
+				if (acted.refused === "computer-busy") return await this.#waitForComputer(turnId, acted);
+				return said(refusal(NOT_ON_SCREEN[acted.refused], acted.detail));
+			}
 			if (URL.canParse(acted.url) && /^https?:$/.test(new URL(acted.url).protocol)) {
 				await this.#read(turnId, { kind: "site", host: pageOf(acted.url) });
 			} else await this.#read(turnId, { kind: "computer" });
-			return describeActed(acted);
+			return said(describeActed(acted));
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			if (["click", "type", "key"].includes(String(action.kind))) {
-				return `The screen didn't answer, so this may have happened: ${why}\nRead the screen before anything else, and don't repeat it unless the page shows it didn't happen.`;
+				return said(
+					`The screen didn't answer, so this may have happened: ${why}\nRead the screen before anything else, and don't repeat it unless the page shows it didn't happen.`,
+				);
 			}
-			return `The action failed: ${why}`;
+			return said(`The action failed: ${why}`);
 		}
+	}
+
+	async #waitForComputer(
+		turnId: string,
+		{ wait }: ComputerBusy,
+	): Promise<{ text: string; pause: boolean }> {
+		await this.#annotate(turnId, (turn) => ({ waitsForAnswers: alsoAwaiting(turn, wait) }));
+		return {
+			text: "Another work thread is using the computer, so this hasn't happened. You'll be told when it's your turn.",
+			pause: true,
+		};
 	}
 
 	#giveBackScreen(turnId: string): void {
@@ -3258,6 +3305,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				pause: true,
 			};
 		}
+		if (outcome.refused === "computer-busy") return this.#waitForComputer(turnId, outcome);
 		if (outcome.refused === "not-again") {
 			return {
 				text: `${lostAction(outcome.action)}\nThe owner doesn't want it tried again, so it wasn't. Carry on without it.`,

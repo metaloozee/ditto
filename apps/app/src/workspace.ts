@@ -22,7 +22,7 @@ import type { Fact, FactChange, FactEdit, MovedFact, Turn } from "./bot-rpc.ts";
 import { type CommandWait, CommandWaits, type OwedCommandEnd } from "./command-waits.ts";
 import { ComputerLifetime } from "./computer-lifetime.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
-import { DeskFeed } from "./desk-feed.ts";
+import { DeskFeed, siteAsShown } from "./desk-feed.ts";
 import { sha256Hex } from "./digest.ts";
 import {
 	type AppDispatch,
@@ -57,7 +57,7 @@ import { type FileText, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
 import { Threads } from "./threads.ts";
 import { Timeline } from "./timeline.ts";
-import { WorkThreads } from "./work-threads.ts";
+import { type WorkThreadFolder, WorkThreads } from "./work-threads.ts";
 import {
 	type ActedOnScreen,
 	answeredViaSchema,
@@ -97,6 +97,7 @@ import type {
 	ChangeStanding,
 	ChiefOfStaff,
 	CommandEnd,
+	ComputerBusy,
 	ComputerPolicy,
 	ComputerStatus,
 	DelegatedTask,
@@ -201,6 +202,8 @@ const PUBLISHED_TYPES: Record<string, string> = {
 const contentTypeOf = (name: string) =>
 	PUBLISHED_TYPES[name.split(".").at(-1)?.toLowerCase() ?? ""] ?? "application/octet-stream";
 const MAX_HOSTS = 200;
+const FINISHED_FOLDER_MS = 7 * 24 * 60 * 60_000;
+const REMOVE_AGAIN_MS = 60 * 60_000;
 const ISOLATION_ATTEMPTS = 3;
 const ISOLATION_RETRY_MS = 1_000;
 
@@ -219,6 +222,8 @@ export interface Instance {
 	restoreFiles(bot: string, archive: ReadableStream<Uint8Array>, bytes: number): Promise<void>;
 	removeFiles(bot: string): Promise<void>;
 }
+
+type BarredFromComputer = { refused: "not-a-member" | "cancelled" } | ComputerBusy;
 
 type Cleanup = "commands" | "list" | "object" | "threads" | "files";
 
@@ -1224,7 +1229,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			approvals: () => this.#approvals(),
 			sites: () =>
 				[...ctx.storage.kv.list<BlockedSite>({ prefix: "blocked:" })].flatMap(([, site]) =>
-					site.kind === "navigation" && this.#member(site.bot) ? [site] : [],
+					site.kind === "navigation" && this.#worker(site.bot) ? [site] : [],
 				),
 			tasks: () => {
 				const chiefOfStaff = ctx.storage.kv.get<ChiefOfStaff>("chiefOfStaff");
@@ -1260,7 +1265,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#appCalls = new AppCalls(ctx.storage.kv, {
 			access: this.#appAccess,
-			barred: (worker, turn) => this.#barredFromApps(worker, turn),
+			barred: (worker, turn) => this.#barred(worker, turn),
+			beforeAsking: (bot) => this.#tellLaterFor(bot),
 			askToReconnect: (bot, turn, connected) => {
 				const asked = this.#reconnects.ask(bot, turn, connected);
 				this.#spread();
@@ -1466,15 +1472,26 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	readonly #stoppedTurns = new Set<string>();
 
-	#barred(bot: string, turn: string): { refused: "not-a-member" | "cancelled" } | undefined {
-		return this.#member(bot) ? this.#cancelled(bot, turn) : { refused: "not-a-member" };
+	#barred(worker: string, turn: string): { refused: "not-a-member" | "cancelled" } | undefined {
+		return this.#worker(worker) ? this.#cancelled(worker, turn) : { refused: "not-a-member" };
 	}
 
-	#barredFromApps(
-		worker: string,
-		turn: string,
-	): { refused: "not-a-member" | "cancelled" } | undefined {
-		return this.#worker(worker) ? this.#cancelled(worker, turn) : { refused: "not-a-member" };
+	#barredFromComputer(worker: string, turn: string): BarredFromComputer | undefined {
+		const barred = this.#barred(worker, turn);
+		if (barred || !this.#isWorkThread(worker)) return barred;
+		const answer = this.#tasks.takeComputer(worker, turn);
+		if (answer === "taken") return undefined;
+		if (answer === "over") return { refused: "cancelled" };
+		this.#spread();
+		return { refused: "computer-busy", wait: answer.wait };
+	}
+
+	#isWorkThread(worker: string): boolean {
+		return this.#workThreads.botOf(worker) !== undefined;
+	}
+
+	async #tellLaterFor(worker: string): Promise<void> {
+		if (this.#isWorkThread(worker)) await this.#tellLater();
 	}
 
 	#cancelled(bot: string, turn: string): { refused: "cancelled" } | undefined {
@@ -1586,12 +1603,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#timeline.forget(id);
 		kv.delete(ACTIVITY + id);
 		this.#forgetRequestsOf(id);
-		if (kv.get<Loading>(LOADING)?.bot === id) kv.delete(LOADING);
-		for (const screen of this.#screens()) {
-			const use = this.#screenUse(screen);
-			if (use?.held && use.bot === id) this.#useScreen(screen, { ...use, held: false });
-		}
-		this.#screenWaits.delete(id);
 		this.#appAccess.forgetBot(id);
 		this.#appCalls.forgetBot(id);
 	}
@@ -1615,6 +1626,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		}
 		this.#reconnects.drop(({ bot }) => bot === id);
 		this.#commandWaits.drop(({ bot }) => bot === id);
+		if (kv.get<Loading>(LOADING)?.bot === id) kv.delete(LOADING);
+		this.#releaseScreensOf(id);
+	}
+
+	#releaseScreensOf(id: string): void {
+		for (const screen of this.#screens()) {
+			const use = this.#screenUse(screen);
+			if (use?.held && use.bot === id) this.#useScreen(screen, { ...use, held: false });
+		}
+		this.#screenWaits.delete(id);
 	}
 
 	checkAppCall(
@@ -1986,13 +2007,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		for (const thread of kv.get<DeletedBot>(DELETED + id)?.workThreads ?? []) {
 			try {
 				await this.#eraseBot(thread);
+				await this.#stopCommands(thread);
+				await this.#deleteFiles(thread);
 			} catch (error) {
 				failures.push(error);
 				continue;
 			}
-			await this.#inChangeLine(thread, async () => {
-				this.#dispatches.forget(thread, (task) => this.#tasks.get(task) !== undefined);
-			});
+			await this.#tellLater();
+			this.#tasks.giveBackComputer(thread);
+			this.#spread();
 			const record = kv.get<DeletedBot>(DELETED + id);
 			if (!record) return;
 			const workThreads = record.workThreads?.filter((each) => each !== thread) ?? [];
@@ -2591,6 +2614,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				await this.#lookAfter(watched, quiet);
 			} catch (error) {
 				console.error("A quiet task wasn't looked after:", error);
+				await this.#tellLaterFor(watched.bot);
 				if (watched.nudges < MAX_REVIVALS) this.#tasks.looked(watched, Date.now(), true);
 				else this.#tasks.giveUp(watched);
 			}
@@ -2608,6 +2632,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const standing = turn
 			? await this.env.BOT.getByName(bot).lookAfter(owner, turn, { quietMs, giveUp })
 			: "quiet";
+		await this.#tellLaterFor(bot);
 		const now = this.#tasks.watched().find(({ task }) => task === watched.task);
 		if (now?.turn !== turn || now?.since !== watched.since) return;
 		if (typeof standing === "object") return this.#tasks.looked(watched, standing.movedAt, false);
@@ -2643,6 +2668,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const goesOn = () =>
 			this.#tasks.ofTurn(bot, turn)?.state === "running" || this.#tasks.waitsToGoOn(bot, turn);
 		if (!delegated || !goesOn()) return;
+		await this.#tellLaterFor(bot);
 		const { waitsFor } = await this.#askedOfOwner(delegated.id, bot, turn);
 		if (!waitsFor || !goesOn()) return;
 		this.#tasks.waitOnOwner(delegated.id, turn, waitsFor);
@@ -2652,6 +2678,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async #waitsForOwner(watched: Watched): Promise<boolean> {
 		const { task, bot, turn } = watched;
 		if (!turn) return false;
+		await this.#tellLaterFor(bot);
 		const asked = await this.#askedOfOwner(task, bot, turn);
 		const { approvals, sites, reconnects, lost, waitsFor } = asked;
 		if (waitsFor) {
@@ -2687,11 +2714,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return sent;
 	}
 
-	async #sendTask({ id, task: taskId, kind }: Delivery): Promise<void> {
+	async #sendTask({ id, task: taskId, kind, turn: waiting }: Delivery): Promise<void> {
+		if (kind === "give-back") return this.#takeComputerBack(taskId);
 		const task = this.#tasks.get(taskId);
 		const owner = await this.ctx.storage.get<string>("owner");
 		if (!task || !owner) return;
-		const isForItsWorker = ["assignment", "instruction", "place"].includes(kind);
+		const isForItsWorker = ["assignment", "instruction", "place", "computer"].includes(kind);
 		const isHeard = isForItsWorker ? this.#worker(task.bot.id) : this.#member(task.requester.id);
 		if (kind !== "stop" && !isHeard) return;
 		if (kind === "news") {
@@ -2711,6 +2739,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#acknowledge("place");
 			return;
 		}
+		if (kind === "computer") {
+			if (waiting) await this.env.BOT.getByName(task.bot.id).computerFree(owner, id, waiting);
+			this.#acknowledge("computer");
+			return;
+		}
 		if (kind === "instruction") {
 			const instruction = this.#tasks.instruction(id, taskId);
 			if (instruction) await this.env.BOT.getByName(task.bot.id).instructed(instruction);
@@ -2719,6 +2752,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#repairBotList();
 		if (returned && !returned.failed && !returned.stalled) {
 			const missing = await this.#unmet(task);
+			await this.#tellLaterFor(task.bot.id);
 			if (missing.length && this.#tasks.giveBack(taskId, id, missing) === "returned") return;
 			returned = this.#tasks.returned(id, taskId);
 			if (!returned) return;
@@ -2748,15 +2782,60 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const uncertain = [...allUnder<StoredAnswer>(kv, "tellUncertain:")].map(([, each]) =>
 			readAnswer(each),
 		);
+		const sites = [...allUnder<BlockedSite>(kv, "tell:")].map(([, each]) => each);
 		const told = await Promise.all([
 			...approvals.filter(isItsOwn).map((each) => this.#toldApproval(each)),
 			...uncertain.filter(isItsOwn).map((each) => this.#toldUncertain(each)),
+			...sites.filter(isItsOwn).map((each) => this.#told(each)),
 			...this.#reconnects
 				.untold()
 				.filter(isItsOwn)
 				.map((each) => this.#toldReconnect(each)),
 		]);
 		if (!told.every(Boolean)) throw new Error("A thread with its place back wasn't told to go on");
+	}
+
+	async #takeComputerBack(task: string): Promise<void> {
+		const idle = () => this.#tasks.idleOnComputer().find((each) => each.task === task);
+		const before = idle();
+		if (!before) return;
+		const { bot, isOver } = before;
+		if (isOver) {
+			for (const sent of this.#dispatches.by(bot).filter(isShellDispatch)) {
+				if (sent.status === "sent")
+					throw new Error("A finished thread's command is still being sent");
+				await this.#stopSent(sent);
+			}
+		}
+		const ended = new Set<string>();
+		for (const sent of this.#mayStillRun(bot)) {
+			const mayRun = sent.status === "sent" || (await this.#isRunning(sent));
+			if (!mayRun) ended.add(sent.id);
+		}
+		await this.#tellLater();
+		if (!idle()) return;
+		const isActing = [...this.#screenActions].some((each) => each.bot === bot);
+		if (isActing || this.#mayStillRun(bot).some(({ id }) => !ended.has(id))) {
+			await this.#watchCommandsLater();
+			return;
+		}
+		this.#releaseScreensOf(bot);
+		this.#tasks.giveBackComputer(bot);
+		this.#desk.changed();
+	}
+
+	#mayStillRun(bot: string): ShellDispatch[] {
+		return this.#dispatches
+			.by(bot)
+			.filter(isShellDispatch)
+			.filter(({ status, exit }) => status !== "refused" && exit === undefined);
+	}
+
+	#isRunning(sent: ShellDispatch): Promise<boolean> {
+		return this.#jobOf(sent).then(
+			(job) => job?.state === "running",
+			() => true,
+		);
 	}
 
 	async #stopWork(id: string): Promise<void> {
@@ -2916,14 +2995,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async openPage(bot: string, task: string, url: string): Promise<OpenedPage> {
 		const page = pageToLoad(url);
 		if (page === null) return { refused: "not-a-page" };
-		if (!this.#member(bot)) return { refused: "not-a-member" };
+		if (!this.#worker(bot)) return { refused: "not-a-member" };
 		const opened = this.#browsing.then(async (): Promise<OpenedPage> => {
 			const barred = this.#barred(bot, task);
 			if (barred) return barred;
 			const loaded = await this.#openPage(bot, task, page);
 			const waiting = "blocked" in loaded && loaded.blocked.find((s) => s.status === "pending");
 			const delegated = this.#tasks.ofTurn(bot, task);
-			if (waiting && delegated) {
+			if (waiting && delegated) await this.#tellLaterFor(bot);
+			const isStillAsked =
+				waiting && this.ctx.storage.kv.get<BlockedSite>(blockedKey(waiting))?.status === "pending";
+			if (isStillAsked && delegated) {
 				this.#tasks.waitOnOwner(delegated.id, task, { kind: "site", host: waiting.host });
 				this.#spread();
 			}
@@ -2936,7 +3018,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async act(bot: string, turn: string, sent: unknown, lastAsk = false): Promise<ActedOnScreen> {
 		const action = parseScreenAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
-		const barred = this.#barred(bot, turn);
+		const barred = this.#barredFromComputer(bot, turn);
 		if (barred) return barred;
 		const found = this.#screenFor(bot);
 		if ("holders" in found) return this.#waitForScreen(bot, turn, found.holders, lastAsk);
@@ -2952,7 +3034,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async giveBackScreen(bot: string, turn: string): Promise<void> {
-		if (!this.#member(bot)) return;
+		if (!this.#worker(bot)) return;
 		const wait = this.#screenWaits.get(bot);
 		if (wait?.turn === turn && !wait.gaveUp) this.#screenWaits.delete(bot);
 		await Promise.all(
@@ -3020,7 +3102,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return barred;
 		}
 		const names = holders.map(
-			(id) => members.find((each) => each.id === id)?.name ?? "Another bot",
+			(id) => members.find((each) => each.id === this.#botBehind(id))?.name ?? "Another bot",
 		);
 		return {
 			refused: "busy",
@@ -3061,7 +3143,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		turn: string,
 		action: ScreenAction,
 	): Promise<ActedOnScreen> {
-		const barred = this.#barred(bot, turn);
+		const barred = this.#barredFromComputer(bot, turn);
 		if (barred) return barred;
 		const looks = action.kind === "read" || action.kind === "navigate";
 		const takesInput = (use: ScreenUse | undefined) =>
@@ -3071,7 +3153,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return { refused: "read-first" };
 		}
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
-		const barredSince = this.#barred(bot, turn);
+		const barredSince = this.#barredFromComputer(bot, turn);
 		if (barredSince) return barredSince;
 
 		const last = this.#screenUse(screen);
@@ -3098,7 +3180,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (!opened.ok) throw screenError(answer, opened.status);
 			unread = last?.unread || blank || (answer as { started?: unknown } | null)?.started === true;
 		}
-		const barredNow = this.#barred(bot, turn);
+		const barredNow = this.#barredFromComputer(bot, turn);
 		if (barredNow) return barredNow;
 		const ended = this.#ended;
 		const use: ScreenUse = { bot, turn, held: true, superseded, usedAt: Date.now(), unread, after };
@@ -3112,7 +3194,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const answer: unknown = await response.json().catch(() => null);
 		if (response.status === 409) return { refused: "stopped" };
 		const reported = readActed(answer);
-		if (ended === this.#ended && this.#member(bot)) {
+		if (ended === this.#ended && this.#worker(bot)) {
 			this.#useScreen(screen, { ...use, usedAt: Date.now(), unread: unread && !reported });
 		}
 		if (reported) return reported;
@@ -3134,7 +3216,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const detail = `timeout takes 1 to ${COMMAND_SECONDS.most} whole seconds`;
 			return { refused: "not-an-action", detail };
 		}
-		if (!this.#member(bot)) return { refused: "not-a-member" };
+		if (!this.#worker(bot)) return { refused: "not-a-member" };
 		const delegated = this.#tasks.ofTurn(bot, turn);
 		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
 		const sentIn = delegated?.id ?? turn;
@@ -3153,6 +3235,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					const earlier = await this.#unheard(open, turn);
 					if (delegated && earlier && "refused" in earlier) return earlier;
 				}
+				await this.#tellLaterFor(bot);
 				const barredSince = this.#barred(bot, turn);
 				if (barredSince) return barredSince;
 				const send = { bot, task: sentIn, turn, call, digest, action, timeout };
@@ -3171,7 +3254,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					if ((rule && !hasReadApp) || verdict === "allow") {
 						return await this.#runCommand(send, rule ? { rule } : {});
 					}
-					if (verdict === "unreviewed") return { refused: "needs-review" };
+					if (verdict === "unreviewed") {
+						return this.#barredFromComputer(bot, turn) ?? { refused: "needs-review" };
+					}
 				}
 				return this.#askOwner({ bot, task: scope, turn, action, digest });
 			},
@@ -3219,12 +3304,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		standing: ChangeStanding | undefined,
 	): Promise<ChangeOutcome | ReviewNeeded> {
 		const delegated = this.#tasks.ofTurn(bot, turn);
-		if (delegated?.workThread) await this.#tellLater();
 		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
 		const task = delegated?.id ?? turn;
 		const digest = await digestOf(bot, scope, action);
 		const send = { bot, task, turn, call, digest, action };
 		return this.#inChangeLine(bot, async (): Promise<ChangeOutcome | ReviewNeeded> => {
+			await this.#tellLaterFor(bot);
 			const settled = this.#settledChange(this.#sentBy(bot, turn, call, order));
 			if (settled) return settled;
 			const refused = why();
@@ -3232,7 +3317,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const rule = ruleFor(this.#rules(), action);
 			if (rule?.effect === "deny") return { refused: "denied", rule };
 			const before = this.#dispatches.latest(task, digest);
-			const unanswered = before && this.#unheardChange(before, turn);
+			const unanswered = before && (await this.#unheardChange(before, turn));
 			if (unanswered) return unanswered;
 			const lost =
 				delegated && this.#dispatches.open(task).find(({ status }) => status === "unknown");
@@ -3309,7 +3394,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			: undefined;
 	}
 
-	#unheardChange(sent: Dispatch, turn: string): NotRun | undefined {
+	async #unheardChange(sent: Dispatch, turn: string): Promise<NotRun | undefined> {
 		return sent.status === "unknown" ? this.#unanswered(sent, turn) : undefined;
 	}
 
@@ -3325,6 +3410,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (approval && isSignedOut) this.#holdUp(approval.id);
 			return { refused: "app-refused", why: unopened };
 		}
+		await this.#tellLaterFor(bot);
 		let used: ActionApproval | undefined;
 		if (approval) {
 			const now = this.#approvals().find(({ id }) => id === approval.id);
@@ -3400,10 +3486,10 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null> {
-		if (!this.#member(bot)) return null;
+		if (!this.#worker(bot)) return null;
 		const task = this.#tasks.ofTurn(bot, turn)?.id ?? turn;
 		return this.#inLine(async () => {
-			if (!this.#member(bot)) return null;
+			if (!this.#worker(bot)) return null;
 			const dispatch = this.#dispatches
 				.of(task)
 				.find((each) => each.bot === bot && each.call === call);
@@ -3465,7 +3551,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#unanswered(sent, turn);
 	}
 
-	#unanswered(sent: Dispatch, turn: string): NotRun | undefined {
+	async #unanswered(sent: Dispatch, turn: string): Promise<NotRun | undefined> {
 		if (sent.status !== "unknown") return this.#lost(sent, turn);
 		if (sent.answer === "declined") return { refused: "not-again", action: named(sent) };
 		return retryAllowed(sent) ? undefined : this.#lost(sent, turn);
@@ -3506,7 +3592,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (sent.status === "unknown") this.#desk.changed();
 	}
 
-	#lost(sent: Dispatch, turn: string): NotRun {
+	async #lost(before: Dispatch, turn: string): Promise<NotRun> {
+		await this.#tellLaterFor(before.bot);
+		const sent = this.#dispatches.get(before.task, before.id) ?? before;
+		const isAnsweredMeanwhile = sent.answer !== undefined && before.answer === undefined;
+		if (isAnsweredMeanwhile) return { refused: "uncertain", action: named(sent) };
 		const { answer: _, answeredAt: __, answeredVia: ___, ...asked } = sent;
 		const lostAt = sent.lostAt ?? new Date().toISOString();
 		this.ctx.storage.transactionSync(() => {
@@ -3526,9 +3616,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		sent: Proposed<ShellAction>,
 		{ approval, rule, retry }: Permit,
 	): Promise<GatedOutcome> {
+		const barred = () => {
+			const why = this.#barredFromComputer(sent.bot, sent.turn);
+			if (approval && why?.refused === "computer-busy") this.#holdUp(approval.id);
+			return why;
+		};
+		const mustWait = barred();
+		if (mustWait) return mustWait;
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
 		const cursor = await this.#shellCursor();
-		const barred = () => this.#barred(sent.bot, sent.turn);
+		if (this.#isWorkThread(sent.bot)) await this.#keepFolderFor(sent);
 		const barredBefore = barred();
 		if (barredBefore) return barredBefore;
 		let used: ActionApproval | undefined;
@@ -3541,7 +3638,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const by = used ? "approval" : retry ? "retry" : rule ? "rule" : "review";
 		const dispatch = await this.#dispatches.begin({ ...sent, by, cursor }, used);
 		if (used) this.#desk.changed();
-		const barredSince = barred();
+		const barredSince = this.#barred(sent.bot, sent.turn);
 		if (barredSince) {
 			this.#dispatches.update<ShellDispatch>(dispatch, { status: "refused" });
 			return barredSince;
@@ -3574,6 +3671,37 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const found = await this.#findJob(dispatch);
 		if (found) return { ran: { status: 201, answer: found }, by, ...permit, found: true };
 		return this.#lost(dispatch, sent.turn);
+	}
+
+	async #keepFolderFor({ bot, task }: Pick<Dispatch, "bot" | "task">): Promise<void> {
+		if ((await this.listSchedules("removeOldFolders")).length === 0) {
+			await this.schedule(new Date(Date.now() + FINISHED_FOLDER_MS), "removeOldFolders");
+		}
+		this.#workThreads.keepFolder(bot, task);
+	}
+
+	async removeOldFolders(): Promise<void> {
+		await this.#removeFoldersAsOf(Date.now());
+	}
+
+	async #removeFoldersAsOf(now: number): Promise<void> {
+		const goesAt = ({ task }: WorkThreadFolder) => {
+			const kept = this.#tasks.get(task);
+			return kept && isFinal(kept) ? Date.parse(kept.updatedAt) + FINISHED_FOLDER_MS : Infinity;
+		};
+		for (const folder of this.#workThreads.folders().filter((each) => goesAt(each) <= now)) {
+			try {
+				await this.#deleteFiles(folder.thread);
+				this.#workThreads.folderRemoved(folder.thread);
+			} catch (error) {
+				console.error(`The folder of finished ${folder.thread} wasn't removed:`, error);
+			}
+		}
+		this.deleteSchedules("removeOldFolders");
+		const left = this.#workThreads.folders();
+		if (left.length === 0) return;
+		const next = Math.min(...left.map(goesAt), now + FINISHED_FOLDER_MS);
+		await this.schedule(new Date(Math.max(next, now + REMOVE_AGAIN_MS)), "removeOldFolders");
 	}
 
 	async #shellCursor(): Promise<KeptJob["cursor"]> {
@@ -3617,7 +3745,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	async job(bot: string, job: string, wait = 0): Promise<ShellJob | null> {
 		if (!/^[0-9a-f]{32}$/.test(job)) return null;
 		const kept = this.ctx.storage.kv.get<KeptJob>(`job:${job}`);
-		if (kept?.bot !== bot || !this.#member(bot)) return null;
+		if (kept?.bot !== bot || !this.#worker(bot)) return null;
 		if (kept.awaited) return kept.awaited;
 		const seconds = Math.min(Math.max(wait, 0), 60);
 		const signal = AbortSignal.timeout(seconds * 1000 + COMMAND_LOOKUP_MS);
@@ -3628,7 +3756,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const reached =
 			kept.reached !== undefined ? kept.reached : await this.#reachedSince(kept.cursor);
 		const blocked = kept.blocked ?? (await this.#blockedSince(kept.cursor, job));
-		if (!this.#member(bot)) return null;
+		if (!this.#worker(bot)) return null;
 		if (read.state !== "running") {
 			const isAwaited = this.#commandWaits.running().some((wait) => wait.job === job);
 			this.ctx.storage.kv.put<KeptJob>(`job:${job}`, {
@@ -3670,7 +3798,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	#watchesCommands(): boolean {
-		return this.#commandWaits.running().length > 0 || this.#commandWaits.owed().length > 0;
+		return (
+			this.#commandWaits.running().length > 0 ||
+			this.#commandWaits.owed().length > 0 ||
+			this.#tasks.idleOnComputer().length > 0
+		);
 	}
 
 	async #watchCommands(): Promise<void> {
@@ -3697,6 +3829,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			}
 		}
 		for (const owed of this.#commandWaits.owed()) await this.#toldCommandEnded(owed);
+		const idle = this.#tasks.idleOnComputer();
+		for (const { task } of idle) {
+			await this.#takeComputerBack(task).catch((error: unknown) => {
+				console.error("The computer wasn't taken back from a work thread:", error);
+			});
+		}
+		if (idle.length > 0) this.#spread();
 		this.deleteSchedules("lookAtCommands");
 		if (this.#watchesCommands()) await this.#watchCommandsAgain();
 	}
@@ -3736,7 +3875,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (typeof path !== "string" || path.length === 0 || path.length > MAX_PUBLISHED_PATH) {
 			return { refused: "not-a-file", detail: "Send the file's path on the computer." };
 		}
-		const publisher = this.#member(bot);
+		const publisher = this.#member(this.#botBehind(bot));
 		if (!publisher) return { refused: "not-a-member" };
 		if (path.startsWith("/") || path.includes("\0") || path.split("/").includes("..")) {
 			return { refused: "not-a-file", detail: `There is no file you can read at ${path}.` };
@@ -3788,7 +3927,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			await this.env.FILES.put(key, sized(read.body, bytes), {
 				httpMetadata: { contentType: contentTypeOf(name) },
 				customMetadata: {
-					bot,
+					bot: publisher.id,
 					botName: publisher.name,
 					task: delegated?.id ?? turn,
 					turn,
@@ -3887,6 +4026,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				{ status: 400 },
 			);
 		}
+		await this.#tellLater();
 		const kept = this.ctx.storage.kv.get<ActionApproval>(`approval:${id}`);
 		if (!kept || !isActionKind(kept.action.kind))
 			return Response.json({ error: "No such request" }, { status: 404 });
@@ -3938,7 +4078,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			} else this.#tasks.changed(delegated.id);
 			this.#spread();
 		}
-		await this.#tellLater();
 		const { bot, task, turn = task } = answered;
 		await this.#waitOnNext(bot, turn);
 		const { waitsFor: next } = await this.#askedOfOwner(delegated?.id ?? turn, bot, turn);
@@ -4447,6 +4586,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				this.#desk.changed();
 				return new Response(null, { status: 204 });
 			}
+			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/remove-old-folders") {
+				const sent: unknown = await request.json().catch(() => null);
+				const { afterMs } = (sent ?? {}) as Record<string, unknown>;
+				if (typeof afterMs !== "number") {
+					return Response.json({ error: "Send { afterMs }" }, { status: 400 });
+				}
+				await this.#removeFoldersAsOf(Date.now() + afterMs);
+				return new Response(null, { status: 204 });
+			}
 			if (this.env.TEST_HOOKS === "on" && route === "POST /__test/computer/pass-time") {
 				const sent: unknown = await request.json().catch(() => null);
 				const ms = typeof sent === "object" && sent !== null && "ms" in sent ? sent.ms : null;
@@ -4639,7 +4787,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	#whetherFilesUnsaved(): { filesUnsaved?: FilesUnsaved } {
 		const unsaved = this.ctx.storage.kv.get<FilesUnsaved>(FILES_UNSAVED);
-		const bots = unsaved?.bots.filter((bot) => this.#member(bot)) ?? [];
+		const bots = [...new Set(unsaved?.bots.map((worker) => this.#botBehind(worker)))].filter(
+			(bot) => this.#member(bot),
+		);
 		return unsaved && bots.length > 0 ? { filesUnsaved: { ...unsaved, bots } } : {};
 	}
 
@@ -4649,15 +4799,16 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #whoseScreens(): Promise<{ screens: HeldScreen[]; waiting: ScreenWait[] }> {
 		const members = await this.members();
-		const named = (...ids: string[]) =>
-			ids.flatMap((id) => {
+		const named = (...workers: string[]) =>
+			[...new Set(workers.map((worker) => this.#botBehind(worker)))].flatMap((id) => {
 				const bot = members.find((member) => member.id === id);
 				return bot ? [{ id, name: bot.name }] : [];
 			});
 		const screens = this.#screens().flatMap((screen): HeldScreen[] => {
 			const use = this.#screenUse(screen);
 			const [bot] = use?.held ? named(use.bot) : [];
-			return bot ? [{ screen, bot, after: use?.after }] : [];
+			const after = use?.after && { ...use.after, bot: this.#botBehind(use.after.bot) };
+			return bot ? [{ screen, bot, after }] : [];
 		});
 		const now = Date.now();
 		const waiting = [...this.#screenWaits]
@@ -4827,11 +4978,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return key;
 	}
 
+	#unfinishedThreadsWithFolders(): string[] {
+		return this.#workThreads.folders().flatMap(({ thread, task }) => {
+			const kept = this.#tasks.get(task);
+			return kept && !isFinal(kept) ? [thread] : [];
+		});
+	}
+
 	async #restoreFiles(): Promise<void> {
 		const restored = this.#files.then(async () => {
 			const ended = this.#ended;
 			let outcome: FilesRestore = "restored";
-			for (const { id } of await this.members()) {
+			const members = this.#members().map(({ id }) => id);
+			for (const id of [...members, ...this.#unfinishedThreadsWithFolders()]) {
 				if (!(await this.#restoreFolder(id))) outcome = "failed";
 				if (ended !== this.#ended) return;
 			}
@@ -4856,13 +5015,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #backUpFiles(withinMs: number): Promise<string[]> {
 		const ended = this.#ended;
-		const unsaved = new Set(this.#members().map(({ id }) => id));
-		const stillUnsaved = () => [...unsaved].filter((id) => this.#member(id));
+		const inUse = () => [
+			...this.#members().map(({ id }) => id),
+			...this.#unfinishedThreadsWithFolders(),
+		];
+		const unsaved = new Set(inUse());
+		const stillUnsaved = () => inUse().filter((id) => unsaved.has(id));
 		if (withinMs <= 0) return stillUnsaved();
 		const controller = new AbortController();
 		const { signal } = controller;
 		const saved = this.#files.then(async () => {
-			for (const { id } of this.#members()) {
+			const finished = this.#workThreads.folders().map(({ thread }) => thread);
+			for (const id of new Set([...inUse(), ...finished])) {
 				if (signal.aborted || ended !== this.#ended || !this.#instance.running) return;
 				if (this.ctx.storage.kv.get<FilesRestore>("filesRestore") !== "restored") return;
 				try {
@@ -5023,7 +5187,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { kv } = this.ctx.storage;
 		const loading = kv.get<Loading>(LOADING);
 		const touched: Map<string, BlockedSite> =
-			loading && this.#member(loading.bot)
+			loading && this.#worker(loading.bot)
 				? this.#blockedRecords(loading, read.refusals)
 				: new Map();
 		this.ctx.storage.transactionSync(() => {
@@ -5086,24 +5250,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async siteRequests(bot: string): Promise<BlockedSite[]> {
-		if (!this.#member(bot)) return [];
+		if (!this.#worker(bot)) return [];
 		const sites = await this.ctx.storage.list<BlockedSite>({ prefix: "blocked:" });
 		return [...sites.values()].filter((site) => site.kind === "navigation" && site.bot === bot);
 	}
 
 	async #siteRequest(task: string, host: string, bot?: string) {
-		if (bot !== undefined) {
-			const key = blockedKey({ task, host, bot });
-			const request = await this.ctx.storage.get<BlockedSite>(key);
-			return request?.kind === "navigation" && this.#member(bot) ? { key, request } : null;
-		}
 		const found = [
 			...this.ctx.storage.kv.list<BlockedSite>({ prefix: `blocked:${task}:${host}:` }),
 		].flatMap(([key, request]) =>
 			request.kind === "navigation" &&
 			request.task === task &&
 			request.host === host &&
-			this.#member(request.bot)
+			this.#worker(request.bot) &&
+			(bot === undefined || [request.bot, this.#botBehind(request.bot)].includes(bot))
 				? [{ key, request }]
 				: [],
 		);
@@ -5116,11 +5276,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		bot: string | undefined,
 		body: unknown,
 	): Promise<Response> {
+		await this.#tellLater();
 		const found = await this.#siteRequest(task, host, bot);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
 		if (found.request.status !== "pending") {
 			return Response.json(
-				{ error: "This request is answered already", request: found.request },
+				{ error: "This request is answered already", request: this.#shown(found.request) },
 				{ status: 409 },
 			);
 		}
@@ -5135,7 +5296,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			return Response.json(
 				{
 					error: "The bot wants to open another address by now. Look at it again",
-					request: found.request,
+					request: this.#shown(found.request),
 				},
 				{ status: 409 },
 			);
@@ -5183,7 +5344,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		);
 		this.#desk.changed();
 		await this.#tellBots(settled);
-		return Response.json(answered);
+		return Response.json(this.#shown(answered));
 	}
 
 	#settledWith(answered: BlockedSite, allowed: SiteChoice): BlockedSite[] {
@@ -5229,6 +5390,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		bot: string | undefined,
 		body: unknown,
 	): Promise<Response> {
+		await this.#tellLater();
 		const found = await this.#siteRequest(task, host, bot);
 		if (!found) return Response.json({ error: "No such site request" }, { status: 404 });
 		const { request } = found;
@@ -5238,7 +5400,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { answeredAt } = (body ?? {}) as Record<string, unknown>;
 		if (answeredAt !== undefined && answeredAt !== request.answeredAt) {
 			return Response.json(
-				{ error: "A newer answer replaced the one you saw", request },
+				{ error: "A newer answer replaced the one you saw", request: this.#shown(request) },
 				{ status: 409 },
 			);
 		}
@@ -5306,8 +5468,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				added: { ...next.request.added, restricted },
 			};
 		}
-		const waiting = undone.filter(({ bot }) => this.#member(bot)).map(waitingAgain);
-		for (const each of undone) if (!this.#member(each.bot)) changed[blockedKey(each)] = undefined;
+		const waiting = undone.filter(({ bot }) => this.#worker(bot)).map(waitingAgain);
+		for (const each of undone) if (!this.#worker(each.bot)) changed[blockedKey(each)] = undefined;
 		await this.#saveSites({
 			...changed,
 			hosts: hosts.filter((each) => !removedHosts.includes(each)),
@@ -5317,7 +5479,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#desk.changed();
 		await this.#tellBots(waiting);
-		return Response.json(waitingAgain(request));
+		return Response.json(this.#shown(waitingAgain(request)));
+	}
+
+	#shown(request: BlockedSite): BlockedSite {
+		return siteAsShown(request, (worker) => this.#botBehind(worker));
 	}
 
 	async #readList(
@@ -5335,7 +5501,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const owner = await this.ctx.storage.get<string>("owner");
 		if (!owner) return Response.json({ error: "No owner" }, { status: 409 });
 		const read: ReadSiteList | { refused: string } = await this.env.BOT.getByName(
-			found.request.bot,
+			this.#botBehind(found.request.bot),
 		).readSiteList(owner, text.trim());
 		if ("refused" in read) return Response.json({ error: read.refused }, { status: 409 });
 		return Response.json(read);
@@ -5378,13 +5544,18 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #told(changed: BlockedSite): Promise<boolean> {
 		const { kv } = this.ctx.storage;
-		if (!this.#member(changed.bot)) {
+		if (!this.#worker(changed.bot)) {
 			kv.delete(tellKey(changed));
 			return true;
 		}
 		const owner = await this.ctx.storage.get<string>("owner");
 		const standing = () => kv.get<BlockedSite>(blockedKey(changed)) ?? changed;
-		if (standing().status !== "pending") await this.#moveTaskOn(changed);
+		if (standing().status !== "pending") {
+			await this.#moveTaskOn(changed);
+			const isHeld =
+				this.#tasks.waitsToGoOn(changed.bot, changed.task) && standing().status !== "pending";
+			if (isHeld) return true;
+		}
 		const key = tellKey(changed);
 		const queued = kv.get<BlockedSite>(key);
 		const request = standing();
@@ -5407,9 +5578,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #waitsAgain(request: BlockedSite, waits: boolean): Promise<void> {
 		const { task, host, bot } = request;
-		const delegated = this.#tasks.stillIn(bot, task);
-		if (!waits || request.status !== "pending" || delegated?.state !== "running") return;
+		if (!waits || request.status !== "pending") return;
+		await this.#tellLaterFor(bot);
 		if ((await this.#siteRequest(task, host, bot))?.request.status !== "pending") return;
+		const delegated = this.#tasks.stillIn(bot, task);
+		if (!delegated) return;
+		if (delegated.state !== "running" && !this.#tasks.waitsToGoOn(bot, task)) return;
 		this.#tasks.waitOnOwner(delegated.id, task, { kind: "site", host });
 		this.#spread();
 	}

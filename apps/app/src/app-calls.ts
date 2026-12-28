@@ -31,6 +31,7 @@ type Refused = Extract<AppRefusal, { refused: unknown }>;
 interface Surroundings {
 	access: AppAccess;
 	barred: (bot: string, turn: string) => { refused: "not-a-member" | "cancelled" } | undefined;
+	beforeAsking: (bot: string) => Promise<void>;
 	askToReconnect: (
 		bot: string,
 		turn: string,
@@ -287,13 +288,14 @@ export class AppCalls {
 		refusal: AppRefusal,
 	): Promise<AppRefusal> {
 		if (!("failed" in refusal) || refusal.failed !== "access-lost") return refusal;
-		const { access, askToReconnect, barred, credentials } = this.#around;
+		const { access, askToReconnect, barred, beforeAsking, credentials } = this.#around;
 		const connected = await credentials()
 			.connectedApps()
 			.catch((error: unknown) => {
 				console.error("An app to reconnect wasn't read:", error);
 				return null;
 			});
+		await beforeAsking(bot);
 		const refused = barred(bot, turn);
 		if (refused) return refused;
 		if (!connected) return { failed: "unavailable" };

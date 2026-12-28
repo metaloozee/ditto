@@ -4,6 +4,12 @@ const RECORD = "workThread:";
 
 interface WorkThread {
 	bot: string;
+	folderOf?: string;
+}
+
+export interface WorkThreadFolder {
+	thread: string;
+	task: string;
 }
 
 export class WorkThreads {
@@ -21,10 +27,31 @@ export class WorkThreads {
 		return this.#kv.get<WorkThread>(RECORD + id)?.bot;
 	}
 
+	#all(): [string, WorkThread][] {
+		return [...this.#kv.list<WorkThread>({ prefix: RECORD })].map(([key, thread]) => [
+			key.slice(RECORD.length),
+			thread,
+		]);
+	}
+
 	of(bot: string): string[] {
-		return [...this.#kv.list<WorkThread>({ prefix: RECORD })].flatMap(([key, thread]) =>
-			thread.bot === bot ? [key.slice(RECORD.length)] : [],
+		return this.#all().flatMap(([id, thread]) => (thread.bot === bot ? [id] : []));
+	}
+
+	keepFolder(id: string, task: string): void {
+		const thread = this.#kv.get<WorkThread>(RECORD + id);
+		if (thread) this.#kv.put<WorkThread>(RECORD + id, { ...thread, folderOf: task });
+	}
+
+	folders(): WorkThreadFolder[] {
+		return this.#all().flatMap(([thread, { folderOf }]) =>
+			folderOf === undefined ? [] : [{ thread, task: folderOf }],
 		);
+	}
+
+	folderRemoved(id: string): void {
+		const bot = this.botOf(id);
+		if (bot !== undefined) this.#kv.put<WorkThread>(RECORD + id, { bot });
 	}
 
 	forgetAllOf(bot: string): string[] {

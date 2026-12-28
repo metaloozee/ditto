@@ -16,6 +16,15 @@ import type {
 
 const TAG = "desk";
 
+export function siteAsShown(site: BlockedSite, botBehind: (worker: string) => string): BlockedSite {
+	const { settledBy } = site;
+	return {
+		...site,
+		bot: botBehind(site.bot),
+		...(settledBy && { settledBy: { ...settledBy, bot: botBehind(settledBy.bot) } }),
+	};
+}
+
 export interface DeskSources {
 	deletedBots: () => Promise<Member[]>;
 	approvals: () => ActionApproval[];
@@ -111,7 +120,7 @@ export class DeskFeed {
 				actionText(approval.action),
 		}));
 		const siteRequests = blocked.map((site): DeskSite => ({
-			site,
+			site: siteAsShown(site, botBehind),
 			title:
 				turnTitle(site.bot, site.task) ??
 				this.#subjects.get(`${site.bot}:${site.task}`) ??

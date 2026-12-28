@@ -6,7 +6,7 @@ import type { BotApps } from "./app-rpc.ts";
 import type { JoinedResult, Turn } from "./bot-rpc.ts";
 import { labelOf } from "./lib/apps.ts";
 import { answer } from "./tool-answer.ts";
-import { type WorkThreadOrders, workThreadTools } from "./work-thread-tools.ts";
+import { requiredFiles, type WorkThreadOrders, workThreadTools } from "./work-thread-tools.ts";
 import {
 	type AssignOrder,
 	BOT_NAME_LENGTH,
@@ -291,6 +291,9 @@ export const workerTools = (orders: Orders): ToolRegistration[] => [proposeResul
 const standingOf = (state: TaskState, waitsFor?: TaskWait) => {
 	if (waitsFor?.kind === "check") return "sent a result nobody has checked";
 	if (waitsFor?.kind === "place") return "waiting for a place among the running work threads";
+	if (waitsFor?.kind === "computer") {
+		return "waiting for the computer, which another work thread uses";
+	}
 	if (waitsFor?.kind === "return") return "got its result back to complete";
 	if (waitsOnOwner(waitsFor)) return "waiting for the owner's answer";
 	return state === "stalled" ? "stopped without a result, and can be tried again" : state;
@@ -375,11 +378,7 @@ const assignTask = (orders: Orders) =>
 			bot: str(),
 			title: str(),
 			brief: str(),
-			files: opt(
-				arr(obj({ name: str(), columns: opt(arr(str())), rows: opt(int({ minimum: 0 })) }), {
-					maxItems: MAX_REQUIREMENTS,
-				}),
-			),
+			files: opt(requiredFiles),
 			criteria: opt(arr(str(), { maxItems: MAX_REQUIREMENTS })),
 		}),
 		replay: "safe",

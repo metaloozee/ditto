@@ -32,7 +32,8 @@ export type LostAck =
 	| "thread"
 	| "reconnect"
 	| "command"
-	| "place";
+	| "place"
+	| "computer";
 
 export interface WorkspaceTestRpc {
 	addSpecialist(member: Member): Promise<boolean>;
