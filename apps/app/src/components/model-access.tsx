@@ -70,7 +70,7 @@ export function TaskSheet({
 					</div>
 					{children && <div className="mt-4">{children}</div>}
 					{actions && (
-						<div className="sticky bottom-[calc(-1rem-env(safe-area-inset-bottom,0px))] mt-3 mb-[calc(-1rem-env(safe-area-inset-bottom,0px))] flex flex-col gap-2 bg-surface pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] *:data-[slot=button]:h-10">
+						<div className="sticky bottom-[calc(-1rem-env(safe-area-inset-bottom,0px))] mt-3 mb-[calc(-1rem-env(safe-area-inset-bottom,0px))] flex flex-col gap-2 bg-surface pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] *:data-[slot=button]:h-11">
 							{actions}
 						</div>
 					)}

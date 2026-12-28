@@ -25,16 +25,13 @@ export function PublishedFiles({
 }) {
 	if (files.length === 0) return null;
 	return (
-		<ul
-			aria-label="Published files"
-			className="flex max-w-full flex-wrap gap-2 self-start max-md:gap-y-4"
-		>
+		<ul aria-label="Published files" className="flex max-w-full flex-wrap gap-2 self-start">
 			{files.map((file) =>
 				file.deleted ? (
 					<li
 						key={file.link}
 						title={file.name}
-						className="flex h-7 max-w-full min-w-0 items-center gap-2 rounded-full border border-dashed border-ink/50 px-2 text-caption text-ink/70"
+						className="flex h-7 max-w-full min-w-0 items-center gap-2 rounded-full border border-dashed max-md:h-11 max-md:px-3 border-ink/50 px-2 text-caption text-ink/70"
 					>
 						<HugeiconsIcon icon={File02Icon} className="size-3.5 shrink-0" />
 						<s className="truncate">{file.name}</s>
@@ -49,7 +46,7 @@ export function PublishedFiles({
 							title={file.name}
 							className={cn(
 								buttonVariants({ variant: "outline", size: "sm" }),
-								"max-w-full min-w-0 gap-2 rounded-full ps-2 pe-8 text-caption font-medium max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-2",
+								"max-w-full min-w-0 gap-2 rounded-full ps-2 pe-8 text-caption font-medium max-md:h-11 max-md:ps-3 max-md:pe-12",
 							)}
 						>
 							<HugeiconsIcon icon={File02Icon} className="size-3.5 text-ink/70" />
@@ -64,7 +61,7 @@ export function PublishedFiles({
 							aria-label={`Download ${file.name}`}
 							className={cn(
 								buttonVariants({ variant: "ghost", size: "icon-xs" }),
-								"absolute end-0.5 top-0.5 z-10 rounded-full text-ink/70 max-md:after:absolute max-md:after:-inset-2.5",
+								"absolute end-0.5 top-0.5 rounded-full text-ink/70 max-md:end-0 max-md:top-0 max-md:size-11",
 							)}
 						>
 							<HugeiconsIcon icon={Download04Icon} />

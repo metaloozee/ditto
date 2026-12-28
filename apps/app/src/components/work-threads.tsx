@@ -122,7 +122,6 @@ export function useStopWorkThread(onStop: (id: string) => void) {
 					<>
 						<Button
 							variant="destructive"
-							className="max-md:h-11!"
 							onClick={() => {
 								if (asked) onStop(asked.thread.id);
 								setOpen(false);
@@ -130,12 +129,7 @@ export function useStopWorkThread(onStop: (id: string) => void) {
 						>
 							Stop thread
 						</Button>
-						<Button
-							variant="ghost"
-							autoFocus
-							className="max-md:h-11!"
-							onClick={() => setOpen(false)}
-						>
+						<Button variant="ghost" autoFocus onClick={() => setOpen(false)}>
 							Keep going
 						</Button>
 					</>
