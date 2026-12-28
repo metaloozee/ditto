@@ -9,7 +9,7 @@ status: accepted
 Private code may be on the shared disk. A GitHub token may not. Git on the computer talks to one internal address. The network filter names the command that asked, and a handler in the Worker checks that command's bot, its thread and the repository on every request. Only then does the handler add a GitHub App token for that one repository, which expires within an hour, and pass the request to GitHub.
 
 - **The operator registers one GitHub App per deployment.** It is optional, and public repositories work without it. It asks for read and write on Contents and Pull requests, and not for Workflows. The owner installs it and chooses the repositories on GitHub, then switches each one on for a bot in Ditto. Both must allow a request.
-- **A push needs an approval** of the repository, the branch and the exact commit ([ADR-0009](0009-bind-approval-to-the-reviewed-action.md)). The handler reads what the push contains and refuses anything else. It spends the approval when it sends the push, so a lost answer is looked up on GitHub before another try ([ADR-0018](0018-write-down-what-is-owed-before-acting.md)).
+- **A push needs an approval** of the repository, the branch and the exact commit ([ADR-0009](0009-bind-approval-to-the-reviewed-action.md)). The handler reads what the push contains and refuses anything else. It spends the approval when it sends the push, and only Ditto’s own push command can use it, never one a bot sends. A lost answer is looked up on GitHub before another try ([ADR-0018](0018-write-down-what-is-owed-before-acting.md)).
 - **A thread with private code reaches every site the owner approved.** Ditto warns the owner before they allow every site.
 
 ## The trial

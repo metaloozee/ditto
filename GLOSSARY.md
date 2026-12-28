@@ -226,12 +226,12 @@ _Avoid_: Permission prompt, popup
 
 **Approval request**
 
-A bot asking the owner to approve one exact action, such as running a shell command or making a change in an app. For a change in an app it shows the account, the action and the complete arguments. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
+A bot asking the owner to approve one exact action, such as running a shell command or making a change in an app. For a change in an app it shows the account, the action and the complete arguments. For a push to GitHub it shows the repository, the branch, the commit with its changed files, and the title and text of the pull request that opens with it. Changing the action requires a new decision. A refusal or expiry blocks that action for this task.
 _Avoid_: Permission, consent
 
 **Uncertain action**
 
-A command sent to the shared computer, or a change sent to an app, whose answer was lost, so nobody can tell whether it happened. A change in an app can’t be looked up. The owner allows one more try or none, wherever it was sent: in a task, in the bot's own conversation or in a group thread. The bot waits for that answer. It is not an approval request: the action was already allowed once.
+A command sent to the shared computer, a change sent to an app or a push to GitHub whose answer was lost, so nobody can tell whether it happened. A change in an app can’t be looked up. A push can: Ditto looks for the branch and commit on GitHub first, and asks the owner only if they aren’t there. The owner allows one more try or none, wherever it was sent: in a task, in the bot's own conversation or in a group thread. The bot waits for that answer. It is not an approval request: the action was already allowed once.
 _Avoid_: Failed action, timeout
 
 **Action rule**

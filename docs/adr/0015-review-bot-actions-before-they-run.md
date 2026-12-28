@@ -34,7 +34,7 @@ A change has its own dispatch path beside the one for commands. It never starts 
 
 - Only a completed answer without an error means it was made.
 - A refusal with a known reason, such as a missing permission or a limit, means it wasn’t made. Asking for it again asks the owner again.
-- A timeout, a server error, no answer or an answer of an unknown kind makes it an uncertain action. Ditto can’t look it up, so the owner allows one more try or none.
+- A timeout, a server error, no answer or an answer of an unknown kind makes it an uncertain action. Ditto can’t look it up, so the owner allows one more try or none. A push is the exception: Ditto looks for its branch and commit on GitHub first, and it always needs the owner’s approval, whatever a rule or the reviewer says ([ADR-0022](0022-add-the-github-token-outside-the-computer.md)).
 
 ## Consequences
 
