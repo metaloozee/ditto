@@ -9,7 +9,6 @@ import {
 } from "#/components/app-requests.tsx";
 import { AppUseChip } from "#/components/app-use.tsx";
 import { AppsPage } from "#/components/apps.tsx";
-import { BotApps, LoadingBotApps, UnreadBotApps } from "#/components/bot-apps.tsx";
 import { Desk, type DeskDecision, type DeskRequest } from "#/components/desk.tsx";
 import { BotSettings } from "#/components/model-access.tsx";
 import {
@@ -21,13 +20,11 @@ import { usePolling } from "#/hooks/use-polling.ts";
 import type {
 	AppApproval,
 	AppUse,
-	BotApp,
 	ReconnectRequestState,
 	UncertainAppChange,
 	UnrevokedApp,
 } from "#/lib/apps.ts";
 import { CONNECT_PROBLEMS } from "#/lib/apps.ts";
-import type { ModelAccess } from "#/lib/model-access.ts";
 
 import {
 	appNamed,
@@ -43,7 +40,6 @@ import {
 	NOT_SENT,
 	OTHER_ACCOUNT,
 	RELEASE,
-	REPOSITORIES,
 	RESEARCHER_APPS,
 	RULESET,
 	SUPPORT_APPS,
@@ -54,6 +50,7 @@ import {
 	WITHOUT_GMAIL,
 	WRITER_APPS,
 } from "./-apps-sample.ts";
+import { BotAppsPreview, PREVIEW_ACCESS } from "./-bot-apps-preview.tsx";
 import { botAt, FULL_TEAM, Home, Messages, Said, StateNav, useHome } from "./-sample.tsx";
 
 const PAGE_STATES = [
@@ -115,20 +112,6 @@ function AppDesigns() {
 	);
 }
 
-const access: ModelAccess = {
-	connections: [
-		{
-			id: "oc",
-			kind: "opencode",
-			name: "OpenCode",
-			url: "https://opencode.ai/inference/openai/v1",
-			models: [
-				{ id: "Model A", contextWindow: 128_000 },
-				{ id: "Model B", contextWindow: 128_000 },
-			],
-		},
-	],
-};
 const noop = () => {};
 
 interface Doors {
@@ -218,14 +201,14 @@ function Preview({ state }: { state: State }) {
 					name={settingsOf.name}
 					role={settingsOf.role ?? "Specialist"}
 					face={settingsOf.face}
-					access={access}
+					access={PREVIEW_ACCESS}
 					defaultPair={{ connectionId: "oc", model: "Model A" }}
 					override={undefined}
 					onOverrideChange={noop}
 					open={settings}
 					onOpenChange={setSettings}
 					apps={
-						<BotPreview
+						<BotAppsPreview
 							bot={settingsOf.name}
 							read={
 								state === "bot-loading" ? "loading" : state === "bot-unread" ? "unread" : "ready"
@@ -326,52 +309,6 @@ const UNREVOKED: readonly UnrevokedApp[] = [
 	{ id: "github-old", app: GITHUB, who: "ada-lovelace", why: "not-possible" },
 	{ id: "gmail-old", app: GMAIL, who: "ada@home.example", why: "trying-again" },
 ];
-
-function BotPreview({
-	bot,
-	read: readAtFirst,
-	start,
-	onOpenApps,
-}: {
-	bot: string;
-	read: "loading" | "unread" | "ready";
-	start: readonly BotApp[];
-	onOpenApps: () => void;
-}) {
-	const [read, setRead] = useState(readAtFirst);
-	const [apps, setApps] = useState(start);
-	const change = async (id: string, next: (app: BotApp) => BotApp) => {
-		setApps((was) => was.map((app) => (app.connection.id === id ? next(app) : app)));
-		return undefined;
-	};
-	if (read === "loading") return <LoadingBotApps bot={bot} />;
-	if (read === "unread") return <UnreadBotApps bot={bot} onReload={() => setRead("ready")} />;
-	return (
-		<BotApps
-			bot={bot}
-			apps={apps}
-			initialOpen
-			onSwitch={(id, on) => change(id, (app) => ({ ...app, on }))}
-			onRepository={(id, name, on) =>
-				change(id, (app) => {
-					if (!app.repositories) return app;
-					const others = app.repositories.chosen.filter((each) => each !== name);
-					return {
-						...app,
-						repositories: { ...app.repositories, chosen: on ? [...others, name] : others },
-					};
-				})
-			}
-			onReloadRepositories={(id) =>
-				void change(id, ({ repositories, ...app }) => ({
-					...app,
-					...(repositories && { repositories: { ...repositories, available: REPOSITORIES } }),
-				}))
-			}
-			onOpenApps={onOpenApps}
-		/>
-	);
-}
 
 function Reply({ use, children }: { use: AppUse; children?: string }) {
 	return (
