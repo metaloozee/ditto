@@ -1183,6 +1183,7 @@ interface Permit {
 const named = ({ id, task, action }: Dispatch): SentAction => ({ ...action, id, task });
 
 interface DittosCommand {
+	job?: string;
 	bot: string;
 	turn: string;
 	push?: ApprovedPush & { repository: string; isSpent: boolean };
@@ -1245,7 +1246,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#requests = 0;
 	#sending: Promise<void> = Promise.resolve();
 	readonly #commandsBeingSent = new Set<Promise<unknown>>();
-	readonly #dittosCommands = new Map<string, DittosCommand>();
+	readonly #dittosCommands = new Set<DittosCommand>();
 	readonly #codeOnComputer = new CodeOnComputer(this.ctx.storage.kv);
 	#ended = 0;
 	#inFlight = 0;
@@ -1813,7 +1814,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async #runningCommand(job: string): Promise<DittosCommand | undefined> {
-		const dittos = () => this.#dittosCommands.get(job);
+		const dittos = () => [...this.#dittosCommands].find((each) => each.job === job);
 		const kept = dittos() ? undefined : await this.#commandBehind(job);
 		if (!kept?.dispatch) return dittos();
 		const sent = this.#dispatches.get(kept.dispatch.task, kept.dispatch.id);
@@ -3040,6 +3041,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					throw new Error("A finished thread's command is still being sent");
 				await this.#stopSent(sent);
 			}
+			await this.#stopDittosCommandsFor(bot);
 		}
 		const ended = new Set<string>();
 		for (const sent of this.#mayStillRun(bot)) {
@@ -3049,7 +3051,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#tellLater();
 		if (!idle()) return;
 		const isActing = [...this.#screenActions].some((each) => each.bot === bot);
-		if (isActing || this.#mayStillRun(bot).some(({ id }) => !ended.has(id))) {
+		const isReadByDitto = [...this.#dittosCommands].some((each) => each.bot === bot);
+		if (isActing || isReadByDitto || this.#mayStillRun(bot).some(({ id }) => !ended.has(id))) {
 			await this.#watchCommandsLater();
 			return;
 		}
@@ -3774,6 +3777,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		await this.#keepFolderFor({ bot, task });
 		const inspected = { repository: repository.name, folder, intoCommit, branchCommit };
 		const read = await this.#runForDitto({ bot, turn }, inspectionCommand(inspected));
+		const stoppedSince = this.#barred(bot, turn);
+		if (stoppedSince) return stoppedSince;
 		if (!read) return { problem: "The computer didn't answer, so nothing was pushed. Try again." };
 		const found = readInspection(read.output, read.truncated);
 		if ("problem" in found) return { problem: found.problem };
@@ -4041,6 +4046,20 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async #runForDitto(work: DittosCommand, command: string): Promise<ShellJob | null> {
+		if (this.#barred(work.bot, work.turn)) return null;
+		this.#dittosCommands.add(work);
+		return this.#readForDitto(work, command).finally(() => this.#dittosCommands.delete(work));
+	}
+
+	async #stopDittosCommandsFor(bot: string): Promise<void> {
+		for (const { bot: worker, job } of this.#dittosCommands) {
+			if (worker !== bot || !job || !this.#instance.running) continue;
+			const signal = AbortSignal.timeout(COMMAND_LOOKUP_MS);
+			await this.#instance.shell(`/jobs/${job}`, { method: "DELETE", signal });
+		}
+	}
+
+	async #readForDitto(work: DittosCommand, command: string): Promise<ShellJob | null> {
 		const starting = this.#startForDitto(work, command);
 		this.#commandsBeingSent.add(starting);
 		let read = await starting.finally(() => this.#commandsBeingSent.delete(starting));
@@ -4061,8 +4080,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		} catch (error) {
 			console.error("Ditto's own command wasn't read:", error);
 			return null;
-		} finally {
-			this.#dittosCommands.delete(job);
 		}
 	}
 
@@ -4079,7 +4096,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			});
 		const started = readJob(await response?.json().catch(() => null));
 		if (response?.status !== 201 || !started) return null;
-		this.#dittosCommands.set(started.job, work);
+		work.job = started.job;
 		return started;
 	}
 

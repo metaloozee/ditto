@@ -683,12 +683,15 @@ describe("pushing a branch and opening a pull request (#213)", () => {
 		expect(await sends(code, other, gitRuns)).toMatchObject({ refused: "computer-busy" });
 
 		await call(code, "stopWorkThread", [code.botId, worker.task, "a-turn"]);
-		const next = async () => {
+		const jobs: string[] = [];
+		const hasComputer = async () => {
 			const sent = await sends(code, other, gitRuns);
-			if (!("ran" in sent)) return undefined;
-			return (await call<ShellJob>(code, "job", [other.thread, sent.ran.answer.job, 50])).exit;
+			if ("ran" in sent) jobs.push(sent.ran.answer.job);
+			return jobs.length;
 		};
-		await expect.poll(next, { timeout: 30_000 }).toBe(1);
+		await expect.poll(hasComputer, { timeout: 30_000 }).toBe(1);
+		const [first] = jobs;
+		expect(await call<ShellJob>(code, "job", [other.thread, first, 50])).toMatchObject({ exit: 1 });
 		expect(await reading).toEqual({ refused: "cancelled" });
 		await releaseWorkersAiTurn(code.accountId);
 	}, 170_000);
