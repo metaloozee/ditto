@@ -33,6 +33,7 @@ export interface ShellDispatch extends DispatchOf<ShellAction> {
 	status: "sent" | "started" | "refused" | "unknown";
 	cursor: { started: string; after: number } | null;
 	job?: string;
+	timeout?: number;
 	read?: boolean;
 	recovered?: boolean;
 	exit?: number | null;

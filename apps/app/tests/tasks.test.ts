@@ -1,6 +1,7 @@
 import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { CommandWaits } from "../src/command-waits.ts";
 import { type Delivery, isFinal, Tasks, type Watched } from "../src/tasks.ts";
 import { Timeline } from "../src/timeline.ts";
 import {
@@ -24,7 +25,7 @@ interface BotTurn {
 	bot: string;
 	id: string;
 	checks?: string;
-	stage: "received" | "running" | "paused";
+	stage: "received" | "running" | "paused" | "awaiting";
 }
 
 const pick = <T>(from: readonly T[], at: number): T | undefined => from[at % from.length];
@@ -33,6 +34,7 @@ class Workspace {
 	readonly store = memoryStorage();
 	readonly timeline = new Timeline(this.store.storage);
 	readonly tasks = new Tasks(this.store.storage, this.timeline);
+	readonly commands = new CommandWaits(this.store.storage, this.tasks);
 	readonly assigned = new Set<string>();
 	readonly #received = new Set<string>();
 	readonly #givenUp = new Set<string>();
@@ -142,6 +144,23 @@ class Workspace {
 		}
 	}
 
+	awaitCommand(turn: BotTurn): void {
+		const { bot, id } = turn;
+		const wait = { id: `wait-${id}-${this.#orders++}`, bot, turn: id, job: `job-${id}` };
+		if (!this.commands.begin(wait)) return;
+		turn.stage = "awaiting";
+		this.expectNoChange(() => this.commands.begin(wait));
+	}
+
+	endCommand(turn: BotTurn): void {
+		this.commands.settle(`job-${turn.id}`, { state: "exited", exit: 0 });
+		for (const { id } of this.commands.owed()) {
+			this.commands.told(id);
+			this.expectNoChange(() => this.commands.told(id));
+		}
+		turn.stage = "running";
+	}
+
 	rule({ bot, id }: BotTurn, accepts: boolean): void {
 		const task = this.tasks.readIn(bot, id);
 		if (!task) return;
@@ -189,6 +208,9 @@ class Workspace {
 	}
 
 	lookAfter(watched: Watched): void {
+		if (this.commands.keepsMoving(watched)) {
+			return this.tasks.looked(watched, Date.now(), false);
+		}
 		const turn = watched.turn ? this.#turns.get(watched.turn) : undefined;
 		const over = !turn && watched.checks;
 		if (watched.nudges >= MAX_REVIVALS) {
@@ -225,6 +247,11 @@ class Workspace {
 
 	expectRulesHold(before: Map<string, DelegatedTask>): void {
 		const all = this.all();
+		for (const { bot, turn } of this.commands.running()) {
+			expect(this.#turns.get(turn)?.stage).toBe("awaiting");
+			expect(this.tasks.isCancelled(bot, turn)).toBe(false);
+			expect(this.tasks.ofTurn(bot, turn)?.state).not.toBe("stalled");
+		}
 		for (const task of all) {
 			const was = before.get(task.id);
 			if (was && isFinal(was)) expect(task.state).toBe(was.state);
@@ -297,6 +324,8 @@ const step = fc.oneof(
 	{ weight: 3, arbitrary: fc.record({ do: fc.constant("publish"), at }) },
 	{ weight: 3, arbitrary: fc.record({ do: fc.constant("ask"), at }) },
 	{ weight: 8, arbitrary: fc.record({ do: fc.constant("answer"), at }) },
+	{ weight: 6, arbitrary: fc.record({ do: fc.constant("await a command"), at }) },
+	{ weight: 8, arbitrary: fc.record({ do: fc.constant("end a command"), at }) },
 	{ weight: 14, arbitrary: fc.record({ do: fc.constant("rule"), at, accepts: fc.boolean() }) },
 	{
 		weight: 16,
@@ -350,6 +379,12 @@ function take(workspace: Workspace, action: Step): void {
 			if (turn) workspace.answer(turn);
 			return;
 		}
+		case "end a command": {
+			const waiting = workspace.turns("awaiting").filter(({ bot }) => workspace.isFree(bot));
+			const turn = pick(waiting, action.at);
+			if (turn) workspace.endCommand(turn);
+			return;
+		}
 		case "look after": {
 			const watched = pick(tasks.watched(), action.at);
 			if (watched) workspace.lookAfter(watched);
@@ -373,6 +408,7 @@ function take(workspace: Workspace, action: Step): void {
 			);
 			if (!root) return;
 			const cancelled = tasks.cancel(root.id);
+			workspace.commands.drop(({ bot, turn }) => tasks.isCancelled(bot, turn));
 			expect(tasks.openIn(root.id)).toEqual([]);
 			const due = tasks.deliveries().map(({ id }) => id);
 			for (const id of cancelled) expect(due).toContain(`stop:${id}`);
@@ -383,6 +419,7 @@ function take(workspace: Workspace, action: Step): void {
 	if (action.do === "hand on") workspace.handOn(running, action.to);
 	if (action.do === "publish") workspace.publish(running);
 	if (action.do === "ask") workspace.ask(running);
+	if (action.do === "await a command") workspace.awaitCommand(running);
 	if (action.do === "end") workspace.end(running, action.text);
 }
 
@@ -404,6 +441,7 @@ function settle(workspace: Workspace): void {
 		const [delivery] = tasks.deliveries();
 		const [received] = workspace.turns("received");
 		const [paused] = workspace.turns("paused");
+		const [awaiting] = workspace.turns("awaiting");
 		const [running] = workspace.turns("running");
 		const [watched] = tasks.watched();
 		if (workspace.hasUntoldStart()) workspace.tellStart(0);
@@ -412,6 +450,7 @@ function settle(workspace: Workspace): void {
 			workspace.rule(running, true);
 			workspace.end(running, "Done");
 		} else if (paused) workspace.answer(paused);
+		else if (awaiting) workspace.endCommand(awaiting);
 		else if (received) workspace.begin(received);
 		else if (watched) workspace.lookAfter(watched);
 		else return;
@@ -454,6 +493,27 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 			}),
 			{ numRuns: 100 },
 		);
+	});
+
+	it("never stalls a task for being quiet while its turn waits for a command", () => {
+		const workspace = new Workspace();
+		workspace.order(DITTO, "bo", { id: "message", message: "Compare" });
+		for (const due of workspace.dueToBots()) workspace.deliver(due);
+		const [turn] = workspace.turns("received");
+		if (!turn) throw new Error("bo has nothing to do");
+		workspace.begin(turn, false);
+		workspace.awaitCommand(turn);
+		const lookOften = () => {
+			for (let look = 0; look < MAX_REVIVALS + 2; look++) {
+				vi.advanceTimersByTime(60 * 60_000);
+				for (const watched of workspace.tasks.watched()) workspace.lookAfter(watched);
+			}
+		};
+		lookOften();
+		expect(workspace.all()[0]?.state).toBe("running");
+		workspace.endCommand(turn);
+		lookOften();
+		expect(workspace.all()[0]?.state).toBe("stalled");
 	});
 
 	describe("while an earlier turn of its bot waits on the owner", () => {

@@ -2,6 +2,7 @@ import { Lifecycle, type LifecycleJobContext, type LifecycleJobOutcome } from "a
 import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import * as z from "zod/mini";
 
 import { appNamed } from "./app-actions.ts";
 import { AppReferences, isStillOpen } from "./app-references.ts";
@@ -43,6 +44,7 @@ import type {
 } from "./bot-rpc.ts";
 import {
 	BOT_ERASED,
+	awaitsCommand,
 	refOf,
 	searched,
 	sharesOf,
@@ -56,6 +58,7 @@ import {
 	MessageLog,
 	type Outcome,
 	quotesUntrustedTurn,
+	type ShellOrder,
 	type Step,
 	type Transport,
 } from "./conversation.ts";
@@ -113,6 +116,7 @@ import type {
 	BlockedSite,
 	ChangeOutcome,
 	ChangeStanding,
+	EndedCommand,
 	GatedAction,
 	GatedOutcome,
 	Member,
@@ -139,6 +143,7 @@ import type {
 import {
 	appsReadIn,
 	BOT_NAME_LENGTH,
+	endedCommandSchema,
 	oneLine,
 	saidToBotSchema,
 	threadReplySchema,
@@ -201,6 +206,10 @@ const SAID = "said";
 const THREAD_REPLY = "thread-reply";
 
 const APP_TURN_OVER = "app-turn-over";
+
+const COMMAND_BACK = "command-back";
+
+const STOP_AWAITED = "stop-awaited";
 
 const askedOwnerForApps = ({ approvals, uncertain, reconnects, apps }: Turn) =>
 	Boolean(
@@ -468,6 +477,27 @@ function isUncertainBack(payload: unknown): payload is UncertainBack {
 	);
 }
 
+const CARRIES_ON: ReadonlySet<string> = new Set([
+	CARRY_ON,
+	APPROVAL_BACK,
+	UNCERTAIN_BACK,
+	RECONNECT_BACK,
+	COMMAND_BACK,
+]);
+
+const commandBackSchema: z.ZodMiniType<{ accountId: string; ended: EndedCommand }> = z.object({
+	accountId: z.string(),
+	ended: endedCommandSchema,
+});
+
+function commandEnd(turn: Turn, { command, job, end }: EndedCommand): string {
+	const after =
+		end === "lost"
+			? "The shared computer stopped or was replaced while it ran, so its outcome is unknown: it may have finished, or stopped half-way. Don't run it again on your own. Look at what it left behind if you can, and tell the owner the outcome is unknown."
+			: `${describeEnd({ ...end, job })}\nRead its output with job "${job}", then carry on. Don't run it again to see it.`;
+	return `The command you waited for is over: ${quoted({ kind: "shell", command })}\nThis was in ${taskOf(turn)}\n${after}`;
+}
+
 const SCREEN_WAIT_SECONDS = 5 * 60;
 const SCREEN_ASK_MS = 3_000;
 const SHELL_WAIT_SECONDS = 30;
@@ -512,15 +542,16 @@ const NOT_RUN: Record<ActionKind, Partial<Record<Refused, string>>> = {
 	},
 };
 
+function describeEnd({ job, state, exit }: Pick<ShellJob, "job" | "state" | "exit">): string {
+	if (state === "running") return `It is still running: read it again with job "${job}".`;
+	if (state === "exited") return `It exited with code ${exit}.`;
+	return state === "timed-out"
+		? "The command timed out and its process group was stopped."
+		: "It was stopped.";
+}
+
 function describeJob(job: ShellJob): string {
-	const state =
-		job.state === "running"
-			? `It is still running: read it again with job "${job.job}".`
-			: job.state === "exited"
-				? `It exited with code ${job.exit}.`
-				: job.state === "timed-out"
-					? "The command timed out and its process group was stopped."
-					: "It was stopped.";
+	const state = describeEnd(job);
 	const output = job.output === "" ? "It printed nothing." : `Its output:\n${job.output}`;
 	const blocked = job.blocked?.length
 		? `The shared computer's filter blocked ${job.blocked.join(", ")}. Use open_page on the address to ask the owner to allow it.`
@@ -649,6 +680,7 @@ function withoutWaits(waiting: Turn & { waitsForApproval?: string }): Turn {
 		waitsForApproval: __,
 		waitsForSites: ___,
 		answered: ____,
+		waitsForCommands: _____,
 		...turn
 	} = waiting;
 	return turn;
@@ -1052,6 +1084,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.fn === UNCERTAIN_BACK) {
 			return isUncertainBack(payload) ? this.#uncertainBack(payload) : undefined;
 		}
+		if (job.fn === COMMAND_BACK) {
+			const back = commandBackSchema.safeParse(payload);
+			return back.success ? this.#commandBack(back.data) : undefined;
+		}
+		if (job.fn === STOP_AWAITED) {
+			return this.#stopAwaited(job.id.slice(STOP_AWAITED.length + 1));
+		}
 		if (job.fn === INBOX) return this.#openInbox(payload);
 		if (job.fn === TASK_STARTED || job.fn === TURN_STARTED) {
 			return this.#tellStarted(job.id.slice(job.fn.length + 1));
@@ -1453,6 +1492,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async stop(turnId: string): Promise<Queued[]> {
 		await this.#open();
+		if (this.#pausedNow(turnId, awaitsCommand)) {
+			await this.#stopAwaitedLater(turnId);
+			await this.#stopAwaiting(turnId);
+		}
 		const running = this.#running;
 		const turn = running && this.#turn?.id === running.id ? this.#turn : null;
 		if (running && [running.id, running.key, turn?.key].includes(turnId)) {
@@ -1686,6 +1729,51 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		});
 	}
 
+	async commandEnded(accountId: string, ended: EndedCommand): Promise<void> {
+		await this.#lifecycle.jobs.push({
+			id: `${COMMAND_BACK}:${ended.turn}:${ended.id}`,
+			fn: COMMAND_BACK,
+			time: Date.now(),
+			payload: { accountId, ended },
+		});
+	}
+
+	#stopAwaitedLater(turnId: string): Promise<unknown> {
+		return this.#lifecycle.jobs.push({
+			id: `${STOP_AWAITED}:${turnId}`,
+			fn: STOP_AWAITED,
+			time: Date.now(),
+		});
+	}
+
+	async #stopAwaited(turnId: string): Promise<LifecycleJobOutcome> {
+		try {
+			await this.#open();
+			await this.#stopAwaiting(turnId);
+			const workspace = await this.#workspace();
+			await workspace?.stopTurn(this.#botId, turnId);
+			return undefined;
+		} catch (error) {
+			console.error("A stopped turn's command may still run:", error);
+			return { rescheduleAt: Date.now() + CARRY_ON_BUSY_MS };
+		}
+	}
+
+	async #stopAwaiting(turnId: string): Promise<void> {
+		const waiting = this.#pausedNow(turnId, awaitsCommand);
+		if (!waiting) return;
+		const stopped: Turn = {
+			...withoutWaits(waiting),
+			status: "stopped",
+			endedAt: new Date().toISOString(),
+		};
+		await this.#ending(stopped, async () => {
+			if (!this.#pausedNow(turnId, awaitsCommand)) return;
+			this.ctx.storage.kv.put(`turn:${turnId}`, stopped);
+			this.#broadcast({ type: "turn", turn: stopped });
+		});
+	}
+
 	async #isOver(turnId: string): Promise<boolean> {
 		const turn = await this.ctx.storage.get<Turn>(`turn:${turnId}`);
 		if (turn?.status === "interrupted") {
@@ -1769,6 +1857,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			logged: reply.length,
 		};
 		if (reply.length > logged) this.#log.append(botReply(stopped, logged));
+		if (waiting.waitsForCommands) await this.#upkeep(this.#stopAwaitedLater(turn.id));
 		if (askedOwnerForApps(stopped)) await this.#upkeep(this.#tellTurnOverLater(turn.id));
 		await this.ctx.storage.put(`turn:${turn.id}`, stopped);
 		if ((await this.ctx.storage.get<string>("unfinished")) === turn.id) {
@@ -2487,14 +2576,15 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	}
 
 	#tellActivity(turn: Turn): void {
-		const moved = `${turn.id}:${turn.status}`;
+		const status = turn.status === "paused" && awaitsCommand(turn) ? "running" : turn.status;
+		const moved = `${turn.id}:${status}`;
 		if (this.#toldActivity === moved || turn.thread?.catchUpFor) return;
 		this.#toldActivity = moved;
 		const isReadElsewhere = turn.status === "stopped" || Boolean(turn.thread);
 		const activity: BotActivity = {
 			turn: turn.id,
-			status: turn.status,
-			at: (turn.status !== "running" && turn.endedAt) || new Date().toISOString(),
+			status,
+			at: (status !== "running" && turn.endedAt) || new Date().toISOString(),
 			subject: oneLine(subjectOf(turn)).slice(0, SUBJECT_LENGTH),
 			...(isReadElsewhere ? { seen: true } : {}),
 		};
@@ -2635,6 +2725,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			| "uncertain"
 			| "reconnects"
 			| "waitsForAnswers"
+			| "waitsForCommands"
 			| "proposed"
 			| "apps"
 			| "missingApp"
@@ -2730,27 +2821,68 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async #shell(
 		turnId: string,
-		sent: { command?: string; job?: string },
+		{ command, job: known, timeout, wait }: ShellOrder,
 	): Promise<{ text: string; pause: boolean }> {
 		try {
 			const workspace = await this.#workspace();
 			if (!workspace) return { text: NOT_RUN.shell["not-a-member"] ?? "", pause: false };
-			if (sent.job !== undefined) {
-				const job = await workspace.job(this.#botId, sent.job, SHELL_WAIT_SECONDS);
-				if (job) await this.#readPages(turnId, job);
-				return { text: job ? describeJob(job) : "There is no such job of yours.", pause: false };
+			if (known !== undefined) {
+				const job = await workspace.job(this.#botId, known, SHELL_WAIT_SECONDS);
+				if (!job) return { text: "There is no such job of yours.", pause: false };
+				await this.#readPages(turnId, job);
+				return await this.#toldJob(workspace, turnId, job, wait);
 			}
-			return await this.#command(turnId, { kind: "shell", command: sent.command ?? "" });
+			return await this.#command(
+				turnId,
+				{ kind: "shell", command: command ?? "" },
+				{ timeout, wait },
+			);
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
 			return { text: `The command failed: ${why}`, pause: false };
 		}
 	}
 
-	async #command(turnId: string, action: ShellAction): Promise<{ text: string; pause: boolean }> {
+	async #toldJob(
+		workspace: Pick<WorkspaceRpc, "awaitCommand">,
+		turnId: string,
+		job: ShellJob,
+		wait: boolean | undefined,
+	): Promise<{ text: string; pause: boolean }> {
+		const text = describeJob(job);
+		if (!wait || job.state !== "running") return { text, pause: false };
+		const id = crypto.randomUUID();
+		const isAwaited = await workspace
+			.awaitCommand({ id, bot: this.#botId, turn: turnId, job: job.job })
+			.catch((error: unknown) => {
+				console.error("A wait for a command wasn't recorded:", error);
+				return false;
+			});
+		if (!isAwaited) {
+			return {
+				text: `${text}\nWaiting for it didn't work, so nobody will tell you.`,
+				pause: false,
+			};
+		}
+		if (this.#running?.id !== turnId || this.#running.controller.signal.aborted) {
+			await this.#stopAwaitedLater(turnId);
+			return { text: "The turn ended, so the command is stopped.", pause: true };
+		}
+		await this.#annotate(turnId, (turn) => ({
+			waitsForAnswers: alsoAwaiting(turn, id),
+			waitsForCommands: [...(turn.waitsForCommands ?? []), id],
+		}));
+		return { text: `${text}\nYou'll be told when it ends, so don't check it.`, pause: true };
+	}
+
+	async #command(
+		turnId: string,
+		action: ShellAction,
+		{ timeout, wait }: Pick<ShellOrder, "timeout" | "wait">,
+	): Promise<{ text: string; pause: boolean }> {
 		const call = crypto.randomUUID();
 		const read = async (
-			workspace: Pick<WorkspaceRpc, "job">,
+			workspace: Pick<WorkspaceRpc, "job" | "awaitCommand">,
 			{ ran, found, ended }: Extract<GatedOutcome, { ran: unknown }>,
 		) => {
 			if (ended) {
@@ -2761,13 +2893,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			if (!job) return null;
 			await this.#readPages(turnId, job);
 			const before = found ? "It had already started, so it wasn't sent again.\n" : "";
-			return { text: before + describeJob(job), pause: false };
+			const { text, pause } = await this.#toldJob(workspace, turnId, job, wait);
+			return { text: before + text, pause };
 		};
 		let why = "The computer lost track of it.";
 		try {
 			const workspace = await this.#workspace();
 			if (!workspace) return { text: NOT_RUN.shell["not-a-member"] ?? "", pause: false };
-			const outcome = await this.#gated(workspace, turnId, action, call);
+			const outcome = await this.#gated(workspace, turnId, action, call, timeout);
 			const answer = "text" in outcome ? outcome : await read(workspace, outcome);
 			if (answer) return answer;
 		} catch (error) {
@@ -2821,6 +2954,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		turnId: string,
 		action: ShellAction,
 		call: string,
+		timeout: number | undefined,
 	): Promise<Extract<GatedOutcome, { ran: unknown }> | { text: string; pause: boolean }> {
 		const hasReadApp = this.#hasReadApp(turnId);
 		let outcome: GatedOutcome = await workspace.gated(
@@ -2830,10 +2964,19 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			"unreviewed",
 			call,
 			hasReadApp,
+			timeout,
 		);
 		if ("refused" in outcome && outcome.refused === "needs-review") {
 			const verdict = await this.#review(turnId, action);
-			outcome = await workspace.gated(this.#botId, turnId, action, verdict, call, hasReadApp);
+			outcome = await workspace.gated(
+				this.#botId,
+				turnId,
+				action,
+				verdict,
+				call,
+				hasReadApp,
+				timeout,
+			);
 		}
 		return "refused" in outcome ? this.#notRun(turnId, action.kind, outcome) : outcome;
 	}
@@ -2984,6 +3127,16 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		);
 	}
 
+	#commandBack({
+		accountId,
+		ended,
+	}: {
+		accountId: string;
+		ended: EndedCommand;
+	}): Promise<LifecycleJobOutcome> {
+		return this.#answerBack(accountId, ended.turn, ended.id, (turn) => commandEnd(turn, ended));
+	}
+
 	#answerBack(
 		accountId: string,
 		turnId: string,
@@ -2999,11 +3152,13 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				if (!paused) return { outcome: undefined };
 				const others = answersAwaited(paused).filter((each) => each !== id);
 				if (others.length > 0 || (paused.waitsForSites && !site)) {
-					this.ctx.storage.kv.put<Turn>(`turn:${turnId}`, {
+					const turn: Turn = {
 						...paused,
 						waitsForAnswers: others,
 						answered: [...(paused.answered ?? []), noteFor(paused)],
-					});
+					};
+					this.ctx.storage.kv.put(`turn:${turnId}`, turn);
+					this.#broadcast({ type: "turn", turn });
 					return { outcome: undefined };
 				}
 				return (resumed, grant, signal, answered) => {
@@ -3124,7 +3279,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const jobs = this.#lifecycle.jobs;
 		const now = Date.now();
 		for (const job of jobs.list()) {
-			const carries = [CARRY_ON, APPROVAL_BACK, UNCERTAIN_BACK, RECONNECT_BACK].includes(job.fn);
+			const carries = CARRIES_ON.has(job.fn);
 			if (!carries || job.time <= now) continue;
 			this.ctx.waitUntil(
 				jobs.reschedule(job.id, now).catch((error: unknown) => {
@@ -3784,7 +3939,17 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (this.#takeRaised(turn) && status === "completed") status = "paused";
 		if (answersAwaited(turn).length > 0) {
 			if (status === "completed") status = "paused";
-			if (status !== "paused") delete turn.waitsForAnswers;
+			if (status !== "paused") {
+				if (status === "stopped" && turn.waitsForCommands) {
+					await this.#upkeep(this.#stopAwaitedLater(turn.id));
+				}
+				if (status === "interrupted" && turn.waitsForCommands) {
+					turn.waitsForAnswers = turn.waitsForCommands;
+				} else {
+					delete turn.waitsForAnswers;
+					delete turn.waitsForCommands;
+				}
+			}
 		}
 		if (["stopped", "failed"].includes(status) && turn.apps) turn.apps = turn.apps.map(cutShort);
 		const endedAt = new Date().toISOString();

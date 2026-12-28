@@ -25,7 +25,7 @@ export const testScreenshot: ToolRegistration = {
 	}),
 };
 
-export type LostAck = "assignment" | "proposal" | "result" | "thread" | "reconnect";
+export type LostAck = "assignment" | "proposal" | "result" | "thread" | "reconnect" | "command";
 
 export interface WorkspaceTestRpc {
 	addSpecialist(member: Member): Promise<boolean>;

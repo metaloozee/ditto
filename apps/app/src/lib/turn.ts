@@ -106,6 +106,8 @@ export const turnSchema: z.ZodMiniType<Turn> = z.object({
 	siteRequests: z.optional(
 		z.array(z.object({ host: z.string(), url: z.string(), at: z.number() })),
 	),
+	waitsForAnswers: z.optional(z.array(z.string())),
+	waitsForCommands: z.optional(z.array(z.string())),
 	approvals: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
 	uncertain: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),
 	reconnects: z.optional(z.array(z.object({ id: z.string(), at: z.number() }))),

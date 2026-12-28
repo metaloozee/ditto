@@ -345,6 +345,34 @@ export interface ShellJob {
 	blocked?: string[];
 }
 
+export const COMMAND_SECONDS = { usual: 600, most: 3_600 } as const;
+
+export type CommandEnd =
+	| "lost"
+	| (Pick<ShellJob, "exit"> & { state: Exclude<ShellJob["state"], "running"> });
+
+export interface EndedCommand {
+	id: string;
+	turn: string;
+	job: string;
+	command: string;
+	end: CommandEnd;
+}
+
+export const endedCommandSchema: z.ZodMiniType<EndedCommand> = z.object({
+	id: z.string(),
+	turn: z.string(),
+	job: z.string(),
+	command: z.string(),
+	end: z.union([
+		z.literal("lost"),
+		z.object({
+			state: z.enum(["exited", "killed", "timed-out"]),
+			exit: z.nullable(z.number()),
+		}),
+	]),
+});
+
 export type GatedOutcome =
 	| {
 			ran: { status: 201; answer: ShellJob };
@@ -897,7 +925,10 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		verdict?: Verdict | "unreviewed",
 		call?: string,
 		hasReadApp?: boolean,
+		timeout?: number,
 	): Promise<GatedOutcome>;
+	awaitCommand(wait: { id: string; bot: string; turn: string; job: string }): Promise<boolean>;
+	stopTurn(bot: string, turn: string): Promise<void>;
 	sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null>;
 	uncertainIn(bot: string, turn: string): Promise<SentAction | null>;
 	job(bot: string, job: string, wait?: number): Promise<ShellJob | null>;
