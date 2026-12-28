@@ -90,7 +90,7 @@ _Avoid_: Subagent, worker
 **Work thread**
 
 A separate session of one bot, which does one piece of longer work the owner asked that bot for while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, uses its bot's apps and approved sites, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so no other bot talks in it. The owner can write to it while it works. Three run at once in a workspace, and the rest wait for a place in order. One at a time uses the shared computer, in a folder of its own, and those that need it wait their turn while the others go on.
-_Avoid_: Subagent, background job, thread alone
+_Avoid_: Subagent, background job. “Thread” alone in documents, though the interface says it where only a work thread can be meant
 
 **Task**
 
