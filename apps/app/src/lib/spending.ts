@@ -21,7 +21,8 @@ export interface TokensUsed {
 	output: number;
 }
 
-const FEWEST_BYTES_PER_TOKEN = 2;
+const MOST_TOKENS_PER_BYTE = 1;
+const MOST_TOKENS_THE_PROVIDER_ADDS = 1_024;
 
 const monthOf = (now: Date) => now.toISOString().slice(0, 7);
 
@@ -86,7 +87,7 @@ export const dearestRequest = (model: PricedModel) =>
 
 export function mostItCanCost(body: string, model: PricedModel, output: number): number {
 	const bytes = new TextEncoder().encode(body).byteLength;
-	const input = Math.ceil(bytes / FEWEST_BYTES_PER_TOKEN);
+	const input = bytes * MOST_TOKENS_PER_BYTE + MOST_TOKENS_THE_PROVIDER_ADDS;
 	return mostFor(Math.min(input, model.contextWindow), output, model);
 }
 

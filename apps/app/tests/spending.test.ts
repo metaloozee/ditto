@@ -134,10 +134,15 @@ describe("what a request costs", () => {
 		expect(costOf({ input: 1, cachedInput: 0, output: 0 }, PRICES)).toBe(1);
 	});
 
-	it("is reserved from the size of the request and the longest answer, within the window", () => {
+	it("is reserved with a token for every byte, those a provider adds and the longest answer", () => {
 		const model = { contextWindow: 16_000, maxTokens: 1_000, prices: PRICES };
-		expect(mostItCanCost("x".repeat(8_000), model, 1_000)).toBe(4_000);
-		expect(mostItCanCost("x".repeat(8_000), model, 100)).toBe(2_200);
+		expect(mostItCanCost("x".repeat(8_000), model, 1_000)).toBe(6_512);
+		expect(mostItCanCost("é".repeat(4_000), model, 1_000)).toBe(6_512);
+		expect(mostItCanCost("x".repeat(8_000), model, 100)).toBe(4_712);
+	});
+
+	it("is never reserved past the context window", () => {
+		const model = { contextWindow: 16_000, maxTokens: 1_000, prices: PRICES };
 		expect(mostItCanCost("x".repeat(1_000_000), model, 1_000)).toBe(10_000);
 		expect(dearestRequest(model)).toBe(10_000);
 	});
