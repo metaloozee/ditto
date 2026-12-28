@@ -100,7 +100,10 @@ async function admitRefreshing(
 
 const countSchema = z.object({ count: z.number() });
 
-const lateStopSchema = z.object({ stop: z.string() });
+const lateOrderSchema = z.union([
+	z.object({ stop: z.string() }),
+	z.object({ evict: z.literal(true) }),
+]);
 
 const callSchema = z.object({ call: z.string(), args: z.array(z.unknown()) });
 
@@ -169,11 +172,10 @@ async function testHook(request: Request, admitted: Admitted, hook: string): Pro
 		}
 	}
 	if (late && method === "POST") {
-		const sent = lateStopSchema.safeParse(await request.json().catch(() => null));
+		const sent = lateOrderSchema.safeParse(await request.json().catch(() => null));
 		if (!sent.success) return malformed();
-		await env.BOT.getByName(late)
-			.stop(sent.data.stop)
-			.catch(() => undefined);
+		const bot = env.BOT.getByName(late);
+		await ("stop" in sent.data ? bot.stop(sent.data.stop) : bot.evict()).catch(() => undefined);
 		return new Response(null, { status: 204 });
 	}
 	if (hook === "call" && method === "POST") {
