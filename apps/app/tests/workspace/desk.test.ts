@@ -786,7 +786,10 @@ describe("site requests and uncertain actions on the Desk (#114)", () => {
 			await poll(() => deskRow(page).getAttribute("aria-label")).toBe("Desk, 1 request waiting");
 			const lost = entry(page, "Writer", message);
 			expect(await lost.getByText(QUOTE).isVisible()).toBe(true);
-			expect(await lost.getByRole("button", { name: /^Open .* conversation$/ }).count()).toBe(0);
+			expect(
+				await lost.getByRole("button", { name: "Open Writer’s conversation" }).isVisible(),
+			).toBe(true);
+			expect(await lost.getByRole("button", { name: /^Open / }).count()).toBe(1);
 
 			await runs(signedIn, "Writer", QUOTE);
 			await says(signedIn, "Writer", "Requested, perhaps twice.");

@@ -1126,3 +1126,209 @@ describe("the model connections preview", () => {
 		},
 	);
 });
+
+describe("the work threads preview", () => {
+	const CHECKOUT = "Fix the flaky checkout test";
+	const PRICING = "Compare vendor pricing";
+	const OWNER_MESSAGE = "Leave the payment provider alone. Only change the test.";
+	const preview = async (state: string, device?: BrowserContextOptions) => {
+		const { page } = await newVisitor({ reducedMotion: "reduce", ...device });
+		await open(page, `/design/work-threads?state=${state}`);
+		if (device) await phoneSidebar(page);
+		return page;
+	};
+	const card = (page: Page, title: string) =>
+		page.getByRole("group", { name: `Thread: ${title}`, exact: true });
+	const opened = (page: Page, title: string) =>
+		page.getByRole("region", { name: `Thread: ${title}`, exact: true });
+	const door = (page: Page, title: string) =>
+		card(page, title).getByRole("button", { name: title }).first();
+	const isFocused = (target: Locator) =>
+		target.evaluate((element) => element === document.activeElement);
+	const conversation = (page: Page) =>
+		page.getByRole("region", { name: "Conversation with Ditto" });
+
+	it("opens a thread beside its bot from the keyboard, and gives the focus back to its card", async () => {
+		const page = await preview("working");
+		await door(page, CHECKOUT).focus();
+		await page.keyboard.press("Enter");
+		await opened(page, CHECKOUT).waitFor();
+		expect(await conversation(page).isVisible()).toBe(true);
+		const close = page.getByRole("button", { name: "Close this thread, back to Ditto" });
+		await expect.poll(() => isFocused(close)).toBe(true);
+
+		await page.keyboard.press("Enter");
+		await opened(page, CHECKOUT).waitFor({ state: "detached" });
+		await expect.poll(() => isFocused(door(page, CHECKOUT))).toBe(true);
+	});
+
+	it("shows a thread instead of its bot on a phone, and goes back to its card", async () => {
+		const page = await preview("working", PHONE);
+		await door(page, CHECKOUT).click();
+		await opened(page, CHECKOUT).waitFor();
+		expect(await conversation(page).count()).toBe(0);
+
+		await page.getByRole("button", { name: "Back to Ditto" }).click();
+		await conversation(page).waitFor();
+		await expect.poll(() => isFocused(door(page, CHECKOUT))).toBe(true);
+	});
+
+	it("asks before it stops a thread, starting on Keep going, and says it in both places", async () => {
+		const page = await preview("working");
+		const stop = card(page, CHECKOUT).getByRole("button", { name: /^Stop/ });
+		await stop.focus();
+		await page.keyboard.press("Enter");
+		await expect.poll(() => isFocused(page.getByRole("button", { name: "Keep going" }))).toBe(true);
+		await page.keyboard.press("Enter");
+		await expect.poll(() => isFocused(stop)).toBe(true);
+		await card(page, CHECKOUT).getByText("Working · 12 min").waitFor();
+
+		await door(page, CHECKOUT).click();
+		await opened(page, CHECKOUT).getByRole("button", { name: "Stop" }).click();
+		await page.getByRole("button", { name: "Stop thread" }).click();
+		await opened(page, CHECKOUT).getByText("Stopped · 12 min").waitFor();
+		await card(page, CHECKOUT).getByText("Stopped · 12 min").waitFor();
+		expect(await stop.count()).toBe(0);
+		await expect
+			.poll(() => isFocused(page.getByRole("button", { name: /^Close this thread/ })))
+			.toBe(true);
+	});
+
+	it("queues the owner's message, says when the thread read it, and gives back what Stop left unread", async () => {
+		const page = await preview("working");
+		await door(page, CHECKOUT).click();
+		const thread = opened(page, CHECKOUT);
+		const field = thread.getByRole("textbox", { name: "Message this thread" });
+		await field.fill(OWNER_MESSAGE);
+		await field.press("Enter");
+		await thread.getByText("Queued").waitFor();
+		await thread.getByRole("button", { name: "Steer now" }).click();
+		await thread.getByText("Steered · the thread read it mid-reply").waitFor();
+
+		await field.fill(LATER);
+		await field.press("Enter");
+		await thread.getByText("Queued").waitFor();
+		await thread.getByRole("button", { name: "Stop" }).click();
+		await page.getByRole("button", { name: "Stop thread" }).click();
+		await expect
+			.poll(() => thread.getByRole("textbox", { name: "Message Ditto" }).inputValue())
+			.toBe(LATER);
+		await thread
+			.getByText("The thread stopped before reading this, so it’s back in your message.")
+			.waitFor();
+	});
+
+	it("says each state in words, with the reason only where the owner can use it", async () => {
+		const states: Record<string, string> = {
+			place: "Next to start · 2 min",
+			computer: "Waiting for the computer · 6 min",
+			approval: "Needs your OK · 12 min",
+			site: "Needs a site · 6 min",
+			checking: "Checking the result · 12 min",
+			done: "Done · 24 min",
+			failed: "Couldn’t finish · 31 min",
+			stopped: "Stopped · 8 min",
+			stalled: "Gone quiet · 22 min",
+			restarting: "Starting again · 24 min",
+			unsaved: "Working, some files not saved · 3 hr 58 min",
+		};
+		const page = await preview("working");
+		for (const [state, words] of Object.entries(states)) {
+			await page
+				.getByRole("navigation", { name: "Work thread states" })
+				.getByRole("link", { name: state, exact: true })
+				.click();
+			await page
+				.getByRole("group", { name: /^Thread: / })
+				.getByText(words)
+				.waitFor();
+		}
+		await card(page, CHECKOUT)
+			.getByText("Changes made after 1:42 PM may be lost.", { exact: false })
+			.waitFor();
+	});
+
+	it("keeps earlier threads behind one control", async () => {
+		const page = await preview("several");
+		const earlier = page.getByRole("button", { name: "5 earlier threads" });
+		expect(await card(page, "Move the build to Node 26").count()).toBe(0);
+		await earlier.focus();
+		await page.keyboard.press("Enter");
+		await card(page, "Move the build to Node 26").waitFor();
+		await page.getByRole("button", { name: "Hide earlier threads" }).click();
+		await expect.poll(() => card(page, "Move the build to Node 26").count()).toBe(0);
+	});
+
+	it("reports a finished thread with its files and the apps it read, and hands more work to its bot", async () => {
+		const page = await preview("done");
+		const report = card(page, CHECKOUT);
+		await report.getByRole("link", { name: "Download checkout-timer.patch" }).waitFor();
+		await report.getByText("Read GitHub").waitFor();
+		await door(page, CHECKOUT).click();
+		await opened(page, CHECKOUT).getByRole("button", { name: "Ask Ditto for more" }).click();
+		const field = conversation(page).getByRole("textbox", { name: "Message Ditto" });
+		await expect.poll(() => isFocused(field)).toBe(true);
+	});
+
+	it("answers a thread's request on the Desk or in the thread, and shows it in both", async () => {
+		const page = await preview("desk");
+		const command = entry(page, "Ditto", CHECKOUT);
+		await command.getByRole("button", { name: "Allow once" }).click();
+		await command.getByText("Answered on the Desk · 2:31 PM").waitFor();
+		await command.getByRole("button", { name: `Open thread “${CHECKOUT}”` }).click();
+		await opened(page, CHECKOUT).getByText("Allowed once").waitFor();
+		await opened(page, CHECKOUT).getByText("Working · 12 min").waitFor();
+
+		await card(page, PRICING)
+			.getByRole("button", { name: /^Answer/ })
+			.click();
+		await opened(page, PRICING).getByRole("button", { name: "Allow northwind.example" }).click();
+		await card(page, PRICING).getByText("Working · 6 min").waitFor();
+		await openDesk(page);
+		await page
+			.getByRole("listitem")
+			.filter({ hasText: PRICING })
+			.getByText("Answered in the thread · 2:31 PM")
+			.waitFor();
+	});
+
+	it("keeps every page of it inside a narrow screen, with controls a finger can hit", async () => {
+		const page = await preview("working", { ...PHONE, viewport: { width: 320, height: 640 } });
+		const states = await page
+			.getByRole("navigation", { name: "Work thread states" })
+			.getByRole("link")
+			.evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+		expect(states.length).toBeGreaterThan(15);
+		for (const href of states.filter((each) => each !== null)) {
+			for (const url of [href, `${href}&opened=true`]) {
+				await open(page, url);
+				await page
+					.getByRole("textbox")
+					.or(page.getByRole("heading", { name: "Desk" }))
+					.or(page.getByRole("button", { name: "Ask Ditto for more" }))
+					.first()
+					.waitFor();
+				expect(
+					await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+					url,
+				).toBe(true);
+				const controls = page.locator(
+					'[data-slot="card"] button, [data-leave-thread], [data-earlier-threads]',
+				);
+				await expect
+					.poll(
+						() =>
+							controls.evaluateAll((all) =>
+								all
+									.filter(
+										(each) => each.checkVisibility() && each.getBoundingClientRect().height < 44,
+									)
+									.map((each) => each.outerHTML),
+							),
+						{ message: url },
+					)
+					.toEqual([]);
+			}
+		}
+	}, 120_000);
+});

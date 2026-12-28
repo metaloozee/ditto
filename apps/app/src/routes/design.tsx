@@ -623,6 +623,13 @@ function DesignSystem() {
 						Delegated tasks prototype
 					</Link>
 					<Link
+						to="/design/work-threads"
+						search={{ state: "working" }}
+						className={buttonVariants({ variant: "outline", className: "self-start" })}
+					>
+						Work threads prototype
+					</Link>
+					<Link
 						to="/design/models"
 						search={{ state: "connections" }}
 						className={buttonVariants({ variant: "outline", className: "self-start" })}

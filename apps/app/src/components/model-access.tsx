@@ -352,7 +352,12 @@ export function QueuedBubble({
 			<span className="flex items-center gap-1 self-end ps-1 pe-1">
 				<span className="text-caption text-ink/70">Queued</span>
 				{onSteer && (
-					<Button variant="ghost" size="xs" onClick={onSteer}>
+					<Button
+						variant="ghost"
+						size="xs"
+						className="relative max-md:after:absolute max-md:after:-inset-2.5"
+						onClick={onSteer}
+					>
 						Steer now
 					</Button>
 				)}
@@ -394,7 +399,7 @@ export function UnsentNotice({
 			<Button
 				variant="ghost"
 				size="icon-xs"
-				className="shrink-0 rounded-full"
+				className="relative shrink-0 rounded-full max-md:after:absolute max-md:after:-inset-2.5"
 				aria-label="Dismiss"
 				onClick={onDismiss}
 			>
@@ -536,7 +541,7 @@ export function SendOrStop({ mode, onStop }: { mode: ComposerMode; onStop?: () =
 			type="button"
 			onClick={(event) => (running ? onStop?.() : event.currentTarget.form?.requestSubmit())}
 			size="icon-lg"
-			className="grid rounded-full max-md:size-10"
+			className="relative grid rounded-full max-md:size-10 max-md:after:absolute max-md:after:-inset-0.5"
 			aria-label={running ? "Stop" : "Send"}
 			disabled={mode === "soon" || mode === "no-model" || mode === "no-bots"}
 		>

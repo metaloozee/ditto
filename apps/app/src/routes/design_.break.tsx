@@ -92,6 +92,7 @@ import { Switch } from "#/components/ui/switch.tsx";
 import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs.tsx";
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { toast } from "#/components/ui/toast.tsx";
+import { WorkThreadCards } from "#/components/work-threads.tsx";
 import { WorkspacePending } from "#/components/workspace-pending.tsx";
 import {
 	type GroupThread,
@@ -765,6 +766,44 @@ const PARTS: Record<string, Part> = {
 					tasks={names(count, "Task").map((name, at) => task(name, "running", at))}
 					open={false}
 					onOpenChange={noop}
+				/>
+			),
+		},
+	},
+	"work-threads": {
+		text: (text) => (
+			<WorkThreadCards
+				threads={[
+					{ id: "one", title: text, state: "running", minutes: 6, latest: text },
+					{ id: "two", title: text, state: "failed", minutes: 6, failure: text },
+					{
+						id: "three",
+						title: text,
+						state: "completed",
+						minutes: 6,
+						result: {
+							text,
+							files: [{ name: text, bytes: 3_481, link: "#" }],
+							appsRead: [{ ...appNamed("github"), name: text }],
+						},
+					},
+				]}
+				onOpen={noop}
+				onStop={noop}
+			/>
+		),
+		count: {
+			typical: 3,
+			show: (count) => (
+				<WorkThreadCards
+					threads={names(count, "Thread").map((title) => ({
+						id: title,
+						title,
+						state: "running",
+						minutes: 6,
+					}))}
+					onOpen={noop}
+					onStop={noop}
 				/>
 			),
 		},

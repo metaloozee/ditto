@@ -161,8 +161,10 @@ export function StateNav({
 	states,
 	state,
 	children,
+	className,
 }: {
 	children?: ReactNode;
+	className?: string;
 	label: string;
 	to: LinkProps["to"];
 	states: readonly string[];
@@ -171,7 +173,10 @@ export function StateNav({
 	return (
 		<nav
 			aria-label={label}
-			className="fixed end-3 z-40 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl bg-surface p-1 ring-1 ring-ink/12 max-md:start-14 max-md:top-3 max-md:max-h-24 max-md:overflow-y-auto md:bottom-3"
+			className={cn(
+				"fixed end-3 z-40 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl bg-surface p-1 ring-1 ring-ink/12 max-md:start-14 max-md:top-3 max-md:max-h-24 max-md:overflow-y-auto md:bottom-3",
+				className,
+			)}
 		>
 			<span className="w-10 ps-2 text-caption text-ink/70">State</span>
 			{states.map((name) => (
