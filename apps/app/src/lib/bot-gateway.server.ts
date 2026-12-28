@@ -22,7 +22,8 @@ const STEER = /^\/queue\/([a-z0-9-]+)\/steer$/;
 const FACT = /^\/memory\/([a-z0-9-]+)(\/restore|\/confirm)?$/;
 const SHARE = /^\/memory\/([a-z0-9-]+)\/share$/;
 const stopSchema = z.object({ turn: z.string() });
-const discardSchema = z.object({ ids: z.array(z.string()) });
+const messageSchema = z.object({ message: z.string(), key: z.optional(z.unknown()) });
+export const discardSchema = z.object({ ids: z.array(z.string()) });
 const faultsSchema = z.object({
 	alarms: z.optional(z.number()),
 	erases: z.optional(z.number()),
@@ -143,6 +144,13 @@ export async function conversationRoute(
 	return Response.json(history, { headers: { "cache-control": "no-store" } });
 }
 
+export function messageIn(sent: unknown): { message: string; key: string | undefined } | undefined {
+	const { message, key } = messageSchema.safeParse(sent).data ?? {};
+	const text = message?.trim();
+	if (!message || !text || message.length > MESSAGE_LENGTH) return undefined;
+	return { message: text, key: typeof key === "string" ? key.slice(0, KEY_LIMIT) : undefined };
+}
+
 export async function botRoute(
 	request: Request,
 	admitted: Admitted,
@@ -157,15 +165,8 @@ export async function botRoute(
 
 	if (path === "/turns" && method === "POST") {
 		const sent: unknown = await request.json().catch(() => null);
-		const message =
-			typeof sent === "object" && sent !== null && "message" in sent ? sent.message : null;
-		if (typeof message !== "string" || !message.trim() || message.length > MESSAGE_LENGTH) {
-			return Response.json({ error: "Malformed request" }, { status: 400 });
-		}
-		const key =
-			typeof sent === "object" && sent !== null && "key" in sent && typeof sent.key === "string"
-				? sent.key.slice(0, KEY_LIMIT)
-				: undefined;
+		const said = messageIn(sent);
+		if (!said) return malformed();
 		const steer =
 			typeof sent === "object" && sent !== null && "steer" in sent && sent.steer === true;
 		const takes =
@@ -174,8 +175,8 @@ export async function botRoute(
 				: undefined;
 		const started: Awaited<ReturnType<BotRpc["send"]>> = await bot.send(
 			admitted.accountId,
-			message.trim(),
-			key,
+			said.message,
+			said.key,
 			steer,
 			takes,
 		);
