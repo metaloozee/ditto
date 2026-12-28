@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import type { Turn } from "../../src/bot-rpc.ts";
 import { actionText } from "../../src/lib/actions.ts";
 import type { ActionApproval, BlockedSite, TaskAction, TaskView } from "../../src/workspace-rpc.ts";
+import { WORK_THREAD_NAME } from "../../src/workspace-rpc.ts";
 import { open } from "../auth/visitor.ts";
 import { at, blockedSites, computer, start, stop } from "../models/computer.ts";
 import { addSpecialist, botStored, owner, post, watchEvery } from "../models/owner.ts";
@@ -953,4 +954,55 @@ describe("a request to reconnect an app (#153)", () => {
 		expect(await declineReconnecting(context, workspaceId, asked?.id ?? "", "desk")).toBe(200);
 		await poll(async () => (await tasks(signedIn))[0]?.waitsFor?.kind).not.toBe("reconnect");
 	});
+});
+
+describe("a work thread's site request (#212)", () => {
+	const TITLE = "Read the front page";
+
+	const asksInThread = async (signedIn: Staged) => {
+		const { context, workspaceId, accountId, writer } = signedIn;
+		await computer(context, workspaceId, [{ host: HOST, kind: "navigation" }]);
+		const url = `https://${HOST}/`;
+		const calls = [{ name: "open_page", arguments: { url }, id: "call_open" }];
+		await replyToNextTurnOf(WORK_THREAD_NAME, { calls }, accountId);
+		const started = await context.request.post(at(workspaceId, "/__test/call"), {
+			data: {
+				call: "startWorkThread",
+				args: [
+					writer,
+					{ operation: TITLE, title: TITLE, brief: "Read it." },
+					{ id: "turn-of-the-owner", message: "Read it in a thread" },
+				],
+			},
+		});
+		expect(started.status()).toBe(200);
+	};
+
+	it.each(["the thread", "the Desk"])(
+		"is answered in %s, and shows as answered in both",
+		{ timeout: 90_000 },
+		async (place) => {
+			const signedIn = await setUp();
+			const page = await home(signedIn);
+			await openDesk(page);
+			await asksInThread(signedIn);
+			const onDesk = entry(page, "Writer", TITLE);
+			const inThread = page.getByRole("region", { name: `Thread: ${TITLE}` });
+			const allow = { name: `Allow ${HOST}` };
+			await onDesk.getByRole("button", allow).waitFor();
+			await says(signedIn, WORK_THREAD_NAME, "Here are today’s stories.");
+			await says(signedIn, "Writer", "They’re in.");
+			if (place === "the Desk") await onDesk.getByRole("button", allow).click();
+			await page.getByRole("button", { name: `Open thread “${TITLE}”` }).click();
+			if (place === "the thread") await inThread.getByRole("button", allow).click();
+			await inThread.getByRole("button", { name: "Undo" }).waitFor();
+			expect(await inThread.getByRole("button", allow).count()).toBe(0);
+
+			await openDesk(page);
+			await page
+				.getByRole("main")
+				.getByText(place === "the Desk" ? /^Answered on the Desk · / : /^Answered in the thread · /)
+				.waitFor();
+		},
+	);
 });
