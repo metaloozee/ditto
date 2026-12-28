@@ -73,7 +73,7 @@ const missingFrom = ({ verdict }: DelegatedTask) =>
 export interface Delivery {
 	id: string;
 	task: string;
-	kind: "assignment" | "result" | "stop" | "news" | "instruction";
+	kind: "assignment" | "result" | "stop" | "news" | "instruction" | "place";
 	token: string;
 }
 
@@ -161,6 +161,10 @@ export class Tasks {
 		const task = this.#ofTurn(bot, turn);
 		if (!task || task.turn === undefined || task.turn === turn) return task;
 		return this.#openTurns(task).includes(turn) ? task : undefined;
+	}
+
+	waitsToGoOn(bot: string, turn: string): boolean {
+		return this.#ofTurn(bot, turn)?.line?.next === "running";
 	}
 
 	#ofTurn(bot: string, turn: string): Kept | undefined {
@@ -343,6 +347,7 @@ export class Tasks {
 			const updatedAt = new Date().toISOString();
 			if (line.next === "running") {
 				this.#keep({ ...rest, state: "running", updatedAt });
+				this.#due({ id: `place:${first.id}`, task: first.id, kind: "place" });
 				continue;
 			}
 			const begins: Kept = {
