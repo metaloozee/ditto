@@ -21,10 +21,14 @@ export class WorkThreads {
 		return this.#kv.get<WorkThread>(RECORD + id)?.bot;
 	}
 
-	forgetAllOf(bot: string): string[] {
-		const ids = [...this.#kv.list<WorkThread>({ prefix: RECORD })].flatMap(([key, thread]) =>
+	of(bot: string): string[] {
+		return [...this.#kv.list<WorkThread>({ prefix: RECORD })].flatMap(([key, thread]) =>
 			thread.bot === bot ? [key.slice(RECORD.length)] : [],
 		);
+	}
+
+	forgetAllOf(bot: string): string[] {
+		const ids = this.of(bot);
 		for (const id of ids) this.#kv.delete(RECORD + id);
 		return ids;
 	}

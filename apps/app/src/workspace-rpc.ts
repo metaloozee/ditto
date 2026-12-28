@@ -703,7 +703,7 @@ export interface DelegatedTask extends AppsRead {
 	updatedAt: string;
 }
 
-export interface Instruction {
+export interface Instruction extends AppsRead {
 	id: string;
 	text: string;
 	at: string;
@@ -790,7 +790,7 @@ export interface AssignOrder {
 
 export type WorkThreadOrder = Omit<AssignOrder, "bot">;
 
-export interface InstructionOrder {
+export interface InstructionOrder extends AppsRead {
 	operation: string;
 	task: string;
 	text: string;

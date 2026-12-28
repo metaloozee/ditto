@@ -304,7 +304,7 @@ function openingOf(
 		message: brief,
 		assignment,
 		read: { kind: "bot", bot: assignment.from.name },
-		...appsReadIn({ appsRead }),
+		...appsReadIn({ appsRead }, ...(assignment.instructions ?? [])),
 	};
 }
 
@@ -875,7 +875,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				this.#workThread() ? WORK_THREAD_INSTRUCTIONS : instructions(this.#team),
 			turnTools: () =>
 				this.#workThread()
-					? workerTools(this.#orders)
+					? [...workerTools(this.#orders), ...appTools(this.#apps, this.#appOrders)]
 					: [
 							...teamTools(this.#team, this.#turn, this.#orders),
 							...appTools(this.#apps, this.#appOrders),
@@ -980,7 +980,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			const workspace = await this.#workspace();
 			if (!turn || !workspace) return { refused: NOT_ORDERED };
 			const operation = `${turn.id}:${order.operation}`;
-			const sent = await workspace.messageWorkThread(this.#botId, { ...order, operation });
+			const sent = await workspace.messageWorkThread(this.#botId, {
+				...order,
+				...appsReadIn(turn, ...this.#recalled.values()),
+				operation,
+			});
 			if ("refused" in sent) return sent;
 			return { text: "Sent. The thread reads it at its next step." };
 		},
@@ -1521,7 +1525,11 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 
 	async #placeInstruction(turn: Turn, pending: PendingInstruction): Promise<void> {
 		const placedAs = crypto.randomUUID();
-		this.#instructions.keep({ ...pending, placedAs });
+		Object.assign(turn, appsReadIn(turn, pending));
+		this.ctx.storage.transactionSync(() => {
+			this.ctx.storage.kv.put(`turn:${turn.id}`, turn);
+			this.#instructions.keep({ ...pending, placedAs });
+		});
 		const from = turn.assignment?.from.name ?? "The bot you work for";
 		await this.#conversation.steer(placedAs, instructionPrompt(from, pending.text));
 	}
@@ -4047,7 +4055,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 		try {
 			const transport = this.#transport(accountId, grant);
-			if (!this.#workThread()) await this.#readApps(turn);
+			await this.#readApps(turn);
 			const observed: typeof fetch = async (input, init) => {
 				this.#movedAt = Date.now();
 				if (note !== undefined && turn.assignment) {

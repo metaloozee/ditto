@@ -25,6 +25,7 @@ export interface DeskSources {
 	actionsOutsideTasks: () => Omit<DeskAction, "title">[];
 	taskTitle: (task: string) => string | undefined;
 	turnTitle: (bot: string, turn: string) => string | undefined;
+	botBehind: (worker: string) => string;
 	activity: () => Record<string, BotActivity>;
 	recheckActivity: () => Promise<boolean>;
 }
@@ -76,8 +77,16 @@ export class DeskFeed {
 	}
 
 	async #frame(deleted?: Member[]): Promise<string> {
-		const { approvals, sites, reconnects, tasks, actionsOutsideTasks, taskTitle, turnTitle } =
-			this.#sources;
+		const {
+			approvals,
+			sites,
+			reconnects,
+			tasks,
+			actionsOutsideTasks,
+			taskTitle,
+			turnTitle,
+			botBehind,
+		} = this.#sources;
 		const asked = approvals();
 		const blocked = sites();
 		const lost = actionsOutsideTasks();
@@ -89,11 +98,13 @@ export class DeskFeed {
 			...blocked.flatMap(({ bot, task: turn }) =>
 				turnTitle(bot, turn) === undefined ? [{ bot, turn }] : [],
 			),
-			...lost.map(({ bot, action }) => ({ bot, turn: action.task })),
+			...lost.flatMap(({ bot, action }) =>
+				taskTitle(action.task) === undefined ? [{ bot, turn: action.task }] : [],
+			),
 			...toReconnect.filter(({ bot, turn }) => turnTitle(bot, turn) === undefined),
 		]);
 		const requests = asked.map((approval): DeskApproval => ({
-			approval,
+			approval: { ...approval, bot: botBehind(approval.bot) },
 			title:
 				taskTitle(approval.task) ??
 				this.#subjects.get(`${approval.bot}:${approval.turn ?? approval.task}`) ??
@@ -107,9 +118,10 @@ export class DeskFeed {
 				site.host,
 		}));
 		const actions = lost.map(({ bot, action }): DeskAction => ({
-			bot,
+			bot: botBehind(bot),
 			action,
-			title: this.#subjects.get(`${bot}:${action.task}`) ?? actionText(action),
+			title:
+				taskTitle(action.task) ?? this.#subjects.get(`${bot}:${action.task}`) ?? actionText(action),
 		}));
 		return JSON.stringify({
 			type: "desk",
@@ -118,7 +130,7 @@ export class DeskFeed {
 			tasks: tasks(),
 			actions,
 			reconnects: toReconnect.map((request): DeskReconnect => ({
-				request,
+				request: { ...request, bot: botBehind(request.bot) },
 				title:
 					turnTitle(request.bot, request.turn) ??
 					this.#subjects.get(`${request.bot}:${request.turn}`) ??

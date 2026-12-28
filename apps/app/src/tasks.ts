@@ -364,7 +364,7 @@ export class Tasks {
 
 	instruct(
 		requester: string,
-		{ operation, task: id, text }: InstructionOrder,
+		{ operation, task: id, text, appsRead }: InstructionOrder,
 	): { instructed: DelegatedTask } | { refused: string } {
 		const task = this.#startedBy(requester, id);
 		if (!task) return { refused: this.#notStarted(requester) };
@@ -393,7 +393,12 @@ export class Tasks {
 				refused: `You wrote to that work thread ${MAX_INSTRUCTIONS} times, the most you may. Stop it, or wait for its result.`,
 			};
 		}
-		const added = { id: instruction, text: said, at: new Date().toISOString() };
+		const added = {
+			id: instruction,
+			text: said,
+			at: new Date().toISOString(),
+			...appsReadIn({ appsRead }),
+		};
 		const instructed: Kept = { ...task, instructions: [...instructions, added] };
 		this.#storage.transactionSync(() => {
 			this.#keep(instructed);

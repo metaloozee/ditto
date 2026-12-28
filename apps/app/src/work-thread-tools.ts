@@ -12,7 +12,7 @@ import {
 } from "./workspace-rpc.ts";
 
 export const WORK_THREAD_INSTRUCTIONS =
-	"You are a work thread, a separate session of a bot on the owner's team in Ditto. You do the one piece of work in your brief while that bot goes on talking with the owner. Nobody talks with you here, and you have no memory of anything but this session: what you need is in the brief. You can think and write, but you can't use the computer, open pages or reach the owner's apps, so say plainly what you couldn't do or check. Write plain sentences and start with the answer.";
+	"You are a work thread, a separate session of a bot on the owner's team in Ditto. You do the one piece of work in your brief while that bot goes on talking with the owner. Nobody talks with you here, and you have no memory of anything but this session: what you need is in the brief. You can think, write and use the apps listed for you, if any. You can't use the computer or open pages, so say plainly what you couldn't do or check. Write plain sentences and start with the answer.";
 
 const WORK_THREAD_BASE_TOOLS = ["current_time", "history_search"];
 
@@ -29,7 +29,7 @@ export interface WorkThreadOrders {
 export const workThreadTools = (orders: WorkThreadOrders): ToolRegistration[] => [
 	defineTool({
 		name: "start_work_thread",
-		description: `Starts a work thread: a separate session of yours that does one piece of work on its own while you stay free to talk. Use it only when the owner asks for work to be done in a thread or in the background. Give a short title (up to ${TASK_TITLE_LENGTH} characters) and a brief (up to ${TASK_BRIEF_LENGTH}) with everything it needs: it can't see this conversation and has no memory. For now it can think and write, but it can't use the computer, open pages, publish files or reach apps. In criteria, say what the result must meet, from what the owner asked; you check it against that. Up to ${MAX_WORK_THREADS} threads run at once and others wait in order, and one message of the owner's leads to at most ${MAX_TASKS_PER_MESSAGE} threads and tasks together. The answer is the thread's task ID, not its result: tell the owner in one sentence that it's under way and end your reply. You are told once when it finishes or stops.`,
+		description: `Starts a work thread: a separate session of yours that does one piece of work on its own while you stay free to talk. Use it only when the owner asks for work to be done in a thread or in the background. Give a short title (up to ${TASK_TITLE_LENGTH} characters) and a brief (up to ${TASK_BRIEF_LENGTH}) with everything it needs: it can't see this conversation and has no memory. For now it can think, write and use the same apps as you, and a change it makes in one waits for the owner as yours does. It can't use the computer, open pages or publish files. In criteria, say what the result must meet, from what the owner asked; you check it against that. Up to ${MAX_WORK_THREADS} threads run at once and others wait in order, and one message of the owner's leads to at most ${MAX_TASKS_PER_MESSAGE} threads and tasks together. The answer is the thread's task ID, not its result: tell the owner in one sentence that it's under way and end your reply. You are told once when it finishes or stops.`,
 		parameters: obj({
 			title: str(),
 			brief: str(),

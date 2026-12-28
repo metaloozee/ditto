@@ -34,6 +34,7 @@ function withAccounts(
 	const whileOpening = { run: async (): Promise<unknown> => undefined };
 	const access = new AppAccess(kv, {
 		isMember: () => true,
+		botWhoseAccessIsUsedBy: (worker) => worker,
 		connectedApps: async () => connected,
 		repositories: async () => ({ repositories: listed }),
 		written: (change) => change(),

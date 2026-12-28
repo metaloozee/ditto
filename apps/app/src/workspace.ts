@@ -1238,16 +1238,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			actionsOutsideTasks: () =>
 				this.#dispatches
 					.uncertain()
-					.filter(({ bot, task }) => this.#member(bot) && !this.#tasks.get(task))
+					.filter(({ bot, task: id }) => {
+						const task = this.#tasks.get(id);
+						return this.#worker(bot) && (!task || (task.workThread && !isFinal(task)));
+					})
 					.map((sent) => ({ bot: sent.bot, action: effectOf(sent) })),
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
+			botBehind: (worker) => this.#botBehind(worker),
 			activity: () => this.#activity(),
 			recheckActivity: () => this.#recheckActivity(),
 		});
 		const credentials = () => this.#credentials();
 		this.#appAccess = new AppAccess(ctx.storage.kv, {
 			isMember: (bot) => this.#member(bot) !== undefined,
+			botWhoseAccessIsUsedBy: (worker) => this.#member(this.#botBehind(worker))?.id,
 			connectedApps: () => credentials().connectedApps(),
 			repositories: (connection) => credentials().appRepositories(connection),
 			written: (change) => ctx.storage.transactionSync(change),
@@ -1255,7 +1260,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		});
 		this.#appCalls = new AppCalls(ctx.storage.kv, {
 			access: this.#appAccess,
-			barred: (bot, turn) => this.#barred(bot, turn),
+			barred: (worker, turn) => this.#barredFromApps(worker, turn),
 			askToReconnect: (bot, turn, connected) => {
 				const asked = this.#reconnects.ask(bot, turn, connected);
 				this.#spread();
@@ -1455,10 +1460,24 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#member(bot) && { id, name: WORK_THREAD_NAME };
 	}
 
+	#botBehind(worker: string): string {
+		return this.#workThreads.botOf(worker) ?? worker;
+	}
+
 	readonly #stoppedTurns = new Set<string>();
 
 	#barred(bot: string, turn: string): { refused: "not-a-member" | "cancelled" } | undefined {
-		if (!this.#member(bot)) return { refused: "not-a-member" };
+		return this.#member(bot) ? this.#cancelled(bot, turn) : { refused: "not-a-member" };
+	}
+
+	#barredFromApps(
+		worker: string,
+		turn: string,
+	): { refused: "not-a-member" | "cancelled" } | undefined {
+		return this.#worker(worker) ? this.#cancelled(worker, turn) : { refused: "not-a-member" };
+	}
+
+	#cancelled(bot: string, turn: string): { refused: "cancelled" } | undefined {
 		return this.#stoppedTurns.has(turn) || this.#tasks.isCancelled(bot, turn)
 			? { refused: "cancelled" }
 			: undefined;
@@ -1525,6 +1544,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const cancelled = work.flatMap((each) => this.#cancelTree(each.id));
 			this.#tasks.forgetWorkThreadsOf(id);
 			this.#forget(id);
+			for (const workThread of workThreads) this.#forgetRequestsOf(workThread);
 			return cancelled.filter(({ bot }) => bot !== id);
 		});
 		this.#spread(member);
@@ -1565,6 +1585,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		for (const thread of this.#threads.list()) this.#threads.remove(thread.id, id, true);
 		this.#timeline.forget(id);
 		kv.delete(ACTIVITY + id);
+		this.#forgetRequestsOf(id);
+		if (kv.get<Loading>(LOADING)?.bot === id) kv.delete(LOADING);
+		for (const screen of this.#screens()) {
+			const use = this.#screenUse(screen);
+			if (use?.held && use.bot === id) this.#useScreen(screen, { ...use, held: false });
+		}
+		this.#screenWaits.delete(id);
+		this.#appAccess.forgetBot(id);
+		this.#appCalls.forgetBot(id);
+	}
+
+	#forgetRequestsOf(id: string): void {
+		const { kv } = this.ctx.storage;
 		for (const [key, approval] of allUnder<ActionApproval>(kv, "approval:")) {
 			if (approval.bot !== id) continue;
 			if (!this.#tasks.get(approval.task)) kv.delete(key);
@@ -1580,14 +1613,6 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				if (bot === id) kv.delete(key);
 			}
 		}
-		if (kv.get<Loading>(LOADING)?.bot === id) kv.delete(LOADING);
-		for (const screen of this.#screens()) {
-			const use = this.#screenUse(screen);
-			if (use?.held && use.bot === id) this.#useScreen(screen, { ...use, held: false });
-		}
-		this.#screenWaits.delete(id);
-		this.#appAccess.forgetBot(id);
-		this.#appCalls.forgetBot(id);
 		this.#reconnects.drop(({ bot }) => bot === id);
 		this.#commandWaits.drop(({ bot }) => bot === id);
 	}
@@ -1609,7 +1634,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return this.#member(bot) ? this.#appCalls.heldBy(this.#specialistsBeside(bot)) : [];
 	}
 
-	async missingApp(bot: string, asked: string): Promise<MissingApp> {
+	async missingApp(worker: string, asked: string): Promise<MissingApp> {
+		const bot = this.#botBehind(worker);
 		if (!this.#member(bot)) return { unknown: "unavailable" };
 		return this.#appCalls.missing(bot, this.#specialistsBeside(bot), asked);
 	}
@@ -1693,24 +1719,24 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			this.#spread();
 		}
 		return this.ctx.storage.transactionSync(() =>
-			this.#endAllowedChanges(bot, "turn-over", (each) => each.turn === turn),
+			this.#endAllowedChanges([bot], "turn-over", (each) => each.turn === turn),
 		);
 	}
 
 	#endAllowedChanges(
-		bot: string,
+		workers: readonly string[],
 		tooLate: TooLate,
 		isEnded: (allowed: { action: AppChangeAction; turn?: string }) => boolean,
 	): ActionApproval[] {
 		const late = this.#approvals()
 			.filter(({ status, tooLate: was, ...each }) => {
-				if (each.bot !== bot || status !== "approved" || was) return false;
+				if (!workers.includes(each.bot) || status !== "approved" || was) return false;
 				const { action, turn } = each;
 				return action.kind === "app" && isEnded({ action, turn });
 			})
 			.map((approval): ActionApproval => ({ ...approval, tooLate }));
-		const unretried = this.#dispatches
-			.by(bot)
+		const unretried = workers
+			.flatMap((worker) => this.#dispatches.by(worker))
 			.filter(isAppDispatch)
 			.filter(
 				(sent) =>
@@ -1734,7 +1760,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#endPermits({ bot, connection, repositories }: EndedAccess): void {
 		if (!repositories) this.#settleWithoutAccess();
 		const ended = this.#endAllowedChanges(
-			bot,
+			[bot, ...this.#workThreads.of(bot)],
 			"access-ended",
 			({ action }) =>
 				action.connection === connection &&
@@ -1771,20 +1797,21 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	reconnectsOf(bot: string): ReconnectRequest[] {
-		return this.#member(bot) ? this.#reconnects.all().filter((each) => each.bot === bot) : [];
+		return this.#worker(bot) ? this.#reconnects.all().filter((each) => each.bot === bot) : [];
 	}
 
 	askedToReconnect(id: string): Pick<ReconnectRequest, "bot" | "connection"> | null {
 		const request = this.#reconnects.get(id);
 		if (request?.status !== "waiting" || !this.#hasAppFor(request)) return null;
-		return { bot: request.bot, connection: request.connection };
+		return { bot: this.#botBehind(request.bot), connection: request.connection };
 	}
 
 	async appReconnected(done: Reconnected): Promise<void> {
 		const { connection, request, via, isSameAccount, signedInAs } = done;
 		await this.#tellLater();
 		this.ctx.storage.transactionSync(() => {
-			const answeredFrom = request && this.#reconnects.get(request)?.bot;
+			const answered = request ? this.#reconnects.get(request) : undefined;
+			const answeredFrom = answered && this.#botBehind(answered.bot);
 			this.#reconnects.settle(
 				this.#reconnects.waiting().filter((each) => each.connection === connection),
 				{
@@ -1825,8 +1852,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #toldReconnect(request: ReconnectRequest): Promise<boolean> {
 		await this.#waitOnNext(request.bot, request.turn);
+		if (this.#tasks.waitsToGoOn(request.bot, request.turn)) return true;
 		const owner = this.ctx.storage.kv.get<string>("owner");
-		if (owner && this.#member(request.bot)) {
+		if (owner && this.#worker(request.bot)) {
 			try {
 				if (this.#tellFails > 0) {
 					this.#tellFails--;
@@ -1962,6 +1990,9 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				failures.push(error);
 				continue;
 			}
+			await this.#inChangeLine(thread, async () => {
+				this.#dispatches.forget(thread, (task) => this.#tasks.get(task) !== undefined);
+			});
 			const record = kv.get<DeletedBot>(DELETED + id);
 			if (!record) return;
 			const workThreads = record.workThreads?.filter((each) => each !== thread) ?? [];
@@ -2609,9 +2640,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #waitOnNext(bot: string, turn: string): Promise<void> {
 		const delegated = this.#tasks.ofTurn(bot, turn);
-		if (delegated?.state !== "running") return;
+		const goesOn = () =>
+			this.#tasks.ofTurn(bot, turn)?.state === "running" || this.#tasks.waitsToGoOn(bot, turn);
+		if (!delegated || !goesOn()) return;
 		const { waitsFor } = await this.#askedOfOwner(delegated.id, bot, turn);
-		if (!waitsFor || this.#tasks.get(delegated.id)?.state !== "running") return;
+		if (!waitsFor || !goesOn()) return;
 		this.#tasks.waitOnOwner(delegated.id, turn, waitsFor);
 		this.#spread();
 	}
@@ -2658,7 +2691,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const task = this.#tasks.get(taskId);
 		const owner = await this.ctx.storage.get<string>("owner");
 		if (!task || !owner) return;
-		const isForItsWorker = kind === "assignment" || kind === "instruction";
+		const isForItsWorker = ["assignment", "instruction", "place"].includes(kind);
 		const isHeard = isForItsWorker ? this.#worker(task.bot.id) : this.#member(task.requester.id);
 		if (kind !== "stop" && !isHeard) return;
 		if (kind === "news") {
@@ -2673,6 +2706,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			throw new Error("The test stage made the bot unreachable");
 		}
 		if (kind === "stop") return this.#stopWork(task.id);
+		if (kind === "place") {
+			await this.#tellHeldAnswers(task.bot.id);
+			this.#acknowledge("place");
+			return;
+		}
 		if (kind === "instruction") {
 			const instruction = this.#tasks.instruction(id, taskId);
 			if (instruction) await this.env.BOT.getByName(task.bot.id).instructed(instruction);
@@ -2703,7 +2741,28 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		this.#tasks.move(task.id, "assigned");
 	}
 
+	async #tellHeldAnswers(bot: string): Promise<void> {
+		const { kv } = this.ctx.storage;
+		const isItsOwn = (answered: { bot: string }) => answered.bot === bot;
+		const approvals = [...allUnder<ActionApproval>(kv, "tellApproval:")].map(([, each]) => each);
+		const uncertain = [...allUnder<StoredAnswer>(kv, "tellUncertain:")].map(([, each]) =>
+			readAnswer(each),
+		);
+		const told = await Promise.all([
+			...approvals.filter(isItsOwn).map((each) => this.#toldApproval(each)),
+			...uncertain.filter(isItsOwn).map((each) => this.#toldUncertain(each)),
+			...this.#reconnects
+				.untold()
+				.filter(isItsOwn)
+				.map((each) => this.#toldReconnect(each)),
+		]);
+		if (!told.every(Boolean)) throw new Error("A thread with its place back wasn't told to go on");
+	}
+
 	async #stopWork(id: string): Promise<void> {
+		const withdrawn = this.#withdrawApprovalsOf([id]);
+		if (withdrawn.length > 0) this.#desk.changed();
+		await Promise.all(withdrawn.map((each) => this.#toldApproval(each)));
 		for (const [bot, turns] of this.#tasks.turnsOf(id)) {
 			if (turns.length && this.#worker(bot)) await this.env.BOT.getByName(bot).withdraw(turns);
 		}
@@ -3160,6 +3219,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		standing: ChangeStanding | undefined,
 	): Promise<ChangeOutcome | ReviewNeeded> {
 		const delegated = this.#tasks.ofTurn(bot, turn);
+		if (delegated?.workThread) await this.#tellLater();
 		const scope = delegated?.id ?? this.#scopeOf(bot, turn);
 		const task = delegated?.id ?? turn;
 		const digest = await digestOf(bot, scope, action);
@@ -3374,7 +3434,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async uncertainIn(bot: string, turn: string): Promise<SentAction | null> {
-		if (!this.#member(bot)) return null;
+		if (!this.#worker(bot)) return null;
 		const task = this.#tasks.ofTurn(bot, turn)?.id;
 		await this.#inChangeLine(bot, async () => {});
 		return this.#inLine(async () => {
@@ -3882,7 +3942,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const { bot, task, turn = task } = answered;
 		await this.#waitOnNext(bot, turn);
 		const { waitsFor: next } = await this.#askedOfOwner(delegated?.id ?? turn, bot, turn);
-		if (approved && next) this.#holdUp(id);
+		if (approved && (next || this.#tasks.waitsToGoOn(bot, turn))) this.#holdUp(id);
 		await this.#toldApproval(answered);
 		return Response.json(this.#approvals().find((each) => each.id === id) ?? answered);
 	}
@@ -3933,7 +3993,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #toldUncertain(answered: AnsweredAction): Promise<boolean> {
 		const owner = await this.ctx.storage.get<string>("owner");
-		if (owner && this.#member(answered.bot)) {
+		if (this.#tasks.waitsToGoOn(answered.bot, answered.turn)) return true;
+		if (owner && this.#worker(answered.bot)) {
 			try {
 				if (this.#tellFails > 0) {
 					this.#tellFails--;
@@ -3953,7 +4014,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 
 	async #toldApproval(approval: ActionApproval): Promise<boolean> {
 		const owner = await this.ctx.storage.get<string>("owner");
-		if (owner && this.#member(approval.bot)) {
+		if (this.#tasks.waitsToGoOn(approval.bot, approval.turn ?? approval.task)) return true;
+		if (owner && this.#worker(approval.bot)) {
 			try {
 				const { bot, task, turn = task } = approval;
 				const isOver = await this.env.BOT.getByName(bot).approvalAnswered(owner, approval);
