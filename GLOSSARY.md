@@ -84,12 +84,12 @@ Ditto, the permanent bot in a workspace. The owner can ask it to assign work to 
 
 **Specialist**
 
-A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. When longer work fits none of them, Ditto offers to add one and waits for the owner's answer. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder, files backup and work threads go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
+A bot in the workspace other than Ditto. The owner can talk with it directly, and Ditto can assign it tasks. It does the work the owner gives it by name, and work that needs an app only it can use. Ditto creates one only when the owner asks. The owner can delete one, also while it works: the unfinished tasks it has a part in are cancelled, and its turns and commands stop. Its conversation, memory, working folder, files backup and work threads go. Its published files, tasks, messages in group threads and shared profile facts stay under its name.
 _Avoid_: Subagent, worker
 
 **Work thread**
 
-A separate session of one bot, which does one piece of work while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, uses its bot's apps and approved sites, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so nobody talks in it. Three run at once in a workspace, and the rest wait for a place in order. One at a time uses the shared computer, in a folder of its own, and those that need it wait their turn while the others go on.
+A separate session of one bot, which does one piece of longer work the owner asked that bot for while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, uses its bot's apps and approved sites, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so nobody talks in it. Three run at once in a workspace, and the rest wait for a place in order. One at a time uses the shared computer, in a folder of its own, and those that need it wait their turn while the others go on.
 _Avoid_: Subagent, background job, thread alone
 
 **Task**

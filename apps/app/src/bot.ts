@@ -156,7 +156,6 @@ import type {
 } from "./workspace-rpc.ts";
 import {
 	appsReadIn,
-	BOT_NAME_LENGTH,
 	endedCommandSchema,
 	MAX_WORK_THREADS,
 	oneLine,
@@ -552,8 +551,8 @@ const SHELL_WAIT_SECONDS = 30;
 const REVIEW_TIMEOUT_MS = 30_000;
 
 const NOT_CHECKING = "There is no result to check in this turn.";
-const BOT_OFFER = "botOffer";
-type BotOffer = { offered: string; request: string; at: string };
+const BOT_OFFER_BEFORE_WORK_THREADS = "botOffer";
+type EarlierBotOffer = { offered: string; request: string; at: string };
 const NOT_ORDERED = "This bot is not a member of the workspace, so it can't give orders.";
 
 const cutShort = (use: TurnAppUse): TurnAppUse =>
@@ -940,21 +939,6 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			this.#broadcast({ type: "member", bot: made.created });
 			return { text: `Created ${made.created.name}. Assign it a task with assign_task.` };
 		},
-		offerBot: async (sent) => {
-			const turn = this.#turn;
-			const name = sent.trim();
-			if (!turn) return { refused: NOT_ORDERED };
-			if (!name || name.length > BOT_NAME_LENGTH) {
-				return { refused: `Give the bot a name of up to ${BOT_NAME_LENGTH} characters.` };
-			}
-			const offer: BotOffer = {
-				offered: name,
-				request: withSteers(ownersRequest(turn), turn.steered),
-				at: new Date().toISOString(),
-			};
-			await this.ctx.storage.put(BOT_OFFER, offer);
-			return { text: `Now ask the owner whether to add ${name}, and end your reply.` };
-		},
 		assign: async (order) => {
 			const from = this.#ordering();
 			const workspace = await this.#workspace();
@@ -1325,7 +1309,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 			return { queued: sent };
 		}
 		const said = { id: turn.id, text: message, at: turn.startedAt };
-		const answered = await this.#takeOffer(turn, turn.startedAt);
+		const answered = await this.#takeEarlierOffer(turn, turn.startedAt);
 		await this.#begin(turn, { ...taking.write, ...answered }, { key, said });
 		this.#letGo(taking.taken);
 		this.#failIfAsked("logs");
@@ -3700,11 +3684,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#opened;
 	}
 
-	async #takeOffer(turn: Turn, writtenAt: string): Promise<{ [BOT_OFFER]?: null }> {
-		const offer = await this.ctx.storage.get<BotOffer | null>(BOT_OFFER);
+	async #takeEarlierOffer(
+		turn: Turn,
+		writtenAt: string,
+	): Promise<{ [BOT_OFFER_BEFORE_WORK_THREADS]?: null }> {
+		const offer = await this.ctx.storage.get<EarlierBotOffer | null>(BOT_OFFER_BEFORE_WORK_THREADS);
 		if (!offer || writtenAt <= offer.at) return {};
 		turn.answers = { request: offer.request, offered: offer.offered };
-		return { [BOT_OFFER]: null };
+		return { [BOT_OFFER_BEFORE_WORK_THREADS]: null };
 	}
 
 	async #begin(
@@ -3936,7 +3923,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 					...(next.key ? { key: next.key } : {}),
 				};
 				begin = async () => {
-					const answered = await this.#takeOffer(turn, saidOf(next).at);
+					const answered = await this.#takeEarlierOffer(turn, saidOf(next).at);
 					const queue = (await this.ctx.storage.get<Queued[]>("queue")) ?? [];
 					await this.#begin(
 						turn,

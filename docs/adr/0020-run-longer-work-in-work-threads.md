@@ -6,7 +6,7 @@ status: accepted
 
 A bot runs one turn at a time, so a bot that works for an hour can't answer for an hour. Ditto first avoided this by handing longer work to a specialist, or offering to add one. The owner then had to build a team before getting help.
 
-Any bot can instead start a **work thread**: a separate session of its own that does one piece of longer work and reports back once. This covers research and work in apps as well as code, because all of them block the conversation. Decided by the owner on 2026-12-27 in [spec #200](https://github.com/metaloozee/ditto/issues/200). Until #193 merges, the code still offers a specialist.
+Any bot can instead start a **work thread**: a separate session of its own that does one piece of longer work and reports back once. This covers research and work in apps as well as code, because all of them block the conversation. Decided by the owner on 2026-12-27 in [spec #200](https://github.com/metaloozee/ditto/issues/200).
 
 - **A thread belongs to its bot.** It has its own Bot object, conversation and folder, but no name on the team and no memory. It uses the bot's model, sites, action rules and app access, checked against the bot on every call.
 - **It is a task.** Delivery, retries, cancelling and the check of the result work as they do for a specialist ([ADR-0008](0008-verify-delegated-work-before-completion.md)). A thread can't start another or assign tasks.

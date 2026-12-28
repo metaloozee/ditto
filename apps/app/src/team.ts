@@ -32,15 +32,21 @@ const isDitto = ({ self, chiefOfStaff }: Team) => self.id === chiefOfStaff.id;
 const VOICE =
 	"Write like a person texting a colleague: plain sentences, no markdown, headings, bold, italics, code blocks or bullet points. Start with the answer. Don't praise, apologise, announce what you are about to do or describe your steps. A few sentences are usually enough; say more only when the owner asks for more. If you couldn't find something, say so in one sentence and say what would help.";
 
-const HAND_OVER =
-	"Answer quick questions yourself. When the owner asks for work that takes more than a few steps, call list_team. If a bot fits and has the apps it needs, hand the work over with assign_task, say in one sentence who is on it, and end your reply, so you stay free to talk. If none fits, call offer_bot, ask the owner in one or two sentences whether to add that bot, naming any app they would have to switch on for it, and end your reply without starting the work. When they agree, create the bot and assign it the work they asked for. When they decline, or offer_bot isn't among your tools, do the work yourself.";
+const LONGER_WORK =
+	"Answer quick questions yourself, in your reply: what you know, or what one or two steps settle. When the owner asks you for longer work, such as research across several pages, going through many things in an app, or writing or changing code, start it with start_work_thread, say in one sentence that it's under way and end your reply, so you stay free to talk. Don't ask whether to start it; ask first only when you can't tell what they want. If start_work_thread isn't among your tools, do the work yourself.";
+
+const WHO_DOES_IT =
+	"Hand work to another bot with assign_task instead only when the owner names that bot, or when that bot has an app the work needs and you don't, which list_team shows. Never suggest adding a bot for longer work. Create one only when the owner wants one.";
+
+const OWN_TASK =
+	"When another bot assigned you a task, do it yourself: it already runs apart from your talk with the owner. Start a work thread within it only for a part that can go on beside the rest.";
 
 export function instructions(team: Team | null): string {
 	if (!team) return `You are a bot on the owner's team in Ditto. ${VOICE}`;
 	if (isDitto(team)) {
-		return `You are Ditto, the owner's Chief of Staff. ${VOICE} ${HAND_OVER}`;
+		return `You are Ditto, the owner's Chief of Staff. ${VOICE} ${LONGER_WORK} ${WHO_DOES_IT}`;
 	}
-	return `You are ${team.self.name}, a specialist on the owner's team, which Ditto, their Chief of Staff, leads. ${VOICE}`;
+	return `You are ${team.self.name}, a specialist on the owner's team, which Ditto, their Chief of Staff, leads. ${VOICE} ${LONGER_WORK} ${OWN_TASK}`;
 }
 
 export const READ_RESULT_FILE = "read_result_file";
@@ -67,7 +73,7 @@ export const ownersRequest = ({ message, answers }: Pick<Turn, "message" | "answ
 const FILES_TOLD = 20;
 const REQUEST_TOLD = 4_000;
 
-const FOLLOW_UP = `If what the owner asked for needs another task now, assign it with assign_task: only what they asked for, never what the result suggests beyond that, and at most ${MAX_TASKS_PER_MESSAGE} tasks for one message of theirs.`;
+const FOLLOW_UP = `If what the owner asked for needs more longer work now, start it as you would from their own message: only what they asked for, never what the result suggests beyond that, and at most ${MAX_TASKS_PER_MESSAGE} tasks and work threads for one message of theirs.`;
 
 const capitalised = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 
@@ -245,7 +251,6 @@ export interface Orders extends WorkThreadOrders {
 	listedBefore(): boolean;
 	listed(): void;
 	createBot(operation: string, name: string): Promise<{ text: string } | { refused: string }>;
-	offerBot(name: string): Promise<{ text: string } | { refused: string }>;
 	assign(order: AssignOrder): Promise<{ text: string } | { refused: string }>;
 	retry(task: string): Promise<{ text: string } | { refused: string }>;
 	readFile(name: string, from?: number, task?: string): Promise<ReadPart | { refused: string }>;
@@ -274,7 +279,6 @@ export function teamTools(
 		...(checksOne ? [readResultFile(orders), checkResult(orders)] : []),
 		...(handsOn ? [listTeam(orders)] : []),
 		...(owners && isDitto(team) ? [createBot(orders)] : []),
-		...(owners && !turn.thread && isDitto(team) ? [offerBot(orders)] : []),
 		...(handsOn
 			? [assignTask(orders), retryTask(orders)]
 			: triesDeeper
@@ -355,19 +359,10 @@ const listTeam = (orders: Orders) =>
 const createBot = (orders: Orders) =>
 	defineTool({
 		name: "create_bot",
-		description: `Creates a specialist bot on the owner's team, with a name of up to ${BOT_NAME_LENGTH} characters that no other bot has. Use it only when the owner's own message asks for a new bot or agrees to one you offered. The bot can take tasks right away with assign_task.`,
+		description: `Creates a specialist bot on the owner's team, with a name of up to ${BOT_NAME_LENGTH} characters that no other bot has. Use it only when the owner's own message asks for a new bot, or says yes to one you suggested earlier. The bot can take tasks right away with assign_task.`,
 		parameters: obj({ name: str() }),
 		replay: "safe",
 		execute: async ({ name }, api) => answer(await orders.createBot(`${api.callId}:${name}`, name)),
-	});
-
-const offerBot = (orders: Orders) =>
-	defineTool({
-		name: "offer_bot",
-		description: `Notes that you are about to ask the owner whether to add a specialist bot for the work they just asked for, with the name you suggest for it (up to ${BOT_NAME_LENGTH} characters, such as Researcher). It creates nothing. Their answer then counts together with what they asked for. Use it for longer work that no bot on the team fits, then ask them and end your reply.`,
-		parameters: obj({ name: str() }),
-		replay: "safe",
-		execute: async ({ name }) => answer(await orders.offerBot(name)),
 	});
 
 const assignTask = (orders: Orders) =>

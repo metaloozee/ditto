@@ -247,6 +247,29 @@ describe("a work thread (#193)", () => {
 		);
 	}, 60_000);
 
+	it.each(["Ditto", "Writer"])(
+		"is %s's when the owner asks that bot for longer work",
+		async (name) => {
+			const signedIn = await setUp();
+			const { context, workspaceId, botId } = signedIn;
+			const writer = await addSpecialist(context, workspaceId, "Writer");
+			const asked = name === "Writer" ? writer : botId;
+			await says(signedIn, name, "It's Monday.");
+			await post(context, workspaceId, asked, "What day is it?");
+			expect(await threads(signedIn)).toEqual([]);
+
+			await calls(signedIn, name, "start_work_thread", { title: "Prices", brief: "Find prices." });
+			await says(signedIn, name, "It's under way.");
+			await works(signedIn, "Acme asks 40 USD.", true);
+			await post(context, workspaceId, asked, "Compare what ten vendors ask");
+			expect((await threads(signedIn)).map(({ requester }) => requester.id)).toEqual([asked]);
+			expect((await team(signedIn)).sort()).toEqual(["Ditto", "Writer"]);
+			const [told] = await askedOf(signedIn, name);
+			expect(told?.said.find(({ role }) => role === "system")?.text).toContain("start_work_thread");
+			expect(told?.tools).toContain("start_work_thread");
+		},
+	);
+
 	it("can be a specialist's, within its own task, and starts no work thread itself", async () => {
 		const signedIn = await setUp();
 		const { context, workspaceId, botId, accountId } = signedIn;
