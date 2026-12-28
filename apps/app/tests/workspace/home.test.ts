@@ -1136,7 +1136,11 @@ describe("the work threads preview", () => {
 		await opened(page, PRICING).getByRole("button", { name: "Allow northwind.example" }).click();
 		await card(page, PRICING).getByText("Working · 6 min").waitFor();
 		await openDesk(page);
-		await entry(page, "Ditto", PRICING).getByText("Answered in the thread · 2:31 PM").waitFor();
+		await page
+			.getByRole("listitem")
+			.filter({ hasText: PRICING })
+			.getByText("Answered in the thread · 2:31 PM")
+			.waitFor();
 	});
 
 	it("keeps every page of it inside a narrow screen, with controls a finger can hit", async () => {
