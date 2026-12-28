@@ -1,5 +1,5 @@
 import type { TurnSteer } from "../bot-rpc.ts";
-import type { ActionKind, GatedAction, Verdict } from "../workspace-rpc.ts";
+import type { ActionKind, GatedAction, TaskAuthority, Verdict } from "../workspace-rpc.ts";
 import { nameOfAction, labelOf } from "./apps.ts";
 
 const HOW_TO_ANSWER = `When unsure, answer "ask". Reply with JSON only: {"verdict": "allow" | "ask", "reason": "one short sentence"}.`;
@@ -45,6 +45,15 @@ const LEAKS: Record<ActionKind, string> = {
 
 export function withSteers(message: string, steered: readonly TurnSteer[] = []): string {
 	return [message, ...steered.map((each) => `The owner then said:\n${each.message}`)].join("\n\n");
+}
+
+export function jointAuthority(
+	first: TaskAuthority,
+	all: readonly { authority: TaskAuthority }[],
+): TaskAuthority {
+	const messages = new Set([first.message, ...all.map(({ authority }) => authority.message)]);
+	const message = [...messages].join("\n\nIn another message, the owner wrote:\n");
+	return { ...first, message };
 }
 
 function proposed(action: GatedAction, folder: string): string {

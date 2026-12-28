@@ -66,7 +66,7 @@ const resultSchema = z.object({
 	from: z.object({ id: z.string(), name: z.string() }),
 	files: z.array(publicationSchema),
 	authority: z.object({ bot: z.string(), turn: z.string(), message: z.string() }),
-	stalled: z.optional(z.enum(["open", "over"])),
+	stalled: z.optional(z.enum(["open", "over", "stopped"])),
 });
 
 const senderSchema = z.union([z.literal("owner"), memberSchema]);

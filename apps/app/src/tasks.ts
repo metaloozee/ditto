@@ -1,5 +1,5 @@
 import type { TurnPublication } from "./bot-rpc.ts";
-import { withSteers } from "./lib/action-review.ts";
+import { jointAuthority, withSteers } from "./lib/action-review.ts";
 import { whyNotRequired } from "./task-check.ts";
 import type { Timeline, TransactionalKv } from "./timeline.ts";
 import {
@@ -11,10 +11,14 @@ import {
 	type CheckOutcome,
 	type DelegatedTask,
 	type Finding,
+	type InstructionDelivery,
+	type InstructionOrder,
+	MAX_INSTRUCTIONS,
 	MAX_RETRIES,
 	MAX_RETURNS,
 	MAX_TASK_DEPTH,
 	MAX_TASKS_PER_MESSAGE,
+	MAX_WORK_THREADS,
 	type Member,
 	type OrderingTurn,
 	type OwnerWait,
@@ -47,7 +51,8 @@ const isProposed = ({ state, waitsFor }: DelegatedTask) =>
 const isOverdue = ({ waitsFor }: DelegatedTask) =>
 	waitsFor?.kind === "check" && waitsFor.overdue === true;
 
-const stopped = ({ state }: DelegatedTask) => state === "stalled" || state === "failed";
+const hasStopped = ({ state, stoppedIn }: Kept) =>
+	state === "stalled" || state === "failed" || stoppedIn !== undefined;
 
 const isReturned = ({ state, waitsFor }: DelegatedTask) =>
 	state === "waiting" && waitsFor?.kind === "return";
@@ -55,13 +60,20 @@ const isReturned = ({ state, waitsFor }: DelegatedTask) =>
 const isWorkedOn = (task: DelegatedTask) =>
 	["pending", "assigned", "running"].includes(task.state) || isReturned(task);
 
+const isInLine = ({ waitsFor }: DelegatedTask) => waitsFor?.kind === "place";
+
+const holdsPlace = (task: DelegatedTask) => task.workThread === true && isWorkedOn(task);
+
+const takesInstructions = (task: Kept) =>
+	isInLine(task) || isWorkedOn(task) || waitsOnOwner(task.waitsFor);
+
 const missingFrom = ({ verdict }: DelegatedTask) =>
 	verdict && verdict.outcome !== "accepted" ? verdict.missing : undefined;
 
 export interface Delivery {
 	id: string;
 	task: string;
-	kind: "assignment" | "result" | "stop" | "news";
+	kind: "assignment" | "result" | "stop" | "news" | "instruction";
 	token: string;
 }
 
@@ -69,6 +81,7 @@ export interface Draft {
 	order: AssignOrder;
 	requester: Member;
 	bot: Member | undefined;
+	workThread?: true;
 	chiefOfStaff: string;
 	turn: OrderingTurn;
 }
@@ -83,6 +96,8 @@ interface Kept extends DelegatedTask {
 	alert?: string;
 	retries?: number;
 	look?: { of: string; at: number; nudges: number };
+	line?: { at: number; next: "pending" | "running" | "return" };
+	stoppedIn?: string;
 }
 
 export interface Watched {
@@ -180,6 +195,7 @@ export class Tasks {
 		order,
 		requester,
 		bot,
+		workThread,
 		chiefOfStaff,
 		turn,
 	}: Draft): { refused: string } | { bot: Member; parent?: Kept; authority: TaskAuthority } {
@@ -195,15 +211,18 @@ export class Tasks {
 		if (unchecked) return { refused: unchecked };
 		let parent: Kept | undefined;
 		let authority: TaskAuthority;
-		const source = this.#storage.kv.get<string>(`taskWoke:${turn.id}`);
-		const woke = source ? this.#kept(source) : undefined;
+		const reported = this.#reportedIn(turn);
+		const woke = reported.find((task) => !isOverruled(task, turn.id)) ?? reported[0];
 		if ("task" in turn) {
 			parent = this.#ofTurn(requester.id, turn.id);
 			if (!parent || parent.id !== turn.task) {
 				return { refused: "That task isn't yours, so you can't hand any of it on." };
 			}
 			if (isFinal(parent)) return { refused: "That task is over, so nothing more is handed on." };
-			if (parent.depth >= MAX_TASK_DEPTH) {
+			if (parent.workThread) {
+				return { refused: "A work thread does its work itself, and hands none of it on." };
+			}
+			if (parent.depth >= MAX_TASK_DEPTH && !workThread) {
 				return {
 					refused:
 						"This work was already handed on as far as it may go. Do it yourself, or say what you need.",
@@ -211,7 +230,7 @@ export class Tasks {
 			}
 			authority = woke?.parent === parent.id ? woke.authority : parent.authority;
 		} else {
-			if (requester.id !== chiefOfStaff) {
+			if (requester.id !== chiefOfStaff && !workThread) {
 				return { refused: "Only Ditto starts a task. Ask the owner to give this one to Ditto." };
 			}
 			if ("message" in turn) {
@@ -219,10 +238,11 @@ export class Tasks {
 			} else {
 				if (!woke || woke.parent)
 					return { refused: "No result woke this turn, so it starts no task." };
-				if (woke.state === "cancelled") {
+				if (isOverruled(woke, turn.id)) {
 					return { refused: "The owner cancelled that work, so nothing follows from it." };
 				}
-				authority = woke.authority;
+				const standing = reported.filter((task) => !isOverruled(task, turn.id));
+				authority = jointAuthority(woke.authority, standing);
 			}
 			const started = this.#all().filter(
 				(task) => !task.parent && task.authority.turn === authority.turn,
@@ -244,6 +264,14 @@ export class Tasks {
 			authority = { ...authority, message: withSteers(authority.message, turn.steered) };
 		}
 		return { bot, parent, authority };
+	}
+
+	#reportedIn(turn: OrderingTurn): Kept[] {
+		const joined = "result" in turn ? (turn.joined ?? []) : [];
+		return [turn.id, ...joined].flatMap((delivery) => {
+			const id = this.#storage.kv.get<string>(`taskWoke:${delivery}`);
+			return (id && this.#kept(id)) || [];
+		});
 	}
 
 	whyNot(draft: Draft): string | undefined {
@@ -268,6 +296,7 @@ export class Tasks {
 			state: "pending",
 			requester,
 			bot,
+			...(draft.workThread ? { workThread: true } : {}),
 			...(parent ? { parent: parent.id } : {}),
 			depth: (parent?.depth ?? 0) + 1,
 			authority,
@@ -282,10 +311,138 @@ export class Tasks {
 			notices: [],
 		};
 		this.#storage.transactionSync(() => {
+			if (task.workThread) return this.#standInLine(task, "pending");
 			this.#keep({ ...task, turn: this.#hand(id), notices: noticed(task) });
 			this.#timeline.assigned(task);
 		});
-		return { assigned: task };
+		return { assigned: this.#kept(id) ?? task };
+	}
+
+	#standInLine(from: Kept, next: NonNullable<Kept["line"]>["next"]): void {
+		const { waitsFor: _, ...task } = from;
+		const last = Math.max(0, ...this.#all().map(({ line }) => line?.at ?? 0));
+		this.#keep({
+			...task,
+			state: "waiting",
+			waitsFor: { kind: "place" },
+			line: { at: last + 1, next },
+			updatedAt: new Date().toISOString(),
+		});
+		this.#givePlaces();
+	}
+
+	#givePlaces(): void {
+		for (;;) {
+			const all = this.#all();
+			const [first] = all
+				.filter(({ line }) => line)
+				.sort((a, b) => (a.line?.at ?? 0) - (b.line?.at ?? 0));
+			if (!first?.line || all.filter(holdsPlace).length >= MAX_WORK_THREADS) return;
+			const { line, waitsFor: _, ...rest } = first;
+			const updatedAt = new Date().toISOString();
+			if (line.next === "running") {
+				this.#keep({ ...rest, state: "running", updatedAt });
+				continue;
+			}
+			const begins: Kept = {
+				...rest,
+				...(line.next === "pending"
+					? { state: "pending" }
+					: { state: "waiting", waitsFor: { kind: "return" } }),
+				turn: this.#hand(first.id),
+				updatedAt,
+			};
+			this.#keep({ ...begins, notices: noticed(begins) });
+		}
+	}
+
+	instruct(
+		requester: string,
+		{ operation, task: id, text }: InstructionOrder,
+	): { instructed: DelegatedTask } | { refused: string } {
+		const task = this.#startedBy(requester, id);
+		if (!task) return { refused: this.#notStarted(requester) };
+		const said = text.trim();
+		if (!said || said.length > TASK_BRIEF_LENGTH) {
+			return { refused: `Write a message of up to ${TASK_BRIEF_LENGTH} characters.` };
+		}
+		const { instructions = [] } = task;
+		const instruction = `${requester}:${operation}`;
+		if (instructions.some((each) => each.id === instruction)) return { instructed: task };
+		if (isFinal(task))
+			return { refused: "That work thread is over. Start another if you need one." };
+		if (task.state === "stalled") {
+			return {
+				refused: "That work thread stopped. Give it its task again first, then write to it.",
+			};
+		}
+		if (!takesInstructions(task)) {
+			return {
+				refused:
+					"That work thread already sent its result. When you check it, return it with what is missing.",
+			};
+		}
+		if (instructions.length >= MAX_INSTRUCTIONS) {
+			return {
+				refused: `You wrote to that work thread ${MAX_INSTRUCTIONS} times, the most you may. Stop it, or wait for its result.`,
+			};
+		}
+		const added = { id: instruction, text: said, at: new Date().toISOString() };
+		const instructed: Kept = { ...task, instructions: [...instructions, added] };
+		this.#storage.transactionSync(() => {
+			this.#keep(instructed);
+			const comesWithItsBrief = task.line !== undefined && task.line.next !== "running";
+			if (!comesWithItsBrief) this.#due({ id: instruction, task: id, kind: "instruction" });
+		});
+		return { instructed };
+	}
+
+	instruction(id: string, taskId: string): InstructionDelivery | undefined {
+		const task = this.#kept(taskId);
+		const instruction = task?.instructions?.find((each) => each.id === id);
+		if (!task?.turn || !instruction || !takesInstructions(task)) return undefined;
+		return { ...instruction, turn: task.turn };
+	}
+
+	stopWorkThread(requester: string, id: string, turn: string): { refused: string } | string[] {
+		const task = this.#startedBy(requester, id);
+		if (!task) return { refused: this.#notStarted(requester) };
+		if (task.state === "cancelled") return [];
+		if (isFinal(task)) return { refused: "That work thread is already over." };
+		this.#storage.transactionSync(() => {
+			const { alert: _, ...rest } = task;
+			this.#storage.kv.put<Kept>(`task:${id}`, { ...rest, stoppedIn: turn });
+			this.#cancelOne(id);
+			const parent = task.parent ? this.#kept(task.parent) : undefined;
+			if (parent?.waitsFor?.kind !== "subtasks" || this.#awaits(parent)) return;
+			const stopped = this.#kept(id);
+			if (!stopped) return;
+			this.#storage.kv.put<Kept>(`task:${id}`, { ...stopped, alert: this.#toRequester(stopped) });
+		});
+		return [id];
+	}
+
+	forgetWorkThreadsOf(requester: string): void {
+		const { kv } = this.#storage;
+		const ids = this.#all()
+			.filter((task) => task.workThread && !task.parent && task.requester.id === requester)
+			.map(({ id }) => id);
+		for (const id of ids) kv.delete(`task:${id}`);
+		for (const due of this.deliveries()) {
+			if (ids.includes(due.task)) kv.delete(`taskDelivery:${due.id}`);
+		}
+	}
+
+	#startedBy(requester: string, id: string): Kept | undefined {
+		const task = this.#kept(id);
+		return task?.workThread && task.requester.id === requester ? task : undefined;
+	}
+
+	#notStarted(requester: string): string {
+		const open = this.openFrom(requester).filter(({ workThread }) => workThread);
+		if (open.length === 0) return "You have no open work thread.";
+		const named = open.map(({ id, title }) => `${id} ("${title}")`).join(", ");
+		return `You started no work thread with that ID. Your open ones: ${named}.`;
 	}
 
 	#hand(id: string): string {
@@ -308,7 +465,7 @@ export class Tasks {
 		if (task.state !== "stalled" && !unchecked) {
 			return { refused: `${task.bot.name} hasn't stopped working on that task.` };
 		}
-		if (!unchecked && requester !== chiefOfStaff) {
+		if (!unchecked && requester !== chiefOfStaff && !task.workThread) {
 			return {
 				refused:
 					"Only Ditto gives a stalled task back. Do that part yourself, or go on without it and say so.",
@@ -327,6 +484,7 @@ export class Tasks {
 				return;
 			}
 			this.#storage.kv.delete(`taskDelivery:${task.turn}`);
+			if (task.workThread) return this.#standInLine({ ...rest, retries }, "pending");
 			this.#storage.kv.put<Kept>(`task:${id}`, { ...rest, retries, turn: this.#hand(id) });
 			this.move(id, "pending");
 		});
@@ -353,11 +511,21 @@ export class Tasks {
 		if (state === task.state && JSON.stringify(waitsFor) === JSON.stringify(task.waitsFor)) {
 			return null;
 		}
+		if (task.workThread && !holdsPlace(task)) {
+			const leavesLine =
+				isFinal({ state }) || waitsFor?.kind === "check" || task.line?.next === "running";
+			if (isInLine(task) && !leavesLine) return null;
+			if (state === "running") {
+				if (isInLine(task)) return null;
+				this.#storage.transactionSync(() => this.#standInLine(task, "running"));
+				return this.#kept(id) ?? null;
+			}
+		}
 		const handedOver = task.state !== "pending" || !ENDS_HAND_OVER.includes(state);
 		const notices = task.notices.map((each) =>
 			each.state === "pending" && handedOver ? { ...each, state: "assigned" as const } : each,
 		);
-		const { waitsFor: _, ...rest } = task;
+		const { waitsFor: _, line: __, ...rest } = task;
 		const moved: Kept = {
 			...rest,
 			...(waitsFor ? { waitsFor } : {}),
@@ -369,17 +537,29 @@ export class Tasks {
 			const last = notices.at(-1);
 			if (last && waitsFor) moved.notices = [...notices.slice(0, -1), { ...last, waitsFor }];
 		} else if (reported(moved) || state === "pending") moved.notices = noticed(moved);
-		this.#storage.transactionSync(() => this.#keep(moved));
+		this.#storage.transactionSync(() => {
+			this.#keep(moved);
+			if (isFinal(moved)) this.#endWorkThreadsOf(id);
+			if (moved.workThread) this.#givePlaces();
+		});
 		return moved;
+	}
+
+	#endWorkThreadsOf(parent: string): void {
+		for (const task of this.#all()) {
+			if (task.parent === parent && task.workThread && !isFinal(task)) this.#cancelOne(task.id);
+		}
+	}
+
+	#cancelOne(id: string): void {
+		this.move(id, "cancelled");
+		this.#due({ id: `stop:${id}`, task: id, kind: "stop" });
 	}
 
 	cancel(id: string): string[] {
 		const open = this.openIn(id);
 		this.#storage.transactionSync(() => {
-			for (const task of open) {
-				this.move(task.id, "cancelled");
-				this.#due({ id: `stop:${task.id}`, task: task.id, kind: "stop" });
-			}
+			for (const task of open) this.#cancelOne(task.id);
 		});
 		return open.map((task) => task.id);
 	}
@@ -389,14 +569,15 @@ export class Tasks {
 		if (task) return task.state === "cancelled";
 		const id = this.#storage.kv.get<string>(`taskWoke:${turn}`);
 		const woke = id && this.#kept(id);
-		return !!woke && woke.requester.id === bot && woke.state === "cancelled";
+		return !!woke && woke.requester.id === bot && isOverruled(woke, turn);
 	}
 
 	#requesterTurns(task: Kept): string[] {
 		if (task.parent) return [];
 		return [...this.#storage.kv.list<string>({ prefix: "taskWoke:" })]
 			.filter(([, of]) => of === task.id)
-			.map(([key]) => key.slice("taskWoke:".length));
+			.map(([key]) => key.slice("taskWoke:".length))
+			.filter((turn) => turn !== task.stoppedIn);
 	}
 
 	actionKeys(id: string): string[] {
@@ -488,14 +669,10 @@ export class Tasks {
 				return;
 			}
 			const returns = task.returns + 1;
+			const given: Kept = { ...task, ...appsReadIn(task, read), verdict, returns };
+			if (task.workThread) return this.#standInLine(given, "return");
 			const turn = this.#hand(id);
-			this.#storage.kv.put<Kept>(`task:${id}`, {
-				...task,
-				...appsReadIn(task, read),
-				verdict,
-				returns,
-				turn,
-			});
+			this.#storage.kv.put<Kept>(`task:${id}`, { ...given, turn });
 			this.move(id, "waiting", { waitsFor: { kind: "return" } });
 		});
 		return outcome;
@@ -537,7 +714,7 @@ export class Tasks {
 			const delivery = this.#toRequester(task);
 			const result = { operation, turn, text: said, files, at, delivery };
 			this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, result });
-			this.#timeline.proposed(task, result);
+			if (!task.workThread) this.#timeline.proposed(task, result);
 			this.move(task.id, "waiting", { waitsFor: { kind: "check" } });
 		});
 	}
@@ -653,7 +830,7 @@ export class Tasks {
 	#awaits(task: Kept): boolean {
 		return this.#all().some((each) => {
 			if (each.parent !== task.id) return false;
-			const told = isProposed(each) ? each.result?.delivery : stopped(each) && each.alert;
+			const told = isProposed(each) ? each.result?.delivery : hasStopped(each) && each.alert;
 			return told ? !this.#hasEnded(told) : !isFinal(each);
 		});
 	}
@@ -668,7 +845,7 @@ export class Tasks {
 		const kept = this.#kept(task);
 		const parent = kept?.parent ? this.#kept(kept.parent) : undefined;
 		if (!kept || (parent && isFinal(parent))) return undefined;
-		const stalled = stopped(kept) && kept.alert === id;
+		const stalled = hasStopped(kept) && kept.alert === id;
 		const result = kept.result?.delivery === id ? kept.result : undefined;
 		const failed = result !== undefined && kept.state === "failed" && kept.verdict?.delivery === id;
 		if (!stalled && !failed && !(result && isProposed(kept))) return undefined;
@@ -682,8 +859,10 @@ export class Tasks {
 			text: result?.text ?? `${bot.name} stopped without sending a result.`,
 			files: (result ?? kept).files.map(fileShown),
 			authority,
-			...(stalled ? { stalled: kept.state === "failed" ? "over" : "open" } : {}),
+			...(stalled ? { stalled: standingOnceStopped(kept) } : {}),
+			...(kept.workThread ? { workThread: true } : {}),
 			brief: briefOf(kept),
+			...(kept.instructions ? { instructions: kept.instructions } : {}),
 			requires,
 			...appsReadIn(kept, parent),
 			...(failed ? { failed: missingFrom(kept) ?? [] } : {}),
@@ -737,12 +916,12 @@ export class Tasks {
 	): TaskView[] {
 		const all = this.#all();
 		return all
-			.filter((task) => task.id === task.root && task.requester.id === bot)
+			.filter((task) => task.id === task.root && task.requester.id === bot && !task.workThread)
 			.map((root) => {
 				const tree = all.filter((task) => task.root === root.id);
 				return {
 					...shown(root),
-					subtasks: tree.filter((task) => task !== root).map(shown),
+					subtasks: tree.filter((task) => task !== root && !task.workThread).map(shown),
 					files: (root.state === "cancelled" ? tree : [root]).flatMap(({ files }) =>
 						files.map(fileShown),
 					),
@@ -754,6 +933,12 @@ export class Tasks {
 			});
 	}
 }
+
+const isOverruled = ({ state, stoppedIn }: Kept, turn: string) =>
+	state === "cancelled" && stoppedIn !== turn;
+
+const standingOnceStopped = ({ state }: DelegatedTask): ReturnedResult["stalled"] =>
+	state === "cancelled" ? "stopped" : state === "failed" ? "over" : "open";
 
 const noticed = (task: Kept): TaskUpdate[] => {
 	const { parent, notices, state, waitsFor, files, updatedAt } = task;
@@ -802,4 +987,5 @@ const assignmentOf = (id: string, task: DelegatedTask & Pick<Kept, "retries">): 
 	...(task.state === "pending" && task.retries ? { again: true as const } : {}),
 	requires: task.requires,
 	...(missingFrom(task) ? { returned: true as const } : {}),
+	...(task.instructions ? { instructions: task.instructions } : {}),
 });

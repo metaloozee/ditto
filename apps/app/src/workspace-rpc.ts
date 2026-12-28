@@ -423,6 +423,7 @@ export type TaskWait =
 	| { kind: "site"; host: string }
 	| { kind: "reconnect"; id: string; app: string }
 	| { kind: "subtasks" }
+	| { kind: "place" }
 	| { kind: "check"; checking?: true; overdue?: true }
 	| { kind: "return" };
 
@@ -649,10 +650,12 @@ export interface DelegatedTask extends AppsRead {
 	id: string;
 	title: string;
 	brief: string;
+	instructions?: Instruction[];
 	state: TaskState;
 	waitsFor?: TaskWait;
 	requester: Member;
 	bot: Member;
+	workThread?: true;
 	parent?: string;
 	depth: number;
 	authority: TaskAuthority;
@@ -663,6 +666,16 @@ export interface DelegatedTask extends AppsRead {
 	returns: number;
 	createdAt: string;
 	updatedAt: string;
+}
+
+export interface Instruction {
+	id: string;
+	text: string;
+	at: string;
+}
+
+export interface InstructionDelivery extends Instruction {
+	turn: string;
 }
 
 export interface TaskUpdate {
@@ -698,6 +711,12 @@ export interface Assignment extends AppsRead {
 	requires?: Requirements;
 	returned?: true;
 	fromThread?: true;
+	instructions?: Instruction[];
+}
+
+export interface WorkThreadIdentity {
+	workspace: string;
+	bot: string;
 }
 
 export interface ReturnedResult extends AppsRead {
@@ -708,15 +727,17 @@ export interface ReturnedResult extends AppsRead {
 	text: string;
 	files: TurnPublication[];
 	authority: TaskAuthority;
-	stalled?: "open" | "over";
+	stalled?: "open" | "over" | "stopped";
+	workThread?: true;
 	brief?: string;
+	instructions?: Instruction[];
 	requires?: Requirements;
 	failed?: string[];
 	within?: Omit<Assignment, "id" | "brief">;
 }
 
 export type OrderingTurn = { id: string; steered?: TurnSteer[] } & AppsRead &
-	({ message: string } | { task: string } | { result: true });
+	({ message: string } | { task: string } | { result: true; joined?: string[] });
 
 export interface BotOrder {
 	operation: string;
@@ -730,6 +751,14 @@ export interface AssignOrder {
 	title: string;
 	brief: string;
 	requires?: Requirements;
+}
+
+export type WorkThreadOrder = Omit<AssignOrder, "bot">;
+
+export interface InstructionOrder {
+	operation: string;
+	task: string;
+	text: string;
 }
 
 export const TASK_QUIET_MS = 10 * 60_000;
@@ -749,6 +778,9 @@ export type TurnStanding = { movedAt: number } | "paused" | "over" | "quiet";
 export const MAX_TASK_DEPTH = 2;
 export const MAX_TASKS_PER_MESSAGE = 5;
 export const MAX_SPECIALISTS = 10;
+export const MAX_WORK_THREADS = 3;
+export const MAX_INSTRUCTIONS = 20;
+export const WORK_THREAD_NAME = "a work thread";
 export const BOT_NAME_LENGTH = 40;
 export const BOT_ROLE_LENGTH = 80;
 export const THREAD_NAME_LENGTH = 80;
@@ -850,6 +882,20 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		requester: string,
 		task: string,
 	): Promise<{ retried: DelegatedTask } | { refused: string }>;
+	startWorkThread(
+		bot: string,
+		order: WorkThreadOrder,
+		turn: OrderingTurn,
+	): Promise<{ assigned: DelegatedTask } | { refused: string }>;
+	messageWorkThread(
+		bot: string,
+		order: InstructionOrder,
+	): Promise<{ instructed: DelegatedTask } | { refused: string }>;
+	stopWorkThread(
+		bot: string,
+		task: string,
+		turn: string,
+	): Promise<{ stopped: DelegatedTask } | { refused: string }>;
 	taskStarted(bot: string, turn: string): Promise<void>;
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;

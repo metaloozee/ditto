@@ -10,6 +10,7 @@ import {
 	MAX_REVIVALS,
 	MAX_TASK_DEPTH,
 	MAX_TASKS_PER_MESSAGE,
+	MAX_WORK_THREADS,
 	type Member,
 	type OrderingTurn,
 	waitsOnOwner,
@@ -69,6 +70,43 @@ class Workspace {
 		return answer;
 	}
 
+	startThread(requester: string, turn: OrderingTurn) {
+		const operation = `thread-${this.#orders++}`;
+		const draft = {
+			order: { operation, bot: "a work thread", title: "Compare", brief: "Compare the plans" },
+			requester: member(requester),
+			bot: member(`work-${operation}`),
+			workThread: true as const,
+			chiefOfStaff: DITTO,
+			turn,
+		};
+		const answer = this.tasks.assign(draft);
+		if ("assigned" in answer) {
+			this.assigned.add(answer.assigned.id);
+			this.expectNoChange(() => void this.tasks.assign(draft));
+		}
+		return answer;
+	}
+
+	workThreads(): DelegatedTask[] {
+		return this.all().filter(({ workThread }) => workThread);
+	}
+
+	write(task: DelegatedTask): void {
+		const order = { operation: `words-${this.#orders++}`, task: task.id, text: "Add prices" };
+		const answer = this.tasks.instruct(task.requester.id, order);
+		if ("instructed" in answer) {
+			this.expectNoChange(() => void this.tasks.instruct(task.requester.id, order));
+		}
+	}
+
+	stopThread(task: DelegatedTask, turn: string): void {
+		const answer = this.tasks.stopWorkThread(task.requester.id, task.id, turn);
+		if ("refused" in answer) return;
+		expect(this.tasks.get(task.id)?.state).toBe("cancelled");
+		expect(this.tasks.isCancelled(task.requester.id, turn)).toBe(false);
+	}
+
 	deliver(delivery: Delivery, acknowledged = true): void {
 		const { id, task: taskId, kind } = delivery;
 		const task = this.tasks.get(taskId);
@@ -80,6 +118,10 @@ class Workspace {
 		if (kind === "result" && this.tasks.returned(id, taskId)) {
 			this.#receive({ bot: task.requester.id, id, checks: taskId, stage: "received" });
 			this.#read.push({ task: taskId, delivery: id });
+		}
+		if (kind === "instruction") {
+			const instruction = this.tasks.instruction(id, taskId);
+			if (instruction) expect(instruction.turn).toBeTruthy();
 		}
 		if (kind === "stop") {
 			for (const [, turns] of this.tasks.turnsOf(taskId)) {
@@ -99,6 +141,10 @@ class Workspace {
 		return !this.turns("running").some((turn) => turn.bot === bot);
 	}
 
+	mayGoOn({ bot, id }: BotTurn): boolean {
+		return this.isFree(bot) && this.tasks.ofTurn(bot, id)?.waitsFor?.kind !== "place";
+	}
+
 	begin(turn: BotTurn, told = true): void {
 		turn.stage = "running";
 		this.#untold.push(turn);
@@ -114,6 +160,14 @@ class Workspace {
 
 	hasUntoldStart(): boolean {
 		return this.#untold.length > 0;
+	}
+
+	startThreadFrom({ bot, id, checks }: BotTurn): void {
+		const task = this.tasks.ofTurn(bot, id);
+		const answer = task
+			? this.startThread(bot, { id, task: task.id })
+			: checks && this.startThread(bot, { id, result: true });
+		if (task?.workThread) expect(answer).toMatchObject({ refused: expect.any(String) });
 	}
 
 	handOn({ bot, id, checks }: BotTurn, to: string): void {
@@ -135,11 +189,11 @@ class Workspace {
 	}
 
 	answer(turn: BotTurn): void {
-		turn.stage = "running";
 		const task = this.tasks.ofTurn(turn.bot, turn.id);
 		if (task?.waitsFor?.kind === "approval" && task.waitsFor.id === turn.id) {
 			this.tasks.move(task.id, "running");
 		}
+		if (this.mayGoOn(turn)) turn.stage = "running";
 	}
 
 	rule({ bot, id }: BotTurn, accepts: boolean): void {
@@ -246,12 +300,24 @@ class Workspace {
 				expect(parts.filter((part) => this.#isUnread(part))).toEqual([]);
 			}
 			expect(task.returns).toBeLessThanOrEqual(MAX_RETURNS);
-			expect(task.depth).toBeLessThanOrEqual(MAX_TASK_DEPTH);
+			expect(task.depth).toBeLessThanOrEqual(MAX_TASK_DEPTH + (task.workThread ? 1 : 0));
+			expect(task.requester.id).not.toMatch(/^work-/);
 			expect(task.bot.id).not.toBe(task.requester.id);
 			if (task.parent) expect(task.requester.id).toBe(this.tasks.get(task.parent)?.bot.id);
-			else expect(task.requester.id).toBe(DITTO);
+			else if (!task.workThread) expect(task.requester.id).toBe(DITTO);
 			const waiting = this.#botsAbove(task);
 			expect(waiting).not.toContain(task.bot.id);
+		}
+		const threads = all.filter(({ workThread }) => workThread);
+		const holding = threads.filter(
+			({ state, waitsFor }) =>
+				["pending", "assigned", "running"].includes(state) || waitsFor?.kind === "return",
+		);
+		expect(holding.length).toBeLessThanOrEqual(MAX_WORK_THREADS);
+		const inLine = threads.filter(({ waitsFor }) => waitsFor?.kind === "place");
+		if (inLine.length) expect(holding).toHaveLength(MAX_WORK_THREADS);
+		for (const { parent } of threads.filter((task) => !isFinal(task))) {
+			expect(parent && isFinal(this.tasks.get(parent) ?? { state: "failed" })).toBeFalsy();
 		}
 		const started = all.filter((task) => !task.parent).map((task) => task.authority.turn);
 		for (const turn of started) {
@@ -260,7 +326,8 @@ class Workspace {
 		}
 		const entries = this.timeline.entries();
 		expect(new Set(entries.map(({ id }) => id)).size).toBe(entries.length);
-		expect(entries.filter(({ kind }) => kind === "assigned")).toHaveLength(all.length);
+		const assigned = entries.filter(({ kind }) => kind === "assigned");
+		expect(assigned).toHaveLength(all.length - threads.length);
 	}
 }
 
@@ -313,6 +380,16 @@ const step = fc.oneof(
 	},
 	{ weight: 4, arbitrary: fc.record({ do: fc.constant("look after"), at }) },
 	{ weight: 4, arbitrary: fc.record({ do: fc.constant("retry"), at }) },
+	{
+		weight: 6,
+		arbitrary: fc.record({
+			do: fc.constant("start a thread"),
+			at,
+			by: fc.option(anyone, { nil: undefined }),
+		}),
+	},
+	{ weight: 4, arbitrary: fc.record({ do: fc.constant("write to a thread"), at }) },
+	{ weight: 2, arbitrary: fc.record({ do: fc.constant("stop a thread"), at }) },
 	{ weight: 1, arbitrary: fc.record({ do: fc.constant("cancel"), at }) },
 );
 type Step = typeof step extends fc.Arbitrary<infer T> ? T : never;
@@ -353,6 +430,24 @@ function take(workspace: Workspace, action: Step): void {
 		case "look after": {
 			const watched = pick(tasks.watched(), action.at);
 			if (watched) workspace.lookAfter(watched);
+			return;
+		}
+		case "start a thread": {
+			if (!action.by) {
+				if (running) workspace.startThreadFrom(running);
+				return;
+			}
+			workspace.startThread(action.by, { id: `asked-${action.at}`, message: "In a thread" });
+			return;
+		}
+		case "write to a thread": {
+			const task = pick(workspace.workThreads(), action.at);
+			if (task) workspace.write(task);
+			return;
+		}
+		case "stop a thread": {
+			const task = pick(workspace.workThreads(), action.at);
+			if (task) workspace.stopThread(task, "turn-that-stops-it");
 			return;
 		}
 		case "tell a start":
@@ -403,7 +498,7 @@ function settle(workspace: Workspace): void {
 	for (let round = 0; round < 500; round++) {
 		const [delivery] = tasks.deliveries();
 		const [received] = workspace.turns("received");
-		const [paused] = workspace.turns("paused");
+		const paused = workspace.turns("paused").find((turn) => workspace.mayGoOn(turn));
 		const [running] = workspace.turns("running");
 		const [watched] = tasks.watched();
 		if (workspace.hasUntoldStart()) workspace.tellStart(0);
@@ -559,6 +654,152 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 			"GitHub",
 			"Linear",
 		]);
+	});
+
+	describe("work threads", () => {
+		const asked = { id: "message", message: "Compare" };
+		const start = (workspace: Workspace, by = "ada", turn: OrderingTurn = asked) => {
+			const answer = workspace.startThread(by, turn);
+			if (!("assigned" in answer)) throw new Error(answer.refused);
+			return answer.assigned.id;
+		};
+		const standing = (workspace: Workspace, ids: string[]) =>
+			ids.map((id) => {
+				const task = workspace.tasks.get(id);
+				return task?.waitsFor?.kind ?? task?.state;
+			});
+		const deliverAll = (workspace: Workspace) => {
+			for (const due of workspace.dueToBots()) workspace.deliver(due);
+		};
+		const beginIn = (workspace: Workspace, id: string) => {
+			deliverAll(workspace);
+			const bot = workspace.tasks.get(id)?.bot.id;
+			const turn = workspace.turns("received").find((each) => each.bot === bot);
+			if (!turn) throw new Error(`${id} has nothing to do`);
+			workspace.begin(turn);
+			return turn;
+		};
+
+		it("run three at a time, and the rest wait in order", () => {
+			const workspace = new Workspace();
+			const ids = [start(workspace, DITTO), start(workspace), start(workspace, "bo")];
+			const [first = ""] = ids;
+			const [fourth, fifth] = [start(workspace), start(workspace, "bo")];
+			expect(standing(workspace, [...ids, fourth, fifth])).toEqual([
+				"pending",
+				"pending",
+				"pending",
+				"place",
+				"place",
+			]);
+			expect(workspace.dueToBots()).toHaveLength(3);
+			workspace.end(beginIn(workspace, first), "Done");
+			expect(standing(workspace, [first, fourth, fifth])).toEqual(["check", "pending", "place"]);
+		});
+
+		it("can be stopped while they wait, and take no place", () => {
+			const workspace = new Workspace();
+			const ids = [start(workspace), start(workspace), start(workspace)];
+			const [fourth, fifth] = [start(workspace), start(workspace)];
+			workspace.tasks.stopWorkThread("ada", fourth, "a-turn");
+			workspace.tasks.stopWorkThread("ada", ids[0] ?? "", "a-turn");
+			expect(standing(workspace, [fourth, fifth])).toEqual(["cancelled", "pending"]);
+		});
+
+		it("give up their place while they wait on the owner, and wait for one again after", () => {
+			const workspace = new Workspace();
+			const first = start(workspace);
+			const others = [start(workspace), start(workspace), start(workspace)];
+			const asking = beginIn(workspace, first);
+			workspace.ask(asking);
+			expect(standing(workspace, [first, ...others])).toEqual([
+				"approval",
+				"assigned",
+				"assigned",
+				"pending",
+			]);
+			workspace.answer(asking);
+			expect(standing(workspace, [first])).toEqual(["place"]);
+			expect(asking.stage).toBe("paused");
+			workspace.end(beginIn(workspace, others[0] ?? ""), "Done");
+			expect(standing(workspace, [first])).toEqual(["running"]);
+		});
+
+		it("are given back to by the bot that started them, and by no other", () => {
+			const workspace = new Workspace();
+			const id = start(workspace);
+			workspace.end(beginIn(workspace, id), "");
+			expect(standing(workspace, [id])).toEqual(["stalled"]);
+			expect(workspace.tasks.retry(DITTO, id, DITTO)).toHaveProperty("refused");
+			expect(workspace.tasks.retry("ada", id, DITTO)).toHaveProperty("retried");
+			expect(standing(workspace, [id])).toEqual(["pending"]);
+		});
+
+		it("read what is written to them once: with the brief, or in the turn at work", () => {
+			const workspace = new Workspace();
+			const { tasks } = workspace;
+			const running = start(workspace);
+			const turn = beginIn(workspace, running);
+			const write = (task: string) =>
+				tasks.instruct("ada", { operation: `to-${task}`, task, text: "Add prices" });
+			start(workspace);
+			start(workspace);
+			const waiting = start(workspace);
+			write(running);
+			write(waiting);
+			const due = workspace.dueToBots().filter(({ kind }) => kind === "instruction");
+			expect(due.map(({ task }) => task)).toEqual([running]);
+			expect(tasks.instruction(due[0]?.id ?? "", running)).toMatchObject({
+				turn: turn.id,
+				text: "Add prices",
+			});
+			workspace.end(turn, "Done");
+			expect(write(running)).toHaveProperty("instructed");
+			expect(tasks.instruction(due[0]?.id ?? "", running)).toBeUndefined();
+			const given = workspace
+				.dueToBots()
+				.find(({ kind, task }) => kind === "assignment" && task === waiting);
+			expect(tasks.assignment(given?.id ?? "", waiting)?.instructions).toMatchObject([
+				{ text: "Add prices" },
+			]);
+			expect(
+				tasks.instruct("bo", { operation: "another", task: running, text: "Stop" }),
+			).toHaveProperty("refused");
+		});
+
+		it("carry their specialist's task on when the last one is stopped from outside it", () => {
+			const workspace = new Workspace();
+			workspace.order(DITTO, "ada", asked);
+			deliverAll(workspace);
+			const [turn] = workspace.turns("received");
+			if (!turn) throw new Error("Ada has nothing to do");
+			workspace.begin(turn);
+			const task = workspace.tasks.ofTurn("ada", turn.id)?.id ?? "";
+			const thread = start(workspace, "ada", { id: turn.id, task });
+			workspace.end(turn, "A thread is on it");
+			expect(standing(workspace, [task])).toEqual(["subtasks"]);
+			workspace.tasks.stopWorkThread("ada", thread, "another-turn");
+			const told = workspace.dueToBots().filter(({ kind }) => kind === "result");
+			expect(told).toHaveLength(1);
+			expect(workspace.tasks.returned(told[0]?.id ?? "", thread)).toMatchObject({
+				stalled: "stopped",
+				within: { task },
+			});
+		});
+
+		it("follow up on every message their results answer, in a turn that reads several", () => {
+			const workspace = new Workspace();
+			const first = start(workspace, "ada", { id: "one", message: "Compare vendors" });
+			const second = start(workspace, "ada", { id: "two", message: "Find a venue" });
+			for (const id of [first, second]) workspace.end(beginIn(workspace, id), "Done");
+			const [turn = "", joined = ""] = [first, second].map(
+				(id) => workspace.tasks.get(id)?.result?.delivery,
+			);
+			const next = start(workspace, "ada", { id: turn, result: true, joined: [joined] });
+			const { message } = workspace.tasks.get(next)?.authority ?? { message: "" };
+			expect(message).toContain("Compare vendors");
+			expect(message).toContain("Find a venue");
+		});
 	});
 
 	it("returns a result at most as often as it may, then fails its task", () => {
