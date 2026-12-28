@@ -89,7 +89,7 @@ _Avoid_: Subagent, worker
 
 **Work thread**
 
-A separate session of one bot, which does one piece of work while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so nobody talks in it. Three run at once in a workspace, and the rest wait for a place in order.
+A separate session of one bot, which does one piece of work while that bot goes on talking with the owner, and reports back once. It answers on its bot's model, uses its bot's apps, has no memory, starts no work thread and hands nothing on. It isn't a **Specialist**, so it never shows as a bot, and it isn't a **Group thread**, so nobody talks in it. Three run at once in a workspace, and the rest wait for a place in order.
 _Avoid_: Subagent, background job, thread alone
 
 **Task**
