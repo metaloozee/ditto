@@ -35,6 +35,12 @@ import type {
 
 const TICK_MS = 30_000;
 
+interface Listed {
+	id: string;
+	title: string;
+	workThread?: string;
+}
+
 const DECIDED: Record<Decision, string> = {
 	approve: "Allowed once",
 	always: "Always allowed",
@@ -103,6 +109,7 @@ export function useDesk({
 	bot,
 	opened,
 	onOpenConversation,
+	onOpenWorkThread,
 	onOpenApps,
 }: {
 	workspaceId: string;
@@ -119,6 +126,7 @@ export function useDesk({
 	bot: (id: string) => { name: string; face: ReactNode };
 	opened: boolean;
 	onOpenConversation: (id: string) => void;
+	onOpenWorkThread: (id: string, bot: string) => void;
 	onOpenApps: (bot: string) => void;
 }): {
 	link: DeskLink;
@@ -129,9 +137,9 @@ export function useDesk({
 	uncertainCard: (id: string) => ReactNode;
 } {
 	const [open, setOpen] = useState(opened);
-	const [listed, setListed] = useState<readonly { id: string; title: string }[]>([]);
-	const [sites, setSites] = useState<readonly { id: string; title: string }[]>([]);
-	const [reconnecting, setReconnecting] = useState<readonly { id: string; title: string }[]>([]);
+	const [listed, setListed] = useState<readonly Listed[]>([]);
+	const [sites, setSites] = useState<readonly Listed[]>([]);
+	const [reconnecting, setReconnecting] = useState<readonly Listed[]>([]);
 	const [uncertainTasks, setUncertainTasks] = useState<readonly string[]>([]);
 	const [outsideTasks, setOutsideTasks] = useState<readonly DeskAction[]>([]);
 	const [activity, setActivity] = useState<Readonly<Record<string, BotActivity>>>({});
@@ -152,9 +160,11 @@ export function useDesk({
 				keepSiteRequests(...frame.sites.map(({ site }) => site));
 				keepReconnects(...frame.reconnects.map(({ request }) => request));
 				if (frame.tasks.length) keepTasks(frame.tasks);
-				setListed(frame.requests.map(({ approval, title }) => ({ id: approval.id, title })));
-				setSites(frame.sites.map(({ site, title }) => ({ id: requestKey(site), title })));
-				setReconnecting(frame.reconnects.map(({ request, title }) => ({ id: request.id, title })));
+				setListed(frame.requests.map(({ approval, ...asked }) => ({ id: approval.id, ...asked })));
+				setSites(frame.sites.map(({ site, ...asked }) => ({ id: requestKey(site), ...asked })));
+				setReconnecting(
+					frame.reconnects.map(({ request, ...asked }) => ({ id: request.id, ...asked })),
+				);
 				setUncertainTasks(frame.tasks.map(({ id }) => id));
 				setOutsideTasks(frame.actions);
 				if (frame.activity) setActivity(frame.activity);
@@ -178,7 +188,7 @@ export function useDesk({
 		},
 	});
 
-	const approvalRequests = listed.flatMap(({ id, title }): DeskRequest[] => {
+	const approvalRequests = listed.flatMap(({ id, title, workThread }): DeskRequest[] => {
 		const approval = approvals[id];
 		if (!approval) return [];
 		const pending = approval.status === "pending";
@@ -189,6 +199,7 @@ export function useDesk({
 				id,
 				bot: { id: approval.bot, ...bot(approval.bot) },
 				task: title,
+				workThread,
 				waited: minutes(approval.askedAt, pending ? now : Date.parse(at)),
 				...(action.kind === "app"
 					? { kind: "app-change" as const, approval: approvalOf(approval, action) }
@@ -197,7 +208,7 @@ export function useDesk({
 			},
 		];
 	});
-	const siteEntries = sites.flatMap(({ id, title }): DeskRequest[] => {
+	const siteEntries = sites.flatMap(({ id, title, workThread }): DeskRequest[] => {
 		const site = siteRequests[id];
 		if (!site) return [];
 		const pending = site.status === "pending";
@@ -207,6 +218,7 @@ export function useDesk({
 				id,
 				bot: { id: site.bot, ...bot(site.bot) },
 				task: title,
+				workThread,
 				waited: minutes(site.firstAt, pending ? now : Date.parse(at)),
 				kind: "site",
 				site,
@@ -222,7 +234,7 @@ export function useDesk({
 			},
 		];
 	});
-	const reconnectEntries = reconnecting.flatMap(({ id, title }): DeskRequest[] => {
+	const reconnectEntries = reconnecting.flatMap(({ id, title, workThread }): DeskRequest[] => {
 		const reconnect = reconnects[id];
 		if (!reconnect) return [];
 		const { status, bot: by, askedAt, answeredAt, answeredVia, answeredFrom } = reconnect;
@@ -233,6 +245,7 @@ export function useDesk({
 				id,
 				bot: { id: by, ...bot(by) },
 				task: title,
+				workThread,
 				waited: minutes(askedAt, status === "waiting" ? now : Date.parse(at)),
 				kind: "reconnect",
 				reconnect,
@@ -241,7 +254,7 @@ export function useDesk({
 		];
 	});
 	const uncertainEntry = (
-		{ action, bot: by, title }: DeskAction,
+		{ action, bot: by, title, workThread }: DeskAction,
 		uncertain: UncertainAction,
 	): DeskRequest => {
 		const waiting = uncertain.status === "waiting";
@@ -252,6 +265,7 @@ export function useDesk({
 			id: action.id,
 			bot: { id: by, ...bot(by) },
 			task: title,
+			workThread,
 			waited: minutes(asked, waiting ? now : Date.parse(at)),
 			...(change
 				? { kind: "app-uncertain" as const, uncertain: change }
@@ -370,6 +384,10 @@ export function useDesk({
 				onOpenConversation={(id) => {
 					setOpen(false);
 					onOpenConversation(id);
+				}}
+				onOpenWorkThread={(id) => {
+					const asked = requests.find(({ workThread }) => workThread === id);
+					if (asked) onOpenWorkThread(id, asked.bot.id);
 				}}
 				onOpenApps={(id) => {
 					setOpen(false);
