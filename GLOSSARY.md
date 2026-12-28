@@ -236,5 +236,5 @@ _Avoid_: Classifier, auto mode
 
 **Files backup**
 
-A private R2 archive of one bot’s folder under `/work`. Each bot on the team has its own, deleted with the bot. Other files under `/work`, the shell user’s home and the browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop. Recovery after a crash uses each bot’s last successful backup.
+A private R2 archive of one bot’s folder under `/work`. Each bot on the team has its own, deleted with the bot. Other files under `/work`, the shell user’s home and the browser profile stay on the disposable disk. During use the Workspace checks for changes every minute and saves again on an orderly stop and, within a time limit, before the computer stops at its deadline. Recovery after a crash uses each bot’s last successful backup.
 _Avoid_: Snapshot, checkpoint (for the archive itself)
