@@ -1,7 +1,13 @@
 import * as z from "zod/mini";
 
 import { sameName } from "./app-access.ts";
-import type { AppRepository } from "./credentials-rpc.ts";
+import type {
+	AppRepository,
+	BranchStanding,
+	PullRequestAnswer,
+	PullRequestOrder,
+	RepositoryUse,
+} from "./credentials-rpc.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import type { GitRefusal } from "./private-git.ts";
 
@@ -59,7 +65,32 @@ const permissionSchema = z.object({
 	user: z.nullable(z.object({ id: z.number() })),
 });
 
-const MAY_READ = ["admin", "write", "read"];
+const MAY_WRITE = ["admin", "write"];
+const MAY_READ = [...MAY_WRITE, "read"];
+
+const USES = {
+	read: { permissions: { contents: "read" }, roles: MAY_READ },
+	look: { permissions: { contents: "read", pull_requests: "read" }, roles: MAY_READ },
+	push: { permissions: { contents: "write" }, roles: MAY_WRITE },
+	"open-pull-request": {
+		permissions: { contents: "read", pull_requests: "write" },
+		roles: MAY_WRITE,
+	},
+} as const satisfies Record<RepositoryUse, unknown>;
+
+const defaultBranchSchema = z.object({ default_branch: z.string() });
+const refSchema = z.object({ object: z.object({ sha: z.string() }) });
+const pullRequestSchema = z.object({
+	number: z.number(),
+	title: z.string(),
+	body: z.nullable(z.string()),
+	state: z.string(),
+	head: z.object({ sha: z.string() }),
+	base: z.object({ ref: z.string() }),
+});
+type PullRequest = z.infer<typeof pullRequestSchema>;
+
+const mayHaveArrived = (error: GitHubFault) => error.status === undefined || error.status >= 500;
 
 export class GitHubFault extends Error {
 	constructor(
@@ -210,17 +241,19 @@ export class GitHubApp {
 		installation: number,
 		repository: AppRepository,
 		person: Person,
+		use: RepositoryUse = "read",
 	): Promise<{ token: string; isPrivate: boolean } | { refused: GitRefusal }> {
+		const { permissions, roles } = USES[use];
 		try {
 			const { token, repositories } = await this.#askAsApp(
 				"open a repository",
 				`/app/installations/${installation}/access_tokens`,
 				installationTokenSchema,
-				{ repository_ids: [repository.id], permissions: { contents: "read" } },
+				{ repository_ids: [repository.id], permissions },
 			);
 			const found = repositories?.find(({ id }) => id === repository.id);
 			if (found && !sameName(found.full_name, repository.name)) return { refused: "not-chosen" };
-			const mayUse = await this.#mayUse(token, repository.name, person);
+			const mayUse = await this.#mayUse(token, repository.name, person, roles);
 			return mayUse ? { token, isPrivate: found?.private ?? true } : { refused: "no-permission" };
 		} catch (error) {
 			if (!(error instanceof GitHubFault)) throw error;
@@ -230,7 +263,103 @@ export class GitHubApp {
 		}
 	}
 
-	async #mayUse(token: string, name: string, { id, login }: Person) {
+	async branchStanding(token: string, name: string, branch: string): Promise<BranchStanding> {
+		const { default_branch: into } = await this.#ask(
+			"name the default branch",
+			`${this.#api}/repos/${name}`,
+			defaultBranchSchema,
+			token,
+		);
+		const [intoCommit, commit] = await Promise.all([
+			this.#headOf(token, name, into),
+			this.#headOf(token, name, branch),
+		]);
+		if (intoCommit === null) throw new GitHubFault("read the default branch");
+		return { into, intoCommit, commit };
+	}
+
+	async #headOf(token: string, name: string, branch: string): Promise<string | null> {
+		const ref = branch.split("/").map(encodeURIComponent).join("/");
+		try {
+			const { object } = await this.#ask(
+				"read a branch",
+				`${this.#api}/repos/${name}/git/ref/heads/${ref}`,
+				refSchema,
+				token,
+			);
+			return object.sha;
+		} catch (error) {
+			if (error instanceof GitHubFault && error.status === 404) return null;
+			throw error;
+		}
+	}
+
+	async openPullRequest(
+		token: string,
+		name: string,
+		order: PullRequestOrder,
+	): Promise<PullRequestAnswer> {
+		const { branch: head, into: base, title, body } = order;
+		const pulls = `${this.#api}/repos/${name}/pulls`;
+		const shown = (pull: PullRequest): PullRequestAnswer => ({
+			opened: {
+				repository: name,
+				number: pull.number,
+				title: pull.title,
+				url: `${this.#web}/${name}/pull/${pull.number}`,
+			},
+		});
+		try {
+			const before = await this.#pullRequestOf(token, name, order);
+			if (before) {
+				const isAsApproved = before.title === title && (before.body ?? "") === body;
+				if (isAsApproved || before.state !== "open") return shown(before);
+				const text = JSON.stringify({ title, body });
+				const url = `${pulls}/${before.number}`;
+				return shown(
+					await this.#ask("change a pull request", url, pullRequestSchema, token, text, "PATCH"),
+				);
+			}
+			const sent = JSON.stringify({ head, base, title, body });
+			try {
+				return shown(await this.#ask("open a pull request", pulls, pullRequestSchema, token, sent));
+			} catch (error) {
+				const isThereAlready = error instanceof GitHubFault && error.status === 422;
+				const found = isThereAlready && (await this.#pullRequestOf(token, name, order));
+				if (found) return shown(found);
+				throw error;
+			}
+		} catch (error) {
+			if (!(error instanceof GitHubFault)) throw error;
+			console.error(error.message);
+			return mayHaveArrived(error) ? { lost: true } : { refused: "refused-by-github" };
+		}
+	}
+
+	async #pullRequestOf(
+		token: string,
+		name: string,
+		{ branch, into, commit }: PullRequestOrder,
+	): Promise<PullRequest | undefined> {
+		const [owner = ""] = name.split("/");
+		const query = new URLSearchParams({
+			head: `${owner}:${branch}`,
+			state: "all",
+			per_page: String(PAGE_SIZE),
+		});
+		const found = await this.#ask(
+			"look for a pull request",
+			`${this.#api}/repos/${name}/pulls?${query.toString()}`,
+			z.array(pullRequestSchema),
+			token,
+		);
+		const ours = found.filter(({ base }) => base.ref === into);
+		return (
+			ours.find(({ state }) => state === "open") ?? ours.find(({ head }) => head.sha === commit)
+		);
+	}
+
+	async #mayUse(token: string, name: string, { id, login }: Person, roles: readonly string[]) {
 		try {
 			const { permission, user } = await this.#ask(
 				"check a person's access",
@@ -238,7 +367,7 @@ export class GitHubApp {
 				permissionSchema,
 				token,
 			);
-			return user?.id === id && MAY_READ.includes(permission);
+			return user?.id === id && roles.includes(permission);
 		} catch (error) {
 			if (error instanceof GitHubFault && error.status === 404) return false;
 			throw error;
@@ -278,9 +407,10 @@ export class GitHubApp {
 		schema: z.ZodMiniType<T>,
 		token?: string,
 		body?: string | URLSearchParams,
+		method = body === undefined ? "GET" : "POST",
 	): Promise<T> {
 		const answer = await fetch(url, {
-			method: body === undefined ? "GET" : "POST",
+			method,
 			redirect: "manual",
 			signal: AbortSignal.timeout(ANSWER_MS),
 			headers: {

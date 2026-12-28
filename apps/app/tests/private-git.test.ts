@@ -1,6 +1,12 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { type GitAsk, JOB_HEADER, passGitRequest, PRIVATE_GIT_HOST } from "../src/private-git.ts";
+import {
+	type GitAsk,
+	isWhatWasApproved,
+	JOB_HEADER,
+	passGitRequest,
+	PRIVATE_GIT_HOST,
+} from "../src/private-git.ts";
 
 const NONE = "0".repeat(40);
 const OLD = "a".repeat(40);
@@ -117,4 +123,23 @@ it("answers the empty request Git sends before a large push itself", async () =>
 	const { push, asked, sent } = open();
 	expect((await push("0000")).status).toBe(200);
 	expect([asked, sent]).toEqual([[], []]);
+});
+
+it.each([
+	["a new branch at the approved commit", { from: NONE, to: NEW, ref: "refs/heads/fix" }, true],
+	["another commit", { from: NONE, to: OLD, ref: "refs/heads/fix" }, false],
+	["a branch that already exists", { from: OLD, to: NEW, ref: "refs/heads/fix" }, false],
+	["another branch", { from: NONE, to: NEW, ref: "refs/heads/main" }, false],
+	["a tag", { from: NONE, to: NEW, ref: "refs/tags/fix" }, false],
+	["deleting the branch", { from: NEW, to: NONE, ref: "refs/heads/fix" }, false],
+])("holds a push of a new branch against its approval: %s", (_, push, isAllowed) => {
+	expect(isWhatWasApproved(push, { branch: "fix", from: null, commit: NEW })).toBe(isAllowed);
+});
+
+it("moves a branch the thread made only from the commit that was looked at", () => {
+	const approved = { branch: "fix", from: OLD, commit: NEW };
+	const push = { to: NEW, ref: "refs/heads/fix" };
+	expect(isWhatWasApproved({ ...push, from: OLD }, approved)).toBe(true);
+	expect(isWhatWasApproved({ ...push, from: NONE }, approved)).toBe(false);
+	expect(isWhatWasApproved({ ...push, from: "c".repeat(40) }, approved)).toBe(false);
 });

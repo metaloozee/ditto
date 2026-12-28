@@ -25,10 +25,32 @@ import type {
 	ProviderAccess,
 	ProviderKind,
 } from "./lib/model-connections.ts";
+import type { OpenedPullRequest } from "./lib/pushes.ts";
 import type { LimitScope } from "./lib/spending.ts";
 import type { CredentialsTestRpc } from "./lib/test-stage.ts";
 import type { GitRefusal } from "./private-git.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
+
+export type RepositoryUse = "read" | "look" | "push" | "open-pull-request";
+
+export interface BranchStanding {
+	into: string;
+	intoCommit: string;
+	commit: string | null;
+}
+
+export interface PullRequestOrder {
+	branch: string;
+	into: string;
+	commit: string;
+	title: string;
+	body: string;
+}
+
+export type PullRequestAnswer =
+	| { opened: OpenedPullRequest }
+	| { refused: GitRefusal | "refused-by-github" }
+	| { lost: true };
 
 export interface ModelAccessView {
 	connections: (Omit<ModelConnection, "resetsAt"> & { resetsAt?: string })[];
@@ -204,5 +226,16 @@ export interface CredentialsRpc extends Rpc.DurableObjectBranded, CredentialsTes
 	openPrivateRepository(
 		connection: string,
 		repository: AppRepository,
+		use?: RepositoryUse,
 	): Promise<PrivateRepositoryOpening>;
+	branchStanding(
+		connection: string,
+		repository: AppRepository,
+		branch: string,
+	): Promise<BranchStanding | { refused: GitRefusal }>;
+	openPullRequest(
+		connection: string,
+		repository: AppRepository,
+		order: PullRequestOrder,
+	): Promise<PullRequestAnswer>;
 }

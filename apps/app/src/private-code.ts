@@ -1,9 +1,13 @@
 import type {
 	AppRepository,
+	BranchStanding,
 	PrivateCodeFinish,
 	PrivateCodeReturn,
 	PrivateCodeStartRefusal,
 	PrivateRepositoryOpening,
+	PullRequestAnswer,
+	PullRequestOrder,
+	RepositoryUse,
 } from "./credentials-rpc.ts";
 import {
 	type AppRegistration,
@@ -17,6 +21,7 @@ import {
 	type UsableInstallations,
 } from "./github-app.ts";
 import type { PrivateCode } from "./lib/apps.ts";
+import type { GitRefusal } from "./private-git.ts";
 import type { TransactionalKv } from "./timeline.ts";
 
 export interface GitHubConnection {
@@ -229,7 +234,44 @@ export class PrivateCodeAccess {
 		return { goTo: app.installUrl(registration, again.state) };
 	}
 
-	async open(connection: string, repository: AppRepository): Promise<PrivateRepositoryOpening> {
+	open(
+		connection: string,
+		repository: AppRepository,
+		use?: RepositoryUse,
+	): Promise<PrivateRepositoryOpening> {
+		return this.#opened(connection, repository, use, async (_, opening) => opening);
+	}
+
+	standingOf(
+		connection: string,
+		repository: AppRepository,
+		branch: string,
+	): Promise<BranchStanding | { refused: GitRefusal }> {
+		return this.#opened(connection, repository, "look", (app, { token }) =>
+			app.branchStanding(token, repository.name, branch).catch((error: unknown) => {
+				if (!(error instanceof GitHubFault)) throw error;
+				console.error(error.message);
+				return { refused: "unavailable" as const };
+			}),
+		);
+	}
+
+	openPullRequest(
+		connection: string,
+		repository: AppRepository,
+		order: PullRequestOrder,
+	): Promise<PullRequestAnswer> {
+		return this.#opened(connection, repository, "open-pull-request", (app, { token }) =>
+			app.openPullRequest(token, repository.name, order),
+		);
+	}
+
+	async #opened<T>(
+		connection: string,
+		repository: AppRepository,
+		use: RepositoryUse | undefined,
+		then: (app: GitHubApp, opened: { token: string; isPrivate: boolean }) => Promise<T>,
+	): Promise<T | { refused: GitRefusal }> {
 		const app = this.#app();
 		const access = this.#access();
 		if (!app || access?.connection !== connection || access.installations.length === 0) {
@@ -237,9 +279,10 @@ export class PrivateCodeAccess {
 		}
 		const installation = access.installations.find((each) => owns(each, repository.name));
 		if (!installation) return { refused: "not-chosen" };
-		const opened = await app.openRepository(installation.id, repository, access.person);
+		const opened = await app.openRepository(installation.id, repository, access.person, use);
 		const isStillAdded = this.#access()?.installations.some(({ id }) => id === installation.id);
-		return isStillAdded ? opened : { refused: "not-added" };
+		if (!isStillAdded) return { refused: "not-added" };
+		return "refused" in opened ? opened : then(app, opened);
 	}
 }
 

@@ -21,6 +21,10 @@ import type {
 	PrivateCodeStartRefusal,
 	PrivateRepositoryOpening,
 	Tidy,
+	BranchStanding,
+	PullRequestAnswer,
+	PullRequestOrder,
+	RepositoryUse,
 } from "./credentials-rpc.ts";
 import { DeploymentBooks } from "./deployment-books.ts";
 import { IncludedRequests } from "./included-requests.ts";
@@ -58,6 +62,7 @@ import { baseAddress, FIXED_ADDRESSES } from "./lib/provider-address.ts";
 import { dearestRequest, type LimitScope, monthAfter } from "./lib/spending.ts";
 import { type CredentialsFaults, type OfferedForTest, testStageOnly } from "./lib/test-stage.ts";
 import { PrivateCodeAccess } from "./private-code.ts";
+import type { GitRefusal } from "./private-git.ts";
 import { answered, askModel, checkKey, listModels, tryModel } from "./provider-check.ts";
 import { openCodeDefaults } from "./provider-model.ts";
 import type { AnsweredVia } from "./workspace-rpc.ts";
@@ -602,8 +607,25 @@ export class Credentials extends DurableObject<AuthEnv> implements CredentialsRp
 	openPrivateRepository(
 		connection: string,
 		repository: AppRepository,
+		use?: RepositoryUse,
 	): Promise<PrivateRepositoryOpening> {
-		return this.#privateCode.open(connection, repository);
+		return this.#privateCode.open(connection, repository, use);
+	}
+
+	branchStanding(
+		connection: string,
+		repository: AppRepository,
+		branch: string,
+	): Promise<BranchStanding | { refused: GitRefusal }> {
+		return this.#privateCode.standingOf(connection, repository, branch);
+	}
+
+	openPullRequest(
+		connection: string,
+		repository: AppRepository,
+		order: PullRequestOrder,
+	): Promise<PullRequestAnswer> {
+		return this.#privateCode.openPullRequest(connection, repository, order);
 	}
 
 	async loseGitHubApp(): Promise<void> {

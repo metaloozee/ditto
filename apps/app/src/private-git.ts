@@ -3,12 +3,14 @@ export const INTERCEPTED_ADDRESS = "192.0.2.1";
 export const JOB_HEADER = "x-ditto-job";
 
 const COMMIT = /^[0-9a-f]{40}$/;
+const NO_COMMIT = "0".repeat(40);
 const MAX_COMMAND_BYTES = 64 * 1024;
 const PATH =
 	/^\/([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\.git\/(info\/refs|git-upload-pack|git-receive-pack)$/;
 
 export type Direction = "read" | "write";
 export type PushCommand = { from: string; to: string; ref: string };
+export type ApprovedPush = { branch: string; from: string | null; commit: string };
 export type GitRequest = {
 	repository: string;
 	direction: Direction;
@@ -33,6 +35,13 @@ export type GitRefusal =
 	| "no-permission"
 	| "unavailable";
 
+export const isCommit = (text: string) => COMMIT.test(text);
+
+export const refOf = (branch: string) => `refs/heads/${branch}`;
+
+export const isWhatWasApproved = (push: PushCommand, { branch, from, commit }: ApprovedPush) =>
+	push.from === (from ?? NO_COMMIT) && push.to === commit && push.ref === refOf(branch);
+
 const WHY_REFUSED: Record<GitRefusal, (repository: string) => string> = {
 	"no-command": () => "only a command that is still running can use a private repository.",
 	"not-a-thread": (repository) =>
@@ -41,7 +50,7 @@ const WHY_REFUSED: Record<GitRefusal, (repository: string) => string> = {
 		`${repository} isn't switched on for this bot. The owner chooses its repositories in the bot's settings, under Apps, GitHub.`,
 	network: () => "the computer's network isn't confirmed as closed yet. Try again in a moment.",
 	push: () =>
-		"git push isn't possible from the computer. The commits are still in the folder: publish them as a patch file made with git format-patch.",
+		"git push isn't possible from the shell. The commits are still in the folder: open_pull_request pushes them once the owner approves.",
 	"not-added": () =>
 		"the owner hasn't added private code to Ditto. They do that on the Apps page, under GitHub.",
 	"not-chosen": (repository) =>
@@ -49,6 +58,9 @@ const WHY_REFUSED: Record<GitRefusal, (repository: string) => string> = {
 	"no-permission": (repository) => `the owner's GitHub account can't use ${repository} any more.`,
 	unavailable: () => "GitHub isn't answering. Try again in a moment.",
 };
+
+export const whyGitRefused = (refusal: GitRefusal, repository: string) =>
+	WHY_REFUSED[refusal](repository);
 
 const gitShowsOnlyPlainTextOfARefusal = { "content-type": "text/plain" };
 
@@ -161,7 +173,7 @@ export async function passGitRequest(request: Request, gate: Gate): Promise<Resp
 	const answer = await gate.open({ ...git, job, ...(push && { push }) });
 	if ("refused" in answer) {
 		await body?.cancel().catch(() => {});
-		return refused(403, WHY_REFUSED[answer.refused](git.repository));
+		return refused(403, whyGitRefused(answer.refused, git.repository));
 	}
 
 	const headers = new Headers({ "user-agent": "ditto-private-git" });
