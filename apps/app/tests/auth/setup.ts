@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { TestProject } from "vite-plus/test/node";
 
 import { COMPOSIO_API_KEY } from "./fake-composio.ts";
+import { GITHUB_APP } from "./fake-github-app.ts";
 import { startFakeUpstream } from "./fake-upstream.ts";
 
 declare module "vite-plus/test" {
@@ -98,6 +99,9 @@ async function startStage() {
 			INCLUDED_MODELS: JSON.stringify(OPERATOR_MODELS),
 			INCLUDED_ACCOUNT_LIMIT: "",
 			INCLUDED_DEPLOYMENT_LIMIT: "",
+			GITHUB_APP_ID: GITHUB_APP.id,
+			GITHUB_APP_KEY_PKCS8: GITHUB_APP.key,
+			GITHUB_APP_CLIENT_SECRET: GITHUB_APP.clientSecret,
 			COMPOSIO_API_KEY,
 			COMPOSIO_BASE_URL: `${upstream.url}/composio`,
 		},

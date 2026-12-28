@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { fakeComposio } from "./fake-composio.ts";
+import { answersChallenge, fakeGitHubApp } from "./fake-github-app.ts";
 import {
 	chatChunk,
 	chatEvents,
@@ -156,7 +157,7 @@ async function body(req: IncomingMessage) {
 
 export async function startFakeUpstream() {
 	const queue: GitHubAuthorization[] = [];
-	const codes = new Map<string, GitHubIdentity>();
+	const codes = new Map<string, { identity: GitHubIdentity; challenge?: string }>();
 	const tokens = new Map<string, GitHubIdentity>();
 	const googleQueue: GoogleAuthorization[] = [];
 	const googleCodes = new Map<string, { identity: GoogleIdentity; audience: string }>();
@@ -171,6 +172,7 @@ export async function startFakeUpstream() {
 	const openCodeHeld = new Held();
 	const workersAi = fakeWorkersAi();
 	const composio = fakeComposio();
+	const gitHubApp = fakeGitHubApp(tokens);
 
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://fake");
@@ -426,7 +428,8 @@ export async function startFakeUpstream() {
 				back.searchParams.set("error", "access_denied");
 			} else {
 				const code = randomUUID();
-				codes.set(code, next);
+				const challenge = url.searchParams.get("code_challenge") ?? undefined;
+				codes.set(code, { identity: next, challenge });
 				back.searchParams.set("code", code);
 			}
 			res.writeHead(302, { location: back.toString() });
@@ -434,10 +437,13 @@ export async function startFakeUpstream() {
 		}
 
 		if (req.method === "POST" && url.pathname === "/github.com/login/oauth/access_token") {
-			const code = new URLSearchParams(await body(req)).get("code") ?? "";
-			const identity = codes.get(code);
+			const sent = new URLSearchParams(await body(req));
+			const code = sent.get("code") ?? "";
+			const { identity, challenge } = codes.get(code) ?? {};
 			codes.delete(code);
-			if (!identity) return json(200, { error: "bad_verification_code" });
+			if (!identity || !answersChallenge(challenge, sent.get("code_verifier"))) {
+				return json(200, { error: "bad_verification_code" });
+			}
 			const token = `gho_${randomUUID()}`;
 			tokens.set(token, identity);
 			return json(200, {
@@ -461,6 +467,7 @@ export async function startFakeUpstream() {
 			);
 		}
 
+		if (await gitHubApp(req, res, url)) return;
 		if (await workersAi(req, res, url)) return;
 		if (await composio(req, res, url)) return;
 
