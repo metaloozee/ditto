@@ -1,9 +1,15 @@
 import { Container } from "@cloudflare/containers";
+import { env as deployment } from "cloudflare:workers";
 import { and, eq, ne, notInArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
-import { AppAccess, type EndedAccess, sameName as isSameRepository } from "./app-access.ts";
+import {
+	AppAccess,
+	type ChosenRepository,
+	type EndedAccess,
+	sameName as isSameRepository,
+} from "./app-access.ts";
 import { appNamed, isActionName } from "./app-actions.ts";
 import { AppCalls, type ProposedChange } from "./app-calls.ts";
 import { AppReconnects } from "./app-reconnects.ts";
@@ -19,6 +25,7 @@ import type {
 } from "./app-rpc.ts";
 import { BOT_ERASED } from "./bot-rpc.ts";
 import type { Fact, FactChange, FactEdit, MovedFact, Turn } from "./bot-rpc.ts";
+import { CodeOnComputer } from "./code-on-computer.ts";
 import { type CommandWait, CommandWaits, type OwedCommandEnd } from "./command-waits.ts";
 import { ComputerLifetime } from "./computer-lifetime.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
@@ -33,6 +40,7 @@ import {
 	isShellDispatch,
 	type ShellDispatch,
 } from "./dispatches.ts";
+import { gitHubWeb, hasGitHubApp } from "./github-app.ts";
 import {
 	alwaysAsksAfterReading,
 	identityOf,
@@ -43,7 +51,7 @@ import {
 	type StoredAnswer,
 	unhandledKind,
 } from "./lib/actions.ts";
-import { argumentsOf } from "./lib/apps.ts";
+import { argumentsOf, labelOf } from "./lib/apps.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import { isNewsAfter } from "./lib/bot-activity.ts";
 import { exactHost } from "./lib/hosts.ts";
@@ -52,6 +60,7 @@ import { SITE_SETS, siteSetHosts } from "./lib/site-sets.ts";
 import { type LostAck, testStageOnly } from "./lib/test-stage.ts";
 import { publishedObjects } from "./lib/workspace-files.server.ts";
 import { fileKey, publishedLink, requestedFileKey } from "./lib/workspace-files.ts";
+import { type GitAnswer, type GitAsk, passGitRequest, PRIVATE_GIT_HOST } from "./private-git.ts";
 import { SharedProfile } from "./shared-profile.ts";
 import { type FileText, unmet, unproven } from "./task-check.ts";
 import { type Delivery, type Draft, isFinal, Tasks, type Watched } from "./tasks.ts";
@@ -1175,6 +1184,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	#starting: Promise<void> | undefined;
 	#requests = 0;
 	#sending: Promise<void> = Promise.resolve();
+	readonly #commandsBeingSent = new Set<Promise<unknown>>();
+	readonly #codeOnComputer = new CodeOnComputer(this.ctx.storage.kv);
 	#ended = 0;
 	#inFlight = 0;
 	#browsing: Promise<unknown> = Promise.resolve();
@@ -1306,6 +1317,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 							WORKSPACE_ID: workspaceId,
 							APPROVED_HOSTS: hosts.join(","),
 							...(everySite ? { EVERY_SITE: "on" } : {}),
+							...(hasGitHubApp(env) ? { PRIVATE_GIT_HOST } : {}),
 						},
 						enableInternet: true,
 					},
@@ -1708,6 +1720,69 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (read) this.#tasks.readApp(bot, turn, read.app);
 	}
 
+	async openGit(ask: GitAsk): Promise<GitAnswer> {
+		const kept = await this.#commandBehind(ask.job);
+		const { bot: worker, dispatch } = kept ?? {};
+		const sent = dispatch && this.#dispatches.get(dispatch.task, dispatch.id);
+		if (!worker || !sent || !isShellDispatch(sent)) return { refused: "no-command" };
+		const command = await this.#jobOf(sent).catch(() => null);
+		if (command?.state !== "running") return { refused: "no-command" };
+		const { turn } = sent;
+		await this.#sending;
+		const allowed = () => this.#mayUseGit(worker, turn, ask);
+		const before = allowed();
+		if ("refused" in before) return before;
+		const { connection, repository } = before;
+		const opened = await this.#credentials().openPrivateRepository(connection, repository);
+		if ("refused" in opened) return opened;
+		const app = (await this.#appCalls.usable(worker)).find(
+			(each) => each.connection === connection,
+		);
+		const after = allowed();
+		if ("refused" in after) return after;
+		if (after.repository.id !== repository.id || !app) return { refused: "not-switched-on" };
+		if (opened.isPrivate) {
+			this.#codeOnComputer.add(worker, labelOf(app), repository.name);
+			this.#tasks.readApp(worker, turn, app.app);
+		}
+		return { token: opened.token };
+	}
+
+	#mayUseGit(
+		worker: string,
+		turn: string,
+		{ repository: name, direction }: GitAsk,
+	): ChosenRepository | Extract<GitAnswer, { refused: unknown }> {
+		if (this.#barred(worker, turn)) return { refused: "no-command" };
+		if (!this.#isFenced(this.#network())) return { refused: "network" };
+		if (!this.#isWorkThread(worker)) return { refused: "not-a-thread" };
+		const chosen = this.#appAccess.repositoryNamed(worker, name);
+		if (!chosen) return { refused: "not-switched-on" };
+		return direction === "write" ? { refused: "push" } : chosen;
+	}
+
+	async #commandBehind(job: string): Promise<KeptJob | undefined> {
+		const read = () => this.ctx.storage.kv.get<KeptJob>(`job:${job}`);
+		if (!read() && this.#commandsBeingSent.size > 0) {
+			await Promise.race([
+				Promise.allSettled(this.#commandsBeingSent),
+				scheduler.wait(COMMAND_LOOKUP_MS),
+			]);
+		}
+		return read();
+	}
+
+	async privateCodeReadBy(worker: string): Promise<string | null> {
+		return this.#codeOnComputer.of(worker) ?? null;
+	}
+
+	async #privateCodeAtRisk(): Promise<string[]> {
+		const inUse = this.#appAccess.repositoriesInUse();
+		const added = inUse.length > 0 ? await this.#credentials().privateRepositories() : [];
+		const reachable = added.filter((name) => inUse.some((each) => isSameRepository(each, name)));
+		return [...new Set([...this.#codeOnComputer.repositories(), ...reachable])].sort();
+	}
+
 	whyNotReopen(
 		bot: string,
 		turn: string,
@@ -2045,6 +2120,7 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			await this.env.FILES.delete(await this.#filesKey(id));
 			this.ctx.storage.kv.delete(FILES_KEPT + id);
 			if (this.#instance.running) await this.#instance.removeFiles(id);
+			this.#codeOnComputer.forget(id);
 		});
 		this.#files = deleted.catch(() => {});
 		await deleted;
@@ -3319,7 +3395,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 					return await this.#runCommand(send, { approval: latest });
 				}
 				if (!this.#onlyOwnerDecides(bot, turn) && rule?.effect !== "ask") {
-					if ((rule && !hasReadApp) || verdict === "allow") {
+					const hasReadPrivateData = hasReadApp || this.#codeOnComputer.of(bot) !== undefined;
+					if ((rule && !hasReadPrivateData) || verdict === "allow") {
 						return await this.#runCommand(send, rule ? { rule } : {});
 					}
 					if (verdict === "unreviewed") {
@@ -3680,7 +3757,13 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return { refused: "uncertain", action: named(sent) };
 	}
 
-	async #runCommand(
+	#runCommand(sent: Proposed<ShellAction>, permit: Permit): Promise<GatedOutcome> {
+		const running = this.#sendCommand(sent, permit);
+		this.#commandsBeingSent.add(running);
+		return running.finally(() => this.#commandsBeingSent.delete(running));
+	}
+
+	async #sendCommand(
 		sent: Proposed<ShellAction>,
 		{ approval, rule, retry }: Permit,
 	): Promise<GatedOutcome> {
@@ -3811,6 +3894,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async job(bot: string, job: string, wait = 0): Promise<ShellJob | null> {
+		const read = await this.#readJob(bot, job, wait);
+		const privateCode = this.#codeOnComputer.of(bot);
+		return read && privateCode ? { ...read, privateCode } : read;
+	}
+
+	async #readJob(bot: string, job: string, wait: number): Promise<ShellJob | null> {
 		if (!/^[0-9a-f]{32}$/.test(job)) return null;
 		const kept = this.ctx.storage.kv.get<KeptJob>(`job:${job}`);
 		if (kept?.bot !== bot || !this.#worker(bot)) return null;
@@ -4403,6 +4492,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				}
 				return await this.#instance.control(`/reach?host=${name}`, { method: "POST" });
 			}
+			if (route === "GET /private-code") {
+				return Response.json(
+					{ repositories: await this.#privateCodeAtRisk() },
+					{ headers: { "cache-control": "no-store" } },
+				);
+			}
 			if (route === "GET /hosts") return Response.json(this.#sites());
 			if (route === "GET /sites") {
 				return Response.json(this.#approvedSites(), { headers: { "cache-control": "no-store" } });
@@ -4928,11 +5023,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			await this.#sendSites();
 			network = this.#network();
 		}
+		if (!network.verified && !this.#isFenced(network)) throw new Error(network.detail);
+		return true;
+	}
+
+	#isFenced(network: NetworkStatus): boolean {
 		if (network.verified) return true;
 		const localDockerCannotFence =
 			this.env.TEST_HOOKS === "on" && !this.#synthetic && network.reason === "fence-absent";
-		if (!localDockerCannotFence) throw new Error(network.detail);
-		return true;
+		return localDockerCannotFence;
 	}
 
 	async #start(workspaceId: string): Promise<ComputerStatus & { reused: boolean }> {
@@ -5687,4 +5786,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		]);
 		this.#forgetScreens();
 	}
+}
+
+if (hasGitHubApp(deployment)) {
+	Workspace.outboundByHost = {
+		[PRIVATE_GIT_HOST]: (request, _env, { containerId }) => {
+			const { WORKSPACE } = deployment;
+			const workspace = WORKSPACE.get(WORKSPACE.idFromString(containerId));
+			return passGitRequest(request, {
+				open: (ask) => workspace.openGit(ask),
+				github: gitHubWeb(deployment),
+			});
+		},
+	};
 }

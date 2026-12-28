@@ -1,6 +1,7 @@
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { arr, int, obj, opt, str } from "@earendil-works/pi-schema";
 
+import { PRIVATE_GIT_HOST } from "./private-git.ts";
 import { answer } from "./tool-answer.ts";
 import type { InstructionOrder, WorkThreadOrder } from "./workspace-rpc.ts";
 import {
@@ -11,8 +12,15 @@ import {
 	TASK_TITLE_LENGTH,
 } from "./workspace-rpc.ts";
 
-export const WORK_THREAD_INSTRUCTIONS =
+const WORK_THREAD_INSTRUCTIONS =
 	"You are a work thread, a separate session of a bot on the owner's team in Ditto. You do the one piece of work in your brief while that bot goes on talking with the owner. Nobody talks with you here, and you have no memory of anything but this session: what you need is in the brief. You can think, write, open pages, use the shared computer and use the apps listed for you, if any. Your commands run in a working folder of your own, which no other bot or thread reads, so hand over files only with publish_file. One work thread uses the computer at a time: when another has it, your reply ends and starts again when it's your turn. To change code, clone the repository into your folder, check out the commit you were given, make a branch, commit your change there and run the project's own tests. Then write the change to a patch file with git format-patch, publish that file, and say in your result what you changed, the branch and commit you worked from, and which tests ran and how they ended. Never push. Say plainly what you couldn't do or check. Write plain sentences and start with the answer.";
+
+const CLONING_PRIVATE_CODE = `A GitHub repository the owner chose for you, private or not, is cloned from http://${PRIVATE_GIT_HOST}/OWNER/NAME.git, with no sign-in and no site to approve. When https://github.com asks for a sign-in, use that address. If Git answers with a line that starts with "Ditto:", say in your result what it says.`;
+
+export const workThreadInstructions = (clonesPrivateCode: boolean) =>
+	clonesPrivateCode
+		? `${WORK_THREAD_INSTRUCTIONS} ${CLONING_PRIVATE_CODE}`
+		: WORK_THREAD_INSTRUCTIONS;
 
 const WORK_THREAD_BASE_TOOLS = [
 	"current_time",
@@ -34,11 +42,11 @@ const COMMIT = /^[0-9a-f]{7,64}$/i;
 
 function repositoryLine(repository: string, commit?: string): string | { refused: string } {
 	const url = URL.canParse(repository) ? new URL(repository) : null;
-	const isPublicAddress =
+	const isBareAddress =
 		url?.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
-	if (!url || !isPublicAddress) {
+	if (!url || !isBareAddress) {
 		return {
-			refused: "repository takes the https address of a public repository, and no sign-in.",
+			refused: "repository takes the https address of a repository, and no sign-in.",
 		};
 	}
 	if (commit !== undefined && !COMMIT.test(commit)) {
@@ -50,6 +58,7 @@ function repositoryLine(repository: string, commit?: string): string | { refused
 type Answer = Promise<{ text: string } | { refused: string }>;
 
 export interface WorkThreadOrders {
+	clonesPrivateCode: boolean;
 	startWorkThread(order: WorkThreadOrder): Answer;
 	messageWorkThread(order: InstructionOrder): Answer;
 	stopWorkThread(task: string): Answer;
@@ -58,7 +67,7 @@ export interface WorkThreadOrders {
 export const workThreadTools = (orders: WorkThreadOrders): ToolRegistration[] => [
 	defineTool({
 		name: "start_work_thread",
-		description: `Starts a work thread: a separate session of yours that does one piece of work on its own while you stay free to talk. Use it for longer work the owner asks you for, such as research, work in apps or code, or when they want something done in the background, never for a quick question. Give a short title (up to ${TASK_TITLE_LENGTH} characters) and a brief (up to ${TASK_BRIEF_LENGTH}) with everything it needs: it can't see this conversation and has no memory. It can open pages, use the shared computer and the same apps as you, and publish files; the sites, commands and changes it needs wait for the owner as yours do. It works in a folder of its own, so it can't see your files, nor you its files unless it publishes them. For a change to code, pass the https address of the public repository, and the commit to start from if the owner named one: it hands back a patch file, never a push. In files, name each file it must publish, only if the owner asked for one. In criteria, say what the result must meet, from what the owner asked; you check it against that. Up to ${MAX_WORK_THREADS} threads run at once, one of them on the computer, and others wait in order, and one message of the owner's leads to at most ${MAX_TASKS_PER_MESSAGE} threads and tasks together. The answer is the thread's task ID, not its result: tell the owner in one sentence that it's under way and end your reply. You are told once when it finishes or stops.`,
+		description: `Starts a work thread: a separate session of yours that does one piece of work on its own while you stay free to talk. Use it for longer work the owner asks you for, such as research, work in apps or code, or when they want something done in the background, never for a quick question. Give a short title (up to ${TASK_TITLE_LENGTH} characters) and a brief (up to ${TASK_BRIEF_LENGTH}) with everything it needs: it can't see this conversation and has no memory. It can open pages, use the shared computer and the same apps as you, and publish files; the sites, commands and changes it needs wait for the owner as yours do. It works in a folder of its own, so it can't see your files, nor you its files unless it publishes them. For a change to code, pass the https address of ${orders.clonesPrivateCode ? "the repository, public or one the owner chose for you in GitHub," : "the public repository,"} and the commit to start from if the owner named one: it hands back a patch file, never a push. In files, name each file it must publish, only if the owner asked for one. In criteria, say what the result must meet, from what the owner asked; you check it against that. Up to ${MAX_WORK_THREADS} threads run at once, one of them on the computer, and others wait in order, and one message of the owner's leads to at most ${MAX_TASKS_PER_MESSAGE} threads and tasks together. The answer is the thread's task ID, not its result: tell the owner in one sentence that it's under way and end your reply. You are told once when it finishes or stops.`,
 		parameters: obj({
 			title: str(),
 			brief: str(),

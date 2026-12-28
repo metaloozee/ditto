@@ -20,6 +20,11 @@ interface Surroundings {
 	accessEnded: (ended: EndedAccess) => void;
 }
 
+export interface ChosenRepository {
+	connection: string;
+	repository: AppRepository;
+}
+
 export interface EndedAccess {
 	bot: string;
 	connection: string;
@@ -144,6 +149,21 @@ export class AppAccess {
 		const access = this.#usedBy(worker, connection);
 		if (!access?.on) return false;
 		return access.repositories?.some(({ name }) => sameName(name, repository)) ?? true;
+	}
+
+	repositoryNamed(worker: string, name: string): ChosenRepository | undefined {
+		const bot = this.holder(worker);
+		if (bot === undefined) return undefined;
+		for (const { connection, on } of this.#all().filter((each) => each.bot === bot)) {
+			const chosen = on ? this.#of(bot, connection)?.repositories : undefined;
+			const repository = chosen?.find((each) => sameName(each.name, name));
+			if (repository) return { connection, repository };
+		}
+		return undefined;
+	}
+
+	repositoriesInUse(): string[] {
+		return this.#all().flatMap(({ on, repositories = [] }) => (on ? repositories : []));
 	}
 
 	chosen(worker: string, connection: string): string[] | undefined {

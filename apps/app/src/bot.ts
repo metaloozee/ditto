@@ -66,6 +66,7 @@ import {
 import { CoreMemory, memorySection, rememberTool, tidyPlan, tidyRequest } from "./core-memory.ts";
 import type { Fault, Grant, MetFault } from "./credentials-rpc.ts";
 import { workspaceBot } from "./db/workspace-schema.ts";
+import { hasGitHubApp } from "./github-app.ts";
 import { instructionPrompt, type PendingInstruction, PendingInstructions } from "./instructions.ts";
 import {
 	jointAuthority,
@@ -115,7 +116,7 @@ import {
 	workerTools,
 	ownersRequest,
 } from "./team.ts";
-import { isForWorkThreads, WORK_THREAD_INSTRUCTIONS } from "./work-thread-tools.ts";
+import { isForWorkThreads, workThreadInstructions } from "./work-thread-tools.ts";
 import type {
 	ActedOnScreen,
 	ActionApproval,
@@ -885,7 +886,9 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				...(this.env.TEST_HOOKS === "on" ? [testScreenshot] : []),
 			],
 			instructions: () =>
-				this.#workThread() ? WORK_THREAD_INSTRUCTIONS : instructions(this.#team),
+				this.#workThread()
+					? workThreadInstructions(hasGitHubApp(this.env))
+					: instructions(this.#team),
 			turnTools: () =>
 				this.#workThread()
 					? [...workerTools(this.#orders), ...appTools(this.#apps, this.#appOrders)]
@@ -918,6 +921,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	#team: Team | null = null;
 	#listedIn: string | null = null;
 	readonly #orders: Orders = {
+		clonesPrivateCode: hasGitHubApp(this.env),
 		team: async () => (await (await this.#workspace())?.team(this.#botId)) ?? null,
 		apps: async () => (await (await this.#workspace())?.appsOfOthers(this.#botId)) ?? [],
 		listedBefore: () => {
@@ -2731,6 +2735,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		const isSetUp = usable !== undefined && Boolean(this.env.COMPOSIO_API_KEY);
 		const earlier = this.#appResults.before(turn.id, usable ?? []);
 		this.#apps = { usable: usable ?? [], isSetUp, earlier };
+		if (this.#workThread()) {
+			const privateCode = await (await this.#workspace())?.privateCodeReadBy(this.#botId);
+			if (privateCode) await this.#read(turn.id, { kind: "app", app: privateCode });
+		}
 		this.#appWork = null;
 		delete turn.problem;
 	}
@@ -3347,6 +3355,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		if (job.reached === null) await this.#read(turnId, { kind: "site", host: "the web" });
 		const [host] = job.reached ?? [];
 		await this.#read(turnId, host ? { kind: "site", host } : { kind: "computer" });
+		if (job.privateCode) await this.#read(turnId, { kind: "app", app: job.privateCode });
 	}
 
 	async #review(turnId: string, action: GatedAction): Promise<Verdict> {

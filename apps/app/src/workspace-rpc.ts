@@ -20,6 +20,7 @@ import type {
 } from "./bot-rpc.ts";
 import type { App, ShownApp } from "./lib/apps.ts";
 import type { WorkspaceTestRpc } from "./lib/test-stage.ts";
+import type { GitAnswer, GitAsk } from "./private-git.ts";
 
 export interface ChiefOfStaff {
 	id: string;
@@ -358,6 +359,7 @@ export interface ShellJob {
 	truncated: boolean;
 	reached?: string[] | null;
 	blocked?: string[];
+	privateCode?: string;
 }
 
 export const COMMAND_SECONDS = { usual: 600, most: 3_600 } as const;
@@ -1015,6 +1017,8 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		hasReadApp?: boolean,
 		timeout?: number,
 	): Promise<GatedOutcome>;
+	openGit(ask: GitAsk): Promise<GitAnswer>;
+	privateCodeReadBy(worker: string): Promise<string | null>;
 	awaitCommand(wait: { id: string; bot: string; turn: string; job: string }): Promise<boolean>;
 	stopTurn(bot: string, turn: string): Promise<void>;
 	sent(bot: string, turn: string, call: string): Promise<GatedOutcome | null>;
