@@ -1305,6 +1305,7 @@ describe("the work threads preview", () => {
 				await page
 					.getByRole("textbox")
 					.or(page.getByRole("heading", { name: "Desk" }))
+					.or(page.getByRole("button", { name: "Ask Ditto for more" }))
 					.first()
 					.waitFor();
 				expect(
