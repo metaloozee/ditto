@@ -161,13 +161,13 @@ const foundSchema: z.ZodMiniType<Found> = z.object({
 
 export async function startTurn(
 	workspaceId: string,
-	botId: string,
+	talk: Talk,
 	message: string,
 	key: string,
 	steer = false,
 	takes: string[] = [],
 ): Promise<{ id?: string; queued: boolean } | null> {
-	const response = await fetch(`${botPath(workspaceId, botId)}/turns`, {
+	const response = await fetch(`${talkPath(workspaceId, talk)}/turns`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({
@@ -226,10 +226,10 @@ export async function stopTurn(
 
 export async function discardUnsent(
 	workspaceId: string,
-	botId: string,
+	talk: Talk,
 	ids: string[],
 ): Promise<boolean> {
-	const response = await fetch(`${botPath(workspaceId, botId)}/unsent/discard`, {
+	const response = await fetch(`${talkPath(workspaceId, talk)}/unsent/discard`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ ids }),

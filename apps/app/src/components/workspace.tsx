@@ -709,6 +709,7 @@ export function ConversationPane({
 	onSteer,
 	draft,
 	onDiscard,
+	onInput,
 	maxLength,
 	header,
 	leave,
@@ -730,6 +731,7 @@ export function ConversationPane({
 	onSteer?: (message: string) => void;
 	draft?: string | readonly Draft[];
 	onDiscard?: (ids: string[]) => void;
+	onInput?: (text: string) => void;
 	maxLength?: number;
 }) {
 	return (
@@ -788,6 +790,7 @@ export function ConversationPane({
 						onSteer={onSteer}
 						draft={draft}
 						onDiscard={onDiscard}
+						onInput={onInput}
 						maxLength={maxLength}
 						jump={<MessageScrollerButton className="pointer-events-auto" />}
 					/>
@@ -1281,6 +1284,7 @@ function Composer({
 	onSteer,
 	draft,
 	onDiscard,
+	onInput,
 	maxLength,
 }: {
 	name: string;
@@ -1292,6 +1296,7 @@ function Composer({
 	onSteer?: (message: string) => void;
 	draft?: string | readonly Draft[];
 	onDiscard?: (ids: string[]) => void;
+	onInput?: (text: string) => void;
 	maxLength?: number;
 }) {
 	const off = mode === "soon" || mode === "opening" || mode === "no-model" || mode === "no-bots";
@@ -1355,6 +1360,7 @@ function Composer({
 		}
 		input.value = "";
 		setTyped(false);
+		onInput?.("");
 		to(message);
 		scrollToEnd({ behavior: "smooth" });
 	};
@@ -1414,7 +1420,9 @@ function Composer({
 					aria-describedby={tooLong ? errorId : undefined}
 					onInput={(event) => {
 						setTooLong(undefined);
-						const empty = event.currentTarget.value.trim() === "";
+						const text = event.currentTarget.value.trim();
+						const empty = text === "";
+						onInput?.(text);
 						setTyped(!empty);
 						if (!empty || typeof draft === "string" || !draft) return;
 						const held = draft.filter(({ id }) => applied.current.has(id));
