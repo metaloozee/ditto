@@ -63,6 +63,13 @@ async function runs(signedIn: Owner, worker: Held, command: string) {
 	return job;
 }
 
+const localDockerReachesTheWorker = `timeout 30 sh -c 'until [ "$(curl -s -o /dev/null -w "%{http_code}" http://git.ditto.internal/)" = 403 ]; do sleep 0.2; done'`;
+
+async function untilGitIsIntercepted(signedIn: Owner, worker: Held) {
+	const { exit } = await runs(signedIn, worker, localDockerReachesTheWorker);
+	expect(exit, "Docker's egress sidecar never reached the local Worker").toBe(0);
+}
+
 describe("adding private code to GitHub under Apps (#196)", () => {
 	it("goes from GitHub's sign-in to its install page, and counts what was chosen", async () => {
 		const { context, user } = await signedInToGitHub();
@@ -217,6 +224,7 @@ describe("private code in a work thread (#196)", () => {
 		onTestFinished(() => stop(context, workspaceId));
 		const worker = await held(signedIn, "Fix the date");
 
+		await untilGitIsIntercepted(signedIn, worker);
 		const cloned = await runs(
 			signedIn,
 			worker,
@@ -471,6 +479,7 @@ describe("pushing a branch and opening a pull request (#213)", () => {
 			run(
 				`cd web && mkdir -p "$(dirname ${name})" && echo ${crypto.randomUUID()} > ${name} && git add -A && ${COMMIT} -m "Change ${name}" ${more} && git rev-parse HEAD`,
 			);
+		await untilGitIsIntercepted(signedIn, worker);
 		await run(`git clone -q ${address(web)} web`);
 		const asked = {
 			repository: web,
