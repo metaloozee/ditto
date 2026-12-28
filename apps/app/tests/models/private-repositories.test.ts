@@ -1,110 +1,66 @@
 import { readFile } from "node:fs/promises";
 
-import type { BrowserContext } from "playwright";
 import { afterEach, describe, expect, inject, it, onTestFinished } from "vite-plus/test";
 
 import type { Turn } from "../../src/bot-rpc.ts";
-import type { PrivateCode } from "../../src/lib/apps.ts";
 import type {
+	ActionApproval,
 	DelegatedTask,
 	GatedOutcome,
-	OrderingTurn,
+	PushOutcome,
 	ShellJob,
-	WorkThreadOrder,
 } from "../../src/workspace-rpc.ts";
 import { WORK_THREAD_NAME } from "../../src/workspace-rpc.ts";
-import { type FakeInstallation, GITHUB_APP } from "../auth/fake-github-app.ts";
-import type { GitHubIdentity } from "../auth/fake-upstream.ts";
-import { gitHubUser, nextGitHubAuthorization, open } from "../auth/visitor.ts";
-import {
-	appAccess,
-	connected,
-	disconnectApp,
-	evictCredentials,
-	plan,
-} from "../workspace/connect-app.ts";
+import { type FakePull, GITHUB_APP, type LostAnswer } from "../auth/fake-github-app.ts";
+import { gitHubUser, open } from "../auth/visitor.ts";
+import { appAccess, disconnectApp, evictCredentials, plan } from "../workspace/connect-app.ts";
 import { at, computer, start, stop } from "./computer.ts";
 import { addSpecialist, owner, send, stored as credentialsStored } from "./owner.ts";
+import {
+	address,
+	adds,
+	call,
+	choose,
+	codeOf,
+	comesBack,
+	gitHubApp,
+	held,
+	install,
+	installationOf,
+	newRepositoryId,
+	outcomeOf,
+	signedInToGitHub,
+	signInAs,
+	START,
+	visit,
+	withCode,
+} from "./private-code.ts";
 import {
 	releaseWorkersAiTurn,
 	replyToNextTurnOf,
 	replyToNextWorkersAiTurn,
-	retireWorkersAiAccount,
-	scopeWorkersAiAccount,
-	useIncluded,
 	workersAiConversations,
 } from "./workers-ai.ts";
 
 type Owner = Awaited<ReturnType<typeof owner>>;
+type Held = Awaited<ReturnType<typeof held>>;
 
 const TOKEN = /ghs_|gho_|eC1hY2Nlc3MtdG9rZW46/;
-const START = "/api/apps/github/private-code";
-const RETURN = "/api/apps/github/return";
+const sends = (signedIn: Owner, { thread, turn }: Held, command: string, verdict = "allow") =>
+	call<GatedOutcome>(signedIn, "gated", [
+		thread,
+		turn,
+		{ kind: "shell", command },
+		verdict,
+		crypto.randomUUID(),
+	]);
 
-let nextInstallation = 1000;
-let nextRepository = 5000;
-
-const gitHubApp = async (path: string, method = "GET", body?: unknown) => {
-	const answer = await fetch(`${inject("upstreamUrl")}/__github-app/${path}`, {
-		method,
-		body: body === undefined ? undefined : JSON.stringify(body),
-	});
-	return answer.status === 204 ? undefined : ((await answer.json()) as unknown);
-};
-
-const install = (installation: FakeInstallation) => gitHubApp("installations", "PUT", installation);
-
-function installationOf(
-	{ id, login }: GitHubIdentity,
-	...names: string[]
-): FakeInstallation & { full: string[] } {
-	const repositories = names.map((name) => ({ id: nextRepository++, name: `${login}/${name}` }));
-	return {
-		id: nextInstallation++,
-		account: login,
-		usableBy: [id],
-		people: { [login]: { id, permission: "admin" } },
-		repositories,
-		full: repositories.map(({ name }) => name),
-	};
-}
-
-const codeOf = async (context: BrowserContext) =>
-	(await (await context.request.get(START)).json()) as PrivateCode;
-
-async function choose(context: BrowserContext) {
-	const started = await context.request.post(START);
-	expect(started.status(), await started.text()).toBe(200);
-	return new URL(((await started.json()) as { url: string }).url);
-}
-
-async function visit(context: BrowserContext, address: URL | string) {
-	const answer = await context.request.get(String(address), { maxRedirects: 0 });
-	return new URL(answer.headers().location ?? "", inject("appUrl"));
-}
-
-async function signInAs(context: BrowserContext, authorize: URL, user: GitHubIdentity) {
-	await nextGitHubAuthorization(user);
-	return visit(context, authorize);
-}
-
-const comesBack = (search: Record<string, string>) => `${RETURN}?${new URLSearchParams(search)}`;
-
-const outcomeOf = ({ searchParams }: URL) => searchParams.get("privateCode");
-
-async function signedInToGitHub() {
-	const user = gitHubUser();
-	const signedIn = await owner({ user });
-	const connection = await connected(signedIn.context, {
-		who: user.login,
-		providerId: String(user.id),
-	});
-	return { ...signedIn, connection };
-}
-
-async function adds({ context, user }: Pick<Owner, "context" | "user">) {
-	const back = await signInAs(context, await choose(context), user);
-	expect(outcomeOf(await visit(context, back))).toBe("added");
+async function runs(signedIn: Owner, worker: Held, command: string) {
+	const sent = await sends(signedIn, worker, command);
+	if (!("ran" in sent)) throw new Error(JSON.stringify(sent));
+	const job = await call<ShellJob>(signedIn, "job", [worker.thread, sent.ran.answer.job, 50]);
+	expect(job.state).toBe("exited");
+	return job;
 }
 
 describe("adding private code to GitHub under Apps (#196)", () => {
@@ -123,7 +79,7 @@ describe("adding private code to GitHub under Apps (#196)", () => {
 			...installation,
 			repositories: [
 				...installation.repositories,
-				{ id: nextRepository++, name: `${user.login}/open`, isPublic: true },
+				{ id: newRepositoryId(), name: `${user.login}/open`, isPublic: true },
 			],
 		});
 		const again = await visit(
@@ -244,83 +200,6 @@ describe("private code in a work thread (#196)", () => {
 		await gitHubApp("down", "PUT", false);
 	});
 
-	async function call<T>({ context, workspaceId }: Owner, name: string, args: unknown[]) {
-		const response = await context.request.post(at(workspaceId, "/__test/call"), {
-			data: { call: name, args },
-		});
-		expect(response.status(), await response.text()).toBe(200);
-		return ((await response.json()) as { answer: T }).answer;
-	}
-
-	async function withCode(...names: string[]) {
-		const signedIn = await signedInToGitHub();
-		const { context, accountId, user, workspaceId, connection } = signedIn;
-		onTestFinished(() => retireWorkersAiAccount(accountId));
-		await scopeWorkersAiAccount(accountId);
-		await useIncluded(context);
-		const installation = installationOf(user, ...names);
-		await install(installation);
-		await adds(signedIn);
-		const unchosen = `${user.login}/unchosen`;
-		await plan({
-			repositories: Object.fromEntries([
-				...installation.repositories.map(({ id, name }) => [name, id]),
-				[unchosen, nextRepository++],
-			]),
-		});
-		const access = appAccess(context, workspaceId);
-		const switches = async (repository: string, on = true, bot = signedIn.botId) => {
-			await access.turn(connection, bot, true);
-			expect(await access.choose(connection, bot, repository, on)).toBe(204);
-		};
-		return { ...signedIn, installation, unchosen, switches };
-	}
-
-	async function held(signedIn: Owner, title: string, bot = signedIn.botId) {
-		await replyToNextTurnOf(
-			WORK_THREAD_NAME,
-			{ deltas: ["Done."], hold: true },
-			signedIn.accountId,
-		);
-		const turn: OrderingTurn = { id: `turn-${title}`, message: "Fix it in a thread" };
-		const order: WorkThreadOrder = { operation: title, title, brief: `Please: ${title}` };
-		const { assigned } = await call<{ assigned?: DelegatedTask }>(signedIn, "startWorkThread", [
-			bot,
-			order,
-			turn,
-		]);
-		const thread = assigned?.bot.id ?? "";
-		const running = async () => {
-			const path = at(signedIn.workspaceId, `/__test/late/${thread}`);
-			const kept = (await (await signedIn.context.request.get(path)).json()) as object;
-			return (Object.values(kept) as Partial<Turn>[]).find(({ status }) => status === "running")
-				?.id;
-		};
-		await expect.poll(running, { timeout: 20_000 }).toBeTruthy();
-		return { thread, task: assigned?.id ?? "", turn: (await running()) ?? "" };
-	}
-
-	type Held = Awaited<ReturnType<typeof held>>;
-
-	const sends = (signedIn: Owner, { thread, turn }: Held, command: string, verdict = "allow") =>
-		call<GatedOutcome>(signedIn, "gated", [
-			thread,
-			turn,
-			{ kind: "shell", command },
-			verdict,
-			crypto.randomUUID(),
-		]);
-
-	async function runs(signedIn: Owner, worker: Held, command: string) {
-		const sent = await sends(signedIn, worker, command);
-		if (!("ran" in sent)) throw new Error(JSON.stringify(sent));
-		const job = await call<ShellJob>(signedIn, "job", [worker.thread, sent.ran.answer.job, 50]);
-		expect(job.state).toBe("exited");
-		return job;
-	}
-
-	const address = (repository: string) => `http://git.ditto.internal/${repository}.git`;
-
 	const risks = async ({ context, workspaceId }: Owner) =>
 		(
 			(await (await context.request.get(at(workspaceId, "/private-code"))).json()) as {
@@ -364,9 +243,11 @@ describe("private code in a work thread (#196)", () => {
 			"cd web && git -c user.name=A -c user.email=a@example.com commit -q --allow-empty -m fix && git fetch origin && git push origin HEAD:fix",
 		);
 		expect(pushed.exit).not.toBe(0);
-		expect(pushed.output).toContain("Ditto: git push isn't possible from the computer");
+		expect(pushed.output).toContain("Ditto: git push isn't possible from the shell");
 		const asked = (await gitHubApp("asked")) as { repository: string; service: string }[];
-		expect(asked.filter(({ service }) => service === "git-receive-pack")).toEqual([]);
+		expect(
+			asked.filter((each) => each.repository === web && each.service === "git-receive-pack"),
+		).toEqual([]);
 		expect(asked.filter(({ repository }) => [api, unchosen].includes(repository))).toEqual([]);
 
 		const scan = await runs(
@@ -563,4 +444,278 @@ describe("private code in a work thread (#196)", () => {
 		await page.getByRole("button", { name: "Desk, 1 request waiting" }).click();
 		await asksForAll();
 	}, 60_000);
+});
+
+describe("pushing a branch and opening a pull request (#213)", () => {
+	afterEach(async () => {
+		await gitHubApp("down", "PUT", false);
+		await gitHubApp("lose", "PUT", null);
+	});
+
+	const COMMIT = "git -c user.name=A -c user.email=a@example.com commit -q";
+
+	async function cloned(title: string) {
+		const signedIn = await withCode("web");
+		const { context, workspaceId, installation, switches } = signedIn;
+		const [web = ""] = installation.full;
+		await switches(web);
+		await start(context, workspaceId);
+		onTestFinished(() => stop(context, workspaceId));
+		const worker = await held(signedIn, title);
+		const run = async (command: string) => {
+			const job = await runs(signedIn, worker, command);
+			expect(job.exit, job.output).toBe(0);
+			return job.output.trim();
+		};
+		const commits = async (name: string, more = "") =>
+			run(
+				`cd web && mkdir -p "$(dirname ${name})" && echo ${crypto.randomUUID()} > ${name} && git add -A && ${COMMIT} -m "Change ${name}" ${more} && git rev-parse HEAD`,
+			);
+		await run(`git clone -q ${address(web)} web`);
+		const asked = {
+			repository: web,
+			folder: "web",
+			branch: "fix/date",
+			title: "Fix the date",
+			body: "It was a day off.",
+		};
+		const opens = (changed: Partial<typeof asked> = {}) =>
+			call<PushOutcome>(signedIn, "openPullRequest", [
+				worker.thread,
+				worker.turn,
+				{ ...asked, ...changed },
+				crypto.randomUUID(),
+			]);
+		const waits = async (changed: Partial<typeof asked> = {}) => {
+			const outcome = await opens(changed);
+			if (!("refused" in outcome) || outcome.refused !== "needs-approval") {
+				throw new Error(JSON.stringify(outcome));
+			}
+			const { approval } = outcome;
+			expect(approval.status).toBe("pending");
+			if (approval.action.kind !== "push") throw new Error(approval.action.kind);
+			return { ...approval, action: approval.action };
+		};
+		const answers = async ({ id, digest }: ActionApproval, decision = "approve") => {
+			const answer = await context.request.post(at(workspaceId, `/approvals/${id}`), {
+				data: { decision, digest },
+			});
+			return answer.status();
+		};
+		const settles = async (action: string, answer: string) =>
+			(
+				await context.request.post(at(workspaceId, `/tasks/${worker.task}/actions/${action}`), {
+					data: { answer },
+				})
+			).status();
+		const kept = async <T>(prefix: string) => {
+			const path = at(workspaceId, `/__test/computer/stored?prefix=${prefix}`);
+			return Object.values((await (await context.request.get(path)).json()) as Record<string, T>);
+		};
+		const branch = (name = asked.branch) =>
+			gitHubApp(`branch?${new URLSearchParams({ repository: web, branch: name }).toString()}`);
+		const pulls = async () =>
+			((await gitHubApp("pulls")) as FakePull[]).filter(({ repository }) => repository === web);
+		const pushes = async () =>
+			((await gitHubApp("asked")) as { path: string; repository: string }[]).filter(
+				({ path, repository }) => repository === web && path.endsWith("/git-receive-pack"),
+			).length;
+		return {
+			...signedIn,
+			web,
+			worker,
+			run,
+			commits,
+			opens,
+			waits,
+			answers,
+			settles,
+			kept,
+			branch,
+			pulls,
+			pushes,
+		};
+	}
+
+	const uncertainOf = (outcome: PushOutcome) => {
+		if (!("refused" in outcome) || outcome.refused !== "uncertain") {
+			throw new Error(JSON.stringify(outcome));
+		}
+		return outcome.action;
+	};
+	const lose = (what: LostAnswer) => gitHubApp("lose", "PUT", what);
+
+	it("pushes only the approved commit, once, and opens one pull request", async () => {
+		const code = await cloned("Fix the date");
+		const { run, commits, opens, waits, answers, branch, pulls, pushes, web } = code;
+		const first = await commits("src/date.ts");
+		const shellPush = async () => {
+			const command = `cd web && git push ${address(web)} HEAD:refs/heads/fix/date`;
+			return (await runs(code, code.worker, command)).output;
+		};
+		expect(await shellPush()).toContain("Ditto: git push isn't possible from the shell");
+		const old = await waits();
+		expect(old.action).toMatchObject({
+			repository: web,
+			branch: "fix/date",
+			into: "main",
+			commit: first,
+			files: [{ path: "src/date.ts", added: 1, removed: 0 }],
+			title: "Fix the date",
+		});
+		expect(await opens()).toMatchObject({ refused: "awaiting-approval" });
+		expect(await answers(old, "always")).toBe(409);
+		expect(await answers(old)).toBe(200);
+		expect(await shellPush()).toContain("Ditto: git push isn't possible from the shell");
+
+		const second = await commits("src/date.ts");
+		const renewed = await waits();
+		expect(renewed.action.commit).toBe(second);
+		expect(await code.kept<ActionApproval>(`approval:${old.id}`)).toEqual([
+			expect.objectContaining({ status: "withdrawn", replaced: true }),
+		]);
+		expect(await branch()).toBeNull();
+		expect(await pushes()).toBe(0);
+
+		expect(await answers(renewed)).toBe(200);
+		const opened = await opens();
+		expect(opened).toEqual({
+			opened: {
+				repository: web,
+				number: 1,
+				title: "Fix the date",
+				url: expect.stringMatching(new RegExp(`/${web}/pull/1$`)),
+			},
+		});
+		expect(await branch()).toBe(second);
+		expect(await opens()).toEqual({ ...opened, found: true });
+		expect(await pushes()).toBe(1);
+		expect(await pulls()).toMatchObject([
+			{ branch: "fix/date", into: "main", commit: second, body: "It was a day off." },
+		]);
+
+		const third = await commits("src/time.ts");
+		expect(await answers(await waits({ title: "Fix the date and time" }))).toBe(200);
+		expect(await opens({ title: "Fix the date and time" })).toMatchObject({
+			opened: { number: 1, title: "Fix the date and time" },
+		});
+		expect(await branch()).toBe(third);
+		expect(await pulls()).toHaveLength(1);
+
+		await commits("src/time.ts", "--amend");
+		expect(await opens()).toEqual({ problem: expect.stringContaining("never force-pushes") });
+		expect(await branch()).toBe(third);
+		const granted = (await gitHubApp("granted")) as {
+			repository: string;
+			permissions: Record<string, string>;
+		}[];
+		const writes = granted
+			.filter(({ repository }) => repository === web)
+			.map(({ permissions }) => permissions)
+			.filter((permissions) => Object.values(permissions).includes("write"));
+		expect(new Set(writes.map((each) => JSON.stringify(each)))).toEqual(
+			new Set(['{"contents":"write"}', '{"contents":"read","pull_requests":"write"}']),
+		);
+		expect(await run("cd web && git status --porcelain")).toBe("");
+		await releaseWorkersAiTurn(code.accountId);
+	}, 170_000);
+
+	it("asks nobody about a push that can't be made, and keeps the work", async () => {
+		const code = await cloned("Try it");
+		const { context, workspaceId, web, run, commits, opens, waits, answers, kept, branch } = code;
+		expect(await opens()).toEqual({ problem: expect.stringContaining("changes no files") });
+		const commit = await commits("a.txt");
+		expect(await opens({ branch: "main" })).toEqual({
+			problem: expect.stringContaining("never pushes to main"),
+		});
+		const theirs = new URLSearchParams({ repository: web, branch: "theirs" }).toString();
+		await gitHubApp(`branch?${theirs}`, "PUT");
+		expect(await opens({ branch: "theirs" })).toEqual({
+			problem: expect.stringContaining("work this thread didn't push"),
+		});
+		expect(await opens({ repository: code.unchosen })).toEqual({
+			problem: expect.stringContaining("isn't switched on"),
+		});
+		expect(await kept("approval:")).toEqual([]);
+
+		expect(await answers(await waits({ branch: "late" }))).toBe(200);
+		const expired = await context.request.post(
+			at(workspaceId, "/__test/computer/expire-approvals"),
+		);
+		expect(expired.ok()).toBe(true);
+		expect(await opens({ branch: "late" })).toMatchObject({ refused: "expired" });
+		await commits(".github/workflows/ci.yml");
+		const asked = (await kept("approval:")).length;
+		expect(await opens({ branch: "ci" })).toEqual({
+			workflowFiles: [".github/workflows/ci.yml"],
+			patch: expect.objectContaining({ name: "ci.patch" }),
+		});
+		expect(await kept("approval:")).toHaveLength(asked);
+		expect(await run("cat ci.patch")).toContain(".github/workflows/ci.yml");
+
+		await run("cd web && git reset -q --hard HEAD~1");
+		expect(await answers(await waits(), "decline")).toBe(200);
+		expect(await opens()).toMatchObject({ refused: "declined" });
+		const pending = await waits({ branch: "stopped" });
+		expect(pending.action.commit).toBe(commit);
+		await call(code, "stopWorkThread", [code.botId, code.worker.task, "a-turn"]);
+		expect(await kept<ActionApproval>(`approval:${pending.id}`)).toEqual([
+			expect.objectContaining({ status: "withdrawn" }),
+		]);
+		expect(await answers(pending)).toBe(409);
+		expect(await opens({ branch: "stopped" })).toEqual({ refused: "cancelled" });
+		for (const name of ["fix/date", "late", "ci", "stopped"]) {
+			expect(await branch(name)).toBeNull();
+		}
+		expect(await code.pushes()).toBe(0);
+	}, 170_000);
+
+	it("looks on GitHub after a lost answer, and never pushes or opens twice", async () => {
+		const code = await cloned("Lose it");
+		const { commits, opens, waits, answers, settles, branch, pulls, pushes } = code;
+
+		const landed = await commits("a.txt");
+		await answers(await waits({ branch: "landed" }));
+		await lose("push");
+		expect(await opens({ branch: "landed" })).toMatchObject({ opened: { number: 1 } });
+		expect(await branch("landed")).toBe(landed);
+		expect(await pushes()).toBe(1);
+
+		await answers(await waits({ branch: "unheard" }));
+		await lose("push-and-lookups");
+		const unheard = uncertainOf(await opens({ branch: "unheard" }));
+		expect(unheard).not.toHaveProperty("missing");
+		expect(await settles(unheard.id, "once")).toBe(409);
+		const tasks = () => code.kept<DelegatedTask>("task:");
+		expect((await tasks())[0]?.waitsFor).toEqual({
+			kind: "uncertain",
+			id: unheard.id,
+			checking: true,
+		});
+		await gitHubApp("down", "PUT", false);
+		await expect
+			.poll(async () => (await tasks())[0]?.waitsFor, { timeout: 20_000 })
+			.toBeUndefined();
+		expect(await opens({ branch: "unheard" })).toMatchObject({ opened: { number: 2 } });
+		expect(await pushes()).toBe(2);
+
+		await answers(await waits({ branch: "opened" }));
+		await lose("pull-request");
+		uncertainOf(await opens({ branch: "opened" }));
+		expect(await opens({ branch: "opened" })).toMatchObject({ opened: { number: 3 } });
+		expect(await pulls()).toHaveLength(3);
+		expect(await pushes()).toBe(3);
+
+		await answers(await waits({ branch: "missing" }));
+		await lose("push-before-it-lands");
+		const missing = uncertainOf(await opens({ branch: "missing" }));
+		expect(await branch("missing")).toBeNull();
+		expect(uncertainOf(await opens({ branch: "missing" })).id).toBe(missing.id);
+		expect(await pushes()).toBe(4);
+		expect(await settles(missing.id, "once")).toBe(200);
+		expect(await opens({ branch: "missing" })).toMatchObject({ opened: { number: 4 } });
+		expect(await pushes()).toBe(5);
+		expect(await pulls()).toHaveLength(4);
+		await releaseWorkersAiTurn(code.accountId);
+	}, 170_000);
 });

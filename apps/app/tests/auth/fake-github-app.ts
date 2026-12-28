@@ -26,7 +26,19 @@ export type FakeInstallation = {
 	people?: Record<string, { id: number; permission: string }>;
 };
 
-type Grant = { repository: string; contents: string };
+type Permissions = { contents?: string; pull_requests?: string };
+type Grant = { repository: string; permissions: Permissions };
+export type FakePull = {
+	repository: string;
+	number: number;
+	title: string;
+	body: string | null;
+	state: string;
+	branch: string;
+	into: string;
+	commit: string;
+};
+export type LostAnswer = "push" | "push-and-lookups" | "push-before-it-lands" | "pull-request";
 type Asked = { path: string; repository: string; service: string };
 
 const APP = "/api.github.com/app";
@@ -80,8 +92,32 @@ export function fakeGitHubApp(people: ReadonlyMap<string, GitHubIdentity>) {
 	const seeded = new Set<string>();
 	const grants = new Map<string, Grant>();
 	const asked: Asked[] = [];
+	const pulls: FakePull[] = [];
+	let losesNext: LostAnswer | null = null;
 	let isDown = false;
 
+	const tipOf = (repository: string, branch: string) => {
+		const bare = path.join(root, `${repository}.git`);
+		try {
+			const options = { stdio: "pipe", encoding: "utf8" } as const;
+			return execFileSync("git", ["-C", bare, "rev-parse", `refs/heads/${branch}`], options).trim();
+		} catch {
+			return undefined;
+		}
+	};
+	const shownPull = ({ number, title, body, state, commit, into }: FakePull) => ({
+		number,
+		title,
+		body,
+		state,
+		head: { sha: commit },
+		base: { ref: into },
+	});
+	const loses = (what: LostAnswer) => {
+		if (losesNext !== what) return false;
+		losesNext = null;
+		return true;
+	};
 	const shown = ({ id, name, isPublic }: FakeInstallation["repositories"][number]) => ({
 		id,
 		full_name: name,
@@ -103,10 +139,17 @@ export function fakeGitHubApp(people: ReadonlyMap<string, GitHubIdentity>) {
 		const grant = grants.get(token);
 		const isWriting = service === "git-receive-pack";
 		const isGranted = user === "x-access-token" && grant?.repository === repository;
-		if (!isGranted || (isWriting && grant.contents !== "write")) {
+		if (!isGranted || (isWriting && grant.permissions.contents !== "write")) {
 			response.writeHead(404).end();
 			return;
 		}
+		const isPush = isWriting && request.method === "POST";
+		if (isPush && loses("push-before-it-lands")) {
+			response.destroy();
+			return;
+		}
+		const losesLookups = isPush && loses("push-and-lookups");
+		const isLost = losesLookups || (isPush && loses("push"));
 		const backend = spawn("git", ["http-backend"], {
 			env: {
 				PATH: process.env.PATH,
@@ -123,6 +166,14 @@ export function fakeGitHubApp(people: ReadonlyMap<string, GitHubIdentity>) {
 		});
 		backend.stdin.on("error", () => {});
 		request.pipe(backend.stdin);
+		if (isLost) {
+			backend.stdout.resume();
+			backend.once("close", () => {
+				isDown ||= losesLookups;
+				response.destroy();
+			});
+			return;
+		}
 		let head = Buffer.alloc(0);
 		const readHead = (chunk: Buffer) => {
 			head = Buffer.concat([head, chunk]);
@@ -171,6 +222,22 @@ export function fakeGitHubApp(people: ReadonlyMap<string, GitHubIdentity>) {
 			isDown = (await sentTo(request)) as boolean;
 			return json(204, null);
 		}
+		if (pathname === "/__github-app/lose" && request.method === "PUT") {
+			losesNext = (await sentTo(request)) as LostAnswer | null;
+			return json(204, null);
+		}
+		if (pathname === "/__github-app/pulls") return json(200, pulls);
+		if (pathname === "/__github-app/granted") {
+			return json(200, [...grants.values()]);
+		}
+		if (pathname === "/__github-app/branch") {
+			const { repository = "", branch = "" } = Object.fromEntries(url.searchParams);
+			if (request.method === "PUT") {
+				const bare = path.join(root, `${repository}.git`);
+				execFileSync("git", ["-C", bare, "branch", branch, "main"]);
+			}
+			return json(200, tipOf(repository, branch) ?? null);
+		}
 		if (pathname === "/__github-app/asked") return json(200, asked);
 		if (pathname === "/__github-app/tokens") return json(200, [...grants.keys()]);
 
@@ -196,12 +263,12 @@ export function fakeGitHubApp(people: ReadonlyMap<string, GitHubIdentity>) {
 			if (installation.suspended) return json(403, { message: "Suspended" });
 			const { repository_ids, permissions } = (await sentTo(request)) as {
 				repository_ids: number[];
-				permissions: { contents: string };
+				permissions: Permissions;
 			};
 			const repository = installation.repositories.find((each) => each.id === repository_ids[0]);
 			if (!repository) return json(422, { message: "Not accessible" });
 			const token = `ghs_${randomUUID().replaceAll("-", "")}`;
-			grants.set(token, { repository: repository.name, contents: permissions.contents });
+			grants.set(token, { repository: repository.name, permissions });
 			return json(201, { token, repositories: [shown(repository)] });
 		}
 
@@ -219,6 +286,53 @@ export function fakeGitHubApp(people: ReadonlyMap<string, GitHubIdentity>) {
 			return person
 				? json(200, { permission: person.permission, user: { id: person.id } })
 				: missing();
+		}
+
+		const [, named = "", rest = ""] =
+			/^\/api\.github\.com\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(pathname) ?? [];
+		if (named) {
+			if (isDown) return json(503, { message: "Unavailable" });
+			const grant = grants.get(bearer);
+			if (grant?.repository !== named) return missing();
+			if (!rest) return json(200, { default_branch: "main" });
+			const [, ref] = /^\/git\/ref\/heads\/(.+)$/.exec(rest) ?? [];
+			if (ref) {
+				const sha = tipOf(named, decodeURIComponent(ref));
+				return grant.permissions.contents && sha ? json(200, { object: { sha } }) : missing();
+			}
+			if (!rest.startsWith("/pulls") || !grant.permissions.pull_requests) return missing();
+			const ours = pulls.filter(({ repository }) => repository === named);
+			if (request.method === "GET") {
+				const [, head] = (url.searchParams.get("head") ?? "").split(":");
+				return json(200, ours.filter(({ branch }) => branch === head).map(shownPull));
+			}
+			if (grant.permissions.pull_requests !== "write") return json(403, { message: "Forbidden" });
+			const sent = (await sentTo(request)) as Record<"title" | "body" | "head" | "base", string>;
+			if (request.method === "PATCH") {
+				const pull = ours.find(({ number }) => rest === `/pulls/${number}`);
+				if (!pull) return missing();
+				Object.assign(pull, { title: sent.title, body: sent.body });
+				return json(200, shownPull(pull));
+			}
+			const commit = tipOf(named, sent.head);
+			const isOpen = ours.some(({ branch, state }) => branch === sent.head && state === "open");
+			if (!commit || isOpen) return json(422, { message: "Validation Failed" });
+			const pull: FakePull = {
+				repository: named,
+				number: ours.length + 1,
+				title: sent.title,
+				body: sent.body || null,
+				state: "open",
+				branch: sent.head,
+				into: sent.base,
+				commit,
+			};
+			pulls.push(pull);
+			if (loses("pull-request")) {
+				response.destroy();
+				return true;
+			}
+			return json(201, shownPull(pull));
 		}
 
 		if (!pathname.startsWith("/api.github.com/user/installations")) return false;
