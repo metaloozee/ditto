@@ -143,6 +143,7 @@ import type {
 	ShellAction,
 	ShellJob,
 	TaskView,
+	WorkThreadView,
 	Team,
 	ThreadDelivery,
 	ThreadPost,
@@ -2168,6 +2169,10 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		this.#broadcast({ type: "task", task });
 	}
 
+	workThreadsChanged(workThreads: WorkThreadView[]): void {
+		this.#broadcast({ type: "workThreads", workThreads });
+	}
+
 	async #inbox(): Promise<Received[]> {
 		const inbox = (await this.ctx.storage.get<Received[]>("inbox")) ?? [];
 		return inbox.filter((each) => !this.#isWithdrawn(receivedId(each)));
@@ -2788,7 +2793,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		do {
 			seen = this.#changes;
 			const reach = after ? this.#log.positionOf(after) : undefined;
-			const [page, pending, siteRequests, approvals, reconnects, tasks, roster, unsent] =
+			const [page, pending, siteRequests, approvals, reconnects, handedOn, roster, unsent] =
 				await Promise.all([
 					this.history(null, reach),
 					this.pending(ids),
@@ -2809,7 +2814,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 				siteRequests,
 				approvals,
 				reconnects,
-				tasks,
+				...handedOn,
 				...(unsent.length ? { unsent } : {}),
 			};
 		} while (seen !== this.#changes && ++tries < SYNC_TRIES);
@@ -2849,7 +2854,21 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		else delete turn.work;
 		if (aside === undefined) delete turn.aside;
 		else turn.aside = aside;
+		if (aside !== undefined) this.#tellLatest(turn.id, turn.reply.slice(aside));
 		this.#broadcast({ type: "turn", turn });
+	}
+
+	#tellLatest(turnId: string, said: string): void {
+		const text = oneLine(said).slice(0, SUBJECT_LENGTH);
+		if (!text || !this.#workThread()) return;
+		this.#tellingActivity = this.#tellingActivity.then(async () => {
+			try {
+				await (await this.#workspace())?.workThreadSaid(this.#botId, turnId, text);
+			} catch (error) {
+				console.error("The Workspace wasn't told what a work thread said:", error);
+			}
+		});
+		this.ctx.waitUntil(this.#tellingActivity);
 	}
 
 	#broadcast(event: ConversationEvent): void {
@@ -2892,9 +2911,14 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return { members: [team.chiefOfStaff, ...team.specialists], deleted: team.deleted };
 	}
 
-	async #handedOn(): Promise<TaskView[]> {
+	async #handedOn(): Promise<{ tasks: TaskView[]; workThreads: WorkThreadView[] }> {
 		const workspace = await this.#workspace();
-		return workspace ? await workspace.tasksOf(this.#botId) : [];
+		if (!workspace) return { tasks: [], workThreads: [] };
+		const [tasks, workThreads] = await Promise.all([
+			workspace.tasksOf(this.#botId),
+			workspace.workThreadsOf(this.#botId),
+		]);
+		return { tasks, workThreads };
 	}
 
 	async #approvals(): Promise<ActionApproval[]> {

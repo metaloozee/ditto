@@ -5,6 +5,7 @@ const RECORD = "workThread:";
 interface WorkThread {
 	bot: string;
 	folderOf?: string;
+	latest?: string;
 }
 
 export interface WorkThreadFolder {
@@ -25,6 +26,17 @@ export class WorkThreads {
 
 	botOf(id: string): string | undefined {
 		return this.#kv.get<WorkThread>(RECORD + id)?.bot;
+	}
+
+	said(id: string, latest: string): boolean {
+		const thread = this.#kv.get<WorkThread>(RECORD + id);
+		if (!thread || thread.latest === latest) return false;
+		this.#kv.put<WorkThread>(RECORD + id, { ...thread, latest });
+		return true;
+	}
+
+	latestOf(id: string): string | undefined {
+		return this.#kv.get<WorkThread>(RECORD + id)?.latest;
 	}
 
 	#all(): [string, WorkThread][] {

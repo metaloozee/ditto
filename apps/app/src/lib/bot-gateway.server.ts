@@ -94,6 +94,55 @@ export async function memberBot(admitted: Admitted, botId: string) {
 	return members.some((member) => member.id === botId) ? env.BOT.getByName(botId) : null;
 }
 
+export async function conversationRoute(
+	request: Request,
+	{ accountId }: Admitted,
+	bot: ReturnType<typeof env.BOT.getByName>,
+	path = "",
+): Promise<Response | undefined> {
+	const resuming = RESUME.exec(path)?.[1];
+	if (resuming && request.method === "POST") {
+		const sent: unknown = await request.json().catch(() => null);
+		const pair = completePair(
+			typeof sent === "object" && sent !== null && "pair" in sent ? sent.pair : undefined,
+		);
+		if (!pair) {
+			return Response.json({ error: "Choose a connection and one of its models" }, { status: 400 });
+		}
+		const answer: Awaited<ReturnType<BotRpc["resumeOn"]>> = await bot.resumeOn(
+			accountId,
+			resuming,
+			pair,
+		);
+		if (answer === "unknown") return Response.json({ error: "No such turn" }, { status: 404 });
+		if (answer === "refused") {
+			return Response.json({ error: "That model can’t take this turn now" }, { status: 409 });
+		}
+		return new Response(null, { status: 204 });
+	}
+	if (request.method !== "GET") return undefined;
+	if (path === "/socket") {
+		if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+			return Response.json({ error: "Expected a WebSocket upgrade" }, { status: 426 });
+		}
+		return bot.fetch(new Request(request.url, { headers: { upgrade: "websocket" } }));
+	}
+	if (path !== "/history") return undefined;
+	const params = new URL(request.url).searchParams;
+	const [position = null, reach = null] = ["before", "reach"].map((name) => {
+		const sent = params.get(name);
+		return sent === null ? null : Number(sent);
+	});
+	if ([position, reach].some((each) => each !== null && !Number.isSafeInteger(each))) {
+		return malformed();
+	}
+	const history: Awaited<ReturnType<BotRpc["history"]>> = await bot.history(
+		position,
+		reach ?? undefined,
+	);
+	return Response.json(history, { headers: { "cache-control": "no-store" } });
+}
+
 export async function botRoute(
 	request: Request,
 	admitted: Admitted,
@@ -139,12 +188,8 @@ export async function botRoute(
 			headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
 		});
 	}
-	if (path === "/socket" && method === "GET") {
-		if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-			return Response.json({ error: "Expected a WebSocket upgrade" }, { status: 426 });
-		}
-		return bot.fetch(new Request(request.url, { headers: { upgrade: "websocket" } }));
-	}
+	const toConversation = await conversationRoute(request, admitted, bot, path);
+	if (toConversation) return toConversation;
 	if (path === "/turns" && method === "GET") {
 		const ids = new URL(request.url).searchParams.get("ids")?.split(",").filter(Boolean) ?? [];
 		const pending: Awaited<ReturnType<BotRpc["pending"]>> = await bot.pending(ids);
@@ -154,21 +199,6 @@ export async function botRoute(
 		const requests: BlockedSite[] = await admitted.workspace.siteRequests(botId);
 		return Response.json({ requests }, { headers: { "cache-control": "no-store" } });
 	}
-	if (path === "/history" && method === "GET") {
-		const params = new URL(request.url).searchParams;
-		const [position = null, reach = null] = ["before", "reach"].map((name) => {
-			const sent = params.get(name);
-			return sent === null ? null : Number(sent);
-		});
-		if ([position, reach].some((each) => each !== null && !Number.isSafeInteger(each))) {
-			return Response.json({ error: "Malformed request" }, { status: 400 });
-		}
-		const history: Awaited<ReturnType<BotRpc["history"]>> = await bot.history(
-			position,
-			reach ?? undefined,
-		);
-		return Response.json(history, { headers: { "cache-control": "no-store" } });
-	}
 	if (path === "/search" && method === "GET") {
 		const query = new URL(request.url).searchParams.get("q")?.trim() ?? "";
 		if (!query || query.length > QUERY_LIMIT) {
@@ -176,26 +206,6 @@ export async function botRoute(
 		}
 		const found: Awaited<ReturnType<BotRpc["search"]>> = await bot.search(query);
 		return Response.json(found, { headers: { "cache-control": "no-store" } });
-	}
-	const resuming = RESUME.exec(path ?? "");
-	if (resuming && method === "POST") {
-		const sent: unknown = await request.json().catch(() => null);
-		const pair = completePair(
-			typeof sent === "object" && sent !== null && "pair" in sent ? sent.pair : undefined,
-		);
-		if (!pair) {
-			return Response.json({ error: "Choose a connection and one of its models" }, { status: 400 });
-		}
-		const answer: Awaited<ReturnType<BotRpc["resumeOn"]>> = await bot.resumeOn(
-			admitted.accountId,
-			resuming[1] ?? "",
-			pair,
-		);
-		if (answer === "unknown") return Response.json({ error: "No such turn" }, { status: 404 });
-		if (answer === "refused") {
-			return Response.json({ error: "That model can’t take this turn now" }, { status: 409 });
-		}
-		return new Response(null, { status: 204 });
 	}
 	const steering = STEER.exec(path ?? "");
 	if (steering && method === "POST") {

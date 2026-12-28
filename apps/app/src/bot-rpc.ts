@@ -17,6 +17,7 @@ import type {
 	ReconnectRequest,
 	ReturnedResult,
 	TaskView,
+	WorkThreadView,
 	ThreadDelivery,
 	ThreadRef,
 	TurnStanding,
@@ -283,6 +284,7 @@ export type ConversationEvent =
 			approvals?: ActionApproval[];
 			reconnects?: ReconnectRequest[];
 			tasks?: TaskView[];
+			workThreads?: WorkThreadView[];
 			unsent?: Queued[];
 	  } & Pending)
 	| { type: "turn"; turn: Turn; key?: string }
@@ -294,6 +296,7 @@ export type ConversationEvent =
 	| { type: "approval"; approval: ActionApproval }
 	| { type: "reconnect"; request: ReconnectRequest }
 	| { type: "task"; task: TaskView }
+	| { type: "workThreads"; workThreads: WorkThreadView[] }
 	| { type: "member"; bot: Member };
 
 export type TurnRefusal = "no-model" | "busy";
@@ -349,6 +352,7 @@ export interface BotRpc extends Rpc.DurableObjectBranded, BotTestRpc {
 		look: { quietMs: number; giveUp: boolean },
 	): Promise<TurnStanding>;
 	taskChanged(task: TaskView): void;
+	workThreadsChanged(workThreads: WorkThreadView[]): void;
 	readSiteList(accountId: string, text: string): Promise<ReadSiteList | { refused: string }>;
 	shareFact(id: string, turnId: string): Promise<{ shared: string } | { refused: string } | null>;
 	takeBack(

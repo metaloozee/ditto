@@ -1118,6 +1118,72 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 			).toHaveProperty("refused");
 		});
 
+		const shownTo = (workspace: Workspace, bot: string) =>
+			workspace.tasks.workThreadViews(bot, () => ({}));
+		const newsOf = (workspace: Workspace) =>
+			workspace.tasks
+				.deliveries()
+				.flatMap(({ kind, task }) => (kind === "news" ? [task] : []))
+				.sort();
+
+		it("show their bot where they stand, and tell those behind when the line moves", () => {
+			const workspace = new Workspace();
+			for (let place = 0; place < MAX_WORK_THREADS; place++) start(workspace, "bo");
+			const [fourth, fifth] = [start(workspace), start(workspace)];
+			expect(shownTo(workspace, "ada")).toMatchObject([
+				{ id: fourth, waitsFor: { kind: "place" }, placeInLine: 1, brief: "Compare the plans" },
+				{ id: fifth, waitsFor: { kind: "place" }, placeInLine: 2, startedIn: "message" },
+			]);
+			expect(shownTo(workspace, DITTO)).toEqual([]);
+			for (const due of workspace.tasks.deliveries()) {
+				if (due.kind === "news") workspace.tasks.delivered(due);
+			}
+			workspace.tasks.stopWorkThread("ada", fourth, "a-turn");
+			expect(newsOf(workspace)).toEqual([fourth, fifth].sort());
+			const [stopped, next] = shownTo(workspace, "ada");
+			expect(stopped).toMatchObject({ state: "cancelled", endedAt: expect.any(String) });
+			expect(next).toMatchObject({ placeInLine: 1 });
+		});
+
+		it("show their result and the turn that reports it once accepted, not before", () => {
+			const workspace = new Workspace();
+			const id = start(workspace);
+			const turn = beginIn(workspace, id);
+			workspace.tasks.readApp(turn.bot, turn.id, { id: "notion", name: "Notion", logo: "n" });
+			workspace.tasks.readApp(turn.bot, turn.id, { id: "notion", name: "Notion", logo: "n" });
+			workspace.end(turn, "Acme is the cheapest");
+			const [checking] = shownTo(workspace, "ada");
+			expect(checking).toMatchObject({ waitsFor: { kind: "check" } });
+			expect(checking).not.toHaveProperty("result");
+			const [delivered] = workspace.tasks.deliveries().filter(({ kind }) => kind === "result");
+			workspace.tasks.accept(id, delivered?.id ?? "", []);
+			expect(shownTo(workspace, "ada")).toMatchObject([
+				{
+					state: "completed",
+					reportedIn: delivered?.id,
+					result: { text: "Acme is the cheapest", files: [], appsRead: [{ id: "notion" }] },
+				},
+			]);
+		});
+
+		it("say they start again until they work, and which turn told of a failure", () => {
+			const workspace = new Workspace();
+			const id = start(workspace);
+			for (let tries = 0; tries < MAX_RETRIES; tries++) {
+				workspace.end(beginIn(workspace, id), "");
+				expect(shownTo(workspace, "ada")[0]).toMatchObject({ state: "stalled" });
+				workspace.tasks.retry("ada", id, DITTO);
+				expect(shownTo(workspace, "ada")[0]).toMatchObject({ startingAgain: true });
+			}
+			const last = beginIn(workspace, id);
+			expect(shownTo(workspace, "ada")[0]).not.toHaveProperty("startingAgain");
+			workspace.end(last, "");
+			const [failed] = shownTo(workspace, "ada");
+			const told = workspace.tasks.deliveries().find(({ kind }) => kind === "result");
+			expect(failed).toMatchObject({ state: "failed", reportedIn: told?.id });
+			expect(failed).not.toHaveProperty("result");
+		});
+
 		it("carry their specialist's task on when the last one is stopped from outside it", () => {
 			const workspace = new Workspace();
 			workspace.order(DITTO, "ada", asked);

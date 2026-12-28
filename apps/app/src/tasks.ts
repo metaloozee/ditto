@@ -1,5 +1,6 @@
 import type { TurnPublication } from "./bot-rpc.ts";
 import { jointAuthority, withSteers } from "./lib/action-review.ts";
+import type { ShownApp } from "./lib/apps.ts";
 import { whyNotRequired } from "./task-check.ts";
 import type { Timeline, TransactionalKv } from "./timeline.ts";
 import {
@@ -24,6 +25,7 @@ import {
 	type OrderingTurn,
 	type OwnerWait,
 	type ProposedResult,
+	RECENT_WORK_THREADS,
 	RESULT_LENGTH,
 	type ReturnedResult,
 	TASK_BRIEF_LENGTH,
@@ -35,6 +37,8 @@ import {
 	type TaskUpdate,
 	type TaskView,
 	waitsOnOwner,
+	type WorkThreadStanding,
+	type WorkThreadView,
 } from "./workspace-rpc.ts";
 
 const FINAL: readonly TaskState[] = ["completed", "failed", "cancelled"];
@@ -129,6 +133,8 @@ interface Kept extends DelegatedTask {
 	line?: { at: number; next: "pending" | "running" | "return" };
 	computerLine?: { at: number; wait: string; turn: string };
 	stoppedIn?: string;
+	startedIn?: string;
+	appsOpened?: ShownApp[];
 	staleAlerts?: string[];
 }
 
@@ -332,7 +338,7 @@ export class Tasks {
 			state: "pending",
 			requester,
 			bot,
-			...(draft.workThread ? { workThread: true } : {}),
+			...(draft.workThread ? { workThread: true, startedIn: draft.turn.id } : {}),
 			...(parent ? { parent: parent.id } : {}),
 			depth: (parent?.depth ?? 0) + 1,
 			authority,
@@ -443,11 +449,8 @@ export class Tasks {
 
 	#givePlaces(): void {
 		for (;;) {
-			const all = this.#all();
-			const [first] = all
-				.filter(({ line }) => line)
-				.sort((a, b) => (a.line?.at ?? 0) - (b.line?.at ?? 0));
-			if (!first?.line || all.filter(holdsPlace).length >= MAX_WORK_THREADS) return;
+			const [first] = this.#inLine();
+			if (!first?.line || this.#all().filter(holdsPlace).length >= MAX_WORK_THREADS) return;
 			const { line, waitsFor: _, ...rest } = first;
 			const updatedAt = new Date().toISOString();
 			if (line.next === "running") {
@@ -806,6 +809,13 @@ export class Tasks {
 		this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, ...appsReadIn(task, read) });
 	}
 
+	readApp(bot: string, turn: string, app: ShownApp): void {
+		const task = this.#ofTurn(bot, turn);
+		if (!task?.workThread || task.appsOpened?.some(({ id }) => id === app.id)) return;
+		const appsOpened = [...(task.appsOpened ?? []), app];
+		this.#storage.kv.put<Kept>(`task:${task.id}`, { ...task, appsOpened });
+	}
+
 	proposeResult(bot: string, { operation, turn, text, appsRead }: ProposedResult): void {
 		const seen = `taskResult:${operation}`;
 		if (this.#storage.kv.get(seen)) return;
@@ -1007,16 +1017,31 @@ export class Tasks {
 	}
 
 	#keep(task: Kept): void {
+		const leavesLine = !task.line && this.#kept(task.id)?.line !== undefined;
 		this.#storage.kv.put(`task:${task.id}`, task);
+		this.changed(task.id);
+		if (leavesLine) for (const each of this.#inLine()) this.changed(each.id);
 		if (!holdsPlace(task) && this.onComputer().includes(task.id)) {
 			this.#due({ id: `give-back:${task.id}`, task: task.id, kind: "give-back" });
 		}
-		this.#due({ id: `news:${task.root}`, task: task.root, kind: "news" });
 	}
 
 	changed(id: string): void {
 		const task = this.#kept(id);
-		if (task) this.#due({ id: `news:${task.root}`, task: task.root, kind: "news" });
+		if (!task) return;
+		for (const told of new Set([task.root, ...(task.workThread ? [id] : [])])) {
+			this.#due({ id: `news:${told}`, task: told, kind: "news" });
+		}
+	}
+
+	workThreadOf(worker: string): DelegatedTask | undefined {
+		return this.#all().find(({ workThread, bot }) => workThread && bot.id === worker);
+	}
+
+	#inLine(): Kept[] {
+		return this.#all()
+			.filter(({ line }) => line)
+			.sort((a, b) => (a.line?.at ?? 0) - (b.line?.at ?? 0));
 	}
 
 	#due(delivery: Omit<Delivery, "token">): void {
@@ -1035,6 +1060,50 @@ export class Tasks {
 	delivered({ id, token }: Delivery): void {
 		const key = `taskDelivery:${id}`;
 		if (this.#storage.kv.get<Delivery>(key)?.token === token) this.#storage.kv.delete(key);
+	}
+
+	workThreadViews(
+		bot: string,
+		standingOf: (thread: DelegatedTask) => WorkThreadStanding,
+	): WorkThreadView[] {
+		const its = this.#all().filter((task) => task.workThread && task.requester.id === bot);
+		const line = this.#inLine().map(({ id }) => id);
+		const recent = its
+			.filter(isFinal)
+			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+			.slice(0, RECENT_WORK_THREADS);
+		return its.map((thread): WorkThreadView => {
+			const { id, title, state, waitsFor, createdAt, updatedAt, retries } = thread;
+			const { result, startedIn = thread.authority.turn } = thread;
+			const reportedIn = hasStopped(thread) ? (thread.alert ?? result?.delivery) : result?.delivery;
+			const missing = state === "failed" ? missingFrom(thread) : undefined;
+			const startsAgain = retries && ["pending", "assigned"].includes(state);
+			return {
+				id,
+				bot,
+				title,
+				state,
+				...(waitsFor ? { waitsFor } : {}),
+				startedIn,
+				createdAt,
+				...(isFinal(thread) ? { endedAt: updatedAt } : {}),
+				...(isFinal(thread) && reportedIn ? { reportedIn } : {}),
+				...(isInLine(thread) ? { placeInLine: line.indexOf(id) + 1 } : {}),
+				...(startsAgain ? { startingAgain: true } : {}),
+				...(thread.begun?.length ? {} : { brief: thread.brief }),
+				...(missing ? { missing } : {}),
+				...(result && state !== "cancelled" && recent.includes(thread)
+					? {
+							result: {
+								text: result.text,
+								files: result.files.map(fileShown),
+								appsRead: thread.appsOpened ?? [],
+							},
+						}
+					: {}),
+				...standingOf(thread),
+			};
+		});
 	}
 
 	views(

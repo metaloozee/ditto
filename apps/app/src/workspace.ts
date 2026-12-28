@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 import * as z from "zod/mini";
 
 import { AppAccess, type EndedAccess, sameName as isSameRepository } from "./app-access.ts";
-import { isActionName } from "./app-actions.ts";
+import { appNamed, isActionName } from "./app-actions.ts";
 import { AppCalls, type ProposedChange } from "./app-calls.ts";
 import { AppReconnects } from "./app-reconnects.ts";
 import { partOf } from "./app-results.ts";
@@ -151,6 +151,7 @@ import type {
 	TaskAction,
 	TaskFile,
 	TaskView,
+	WorkThreadView,
 	Team,
 	StopLoss,
 	BotActivity,
@@ -974,6 +975,8 @@ const APPROVAL = /^\/approvals\/(approval-[a-f0-9-]+)$/;
 const RECONNECT = /^\/reconnects\/(reconnect-[a-f0-9-]+)$/;
 const declineSchema = z.object({ answer: z.literal("not-now"), via: answeredViaSchema });
 const TASK_CANCEL = /^\/tasks\/(task-[a-f0-9-]+)\/cancel$/;
+const WORK_THREAD_STOP = /^\/work-threads\/(task-[a-f0-9-]+)\/stop$/;
+const STOPPED_BY_OWNER = "owner";
 const TASK_ACTION = /^\/tasks\/([^/]+)\/actions\/(dispatch-[a-f0-9-]+)$/;
 
 type Parsers<Read extends Record<RuledKind, unknown>> = {
@@ -1251,6 +1254,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			taskTitle: (task) => this.#tasks.get(task)?.title,
 			turnTitle: (bot, turn) => this.#tasks.ofTurn(bot, turn)?.title,
 			botBehind: (worker) => this.#botBehind(worker),
+			workThread: (worker) =>
+				this.#workThreads.botOf(worker) && this.#tasks.workThreadOf(worker)?.id,
 			activity: () => this.#activity(),
 			recheckActivity: () => this.#recheckActivity(),
 		});
@@ -1690,10 +1695,17 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (outcome) return this.#changeOrReconnect(bot, turn, sent.action.connection, outcome);
 		}
 		const answered = await this.#appCalls.run(bot, turn, order);
+		if ("part" in answered || "nothing" in answered) await this.#noteAppRead(bot, turn, order.app);
 		if (!("proposes" in answered)) return answered;
 		const outcome = await this.#gatedChange(bot, turn, answered, order, call, standing);
 		if ("needsReview" in outcome) return outcome;
 		return this.#changeOrReconnect(bot, turn, answered.proposes.connection, outcome);
+	}
+
+	async #noteAppRead(bot: string, turn: string, asked: string): Promise<void> {
+		if (this.#workThreads.botOf(bot) === undefined) return;
+		const read = appNamed(await this.#appCalls.usable(bot), asked);
+		if (read) this.#tasks.readApp(bot, turn, read.app);
 	}
 
 	whyNotReopen(
@@ -2187,6 +2199,54 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			const stopped = this.#tasks.get(task);
 			return stopped ? { stopped } : { refused: "That work thread is gone." };
 		});
+	}
+
+	workThreadsOf(bot: string): WorkThreadView[] {
+		if (!this.#member(bot)) return [];
+		const { kv } = this.ctx.storage;
+		const unsaved = kv.get<FilesUnsaved>(FILES_UNSAVED);
+		return this.#tasks.workThreadViews(bot, (thread) => {
+			const worker = thread.bot.id;
+			const latest = this.#workThreads.latestOf(worker);
+			const savedAt = kv.get<KeptFiles>(FILES_KEPT + worker)?.savedAt;
+			const lostFiles = !isFinal(thread) && unsaved?.bots.includes(worker);
+			const isSavedSince = unsaved && savedAt !== undefined && savedAt > unsaved.stoppedAt;
+			return {
+				...(latest ? { latest } : {}),
+				...(lostFiles && !isSavedSince ? { filesUnsaved: savedAt ? { savedAt } : {} } : {}),
+			};
+		});
+	}
+
+	workThread(id: string): { worker: string; view: WorkThreadView } | null {
+		const task = this.#tasks.get(id);
+		if (!task?.workThread) return null;
+		const view = this.workThreadsOf(task.requester.id).find((each) => each.id === id);
+		return view ? { worker: task.bot.id, view } : null;
+	}
+
+	workThreadSaid(thread: string, turn: string, text: string): void {
+		const task = this.#tasks.ofTurn(thread, turn);
+		if (!task || isFinal(task) || !this.#workThreads.said(thread, text)) return;
+		this.#tasks.changed(task.id);
+		this.#spread();
+	}
+
+	async #stopForOwner(id: string): Promise<Response> {
+		const missing = () => Response.json({ error: "No such work thread" }, { status: 404 });
+		const thread = this.workThread(id);
+		if (!thread) return missing();
+		const answer = await this.stopWorkThread(thread.view.bot, id, STOPPED_BY_OWNER);
+		if ("refused" in answer) return Response.json({ error: answer.refused }, { status: 409 });
+		const stopped = this.workThread(id);
+		return stopped ? Response.json(stopped.view) : missing();
+	}
+
+	#tellOfFilesIn(workers: string[]): void {
+		for (const worker of new Set(workers)) {
+			const thread = this.#tasks.workThreadOf(worker);
+			if (thread) this.#tasks.changed(thread.id);
+		}
 	}
 
 	#stopTooDeep(requester: Member, order: AssignOrder, turn: OrderingTurn): void {
@@ -2722,6 +2782,12 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const isForItsWorker = ["assignment", "instruction", "place", "computer"].includes(kind);
 		const isHeard = isForItsWorker ? this.#worker(task.bot.id) : this.#member(task.requester.id);
 		if (kind !== "stop" && !isHeard) return;
+		if (kind === "news" && task.workThread) {
+			const { requester } = task;
+			const views = this.workThreadsOf(requester.id).filter((each) => each.id === task.id);
+			await this.env.BOT.getByName(requester.id).workThreadsChanged(views);
+			return;
+		}
 		if (kind === "news") {
 			const view = this.tasksOf(task.requester.id).find((each) => each.id === task.id);
 			if (view) await this.env.BOT.getByName(task.requester.id).taskChanged(view);
@@ -4416,6 +4482,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			if (approval && request.method === "POST") {
 				return await this.#decide(approval, await request.json().catch(() => null));
 			}
+			const stopping = WORK_THREAD_STOP.exec(url.pathname)?.[1];
+			if (stopping && request.method === "POST") return await this.#stopForOwner(stopping);
 			const cancelling = TASK_CANCEL.exec(url.pathname)?.[1];
 			if (cancelling && request.method === "POST") return await this.#cancel(cancelling);
 			const [, actionTask, actionId] = TASK_ACTION.exec(url.pathname) ?? [];
@@ -4927,9 +4995,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		const bots = await this.#backUpFiles(this.#lifetime.savingTimeLeft(Date.now()));
 		const { kv } = this.ctx.storage;
 		const hadFiles = kv.get<FilesRestore>("filesRestore") !== undefined;
+		await this.#tellLater();
 		if (ended !== this.#ended || !hadFiles) return;
-		if (bots.length === 0) kv.delete(FILES_UNSAVED);
-		else kv.put<FilesUnsaved>(FILES_UNSAVED, { stoppedAt: new Date().toISOString(), bots });
+		const before = kv.get<FilesUnsaved>(FILES_UNSAVED)?.bots ?? [];
+		this.ctx.storage.transactionSync(() => {
+			if (bots.length === 0) kv.delete(FILES_UNSAVED);
+			else kv.put<FilesUnsaved>(FILES_UNSAVED, { stoppedAt: new Date().toISOString(), bots });
+			this.#tellOfFilesIn([...before, ...bots]);
+		});
+		this.#spread();
 	}
 
 	async #timeToDeadline(): Promise<number> {
@@ -5066,7 +5140,15 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			httpMetadata: { contentType: "application/gzip" },
 			customMetadata: { savedAt, fingerprint: now.fingerprint },
 		});
-		kv.put<KeptFiles>(FILES_KEPT + bot, { savedAt, bytes, fingerprint: now.fingerprint });
+		const keep = () =>
+			kv.put<KeptFiles>(FILES_KEPT + bot, { savedAt, bytes, fingerprint: now.fingerprint });
+		if (!kv.get<FilesUnsaved>(FILES_UNSAVED)?.bots.includes(bot)) return keep();
+		await this.#deliverAfter(() =>
+			this.ctx.storage.transactionSync(() => {
+				keep();
+				this.#tellOfFilesIn([bot]);
+			}),
+		);
 	}
 
 	async #scheduleCheckpoint(): Promise<void> {

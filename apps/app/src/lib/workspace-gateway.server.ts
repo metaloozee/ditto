@@ -11,6 +11,7 @@ import { botRoute, factEdit, malformed, noSuchBot } from "./bot-gateway.server.t
 import { memberSchema } from "./bots.ts";
 import type { LostAck } from "./test-stage.ts";
 import { threadRoute } from "./thread-gateway.server.ts";
+import { workThreadRoute } from "./work-thread-gateway.server.ts";
 import {
 	deletePublishedFile,
 	noSuchFile,
@@ -409,6 +410,8 @@ async function route(request: Request, admitted: Admitted, rest: string): Promis
 	}
 	const toThread = await threadRoute(request, admitted, rest);
 	if (toThread) return toThread;
+	const toWorkThread = await workThreadRoute(request, admitted, rest);
+	if (toWorkThread) return toWorkThread;
 	const toProfile = await profileRoute(request, admitted, rest);
 	if (toProfile) return toProfile;
 	const toBot = await botRoute(request, admitted, rest).catch((error: unknown) => {

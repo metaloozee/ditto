@@ -278,14 +278,17 @@ export type AnsweredVia = z.infer<typeof answeredViaSchema>;
 export const siteAnsweredViaSchema = z.enum([...answeredViaSchema.options, "settings"]);
 export type SiteAnsweredVia = z.infer<typeof siteAnsweredViaSchema>;
 
-export interface DeskApproval {
-	approval: ActionApproval;
+interface DeskSubject {
 	title: string;
+	workThread?: string;
 }
 
-export interface DeskSite {
+export interface DeskApproval extends DeskSubject {
+	approval: ActionApproval;
+}
+
+export interface DeskSite extends DeskSubject {
 	site: BlockedSite;
-	title: string;
 }
 
 export interface ReconnectAnswered {
@@ -315,15 +318,13 @@ export interface Reconnected {
 	signedInAs?: string;
 }
 
-export interface DeskReconnect {
+export interface DeskReconnect extends DeskSubject {
 	request: ReconnectRequest;
-	title: string;
 }
 
-export interface DeskAction {
+export interface DeskAction extends DeskSubject {
 	action: TaskAction;
 	bot: string;
-	title: string;
 }
 
 interface RuleTargets {
@@ -742,6 +743,27 @@ export interface TaskView extends Pick<
 	actions: TaskAction[];
 }
 
+export interface WorkThreadStanding {
+	latest?: string;
+	filesUnsaved?: { savedAt?: string };
+}
+
+export interface WorkThreadView
+	extends Pick<DelegatedTask, "id" | "title" | "state" | "waitsFor">, WorkThreadStanding {
+	bot: string;
+	startedIn: string;
+	reportedIn?: string;
+	createdAt: string;
+	endedAt?: string;
+	placeInLine?: number;
+	startingAgain?: true;
+	brief?: string;
+	missing?: string[];
+	result?: { text: string; files: TurnPublication[]; appsRead: ShownApp[] };
+}
+
+export const RECENT_WORK_THREADS = 5;
+
 export interface Assignment extends AppsRead {
 	id: string;
 	task: string;
@@ -940,6 +962,9 @@ export interface WorkspaceRpc extends WorkspaceTestRpc {
 		task: string,
 		turn: string,
 	): Promise<{ stopped: DelegatedTask } | { refused: string }>;
+	workThreadsOf(bot: string): WorkThreadView[];
+	workThread(id: string): { worker: string; view: WorkThreadView } | null;
+	workThreadSaid(thread: string, turn: string, text: string): void;
 	taskStarted(bot: string, turn: string): Promise<void>;
 	proposeResult(bot: string, result: ProposedResult): Promise<void>;
 	recordMessage(bot: string, said: SaidToBot): Promise<void>;

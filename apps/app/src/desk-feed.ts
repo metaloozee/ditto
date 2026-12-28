@@ -35,6 +35,7 @@ export interface DeskSources {
 	taskTitle: (task: string) => string | undefined;
 	turnTitle: (bot: string, turn: string) => string | undefined;
 	botBehind: (worker: string) => string;
+	workThread: (worker: string) => string | undefined;
 	activity: () => Record<string, BotActivity>;
 	recheckActivity: () => Promise<boolean>;
 }
@@ -95,7 +96,12 @@ export class DeskFeed {
 			taskTitle,
 			turnTitle,
 			botBehind,
+			workThread,
 		} = this.#sources;
+		const threadOf = (worker: string) => {
+			const id = workThread(worker);
+			return id === undefined ? {} : { workThread: id };
+		};
 		const asked = approvals();
 		const blocked = sites();
 		const lost = actionsOutsideTasks();
@@ -114,6 +120,7 @@ export class DeskFeed {
 		]);
 		const requests = asked.map((approval): DeskApproval => ({
 			approval: { ...approval, bot: botBehind(approval.bot) },
+			...threadOf(approval.bot),
 			title:
 				taskTitle(approval.task) ??
 				this.#subjects.get(`${approval.bot}:${approval.turn ?? approval.task}`) ??
@@ -121,6 +128,7 @@ export class DeskFeed {
 		}));
 		const siteRequests = blocked.map((site): DeskSite => ({
 			site: siteAsShown(site, botBehind),
+			...threadOf(site.bot),
 			title:
 				turnTitle(site.bot, site.task) ??
 				this.#subjects.get(`${site.bot}:${site.task}`) ??
@@ -128,6 +136,7 @@ export class DeskFeed {
 		}));
 		const actions = lost.map(({ bot, action }): DeskAction => ({
 			bot: botBehind(bot),
+			...threadOf(bot),
 			action,
 			title:
 				taskTitle(action.task) ?? this.#subjects.get(`${bot}:${action.task}`) ?? actionText(action),
@@ -140,6 +149,7 @@ export class DeskFeed {
 			actions,
 			reconnects: toReconnect.map((request): DeskReconnect => ({
 				request: { ...request, bot: botBehind(request.bot) },
+				...threadOf(request.bot),
 				title:
 					turnTitle(request.bot, request.turn) ??
 					this.#subjects.get(`${request.bot}:${request.turn}`) ??
