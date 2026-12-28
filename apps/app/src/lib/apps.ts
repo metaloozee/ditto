@@ -111,7 +111,7 @@ export const CONNECT_OUTCOMES = ["connected", ...CONNECT_PROBLEMS] as const;
 export interface ConnectReturn {
 	app?: string;
 	outcome: (typeof CONNECT_OUTCOMES)[number];
-	askedBy?: { bot: string; via: AnsweredVia };
+	askedBy?: { bot: string; via: AnsweredVia; workThread?: string };
 }
 
 export const whyUnrevokedSchema = z.enum(["trying-again", "not-possible", "shared"]);
