@@ -25,11 +25,13 @@ const stopSchema = z.object({ turn: z.string() });
 const discardSchema = z.object({ ids: z.array(z.string()) });
 const faultsSchema = z.object({
 	alarms: z.optional(z.number()),
+	erases: z.optional(z.number()),
 	grants: z.optional(z.number()),
 	logs: z.optional(z.number()),
 	turns: z.optional(z.number()),
 	wakes: z.optional(z.number()),
 });
+const pauseSchema = z.object({ ms: z.number() });
 const holdSchema = z.object({ hold: z.boolean() });
 const HOLD_POINT = /^\/__test\/(thread-start|carry-on|grant|at-limit)$/;
 const KEY_LIMIT = 64;
@@ -326,6 +328,12 @@ export async function botRoute(
 		const sent = faultsSchema.safeParse(await request.json().catch(() => null));
 		if (!sent.success) return malformed();
 		await bot.failNext(sent.data);
+		return new Response(null, { status: 204 });
+	}
+	if (env.TEST_HOOKS === "on" && path === "/__test/pause-erase" && method === "PUT") {
+		const sent = pauseSchema.safeParse(await request.json().catch(() => null));
+		if (!sent.success) return malformed();
+		await bot.pauseErase(sent.data.ms);
 		return new Response(null, { status: 204 });
 	}
 	const holdPoint = HOLD_POINT.exec(path)?.[1] as HoldPoint | undefined;

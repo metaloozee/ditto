@@ -188,6 +188,18 @@ export async function failNext(
 	expect(set.status()).toBe(204);
 }
 
+export async function pauseErase(
+	context: BrowserContext,
+	workspaceId: string,
+	botId: string,
+	ms: number,
+) {
+	const set = await context.request.put(`${botPath(workspaceId, botId)}/__test/pause-erase`, {
+		data: { ms },
+	});
+	expect(set.status()).toBe(204);
+}
+
 export async function holdBot(
 	context: BrowserContext,
 	workspaceId: string,
