@@ -28,7 +28,7 @@ export function settled({ status, always }: Pick<ApprovalState, "status" | "alwa
 	if (status === "withdrawn") {
 		return {
 			title: "Withdrawn",
-			detail: "You cancelled the task, so it didn’t run",
+			detail: "The work was stopped, so it didn’t run",
 			tone: "declined",
 		};
 	}

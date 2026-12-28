@@ -184,7 +184,7 @@ const SETTLED: Record<
 	},
 	withdrawn: {
 		title: "Withdrawn",
-		detail: () => "You stopped the thread, so nothing was pushed",
+		detail: () => "The thread was stopped, so nothing was pushed",
 	},
 	"turn-over": {
 		title: "Not pushed",
