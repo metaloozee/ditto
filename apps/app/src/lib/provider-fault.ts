@@ -47,6 +47,13 @@ export function knownReasonIn(said: string): string | undefined {
 	return isWithoutToolsText(said) ? NO_TOOLS : undefined;
 }
 
+const MODEL_TIMED_OUT = 408;
+const MODEL_FAILED_MIDWAY = 424;
+const GATEWAY_WAS_CUT_OFF = 499;
+
+export const mayHaveWorked = (status: number) =>
+	status >= 500 || [MODEL_TIMED_OUT, MODEL_FAILED_MIDWAY, GATEWAY_WAS_CUT_OFF].includes(status);
+
 export function faultOf(
 	answer: { status: number; headers: Headers } | "unreachable" | null,
 	error = "",
@@ -62,7 +69,7 @@ export function faultOf(
 	if (answer?.status === 429) return { state: "Throttled", ...until };
 	if (isLimitText(error)) return { state: "Throttled" };
 	if (answer?.status === 401 || answer?.status === 403) return { state: "ReconnectNeeded" };
-	if (answer && answer.status >= 500) return { state: "Unavailable" };
+	if (answer && mayHaveWorked(answer.status)) return { state: "Unavailable" };
 	return null;
 }
 

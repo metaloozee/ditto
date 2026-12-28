@@ -5,7 +5,7 @@ import type { IncludedSpending } from "./included-spending.ts";
 import { answerOrAbort } from "./lib/answer-or-abort.ts";
 import type { AuthEnv } from "./lib/auth.ts";
 import type { IncludedSource, OperatorModel } from "./lib/included-settings.ts";
-import { limitAnswer } from "./lib/provider-fault.ts";
+import { limitAnswer, mayHaveWorked } from "./lib/provider-fault.ts";
 import {
 	costOf,
 	monthAfter,
@@ -56,19 +56,6 @@ interface IncludedAsk {
 }
 
 const MAY_REFUSE_THE_OPERATOR = [401, 402, 403];
-const REFUSES_BEFORE_ANY_WORK = [
-	...MAY_REFUSE_THE_OPERATOR,
-	400,
-	404,
-	405,
-	410,
-	413,
-	415,
-	422,
-	429,
-];
-
-const showsNoWorkRan = (status: number) => status < 400 || REFUSES_BEFORE_ANY_WORK.includes(status);
 
 const includedUnavailable = () =>
 	Response.json({ error: { message: "The included model isn't available" } }, { status: 503 });
@@ -147,7 +134,7 @@ export class IncludedRequests {
 		}
 		if (response.ok) return this.#counted(response, askId, model);
 		const { status } = response;
-		this.#settle(askId, showsNoWorkRan(status) ? 0 : undefined);
+		this.#settle(askId, mayHaveWorked(status) ? undefined : 0);
 		if (source.through === "workers-ai" && status === 410) {
 			this.#host.retired(model.id);
 			await response.body?.cancel();

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ProviderKind } from "../src/lib/model-connections.ts";
 import { FIXED_ADDRESSES } from "../src/lib/provider-address.ts";
-import { checkKey, fetchForTurn, listModels, tryModel } from "../src/provider-check.ts";
+import { faultOf, mayHaveWorked } from "../src/lib/provider-fault.ts";
+import { answered, checkKey, fetchForTurn, listModels, tryModel } from "../src/provider-check.ts";
 
 const env = { BETTER_AUTH_URL: "https://ditto.example" };
 const model = { id: "model-a", contextWindow: 128_000 };
@@ -38,6 +39,7 @@ describe("trying a model", () => {
 		["used-up credit", 402, "Insufficient credits", "OutOfCredit"],
 		["an empty OpenAI balance", 429, "credit_balance_exhausted", "OutOfCredit"],
 		["a rate limit", 429, "Rate limit reached", "Unavailable"],
+		["a timeout", 408, "Request timeout", "Unavailable"],
 	])("tells %s from the rest", async (_, status, message, failure) => {
 		answering(() => Response.json({ error: { message } }, { status }));
 		await expect(tryModel(env, provider("openrouter"), model)).resolves.toBe(failure);
@@ -122,6 +124,40 @@ describe("a turn's request", () => {
 	});
 });
 
+describe("a request that wasn't answered", () => {
+	const generic = (status: number) => Response.json({ error: "Sorry" }, { status });
+
+	it.each([408, 424, 499, 500, 502, 503, 504, 524, 529])(
+		"may have cost something and waits like an outage after a %i",
+		async (status) => {
+			expect(mayHaveWorked(status)).toBe(true);
+			expect(faultOf(generic(status))).toEqual({ state: "Unavailable" });
+			for (const own of [true, false]) {
+				await expect(answered(generic(status), own)).resolves.toEqual({ state: "Unavailable" });
+			}
+		},
+	);
+
+	it.each([307, 400, 404, 405, 409, 410, 413, 415, 418, 422, 425, 451])(
+		"cost nothing and ends the reply, instead of repeating it for ever, after a %i",
+		(status) => {
+			expect(mayHaveWorked(status)).toBe(false);
+			expect(faultOf(generic(status))).toBeNull();
+		},
+	);
+
+	it("never ends a reply that may have cost something, nor counts any other", () => {
+		const waitsWithoutCost = [401, 402, 403, 429];
+		for (let status = 300; status < 600; status += 1) {
+			const waits = faultOf({ status, headers: new Headers() }) !== null;
+			expect([status, waits]).toEqual([
+				status,
+				mayHaveWorked(status) || waitsWithoutCost.includes(status),
+			]);
+		}
+	});
+});
+
 describe("a turn's request answered with 403", () => {
 	const refusing = (proof: () => Response, message = "Blocked by moderation") => {
 		let asked = 0;
@@ -136,6 +172,7 @@ describe("a turn's request answered with 403", () => {
 		["the key is refused", () => Response.json({}, { status: 403 }), 403],
 		["the key was revoked", () => Response.json({}, { status: 401 }), 401],
 		["the provider is down", () => Response.json({}, { status: 502 }), 502],
+		["the provider timed out", () => Response.json({}, { status: 408 }), 408],
 		["the account is throttled", () => Response.json({}, { status: 429 }), 429],
 	])("ends as what one small request finds: %s", async (_, proof, status) => {
 		const sent = refusing(proof);

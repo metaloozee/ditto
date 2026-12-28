@@ -656,7 +656,7 @@ describe("an included answer that never says what it used", () => {
 		await answered;
 	}, 60_000);
 
-	it.each([408, 502, 504])(
+	it.each([408, 424, 502, 504])(
 		"counts in full, once, when a gateway gives up with a %s",
 		async (status) => {
 			const { context, workspaceId, botId } = await ownerOnLarge();
@@ -696,7 +696,7 @@ describe("an included answer that never says what it used", () => {
 		expect(after.used - before.used).toBeLessThan((probes + 1) * MOST_A_PROBE_COUNTS);
 	}, 60_000);
 
-	it.each([400, 404])(
+	it.each([400, 404, 409])(
 		"counts nothing when the provider refused the request with a %s",
 		async (status) => {
 			const { context, workspaceId, botId } = await ownerOnLarge();

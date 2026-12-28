@@ -114,6 +114,29 @@ describe("a key replaced while a turn still uses it", () => {
 	}, 60_000);
 });
 
+describe("a provider that times out", () => {
+	it.each([
+		{ on: "an own model", setUp: onOwnKey },
+		{ on: "an included model", setUp: onIncluded },
+	])(
+		"keeps the reply waiting on $on, and carries on once it answers",
+		async ({ setUp }) => {
+			const { context, workspaceId, botId, key } = await setUp();
+			await failOpenCode(key, { status: 408 });
+			await post(context, workspaceId, botId, BRIEF);
+			await expect(turnsOf(context, workspaceId, botId)).resolves.toMatchObject([
+				{ status: "interrupted", interruption: "Unavailable" },
+			]);
+			await replyToNextOpenCodeTurn({ deltas: ["All done."] });
+			await clearOpenCodeFault(key);
+			await expect
+				.poll(() => turnsOf(context, workspaceId, botId), { timeout: 20_000 })
+				.toMatchObject([{ status: "completed", reply: "All done." }]);
+		},
+		60_000,
+	);
+});
+
 describe("a 403", () => {
 	it("fails only the reply when the key still works", async () => {
 		const { context, workspaceId, botId, key } = await onOwnKey();
