@@ -35,6 +35,7 @@ Containers share one network namespace, so Docker's internal network has no equi
 
 - An unapproved host is never contacted. Its tunnel is held, not refused, because only a request inside it can say whether it is a page load (`navigation`) or anything else (`subresource`). Each request then gets a 403.
 - Each request is checked by its own host and by where it would go. In a held tunnel the Host header may name an approved site while the connection goes elsewhere.
+- Every connection out is checked again as it opens, whatever protocol the tunnel carries. mitmproxy forwards bytes that don't look like HTTP, and DNS on port 53, without calling the request check.
 - Removing a host closes the tunnels and WebSockets that are already open to it. This uses mitmproxy 12.3.1's connection handlers, so the image pins that version.
 - Refusals are numbered from one at each start. A reader's cursor names the start, and one from another start reads from the beginning.
 - A shell command names its job as the user of its proxy address. The filter files refusals under it and never sends the name on.

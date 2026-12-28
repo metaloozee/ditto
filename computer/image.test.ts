@@ -505,6 +505,27 @@ describe("with NET_ADMIN and SYS_ADMIN: only the filter's user can leave", () =>
 				runCommand(shell, status("https://example.com/", "--noproxy '*' --max-time 5")),
 			).resolves.toMatchObject({ job: { output: expect.stringContaining("failed") } });
 		}, 60_000);
+
+		it("keeps a command from passing raw bytes to an unapproved site, and records the site", async () => {
+			const tried = await runCommand(
+				shell,
+				`python3 - <<'PY'
+import base64, os, socket
+from urllib.parse import urlsplit
+proxy = urlsplit(os.environ["https_proxy"])
+name = base64.b64encode(f"{proxy.username}:{proxy.password or ''}".encode()).decode()
+s = socket.create_connection((proxy.hostname, proxy.port), timeout=10)
+s.sendall(f"CONNECT example.net:80 HTTP/1.1\\r\\nHost: example.net:80\\r\\nProxy-Authorization: Basic {name}\\r\\n\\r\\n".encode())
+print(s.recv(4096).split(b"\\r\\n")[0].decode())
+s.sendall(b"\\r\\nGET / HTTP/1.1\\r\\nHost: example.net\\r\\nConnection: close\\r\\n\\r\\n")
+print("answered", len(s.recv(4096)))
+PY`,
+			);
+			expect(tried.job?.output).toBe("HTTP/1.1 200 Connection established\nanswered 0\n");
+			expect((await blocked(policy)).blocked).toContainEqual(
+				expect.objectContaining({ host: "example.net", screen: "shell", job: tried.job?.job }),
+			);
+		}, 60_000);
 	});
 
 	describe("agent-browser, on the shared Chrome through the DevTools gate", () => {
