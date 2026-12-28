@@ -850,6 +850,38 @@ describe("delegated tasks, whatever order things happen in", { timeout: 30_000 }
 			});
 		});
 
+		it("keep their specialist's task open for a stall it hasn't read, though the thread began again", () => {
+			const workspace = new Workspace();
+			const { tasks } = workspace;
+			workspace.order(DITTO, "ada", asked);
+			deliverAll(workspace);
+			const [turn] = workspace.turns("received");
+			if (!turn) throw new Error("Ada has nothing to do");
+			workspace.begin(turn);
+			const task = tasks.ofTurn("ada", turn.id)?.id ?? "";
+			const thread = start(workspace, "ada", { id: turn.id, task });
+			workspace.end(beginIn(workspace, thread), "");
+			deliverAll(workspace);
+			const stall = workspace.turns("received").find(({ bot }) => bot === "ada");
+			if (!stall) throw new Error("Ada wasn't told of the stall");
+			expect(tasks.retry("ada", thread, DITTO)).toHaveProperty("retried");
+			workspace.end(turn, "A thread is on it");
+			workspace.end(beginIn(workspace, thread), "Done");
+			deliverAll(workspace);
+			const result = workspace
+				.turns("received")
+				.find((each) => each.checks === thread && each !== stall);
+			if (!result) throw new Error("Ada wasn't told of the result");
+			workspace.begin(result);
+			workspace.rule(result, true);
+			workspace.end(result, "Read it");
+			expect(standing(workspace, [task])).toEqual(["subtasks"]);
+			workspace.begin(stall);
+			expect(standing(workspace, [task])).toEqual(["running"]);
+			workspace.end(stall, "Done without it");
+			expect(standing(workspace, [task])).toEqual(["check"]);
+		});
+
 		it("follow up on every message their results answer, in a turn that reads several", () => {
 			const workspace = new Workspace();
 			const first = start(workspace, "ada", { id: "one", message: "Compare vendors" });

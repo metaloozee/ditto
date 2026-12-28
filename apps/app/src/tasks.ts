@@ -98,6 +98,7 @@ interface Kept extends DelegatedTask {
 	look?: { of: string; at: number; nudges: number };
 	line?: { at: number; next: "pending" | "running" | "return" };
 	stoppedIn?: string;
+	staleAlerts?: string[];
 }
 
 export interface Watched {
@@ -476,7 +477,10 @@ export class Tasks {
 			return { refused: "That was tried as often as it may be. Ask the owner how to go on." };
 		}
 		this.#storage.transactionSync(() => {
-			const { look: _, alert: __, ...rest } = task;
+			const { look: _, alert, ...kept } = task;
+			const isHandedOver = alert && !this.#storage.kv.get(`taskDelivery:${alert}`);
+			const staleAlerts = [...(kept.staleAlerts ?? []), ...(isHandedOver ? [alert] : [])];
+			const rest: Kept = staleAlerts.length ? { ...kept, staleAlerts } : kept;
 			if (unchecked) {
 				this.#storage.kv.put<Kept>(`task:${id}`, { ...rest, retries });
 				this.#sendResult(id);
@@ -830,6 +834,9 @@ export class Tasks {
 	#awaits(task: Kept): boolean {
 		return this.#all().some((each) => {
 			if (each.parent !== task.id) return false;
+			const isWithdrawn = each.state === "cancelled";
+			const hasUnread = each.staleAlerts?.some((alert) => !this.#hasEnded(alert));
+			if (hasUnread && !isWithdrawn) return true;
 			const told = isProposed(each) ? each.result?.delivery : hasStopped(each) && each.alert;
 			return told ? !this.#hasEnded(told) : !isFinal(each);
 		});
