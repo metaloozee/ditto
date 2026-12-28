@@ -72,7 +72,9 @@ function PhaseMark({
 const StateLine = ({ thread }: { thread: WorkThread }) => (
 	<span className={cn("text-caption text-ink/70 tabular-nums", isTrouble(thread) && "text-danger")}>
 		{workThreadWords(thread)}{" "}
-		<span className="whitespace-nowrap">· {minutesInWords(thread.minutes)}</span>
+		<span className="whitespace-nowrap">
+			· {thread.minutes === 0 ? "under 1 min" : minutesInWords(thread.minutes)}
+		</span>
 	</span>
 );
 

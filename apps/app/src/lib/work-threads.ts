@@ -169,7 +169,7 @@ export const isTrouble = ({ state, filesUnsaved }: WorkThread) =>
 
 export const minutesInWords = (minutes: number) =>
 	minutes < 60
-		? `${minutes || "under 1"} min`
+		? `${minutes} min`
 		: `${Math.floor(minutes / 60)} hr${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
 
 export function placed(
