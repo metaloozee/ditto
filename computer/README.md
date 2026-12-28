@@ -78,7 +78,7 @@ An action that lands on anything but a web page is undone and nothing there is r
 | `GET /probe`         | `probe.py` run now as both users. Null for one that couldn't run                                                                    |
 | `GET /home/<bot>`    | The bot's folder as a gzipped tar, with its fingerprint in `x-fingerprint`. `?since=` answers 304 when unchanged. 204 for no folder |
 | `PUT /home/<bot>`    | Unpacks such a tar over the folder, and nothing else the tar may hold                                                               |
-| `DELETE /home/<bot>` | Removes the folder of a deleted bot, or of a work thread that finished seven days ago. A link in its place goes, not what it names                                                    |
+| `DELETE /home/<bot>` | Removes the folder of a deleted bot, or of a work thread that finished seven days ago. A link in its place goes, not what it names  |
 | `GET /files/<bot>`   | The file at `?path=`, as the shell user reads it. 404 for one outside the folder, 413 past 100 MiB                                  |
 
 - A process a command detaches on purpose can outlive its group. It can't hold the computer open, and it ends with the instance.
