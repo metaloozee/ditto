@@ -12,7 +12,6 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Ring } from "loading-dev";
 import { type ReactNode, useId, useState } from "react";
-import { flushSync } from "react-dom";
 
 import { AppTile } from "#/components/app-tile.tsx";
 import { DittoMark } from "#/components/ditto-mark.tsx";
@@ -99,23 +98,6 @@ export function focusAfterThread(id: string, to: LeftFor) {
 			? (cardOf(id) ?? document.querySelector<HTMLElement>("[data-earlier-threads]"))
 			: document.querySelector<HTMLElement>('textarea[aria-label^="Message "]');
 	if (place) focusOnceShown(place);
-}
-
-export function useOpenedWorkThread(initial?: string) {
-	const [opened, setOpened] = useState<{ id: string; byOwner: boolean } | undefined>(
-		initial ? { id: initial, byOwner: false } : undefined,
-	);
-	return {
-		id: opened?.id,
-		takesFocus: opened?.byOwner ?? false,
-		open: (id: string) => setOpened({ id, byOwner: true }),
-		close: () => setOpened(undefined),
-		leave: (to: LeftFor = "card") => {
-			if (!opened) return;
-			flushSync(() => setOpened(undefined));
-			focusAfterThread(opened.id, to);
-		},
-	};
 }
 
 export function useStopWorkThread(onStop: (id: string) => void) {

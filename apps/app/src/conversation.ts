@@ -47,6 +47,7 @@ import {
 	type TranscriptMessage,
 } from "./bot-rpc.ts";
 import { plainText } from "./plain-text.ts";
+import type { ToolOutcome } from "./tool-answer.ts";
 import { COMMAND_SECONDS, SCREEN_KEYS, SCREEN_LIMITS, SCREEN_SIZE } from "./workspace-rpc.ts";
 
 export type ProviderId = "connection" | "opencode" | "cloudflare-workers-ai";
@@ -92,12 +93,9 @@ export interface ShellOrder {
 }
 
 export interface Computer {
-	openPage(turnId: string, url: string): Promise<{ text: string; pause: boolean }>;
-	useScreen(
-		turnId: string,
-		action: Record<string, unknown>,
-	): Promise<{ text: string; pause: boolean }>;
-	shell(turnId: string, order: ShellOrder): Promise<{ text: string; pause: boolean }>;
+	openPage(turnId: string, url: string): Promise<ToolOutcome>;
+	useScreen(turnId: string, action: Record<string, unknown>): Promise<ToolOutcome>;
+	shell(turnId: string, order: ShellOrder): Promise<ToolOutcome>;
 	publish(turnId: string, path: string): Promise<string>;
 }
 

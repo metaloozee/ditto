@@ -30,6 +30,26 @@ function failureOf({ state, missing }: WorkThreadView): string | undefined {
 		: "It stopped without a result each time it tried.";
 }
 
+export function useThreadFocus(openedId: string | undefined) {
+	const [openedByOwner, setOpenedByOwner] = useState<string>();
+	const leftFor = useRef<LeftFor>("card");
+	const shownId = useRef(openedId);
+	useEffect(() => {
+		const left = shownId.current;
+		shownId.current = openedId;
+		if (left === undefined || openedId !== undefined) return;
+		focusAfterThread(left, leftFor.current);
+		leftFor.current = "card";
+	}, [openedId]);
+	return {
+		takesFocus: openedId !== undefined && openedByOwner === openedId,
+		opensByOwner: setOpenedByOwner,
+		leavesFor: (to: LeftFor) => {
+			leftFor.current = to;
+		},
+	};
+}
+
 export function useWorkThreads({
 	workspaceId,
 	views,
@@ -64,16 +84,7 @@ export function useWorkThreads({
 			});
 		});
 	});
-	const [openedByOwner, setOpenedByOwner] = useState<string>();
-	const leftFor = useRef<LeftFor>("card");
-	const shownId = useRef(openedId);
-	useEffect(() => {
-		const left = shownId.current;
-		shownId.current = openedId;
-		if (left === undefined || openedId !== undefined) return;
-		focusAfterThread(left, leftFor.current);
-		leftFor.current = "card";
-	}, [openedId]);
+	const focus = useThreadFocus(openedId);
 
 	const shown = (view: WorkThreadView): WorkThread => {
 		const { createdAt, endedAt, filesUnsaved, result, missing: _, ...rest } = view;
@@ -92,7 +103,7 @@ export function useWorkThreads({
 		onOpen: (id: string) => {
 			const view = views.find((each) => each.id === id);
 			if (!view) return;
-			setOpenedByOwner(id);
+			focus.opensByOwner(id);
 			onOpen(id, view.bot);
 		},
 		onStop: stopping.ask,
@@ -104,10 +115,10 @@ export function useWorkThreads({
 			bot: opened.bot,
 			brief: opened.brief,
 			thread: shown(opened),
-			takesFocus: openedByOwner === opened.id,
+			takesFocus: focus.takesFocus,
 			onStop: stopping.ask,
 			onLeave: (to: LeftFor = "card") => {
-				leftFor.current = to;
+				focus.leavesFor(to);
 				onClose();
 			},
 		},

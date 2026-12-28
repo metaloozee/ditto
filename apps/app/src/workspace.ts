@@ -3256,19 +3256,19 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		return opened;
 	}
 
-	async act(bot: string, turn: string, sent: unknown, lastAsk = false): Promise<ActedOnScreen> {
+	async act(worker: string, turn: string, sent: unknown, lastAsk = false): Promise<ActedOnScreen> {
 		const action = parseScreenAction(sent);
 		if (typeof action === "string") return { refused: "not-an-action", detail: action };
-		const barred = await this.#barredFromComputer(bot, turn);
+		const barred = await this.#barredFromComputer(worker, turn);
 		if (barred) return barred;
-		const found = this.#screenFor(bot);
-		if ("holders" in found) return this.#waitForScreen(bot, turn, found.holders, lastAsk);
-		this.#screenWaits.delete(bot);
+		const found = this.#screenFor(worker);
+		if ("holders" in found) return this.#waitForScreen(worker, turn, found.holders, lastAsk);
+		this.#screenWaits.delete(worker);
 		const { screen } = found;
-		const acting = { screen, bot };
+		const acting = { screen, bot: worker };
 		this.#screenActions.add(acting);
 		try {
-			return await this.#inScreenLine(screen, () => this.#actOn(screen, bot, turn, action));
+			return await this.#inScreenLine(screen, () => this.#actOn(screen, worker, turn, action));
 		} finally {
 			this.#screenActions.delete(acting);
 		}
@@ -3720,23 +3720,23 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 	}
 
 	async #proposePush(
-		bot: string,
+		worker: string,
 		turn: string,
 		asked: PullRequestAsked,
 		call: string,
 	): Promise<PushOutcome> {
 		const refused = (why: GitRefusal) => ({ problem: whyGitRefused(why, asked.repository) });
-		if (!this.#isWorkThread(bot)) return refused("not-a-thread");
-		await this.#tellLaterFor(bot);
-		const barred = this.#barred(bot, turn);
+		if (!this.#isWorkThread(worker)) return refused("not-a-thread");
+		await this.#tellLaterFor(worker);
+		const barred = this.#barred(worker, turn);
 		if (barred) return barred;
-		const task = this.#tasks.ofTurn(bot, turn)?.id ?? turn;
+		const task = this.#tasks.ofTurn(worker, turn)?.id ?? turn;
 		for (const open of this.#dispatches.open(task).filter(({ status }) => status === "unknown")) {
 			const unheard = await this.#unheard(open, turn);
 			if (unheard && "refused" in unheard) return unheard;
 		}
-		const chosen = this.#appAccess.repositoryNamed(bot, asked.repository);
-		const app = (await this.#appCalls.usable(bot)).find(
+		const chosen = this.#appAccess.repositoryNamed(worker, asked.repository);
+		const app = (await this.#appCalls.usable(worker)).find(
 			(each) => each.connection === chosen?.connection,
 		);
 		if (!chosen || !app) return refused("not-switched-on");
@@ -3755,41 +3755,44 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			isSameRepository(action.repository, repository.name) &&
 			action.branch === branch &&
 			action.commit === branchCommit;
-		if (branchCommit !== null && !this.#dispatches.by(bot).filter(isPushDispatch).some(isOwnPush)) {
+		if (
+			branchCommit !== null &&
+			!this.#dispatches.by(worker).filter(isPushDispatch).some(isOwnPush)
+		) {
 			return {
 				problem: `${branch} is already on GitHub with work this thread didn't push. Give a new branch name.`,
 			};
 		}
 		const waiting =
 			this.#tasks.get(task)?.waitsFor?.kind === "approval"
-				? this.#pushesAsked(bot, turn, asked, ["pending"]).find(
+				? this.#pushesAsked(worker, turn, asked, ["pending"]).find(
 						({ action }) =>
 							action.kind === "push" && action.title === title && action.body === body,
 					)
 				: undefined;
 		if (waiting) return { refused: "awaiting-approval", approval: waiting };
-		const busy = await this.#barredFromComputer(bot, turn);
+		const busy = await this.#barredFromComputer(worker, turn);
 		if (busy) {
 			if (busy.refused === "computer-busy") {
-				for (const each of this.#pushesAsked(bot, turn, asked, ["approved"])) {
+				for (const each of this.#pushesAsked(worker, turn, asked, ["approved"])) {
 					this.#holdUp(each.id);
 				}
 			}
 			return busy;
 		}
 		if (!(await this.#readyForWork())) return { refused: "stopped" };
-		await this.#keepFolderFor({ bot, task });
+		await this.#keepFolderFor({ bot: worker, task });
 		const inspected = { repository: repository.name, folder, intoCommit, branchCommit };
-		const read = await this.#runForDitto({ bot, turn }, inspectionCommand(inspected));
-		const stoppedSince = this.#barred(bot, turn);
+		const read = await this.#runForDitto({ bot: worker, turn }, inspectionCommand(inspected));
+		const stoppedSince = this.#barred(worker, turn);
 		if (stoppedSince) return stoppedSince;
 		if (!read) return { problem: "The computer didn't answer, so nothing was pushed. Try again." };
 		const found = readInspection(read.output, read.truncated);
 		if ("problem" in found) return { problem: found.problem };
 		if ("workflowFiles" in found) {
 			const { workflowFiles, commit } = found;
-			await this.#runForDitto({ bot, turn }, patchCommand(inspected, commit, branch));
-			const patch = await this.publish(bot, turn, patchName(branch));
+			await this.#runForDitto({ bot: worker, turn }, patchCommand(inspected, commit, branch));
+			const patch = await this.publish(worker, turn, patchName(branch));
 			return "published" in patch
 				? { workflowFiles, patch: patch.published }
 				: {
@@ -3809,8 +3812,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 			title,
 			body,
 		};
-		const digest = await digestOf(bot, task, action);
-		const planned = { bot, task, turn, call, digest, action, folder, branchCommit };
+		const digest = await digestOf(worker, task, action);
+		const planned = { bot: worker, task, turn, call, digest, action, folder, branchCommit };
 		const before = this.#dispatches.latest(task, digest);
 		if (before && isPushDispatch(before)) {
 			if (before.opened) return { opened: before.opened, found: true };
@@ -3819,8 +3822,8 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 				return (await this.#unanswered(before, turn)) ?? this.#push(planned, { retry: before });
 			}
 		}
-		await this.#tellLaterFor(bot);
-		const barredSince = this.#barred(bot, turn);
+		await this.#tellLaterFor(worker);
+		const barredSince = this.#barred(worker, turn);
 		if (barredSince) return barredSince;
 		const latest = this.#approvalOf(task, planned);
 		if (latest?.status === "declined" || latest?.status === "expired") {
@@ -3834,11 +3837,11 @@ export class Workspace extends Container<AuthEnv> implements WorkspaceRpc {
 		if (latest?.status === "approved" && !latest.tooLate) {
 			return this.#push(planned, { approval: latest });
 		}
-		for (const each of this.#pushesAsked(bot, turn, asked, ["pending", "approved"])) {
+		for (const each of this.#pushesAsked(worker, turn, asked, ["pending", "approved"])) {
 			const replaced: ActionApproval = { ...each, status: "withdrawn", replaced: true };
 			this.ctx.storage.kv.put(`approval:${each.id}`, replaced);
 		}
-		return this.#askOwner({ bot, task, turn, action, digest });
+		return this.#askOwner({ bot: worker, task, turn, action, digest });
 	}
 
 	#pushesAsked(

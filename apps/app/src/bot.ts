@@ -118,6 +118,7 @@ import {
 	workerTools,
 	ownersRequest,
 } from "./team.ts";
+import type { ToolOutcome } from "./tool-answer.ts";
 import { isForWorkThreads, workThreadInstructions } from "./work-thread-tools.ts";
 import type {
 	ActedOnScreen,
@@ -3104,7 +3105,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#shared.preferences;
 	}
 
-	async #openPage(turnId: string, url: string): Promise<{ text: string; pause: boolean }> {
+	async #openPage(turnId: string, url: string): Promise<ToolOutcome> {
 		try {
 			const workspace = await this.#workspace();
 			if (!workspace) return { text: NOT_OPENED["not-a-member"], pause: false };
@@ -3124,10 +3125,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
-	async #useScreen(
-		turnId: string,
-		action: Record<string, unknown>,
-	): Promise<{ text: string; pause: boolean }> {
+	async #useScreen(turnId: string, action: Record<string, unknown>): Promise<ToolOutcome> {
 		const said = (text: string) => ({ text, pause: false });
 		try {
 			const workspace = await this.#workspace();
@@ -3165,10 +3163,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		}
 	}
 
-	async #waitForComputer(
-		turnId: string,
-		{ wait }: ComputerBusy,
-	): Promise<{ text: string; pause: boolean }> {
+	async #waitForComputer(turnId: string, { wait }: ComputerBusy): Promise<ToolOutcome> {
 		await this.#annotate(turnId, (turn) => ({ waitsForAnswers: alsoAwaiting(turn, wait) }));
 		return {
 			text: "Another work thread is using the computer, so this hasn't happened. You'll be told when it's your turn.",
@@ -3186,7 +3181,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 	async #shell(
 		turnId: string,
 		{ command, job: known, timeout, wait }: ShellOrder,
-	): Promise<{ text: string; pause: boolean }> {
+	): Promise<ToolOutcome> {
 		try {
 			const workspace = await this.#workspace();
 			if (!workspace) return { text: NOT_RUN.shell["not-a-member"] ?? "", pause: false };
@@ -3212,7 +3207,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		turnId: string,
 		job: ShellJob,
 		wait: boolean | undefined,
-	): Promise<{ text: string; pause: boolean }> {
+	): Promise<ToolOutcome> {
 		const text = describeJob(job);
 		if (!wait || job.state !== "running") return { text, pause: false };
 		const id = crypto.randomUUID();
@@ -3243,7 +3238,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		turnId: string,
 		action: ShellAction,
 		{ timeout, wait }: Pick<ShellOrder, "timeout" | "wait">,
-	): Promise<{ text: string; pause: boolean }> {
+	): Promise<ToolOutcome> {
 		const call = crypto.randomUUID();
 		const read = async (
 			workspace: Pick<WorkspaceRpc, "job" | "awaitCommand">,
@@ -3309,7 +3304,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		turnId: string | undefined,
 		asked: Record<string, string>,
 		call: string,
-	): Promise<{ text: string; pause: boolean }> {
+	): Promise<ToolOutcome> {
 		const told = (text: string) => ({ text, pause: false });
 		const ask = async () => {
 			const workspace = await this.#workspace();
@@ -3376,7 +3371,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		action: ShellAction,
 		call: string,
 		timeout: number | undefined,
-	): Promise<Extract<GatedOutcome, { ran: unknown }> | { text: string; pause: boolean }> {
+	): Promise<Extract<GatedOutcome, { ran: unknown }> | ToolOutcome> {
 		const hasReadApp = this.#hasReadApp(turnId);
 		let outcome: GatedOutcome = await workspace.gated(
 			this.#botId,
@@ -3449,11 +3444,7 @@ export class Bot extends DurableObject<AuthEnv> implements BotRpc {
 		return this.#notRun(turnId, "app", outcome);
 	}
 
-	async #notRun(
-		turnId: string,
-		kind: ActionKind,
-		outcome: NotRun,
-	): Promise<{ text: string; pause: boolean }> {
+	async #notRun(turnId: string, kind: ActionKind, outcome: NotRun): Promise<ToolOutcome> {
 		if (outcome.refused === "uncertain") {
 			const lost = outcome.action;
 			const waits = lost.task === turnId ? "This waits" : "Your task waits";

@@ -15,7 +15,7 @@ import { MessageScrollerItem } from "#/components/ui/message-scroller.tsx";
 import { ReplyEnded, WorkStatus } from "#/components/work-status.tsx";
 import {
 	EarlierWorkThreads,
-	useOpenedWorkThread,
+	type LeftFor,
 	useStopWorkThread,
 	WorkThreadBrief,
 	WorkThreadCards,
@@ -23,6 +23,7 @@ import {
 	WorkThreadPane,
 	WorkThreadReply,
 } from "#/components/work-threads.tsx";
+import { useThreadFocus } from "#/hooks/use-work-threads.tsx";
 import { cn } from "#/lib/cn.ts";
 import { isOpenThread, workThreadPhase } from "#/lib/work-threads.ts";
 
@@ -186,7 +187,13 @@ function Preview({ state, startsOpened }: { state: ScenarioName; startsOpened: b
 	const [queued, setQueued] = useState<Mail>(
 		scenario.sent && scenario.sent !== "read" ? { [focus.id]: [STEER] } : {},
 	);
-	const opened = useOpenedWorkThread(startsOpened ? focus.id : undefined);
+	const [openedId, setOpenedId] = useState(startsOpened ? focus.id : undefined);
+	const threadFocus = useThreadFocus(openedId);
+	const closeThread = () => setOpenedId(undefined);
+	const leaveThread = (to: LeftFor = "card") => {
+		threadFocus.leavesFor(to);
+		closeThread();
+	};
 	const update = (id: string, change: Partial<SampleThread>) =>
 		setThreads((was) => was.map((each) => (each.id === id ? { ...each, ...change } : each)));
 	const stopping = useStopWorkThread((id) => {
@@ -216,7 +223,8 @@ function Preview({ state, startsOpened }: { state: ScenarioName; startsOpened: b
 	const doors = {
 		onOpen: (id: string) => {
 			setOnDesk(false);
-			opened.open(id);
+			threadFocus.opensByOwner(id);
+			setOpenedId(id);
 		},
 		onStop: stopping.ask,
 	};
@@ -295,12 +303,12 @@ function Preview({ state, startsOpened }: { state: ScenarioName; startsOpened: b
 		</>
 	);
 
-	const thread = [...threads, ...EARLIER].find(({ id }) => id === opened.id);
+	const thread = [...threads, ...EARLIER].find(({ id }) => id === openedId);
 	const pane = thread && (
 		<WorkThreadPane
 			thread={thread}
 			bot="Ditto"
-			takesFocus={opened.takesFocus}
+			takesFocus={threadFocus.takesFocus}
 			messages={
 				<MessageScrollerItem messageId="thread">
 					<Talk
@@ -328,10 +336,10 @@ function Preview({ state, startsOpened }: { state: ScenarioName; startsOpened: b
 			onAskBot={(message) => {
 				setQueued((was) => ({ ...was, [thread.id]: [] }));
 				setSaid((was) => [...was, message]);
-				opened.leave();
+				leaveThread();
 			}}
 			onStop={stopping.ask}
-			onLeave={opened.leave}
+			onLeave={leaveThread}
 		/>
 	);
 	const isWithDitto = home.place === "ditto";
@@ -342,7 +350,7 @@ function Preview({ state, startsOpened }: { state: ScenarioName; startsOpened: b
 					...home,
 					setPlace: (place) => {
 						setOnDesk(false);
-						opened.close();
+						closeThread();
 						home.setPlace(place);
 					},
 				}}
@@ -351,7 +359,7 @@ function Preview({ state, startsOpened }: { state: ScenarioName; startsOpened: b
 					pending: requests.filter((each) => !each.answered).length,
 					open: onDesk,
 					onOpen: () => {
-						opened.close();
+						closeThread();
 						setOnDesk(true);
 					},
 				}}
@@ -372,7 +380,7 @@ function Preview({ state, startsOpened }: { state: ScenarioName; startsOpened: b
 						/>
 					) : undefined
 				}
-				openedThread={pane && { pane, onLeave: opened.close }}
+				openedThread={pane && { pane, onLeave: closeThread }}
 				{...(isWithDitto
 					? { messages, onSend: (text: string) => setSaid((was) => [...was, text]) }
 					: {})}

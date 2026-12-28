@@ -2,14 +2,11 @@ import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 
 import { PUSH_LIMITS } from "./pull-requests.ts";
-import { answer } from "./tool-answer.ts";
+import { answer, type ToolOutcome } from "./tool-answer.ts";
 
 export const OPEN_PULL_REQUEST = "open_pull_request";
 
-export type OpenPullRequest = (
-	asked: Record<string, string>,
-	call: string,
-) => Promise<{ text: string; pause: boolean }>;
+export type OpenPullRequest = (asked: Record<string, string>, call: string) => Promise<ToolOutcome>;
 
 export const pullRequestTool = (open: OpenPullRequest): ToolRegistration =>
 	defineTool({
